@@ -639,6 +639,34 @@ applied committed conflict releases the loss slot, so a new activation
 can bind a later prefix. Do not retroactively revoke a valid activation
 already in that committed prefix.
 
+## Durable promise reservations
+
+D113 implements the `Held` exclusion in `LossComposition` with a
+replica-local journal. It records a qualified hold including the stop
+tail before the issuer can reply. A local loss append and a newly written
+follower confirmation consult the same journal before accepting the loss.
+An unresolved pin for the target prevents a later reservation, including
+after a log splice. A snapshot leaves the receiver's journal in place.
+
+`LossComposition` uses a continuous voter clock, including across restart.
+With continuous time the runtime retires each hold only after its full
+original interval. After an origin change or an observed break in
+continuity it keeps the outstanding rows and starts each full interval
+again at the first qualified sample. A return to a same-origin watermark
+starts that interval with zero elapsed time. The host deadline still runs
+from the original challenge send. Thus the runtime on a changed clock
+may defer a loss write or a seal after the continuous-clock model would
+permit it. It cannot grant an earlier write, make a usable promise last
+longer, or make a smaller set sufficient to commit a loss. The existing
+model can represent each extra deferral by leaving the corresponding
+storage or seal action unscheduled. This uses the model's continuous-time
+lower bound without adding a clock-reset action. Progress after a clock
+change requires a subsequent continuous interval.
+
+The store gate consumes verified eligibility and timing. The authenticated
+follower-solicited contact proof and host-side promise use remain required
+for enablement.
+
 ## Fresh majority contact and retry
 
 1. A voter seeking fresh contact records a unique nonce and its own

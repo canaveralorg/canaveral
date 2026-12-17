@@ -75,6 +75,12 @@ impl<'a> GateState<'a> {
             .map_err(crate::raft::io_error)
     }
 
+    /// Check the exact old list inside the transaction that will seal it.
+    /// Any expired holds must have been durably retired before this check.
+    pub fn promise_scope_drained(&self, scope: &super::PromiseScope) -> io::Result<bool> {
+        super::promises::scope_drained(self.connection, scope).map_err(crate::raft::io_error)
+    }
+
     pub fn get(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
         database::raft_state(self.connection, &key(name)?).map_err(crate::raft::io_error)
     }
@@ -229,6 +235,12 @@ pub(super) async fn admit_local(
     let database = db.clone();
     let gate = db.gate().expect("replicated store gate").1.clone();
     db.run(move |handle| {
+        if payloads.iter().any(|payload| {
+            matches!(payload, raft::Payload::Normal(raft::Prepared::LeaderConfirmation { request, .. })
+                if gate.loss_subject(request.command()).is_some())
+        }) {
+            super::promises::refresh(&mut handle.connection, &database, gate.as_ref())?;
+        }
         let tx = handle
             .connection
             .transaction()
@@ -332,6 +344,14 @@ pub(super) async fn admit_append(
 ) -> io::Result<Result<AppendEntriesRequest<raft::Types>, AppendRefusal>> {
     let database = db.clone();
     db.run(move |handle| {
+        if request.entries.iter().any(|entry| {
+            matches!(
+                super::loss_history::classified(gate.as_ref(), entry),
+                Some((_, super::LeaderCommandPhase::Confirmation { .. }, _))
+            )
+        }) {
+            super::promises::refresh(&mut handle.connection, &database, gate.as_ref())?;
+        }
         let tx = handle
             .connection
             .transaction()

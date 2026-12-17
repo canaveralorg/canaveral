@@ -1634,6 +1634,18 @@ coverage:
           - canaveral_store::replication::tests::inherited_loss_commits_without_a_fresh_timer_under_its_successor
           - canaveral_store::replication::tests::loss_operation_replays_through_raft_compaction_and_snapshot_install
   - capabilities:
+      - trait:ConsensusGate.authorize_promise
+      - feature:durable-promise-reservations
+      - feature:promise-scope-drain
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::replication::tests::promises::restart_before_reply_and_snapshot_keep_the_receivers_hold
+          - canaveral_store::replication::tests::promises::a_discontinuity_restarts_each_original_hold_and_catch_up_earns_no_time
+          - canaveral_store::replication::tests::promises::a_shorter_later_round_cannot_shorten_an_earlier_hold
+          - canaveral_store::replication::tests::promises::exact_scope_and_challenge_bind_each_hold_and_fresh_contact_stops_issuance
+          - canaveral_store::replication::tests::promises::holds_defer_loss_and_unresolved_pins_refuse_only_the_target
+  - capabilities:
       - trait:ConsensusGate.is_renewal
       - trait:ConsensusGate.renewal_clock
       - trait:ConsensusGate.validate_renewal_signing

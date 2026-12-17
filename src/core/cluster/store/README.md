@@ -1210,6 +1210,29 @@ The required foundation job covers these loss mutations:
 `probe-acks-loss`, `stale-retry`, `serialize-probe`, `ignore-grant-cutoff`,
 `reuse-clock-origin`, `ignore-cutoff-revision`, and `follower-sign`.
 
+### Durable promise reservations
+
+A durable gate may implement `authorize_promise` for an authenticated
+challenge. It checks continuing authority and the voter's fresh-majority
+evidence in the durable term, and returns qualified timing bounds for the
+target. The store checks the exact applied voter list and unresolved pins
+for the target, and scales the host duration with the clock bounds and
+stop tail. `reserve_promise` returns the exact challenge only after a FULL
+SQLite commit. The daemon still supplies no promise issuer or transport.
+
+Loss confirmation preflight advances the local clock before checking the
+journal. A held target defers before Raft dispatch and the durable append
+rechecks the exclusion. Prefix probes can proceed. The reservation journal
+is private to each voter, including across restart and snapshot installs.
+An uncertain sample leaves existing holds active. A qualified clock after
+a break restarts the original full intervals, as specified in D113.
+
+For membership, call `refresh_promise_reservations` before attempting a
+seal. Inside the seal's writer transaction use
+`GateState::promise_scope_drained` with the exact old voter list. That check
+includes any reservation recorded between refresh and the seal transaction.
+The seal also needs to persist its issuance refusal in that transaction.
+
 ### Signing renewals in a fixed epoch
 
 Pin the same stable revision on every replica with `pin_renewal_roster`.

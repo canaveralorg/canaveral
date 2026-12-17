@@ -437,7 +437,8 @@ pub(crate) fn admit(
             return Ok(false);
         }
         if let LeaderCommandPhase::Confirmation { intent } = phase {
-            if intent != predecessor.position
+            if super::promises::holds_target(tx, subject.node_id)?
+                || intent != predecessor.position
                 || !super::confirmed(
                     tx,
                     entry.log_id,
@@ -538,6 +539,20 @@ pub(crate) fn pins_in(tx: &Connection, first: u64, last: u64) -> StorageResult<b
         |row| row.get(0),
     )
     .map_err(sql_error)
+}
+
+pub(super) fn pins_target(tx: &Connection, node_id: Uuid) -> StorageResult<bool> {
+    let mut statement = tx
+        .prepare("SELECT evidence FROM loss_pins")
+        .map_err(sql_error)?;
+    let mut rows = statement.query([]).map_err(sql_error)?;
+    while let Some(row) = rows.next().map_err(sql_error)? {
+        let pin: HistoricalLossPin = decode(&row.get::<_, Vec<u8>>(0).map_err(sql_error)?)?;
+        if pin.subject.node_id == node_id {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Only contiguous committed local apply resolves a slot, including conflicts.

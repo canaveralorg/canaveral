@@ -1,0 +1,254 @@
+//! Replica-local holds. A snapshot carries the sender's committed state;
+//! the receiver's promise journal remains in its own SQLite database.
+use super::{
+    control, Configuration, ConsensusGate, GateState, LossSubject, PeerIdentity, RenewalInstant,
+};
+use crate::{
+    database::{raft_state, save_raft_state, sql_error},
+    raft::{Membership, Vote, MEMBERSHIP, VOTE},
+    records::Rows,
+    Database, SqliteStore,
+};
+use canaveral_domain::{StorageResult, StoreError};
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+const KEY: &str = "promise_reservations";
+
+/// One complete voter list, including installation, epoch and incarnations.
+/// A joint configuration supplies two independent lists.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PromiseScope(Vec<PeerIdentity>);
+
+impl PromiseScope {
+    pub fn from_configuration(configuration: &Configuration, list: usize) -> Option<Self> {
+        let voters = configuration.voter_sets.get(list)?;
+        if voters.is_empty() {
+            return None;
+        }
+        voters
+            .iter()
+            .map(|id| configuration.peers.get(id).map(|peer| peer.identity))
+            .collect::<Option<Vec<_>>>()
+            .map(Self)
+    }
+}
+
+/// Local input from the authenticated promise issuer. The issuer binds these
+/// fields into its reply. The host measures the deadline from `sent`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PromiseRequest {
+    pub target: LossSubject,
+    pub scope: PromiseScope,
+    pub challenge: Uuid,
+    pub sent: RenewalInstant,
+    pub duration_nanos: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Reservation {
+    request: PromiseRequest,
+    started_at: u64,
+    hold_nanos: u64,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Journal {
+    reservations: Vec<Reservation>,
+    watermark: Option<RenewalInstant>,
+    /// Once uncertain, even catching up to the old watermark earns no time.
+    uncertain: bool,
+    clock_generation: Option<(Uuid, u64)>,
+}
+
+impl Journal {
+    fn read(tx: &Connection) -> StorageResult<Self> {
+        Ok(raft_state(tx, KEY)?.unwrap_or_default())
+    }
+
+    fn observe(&mut self, db: &Database, gate: &dyn ConsensusGate) -> Option<RenewalInstant> {
+        let (now, (session, generation)) = db.renewal_clock().promise_sample(gate);
+        self.uncertain |= self.clock_generation.is_some_and(|(previous, known)| {
+            if previous == session {
+                known != generation
+            } else {
+                generation != 0
+            }
+        });
+        self.clock_generation = Some((session, generation));
+        let Some(now) = now.filter(|now| !now.origin.is_nil()) else {
+            self.uncertain = true;
+            return None;
+        };
+        let changed = self.watermark.is_some_and(|last| last.origin != now.origin);
+        if !changed
+            && self
+                .watermark
+                .is_some_and(|last| last.elapsed_nanos > now.elapsed_nanos)
+        {
+            self.uncertain = true;
+            return None;
+        }
+        if changed || self.uncertain {
+            for reservation in &mut self.reservations {
+                reservation.started_at = now.elapsed_nanos;
+            }
+        }
+        self.uncertain = false;
+        self.watermark = Some(now);
+        self.reservations
+            .retain(|hold| now.elapsed_nanos.saturating_sub(hold.started_at) < hold.hold_nanos);
+        Some(now)
+    }
+
+    fn reserve(
+        &mut self,
+        tx: &Connection,
+        local: PeerIdentity,
+        gate: &dyn ConsensusGate,
+        request: PromiseRequest,
+        now: RenewalInstant,
+    ) -> StorageResult<Option<PromiseRequest>> {
+        if request.target.node_id.is_nil()
+            || request.target.incarnation == 0
+            || request.challenge.is_nil()
+            || request.sent.origin.is_nil()
+            || !request.scope.0.contains(&local)
+            || super::loss_history::pins_target(tx, request.target.node_id)?
+        {
+            return Ok(None);
+        }
+        let Some(membership) = raft_state::<Membership>(tx, MEMBERSHIP)? else {
+            return Ok(None);
+        };
+        let configuration =
+            control::trust_configuration(local, &membership, &control::control_state(tx)?);
+        if !(0..configuration.voter_sets.len()).any(|list| {
+            PromiseScope::from_configuration(&configuration, list).as_ref() == Some(&request.scope)
+        }) {
+            return Ok(None);
+        }
+        let Some(vote) = raft_state::<Vote>(tx, VOTE)? else {
+            return Ok(None);
+        };
+        let rows = Rows::new(
+            tx,
+            #[cfg(test)]
+            None,
+        );
+        let Some(hold_nanos) = gate
+            .authorize_promise(&request, vote.leader_id().term, &GateState::new(tx), &rows)
+            .map_err(|_| StoreError::Unavailable)?
+            .and_then(|timing| timing.hold_ns(request.duration_nanos))
+        else {
+            return Ok(None);
+        };
+        if let Some(known) = self.reservations.iter().find(|hold| {
+            hold.request.target == request.target && hold.request.challenge == request.challenge
+        }) {
+            return Ok((known.request == request).then_some(request));
+        }
+        self.reservations.push(Reservation {
+            request: request.clone(),
+            started_at: now.elapsed_nanos,
+            hold_nanos,
+        });
+        Ok(Some(request))
+    }
+}
+
+/// Only consulted for a newly written loss, including the leader's own copy.
+pub(super) fn holds_target(tx: &Connection, target: Uuid) -> StorageResult<bool> {
+    Ok(Journal::read(tx)?
+        .reservations
+        .iter()
+        .any(|hold| hold.request.target.node_id == target))
+}
+
+pub(super) fn scope_drained(tx: &Connection, scope: &PromiseScope) -> StorageResult<bool> {
+    Ok(!Journal::read(tx)?
+        .reservations
+        .iter()
+        .any(|hold| &hold.request.scope == scope))
+}
+
+/// Run under the authority guard, before rollback-only Raft admission.
+/// Expiry and re-anchoring take effect only after their own FULL commit.
+pub(super) fn refresh(
+    connection: &mut Connection,
+    db: &Database,
+    gate: &dyn ConsensusGate,
+) -> StorageResult<()> {
+    let tx = connection.transaction().map_err(sql_error)?;
+    let mut journal = Journal::read(&tx)?;
+    if journal.reservations.is_empty() {
+        return Ok(());
+    }
+    let previous = journal.watermark;
+    let uncertain = journal.uncertain;
+    let count = journal.reservations.len();
+    let generation = journal.clock_generation;
+    journal.observe(db, gate);
+    if previous != journal.watermark
+        || uncertain != journal.uncertain
+        || count != journal.reservations.len()
+        || generation != journal.clock_generation
+    {
+        save_raft_state(&tx, KEY, &journal)?;
+        tx.commit().map_err(sql_error)?;
+    }
+    Ok(())
+}
+
+impl SqliteStore {
+    /// Reserve before the local issuer can reply. Only an opted-in durable
+    /// gate may authorize a promise. Success returns the exact reply inputs.
+    pub async fn reserve_promise(
+        &self,
+        request: PromiseRequest,
+    ) -> StorageResult<Option<PromiseRequest>> {
+        let lane = self.replication.as_ref().ok_or(StoreError::Unavailable)?;
+        let (local, gate) = self.database.gate().ok_or(StoreError::Unavailable)?;
+        let (local, gate) = (*local, gate.clone());
+        let guard = lane.authority.clone().lock_owned().await;
+        let database = self.database.clone();
+        let result = self
+            .database
+            .run(move |handle| {
+                let _guard = guard;
+                let tx = handle.connection.transaction().map_err(sql_error)?;
+                let mut journal = Journal::read(&tx)?;
+                let result = match journal.observe(&database, gate.as_ref()) {
+                    Some(now) => journal.reserve(&tx, local, gate.as_ref(), request, now)?,
+                    None => None,
+                };
+                save_raft_state(&tx, KEY, &journal)?;
+                tx.commit().map_err(sql_error)?;
+                Ok(result)
+            })
+            .await?;
+        #[cfg(test)]
+        if result.is_some() {
+            super::tests::pause(&lane.pause_promise_reply).await;
+        }
+        Ok(result)
+    }
+
+    /// Advance the durable promise clock before attempting a transactional
+    /// drain check. Issuance can race this call, so check again in the
+    /// transaction that consumes the drained scope.
+    pub async fn refresh_promise_reservations(&self) -> StorageResult<()> {
+        let lane = self.replication.as_ref().ok_or(StoreError::Unavailable)?;
+        let (_, gate) = self.database.gate().ok_or(StoreError::Unavailable)?;
+        let gate = gate.clone();
+        let guard = lane.authority.clone().lock_owned().await;
+        let database = self.database.clone();
+        self.database
+            .run(move |handle| {
+                let _guard = guard;
+                refresh(&mut handle.connection, &database, gate.as_ref())
+            })
+            .await
+    }
+}

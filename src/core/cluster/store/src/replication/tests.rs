@@ -2,6 +2,7 @@ use super::*;
 mod grant_recovery;
 mod liveness;
 mod loss_inventory;
+mod promises;
 mod tls_processes;
 use crate::{
     tests::{bootstrap, edit, leader_test_command, read_installation, sign_in_command},
@@ -303,6 +304,8 @@ struct TestGate {
     last_loss_cutoff: StateLock<Option<RenewalCutoff>>,
     loss_clock_after_preflight: StateLock<Option<RenewalInstant>>,
     renewal_instant: StateLock<Option<RenewalInstant>>,
+    promise_timing: StateLock<Option<LossTiming>>,
+    promise_contact_term: StateLock<Option<u64>>,
     next_renewal_elapsed: StateLock<Option<u64>>,
     renewal_clock_step: std::sync::atomic::AtomicU64,
     refuse_renewal_signing: AtomicBool,
@@ -424,6 +427,22 @@ impl ConsensusGate for TestGate {
             .unwrap()
             .iter()
             .find_map(|(known, limits)| (known == admission).then_some(*limits))
+    }
+
+    fn authorize_promise(
+        &self,
+        _: &PromiseRequest,
+        term: u64,
+        _: &GateState<'_>,
+        _: &dyn canaveral_domain::persistence::Reader,
+    ) -> io::Result<Option<LossTiming>> {
+        Ok(
+            if *self.promise_contact_term.lock().unwrap() == Some(term) {
+                None
+            } else {
+                *self.promise_timing.lock().unwrap()
+            },
+        )
     }
 
     fn authorize_timed_loss(
