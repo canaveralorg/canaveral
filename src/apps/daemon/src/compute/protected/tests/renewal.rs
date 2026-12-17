@@ -338,6 +338,11 @@ async fn restarted_transport_can_activate_newer_trust_without_disabling_renewal(
             transport.record_request(None).await,
             Some(Err(Outcome::WrongRenewalPolicy))
         );
+        // The first refusal leaves the final roster required on retry.
+        assert_eq!(
+            transport.activate_roster(&incomplete).await,
+            Some(Err(Outcome::WrongRenewalPolicy))
+        );
         assert_eq!(transport.activate_roster(&handoff).await, Some(Ok(())));
         let heartbeat = transport.record_request(None).await.unwrap().unwrap();
         assert_eq!(heartbeat.policy, policy);
