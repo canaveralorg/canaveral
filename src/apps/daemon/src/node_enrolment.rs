@@ -28,6 +28,7 @@ mod member;
 pub(crate) mod mesh;
 mod output;
 pub(crate) mod placement;
+mod promise;
 mod renewal;
 #[cfg(any(target_os = "linux", test))]
 pub(crate) mod supervisor;
@@ -229,6 +230,9 @@ enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         attempt: Option<renewal::Attempt>,
     },
+    PromiseV1 {
+        request: promise::Request,
+    },
     MeshV1 {
         request: mesh::Request,
     },
@@ -253,6 +257,7 @@ impl Request {
             Self::Report { .. }
             | Self::Checkpoint { .. }
             | Self::Heartbeat { .. }
+            | Self::PromiseV1 { .. }
             | Self::MeshV1 { .. }
             | Self::MeshV2 { .. }
             | Self::IngressV1 { .. }
@@ -310,6 +315,9 @@ enum Reply {
         not_submitted: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         leader: Option<renewal::LeaderContact>,
+    },
+    PromiseV1 {
+        evidence: canaveral_supervisor::promise::Signed,
     },
     MeshV1 {
         plan: mesh::Plan,

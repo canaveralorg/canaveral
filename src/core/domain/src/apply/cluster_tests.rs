@@ -5213,6 +5213,36 @@ fn loss_fixture_command(
     })
 }
 
+#[test]
+fn committed_epoch_fences_host_loss() {
+    let (mut tx, renewal) =
+        loss_application_fixture(false, true, LossTimingProvenance::MeasuredNative);
+    let loss = loss_fixture_command(&tx, renewal, 2, true);
+    assert!(crate::persistence::protected_host_loss_target(&tx, &loss).unwrap());
+    tx.put(RecordKey::InstallationEpoch, Record::InstallationEpoch(2))
+        .unwrap();
+    assert!(!crate::persistence::protected_host_loss_target(&tx, &loss).unwrap());
+}
+
+#[test]
+fn committed_epoch_fences_host_silence() {
+    let (mut tx, _) = fixture();
+    let renewal = admitted_protected_execution(&mut tx);
+    let execution = renewal.execution.execution_generation;
+    let expected = crate::protected_host_liveness(&tx, HOST).unwrap();
+    assert_eq!(
+        report_protected_silence(&mut tx.clone(), execution, expected),
+        Applied::Empty
+    );
+    tx.put(RecordKey::InstallationEpoch, Record::InstallationEpoch(2))
+        .unwrap();
+    assert_eq!(
+        report_protected_silence(&mut tx, execution, expected),
+        Applied::Rejected(ErrorCode::OperationConflict)
+    );
+    assert_eq!(crate::protected_host_liveness(&tx, HOST).unwrap(), expected);
+}
+
 fn apply_loss_fixture(
     tx: &mut MemoryTransaction,
     renewal: LeaseRenewal,

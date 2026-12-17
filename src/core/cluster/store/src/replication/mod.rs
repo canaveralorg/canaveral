@@ -1461,6 +1461,7 @@ impl Replication {
                             acknowledged.map_err(|_| unavailable())?;
                         }
                         *lane.last_contact.lock().unwrap() = lane.clock().now();
+                        lane.record_contact(from, None);
                     }
                     let applied = diagnostics::applied_position(&node);
                     Ok(Response::Append(result.map_err(Into::into), applied))
@@ -1652,6 +1653,7 @@ impl Replication {
                 let image = transfer
                     .finish(
                         self.marker,
+                        from,
                         self.database.snapshot_limits(),
                         self.clock().now(),
                     )

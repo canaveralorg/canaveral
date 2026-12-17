@@ -3,6 +3,7 @@
 mod clock;
 mod driver;
 mod inventory;
+pub mod promise;
 mod record;
 pub mod renewal;
 mod state;
