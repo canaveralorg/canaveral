@@ -1623,6 +1623,7 @@ coverage:
           - canaveral_store::replication::tests::append_match_is_scoped_to_the_probe_or_exact_retry
           - canaveral_store::replication::tests::inherited_loss_commits_without_a_fresh_timer_under_its_successor
           - canaveral_store::replication::tests::loss_commit_frontier_survives_sigkill_before_local_apply
+          - canaveral_store::replication::tests::inherited_loss_reaches_a_follower_that_missed_its_predecessors_commit
   - capabilities:
       - trait:ConsensusGate.lookup_loss_outcome
       - loss-history-op:lookup_loss_outcome
@@ -11129,6 +11130,16 @@ coverage:
           - canaverald-bin::node_enrolment::control::renewal_tests::signing_requires_clock_progress_after_quorum
           - canaverald-bin::node_enrolment::renewal::signing_clock_tolerates_equal_samples_until_it_advances
   - capabilities:
+      - renewal-error:MajorityContactStale
+      - feature:lease-control-signing-freshness-and-observed-loss
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::replication::tests::grant_recovery::signing_refuses_an_aged_round_or_observed_voter_loss
+          - canaveral_store::replication::tests::grant_recovery::signing_samples_clock_and_losses_before_read_index
+          - canaveral_store::replication::tests::grant_recovery::signing_with_one_stopped_voter_survives_repeated_reply_cuts
+          - canaveral_store::replication::tests::tls_processes::stopped_tls_voter_does_not_block_durable_renewal
+  - capabilities:
       - feature:lease-control-boot-origin-clock
     checks:
       - job: core/host-supervisor
@@ -12152,7 +12163,16 @@ coverage:
           - durable::serve_explicitly_enables_ordinary_renewal_on_the_committed_sole_voter
           - durable::serve_refuses_ordinary_renewal_without_the_control_store_and_listener
           - canaverald-bin::node_enrolment::renewal::ordinary_renewal_refuses_unsupported_rosters_and_latches_membership_changes
-          - canaverald-bin::node_enrolment::control::renewal_tests::production_renewal_refuses_heartbeats_after_a_committed_membership_intent
+          - canaverald-bin::node_enrolment::control::renewal_tests::production_renewal_refuses_membership_after_grant
+  - capabilities:
+      - config-limit:renewal_freshness_seconds
+      - renewal-op:renewal_roster_pin
+      - feature:lease-control-fixed-roster-pin-readiness
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::config::compose::tests::resolve_reports_every_inconsistent_setting
+          - durable::three_daemons_grow_and_fence_lost_quorum
   - capabilities:
       - feature:host-executor-terminal-report-retires-exact-admission
     checks:

@@ -18,7 +18,15 @@ use canaverald::{
     control_features::OrdinaryRenewal, initialise_durable, serve_ports, ApiPorts, Bootstrap,
     BoundListener, CapabilityPorts, Diagnostics, Limits, ListenConfig,
 };
-use std::{env, fs::File, io::Read, net::SocketAddr, path::PathBuf, sync::Arc, time::Instant};
+use std::{
+    env,
+    fs::File,
+    io::Read,
+    net::SocketAddr,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 /// Every serve setting after flags, file and platform defaults are merged.
 pub(super) struct ResolvedServe {
@@ -29,6 +37,7 @@ pub(super) struct ResolvedServe {
     acme_wrapping_key_file: PathBuf,
     control: bool,
     ordinary_renewal: OrdinaryRenewal,
+    renewal_freshness: Duration,
     loss_timing_profile: Option<PathBuf>,
     api_advertise: Option<SocketAddr>,
     host: bool,
@@ -66,6 +75,20 @@ impl ResolvedServe {
         let control = flags.control.or(file.control).unwrap_or(true);
         let ordinary_renewal =
             ordinary_renewal(flags.ordinary_renewal.or(file.ordinary_renewal), control)?;
+        let renewal_freshness = flags
+            .renewal_freshness_seconds
+            .or(file.renewal_freshness_seconds)
+            .map_or(
+                canaveral_store::replication::DEFAULT_RENEWAL_FRESHNESS,
+                Duration::from_secs,
+            );
+        if renewal_freshness.is_zero()
+            || renewal_freshness >= Duration::from_nanos(canaveral_domain::LEASE_DURATION_NS)
+        {
+            return Err(local(
+                "renewal_freshness_seconds must be positive and below the lease duration",
+            ));
+        }
         if control {
             canaverald::control_proof::check_signing_encoding()
                 .map_err(|_| local("control checkpoint encoding does not match the store"))?;
@@ -174,6 +197,7 @@ impl ResolvedServe {
             acme_wrapping_key_file,
             control,
             ordinary_renewal,
+            renewal_freshness,
             loss_timing_profile: flags.loss_timing_profile.or(file.loss_timing_profile),
             api_advertise,
             host,
@@ -325,6 +349,7 @@ pub(super) async fn compose(
         acme_wrapping_key_file,
         control,
         ordinary_renewal,
+        renewal_freshness,
         loss_timing_profile,
         api_advertise,
         host,
@@ -348,10 +373,11 @@ pub(super) async fn compose(
         node_enrolment::MemberState::read(&state)?
     };
     let learner = if let Some(member) = member {
-        if ordinary_renewal.enabled() {
-            return Err(local("ordinary_renewal_requires_single_voter"));
-        }
-        if replication_bind.is_none() && !node_enrolment::BootstrapReplica::has_provision(&state)? {
+        let provisioned = node_enrolment::BootstrapReplica::has_provision(&state)?;
+        if replication_bind.is_none() && !provisioned {
+            if ordinary_renewal.enabled() {
+                return Err(local("ordinary_renewal_requires_replicated_store"));
+            }
             let monitor = Monitor::start(&state, &runtime)?;
             return Ok(Composition::Member(Box::new(Member {
                 _state_lock: state_lock,
@@ -363,6 +389,9 @@ pub(super) async fn compose(
                 monitor,
                 signals,
             })));
+        }
+        if ordinary_renewal.enabled() && !provisioned {
+            return Err(local("ordinary_renewal_requires_stable_voter"));
         }
         Some(member)
     } else {
@@ -423,7 +452,7 @@ pub(super) async fn compose(
     }
     let (store, replication) = match &mut replica {
         Some(replica) => {
-            replica.set_ordinary_renewal(ordinary_renewal);
+            replica.set_ordinary_renewal(ordinary_renewal, renewal_freshness);
             let enrolment_endpoints =
                 replica.record_enrolment(&state, enrolment.bound_address(), enrolment_advertise)?;
             let (store, transport) = replica
@@ -850,6 +879,7 @@ mod tests {
             PathBuf::from("/nonexistent/state/hostname-wrapping-key")
         );
         assert!(!resolved.ordinary_renewal.enabled());
+        assert_eq!(resolved.renewal_freshness, Duration::from_secs(5));
         assert!(resolved.enrolment.is_ok());
     }
 
@@ -870,6 +900,20 @@ mod tests {
                     ..Settings::default()
                 },
                 "ordinary_renewal_requires_control",
+            ),
+            (
+                Settings {
+                    renewal_freshness_seconds: Some(0),
+                    ..Settings::default()
+                },
+                "renewal_freshness_seconds must be positive and below the lease duration",
+            ),
+            (
+                Settings {
+                    renewal_freshness_seconds: Some(90),
+                    ..Settings::default()
+                },
+                "renewal_freshness_seconds must be positive and below the lease duration",
             ),
             (
                 Settings {

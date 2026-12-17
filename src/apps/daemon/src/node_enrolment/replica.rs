@@ -55,6 +55,7 @@ impl From<StoreMarker> for ReplicaMarker {
 /// before serving, so a missing database is never interpreted as a fresh node.
 pub(crate) struct BootstrapReplica {
     ordinary_renewal: canaverald::control_features::OrdinaryRenewal,
+    renewal_freshness: Duration,
     provision: Provision,
     authority: Authority,
     listener: Option<TcpListener>,
@@ -481,6 +482,7 @@ impl BootstrapReplica {
         }
         Ok(Self {
             ordinary_renewal: Default::default(),
+            renewal_freshness: canaveral_store::replication::DEFAULT_RENEWAL_FRESHNESS,
             provision,
             authority,
             listener: Some(listener),
@@ -621,6 +623,7 @@ impl BootstrapReplica {
         };
         Ok(Some(Self {
             ordinary_renewal: Default::default(),
+            renewal_freshness: canaveral_store::replication::DEFAULT_RENEWAL_FRESHNESS,
             provision,
             authority,
             listener: None,
@@ -630,8 +633,10 @@ impl BootstrapReplica {
     pub(crate) fn set_ordinary_renewal(
         &mut self,
         feature: canaverald::control_features::OrdinaryRenewal,
+        freshness: Duration,
     ) {
         self.ordinary_renewal = feature;
+        self.renewal_freshness = freshness;
     }
 
     pub(crate) async fn open(
@@ -736,6 +741,7 @@ impl BootstrapReplica {
                 options.advertised_addresses.push(self.provision.bind);
             }
             options.snapshot_limits = snapshot_limits;
+            options.renewal_freshness = self.renewal_freshness;
             options.seed_peers.clone_from(&seeds);
             options.bootstrap_ca = Some(self.authority.certificate.clone());
             options.bootstrap_api_address = api_address;
@@ -1036,6 +1042,7 @@ mod tests {
         assert!(TcpListener::bind(bound).await.is_err());
         let mut replica = BootstrapReplica {
             ordinary_renewal: Default::default(),
+            renewal_freshness: canaveral_store::replication::DEFAULT_RENEWAL_FRESHNESS,
             provision: Provision {
                 marker: StoreMarker {
                     installation_id,
@@ -1125,6 +1132,7 @@ mod tests {
             drop(transport);
             replica = BootstrapReplica {
                 ordinary_renewal: Default::default(),
+                renewal_freshness: canaveral_store::replication::DEFAULT_RENEWAL_FRESHNESS,
                 provision: load(&path.join(BOOTSTRAP_FILE)).unwrap().unwrap(),
                 authority: load(&path.join(CA_FILE)).unwrap().unwrap(),
                 listener: None,

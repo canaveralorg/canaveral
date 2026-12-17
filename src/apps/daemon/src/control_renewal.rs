@@ -222,36 +222,13 @@ pub fn roster_from_verified_checkpoint(checkpoint: &Checkpoint) -> Option<Roster
 /// The supervisor checks this against its durable first-placement pin.
 pub struct HostRenewalTrust {
     roster: Roster,
-    #[cfg(feature = "testing")]
-    vm_lab: bool,
 }
 
 impl HostRenewalTrust {
     pub fn from_verified_checkpoint(checkpoint: &Checkpoint) -> Option<Self> {
         Some(Self {
             roster: roster_from_verified_checkpoint(checkpoint)?,
-            #[cfg(feature = "testing")]
-            vm_lab: false,
         })
-    }
-
-    /// Only for the four-store VM fixture with a verified fixed checkpoint.
-    #[cfg(feature = "testing")]
-    pub fn for_vm_lab(checkpoint: &Checkpoint) -> Option<Self> {
-        let mut trust = Self::from_verified_checkpoint(checkpoint)?;
-        if trust.roster.keys.len() != 4 {
-            return None;
-        }
-        trust.vm_lab = true;
-        Some(trust)
-    }
-
-    pub(crate) fn permits_vm_placement(&self) -> bool {
-        #[cfg(feature = "testing")]
-        if self.vm_lab {
-            return self.roster.keys.len() == 4;
-        }
-        self.roster.keys.len() == 1
     }
 
     pub fn configuration(&self) -> ConfigurationInput<'_> {

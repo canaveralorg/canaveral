@@ -16,6 +16,33 @@ use std::{
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(30);
 
+async fn sign_after_fixture_quorum<T>(
+    store: &SqliteStore,
+    authority: LeaderCommandAuthority,
+    mut attempt: impl AsyncFnMut() -> Result<T, RenewalError>,
+) -> T {
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        loop {
+            match attempt().await {
+                Ok(signed) => return signed,
+                Err(RenewalError::MajorityContactStale) => {}
+                Err(error) => panic!("fixture renewal signing failed: {error:?}"),
+            }
+            let mut tick = tokio::time::interval(Duration::from_millis(20));
+            loop {
+                tick.tick().await;
+                if let Ok(barrier) = store.leader_barrier().await {
+                    assert_eq!(barrier.leader, authority.leader);
+                    assert_eq!(barrier.through.term, authority.term);
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .expect("fixture did not sign with a fresh majority before its deadline")
+}
+
 struct Group {
     seed: u64,
     network: MemoryNetwork,
@@ -5003,6 +5030,7 @@ fn replication_has_no_clock_lease_authority() {
         include_str!("membership.rs").to_owned(),
         include_str!("control.rs").to_owned(),
         include_str!("diagnostics.rs").replace("let metrics = node.metrics();", ""),
+        include_str!("renewal.rs").replace("let mut metrics = node.metrics();", ""),
         include_str!("../lib.rs").to_owned(),
         raft.replace("let metrics = raft.metrics();", "")
             .replace("let mut changes = raft.metrics();", ""),
@@ -8085,14 +8113,21 @@ async fn renewal_signing_uses_durable_same_term_prefix_and_receiver_clock() {
         Err::<(), _>(RenewalError::SigningLaneTimeout)
     );
     let evidence = {
-        let signing = source.sign_renewal(&receipt, move |proof, applied| {
-            assert_eq!(applied, &command);
-            proof
-        });
-        tokio::pin!(signing);
-        assert!(futures_util::poll!(&mut signing).is_pending());
-        drop(writer);
-        signing.await.unwrap()
+        let mut writer = Some(writer);
+        sign_after_fixture_quorum(source, authority, async || {
+            let command = command.clone();
+            let signing = source.sign_renewal(&receipt, move |proof, applied| {
+                assert_eq!(applied, &command);
+                proof
+            });
+            tokio::pin!(signing);
+            if let Some(writer) = writer.take() {
+                assert!(futures_util::poll!(&mut signing).is_pending());
+                drop(writer);
+            }
+            signing.await
+        })
+        .await
     };
     group.gates[0]
         .renewal_clock_step
@@ -8288,7 +8323,10 @@ async fn renewal_roster_refusal_survives_suffix_overwrite_and_reopen() {
     group.gates[0]
         .renewal_clock_step
         .store(1, Ordering::Release);
-    source.sign_renewal(&receipt, |_, _| ()).await.unwrap();
+    sign_after_fixture_quorum(source, authority, async || {
+        source.sign_renewal(&receipt, |_, _| ()).await
+    })
+    .await;
 
     let mut flushed = source.database.flushed_appends();
     for index in 1..3 {
@@ -10658,6 +10696,7 @@ async fn leave_loss_for_successor(
     tokio::time::timeout(TEST_TIMEOUT, pause.entered.notified())
         .await
         .unwrap();
+    eprintln!("LOSS_STEP successor appended the loss entry");
     let position = group
         .node(1)
         .oldest_historical_loss_pin()
@@ -10677,9 +10716,15 @@ async fn leave_loss_for_successor(
         None
     );
     assert_uncommitted_pin(group, exact).await;
+    eprintln!(
+        "LOSS_STEP successor holds slot {}; stopping node 0",
+        exact.position.index
+    );
     group.stop(0).await;
     pause.resume.notify_one();
+    eprintln!("LOSS_STEP node 0 stopped; awaiting the original write");
     assert!(original.await.unwrap().is_err());
+    eprintln!("LOSS_STEP original write failed as expected");
     for gate in &group.gates {
         *gate.renewal_instant.lock().unwrap() = None;
     }
@@ -10720,6 +10765,52 @@ async fn inherited_loss_commits_without_a_fresh_timer_under_its_successor() {
     group.converge(1).await;
     assert_eq!(
         group.node(0).lookup_loss_outcome(command).await.unwrap(),
+        Some(outcome)
+    );
+    group.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn inherited_loss_reaches_a_follower_that_missed_its_predecessors_commit() {
+    let seed = review_seed(315);
+    eprintln!("seed {seed}: the origin stops before a follower learns the intent committed");
+    let (mut group, authority) = make_loss_group(seed, tempfile::tempdir().unwrap()).await;
+    // The intent takes the next slot. Node 2 stores it but never hears that
+    // it committed, so only node 1 knows the commit once node 0 stops.
+    let intent = group
+        .node(0)
+        .raft
+        .metrics()
+        .borrow_watched()
+        .last_log_index
+        .unwrap()
+        + 1;
+    group.gates[2]
+        .withhold_commit
+        .store(intent, Ordering::Release);
+    let exact = leave_loss_for_successor(&mut group, authority).await;
+    assert_eq!(exact.position.index, intent + 1);
+    let follower = group.node(2).raft.metrics().borrow_watched().clone();
+    assert_eq!(follower.last_log_index, Some(intent));
+    assert!(follower.last_applied.is_none_or(|id| id.index < intent));
+    group.gates[2].withhold_commit.store(0, Ordering::Release);
+    group.gates[1]
+        .postpone_campaign
+        .store(false, Ordering::Release);
+    assert_eq!(group.leader(0).await, 1);
+    // Node 1 can commit nothing without node 2, which must first apply
+    // the intent before it may store the inherited confirmation.
+    group.applied(1, exact.position.index).await;
+    group.applied(2, exact.position.index).await;
+    let command = leader_test_command();
+    let outcome = group
+        .node(1)
+        .lookup_loss_outcome(command.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        group.node(2).lookup_loss_outcome(command).await.unwrap(),
         Some(outcome)
     );
     group.close().await;
@@ -11048,15 +11139,18 @@ async fn fresh_loss_waits_across_renewal_catchup_restart_and_elections() {
     group.gates[0]
         .renewal_clock_step
         .store(1, Ordering::Release);
-    let database = leader.database.clone();
-    leader
-        .sign_renewal(&initial, move |proof, applied| {
-            assert!(database.renewal_clock().sampling_locked());
-            assert_eq!(proof.confirmation, initial_at);
-            assert_eq!(applied, &heartbeat);
-        })
-        .await
-        .unwrap();
+    sign_after_fixture_quorum(leader, first, async || {
+        let database = leader.database.clone();
+        let heartbeat = heartbeat.clone();
+        leader
+            .sign_renewal(&initial, move |proof, applied| {
+                assert!(database.renewal_clock().sampling_locked());
+                assert_eq!(proof.confirmation, initial_at);
+                assert_eq!(applied, &heartbeat);
+            })
+            .await
+    })
+    .await;
     group.gates[0]
         .renewal_clock_step
         .store(0, Ordering::Release);
@@ -11111,13 +11205,16 @@ async fn fresh_loss_waits_across_renewal_catchup_restart_and_elections() {
     group.gates[1]
         .renewal_clock_step
         .store(1, Ordering::Release);
-    leader
-        .sign_renewal(&latest, move |proof, applied| {
-            assert_eq!(proof.confirmation, latest_at);
-            assert_eq!(applied, &heartbeat);
-        })
-        .await
-        .unwrap();
+    sign_after_fixture_quorum(leader, second, async || {
+        let heartbeat = heartbeat.clone();
+        leader
+            .sign_renewal(&latest, move |proof, applied| {
+                assert_eq!(proof.confirmation, latest_at);
+                assert_eq!(applied, &heartbeat);
+            })
+            .await
+    })
+    .await;
     group.gates[1]
         .renewal_clock_step
         .store(0, Ordering::Release);
@@ -11837,6 +11934,7 @@ async fn loss_match_crash_child() {
     let directory = tempfile::tempdir_in(parent).unwrap();
     let (mut group, authority) = make_loss_group(301, directory).await;
     let trial = std::env::var("CANAVERAL_LOSS_MATCH_POINT").unwrap();
+    eprintln!("LOSS_STEP {trial}: group ready");
     if matches!(
         trial.as_str(),
         "before-inherited-apply" | "after-inherited-apply"
@@ -11861,7 +11959,27 @@ async fn loss_match_crash_child() {
         group.gates[1]
             .postpone_campaign
             .store(false, Ordering::Release);
-        return std::future::pending::<()>().await;
+        eprintln!("LOSS_STEP {trial}: fault set, node 1 may campaign");
+        // Until the fault parks node 1's writer, report what Raft is doing
+        // so that a parent timeout shows where the successor stopped.
+        let mut report = tokio::time::interval(Duration::from_secs(5));
+        loop {
+            report.tick().await;
+            for replica in 1..3 {
+                let metrics = group.node(replica).raft.metrics().borrow_watched().clone();
+                eprintln!(
+                    "LOSS_STATE {trial} replica {replica}: {:?} term {} leader {:?} \
+                     log {:?} committed {:?} applied {:?} quorum_acked {:?}",
+                    metrics.state,
+                    metrics.current_term,
+                    metrics.current_leader,
+                    metrics.last_log_index,
+                    metrics.local_committed,
+                    metrics.last_applied,
+                    metrics.last_quorum_acked,
+                );
+            }
+        }
     }
     let leader = group.node(0);
     println!("LOSS_GROUP {}", group.directory.path().display());

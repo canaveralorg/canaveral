@@ -18,7 +18,8 @@ use canaveral_supervisor::{
     Target as LeaseTarget,
 };
 use canaverald::{
-    control_features::OrdinaryRenewal, control_renewal::roster_from_verified_checkpoint,
+    control_features::OrdinaryRenewal, control_proof::CheckpointEvidence,
+    control_renewal::roster_from_verified_checkpoint,
 };
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
@@ -42,7 +43,7 @@ pub(super) enum Refused {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum StartupRefusal {
-    RequiresSingleVoter,
+    RequiresStableVoter,
     RosterUnsettled,
     MembershipChanged,
     ClockUnavailable,
@@ -51,7 +52,7 @@ pub(super) enum StartupRefusal {
 impl StartupRefusal {
     pub(super) fn condition(&self) -> &'static str {
         match self {
-            Self::RequiresSingleVoter => "ordinary_renewal_requires_single_voter",
+            Self::RequiresStableVoter => "ordinary_renewal_requires_stable_voter",
             Self::RosterUnsettled => "ordinary_renewal_roster_unsettled",
             Self::MembershipChanged => "ordinary_renewal_membership_changed",
             Self::ClockUnavailable => "ordinary_renewal_clock_unavailable",
@@ -59,20 +60,12 @@ impl StartupRefusal {
     }
 }
 
-fn single_voter(view: &MembershipView, local: Uuid) -> Result<Revision, StartupRefusal> {
-    stable_voters(view, local, 1)
-}
-
-fn stable_voters(
-    view: &MembershipView,
-    local: Uuid,
-    count: usize,
-) -> Result<Revision, StartupRefusal> {
+fn stable_voters(view: &MembershipView, local: Uuid) -> Result<Revision, StartupRefusal> {
     if view.epoch != LEASE_EPOCH
-        || !matches!(&view.committed.voter_sets[..], [voters] if voters.len() == count && voters.contains(&local))
+        || !matches!(&view.committed.voter_sets[..], [voters] if voters.contains(&local))
         || !view.committed.learners.is_empty()
     {
-        return Err(StartupRefusal::RequiresSingleVoter);
+        return Err(StartupRefusal::RequiresStableVoter);
     }
     if view.pending.is_some() || view.pending_intent.is_some() || view.committed != view.effective {
         return Err(StartupRefusal::RosterUnsettled);
@@ -112,10 +105,10 @@ fn ordinary_renewal_refuses_unsupported_rosters_and_latches_membership_changes()
         pending_intent: None,
         checkpoint_blocker: None,
     };
-    assert_eq!(single_voter(&original, local), Ok(revision));
+    assert_eq!(stable_voters(&original, local), Ok(revision));
     assert_eq!(
-        single_voter(&original, other),
-        Err(StartupRefusal::RequiresSingleVoter)
+        stable_voters(&original, other),
+        Err(StartupRefusal::RequiresStableVoter)
     );
     let mut joint = original.clone();
     joint
@@ -124,20 +117,17 @@ fn ordinary_renewal_refuses_unsupported_rosters_and_latches_membership_changes()
         .push(BTreeSet::from([local, other]));
     joint.effective = joint.committed.clone();
     assert_eq!(
-        single_voter(&joint, local),
-        Err(StartupRefusal::RequiresSingleVoter)
+        stable_voters(&joint, local),
+        Err(StartupRefusal::RequiresStableVoter)
     );
     let mut combined = original.clone();
     combined.committed.voter_sets[0].insert(other);
     combined.effective = combined.committed.clone();
-    assert_eq!(
-        single_voter(&combined, local),
-        Err(StartupRefusal::RequiresSingleVoter)
-    );
+    assert_eq!(stable_voters(&combined, local), Ok(revision));
     let mut unsettled = original.clone();
     unsettled.effective = combined.effective;
     assert_eq!(
-        single_voter(&unsettled, local),
+        stable_voters(&unsettled, local),
         Err(StartupRefusal::RosterUnsettled)
     );
     let mut learner = original.clone();
@@ -155,8 +145,8 @@ fn ordinary_renewal_refuses_unsupported_rosters_and_latches_membership_changes()
     );
     learner.effective = learner.committed.clone();
     assert_eq!(
-        single_voter(&learner, local),
-        Err(StartupRefusal::RequiresSingleVoter)
+        stable_voters(&learner, local),
+        Err(StartupRefusal::RequiresStableVoter)
     );
 
     let fixed = FixedRoster::new(roster);
@@ -192,8 +182,7 @@ fn ordinary_renewal_refuses_unsupported_rosters_and_latches_membership_changes()
 
 struct FixedRoster {
     configuration: Configuration,
-    #[cfg(test)]
-    vm_lab_pin: Option<[u8; 32]>,
+    digest: Option<[u8; 32]>,
     changed: std::sync::atomic::AtomicBool,
 }
 
@@ -201,8 +190,7 @@ impl FixedRoster {
     fn new(configuration: Configuration) -> Self {
         Self {
             configuration,
-            #[cfg(test)]
-            vm_lab_pin: None,
+            digest: None,
             changed: Default::default(),
         }
     }
@@ -227,10 +215,7 @@ impl FixedRoster {
     }
 
     fn check(&self, view: &MembershipView, local: Uuid) -> Result<(), Refused> {
-        let count = 1;
-        #[cfg(test)]
-        let count = if self.vm_lab_pin.is_some() { 4 } else { count };
-        if stable_voters(view, local, count).is_err() || view.committed != self.configuration {
+        if stable_voters(view, local).is_err() || view.committed != self.configuration {
             return Err(self.mark_changed());
         }
         self.unchanged()
@@ -294,25 +279,16 @@ impl Lane {
         }
     }
 
-    pub(super) async fn for_single_voter(store: &SqliteStore) -> Result<Self, StartupRefusal> {
+    pub(super) async fn for_fixed_roster(store: &SqliteStore) -> Result<Self, StartupRefusal> {
         let view = store
             .view()
             .await
             .map_err(|_| StartupRefusal::RosterUnsettled)?;
-        let revision = single_voter(&view, store.identity().node_id)?;
-        Self::pin(store, FixedRoster::new(view.committed), revision).await
-    }
-
-    #[cfg(test)]
-    pub(super) async fn for_vm_lab(store: &SqliteStore) -> Result<Self, StartupRefusal> {
-        let view = store
-            .view()
+        let revision = stable_voters(&view, store.identity().node_id)?;
+        let checkpoint = CheckpointEvidence::committed_trust_evidence(store, revision.into())
             .await
-            .map_err(|_| StartupRefusal::RosterUnsettled)?;
-        let revision = stable_voters(&view, store.identity().node_id, 4)?;
-        let checkpoint = canaverald::control_proof::current(store)
-            .await
-            .map_err(|_| StartupRefusal::RosterUnsettled)?;
+            .map_err(|_| StartupRefusal::RosterUnsettled)?
+            .ok_or(StartupRefusal::RosterUnsettled)?;
         let roster =
             roster_from_verified_checkpoint(&checkpoint).ok_or(StartupRefusal::RosterUnsettled)?;
         if checkpoint.voter_sets != view.committed.voter_sets
@@ -323,7 +299,7 @@ impl Lane {
             return Err(StartupRefusal::RosterUnsettled);
         }
         let mut fixed = FixedRoster::new(view.committed);
-        fixed.vm_lab_pin = Some(roster.configuration_digest(LeaseDuration(LEASE_DURATION_NS)));
+        fixed.digest = Some(roster.configuration_digest(LeaseDuration(LEASE_DURATION_NS)));
         Self::pin(store, fixed, revision).await
     }
 
@@ -347,16 +323,13 @@ impl Lane {
         Ok(lane)
     }
 
-    /// Multi-voter placement is confined to the pinned VM test. In
-    /// particular, an unpinned integration listener cannot opt into it.
-    pub(super) fn permits_placement(&self, roster: &Roster, _binding: LeaseBinding) -> bool {
-        #[cfg(test)]
+    /// Match the checkpoint used for admission to the pinned voter keys.
+    pub(super) fn permits_placement(&self, roster: &Roster, binding: LeaseBinding) -> bool {
         if let Some(fixed) = &self.fixed_roster {
-            if let Some(pin) = fixed.vm_lab_pin {
-                return _binding == LeaseBinding::Vm
-                    && fixed.unchanged().is_ok()
-                    && roster.configuration_digest(LeaseDuration(LEASE_DURATION_NS)) == pin;
-            }
+            return fixed.unchanged().is_ok()
+                && (roster.keys.len() == 1 || binding == LeaseBinding::Vm)
+                && fixed.digest
+                    == Some(roster.configuration_digest(LeaseDuration(LEASE_DURATION_NS)));
         }
         roster.keys.len() == 1
     }

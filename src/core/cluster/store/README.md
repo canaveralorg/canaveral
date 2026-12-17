@@ -1270,6 +1270,11 @@ and its local attribution, obtains a fresh ReadIndex, and rechecks leadership,
 roster, applied boundary and clock before calling the local signer with the
 original command. The sample immediately before signing must advance past
 both the sample before ReadIndex and the durable cutoff in the same origin.
+The elapsed interval from before ReadIndex through signing must stay within
+`ReplicationOptions::renewal_freshness`. Keep the leader and the pinned
+voters with fresh acknowledgements in that term whose loss counters still
+match the pre-round snapshot. Their count must meet the stable roster's
+majority.
 An equal sample refuses signing and preserves the cutoff. Recovery accepts
 nondecreasing samples. An inherited confirmation may apply and be found in
 history. Signing requires a confirmation committed in the current term.
@@ -1296,12 +1301,15 @@ proposals and physical stop validation remain outside this fixture.
 `sign_renewal_with_check` gives the daemon a bounded local check after the
 quorum read and confirmation validation. The store rechecks leadership,
 membership, the committed frontier and clock continuity before calling the
-synchronous signer.
+synchronous signer. Use `renewal_roster_pin` for a read-only local diagnostic
+of the pin revision and any persisted membership refusal.
 
 The lane clock drives these timings and compaction retries. Openraft's
-leader lease, last-quorum-acknowledged time and metrics use Tokio's monotonic
-clock, which stops during suspend on the target platforms. They carry no
-authority. Lease reads are forbidden. Leadership and membership decisions
+leader lease and metrics use Tokio's monotonic clock, which stops during
+suspend on the target platforms. After a successful ReadIndex, the signing
+path uses per-peer acknowledged send times only to distinguish fresh
+responders from earlier traffic. The suspend-counting clock bounds signing
+age. Lease reads are forbidden. Leadership and membership decisions
 use Raft state and reads use ReadIndex. The clock can be paused in tests. Raft startup and transfers never
 acknowledge a log flush or apply before commit because startup log-hole
 recovery can otherwise ask to purge beyond the durable snapshot.

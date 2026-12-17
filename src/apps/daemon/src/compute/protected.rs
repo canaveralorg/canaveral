@@ -263,7 +263,6 @@ impl ProtectedVmHost {
         if !self.accepts_work(work)
             || config.roster.installation != self.installation
             || config.roster.epoch != LEASE_EPOCH
-            || !trust.permits_vm_placement()
         {
             return Err(ProtectedRefusal::AdmissionMismatch);
         }
@@ -441,7 +440,7 @@ impl ProtectedVmHost {
         let _lock = self.lock_start(work)?;
         let (mut launches, instance) = self.stopped(binding, work, true)?;
         let config = trust.configuration();
-        if !self.accepts_work(work) || !trust.permits_vm_placement() {
+        if !self.accepts_work(work) {
             return Err(ProtectedRefusal::AdmissionMismatch);
         }
         if launches.reserved.is_some() || !launches.runs.is_empty() {
