@@ -3,6 +3,7 @@
 set -euo pipefail
 
 lab=/opt/canaveral-lab
+profile=${1:-default}
 packages=(
   build-essential ca-certificates curl xz-utils git jq pkg-config
   iproute2 iputils-ping kmod tcpdump wireguard-tools xxd
@@ -10,6 +11,11 @@ packages=(
 )
 if [[ ${1:-default} == cluster ]]; then
   packages+=(e2fsprogs util-linux nftables conntrack iputils-arping)
+fi
+if [[ $profile == phase1 ]]; then
+  # Phase 1 uses prebuilt binaries. Leave compilers and SDKs off the small disks.
+  packages=(ca-certificates curl jq iproute2 iputils-ping kmod nftables wireguard-tools
+            qemu-system-arm qemu-utils busybox-static cpio e2fsprogs util-linux)
 fi
 sudo -n env DEBIAN_FRONTEND=noninteractive apt-get update
 sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${packages[@]}"
@@ -24,6 +30,13 @@ fi
 
 sudo -n install -d -m 0755 -o "$(id -u)" -g "$(id -g)" "$lab"
 mkdir -p "$lab/bin" "$lab/source" "$lab/target" "$lab/cargo" "$lab/rustup"
+
+if [[ $profile == phase1 ]]; then
+  # Identify the disposable guest for streamed lab commands.
+  sudo -n install -m 0600 /dev/null /etc/canaveral-lab-guest
+  printf '%s\n' 'Canaveral phase 1 runtime tools ready.'
+  exit 0
+fi
 
 node_version=24.11.0
 node_dist="node-v$node_version-linux-arm64"

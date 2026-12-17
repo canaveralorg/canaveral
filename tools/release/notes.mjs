@@ -1,12 +1,14 @@
 /** Release notes from squash-merged commits, the support statement, and the compatibility gate. */
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { cellTerms, evidencePath, sectionTable, trialTerm } from '../ci/check-evidence.mjs';
 import { REPOSITORY, SIGNATURE, SIGNING_ISSUER, SUMS, TARGETS, signingIdentity } from './assets.mjs';
 import { checkRelease } from './package.mjs';
 import { compareVersions, parseVersion } from './version.mjs';
 
 /** What a release supports, the one list the candidate trials and the notes read. */
 export const SUPPORT_FILE = new URL('support.json', import.meta.url);
+const EVIDENCE_FILE = new URL(`../../${evidencePath}`, import.meta.url);
 const SUPPORT_KEYS = ['scope', 'supported', 'trial_once', 'otherwise'];
 /** How the notes name each target. */
 const TARGET_NAMES = { 'linux-x86_64': 'Linux x86-64', 'linux-arm64': 'Linux arm64', 'macos-arm64': 'macOS on Apple silicon' };
@@ -15,8 +17,8 @@ const PREVIEW = 'Clustering, joining machines, Canaveral OS, virtual machines, c
 
 /**
  * Read and check support.json: `supported` targets need a passed trial for
- * every candidate, `trial_once` targets are supported after one passed trial
- * and otherwise listed as built but not trialled.
+ * every candidate. `trial_once` targets need a recorded installer trial
+ * in the evidence matrix to be listed as supported.
  */
 export function readSupport(text = readFileSync(SUPPORT_FILE, 'utf8')) {
   const support = JSON.parse(text);
@@ -81,21 +83,28 @@ export function renderNotes(messages) {
 }
 
 /**
- * The support section: each target and what is supported there. A
- * `trial_once` target counts as supported when `candidate`, the candidate
- * record, holds a passed trial of it.
+ * The support section uses the installer evidence for `trial_once` targets.
+ * A candidate's hosted smoke result alone cannot establish support.
  */
-export function renderSupport({ version, candidate, support }) {
+export function renderSupport({ version, candidate, support, evidence = readFileSync(EVIDENCE_FILE, 'utf8') }) {
   const tag = `v${parseVersion(version).version}`;
+  const matrix = sectionTable(evidence, 'Matrix');
+  const installer = matrix?.rows.find(([family]) => family === '`installer`');
   const lines = Object.keys(TARGETS).filter(target => support.supported.includes(target) || support.trial_once.includes(target)).map(target => {
-    const state = support.supported.includes(target) ? 'supported' : candidate?.trials?.[target]?.ok === true ? 'supported (one trial run)' : 'builds, not trialled';
+    let state = 'supported';
+    if (support.trial_once.includes(target)) {
+      const cell = installer?.[matrix.header.indexOf(target)] ?? '';
+      const recordedTrial = cellTerms(cell).terms.some(({ term }) => term === trialTerm);
+      const smokeFailed = candidate?.trials?.[target]?.ok === false;
+      state = recordedTrial && !smokeFailed ? 'supported (one trial run)' : 'builds, not trialled';
+    }
     return `- ${TARGET_NAMES[target]} (\`${target}\`): ${state}`;
   });
   return [
     '## Support\n',
-    `A ${support.scope} of Canaveral ${version} is supported on these targets:\n`,
+    `These statuses apply to a ${support.scope} of Canaveral ${version}.\n`,
     lines.join('\n') + '\n',
-    `${PREVIEW} are ${support.otherwise}. [Evidence](https://github.com/${REPOSITORY}/blob/${tag}/docs/evidence.md) lists what each has been shown to do.\n`,
+    `${PREVIEW} are ${support.otherwise}. [Evidence](https://github.com/${REPOSITORY}/blob/${tag}/${evidencePath}) lists what each has been shown to do.\n`,
   ].join('\n');
 }
 
@@ -117,8 +126,8 @@ export function renderVerify(version) {
 }
 
 /** The full notes of release `version`: the commit sections, then support and verification. */
-export function renderReleaseNotes({ version, messages, candidate, support = readSupport() }) {
-  return [renderNotes(messages), renderSupport({ version, candidate, support }), renderVerify(version)].join('\n');
+export function renderReleaseNotes({ version, messages, candidate, support = readSupport(), evidence }) {
+  return [renderNotes(messages), renderSupport({ version, candidate, support, evidence }), renderVerify(version)].join('\n');
 }
 
 /** Read the first-parent commit messages after `from` up to and including `to`. */

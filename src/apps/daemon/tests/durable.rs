@@ -6,6 +6,8 @@ use canaveral_domain::{
 };
 use canaveral_store::{OpenOptions, SqliteStore};
 mod common;
+#[path = "durable/voter_ports.rs"]
+mod voter_ports;
 
 use reqwest::{Client, Method};
 use serde_json::{json, Value};
@@ -154,11 +156,18 @@ impl Daemon {
     async fn from_child(mut process: Child) -> Self {
         let mut messages = BufReader::new(process.stderr.take().unwrap()).lines();
         let mut enrolment = None;
+        let mut failure = String::new();
         let address = timeout(TIMEOUT, async {
             while let Some(line) = messages.next_line().await.unwrap() {
                 let Ok(log) = serde_json::from_str::<Value>(&line) else {
                     continue;
                 };
+                // Keep the CLI diagnostic only. stdout can contain setup details.
+                if log["code"] == "local_error" {
+                    if let Some(title) = log["title"].as_str() {
+                        failure = title.chars().take(256).collect();
+                    }
+                }
                 if log["fields"]["message"] == "node enrolment listening" {
                     let address: SocketAddr =
                         log["fields"]["address"].as_str().unwrap().parse().unwrap();
@@ -172,10 +181,11 @@ impl Daemon {
                     return address;
                 }
             }
-            panic!("daemon exited before starting its listener");
+            let exit = process.wait().await.unwrap();
+            panic!("daemon exited before starting its listener ({exit}): {failure}");
         })
         .await
-        .expect("daemon startup timed out");
+        .unwrap_or_else(|_| panic!("daemon startup timed out: {failure}"));
         let logs =
             tokio::spawn(async move { while matches!(messages.next_line().await, Ok(Some(_))) {} });
         let stdout = BufReader::new(process.stdout.take().unwrap()).lines();
@@ -687,6 +697,7 @@ async fn system_install_contract() {
             "lastApplied",
             "mesh",
             "observedAt",
+            "raftLeader",
             "raftRunning",
             "schemaVersion",
             "sizeBytes",
@@ -1760,12 +1771,8 @@ async fn three_daemons_grow_and_fence_lost_quorum() {
     eprintln!("three-daemon scenario seed {seed}");
     let control = WorkingDirectory::new();
     let hosts = [WorkingDirectory::new(), WorkingDirectory::new()];
-    let start = |work: &WorkingDirectory, api: u16, raft: u16, join: u16| {
-        let raft = if raft == 0 {
-            replication_address().port()
-        } else {
-            raft
-        };
+    let start = |phase: &str, work: &WorkingDirectory, api: u16, raft: u16, join: u16| {
+        eprintln!("{phase}: API {api}, Raft {raft}, enrolment {join}");
         Daemon::command(work, api)
             .args([
                 "--replication-bind",
@@ -1776,14 +1783,19 @@ async fn three_daemons_grow_and_fence_lost_quorum() {
             .spawn()
             .unwrap()
     };
-    let mut leader = Daemon::from_child(start(&control, 0, 0, 0)).await;
+    let reserved = voter_ports::reserve();
+    let [api, raft, join] = reserved
+        .each_ref()
+        .map(|socket| socket.local_addr().unwrap().port());
+    drop(reserved);
+    let mut leader = Daemon::from_child(start("bootstrap", &control, api, raft, join)).await;
     let provision: Value = serde_json::from_slice(
         &std::fs::read(control.path().join("state/replica-bootstrap.json")).unwrap(),
     )
     .unwrap();
     let bound: SocketAddr = provision["bind"].as_str().unwrap().parse().unwrap();
     assert!(bound.ip().is_loopback());
-    let raft = bound.port();
+    assert_eq!(bound.port(), raft);
     leader.login(&control).await;
     let offline_host = WorkingDirectory::new();
     let offline_id = join_replication_fixture(&leader, &control, &offline_host).await;
@@ -1912,10 +1924,12 @@ async fn three_daemons_grow_and_fence_lost_quorum() {
                 );
             }
         }
-        // Learner admission must commit its Raft address before it can start.
-        // The API and enrolment listeners can use the ports they actually bind.
-        let reservation = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = reservation.local_addr().unwrap();
+        // Reserve all three endpoints while the leader still owns its ports.
+        // A port-zero bind after its SIGKILL could steal a committed address.
+        let reserved = voter_ports::reserve();
+        let [api, address, join] = reserved
+            .each_ref()
+            .map(|socket| socket.local_addr().unwrap());
         let raft = address.port();
         let change = learner_request(host, address).await;
         let expected = revision(control_set(leader.address).await);
@@ -2005,18 +2019,27 @@ async fn three_daemons_grow_and_fence_lost_quorum() {
             assert_eq!(record["checkpoint"]["position"], admission["position"]);
             leader.kill().await;
         }
-        drop(reservation);
-        let mut daemon = Daemon::from_child(start(host, 0, raft, 0)).await;
-        let join = daemon.enrolment.unwrap().port();
+        drop(reserved);
+        let mut daemon =
+            Daemon::from_child(start("add learner", host, api.port(), raft, join.port())).await;
+        assert_eq!(daemon.address, api);
+        assert_eq!(daemon.enrolment, Some(join));
+        let join = join.port();
         if restart_before_catch_up {
             let learner_api = daemon.address.port();
             assert!(host.local_status().await["lastApplied"].is_null());
             daemon.kill().await;
-            daemon = Daemon::from_child(start(host, learner_api, raft, join)).await;
+            daemon =
+                Daemon::from_child(start("restart learner", host, learner_api, raft, join)).await;
             assert!(host.local_status().await["lastApplied"].is_null());
-            leader =
-                Daemon::from_child(start(&control, leader_api, bound.port(), leader_enrolment))
-                    .await;
+            leader = Daemon::from_child(start(
+                "restart before catch-up",
+                &control,
+                leader_api,
+                bound.port(),
+                leader_enrolment,
+            ))
+            .await;
             timeout(TIMEOUT, async {
                 loop {
                     if host.local_status().await["lastApplied"]
@@ -2203,6 +2226,12 @@ async fn three_daemons_grow_and_fence_lost_quorum() {
     assert_eq!(prepared.status(), 200, "{}", prepared.text().await.unwrap());
     finalize(live.clone(), op, expected.clone(), true).await;
     let before = control_set(leader.address).await;
+    let leader_before = wait_for_raft_leader(&control, |leader| {
+        leader["nodeId"] == voters[0] && leader["term"].is_u64()
+    })
+    .await;
+    let term_before = leader_before["term"].as_u64().unwrap();
+    let revision_before = revision(before.clone());
     assert!(before["awaitingConfirmation"]
         .as_array()
         .unwrap()
@@ -2283,6 +2312,15 @@ async fn three_daemons_grow_and_fence_lost_quorum() {
     }
     let (mut second, second_raft, second_enrolment) = replicas.pop().unwrap();
     let (survivor, _, _) = replicas.pop().unwrap();
+    let (surviving_work, host) = if seed & 2 != 0 {
+        (&hosts[1], &hosts[0])
+    } else {
+        (&hosts[0], &hosts[1])
+    };
+    assert_eq!(
+        wait_for_raft_leader(surviving_work, |leader| *leader == leader_before).await,
+        leader_before
+    );
     leader.kill().await;
     second.kill().await;
     let unavailable = submit(
@@ -2297,8 +2335,12 @@ async fn three_daemons_grow_and_fence_lost_quorum() {
         unavailable.json::<Value>().await.unwrap()["code"],
         "control_quorum_unavailable"
     );
-    let host = &hosts[if seed & 2 != 0 { 0 } else { 1 }];
+    wait_for_raft_leader(surviving_work, |leader| {
+        *leader == json!({"status":"unknown","reason":"quorum_unavailable"})
+    })
+    .await;
     second = Daemon::from_child(start(
+        "restore quorum",
         host,
         second.address.port(),
         second_raft,
@@ -2322,7 +2364,19 @@ async fn three_daemons_grow_and_fence_lost_quorum() {
     })
     .await
     .expect("restarting the second voter did not restore quorum");
+    let elected = wait_for_raft_leader(surviving_work, |leader| {
+        voters[1..].contains(&leader["nodeId"])
+            && leader["term"]
+                .as_u64()
+                .is_some_and(|term| term > term_before)
+    })
+    .await;
+    assert_eq!(
+        revision(control_set(survivor.address).await),
+        revision_before
+    );
     leader = Daemon::from_child(start(
+        "rejoin original leader",
         &control,
         leader.address.port(),
         raft,
@@ -2346,6 +2400,7 @@ async fn three_daemons_grow_and_fence_lost_quorum() {
     })
     .await
     .expect("the original leader could not reopen the committed replica");
+    wait_for_raft_leader(&control, |leader| *leader == elected).await;
     leader.kill().await;
     let active = timeout(TIMEOUT, async {
         loop {
@@ -2537,6 +2592,21 @@ async fn three_daemons_grow_and_fence_lost_quorum() {
         "three-daemon growth and quorum fencing: {:?}",
         started.elapsed()
     );
+}
+
+async fn wait_for_raft_leader(work: &WorkingDirectory, matches: impl Fn(&Value) -> bool) -> Value {
+    timeout(TIMEOUT, async {
+        loop {
+            let status = work.local_status().await;
+            let leader = &status["raftLeader"];
+            if status["raftRunning"] == true && matches(leader) {
+                return leader.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("local status did not report the expected Raft leadership")
 }
 
 // Runs only while the control daemon is stopped.
