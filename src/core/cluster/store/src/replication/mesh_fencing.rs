@@ -24,6 +24,10 @@ pub(crate) enum MeshFenceCommand {
         loss: canaveral_domain::LeasePosition,
     },
     Replace(Box<super::replacement::ReplacementCommand>),
+    ReplaceWithRecentHost {
+        command: Box<super::replacement::ReplacementCommand>,
+        observed_at: canaveral_domain::Timestamp,
+    },
     ReleaseLostVm(Box<super::replacement::ReplacementCommand>),
     ReadBack {
         origin: PeerIdentity,
@@ -67,10 +71,23 @@ pub(crate) fn apply(
             return apply(tx, rows, position, MeshFenceCommand::Revoke(target));
         }
         MeshFenceCommand::Replace(command) => {
-            return super::replacement::apply(tx, rows, position, *command, false);
+            return super::replacement::apply(tx, rows, position, *command, false, None);
+        }
+        MeshFenceCommand::ReplaceWithRecentHost {
+            command,
+            observed_at,
+        } => {
+            return super::replacement::apply(
+                tx,
+                rows,
+                position,
+                *command,
+                false,
+                Some(observed_at),
+            );
         }
         MeshFenceCommand::ReleaseLostVm(command) => {
-            return super::replacement::apply(tx, rows, position, *command, true);
+            return super::replacement::apply(tx, rows, position, *command, true, None);
         }
         MeshFenceCommand::Revoke(target) => {
             if fences
@@ -250,7 +267,10 @@ impl MeshExclusion {
 
 impl Replication {
     pub(super) async fn write_mesh_fence(&self, command: MeshFenceCommand) -> io::Result<Outcome> {
-        if matches!(command, MeshFenceCommand::ReleaseLostVm(_)) {
+        if matches!(
+            command,
+            MeshFenceCommand::ReleaseLostVm(_) | MeshFenceCommand::ReplaceWithRecentHost { .. }
+        ) {
             self.require_vm_dispatch().await?;
         }
         self.require_voter().await?;

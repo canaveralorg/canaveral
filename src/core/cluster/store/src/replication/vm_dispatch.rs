@@ -78,6 +78,7 @@ pub(super) fn dispatch_command(prepared: &Prepared) -> bool {
         Prepared::MeshFence(command) => matches!(
             **command,
             super::mesh_fencing::MeshFenceCommand::ReleaseLostVm(_)
+                | super::mesh_fencing::MeshFenceCommand::ReplaceWithRecentHost { .. }
         ),
         _ => false,
     }
