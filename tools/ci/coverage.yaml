@@ -3962,6 +3962,16 @@ coverage:
           - lease-model::proofs/RecoveryWeakCut/none/pass
           - lease-model::proofs/RecoverySingleFence/none/pass
   - capabilities:
+      - feature:lease-model-proof-recovery-frontier-and-contest
+    checks:
+      - job: core/lease-proofs
+        tests:
+          - lease-model::proofs/RecoveryLogOrder/none/pass
+          - lease-model::proofs/RecoveryLogOrderLaterTerm/none/pass
+          - lease-model::proofs/RecoveryFrontierPair/none/pass
+          - lease-model::proofs/RecoveryFrontierMembership/none/pass
+          - lease-model::proofs/RecoveryContest/none/pass
+  - capabilities:
       - feature:lease-model-proof-promise-hold-timing
     checks:
       - job: core/lease-proofs
@@ -4156,6 +4166,23 @@ coverage:
       - job: core/lease-mutations
         tests:
           - lease-model::mutations/RecoveryWeakCut/ignore-cut/Guarantee
+  - capabilities:
+      - feature:lease-model-mutation-recovery-frontier-and-contest
+    checks:
+      - job: core/lease-mutations
+        tests:
+          - lease-model::mutations/RecoveryLogOrder/term-then-index/AcknowledgedWriteSurvives
+          - lease-model::mutations/RecoveryLogOrderLaterTerm/index-only/AcknowledgedWriteSurvives
+          - lease-model::mutations/RecoveryFrontierPair/highest-applied/AcknowledgedWriteSurvives
+          - lease-model::mutations/RecoveryFrontierPair/refuse-ambiguity/RecoveryCompletes
+          - lease-model::mutations/RecoveryFrontierMembership/ignore-membership/SingleExecution
+          - lease-model::mutations/RecoveryContest/convert-without-self-proof/RecoveryRemainsPossible
+          - lease-model::mutations/RecoveryContestSafety/convert-without-self-proof/pass
+          - lease-model::mutations/RecoveryContest/convert-both-directions/RecoveryRemainsPossible
+          - lease-model::mutations/RecoveryContestSafety/convert-both-directions/pass
+          - lease-model::mutations/RecoveryContest/convert-after-receipt/pass
+          - lease-model::mutations/RecoveryContest/skip-drain/NoPrematureSeed
+          - lease-model::mutations/RecoveryContest/duplicate-start/SingleExecution
   - capabilities:
       - feature:lease-model-mutation-timed-surrender-and-recovery
     checks:
@@ -4397,6 +4424,14 @@ coverage:
       - job: core/lease-witnesses
         tests:
           - lease-model::witnesses/RecoveryCrash/none/NoRecoveredSnapshot/NoRecoveredSnapshot
+  - capabilities:
+      - feature:lease-model-witness-recovery-frontier-and-contest
+    checks:
+      - job: core/lease-witnesses
+        tests:
+          - lease-model::witnesses/RecoveryFrontierPair/none/NoPairSeed/NoPairSeed
+          - lease-model::witnesses/RecoveryFrontierMembership/none/NoFrozenJoint/NoFrozenJoint
+          - lease-model::witnesses/RecoveryContest/none/NoContestWinner/NoContestWinner
   - capabilities:
       - feature:lease-model-witness-timed-surrender-and-recovery
     checks:

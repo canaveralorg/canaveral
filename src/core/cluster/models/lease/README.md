@@ -21,6 +21,9 @@ the evidence each participant can actually obtain.
 | [EpochAdmission](EpochAdmission.tla) | Exhaustive receiver-boundary replay check against `Guarantee` using versioned authenticated input classes. |
 | [AdapterAdmission](AdapterAdmission.tla) | Exhaustive local enabledness and replay-fencing check for a two-target retryable adapter. |
 | [RecoveryEpoch](RecoveryEpoch.tla) | **Scripted witnesses.** These exercise waiting, the race, snapshot selection, old-epoch refusal and the return to a recovered voter set. Promotion represents an authenticated committed membership update in the new group. No recovered-group Raft admission refinement is proved. |
+| [RecoveryLogOrder](RecoveryLogOrder.tla) | Two frozen four-voter histories compare complete log IDs, with a different leader in the same term and with a later term. Selecting by term and index alone or by index alone loses an acknowledged write. |
+| [RecoveryFrontier](RecoveryFrontier.tla) | Two-voter recovery after a one-way split preserves an acknowledged write despite lagging follower commit knowledge. The four-voter cut checks the durable joint-membership witness and physical overlap if it is ignored. |
+| [RecoveryContest](RecoveryContest.tla) | Exhaustive interleavings for two surviving candidates, including proof and receipt drops, durable surrender and conversion, crashes, the wait after all receipts, and execution generations on the same host. |
 
 These files contain no failover runtime code. The assumptions between layers
 are part of the proof statement. Neither the inductive checks nor the
@@ -34,6 +37,46 @@ is equivalent to excluding old execution once the loss is chosen, even
 before application. In recovery, competing seeded groups and their starts
 must respect the old physical execution window and the one-survivor-set
 authority contract.
+
+### Stable recovery checks
+
+`RecoveryLogOrder` starts with a shared snapshot base. In both histories
+the first elected leader has a longer uncommitted suffix, and the next
+leader acknowledges a write at a lower index. The seven-state history
+of two leaders in term 7 is retained as the `term-then-index` mutation.
+The later-term history also rejects `index-only`. Both check
+`AcknowledgedWriteSurvives` against the replayed frozen source.
+
+`RecoveryFrontierPair` separates durable storage from learning the commit
+after a one-way split. Under fair drain and seeding, the frozen follower
+eventually seeds its complete log. `highest-applied` loses the acknowledged
+write and `refuse-ambiguity` violates `RecoveryCompletes`.
+`RecoveryFrontierMembership` enumerates exact old and new majorities
+storing a joint entry. A complete survivor cut always has its durable
+witness, including when finalization has advanced a snapshot base.
+`ignore-membership` lets the unaccounted new-list quorum retain old
+execution while recovery starts another generation on the same host.
+The check abstracts finalization and the elapsed drain.
+
+`RecoveryContest` begins with the two other voters already fenced. It
+models authentic immutable messages and an otherwise identical
+manifest. Delivery and failure interleavings are exhaustive for its two
+survivors and bounded clocks. The race witness includes both self-pledges,
+a lost surrender receipt, a restart and one published candidate.
+`convert-without-self-proof` and `convert-both-directions` lead to
+irreversible pledge cycles. They fail `RecoveryRemainsPossible` and pass
+the separate safety checks. Removing the no-other-receipt guard produces
+no violation in this cut. The only other survivor is the intended lower
+candidate, whose self-pledge rules out a receipt surrendering to the
+higher one. The guard remains part of the design. `skip-drain` seeds
+while old execution can still be live. `duplicate-start` creates two
+generations on the same host.
+
+These are bounded protocol models. The log histories are scripts and
+the freeze/receipt abstraction is shared by contract between models.
+The checks do not prove general Raft leader completeness, production
+storage and membership integration, or progress under perpetual faults.
+See the [runtime refinement obligations](refinement.md#recovery).
 
 ## Raft boundary and inherited entries
 
