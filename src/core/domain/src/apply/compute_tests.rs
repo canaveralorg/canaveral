@@ -549,81 +549,79 @@ fn update_vm(
 
 #[test]
 fn confirmed_vm_stop_retires_only_its_admission_and_is_idempotent() {
-    for evidence in [StopEvidence::ExitConfirmed, StopEvidence::AbsenceConfirmed] {
-        let mut world = world();
-        let vm = world.place(1);
-        let other = world.place(2);
-        let admission = admission_for(&vm);
-        let id = admission.execution.execution_generation;
-        let mut unrelated = admission_for(&other);
-        unrelated.execution.execution_generation = Uuid::from_u128(0xc0_2002);
-        let other_id = unrelated.execution.execution_generation;
-        admit_vm(&mut world.tx, admission);
-        admit_vm(&mut world.tx, unrelated);
+    let mut world = world();
+    let vm = world.place(1);
+    let other = world.place(2);
+    let admission = admission_for(&vm);
+    let id = admission.execution.execution_generation;
+    let mut unrelated = admission_for(&other);
+    unrelated.execution.execution_generation = Uuid::from_u128(0xc0_2002);
+    let other_id = unrelated.execution.execution_generation;
+    admit_vm(&mut world.tx, admission);
+    admit_vm(&mut world.tx, unrelated);
 
-        let stopped = ReplicaReport {
-            state: ReplicaState::Stopped,
-            stop_evidence: Some(evidence),
-            ..vm_report(vm)
-        };
-        let applied = report_vm(&mut world.tx, vm, stopped.clone());
-        assert_eq!(
-            applied,
-            Applied::Recorded {
-                version: world.version(vm.object)
-            }
-        );
-        let Some(Record::Resource(Resource::Permanent(value))) = world
-            .tx
-            .get(&RecordKey::Subject(Subject::Object(vm.object)))
-            .unwrap()
-        else {
-            panic!("missing VM")
-        };
-        assert_eq!(value.observed, vec![stopped.clone()]);
-        assert_eq!(lease_admission(&world.tx, id).unwrap(), None);
-        assert_eq!(
-            lease_admission(&world.tx, other_id).unwrap(),
-            Some(unrelated)
-        );
+    let stopped = ReplicaReport {
+        state: ReplicaState::Stopped,
+        stop_evidence: Some(StopEvidence::ExitConfirmed),
+        ..vm_report(vm)
+    };
+    let applied = report_vm(&mut world.tx, vm, stopped.clone());
+    assert_eq!(
+        applied,
+        Applied::Recorded {
+            version: world.version(vm.object)
+        }
+    );
+    let Some(Record::Resource(Resource::Permanent(value))) = world
+        .tx
+        .get(&RecordKey::Subject(Subject::Object(vm.object)))
+        .unwrap()
+    else {
+        panic!("missing VM")
+    };
+    assert_eq!(value.observed, vec![stopped.clone()]);
+    assert_eq!(lease_admission(&world.tx, id).unwrap(), None);
+    assert_eq!(
+        lease_admission(&world.tx, other_id).unwrap(),
+        Some(unrelated)
+    );
 
-        // A fresh operation exercises duplicate-stop handling beyond receipt replay.
-        let retry = report_vm(&mut world.tx, vm, stopped);
-        assert_eq!(retry, applied);
-        assert_eq!(world.version(vm.object), value.version);
-        assert_eq!(lease_admission(&world.tx, id).unwrap(), None);
-        assert_eq!(
-            lease_admission(&world.tx, other_id).unwrap(),
-            Some(unrelated)
-        );
+    // A fresh operation exercises duplicate-stop handling beyond receipt replay.
+    let retry = report_vm(&mut world.tx, vm, stopped);
+    assert_eq!(retry, applied);
+    assert_eq!(world.version(vm.object), value.version);
+    assert_eq!(lease_admission(&world.tx, id).unwrap(), None);
+    assert_eq!(
+        lease_admission(&world.tx, other_id).unwrap(),
+        Some(unrelated)
+    );
 
-        // A different execution UUID cannot revive the stopped VM's permit.
-        let mut reused_permit = admission;
-        reused_permit.execution.execution_generation = Uuid::from_u128(0xc0_2003);
-        assert_eq!(
-            step(
-                &mut world.tx,
-                internal(Mutation::AdmitProtectedExecution {
-                    admission: reused_permit
-                })
-            ),
-            Applied::Rejected(ErrorCode::InvalidRequest)
-        );
+    // A different execution UUID cannot revive the stopped VM's permit.
+    let mut reused_permit = admission;
+    reused_permit.execution.execution_generation = Uuid::from_u128(0xc0_2003);
+    assert_eq!(
+        step(
+            &mut world.tx,
+            internal(Mutation::AdmitProtectedExecution {
+                admission: reused_permit
+            })
+        ),
+        Applied::Rejected(ErrorCode::InvalidRequest)
+    );
 
-        // A current, unused permit cannot revive the retired execution UUID.
-        let replacement = world.place(3);
-        let replay = admission_for(&replacement);
-        assert_eq!(replay.execution.execution_generation, id);
-        assert_eq!(check(&world.tx, &replay), Ok(()));
-        assert_eq!(
-            step(
-                &mut world.tx,
-                internal(Mutation::AdmitProtectedExecution { admission: replay })
-            ),
-            Applied::Rejected(ErrorCode::AlreadyExists)
-        );
-        assert_eq!(lease_admission(&world.tx, id).unwrap(), None);
-    }
+    // A current, unused permit cannot revive the retired execution UUID.
+    let replacement = world.place(3);
+    let replay = admission_for(&replacement);
+    assert_eq!(replay.execution.execution_generation, id);
+    assert_eq!(check(&world.tx, &replay), Ok(()));
+    assert_eq!(
+        step(
+            &mut world.tx,
+            internal(Mutation::AdmitProtectedExecution { admission: replay })
+        ),
+        Applied::Rejected(ErrorCode::AlreadyExists)
+    );
+    assert_eq!(lease_admission(&world.tx, id).unwrap(), None);
 }
 
 #[test]
@@ -650,6 +648,13 @@ fn nonterminal_and_rejected_vm_reports_preserve_admission() {
     };
     for (report, error) in [
         (stopped.clone(), ErrorCode::PermanentReportStale),
+        (
+            ReplicaReport {
+                sequence: 2,
+                ..stopped.clone()
+            },
+            ErrorCode::PermanentReportAuthority,
+        ),
         (
             ReplicaReport {
                 sequence: 2,
@@ -697,6 +702,17 @@ fn vm_run_absence_retires_admission_when_it_projects_stopped() {
             &mut world.tx,
             work,
             PermanentRunUpdate::Track { retiring: false }
+        ),
+        Applied::Empty
+    );
+    assert_eq!(
+        update_vm(
+            &mut world.tx,
+            work,
+            PermanentRunUpdate::MarkDispatched {
+                operation_id: Uuid::new_v4(),
+                unstarted: true,
+            },
         ),
         Applied::Empty
     );
@@ -797,6 +813,60 @@ fn cleaning_an_unobserved_admitted_vm_requires_absence_evidence() {
         .unwrap()
         .contains_key(&work.permit.id));
     assert_eq!(lease_admission(&world.tx, id).unwrap(), Some(admission));
+
+    let update = |execution| PermanentRunUpdate::AbandonVmStart { execution };
+    let mut wrong = admission.execution;
+    wrong.execution_generation = Uuid::new_v4();
+    assert_eq!(
+        update_vm(&mut world.tx, work, update(wrong)),
+        Applied::Rejected(ErrorCode::PermanentReportAuthority)
+    );
+    assert_eq!(lease_admission(&world.tx, id).unwrap(), Some(admission));
+    let mut dispatched = world.tx.clone();
+    assert_eq!(
+        update_vm(
+            &mut dispatched,
+            work,
+            PermanentRunUpdate::MarkDispatched {
+                operation_id: Uuid::new_v4(),
+                unstarted: false,
+            },
+        ),
+        Applied::Empty
+    );
+    assert_eq!(
+        update_vm(&mut dispatched, work, update(admission.execution)),
+        Applied::Rejected(ErrorCode::PermanentBusy)
+    );
+    assert_eq!(lease_admission(&dispatched, id).unwrap(), Some(admission));
+
+    let Applied::Resource(Resource::Permanent(value)) =
+        update_vm(&mut world.tx, work, update(admission.execution))
+    else {
+        panic!("abandoned start was not accepted");
+    };
+    assert_eq!(
+        value.observed[0].stop_evidence,
+        Some(StopEvidence::AbsenceConfirmed)
+    );
+    assert!(permanent::runs(&world.tx, vm.object).unwrap().is_empty());
+    assert_eq!(lease_admission(&world.tx, id).unwrap(), None);
+    assert_eq!(check(&world.tx, &admission), Err(LeaseRefusal::NotAdmitted));
+}
+
+#[test]
+fn abandonment_before_admission_closes_the_permit_to_a_delayed_request() {
+    let mut world = world();
+    let vm = world.place(1);
+    let admission = admission_for(&vm);
+    let update = PermanentRunUpdate::AbandonVmStart {
+        execution: admission.execution,
+    };
+    assert!(matches!(
+        update_vm(&mut world.tx, vm.work(), update),
+        Applied::Resource(Resource::Permanent(_))
+    ));
+    assert_eq!(check(&world.tx, &admission), Err(LeaseRefusal::NotAdmitted));
 }
 
 fn ledger_revision(world: &World) -> Version {

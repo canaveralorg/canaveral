@@ -8512,6 +8512,17 @@ coverage:
   # CVRL-97 acceptance, one group per item. Real-hardware driver suites stay
   # with their own jobs and are not claimed here.
   - capabilities:
+      - state:PermanentRunUpdate.AbandonVmStart
+      - feature:compute-protected-vm-abandoned-start
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::a_lost_vm_start_grant_can_be_abandoned_after_supervisor_restart
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::apply::compute::compute_tests::cleaning_an_unobserved_admitted_vm_requires_absence_evidence
+          - canaveral_domain::apply::compute::compute_tests::abandonment_before_admission_closes_the_permit_to_a_delayed_request
+  - capabilities:
       - feature:compute-acceptance-uncertain-start
     checks:
       - job: core/foundation

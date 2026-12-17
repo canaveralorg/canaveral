@@ -204,7 +204,7 @@ pub fn may_retire_vm(Command::V2(command): &Command) -> bool {
         }
         Mutation::UpdatePermanentRun {
             work,
-            update: PermanentRunUpdate::Cleaned,
+            update: PermanentRunUpdate::Cleaned | PermanentRunUpdate::AbandonVmStart { .. },
         } => &work.object,
         Mutation::UpdatePermanentRun {
             work,

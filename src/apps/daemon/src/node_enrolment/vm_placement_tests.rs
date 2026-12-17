@@ -5,12 +5,21 @@ use canaveral_vm::{
     testing::MemoryDriver, Architecture, Boot, BootDisk, Driver, Network, VmSpec, VmState,
 };
 use canaverald::{
-    compute::protected::ProtectedVmHost,
+    compute::protected::{ProtectedRefusal, ProtectedVmHost},
     control_renewal::{HostHeartbeats, HostRenewalTrust},
 };
 
 #[tokio::test]
 async fn control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mtls() {
+    reserved_vm_over_mtls(false).await;
+}
+
+#[tokio::test]
+async fn a_lost_vm_start_grant_can_be_abandoned_after_supervisor_restart() {
+    reserved_vm_over_mtls(true).await;
+}
+
+async fn reserved_vm_over_mtls(lose_grant: bool) {
     let RenewalFixture {
         directory,
         store,
@@ -97,16 +106,29 @@ async fn control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mt
     let owner = host.clone();
     let runner = host
         .spawn(driver.clone(), work, move |mut binding| {
-            let (run, admitted) = owner
-                .launch_with_renewal(&mut binding, work, &trust, |heartbeat| {
-                    request.send(heartbeat).unwrap();
-                    authorization.recv_timeout(4 * DEADLINE).ok()
-                })
-                .unwrap();
+            let started = owner.launch_with_renewal(&mut binding, work, &trust, |heartbeat| {
+                request.send(heartbeat).unwrap();
+                authorization.recv_timeout(4 * DEADLINE).ok()
+            });
+            if lose_grant {
+                assert!(matches!(started, Err(ProtectedRefusal::Supervisor(None))));
+                return;
+            }
+            let (run, admitted) = started.unwrap();
             let exit = owner.drive_renewals(&mut binding, work, &admitted, &trust, inbox);
             let stopped = owner
                 .confirmed_stop(&binding, work, &admitted, None)
                 .unwrap();
+            let report = stopped.as_ref().expect("confirmed VM stop");
+            assert_eq!(report.exits, 1);
+            assert_eq!(
+                owner
+                    .confirmed_stop(&binding, work, &admitted, Some(report))
+                    .unwrap()
+                    .unwrap()
+                    .exits,
+                report.exits
+            );
             let _ = done.send((exit, run, stopped));
         })
         .unwrap();
@@ -203,6 +225,150 @@ async fn control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mt
         .verified_vm(other, subject, subject.actor(), &checkpoint)
         .is_err());
     assert!(contact(other).await.is_err());
+    if lose_grant {
+        drop(release);
+        runner.join().unwrap().unwrap();
+        let trust = HostRenewalTrust::from_verified_checkpoint(&checkpoint).unwrap();
+        host.supervise(driver, work, |binding| {
+            assert!(host
+                .confirmed_stop(binding, work, &admission, None)
+                .is_err());
+            assert!(matches!(
+                host.launch_with_renewal(binding, work, &trust, |_| panic!("new reservation")),
+                Err(ProtectedRefusal::AlreadyPlaced)
+            ));
+        })
+        .unwrap();
+        let abandoned = host.abandoned_start(work).unwrap().unwrap();
+        assert_eq!(abandoned, heartbeat);
+        let abandon = async |heartbeat| {
+            let (probe, _) = mesh::probe_channel();
+            member::contact_placement(
+                &state,
+                &key,
+                placement::Request::AbandonVmStart {
+                    nonce: Uuid::new_v4(),
+                    work,
+                    heartbeat: Box::new(heartbeat),
+                },
+                probe,
+            )
+            .await
+        };
+        assert!(matches!(
+            abandon(other.heartbeat).await,
+            Err(Failure::Api(ErrorCode::PermanentReportAuthority))
+        ));
+        for _ in 0..2 {
+            assert!(matches!(
+                abandon(abandoned).await.unwrap(),
+                placement::Reply::VmStartAbandoned { .. }
+            ));
+        }
+        let view = store
+            .read(Query {
+                actor: Actor::Internal,
+                at: 0,
+                kind: QueryKind::LeaseAdmission {
+                    execution_generation: generation,
+                },
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(view.value, View::LeaseAdmission(None)));
+        assert!(contact(claim).await.is_err());
+
+        let node = subject.actor();
+        let revision = async || {
+            let View::Resource(Resource::Node(host)) = store
+                .read(Query {
+                    actor: Actor::Internal,
+                    at: now(),
+                    kind: QueryKind::LocalNode {
+                        node_id: node.node_id,
+                    },
+                })
+                .await
+                .unwrap()
+                .unwrap()
+                .value
+            else {
+                panic!("no VM host");
+            };
+            host.cluster.ledger_revision
+        };
+        let command = |actor, mutation| {
+            let id = Uuid::new_v4();
+            Command::V2(CommandV2 {
+                actor,
+                at: now(),
+                if_match: None,
+                operation: Some(Operation {
+                    id,
+                    fingerprint: Fingerprint::of(id.as_bytes()),
+                }),
+                mutation,
+            })
+        };
+        let result = settle(
+            &store,
+            command(
+                Actor::Node(node),
+                Mutation::Unassign {
+                    workload_id: permanent_assignment(object, work.replica),
+                    node,
+                    expected_revision: revision().await,
+                },
+            ),
+        )
+        .await;
+        assert!(!matches!(result, Applied::Rejected(_)), "{result:?}");
+        let controller = Actor::Node(store_controller(&store).await);
+        assert!(matches!(
+            settle(
+                &store,
+                command(
+                    controller,
+                    Mutation::AssignPermanent {
+                        object,
+                        replica: work.replica,
+                        generation: work.generation(),
+                        node,
+                        expected_revision: revision().await,
+                    }
+                )
+            )
+            .await,
+            Applied::Resource(_)
+        ));
+        let Applied::PermanentPermit(permit) = settle(
+            &store,
+            command(
+                controller,
+                Mutation::PermitPermanentReport {
+                    object,
+                    replica: work.replica,
+                    generation: work.generation(),
+                    node,
+                },
+            ),
+        )
+        .await
+        else {
+            panic!("no replacement permit");
+        };
+        assert_ne!(permit.id, work.permit.id);
+        other.work.permit = permit;
+        other.heartbeat.request.origin.supervisor += 1;
+        assert!(matches!(
+            contact(other).await.unwrap(),
+            placement::Reply::Authority { .. }
+        ));
+        stop.send(()).unwrap();
+        server.await.unwrap();
+        return;
+    }
     release.send((admission, verified)).unwrap();
     let progress = tokio::time::timeout(2 * DEADLINE, async {
         let first = transport.record_request(None).await.unwrap().unwrap();

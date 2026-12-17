@@ -21,6 +21,7 @@ use canaveral_supervisor::{
 };
 use canaveral_vm::{Driver, DriverError, InstanceHandle, RunRef, SupervisorToken, VmSpec, VmState};
 use serde::{Deserialize, Serialize};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -60,6 +61,14 @@ pub struct RenewalExit {
 struct Launches {
     handle: Option<InstanceHandle>,
     runs: Vec<RunRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reserved: Option<ReservedStart>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+struct ReservedStart {
+    heartbeat: Heartbeat,
+    dispatched: bool,
 }
 
 /// The local supervisor settings of protected VM launches on this host.
@@ -131,6 +140,38 @@ impl ProtectedVmHost {
         journal::read(&self.launches_path(work))
             .map(Option::unwrap_or_default)
             .map_err(|_| ProtectedRefusal::Storage)
+    }
+
+    fn lock_start(&self, work: PermanentWork) -> Result<std::fs::File, ProtectedRefusal> {
+        // The journal creates this owner-only permit directory before launch.
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(self.directory(work).join("start.lock"))
+            .map_err(|_| ProtectedRefusal::Storage)?;
+        file.try_lock().map_err(|_| ProtectedRefusal::Storage)?;
+        Ok(file)
+    }
+
+    /// Recover the one request that could have received authority before
+    /// dispatch. A retained reservation is never reconstructed or reused.
+    /// Holding the launch lock rules out an owner still receiving its grant.
+    pub fn abandoned_start(
+        &self,
+        work: PermanentWork,
+    ) -> Result<Option<Heartbeat>, ProtectedRefusal> {
+        if !self.accepts_work(work) {
+            return Err(ProtectedRefusal::AdmissionMismatch);
+        }
+        let _lock = self.lock_start(work)?;
+        Ok(self
+            .launches(work)?
+            .reserved
+            .filter(|start| !start.dispatched)
+            .map(|start| start.heartbeat))
     }
 
     fn config(&self, work: PermanentWork) -> Config {
@@ -309,6 +350,7 @@ impl ProtectedVmHost {
         let launches = Launches {
             handle: Some(prepared.instance),
             runs: Vec::new(),
+            reserved: None,
         };
         journal::save(&self.launches_path(work), &launches).map_err(|_| ProtectedRefusal::Storage)
     }
@@ -387,10 +429,14 @@ impl ProtectedVmHost {
         trust: &HostRenewalTrust,
         authorize: impl FnOnce(Heartbeat) -> Option<(LeaseAdmission, VerifiedEnvelope)>,
     ) -> Result<(RunRef, LeaseAdmission), ProtectedRefusal> {
-        let (launches, instance) = self.stopped(binding, work, true)?;
+        let _lock = self.lock_start(work)?;
+        let (mut launches, instance) = self.stopped(binding, work, true)?;
         let config = trust.configuration();
         if !self.accepts_work(work) || config.roster.keys.len() != 1 {
             return Err(ProtectedRefusal::AdmissionMismatch);
+        }
+        if launches.reserved.is_some() || !launches.runs.is_empty() {
+            return Err(ProtectedRefusal::AlreadyPlaced);
         }
         binding
             .apply_renewal_configuration(Some(config))
@@ -398,6 +444,12 @@ impl ProtectedVmHost {
         let (reserved, heartbeat) = binding
             .reserve_start()
             .map_err(|outcome| ProtectedRefusal::Supervisor(Some(outcome)))?;
+        launches.reserved = Some(ReservedStart {
+            heartbeat,
+            dispatched: false,
+        });
+        journal::save(&self.launches_path(work), &launches)
+            .map_err(|_| ProtectedRefusal::Storage)?;
         let (admission, envelope) =
             authorize(heartbeat).ok_or(ProtectedRefusal::Supervisor(None))?;
         self.renewal_config(&admission, work, trust)?;
@@ -419,6 +471,12 @@ impl ProtectedVmHost {
         {
             return Err(ProtectedRefusal::AdmissionMismatch);
         }
+        launches.reserved = Some(ReservedStart {
+            heartbeat,
+            dispatched: true,
+        });
+        journal::save(&self.launches_path(work), &launches)
+            .map_err(|_| ProtectedRefusal::Storage)?;
         let started = binding.start_reserved(
             reserved,
             envelope,
@@ -626,7 +684,13 @@ impl ProtectedVmHost {
             generation: work.generation(),
             sequence: previous.map_or(1, |prior| prior.sequence.saturating_add(1)),
             state: ReplicaState::Stopped,
-            exits: previous.map_or(0, |prior| prior.exits),
+            exits: previous.map_or(1, |prior| {
+                if prior.state == ReplicaState::Stopped {
+                    prior.exits.max(1)
+                } else {
+                    prior.exits.saturating_add(1)
+                }
+            }),
             restarts: previous.map_or(0, |prior| prior.restarts),
             stop_evidence: Some(StopEvidence::ExitConfirmed),
         }))
