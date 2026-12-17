@@ -32,6 +32,34 @@ test('a rebuilt WireGuard peer initiates before reverse delivery is tested', () 
   assert.equal(failed.stdout, 'rebuilt -> 10.123.42.2\n');
 });
 
+test('a restarted mesh fixture waits for its own ready and apply acknowledgements', () => {
+  const result = spawnSync('bash', ['-c', String.raw`
+    set -euo pipefail
+    source tools/lab/mesh/test-linux.sh
+    scratch=$(mktemp -d)
+    trap 'rm -rf "$scratch"' EXIT
+    log="$scratch/2.log"
+    printf '%s\n' 'OK ready' 'OK apply 1' 'OK path' 'OK gate 123 1 60000' >"$log"
+    prepare_fixture_io "$scratch/2.in" "$log"
+    # Let the parent poll once before the replacement opens its output.
+    sleep() { printf '%s\n' 'OK ready' >"$scratch/2.log"; }
+    poll_log "$log" 0 '^OK ready$'
+    offset=$(wc -l <"$log")
+    # Even if the parent ran ahead, the child has now started and replied.
+    printf '%s\n' 'OK ready' 'OK apply 2' >"$log"
+    sleep() { echo "missed reply at offset $offset" >&2; exit 1; }
+    poll_log "$log" "$offset" '^OK apply 2$'
+    echo "offset=$((offset))"
+  `], {
+    cwd: fileURLToPath(new URL('../..', import.meta.url)),
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(result.stdout, 'offset=1\n');
+});
+
 test('the fixture grants the acknowledged revision after drift recovery', () => {
   const result = spawnSync('bash', ['-c', String.raw`
     set -euo pipefail
