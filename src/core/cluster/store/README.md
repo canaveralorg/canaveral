@@ -1244,8 +1244,9 @@ receiver's local seal, reservations and unresolved loss pins.
 D114 scopes promises to the activation that introduced their voter list.
 `applied_promise_scopes` returns the ordered scopes at the locally applied
 view. The incoming scope survives final application. Recreating the same
-list uses a new activation and needs new seals to retire it. Unscoped D113
-holds remain active through their full stop tails.
+list uses a new activation and needs new seals to retire it. The drain
+includes any remaining holds for the same list from an earlier activation,
+as well as unscoped D113 holds, through their full stop tails.
 
 ### Lease-aware renewals and loss
 

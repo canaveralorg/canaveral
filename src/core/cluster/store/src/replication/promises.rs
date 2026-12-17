@@ -204,10 +204,61 @@ pub(super) fn holds_target(tx: &Connection, target: Uuid) -> StorageResult<bool>
 
 pub(super) fn scope_drained(tx: &Connection, scope: &PromiseScope) -> StorageResult<bool> {
     Ok(!Journal::read(tx)?.reservations.iter().any(|hold| {
-        &hold.request.scope == scope
+        let held = &hold.request.scope;
+        held == scope
             || (matches!(scope, PromiseScope::Activation { .. })
-                && matches!(hold.request.scope, PromiseScope::Legacy(_)))
+                && (matches!(held, PromiseScope::Legacy(_)) || held.voters() == scope.voters()))
     }))
+}
+
+#[test]
+fn recreated_list_drains_holds_from_its_previous_activation() {
+    let tx = Connection::open_in_memory().unwrap();
+    tx.execute_batch("CREATE TABLE raft_state (key TEXT PRIMARY KEY, data BLOB NOT NULL)")
+        .unwrap();
+    let node_id = Uuid::from_u128(1);
+    let voter = PeerIdentity {
+        installation_id: Uuid::from_u128(2),
+        node_id,
+        incarnation: 1,
+        epoch: 1,
+    };
+    let scope = |index, voter| PromiseScope::Activation {
+        activation: Revision {
+            index,
+            term: 1,
+            leader: node_id,
+        },
+        voters: vec![voter],
+    };
+    let journal = Journal {
+        reservations: vec![Reservation {
+            request: PromiseRequest {
+                target: LossSubject {
+                    node_id: Uuid::from_u128(3),
+                    incarnation: 1,
+                },
+                scope: scope(4, voter),
+                challenge: Uuid::from_u128(5),
+                sent: RenewalInstant {
+                    origin: Uuid::from_u128(6),
+                    elapsed_nanos: 0,
+                },
+                duration_nanos: 5,
+            },
+            started_at: 0,
+            hold_nanos: 10,
+        }],
+        ..Journal::default()
+    };
+    save_raft_state(&tx, KEY, &journal).unwrap();
+    assert!(!scope_drained(&tx, &scope(4, voter)).unwrap());
+    assert!(!scope_drained(&tx, &scope(8, voter)).unwrap());
+    let other = PeerIdentity {
+        incarnation: 2,
+        ..voter
+    };
+    assert!(scope_drained(&tx, &scope(8, other)).unwrap());
 }
 
 pub(super) fn scopes(
