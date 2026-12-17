@@ -202,10 +202,10 @@ fans it out in a fixed order: Compute drains (when the hold also drains) and
 fences, then the project networks, then ingress, then for each released
 workload Environment fences the lease and the assignment rows are pruned, and
 Environment's returned charges are written once at the end. `NodeExclusion`
-means a committed fence and nothing more. Failover exclusion evidence, the
-storage and network proof that a failed node can no longer serve, is
-deferred; until it exists, the recovery package confirms that exclusion
-itself, as described below.
+means a committed fence and nothing more. Replacement must separately
+confirm that the failed node can no longer serve. The
+[mesh revocation contract](mesh/guide.md#host-revocation) covers network
+exclusion. Storage exclusion and replacement remain separate work.
 
 The reserve caps what a failover can borrow from currently free ephemeral
 budget. Ephemeral reservations record whether they are preemptible. A

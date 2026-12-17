@@ -12857,6 +12857,21 @@ coverage:
           - canaveral_store::tests::foreign_or_newer_store_refused
           - canaveral_store::replication::tests::tls_processes::obsolete_alpn_is_refused_as_a_version_mismatch
   - capabilities:
+      - feature:cluster-committed-mesh-fence-exclusion
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::replication::tests::mesh_fencing::mesh_fence_survives_election_and_waits_for_ack_or_deadline
+          - canaveral_store::replication::tests::mesh_fencing::mesh_fence_requires_cleanup_of_a_new_incarnation_and_key
+          - canaveral_store::replication::tests::mesh_fencing::revoked_host_cannot_admit_as_learner
+          - canaveral_store::replication::tests::mesh_fencing::read_back_of_old_incarnation_leaves_successor_pending
+          - canaveral_store::replication::tests::mesh_fencing::voter_identity_write_cannot_reuse_a_revoked_key
+          - canaveral_store::replication::tests::mesh_fencing::older_survivor_incarnation_requires_a_drain_after_all_current_read_backs
+          - canaveral_store::replication::tests::mesh_fencing::mesh_fence_capacity_preserves_tombstones_and_existing_read_back
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::control::mesh_fencing_tests::committed_revocation_reaches_peers_and_a_reachable_stale_peer_expires
+  - capabilities:
       - feature:ingress-grant-needs-a-fresh-mesh-report
     checks:
       - job: core/foundation

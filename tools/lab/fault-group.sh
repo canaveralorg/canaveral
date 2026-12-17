@@ -151,7 +151,7 @@ run_group_fault() {
   printf 'id=%s\nmode=%s\nfrom=%s\nto=%s\nseconds=%s\nstarted=%s\nsemantics=%s\n' \
     "$group_id" "$mode" "$from" "$to" "$seconds" "$stamp" "$semantics" > "$evidence/run.log"
   if [[ $mode == raft-requests-one-way ]]; then
-    local request_frames=Append,Vote,Progress,ActiveLeafPin,Barrier,Propose,Voters,SnapshotBegin,SnapshotChunk,SnapshotFinish
+    local request_frames=Append,Vote,Progress,ActiveLeafPin,Barrier,Propose,MeshReadBack,Voters,SnapshotBegin,SnapshotChunk,SnapshotFinish
     local response_frames=Vote,Append,Boundary,Progress,ActiveLeafPin,Outcome,Voters,Snapshot,Unit,Refused,Deferred,MissingHistory,Failed
     printf 'actor_to_peer_suppressed_requests=%s\npeer_to_actor_passing_requests=%s\nbidirectional_passing_responses=%s\nbidirectional_passing_control_frame=Keepalive\n' \
       "$request_frames" "$request_frames" "$response_frames" >> "$evidence/run.log"

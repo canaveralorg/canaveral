@@ -29,7 +29,7 @@ assert_drift_fence() {
 assert_closed_wire() {
   local label=$1 log="$scratch/$1-wire.log" ping_status=0
   local -a probe=(ip netns exec "$a" ping -n -c1 -W1 -w1 10.123.42.2)
-  start_capture "$log" "$b" uplink 3 "$wire_a"
+  start_capture "$log" "$b" uplink "$wire_a"
   "${probe[@]}" >/dev/null || ping_status=$?
   assert_capture "$label" "$log" "$capture" 0
   capture=''
@@ -42,11 +42,20 @@ assert_closed_wire() {
 }
 
 assert_capture() {
-  local label=$1 log=$2 pid=$3 expected=$4 status=0 packets
+  local label=$1 log=$2 pid=$3 expected=$4 status=0 packets attempt
   local command
   command=$(sed -n '1s/^Command: //p' "$log")
+  if [[ $expected == 0 ]]; then
+    # Keep observing after the probe (and any queued release). A matching
+    # packet ends tcpdump immediately. Otherwise ask it to print its totals.
+    for ((attempt=0; attempt<60; attempt++)); do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep .05
+    done
+    kill -TERM "$pid" 2>/dev/null || true
+  fi
   wait "$pid" || status=$?
-  if [[ $status != 0 && $status != 124 ]] || ! grep -Fxq '0 packets dropped by kernel' "$log" ||
+  if [[ $status != 0 ]] || ! grep -Fxq '0 packets dropped by kernel' "$log" ||
     ! packets=$(awk '/^[0-9]+ packets? captured$/ { print $1; n++ } END { if (n != 1) exit 1 }' "$log"); then
     failure="expected completed lossless capture in ${log##*/} / tcpdump status $status or missing capture totals"
     failure_command=${command:-"wait $pid (capture ${log##*/})"}
@@ -99,6 +108,23 @@ poll_log() {
   done
   echo "Timed out waiting for $pattern after line $after in ${file##*/}" >&2
   return 1
+}
+
+start_capture() {
+  local log=$1 ns=$2 iface=$3 filter=$4 status=0
+  # The ceiling bounds a stuck capture. In normal runs tcpdump exits after
+  # one match or when assert_capture ends a negative observation via SIGTERM.
+  local -a command=(ip netns exec "$ns" timeout --foreground -k 5 30 tcpdump --immediate-mode -n -l -tt -c1 -i "$iface" "$filter")
+  printf 'Command: %s\n' "$(printf '%q ' "${command[@]}")" >"$log"
+  "${command[@]}" >>"$log" 2>&1 &
+  capture=$!
+  poll_log "$log" 1 "^listening on $iface," || status=$?
+  if [[ $status != 0 ]]; then
+    printf -v failure_command '%q ' "${command[@]}"
+    failure_status=$status
+    failure_output=$log
+    return "$status"
+  fi
 }
 
 # Let the portable regressions exercise fixture sequencing without creating namespaces.
@@ -185,7 +211,10 @@ cleanup() {
       fi
     done
   fi
-  for pid in "$pida" "$pidb" "$capture" "$far_capture" "$flow_a" "$flow_b"; do
+  for pid in "$capture" "$far_capture"; do
+    if [[ -n $pid ]]; then kill -TERM "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
+  done
+  for pid in "$pida" "$pidb" "$flow_a" "$flow_b"; do
     if [[ -n $pid ]]; then kill -KILL "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
   done
   ip netns del "$a" 2>/dev/null || true
@@ -380,27 +409,11 @@ wire_b='src host 198.18.123.2 and udp src port 51820'
 # tcpdump's UDP payload size excludes the eight-byte UDP header.
 transport_672='udp[4:2] = 680'
 
-start_capture() {
-  local log=$1 ns=$2 iface=$3 duration=$4 filter=$5
-  local -a command=(ip netns exec "$ns" timeout -k 2 -s INT "$duration" tcpdump --immediate-mode -n -l -tt -c1 -i "$iface" "$filter")
-  printf 'Command: %s\n' "$(printf '%q ' "${command[@]}")" >"$log"
-  "${command[@]}" >>"$log" 2>&1 &
-  capture=$!
-  local status=0
-  poll_log "$log" 0 "listening on $iface" || status=$?
-  if [[ $status != 0 ]]; then
-    printf -v failure_command '%q ' "${command[@]}"
-    failure_status=$status
-    failure_output=$log
-    return "$status"
-  fi
-}
-
 assert_existing_session() {
   local label=$1 expected=$2 log="$scratch/$1"
-  start_capture "$log-wire.log" "$b" uplink 3 "$wire_b and $transport_672"
+  start_capture "$log-wire.log" "$b" uplink "$wire_b and $transport_672"
   far_capture=$capture
-  start_capture "$log-inner.log" "$a" mesh-wg 3 'icmp[0] = 8 and src host 10.123.42.2'
+  start_capture "$log-inner.log" "$a" mesh-wg 'icmp[0] = 8 and src host 10.123.42.2'
   if [[ $expected == 1 ]]; then
     ip netns exec "$b" ping -n -c1 -W1 -w1 -s601 10.123.42.1 >/dev/null
   else
@@ -444,8 +457,16 @@ assert_netem_backlog() {
   ip netns exec "$a" tc -s qdisc show dev g-in | grep -E 'backlog [1-9][0-9]*b [1-9][0-9]*p' >/dev/null
 }
 
-assert_netem_released() {
-  ip netns exec "$a" tc -s qdisc show dev g-in | grep -E 'Sent [1-9][0-9]* bytes [1-9][0-9]* pkt' >/dev/null
+wait_netem_release() {
+  local attempt
+  for ((attempt=0; attempt<200; attempt++)); do
+    if ip netns exec "$a" tc -s qdisc show dev g-in | grep -E 'Sent [1-9][0-9]* bytes [1-9][0-9]* pkt' >/dev/null; then
+      return 0
+    fi
+    sleep .05
+  done
+  echo "Timed out waiting for the netem qdisc to release a packet" >&2
+  return 1
 }
 
 key_fixture() {
@@ -710,49 +731,49 @@ kill -CONT "$pida"
 gate_applied 1 60000
 [[ $(ip netns exec "$a" wg show mesh-wg latest-handshakes | awk '{sum += $2} END {print sum+0}') == 0 ]]
 expect_reconnect "$a" 10.123.42.1 "$b" 10.123.42.2
-start_capture "$scratch/positive-a.log" "$b" uplink 3 "$wire_a and $transport_672"
+start_capture "$scratch/positive-a.log" "$b" uplink "$wire_a and $transport_672"
 ip netns exec "$a" ping -n -c1 -W1 -w1 -s601 10.123.42.2 >/dev/null
 assert_capture positive-a "$scratch/positive-a.log" "$capture" 1
 capture=''
 
 stage "ordinary WireGuard datagram queued before expiry is dropped without renewal"
 ip netns exec "$a" tc qdisc add dev g-in root netem delay 3000ms
-start_capture "$scratch/deadline-wire.log" "$b" uplink 5 "$wire_a and $transport_672"
+start_capture "$scratch/deadline-wire.log" "$b" uplink "$wire_a and $transport_672"
 gate_applied 1 1500
 deadline=$(awk '/^OK gate / { deadline=$3 } END { print deadline }' "$scratch/1.log")
 ip netns exec "$a" ping -n -c1 -W1 -w1 -s601 10.123.42.2 >/dev/null || true
 assert_netem_backlog
 wait_deadline "$deadline"
+wait_netem_release
 # A marked WG transport datagram would cross to B if the release deadline check were removed.
 assert_capture deadline "$scratch/deadline-wire.log" "$capture" 0
 capture=''
-assert_netem_released
 ip netns exec "$a" tc qdisc del dev g-in root
 
 stage "normal WG queue from a closed generation stays excluded after fresh admission"
 gate_applied 1 60000
 expect_reconnect "$a" 10.123.42.1 "$b" 10.123.42.2
 ip netns exec "$a" tc qdisc add dev g-in root netem delay 3000ms
-start_capture "$scratch/generation-wire.log" "$b" uplink 5 "$wire_a and $transport_672"
+start_capture "$scratch/generation-wire.log" "$b" uplink "$wire_a and $transport_672"
 ip netns exec "$a" ping -n -c1 -W1 -w1 -s601 10.123.42.2 >/dev/null || true
 assert_netem_backlog
 command_to 1 'close' '^OK close$'
 gate_applied 1 60000
 assert_netem_backlog
+wait_netem_release
 # This ordinary datagram has no relay permit. Only its old generation can stop it now.
 assert_capture generation "$scratch/generation-wire.log" "$capture" 0
 capture=''
-assert_netem_released
 ip netns exec "$a" tc qdisc del dev g-in root
 
 stage "renewal stalled past the old deadline cannot release its queued datagram"
 expect_reconnect "$a" 10.123.42.1 "$b" 10.123.42.2
+ip netns exec "$a" tc qdisc add dev g-in root netem delay 4500ms
+start_capture "$scratch/late-renewal-wire.log" "$b" uplink "$wire_a and $transport_672"
 # Shorten the live grant so the stall below crosses it while the datagram waits.
 live_before=$(grep -c "^GATE_UPDATE " "$scratch/1.log" || true)
 gate_applied 1 2500
 [[ $(grep -c "^GATE_UPDATE " "$scratch/1.log") == $((live_before + 1)) ]]
-ip netns exec "$a" tc qdisc add dev g-in root netem delay 4500ms
-start_capture "$scratch/late-renewal-wire.log" "$b" uplink 7 "$wire_a and $transport_672"
 ip netns exec "$a" ping -n -c1 -W1 -w1 -s601 10.123.42.2 >/dev/null || [[ $? == 1 ]]
 assert_netem_backlog
 # The adapter's own clock says the renewal is live; it then stalls until the
@@ -761,10 +782,10 @@ command_to 1 'pause-renewal' '^OK pause-renewal$'
 gate_applied 1 60000
 grep -Fx 'RENEWAL_PAUSE crossed old deadline before publication' "$scratch/1.log" >/dev/null
 assert_netem_backlog
+wait_netem_release
 # Publishing a later deadline under the same generation would release it.
 assert_capture late-renewal "$scratch/late-renewal-wire.log" "$capture" 0
 capture=''
-assert_netem_released
 grep -Fx 'RENEWAL_COMMIT refused expired' "$scratch/1.log" >/dev/null
 ip netns exec "$a" tc qdisc del dev g-in root
 
@@ -782,7 +803,7 @@ gate_applied 1 60000
 command_to 1 'bind-relay' '^OK bind-relay$'
 ip netns exec "$b" bash -c 'printf "%s" "relay receive fixture" > /dev/udp/198.18.123.1/4505'
 command_to 1 'receive-relay' '^OK receive-relay$'
-start_capture "$scratch/relay.log" "$b" uplink 6 'udp dst port 4506'
+start_capture "$scratch/relay.log" "$b" uplink 'udp dst port 4506'
 command_to 1 'relay 2 3 5000' '^OK relay$'
 assert_capture relay "$scratch/relay.log" "$capture" 1
 capture=
@@ -790,7 +811,7 @@ command_to 1 'revoke-relay' '^OK revoke-relay$'
 
 stage "netem-queued relay packet cannot leave after the grant expires"
 ip netns exec "$a" tc qdisc add dev g-in root netem delay 3500ms
-start_capture "$scratch/queued.log" "$b" uplink 6 'udp dst port 4506'
+start_capture "$scratch/queued.log" "$b" uplink 'udp dst port 4506'
 gate_applied 1 1500
 deadline=$(awk '/^OK gate / { deadline=$3 } END { print deadline }' "$scratch/1.log")
 command_to 1 'relay 2 3 5000' '^OK relay$'
@@ -798,9 +819,9 @@ assert_netem_backlog
 wait_deadline "$deadline"
 gate_applied 1 60000
 assert_netem_backlog
+wait_netem_release
 assert_capture relay-deadline "$scratch/queued.log" "$capture" 0
 capture=
-assert_netem_released
 ip netns exec "$a" tc qdisc del dev g-in root
 
 stage "SIGKILL drops egress after the process is reaped"
@@ -817,7 +838,7 @@ pida=
 assert_closed_wire killed
 
 stage "restarted adapter stays closed through apply and path selection"
-start_capture "$scratch/restart-wire.log" "$b" uplink 6 "$wire_a"
+start_capture "$scratch/restart-wire.log" "$b" uplink "$wire_a"
 # Exercise traffic through startup as well as after the new endpoint is ready.
 ip netns exec "$a" ping -n -i .1 -w 4 10.123.42.2 >"$scratch/restart-probe.log" 2>&1 &
 flow_a=$!

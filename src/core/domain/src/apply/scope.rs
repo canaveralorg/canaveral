@@ -274,6 +274,7 @@ pub(crate) fn key_owner(key: &RecordKey) -> Owner {
         | K::PermanentPermit(..)
         | K::PermanentPermitSequence
         | K::PermanentFence(_)
+        | K::MeshFences
         | K::PermanentDrain(_)
         | K::PermanentExecutionFence(_)
         | K::AssignmentRevision(_)

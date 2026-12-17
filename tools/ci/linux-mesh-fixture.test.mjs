@@ -102,9 +102,9 @@ test('the drift probe uses a fresh capture only after the fence acknowledgement'
         echo '0 packets dropped by kernel' >>"$1"
       }
       ip() { echo 'probe' >&2; return "$PING_STATUS"; }
+      kill() { return 1; }
       wait() {
         echo "capture end: $1"
-        if [[ $PING_STATUS == 1 ]]; then return 124; fi
       }
       delivery_state() { :; }
       assert_drift_fence 2>&1
@@ -128,6 +128,61 @@ test('the drift probe uses a fresh capture only after the fence acknowledgement'
       '',
     ].join('\n'));
   }
+});
+
+test('capture readiness requires a fresh listening line for the interface', () => {
+  const result = spawnSync('bash', ['-c', String.raw`
+    set -euo pipefail
+    source tools/lab/mesh/test-linux.sh
+    scratch=$(mktemp -d)
+    trap 'rm -rf "$scratch"' EXIT
+    log="$scratch/capture.log"
+    printf '%s\n' 'listening on uplink, stale capture' >"$log"
+    mkfifo "$scratch/ready"
+    ip() {
+      printf '%s\n' 'listening on uplink-other, wrong interface'
+      read -r _ <"$scratch/ready"
+      printf '%s\n' 'listening on uplink, live capture'
+    }
+    released=
+    sleep() {
+      if [[ -z $released ]]; then
+        printf 'start\n' >"$scratch/ready"
+        released=yes
+      fi
+    }
+    start_capture "$log" mesh-ns uplink 'src host 198.18.123.1'
+    grep -Fxq 'listening on uplink, live capture' "$log"
+    wait "$capture"
+  `], {
+    cwd: fileURLToPath(new URL('../..', import.meta.url)),
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('a capture that hits its ceiling cannot pass a negative assertion', () => {
+  const result = spawnSync('bash', ['-c', String.raw`
+    set -euo pipefail
+    source tools/lab/mesh/test-linux.sh
+    scratch=$(mktemp -d)
+    trap 'rm -rf "$scratch"' EXIT
+    log="$scratch/capture.log"
+    printf '%s\n' 'Command: tcpdump' '0 packets captured' '0 packets dropped by kernel' >"$log"
+    kill() { return 1; }
+    wait() { return 124; }
+    if assert_capture drift "$log" 42 0; then exit 1; fi
+    printf '%s\n' "$failure"
+  `], {
+    cwd: fileURLToPath(new URL('../..', import.meta.url)),
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /tcpdump status 124/);
 });
 
 test('failure footer identifies the assertion command status and stderr', () => {

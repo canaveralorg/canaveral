@@ -458,7 +458,7 @@ test('group cuts reserve every cross pair and heal only the selected cut', async
     assert.match(read(join(lab.root, 'group', 'cnv-lab-h1.log')), /T10:00:00\.000000000Z .*peer_finished/);
     assert.match(read(join(lab.root, 'group', 'cnv-lab-c2.log')), /cleanup_finished/);
     const report = read(join(lab.root, 'other', 'run.log'));
-    const requestFrames = 'Append,Vote,Progress,ActiveLeafPin,Barrier,Propose,Voters,SnapshotBegin,SnapshotChunk,SnapshotFinish';
+    const requestFrames = 'Append,Vote,Progress,ActiveLeafPin,Barrier,Propose,MeshReadBack,Voters,SnapshotBegin,SnapshotChunk,SnapshotFinish';
     const fields = report.split('\n');
     assert.ok(fields.includes(`actor_to_peer_suppressed_requests=${requestFrames}`));
     assert.ok(fields.includes(`peer_to_actor_passing_requests=${requestFrames}`));
