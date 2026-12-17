@@ -3,18 +3,19 @@ use crate::assignment::{offered, Desired, Device, Ended, Offer, Phase, Report};
 use crate::error::refuse;
 use crate::host::{Command, CommandRunner, Host, Platform, RunFailure, SupervisorState};
 use crate::lease::{self, Grant, GrantSource, Launch, Lease, SupervisorRecord};
-use crate::removal::Removal;
+use crate::removal::{HeldRegistration, Registration, Removal};
 use crate::store::{
-    exists, metadata, private_dir, read, read_regular, remove_file, save, Binding, FileLock,
-    Layout, Stored,
+    checked_private, entries, exists_at, inspect_at, open_at, open_directory_at, private_child,
+    private_dir, read_identified_at, read_owned_at, read_regular_at, root_directory, Binding,
+    Directory, FileLock, Layout, Stored,
 };
 use crate::{AndroidDevice, Arch, Assignment, Code, MobileError, Result};
+use rustix::fs::{FileType, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::OpenOptions;
+use std::fs::File;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -52,6 +53,8 @@ const CREATE: Duration = Duration::from_secs(120);
 
 const CREATE_STARTED: &str = "avd-create-started.json";
 const CREATED: &str = "avd-created.json";
+/// The AVD itself, inside the device's storage.
+const AVD: &str = "device.avd";
 const ENDPOINT: &str = "endpoint.json";
 const ISOLATION: &str = "lease-isolation.json";
 const REFUSED: &str = "readiness-refused.json";
@@ -154,6 +157,15 @@ impl AndroidDriver {
 
     fn avds(&self) -> PathBuf {
         self.config.storage.join("avds")
+    }
+
+    /// The AVD home in the held storage root, checked. The tools find it by path through
+    /// `ANDROID_AVD_HOME`.
+    fn avd_home(&self, root: &File) -> Result<Directory> {
+        Ok(Directory {
+            file: private_child(root, "avds")?,
+            path: self.avds(),
+        })
     }
 
     fn environment(&self) -> BTreeMap<String, String> {
@@ -259,8 +271,11 @@ impl AndroidDriver {
         }
     }
 
-    fn registration(&self, machine: &Machine) -> PathBuf {
-        self.avds().join(format!("{}.ini", machine.device_name()))
+    fn registration(&self, machine: &Machine) -> Registration {
+        Registration {
+            directory: self.avds(),
+            name: format!("{}.ini", machine.device_name()),
+        }
     }
 
     fn removal<'a>(&'a self, machine: &Machine, binding: &'a Binding) -> Removal<'a> {
@@ -325,7 +340,7 @@ impl AndroidDriver {
         closed?;
         let storage = match (self.layout.find(&binding)?, desired) {
             (Stored::Present(storage), _) => storage,
-            (Stored::Never, Desired::Stopped) => {
+            (Stored::Never(_), Desired::Stopped) => {
                 return Ok(fenced(Phase::Stopped, "The device was never started."))
             }
             (Stored::Missing, _) => {
@@ -334,7 +349,7 @@ impl AndroidDriver {
                     "The device's storage is gone without a removal; inspect the host.",
                 ))
             }
-            (Stored::Never, Desired::Running) => {
+            (Stored::Never(_), Desired::Running) => {
                 // Refused before anything is created.
                 self.require_offered(machine)?;
                 lease.require_current(&grant())?;
@@ -358,12 +373,12 @@ impl AndroidDriver {
         &self,
         machine: &Machine,
         binding: &Binding,
-        storage: &Path,
+        storage: &Directory,
         desired: Desired,
         grant: GrantSource,
     ) -> Result<Report> {
         let Some(launch) = lease::launch(storage)? else {
-            if exists(&storage.join(lease::SUPERVISOR))? {
+            if storage.exists(lease::SUPERVISOR)? {
                 return Ok(report(
                     Phase::Unknown,
                     "A supervisor record exists without a launch; inspect the host.",
@@ -386,7 +401,7 @@ impl AndroidDriver {
             if desired == Desired::Stopped {
                 return Ok(fenced(Phase::Stopped, "The emulator is proven stopped."));
             }
-            let refused: Option<RefusedReceipt> = read(&storage.join(REFUSED))?;
+            let refused: Option<RefusedReceipt> = storage.read(REFUSED)?;
             let detail = refused
                 .filter(|refused| refused.boot_id == launch.boot_id)
                 .map_or_else(
@@ -395,7 +410,7 @@ impl AndroidDriver {
                 );
             return Ok(fenced(Phase::Failed, detail));
         }
-        if self.host.supervisor(storage)?.state != SupervisorState::Held {
+        if self.host.supervisor(storage.checked_path()?)?.state != SupervisorState::Held {
             // Nothing enforces the deadline any more. End access now; removal waits for proof.
             lease.fence()?;
             let phase = match desired {
@@ -422,7 +437,7 @@ impl AndroidDriver {
         &self,
         machine: &Machine,
         binding: &Binding,
-        storage: &Path,
+        storage: &Directory,
         grant: GrantSource,
     ) -> Result<Report> {
         self.require_offered(machine)?;
@@ -430,21 +445,27 @@ impl AndroidDriver {
         lease.require_current(&grant())?;
         // Nothing is spawned before its launch record exists, so a reservation without one
         // is left over from a host that stopped in between. It is simply made again.
-        remove_file(&storage.join(ENDPOINT))?;
-        if !self.provision(machine, binding, storage)? {
+        storage.remove(ENDPOINT)?;
+        // The storage root and the AVD home are opened once, so the port reservation and
+        // the supervisor get the directories that provisioning checked.
+        let root = private_dir(&self.config.storage)?;
+        let Some(avds) = self.provision(machine, binding, storage, &root)? else {
             return Ok(report(
                 Phase::Failed,
                 "Creating the virtual device did not complete and is never repeated; remove the device.",
             ));
-        }
-        let _ports = FileLock::now(
-            &self.config.storage.join("ports.lock"),
+        };
+        let _ports = FileLock::now_at(
+            &root,
+            "ports.lock",
             "Another emulator launch is reserving its ports.",
         )?;
-        let port = self.free_port()?;
-        save(&storage.join(ENDPOINT), &Endpoint { port })?;
+        let port = self.free_port(&root)?;
+        storage.save(ENDPOINT, &Endpoint { port })?;
+        // The emulator finds its AVD through the AVD home, by path.
         lease.start(
             storage,
+            &[&avds],
             Launch {
                 version: 3,
                 boot_id: Uuid::new_v4(),
@@ -467,17 +488,24 @@ impl AndroidDriver {
         ))
     }
 
-    /// Creates the AVD once. False when an earlier creation never confirmed its outcome.
-    fn provision(&self, machine: &Machine, binding: &Binding, storage: &Path) -> Result<bool> {
-        let (name, avds) = (machine.device_name(), self.avds());
-        private_dir(&avds)?;
-        let avd = storage.join("device.avd");
+    /// Creates the AVD once and returns the AVD home it checked. `None` when an earlier
+    /// creation never confirmed its outcome.
+    fn provision(
+        &self,
+        machine: &Machine,
+        binding: &Binding,
+        storage: &Directory,
+        root: &File,
+    ) -> Result<Option<Directory>> {
+        let (name, avds) = (machine.device_name(), self.avd_home(root)?);
+        let avd = storage.path.join(AVD);
         let wanted =
             |found: &Creation| found.name == name && found.fingerprint == binding.fingerprint;
-        if let Some(created) = read::<Creation>(&storage.join(CREATED))? {
-            let directory = metadata(&avd)?.is_some_and(|found| found.is_dir());
+        if let Some(created) = storage.read::<Creation>(CREATED)? {
+            let directory = inspect_at(&storage.file, AVD)?
+                .is_some_and(|found| FileType::from_raw_mode(found.st_mode).is_dir());
             return if wanted(&created) && directory {
-                Ok(true)
+                Ok(Some(avds))
             } else {
                 refuse(
                     Code::Ownership,
@@ -485,15 +513,17 @@ impl AndroidDriver {
                 )
             };
         }
-        let started = storage.join(CREATE_STARTED);
-        if exists(&started)? || exists(&avd)? || exists(&self.registration(machine))? {
-            return Ok(false);
+        if storage.exists(CREATE_STARTED)?
+            || storage.exists(AVD)?
+            || exists_at(&avds.file, &format!("{name}.ini"))?
+        {
+            return Ok(None);
         }
         let creation = Creation {
             name: name.clone(),
             fingerprint: binding.fingerprint.clone(),
         };
-        save(&started, &creation)?;
+        storage.save(CREATE_STARTED, &creation)?;
         let argv = [
             &*self.tool("cmdline-tools/latest/bin/avdmanager"),
             "create",
@@ -508,24 +538,30 @@ impl AndroidDriver {
             &avd.to_string_lossy(),
         ]
         .map(String::from);
+        // The tool only takes paths: both must still name the directories checked above.
+        let named = avds.checked_path().and_then(|_| storage.checked_path());
+        if let Err(error) = named {
+            storage.remove(CREATE_STARTED)?;
+            return Err(error);
+        }
         match self.run(argv.into(), b"no\n", CREATE) {
             Ok(_) => {}
             // It never ran, so the intent is withdrawn and the next attempt starts clean.
             Err(error) if error.code == Code::ToolUnavailable => {
-                remove_file(&started)?;
+                storage.remove(CREATE_STARTED)?;
                 return Err(error);
             }
-            Err(_) => return Ok(false),
+            Err(_) => return Ok(None),
         }
-        self.size_disk(&avd, machine.resources.disk_gib)?;
-        save(&storage.join(CREATED), &creation)?;
-        Ok(true)
+        self.size_disk(storage, machine.resources.disk_gib)?;
+        storage.save(CREATED, &creation)?;
+        Ok(Some(avds))
     }
 
     /// Whether an unconfirmed creation can still be at work. An `avdmanager` that runs
     /// names the device on its command line, and it could write after a removal.
-    fn creating(&self, machine: &Machine, storage: &Path) -> Result<bool> {
-        if !exists(&storage.join(CREATE_STARTED))? || exists(&storage.join(CREATED))? {
+    fn creating(&self, machine: &Machine, storage: &Directory) -> Result<bool> {
+        if !storage.exists(CREATE_STARTED)? || storage.exists(CREATED)? {
             return Ok(false);
         }
         let name = machine.device_name();
@@ -533,17 +569,16 @@ impl AndroidDriver {
         Ok(lines.iter().any(|line| line.contains(&name)))
     }
 
-    fn size_disk(&self, avd: &Path, gib: u32) -> Result<()> {
+    /// Appends the disk size to the new AVD's configuration, through the checked storage.
+    fn size_disk(&self, storage: &Directory, gib: u32) -> Result<()> {
         let write = || -> std::io::Result<()> {
-            if std::fs::canonicalize(avd)? != avd {
-                return Err(std::io::Error::other("replaced"));
+            let avd = open_directory_at(&storage.file, AVD)?;
+            let config = read_regular_at(&avd, "config.ini", 1 << 20)?;
+            let flags = OFlags::WRONLY | OFlags::APPEND | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            let mut file: File = open_at(&avd, "config.ini", flags, Mode::empty())?;
+            if !file.metadata()?.is_file() {
+                return Err(std::io::Error::other("not a regular file"));
             }
-            let path = avd.join("config.ini");
-            let config = read_regular(&path, 1 << 20)?;
-            let mut file = OpenOptions::new()
-                .append(true)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(&path)?;
             let separator = if config.last().is_some_and(|last| *last != b'\n') {
                 "\n"
             } else {
@@ -561,22 +596,31 @@ impl AndroidDriver {
     }
 
     /// A console port that no device record, adb device or local listener uses.
-    fn free_port(&self) -> Result<u16> {
+    fn free_port(&self, root: &File) -> Result<u16> {
         let connected = self.devices()?;
         let mut reserved = BTreeSet::new();
-        let entries = std::fs::read_dir(&self.config.storage)
-            .map_err(|_| MobileError::new(Code::Storage, "Device storage cannot be listed."))?;
-        for entry in entries {
-            let entry = entry
-                .map_err(|_| MobileError::new(Code::Storage, "Device storage cannot be listed."))?;
-            let named = entry.file_name().to_str().map(Uuid::try_parse);
-            if !matches!(named, Some(Ok(_))) {
-                continue;
+        let unlisted = |_| MobileError::new(Code::Storage, "Device storage cannot be listed.");
+        let mut devices = Vec::new();
+        for entry in entries(root).map_err(unlisted)? {
+            let entry = entry.map_err(|error| unlisted(error.into()))?;
+            if let Some(name) = entry
+                .file_name()
+                .to_str()
+                .ok()
+                .filter(|name| Uuid::try_parse(name).is_ok())
+            {
+                devices.push(name.to_owned());
             }
-            if !metadata(&entry.path())?.is_some_and(|found| found.is_dir()) {
-                return refuse(Code::Ownership, "Device storage holds a foreign entry.");
-            }
-            if let Some(endpoint) = read::<Endpoint>(&entry.path().join(ENDPOINT))? {
+        }
+        for name in devices {
+            // Only private storage of this account, and endpoint records it owns, reserve
+            // a port: anything else in the root is foreign.
+            let device = match open_directory_at(root, name.as_str()) {
+                // Removed since the listing.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                opened => checked_private(opened)?,
+            };
+            if let Some(endpoint) = read_owned_at::<Endpoint>(&device, ENDPOINT)? {
                 reserved.insert(endpoint.port);
             }
         }
@@ -594,8 +638,8 @@ impl AndroidDriver {
 
     /// Positive proof only: a matching stop receipt, a launch proven never to have spawned,
     /// or a supervisor that is gone with its emulator and process group absent.
-    fn stopped(&self, machine: &Machine, storage: &Path) -> Result<bool> {
-        let record: Option<SupervisorRecord> = read(&storage.join(lease::SUPERVISOR))?;
+    fn stopped(&self, machine: &Machine, storage: &Directory) -> Result<bool> {
+        let record: Option<SupervisorRecord> = storage.read(lease::SUPERVISOR)?;
         let Some(launch) = lease::launch(storage)? else {
             return Ok(record.is_none());
         };
@@ -610,7 +654,7 @@ impl AndroidDriver {
         if launch.stop_proven || launch.refused && record.is_none() {
             return Ok(true);
         }
-        if self.host.supervisor(storage)?.state == SupervisorState::Held {
+        if self.host.supervisor(storage.checked_path()?)?.state == SupervisorState::Held {
             return Ok(false);
         }
         let Some(record) = record else {
@@ -620,7 +664,7 @@ impl AndroidDriver {
             // name is there whichever of them runs, and however the option is spelled.
             let traces = [
                 machine.device_name(),
-                format!("lease-supervise {}", storage.display()),
+                format!("lease-supervise {}", storage.path.display()),
             ];
             let lines = self.host.command_lines()?;
             if lines
@@ -642,7 +686,7 @@ impl AndroidDriver {
                 "The supervisor record is another launch's.",
             );
         }
-        let receipt: Option<SupervisorRecord> = read(&storage.join(lease::STOPPED))?;
+        let receipt: Option<SupervisorRecord> = storage.read(lease::STOPPED)?;
         let attested = receipt.is_some_and(|receipt| {
             owned(&receipt)
                 && receipt.child_pid == record.child_pid
@@ -659,9 +703,9 @@ impl AndroidDriver {
     }
 
     /// Kept because PIDs are reused: a later look could find an unrelated process there.
-    fn record_stop(&self, storage: &Path, launch: Launch) -> Result<bool> {
-        save(
-            &storage.join(lease::LAUNCH),
+    fn record_stop(&self, storage: &Directory, launch: Launch) -> Result<bool> {
+        storage.save(
+            lease::LAUNCH,
             &Launch {
                 stop_proven: true,
                 ..launch
@@ -689,7 +733,7 @@ impl AndroidDriver {
         &self,
         machine: &Machine,
         binding: &Binding,
-        storage: &Path,
+        storage: &Directory,
         launch: Option<&Launch>,
     ) -> Result<Option<(String, u16)>> {
         let lease = self.lease(machine, binding);
@@ -700,8 +744,7 @@ impl AndroidDriver {
                 "The emulator's launch differs from its assignment; access is refused.",
             )
         };
-        let (Some(launch), Some(Endpoint { port })) =
-            (launch, read::<Endpoint>(&storage.join(ENDPOINT))?)
+        let (Some(launch), Some(Endpoint { port })) = (launch, storage.read::<Endpoint>(ENDPOINT)?)
         else {
             return contradictory();
         };
@@ -735,7 +778,7 @@ impl AndroidDriver {
         Ok(Some((serial, port)))
     }
 
-    fn readiness(&self, machine: &Machine, storage: &Path, launch: &Launch) -> Result<Report> {
+    fn readiness(&self, machine: &Machine, storage: &Directory, launch: &Launch) -> Result<Report> {
         let binding = self.binding(machine);
         let lease = self.lease(machine, &binding);
         let found = self.examine(machine, &lease, storage, launch)?;
@@ -750,7 +793,7 @@ impl AndroidDriver {
         &self,
         machine: &Machine,
         lease: &Lease,
-        storage: &Path,
+        storage: &Directory,
         launch: &Launch,
     ) -> Result<Report> {
         let waiting = |detail: &str| Ok(report(Phase::Starting, detail));
@@ -792,12 +835,12 @@ impl AndroidDriver {
                 )
             }
         }
-        let receipt: Option<IsolationReceipt> = read(&storage.join(ISOLATION))?;
+        let receipt: Option<IsolationReceipt> = storage.read(ISOLATION)?;
         if receipt.is_none_or(|receipt| receipt.boot_id != launch.boot_id) {
             lease.require_access(storage, Some(launch))?;
             match self.probe_isolation(&serial, port) {
-                Ok((Verdict::Isolated, ports)) => save(
-                    &storage.join(ISOLATION),
+                Ok((Verdict::Isolated, ports)) => storage.save(
+                    ISOLATION,
                     &IsolationReceipt {
                         boot_id: launch.boot_id,
                         target: GUEST_HOST_ALIAS.into(),
@@ -837,13 +880,13 @@ impl AndroidDriver {
     fn refuse_device(
         &self,
         lease: &Lease,
-        storage: &Path,
+        storage: &Directory,
         launch: &Launch,
         detail: &str,
     ) -> Result<Report> {
         lease.fence()?;
-        save(
-            &storage.join(REFUSED),
+        storage.save(
+            REFUSED,
             &RefusedReceipt {
                 boot_id: launch.boot_id,
                 detail: detail.into(),
@@ -897,7 +940,7 @@ impl AndroidDriver {
         // Without a supervisor record the launch is under way, or the host stopped around
         // it. `reconcile` settles the stop of that one.
         let settled = launch.refused || launch.stop_proven;
-        if settled || exists(&storage.join(lease::SUPERVISOR))? {
+        if settled || storage.exists(lease::SUPERVISOR)? {
             if let Ok(_lock) = self.layout.lock(machine.machine_id) {
                 if self.stopped(machine, &storage)? {
                     return Ok(Some(fenced(
@@ -923,17 +966,17 @@ impl AndroidDriver {
         let closed = self.lease(machine, &binding).fence();
         let _lock = self.layout.lock(machine.machine_id)?;
         let removal = self.removal(machine, &binding);
-        let dispose = &|_: &Path| Ok(());
+        let dispose = &|_: &Directory| Ok(());
         if removal.resume(request, dispose)? {
             return Ok(());
         }
         closed?;
         let storage =
             match self.layout.find(&binding)? {
-                Stored::Never => {
+                Stored::Never(storage) => {
                     // At most an empty directory is left from an interrupted creation.
-                    let path = self.layout.device(machine.machine_id);
-                    return removal.remove(request, ended, exists(&path)?, dispose);
+                    // Nothing validated a registration, so there must be none.
+                    return removal.remove(request, ended, storage.as_ref(), None, dispose);
                 }
                 Stored::Missing => return refuse(
                     Code::StorageMissing,
@@ -947,12 +990,26 @@ impl AndroidDriver {
                 "The emulator is not proven stopped; nothing was removed.",
             );
         }
-        self.confirm_avd(machine, &binding, &storage)?;
-        removal.remove(request, ended, true, dispose)
+        let registration = self.confirm_avd(machine, &binding, &storage)?;
+        removal.remove(
+            request,
+            ended,
+            Some(&storage),
+            registration.as_ref(),
+            dispose,
+        )
     }
 
-    /// Everything that is about to be deleted must be what this assignment created.
-    fn confirm_avd(&self, machine: &Machine, binding: &Binding, storage: &Path) -> Result<()> {
+    /// Everything that is about to be deleted must be what this assignment created. The AVD
+    /// is looked at in the checked storage and the registration in the checked AVD home. The
+    /// removal gets that AVD home and the identity of the registration that was read, so it
+    /// deletes only that file.
+    fn confirm_avd(
+        &self,
+        machine: &Machine,
+        binding: &Binding,
+        storage: &Directory,
+    ) -> Result<Option<HeldRegistration>> {
         let foreign = || {
             refuse(
                 Code::Ownership,
@@ -960,18 +1017,24 @@ impl AndroidDriver {
             )
         };
         let name = machine.device_name();
-        let avd = storage.join("device.avd");
-        let found = metadata(&avd)?;
+        let found = inspect_at(&storage.file, AVD)?;
         let registration = self.registration(machine);
-        let registered = exists(&registration)?;
+        let registrations = root_directory(&registration.directory, false)?;
+        let registered = match &registrations {
+            Some(directory) => exists_at(directory, &registration.name)?,
+            None => false,
+        };
         let matches = |file: &str| -> Result<Option<bool>> {
-            Ok(read::<Creation>(&storage.join(file))?
+            Ok(storage
+                .read::<Creation>(file)?
                 .map(|receipt| receipt.name == name && receipt.fingerprint == binding.fingerprint))
         };
         let (started, created) = (matches(CREATE_STARTED)?, matches(CREATED)?);
         if started == Some(false)
             || created == Some(false)
-            || found.as_ref().is_some_and(|found| !found.is_dir())
+            || found
+                .as_ref()
+                .is_some_and(|found| !FileType::from_raw_mode(found.st_mode).is_dir())
             || started.is_none() && (created.is_some() || found.is_some() || registered)
         {
             return foreign();
@@ -982,26 +1045,37 @@ impl AndroidDriver {
                 "The virtual device's creation may still be running; nothing was removed.",
             );
         }
-        if registered {
-            let text = read_regular(&registration, 65_536).map_err(|_| {
+        let Some(directory) = registrations else {
+            return Ok(None);
+        };
+        if !registered {
+            return Ok(Some(HeldRegistration {
+                directory,
+                identity: None,
+            }));
+        }
+        let (identity, text) =
+            read_identified_at(&directory, &registration.name, 65_536).map_err(|_| {
                 MobileError::new(
                     Code::Ownership,
                     "The virtual device's registration is unreadable.",
                 )
             })?;
-            let text = String::from_utf8_lossy(&text);
-            let own = format!("path={}", avd.display());
-            let mut paths = text.lines().filter(|line| line.starts_with("path="));
-            let first = paths.next();
-            // An interrupted creation may have left a registration without a path.
-            if paths.next().is_some()
-                || first.is_some_and(|line| line != own)
-                || first.is_none() && created.is_some()
-            {
-                return foreign();
-            }
+        let text = String::from_utf8_lossy(&text);
+        let own = format!("path={}", storage.path.join(AVD).display());
+        let mut paths = text.lines().filter(|line| line.starts_with("path="));
+        let first = paths.next();
+        // An interrupted creation may have left a registration without a path.
+        if paths.next().is_some()
+            || first.is_some_and(|line| line != own)
+            || first.is_none() && created.is_some()
+        {
+            return foreign();
         }
-        Ok(())
+        Ok(Some(HeldRegistration {
+            directory,
+            identity: Some(identity),
+        }))
     }
 
     /// Drops the records of a finished removal, its fence included. Call it only when

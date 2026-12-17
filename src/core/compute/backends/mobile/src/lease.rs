@@ -2,7 +2,7 @@
 //! deadline, renewal and fence rules that both device kinds use.
 use crate::error::refuse;
 use crate::host::{Host, Supervised, SupervisorState, SUPERVISOR_REFUSED};
-use crate::store::{exists, read, remove_file, save, Binding, FileLock, Layout, Stored};
+use crate::store::{Binding, Directory, FileLock, Layout, Stored};
 use crate::{Code, MobileError, Report, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -90,8 +90,8 @@ pub struct SupervisorRecord {
     pub device_state: Option<String>,
 }
 
-pub fn launch(storage: &Path) -> Result<Option<Launch>> {
-    let found: Option<Launch> = read(&storage.join(LAUNCH))?;
+pub fn launch(storage: &Directory) -> Result<Option<Launch>> {
+    let found: Option<Launch> = storage.read(LAUNCH)?;
     match found {
         Some(found) if found.version != 3 => {
             refuse(Code::Ownership, "The launch record has an unknown version.")
@@ -117,8 +117,8 @@ struct Enforced {
 
 /// Excludes other writers of the authorization. `None` when the storage is gone: the lock
 /// never creates the directory again, which a removal would have to treat as tampering.
-fn authorization_lock(storage: &Path) -> Result<Option<FileLock>> {
-    match FileLock::take(&storage.join("lease-authorization.lock"), true) {
+fn authorization_lock(storage: &Directory) -> Result<Option<FileLock>> {
+    match FileLock::take_at(&storage.file, "lease-authorization.lock", true) {
         Ok(lock) => Ok(lock),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
         Err(_) => refuse(Code::Storage, "The lease authorization cannot be locked."),
@@ -171,10 +171,10 @@ impl Lease<'_> {
         let Some(_lock) = authorization_lock(&storage)? else {
             return Ok(());
         };
-        let path = storage.join(AUTHORIZATION);
-        match read::<Authorization>(&path)? {
-            Some(previous) if !previous.fenced => save(
-                &path,
+
+        match storage.read::<Authorization>(AUTHORIZATION)? {
+            Some(previous) if !previous.fenced => storage.save(
+                AUTHORIZATION,
                 &Authorization {
                     fenced: true,
                     ..previous
@@ -199,10 +199,10 @@ impl Lease<'_> {
     /// Device access needs a live supervisor that enforces a current, unfenced
     /// authorization on this boot's clock. A supervisor that is gone, however it ended, no
     /// longer enforces anything. It is a look at one moment: ask again after every wait.
-    pub fn require_access(&self, storage: &Path, launch: Option<&Launch>) -> Result<()> {
+    pub fn require_access(&self, storage: &Directory, launch: Option<&Launch>) -> Result<()> {
         let over = || ended("Access to the leased device has ended.");
         let closed = || -> Result<bool> {
-            Ok(self.fenced()? || exists(&storage.join(FENCED))? || exists(&storage.join(STOPPED))?)
+            Ok(self.fenced()? || storage.exists(FENCED)? || storage.exists(STOPPED)?)
         };
         let Some(launch) = launch else {
             return over();
@@ -210,13 +210,13 @@ impl Lease<'_> {
         if closed()? {
             return over();
         }
-        let status = self.host.supervisor(storage)?;
+        let status = self.host.supervisor(storage.checked_path()?)?;
         // Asking the supervisor took time, in which a fence can have arrived.
         if status.state != SupervisorState::Held || closed()? {
             return over();
         }
         let now = status.clock.continuous;
-        let allowed: Option<Authorization> = read(&storage.join(AUTHORIZATION))?;
+        let allowed: Option<Authorization> = storage.read(AUTHORIZATION)?;
         let Some(allowed) = allowed.filter(|allowed| {
             !allowed.fenced
                 && allowed.lease_id == self.id
@@ -226,7 +226,8 @@ impl Lease<'_> {
         }) else {
             return over();
         };
-        let enforced = read::<Enforced>(&storage.join(ENFORCED))?
+        let enforced = storage
+            .read::<Enforced>(ENFORCED)?
             .filter(|enforced| enforced.lease_id == self.id && enforced.boot_id == launch.boot_id);
         match enforced {
             Some(enforced) if now < enforced.deadline => Ok(()),
@@ -243,7 +244,7 @@ impl Lease<'_> {
     /// check made after the last of them lets it stand.
     pub fn confirm(
         &self,
-        storage: &Path,
+        storage: &Directory,
         launch: &Launch,
         report: Report,
         waiting: impl FnOnce(String) -> Report,
@@ -265,7 +266,7 @@ impl Lease<'_> {
     /// One revision only ever shortens its deadline, a revision never moves backwards, and
     /// nothing is renewed after a fence or after its deadline passed. Without `extend` no
     /// revision lengthens the deadline either.
-    pub fn publish(&self, storage: &Path, grant: GrantSource, extend: bool) -> Result<()> {
+    pub fn publish(&self, storage: &Directory, grant: GrantSource, extend: bool) -> Result<()> {
         let Some(launch) = launch(storage)? else {
             return refuse(Code::Ownership, "A grant needs its launch record.");
         };
@@ -294,8 +295,8 @@ impl Lease<'_> {
         if self.fenced()? {
             return ended("The lease is fenced.");
         }
-        let path = storage.join(AUTHORIZATION);
-        if let Some(previous) = read::<Authorization>(&path)? {
+
+        if let Some(previous) = storage.read::<Authorization>(AUTHORIZATION)? {
             if previous.machine_id != value.machine_id
                 || previous.lease_id != value.lease_id
                 || previous.boot_id != value.boot_id
@@ -322,11 +323,11 @@ impl Lease<'_> {
                 return Ok(());
             }
         }
-        save(&path, &value)
+        storage.save(AUTHORIZATION, &value)
     }
 
     /// Applies the current grant to a launched device. True when the device is fenced.
-    pub fn refresh(&self, storage: &Path, grant: GrantSource, extend: bool) -> Result<bool> {
+    pub fn refresh(&self, storage: &Directory, grant: GrantSource, extend: bool) -> Result<bool> {
         if !self.fenced()? {
             match self.publish(storage, grant, extend) {
                 Ok(()) => return Ok(false),
@@ -354,56 +355,74 @@ impl Lease<'_> {
     }
 
     /// Writes the launch intent and the first deadline, then starts the supervisor.
+    ///
+    /// The supervisor and the device tools take the storage and every directory in
+    /// `handed_off` by path. Each path must still name its held directory before anything is
+    /// recorded, and again right before the supervisor is asked.
     pub fn start(
         &self,
-        storage: &Path,
+        storage: &Directory,
+        handed_off: &[&Directory],
         mut launch: Launch,
         environment: &BTreeMap<String, String>,
         simulator: Option<Value>,
         grant: GrantSource,
     ) -> Result<()> {
-        let path = storage.join(LAUNCH);
+        let paths = || -> Result<&Path> {
+            for directory in handed_off {
+                directory.checked_path()?;
+            }
+            storage.checked_path()
+        };
+        paths()?;
         {
             // No supervisor exists for this storage, so an older authorization is a leftover.
             let _lock = authorization_lock(storage)?;
-            remove_file(&storage.join(AUTHORIZATION))?;
+            storage.remove(AUTHORIZATION)?;
         }
-        save(&path, &launch)?;
+        storage.save(LAUNCH, &launch)?;
         if let Err(error) = self.publish(storage, grant, true) {
             // Nothing was spawned, so the intent is withdrawn and the next attempt starts
             // clean, unless the reason was a fence.
-            remove_file(&path)?;
+            storage.remove(LAUNCH)?;
             return Err(error);
         }
         let (executable, args) = launch
             .argv
             .split_first()
             .ok_or_else(|| MobileError::new(Code::InvalidSpec, "The launch has no executable."))?;
+        let cwd = match paths() {
+            Ok(cwd) => cwd,
+            // Nothing was spawned, so the intent is withdrawn.
+            Err(error) => {
+                storage.remove(LAUNCH)?;
+                return Err(error);
+            }
+        };
         let mut request = serde_json::json!({
             "version": 1, "machineId": launch.machine_id, "leaseId": launch.lease_id,
             "bootId": launch.boot_id, "executable": executable, "args": args,
-            "env": environment, "cwd": storage,
+            "env": environment, "cwd": cwd,
         });
         if let Some(simulator) = simulator {
             request["simulator"] = simulator;
         }
-        match self.host.supervise(storage, &request) {
+        match self.host.supervise(cwd, &request) {
             Ok(Supervised {
                 pid,
                 supervisor_pid,
             }) => {
                 launch.pid = Some(pid);
                 launch.supervisor_pid = Some(supervisor_pid);
-                save(&path, &launch)
+                storage.save(LAUNCH, &launch)
             }
             // Only the refusal status proves that nothing was spawned. Any other failure is
             // settled later from the supervisor's lock and the process table.
             Err(failure)
-                if failure.exit == Some(SUPERVISOR_REFUSED)
-                    && !exists(&storage.join(SUPERVISOR))? =>
+                if failure.exit == Some(SUPERVISOR_REFUSED) && !storage.exists(SUPERVISOR)? =>
             {
                 launch.refused = true;
-                save(&path, &launch)?;
+                storage.save(LAUNCH, &launch)?;
                 refuse(
                     Code::LaunchRefused,
                     "The lease supervisor refused the launch and started nothing.",

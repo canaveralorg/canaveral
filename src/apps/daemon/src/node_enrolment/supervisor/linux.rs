@@ -345,6 +345,7 @@ mod tests {
         assert!(super::super::populated(&slice).unwrap());
         let stopped = fence_cgroup(&parent, &slice, FENCE_BOUND).await;
         let exit = timeout(FENCE_BOUND, process.wait()).await.unwrap().unwrap();
+        assert!(!super::super::populated(&slice).unwrap());
         std::fs::remove_dir(slice).unwrap();
         assert!(stopped.is_ok(), "{stopped:?}");
         use std::os::unix::process::ExitStatusExt;
