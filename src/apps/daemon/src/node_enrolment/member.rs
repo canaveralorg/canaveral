@@ -1655,13 +1655,25 @@ pub(super) async fn contact_placement(
         _ => None,
     };
     let Some(claim) = protected else {
-        return exchange_placement(state, key, request, probe).await;
+        return match &request {
+            placement::Request::VmOffers { .. }
+            | placement::Request::VmSpec { .. }
+            | placement::Request::ReportVmRunning { .. } => {
+                exchange_vm_placement(state, key, request, probe).await
+            }
+            placement::Request::ReportVmStop { stop, .. }
+                if stop.work.permit.protection == PermanentProtection::FailoverProtected =>
+            {
+                exchange_vm_placement(state, key, request, probe).await
+            }
+            _ => exchange_placement(state, key, request, probe).await,
+        };
     };
     let current = || {
         let probe = probe.clone();
         async move {
             let nonce = Uuid::new_v4();
-            match exchange_placement(
+            match exchange_vm_placement(
                 state,
                 key,
                 placement::Request::VmSpec {
@@ -1677,7 +1689,7 @@ pub(super) async fn contact_placement(
             }
         }
     };
-    let operation = || exchange_placement(state, key, request, probe.clone());
+    let operation = || exchange_vm_placement(state, key, request, probe.clone());
     authorize_current_vm(claim.launch, current, operation).await
 }
 
@@ -1702,6 +1714,51 @@ where
     let grant = authorize().await?;
     check(&current().await?)?;
     Ok(grant)
+}
+
+async fn exchange_vm_placement(
+    state: &MemberState,
+    key: &KeyPair,
+    request: placement::Request,
+    probe: mesh::Probe,
+) -> Result<placement::Reply, Failure> {
+    retry_vm_placement(&state.endpoints, |address| {
+        let mut target = state.clone();
+        target.endpoints = vec![address];
+        let request = request.clone();
+        let probe = probe.clone();
+        async move { exchange_placement(&target, key, request, probe).await }
+    })
+    .await
+}
+
+async fn retry_vm_placement<T, F>(
+    endpoints: &[SocketAddr],
+    mut exchange: impl FnMut(SocketAddr) -> F,
+) -> Result<T, Failure>
+where
+    F: std::future::Future<Output = Result<T, Failure>> + Send,
+{
+    let count = u32::try_from(endpoints.len())
+        .ok()
+        .filter(|count| *count != 0)
+        .ok_or(Failure::Network)?;
+    let per_endpoint = DEADLINE / count;
+    tokio::time::timeout(DEADLINE, async {
+        let mut uncertain = Failure::Network;
+        for &endpoint in endpoints {
+            match tokio::time::timeout(per_endpoint, exchange(endpoint)).await {
+                Err(_) => uncertain = Failure::Network,
+                Ok(Err(failure @ (Failure::Network | Failure::Api(ErrorCode::Unavailable)))) => {
+                    uncertain = failure;
+                }
+                Ok(outcome) => return outcome,
+            }
+        }
+        Err(uncertain)
+    })
+    .await
+    .map_err(|_| Failure::Network)?
 }
 
 async fn exchange_placement(
@@ -2123,6 +2180,42 @@ pub(super) async fn recover_fixture(
 mod tests {
     use super::*;
     use canaverald::control_renewal::SupervisorHeartbeat;
+
+    #[tokio::test(start_paused = true)]
+    async fn vm_placement_retries_a_follower_or_lost_reply_but_preserves_a_refusal() {
+        let endpoints = [1001, 1002, 1003].map(|port| SocketAddr::from(([127, 0, 0, 1], port)));
+        let attempted = std::cell::RefCell::new(Vec::new());
+        let start = tokio::time::Instant::now();
+        let result = retry_vm_placement(&endpoints, |address| {
+            attempted.borrow_mut().push(address);
+            async move {
+                match address.port() {
+                    1001 => Err(Failure::Api(ErrorCode::Unavailable)),
+                    1002 => std::future::pending().await,
+                    _ => Ok(address),
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(result, endpoints[2]);
+        assert_eq!(*attempted.borrow(), endpoints);
+        assert!(start.elapsed() < DEADLINE);
+
+        attempted.borrow_mut().clear();
+        let result = retry_vm_placement(&endpoints, |address| {
+            attempted.borrow_mut().push(address);
+            std::future::ready(Err::<(), _>(Failure::Api(
+                ErrorCode::PermanentReportAuthority,
+            )))
+        })
+        .await;
+        assert!(matches!(
+            result,
+            Err(Failure::Api(ErrorCode::PermanentReportAuthority))
+        ));
+        assert_eq!(*attempted.borrow(), endpoints[..1]);
+    }
 
     #[tokio::test]
     async fn vm_launch_is_checked_before_admission_and_before_returning_start() {

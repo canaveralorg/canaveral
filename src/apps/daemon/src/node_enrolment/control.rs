@@ -1716,24 +1716,23 @@ async fn placement_reply(
 
                 require_cluster_vm_dispatch(&services).await?;
                 let receipt: fn(LeasePosition) -> VmTerminalReceipt =
-                    match vm_stop::accept(&services, checkpoint, subject, &stop).await {
-                        Ok(()) => |position| VmTerminalReceipt::Terminal { position },
-                        Err(Failure::Api(
-                            ErrorCode::PermanentReportAuthority | ErrorCode::NotFound,
-                        )) if vm_stop::withdrawn(store, subject, &stop).await? => {
-                            |position| VmTerminalReceipt::Withdrawal { position }
+                    if vm_stop::withdrawn(store, subject, &stop).await? {
+                        |position| VmTerminalReceipt::Withdrawal { position }
+                    } else {
+                        match vm_stop::accept(&services, checkpoint, subject, &stop).await {
+                            Ok(()) => |position| VmTerminalReceipt::Terminal { position },
+                            Err(Failure::Api(
+                                ErrorCode::PermanentReportAuthority | ErrorCode::NotFound,
+                            )) if current
+                                .mesh_fences
+                                .revocations
+                                .values()
+                                .any(|fence| fence.target == subject.actor()) =>
+                            {
+                                |position| VmTerminalReceipt::Revocation { position }
+                            }
+                            Err(error) => return Err(error),
                         }
-                        Err(Failure::Api(
-                            ErrorCode::PermanentReportAuthority | ErrorCode::NotFound,
-                        )) if current
-                            .mesh_fences
-                            .revocations
-                            .values()
-                            .any(|fence| fence.target == subject.actor()) =>
-                        {
-                            |position| VmTerminalReceipt::Revocation { position }
-                        }
-                        Err(error) => return Err(error),
                     };
                 let barrier = store.leader_barrier().await.map_err(|_| Failure::Network)?;
                 let position = LeasePosition {

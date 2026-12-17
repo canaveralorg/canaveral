@@ -275,3 +275,47 @@ pub(super) async fn running(
         _ => Ok(()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::node_enrolment::supervisor::sessions::{tests::fixture, State};
+
+    #[test]
+    fn protected_terminal_observation_preserves_the_exact_scope_evidence() {
+        let session = fixture(1, Uuid::new_v4(), State::Prepared);
+        let work = session.exact.key.work;
+        let execution = session.exact.execution;
+        let subject = SubjectId {
+            installation_id: execution.installation_id,
+            node_id: execution.node.node_id,
+            incarnation: execution.node.incarnation,
+        };
+        let mut stop = placement::VmStop {
+            work,
+            execution,
+            report: ReplicaReport {
+                permit_id: work.permit.id,
+                replica: work.replica,
+                generation: work.generation(),
+                sequence: 2,
+                state: ReplicaState::Stopped,
+                exits: 0,
+                restarts: 0,
+                stop_evidence: None,
+            },
+        };
+        assert!(command(subject, &stop).is_err());
+        stop.report.stop_evidence = Some(StopEvidence::AbsenceConfirmed);
+        assert!(matches!(command(subject, &stop).unwrap().mutation,
+            Mutation::UpdatePermanentRun { work: reported, update: PermanentRunUpdate::AbandonVmStart { execution: source, .. } }
+            if reported == work && source == execution));
+        stop.report.stop_evidence = Some(StopEvidence::ExitConfirmed);
+        assert!(
+            matches!(command(subject, &stop).unwrap().mutation, Mutation::ReportPermanent { object, report }
+            if object == work.object && report == stop.report)
+        );
+        stop.execution.generation += 1;
+        assert!(command(subject, &stop).is_err());
+    }
+}

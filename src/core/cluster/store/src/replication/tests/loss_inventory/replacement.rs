@@ -945,8 +945,27 @@ async fn a_dispatched_permit_without_an_admission_can_be_withdrawn() {
         store.propose(withdraw(stale, 92_004)).await.unwrap(),
         Applied::Rejected(ErrorCode::PermanentPlacementStale).into()
     );
+    let withdrawal = |work: canaveral_domain::PermanentWork| async move {
+        match store
+            .read(Query {
+                actor: Actor::Node(work.node()),
+                at: 0,
+                kind: QueryKind::ClusterVmWithdrawal { work },
+            })
+            .await
+            .unwrap()
+            .unwrap()
+            .value
+        {
+            View::ClusterVmWithdrawal(withdrawn) => withdrawn,
+            unexpected => panic!("missing withdrawal evidence: {unexpected:?}"),
+        }
+    };
+    assert!(!withdrawal(vm.work()).await);
     let request = withdraw(vm.work(), 92_005);
     let outcome = store.propose(request.clone()).await.unwrap();
+    assert!(withdrawal(vm.work()).await);
+    assert!(!withdrawal(stale).await);
     assert!(
         matches!(outcome, Outcome::V1(Applied::Recorded { .. })),
         "{outcome:?}"
@@ -1008,6 +1027,7 @@ async fn a_dispatched_permit_without_an_admission_can_be_withdrawn() {
             .unwrap(),
         Outcome::V1(Applied::Recorded { .. })
     ));
+    assert!(!withdrawal(admitted.work()).await);
     assert_eq!(
         store
             .propose(withdraw(admitted.work(), 92_032))

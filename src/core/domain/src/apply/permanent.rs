@@ -650,7 +650,9 @@ pub(super) fn cluster_vm_withdrawn(
                 }
             )
             && work.replica == 0
-            && report_permit(reader, work.object, work.replica)? != Some(work.permit)
+            && crate::cluster_records::slot_reservation(reader, work.object, work.replica)?
+                .revision
+                != work.permit.reservation_revision
             && reader
                 .get(&RecordKey::PermanentExecutionFence(work.permit.id))?
                 .is_some()
