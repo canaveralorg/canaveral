@@ -50,8 +50,9 @@ pub fn replace_stateless_vm(
     admission: LeaseAdmission,
     loss: LeasePosition,
     revocation: u64,
+    observed_at: Option<Timestamp>,
 ) -> StorageResult<Result<StatelessReplacement, ErrorCode>> {
-    match replace(tx, admission, loss, revocation) {
+    match replace(tx, admission, loss, revocation, observed_at) {
         Ok(receipt) => Ok(Ok(receipt)),
         Err(Failure::Rejected(reason)) => Ok(Err(reason)),
         Err(Failure::Store(error)) => Err(error),
@@ -63,6 +64,7 @@ fn replace(
     admission: LeaseAdmission,
     loss: LeasePosition,
     revocation: u64,
+    observed_at: Option<Timestamp>,
 ) -> Decision<StatelessReplacement> {
     let source = admission.execution;
     let operation = StatelessReplacement::operation_id(
@@ -101,16 +103,31 @@ fn replace(
             && (permit.protection == PermanentProtection::Local || permanent::cluster_vm_host(node))
             && fences.allows(actor, &node.cluster.identity.mesh_public_key)
     };
-    let candidates =
-        nodes
-            .iter()
-            .filter(|(node, _)| eligible(node))
-            .filter_map(|(node, ledger)| {
-                let mut request = value.spec.placement_for(value.project, node)?;
-                request.failover = true;
-                Some(explain_node(&request, PlacementNode { node, ledger }))
-            });
-    let (destination, revision) = match summarize(candidates) {
+    let observed_at =
+        observed_at.filter(|_| permit.protection == PermanentProtection::FailoverProtected);
+    let mut candidates = Vec::new();
+    for (node, ledger) in nodes.iter().filter(|(node, _)| eligible(node)) {
+        if let Some(observed_at) = observed_at {
+            let actor = NodeActor {
+                node_id: node.id,
+                incarnation: node.cluster.incarnation,
+            };
+            if node.inventory.platform != HostPlatform::Linux
+                || !crate::cluster_records::host_contact::vm_host_recent(
+                    &scope::OwnerView::reader(tx),
+                    actor,
+                    observed_at,
+                )?
+            {
+                continue;
+            }
+        }
+        if let Some(mut request) = value.spec.placement_for(value.project, node) {
+            request.failover = true;
+            candidates.push(explain_node(&request, PlacementNode { node, ledger }));
+        }
+    }
+    let (destination, revision) = match summarize(candidates.into_iter()) {
         PlacementDecision::Place {
             node,
             expected_revision,

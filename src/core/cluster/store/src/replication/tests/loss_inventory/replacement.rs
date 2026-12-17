@@ -259,12 +259,61 @@ async fn replacement_applies_with_committed_placement_class(clustered: bool) {
             visited.starts_with(&[stale_generation, source]),
             "{visited:?}"
         );
+        let mut observation = ReplacementObservation::default();
         assert_eq!(
             store
-                .advance_stateless_replacement(target, &mut ReplacementObservation::default())
+                .advance_stateless_replacement_at(target, &mut observation, 100)
                 .await
                 .unwrap(),
-            ReplacementStep::Placed
+            ReplacementStep::Refused(canaveral_domain::ErrorCode::NoEligibleNode),
+        );
+        assert!(store
+            .stateless_replacement_receipt(source)
+            .await
+            .unwrap()
+            .is_none());
+        let mut inventory = snapshot
+            .nodes
+            .iter()
+            .find(|node| node.id == host_only.node_id)
+            .unwrap()
+            .inventory
+            .clone();
+        inventory.platform = canaveral_domain::HostPlatform::Linux;
+        let contact = |sequence, received_at, previous_revision| {
+            command(
+                Actor::Node(host_only),
+                sequence,
+                None,
+                Mutation::ObserveHost {
+                    node: host_only,
+                    received_at,
+                    previous_revision,
+                    inventory: inventory.clone(),
+                },
+            )
+        };
+        assert!(matches!(
+            store.propose(contact(91_087, 54, 0)).await.unwrap(),
+            Outcome::V1(Applied::Resource(_) | Applied::Empty)
+        ));
+        assert_eq!(
+            store
+                .advance_stateless_replacement_at(target, &mut observation, 100)
+                .await
+                .unwrap(),
+            ReplacementStep::Refused(canaveral_domain::ErrorCode::NoEligibleNode),
+        );
+        assert!(matches!(
+            store.propose(contact(91_088, 60, 1)).await.unwrap(),
+            Outcome::V1(Applied::Resource(_) | Applied::Empty)
+        ));
+        assert_eq!(
+            store
+                .advance_stateless_replacement_at(target, &mut observation, 100)
+                .await
+                .unwrap(),
+            ReplacementStep::Placed,
         );
         Applied::StatelessReplacement(
             store

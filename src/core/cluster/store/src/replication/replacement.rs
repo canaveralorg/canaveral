@@ -84,6 +84,7 @@ pub(crate) fn apply(
     position: LogId,
     command: ReplacementCommand,
     release_only: bool,
+    observed_at: Option<canaveral_domain::Timestamp>,
 ) -> StorageResult<Outcome> {
     let ReplacementCommand {
         authority,
@@ -183,7 +184,7 @@ pub(crate) fn apply(
     let result = if release_only {
         release_lost_vm(&mut rows, admission)?.map(|()| Applied::Empty)
     } else {
-        replace_stateless_vm(&mut rows, admission, loss, revocation)?
+        replace_stateless_vm(&mut rows, admission, loss, revocation, observed_at)?
             .map(Applied::StatelessReplacement)
     };
     match result {
@@ -217,6 +218,27 @@ impl SqliteStore {
         &self,
         target: NodeActor,
         observation: &mut ReplacementObservation,
+    ) -> StorageResult<ReplacementStep> {
+        self.advance_replacement(target, observation, None).await
+    }
+
+    /// Proposes a replacement using a wall-clock sample from the current leader.
+    /// Replicas use the recorded sample with their committed host contacts.
+    pub async fn advance_stateless_replacement_at(
+        &self,
+        target: NodeActor,
+        observation: &mut ReplacementObservation,
+        observed_at: canaveral_domain::Timestamp,
+    ) -> StorageResult<ReplacementStep> {
+        self.advance_replacement(target, observation, Some(observed_at))
+            .await
+    }
+
+    async fn advance_replacement(
+        &self,
+        target: NodeActor,
+        observation: &mut ReplacementObservation,
+        observed_at: Option<canaveral_domain::Timestamp>,
     ) -> StorageResult<ReplacementStep> {
         let lane = self.replication.as_ref().ok_or(StoreError::Unavailable)?;
         if !self.protected_host_failover().await? {
@@ -337,10 +359,15 @@ impl SqliteStore {
             source,
             mesh,
         });
-        let command = if release_only {
-            mesh_fencing::MeshFenceCommand::ReleaseLostVm(command)
-        } else {
-            mesh_fencing::MeshFenceCommand::Replace(command)
+        let command = match (release_only, observed_at) {
+            (true, _) => mesh_fencing::MeshFenceCommand::ReleaseLostVm(command),
+            (false, Some(observed_at)) if lane.vm_dispatch_enabled().await? => {
+                mesh_fencing::MeshFenceCommand::ReplaceWithRecentHost {
+                    command,
+                    observed_at,
+                }
+            }
+            (false, _) => mesh_fencing::MeshFenceCommand::Replace(command),
         };
         match self.write_mesh_fence(command).await? {
             Outcome::V1(Applied::Empty) if release_only => Ok(ReplacementStep::Released),
