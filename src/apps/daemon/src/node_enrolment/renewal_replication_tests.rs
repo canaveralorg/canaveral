@@ -516,7 +516,6 @@ impl LossVoters {
     pub(super) fn gate(&self, index: usize) -> ControlRenewalGate {
         let clock = self.now[index].clone();
         ControlRenewalGate::new(OrdinaryRenewal::FixedEpoch)
-            .with_failover(self.failover)
             .with_simulated_clock(move || {
                 Some(canaveral_store::replication::RenewalInstant {
                     origin: Uuid::from_u128(880 + index as u128),
@@ -593,10 +592,13 @@ async fn fixed_voters_with_clock(
     )
     .await
     .unwrap();
-    let operator = tests::bootstrap_operator_with_loss_timing(
+    let operator = tests::bootstrap_operator_with_loss_policy(
         &leader,
         first.directory.path(),
-        matches!(fixture, VoterFixture::Loss(_)),
+        canaverald::LossBootstrap {
+            lab_timing: matches!(fixture, VoterFixture::Loss(_)),
+            failover: matches!(&fixture, VoterFixture::Loss(simulation) if simulation.failover),
+        },
     )
     .await;
     propose(

@@ -2,8 +2,8 @@ use super::{mesh_fencing, LeaderCommandAuthority, LossSubject, RenewalInstant};
 use crate::{database::sql_error, raft::LogId, records::Rows, SqliteStore};
 use canaveral_domain::{
     persistence::{
-        lab_loss_timing, loss_timing_profile, mesh_fences, protected_host_loss,
-        replace_stateless_vm, replacement_receipt,
+        lab_loss_timing, loss_timing_profile, mesh_fences, protected_host_failover,
+        protected_host_loss, replace_stateless_vm, replacement_receipt,
     },
     Actor, Applied, ErrorCode, LeaseBinding, LeasePosition, LossTimingProfile, NodeActor,
     NodeState, Outcome, Query, QueryKind, StorageResult, StoreError, View,
@@ -100,7 +100,8 @@ pub(crate) fn apply(
             },
         );
     }
-    if position.committed_leader_id().term != authority.term
+    if !protected_host_failover(&rows)?
+        || position.committed_leader_id().term != authority.term
         || position.committed_leader_id().node_id != authority.leader.node_id
         || !super::loss_history::apply_eligible(tx, subject(target))?
         || !rows.node(target.node_id)?.is_some_and(|node| {
@@ -145,6 +146,8 @@ pub(crate) fn apply(
             };
             mesh_fencing::all_acknowledged(&nodes, &fences, target, revocation)
         }
+        // Replicas validate the arithmetic and trust the leader to sample
+        // the start after observing the committed revocation.
         MeshProof::Drained { start, end } => profile
             .mesh_drain
             .is_some_and(|bounds| mesh_fencing::drained(bounds, start, end)),
@@ -208,7 +211,7 @@ impl SqliteStore {
         observation: &mut ReplacementObservation,
     ) -> StorageResult<ReplacementStep> {
         let lane = self.replication.as_ref().ok_or(StoreError::Unavailable)?;
-        if !lane.options.gate.protected_failover_enabled() {
+        if !self.protected_host_failover().await? {
             return Ok(ReplacementStep::Disabled);
         }
         let authority = self

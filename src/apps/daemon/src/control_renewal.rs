@@ -26,7 +26,6 @@ use tokio::sync::{mpsc, oneshot};
 
 pub struct ControlRenewalGate {
     feature: OrdinaryRenewal,
-    failover: bool,
     clock: Option<BootClock>,
     #[cfg(feature = "testing")]
     simulated_clock: Option<std::sync::Arc<dyn Fn() -> Option<RenewalInstant> + Send + Sync>>,
@@ -38,18 +37,12 @@ impl ControlRenewalGate {
     pub fn new(feature: OrdinaryRenewal) -> Self {
         Self {
             feature,
-            failover: false,
             clock: BootClock::open(),
             #[cfg(feature = "testing")]
             simulated_clock: None,
             #[cfg(feature = "testing")]
             defer_loss_confirmation: None,
         }
-    }
-
-    pub fn with_failover(mut self, enabled: bool) -> Self {
-        self.failover = enabled;
-        self
     }
 
     #[cfg(feature = "testing")]
@@ -90,16 +83,7 @@ impl ControlRenewalGate {
             }
             if let Some(command) = entry.command.filter(|command| detector_command(command)) {
                 let Command::V2(body) = command;
-                if (proposing
-                    && !self.failover
-                    && matches!(
-                        body.mutation,
-                        Mutation::DeclareProtectedHostLost {
-                            close_authority: true,
-                            ..
-                        }
-                    ))
-                    || body.actor != Actor::Internal
+                if body.actor != Actor::Internal
                     || body
                         .operation
                         .as_ref()
@@ -323,10 +307,6 @@ impl ConsensusGate for ControlRenewalGate {
         rows: &dyn Reader,
     ) -> StorageResult<Option<canaveral_domain::Outcome>> {
         lookup_protected_host_loss(rows, command)
-    }
-
-    fn protected_failover_enabled(&self) -> bool {
-        self.failover
     }
 
     fn renewal_clock(&self) -> Option<RenewalInstant> {

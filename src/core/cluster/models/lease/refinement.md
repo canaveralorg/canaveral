@@ -420,7 +420,8 @@ without a loss record. Treat the committed record as a decision
 record with its own status. A record supplies no observation of a
 physical stop. Unprotected workloads may continue to run.
 
-**D115 cutoff.** With failover disabled, the record leaves ordinary renewal
+**D115 cutoff.** The installation commits failover policy at bootstrap and
+defaults to disabled. With failover disabled, the record leaves ordinary renewal
 policy in force. With failover enabled, the same committed apply closes new
 protected admissions, renewals, and durable promises for the exact host
 incarnation. An inert record can be superseded only by a fresh timed
@@ -431,12 +432,20 @@ admission. The cutoff survives every leadership change and restart.
 Replacement requires D110 mesh exclusion for that exact incarnation.
 Survivor read-back is committed. A drain uses committed, deployment-qualified
 mesh clock bounds and same-origin samples, restarting the full wait when a
-successor cannot compare observations. Placement commits the source release,
+successor cannot compare observations. Replicas validate the drain arithmetic
+and trust the leader to take the start sample after the revocation commits.
+Placement commits the source release,
 survivor assignment and fresh execution generation with one receipt bound
 to the cutoff and mesh revocation. Voters and learners stay outside this path.
-[LossCutoff](LossCutoff.tla) projects the D111 timed stop and D110 mesh
-confirmation as inputs and checks that reopening authority or consuming an
-inert record can create two live executions.
+[LossCutoff](LossCutoff.tla) abstracts the D111 timed stop and D110 mesh
+confirmation. It toggles leadership between two conflicting local preferences
+while keeping the committed policy fixed. Reopening authority, accepting an
+inert loss, skipping loss, skipping revocation or skipping exclusion can
+produce two live executions. The default-enablement, timing qualification,
+voter and learner mutations check policy. Two more policy mutations check
+what happens if a leader’s local preference controls cutoff or blocks
+replacement. The model omits Raft election mechanics, late replicas, receipt
+replay and drain clocks.
 
 ### Admission, timing and application
 

@@ -62,8 +62,8 @@ pub use api::{build, ApiConfig, ApiPorts, CapabilityPorts, HostnameTxtResolver, 
 
 pub use diagnostics::{ControlSetReport, Diagnostics, UnconfirmedMember};
 pub use host::{
-    initialise, initialise_durable, initialise_durable_with_loss_timing, inventory, Bootstrap,
-    NodeIdentity,
+    initialise, initialise_durable, initialise_durable_with_loss_policy, inventory, Bootstrap,
+    LossBootstrap, NodeIdentity,
 };
 pub use limits::Limits;
 pub use transport::{serve_ports, BoundListener, ListenConfig};

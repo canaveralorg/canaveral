@@ -384,10 +384,6 @@ pub trait ConsensusGate: Send + Sync {
 
     /// Read this replica's suspend-counting clock. Return None if continuity
     /// is uncertain. This callback must be fast, local and safe to call in apply.
-    fn protected_failover_enabled(&self) -> bool {
-        false
-    }
-
     fn renewal_clock(&self) -> Option<RenewalInstant> {
         None
     }

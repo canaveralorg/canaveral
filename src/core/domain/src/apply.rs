@@ -195,6 +195,7 @@ pub enum RecordKey {
     StatelessReplacement(Uuid),
     ReplacementGeneration(Version),
     LabLossTiming,
+    ProtectedHostFailover,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
@@ -441,6 +442,7 @@ pub enum Record {
     ProtectedHostLoss(Box<crate::ProtectedHostLoss>),
     StatelessReplacement(crate::StatelessReplacement),
     LabLossTiming,
+    ProtectedHostFailover,
 }
 
 /// The caller supplies one transaction/snapshot for the entire call. Results

@@ -221,6 +221,7 @@ impl Fixture {
             None,
             Mutation::Initialise {
                 lab_loss_timing: false,
+                protected_host_failover: false,
                 installation_id: identity.installation_id,
                 node_id: node.node_id,
                 installation_name: "Fixture installation".into(),

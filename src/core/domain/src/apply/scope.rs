@@ -200,6 +200,7 @@ pub(crate) const LEGACY_FOREIGN_WRITES: &[ForeignWrite] = &[
     row(N, C, "subject", Legacy("CVRL-99")),
     row(Co, F, "lab_loss_timing", Composed),
     row(Co, F, "maintenance", Composed),
+    row(Co, F, "protected_host_failover", Composed),
     row(Co, I, "subject", Composed),
     row(Co, C, "subject", Composed),
     row(Co, E, "ephemeral_history", Composed),
@@ -330,6 +331,7 @@ pub(crate) fn key_owner(key: &RecordKey) -> Owner {
         | K::BudgetReceipt(..)
         | K::Maintenance
         | K::LabLossTiming
+        | K::ProtectedHostFailover
         | K::PruneQueue(_)
         | K::SchedulerMaintenance
         | K::SchedulerPruneQueue(_) => Owner::Foundation,

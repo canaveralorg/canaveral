@@ -3365,15 +3365,19 @@ coverage:
           - lease-model::mutations/LossCutoffProof/skip-profile/PlacementRequiresProof
           - lease-model::mutations/LossCutoffProof/allow-voter/PlacementRequiresProof
           - lease-model::mutations/LossCutoffProof/allow-learner/PlacementRequiresProof
-          - lease-model::mutations/LossCutoffProof/skip-loss/PlacementRequiresProof
-          - lease-model::mutations/LossCutoffProof/skip-revocation/PlacementRequiresProof
-          - lease-model::mutations/LossCutoffProof/skip-gate/PlacementRequiresProof
+          - lease-model::mutations/LossCutoffProof/local-enable/PlacementRequiresProof
+          - lease-model::mutations/LossCutoff/local-disable/ClosedLossRetainsAuthority
+          - lease-model::mutations/LossCutoffDuplicate/skip-loss/NoDuplicate
+          - lease-model::mutations/LossCutoffDuplicate/skip-revocation/NoDuplicate
+          - lease-model::mutations/LossCutoffDuplicate/skip-gate/NoDuplicate
       - job: core/lease-witnesses
         tests:
           - lease-model::witnesses/LossCutoff/none/NoReplacement/NoReplacement
+          - lease-model::witnesses/LossCutoff/none/NoReplacementUnderSecondLeader/NoReplacementUnderSecondLeader
       - job: core/foundation-store
         tests:
           - canaveral_domain::apply::cluster_tests::loss_cutoff_replaces_inert_authority_and_keeps_its_receipt
+          - canaveral_domain::apply::cluster_tests::loss_cutoff_apply_requires_committed_failover
           - canaveral_store::replication::tests::promises::committed_cutoff_refuses_promises_only_for_the_exact_incarnation
   - capabilities:
       - feature:lease-model-composed-loss
@@ -11169,17 +11173,18 @@ coverage:
       - command:DeclareProtectedHostLost
       - feature:lease-declare-loss
       - feature:lease-stateless-replacement
-      - trait:ConsensusGate.protected_failover_enabled
     checks:
       - job: core/foundation
         tests:
           - canaverald-bin::node_enrolment::control::loss_detector::turnover::timed_loss_refuses_missing_bounds_and_waits_out_pins_and_turnover
           - canaverald-bin::node_enrolment::control::loss_detector::replacement::silence_to_replacement_survives_turnover_and_reopen
+          - canaverald-bin::node_enrolment::control::loss_detector::replacement::enablement::opted_out_installation_stays_disabled_when_successor_requests_failover
           - canaverald::control_renewal::tests::loss_timing_gate_requires_committed_lab_mode_for_lab_bounds
       - job: core/foundation-store
         tests:
           - canaveral_domain::apply::cluster_tests::loss_apply_requires_lab_mode_committed_at_bootstrap
           - canaveral_domain::apply::cluster_tests::loss_apply_refuses_a_superseded_timing_profile
+          - canaveral_store::replication::tests::loss_inventory::replacement::replacement_apply_checks_mesh_proof_receipt_and_destination_generation
   - capabilities:
       - feature:lease-control-heartbeat-mtls
       - feature:lease-control-same-term-transport-retry

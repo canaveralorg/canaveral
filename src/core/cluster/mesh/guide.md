@@ -114,7 +114,9 @@ acknowledgement covers only the successor. If any of these conditions is
 unmet, exclusion requires a full lease drain after a linearizable observation
 of that revocation. The drain takes committed, deployment-qualified clock bounds and same-origin
 samples. Clock-loss and observer-error allowances must each be positive and
-include wake uncertainty.
+include wake uncertainty. At apply, replicas check the arithmetic of the
+leader’s samples and trust that its start sample followed the revocation
+commit.
 
 D115 uses this gate for stateless protected VM replacement. The host-only
 revocation refuses voters and learners.

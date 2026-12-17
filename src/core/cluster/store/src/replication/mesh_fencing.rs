@@ -55,6 +55,9 @@ pub(crate) fn apply(
     let refused = || Ok(Applied::Rejected(ErrorCode::Forbidden).into());
     match command {
         MeshFenceCommand::RevokeLost { target, loss } => {
+            if !canaveral_domain::persistence::protected_host_failover(&rows)? {
+                return refused();
+            }
             if !canaveral_domain::persistence::protected_host_loss(&rows, target)?
                 .is_some_and(|record| record.closes_authority() && record.confirmation == loss)
             {

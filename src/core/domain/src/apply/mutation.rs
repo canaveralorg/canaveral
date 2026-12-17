@@ -633,6 +633,7 @@ pub(super) fn prepare(
         }
         Mutation::Initialise {
             lab_loss_timing,
+            protected_host_failover,
             installation_id,
             node_id,
             installation_name,
@@ -656,6 +657,12 @@ pub(super) fn prepare(
             );
             if *lab_loss_timing {
                 plan.put(RecordKey::LabLossTiming, Record::LabLossTiming);
+            }
+            if *protected_host_failover {
+                plan.put(
+                    RecordKey::ProtectedHostFailover,
+                    Record::ProtectedHostFailover,
+                );
             }
             plan.upsert(
                 Subject::Installation,

@@ -85,6 +85,13 @@ impl SqliteStore {
             .await
     }
 
+    /// Read the immutable failover policy committed at installation bootstrap.
+    pub async fn protected_host_failover(&self) -> StorageResult<bool> {
+        self.database
+            .snapshot(|rows| canaveral_domain::persistence::protected_host_failover(rows))
+            .await
+    }
+
     /// Read the immutable lab mode committed by installation bootstrap.
     pub async fn lab_loss_timing(&self) -> StorageResult<bool> {
         self.database.snapshot(|rows| lab_loss_timing(rows)).await

@@ -15,8 +15,8 @@ use crate::{
 use canaveral_domain::{ErrorCode, LossTimingProfile};
 use canaveral_store::{replication::MAX_COMMAND_BYTES, SnapshotLimits, SqliteStore};
 use canaverald::{
-    control_features::OrdinaryRenewal, initialise_durable_with_loss_timing, serve_ports, ApiPorts,
-    Bootstrap, BoundListener, CapabilityPorts, Diagnostics, Limits, ListenConfig,
+    control_features::OrdinaryRenewal, initialise_durable_with_loss_policy, serve_ports, ApiPorts,
+    Bootstrap, BoundListener, CapabilityPorts, Diagnostics, Limits, ListenConfig, LossBootstrap,
 };
 use std::{
     env,
@@ -81,9 +81,6 @@ impl ResolvedServe {
             .protected_host_failover
             .or(file.protected_host_failover)
             .unwrap_or(false);
-        if protected_host_failover && !ordinary_renewal.enabled() {
-            return Err(local("protected_host_failover_requires_ordinary_renewal"));
-        }
         let renewal_freshness = flags
             .renewal_freshness_seconds
             .or(file.renewal_freshness_seconds)
@@ -480,11 +477,7 @@ pub(super) async fn compose(
     }
     let (store, replication) = match &mut replica {
         Some(replica) => {
-            replica.set_ordinary_renewal(
-                ordinary_renewal,
-                renewal_freshness,
-                protected_host_failover,
-            );
+            replica.set_ordinary_renewal(ordinary_renewal, renewal_freshness);
             let enrolment_endpoints =
                 replica.record_enrolment(&state, enrolment.bound_address(), enrolment_advertise)?;
             let (store, transport) = replica
@@ -642,13 +635,16 @@ async fn run_control(role: Control, launch: Launch) -> Result<(), Failure> {
                 setup_credential: None,
             }
         } else {
-            initialise_durable_with_loss_timing(
+            if protected_host_failover && (replication.is_none() || !ordinary_renewal.enabled()) {
+                return Err(local("protected_host_failover_requires_replicated_ordinary_renewal"));
+            }
+            initialise_durable_with_loss_policy(
                 &store,
                 &state,
                 &installation_name,
                 &node_name,
                 host,
-                loss_timing_lab,
+                LossBootstrap { lab_timing: loss_timing_lab, failover: protected_host_failover },
                 |credential| {
                     private_file::write_durable(&path, credential.as_bytes(), true).map_err(|_| {
                         tracing::error!("could not write the operator setup credential file");
@@ -840,8 +836,8 @@ async fn run_control(role: Control, launch: Launch) -> Result<(), Failure> {
                 () = canaverald::acme::run_hostname_orders(&store, acme_directory,
                     || private_file::hostname_wrapping_key(&acme_wrapping_key_file)),
                     if control && replication.is_some() && acme_enabled => Err(local("hostname order worker stopped")),
-                () = node_enrolment::loss_detector::run(&store, loss_timing_profile.as_ref(), ordinary_renewal.enabled(), protected_host_failover),
-                    if control && replication.is_some() && (ordinary_renewal.enabled() || loss_timing_profile.is_some()) => Err(local("protected host detector stopped")),
+                () = node_enrolment::loss_detector::run(&store, loss_timing_profile.as_ref(), ordinary_renewal.enabled()),
+                    if control && replication.is_some() => Err(local("protected host detector stopped")),
                 () = drive_clock(&store, replication.is_some(), change_signal.as_ref()), if control => Err(local("clock driver stopped")),
             };
             let _ = stop_enrolment.send(());

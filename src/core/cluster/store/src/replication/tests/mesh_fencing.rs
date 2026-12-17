@@ -14,7 +14,12 @@ use canaveral_domain::{
 };
 use uuid::Uuid;
 
-async fn enrol_host(store: &SqliteStore, id: u64, incarnation: u64, key: &str) -> NodeActor {
+pub(super) async fn enrol_host(
+    store: &SqliteStore,
+    id: u64,
+    incarnation: u64,
+    key: &str,
+) -> NodeActor {
     let node = NodeActor {
         node_id: Uuid::from_u128(u128::from(id)),
         incarnation,

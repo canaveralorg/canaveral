@@ -12,6 +12,8 @@ use canaveral_domain::{ExecutionLossBounds, MeshDrainBounds, Query, QueryKind, S
 use canaveral_store::replication::MemoryNetwork;
 use std::sync::{atomic::Ordering, Arc};
 
+mod enablement;
+
 async fn turn_over(
     voters: &[TestVoter],
     stores: &mut [Arc<SqliteStore>],
@@ -236,6 +238,7 @@ async fn silence_to_replacement_survives_turnover_and_reopen() {
     observe(store, Some(&profile)).await.unwrap();
 
     let fencing = turn_over(&voters, &mut stores, &network, &simulation, initial).await;
+    enablement::assert_bootstrap_policy(&stores[fencing], &voters[fencing], false, true).await;
     assert_eq!(
         stores[fencing]
             .advance_stateless_replacement(source, &mut gate)

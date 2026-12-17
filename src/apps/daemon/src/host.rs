@@ -31,6 +31,12 @@ pub struct Bootstrap {
     pub setup_credential: Option<String>,
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct LossBootstrap {
+    pub lab_timing: bool,
+    pub failover: bool,
+}
+
 pub async fn initialise(
     store: &impl Store,
     state_directory: &Path,
@@ -48,7 +54,7 @@ pub async fn initialise(
             installation_id: Uuid::new_v4(),
             node_id: NodeIdentity::TRANSIENT_NODE_ID,
         },
-        false,
+        LossBootstrap::default(),
         |_| Ok(()),
     )
     .await
@@ -64,13 +70,13 @@ pub async fn initialise_durable(
     host_enabled: bool,
     prepare_setup: impl FnOnce(&str) -> Result<(), ErrorCode>,
 ) -> Result<Bootstrap, ErrorCode> {
-    initialise_durable_with_loss_timing(
+    initialise_durable_with_loss_policy(
         store,
         state_directory,
         installation_name,
         node_name,
         host_enabled,
-        false,
+        LossBootstrap::default(),
         prepare_setup,
     )
     .await
@@ -78,16 +84,16 @@ pub async fn initialise_durable(
 
 /// Atomically initialise the installation and its immutable loss timing mode.
 #[doc(hidden)]
-pub async fn initialise_durable_with_loss_timing(
+pub async fn initialise_durable_with_loss_policy(
     store: &SqliteStore,
     state_directory: &Path,
     installation_name: &str,
     node_name: &str,
     host_enabled: bool,
-    lab_loss_timing: bool,
+    loss: LossBootstrap,
     prepare_setup: impl FnOnce(&str) -> Result<(), ErrorCode>,
 ) -> Result<Bootstrap, ErrorCode> {
-    if lab_loss_timing && !cfg!(any(feature = "lab-raft-faults", feature = "testing")) {
+    if loss.lab_timing && !cfg!(any(feature = "lab-raft-faults", feature = "testing")) {
         return Err(ErrorCode::InvalidRequest);
     }
     initialise_inner(
@@ -97,7 +103,7 @@ pub async fn initialise_durable_with_loss_timing(
         node_name,
         host_enabled,
         store.identity(),
-        lab_loss_timing,
+        loss,
         prepare_setup,
     )
     .await
@@ -112,7 +118,7 @@ async fn initialise_inner(
     node_name: &str,
     host_enabled: bool,
     identity: Identity,
-    lab_loss_timing: bool,
+    loss: LossBootstrap,
     prepare_setup: impl FnOnce(&str) -> Result<(), ErrorCode>,
 ) -> ApiResult<Bootstrap> {
     if let Some(node) = local_node(store, identity.node_id).await? {
@@ -130,7 +136,8 @@ async fn initialise_inner(
         Actor::Internal,
         at,
         Mutation::Initialise {
-            lab_loss_timing,
+            lab_loss_timing: loss.lab_timing,
+            protected_host_failover: loss.failover,
             installation_id: identity.installation_id,
             node_id: identity.node_id,
             installation_name: installation_name.to_owned(),

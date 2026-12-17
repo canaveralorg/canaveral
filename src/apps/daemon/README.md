@@ -939,12 +939,14 @@ access.
 
 ### Phase 1 stateless VM replacement
 
-Enable this path with `serve --protected-host-failover true`,
-`CANAVERAL_CORE_PROTECTED_HOST_FAILOVER`, or the `protected_host_failover`
-config setting on replicated control with ordinary renewal enabled. The
-setting defaults to false. An enabled timed loss atomically closes protected
-authority for the exact incarnation. Earlier inert losses require fresh
-timed confirmation.
+To enable this path, bootstrap a new replicated control installation with
+ordinary renewal enabled and set `serve --protected-host-failover true`,
+`CANAVERAL_CORE_PROTECTED_HOST_FAILOVER`, or `protected_host_failover` in
+the config file. Failover defaults to false. Bootstrap commits the setting
+once, so every replica uses the same policy across leader changes and
+restarts. A qualified loss atomically closes protected authority for the
+exact incarnation when failover is enabled. Earlier inert losses require
+fresh timed confirmation.
 
 Add optional `meshDrain` to the qualified loss timing profile to permit a
 deadline drain when read-back is incomplete. It takes `slowSurvivorPpm`,

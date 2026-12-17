@@ -136,6 +136,15 @@ pub fn lab_loss_timing(reader: &dyn Reader) -> StorageResult<bool> {
     }
 }
 
+/// Only installation bootstrap can opt in to protected host failover.
+pub fn protected_host_failover(reader: &dyn Reader) -> StorageResult<bool> {
+    match reader.get(&RecordKey::ProtectedHostFailover)? {
+        None => Ok(false),
+        Some(Record::ProtectedHostFailover) => Ok(true),
+        _ => Err(StoreError::Corrupt),
+    }
+}
+
 impl LossTimingProvenance {
     pub fn qualifies(self, lab: bool) -> bool {
         matches!(
@@ -254,6 +263,7 @@ pub fn protected_host_loss_target(
     };
     let lab = lab_loss_timing(reader)?;
     Ok(bound_loss_operation(body)
+        && (!close_authority || protected_host_failover(reader)?)
         && expected.suspect()
         && protected_host_liveness(reader, node)? == expected
         && protected_host_loss(reader, node)?

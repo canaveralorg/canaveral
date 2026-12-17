@@ -5115,6 +5115,7 @@ fn first_new_admission_after_retirement_requires_three_new_silent_intervals() {
 
 fn loss_application_fixture(
     lab: bool,
+    failover: bool,
     provenance: LossTimingProvenance,
 ) -> (MemoryTransaction, LeaseRenewal) {
     let (mut tx, _) = fixture();
@@ -5122,7 +5123,7 @@ fn loss_application_fixture(
     // Apply real bootstrap config before preparing the protected execution.
     tx.put(RecordKey::Subject(Subject::Installation), Record::Pruned)
         .unwrap();
-    let installation = |lab_loss_timing| Mutation::Initialise {
+    let installation = |lab_loss_timing, protected_host_failover| Mutation::Initialise {
         installation_id: id(90),
         node_id: CONTROL.node_id,
         installation_name: "Loss fixture".into(),
@@ -5134,13 +5135,18 @@ fn loss_application_fixture(
             expires_at: AT + 100,
         },
         lab_loss_timing,
+        protected_host_failover,
     };
     assert!(matches!(
-        internal(&mut tx, installation(lab)),
+        internal(&mut tx, installation(lab, failover)),
         Applied::Resource(Resource::Node(_))
     ));
-    assert_eq!(internal(&mut tx, installation(!lab)), Applied::Empty);
+    assert_eq!(
+        internal(&mut tx, installation(!lab, !failover)),
+        Applied::Empty
+    );
     assert_eq!(crate::lab_loss_timing(&tx).unwrap(), lab);
+    assert_eq!(crate::protected_host_failover(&tx).unwrap(), failover);
     put_node(&mut tx, controller);
 
     let renewal = admitted_protected_execution(&mut tx);
@@ -5224,7 +5230,8 @@ fn apply_loss_fixture(
 
 #[test]
 fn loss_cutoff_replaces_inert_authority_and_keeps_its_receipt() {
-    let (mut tx, renewal) = loss_application_fixture(false, LossTimingProvenance::MeasuredNative);
+    let (mut tx, renewal) =
+        loss_application_fixture(false, true, LossTimingProvenance::MeasuredNative);
     let inert = loss_fixture_command(&tx, renewal, 2, false);
     let cutoff = loss_fixture_command(&tx, renewal, 2, true);
     assert_ne!(inert, cutoff);
@@ -5274,9 +5281,30 @@ fn loss_cutoff_replaces_inert_authority_and_keeps_its_receipt() {
 }
 
 #[test]
+fn loss_cutoff_apply_requires_committed_failover() {
+    let (mut tx, renewal) =
+        loss_application_fixture(false, false, LossTimingProvenance::MeasuredNative);
+    let cutoff = loss_fixture_command(&tx, renewal, 2, true);
+    assert_eq!(
+        crate::record_protected_host_loss(
+            &mut tx,
+            &cutoff,
+            LeasePosition {
+                index: renewal.admission.index + 1,
+                ..renewal.admission
+            }
+        )
+        .unwrap(),
+        Applied::Rejected(ErrorCode::InvalidRequest).into()
+    );
+    assert!(crate::protected_host_loss(&tx, HOST).unwrap().is_none());
+    assert_eq!(crate::check_lease_renewal(&tx, &renewal).unwrap(), Ok(()));
+}
+
+#[test]
 fn loss_apply_requires_lab_mode_committed_at_bootstrap() {
     let (mut production, renewal) =
-        loss_application_fixture(false, LossTimingProvenance::MeasuredLab);
+        loss_application_fixture(false, false, LossTimingProvenance::MeasuredLab);
     assert_eq!(
         apply_loss_fixture(&mut production, renewal, 2),
         Applied::Rejected(ErrorCode::InvalidRequest).into()
@@ -5285,7 +5313,8 @@ fn loss_apply_requires_lab_mode_committed_at_bootstrap() {
         .unwrap()
         .is_none());
 
-    let (mut lab, renewal) = loss_application_fixture(true, LossTimingProvenance::MeasuredLab);
+    let (mut lab, renewal) =
+        loss_application_fixture(true, false, LossTimingProvenance::MeasuredLab);
     assert_eq!(
         apply_loss_fixture(&mut lab, renewal, 2),
         Applied::Empty.into()
@@ -5301,7 +5330,8 @@ fn loss_apply_requires_lab_mode_committed_at_bootstrap() {
 
 #[test]
 fn loss_apply_refuses_a_superseded_timing_profile() {
-    let (mut tx, renewal) = loss_application_fixture(false, LossTimingProvenance::MeasuredNative);
+    let (mut tx, renewal) =
+        loss_application_fixture(false, false, LossTimingProvenance::MeasuredNative);
     assert_eq!(
         apply_loss_fixture(&mut tx, renewal, 1),
         Applied::Rejected(ErrorCode::InvalidRequest).into()

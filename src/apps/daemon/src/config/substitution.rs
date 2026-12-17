@@ -101,6 +101,7 @@ async fn composition_can_substitute_the_vm_driver() {
         Actor::Internal,
         Mutation::Initialise {
             lab_loss_timing: false,
+            protected_host_failover: false,
             installation_id: Uuid::from_u128(10),
             node_id: Uuid::from_u128(11),
             installation_name: "Canaveral".into(),

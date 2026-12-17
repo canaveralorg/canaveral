@@ -40,17 +40,22 @@ pub(crate) async fn run(
     store: &SqliteStore,
     profile: Option<&LossTimingProfile>,
     loss_enabled: bool,
-    failover: bool,
 ) {
     let clock = BootClock::open();
     let mut reports = BTreeMap::new();
     let mut replacements = BTreeMap::new();
     loop {
+        // A replica can start before it has applied the installation bootstrap.
+        let failover = store.protected_host_failover().await.unwrap_or(false);
+        if !loss_enabled && !failover && profile.is_none() {
+            tokio::time::sleep(HEARTBEAT_INTERVAL).await;
+            continue;
+        }
         observe_interval(
             store,
             clock.as_ref(),
             profile,
-            loss_enabled,
+            loss_enabled || failover,
             failover,
             &mut reports,
         )

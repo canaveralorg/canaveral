@@ -70,6 +70,7 @@ pub(super) fn initialise(identity: Identity) -> Command {
         None,
         Mutation::Initialise {
             lab_loss_timing: false,
+            protected_host_failover: false,
             installation_id: identity.installation_id,
             node_id: identity.node_id,
             installation_name: "Initial installation".into(),

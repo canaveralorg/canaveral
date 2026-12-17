@@ -86,6 +86,7 @@ fn world() -> World {
         &mut tx,
         internal(Mutation::Initialise {
             lab_loss_timing: false,
+            protected_host_failover: false,
             installation_id: INSTALLATION,
             node_id: NODE,
             installation_name: "Compute".into(),
