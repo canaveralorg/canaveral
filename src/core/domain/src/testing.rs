@@ -1,6 +1,7 @@
 //! Reusable phase 0 Store conformance suite. Pass a fresh store and run this
 //! future in the backend's usual async test runtime.
 
+pub use crate::apply::record_fixture_receipt;
 use crate::*;
 use uuid::Uuid;
 
