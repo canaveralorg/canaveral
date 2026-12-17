@@ -755,7 +755,7 @@ impl<D: WorkloadDriver, A: AttachmentPort> Reconciler<D, A> {
         view: PermanentExecution,
     ) -> Result<ReconcileStep> {
         if view.protection == PermanentProtection::FailoverProtected {
-            return Ok(ReconcileStep::Idle);
+            return Err(ReconcileError::ProtectionUnavailable);
         }
         let revision = view.resource.version;
         let generation = view.resource.generation;
