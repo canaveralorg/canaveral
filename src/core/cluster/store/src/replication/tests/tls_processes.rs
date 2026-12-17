@@ -483,12 +483,7 @@ async fn tls_child() {
                             departing: Default::default(),
                         },
                     };
-                    store.prepare_membership(intent.clone()).await.unwrap();
-                    apply_test_membership(&store, intent.operation_id, revision)
-                        .await
-                        .unwrap()
-                        .position
-                        .index
+                    commit_test_membership(&store, intent).await.position.index
                 } else {
                     store
                         .transition(vec![voters], revision)
@@ -500,14 +495,39 @@ async fn tls_child() {
             }
             "prepareControl" => {
                 let intent = serde_json::from_value(request["intent"].clone()).unwrap();
-                json!({"position":store.prepare_membership(intent).await.unwrap()})
+                let mut barrier = None;
+                let position = tokio::time::timeout(
+                    TEST_TIMEOUT,
+                    prepare_served_membership(&store, intent, &mut barrier),
+                )
+                .await
+                .unwrap_or_else(|_| panic!("seed {SEED}: prepare stuck; last barrier {barrier:?}"))
+                .unwrap();
+                json!({"position":position})
             }
             "applyControl" => {
                 let operation_id = serde_json::from_value(request["operation"].clone()).unwrap();
                 let revision = serde_json::from_value(request["revision"].clone()).unwrap();
-                match apply_test_membership(&store, operation_id, revision).await {
+                let (mut stage, mut barrier) = (String::new(), None);
+                // Report a bounded wait as `Unavailable` so the parent can
+                // resume the same operation from the current revision.
+                let applied = tokio::time::timeout(
+                    TEST_TIMEOUT,
+                    apply_served_membership(
+                        &store,
+                        operation_id,
+                        revision,
+                        &mut stage,
+                        &mut barrier,
+                    ),
+                )
+                .await
+                .unwrap_or(Err(MembershipError::Unavailable));
+                match applied {
                     Ok(receipt) => json!({"receipt":receipt}),
-                    Err(error) => json!({"error":format!("{error:?}")}),
+                    Err(error) => {
+                        json!({"error":format!("{error:?} at {stage}; last barrier {barrier:?}")})
+                    }
                 }
             }
             "revision" => {

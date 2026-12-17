@@ -8,9 +8,9 @@ use super::{
 use crate::node_enrolment::member::connect;
 use canaveral_store::{
     replication::{
-        Clock, ConsensusGate, ControlEndpoints, DurableChange, FaultAction, MembershipChange,
-        MembershipError, MembershipIntent, MemoryNetwork, Peer, ReplicationOptions, Task,
-        TokioClock, TrustCheckpointArchive,
+        Clock, ConsensusGate, ControlEndpoints, DurableChange, FaultAction, LeaderBarrier,
+        LeaderBarrierError, MembershipChange, MembershipError, MembershipIntent, MemoryNetwork,
+        Peer, ReplicationOptions, Task, TokioClock, TrustCheckpointArchive,
     },
     CompactionOptions, OpenOptions, StartupOptions, StoreMarker,
 };
@@ -334,59 +334,89 @@ async fn commit_membership(
     sequence: u128,
     voters: &[TestVoter],
 ) {
-    let id = Uuid::from_u128(sequence);
-    let mut revision = store.view().await.unwrap().committed.revision.unwrap();
-    store
-        .prepare_membership(MembershipIntent {
+    let local = store.marker().node_id;
+    let mut stage = String::from("prepare");
+    let mut barrier = None;
+    let committed = tokio::time::timeout(Duration::from_secs(60), async {
+        let id = Uuid::from_u128(sequence);
+        let mut revision = store.view().await.unwrap().committed.revision.unwrap();
+        let intent = MembershipIntent {
             operation_id: id,
             expected_revision: revision,
             change,
-        })
-        .await
-        .unwrap();
-    loop {
-        match store.apply_membership(id, revision).await {
-            Ok(_) => return,
-            Err(MembershipError::CheckpointRequired(position)) => {
-                let evidence = store.committed_trust_evidence(position).await.unwrap();
-                let message = evidence
-                    .checkpoint_bytes(evidence.predecessor_digest())
-                    .unwrap();
-                let previous = evidence.predecessor.as_ref().unwrap();
-                assert_eq!(previous.voter_sets.len(), 1);
-                let signatures = voters
-                    .iter()
-                    .filter(|voter| previous.voter_sets[0].contains(&voter.subject.node_id))
-                    .map(|voter| {
-                        (
-                            voter.subject.node_id,
-                            key_from_base64(&voter.ca.private_key)
-                                .unwrap()
-                                .sign(&message)
-                                .unwrap(),
-                        )
-                    })
-                    .collect();
-                let archive = TrustCheckpointArchive {
-                    position,
-                    signatures,
-                };
-                tokio::time::timeout(DEADLINE, async {
-                    loop {
-                        match store.archive_trust_checkpoint(archive.clone()).await {
-                            Err(MembershipError::Unavailable) => {
-                                tokio::time::sleep(Duration::from_millis(20)).await;
-                            }
-                            result => break result,
-                        }
+        };
+        // A retried intent returns the pending position it already committed.
+        while let Err(error) = store.prepare_membership(intent.clone()).await {
+            lease_renewed(store, local, &stage, error, &mut barrier).await;
+        }
+        loop {
+            stage = String::from("apply");
+            match store.apply_membership(id, revision).await {
+                Ok(_) => return,
+                Err(MembershipError::CheckpointRequired(position)) => {
+                    stage = format!("archive {position:?}");
+                    let evidence = store.committed_trust_evidence(position).await.unwrap();
+                    let message = evidence
+                        .checkpoint_bytes(evidence.predecessor_digest())
+                        .unwrap();
+                    let previous = evidence.predecessor.as_ref().unwrap();
+                    assert_eq!(previous.voter_sets.len(), 1);
+                    let signatures = voters
+                        .iter()
+                        .filter(|voter| previous.voter_sets[0].contains(&voter.subject.node_id))
+                        .map(|voter| {
+                            (
+                                voter.subject.node_id,
+                                key_from_base64(&voter.ca.private_key)
+                                    .unwrap()
+                                    .sign(&message)
+                                    .unwrap(),
+                            )
+                        })
+                        .collect();
+                    let archive = TrustCheckpointArchive {
+                        position,
+                        signatures,
+                    };
+                    while let Err(error) = store.archive_trust_checkpoint(archive.clone()).await {
+                        lease_renewed(store, local, &stage, error, &mut barrier).await;
                     }
-                })
-                .await
-                .expect("fixture checkpoint archive did not settle")
-                .unwrap();
-                revision = store.view().await.unwrap().committed.revision.unwrap();
+                }
+                Err(error) => lease_renewed(store, local, &stage, error, &mut barrier).await,
             }
-            Err(error) => panic!("seed {SEED}: membership did not commit: {error:?}"),
+            // A refused apply can still have committed the joint configuration.
+            revision = store.view().await.unwrap().committed.revision.unwrap();
+        }
+    })
+    .await;
+    committed.unwrap_or_else(|_| {
+        panic!("seed {SEED}: membership {sequence} stuck at {stage}; last barrier {barrier:?}")
+    });
+}
+
+// Under load the leader's Raft lease can lapse before the voters it just
+// promoted acknowledge a heartbeat. Its writes then return `Unavailable`
+// until a later heartbeat round renews the lease. Wait until this same
+// leader confirms a quorum read before retrying.
+async fn lease_renewed(
+    store: &SqliteStore,
+    local: Uuid,
+    stage: &str,
+    error: MembershipError,
+    barrier: &mut Option<Result<LeaderBarrier, LeaderBarrierError>>,
+) {
+    assert!(
+        matches!(error, MembershipError::Unavailable),
+        "seed {SEED}: membership {stage} failed: {error:?}"
+    );
+    let mut poll = tokio::time::interval(Duration::from_millis(20));
+    loop {
+        poll.tick().await;
+        let result = store.leader_barrier().await;
+        let served = result.is_ok_and(|observed| observed.leader.node_id == local);
+        *barrier = Some(result);
+        if served {
+            return;
         }
     }
 }
