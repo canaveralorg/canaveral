@@ -219,7 +219,7 @@ async fn control(stream: &mut UnixStream) {
         )
         .with_placement_checkpoint(checkpoint.clone()),
     };
-    let lane = Arc::new(renewal::Lane::for_single_voter(&store).await.unwrap());
+    let lane = Arc::new(renewal::Lane::for_fixed_roster(&store).await.unwrap());
     let (stop, server) =
         serve_renewal_listener(listener, store.clone(), directory.path().to_owned(), lane);
     let controller = control.actor();

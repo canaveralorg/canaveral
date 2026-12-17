@@ -4907,6 +4907,7 @@ fn replication_has_no_clock_lease_authority() {
         include_str!("membership.rs").to_owned(),
         include_str!("control.rs").to_owned(),
         include_str!("diagnostics.rs").replace("let metrics = node.metrics();", ""),
+        include_str!("renewal.rs").replace("let mut metrics = node.metrics();", ""),
         include_str!("../lib.rs").to_owned(),
         raft.replace("let metrics = raft.metrics();", "")
             .replace("let mut changes = raft.metrics();", ""),
