@@ -20,6 +20,19 @@ pub(crate) fn read(view: &OwnerView<'_>, node: NodeActor) -> StorageResult<Optio
     }
 }
 
+/// The enrolled daemon reports every 15 seconds. The committed contact is
+/// recent for three report intervals in the receiving controller's wall clock.
+pub(crate) fn vm_host_recent(
+    view: &OwnerView<'_>,
+    node: NodeActor,
+    observed_at: Timestamp,
+) -> StorageResult<bool> {
+    Ok(read(view, node)?
+        .and_then(|contact| contact.last_report_at)
+        .and_then(|last| observed_at.checked_sub(last))
+        .is_some_and(|age| age <= 45))
+}
+
 pub(crate) fn observe(
     view: &OwnerView<'_>,
     node: NodeActor,
