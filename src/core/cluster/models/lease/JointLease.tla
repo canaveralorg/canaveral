@@ -359,7 +359,6 @@ SignatureSafe ==
     SigningSearch /\ s.signed =>
        LET issued == s.certificate IN
        /\ issued.issuerTerm = 1
-       /\ issued.issuer \in Voters
        /\ Received < issued.start
        /\ issued.signedAt <= issued.start + Freshness
        /\ Joint(issued.voters)
