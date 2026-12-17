@@ -57,7 +57,7 @@ const nodeRuns = [
   {
     job: 'validate',
     command: validationTests,
-    files: ['tools/ci/check-coverage.test.mjs', 'tools/ci/workflow-startup.test.mjs', 'tools/ci/renovate.test.mjs', 'tools/ci/check-links.test.mjs'],
+    files: ['tools/ci/check-coverage.test.mjs', 'tools/ci/workflow-startup.test.mjs', 'tools/ci/renovate.test.mjs', 'tools/ci/check-links.test.mjs', 'tools/ci/check-evidence.test.mjs'],
     target: 'coverage-checker',
   },
   {

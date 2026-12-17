@@ -43,7 +43,7 @@ esac
 `);
   executable('memory_pressure', '#!/bin/sh\nprintf "System-wide memory free percentage: %s%%\\n" "${LAB_TEST_MEMORY_FREE:-91}"\n');
   executable('sysctl', '#!/bin/sh\ncase "$2" in hw.logicalcpu) echo "${LAB_TEST_CPUS:-14}" ;; hw.memsize) echo "${LAB_TEST_MEMORY_BYTES:-38654705664}" ;; vm.loadavg) echo "{ ${LAB_TEST_LOAD:-5.32} 5.50 5.47 }" ;; esac\n');
-  executable('ps', '#!/bin/sh\nprintf "%s\\n" "${LAB_TEST_PS:-}"\nexit "${LAB_TEST_PS_STATUS:-0}"\n');
+  executable('ps', '#!/bin/sh\nprintf "%s\\n" "${LAB_TEST_PS-1 /sbin/launchd}"\nexit "${LAB_TEST_PS_STATUS:-0}"\n');
   executable('df', `#!/bin/bash
 echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'
 echo "disk 100000000 10000000 \${LAB_TEST_FREE_KIB:-90000000} 1% /"
@@ -2015,6 +2015,137 @@ test('macOS host budget reserves each guest and enforces the load bound', () => 
   assert.equal(budget('89', '11.99', '1').status, 0);
   assert.equal(budget('90', '12', '2').status, 1);
   assert.equal(budget('90', 'unknown', '2').status, 2);
+});
+
+function installerPlanFixture(t, fromDisk = false) {
+  const lab = fixture(t);
+  const host = fileURLToPath(new URL('./apple-host', import.meta.url));
+  const image = join(lab.root, 'restore image.ipsw');
+  writeFileSync(image, 'fixture', { mode: 0o444 });
+  mkdirSync(lab.path('one'));
+  mkdirSync(lab.path('two'));
+  lab.executable('sysctl', `#!/bin/sh
+case "$2" in
+  hw.logicalcpu) echo "\${PLAN_CPUS:-13}" ;;
+  hw.memsize) echo 34359738368 ;;
+  vm.loadavg) echo "{ \${PLAN_LOAD:-2.00} 2.00 2.00 }" ;;
+  kern.hv_support) echo 1 ;;
+  kern.memorystatus_vm_pressure_level) echo "\${PLAN_PRESSURE:-1}" ;;
+  *) exit 2 ;;
+esac
+`);
+  lab.executable('ps', `#!/bin/sh
+[ "$PLAN_INVENTORY" != fail ] || exit 1
+[ "$PLAN_INVENTORY" != empty ] || exit 0
+printf '%s\\n' "101 limactl hostagent --pidfile $PLAN_HOME/one/ha.pid" \\
+  "102 limactl hostagent --pidfile $PLAN_HOME/two/ha.pid"
+`);
+  lab.executable('limactl', `#!/bin/sh
+case "$4" in
+  one) cpus=2 ;;
+  two) cpus=3 ;;
+  *) exit 2 ;;
+esac
+printf '{"name":"%s","cpus":%s,"memory":2147483648,"vmType":"vz"}\\n' "\${PLAN_NAME:-$4}" "$cpus"
+`);
+  lab.executable('stat', `#!/bin/sh
+case "$2:$3" in
+  '%d:/private/tmp') echo 1 ;;
+  '%d %Lp %z:'*) echo "\${PLAN_DEVICE:-2} \${PLAN_MODE:-444} \${PLAN_BYTES:-7}" ;;
+  *) exit 2 ;;
+esac
+`);
+  lab.executable('df', `#!/bin/sh
+echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'
+case "$2" in
+  /private/tmp) echo "/dev/disk1s1 100000000 10000000 \${PLAN_INTERNAL_KIB:-69206017} 30% /System/Volumes/Data" ;;
+  *) echo "/dev/disk2s1 200000000 10000000 \${PLAN_EXTERNAL_KIB:-147849216} 20% /Volumes/External" ;;
+esac
+`);
+  lab.executable('diskutil', `#!/bin/sh
+case "$3" in
+  /dev/disk1s1) echo true ;;
+  /dev/disk2s1) echo false ;;
+  *) exit 2 ;;
+esac
+`);
+  lab.executable('plutil', '#!/bin/sh\ncat\n');
+  const source = fromDisk ? ['--from-disk', image] : [image];
+  return (overrides, ...args) => spawnSync(host, ['installer-plan', ...source, ...args], {
+    env: { ...process.env, PATH: `${join(lab.root, 'bin')}:${process.env.PATH}`, PLAN_HOME: lab.home, ...overrides },
+    encoding: 'utf8',
+  });
+}
+
+test('macOS installer plan accounts for active Lima CPUs and checks the exact headroom boundary', (t) => {
+  const plan = installerPlanFixture(t);
+  const exact = plan({});
+  assert.equal(exact.status, 0, exact.stderr);
+  assert.match(exact.stdout, /13 logical CPUs, 5 active Lima vCPUs, 4 guest vCPUs, 4 reserved for the host \(13 required\)/);
+  assert.match(exact.stdout, /Projected after 1 guest/);
+  assert.match(exact.stdout, /Internal: 69206017 KiB available, 69206017 required\. External: 147849216 KiB available, 147849216 required/);
+
+  const below = plan({ PLAN_CPUS: '12', PLAN_LOAD: '12', PLAN_INTERNAL_KIB: '69206016' });
+  assert.equal(below.status, 1);
+  assert.match(below.stderr, /CPU budget must leave four logical CPUs/);
+  assert.match(below.stderr, /memory and load budget/);
+  assert.match(below.stderr, /split disk budget/);
+  assert.match(below.stdout, /12 logical CPUs.*13 required/);
+  assert.match(below.stdout, /Internal: 69206016 KiB available, 69206017 required/);
+  assert.match(plan({ PLAN_MODE: '644' }).stderr, /must be read-only/);
+  assert.equal(plan({ PLAN_PRESSURE: '2' }).status, 1);
+  assert.match(plan({ PLAN_DEVICE: '1' }).stderr, /must be on a separate filesystem/);
+});
+
+test('macOS installer compact plan preserves host reserves for a 2 CPU 4 GiB guest', (t) => {
+  const plan = installerPlanFixture(t);
+  const limits = { PLAN_CPUS: '11', LAB_TEST_MEMORY_FREE: '53' };
+  const compact = overrides => plan({ ...limits, ...overrides }, '--compact');
+  const fit = compact({});
+  assert.equal(fit.status, 0, fit.stderr);
+  assert.match(fit.stdout, /5 active Lima vCPUs, 2 guest vCPUs, 4 reserved for the host \(11 required\)/);
+  assert.match(fit.stdout, /at 4 GiB: 40\.50%/);
+  assert.equal(plan(limits).status, 1);
+  assert.equal(compact({ PLAN_CPUS: '10' }).status, 1);
+  assert.equal(compact({ LAB_TEST_MEMORY_FREE: '52' }).status, 1);
+  assert.equal(compact({ PLAN_PRESSURE: '2' }).status, 1);
+  assert.equal(compact({ PLAN_LOAD: '12' }).status, 1);
+  assert.equal(compact({ PLAN_INTERNAL_KIB: '69206016' }).status, 1);
+  assert.equal(compact({ PLAN_INVENTORY: 'fail' }).status, 1);
+  assert.equal(plan({}, '--small').status, 2);
+  assert.equal(plan({}, '--compact', '--compact').status, 2);
+});
+
+test('macOS installer disk copy reserves a full guest disk without staging another IPSW', (t) => {
+  const plan = installerPlanFixture(t, true);
+  const limits = { PLAN_BYTES: String(40 * GiB), PLAN_INTERNAL_KIB: '69206016' };
+  const copy = overrides => plan({ ...limits, ...overrides }, '--compact');
+  const fit = copy({});
+  assert.equal(fit.status, 0, fit.stderr);
+  assert.match(fit.stdout, /Restored disk: 42949672960 bytes. No IPSW staging/);
+  assert.match(fit.stdout, /69206016 required.*147849216 required/);
+  assert.equal(plan(limits).status, 0);
+  assert.equal(installerPlanFixture(t)({ ...limits, PLAN_BYTES: '1' }).status, 1);
+  assert.equal(copy({ PLAN_INTERNAL_KIB: '69206015' }).status, 1);
+  assert.equal(copy({ PLAN_EXTERNAL_KIB: '147849215' }).status, 1);
+  assert.equal(copy({ PLAN_BYTES: String(40 * GiB - 1) }).status, 1);
+  assert.equal(copy({ PLAN_BYTES: String(40 * GiB + 1) }).status, 1);
+  assert.equal(copy({ PLAN_MODE: '600' }).status, 1);
+  assert.equal(copy({ PLAN_DEVICE: '1' }).status, 1);
+  assert.equal(copy({ PLAN_INVENTORY: 'fail' }).status, 1);
+  assert.equal(copy({ PLAN_CPUS: '10' }).status, 1);
+  assert.equal(copy({ LAB_TEST_MEMORY_FREE: '52' }).status, 1);
+});
+
+test('macOS installer plan fails closed when host inventory cannot be collected', (t) => {
+  const plan = installerPlanFixture(t);
+  assert.equal(plan({ PLAN_INVENTORY: 'empty' }).status, 1);
+  assert.equal(plan({ PLAN_NAME: 'other' }).status, 1);
+  const result = plan({ PLAN_INVENTORY: 'fail' });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /cannot account for active VMs/);
+  assert.match(result.stdout, /Projected after 1 guest/);
+  assert.match(result.stdout, /Internal: .* External: /);
 });
 
 test('macOS split disk guard checks both volumes even when the internal check fails', (t) => {
