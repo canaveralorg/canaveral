@@ -44,6 +44,8 @@ use sha2::{Digest, Sha256};
 use std::{fmt, io, path::PathBuf};
 
 const SCHEMA: u32 = 2;
+// Bump when replacing the running supervisor is required for compatibility.
+const SUPERVISOR_PROTOCOL: u32 = 1;
 const STATE_BACKUP: &str = "state-backup";
 const DOCUMENT_LIMIT: usize = 64 * 1024;
 
@@ -135,7 +137,16 @@ struct Release {
     definition_sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     supervisor_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    supervisor_image: Option<SupervisorImage>,
     state_format: Option<StateFormat>,
+}
+
+#[derive(Deserialize, Serialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct SupervisorImage {
+    protocol: u32,
+    binary_sha256: String,
 }
 
 impl Release {
@@ -148,6 +159,11 @@ impl Release {
         [&self.binary_sha256, &self.definition_sha256]
             .into_iter()
             .chain(self.supervisor_sha256.iter())
+            .chain(
+                self.supervisor_image
+                    .iter()
+                    .map(|image| &image.binary_sha256),
+            )
     }
 }
 
@@ -398,20 +414,32 @@ impl<'a, H: Host> Installer<'a, H> {
         } else {
             self.check_unclaimed()?;
         }
-        let mut definition = self.layout.definition(deployment.is_default());
+        let definition = self.layout.definition(deployment.is_default());
         let supervisor_definition = (self.layout.platform == Platform::Linux
             && deployment.mode == InstallMode::HostJoin)
             .then(|| self.layout.supervisor().supervisor_definition());
-        if supervisor_definition.is_some() {
-            definition = Layout::with_supervisor_socket(&definition);
-        }
+        let binary_sha256 = hash(binary);
+        let supervisor_image = supervisor_definition.as_ref().map(|_| {
+            manifest
+                .as_ref()
+                .filter(|manifest| manifest.active)
+                .and_then(|manifest| manifest.release.as_ref())
+                .and_then(|release| release.supervisor_image.as_ref())
+                .filter(|image| image.protocol == SUPERVISOR_PROTOCOL)
+                .cloned()
+                .unwrap_or_else(|| SupervisorImage {
+                    protocol: SUPERVISOR_PROTOCOL,
+                    binary_sha256: binary_sha256.clone(),
+                })
+        });
         let target = Release {
             version: version.to_string(),
-            binary_sha256: hash(binary),
+            binary_sha256,
             definition_sha256: hash(definition.as_bytes()),
             supervisor_sha256: supervisor_definition
                 .as_ref()
                 .map(|text| hash(text.as_bytes())),
+            supervisor_image,
             state_format: self.host.state_format(None),
         };
         let mut state_backup = StateBackup::NotNeeded;
@@ -499,6 +527,7 @@ impl<'a, H: Host> Installer<'a, H> {
             service::inspect(self.host, layout, false)?;
             if self.host.entry(layout.definition)?.is_some()
                 || self.host.entry(layout.state)?.is_some()
+                || self.host.entry(layout.binary)?.is_some()
             {
                 return Err(Error::Foreign(layout.service.into()));
             }
@@ -525,11 +554,17 @@ impl<'a, H: Host> Installer<'a, H> {
         {
             self.stage(digest, definition.as_bytes())?;
         }
+        if let Some(image) = &target.supervisor_image {
+            self.ensure_backup(&image.binary_sha256, self.layout.supervisor().binary)?;
+        }
         if let Some(previous) = manifest.release.as_ref().filter(|_| manifest.active) {
             self.ensure_backup(&previous.binary_sha256, self.layout.binary)?;
             self.ensure_backup(&previous.definition_sha256, self.layout.definition)?;
             if let Some(digest) = &previous.supervisor_sha256 {
                 self.ensure_backup(digest, self.layout.supervisor().definition)?;
+            }
+            if let Some(image) = &previous.supervisor_image {
+                self.ensure_backup(&image.binary_sha256, self.layout.supervisor().binary)?;
             }
         }
         manifest.operation = Some(Operation::Install {
@@ -667,11 +702,9 @@ impl<'a, H: Host> Installer<'a, H> {
         }
         self.check(manifest, Some(&target), true)?;
         if matches!(phase, Phase::Prepare) {
-            let must_stop = current.as_ref() != Some(&target)
-                || !self.files_present()?
-                || !self.supervisor_ready(&target)?;
+            let must_stop = current.as_ref() != Some(&target) || !self.files_present()?;
             if must_stop {
-                self.stop_services(manifest)?;
+                service::stop(self.host, self.layout)?;
             }
             if state_backup == StateBackup::Required {
                 // The service is stopped, so the copy is quiescent. A partial
@@ -681,10 +714,10 @@ impl<'a, H: Host> Installer<'a, H> {
                 self.set_phase(manifest, &target, Phase::Prepare, state_backup)?;
             }
             if joining {
-                self.prepare_files(manifest, &target)?;
+                self.prepare_files(manifest, current.as_ref(), &target)?;
                 phase = Phase::AwaitJoin;
             } else {
-                self.prepare(manifest, &target)?;
+                self.prepare(manifest, current.as_ref(), &target)?;
                 phase = Phase::Start;
             }
             self.set_phase(manifest, &target, phase, state_backup)?;
@@ -758,18 +791,15 @@ impl<'a, H: Host> Installer<'a, H> {
         }
         let previous = current.ok_or(Error::Invalid("rollback has no previous release"))?;
         if !matches!(phase, Phase::RestoreStart) {
-            self.stop_services(manifest)?;
-            if previous.supervisor_sha256.is_none() && manifest.supervisor_account.is_some() {
-                service::disable(self.host, self.layout.supervisor())?;
-            }
+            service::stop(self.host, self.layout)?;
             // The previous definition may return only with state it can open.
-            self.suspend_boot(manifest)?;
+            self.suspend_boot()?;
             if state_backup == StateBackup::Saved {
                 self.restore_state(manifest.account.uid)?;
                 state_backup = StateBackup::Restored;
                 self.set_phase(manifest, &target, Phase::Restore, state_backup)?;
             }
-            self.prepare(manifest, &previous)?;
+            self.prepare(manifest, Some(&target), &previous)?;
             self.set_phase(manifest, &target, Phase::RestoreStart, state_backup)?;
         }
         self.start_services(&previous)?;
@@ -803,10 +833,7 @@ impl<'a, H: Host> Installer<'a, H> {
 
     /// The service definition is what boot starts. Removing it durably
     /// suspends boot activation while the executable or state changes.
-    fn suspend_boot(&self, manifest: &Manifest) -> Result<()> {
-        if manifest.supervisor_account.is_some() {
-            self.host.remove_file(self.layout.supervisor().definition)?;
-        }
+    fn suspend_boot(&self) -> Result<()> {
         self.host.remove_file(self.layout.definition)
     }
 
@@ -816,11 +843,14 @@ impl<'a, H: Host> Installer<'a, H> {
         }
         let layout = self.layout.supervisor();
         let service = service::inspect(self.host, layout, true)?;
-        Ok(service.running && service.enabled && self.host.entry(layout.definition)?.is_some())
+        Ok(service.running
+            && service.enabled
+            && self.host.entry(layout.definition)?.is_some()
+            && (release.supervisor_image.is_none() || self.host.entry(layout.binary)?.is_some()))
     }
 
     fn start_services(&self, release: &Release) -> Result<()> {
-        if release.supervisor_sha256.is_some() {
+        if !self.supervisor_ready(release)? {
             let layout = self.layout.supervisor();
             service::start(self.host, layout)?;
             if !self.supervisor_ready(release)? {
@@ -867,12 +897,22 @@ impl<'a, H: Host> Installer<'a, H> {
         Ok(())
     }
 
-    fn prepare(&self, manifest: &Manifest, release: &Release) -> Result<()> {
-        self.prepare_files(manifest, release)?;
+    fn prepare(
+        &self,
+        manifest: &Manifest,
+        previous: Option<&Release>,
+        release: &Release,
+    ) -> Result<()> {
+        self.prepare_files(manifest, previous, release)?;
         self.publish_definition(release)
     }
 
-    fn prepare_files(&self, manifest: &Manifest, release: &Release) -> Result<()> {
+    fn prepare_files(
+        &self,
+        manifest: &Manifest,
+        previous: Option<&Release>,
+        release: &Release,
+    ) -> Result<()> {
         account::create(self.host, self.layout, &manifest.account)?;
         if let Some(account) = &manifest.supervisor_account {
             let layout = self.layout.supervisor();
@@ -889,11 +929,38 @@ impl<'a, H: Host> Installer<'a, H> {
             self.ensure_dir(logs, 0o700, manifest.account.owner())?;
         }
         self.put(self.layout.config, &manifest.deployment.config()?, 0o644)?;
+        if manifest.supervisor_account.is_some() {
+            self.prepare_supervisor(previous, release)?;
+        }
         let binary = self.blob(&release.binary_sha256)?;
         if !self.holds(self.layout.binary, &binary)? {
             // Boot must never pair a definition with another release's binary.
-            self.suspend_boot(manifest)?;
+            self.suspend_boot()?;
             self.host.atomic_write(self.layout.binary, &binary, 0o755)?;
+        }
+        Ok(())
+    }
+
+    fn prepare_supervisor(&self, previous: Option<&Release>, release: &Release) -> Result<()> {
+        let layout = self.layout.supervisor();
+        let replacing = previous
+            .filter(|previous| previous.supervisor_sha256.is_some())
+            .is_some_and(|previous| {
+                previous.supervisor_image != release.supervisor_image
+                    || release.supervisor_sha256.is_none()
+            });
+        if replacing {
+            service::stop(self.host, layout)?;
+            service::require_vm_scope_halt(self.host)?;
+            if release.supervisor_sha256.is_none() {
+                service::disable(self.host, layout)?;
+            }
+            self.host.remove_file(layout.definition)?;
+        }
+        if let Some(image) = &release.supervisor_image {
+            self.put(layout.binary, &self.blob(&image.binary_sha256)?, 0o755)?;
+        } else if replacing {
+            self.host.remove_file(layout.binary)?;
         }
         Ok(())
     }
@@ -923,6 +990,7 @@ impl<'a, H: Host> Installer<'a, H> {
             let layout = self.layout.supervisor();
             service::disable(self.host, layout)?;
             self.host.remove_file(layout.definition)?;
+            self.host.remove_file(layout.binary)?;
         }
         if manifest.enable_parent_owned {
             self.remove_empty(parent(layout::ENABLED))?;
@@ -1020,6 +1088,12 @@ impl<'a, H: Host> Installer<'a, H> {
                 .flatten()
                 .filter_map(|release| release.supervisor_sha256.as_deref());
             self.check_file(layout.definition, 0o644, digests)?;
+            let images = [current, target]
+                .into_iter()
+                .flatten()
+                .filter_map(|release| release.supervisor_image.as_ref())
+                .map(|image| image.binary_sha256.as_str());
+            self.check_file(layout.binary, 0o755, images)?;
             service::inspect(self.host, layout, true)?;
         }
         for path in [parent(self.layout.binary), parent(self.layout.config)] {
@@ -1043,7 +1117,7 @@ impl<'a, H: Host> Installer<'a, H> {
         if manifest.enable_parent_owned {
             self.check_dir(parent(layout::ENABLED), 0o755, ROOT, false)?;
         }
-        self.check_managed_directories()?;
+        self.check_managed_directories(manifest.supervisor_account.is_some())?;
         self.check_dir(self.layout.assets, 0o700, ROOT, false)?;
         self.check_assets(manifest)?;
         self.check_file(self.layout.config, 0o644, [&manifest.config_sha256[..]])?;
@@ -1071,7 +1145,7 @@ impl<'a, H: Host> Installer<'a, H> {
         Ok(())
     }
 
-    fn check_managed_directories(&self) -> Result<()> {
+    fn check_managed_directories(&self, owns_supervisor: bool) -> Result<()> {
         let paths = [
             self.layout.binary,
             self.layout.config,
@@ -1081,7 +1155,10 @@ impl<'a, H: Host> Installer<'a, H> {
         for directory in [parent(self.layout.binary), parent(self.layout.config)] {
             for name in self.host.children(directory)? {
                 let child = format!("{directory}/{name}");
-                if !paths.contains(&child.as_str()) && self.layout.logs != Some(child.as_str()) {
+                if !paths.contains(&child.as_str())
+                    && self.layout.logs != Some(child.as_str())
+                    && !(owns_supervisor && child == self.layout.supervisor().binary)
+                {
                     return Err(Error::Foreign(child));
                 }
             }
@@ -1188,7 +1265,8 @@ fn is_hash(s: &str) -> bool {
 }
 
 fn limit(path: &str, layout: Layout) -> usize {
-    if path == layout.binary || parent(path) == layout.assets {
+    if path == layout.binary || path == layout.supervisor().binary || parent(path) == layout.assets
+    {
         MAX_BINARY
     } else {
         DOCUMENT_LIMIT

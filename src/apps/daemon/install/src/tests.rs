@@ -2469,12 +2469,18 @@ fn isolated_supervisor_follows_linux_host_service_lifecycle() {
         );
         assert_eq!(host.state.borrow().supervisor_running, enabled);
         let core = fs::read_to_string(host.path(host.layout.definition)).unwrap();
-        assert_eq!(core.contains("CANAVERAL_VM_SUPERVISOR_SOCKET"), enabled);
+        assert!(!core.contains("CANAVERAL_VM_SUPERVISOR_SOCKET"));
         if enabled {
             let unit = fs::read_to_string(host.path(supervisor.definition)).unwrap();
             assert!(unit.contains("User=canaveral-supervisor\n"));
             assert!(unit.contains("--vm-supervisor-fence\n"));
             assert!(unit.contains("KillMode=control-group\n"));
+            assert!(unit.contains("Slice=system.slice\n"));
+            assert!(unit.contains("Delegate=no\n"));
+            assert!(unit
+                .contains("Wants=dbus.socket\nAfter=dbus.socket\nBefore=canaveral-core.service\n"));
+            assert!(unit.contains("WantedBy=multi-user.target\n"));
+            assert!(unit.contains("ExecStart=+/usr/lib/canaveral-core/canaveral-supervisor "));
             assert!(!unit.contains("PartOf="));
             let manifest = installer.load().unwrap().unwrap();
             assert_ne!(
@@ -2509,4 +2515,95 @@ fn isolated_supervisor_follows_linux_host_service_lifecycle() {
         assert!(host.entry(supervisor.state).unwrap().is_none());
         assert!(!host.state.borrow().supervisor_account);
     }
+}
+
+#[test]
+fn daemon_upgrade_and_rollback_preserve_the_live_supervisor() {
+    let host = Fake::new(Platform::Linux);
+    let installer = host.installer();
+    let supervisor = host.layout.supervisor();
+    host.state.borrow_mut().join_verified = true;
+    installer
+        .install_with_options(
+            "1.0.0",
+            InstallOptions {
+                deployment: Some(Deployment {
+                    mode: InstallMode::HostJoin,
+                    network: Network::default(),
+                }),
+                ..InstallOptions::default()
+            },
+        )
+        .unwrap();
+    host.directory(service::VM_SLICE, 0o755, 0, 0);
+    host.file(
+        &format!("{}/cgroup.events", service::VM_SLICE),
+        b"populated 1\n",
+        0o444,
+        0,
+        0,
+    );
+    host.state.borrow_mut().commands.clear();
+    host.state.borrow_mut().image = NEW.into();
+    host.state.borrow_mut().fail_health = NEW.into();
+    assert!(matches!(installer.install("1.1.0"), Err(Error::RolledBack)));
+    host.state.borrow_mut().fail_health.clear();
+    assert_eq!(
+        installer.install("1.1.0").unwrap().change,
+        InstallChange::Upgraded
+    );
+    assert_eq!(host.read(supervisor.binary, MAX_BINARY).unwrap(), OLD);
+    assert_eq!(host.read(host.layout.binary, MAX_BINARY).unwrap(), NEW);
+    let state = host.state.borrow();
+    assert!(state.supervisor_running);
+    assert!(!state.commands.iter().any(|args| args
+        == &["/usr/bin/systemctl", "stop", supervisor.service]
+        || args == &["/usr/bin/systemctl", "start", supervisor.service]));
+}
+
+#[test]
+fn supervisor_protocol_replacement_waits_for_the_slice_to_empty() {
+    let host = Fake::new(Platform::Linux);
+    let installer = host.installer();
+    let supervisor = host.layout.supervisor();
+    host.state.borrow_mut().join_verified = true;
+    installer
+        .install_with_options(
+            "1.0.0",
+            InstallOptions {
+                deployment: Some(Deployment {
+                    mode: InstallMode::HostJoin,
+                    network: Network::default(),
+                }),
+                ..InstallOptions::default()
+            },
+        )
+        .unwrap();
+    let mut manifest = installer.load().unwrap().unwrap();
+    manifest
+        .release
+        .as_mut()
+        .unwrap()
+        .supervisor_image
+        .as_mut()
+        .unwrap()
+        .protocol = SUPERVISOR_PROTOCOL + 1;
+    installer.save(&manifest).unwrap();
+    host.directory(service::VM_SLICE, 0o755, 0, 0);
+    let events = format!("{}/cgroup.events", service::VM_SLICE);
+    host.file(&events, b"populated 1\n", 0o444, 0, 0);
+    host.state.borrow_mut().image = NEW.into();
+    assert!(matches!(
+        installer.install("1.1.0"),
+        Err(Error::Invalid("cannot confirm protected VM slice is empty"))
+    ));
+    assert!(!host.state.borrow().supervisor_running);
+    assert_eq!(host.read(supervisor.binary, MAX_BINARY).unwrap(), OLD);
+    host.file(&events, b"populated 0\n", 0o444, 0, 0);
+    assert_eq!(
+        installer.install("1.1.0").unwrap().change,
+        InstallChange::Upgraded
+    );
+    assert_eq!(host.read(supervisor.binary, MAX_BINARY).unwrap(), NEW);
+    assert!(host.state.borrow().supervisor_running);
 }

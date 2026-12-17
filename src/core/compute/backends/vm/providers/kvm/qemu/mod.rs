@@ -118,6 +118,8 @@ pub struct QemuDriver {
     boot: Uuid,
     software: bool,
     #[cfg(feature = "testing")]
+    unscoped_fixture: bool,
+    #[cfg(feature = "testing")]
     cut: std::sync::Arc<std::sync::Mutex<Option<crate::testing::LaunchCut>>>,
     #[cfg(feature = "testing")]
     handover_waits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -524,6 +526,8 @@ impl QemuDriver {
             config,
             boot,
             software: false,
+            #[cfg(feature = "testing")]
+            unscoped_fixture: false,
             supervisor: None,
             firecracker: None,
             swtpm: None,
@@ -715,6 +719,28 @@ impl QemuDriver {
     pub fn with_test_emulation(mut self) -> Self {
         self.software = true;
         self
+    }
+
+    /// Isolated KVM rehearsals can use the lab's own cgroup containment.
+    #[cfg(feature = "testing")]
+    pub fn with_unscoped_fixture(mut self) -> Self {
+        self.unscoped_fixture = true;
+        self
+    }
+
+    fn scope_broker(&self, paused: bool) -> Result<Option<std::ffi::OsString>> {
+        if !paused || self.supervisor.is_none() || self.firecracker.is_some() {
+            return Ok(None);
+        }
+        let broker = std::env::var_os(SCOPE_BROKER_ENV).filter(|name| !name.is_empty());
+        #[cfg(feature = "testing")]
+        if broker.is_none() && (self.software || self.unscoped_fixture) {
+            return Ok(None);
+        }
+        if broker.is_none() || self.config.cgroup_subtree.is_some() {
+            return Err(DriverError::Refused(ErrorCode::CannotLaunchWatchdog));
+        }
+        Ok(broker)
     }
 
     #[cfg(feature = "testing")]
@@ -938,6 +964,7 @@ impl QemuDriver {
         deadline: BootInstant,
         windows_launch: Option<(crate::WindowsPhase, PathBuf)>,
     ) -> Result<Launch> {
+        let broker = self.scope_broker(mode.paused())?;
         let generation = match mode {
             StartMode::Reserved(generation) => generation,
             _ => Uuid::new_v4(),
@@ -984,15 +1011,8 @@ impl QemuDriver {
         // this call holds `handover`, so it hears about its own launch alone.
         let (handover, watchdog_end) = UnixStream::pair().map_err(|_| cannot_launch())?;
         let mut command = quiet_command(&self.config.helper);
-        if run.supervised {
-            if let Some(broker) = std::env::var_os(SCOPE_BROKER_ENV) {
-                // A delegated lab subtree could otherwise move the watchdog
-                // outside the scope the installed service will fence.
-                if run.cgroup_subtree.is_some() {
-                    return Err(cannot_launch());
-                }
-                command.env(SCOPE_BROKER_ENV, broker);
-            }
+        if let Some(broker) = broker {
+            command.env(SCOPE_BROKER_ENV, broker);
         }
         command.args([
             watchdog::WATCH,
@@ -1055,6 +1075,7 @@ impl QemuDriver {
             if self.supervisor.is_some() && !paused {
                 return Err(DriverError::Refused(ErrorCode::DeadlineRequired));
             }
+            self.scope_broker(paused)?;
             if deadline.expired() {
                 return Err(unconfirmed_launch());
             }

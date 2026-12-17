@@ -67,12 +67,14 @@ address. These settings carry addresses and file paths. The journal stores
 no join offer or private key contents.
 
 Linux host activation also starts `canaveral-supervisor.service`. It uses
-cgroup v2 with `cgroup.kill`, Linux 6.5+ and systemd 255+. The daemon forwards
-renewal messages to `/run/canaveral-supervisor/renewal.sock`. The process
+cgroup v2 with `cgroup.kill`, Linux 6.5+ and systemd 255+. The renewal socket
+under `/run/canaveral-supervisor` uses mode 0660 and the daemon account's
+primary group. The daemon keeps its current transport until package 8
+attaches an active VM session. The process
 that owns protected VM authority uses a different UID and keeps the journal
 under `/var/lib/canaveral-supervisor`. Protected QEMU scopes live under
-`canaveral-vm.slice`, independently of daemon restarts. The installer
-verifies both services for activation or upgrade.
+`canaveral-vm.slice`, independently of daemon restarts and upgrades.
+A supervisor protocol upgrade fences them before it replaces the supervisor.
 
 Remove or retire the member through the cluster before deleting its local
 state. Use keep-state removal to reinstall the same identity. When the live

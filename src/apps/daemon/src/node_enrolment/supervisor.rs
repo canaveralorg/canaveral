@@ -3,6 +3,7 @@
 use super::{read_frame, write_frame};
 use canaveral_supervisor::{renewal::Heartbeat, Outcome};
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use std::path::PathBuf;
 use tokio::net::UnixStream;
 #[cfg(any(target_os = "linux", test))]
@@ -42,23 +43,14 @@ enum Reply {
     Unavailable,
 }
 
-pub(super) struct Client {
+#[cfg(test)]
+struct Client {
     path: PathBuf,
     uid: u32,
 }
 
+#[cfg(test)]
 impl Client {
-    pub(super) fn installed() -> Option<Self> {
-        #[cfg(target_os = "linux")]
-        {
-            linux::client()
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            None
-        }
-    }
-
     async fn exchange(&self, request: Request) -> Option<Reply> {
         let mut connection = UnixStream::connect(&self.path).await.ok()?;
         if connection.peer_cred().ok()?.uid() != self.uid {
@@ -68,21 +60,6 @@ impl Client {
             .await
             .ok()?;
         read_frame(&mut connection, FRAME_LIMIT).await.ok()
-    }
-
-    pub(super) async fn record_request(
-        &self,
-        retry: Option<u64>,
-    ) -> Option<Result<Heartbeat, Outcome>> {
-        match self.exchange(Request::Record { retry }).await? {
-            Reply::Heartbeat(heartbeat) => Some(Ok(*heartbeat)),
-            Reply::NoOutstandingRequest => Some(Err(Outcome::NoOutstandingRequest)),
-            _ => None,
-        }
-    }
-
-    pub(super) async fn deliver(&self, signed: SignedRenewal) {
-        let _ = self.exchange(Request::Deliver(signed)).await;
     }
 }
 

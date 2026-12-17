@@ -4403,6 +4403,8 @@ coverage:
         tests:
           - canaveral_install::tests::fresh_install
           - canaveral_install::tests::isolated_supervisor_follows_linux_host_service_lifecycle
+          - canaveral_install::tests::daemon_upgrade_and_rollback_preserve_the_live_supervisor
+          - canaveral_install::tests::supervisor_protocol_replacement_waits_for_the_slice_to_empty
           - canaveral_install::tests::joining_services_stage_and_recover_at_each_journal_boundary
   - capabilities:
       - feature:supervisor-isolated-deadline
@@ -4415,6 +4417,13 @@ coverage:
           - canaverald-bin::node_enrolment::supervisor::tests::separate_watchdog_halts_with_supervisor_killed_and_restart_delayed
           - canaverald-bin::node_enrolment::supervisor::tests::killed_supervisor_fences_the_journaled_generation_before_readmission
           - canaverald-bin::node_enrolment::supervisor::tests::restart_without_empty_slice_proof_refuses_admission
+          - canaverald-bin::node_enrolment::supervisor::tests::renewal_rejects_a_mismatched_daemon_uid_before_reading
+  - capabilities:
+      - feature:vm-linux-protected-scope-required
+    checks:
+      - job: core/vm-linux
+        tests:
+          - linux_driver::protected start requires scope broker
   - capabilities:
       - installer-cli:install --allow-state-format-change
     checks:

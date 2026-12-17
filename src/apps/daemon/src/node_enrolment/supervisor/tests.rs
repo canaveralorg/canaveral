@@ -16,6 +16,16 @@ const WAIT: Duration = Duration::from_secs(8);
 const LEASE: Duration = Duration::from_millis(1700);
 const STOP_TAIL: Duration = Duration::from_millis(500);
 
+#[tokio::test]
+async fn renewal_rejects_a_mismatched_daemon_uid_before_reading() {
+    let (client, server) = UnixStream::pair().unwrap();
+    let other_uid = client.peer_cred().unwrap().uid() ^ 1;
+    let result = tokio::time::timeout(Duration::from_secs(1), answer(server, other_uid, None))
+        .await
+        .expect("UID check must precede reading a request");
+    assert!(matches!(result, Err(Failure::Network)));
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 struct Arm {
     boot: Uuid,

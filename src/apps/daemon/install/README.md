@@ -6,8 +6,11 @@ A same-version install verifies or repairs the service. Joining modes stage the 
 
 On Linux, `host-join` also provisions the dedicated `canaveral-supervisor`
 account and starts `canaveral-supervisor.service` after enrolment succeeds.
-Both definitions share the installed executable. The installer stops both
-services before replacing it and restores their definitions on rollback.
+The installer keeps the supervisor executable and protocol version in the
+release journal. A daemon-only upgrade or rollback keeps the same supervisor
+image running. Bump the supervisor protocol version when the wire or service
+contract requires replacement. Replacing the supervisor fences the slice
+until package 16 adds drain-first maintenance.
 The supervisor fences surviving VM scopes in `canaveral-vm.slice` before it
 accepts requests and again on stop. Keep-state removal preserves the supervisor
 journal and account. Purge removes them. The single-node bootstrap retains

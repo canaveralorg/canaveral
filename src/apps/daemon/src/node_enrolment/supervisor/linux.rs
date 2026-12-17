@@ -1,13 +1,14 @@
-use super::{answer, fence, Client};
+use super::{answer, fence};
 use crate::local_cli::Failure;
 use canaverald::compute::protected::service::{
     vm_scope, SCOPE_BROKER_ENV, VM_SLICE, VM_SLICE_CGROUP,
 };
 use nix::{
     sys::socket::{getsockopt, sockopt::PeerPidfd},
-    unistd::{Group, User},
+    unistd::{chown, Gid, Group, User},
 };
 use std::io;
+use std::os::fd::OwnedFd;
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{self as unix, SocketAddr, UnixDatagram};
@@ -26,18 +27,9 @@ use zbus::zvariant::{Array, Fd, OwnedObjectPath, Value};
 const DAEMON: &str = "canaveral-core";
 const SUPERVISOR: &str = "canaveral-supervisor";
 const SOCKET: &str = "/run/canaveral-supervisor/renewal.sock";
-const SOCKET_ENV: &str = "CANAVERAL_VM_SUPERVISOR_SOCKET";
 const REQUEST_BOUND: Duration = Duration::from_secs(3);
 const FENCE_BOUND: Duration = Duration::from_secs(3);
 const CGROUP_ROOT: &str = "/sys/fs/cgroup";
-
-pub(super) fn client() -> Option<Client> {
-    let path = std::env::var_os(SOCKET_ENV)?;
-    Some(Client {
-        path: path.into(),
-        uid: user(SUPERVISOR).ok()?.uid.as_raw(),
-    })
-}
 
 pub(crate) async fn service_command(command: &str) -> Result<(), Failure> {
     let result = match command {
@@ -57,7 +49,8 @@ fn user(name: &str) -> io::Result<User> {
 async fn service() -> io::Result<()> {
     fence_installed_scopes().await?;
     let supervisor = user(SUPERVISOR)?;
-    if supervisor.uid.is_root() || supervisor.uid == user(DAEMON)?.uid {
+    let daemon = user(DAEMON)?;
+    if supervisor.uid.is_root() || supervisor.uid == daemon.uid || daemon.gid.as_raw() == 0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "supervisor requires a separate UID",
@@ -82,11 +75,12 @@ async fn service() -> io::Result<()> {
         &supervisor.gid.to_string(),
         "--no-new-privs",
     ]);
-    if let Some(kvm) = Group::from_name("kvm")? {
-        command.args(["--groups", &kvm.gid.to_string()]);
-    } else {
-        command.arg("--clear-groups");
+    let mut groups = daemon.gid.to_string();
+    if let Some(kvm) = Group::from_name("kvm")?.filter(|kvm| kvm.gid != daemon.gid) {
+        groups.push(',');
+        groups.push_str(&kvm.gid.to_string());
     }
+    command.args(["--groups", &groups]);
     let mut child = command
         .arg(std::env::current_exe()?)
         .arg("--vm-supervisor-worker")
@@ -99,7 +93,10 @@ async fn service() -> io::Result<()> {
     let mut stdout = child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
     timeout(REQUEST_BOUND, async {
         let (proof, _) = broker.accept().await?;
-        scope_request(&bus, proof, supervisor.uid.as_raw()).await?;
+        scope_request(proof, supervisor.uid.as_raw(), |id, pid| {
+            start_scope(&bus, id, pid)
+        })
+        .await?;
         stdout.read_exact(&mut ready).await
     })
     .await??;
@@ -117,7 +114,7 @@ async fn service() -> io::Result<()> {
                 let (stream, _) = accepted?;
                 // This broker has no lease timers. A failed request never
                 // lets the watchdog past its pre-exec cgroup check.
-                if let Err(error) = deadline(scope_request(&bus, stream, supervisor.uid.as_raw())).await {
+                if let Err(error) = deadline(scope_request(stream, supervisor.uid.as_raw(), |id, pid| start_scope(&bus, id, pid))).await {
                     tracing::warn!(%error, "VM scope request refused");
                 }
             }
@@ -138,10 +135,10 @@ fn notify_ready(pid: u32) -> io::Result<()> {
     Ok(())
 }
 
-async fn scope_request(
-    bus: &zbus::Connection,
+async fn scope_request<Fut: std::future::Future<Output = io::Result<()>>>(
     mut stream: UnixStream,
     supervisor_uid: u32,
+    start: impl FnOnce(Uuid, OwnedFd) -> Fut,
 ) -> io::Result<()> {
     let peer = stream.peer_cred()?;
     if peer.uid() != supervisor_uid {
@@ -164,7 +161,11 @@ async fn scope_request(
     }
     let mut bytes = [0; 16];
     stream.read_exact(&mut bytes).await?;
-    let generation = Uuid::from_bytes(bytes);
+    start(Uuid::from_bytes(bytes), pid).await?;
+    stream.write_all(&[1]).await
+}
+
+async fn start_scope(bus: &zbus::Connection, generation: Uuid, pid: OwnedFd) -> io::Result<()> {
     let properties = [
         ("Slice", Value::from(VM_SLICE)),
         ("PIDFDs", Value::from(Array::from(vec![Fd::from(&pid)]))),
@@ -181,7 +182,7 @@ async fn scope_request(
         .await
         .map_err(io::Error::other)?;
     let _: OwnedObjectPath = reply.body().deserialize().map_err(io::Error::other)?;
-    stream.write_all(&[1]).await
+    Ok(())
 }
 
 async fn deadline<T>(task: impl std::future::Future<Output = io::Result<T>>) -> io::Result<T> {
@@ -190,8 +191,8 @@ async fn deadline<T>(task: impl std::future::Future<Output = io::Result<T>>) -> 
 
 async fn worker() -> io::Result<()> {
     let owner = user(SUPERVISOR)?.uid;
-    let daemon = user(DAEMON)?.uid;
-    if owner.is_root() || owner == daemon || owner != nix::unistd::geteuid() {
+    let daemon = user(DAEMON)?;
+    if owner.is_root() || owner == daemon.uid || owner != nix::unistd::geteuid() {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     deadline(async {
@@ -211,7 +212,7 @@ async fn worker() -> io::Result<()> {
         Ok(())
     })
     .await?;
-    let listener = bind(SOCKET, 0o666)?;
+    let listener = bind(Path::new(SOCKET), daemon.gid)?;
     use std::io::Write;
     std::io::stdout().write_all(&[1])?;
     std::io::stdout().flush()?;
@@ -219,11 +220,11 @@ async fn worker() -> io::Result<()> {
         let (connection, _) = listener.accept().await?;
         // VM dispatch supplies active bindings in package 8. Until then an
         // installed supervisor opens no execution authority over the socket.
-        let _ = timeout(REQUEST_BOUND, answer(connection, daemon.as_raw(), None)).await;
+        let _ = timeout(REQUEST_BOUND, answer(connection, daemon.uid.as_raw(), None)).await;
     }
 }
 
-fn bind(path: &str, mode: u32) -> io::Result<UnixListener> {
+fn bind(path: &Path, daemon_group: Gid) -> io::Result<UnixListener> {
     match std::fs::symlink_metadata(path) {
         Ok(old) if old.file_type().is_socket() && old.uid() == nix::unistd::geteuid().as_raw() => {
             std::fs::remove_file(path)?;
@@ -233,7 +234,8 @@ fn bind(path: &str, mode: u32) -> io::Result<UnixListener> {
         Err(error) => return Err(error),
     }
     let listener = UnixListener::bind(path)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
+    chown(path, None, Some(daemon_group))?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660))?;
     Ok(listener)
 }
 
@@ -241,12 +243,111 @@ async fn fence_installed_scopes() -> io::Result<()> {
     if !nix::unistd::geteuid().is_root() {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    if rustix::fs::statfs(CGROUP_ROOT)?.f_type != libc::CGROUP2_SUPER_MAGIC {
+    let root = Path::new(CGROUP_ROOT);
+    fence_cgroup(root, &root.join(&VM_SLICE_CGROUP[1..]), FENCE_BOUND).await
+}
+
+async fn fence_cgroup(root: &Path, slice: &Path, bound: Duration) -> io::Result<()> {
+    if rustix::fs::statfs(root)?.f_type != libc::CGROUP2_SUPER_MAGIC {
         return Err(io::Error::other("protected VM scopes require cgroup v2"));
     }
-    fence(
-        &Path::new(CGROUP_ROOT).join(&VM_SLICE_CGROUP[1..]),
-        FENCE_BOUND,
-    )
-    .await
+    fence(slice, bound).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn scope_request_checks_uid_before_reading() {
+        let (_client, server) = UnixStream::pair().unwrap();
+        let other_uid = server.peer_cred().unwrap().uid() ^ 1;
+        let error = timeout(
+            Duration::from_secs(1),
+            scope_request(server, other_uid, |_, _| async {
+                panic!("must not request a scope for a different UID");
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[tokio::test]
+    async fn scope_request_routes_only_the_exact_peer_and_generation() {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let uid = server.peer_cred().unwrap().uid();
+        let generation = Uuid::new_v4();
+        client.write_all(b"S").await.unwrap();
+        client.write_all(generation.as_bytes()).await.unwrap();
+        scope_request(server, uid, |actual, pid| async move {
+            assert_eq!(actual, generation);
+            use std::os::fd::AsRawFd;
+            let peer = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", pid.as_raw_fd()))?;
+            let expected = rustix::process::getpid().as_raw_nonzero().to_string();
+            assert!(peer
+                .lines()
+                .any(|line| line.split_ascii_whitespace().eq(["Pid:", &expected])));
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(client.read_u8().await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn renewal_bind_sets_group_permissions_and_preserves_a_foreign_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("renewal.sock");
+        std::fs::write(&path, b"foreign").unwrap();
+        let group = nix::unistd::getegid();
+        assert_eq!(
+            bind(&path, group).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"foreign");
+        std::fs::remove_file(&path).unwrap();
+        drop(bind(&path, group).unwrap());
+        let _listener = bind(&path, group).unwrap();
+        let metadata = std::fs::symlink_metadata(path).unwrap();
+        assert!(metadata.file_type().is_socket());
+        assert_eq!(metadata.gid(), group.as_raw());
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o660);
+    }
+
+    #[tokio::test]
+    async fn linux_fence_rejects_plain_files_as_halt_proof() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("cgroup.events"), b"populated 0\n").unwrap();
+        assert!(fence_cgroup(dir.path(), dir.path(), FENCE_BOUND)
+            .await
+            .is_err());
+    }
+
+    #[cfg(feature = "native-host-fixture")]
+    #[tokio::test]
+    #[ignore = "requires CANAVERAL_TEST_FREEZER, a dedicated writable Linux cgroup v2 subtree"]
+    async fn linux_fence_kills_and_waits_for_a_real_scope() {
+        let parent = std::path::PathBuf::from(std::env::var_os("CANAVERAL_TEST_FREEZER").unwrap());
+        let slice = parent.join(format!("scope-{}", Uuid::new_v4()));
+        std::fs::create_dir(&slice).unwrap();
+        let mut process = Command::new("/usr/bin/sleep")
+            .arg("60")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        std::fs::write(
+            slice.join("cgroup.procs"),
+            process.id().unwrap().to_string(),
+        )
+        .unwrap();
+        assert!(super::super::populated(&slice).unwrap());
+        let stopped = fence_cgroup(&parent, &slice, FENCE_BOUND).await;
+        let exit = timeout(FENCE_BOUND, process.wait()).await.unwrap().unwrap();
+        std::fs::remove_dir(slice).unwrap();
+        assert!(stopped.is_ok(), "{stopped:?}");
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(exit.signal(), Some(libc::SIGKILL));
+    }
 }

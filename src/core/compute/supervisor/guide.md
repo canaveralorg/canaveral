@@ -21,8 +21,9 @@ Linux host-join installations add `canaveral-supervisor.service` under a
 dedicated account. Protected QEMU watchdogs and their guests run in one
 transient scope per execution under `canaveral-vm.slice`, outside the daemon
 and supervisor service cgroups. A watchdog checks its scope membership before
-launch and starts no guest when systemd cannot attach it. The daemon forwards
-renewal requests and signed replies over a UID-checked private Unix socket.
+launch and refuses when the broker is missing or systemd cannot attach it.
+The UID-checked private Unix socket is ready for package 8 to attach an
+active binding and switch the daemon's VM renewal transport.
 
 On restart, the supervisor keeps its renewal socket closed until surviving
 scopes are empty. It sends `cgroup.kill` to the dedicated slice and checks the

@@ -72,6 +72,11 @@ impl<H: Host> Installer<'_, H> {
                     .supervisor_sha256
                     .as_ref()
                     .is_some_and(|digest| manifest.supervisor_account.is_none() || !is_hash(digest))
+                || release.supervisor_image.as_ref().is_some_and(|image| {
+                    release.supervisor_sha256.is_none()
+                        || image.protocol == 0
+                        || !is_hash(&image.binary_sha256)
+                })
                 || release
                     .state_format
                     .as_ref()

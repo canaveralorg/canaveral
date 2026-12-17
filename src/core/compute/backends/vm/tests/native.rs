@@ -53,7 +53,8 @@ fn real_qemu_kvm_boot() {
             memory_mib: 2048,
         },
     })
-    .unwrap();
+    .unwrap()
+    .with_unscoped_fixture();
     let probe = driver.probe().unwrap();
     assert!(probe.accelerator_present, "the current user needs /dev/kvm");
     let architecture = match std::env::consts::ARCH {

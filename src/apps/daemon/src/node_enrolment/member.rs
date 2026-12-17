@@ -1,4 +1,3 @@
-use super::supervisor::{Client as SupervisorClient, SignedRenewal};
 use super::*;
 use canaveral_domain::network::MAX_HOST_PROJECT_NETWORKS;
 use canaveral_supervisor::{
@@ -745,9 +744,7 @@ pub(crate) async fn run_member(
             },
         ) => Ok(()),
         _ = async {
-            let execution = services.protected_execution.map(RenewalTransport::Mailbox)
-                .or_else(|| SupervisorClient::installed().map(RenewalTransport::Socket));
-            if let Some(execution) = execution {
+            if let Some(execution) = services.protected_execution {
                 drive_heartbeats(execution, latest, key).await;
             } else {
                 std::future::pending::<()>().await;
@@ -820,32 +817,8 @@ async fn report_inventory(
     }
 }
 
-enum RenewalTransport {
-    Mailbox(HostHeartbeats),
-    Socket(SupervisorClient),
-}
-
-impl RenewalTransport {
-    async fn record_request(
-        &self,
-        challenge: Option<u64>,
-    ) -> Option<Result<Heartbeat, SupervisorOutcome>> {
-        match self {
-            Self::Mailbox(mailbox) => mailbox.record_request(challenge).await,
-            Self::Socket(socket) => socket.record_request(challenge).await,
-        }
-    }
-
-    async fn deliver(&self, reply: CheckedRenewal) {
-        match self {
-            Self::Mailbox(mailbox) => mailbox.deliver(reply.verified).await,
-            Self::Socket(socket) => socket.deliver(reply.signed).await,
-        }
-    }
-}
-
 async fn drive_heartbeats(
-    execution: RenewalTransport,
+    execution: HostHeartbeats,
     latest: tokio::sync::watch::Receiver<MemberState>,
     key: &KeyPair,
 ) {
@@ -910,7 +883,7 @@ impl HeartbeatWorker {
 }
 
 async fn renewal_tick(
-    execution: &RenewalTransport,
+    execution: &HostHeartbeats,
     state: &MemberState,
     key: &KeyPair,
     clock: Option<&BootClock>,
@@ -934,7 +907,7 @@ async fn renewal_tick(
         }
     };
     worker.pending.challenge = Some(request.request.challenge);
-    if let Some(reply) = submit_signed_heartbeat(state, key, request, clock, worker).await {
+    if let Some(reply) = submit_heartbeat(state, key, request, clock, worker).await {
         execution.deliver(reply).await;
         worker.pending = PendingHeartbeat::default();
     }
@@ -949,7 +922,6 @@ struct HeartbeatContact<'a> {
     envelope: String,
 }
 
-#[cfg(any(target_os = "linux", test))]
 pub(super) async fn submit_heartbeat(
     state: &MemberState,
     key: &KeyPair,
@@ -957,25 +929,6 @@ pub(super) async fn submit_heartbeat(
     clock: Option<&BootClock>,
     worker: &mut HeartbeatWorker,
 ) -> Option<VerifiedEnvelope> {
-    Some(
-        submit_signed_heartbeat(state, key, heartbeat, clock, worker)
-            .await?
-            .verified,
-    )
-}
-
-struct CheckedRenewal {
-    verified: VerifiedEnvelope,
-    signed: SignedRenewal,
-}
-
-async fn submit_signed_heartbeat(
-    state: &MemberState,
-    key: &KeyPair,
-    heartbeat: Heartbeat,
-    clock: Option<&BootClock>,
-    worker: &mut HeartbeatWorker,
-) -> Option<CheckedRenewal> {
     let setup = || {
         let Phase::Active { certificate } = &state.phase else {
             return None;
@@ -1042,7 +995,7 @@ async fn submit_signed_heartbeat(
         .await;
         match result {
             Ok(Ok(reply)) => {
-                if matches!(reply.verified.message(), Message::Refusal(_)) {
+                if matches!(reply.message(), Message::Refusal(_)) {
                     worker.condition(ContactFailure::SignedRefusal);
                 }
                 return Some(reply);
@@ -1074,7 +1027,7 @@ impl HeartbeatContact<'_> {
         deadline: tokio::time::Instant,
         pending: &mut PendingHeartbeat,
         preferred: &mut Option<SocketAddr>,
-    ) -> Result<CheckedRenewal, ContactFailure> {
+    ) -> Result<VerifiedEnvelope, ContactFailure> {
         let probe = Request::Heartbeat {
             envelope: self.envelope.clone(),
             attempt: None,
@@ -1175,7 +1128,7 @@ impl HeartbeatContact<'_> {
             .map_err(exchange_failure)
     }
 
-    fn verify(&self, reply: Reply, term: u64) -> Result<CheckedRenewal, ContactFailure> {
+    fn verify(&self, reply: Reply, term: u64) -> Result<VerifiedEnvelope, ContactFailure> {
         let Reply::Renewal {
             envelope,
             signature,
@@ -1188,24 +1141,18 @@ impl HeartbeatContact<'_> {
                 .decode(bytes)
                 .map_err(|_| ContactFailure::Malformed)
         };
-        let signed = SignedRenewal {
-            envelope: decode(envelope)?,
-            signature: decode(signature)?,
-        };
-        let verified = VerifiedEnvelope::verify(&signed.envelope, &signed.signature, &self.roster)
-            .map_err(|_| ContactFailure::Malformed)?;
-        let matched = match verified.message() {
+        let verified =
+            VerifiedEnvelope::verify(&decode(envelope)?, &decode(signature)?, &self.roster)
+                .map_err(|_| ContactFailure::Malformed)?;
+        match verified.message() {
             Message::Grant(grant)
                 if grant.heartbeat == self.heartbeat && grant.renewal.term == term =>
             {
-                true
+                Ok(verified)
             }
-            Message::Refusal(refusal) => refusal.heartbeat == self.heartbeat,
-            _ => false,
-        };
-        matched
-            .then_some(CheckedRenewal { verified, signed })
-            .ok_or(ContactFailure::Malformed)
+            Message::Refusal(refusal) if refusal.heartbeat == self.heartbeat => Ok(verified),
+            _ => Err(ContactFailure::Malformed),
+        }
     }
 }
 
@@ -2050,9 +1997,7 @@ mod tests {
         let (_observed, latest) = tokio::sync::watch::channel(state);
         let (host, mut supervisor) = HostHeartbeats::channel();
         let start = tokio::time::Instant::now();
-        let worker = tokio::spawn(async move {
-            drive_heartbeats(RenewalTransport::Mailbox(host), latest, &key).await
-        });
+        let worker = tokio::spawn(async move { drive_heartbeats(host, latest, &key).await });
         let server = async {
             for round in 0..4 {
                 for submitted in [false, true] {

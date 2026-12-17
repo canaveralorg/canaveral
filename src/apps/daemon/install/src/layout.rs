@@ -78,6 +78,7 @@ impl Layout {
     pub(crate) fn supervisor(self) -> Self {
         Self {
             account: "canaveral-supervisor",
+            binary: "/usr/lib/canaveral-core/canaveral-supervisor",
             definition: "/etc/systemd/system/canaveral-supervisor.service",
             service: SUPERVISOR_UNIT,
             state: "/var/lib/canaveral-supervisor",
@@ -96,22 +97,14 @@ impl Layout {
 
     pub(crate) fn supervisor_definition(self) -> String {
         format!(
-            "[Unit]\nDescription=Canaveral VM supervisor\nBefore={UNIT}\n\n\
+            "[Unit]\nDescription=Canaveral VM supervisor\nWants=dbus.socket\nAfter=dbus.socket\nBefore={UNIT}\n\n\
              [Service]\nType=notify\nUser={}\nNotifyAccess=main\n\
              ExecStart=+{} --vm-supervisor-service\nExecStopPost=+{} --vm-supervisor-fence\n\
-             Restart=on-failure\nRestartSec=1s\nTimeoutStartSec=15s\nKillMode=control-group\n\
+             Restart=on-failure\nRestartSec=1s\nTimeoutStartSec=15s\nSlice=system.slice\nKillMode=control-group\nDelegate=no\n\
              UMask=0077\nLimitCORE=0\nStateDirectory=canaveral-supervisor\nStateDirectoryMode=0700\n\
-             RuntimeDirectory=canaveral-supervisor\nRuntimeDirectoryMode=0755\n\n\
+             RuntimeDirectory=canaveral-supervisor\nRuntimeDirectoryMode=0711\n\n\
              [Install]\nWantedBy=multi-user.target\n",
             self.account, self.binary, self.binary,
-        )
-    }
-
-    pub(crate) fn with_supervisor_socket(definition: &str) -> String {
-        definition.replacen(
-            "[Service]\n",
-            "[Service]\nEnvironment=CANAVERAL_VM_SUPERVISOR_SOCKET=/run/canaveral-supervisor/renewal.sock\n",
-            1,
         )
     }
 

@@ -436,8 +436,9 @@ an old driver mutation has finished.
 
 Linux host-join installations publish `canaveral-supervisor.service` beside
 the daemon. The worker runs as `canaveral-supervisor` and keeps its authority
-journal in its private state directory. The daemon uses the length-framed
-Unix socket protocol exercised by the separate-process fixture. Both sides
+journal in its private state directory. The separate-process fixture
+exercises the length-framed Unix socket exchange. Package 8 must attach an
+active binding before the installed daemon uses that transport. Both sides
 check the peer UID. The supervisor verifies forwarded control signatures
 using the roster pinned to its binding. The daemon can neither present a
 placement grant as a renewal nor mutate a driver through this socket.
@@ -450,6 +451,8 @@ arguments nor elevated execution credentials. Scopes have no restart
 policy and retain their deadline when the daemon or the supervisor service
 stalls. This path requires cgroup v2 with `cgroup.kill`, Linux 6.5 or later for
 `SO_PEERPIDFD`, and systemd 255 or later for `PIDFDs`.
+Protected QEMU launch requires the broker. The lab can explicitly select
+its own containment through the test-only driver entry point.
 
 The startup and shutdown fences kill any surviving scopes in the dedicated
 slice and require `populated 0` for the whole subtree. When the slice is
@@ -459,6 +462,9 @@ journal, and recovery of a binding denies old authority and durably advances
 its process origin. Scope emptiness allows the service to accept requests.
 The binding still requires matching halt evidence before it permits another
 execution of the workload. Restart neither renews nor resumes the old run.
+Daemon upgrades keep the supervisor running with its own protocol-pinned
+executable. A supervisor protocol replacement fences the VMs. Drain-first
+replacement belongs to package 16.
 
 A process stop or a freeze of only the supervisor unit leaves the VM-scope
 watchdog runnable. The policy for a freeze that includes both cgroups remains

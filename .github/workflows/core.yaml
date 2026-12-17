@@ -44,6 +44,16 @@ jobs:
       - run: cargo build -p canaveral-agent --features unverified-workspace --bin canaveral-agent-unverified-test --locked
       - run: cargo build -p canaveral-cli --locked
       - run: cargo test -p canaverald -p canaveral-domain-access -p canaveral-cli --locked
+      - name: Check supervisor containment with the Linux cgroup freezer
+        if: runner.os == 'Linux'
+        run: |
+          subtree=$(sudo mktemp -d /sys/fs/cgroup/canaveral-supervisor-ci.XXXXXXXX)
+          trap 'printf 1 | sudo tee "$subtree/cgroup.kill" >/dev/null; sudo rmdir "$subtree"/* "$subtree" 2>/dev/null || true' EXIT
+          export CANAVERAL_TEST_FREEZER="$subtree"
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER='sudo --preserve-env=CANAVERAL_TEST_FREEZER --'
+          freeze_test=node_enrolment::supervisor::tests::separate_watchdog_halts_with_supervisor_cgroup_frozen
+          halt_test=node_enrolment::supervisor::linux::tests::linux_fence_kills_and_waits_for_a_real_scope
+          cargo test --locked -p canaverald --features native-host-fixture --bin canaverald -- --ignored --exact "$freeze_test" "$halt_test"
       - name: Check the assembled API contract
         run: cargo test -p canaveral-api-gen -p canaveral-api -p canaveral-contract-probe --all-features --locked
       - name: Report the RFB parser seed
