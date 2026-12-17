@@ -21,6 +21,9 @@ group_topology() {
     ($from | split(",")) as $actors | ($to | split(",")) as $peers |
     ($actors + $peers) as $selected |
     if length != 1 then error("expected one deployment record") else .[0] end |
+    if .status == "blocked" and .phase == "preflight"
+    then error("lab deploy preflight contains no live endpoints; use fault-topology.json from the formed cluster")
+    else . end |
     select(.status == "deployed" and (.installation_id | uuid) and (.guests | type == "array")) |
     {installation_id, guests: [.guests[] | {guest, expected_role, node_id, management_ipv4, raft_port,
       mesh: (.mesh | {namespace, host_link, interface, endpoint, port})}]} |

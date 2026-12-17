@@ -1387,6 +1387,157 @@ function stageScripts() {
   ].map(text => Buffer.from(text));
 }
 
+function deployFixture(t) {
+  const lab = fixture(t);
+  linuxStageTools(lab);
+  mkdirSync(lab.path('_config'), { mode: 0o700 });
+  copyFileSync(pinnedNetworks, lab.path('_config', 'networks.yaml'));
+  chmodSync(lab.path('_config', 'networks.yaml'), 0o600);
+  writeFileSync(lab.path('.canaveral-lab-home'), 'phase1\n', { mode: 0o600 });
+  chmodSync(lab.path('.canaveral-lab-home'), 0o600);
+  const guests = ['c1', 'c2', 'c3', 'c4', 'h1', 'h2'].map(slot => 'cnv-lab-' + slot);
+  const files = stageNames.map(phase1Elf);
+  const manifest = stageJson(phase1Build(files));
+  const pin = stageHash(manifest);
+  const path = join(lab.root, 'phase1.json');
+  writeFileSync(path, manifest);
+  for (const guest of guests) {
+    const control = guest.startsWith('cnv-lab-c');
+    const dir = lab.instance(guest, 'owned', { profile: 'phase1' });
+    const owner = join(dir, '.canaveral-lab-owner');
+    writeFileSync(owner, read(owner) + `role ${control ? 'control' : 'host'}\n`);
+    chmodSync(owner, 0o600);
+    writeFileSync(join(dir, '.test-shape'), JSON.stringify({
+      cpus: control ? 1 : 2, memory: (control ? 2 : 4) * GiB, disk: 16 * GiB, nested: true,
+    }));
+    const runtime = join(dir, 'runtimes', pin);
+    mkdirSync(runtime, { recursive: true, mode: 0o700 });
+    writeFileSync(join(runtime, 'phase1.json'), manifest);
+    files.forEach((bytes, i) => writeFileSync(join(runtime, stageNames[i]), bytes, { mode: 0o700 }));
+  }
+  const args = ['deploy', pin, path];
+  const env = { ...phase1Env, LAB_TEST_INSTANCE_STATUS: 'Running' };
+  return { lab, args, env, guests, pin };
+}
+
+test('phase1 deploy reports verified staged runtimes and stops before service changes', t => {
+  const { lab, args, env, guests, pin } = deployFixture(t);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = lab.run(args, env);
+    assert.equal(result.status, 3, result.stderr);
+    assert.match(result.stderr, /service installation and current-leader verification are blocked/);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.status, 'blocked');
+    assert.equal(report.phase, 'preflight');
+    assert.equal(report.commit, stageCommit);
+    assert.equal(report.build_sha256, pin);
+    assert.equal(report.versions.canaverald, '0.10.0');
+    assert.deepEqual(report.binaries.map(file => file.name), stageNames);
+    assert.deepEqual(report.guests.map(({ guest, expected_role }) => [guest, expected_role]),
+      guests.map((guest, index) => [guest, index < 4 ? 'control' : 'host']));
+    assert.ok(report.guests.every(guest => guest.elapsed_ms >= 0));
+    assert.ok(!existsSync(lab.path('.canaveral-lab-lock')));
+
+    if (attempt === 0) {
+      const preflight = join(lab.root, 'deploy-preflight.json');
+      writeFileSync(preflight, result.stdout);
+      const callCount = lab.calls().length;
+      const evidence = join(lab.root, 'cut');
+      const cut = lab.run(['fault-group', guests[0], guests[1], 'raft-requests-one-way', preflight, evidence, '5'], env);
+      assert.equal(cut.status, 1, cut.stderr);
+      assert.match(cut.stderr, /lab deploy preflight contains no live endpoints; use fault-topology\.json/);
+      assert.equal(lab.calls().length, callCount);
+      assert.deepEqual(labLocks(lab.home), []);
+      assert.ok(!existsSync(evidence));
+    }
+  }
+  assert.equal(lab.calls().filter(call => call === 'phase1-deploy-guest').length, 12);
+  assert.ok(!lab.calls().some(call => ['sudo', 'systemctl', 'start', 'stop', 'delete'].includes(call)));
+});
+
+test('phase1 deploy checks all six guests before reading staged files and refuses altered bytes', t => {
+  const { lab, args, env, pin } = deployFixture(t);
+  assert.match(lab.run(args).stderr, /requires the phase1 profile/);
+  assert.match(lab.run([args[0], 'b'.repeat(64), args[2]], env).stderr, /builder pin/);
+  const last = 'cnv-lab-h2';
+  const patch = lab.path(last, '.test-patch');
+  writeFileSync(patch, '.config.mounts = [{location:"~"}]');
+  assert.match(lab.run(args, env).stderr, /altered guest configuration.*h2/);
+  unlinkSync(patch);
+  const owner = lab.path(last, '.canaveral-lab-owner');
+  const stamp = read(owner);
+  unlinkSync(owner);
+  assert.match(lab.run(args, env).stderr, /not owned.*h2/);
+  assert.ok(!lab.calls().includes('shell'));
+  writeFileSync(owner, stamp, { mode: 0o600 });
+  const binary = lab.path(last, 'runtimes', pin, 'canaverald');
+  const changed = readFileSync(binary);
+  changed[0] ^= 1;
+  writeFileSync(binary, changed);
+  const result = lab.run(args, env);
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, '');
+  assert.match(result.stderr, /digest mismatch for canaverald[\s\S]+cnv-lab-h2/);
+  assert.ok(!existsSync(lab.path('.canaveral-lab-lock')));
+});
+
+function assertDeployRefused(lab, args, env, message) {
+  const result = lab.run(args, env);
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.stdout, '');
+  assert.match(result.stderr, message);
+  assert.ok(!existsSync(lab.path('.canaveral-lab-lock')));
+}
+
+test('phase1 deploy refuses stopped, unready, non-loopback, wrong-role and missing guests', t => {
+  const { lab, args, env } = deployFixture(t);
+  const guest = 'cnv-lab-h2';
+  const status = lab.path(guest, '.test-status');
+  writeFileSync(status, 'Stopped\n');
+  assertDeployRefused(lab, args, env, /requires a running guest.*h2/);
+  unlinkSync(status);
+
+  const state = lab.path(guest, '.canaveral-lab-state');
+  writeFileSync(state, 'state provision-failed\n');
+  assertDeployRefused(lab, args, env, /requires a provisioned, ready guest.*h2/);
+  writeFileSync(state, 'state ready\n');
+
+  const patch = lab.path(guest, '.test-patch');
+  writeFileSync(patch, '.sshAddress = "192.0.2.1"');
+  assertDeployRefused(lab, args, env, /requires a running guest with loopback SSH.*h2/);
+  unlinkSync(patch);
+
+  const owner = lab.path(guest, '.canaveral-lab-owner');
+  writeFileSync(owner, read(owner).replace('role host', 'role control'));
+  assertDeployRefused(lab, args, env, /invalid phase1 profile, role or ownership.*h2/);
+
+  rmSync(lab.path(guest), { recursive: true });
+  assertDeployRefused(lab, args, env, /instance is not owned.*h2/);
+  assert.ok(!lab.calls().includes('shell'));
+});
+
+test('phase1 deploy refuses a staged runtime directory with unsafe permissions or a symlink', t => {
+  const { lab, args, env, pin } = deployFixture(t);
+  const runtime = lab.path('cnv-lab-c1', 'runtimes', pin);
+  chmodSync(runtime, 0o755);
+  assertDeployRefused(lab, args, env, /expected a private staged runtime[\s\S]+cnv-lab-c1/);
+
+  chmodSync(runtime, 0o700);
+  const moved = runtime + '.moved';
+  renameSync(runtime, moved);
+  symlinkSync(moved, runtime);
+  assertDeployRefused(lab, args, env, /expected a private staged runtime[\s\S]+cnv-lab-c1/);
+});
+
+test('phase1 deploy stops at the first guest transfer failure and releases the lifecycle lock', t => {
+  const { lab, args, env } = deployFixture(t);
+  assertDeployRefused(lab, args, { ...env, LAB_TEST_FAIL: 'deploy-cnv-lab-c2' },
+    /cnv-lab-c2: Guest transfer or verification failed/);
+  const calls = lab.calls();
+  const guests = calls.flatMap((arg, index) => arg === 'phase1-deploy-guest' ? [calls[index - 4]] : []);
+  assert.deepEqual(guests, ['cnv-lab-c1', 'cnv-lab-c2']);
+});
+
 test('phase1 builder pins all four artifacts and refuses a different source or missing probe', t => {
   const lab = fixture(t);
   linuxStageTools(lab);

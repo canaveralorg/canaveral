@@ -814,7 +814,10 @@ fn cleaning_an_unobserved_admitted_vm_requires_absence_evidence() {
         .contains_key(&work.permit.id));
     assert_eq!(lease_admission(&world.tx, id).unwrap(), Some(admission));
 
-    let update = |execution| PermanentRunUpdate::AbandonVmStart { execution };
+    let update = |execution| PermanentRunUpdate::AbandonVmStart {
+        execution,
+        start_challenge: Some(1),
+    };
     let mut wrong = admission.execution;
     wrong.execution_generation = Uuid::new_v4();
     assert_eq!(
@@ -855,12 +858,77 @@ fn cleaning_an_unobserved_admitted_vm_requires_absence_evidence() {
 }
 
 #[test]
+fn abandonment_accepts_the_initial_grant_but_refuses_a_later_renewal() {
+    let mut world = world();
+    let vm = world.place(1);
+    let work = vm.work();
+    let admission = admission_for(&vm);
+    admit_vm(&mut world.tx, admission);
+
+    let renewal = LeaseRenewal {
+        execution: admission.execution,
+        challenge: 1,
+        sent_nanos: 10,
+        roster: admission.roster,
+        voter_keys_digest: admission.voter_keys_digest,
+        duration_nanos: LEASE_DURATION_NS,
+        term_floor: admission.admission.term,
+        permit_id: admission.permit_id,
+        admission: admission.admission,
+        required_revocation: admission.required_revocation,
+    };
+    let renew = |tx: &mut MemoryTransaction, renewal| {
+        assert_eq!(
+            step(
+                tx,
+                internal(Mutation::RenewProtectedExecution {
+                    renewal,
+                    committing_term: admission.admission.term,
+                })
+            ),
+            Applied::Empty
+        );
+    };
+    renew(&mut world.tx, renewal);
+    let update = PermanentRunUpdate::AbandonVmStart {
+        execution: admission.execution,
+        start_challenge: Some(renewal.challenge),
+    };
+    let mut lost_grant = world.tx.clone();
+    assert!(matches!(
+        update_vm(&mut lost_grant, work, update),
+        Applied::Resource(Resource::Permanent(_))
+    ));
+    assert_eq!(
+        lease_admission(&lost_grant, admission.execution.execution_generation).unwrap(),
+        None
+    );
+
+    let later = LeaseRenewal {
+        challenge: renewal.challenge + 1,
+        sent_nanos: renewal.sent_nanos + 1,
+        ..renewal
+    };
+    renew(&mut world.tx, later);
+    assert_eq!(
+        update_vm(&mut world.tx, work, update),
+        Applied::Rejected(ErrorCode::PermanentBusy)
+    );
+    assert_eq!(
+        lease_admission(&world.tx, admission.execution.execution_generation).unwrap(),
+        Some(admission)
+    );
+    assert_eq!(check_lease_renewal(&world.tx, &later).unwrap(), Ok(()));
+}
+
+#[test]
 fn abandonment_before_admission_closes_the_permit_to_a_delayed_request() {
     let mut world = world();
     let vm = world.place(1);
     let admission = admission_for(&vm);
     let update = PermanentRunUpdate::AbandonVmStart {
         execution: admission.execution,
+        start_challenge: Some(1),
     };
     assert!(matches!(
         update_vm(&mut world.tx, vm.work(), update),
