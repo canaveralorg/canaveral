@@ -196,8 +196,8 @@ TimingWide4 inv:ClockEnvelope inv:Guarantee spec:Spec
 TimingWide4Base inv:Guarantee inv:Inv inv:TimingPermit spec:Base
 TimingWide4Induction inv:Guarantee inv:Inv inv:TimingPermit spec:Induction
 TwoSplit inv:Guarantee inv:SingleRecovery spec:Spec
-TwoVoterPromises inv:DeadlineSound inv:NoDuplicate inv:NoLossWithHold inv:NoRevival inv:PinProgress inv:SplitProgress spec:Spec
-TwoVoterPromisesSafety inv:DeadlineSound inv:NoDuplicate inv:NoLossWithHold inv:NoRevival spec:Spec
+TwoVoterPromises inv:BindingPolicy inv:DeadlineSound inv:NoDuplicate inv:NoLossWithHold inv:NoRevival inv:PinProgress inv:PromiseBacked inv:SplitProgress spec:Spec
+TwoVoterPromisesSafety inv:DeadlineSound inv:NoDuplicate inv:NoLossWithHold inv:NoRevival inv:PromiseBacked spec:Spec
 UnsealedFinal inv:Agreement inv:Guarantee inv:LocalPins inv:ProjectionInvariant prop:ProjectionStep spec:Spec
 DECLARATIONS
     return 1
@@ -680,12 +680,19 @@ MUTATIONS
 two_voter_promises() {
     check TwoVoterPromises TwoVoterPromises none pass
     for mutation in wrong-target wrong-incarnation wrong-execution wrong-installation wrong-epoch \
-            wrong-activation old-boot old-challenge wrong-send reply-before-durable receipt-clock late-stop; do
-        check TwoVoterPromises TwoVoterPromises "$mutation" DeadlineSound
+            wrong-activation old-boot old-challenge wrong-send; do
+        check TwoVoterPromises TwoVoterPromises "$mutation" BindingPolicy
     done
+    for mutation in reply-before-durable receipt-clock wrong-send; do
+        check TwoVoterPromisesSafety TwoVoterPromises "$mutation" PromiseBacked
+    done
+    for mutation in old-boot old-challenge; do
+        check TwoVoterPromisesSafety TwoVoterPromises "$mutation" pass
+    done
+    check TwoVoterPromises TwoVoterPromises late-stop DeadlineSound
     check TwoVoterPromises TwoVoterPromises revive-stopped NoRevival
     for mutation in loss-over-hold promise-over-pin forget-hold no-rebase commit-with-one-pin \
-            commit-without-pins; do
+            commit-without-pins peer-hold-skip volatile-pin; do
         check TwoVoterPromises TwoVoterPromises "$mutation" NoLossWithHold
     done
     for mutation in skip-original-drain replace-before-loss; do
@@ -700,7 +707,7 @@ two_voter_promises() {
     for witness in NoBothContinue NoPinnedStops NoSinglePinStops NoLostReplyRetry NoReorderedReply \
             NoLateReply NoVoterRetry NoDurableRetryAfterCrash NoReplyAcrossHostRestart \
             NoReservedReplyAcrossHostRestart NoReplyAfterHostClockBreak NoDrainThenReplace \
-            NoClockDrainThenReplace; do
+            NoClockDrainThenReplace NoPeerHoldDrain NoSharedVoterPin NoRestartedPinCommit; do
         check TwoVoterPromises TwoVoterPromises none "$witness" "$witness"
     done
 }

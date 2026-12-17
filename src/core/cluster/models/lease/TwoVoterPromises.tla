@@ -19,7 +19,8 @@ None == [voter |-> 0, target |-> 0, incarnation |-> 0, generation |-> 0,
          boot |-> 0, challenge |-> 0, sent |-> 0]
 Max(a, b) == IF a >= b THEN a ELSE b
 
-A(op, x) == <<[op |-> op, x |-> x]>>
+AtVoter(op, x, v) == <<[op |-> op, x |-> x, voter |-> v]>>
+A(op, x) == AtVoter(op, x, x)
 T == A("tick", 0)
 Send(x) == A("send", x)
 Stage(x) == A("stage", x)
@@ -60,12 +61,21 @@ Scenarios ==
                     \o A("clock-read", 1) \o T \o T \o T \o RaceLoss \o T \o T \o T \o RaceLoss,
      unknownClock |-> T \o Offer(1) \o A("clock-break", 1) \o Reply(1) \o Receive(1),
      fresh |-> A("contact", 1) \o T \o Carry(1) \o T \o Carry(1),
+     peerHold |-> Offer(1) \o Reserve(1) \o T
+                       \o AtVoter("stage", 1, 2) \o Reply(2) \o Receive(1)
+                       \o T \o T \o T \o T \o T \o RaceLoss \o T \o RaceLoss,
+     sharedVoter |-> Offer(1) \o Reserve(1) \o T \o T \o Send(2) \o AtVoter("stage", 2, 1)
+                          \o Reply(1) \o Receive(2) \o A("pin-home", 1)
+                          \o T \o T \o T \o T \o A("pin-home", 1),
+     restartPin |-> A("pin-home", 1) \o A("pin-peer", 1)
+                         \o A("voter-down", 1) \o A("voter-up", 1) \o T \o Carry(1)
+                         \o T \o T \o T \o AttemptLoss(1),
      binding |-> T \o Send(1) \o A("cached", 1) \o Receive(1)]
 
 Init ==
     /\ scenario \in DOMAIN Scenarios /\ step = 0
     /\ s = [now |-> 0, split |-> FALSE, cuts |-> 0, splitSince |-> Horizon+1,
-            healedAt |-> -1,
+            healedAt |-> -1, cutWithBothHolds |-> FALSE,
             up |-> Pair, unknown |-> {}, fresh |-> [v \in Pair |-> 0],
             boot |-> [x \in Pair |-> 1], serial |-> [x \in Pair |-> 0],
             request |-> [x \in Pair |-> None], pending |-> [v \in Pair |-> None],
@@ -74,7 +84,7 @@ Init ==
             owed |-> [v \in Pair |-> [x \in Pair |-> 0]],
             due |-> [x \in Pair |-> Ordinary], authorised |-> [x \in Pair |-> Ordinary],
             executing |-> Pair, stopped |-> {}, tailUntil |-> [x \in Pair |-> 0],
-            pins |-> {}, lost |-> {}, lossAt |-> [x \in Pair |-> -1],
+            pins |-> {}, acknowledgements |-> {}, lost |-> {}, lossAt |-> [x \in Pair |-> -1],
             replacements |-> {}, lossWhileHeld |-> FALSE, deferredByHold |-> {},
             carried |-> [x \in Pair |-> 0], seen |-> {}, last |-> [x \in Pair |-> None],
             reordered |-> FALSE, repeated |-> FALSE, observedLate |-> FALSE,
@@ -85,7 +95,7 @@ Tick ==
         ending == {x \in s.executing: s.due[x] + late = s.now + 1} IN
     /\ s.now < Horizon
     /\ s' = [s EXCEPT !.now = @ + 1, !.executing = @ \ ending, !.stopped = @ \cup ending,
-                     !.tailUntil = [x \in Pair |-> IF x \in ending THEN s.due[x] + StopTail ELSE @[x]]]
+                     !.tailUntil = [x \in Pair |-> IF x \in ending THEN s.now + 1 + StopTail ELSE @[x]]]
 
 (* Up to two network changes interleave at any step, even between reservation
    and reply. Each host can reach its own voter whenever both are available. *)
@@ -93,7 +103,8 @@ Toggle ==
     /\ s.cuts < 2
     /\ s' = [s EXCEPT !.split = ~@, !.cuts = @ + 1,
                      !.splitSince = IF s.split THEN Horizon+1 ELSE s.now,
-                     !.healedAt = IF s.split THEN s.now ELSE @]
+                     !.healedAt = IF s.split THEN s.now ELSE @,
+                     !.cutWithBothHolds = @ \/ (~s.split /\ \A v \in Pair: s.hold[v][1] > s.now)]
 
 Challenge(x) ==
     [voter |-> x, target |-> x, incarnation |-> 2, generation |-> 1,
@@ -104,11 +115,18 @@ Ask(x) ==
     s' = IF x \in s.executing THEN
         [s EXCEPT !.request[x] = Challenge(x), !.serial[x] = @ + 1] ELSE s
 
-StageRequest(v) ==
-    s' = IF v \in s.up THEN [s EXCEPT !.pending[v] = s.request[v]] ELSE s
+StageRequest(v, x) ==
+    LET q == s.request[x] IN
+    s' = IF v \in s.up /\ (v = x \/ ~s.split)
+         THEN [s EXCEPT !.pending[v] = IF q = None THEN None ELSE [q EXCEPT !.voter = v]]
+         ELSE s
 
-PinOf(v, x) == <<v, x, Leadership>>
+(* This projection has one loss entry per target. Its log ID includes the
+   full leadership and a distinct index. *)
+LossEntry(x) == <<Leadership, x>>
+PinOf(v, x) == <<v, LossEntry(x)>>
 Pinned(v, x) == PinOf(v, x) \in s.pins
+Acknowledged(v, x) == PinOf(v, x) \in s.acknowledgements
 MayReserve(v, x) ==
     (v \notin s.unknown \/ Mutation = "reserve-without-clock")
     /\ (s.now >= s.fresh[v] \/ Mutation = "reserve-with-fresh-contact")
@@ -118,11 +136,11 @@ MayReserve(v, x) ==
 
 ReserveHold(v) ==
     LET m == s.pending[v] IN
-    s' = IF v \in s.up /\ m # None /\ MayReserve(v, v) THEN
+    s' = IF v \in s.up /\ m # None /\ MayReserve(v, m.target) THEN
           IF m \in s.saved /\ Mutation # "rebase-retry" THEN [s EXCEPT !.retried = TRUE]
           ELSE [s EXCEPT !.saved = @ \cup {m},
-                          !.hold[v][v] = Max(@, s.now + Duration + StopTail),
-                          !.owed[v][v] = Max(@, s.now + Duration + StopTail)]
+                          !.hold[v][m.target] = Max(@, s.now + Duration + StopTail),
+                          !.owed[v][m.target] = Max(@, s.now + Duration + StopTail)]
          ELSE s
 
 Publish(v) ==
@@ -177,8 +195,9 @@ Accept(x, m) ==
                      !.carried[x] = IF accepted /\ deadline > s.due[x] THEN @ + 1 ELSE @]
 
 ReceiveReply(x) ==
-    LET deliverable == IF scenario \in {"both", "pinned", "singlePin"}
-                       THEN {m \in s.mail: m = s.request[x]} ELSE s.mail
+    LET reachable == {m \in s.mail: m.voter = x \/ ~s.split}
+        deliverable == IF scenario \in {"both", "pinned", "singlePin"}
+                       THEN {m \in reachable: m = s.request[x]} ELSE reachable
     IN IF deliverable = {} THEN s' = s ELSE \E m \in deliverable: Accept(x, m)
 
 (* The supervisor may keep the existing execution under its established
@@ -202,6 +221,8 @@ Break(v, down) ==
     s' = [s EXCEPT !.unknown = @ \cup {v}, !.fresh[v] = 0,
                   !.pending[v] = IF down THEN None ELSE @,
                   !.up = IF down THEN @ \ {v} ELSE @,
+                  !.pins = IF down /\ Mutation = "volatile-pin"
+                           THEN {pin \in @: pin[1] # v} ELSE @,
                   !.hold[v] = [x \in Pair |->
                       IF Held(v, x) /\ Mutation # "forget-hold" THEN @[x] ELSE 0],
                   !.owed[v] = [x \in Pair |-> IF Active(@[x], v) THEN @[x] ELSE 0]]
@@ -220,19 +241,22 @@ Contact(v) ==
 StoreLoss(v, x) ==
     s' = IF v \in s.up /\ x \notin s.lost
          THEN IF Held(v, x) /\ Mutation # "loss-over-hold"
-              THEN [s EXCEPT !.deferredByHold = @ \cup {x}]
-              ELSE [s EXCEPT !.pins = @ \cup {PinOf(v, x)}]
+                 /\ (v = x \/ Mutation # "peer-hold-skip")
+              THEN [s EXCEPT !.deferredByHold = @ \cup {<<v, x>>}]
+              ELSE [s EXCEPT !.pins = @ \cup {PinOf(v, x)},
+                             !.acknowledgements = @ \cup {PinOf(v, x)}]
          ELSE s
 
 CommitLoss(x) ==
     s' = IF (~s.split \/ Mutation = "commit-during-split")
             /\ (s.now >= Ordinary + StopTail \/ Mutation = "skip-original-drain")
             /\ (CASE Mutation = "commit-without-pins" -> TRUE
-                  [] Mutation = "commit-with-one-pin" -> \E v \in Pair: Pinned(v, x)
-                  [] OTHER -> \A v \in Pair: Pinned(v, x))
+                  [] Mutation = "commit-with-one-pin" -> \E v \in Pair: Acknowledged(v, x)
+                  [] OTHER -> \A v \in Pair: Acknowledged(v, x))
          THEN [s EXCEPT !.lost = @ \cup {x},
                   !.lossAt[x] = s.now,
-                  !.pins = {pin \in @ : pin[2] # x},
+                  !.pins = {pin \in @ : pin[2] # LossEntry(x)},
+                  !.acknowledgements = {ack \in @ : ack[2] # LossEntry(x)},
                   !.lossWhileHeld = @ \/ (\E v \in Pair: Active(s.owed[v][x], v))]
          ELSE s
 
@@ -245,7 +269,7 @@ Advance ==
     /\ LET action == Scenarios[scenario][step+1] x == action.x IN
        CASE action.op = "tick" -> Tick
          [] action.op = "send" -> Ask(x)
-         [] action.op = "stage" -> StageRequest(x)
+         [] action.op = "stage" -> StageRequest(action.voter, x)
          [] action.op = "reserve" -> ReserveHold(x)
          [] action.op = "emit" -> Publish(x)
          [] action.op = "receive" -> ReceiveReply(x)
@@ -270,9 +294,10 @@ Spec == Init /\ [][Advance \/ (Toggle /\ UNCHANGED <<scenario, step>>)]_vars
 Live(x) ==
     (IF x \in s.executing \/ s.now < s.tailUntil[x] THEN {<<x, 1>>} ELSE {})
     \cup (IF x \in s.replacements THEN {<<Other(x), 2>>} ELSE {})
-DeadlineSound == \A x \in Pair:
-    /\ s.due[x] <= s.authorised[x]
-    /\ x \in s.executing => s.now < s.due[x]
+DeadlineSound == \A x \in s.executing: s.now < s.due[x]
+BindingPolicy == \A x \in Pair: s.due[x] <= s.authorised[x]
+PromiseBacked == \A x \in s.executing:
+    s.due[x] > Ordinary => \E v \in Pair: s.owed[v][x] >= s.due[x] + StopTail
 NoRevival == s.executing \cap s.stopped = {}
 NoLossWithHold == ~s.lossWhileHeld
 NoDuplicate == \A x \in Pair: Cardinality(Live(x)) <= 1
@@ -306,8 +331,19 @@ NoReplyAfterHostClockBreak ==
     ~(AtEnd("hostClock") /\ s.last[1].boot = 1 /\ s.boot[1] = 2 /\ 1 \notin s.executing)
 NoDrainThenReplace ==
     ~(AtEnd("hold") /\ s.carried[1] = 1 /\ s.cuts = 2 /\ s.healedAt = 4
-      /\ 1 \in s.deferredByHold /\ s.lossAt[1] = 7 /\ Live(1) = {<<2, 2>>})
+      /\ <<1, 1>> \in s.deferredByHold /\ s.lossAt[1] = 7 /\ Live(1) = {<<2, 2>>})
 NoClockDrainThenReplace ==
-    ~(AtEnd("clock") /\ s.carried[1] = 1 /\ 1 \in s.deferredByHold
+    ~(AtEnd("clock") /\ s.carried[1] = 1 /\ <<1, 1>> \in s.deferredByHold
       /\ s.lossAt[1] = 10 /\ Live(1) = {<<2, 2>>})
+NoPeerHoldDrain ==
+    ~(AtEnd("peerHold") /\ s.cutWithBothHolds /\ s.healedAt = 4
+      /\ <<2, 1>> \in s.deferredByHold /\ <<1, 1>> \notin s.deferredByHold
+      /\ s.carried[1] = 1 /\ s.lossAt[1] = 7)
+NoSharedVoterPin ==
+    ~(AtEnd("sharedVoter") /\ <<1, 1>> \in s.deferredByHold
+      /\ ~Held(1, 1) /\ Held(1, 2) /\ Pinned(1, 1)
+      /\ s.carried[2] = 1 /\ 2 \in s.executing)
+NoRestartedPinCommit ==
+    ~(AtEnd("restartPin") /\ s.lossAt[1] = 4 /\ s.saved = {}
+      /\ Live(1) = {<<2, 2>>})
 =============================================================================

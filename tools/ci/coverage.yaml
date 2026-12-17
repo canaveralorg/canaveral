@@ -3403,17 +3403,20 @@ coverage:
           - lease-model::proofs/TwoVoterPromises/none/pass
       - job: core/lease-mutations
         tests:
-          - lease-model::mutations/TwoVoterPromises/wrong-target/DeadlineSound
-          - lease-model::mutations/TwoVoterPromises/wrong-incarnation/DeadlineSound
-          - lease-model::mutations/TwoVoterPromises/wrong-execution/DeadlineSound
-          - lease-model::mutations/TwoVoterPromises/wrong-installation/DeadlineSound
-          - lease-model::mutations/TwoVoterPromises/wrong-epoch/DeadlineSound
-          - lease-model::mutations/TwoVoterPromises/wrong-activation/DeadlineSound
-          - lease-model::mutations/TwoVoterPromises/old-boot/DeadlineSound
-          - lease-model::mutations/TwoVoterPromises/old-challenge/DeadlineSound
-          - lease-model::mutations/TwoVoterPromises/wrong-send/DeadlineSound
-          - lease-model::mutations/TwoVoterPromises/reply-before-durable/DeadlineSound
-          - lease-model::mutations/TwoVoterPromises/receipt-clock/DeadlineSound
+          - lease-model::mutations/TwoVoterPromises/wrong-target/BindingPolicy
+          - lease-model::mutations/TwoVoterPromises/wrong-incarnation/BindingPolicy
+          - lease-model::mutations/TwoVoterPromises/wrong-execution/BindingPolicy
+          - lease-model::mutations/TwoVoterPromises/wrong-installation/BindingPolicy
+          - lease-model::mutations/TwoVoterPromises/wrong-epoch/BindingPolicy
+          - lease-model::mutations/TwoVoterPromises/wrong-activation/BindingPolicy
+          - lease-model::mutations/TwoVoterPromises/old-boot/BindingPolicy
+          - lease-model::mutations/TwoVoterPromises/old-challenge/BindingPolicy
+          - lease-model::mutations/TwoVoterPromises/wrong-send/BindingPolicy
+          - lease-model::mutations/TwoVoterPromisesSafety/reply-before-durable/PromiseBacked
+          - lease-model::mutations/TwoVoterPromisesSafety/receipt-clock/PromiseBacked
+          - lease-model::mutations/TwoVoterPromisesSafety/wrong-send/PromiseBacked
+          - lease-model::mutations/TwoVoterPromisesSafety/old-boot/pass
+          - lease-model::mutations/TwoVoterPromisesSafety/old-challenge/pass
           - lease-model::mutations/TwoVoterPromises/late-stop/DeadlineSound
           - lease-model::mutations/TwoVoterPromises/revive-stopped/NoRevival
           - lease-model::mutations/TwoVoterPromises/loss-over-hold/NoLossWithHold
@@ -3422,6 +3425,8 @@ coverage:
           - lease-model::mutations/TwoVoterPromises/no-rebase/NoLossWithHold
           - lease-model::mutations/TwoVoterPromises/commit-with-one-pin/NoLossWithHold
           - lease-model::mutations/TwoVoterPromises/commit-without-pins/NoLossWithHold
+          - lease-model::mutations/TwoVoterPromises/peer-hold-skip/NoLossWithHold
+          - lease-model::mutations/TwoVoterPromises/volatile-pin/NoLossWithHold
           - lease-model::mutations/TwoVoterPromises/skip-original-drain/NoDuplicate
           - lease-model::mutations/TwoVoterPromises/replace-before-loss/NoDuplicate
           - lease-model::mutations/TwoVoterPromises/global-pin/PinProgress
@@ -3447,6 +3452,9 @@ coverage:
           - lease-model::witnesses/TwoVoterPromises/none/NoReplyAfterHostClockBreak/NoReplyAfterHostClockBreak
           - lease-model::witnesses/TwoVoterPromises/none/NoDrainThenReplace/NoDrainThenReplace
           - lease-model::witnesses/TwoVoterPromises/none/NoClockDrainThenReplace/NoClockDrainThenReplace
+          - lease-model::witnesses/TwoVoterPromises/none/NoPeerHoldDrain/NoPeerHoldDrain
+          - lease-model::witnesses/TwoVoterPromises/none/NoSharedVoterPin/NoSharedVoterPin
+          - lease-model::witnesses/TwoVoterPromises/none/NoRestartedPinCommit/NoRestartedPinCommit
   - capabilities:
       - feature:lease-model-composed-loss
     checks:
