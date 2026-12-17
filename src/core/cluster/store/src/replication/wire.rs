@@ -35,6 +35,10 @@ pub(super) enum Request {
     Progress,
     ActiveLeafPin,
     Propose(Command),
+    MeshReadBack {
+        survivor: canaveral_domain::NodeActor,
+        through: u64,
+    },
     /// The Raft voters of the responder's committed and effective
     /// configurations, asked of a voter the requester already trusts.
     Voters,
@@ -62,6 +66,7 @@ impl Request {
             | Self::Progress
             | Self::ActiveLeafPin
             | Self::Propose(_)
+            | Self::MeshReadBack { .. }
             | Self::Voters => false,
         }
     }

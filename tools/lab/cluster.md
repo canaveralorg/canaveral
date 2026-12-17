@@ -237,7 +237,7 @@ leader, term, workload identity and healthy replication before the cut.
    c1 leads. Save both daemon journals with UTC timestamps, the group
    evidence, and both hosts' workload and supervisor timestamps.
    Preserve the exact frame lists in `run.log`. `Append`, `Vote`,
-   `Progress`, `ActiveLeafPin`, `Barrier`, `Propose`, `Voters`,
+   `Progress`, `ActiveLeafPin`, `Barrier`, `Propose`, `MeshReadBack`, `Voters`,
    `SnapshotBegin`, `SnapshotChunk` and `SnapshotFinish` are suppressed
    c1→c2 and pass c2→c1. Replies `Vote`, `Append`, `Boundary`,
    `Progress`, `ActiveLeafPin`, `Outcome`, `Voters`, `Snapshot`,
