@@ -320,6 +320,10 @@ fn applied_keys_bind_both_verification_and_consumption() {
             .apply_renewal_configuration(Some(other.configuration()))
             .unwrap();
         assert_eq!(
+            runner.check_renewal_admission(0),
+            Err(Outcome::WrongRenewalPolicy)
+        );
+        assert_eq!(
             runner.dispatch(Event::Renewal(&prepared)).outcome,
             Some(Outcome::WrongRenewalPolicy)
         );
@@ -342,6 +346,188 @@ fn applied_keys_bind_both_verification_and_consumption() {
         restored.apply_renewal_configuration(Some(control.configuration())),
         Err(Outcome::WrongRenewalPolicy)
     );
+}
+
+fn reserved_start(
+    runner: &mut DriverBinding<'_, TestVm, MemoryStore>,
+    control: &ScriptedControl,
+) -> (Uuid, Dispatch) {
+    runner
+        .apply_renewal_configuration(Some(control.configuration()))
+        .unwrap();
+    let (reserved, heartbeat) = runner.reserve_start().unwrap();
+    let generation = reserved.reference().generation;
+    let reply = control.grant(heartbeat, 2);
+    let result = runner.start_reserved(
+        reserved,
+        reply,
+        AppliedPlacement {
+            target: TARGET,
+            placement: PLACEMENT,
+        },
+        Admission {
+            target: TARGET,
+            placement: PLACEMENT,
+            admitted: true,
+            required_revocation: 4,
+            applied_revocation: 4,
+        },
+    );
+    (generation, result)
+}
+
+#[test]
+fn refused_reserved_start_cannot_fund_an_ordinary_start_after_receipt_retry() {
+    let vm = TestVm::new();
+    let mut store = MemoryStore::default();
+    let fail = store.fail_expiry.clone();
+    let mut runner = binding(
+        &vm,
+        &mut store,
+        origin(8, 1),
+        true,
+        true,
+        Recovery::Provision,
+    );
+    launch(&mut runner, POLICY.duration.0);
+    vm.advance(POLICY.duration.0);
+    fail.store(true, Relaxed);
+    assert_eq!(
+        runner.dispatch(Event::Tick).report.inventory.state(),
+        VmState::Stopped
+    );
+    assert!(runner.expiry_evidence().unwrap().is_empty());
+    // Refuse the flush following Authority. The next flush succeeds only
+    // after Start has discarded its reservation.
+    fail.store(true, Relaxed);
+    let (_, attempt) = reserved_start(&mut runner, &ScriptedControl::new());
+    assert_eq!(attempt.outcome, Some(Outcome::StartRefused));
+    assert_eq!(runner.expiry_evidence().unwrap().len(), 1);
+    assert_eq!(
+        runner.dispatch(Event::Start).outcome,
+        Some(Outcome::StartRefused)
+    );
+    assert_eq!(vm.physical().state, VmState::Stopped);
+}
+
+#[test]
+fn reserved_intent_names_the_run_before_dispatch_and_contains_a_lost_reply() {
+    let vm = TestVm::new();
+    let mut store = MemoryStore {
+        mirror: Some(vm.durable.clone()),
+        ..Default::default()
+    };
+    let mut runner = binding(
+        &vm,
+        &mut store,
+        origin(8, 1),
+        true,
+        true,
+        Recovery::Provision,
+    );
+    assert_eq!(
+        runner.dispatch(Event::Tick).report.inventory.state(),
+        VmState::Stopped
+    );
+    vm.start_reply_lost.store(true, Relaxed);
+    vm.observe_busy.store(true, Relaxed);
+    let (generation, result) = reserved_start(&mut runner, &ScriptedControl::new());
+    let saved = vm.durable_at_dispatch.lock().unwrap()[0].1.clone().unwrap();
+    let bytes = serde_json::to_vec(&saved).unwrap();
+    let prior: Record = serde_json::from_slice(&bytes).unwrap();
+    let intent = prior.last_report.as_ref().unwrap().inventory;
+    assert_eq!(intent.uncertain(), Some(Dispatched::Start));
+    assert_eq!(
+        intent.observation(),
+        Observation::new(VmState::LaunchUnknown, Some(generation))
+    );
+    assert_eq!(
+        result.report.inventory.observation(),
+        Observation::new(VmState::Stopped, Some(generation))
+    );
+    assert_eq!(vm.physical().state, VmState::Stopped);
+    drop(runner);
+    let mut reopened = binding(
+        &vm,
+        &mut store,
+        origin(8, 2),
+        true,
+        true,
+        Recovery::Restored(&prior),
+    );
+    assert_eq!(reopened.report().inventory.generation(), Some(generation));
+    assert_eq!(
+        reopened.dispatch(Event::Start).outcome,
+        Some(Outcome::StartRefused)
+    );
+}
+
+#[test]
+fn displaced_reserved_intent_survives_file_store_recovery_without_halt_proof() {
+    let vm = TestVm::new();
+    let old = vm.control().start_paused(&vm.handle).unwrap();
+    vm.control().force_stop(&old).unwrap();
+    let mut store = MemoryStore {
+        mirror: Some(vm.durable.clone()),
+        ..Default::default()
+    };
+    let mut runner = binding(
+        &vm,
+        &mut store,
+        origin(8, 1),
+        true,
+        true,
+        Recovery::Provision,
+    );
+    // Take the crash image at dispatch. The driver has never seen this
+    // UUID and continues to report its last, stopped generation.
+    vm.memory.inject(
+        Operation::StartPaused,
+        Injection::Before,
+        DriverError::OutcomeUnknown(ErrorCode::ScriptedFailure),
+    );
+    let control = ScriptedControl::new();
+    let (generation, _) = reserved_start(&mut runner, &control);
+    drop(runner);
+    assert_eq!(
+        vm.physical(),
+        Observation::new(VmState::Stopped, Some(old.generation))
+    );
+    let prior = vm.durable_at_dispatch.lock().unwrap()[0].1.clone().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut file = FileStore::new(dir.path().join("authority"));
+    file.provision(
+        first_placement(TARGET)
+            .with_renewal_configuration(control.configuration())
+            .unwrap(),
+    )
+    .unwrap();
+    file.save(&prior).unwrap();
+    for _ in 0..2 {
+        let mut recovered = open(
+            &vm,
+            &mut file,
+            origin(8, 1).boot,
+            limits(),
+            true,
+            true,
+            std::time::Duration::from_secs(2),
+        );
+        assert_eq!(
+            recovered.record_placement_request(),
+            Err(Outcome::StartRefused)
+        );
+        drop(recovered);
+        let report = file.load().unwrap().last_report.unwrap();
+        assert_eq!(report.inventory.observation(), vm.physical());
+        assert_eq!(report.superseded.len(), 1);
+        let pending = report.superseded[0];
+        assert_eq!(
+            pending.observation(),
+            Observation::new(VmState::Unknown, Some(generation))
+        );
+        assert_eq!(pending.uncertain(), Some(Dispatched::Start));
+    }
 }
 
 #[test]
@@ -649,6 +835,11 @@ fn renewal_checks_execution_admission_and_local_journal() {
         before.map(Outcome::Accepted)
     );
     assert_eq!(runner.report().armed(), before);
+    assert_eq!(runner.check_renewal_admission(5), Ok(()));
+    assert_eq!(
+        runner.check_renewal_admission(6),
+        Err(Outcome::RevocationsMissing)
+    );
     for (wrong, expected) in [
         (
             Heartbeat {

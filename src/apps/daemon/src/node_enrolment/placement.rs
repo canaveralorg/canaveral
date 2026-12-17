@@ -53,6 +53,10 @@ pub(super) enum Request {
     Authorize {
         claim: Box<super::first_placement::Claim>,
     },
+    #[cfg(any(test, feature = "native-host-fixture"))]
+    AuthorizeVm {
+        claim: Box<super::first_placement::VmClaim>,
+    },
     FenceFloor {
         nonce: Uuid,
         executions: Vec<Uuid>,
@@ -1135,7 +1139,8 @@ mod tests {
                         })
                     }
                 }
-                Request::Authorize { .. }
+                Request::AuthorizeVm { .. }
+                | Request::Authorize { .. }
                 | Request::FenceFloor { .. }
                 | Request::ServiceEndpoints { .. }
                 | Request::ProjectEndpoints { .. }
@@ -1207,7 +1212,8 @@ mod tests {
             let observed_old = Cell::new(false);
             let mut exchange = |request, _: mesh::Probe| {
                 ready(match request {
-                    Request::Authorize { .. }
+                    Request::AuthorizeVm { .. }
+                    | Request::Authorize { .. }
                     | Request::FenceFloor { .. }
                     | Request::ServiceEndpoints { .. }
                     | Request::ProjectEndpoints { .. }
@@ -1362,7 +1368,8 @@ mod tests {
         let accepted = Cell::new(None);
         let mut exchange = |request, _: mesh::Probe| {
             ready(Ok(match request {
-                Request::Authorize { .. }
+                Request::AuthorizeVm { .. }
+                | Request::Authorize { .. }
                 | Request::FenceFloor { .. }
                 | Request::ServiceEndpoints { .. }
                 | Request::ProjectEndpoints { .. }
@@ -1566,7 +1573,8 @@ mod tests {
         let (probe, _) = mesh::probe_channel();
         let mut exchange = |request, _: mesh::Probe| {
             ready(match request {
-                Request::Authorize { .. }
+                Request::AuthorizeVm { .. }
+                | Request::Authorize { .. }
                 | Request::FenceFloor { .. }
                 | Request::ServiceEndpoints { .. }
                 | Request::ProjectEndpoints { .. }
