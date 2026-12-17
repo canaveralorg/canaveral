@@ -1675,6 +1675,7 @@ coverage:
     checks:
       - job: core/foundation-store
         tests:
+          - canaveral_store::replication::renewal::freshness_wait_exits_for_another_leader_in_the_same_term
           - canaveral_store::replication::tests::renewal_signing_uses_durable_same_term_prefix_and_receiver_clock
           - canaveral_store::replication::tests::renewal_lookup_keeps_interleaved_confirmations_and_refuses_after_prune
           - canaveral_store::replication::tests::renewal_confirmation_survives_sigkill_before_signing_and_retries_in_new_term

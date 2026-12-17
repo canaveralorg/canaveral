@@ -1078,6 +1078,35 @@ pub(super) fn agrees(state: &RaftState<Types>, roster: &Membership) -> bool {
         && state.membership_state.committed().as_ref() == roster
 }
 
+fn freshness_wait_superseded(
+    metrics: &openraft::RaftMetrics<Types>,
+    local: Uuid,
+    term: u64,
+) -> bool {
+    metrics.current_term > term
+        || (metrics.current_term == term
+            && metrics.current_leader.is_some_and(|leader| leader != local))
+}
+
+#[test]
+fn freshness_wait_exits_for_another_leader_in_the_same_term() {
+    let local = Uuid::from_u128(1);
+    let other = Uuid::from_u128(2);
+    let mut metrics = openraft::RaftMetrics::<Types>::new_initial(local);
+    metrics.current_term = 7;
+
+    metrics.current_leader = Some(other);
+    assert!(freshness_wait_superseded(&metrics, local, 7));
+    metrics.current_leader = None;
+    assert!(!freshness_wait_superseded(&metrics, local, 7));
+    metrics.current_leader = Some(local);
+    assert!(!freshness_wait_superseded(&metrics, local, 7));
+
+    metrics.current_term = 8;
+    metrics.current_leader = None;
+    assert!(freshness_wait_superseded(&metrics, local, 7));
+}
+
 fn contacted_majorities(
     membership: &Membership,
     leader: Uuid,
@@ -1494,7 +1523,7 @@ impl SqliteStore {
             loop {
                 {
                     let state = metrics.borrow_watched();
-                    if state.current_term > confirmation.term {
+                    if freshness_wait_superseded(&state, local.node_id, confirmation.term) {
                         return Err(super::unavailable());
                     }
                     if state.current_term == confirmation.term
