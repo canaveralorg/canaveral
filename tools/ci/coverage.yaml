@@ -3311,9 +3311,9 @@ coverage:
   - capabilities:
       - feature:lease-model-composed-loss
     checks:
-      - job: core/lease-proofs
+      - job: core/lease-loss-composition
         tests:
-          - lease-model::proofs/LossComposition/none/pass
+          - lease-model::loss-composition/LossComposition/none/pass
   - capabilities:
       - feature:lease-model-composed-loss-mutations
     checks:

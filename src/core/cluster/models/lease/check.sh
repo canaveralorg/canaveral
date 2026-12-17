@@ -315,7 +315,6 @@ proofs() {
     for target in NoInstallationBoundTurnover NoCutoffBoundTurnover; do
         check LossTurnover LossTurnover none "$target" "$target"
     done
-    check LossComposition LossComposition none pass
     for mutation in promise-ignores-pins skip-install; do
         check LossCompositionCompletion LossComposition "$mutation" MajorityAfterDrain MajorityAfterDrain
         check LossCompositionCompletion LossComposition "$mutation" ReplacementAfterDrain ReplacementAfterDrain
@@ -633,9 +632,10 @@ run_suite() (
 dispatch() {
     mode=$1
     case "$mode" in
-        fast) run_suite positive; run_suite mutations; run_suite witnesses ;;
-        full) dispatch proofs; dispatch projection ;;
+        fast) dispatch proofs; dispatch loss-composition; dispatch mutations; dispatch witnesses ;;
+        full) dispatch proofs; dispatch loss-composition; dispatch projection ;;
         proofs) run_suite positive ;;
+        loss-composition) check LossComposition LossComposition none pass ;;
         projection)
             check RaftProjectionFree RaftLease none pass
             check RaftProjectionPair RaftLease none pass
@@ -653,11 +653,12 @@ case "${1:-fast}" in
     inventory)
         inventory=true
         dispatch proofs
+        dispatch loss-composition
         dispatch projection
         dispatch mutations
         dispatch witnesses
         ;;
-    fast|full|proofs|projection|mutations|witnesses|soak)
+    fast|full|proofs|loss-composition|projection|mutations|witnesses|soak)
         prepare
         dispatch "${1:-fast}"
         ;;
@@ -666,6 +667,6 @@ case "${1:-fast}" in
         prepare
         dispatch "$@"
         ;;
-    *) printf 'Usage: %s [fast|full|proofs|projection|mutations|witnesses|soak|inventory|tlc-revision|one NAME MODULE MUTATION EXPECTED [INVARIANT]]\n' "$0" >&2
+    *) printf 'Usage: %s [fast|full|proofs|loss-composition|projection|mutations|witnesses|soak|inventory|tlc-revision|one NAME MODULE MUTATION EXPECTED [INVARIANT]]\n' "$0" >&2
        exit 2 ;;
 esac

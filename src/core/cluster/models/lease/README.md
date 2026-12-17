@@ -523,16 +523,17 @@ LEASE_CACHE_DIR="$lease_cache" src/core/cluster/models/lease/check.sh full
 
 Use Java 21 and have curl, tar and Apache Ant available for a cold cache.
 The runner defaults to two workers and a 1 GiB
-heap. Full runs `proofs` and then `projection`: unmutated configurations
+heap. Full runs `proofs`, `loss-composition` and `projection`: unmutated configurations
 expected to pass, including the unrestricted one- and two-voter step
 checks. Mutations check intentionally broken guards; a few diagnostic
 mutations are expected to pass.
 Witnesses check reachability by negating the target predicate. Fast runs the routine proofs, mutations and witnesses and omits the
 largest step-limited Raft projections.
 
-The four required lease jobs run `proofs`, `projection`, `mutations` and
-`witnesses` in parallel on Linux with Java 21, two workers and a 2 GiB
-heap per job. The runner verifies the artifact checksum
+The five required lease jobs run `proofs`, `loss-composition`,
+`projection`, `mutations` and `witnesses` in parallel on Linux with Java
+21, two workers and a 2 GiB heap per job. `loss-composition` runs the
+composed safety check in its own 15-minute job. The runner verifies the artifact checksum
 on both cache hits and downloads. `check.sh inventory` lists the
 exact check IDs without Java or a download. Every listed configuration
 must declare exactly the specification, invariants and properties

@@ -39,7 +39,7 @@ A missing, renamed, skipped or failed job fails the gate. See
 | Deterministic simulation | Run the same prepared commands against memory and SQLite with the same logical clock. Assert receipts, changes, retention, role transitions and restart invariants. Extend this layer for mesh and cluster partitions, delayed and reordered messages, and loss of a leader. | Core foundation and future package jobs |
 | Multi-process integration | Start the real `canaverald` executable on loopback with an ephemeral port and isolated state. Drive it with the real CLI and prove that acknowledged writes survive kill and restart. Wait for structured readiness and verify the restarted state independently. | Core foundation |
 | Installer | Use a fake root and service manager to verify install, repair, upgrade and rollback, permissions, bootstrap credential delivery and removal. Run the daemon separately to check the contract at the service boundary. | Core installer on Linux and macOS. Windows runs CLI feature gating and unsupported-platform checks. |
-| Model checking | Run bounded TLA+ configurations for node and lease protocols. Check invariants for fencing and forced recovery, and keep counterexamples as replayable regressions. | Core lease protocol model, Linux. Four jobs run the proof, projection, mutation and witness suites. |
+| Model checking | Run bounded TLA+ configurations for node and lease protocols. Check invariants for fencing and forced recovery, and keep counterexamples as replayable regressions. | Core lease protocol model, Linux. Five jobs run proofs, loss composition, projections, mutations and witnesses. |
 | Privileged Linux | Create a disposable network namespace and verify loopback inside it. Add mesh dataplane tests in isolated namespaces and KVM smoke tests on runners where the device is usable. | Not run in hosted CI yet. See the [Linux rehearsal lab](lab.md). |
 | Hardware trials | Record real boot, guest isolation, host loss, suspend and resume, partition, failover timing and storage writer exclusion as specified in the architecture. | Explicit trials on real Linux and Apple hardware, recorded separately from CI coverage |
 
@@ -85,7 +85,7 @@ uses 62 runners: 57 for the core jobs, one smoke test and four for
 | Mesh | `mesh-control` | Linux, macOS, Windows |
 | | `linux-mesh-wire` | Linux |
 | | `macos-mesh-wire` | macOS |
-| Lease protocol | `lease-proofs`, `lease-projection`, `lease-mutations`, `lease-witnesses` | Linux |
+| Lease protocol | `lease-proofs`, `lease-loss-composition`, `lease-projection`, `lease-mutations`, `lease-witnesses` | Linux |
 | Lab and tools | `lab-linux`, `tools` | Linux |
 | | `lab-macos` | macOS |
 
@@ -206,8 +206,9 @@ this job. It checks the Console's own licence and advisory policy with the same
 pinned `cargo-deny` as `foundation-store`. Linux and Windows builds are
 unverified; a Linux leg first needs the system packages named in the job.
 
-The lease protocol model runs proofs, projections, mutations and witnesses
-in four required Linux jobs, each with a 15-minute bound. Each job
+The lease protocol model runs proofs, loss composition, projections,
+mutations and witnesses in five required Linux jobs, each with a
+15-minute bound. Each job
 uses a commit-keyed TLC cache. On a cache miss the runner verifies the
 pinned source archive checksum and builds TLC before running its suite.
 The coverage checker lists the model checks using the same shell
@@ -491,7 +492,7 @@ and CLI tests and the public CLI surfaces.
 | Linux mesh wire | Retains a compiled cache for its native feature set. |
 | MCP, `validate` and soak repeat | Restore the default daemon cache. Cargo checks which artifacts match the current build. |
 | VM driver/Linux VM/Firecracker/Apple helper, mesh control/macOS mesh wire, host supervisor, capability agent/Windows contracts, storage local/image, boot bundle, Apple ownership helper, mobile drivers, Rust SDK | Restore shared Cargo downloads by runner OS and architecture. On a main cache miss, the VM driver job fetches the full lockfile before saving, on all three systems. |
-| All four lease jobs and lease soak | Use one TLC key for the pinned upstream revision and the checksum-verifying script. Lease proofs writes the cache on main. |
+| All five lease jobs and lease soak | Use one TLC key for the pinned upstream revision and the checksum-verifying script. Lease proofs writes the cache on main. |
 | Canaveral Console | Uses a cache of its own, keyed on the lockfile, manifest and toolchain in `src/apps/console/`. It holds the Console's Cargo downloads and compiled dependencies, about 0.6 GB compressed. |
 | Container runtime, project network and the ARM64 guest agent | Use no cache. |
 
