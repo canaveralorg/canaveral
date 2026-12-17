@@ -39,7 +39,7 @@ A missing, renamed, skipped or failed job fails the gate. See
 | Deterministic simulation | Run the same prepared commands against memory and SQLite with the same logical clock. Assert receipts, changes, retention, role transitions and restart invariants. Extend this layer for mesh and cluster partitions, delayed and reordered messages, and loss of a leader. | Core foundation and future package jobs |
 | Multi-process integration | Start the real `canaverald` executable on loopback with an ephemeral port and isolated state. Drive it with the real CLI and prove that acknowledged writes survive kill and restart. Wait for structured readiness and verify the restarted state independently. | Core foundation |
 | Installer | Use a fake root and service manager to verify install, repair, upgrade and rollback, permissions, bootstrap credential delivery and removal. Run the daemon separately to check the contract at the service boundary. | Core installer on Linux and macOS. Windows runs CLI feature gating and unsupported-platform checks. |
-| Model checking | Run bounded TLA+ configurations for node and lease protocols. Check invariants for fencing and forced recovery, and keep counterexamples as replayable regressions. | Core lease protocol model, Linux. Five jobs run proofs, loss composition, projections, mutations and witnesses. |
+| Model checking | Run bounded TLA+ configurations for node and lease protocols. Check invariants for fencing and forced recovery, and keep counterexamples as replayable regressions. | Core lease protocol model, Linux. Seven jobs run proofs, loss composition, joint lease composition and signing, projections, mutations and witnesses. |
 | Privileged Linux | Create a disposable network namespace and verify loopback inside it. Add mesh dataplane tests in isolated namespaces and KVM smoke tests on runners where the device is usable. | Not run in hosted CI yet. See the [Linux rehearsal lab](lab.md). |
 | Hardware trials | Record real boot, guest isolation, host loss, suspend and resume, partition, failover timing and storage writer exclusion as specified in the architecture. | Explicit trials on real Linux and Apple hardware, recorded separately from CI coverage |
 
@@ -85,7 +85,7 @@ uses 62 runners: 57 for the core jobs, one smoke test and four for
 | Mesh | `mesh-control` | Linux, macOS, Windows |
 | | `linux-mesh-wire` | Linux |
 | | `macos-mesh-wire` | macOS |
-| Lease protocol | `lease-proofs`, `lease-loss-composition`, `lease-projection`, `lease-mutations`, `lease-witnesses` | Linux |
+| Lease protocol | `lease-proofs`, `lease-loss-composition`, `lease-joint-composition`, `lease-joint-signing`, `lease-projection`, `lease-mutations`, `lease-witnesses` | Linux |
 | Lab and tools | `lab-linux`, `tools` | Linux |
 | | `lab-macos` | macOS |
 

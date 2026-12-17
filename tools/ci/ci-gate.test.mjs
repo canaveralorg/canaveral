@@ -385,7 +385,7 @@ test('a full run requires every fixed job and core job', () => {
 });
 
 test('the full gate requires every core job in the area map', () => {
-  for (const id of ['foundation', 'vm-driver', 'linux-mesh-wire', 'apple-helper', 'lease-proofs', 'lease-loss-composition', 'container', 'project-network', 'storage-local', 'storage-image', 'boot-bundle', 'apple-native', 'mobile-native', 'swift-package', 'linux-agent', 'tools']) {
+  for (const id of ['foundation', 'vm-driver', 'linux-mesh-wire', 'apple-helper', 'lease-proofs', 'lease-loss-composition', 'lease-joint-composition', 'lease-joint-signing', 'container', 'project-network', 'storage-local', 'storage-image', 'boot-bundle', 'apple-native', 'mobile-native', 'swift-package', 'linux-agent', 'tools']) {
     assert.ok(requiredCoreJobs.includes(id), id);
   }
   for (const result of ['failure', 'cancelled', 'skipped']) {
