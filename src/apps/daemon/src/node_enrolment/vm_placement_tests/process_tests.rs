@@ -1,0 +1,444 @@
+//! Exercise the actual process boundary with a private, inherited socket.
+//! Only the parent contacts Control. Only the child opens the driver.
+use super::*;
+use canaveral_supervisor::{Deadline, Event, Outcome as SupervisorOutcome};
+use canaveral_vm::{Observation, RunRef};
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::net::UnixStream as Socket;
+use std::path::Path;
+use std::process::Stdio;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixStream;
+use tokio::runtime::Runtime;
+
+#[cfg(all(target_os = "linux", feature = "native-host-fixture"))]
+#[path = "process/kvm_tests.rs"]
+mod kvm;
+
+const CHILD: &str = "CNV_TEST_VM_SUPERVISOR_CHILD";
+const SETUP: Duration = Duration::from_secs(45);
+const CLEANUP: Duration = Duration::from_secs(30);
+const LEASE: Duration = Duration::from_nanos(LEASE_DURATION_NS);
+
+#[test]
+fn separate_supervisor_confirms_renewed_vm_halt_after_transport_closes() {
+    exercise::<Portable>(
+        "separate_supervisor_confirms_renewed_vm_halt_after_transport_closes",
+        false,
+    );
+}
+
+#[cfg(all(target_os = "linux", feature = "native-host-fixture"))]
+#[test]
+#[ignore = "requires an operator-approved Linux KVM host and pinned stateless guest"]
+fn separate_supervisor_confirms_real_kvm_watchdog_halt() {
+    exercise::<kvm::Kvm>("separate_supervisor_confirms_real_kvm_watchdog_halt", true);
+}
+
+trait Guest {
+    type Backend: Driver + 'static;
+    fn setup(root: &Path, installation: Uuid) -> (Self, Self::Backend, VmSpec)
+    where
+        Self: Sized;
+    fn before_renewal(&self, driver: &Self::Backend, run: &RunRef, first: Deadline);
+    fn after_disconnect(
+        &self,
+        driver: &Self::Backend,
+        run: &RunRef,
+        first: Deadline,
+        renewed: Deadline,
+        observe: impl FnOnce() -> Observation,
+    );
+}
+
+struct Portable;
+
+impl Guest for Portable {
+    type Backend = MemoryDriver;
+
+    fn setup(_: &Path, installation: Uuid) -> (Self, MemoryDriver, VmSpec) {
+        let driver = MemoryDriver::new(installation);
+        let (_, now) = BootClock::open().unwrap().sample().unwrap();
+        driver.advance(Duration::from_nanos(now.0));
+        let spec = VmSpec {
+            architecture: Architecture::Aarch64,
+            vcpus: 1,
+            memory_mib: 512,
+            disk: BootDisk {
+                base: "base.img".into(),
+                sha256: [1; 32],
+            },
+            boot: Boot::Efi,
+            network: Network::Isolated,
+            serial_log: false,
+            agent_channel: true,
+            additional_devices: vec![],
+        };
+        (Self, driver, spec)
+    }
+
+    fn before_renewal(&self, driver: &MemoryDriver, _: &RunRef, _: Deadline) {
+        driver.advance(Duration::from_secs(12));
+    }
+
+    fn after_disconnect(
+        &self,
+        driver: &MemoryDriver,
+        run: &RunRef,
+        first: Deadline,
+        renewed: Deadline,
+        observe: impl FnOnce() -> Observation,
+    ) {
+        assert!(renewed.due.0 > first.due.0 + 1);
+        driver.advance(Duration::from_nanos(renewed.duration_ns - 1));
+        assert_eq!(
+            observe(),
+            Observation::new(VmState::Running, Some(run.generation))
+        );
+        // A live protected run redacts its state on the unscoped handle.
+        assert_eq!(
+            driver.observe(&run.instance).unwrap(),
+            Observation::new(VmState::Unknown, Some(run.generation))
+        );
+        driver.advance(Duration::from_nanos(1));
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Setup {
+    work: PermanentWork,
+    subject: SubjectId,
+    controller: NodeActor,
+    checkpoint: Checkpoint,
+}
+
+fn exercise<G: Guest>(case: &str, native: bool) {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    if std::env::var_os(CHILD).is_some() {
+        let stdin = std::io::stdin();
+        rustix::io::fcntl_setfd(stdin.as_fd(), rustix::io::FdFlags::CLOEXEC).unwrap();
+        let fd = rustix::io::fcntl_dupfd_cloexec(stdin.as_fd(), 3).unwrap();
+        let _entered = rt.enter();
+        let mut channel = UnixStream::from_std(Socket::from(fd)).unwrap();
+        let setup = rt.block_on(async {
+            tokio::time::timeout(SETUP, read_frame(&mut channel, REPLY_LIMIT))
+                .await
+                .expect("Control setup timed out")
+                .unwrap()
+        });
+        let stop = run_guest::<G>(&rt, &mut channel, setup);
+        rt.block_on(send(&mut channel, &stop));
+        return;
+    }
+    rt.block_on(async {
+        let module = module_path!().split_once("::").unwrap().1;
+        let (mut channel, socket) = UnixStream::pair().unwrap();
+        let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
+        command.args([
+            "--exact",
+            &format!("{module}::{case}"),
+            "--nocapture",
+            "--test-threads=1",
+        ]);
+        if native {
+            command.arg("--ignored");
+        }
+        let mut child = command
+            .env(CHILD, "1")
+            .stdin(Stdio::from(OwnedFd::from(socket.into_std().unwrap())))
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        drop(command);
+        // Keep the child alive for scoped cleanup if a parent assertion fails.
+        use futures_util::FutureExt;
+        // The two leases may run nearly back to back. Leave independent time
+        // for bootstrap, teardown and reporting beyond both lease windows.
+        let budget = SETUP + LEASE * 2 + CLEANUP + DEADLINE * 4;
+        let result = std::panic::AssertUnwindSafe(tokio::time::timeout(
+            budget,
+            Box::pin(control(&mut channel)),
+        ))
+        .catch_unwind()
+        .await;
+        drop(channel);
+        let status = tokio::time::timeout(LEASE + CLEANUP, child.wait())
+            .await
+            .expect("supervisor did not exit")
+            .unwrap();
+        result
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            .expect("transport test timed out");
+        assert!(status.success(), "supervisor process failed: {status}");
+    });
+}
+
+async fn send<T: Serialize>(stream: &mut UnixStream, message: &T) {
+    tokio::time::timeout(DEADLINE, write_frame(stream, message, REPLY_LIMIT))
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+async fn receive<T: serde::de::DeserializeOwned>(stream: &mut UnixStream) -> T {
+    tokio::time::timeout(DEADLINE, read_frame(stream, REPLY_LIMIT))
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+async fn control(stream: &mut UnixStream) {
+    let RenewalFixture {
+        directory,
+        store,
+        listener,
+        authority,
+        operator,
+        checkpoint,
+        subject: control,
+        ..
+    } = RenewalFixture::start_with(CompactionOptions::default(), None, false).await;
+    let endpoint = listener.local_addr().unwrap();
+    let (key, issued) = enrol_vm_hosts(&store, operator, &authority, directory.path(), 1)
+        .await
+        .pop()
+        .unwrap();
+    let subject = issued.subject;
+    assert_ne!(subject, control);
+    let work = place_host_vm(&store, operator, subject, 0).await.work();
+    let client = VmClient {
+        key,
+        subject,
+        state: MemberState::placement_fixture(
+            endpoint,
+            authority.certificate.clone(),
+            issued.clone(),
+        )
+        .with_placement_checkpoint(checkpoint.clone()),
+    };
+    let lane = Arc::new(renewal::Lane::for_single_voter(&store).await.unwrap());
+    let (stop, server) =
+        serve_renewal_listener(listener, store.clone(), directory.path().to_owned(), lane);
+    let controller = control.actor();
+    send(
+        stream,
+        &Setup {
+            work,
+            subject,
+            controller,
+            checkpoint,
+        },
+    )
+    .await;
+    let claim: VmClaim = read_frame(stream, REQUEST_LIMIT).await.unwrap();
+    assert_eq!(claim.work, work);
+    let reply = client.authorize(claim).await.unwrap();
+    send(stream, &reply).await;
+    let next: Heartbeat = read_frame(stream, REQUEST_LIMIT).await.unwrap();
+    assert_eq!(next.execution, claim.heartbeat.execution);
+    assert_eq!(next.request.origin, claim.heartbeat.request.origin);
+    assert!(next.request.sent > claim.heartbeat.request.sent);
+    let term = store.leader_command_authority().await.unwrap().term;
+    let mut tls = connect_heartbeat(endpoint, &authority.certificate, (&client.key, &issued)).await;
+    send_heartbeat(&mut tls, next, Some(renewal::Attempt::new(term, false))).await;
+    let grant: Reply = read_frame(&mut tls, REPLY_LIMIT).await.unwrap();
+    drop(tls);
+    send(stream, &grant).await;
+    // The parent can read the halt report but can no longer send grants.
+    stream.shutdown().await.unwrap();
+    assert_eq!(
+        unassign(&store, controller, subject, work).await,
+        Applied::Rejected(ErrorCode::PermanentBusy)
+    );
+    // The accepted deadline is at most one lease from sending this reply.
+    let report: placement::VmStop =
+        tokio::time::timeout(LEASE + CLEANUP, read_frame(stream, REQUEST_LIMIT))
+            .await
+            .expect("missing halt report after lease and cleanup window")
+            .unwrap();
+    assert_eq!(report.work, work);
+    assert_eq!(report.execution, renewal::execution(next));
+    assert_eq!(
+        report.report.stop_evidence,
+        Some(StopEvidence::ExitConfirmed)
+    );
+    assert!(admission_for_run(&store, &report).await.is_some());
+    assert_eq!(
+        unassign(&store, controller, subject, work).await,
+        Applied::Rejected(ErrorCode::PermanentBusy)
+    );
+    client.report(&report).await.unwrap();
+    assert_eq!(admission_for_run(&store, &report).await, None);
+    assert!(matches!(
+        unassign(&store, controller, subject, work).await,
+        Applied::Recorded { .. }
+    ));
+    stop.send(()).unwrap();
+    server.await.unwrap();
+    Arc::try_unwrap(store)
+        .ok()
+        .unwrap()
+        .shutdown()
+        .await
+        .unwrap();
+}
+
+fn run_guest<G: Guest>(rt: &Runtime, channel: &mut UnixStream, setup: Setup) -> placement::VmStop {
+    use std::os::unix::fs::PermissionsExt;
+    let Setup {
+        work,
+        subject,
+        controller,
+        checkpoint,
+    } = setup;
+    assert_eq!(work.node(), subject.actor());
+    let root = tempfile::Builder::new()
+        .prefix("cnv-vm-")
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .unwrap();
+    let (guest, driver, spec) = G::setup(root.path(), subject.installation_id);
+    let driver = Arc::new(driver);
+    let boot = BootClock::open().unwrap().sample().unwrap().0;
+    let timing = Timing::new(TimingLimits {
+        fast_rate_ppm: 1_000_000,
+        max_duration_ns: LEASE_DURATION_NS,
+        initiation_real_ns: 200_000_000,
+        completion_host_ns: 2_000_000_000,
+        lost_host_ns: 0,
+        timer_quantum_ns: 1,
+    })
+    .unwrap();
+    let trust = HostRenewalTrust::from_verified_checkpoint(&checkpoint).unwrap();
+    let host = ProtectedVmHost::new(
+        subject.installation_id,
+        subject.node_id,
+        root.path(),
+        boot,
+        timing,
+        DEADLINE,
+    )
+    .unwrap();
+    // Keep ownership evidence on an interrupted launch or failed cleanup.
+    // Removal is allowed only after the driver confirms an empty inventory.
+    let root = root.keep();
+    eprintln!("private supervisor fixture at {}", root.display());
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        host.prepare_for_renewal(&*driver, work, &spec, &trust)
+            .unwrap();
+        host.supervise(driver.clone(), work, |binding| {
+            let (run, admitted) = host
+                .launch_with_renewal(binding, work, &trust, |heartbeat| {
+                    let claim = VmClaim {
+                        work,
+                        heartbeat,
+                        nonce: Uuid::new_v4(),
+                        retry: false,
+                    };
+                    rt.block_on(send(channel, &claim));
+                    let placement::Reply::Authority { grant } = rt.block_on(receive(channel))
+                    else {
+                        panic!("no placement authority")
+                    };
+                    Some(
+                        grant
+                            .verified_vm(claim, subject, controller, &checkpoint)
+                            .unwrap(),
+                    )
+                })
+                .unwrap();
+            assert_eq!(host.runs(work).unwrap(), std::slice::from_ref(&run));
+            assert_eq!(run.generation, admitted.execution.execution_generation);
+            let started = binding.report();
+            assert_eq!(started.inventory.state(), VmState::Running);
+            let first = started.inventory.armed().unwrap().deadline;
+            guest.before_renewal(&driver, &run, first);
+            binding
+                .check_renewal_admission(admitted.required_revocation)
+                .unwrap();
+            let request = binding.renewal_client().record_request(None).unwrap();
+            assert_eq!(renewal::execution(request), admitted.execution);
+            rt.block_on(send(channel, &request));
+            let Reply::Renewal {
+                envelope,
+                signature,
+            } = rt.block_on(receive(channel))
+            else {
+                panic!("no renewal grant")
+            };
+            let verified = VerifiedEnvelope::verify(
+                &STANDARD.decode(envelope).unwrap(),
+                &STANDARD.decode(signature).unwrap(),
+                trust.configuration().roster,
+            )
+            .unwrap();
+            let Message::Grant(grant) = verified.message() else {
+                panic!("no grant")
+            };
+            assert_eq!(grant.heartbeat, request);
+            assert_eq!(grant.issuer, controller.node_id);
+            assert_eq!(grant.required_revocation, admitted.required_revocation);
+            let renewed = timing
+                .deadline(request.request.sent, LEASE_DURATION_NS)
+                .unwrap();
+            assert!(renewed.due > first.due);
+            let accepted = binding.renewal_client().deliver(&verified);
+            assert_eq!(accepted.outcome, Some(SupervisorOutcome::Accepted(renewed)));
+            let inventory = accepted.report.inventory;
+            assert_eq!(inventory.generation(), Some(run.generation));
+            assert_eq!(inventory.state(), VmState::Running);
+            assert_eq!(inventory.armed().unwrap().deadline, renewed);
+            assert_eq!(inventory.armed().unwrap().request, Some(request.request));
+
+            let eof = rt.block_on(async {
+                tokio::time::timeout(DEADLINE, channel.read(&mut [0]))
+                    .await
+                    .unwrap()
+                    .unwrap()
+            });
+            assert_eq!(eof, 0, "renewal transport still open");
+            eprintln!(
+                "run {} first due {} ns, renewed request {} ns, renewed due {} ns",
+                run.generation, first.due.0, renewed.sent.0, renewed.due.0
+            );
+
+            // Withhold all supervisor ticks. Require the independent driver
+            // timer to halt the exact generation before asking for a report.
+            guest.after_disconnect(&driver, &run, first, renewed, || {
+                host.observe_fixture(&*driver, work).unwrap()
+            });
+            assert_eq!(
+                driver.observe(&run.instance).unwrap(),
+                Observation::new(VmState::Stopped, Some(run.generation))
+            );
+            let exit = binding.dispatch(Event::Tick);
+            let expiry = exit.report.protected_lease_expired.unwrap();
+            assert_eq!(expiry.execution, run.generation);
+            assert_eq!(expiry.origin, request.request.origin);
+            assert_eq!(expiry.due, renewed.due);
+            let by = exit.report.inventory.last_execution_by().unwrap();
+            assert!(by >= renewed.due && by <= renewed.complete_by);
+            let report = host
+                .confirmed_stop(binding, work, &admitted, None)
+                .unwrap()
+                .expect("unconfirmed halt");
+            placement::VmStop {
+                work,
+                execution: admitted.execution,
+                report,
+            }
+        })
+        .unwrap()
+    }));
+    if !driver.list().unwrap().is_empty() {
+        if let Err(reason) = host.dispose_fixture(&*driver, work) {
+            panic!("cleanup failed: {reason:?}, retained {}", root.display());
+        }
+    }
+    assert!(driver.list().unwrap().is_empty());
+    std::fs::remove_dir_all(root).unwrap();
+    result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
