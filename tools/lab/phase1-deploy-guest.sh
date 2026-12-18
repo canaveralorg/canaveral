@@ -346,6 +346,64 @@ cli_error() {
   jq -Rrse 'split("\n") | map(fromjson? | objects | (.apiCode // .code) | strings) | last // empty'
 }
 
+provision_vm_placement() (
+  local supervisor=canaveral-supervisor directory=/var/lib/canaveral-supervisor
+  local service=canaveral-supervisor.service scratch kernel initrd media file changed=false
+  [[ $name == cnv-lab-h[12] && $(installed) == active ]] ||
+    die 'VM placement requires an active VM host'
+  [[ -d $directory && ! -L $directory && $(stat -c '%U:%a' "$directory") == "$supervisor:700" ]] ||
+    die 'expected the private supervisor state directory'
+  scratch=$(mktemp -d /var/lib/.canaveral-lab-vm.XXXXXXXX)
+  trap 'rm -rf -- "${scratch:?}"' EXIT
+  head -c 204472321 > "$scratch/transfer.json"
+  [[ $(stat -c %s "$scratch/transfer.json") -le 204472320 ]] || die 'VM media transfer exceeds the limit'
+  kernel=$(jq -er '.kernel_sha256 | select(test("^[a-f0-9]{64}$"))' "$scratch/transfer.json")
+  initrd=$(jq -er '.initrd_sha256 | select(test("^[a-f0-9]{64}$"))' "$scratch/transfer.json")
+  mkdir "$scratch/media"
+  jq -er .kernel "$scratch/transfer.json" | base64 -d > "$scratch/media/Image"
+  jq -er .initrd "$scratch/transfer.json" | base64 -d > "$scratch/media/initrd"
+  head -c 1048576 /dev/zero > "$scratch/media/base.raw"
+  verify "$scratch/media/Image" "$(stat -c %s "$scratch/media/Image")" "$kernel"
+  verify "$scratch/media/initrd" "$(stat -c %s "$scratch/media/initrd")" "$initrd"
+  media="$directory/lab-media-$kernel-$initrd"
+  as_daemon "$daemon" --output json vm-placement --system |
+    jq -ce --arg media "$media" --arg base "$(sha256sum "$scratch/media/base.raw" | cut -d' ' -f1)" \
+      --slurpfile request "$scratch/transfer.json" '
+      def pin(
+        $file; $hex
+      ):
+        {path:($media + "/" + $file),
+         digest:[$hex | scan("[0-9a-f]{2}") | explode |
+           map(if . < 58 then . - 48 else . - 87 end) | .[0] * 16 + .[1]]};
+      $request[0] as $input |
+      .images = [{project:$input.project,id:$input.image,media:{
+        architecture:"aarch64",disk:pin("base.raw"; $base),
+        kernel:pin("Image"; $input.kernel_sha256),initrd:pin("initrd"; $input.initrd_sha256),
+        command_line:"console=ttyAMA0 rdinit=/init"}}]' > "$scratch/placement.json"
+  if exists "$media"; then
+    [[ -d $media && ! -L $media ]] || die 'invalid provisioned VM media directory'
+    for file in Image initrd base.raw; do
+      [[ -f $media/$file && ! -L $media/$file ]] || die 'missing provisioned VM media'
+      cmp -s "$media/$file" "$scratch/media/$file" ||
+        die 'existing VM media differs from the verified input'
+    done
+  else
+    chown -R "$supervisor:$supervisor" "$scratch/media"
+    chmod 0400 "$scratch/media/"*
+    mv -T -- "$scratch/media" "$media"
+  fi
+  if ! cmp -s "$scratch/placement.json" "$directory/placement.json"; then
+    chown "$supervisor:$supervisor" "$scratch/placement.json"
+    mv -T -- "$scratch/placement.json" "$directory/placement.json"
+    changed=true
+  fi
+  if $changed || ! systemctl is-active --quiet "$service"; then
+    systemctl restart "$service"
+  fi
+  systemctl is-active --quiet "$service"
+  jq -ce '{host,image_pins,roster_loaded}' "$directory/placement-status.json"
+)
+
 case "$operation" in
   inspect)
     service=$(installed)
@@ -367,6 +425,7 @@ case "$operation" in
     ;;
   stage) install_daemon --stage; echo '{}' ;;
   install) install_daemon; echo '{}' ;;
+  vm-placement) provision_vm_placement ;;
   operator) operator_setup; echo '{}' ;;
   offer)
     jq_object --arg guest "$1" '{control:false,host:(if $guest | startswith("cnv-lab-h") then ["vm"] else [] end)}' |

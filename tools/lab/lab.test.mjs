@@ -1512,6 +1512,16 @@ async function deployGuestModel() {
       return report({ position });
     }
     case 'mesh': assert.equal(input().peers.length, 5); break;
+    case 'vm-placement': {
+      assert.ok(index >= 4);
+      const { createHash } = await import('node:crypto');
+      const media = input();
+      for (const name of ['kernel', 'initrd']) {
+        assert.equal(createHash('sha256').update(Buffer.from(media[name], 'base64')).digest('hex'),
+          media[name + '_sha256']);
+      }
+      return report({ host: { nodeId: node.id }, image_pins: 1, roster_loaded: true });
+    }
     case 'ping':
       assert.deepEqual(input(), peers.map(peer => peer.overlayAddress));
       return report({ reachable: peers.map(peer => peer.overlayAddress) });
@@ -1538,7 +1548,7 @@ async function deployGuestModel() {
   report({});
 }
 
-function deployFixture(t) {
+function deployFixture(t, supervised = false) {
   const lab = fixture(t);
   linuxStageTools(lab);
   mkdirSync(lab.path('_config'), { mode: 0o700 });
@@ -1547,7 +1557,8 @@ function deployFixture(t) {
   writeFileSync(lab.path('.canaveral-lab-home'), 'phase1\n', { mode: 0o600 });
   chmodSync(lab.path('.canaveral-lab-home'), 0o600);
   const guests = ['c1', 'c2', 'c3', 'c4', 'h1', 'h2'].map(slot => 'cnv-lab-' + slot);
-  const files = stageNames.map(phase1Elf);
+  const names = supervised ? supervisedNames : stageNames;
+  const files = names.map(phase1Elf);
   const manifest = stageJson(phase1Build(files));
   const pin = stageHash(manifest);
   const path = join(lab.root, 'phase1.json');
@@ -1564,7 +1575,7 @@ function deployFixture(t) {
     const runtime = join(dir, 'runtimes', pin);
     mkdirSync(runtime, { recursive: true, mode: 0o700 });
     writeFileSync(join(runtime, 'phase1.json'), manifest);
-    files.forEach((bytes, i) => writeFileSync(join(runtime, stageNames[i]), bytes, { mode: 0o700 }));
+    files.forEach((bytes, i) => writeFileSync(join(runtime, names[i]), bytes, { mode: 0o700 }));
   }
   const args = ['deploy', pin, path];
   const mock = join(lab.root, 'deploy.mjs');
@@ -1579,6 +1590,29 @@ function deployFixture(t) {
   const env = { ...phase1Env, LAB_TEST_INSTANCE_STATUS: 'Running', LAB_TEST_DEPLOY_MODEL: mock };
   return { lab, args, env, guests, pin, model, save, mock };
 }
+
+test('phase1 deploy provisions verified placement media on both VM hosts', t => {
+  const { lab, args, env, mock } = deployFixture(t, true);
+  const { kernel, busybox } = probeInputs();
+  const kernelPath = lab.path('Image');
+  const busyboxPath = lab.path('busybox');
+  const descriptor = lab.path('vm-media.json');
+  const id = '10000000-0000-0000-0000-000000000001';
+  writeFileSync(kernelPath, kernel);
+  writeFileSync(busyboxPath, busybox);
+  writeFileSync(descriptor, JSON.stringify({
+    project: { organisationId: id, projectId: id }, image: id,
+    kernel: kernelPath, kernel_sha256: stageHash(kernel),
+    busybox: busyboxPath, busybox_sha256: stageHash(busybox),
+  }));
+  const result = lab.run([...args, `--vm-media=${descriptor}`], env);
+  assert.equal(result.status, 0, result.stderr);
+  const guests = JSON.parse(result.stdout).guests;
+  assert.deepEqual(guests.filter(guest => guest.placement).map(guest => guest.guest),
+    ['cnv-lab-h1', 'cnv-lab-h2']);
+  assert.deepEqual(read(mock + '.json.ops').split('\n').filter(line => line.startsWith('vm-placement ')),
+    ['vm-placement cnv-lab-h1', 'vm-placement cnv-lab-h2']);
+});
 
 function privilegedDeployFixture(t) {
   const lab = fixture(t);

@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { digest, read, transfer } from './phase1-transfer.mjs';
 import { parseRecord } from '../release/package.mjs';
 import { parseVersion } from '../release/version.mjs';
+import { verifiedMedia } from './phase1-inputs.mjs';
 
 const names = ['canaverald', 'canaveral', 'qemu-helper', 'qemu-native'];
 const hex = /^[0-9a-f]{64}$/;
@@ -34,6 +35,22 @@ function buildRecord(pin, manifestPath) {
 const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const raftPort = 7101;
 const meshPort = 51820;
+function placementMedia(path) {
+  const { project, image, kernel, kernel_sha256, busybox, busybox_sha256 } =
+    JSON.parse(read(path, 16384));
+  if (![project?.organisationId, project?.projectId, image].every(value =>
+    typeof value === 'string' && uuid.test(value)) ||
+    ![kernel, busybox].every(value => typeof value === 'string') ||
+    ![kernel_sha256, busybox_sha256].every(value => typeof value === 'string' && hex.test(value))) {
+    throw new Error('Invalid VM media descriptor.');
+  }
+  const material = verifiedMedia(kernel, kernel_sha256, busybox, busybox_sha256);
+  return {
+    project, image, kernel: material.kernel.toString('base64'), kernel_sha256,
+    initrd: material.initrd.toString('base64'), initrd_sha256: digest(material.initrd),
+    marker: material.marker,
+  };
+}
 function sameIds(left, right) {
   if (!Array.isArray(left) || left.length !== right.length) return false;
   const sorted = [...right].sort();
@@ -56,9 +73,13 @@ async function until(description, check) {
   throw new Error(description);
 }
 
-async function deploy(pin, manifestPath, previousPin, after, options, guests) {
+async function deploy(pin, manifestPath, previousPin, after, { vmMedia, ...options }, guests) {
   const started = performance.now();
   const { commit, target, versions, binaries, openapi_sha256 } = buildRecord(pin, manifestPath);
+  const media = vmMedia && placementMedia(vmMedia);
+  if (media && !binaries.some(file => file.name === 'vm-supervisor')) {
+    throw new Error('VM placement requires a supervised phase 1 build.');
+  }
   const baseline = after ? JSON.parse(read(after, 262144)) : null;
   const previousLeader = baseline?.raft_leader;
   if (after && (baseline?.status !== 'deployed' || !uuid.test(baseline.installation_id) ||
@@ -310,6 +331,15 @@ async function deploy(pin, manifestPath, previousPin, after, options, guests) {
     if (!sameIds(result.reachable, addresses)) throw new Error(`${slot.guest}: incomplete ping receipt`);
     pings.push({ passed: result.reachable.length, expected: addresses.length, reachable: result.reachable });
   }
+  if (media) {
+    for (const host of slots.filter(slot => slot.expected_role === 'host')) {
+      host.placement = await rpc(host, 'vm-placement', media);
+      if (host.placement.host?.nodeId !== host.local.identity.node_id ||
+          host.placement.image_pins !== 1 || host.placement.roster_loaded !== true) {
+        throw new Error(`${host.guest}: supervisor did not load the enrolled VM placement`);
+      }
+    }
+  }
   console.log(JSON.stringify({
     status: 'deployed', commit, target, installation_id: installation,
     versions: { canaverald: versions.canaverald, canaveral: versions.canaveral }, build_sha256: pin,
@@ -318,9 +348,10 @@ async function deploy(pin, manifestPath, previousPin, after, options, guests) {
     ...(baseline && { leader_change: {
       previous: previousLeader, current: live.elected, changed: previousLeader.nodeId !== live.elected.nodeId,
     } }),
-    guests: slots.map(({ guest, expected_role, local, raft_port, endpoint }, i) => ({
+    guests: slots.map(({ guest, expected_role, local, raft_port, endpoint, placement }, i) => ({
       guest, expected_role, node_id: local.identity.node_id, boot_id: live.observations[i].boot_id,
       management_ipv4: local.address, raft_port, service_state: live.observations[i].service_state,
+      ...(placement && { placement }),
       mesh: {
         namespace: 'cnv-mesh', host_link: 'cnv-mesh-host', interface: 'cnvwg0', endpoint, port: meshPort,
         read_back: live.observations[i].mesh, ping: pings[i],
@@ -369,6 +400,7 @@ try {
       ordinaryRenewal: flags.includes('--ordinary-renewal'),
       protectedHostFailover: flags.includes('--protected-host-failover'),
       labLossTiming: flags.includes('--lab-loss-timing'),
+      vmMedia: flags.find(flag => flag.startsWith('--vm-media='))?.slice('--vm-media='.length),
     };
     await deploy(pin, manifest, previous, after, options, checkedGuests.map(guest => guest.split(':')));
   }

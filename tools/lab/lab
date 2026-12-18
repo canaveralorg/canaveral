@@ -168,6 +168,7 @@ case "$verb" in
         --ordinary-renewal) ordinary=true ;;
         --protected-host-failover) failover=true ;;
         --lab-loss-timing) ;;
+        --vm-media=*) [[ -f ${option#*=} ]] || bad_usage 'VM media descriptor not found' ;;
         *) bad_usage 'invalid deploy option' ;;
       esac
     done

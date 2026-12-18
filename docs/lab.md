@@ -209,6 +209,14 @@ the leader's `canaveral-core.service`, then rerun `lab deploy` with
 `--after RECEIPT`. The new receipt records the higher term and whether
 the leader changed.
 
+For protected VM placement, add `--vm-media=DESCRIPTOR.json` to deploy a
+supervised build. The descriptor contains `project` with `organisationId`
+and `projectId`, an `image` UUID, a raw ARM64 `kernel` path and static ARM64
+`busybox` path, and their `kernel_sha256` and `busybox_sha256` digests.
+Deploy verifies the inputs, creates the boot initramfs and provisions the
+same image on both VM hosts. Each host reports its own supervisor placement
+status in the deployment receipt.
+
 Use [`lab reset --confirm`](../tools/lab/cluster.md#reset-the-managed-deployment)
 to purge the managed cluster on all six running slots under the lifecycle
 lock. Save its JSON receipt. The guests, OS disks and staged builds stay
