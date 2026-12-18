@@ -36,7 +36,7 @@ const POLL: Duration = Duration::from_millis(50);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Manifest {
+pub(in crate::node_enrolment) struct Manifest {
     host: NodeActor,
     checkpoint: Checkpoint,
     images: Vec<Image>,
