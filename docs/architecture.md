@@ -459,9 +459,10 @@ machines are really down:
   out, and the approval prompt says so. A volume whose engine excludes the
   old writer is still protected.
 
-At installation, Canaveral generates an Ed25519 recovery key pair (D124).
-The operator receives the private key in a mode-0600 file and moves it
-offline. Nodes retain only the public key in replicated state and in each
+At installation, the Canaveral CLI generates an Ed25519 recovery key pair
+on the operator's machine (D124). It writes the private key to a mode-0600
+file for the operator to move offline, so the private key never reaches a
+node. Nodes retain only the public key in replicated state and in each
 control node's durable local state. The CLI signs the installation ID,
 epoch, candidate ID, exact lost and survivor lists, creation time, expiry
 and nonce. Each survivor verifies the signature and binding against its
