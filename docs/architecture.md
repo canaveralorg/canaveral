@@ -1258,7 +1258,7 @@ the first interview, D24 to D32 from the second, which settled the four
 decisions that blocked the cluster phase, and D33 from the third. The owner
 settled D34, D35, D36 and D37 on 6 December 2026, D38 to D60 on 9 December
 2026, D75 and D76 on 10 December, D67 to D71 on 14 December, and D72 to D74 and
-D77 to D96 on 15 December, and D118 to D121 on 18 December 2026. D61 to D66 and D97 to D104 were taken by the lead as
+D77 to D96 on 15 December, and D118 to D122 on 18 December 2026. D61 to D66 and D97 to D104 were taken by the lead as
 recommended and await owner confirmation. Quoted text is the owner's own wording where it differed from
 the offered options.
 
@@ -1385,5 +1385,6 @@ the offered options.
 | D119 | Recovery after losing two of three control nodes (18 December 2026, owner decision) | Phase 1 refuses recovery by approval when two of three control nodes are lost. The single survivor does not intersect every write majority, so it may lack a write the cluster has already acknowledged. Phase 1 enables recovery only for one survivor of two control nodes and two survivors of four. This matches the checked lease models and corrects the recovery section, which listed two of three as recoverable. |
 | D120 | Recovery self-pledge conversion (18 December 2026, owner decision) | A bare self-pledge does not count as taking part. A control node that has pledged only to itself may convert once to a lower-ID candidate's authenticated, durable self-pledge for an otherwise identical manifest, before recording a receipt from another node or seeding. It persists the conversion before replying. A converted pledge can never become a self-pledge again. This follows the model's Convert rule and lets simultaneous approvals on two survivors converge on the lower-ID candidate. |
 | D121 | Recovery with a maintenance hold (18 December 2026, owner decision) | For a possibly live hold within the certified clock-loss bound, recovery waits through its drift-adjusted deadline and stop tail even if all holding hosts are fenced. Beyond the bound, recovery refuses with a named error unless the approval lists every holding voter or host-only node as powered off or disconnected. With that approval it skips the uncertified hold and observes the ordinary wait. |
+| D122 | Epochless join offers (18 December 2026, owner decision) | An epochless offer counts as epoch 1, the epoch before any recovery. Older builds can still join a cluster that has never recovered. Once a recovery has started epoch 2 or later, they are refused as an older epoch and told to rejoin. |
 
 D61–D66 were taken as recommended by the lead and await owner confirmation.

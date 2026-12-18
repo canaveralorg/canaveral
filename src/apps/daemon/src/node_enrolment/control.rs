@@ -117,7 +117,7 @@ impl Cluster {
     }
 }
 
-async fn cluster(store: &impl Store) -> Result<Cluster, Failure> {
+async fn cluster(store: &SqliteStore) -> Result<Cluster, Failure> {
     let reply = store
         .read(Query {
             actor: Actor::Internal,
@@ -137,7 +137,7 @@ async fn cluster(store: &impl Store) -> Result<Cluster, Failure> {
     Ok(Cluster {
         installation_id,
         revision: reply.cursor.0,
-        epoch: EPOCH,
+        epoch: store.marker().epoch,
         mesh_revision: reply.cursor.0,
         nodes,
         checkpoint: None,
@@ -1293,6 +1293,42 @@ struct Services<'a> {
     wrapping_key_file: &'a Path,
 }
 
+// Unversioned identities and request types belong to the initial epoch.
+fn request_epoch(request: &Request) -> u64 {
+    match request {
+        Request::Enrol { epoch, .. } => epoch.unwrap_or(EPOCH),
+        Request::Heartbeat { envelope, .. } => match renewal::decode_message(envelope) {
+            Ok(canaveral_supervisor::renewal::Message::Request(heartbeat)) => {
+                heartbeat.execution.placement.epoch
+            }
+            _ => EPOCH,
+        },
+        _ => EPOCH,
+    }
+}
+
+fn refuse_old_epoch(local_epoch: u64, request: &Request) -> Option<Reply> {
+    let request_epoch = request_epoch(request);
+    if request_epoch >= local_epoch {
+        return None;
+    }
+    tracing::warn!(
+        cause = "old_epoch",
+        request_epoch,
+        local_epoch,
+        "control request refused"
+    );
+    Some(if matches!(request, Request::Heartbeat { .. }) {
+        Reply::RenewalRefused {
+            reason: renewal::Refused::OldEpoch,
+            not_submitted: true,
+            leader: None,
+        }
+    } else {
+        Reply::OldEpochV1
+    })
+}
+
 async fn connection(
     mut stream: tokio_rustls::server::TlsStream<TcpStream>,
     peer_addr: SocketAddr,
@@ -1317,6 +1353,12 @@ async fn connection(
         .map_err(|_| crypto_error())?;
     let request = read_frame(&mut stream, REQUEST_LIMIT).await?;
     let receipt = heartbeat_receipt::Pending::new(&request, peer.as_deref(), services);
+    if let Some(reply) = refuse_old_epoch(store.marker().epoch, &request) {
+        if let Some(receipt) = receipt {
+            receipt.finish(Some(&reply), "epoch_admission", Some("old_epoch"));
+        }
+        return write_frame(&mut stream, &reply, REPLY_LIMIT).await;
+    }
     if let Request::PromiseV1 { request } = request {
         let reply = match peer {
             Some(chain) => match promise_reply(services, &chain, request).await {
@@ -2648,6 +2690,7 @@ async fn enrol(
 ) -> Result<Issued, Failure> {
     let input = request.proof_bytes(&exporter)?;
     let Request::Enrol {
+        epoch,
         installation_id,
         operation_id,
         node_id,
@@ -2662,7 +2705,10 @@ async fn enrol(
     else {
         return Err(crypto_error());
     };
-    if installation_id != ca.installation {
+    if installation_id != ca.installation
+        || epoch.unwrap_or(EPOCH) != EPOCH
+        || store.marker().epoch != EPOCH
+    {
         return Err(crypto_error());
     }
     if !cluster_for(store, replicated)
@@ -3136,6 +3182,7 @@ mod tests {
             .export_keying_material([0; 32], EXPORTER, None)
             .unwrap();
         let mut request = Request::Enrol {
+            epoch: None,
             installation_id: store.identity().installation_id,
             operation_id: Uuid::new_v4(),
             node_id,
@@ -5292,6 +5339,7 @@ mod tests {
         let claim = |tls: &rustls::ClientConnection, key: &KeyPair, node_id: Uuid, token: &str| {
             let exporter = tls.export_keying_material([0; 32], EXPORTER, None).unwrap();
             let mut message = Request::Enrol {
+                epoch: None,
                 installation_id: installed.installation_id,
                 node_id,
                 operation_id,
@@ -5501,6 +5549,7 @@ mod tests {
                 let exporter = tls.export_keying_material([0; 32], EXPORTER, None).unwrap();
                 let request = csr(key, csr_for).unwrap();
                 let mut message = Request::Enrol {
+                    epoch: None,
                     installation_id: installed.installation_id,
                     node_id,
                     operation_id: op,

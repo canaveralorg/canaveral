@@ -25,6 +25,7 @@ pub struct ReplayGate {
     pub policy: Arc<dyn ConsensusGate>,
 }
 
+/// Forward replay policy while leaving live signing hooks at their unsigned defaults.
 pub(super) struct UnsignedReplayGate(pub(super) Arc<dyn ConsensusGate>);
 
 impl ConsensusGate for UnsignedReplayGate {

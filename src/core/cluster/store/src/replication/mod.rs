@@ -207,6 +207,22 @@ impl PeerIdentity {
         self.epoch > 0 && self.incarnation > 0
     }
 
+    fn refuse_old_epoch(self, peer: Self) -> io::Result<()> {
+        if self.installation_id == peer.installation_id && peer.epoch < self.epoch {
+            tracing::warn!(
+                cause = "old_epoch",
+                peer_epoch = peer.epoch,
+                local_epoch = self.epoch,
+                "replication peer refused"
+            );
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "old recovery epoch; rejoin is required",
+            ));
+        }
+        Ok(())
+    }
+
     fn same_group(self, other: Self) -> bool {
         self.installation_id == other.installation_id && self.epoch == other.epoch
     }
@@ -829,6 +845,7 @@ impl Replication {
     }
 
     async fn authorize_role(&self, peer: PeerIdentity, role: PeerRole) -> io::Result<()> {
+        self.local.refuse_old_epoch(peer)?;
         if !peer.valid() || !self.local.same_group(peer) || peer.node_id == self.local.node_id {
             return Err(refused());
         }
@@ -2292,4 +2309,49 @@ fn invalid() -> io::Error {
 
 fn unavailable() -> io::Error {
     io::Error::other("replication unavailable")
+}
+
+#[cfg(test)]
+pub(crate) async fn assert_old_epoch_vote_and_append(
+    store: &crate::SqliteStore,
+    peer: PeerIdentity,
+) {
+    let lane = store.replication.as_ref().unwrap();
+    let node = lane.node().unwrap();
+    let before = node
+        .with_raft_state(|state| *state.vote_ref())
+        .await
+        .unwrap();
+    let term = before.leader_id().term() + 10;
+    for request in [
+        Request::Vote {
+            request: VoteRequest {
+                vote: Vote::new(term, peer.node_id),
+                last_log_id: None,
+                leadership_transfer_from: None,
+            },
+            pre_vote: false,
+        },
+        Request::Append(
+            openraft::raft::AppendEntriesRequest {
+                vote: Vote::new_committed(term, peer.node_id),
+                prev_log_id: None,
+                entries: vec![],
+                leader_commit: None,
+            },
+            false,
+        ),
+    ] {
+        let refusal = lane.dispatch(peer, request, &mut None).await.err().unwrap();
+        assert_eq!(
+            refusal.to_string(),
+            "old recovery epoch; rejoin is required"
+        );
+    }
+    assert_eq!(
+        node.with_raft_state(|state| *state.vote_ref())
+            .await
+            .unwrap(),
+        before
+    );
 }

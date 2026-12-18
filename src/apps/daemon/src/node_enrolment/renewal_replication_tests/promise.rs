@@ -60,6 +60,7 @@ async fn assert_applied_trust_serves_only_promises(
         (
             "enrol",
             Request::Enrol {
+                epoch: None,
                 installation_id: checkpoint.installation_id,
                 operation_id: nonce,
                 node_id: nonce,

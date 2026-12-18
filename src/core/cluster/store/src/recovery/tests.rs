@@ -792,18 +792,18 @@ async fn maintenance_holds_extend_or_refuse_recovery() {
         fast_controller_ppm: 1_001_000,
         maintenance_stop_tail_ns: 2,
     };
-    for (duration_ns, age, fenced, expected) in [
-        (15, 17, false, Ok(18)),
-        (20, 0, false, Ok(23)),
-        (20, 0, true, Ok(23)),
-        (
-            21,
-            0,
-            false,
-            Err(SurrenderError::MaintenanceHoldBeyondCertifiedBound),
-        ),
-        (21, 0, true, Ok(10)),
-        (21, 24, false, Ok(10)),
+    let voter = *selected.intent.fenced.iter().next().unwrap();
+    let beyond = Err(SurrenderError::MaintenanceHoldBeyondCertifiedBound);
+    for (duration_ns, age, fenced, holders, expected) in [
+        (15, 17, false, vec![host], Ok(18)),
+        (20, 0, false, vec![host], Ok(23)),
+        (20, 0, true, vec![host, voter], Ok(23)),
+        (21, 0, false, vec![host], beyond),
+        (21, 0, false, vec![voter, host], beyond),
+        (21, 0, true, vec![fixture.local.node_id, host], beyond),
+        (21, 0, true, vec![host, voter], Ok(10)),
+        (21, 0, false, vec![voter], Ok(10)),
+        (21, 24, false, vec![host], Ok(10)),
     ] {
         let mut selected = selected.clone();
         if fenced {
@@ -817,19 +817,30 @@ async fn maintenance_holds_extend_or_refuse_recovery() {
             },
             position: selected.last_log,
             proposal: MaintenanceProposal {
-                hosts: vec![MaintenanceHostRequests {
-                    host: canaveral_domain::NodeActor {
-                        node_id: host,
-                        incarnation: 1,
-                    },
-                    challenges: vec![Uuid::from_u128(4)],
-                }],
+                hosts: holders
+                    .into_iter()
+                    .map(|node_id| MaintenanceHostRequests {
+                        host: canaveral_domain::NodeActor {
+                            node_id,
+                            incarnation: 1,
+                        },
+                        challenges: vec![Uuid::from_u128(4)],
+                    })
+                    .collect(),
                 duration_ns,
             },
         };
         let result = plan_wait(selected, &[offer], timing, age);
         assert_eq!(result.map(|wait| wait.wait_ns), expected);
     }
+    let invalid = RecoveryTiming {
+        slow_host_ppm: 0,
+        ..timing
+    };
+    assert_eq!(
+        plan_wait(selected, &[], invalid, 0).unwrap_err(),
+        SurrenderError::InvalidClockRates
+    );
 }
 
 struct ReplayPolicy;
@@ -959,6 +970,71 @@ async fn recovery_wait_restarts_and_seed_journals_atomically_across_crashes() {
             .unwrap(),
             seeded.epoch
         );
+    }
+}
+
+#[tokio::test]
+async fn restarted_epoch_refuses_stale_voter_and_append() {
+    use canaveral_domain::persistence::{Record, RecordKey};
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.db");
+    let initial = StoreMarker {
+        installation_id: Uuid::from_u128(10),
+        node_id: Uuid::from_u128(1),
+        epoch: canaveral_domain::INITIAL_EPOCH,
+    };
+    let network = MemoryNetwork::new(1, Arc::new(TokioClock));
+    let options = ReplicationOptions::new(
+        network
+            .attach(PeerIdentity::from_marker(initial, 1))
+            .unwrap(),
+    );
+    let store = SqliteStore::create_replicated(&path, OpenOptions::default(), options)
+        .await
+        .unwrap();
+    crate::tests::bootstrap(&store).await;
+    store.shutdown().await.unwrap();
+
+    // Install the durable epoch rows of a recovered group. The seed image
+    // itself is still surrendered until the later group activation step.
+    let marker = StoreMarker {
+        epoch: initial.epoch + 1,
+        ..initial
+    };
+    let mut db = Connection::open(&path).unwrap();
+    let tx = db.transaction().unwrap();
+    tx.execute(
+        "UPDATE identity SET epoch = ?1",
+        [sql_index(marker.epoch).unwrap()],
+    )
+    .unwrap();
+    tx.execute(
+        "INSERT INTO records (key, data) VALUES (?1, ?2)",
+        params![
+            encode(&RecordKey::InstallationEpoch).unwrap(),
+            encode(&Record::InstallationEpoch(marker.epoch)).unwrap()
+        ],
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    drop(db);
+
+    let local = PeerIdentity::from_marker(marker, 1);
+    let stale = PeerIdentity {
+        node_id: Uuid::from_u128(2),
+        epoch: initial.epoch,
+        ..local
+    };
+    for _ in 0..2 {
+        let network = MemoryNetwork::new(1, Arc::new(TokioClock));
+        let options = ReplicationOptions::new(network.attach(local).unwrap());
+        let store = SqliteStore::open_replicated(&path, marker, options)
+            .await
+            .unwrap();
+        assert_eq!(store.marker(), marker);
+        crate::replication::assert_old_epoch_vote_and_append(&store, stale).await;
+        store.shutdown().await.unwrap();
     }
 }
 

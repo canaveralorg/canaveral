@@ -30,6 +30,7 @@ pub(super) enum Refused {
     InvalidRequest,
     WrongNode,
     UnsupportedEpoch,
+    OldEpoch,
     NotAdmitted,
     RequestConflict,
     AlreadyRecorded,

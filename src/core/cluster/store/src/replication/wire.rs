@@ -155,6 +155,8 @@ impl Envelope {
     }
 
     pub fn check(&self, source: PeerIdentity, destination: PeerIdentity) -> io::Result<()> {
+        destination.refuse_old_epoch(self.source)?;
+        destination.refuse_old_epoch(self.destination)?;
         if self.source != source || self.destination != destination {
             return Err(refused());
         }

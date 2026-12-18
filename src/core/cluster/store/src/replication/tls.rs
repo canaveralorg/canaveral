@@ -399,6 +399,7 @@ impl Transport for TlsTransport {
 
     fn open<'a>(&'a self, peer: &'a Peer) -> Task<'a, io::Result<Channel>> {
         Box::pin(async move {
+            self.identity.refuse_old_epoch(peer.identity)?;
             if !self.identity.same_group(peer.identity) || !peer.identity.valid() {
                 return Err(refused());
             }
@@ -432,6 +433,7 @@ impl Transport for TlsTransport {
                 let (_, tls) = stream.get_ref();
                 let vm_dispatch = tls.alpn_protocol() == Some(VM_DISPATCH_ALPN);
                 let identity = tls_identity(
+                    self.identity,
                     tls.peer_certificates(),
                     tls.alpn_protocol(),
                     enrolled.as_deref(),
@@ -494,6 +496,7 @@ impl Transport for TlsTransport {
             let (_, tls) = stream.get_ref();
             let vm_dispatch = tls.alpn_protocol() == Some(VM_DISPATCH_ALPN);
             let identity = tls_identity(
+                self.identity,
                 tls.peer_certificates(),
                 tls.alpn_protocol(),
                 enrolled.as_deref(),
@@ -599,6 +602,7 @@ fn handshake_error(error: io::Error) -> io::Error {
 }
 
 fn tls_identity(
+    local: PeerIdentity,
     certificates: Option<&[CertificateDer<'_>]>,
     alpn: Option<&[u8]>,
     enrolled: Option<&EnrolledPeers>,
@@ -611,6 +615,7 @@ fn tls_identity(
         return Err(refused());
     };
     let identity = certificate_identity(leaf)?;
+    local.refuse_old_epoch(identity)?;
     if let Some(peers) = enrolled {
         let (_, certificate) = parse_x509_certificate(leaf.as_ref()).map_err(|_| refused())?;
         let pin = certificate.public_key().raw;
@@ -653,7 +658,12 @@ fn certificate_identity(leaf: &CertificateDer<'_>) -> io::Result<PeerIdentity> {
         installation_id: parse(&mut fields)?,
         node_id: parse(&mut fields)?,
         incarnation: parse(&mut fields)?,
-        epoch: parse(&mut fields)?,
+        epoch: fields
+            .next()
+            .map(str::parse)
+            .transpose()
+            .map_err(|_| refused())?
+            .unwrap_or(canaveral_domain::INITIAL_EPOCH),
     };
     if fields.next().is_some() || identities.next().is_some() || !identity.valid() {
         return Err(refused());

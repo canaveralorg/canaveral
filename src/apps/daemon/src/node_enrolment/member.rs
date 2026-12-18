@@ -385,6 +385,7 @@ pub(crate) async fn join(args: Join) -> Result<serde_json::Value, Failure> {
         .export_keying_material([0; 32], EXPORTER, None)
         .map_err(|_| crypto_error())?;
     let mut request = Request::Enrol {
+        epoch: offer.epoch,
         installation_id: state.installation_id,
         operation_id: *operation_id,
         previous_incarnation: *previous_incarnation,
@@ -1481,6 +1482,7 @@ pub(super) async fn exchange(
         write_frame(stream, request, REQUEST_LIMIT).await?;
         match read_frame(stream, REPLY_LIMIT).await? {
             Reply::Rejected { code } => Err(Failure::Api(code)),
+            Reply::OldEpochV1 => Err(local("older recovery epoch refused; rejoin is required")),
             Reply::Accepted { certificate, trust } => {
                 roots(&trust.authorities)?;
                 if trust.endpoints.len() > 16

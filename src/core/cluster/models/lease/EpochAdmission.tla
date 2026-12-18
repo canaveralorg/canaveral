@@ -9,8 +9,10 @@ Owner == 2
    one dimension. This isolates receiver gates. Grant production and the
    proof of uniqueness of issued generations are external inputs. *)
 Current == [epoch |-> 2, incarnation |-> 2, generation |-> 2]
+(* Zero represents the absent wire field, which decodes as the initial epoch. *)
+AdmissionEpoch(p) == IF p.epoch = 0 THEN 1 ELSE p.epoch
 Cached ==
-    {[Current EXCEPT !.epoch = 1],
+    {[Current EXCEPT !.epoch = 0],
      [Current EXCEPT !.incarnation = 1],
      [Current EXCEPT !.generation = 1]}
 Init ==
@@ -34,7 +36,7 @@ Receive(p) ==
     /\ p \in s.inbox /\ s.phase # "fenced"
     /\ LET queue == s.inbox \ {p}
            admitted == s.phase = "admitted" \/ Mutation = "skip-revocations"
-           identity == /\ p.epoch = Current.epoch \/ Mutation = "ignore-epoch"
+           identity == /\ AdmissionEpoch(p) = Current.epoch \/ Mutation = "ignore-epoch"
                        /\ p.incarnation = Current.incarnation \/ Mutation = "ignore-incarnation"
                        /\ p.generation = Current.generation \/ Mutation = "ignore-generation"
            revoked == p = Current /\ s.revocations

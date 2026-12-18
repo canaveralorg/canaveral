@@ -177,6 +177,7 @@ async fn enrolment_survives_sigkill_at_every_durable_boundary() {
     let endpoint: SocketAddr = server.marker("ENROLMENT_LISTENING ").await.parse().unwrap();
     assert!(endpoint.ip().is_loopback());
     let offer = Offer {
+        epoch: None,
         installation_id,
         endpoints: vec![endpoint],
         authorities: vec![ca.certificate],
@@ -233,4 +234,59 @@ async fn enrolment_survives_sigkill_at_every_durable_boundary() {
     assert_eq!(joined.cluster.state, NodeState::Active);
     assert_eq!(joined.cluster.incarnation, 1);
     store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn epochless_offer_is_admitted_only_before_recovery() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../core/api/fixtures/join-string-v1.json"
+    ))
+    .unwrap();
+    let offer = Offer::decode(fixture["encoded"].as_str().unwrap()).unwrap();
+    assert_eq!(offer.epoch, None);
+    let directory = tempfile::tempdir().unwrap();
+    let request = Request::Enrol {
+        epoch: offer.epoch,
+        installation_id: offer.installation_id,
+        operation_id: Uuid::new_v4(),
+        node_id: Uuid::new_v4(),
+        previous_incarnation: None,
+        name: "test".into(),
+        inventory: canaverald::inventory(directory.path(), true).await.unwrap(),
+        mesh_public_key: String::new(),
+        token: offer.token,
+        csr: String::new(),
+        proof: String::new(),
+    };
+    assert!(super::refuse_old_epoch(1, &request).is_none());
+    let reply = super::refuse_old_epoch(2, &request).unwrap();
+    assert!(matches!(reply, Reply::OldEpochV1));
+    assert_eq!(
+        serde_json::to_string(&reply).unwrap(),
+        include_str!("control/old-epoch-v1.json").trim_end()
+    );
+}
+
+#[tokio::test]
+async fn stale_epoch_host_heartbeat_is_refused_before_renewal() {
+    use canaveral_supervisor::renewal::Message;
+
+    let fixture = super::renewal_tests::heartbeat_tls().await;
+    let mut heartbeat = fixture.heartbeat;
+    let request = |heartbeat| Request::Heartbeat {
+        envelope: STANDARD.encode(Message::Request(heartbeat).encode().unwrap()),
+        attempt: None,
+    };
+    let stale = request(heartbeat);
+    assert!(super::refuse_old_epoch(1, &stale).is_none());
+    assert!(matches!(
+        super::refuse_old_epoch(2, &stale),
+        Some(Reply::RenewalRefused {
+            reason: renewal::Refused::OldEpoch,
+            not_submitted: true,
+            ..
+        })
+    ));
+    heartbeat.execution.placement.epoch = 2;
+    assert!(super::refuse_old_epoch(2, &request(heartbeat)).is_none());
 }

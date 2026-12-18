@@ -59,7 +59,7 @@ const DEADLINE: Duration = Duration::from_secs(8);
 const REPORT_INTERVAL: Duration = Duration::from_secs(15);
 const MIN_HEARTBEAT: Duration = Duration::from_secs(5);
 const CLOCK_SKEW_SECONDS: u64 = 60;
-// This package has no epoch-changing recovery operation.
+// Initial epoch used by the legacy enrolment and control protocol.
 const EPOCH: u64 = 1;
 pub(crate) const CERTIFICATE_SECONDS: u64 = 12 * 3600;
 pub(crate) const RENEW_BEFORE_SECONDS: u64 = 2 * 3600;
@@ -67,6 +67,8 @@ pub(crate) const RENEW_BEFORE_SECONDS: u64 = 2 * 3600;
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct Offer {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epoch: Option<u64>,
     pub installation_id: Uuid,
     pub endpoints: Vec<SocketAddr>,
     pub authorities: Vec<PublicControlCa>,
@@ -97,7 +99,8 @@ impl Offer {
     }
 
     fn validate(&self) -> Result<(), Failure> {
-        if self.endpoints.is_empty()
+        if self.epoch == Some(0)
+            || self.endpoints.is_empty()
             || self.endpoints.len() > 16
             || self.authorities.is_empty()
             || self
@@ -127,6 +130,7 @@ fn join_string_matches_shared_wire_golden() {
         "../../../core/api/fixtures/join-string-v1.json"
     ))
     .unwrap();
+    assert_eq!(fixture.offer.epoch.unwrap_or(EPOCH), 1);
     assert_eq!(fixture.offer.encode().unwrap(), fixture.encoded);
     assert_eq!(
         Offer::decode(&fixture.encoded).unwrap().encode().unwrap(),
@@ -200,6 +204,8 @@ impl SubjectId {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
     Enrol {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        epoch: Option<u64>,
         installation_id: Uuid,
         operation_id: Uuid,
         node_id: Uuid,
@@ -292,6 +298,7 @@ struct Issued {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Reply {
+    OldEpochV1,
     Rejected {
         code: ErrorCode,
     },

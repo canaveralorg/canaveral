@@ -19,7 +19,7 @@ the evidence each participant can actually obtain.
 | [JointTiming](JointTiming.tla) | Exhaustive fixed-rate endpoint check for three independent voter clocks and a single joint-membership carry. |
 | [LossComposition](LossComposition.tla) | Bounded interleavings of ordinary grants, term changes, durable loss writes and voter recovery. |
 | [MembershipTurnover](MembershipTurnover.tla) | A timed election during one membership change. Checks joint loss and final activation under old-list seals on two alternative suffixes. |
-| [EpochAdmission](EpochAdmission.tla) | Exhaustive receiver-boundary replay check against `Guarantee` using versioned authenticated input classes. |
+| [EpochAdmission](EpochAdmission.tla) | Exhaustive receiver-boundary replay check against `Guarantee` using versioned authenticated input classes. An absent epoch decodes as epoch 1 (D122). |
 | [AdapterAdmission](AdapterAdmission.tla) | Exhaustive local enabledness and replay-fencing check for a two-target retryable adapter. |
 | [RecoveryEpoch](RecoveryEpoch.tla) | **Scripted witnesses.** These exercise waiting, the race, old-epoch refusal and the return to a recovered voter set. Its approval-time timer and applied positions are witness simplifications. [RecoveryLogOrder](RecoveryLogOrder.tla) and [RecoveryFrontier](RecoveryFrontier.tla) check frozen-log selection. Promotion assumes an authenticated committed membership update in the new group. |
 | [RecoveryLogOrder](RecoveryLogOrder.tla) | Two frozen four-voter histories compare complete log IDs, with a different leader in the same term and with a later term. Selecting by term and index alone or by index alone loses an acknowledged write. |

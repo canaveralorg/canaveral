@@ -54,6 +54,7 @@ pub enum SurrenderError {
     ConflictingReceipt,
     IncompleteSurrenders,
     MaintenanceHoldBeyondCertifiedBound,
+    InvalidClockRates,
 }
 
 impl fmt::Display for SurrenderError {
@@ -69,6 +70,7 @@ impl fmt::Display for SurrenderError {
             Self::ConflictingReceipt => out.write_str("survivor already supplied a different surrender receipt"),
             Self::IncompleteSurrenders => out.write_str("surrender receipts are missing for one or more survivors"),
             Self::MaintenanceHoldBeyondCertifiedBound => out.write_str("possibly live maintenance hold exceeds the certified clock-loss bound and has an unfenced host"),
+            Self::InvalidClockRates => out.write_str("invalid recovery clock rates"),
             Self::AlreadySurrendered => out.write_str("store has surrendered to another approval"),
         }
     }
@@ -169,12 +171,12 @@ fn plan_wait(
     timing: RecoveryTiming,
     conservative_age_ns: u64,
 ) -> Result<RecoveryWait, SurrenderError> {
+    let (slow, fast) = clock_rates(timing.slow_host_ppm, timing.fast_controller_ppm)
+        .ok_or(SurrenderError::InvalidClockRates)?;
     let mut wait_ns = timing.ordinary_wait_ns;
     for offer in offers {
         // TODO(proof 10 activation): restrict the hold to durably activated
         // hosts when the frozen image can establish which hosts installed it.
-        let (slow, fast) = clock_rates(timing.slow_host_ppm, timing.fast_controller_ppm)
-            .ok_or(SurrenderError::MaintenanceHoldBeyondCertifiedBound)?;
         let hold = (u128::from(offer.proposal.duration_ns) * fast).div_ceil(slow);
         let through_tail = hold + u128::from(timing.maintenance_stop_tail_ns);
         if through_tail <= u128::from(conservative_age_ns) {

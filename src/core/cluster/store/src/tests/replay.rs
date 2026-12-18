@@ -193,7 +193,7 @@ fn crc64(bytes: &[u8]) -> u64 {
 }
 
 #[tokio::test]
-async fn schema_upgrade_reseals_the_compacted_snapshot() {
+async fn schema_upgrade_reseals_the_first_release_snapshot() {
     let directory = tempdir().unwrap();
     let path = directory.path().join("store.db");
     let (store, _) = first_release_store(&path).await;
@@ -331,7 +331,7 @@ async fn first_release_snapshot_is_byte_stable() {
 /// The first blank, membership and normal entries of the journal's Raft log,
 /// stored bytes verbatim.
 #[tokio::test]
-async fn raft_log_entry_golden() {
+async fn first_release_raft_log_entry_is_byte_stable() {
     let directory = tempdir().unwrap();
     let (store, _) = first_release_store(&directory.path().join("store.db")).await;
     let entries: Vec<Vec<u8>> = store

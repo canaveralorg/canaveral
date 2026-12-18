@@ -1215,7 +1215,7 @@ coverage:
           - canaveral_store::tests::current_layout_can_snapshot_and_restore
           - canaveral_store::tests::replay::golden_formats_are_the_first_release_formats
           - canaveral_store::tests::replay::first_release_records_are_stable
-          - canaveral_store::tests::replay::raft_log_entry_golden
+          - canaveral_store::tests::replay::first_release_raft_log_entry_is_byte_stable
           - canaveral_store::replication::wire::current_frame_golden
   - capabilities:
       - feature:snapshot-format
@@ -1225,7 +1225,7 @@ coverage:
           - canaveral_store::snapshot::format_version_is_checked_independently_of_checksum
           - canaveral_store::tests::independently_applied_log_produces_identical_snapshot
           - canaveral_store::tests::replay::first_release_snapshot_is_byte_stable
-          - canaveral_store::tests::replay::schema_upgrade_reseals_the_compacted_snapshot
+          - canaveral_store::tests::replay::schema_upgrade_reseals_the_first_release_snapshot
           - canaveral_store::tests::epoch::snapshot_epoch_matches_record_identity_and_local_marker
           - canaveral_store::replication::tests::snapshot_receiver_refuses_a_sender_from_another_epoch
           - canaveral_store::replication::renewal::snapshot_renewal_history_checks_epoch_and_full_leadership
@@ -1392,6 +1392,17 @@ coverage:
           - canaveral_store::recovery::tests::maintenance_holds_extend_or_refuse_recovery
           - canaveral_store::recovery::tests::replay_gate_forwards_policy_without_signing
           - canaveral_store::recovery::tests::recovery_wait_restarts_and_seed_journals_atomically_across_crashes
+  - capabilities:
+      - feature:lease-recovery-old-epoch-refusal
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::recovery::tests::restarted_epoch_refuses_stale_voter_and_append
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::control::recovery_tests::enrolment_survives_sigkill_at_every_durable_boundary
+          - canaverald-bin::node_enrolment::control::recovery_tests::epochless_offer_is_admitted_only_before_recovery
+          - canaverald-bin::node_enrolment::control::recovery_tests::stale_epoch_host_heartbeat_is_refused_before_renewal
   - capabilities:
       - feature:snapshot-build-backoff
     checks:
