@@ -968,6 +968,7 @@ pub(super) struct HeartbeatWorker {
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum ContactFailure {
     NoVerifiedControl,
+    NoControlEndpoints,
     SupervisorUnavailable,
     ClockUnavailable,
     Timeout,
@@ -1132,8 +1133,8 @@ async fn submit_heartbeat_wire(
     };
     let mut endpoints = state.endpoints.clone();
     if endpoints.is_empty() {
-        worker.condition(ContactFailure::NoVerifiedControl);
-        return Err(ContactFailure::Transport);
+        worker.condition(ContactFailure::NoControlEndpoints);
+        return Err(ContactFailure::NoControlEndpoints);
     }
     let count = endpoints.len();
     endpoints.rotate_left(worker.next_endpoint % count);
@@ -1203,7 +1204,16 @@ async fn submit_heartbeat_wire(
         }
         // Later transport failures cannot turn a refusal into permission to
         // use promises. A grant or a signed denial still ends the exchange.
-        if last_failure.allows_continuation() || !failure.allows_continuation() {
+        if last_failure.allows_continuation()
+            || (!failure.allows_continuation()
+                && !matches!(
+                    (last_failure, failure),
+                    (
+                        ContactFailure::Refused(renewal::Refused::NotAdmitted),
+                        ContactFailure::Refused(renewal::Refused::Busy)
+                    )
+                ))
+        {
             last_failure = failure;
         }
     }
@@ -2495,6 +2505,85 @@ mod tests {
             Err(HostEnrolmentFailure::Stop(Failure::Local(
                 "member enrolment does not match the first voter"
             )))
+        ));
+    }
+
+    #[tokio::test]
+    async fn heartbeat_reports_missing_control_endpoints() {
+        let fixture = super::super::control::renewal_tests::heartbeat_tls().await;
+        let mut state = MemberState::placement_fixture(
+            fixture.listener.local_addr().unwrap(),
+            fixture
+                .checkpoint
+                .authorities
+                .values()
+                .next()
+                .unwrap()
+                .clone(),
+            fixture.issued,
+        )
+        .with_placement_checkpoint(fixture.checkpoint);
+        state.endpoints.clear();
+        let mut worker = HeartbeatWorker::default();
+        let result =
+            submit_heartbeat_wire(&state, &fixture.key, fixture.heartbeat, None, &mut worker).await;
+        assert!(matches!(result, Err(ContactFailure::NoControlEndpoints)));
+    }
+
+    #[tokio::test]
+    async fn heartbeat_preserves_not_admitted_after_busy() {
+        let fixture = super::super::control::renewal_tests::heartbeat_tls().await;
+        let busy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = fixture.listener.local_addr().unwrap();
+        let mut state = MemberState::placement_fixture(
+            endpoint,
+            fixture
+                .checkpoint
+                .authorities
+                .values()
+                .next()
+                .unwrap()
+                .clone(),
+            fixture.issued,
+        )
+        .with_placement_checkpoint(fixture.checkpoint);
+        state.endpoints = vec![endpoint, busy.local_addr().unwrap()];
+        let clock = BootClock::open().unwrap();
+        let (boot, sent) = clock.sample().unwrap();
+        let mut heartbeat = fixture.heartbeat;
+        heartbeat.request.origin.boot = boot;
+        heartbeat.request.sent = sent;
+        let serve = |listener: tokio::net::TcpListener, reason| {
+            let acceptor = fixture.acceptor.clone();
+            async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut stream = acceptor.accept(stream).await.unwrap();
+                assert!(matches!(
+                    read_frame(&mut stream, REQUEST_LIMIT).await.unwrap(),
+                    Request::Heartbeat { attempt: None, .. }
+                ));
+                write_frame(
+                    &mut stream,
+                    &Reply::RenewalRefused {
+                        reason,
+                        leader: None,
+                        not_submitted: true,
+                    },
+                    REPLY_LIMIT,
+                )
+                .await
+                .unwrap();
+            }
+        };
+        let mut worker = HeartbeatWorker::default();
+        let (_, _, result) = tokio::join!(
+            serve(fixture.listener, renewal::Refused::NotAdmitted),
+            serve(busy, renewal::Refused::Busy),
+            submit_heartbeat_wire(&state, &fixture.key, heartbeat, Some(&clock), &mut worker),
+        );
+        assert!(matches!(
+            result,
+            Err(ContactFailure::Refused(renewal::Refused::NotAdmitted))
         ));
     }
 

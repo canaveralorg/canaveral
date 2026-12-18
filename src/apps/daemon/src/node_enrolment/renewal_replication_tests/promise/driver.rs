@@ -12,6 +12,15 @@ use tokio::net::UnixListener;
 
 #[tokio::test]
 async fn vm_driver_continues_only_when_ordinary_authority_is_unavailable() {
+    exercise_driver(false).await;
+}
+
+#[tokio::test]
+async fn vm_driver_does_not_continue_with_a_joint_roster() {
+    exercise_driver(true).await;
+}
+
+async fn exercise_driver(joint: bool) {
     let (boot, sent) = BootClock::open().unwrap().sample().unwrap();
     let entry = fixture(42, boot, State::Running);
     let exact = entry.exact;
@@ -44,6 +53,10 @@ async fn vm_driver_continues_only_when_ordinary_authority_is_unavailable() {
         );
         servers.push((ca, listener));
     }
+    let mut voter_sets = vec![authorities.keys().copied().collect()];
+    if joint {
+        voter_sets.push([servers[0].0.node.node_id].into_iter().collect());
+    }
     let checkpoint = Checkpoint {
         installation_id: host.installation_id,
         epoch: exact.key.epoch,
@@ -53,13 +66,20 @@ async fn vm_driver_continues_only_when_ordinary_authority_is_unavailable() {
             leader: servers[0].0.node.node_id,
         },
         predecessor: None,
-        voter_sets: vec![authorities.keys().copied().collect()],
+        voter_sets,
         authorities,
         endpoints,
         api_endpoints: Default::default(),
         peers,
         leaf_pins: Default::default(),
-        final_disposition: None,
+        final_disposition: joint.then(|| {
+            [(
+                servers[1].0.node.node_id,
+                canaveral_store::replication::DepartingVoter::Remove,
+            )]
+            .into_iter()
+            .collect()
+        }),
         alternate_leaf_pins: Default::default(),
     };
     let roster =
@@ -110,6 +130,7 @@ async fn vm_driver_continues_only_when_ordinary_authority_is_unavailable() {
                 let step = scan.load(Ordering::Acquire);
                 let reply = match request {
                     Request::PromiseV1 { request } => {
+                        assert!(!joint, "joint roster must not request pair promises");
                         let statement = match request {
                             crate::node_enrolment::promise::Request::Roster => {
                                 Statement::Roster(attestation.clone())
@@ -136,7 +157,7 @@ async fn vm_driver_continues_only_when_ordinary_authority_is_unavailable() {
                         3 => Reply::Rejected {
                             code: ErrorCode::InvalidRequest,
                         },
-                        1 | 4 | 5 => {
+                        1 | 4..=7 => {
                             let PermanentConfig::Vm(spec) =
                                 canaveral_domain::testing::compute::vm_spec(std::env::consts::ARCH)
                                     .workload
@@ -164,12 +185,18 @@ async fn vm_driver_continues_only_when_ordinary_authority_is_unavailable() {
                             not_submitted: false,
                         }
                     }
-                    Request::Heartbeat { attempt: None, .. } if step == 5 => {
+                    Request::Heartbeat { .. } if step == 5 => Reply::RenewalRefused {
+                        reason: renewal::Refused::NotLeader,
+                        leader: None,
+                        not_submitted: true,
+                    },
+                    Request::Heartbeat { .. } if step == 6 => continue,
+                    Request::Heartbeat { attempt: None, .. } if step == 7 => {
                         Reply::RenewalReady { term: 1 }
                     }
                     Request::Heartbeat {
                         attempt: Some(_), ..
-                    } if step == 5 => {
+                    } if step == 7 => {
                         let envelope = Message::Refusal(Refusal {
                             heartbeat,
                             issuer,
@@ -266,15 +293,22 @@ async fn vm_driver_continues_only_when_ordinary_authority_is_unavailable() {
         .await;
     });
     tokio::time::timeout(Duration::from_secs(30), async {
-        for expected in [
-            vec![],
-            vec!["record", "continue"],
-            vec!["record", "continue"],
-            vec![],
-            vec!["record"],
-            vec!["record", "refusal"],
-            vec![],
-        ] {
+        let expected = if joint {
+            vec![vec![], vec!["record"]]
+        } else {
+            vec![
+                vec![],
+                vec!["record", "continue"],
+                vec!["record", "continue"],
+                vec![],
+                vec!["record"],
+                vec!["record", "continue"],
+                vec!["record", "continue"],
+                vec!["record", "refusal"],
+                vec![],
+            ]
+        };
+        for expected in expected {
             let checked = completed.recv().await.unwrap();
             assert_eq!(
                 std::iter::from_fn(|| operations.try_recv().ok()).collect::<Vec<_>>(),

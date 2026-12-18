@@ -8,7 +8,10 @@ use canaveral_supervisor::{
     renewal::{LeaseDuration, RefusalReason, Roster},
     Instant as BootInstant, Request as Challenge,
 };
-use futures_util::{stream::FuturesUnordered, StreamExt};
+use futures_util::{
+    stream::{self, FuturesUnordered},
+    StreamExt,
+};
 use std::collections::BTreeMap;
 
 const SCAN: Duration = Duration::from_secs(2);
@@ -126,6 +129,12 @@ pub(in crate::node_enrolment) async fn drive_with<F>(
     }
 }
 
+fn concurrent_sessions<F: std::future::Future>(
+    sessions: Vec<F>,
+) -> impl futures_util::Stream<Item = F::Output> + Unpin {
+    stream::iter(sessions).buffer_unordered(CONCURRENT_SESSIONS)
+}
+
 impl Host<'_> {
     async fn control(&self, request: placement::Request) -> Result<placement::Reply, Failure> {
         contact_placement(self.state, self.key, request, self.probe.clone()).await
@@ -155,20 +164,21 @@ impl Host<'_> {
             return Err(Failure::Network);
         }
 
-        for chunk in sessions.chunks(CONCURRENT_SESSIONS) {
-            let mut outcomes = FuturesUnordered::new();
-            for &session in chunk {
-                if self.exact_local(session.exact) {
+        let mut outcomes = concurrent_sessions(
+            sessions
+                .into_iter()
+                .filter(|session| self.exact_local(session.exact))
+                .map(|session| {
                     let slot = session.exact.key.slot();
                     let worker = workers.remove(&slot).unwrap_or_default();
-                    outcomes.push(self.recover_one(session, worker));
-                }
-            }
-            while let Some((slot, running, worker)) = outcomes.next().await {
-                if running {
-                    active.insert(slot);
-                    workers.insert(slot, worker);
-                }
+                    self.recover_one(session, worker)
+                })
+                .collect::<Vec<_>>(),
+        );
+        while let Some((slot, running, worker)) = outcomes.next().await {
+            if running {
+                active.insert(slot);
+                workers.insert(slot, worker);
             }
         }
         Ok(next)
@@ -671,6 +681,30 @@ fn read_back(
 mod tests {
     use super::*;
     use crate::node_enrolment::supervisor::sessions::tests::fixture;
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_renewal_does_not_delay_a_ready_session_past_its_deadline() {
+        let start = tokio::time::Instant::now();
+        let renewals = (0..=CONCURRENT_SESSIONS)
+            .map(|session| async move {
+                let elapsed = if session == 0 { 10 } else { 1 };
+                tokio::time::sleep(Duration::from_secs(elapsed)).await;
+                session
+            })
+            .collect();
+        let mut outcomes = concurrent_sessions(renewals);
+        let deadline = start + Duration::from_secs(3);
+        loop {
+            let session = tokio::time::timeout_at(deadline, outcomes.next())
+                .await
+                .expect("ready renewal missed its deadline")
+                .expect("ready renewal was never scheduled");
+            assert_ne!(session, 0);
+            if session == CONCURRENT_SESSIONS {
+                break;
+            }
+        }
+    }
 
     #[test]
     fn host_forwards_only_fresh_replicated_mesh_evidence_for_the_exact_start() {

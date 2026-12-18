@@ -12002,13 +12002,17 @@ coverage:
           - canaverald-bin::node_enrolment::first_placement::tests::first_placement_checks_signed_horizon_and_full_committed_binding
           - canaverald-bin::node_enrolment::first_placement::tests::protected_vm_admission_requires_the_committed_launch_and_signed_revocation
           - canaverald-bin::node_enrolment::member::tests::vm_launch_is_checked_before_admission_and_before_returning_start
+          - canaverald-bin::node_enrolment::member::tests::heartbeat_reports_missing_control_endpoints
+          - canaverald-bin::node_enrolment::member::tests::heartbeat_preserves_not_admitted_after_busy
           - canaverald-bin::node_enrolment::member::tests::vm_placement_retries_a_follower_or_lost_reply_but_preserves_a_refusal
           - canaverald-bin::node_enrolment::member::vm_sessions::tests::host_forwards_only_fresh_replicated_mesh_evidence_for_the_exact_start
+          - canaverald-bin::node_enrolment::member::vm_sessions::tests::slow_renewal_does_not_delay_a_ready_session_past_its_deadline
           - canaverald-bin::node_enrolment::supervisor::sessions::client::tests::supervisor_client_treats_a_lost_reply_and_wrong_request_as_uncertain
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::installed::installed_supervisor_creates_and_deletes_one_kvm_guest
           # The installed split runs explicitly with --ignored on the Linux
           # foundation runner. The default Rust inventory covers the driver.
           - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::driver::vm_driver_continues_only_when_ordinary_authority_is_unavailable
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::driver::vm_driver_does_not_continue_with_a_joint_roster
           - canaverald-bin::node_enrolment::control::vm_stop::tests::protected_terminal_observation_preserves_the_exact_scope_evidence
           - canaverald::api::compute::tests::create_selects_cluster_placement_only_for_eligible_vms_after_activation
           - canaverald-bin::node_enrolment::executor::tests::proven_absence_is_terminal_and_bound_to_the_exact_intent
