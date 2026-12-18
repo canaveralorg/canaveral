@@ -368,16 +368,11 @@ async fn installed_supervisors_keep_both_kvm_guests_running_in_a_two_voter_split
     // The following cut leaves the old execution alive to test its watchdog.
     split(&network, &voters, false);
     let pinned_side = elected(&voters, &stores, None).await;
-    for (i, (watch, issued, _)) in daemons.iter().enumerate() {
-        let reachable = if i == pinned_side {
-            Vec::new()
-        } else {
-            endpoints.to_vec()
-        };
+    for (watch, issued, _) in &daemons {
         watch.send_replace(MemberState::vm_pair_fixture(
             issued.clone(),
             &checkpoint,
-            reachable,
+            Vec::new(),
         ));
     }
     let writer = stores[pinned_side].clone();
@@ -514,7 +509,6 @@ async fn stage_loss_pin(
     })
     .await
     .expect("the target's ordinary contact did not stop");
-    simulation.now[index].fetch_add(4 * LEASE_DURATION_NS, Ordering::AcqRel);
     simulation.defer_confirmation[1 - index].store(true, Ordering::Release);
     let mutation = Mutation::DeclareProtectedHostLost {
         node: suspect.node,
@@ -530,10 +524,18 @@ async fn stage_loss_pin(
         operation: Some(canaveral_domain::loss_detector_operation(&mutation)),
         mutation,
     });
+    // The first attempt installs the leader's timing anchor. The later
+    // attempt can store a confirmation after the simulated wait.
+    let _ = writer
+        .propose_leader_command(authority, command.clone())
+        .await;
+    assert!(writer.oldest_historical_loss_pin().await.unwrap().is_none());
+    simulation.now[index].fetch_add(4 * LEASE_DURATION_NS, Ordering::AcqRel);
     let submit = tokio::spawn({
         let writer = writer.clone();
         async move {
-            let _ = writer.propose_leader_command(authority, command).await;
+            let result = writer.propose_leader_command(authority, command).await;
+            eprintln!("pending loss proposal returned {result:?}");
         }
     });
     tokio::time::timeout(Duration::from_secs(12), async {
