@@ -133,9 +133,12 @@ The [offline store journal](../../store/src/recovery.rs) claims the same
 ownership lock as normal Raft startup. It matches the approval to the
 local stable activation, refuses a later membership in the unapplied
 suffix and commits the intent and frontier before returning a receipt.
-Startup refuses the journal even if the original reply was lost.
-The [tests](../../store/src/recovery/tests.rs) exercise exclusive pledges
-for `SingleRecovery`, WAL recovery before an old-epoch open for
+Startup refuses the journal even if the original reply was lost. Schema 51
+stores one pledge in a singleton row without an epoch key. Before a later
+epoch can surrender, conversion must replace the database or a later slice
+must key the journal by epoch.
+The [tests](../../store/src/recovery/tests.rs) exercise local pledge
+exclusivity, WAL recovery before an old-epoch open for
 `SurrenderFences`, and preserving the unapplied suffix for the future
 selection and replay step of `AcknowledgedWriteSurvives`.
 Authentication of the roster and approval, receipt exchange and

@@ -586,7 +586,7 @@ async fn foreign_or_newer_store_refused() {
             }
         );
         assert_eq!(error.to_string(), format!(
-            "store has schema {schema} and Raft format {found}, expected schema 51 and Raft format 47. Recreate the store in a fresh state directory."
+            "store has schema {schema} and Raft format {found}, expected schema 50 through 51 and Raft format 47. Recreate the store in a fresh state directory."
         ));
         if [(22, 19), (23, 20)].contains(&(schema, found)) {
             use crate::replication::{MemoryNetwork, PeerIdentity, ReplicationOptions, TokioClock};

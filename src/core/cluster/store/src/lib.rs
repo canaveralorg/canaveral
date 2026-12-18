@@ -5,6 +5,8 @@ mod database;
 mod format;
 mod raft;
 mod records;
+// The daemon will wire this offline API in a later recovery slice.
+#[doc(hidden)]
 pub mod recovery;
 pub mod replication;
 mod snapshot;
@@ -311,7 +313,8 @@ impl fmt::Display for OpenError {
             } => {
                 write!(
                     f,
-                    "store has schema {found_schema} and Raft format {found_format}, expected schema {expected_schema} and Raft format {expected_format}. Recreate the store in a fresh state directory."
+                    "store has schema {found_schema} and Raft format {found_format}, expected schema {} through {expected_schema} and Raft format {expected_format}. Recreate the store in a fresh state directory.",
+                    database::MIN_RAFT_SCHEMA,
                 )
             }
             Self::Storage(error) => write!(f, "could not open store: {error:?}"),

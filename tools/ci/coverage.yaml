@@ -1316,7 +1316,10 @@ coverage:
     checks:
       - job: core/foundation-store
         tests:
-          - canaveral_store::recovery::tests::competing_approvals_cannot_obtain_both_survivors_receipts
+          - canaveral_store::recovery::tests::local_pledge_refuses_the_other_candidate_in_both_orders
+          - canaveral_store::recovery::tests::surrender_refuses_two_lost_voters_in_a_stable_three_voter_roster
+          - canaveral_store::recovery::tests::surrender_refuses_ineligible_intents
+          - canaveral_store::recovery::tests::surrender_refuses_unapplied_membership_control_entries
           - canaveral_store::recovery::tests::surrendered_store_refuses_raft_reopen_and_replays_its_receipt
           - canaveral_store::recovery::tests::surrender_retains_the_unapplied_tail_and_refuses_a_moved_roster
           - canaveral_store::recovery::tests::schema_upgrade_preserves_existing_raft_state

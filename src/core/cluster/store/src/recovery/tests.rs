@@ -1,7 +1,9 @@
 use super::*;
 use crate::{
     database::save_raft_state,
-    replication::{MemoryNetwork, PeerIdentity, ReplicationOptions, TokioClock},
+    replication::{
+        MembershipStep, MemoryNetwork, PeerIdentity, ReplicationOptions, Revision, TokioClock,
+    },
     OpenOptions, SqliteStore,
 };
 use openraft::vote::RaftLeaderId;
@@ -108,27 +110,108 @@ fn position(term: u64, leader: u128, index: u64) -> LogId {
 }
 
 #[tokio::test]
-async fn competing_approvals_cannot_obtain_both_survivors_receipts() {
-    // RecoveryContest / SingleRecovery: split self-pledges do not give
-    // either candidate the other survivor's receipt.
-    let first = Fixture::new(1, 4).await;
-    let second = Fixture::new(2, 4).await;
-    let mut competing = second.intent.clone();
-    competing.approval_id = Uuid::from_u128(43);
-    let (a, b) = tokio::join!(
-        first.pledge(first.intent.clone()),
-        second.pledge(competing.clone())
-    );
-    assert_eq!(a.unwrap().local, first.local);
-    assert_eq!(b.unwrap().local, second.local);
+async fn local_pledge_refuses_the_other_candidate_in_both_orders() {
+    for peer_first in [false, true] {
+        let fixture = Fixture::new(1, 4).await;
+        let mut peer = fixture.intent.clone();
+        peer.candidate = Uuid::from_u128(2);
+        peer.approval_id = Uuid::from_u128(43);
+        let own = fixture.intent.clone();
+        let (first, second) = if peer_first { (peer, own) } else { (own, peer) };
+        let receipt = fixture.pledge(first.clone()).await.unwrap();
+        assert_eq!(receipt.local, fixture.local);
+        assert_eq!(receipt.intent, first);
+        assert_eq!(
+            fixture.pledge(second).await,
+            Err(SurrenderError::AlreadySurrendered)
+        );
+    }
+}
+
+#[tokio::test]
+async fn surrender_refuses_two_lost_voters_in_a_stable_three_voter_roster() {
+    // Lease README, "Recovery and return": the sole survivor does not
+    // intersect every write majority. Reconciling this with the architecture's
+    // "Recovery by approval" awaits the owner's decision.
+    let fixture = Fixture::new(1, 3).await;
     assert_eq!(
-        first.pledge(competing).await,
-        Err(SurrenderError::AlreadySurrendered)
+        fixture.pledge(fixture.intent.clone()).await,
+        Err(SurrenderError::TwoOfThreeRefused)
     );
-    assert_eq!(
-        second.pledge(first.intent.clone()).await,
-        Err(SurrenderError::AlreadySurrendered)
-    );
+    assert!(!has_surrendered(&fixture.db()).unwrap());
+}
+
+#[tokio::test]
+async fn surrender_refuses_ineligible_intents() {
+    type Change = fn(&mut Intent);
+    let cases: [(&str, u128, Change); 7] = [
+        ("three of five fenced", 5, |_| {}),
+        ("local fenced", 4, |intent| {
+            intent.candidate = Uuid::from_u128(2);
+            intent.fenced = [1, 4].map(Uuid::from_u128).into();
+        }),
+        ("candidate fenced", 4, |intent| {
+            intent.candidate = Uuid::from_u128(3)
+        }),
+        ("candidate outside voters", 4, |intent| {
+            intent.candidate = Uuid::from_u128(5)
+        }),
+        ("wrong epoch", 4, |intent| intent.epoch += 1),
+        ("wrong installation", 4, |intent| {
+            intent.installation_id = Uuid::from_u128(11)
+        }),
+        ("nil approval", 4, |intent| intent.approval_id = Uuid::nil()),
+    ];
+    for (name, roster, change) in cases {
+        let fixture = Fixture::new(1, roster).await;
+        let mut intent = fixture.intent.clone();
+        change(&mut intent);
+        assert_eq!(
+            fixture.pledge(intent).await,
+            Err(SurrenderError::InvalidCut),
+            "{name}"
+        );
+        assert!(!has_surrendered(&fixture.db()).unwrap(), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn surrender_refuses_unapplied_membership_control_entries() {
+    let fixture = Fixture::new(1, 2).await;
+    let effect: crate::replication::MembershipEffect = serde_json::from_value(serde_json::json!({
+        "operation_id": Uuid::from_u128(43),
+        "intent_position": fixture.intent.activation,
+        "previous": Revision::from_log_id(fixture.applied),
+        "step": MembershipStep::Joint,
+        "domain_effect": null,
+    }))
+    .unwrap();
+    let payloads = [
+        (
+            "control",
+            Payload::Control(
+                voter_config(vec![fixture.intent.voters.clone()]),
+                effect.clone(),
+            ),
+        ),
+        ("control proposal", Payload::ControlProposal(effect)),
+    ];
+    for (name, payload) in payloads {
+        fixture.append(&Entry {
+            log_id: position(3, 1, 5),
+            payload,
+        });
+        assert_eq!(
+            fixture.pledge(fixture.intent.clone()).await,
+            Err(SurrenderError::InvalidCut),
+            "{name}"
+        );
+        assert!(!has_surrendered(&fixture.db()).unwrap(), "{name}");
+        fixture
+            .db()
+            .execute("DELETE FROM raft_log WHERE position = 5", [])
+            .unwrap();
+    }
 }
 
 #[tokio::test]

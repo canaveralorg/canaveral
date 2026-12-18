@@ -1,4 +1,8 @@
 //! Offline persistence for forced recovery. The daemon exposes no entry point.
+//!
+//! Schema 51 has a singleton pledge journal without an epoch key. Before a
+//! later epoch can surrender, conversion must replace the database or the
+//! journal must be keyed by epoch.
 
 use crate::{
     database::{decode, encode, raft_state, sql_error, sql_index, Database, OpenMode},
@@ -43,6 +47,7 @@ pub enum SurrenderError {
     Open(OpenError),
     Storage(StoreError),
     InvalidCut,
+    TwoOfThreeRefused,
     AlreadySurrendered,
 }
 
@@ -52,6 +57,9 @@ impl fmt::Display for SurrenderError {
             Self::Open(error) => error.fmt(out),
             Self::Storage(error) => write!(out, "recovery storage failed ({error:?})"),
             Self::InvalidCut => out.write_str("approval does not match an eligible stable cut"),
+            Self::TwoOfThreeRefused => out.write_str(
+                "Phase 1 refuses recovery after losing two of three voters: the survivor does not intersect every write majority",
+            ),
             Self::AlreadySurrendered => out.write_str("store has surrendered to another approval"),
         }
     }
@@ -116,8 +124,9 @@ fn persist(
             Err(SurrenderError::AlreadySurrendered)
         });
     }
-    let Some(last) = eligible_frontier(&tx, local, &intent)? else {
-        return Ok(Err(SurrenderError::InvalidCut));
+    let last = match eligible_frontier(&tx, local, &intent)? {
+        Ok(last) => last,
+        Err(error) => return Ok(Err(error)),
     };
     let snapshot_base = raft_state::<snapshot::Meta>(&tx, snapshot::SNAPSHOT_META)?
         .map(|meta| meta.last_log_id.ok_or(StoreError::Corrupt))
@@ -141,26 +150,31 @@ fn eligible_frontier(
     db: &Connection,
     local: StoreMarker,
     intent: &Intent,
-) -> StorageResult<Option<LogId>> {
+) -> StorageResult<Result<LogId, SurrenderError>> {
     if intent.approval_id.is_nil()
         || intent.installation_id != local.installation_id
         || intent.epoch != local.epoch
-        || !matches!((intent.voters.len(), intent.fenced.len()), (2, 1) | (4, 2))
         || !intent.fenced.is_subset(&intent.voters)
         || [local.node_id, intent.candidate]
             .iter()
             .any(|id| !intent.voters.contains(id) || intent.fenced.contains(id))
     {
-        return Ok(None);
+        return Ok(Err(SurrenderError::InvalidCut));
     }
     let membership: Option<Membership> = raft_state(db, raft::MEMBERSHIP)?;
     let Some(membership) = membership else {
-        return Ok(None);
+        return Ok(Err(SurrenderError::InvalidCut));
     };
     if membership.get_joint_config().as_slice() != std::slice::from_ref(&intent.voters)
         || membership.log_id().as_ref().map(LogPosition::from_log_id) != Some(intent.activation)
     {
-        return Ok(None);
+        return Ok(Err(SurrenderError::InvalidCut));
+    }
+    match (intent.voters.len(), intent.fenced.len()) {
+        (2, 1) | (4, 2) => {}
+        // See the lease README's "Recovery and return" and the open owner decision.
+        (3, 2) => return Ok(Err(SurrenderError::TwoOfThreeRefused)),
+        _ => return Ok(Err(SurrenderError::InvalidCut)),
     }
     let mut last = raft::last_applied(db)?.ok_or(StoreError::Corrupt)?;
     let mut statement = db
@@ -182,11 +196,11 @@ fn eligible_frontier(
             entry.payload,
             Payload::Membership(_) | Payload::Control(..) | Payload::ControlProposal(_)
         ) {
-            return Ok(None);
+            return Ok(Err(SurrenderError::InvalidCut));
         }
         last = entry.log_id;
     }
-    Ok(Some(last))
+    Ok(Ok(last))
 }
 
 #[cfg(test)]

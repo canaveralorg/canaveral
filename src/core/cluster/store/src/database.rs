@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 const APPLICATION_ID: u32 = 0x434e5653; // CNVS
 pub(crate) use crate::format::{RAFT_FORMAT, SCHEMA_VERSION};
+pub(crate) const MIN_RAFT_SCHEMA: u32 = 50;
 
 #[derive(Clone, Copy)]
 pub(crate) enum OpenMode {
@@ -930,7 +931,7 @@ fn inspect_format(db: &Connection, version: u32) -> Result<(), OpenError> {
     };
     // Schema 51 adds only a local journal. The Raft log and snapshots at
     // schema 50 can be read without conversion.
-    if version < 50 || raft_format != RAFT_FORMAT {
+    if version < MIN_RAFT_SCHEMA || raft_format != RAFT_FORMAT {
         return Err(OpenError::UnsupportedRaftFormat {
             found_schema: version,
             expected_schema: SCHEMA_VERSION,
