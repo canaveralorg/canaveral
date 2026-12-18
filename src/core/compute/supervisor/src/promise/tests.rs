@@ -135,6 +135,14 @@ fn stable_pair_requires_applied_activations_and_original_send_time() {
         .is_none());
     let triple = Fixture::new(&[&[1, 2, 3]]);
     assert!(triple.verify(&triple.attestations()).is_none());
+    let mut invalid_pair = triple.roster.clone();
+    invalid_pair.voter_sets[0].remove(&Uuid::from_u128(3));
+    assert!(VerifiedRoster::verify(
+        &invalid_pair,
+        triple.heartbeat.policy.duration,
+        &triple.attestations()
+    )
+    .is_none());
 
     let roster = pair.verify(&attestations).unwrap();
     let heartbeat = pair.heartbeat;
