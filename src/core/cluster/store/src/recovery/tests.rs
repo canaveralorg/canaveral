@@ -556,7 +556,6 @@ async fn recovery_conversion_guards() {
     for case in [
         "allowed",
         "peer recorded",
-        "seeded",
         "higher",
         "different manifest",
         "missing proof",
@@ -581,12 +580,6 @@ async fn recovery_conversion_guards() {
             let receipt = candidate.acknowledge(own.clone()).await.unwrap();
             record_receipt(&local.path, local.local, candidate.local, receipt)
                 .await
-                .unwrap();
-        }
-        if case == "seeded" {
-            local
-                .db()
-                .execute("UPDATE recovery_surrender SET seeded = 1", [])
                 .unwrap();
         }
         let mut intent = candidate.intent.clone();
@@ -794,12 +787,15 @@ async fn maintenance_holds_extend_or_refuse_recovery() {
     let host = Uuid::from_u128(3);
     let timing = RecoveryTiming {
         ordinary_wait_ns: 10,
-        certified_hold_ns: 20,
+        certified_hold_ns: 21,
+        slow_host_ppm: 999_000,
+        fast_controller_ppm: 1_001_000,
         maintenance_stop_tail_ns: 2,
     };
     for (duration_ns, age, fenced, expected) in [
-        (15, 0, false, Ok(17)),
-        (20, 0, false, Ok(22)),
+        (15, 17, false, Ok(18)),
+        (20, 0, false, Ok(23)),
+        (20, 0, true, Ok(23)),
         (
             21,
             0,
@@ -807,7 +803,7 @@ async fn maintenance_holds_extend_or_refuse_recovery() {
             Err(SurrenderError::MaintenanceHoldBeyondCertifiedBound),
         ),
         (21, 0, true, Ok(10)),
-        (21, 23, false, Ok(10)),
+        (21, 24, false, Ok(10)),
     ] {
         let mut selected = selected.clone();
         if fenced {
@@ -851,6 +847,8 @@ async fn prepared_fixture(path: &Path, local: StoreMarker) -> PreparedSeed {
         RecoveryTiming {
             ordinary_wait_ns: 10,
             certified_hold_ns: 20,
+            slow_host_ppm: 1_000_000,
+            fast_controller_ppm: 1_000_000,
             maintenance_stop_tail_ns: 2,
         },
         0,
@@ -928,7 +926,8 @@ async fn recovery_wait_restarts_and_seed_journals_atomically_across_crashes() {
             clock_sample(2, 500),
             clock_sample(2, 509),
         ] {
-            assert_eq!(prepared.journal(sample).await.unwrap(), None);
+            let result = prepared.journal(sample).await.unwrap();
+            assert_eq!(result.is_some(), committed);
         }
         let seeded = prepared
             .journal(clock_sample(2, 510))
@@ -937,13 +936,8 @@ async fn recovery_wait_restarts_and_seed_journals_atomically_across_crashes() {
             .unwrap();
         assert_eq!(seeded.selected, receipt);
         assert_eq!(seeded.epoch, fixture.local.epoch + 1);
-        let mut candidate = receipt;
-        candidate.local.node_id = Uuid::from_u128(2);
-        candidate.intent.candidate = candidate.local.node_id;
-        assert_eq!(
-            fixture.acknowledge(candidate).await,
-            Err(SurrenderError::AlreadySurrendered)
-        );
+        assert_eq!(seeded.boot_node_id, fixture.local.node_id);
+        assert_eq!(prepared.journal(None).await.unwrap(), Some(seeded.clone()));
 
         let db = fixture.db();
         let mut query = db
@@ -966,4 +960,59 @@ async fn recovery_wait_restarts_and_seed_journals_atomically_across_crashes() {
             seeded.epoch
         );
     }
+}
+
+#[test]
+fn replay_gate_forwards_policy_without_signing() {
+    use crate::replication::ConsensusGate;
+
+    struct SigningPolicy;
+    impl ConsensusGate for SigningPolicy {
+        fn lease_aware_membership(&self) -> bool {
+            true
+        }
+
+        fn sign_membership_seal(&self, _: &[u8]) -> Option<Vec<u8>> {
+            panic!("replay called the live signer");
+        }
+    }
+
+    let gate = seed::UnsignedReplayGate(Arc::new(SigningPolicy));
+    assert!(gate.lease_aware_membership());
+    assert_eq!(gate.sign_membership_seal(b"membership seal"), None);
+}
+
+#[tokio::test]
+async fn seeded_self_pledge_refuses_conversion() {
+    let local = Fixture::new(2, 4).await;
+    let peer = Fixture::new(1, 4).await;
+    local.append(&Entry {
+        log_id: position(2, 1, 5),
+        payload: Payload::Blank,
+    });
+    let own = local.pledge(local.intent.clone()).await.unwrap();
+    let receipt = peer.acknowledge(own).await.unwrap();
+    record_receipt(&local.path, local.local, peer.local, receipt)
+        .await
+        .unwrap();
+
+    let mut prepared = prepared_fixture(&local.path, local.local).await;
+    assert_eq!(prepared.journal(clock_sample(1, 100)).await.unwrap(), None);
+    assert!(prepared
+        .journal(clock_sample(1, 110))
+        .await
+        .unwrap()
+        .is_some());
+
+    // Isolate the seed guard from the separate guard for a collected receipt.
+    local
+        .db()
+        .execute("UPDATE recovery_surrender SET peer_receipt = NULL", [])
+        .unwrap();
+    let candidate = Fixture::new(1, 4).await;
+    let proof = candidate.pledge(candidate.intent.clone()).await.unwrap();
+    assert_eq!(
+        local.acknowledge(proof).await,
+        Err(SurrenderError::AlreadySurrendered)
+    );
 }

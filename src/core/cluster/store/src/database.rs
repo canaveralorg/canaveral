@@ -358,6 +358,7 @@ impl Database {
         if version < SCHEMA_VERSION {
             migrate(
                 &mut connection,
+                path.parent().ok_or_else(unavailable)?,
                 version,
                 identity,
                 matches!(mode, OpenMode::Bootstrap(_)),
@@ -1095,6 +1096,7 @@ fn require_store_mode(db: &Connection, replicated: bool) -> Result<(), OpenError
 
 fn migrate(
     db: &mut Connection,
+    directory: &Path,
     version: u32,
     identity: StoreMarker,
     bootstrap: bool,
@@ -1251,12 +1253,11 @@ fn migrate(
                     "CREATE TABLE recovery_seed_chunks (
                          position INTEGER PRIMARY KEY,
                          data BLOB NOT NULL
-                     ) STRICT;
-                     UPDATE snapshot_chunks
-                     SET data = CAST(X'434e56534e503433' || substr(data, 9) AS BLOB)
-                     WHERE position = 0 AND substr(data, 1, 8) = X'434e56534e503432';",
+                     ) STRICT;",
                 )
                 .map_err(open_sql)?;
+                snapshot::migrate_recovery_format(&tx, directory)
+                    .map_err(|_| OpenError::InvalidSchema)?;
             }
             3 => {
                 tx.execute_batch(include_str!("schema_v3.sql"))

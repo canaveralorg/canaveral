@@ -65,6 +65,7 @@ pub(crate) mod loss_history;
 mod loss_inventory;
 pub(crate) mod maintenance;
 pub use loss_detector::ProtectedHostObservation;
+pub(crate) use loss_inventory::clock_rates;
 pub use loss_inventory::LossTiming;
 pub use maintenance::{CommittedMaintenanceOffer, MaintenanceHostRequests, MaintenanceProposal};
 pub(crate) mod loss_retention;

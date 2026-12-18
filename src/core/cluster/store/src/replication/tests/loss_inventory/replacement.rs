@@ -1051,7 +1051,7 @@ async fn legacy_vm_entries_and_snapshots_keep_local_placement() {
     let meta = decode(include_bytes!("legacy-vm/meta.json")).unwrap();
     let mut image = tempfile::tempfile().unwrap();
     image
-        .write_all(include_bytes!("legacy-vm/before.cnvsnp42"))
+        .write_all(include_bytes!("legacy-vm/before.cnvsnp43"))
         .unwrap();
     image.rewind().unwrap();
 

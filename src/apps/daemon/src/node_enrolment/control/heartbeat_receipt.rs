@@ -34,7 +34,8 @@ impl Stamp {
 pub(super) struct Pending<'a> {
     received: Stamp,
     sender: SubjectId,
-    services: Services<'a>,
+    store: &'a SqliteStore,
+    lane: &'a renewal::Lane,
     finished: bool,
     heartbeat: Option<Heartbeat>,
 }
@@ -79,20 +80,43 @@ impl<'a> Pending<'a> {
             received,
             sender,
             heartbeat,
-            services,
+            store: services.store,
+            lane: services.renewal_lane,
             finished: false,
         })
     }
 
-    pub(super) fn finish(mut self, reply: Option<&Reply>, stage: &str) {
+    pub(super) fn finish(mut self, reply: Option<&Reply>, stage: &str, cause: Option<&str>) {
         self.finished = true;
-        self.emit(reply, stage);
+        self.emit(reply, stage, cause);
     }
 
-    fn emit(&self, reply: Option<&Reply>, stage: &str) {
-        let services = self.services;
+    fn admit(&self, reply: Option<&Reply>, cause: Option<&str>, now: Instant) -> bool {
+        let rejected = matches!(
+            reply,
+            Some(Reply::Rejected {
+                code: ErrorCode::RateLimited | ErrorCode::InvalidCredentials
+            })
+        ) || cause == Some("authentication_unavailable");
+        if !rejected {
+            return true;
+        }
+        // A daemon-wide budget prevents rotating certificates from multiplying
+        // the number of admission refusals written to the journal.
+        let mut next = self.lane.next_rejected_receipt.lock().unwrap();
+        if next.is_some_and(|deadline| now < deadline) {
+            return false;
+        }
+        *next = Some(now + Duration::from_secs(1));
+        true
+    }
+
+    fn emit(&self, reply: Option<&Reply>, stage: &str, cause: Option<&str>) {
+        if !self.admit(reply, cause, Instant::now()) {
+            return;
+        }
         let decided = Stamp::now();
-        let raft = services.store.local_raft_role_term();
+        let raft = self.store.local_raft_role_term();
         let result = match reply {
             Some(Reply::Renewal { envelope, .. }) => renewal::decode_message(envelope).ok(),
             Some(Reply::PlacementV1 {
@@ -104,11 +128,9 @@ impl<'a> Pending<'a> {
             (_, Some(Message::Grant(grant))) => {
                 ("granted", serde_json::Value::Null, granted_deadline(grant))
             }
-            (_, Some(Message::Refusal(refusal))) => (
-                "refused",
-                serde_json::json!(format!("{:?}", refusal.reason)),
-                None,
-            ),
+            (_, Some(Message::Refusal(refusal))) => {
+                ("refused", serde_json::json!(refusal.reason), None)
+            }
             (Some(Reply::RenewalRefused { reason, .. }), _) => {
                 ("refused", serde_json::json!(reason), None)
             }
@@ -129,15 +151,16 @@ impl<'a> Pending<'a> {
             "hostBootId": self.heartbeat.map(|h| h.request.origin.boot),
             "hostSupervisor": self.heartbeat.map(|h| h.request.origin.supervisor),
             "challenge": self.heartbeat.map(|h| h.request.challenge.to_string()),
-            "raftRole": raft.map(|(role, _)| role),
-            "raftTerm": raft.map(|(_, term)| term),
+            "raftRoleSampledAfterDecision": raft.map(|(role, _)| role),
+            "raftTermSampledAfterDecision": raft.map(|(_, term)| term),
             "outcome": outcome,
             "reason": reason,
+            "cause": cause.map_or_else(|| reason.clone(), |cause| serde_json::json!(cause)),
             "grantDeadlineHostBootNs": deadline.map(|ns| ns.to_string()),
         });
         #[cfg(test)]
         {
-            *services.renewal_lane.last_heartbeat_receipt.lock().unwrap() = Some(receipt.clone());
+            *self.lane.last_heartbeat_receipt.lock().unwrap() = Some(receipt.clone());
         }
         tracing::info!(target: "canaveral::heartbeat_receipt", receipt = %receipt, "protected VM heartbeat receipt");
     }
@@ -146,7 +169,7 @@ impl<'a> Pending<'a> {
 impl Drop for Pending<'_> {
     fn drop(&mut self) {
         if !self.finished {
-            self.emit(None, "listener_cancelled");
+            self.emit(None, "listener_cancelled", None);
         }
     }
 }
@@ -205,4 +228,73 @@ fn receipt_decodes_the_grant_and_uses_the_hosts_original_send_time() {
     );
     assert_eq!(granted_deadline(grant), Some(300));
     assert!(renewal::decode_message(&"A".repeat(6000)).is_err());
+}
+
+#[tokio::test]
+async fn receipt_budget_suppresses_admission_refusals_and_preserves_cancellations_and_authority() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = SqliteStore::create(
+        directory.path().join("store.sqlite3"),
+        canaveral_store::OpenOptions::default(),
+    )
+    .await
+    .unwrap();
+    tokio::time::pause();
+    let lane = renewal::Lane::new(OrdinaryRenewal::FixedEpoch);
+    let pending = || Pending {
+        received: Stamp::now(),
+        sender: SubjectId {
+            installation_id: Uuid::from_u128(1),
+            node_id: Uuid::from_u128(2),
+            incarnation: 1,
+        },
+        store: &store,
+        lane: &lane,
+        finished: false,
+        heartbeat: None,
+    };
+    let invalid = Reply::Rejected {
+        code: ErrorCode::InvalidCredentials,
+    };
+    let limited = Reply::Rejected {
+        code: ErrorCode::RateLimited,
+    };
+    pending().finish(Some(&invalid), "renewal", None);
+    assert_eq!(
+        lane.last_heartbeat_receipt.lock().unwrap().take().unwrap()["reason"],
+        "invalid_credentials"
+    );
+    for _ in 0..100 {
+        pending().finish(Some(&limited), "renewal", None);
+        pending().finish(Some(&invalid), "renewal", None);
+    }
+    assert!(lane.last_heartbeat_receipt.lock().unwrap().is_none());
+
+    let refused = renewal::Refused::Unavailable.reply();
+    pending().finish(Some(&refused), "renewal", Some("quorum_unavailable"));
+    assert_eq!(
+        lane.last_heartbeat_receipt.lock().unwrap().take().unwrap()["cause"],
+        "quorum_unavailable"
+    );
+
+    pending().finish(
+        None,
+        "renewal",
+        Some("connection_closed_or_unexpected_input"),
+    );
+    let eof = lane.last_heartbeat_receipt.lock().unwrap().take().unwrap();
+    assert_eq!(eof["outcome"], "cancelled");
+    assert_eq!(eof["cause"], "connection_closed_or_unexpected_input");
+
+    drop(pending());
+    let dropped = lane.last_heartbeat_receipt.lock().unwrap().take().unwrap();
+    assert_eq!(dropped["outcome"], "cancelled");
+    assert_eq!(dropped["stage"], "listener_cancelled");
+
+    tokio::time::advance(Duration::from_secs(1)).await;
+    pending().finish(Some(&limited), "renewal", None);
+    assert_eq!(
+        lane.last_heartbeat_receipt.lock().unwrap().take().unwrap()["reason"],
+        "rate_limited"
+    );
 }

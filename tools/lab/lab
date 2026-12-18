@@ -151,8 +151,9 @@ case "$verb" in
     ;;
   deploy)
     deploy_after=
-    if [[ $# -ge 5 && ${*: -2:1} == --after && -f ${*: -1} ]]; then
+    if [[ $# -ge 5 && ${*: -2:1} == --after ]]; then
       deploy_after=${*: -1}
+      [[ -f $deploy_after ]] || bad_usage "receipt not found: $deploy_after"
       set -- "${@:1:$#-2}"
     fi
     [[ $# -ge 3 && $2 =~ ^[0-9a-f]{64}$ && -f $3 ]] ||

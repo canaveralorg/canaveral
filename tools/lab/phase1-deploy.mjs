@@ -141,6 +141,18 @@ async function deploy(pin, manifestPath, previousPin, after, options, guests) {
   };
   const leader = observation => observation?.raftLeader?.status === 'known' &&
     uuid.test(observation.raftLeader.nodeId) && observation.raftLeader.term > 0 && observation.raftLeader;
+  if (baseline) {
+    const observations = await Promise.all(controls.map(status));
+    const elected = leader(observations[0]);
+    if (!elected || elected.term <= previousLeader.term ||
+        !controls.some(({ local }) => local.identity.node_id === elected.nodeId) ||
+        !observations.every(observation => {
+          const seen = leader(observation);
+          return seen?.nodeId === elected.nodeId && seen.term === elected.term;
+        })) {
+      throw new Error('The live Raft term did not rise above the previous deployment receipt on all four voters.');
+    }
+  }
   const cluster = () => rpc(seed, 'roster');
   const controlSet = () => until('Could not confirm a control quorum.', async () => (await cluster()).controlSet);
   const revision = ({ term, index, leader }) => ({ term, index, leader });

@@ -458,9 +458,12 @@ machines are really down:
 Phase 1 refuses recovery when two of three control nodes are lost, because the
 single survivor may lack a write the cluster has already acknowledged (D119).
 If the selected frozen log or its snapshot shows a maintenance hold that may
-still be live, recovery waits through its deadline and stop tail, and refuses
-a hold beyond the certified clock-loss bound unless the approval lists every
-host holding it as powered off or disconnected (D121).
+still be live and is within the certified clock-loss bound, recovery waits
+through its drift-adjusted deadline and stop tail even when every holding host
+is fenced. Recovery refuses a hold beyond the bound unless the approval lists
+every holding voter or host-only node as powered off or disconnected. With that
+approval it skips the uncertified hold and still observes the ordinary wait
+(D121).
 
 ### A node returns
 
@@ -1381,6 +1384,6 @@ the offered options.
 | D118 | Maintenance acknowledgement boundary (18 December 2026, owner decision) | When one maintenance offer names several hosts, it activates only after every named host has durably prepared the new deadline and acknowledged the offer. A crash before the last acknowledgement leaves every lease as it was. This settles the boundary in phase 1 item 10 and matches the checked maintenance models. |
 | D119 | Recovery after losing two of three control nodes (18 December 2026, owner decision) | Phase 1 refuses recovery by approval when two of three control nodes are lost. The single survivor does not intersect every write majority, so it may lack a write the cluster has already acknowledged. Phase 1 enables recovery only for one survivor of two control nodes and two survivors of four. This matches the checked lease models and corrects the recovery section, which listed two of three as recoverable. |
 | D120 | Recovery self-pledge conversion (18 December 2026, owner decision) | A bare self-pledge does not count as taking part. A control node that has pledged only to itself may convert once to a lower-ID candidate's authenticated, durable self-pledge for an otherwise identical manifest, before recording a receipt from another node or seeding. It persists the conversion before replying. A converted pledge can never become a self-pledge again. This follows the model's Convert rule and lets simultaneous approvals on two survivors converge on the lower-ID candidate. |
-| D121 | Recovery with a maintenance hold (18 December 2026, owner decision) | When the selected frozen log shows a maintenance hold that may still be live, recovery waits through its deadline and stop tail. If the hold exceeds the certified clock-loss bound, recovery refuses with a named error until the approval lists every host holding it as powered off or disconnected. |
+| D121 | Recovery with a maintenance hold (18 December 2026, owner decision) | For a possibly live hold within the certified clock-loss bound, recovery waits through its drift-adjusted deadline and stop tail even if all holding hosts are fenced. Beyond the bound, recovery refuses with a named error unless the approval lists every holding voter or host-only node as powered off or disconnected. With that approval it skips the uncertified hold and observes the ordinary wait. |
 
 D61–D66 were taken as recommended by the lead and await owner confirmation.

@@ -2,10 +2,17 @@ use super::*;
 use crate::{
     database::save_raft_state,
     raft::Backend,
-    replication::{ConsensusGate, PeerIdentity},
+    replication::{
+        ConsensusGate, GateState, LeaderCommandAuthority, LossApplyEvidence, LossSubject,
+        PeerIdentity,
+    },
 };
-use canaveral_domain::persistence::{Record, RecordKey};
+use canaveral_domain::{
+    persistence::{Record, RecordKey},
+    Command, Outcome,
+};
 use openraft::storage::RaftStateMachine;
+use std::io;
 use std::{io::Read, path::PathBuf, sync::Arc};
 
 const SEED: &str = "recovery_seed";
@@ -18,10 +25,94 @@ pub struct ReplayGate {
     pub policy: Arc<dyn ConsensusGate>,
 }
 
+pub(super) struct UnsignedReplayGate(pub(super) Arc<dyn ConsensusGate>);
+
+impl ConsensusGate for UnsignedReplayGate {
+    fn lease_aware_membership(&self) -> bool {
+        self.0.lease_aware_membership()
+    }
+
+    fn requires_durable_admission(&self) -> bool {
+        self.0.requires_durable_admission()
+    }
+
+    fn requires_leader_proof(&self, command: &Command) -> bool {
+        self.0.requires_leader_proof(command)
+    }
+
+    fn apply_leader_command(
+        &self,
+        authority: LeaderCommandAuthority,
+        position: LogPosition,
+        command: &Command,
+        outcome: &Outcome,
+        state: &mut GateState<'_>,
+    ) -> io::Result<()> {
+        self.0
+            .apply_leader_command(authority, position, command, outcome, state)
+    }
+
+    fn loss_subject(&self, command: &Command) -> Option<LossSubject> {
+        self.0.loss_subject(command)
+    }
+
+    fn validate_loss_target(
+        &self,
+        subject: LossSubject,
+        command: &Command,
+        rows: &dyn canaveral_domain::persistence::Reader,
+    ) -> bool {
+        self.0.validate_loss_target(subject, command, rows)
+    }
+
+    fn apply_loss_command(
+        &self,
+        evidence: &LossApplyEvidence,
+        command: &Command,
+        transaction: &mut dyn canaveral_domain::persistence::Transaction,
+    ) -> canaveral_domain::StorageResult<Option<Outcome>> {
+        self.0.apply_loss_command(evidence, command, transaction)
+    }
+
+    fn lookup_loss_outcome(
+        &self,
+        command: &Command,
+        rows: &dyn canaveral_domain::persistence::Reader,
+    ) -> canaveral_domain::StorageResult<Option<Outcome>> {
+        self.0.lookup_loss_outcome(command, rows)
+    }
+
+    fn is_renewal(&self, command: &Command) -> bool {
+        self.0.is_renewal(command)
+    }
+
+    fn renewal_execution_key(&self, command: &Command) -> Option<Uuid> {
+        self.0.renewal_execution_key(command)
+    }
+
+    fn retired_renewal_execution_key(&self, command: &Command) -> Option<Uuid> {
+        self.0.retired_renewal_execution_key(command)
+    }
+
+    fn renewal_clock(&self) -> Option<RenewalInstant> {
+        self.0.renewal_clock()
+    }
+
+    fn requires_single_voter(&self, command: &Command) -> bool {
+        self.0.requires_single_voter(command)
+    }
+
+    fn sign_membership_seal(&self, _message: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SeedReceipt {
     pub selected: Receipt,
     pub epoch: u64,
+    /// Identity already present in the staged SQLite image.
+    pub boot_node_id: Uuid,
     pub chunks: u64,
 }
 
@@ -91,7 +182,7 @@ pub async fn prepare_seed(
             .await
             .map_err(|_| unavailable())?
             .map_err(SurrenderError::Open)?;
-    db.set_gate(gate.selected, gate.policy);
+    db.set_gate(gate.selected, Arc::new(UnsignedReplayGate(gate.policy)));
     let result = replay(&db).await;
     db.close().await.map_err(SurrenderError::Storage)?;
     let offers = result?;
@@ -145,15 +236,12 @@ impl PreparedSeed {
         &mut self,
         now: Option<RenewalInstant>,
     ) -> Result<Option<SeedReceipt>, SurrenderError> {
-        if !self.wait.observe(now) {
-            return Ok(None);
-        }
-
         let candidate = self.candidate;
         let selected = self.wait.selected().clone();
         let image = self.image.clone();
         let epoch = candidate.epoch.checked_add(1).ok_or_else(unavailable)?;
-        with_journal(&self.candidate_path, candidate, move |db| {
+        let mut wait = self.wait.clone();
+        let result = with_journal(&self.candidate_path, candidate, move |db| {
             let tx = db
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(sql_error)?;
@@ -167,10 +255,17 @@ impl PreparedSeed {
             }
             if journal.seeded {
                 let prior: SeedReceipt = raft_state(&tx, SEED)?.ok_or(StoreError::Corrupt)?;
-                if prior.selected != selected || prior.epoch != epoch {
+                if prior.selected != selected
+                    || prior.epoch != epoch
+                    || prior.boot_node_id != selected.local.node_id
+                {
                     return Err(StoreError::Corrupt);
                 }
-                return Ok(Ok(Some(prior)));
+                return Ok(Ok((Some(prior), wait)));
+            }
+
+            if !wait.observe(now) {
+                return Ok(Ok((None, wait)));
             }
 
             // The staged database remains surrendered. Its old snapshot,
@@ -224,6 +319,7 @@ impl PreparedSeed {
                 chunks += 1;
             }
             let receipt = SeedReceipt {
+                boot_node_id: selected.local.node_id,
                 selected,
                 epoch,
                 chunks,
@@ -239,9 +335,11 @@ impl PreparedSeed {
             tx.commit().map_err(sql_error)?;
             #[cfg(test)]
             crash_cut("after");
-            Ok(Ok(Some(receipt)))
+            Ok(Ok((Some(receipt), wait)))
         })
-        .await
+        .await?;
+        self.wait = result.1;
+        Ok(result.0)
     }
 }
 
