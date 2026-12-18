@@ -296,7 +296,10 @@ journalctl -u canaveral-core.service --grep='protected VM heartbeat receipt' -n 
 Journal retention and rate limits apply. Export the relevant interval as part
 of the lab run. Each event records receipt and decision timestamps in Unix
 and boot-clock nanoseconds, the TLS sender, the claimed VM identity and
-challenge, the local Raft role and term, and the decision. A grant deadline
+challenge, and the decision. The listener samples Raft role and term after
+the decision in `raftRoleSampledAfterDecision` and
+`raftTermSampledAfterDecision`. The store can change role or term between
+authority checks and the response, especially during an election. A grant deadline
 is the original host send time plus the signed duration, expressed in the
 host's boot clock. Correlate it with the host's boot ID and supervisor counter.
 Use the supervisor's installed deadline for the physical stop check because
@@ -305,3 +308,16 @@ nodes. A partitioned former leader can retain its local leader role and term
 while refusing renewal. Record the successor's term independently. A control
 receipt records the selected response, before transmission. The host's own
 supervisor records establish which grant it installed and when the VM stopped.
+
+Refusals include a JSON `reason` and a local-only `cause`. The cause
+distinguishes request budget expiry (`budget_expired`), failure to refresh
+trust (`trust_unavailable`), failure to obtain the control snapshot
+(`snapshot_unavailable`), and quorum barrier failure
+(`quorum_unavailable`). When no more specific cause is available it uses
+the serialized refusal reason. Credential and request rate-limit
+refusals share a daemon-wide budget of one receipt per second. Grants
+and refusals from authority checks bypass this budget.
+
+A missing client certificate, an undecodable leaf certificate, or a
+request-frame read failure produces no receipt. EOF or unexpected input
+after a heartbeat frame cancels the waiter and records the cancellation.

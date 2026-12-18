@@ -1288,7 +1288,7 @@ async fn four_voters_accept_abandonment_after_the_initial_grant() {
         listener,
         store.clone(),
         voter.directory.path().to_owned(),
-        lane,
+        lane.clone(),
     );
     let client = VmClient {
         key,
@@ -1329,6 +1329,12 @@ async fn four_voters_accept_abandonment_after_the_initial_grant() {
     };
     drop(subscriber);
     assert!(matches!(reply, placement::Reply::Authority { .. }));
+    {
+        let last = lane.last_heartbeat_receipt.lock().unwrap();
+        let receipt = last.as_ref().unwrap();
+        assert_eq!(receipt["stage"], "initial_authority");
+        assert_eq!(receipt["outcome"], "granted");
+    }
     let execution_generation = heartbeat.execution.generation;
     assert!(admission_for_execution(store, execution_generation)
         .await
@@ -1526,6 +1532,10 @@ impl Partition<'_> {
             .clone()
             .unwrap();
         assert_eq!(receipt["outcome"], "refused");
+        assert!(matches!(
+            receipt["cause"].as_str(),
+            Some("snapshot_unavailable" | "budget_expired" | "quorum_unavailable")
+        ));
         assert_eq!(
             receipt["executionId"],
             fresh.execution.generation.to_string()
@@ -1543,11 +1553,11 @@ impl Partition<'_> {
         assert!(receipt["received"]["boot_id"].is_string());
         assert!(receipt["decided"]["boot_ns"].is_string());
         if cut == Cut::OneWay {
-            assert_ne!(receipt["raftRole"], "leader");
-            assert!(receipt["raftTerm"].as_u64().unwrap() >= leader.term);
+            assert_ne!(receipt["raftRoleSampledAfterDecision"], "leader");
+            assert!(receipt["raftTermSampledAfterDecision"].as_u64().unwrap() >= leader.term);
         } else {
-            assert_eq!(receipt["raftRole"], "leader");
-            assert_eq!(receipt["raftTerm"], authority.term);
+            assert_eq!(receipt["raftRoleSampledAfterDecision"], "leader");
+            assert_eq!(receipt["raftTermSampledAfterDecision"], authority.term);
         }
         // The listener can refuse while loading its snapshot, or its
         // request budget can expire first. Exercise the decoded request
@@ -1555,8 +1565,8 @@ impl Partition<'_> {
         // Even a follower needs an outbound barrier RPC to return a hint.
         let ca = &voters[old].ca;
         let envelope = STANDARD.encode(Message::Request(fresh).encode().unwrap());
-        let (decision, barrier) = tokio::join!(
-            renewal::answer(
+        let ((decision, cause), barrier) = tokio::join!(
+            renewal::answer_with_cause(
                 store,
                 (OrdinaryRenewal::FixedEpoch, self.lane),
                 Some(self.checkpoint),
@@ -1568,6 +1578,7 @@ impl Partition<'_> {
             store.leader_barrier(),
         );
         assert_unavailable(decision);
+        assert_eq!(cause, Some("quorum_unavailable"));
         assert!(matches!(
             barrier,
             Err(canaveral_store::replication::LeaderBarrierError::QuorumUnavailable)
