@@ -77,10 +77,8 @@ fn main() -> ExitCode {
 #[cfg(target_os = "linux")]
 #[tokio::main(flavor = "current_thread")]
 async fn run_supervisor(command: &str) -> ExitCode {
-    tracing_subscriber::fmt()
-        .json()
-        .with_writer(std::io::stderr)
-        .init();
+    tracing::subscriber::set_global_default(supervisor_logger(std::io::stderr))
+        .expect("install supervisor logger");
     match node_enrolment::supervisor::service_command(command).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -88,6 +86,17 @@ async fn run_supervisor(command: &str) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn supervisor_logger<W>(writer: W) -> impl tracing::Subscriber
+where
+    W: for<'a> tracing_subscriber::fmt::MakeWriter<'a> + Send + Sync + 'static,
+{
+    tracing_subscriber::fmt()
+        .json()
+        .with_writer(writer)
+        .finish()
 }
 
 /// Prints the API contract this build serves and nothing else.

@@ -572,6 +572,7 @@ fn spawn_run<D: Driver + Send + Sync + 'static>(
     let thread_state = state.clone();
     let thread_clock = clock.clone();
     let initial_trust = trust.clone();
+    let dispatch = tracing::dispatcher::get_default(Clone::clone);
     native.spawn(
         Supervision {
             target,
@@ -619,7 +620,9 @@ fn spawn_run<D: Driver + Send + Sync + 'static>(
                 heartbeat,
                 stopping: false,
             };
-            actor.drive(&mut binding, applied, || stop(&instance));
+            tracing::dispatcher::with_default(&dispatch, || {
+                actor.drive(&mut binding, applied, || stop(&instance));
+            });
         },
     )?;
     let (exact, heartbeat) = ready.recv_timeout(DRIVER_BOUND).map_err(io::Error::other)?;
@@ -680,29 +683,22 @@ impl RunLoop {
             let deadline = tick.report.inventory.armed().map(|arm| arm.deadline);
             if let Some(deadline) = deadline.filter(|deadline| Some(*deadline) != last_deadline) {
                 last_deadline = Some(deadline);
-                tracing::info!(
-                    target: "canaveral::vm_placement_evidence",
-                    execution = %self.exact.execution.execution_generation,
-                    boot = %self.heartbeat.request.origin.boot,
-                    deadline_ns = %deadline.sent.0.saturating_add(deadline.duration_ns),
-                    "protected VM deadline applied"
+                record_deadline(
+                    self.exact.execution.execution_generation,
+                    self.heartbeat.request.origin.boot,
+                    deadline.sent.0.saturating_add(deadline.duration_ns),
                 );
+            }
+            if state == State::Stopped {
+                if let Some((boot, now)) = (self.clock)() {
+                    record_stop(self.exact.execution.execution_generation, boot, now.0);
+                }
             }
             *self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Status { state, deadline };
             if matches!(state, State::Stopped | State::NeverStarted) {
-                if state == State::Stopped {
-                    if let Some((boot, now)) = (self.clock)() {
-                        tracing::info!(
-                            target: "canaveral::vm_placement_evidence",
-                            execution = %self.exact.execution.execution_generation,
-                            boot = %boot, stopped_ns = %now.0,
-                            "protected VM scope confirmed empty"
-                        );
-                    }
-                }
                 return;
             }
             let (action, reply) = match self.receiver.recv_timeout(POLL) {
@@ -859,6 +855,22 @@ fn anchored_successors(
         .iter()
         .position(|trust| policy(trust) == policy(current))?;
     Some(chain.into_iter().skip(pinned + 1).collect())
+}
+
+fn record_deadline(execution: Uuid, boot: Uuid, deadline_ns: u64) {
+    tracing::info!(
+        target: "canaveral::vm_placement_evidence",
+        execution = %execution, boot = %boot, deadline_ns = %deadline_ns,
+        "protected VM deadline applied"
+    );
+}
+
+fn record_stop(execution: Uuid, boot: Uuid, stopped_ns: u64) {
+    tracing::info!(
+        target: "canaveral::vm_placement_evidence",
+        execution = %execution, boot = %boot, stopped_ns = %stopped_ns,
+        "protected VM scope confirmed empty"
+    );
 }
 
 fn terminal_state(

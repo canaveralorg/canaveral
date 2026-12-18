@@ -748,3 +748,45 @@ fn live_session_applies_only_a_verified_promise_for_an_outstanding_heartbeat() {
         Reply::Delivered
     ));
 }
+
+#[test]
+fn placement_evidence_uses_the_supervisor_json_log_contract() {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let writer = log.reopen().unwrap();
+    let (execution, boot, deadline) =
+        tracing::subscriber::with_default(crate::supervisor_logger(writer), || {
+            use std::sync::atomic::Ordering;
+
+            let mut trial = Lifecycle::new();
+            let (exact, heartbeat) = trial.prepare(None);
+            let start = trial.start(exact, heartbeat, 5, 1_000);
+            trial.live.apply(start).unwrap();
+            trial.observe_until(exact, State::Running);
+            assert!(matches!(
+                trial.live.apply(Operation::Stop { exact }),
+                Ok(Reply::Uncertain)
+            ));
+            trial.scope.store(2, Ordering::Release);
+            trial.observe_until(exact, State::Stopped);
+            (
+                exact.execution.execution_generation,
+                heartbeat.request.origin.boot,
+                heartbeat.request.sent.0 + heartbeat.policy.duration.0,
+            )
+        });
+    let content = fs::read_to_string(log.path()).unwrap();
+    let events: Vec<serde_json::Value> = content
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|event| event["target"] == "canaveral::vm_placement_evidence")
+        .collect();
+    assert_eq!(events.len(), 2);
+    for event in &events {
+        assert_eq!(event["target"], "canaveral::vm_placement_evidence");
+        assert_eq!(event["fields"]["execution"], execution.to_string());
+        assert_eq!(event["fields"]["boot"], boot.to_string());
+    }
+    assert_eq!(events[0]["fields"]["deadline_ns"], deadline.to_string());
+    let stopped = events[1]["fields"]["stopped_ns"].as_str().unwrap();
+    assert!(stopped.parse::<u64>().unwrap() <= deadline);
+}

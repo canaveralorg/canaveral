@@ -19,8 +19,10 @@ export function assessProof4({ oldBoot, hostBoot, workload, execution, hostId, e
   raftCut, receipts, supervisor, oldClock }) {
   const matched = receipts.filter(row => row.workloadId === workload &&
     row.executionId === execution && row.sender?.nodeId === hostId);
-  const duringCut = matched.filter(row => row.received?.boot_id === oldBoot &&
-    ns.test(row.received?.boot_ns) && BigInt(row.received.boot_ns) >= BigInt(raftCut));
+  requireProof(matched.every(row => row.received?.boot_id === oldBoot &&
+    typeof row.received.boot_ns === 'string' && ns.test(row.received.boot_ns)),
+  'A matching heartbeat receipt has an invalid receive timestamp.');
+  const duringCut = matched.filter(row => BigInt(row.received.boot_ns) >= BigInt(raftCut));
   const refusals = duringCut.filter(row => row.stage === 'renewal')
     .map(row => ({ ...row, received_interval: oldClock.map(oldBoot, row.received.boot_ns) }))
     .filter(row => BigInt(row.received_interval.earliest_ns) > BigInt(election.latest_ns));
@@ -96,12 +98,17 @@ async function run(receiptPath, hostName, workload, output) {
         (state.raftLeader?.nodeId === leader.nodeId && state.raftLeader?.term === leader.term))),
     'The deployment leader or guest boot changed before the fault.');
     [evidence.old_before, evidence.host_before] = await Promise.all([calibrate(old), calibrate(host)]);
-    const initial = await call(old, 'proof4-receipts', workload);
+    // Use each guest's wall clock for its journal lower bound. Keep it
+    // fixed throughout the proof so the last pre-cut grant stays visible.
+    const since = anchor => String(BigInt(anchor.realtime_ns) / 1000000000n - 120n);
+    const oldSince = since(evidence.old_before);
+    const hostSince = since(evidence.host_before);
+    const initial = await call(old, 'proof4-receipts', workload, oldSince);
     const grant = initial.findLast(row => row.stage === 'renewal' && row.outcome === 'granted' &&
       row.sender?.nodeId === host.node_id && row.hostBootId === host.boot_id && uuid.test(row.executionId));
     requireProof(grant, 'The old leader has no renewal grant for this workload on the selected host.');
     evidence.execution = grant.executionId;
-    const observe = () => call(host, 'proof4-supervisor', grant.executionId);
+    const observe = () => call(host, 'proof4-supervisor', grant.executionId, hostSince);
     const running = await observe();
     requireProof(running.some(row => row.boot === host.boot_id && ns.test(row.deadline_ns)) &&
       !running.some(row => row.stopped_ns) && (await call(host, 'proof4-scope', grant.executionId)).populated,
@@ -127,9 +134,13 @@ async function run(receiptPath, hostName, workload, output) {
       evidence.supervisor = events;
       return events.some(row => row.stopped_ns) && events;
     }, 105000, 'The supervisor did not report physical stop during the fault.');
-    evidence.receipts = await call(old, 'proof4-receipts', workload);
-    [evidence.old_after, evidence.host_after] = await Promise.all([calibrate(old), calibrate(host)]);
     evidence.rules = await Promise.all([call(host, 'proof4-rules', id), call(old, 'proof4-rules', id)]);
+    requireProof(evidence.rules.every(table => table.nftables.some(entry =>
+      entry.rule?.expr.some(expr => expr.counter?.packets > 0) &&
+      entry.rule.expr.some(expr => Object.hasOwn(expr, 'drop')))),
+    'A fault table recorded no dropped packets.');
+    evidence.receipts = await call(old, 'proof4-receipts', workload, oldSince, grant.executionId);
+    [evidence.old_after, evidence.host_after] = await Promise.all([calibrate(old), calibrate(host)]);
     requireProof([evidence.raft_cut.before, evidence.raft_cut.after].every(sample => sample.boot === old.boot_id) &&
       [evidence.host_cut.before, evidence.host_cut.after].every(sample => sample.boot === host.boot_id),
       'A fault was injected on an unexpected guest boot.');
@@ -137,7 +148,7 @@ async function run(receiptPath, hostName, workload, output) {
     const hostClock = phase1ClockMapping({ before: evidence.host_before, after: evidence.host_after });
     evidence.result = assessProof4({ oldBoot: old.boot_id, hostBoot: host.boot_id, workload,
       execution: grant.executionId, hostId: host.node_id, election: evidence.election,
-      raftCut: evidence.raft_cut.before.boottime_ns, receipts: evidence.receipts, supervisor: evidence.supervisor, oldClock });
+      raftCut: evidence.raft_cut.after.boottime_ns, receipts: evidence.receipts, supervisor: evidence.supervisor, oldClock });
     evidence.result.stop_interval = hostClock.map(host.boot_id, evidence.result.stopped_host_boot_ns);
     requireProof(BigInt(evidence.result.stop_interval.earliest_ns) > BigInt(evidence.election.latest_ns),
       'The observed stop interval is not strictly after the successor election observation.');

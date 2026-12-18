@@ -4836,6 +4836,12 @@ coverage:
           - canaverald-bin::node_enrolment::member::tests::vm_placement_exports_only_a_verified_checkpoint
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::worker_negotiates_and_lists_with_a_malformed_manifest
   - capabilities:
+      - feature:supervisor-placement-evidence-json
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::placement_evidence_uses_the_supervisor_json_log_contract
+  - capabilities:
       - feature:installer-isolated-vm-supervisor
     checks:
       - job: core/installer

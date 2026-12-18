@@ -1606,6 +1606,10 @@ test('phase1 proof 4 requires a late refusal and an on-time physical stop', asyn
     oldClock: { map: (_boot, ns) => ({ earliest_ns: ns }) },
   };
   assert.equal(assessProof4(sample).stopped_host_boot_ns, '299');
+  for (const received of [undefined, { boot_id: 'old-boot', boot_ns: 'invalid' }]) {
+    assert.throws(() => assessProof4({ ...sample, receipts: [row, refused, { ...row, received }] }),
+      /invalid receive timestamp/);
+  }
   assert.throws(() => assessProof4({ ...sample, election: { latest_ns: '250' } }), /strictly after/);
   assert.throws(() => assessProof4({ ...sample, receipts: [row, refused,
     { ...refused, outcome: 'granted' }] }), /definite refusal/);
@@ -1613,6 +1617,17 @@ test('phase1 proof 4 requires a late refusal and an on-time physical stop', asyn
     { boot: 'host-boot', stopped_ns: '301' }] }), /expired/);
   assert.throws(() => assessProof4({ ...sample, supervisor: [sample.supervisor[0],
     { boot: 'other-boot', stopped_ns: '299' }] }), /last applied/);
+});
+
+test('phase1 proof 4 wrapper validates the host and dispatches the deployment receipt', t => {
+  const { lab, env } = deployFixture(t);
+  const receipt = lab.path('proof-receipt.json');
+  writeFileSync(receipt, '{}');
+  const workload = '10000000-0000-0000-0000-000000000001';
+  const args = ['proof4', 'cnv-lab-h1', receipt, workload, lab.path('evidence')];
+  assert.match(lab.run(['proof4', 'cnv-lab-c1', ...args.slice(2)], env).stderr,
+    /proof4 requires HOST/);
+  assert.match(lab.run(args, env).stderr, /Expected a six-guest deployment receipt/);
 });
 
 test('phase1 deploy provisions verified placement media on both VM hosts', t => {
@@ -1859,7 +1874,11 @@ test('phase1 guest reset with a zero argv pin purges a deployment staged under i
   const reset = () => run('reset', [], undefined, {}, '0'.repeat(64));
   const installer = '#!/bin/sh\n[ "$*" = "uninstall --purge-all-state-without-confirmation" ] || exit 2\n' +
     'rm -rf "$LAB_GUEST/var/lib/canaveral-core"\n';
-  const manifest = JSON.stringify({ binaries: [{ name: 'canaverald', sha256: stageHash(installer) }] });
+  const cli = 'verified operator binary';
+  const manifest = JSON.stringify({ binaries: [
+    { name: 'canaverald', sha256: stageHash(installer) },
+    { name: 'canaveral', sha256: stageHash(cli) },
+  ] });
   const pin = stageHash(manifest);
   const runtime = path('runtimes', pin);
   mkdirSync(runtime);
@@ -1869,6 +1888,14 @@ test('phase1 guest reset with a zero argv pin purges a deployment staged under i
   assert.match(reset().stderr, /unmanaged installation/);
   claim(pin);
   const base = path('opt/canaveral-lab-managed');
+  const installedCli = join(base, 'canaveral');
+  writeFileSync(installedCli, 'foreign binary', { mode: 0o755 });
+  assert.match(reset().stderr, /managed CLI digest differs/);
+  writeFileSync(installedCli, cli);
+  const leftover = join(base, '.build.leftover');
+  mkdirSync(leftover);
+  assert.match(reset().stderr, /unexpected content/);
+  rmSync(leftover, { recursive: true });
   const owner = join(base, 'owner');
   const stamp = read(owner);
   writeFileSync(owner, stamp.replace('192.168.104.11', '192.168.104.12'));
@@ -1882,7 +1909,7 @@ test('phase1 guest reset with a zero argv pin purges a deployment staged under i
   writeFileSync(path('unrelated'), 'keep');
   const result = reset();
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout).removed.sort(), [base, join(base, 'owner'), join(base, 'mesh.json'), unit].sort());
+  assert.deepEqual(JSON.parse(result.stdout).removed.sort(), [base, installedCli, join(base, 'owner'), join(base, 'mesh.json'), unit].sort());
   assert.equal(read(path('systemctl.log')), 'stop canaveral-lab-mesh.service\ndaemon-reload\n');
   assert.equal(read(path('unrelated')), 'keep');
   assert.ok(existsSync(runtime));

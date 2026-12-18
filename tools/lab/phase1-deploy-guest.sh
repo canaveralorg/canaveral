@@ -114,7 +114,7 @@ read_management_address() {
 
 reset_deployment() (
   local unit_path="/etc/systemd/system/$worker" enabled_path="/etc/systemd/system/$unit.wants/$worker"
-  local build reset_manifest size expected path address
+  local build reset_manifest size expected path address actual previous_manifest
   local removed=()
   [[ $# == 0 ]] || die 'reset takes no guest arguments'
   if ! exists "$base"; then
@@ -131,11 +131,40 @@ reset_deployment() (
     'select(.guest == $name and .address == $address) | .build_sha256' "$base/owner") ||
     die 'deployment owner or address differs'
   [[ $build =~ ^[0-9a-f]{64}$ ]] || die 'invalid reset build pin'
+  # Use a verified snapshot of the owner's staged installer so a retry can
+  # finish even after purge has removed the installed daemon executable.
+  reset_manifest="$PWD/runtimes/$build/phase1.json"
+  temp=$(mktemp -d)
+  trap 'rm -rf -- "${temp:?}"' EXIT
+  [[ -f $reset_manifest && ! -L $reset_manifest ]] || die 'missing staged reset manifest'
+  size=$(stat -c %s -- "$reset_manifest") || die 'could not stat staged reset manifest'
+  [[ $size =~ ^[0-9]+$ && $size -le 65536 ]] || die 'invalid staged reset manifest size'
+  cp -- "$reset_manifest" "$temp/phase1.json"
+  [[ $(sha256sum -- "$temp/phase1.json") == "$build "* ]] || die 'staged reset manifest digest differs'
   for path in "$base"/* "$base"/.[!.]* "$base"/..?*; do
     exists "$path" || continue
     case ${path##*/} in
       owner|mesh.json|deploy.sh|provision-linux.sh|linux-links.sh)
         [[ -f $path && ! -L $path ]] || die 'unexpected managed file'
+        removed+=("$path")
+        ;;
+      canaveral)
+        [[ -f $path && ! -L $path && $(stat -c '%u:%a' -- "$path") == 0:755 ]] ||
+          die 'unexpected managed CLI file'
+        actual=$(sha256sum -- "$path")
+        expected=$(jq -er '.binaries[] | select(.name == "canaveral").sha256' "$temp/phase1.json") ||
+          die 'missing staged reset CLI digest'
+        if [[ $expected != "${actual%% *}" && -n $previous_pin ]]; then
+          previous_manifest="$PWD/runtimes/$previous_pin/phase1.json"
+          [[ -f $previous_manifest && ! -L $previous_manifest &&
+            $(stat -c %s -- "$previous_manifest") -le 65536 ]] || die 'missing previous build manifest'
+          cp -- "$previous_manifest" "$temp/previous.json"
+          [[ $(sha256sum -- "$temp/previous.json") == "$previous_pin "* ]] ||
+            die 'previous build manifest digest differs'
+          expected=$(jq -er '.binaries[] | select(.name == "canaveral").sha256' "$temp/previous.json")
+        fi
+        [[ $expected =~ ^[0-9a-f]{64}$ && $expected == "${actual%% *}" ]] ||
+          die 'managed CLI digest differs'
         removed+=("$path")
         ;;
       *) die 'unexpected content in the managed directory' ;;
@@ -153,16 +182,6 @@ reset_deployment() (
     removed+=("$enabled_path")
   fi
 
-  # Use a verified snapshot of the owner's staged installer so a retry can
-  # finish even after purge has removed the installed daemon executable.
-  reset_manifest="$PWD/runtimes/$build/phase1.json"
-  temp=$(mktemp -d)
-  trap 'rm -rf -- "${temp:?}"' EXIT
-  [[ -f $reset_manifest && ! -L $reset_manifest ]] || die 'missing staged reset manifest'
-  size=$(stat -c %s -- "$reset_manifest") || die 'could not stat staged reset manifest'
-  [[ $size =~ ^[0-9]+$ && $size -le 65536 ]] || die 'invalid staged reset manifest size'
-  cp -- "$reset_manifest" "$temp/phase1.json"
-  [[ $(sha256sum -- "$temp/phase1.json") == "$build "* ]] || die 'staged reset manifest digest differs'
   expected=$(jq -er '.binaries[] | select(.name == "canaverald").sha256' "$temp/phase1.json")
   [[ $expected =~ ^[0-9a-f]{64}$ && -f ${reset_manifest%/*}/canaverald ]] || die 'missing staged reset installer'
   cp -- "${reset_manifest%/*}/canaverald" "$temp/canaverald"
@@ -444,7 +463,7 @@ proof4_cut() (
   cleanup="canaveral-lab-proof4-$id"
   # Register timed cleanup before installing any rule. Only this run's table
   # is touched, including when the management connection closes.
-  systemd-run --quiet --collect --unit="$cleanup" --on-active=150s --timer-property=AccuracySec=1s \
+  systemd-run --quiet --collect --unit="$cleanup" --on-active=240s --timer-property=AccuracySec=1s \
     /usr/sbin/nft delete table inet "$table"
   before=$(proof4_clock)
   {
@@ -500,25 +519,32 @@ case "$operation" in
     ;;
   proof4-heal)
     [[ $1 =~ ^[0-9a-f]{32}$ ]] || die 'invalid proof 4 fault ID'
+    timer="canaveral-lab-proof4-$1.timer"
+    timer_state=$(systemctl show -p LoadState --value "$timer")
+    if [[ $timer_state != not-found ]]; then systemctl stop "$timer"; fi
     if nft list table inet "cnv_proof4_$1" >/dev/null 2>&1; then
       nft delete table inet "cnv_proof4_$1"
     fi
-    systemctl stop "canaveral-lab-proof4-$1.timer"
     echo '{}'
     ;;
   proof4-receipts)
-    [[ $1 =~ ^[0-9a-f-]{36}$ ]] || die 'invalid workload ID'
-    journalctl -b -u "$unit" -o cat --no-pager |
-      jq -Rsc --arg workload "$1" '[split("\n")[] | fromjson? |
+    [[ $1 =~ ^[0-9a-f-]{36}$ && $2 =~ ^[0-9]{10}$ &&
+      ( -z ${3:-} || $3 =~ ^[0-9a-f-]{36}$ ) ]] || die 'invalid receipt selector'
+    journalctl -b -u "$unit" --since="@$2" -o cat --no-pager |
+      jq -Rsc --arg workload "$1" --arg execution "${3:-}" '[split("\n")[] | fromjson? |
         select(.target == "canaveral::heartbeat_receipt") |
-        .fields.receipt | fromjson | select(.workloadId == $workload)]'
+        .fields.receipt | fromjson | select(.workloadId == $workload and
+          ($execution == "" or .executionId == $execution)) |
+        {received, decided, stage, sender: {nodeId: .sender.nodeId}, workloadId, executionId,
+         hostBootId, challenge, raftRoleSampledAfterDecision, raftTermSampledAfterDecision,
+         outcome, reason, cause, grantDeadlineHostBootNs}]'
     ;;
   proof4-supervisor)
-    [[ $1 =~ ^[0-9a-f-]{36}$ ]] || die 'invalid execution ID'
-    journalctl -b -u canaveral-supervisor.service -o cat --no-pager |
+    [[ $1 =~ ^[0-9a-f-]{36}$ && $2 =~ ^[0-9]{10}$ ]] || die 'invalid supervisor evidence selector'
+    journalctl -b -u canaveral-supervisor.service --since="@$2" -o cat --no-pager |
       jq -Rsc --arg execution "$1" '[split("\n")[] | fromjson? |
         select(.target == "canaveral::vm_placement_evidence") |
-        .fields | select(.execution == $execution)]'
+        .fields | select(.execution == $execution) | {execution, boot, deadline_ns, stopped_ns}]'
     ;;
   proof4-scope)
     [[ $name == cnv-lab-h[12] && $1 =~ ^[0-9a-f-]{36}$ ]] || die 'invalid execution scope'
