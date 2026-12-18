@@ -29,6 +29,11 @@ validation and `ci-required` never waits for it.
 A missing, renamed, skipped or failed job fails the gate. See
 [required CI](#required-ci-and-draft-feedback) for the rules of each stage.
 
+`PR message policy` checks the title and commit subjects, and `pr-description`
+checks the description. Both metadata checks run on opening, editing,
+reopening, pushing to or marking a pull request ready, including for drafts.
+They run separately from validation and are outside `ci-required`.
+
 ## Evidence by layer
 
 | Layer | What it proves | Where it runs |
@@ -629,11 +634,16 @@ State recorded on 15 December 2026.
 | --- | --- | --- |
 | Default workflow token read-only, and Actions cannot create or approve pull requests | Set. A workflow token cannot supply the required review or write a check named `ci-required` | Repository administrator |
 | `ci-required` is the required check, pinned to GitHub Actions as its source | Set | Repository administrator |
+| `pr-description` as a required check | Unset as of 18 December 2026. Advisory until an administrator adds it to the ruleset next to `ci-required`. The job already reports success on merge groups, so requiring it can satisfy the queue check. | Repository administrator |
 | `main` requires a pull request and squash merges through the merge queue (all-green grouping), and forbids force pushes and deletion | Set | Repository administrator |
 | Immutable releases | On | Repository administrator |
 | Code-owner review | Advisory. [`.github/CODEOWNERS`](../.github/CODEOWNERS) names owners, but no ruleset requires their review. The rule is switched on once agents open pull requests from their own GitHub App identity, so the owner's approval counts, and CODEOWNERS is narrowed to the CI trust boundary | Repository administrator, after that change |
 | Allowed-actions list | Set at organisation level | Organisation administrator |
 | Secret scanning and push protection | Blocked by an enterprise policy | Enterprise owner |
+
+Keep `PR message policy` advisory while it lacks a `merge_group` trigger.
+The organisation ruleset's commit message pattern enforces the squash
+title at merge.
 
 CODEOWNERS covers the workflows and local actions, `tools/ci/**`, the other
 gate tooling (`tools/ci/check-no-python.mjs`, `tools/ci/check-boundaries.mjs`,

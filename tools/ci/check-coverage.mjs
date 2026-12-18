@@ -45,9 +45,15 @@ export const validationTests = [
   'tools/ci/check-no-python.test.mjs tools/ci/check-boundaries.test.mjs',
   'tools/ci/ci-plan.test.mjs tools/ci/ci-gate.test.mjs tools/ci/ci-integration.test.mjs',
   'tools/ci/check-coverage.test.mjs tools/ci/workflow-startup.test.mjs tools/ci/renovate.test.mjs tools/ci/check-links.test.mjs',
-  'tools/ci/check-evidence.test.mjs tools/ci/dependency-graph.test.mjs',
+  'tools/ci/check-evidence.test.mjs tools/ci/dependency-graph.test.mjs tools/ci/pr-description.test.mjs',
 ].join(' ');
 const nodeRuns = [
+  {
+    job: 'validate',
+    command: validationTests,
+    files: ['tools/ci/pr-description.test.mjs'],
+    target: 'pr-description',
+  },
   {
     job: 'validate',
     command: validationTests,

@@ -72,16 +72,20 @@ subcommands, and that the daemon serves no static assets.
 - **Push when the focused checks pass, not after every commit.** Work in a
   draft pull request. Each push runs fast checks and reports `ci-draft`.
   Marking it ready or pushing again while ready adds smoke tests of affected
-  builds. The merge queue requires full validation on its candidate. Editing the
-  title, body or labels other than `ci:full` reruns nothing; a carried run
-  reports the last validation result. Read a failed job's log before pushing a fix
+  builds. The merge queue requires full validation on its candidate. Editing
+  the title or body of a ready pull request reruns the two metadata checks
+  without rebuilding or retesting. Adding a label other than `ci:full` also
+  carries forward the last validation result for a ready pull request. Drafts
+  rerun fast validation on edits. Read a failed job's log before pushing a fix
   or rerunning it; a flaky test is a bug to report, not a retry. Do not use
   `[skip ci]`: `ci-required` would never report and the pull request could
   not merge.
 - A push to `main` verifies the full queue result for the landed SHA.
   See [main after the queue](../docs/testing.md#main-after-the-queue)
   for fallback rules and how to force a full run.
-- **Description.** Follow the template: what changed, wire changes (routes,
-  fields, headers, error codes) and package export changes or "None",
-  the checks you ran, and what is not verified.
+- **Description.** The `pr-description` check enforces the template sections
+  when a pull request is opened, edited, reopened, updated or marked ready.
+  Drafts get the same check. Before creating or editing a pull request, run
+  `node tools/ci/pr-description.mjs body.md`, then use
+  `gh pr create --body-file body.md` or `gh pr edit --body-file body.md`.
 - Update the contract document with the code it describes.
