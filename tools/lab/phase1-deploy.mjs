@@ -56,7 +56,7 @@ async function until(description, check) {
   throw new Error(description);
 }
 
-async function deploy(pin, manifestPath, guests) {
+async function deploy(pin, manifestPath, previousPin, guests) {
   const started = performance.now();
   const { commit, target, versions, binaries, openapi_sha256 } = buildRecord(pin, manifestPath);
   const slots = guests.map(([guest, role], i) => ({
@@ -68,7 +68,7 @@ async function deploy(pin, manifestPath, guests) {
   const rpc = async (slot, operation, input, ...args) => {
     try {
       return await transfer(slot.guest, 'phase1-deploy-guest',
-        [pin, slot.guest, slot.endpoint, operation, ...args],
+        [pin, slot.guest, slot.endpoint, operation, ...(previousPin ? [`--from=${previousPin}`] : []), ...args],
         input === undefined ? [] : [Buffer.from(JSON.stringify(input))], 45_000, 65536);
     } catch (error) {
       throw new Error(`${slot.guest}: ${operation}: ${error.message}`, { cause: error });
@@ -83,6 +83,19 @@ async function deploy(pin, manifestPath, guests) {
       throw new Error(`${slot.guest}: invalid deployment identity or build receipt`);
     }
     return receipt;
+  };
+  const install = async slot => {
+    const previous = slot.local.identity;
+    await rpc(slot, 'install');
+    slot.local = await inspect(slot);
+    if (!slot.local.active || slot.local.replacing_build) {
+      throw new Error(slot === seed ? 'The seed service is inactive after repair.' :
+        `${slot.guest}: service or build verification failed after install.`);
+    }
+    if (previous && (slot.local.identity?.installation_id !== previous.installation_id ||
+                     slot.local.identity?.node_id !== previous.node_id)) {
+      throw new Error(`${slot.guest}: installation identity changed during repair.`);
+    }
   };
   for (const slot of slots) slot.local = await inspect(slot);
   if (new Set(slots.map(slot => slot.local.address)).size !== slots.length) {
@@ -133,16 +146,9 @@ async function deploy(pin, manifestPath, guests) {
     await finishMembership({ kind, operationId: id, expectedRevision });
   }
 
-  if (!seed.local.active) {
+  if (!seed.local.active || seed.local.replacing_build) {
     // Guest inspection has already checked the owner stamp and replicated store.
-    const previous = seed.local.identity;
-    await rpc(seed, 'install');
-    seed.local = await inspect(seed);
-    if (!seed.local.active) throw new Error('The seed service is inactive after repair.');
-    if (previous && (seed.local.identity?.installation_id !== previous.installation_id ||
-                     seed.local.identity?.node_id !== previous.node_id)) {
-      throw new Error('The seed installation identity changed during repair.');
-    }
+    await install(seed);
   }
   const installation = seed.local.identity?.installation_id;
   if (!installation) throw new Error('The seed has no replicated installation identity.');
@@ -186,7 +192,7 @@ async function deploy(pin, manifestPath, guests) {
           await membership('add_learner', await rpc(member, 'request-control'));
         }
       }
-      if (!member.local.active) await rpc(member, 'install');
+      if (!member.local.active || member.local.replacing_build) await install(member);
       if (member.expected_role === 'control' && !resumedEndpoints.has(id)) {
         const op = endpointOperation(id);
         const expectedRevision = revision((await controlSet()).current);
@@ -204,6 +210,10 @@ async function deploy(pin, manifestPath, guests) {
         progress.some(peer => peer.nodeId === local.identity.node_id && peer.promotionBlocker === null));
     });
     await membership('transition_voters', { Transition: { voters, departing: {} } });
+  } else {
+    for (const member of members.filter(slot => slot.local.replacing_build)) {
+      await install(member);
+    }
   }
 
   const roster = await until('Could not verify the four-voter roster and six active members.', async () => {
@@ -267,8 +277,9 @@ async function deploy(pin, manifestPath, guests) {
 }
 
 const [pin, manifest, ...checkedGuests] = process.argv.slice(2);
+const previous = hex.test(checkedGuests[0]) ? checkedGuests.shift() : undefined;
 try {
-  await deploy(pin, manifest, checkedGuests.map(guest => guest.split(':')));
+  await deploy(pin, manifest, previous, checkedGuests.map(guest => guest.split(':')));
 } catch (error) {
   console.error('lab: deploy:', error.message);
   process.exitCode = 1;

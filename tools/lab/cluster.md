@@ -137,7 +137,19 @@ leader and term must agree. The roster records the author and term of
 its committed membership revision. Use the same command after restarting
 the leader unit to capture the current election and verify the same
 installation and roster. Deploy retries a matching inactive installation
-through the installer. A service that stays inactive, mismatched build or
+through the installer. To resume an interrupted deployment with a corrected
+runtime before mesh provisioning, stage it on all six guests and pass the
+previous manifest digest as the third argument:
+
+```bash
+tools/lab/lab deploy "$PIN" "$BUILD_DIR/phase1.json" "$PREVIOUS_PIN"
+```
+
+Deploy verifies the exact previous owner and staged manifest on each guest
+that still uses the previous build. The installer upgrades in place and the
+lab advances each owner stamp after installation succeeds. A retry accepts
+guests already using the new pin. Use the ordinary two-argument command once
+the transition finishes. A service that stays inactive, mismatched build or
 installation, unavailable quorum, or incomplete mesh prevents a
 successful receipt. Invalid arguments exit with status 2. A failed
 deployment or verification exits with status 1.

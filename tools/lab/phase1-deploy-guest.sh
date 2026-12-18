@@ -83,6 +83,13 @@ if ! $privileged; then
     --privileged "$pin" "$name" "$endpoint" "$operation" "$@"
 fi
 
+previous_pin=
+if [[ ${1:-} == --from=* ]]; then
+  previous_pin=${1#--from=}
+  [[ $previous_pin =~ ^[0-9a-f]{64}$ && $previous_pin != "$pin" ]] || die 'invalid previous build pin'
+  shift
+fi
+
 jq_object() { jq -cn "$@"; }
 address=$(ip -j -4 addr show scope global | jq -er '
   [.[].addr_info[].local | select(startswith("192.168.104."))]
@@ -94,12 +101,30 @@ mode=host-join
 if [[ $name == cnv-lab-c1 ]]; then mode=bootstrap
 elif [[ $name == cnv-lab-c* ]]; then mode=control-join
 fi
-stamp=$(jq_object --arg pin "$pin" --arg name "$name" --arg address "$address" \
-  '{build_sha256:$pin, guest:$name, address:$address}')
+owner_stamp() {
+  jq_object --arg pin "$1" --arg name "$name" --arg address "$address" \
+    '{build_sha256:$pin, guest:$name, address:$address}'
+}
+stamp=$(owner_stamp "$pin")
 exists() { [[ -e $1 || -L $1 ]]; }
+replacing_build=false
 if exists "$base"; then
   [[ ! -L $base && $(stat -c '%u:%a' "$base") == 0:755 && ! -L $base/owner &&
-    $(cat "$base/owner") == "$stamp" ]] || die 'deployment owner, address or build pin differs'
+    -f $base/owner ]] || die 'deployment owner, address or build pin differs'
+  recorded=$(cat "$base/owner")
+  if [[ $recorded != "$stamp" ]]; then
+    [[ -n $previous_pin && $recorded == "$(owner_stamp "$previous_pin")" ]] ||
+      die 'deployment owner, address or build pin differs'
+    ! exists "$base/mesh.json" || die 'a build change can only resume a deployment before mesh provisioning'
+    previous_manifest="$PWD/runtimes/$previous_pin/phase1.json"
+    [[ -f $previous_manifest && ! -L $previous_manifest &&
+      $(stat -c %s -- "$previous_manifest") -le 65536 ]] || die 'missing staged previous build manifest'
+    read -r previous_digest _ < <(sha256sum -- "$previous_manifest")
+    [[ $previous_digest == "$previous_pin" ]] || die 'previous build manifest digest differs'
+    previous_binary=$(jq -er '.binaries[] | select(.name == "canaverald").sha256' "$previous_manifest")
+    [[ $previous_binary =~ ^[0-9a-f]{64}$ ]] || die 'invalid previous daemon digest'
+    replacing_build=true
+  fi
 else
   for path in "$state" "$daemon" /etc/canaveral-core /var/lib/.canaveral-core-install.json "/etc/systemd/system/$unit"; do
     ! exists "$path" || die 'guest already has an unmanaged installation or belongs to a different cluster'
@@ -108,7 +133,8 @@ fi
 
 if exists "$daemon"; then
   read -r actual _ < <(sha256sum -- "$daemon")
-  [[ $actual == "$(jq -er '.binaries[] | select(.name == "canaverald").sha256' "$manifest")" ]] ||
+  [[ $actual == "$(jq -er '.binaries[] | select(.name == "canaverald").sha256' "$manifest")" ||
+    ( $replacing_build == true && $actual == "$previous_binary" ) ]] ||
     die 'installed daemon differs from the requested build'
 fi
 
@@ -147,10 +173,20 @@ claim() {
     printf '%s\n' "$stamp" > "$base/owner"
   fi
 }
-install_daemon() {
+install_daemon() (
   claim
   "$runtime/canaverald" install --mode "$mode" --network-config "$network" "$@" >&2
-}
+  if $replacing_build; then
+    scratch=$(mktemp -d "$base/.build.XXXXXXXX")
+    trap 'rm -rf -- "$scratch"' EXIT
+    if [[ $name == cnv-lab-c1 ]] && exists "$base/canaveral"; then
+      install -m 0755 "$runtime/canaveral" "$scratch/canaveral"
+      mv -T -- "$scratch/canaveral" "$base/canaveral"
+    fi
+    printf '%s\n' "$stamp" > "$scratch/owner"
+    mv -T -- "$scratch/owner" "$base/owner"
+  fi
+)
 local_status() {
   as_daemon "$daemon" --output json status --local --system
 }
@@ -223,9 +259,11 @@ case "$operation" in
   inspect)
     service=$(installed)
     jq_object --arg pin "$pin" --arg address "$address" --arg boot "$(cat /proc/sys/kernel/random/boot_id)" \
-      --arg active "$service" --argjson replica "$replica" --argjson member "$member" '
+      --arg active "$service" --argjson replica "$replica" --argjson member "$member" \
+      --argjson replacing "$replacing_build" '
       {build_sha256:$pin,address:$address,boot_id:$boot,active:($active == "active"),
-       identity:($replica // $member),replicated:($replica != null),pending:($member.phase == "pending")}'
+       identity:($replica // $member),replicated:($replica != null),pending:($member.phase == "pending"),
+       replacing_build:$replacing}'
     ;;
   status)
     service=$(installed)

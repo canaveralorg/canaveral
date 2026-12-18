@@ -1393,7 +1393,9 @@ function stageScripts() {
 async function deployGuestModel() {
   const { readFileSync, writeFileSync, appendFileSync } = await import('node:fs');
   const assert = (await import('node:assert/strict')).default;
-  const [pin, guest, , operation, arg] = process.argv.slice(2);
+  const [pin, guest, , operation, ...args] = process.argv.slice(2);
+  const previousPin = args[0]?.startsWith('--from=') ? args.shift().slice(7) : undefined;
+  const [arg] = args;
   const path = process.env.LAB_TEST_DEPLOY_MODEL + '.json';
   const model = JSON.parse(readFileSync(path));
   const index = model.guests.indexOf(guest);
@@ -1412,11 +1414,13 @@ async function deployGuestModel() {
 
   switch (operation) {
     case 'inspect':
+      assert.ok(!node?.previousPin || node.previousPin === previousPin);
       return report({
         build_sha256: pin, address: '192.168.104.' + (index + 11), boot_id: id(index),
         identity: node && { node_id: node.id, installation_id: node.foreign ? id(8) : id(7) },
         active: node?.active ?? false, replicated: index < 4 && !!node?.replicated,
         pending: node?.pending ?? false,
+        replacing_build: !!node?.previousPin,
       });
     case 'stage': break;
     case 'install':
@@ -1425,6 +1429,7 @@ async function deployGuestModel() {
       model.nodes[id(index)] = {
         ...node, id: id(index), active: !model.inactiveSeed || index !== 0, control: index < 4, replicated: index < 4,
       };
+      delete model.nodes[id(index)].previousPin;
       save();
       break;
     case 'operator': assert.ok(node.active); break;
@@ -1614,7 +1619,7 @@ esac
   lab.executable('install', '#!/bin/sh\n' +
     'if [ "$4" = -o ]; then [ "$7" = 1001 ] || exit 2; exec /usr/bin/install "$1" "$2" "$3" "$8"; fi\n' +
     'exec /usr/bin/install "$@"\n');
-  lab.executable('stat', '#!/bin/bash\nif [[ $2 == %u:%a ]]; then echo 0:755; else exit 2; fi\n');
+  lab.executable('stat', '#!/bin/bash\ncase $2 in %u:%a) echo 0:755;; %s) wc -c < "$4";; *) exit 2;; esac\n');
   lab.executable('mv', '#!/bin/sh\n[ "$1" = -T ] && shift\nexec /bin/mv "$@"\n');
   lab.executable('ip', '#!/bin/sh\necho \'[{"addr_info":[{"local":"192.168.104.11"}]}]\'\n');
   lab.executable('systemctl', '#!/bin/sh\n[ "$*" = "show -p ActiveState --value canaveral-core.service" ] && echo inactive\n');
@@ -1629,9 +1634,9 @@ esac
     cwd: guest, input, encoding: 'utf8',
     env: { ...process.env, PATH: join(lab.root, 'bin') + ':' + process.env.PATH, LAB_GUEST: guest, ...env },
   });
-  const claim = () => {
+  const claim = (build = pin) => {
     mkdirSync(base, { recursive: true, mode: 0o755 });
-    writeFileSync(join(base, 'owner'), JSON.stringify({ build_sha256: pin, guest: 'cnv-lab-c1', address: '192.168.104.11' }));
+    writeFileSync(join(base, 'owner'), JSON.stringify({ build_sha256: build, guest: 'cnv-lab-c1', address: '192.168.104.11' }));
   };
   return { run, claim, state, operator, path, daemon };
 }
@@ -1650,6 +1655,39 @@ test('phase1 guest script refuses unmanaged state and an existing owner with a d
     installation_id: 'installation', node_id: 'node', epoch: 1, replicated: true,
   });
   assert.match(run('inspect', [], undefined, {}, 'b'.repeat(64)).stderr, /owner, address or build pin differs/);
+});
+
+test('phase1 guest replaces an explicitly pinned earlier runtime only after installation succeeds', t => {
+  const { run, claim, state, path, daemon } = privilegedDeployFixture(t);
+  const pin = 'a'.repeat(64);
+  const candidate = '#!/bin/bash\n[[ ${LAB_FAIL_INSTALL:-0} == 0 ]] || exit 1\n[[ $1 == install ]] || exit 2\n' +
+    'cp "$0" "$LAB_GUEST/usr/lib/canaveral-core/canaverald"\n';
+  const record = binary => JSON.stringify({ binaries: [{ name: 'canaverald', sha256: stageHash(binary) }] });
+  const previous = stageHash(record(daemon));
+  const identity = '{"installationId":"installation","nodeId":"node","epoch":1,"replicated":true}';
+  const owner = path('opt/canaveral-lab-managed/owner');
+  const installed = path('usr/lib/canaveral-core/canaverald');
+  mkdirSync(path('runtimes', previous), { recursive: true });
+  writeFileSync(path('runtimes', previous, 'phase1.json'), record(daemon));
+  writeFileSync(path('runtimes', pin, 'phase1.json'), record(candidate));
+  writeFileSync(path('runtimes', pin, 'canaverald'), candidate, { mode: 0o700 });
+  claim(previous);
+  mkdirSync(state, { recursive: true });
+  writeFileSync(join(state, 'identity.json'), identity);
+  writeFileSync(installed, daemon, { mode: 0o755 });
+
+  const from = [`--from=${previous}`];
+  assert.equal(JSON.parse(run('inspect', from).stdout).replacing_build, true);
+  assert.match(run('inspect', ['--from=' + 'b'.repeat(64)]).stderr, /owner, address or build pin differs/);
+  assert.notEqual(run('install', from, undefined, { LAB_FAIL_INSTALL: '1' }).status, 0);
+  assert.equal(JSON.parse(read(owner)).build_sha256, previous);
+
+  const upgraded = run('install', from);
+  assert.equal(upgraded.status, 0, upgraded.stderr);
+  assert.equal(read(installed), candidate);
+  assert.equal(JSON.parse(read(owner)).build_sha256, pin);
+  assert.equal(read(join(state, 'identity.json')), identity);
+  assert.equal(JSON.parse(run('inspect').stdout).replacing_build, false);
 });
 
 test('phase1 guest script recovers operator sign-in and keeps credential warnings out of receipts', t => {
@@ -1727,6 +1765,24 @@ test('phase1 deploy resumes prepared learner and endpoint changes without prepar
     assert.doesNotMatch(operations, /^endpoints cnv-lab-c2$/m);
     if (kind === 'update_endpoints') assert.doesNotMatch(operations, /^endpoints cnv-lab-c3$/m);
   }
+});
+
+test('phase1 deploy resumes with a new pinned runtime without replacing enrolled identities', t => {
+  const { lab, args, env, model, save, mock } = deployFixture(t);
+  const previousPin = 'b'.repeat(64);
+  const learner = '10000000-0000-0000-0000-000000000002';
+  model.nodes[model.leader] = { id: model.leader, active: true, control: true, replicated: true, previousPin };
+  model.nodes[learner] = { id: learner, active: false, control: true, replicated: true, previousPin };
+  model.learners.push(learner);
+  save(model);
+  const result = lab.run([...args, previousPin], env);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout).guests.slice(0, 2).map(guest => guest.node_id),
+    [model.leader, learner]);
+  const operations = read(mock + '.json.ops');
+  assert.match(operations, /install cnv-lab-c1\n/);
+  assert.match(operations, /install cnv-lab-c2\n/);
+  assert.doesNotMatch(operations, /^(stage|join) cnv-lab-c[12]$/m);
 });
 
 test('phase1 deploy refuses interrupted enrolment and an inactive seed that cannot be repaired', t => {
