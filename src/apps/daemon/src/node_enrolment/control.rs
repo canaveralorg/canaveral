@@ -5056,7 +5056,7 @@ mod tests {
             directory,
             "Fixture",
             "Control",
-            false,
+            true,
             loss,
             |_| Ok(()),
         )
