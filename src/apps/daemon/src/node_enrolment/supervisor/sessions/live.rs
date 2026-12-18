@@ -741,12 +741,19 @@ impl RunLoop {
                 }
                 Action::Continue(evidence) if state == State::Running => {
                     let config = self.trust.configuration();
-                    let proof = canaveral_supervisor::promise::VerifiedRoster::verify(
-                        config.roster,
-                        config.duration,
-                        &evidence.attestations,
-                    )
-                    .and_then(|roster| roster.continuation(evidence.heartbeat, &evidence.replies));
+                    let proof =
+                        matches!(config.roster.voter_sets.as_slice(), [pair] if pair.len() == 2)
+                            .then(|| {
+                                canaveral_supervisor::promise::VerifiedRoster::verify(
+                                    config.roster,
+                                    config.duration,
+                                    &evidence.attestations,
+                                )
+                            })
+                            .flatten()
+                            .and_then(|roster| {
+                                roster.continuation(evidence.heartbeat, &evidence.replies)
+                            });
                     if proof.is_some_and(|proof| {
                         matches!(
                             binding.renewal_client().continue_with(&proof).outcome,

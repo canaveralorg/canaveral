@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "promise/driver.rs"]
+mod driver;
+#[cfg(feature = "native-host-fixture")]
 #[path = "promise/installed.rs"]
 mod installed;
 use canaveral_domain::{ExecutionLossBounds, LossTimingProfile, LossTimingProvenance};

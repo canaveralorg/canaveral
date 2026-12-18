@@ -13,10 +13,10 @@ use std::{
 };
 
 #[tokio::test]
+#[ignore = "requires the hosted Linux KVM fixture"]
 async fn installed_supervisors_keep_both_kvm_guests_running_in_a_two_voter_split() {
-    let Some(root) = std::env::var_os("CANAVERAL_CI_VM_PROMISES").map(PathBuf::from) else {
-        return;
-    };
+    let root =
+        PathBuf::from(std::env::var_os("CANAVERAL_CI_VM_PROMISES").expect("KVM fixture root"));
     use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
     let targets = tracing_subscriber::filter::Targets::new()
         .with_target(
@@ -350,6 +350,12 @@ async fn installed_supervisors_keep_both_kvm_guests_running_in_a_two_voter_split
     })
     .await
     .expect("both guests must pass their ordinary lease horizon");
+    for (index, voter) in voters.iter().enumerate() {
+        assert!(
+            has_reservation(voter, exact[index], cut),
+            "voter {index} did not retain a post-cut reservation for its host"
+        );
+    }
     for store in &stores {
         for session in exact {
             assert!(store
@@ -379,16 +385,22 @@ async fn installed_supervisors_keep_both_kvm_guests_running_in_a_two_voter_split
     let affected = exact[pinned_side].execution.node;
     let before_pin = live_deadline(&clients[pinned_side], exact[pinned_side]).await;
     let submit = stage_loss_pin(writer.clone(), &simulation, pinned_side, affected).await;
+    let pinned_at = clock.sample_non_decreasing().unwrap().1;
+    for (i, client) in clients.iter().enumerate() {
+        assert!(live_deadline(client, exact[i]).await.due > pinned_at);
+        assert!(scope_populated(exact[i]));
+    }
     split(&network, &voters, true);
-    for (i, (watch, issued, _)) in daemons.iter().enumerate() {
+    // Both hosts now ask the same voter. Its clock and contact history are
+    // identical for both targets, so only the pinned target should expire.
+    for (watch, issued, _) in &daemons {
         watch.send_replace(MemberState::vm_pair_fixture(
             issued.clone(),
             &checkpoint,
-            vec![endpoints[i]],
+            vec![endpoints[pinned_side]],
         ));
     }
     let survivor = 1 - pinned_side;
-    let pinned_at = clock.sample_non_decreasing().unwrap().1;
     println!("Cut both voters with host {pinned_side} pinned at {pinned_at:?}");
     tokio::time::timeout(Duration::from_secs(110), async {
         loop {
@@ -407,7 +419,9 @@ async fn installed_supervisors_keep_both_kvm_guests_running_in_a_two_voter_split
                 {
                     assert_eq!(session.stop_evidence, Some(StopEvidence::ExitConfirmed));
                     assert!(!scope_populated(exact[pinned_side]));
-                    println!("Host {pinned_side} stopped at {:?}; host {survivor} remains armed until {:?}", clock.sample_non_decreasing().unwrap().1, deadline.due);
+                    let stopped = clock.sample_non_decreasing().unwrap().1;
+                    assert!(stopped >= before_pin.due);
+                    println!("Host {pinned_side} stopped at {stopped:?}; host {survivor} remains armed until {:?}", deadline.due);
                     assert!(deadline.sent > pinned_at);
                     break;
                 }
@@ -426,6 +440,16 @@ async fn installed_supervisors_keep_both_kvm_guests_running_in_a_two_voter_split
     })
     .await
     .expect("only the pinned host must stop");
+    assert!(has_reservation(
+        &voters[pinned_side],
+        exact[survivor],
+        pinned_at
+    ));
+    assert!(!has_reservation(
+        &voters[pinned_side],
+        exact[pinned_side],
+        pinned_at
+    ));
     assert!(writer
         .recorded_protected_host_loss(affected)
         .await
@@ -460,6 +484,32 @@ async fn installed_supervisors_keep_both_kvm_guests_running_in_a_two_voter_split
     println!(
         "Both original KVM guests continued past the ordinary lease horizon, and only the pinned host stopped."
     );
+}
+
+fn has_reservation(voter: &TestVoter, exact: Exact, after: Instant) -> bool {
+    let result = std::process::Command::new("sqlite3")
+        .arg("-readonly")
+        .args(["-cmd", ".timeout 3000"])
+        .arg(voter.path())
+        .arg("SELECT CAST(data AS TEXT) FROM raft_state WHERE key = 'promise_reservations'")
+        .output()
+        .expect("read the voter reservation journal");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let journal: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let execution = serde_json::to_value(exact.execution).unwrap();
+    journal["reservations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|hold| {
+            let request = &hold["request"];
+            request["execution"] == execution
+                && request["sent"]["elapsed_nanos"].as_u64().unwrap() > after.0
+        })
 }
 
 async fn stage_loss_pin(

@@ -190,12 +190,15 @@ and signs that minimum. The supervisor requires a live replicated mesh read-back
 at or above it before Start. The watchdog remains armed if the daemon loses the
 socket.
 
-While connected, the host daemon gathers signed activation attestations for
-its current roster. A running session can request durable promises when
-ordinary renewal is unavailable, including when a minority voter cannot
-serve a fresh placement read. A definitive placement refusal still stops
-the session. The daemon keeps attestations in memory. A daemon restarted
-while isolated has to obtain them again before it can continue a session.
+While connected to a stable pair of voters, the host daemon gathers signed
+activation attestations. A running session can request durable promises after
+a transport failure, an unavailable control reply or a renewal reply of
+`NotLeader`. This includes a minority voter that cannot serve a fresh
+placement read. A definitive placement refusal stops the session. A renewal
+refused for admission or membership reasons must wait for an ordinary grant
+or expire at its current deadline. The daemon keeps attestations in memory
+and backs off failed refreshes. A daemon restarted while isolated has to
+obtain them again before it can continue a session.
 Promises cannot start a VM, change its roster or revocation watermark, or
 revive an expired lease.
 

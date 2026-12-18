@@ -5,19 +5,21 @@ use crate::node_enrolment::supervisor::sessions::{
 };
 use canaveral_supervisor::{
     promise::{Signed, VerifiedRoster},
-    renewal::{LeaseDuration, Roster},
+    renewal::{LeaseDuration, RefusalReason, Roster},
     Instant as BootInstant, Request as Challenge,
 };
 use futures_util::{stream::FuturesUnordered, StreamExt};
 use std::collections::BTreeMap;
 
 const SCAN: Duration = Duration::from_secs(2);
+const ATTESTATION_RETRY: Duration = Duration::from_secs(30);
 const CONCURRENT_SESSIONS: usize = 8;
 
 #[derive(Default)]
 struct SessionWorker {
     heartbeat: HeartbeatWorker,
     reported_running: bool,
+    continuation_blocked: bool,
 }
 
 struct Host<'a> {
@@ -58,6 +60,7 @@ pub(in crate::node_enrolment) async fn drive_with<F>(
     let mut renewal_workers = BTreeMap::new();
     let mut active = std::collections::BTreeSet::new();
     let mut attestations = Vec::new();
+    let mut refresh_after = tokio::time::Instant::now();
     loop {
         scans.tick().await;
         if supervisor.is_none() {
@@ -70,13 +73,13 @@ pub(in crate::node_enrolment) async fn drive_with<F>(
         let roster = latest
             .checkpoint
             .as_ref()
-            .and_then(renewal_roster_from_verified_checkpoint);
-        let promises = if let Some(roster) = &roster {
-            refresh_attestations(&latest, key, roster, &mut attestations).await;
-            VerifiedRoster::verify(roster, LeaseDuration(LEASE_DURATION_NS), &attestations)
-        } else {
-            None
-        };
+            .and_then(renewal_roster_from_verified_checkpoint)
+            .filter(|roster| matches!(roster.voter_sets.as_slice(), [pair] if pair.len() == 2));
+        let duration = LeaseDuration(LEASE_DURATION_NS);
+        let promises = roster
+            .as_ref()
+            .and_then(|roster| VerifiedRoster::verify(roster, duration, &attestations));
+        let needs_attestations = roster.is_some() && promises.is_none();
         let host = Host {
             state: &latest,
             key,
@@ -108,6 +111,17 @@ pub(in crate::node_enrolment) async fn drive_with<F>(
         match host.offer_page(cursor).await {
             Ok(next) => cursor = next,
             Err(error) => tracing::debug!(?error, "VM offer scan deferred"),
+        }
+        if let Some(roster) = roster.as_ref().filter(|_| needs_attestations) {
+            if tokio::time::Instant::now() >= refresh_after {
+                attestations = refresh_attestations(&latest, key, roster, duration).await;
+                refresh_after = tokio::time::Instant::now() + ATTESTATION_RETRY;
+            }
+        } else {
+            refresh_after = tokio::time::Instant::now();
+            if roster.is_none() {
+                attestations.clear();
+            }
         }
     }
 }
@@ -201,7 +215,7 @@ impl Host<'_> {
                         let _ = self.supervisor.call(SessionOperation::Stop { exact }).await;
                     }
                     Ok(placement::Reply::VmSpec { .. }) if updated.state == State::Running => {
-                        self.renew(exact, &mut worker.heartbeat, true).await;
+                        self.renew(exact, worker, true).await;
                         if !worker.reported_running {
                             worker.reported_running = matches!(
                                 self.control(placement::Request::ReportVmRunning {
@@ -214,8 +228,10 @@ impl Host<'_> {
                             );
                         }
                     }
-                    _ if updated.state == State::Running => {
-                        self.renew(exact, &mut worker.heartbeat, false).await;
+                    Err(Failure::Network | Failure::Api(ErrorCode::Unavailable))
+                        if updated.state == State::Running =>
+                    {
+                        self.renew(exact, worker, false).await;
                     }
                     _ => {}
                 }
@@ -294,10 +310,11 @@ impl Host<'_> {
         }
     }
 
-    async fn renew(&self, exact: Exact, worker: &mut HeartbeatWorker, ordinary: bool) {
-        if !ordinary && self.promises.is_none() {
+    async fn renew(&self, exact: Exact, worker: &mut SessionWorker, ordinary: bool) {
+        if !ordinary && (self.promises.is_none() || worker.continuation_blocked) {
             return;
         }
+        let heartbeat = &mut worker.heartbeat;
         if let Some(handoff) = &self.state.renewal_handoff {
             let _ = self
                 .supervisor
@@ -307,7 +324,7 @@ impl Host<'_> {
                 })
                 .await;
         }
-        let retry = worker.pending.challenge;
+        let retry = heartbeat.pending.challenge;
         let request = match self
             .supervisor
             .call(SessionOperation::Record { exact, retry })
@@ -315,36 +332,53 @@ impl Host<'_> {
         {
             Ok(SessionReply::Heartbeat(heartbeat)) => *heartbeat,
             _ => {
-                worker.pending = PendingHeartbeat::default();
+                heartbeat.pending = PendingHeartbeat::default();
                 return;
             }
         };
         if renewal::execution(request) != exact.execution {
             return;
         }
-        worker.pending.challenge = Some(request.request.challenge);
+        heartbeat.pending.challenge = Some(request.request.challenge);
         if ordinary {
-            if let Some(reply) =
-                submit_heartbeat_wire(self.state, self.key, request, self.clock, worker).await
+            match submit_heartbeat_wire(self.state, self.key, request, self.clock, heartbeat).await
             {
-                let granted = matches!(reply.verified.message(), Message::Grant(_));
-                if matches!(
-                    self.supervisor
+                Ok(reply) => {
+                    let message = reply.verified.message();
+                    let delivered = self
+                        .supervisor
                         .call(SessionOperation::Deliver {
                             exact,
-                            signed: reply.signed
+                            signed: reply.signed,
                         })
-                        .await,
-                    Ok(SessionReply::Delivered)
-                ) && (granted || self.promises.is_none())
-                {
-                    worker.pending = PendingHeartbeat::default();
+                        .await;
+                    match message {
+                        Message::Grant(_) => {
+                            if matches!(delivered, Ok(SessionReply::Delivered)) {
+                                worker.continuation_blocked = false;
+                                heartbeat.pending = PendingHeartbeat::default();
+                            }
+                            return;
+                        }
+                        Message::Refusal(reply) if reply.reason == RefusalReason::NotLeader => {}
+                        _ => {
+                            worker.continuation_blocked = true;
+                            return;
+                        }
+                    }
+                }
+                Err(failure) if failure.allows_continuation() => {}
+                Err(ContactFailure::Refused(
+                    renewal::Refused::NotAdmitted | renewal::Refused::RenewalMembershipChanged,
+                )) => {
+                    worker.continuation_blocked = true;
                     return;
                 }
+                Err(_) => return,
             }
         }
-        if self.continue_session(exact, request).await {
-            worker.pending = PendingHeartbeat::default();
+        if !worker.continuation_blocked && self.continue_session(exact, request).await {
+            heartbeat.pending = PendingHeartbeat::default();
         }
     }
 
@@ -353,6 +387,10 @@ impl Host<'_> {
             return false;
         };
         let Some(requests) = roster.requests(heartbeat) else {
+            tracing::debug!(
+                permit = exact.key.work.permit.id,
+                "VM heartbeat does not match the promise roster"
+            );
             return false;
         };
         let mut pending = FuturesUnordered::new();
@@ -373,22 +411,34 @@ impl Host<'_> {
             if let Some(reply) = reply {
                 replies.push(reply);
                 if roster.continuation(heartbeat, &replies).is_some() {
-                    return matches!(
-                        self.supervisor
-                            .call(SessionOperation::Continue {
-                                exact,
-                                evidence: Box::new(ContinuationEvidence {
-                                    heartbeat,
-                                    attestations: self.attestations.to_vec(),
-                                    replies,
-                                }),
-                            })
-                            .await,
-                        Ok(SessionReply::Delivered)
-                    );
+                    let result = self
+                        .supervisor
+                        .call(SessionOperation::Continue {
+                            exact,
+                            evidence: Box::new(ContinuationEvidence {
+                                heartbeat,
+                                attestations: self.attestations.to_vec(),
+                                replies,
+                            }),
+                        })
+                        .await;
+                    let delivered = matches!(result, Ok(SessionReply::Delivered));
+                    if !delivered {
+                        tracing::debug!(
+                            permit = exact.key.work.permit.id,
+                            ?result,
+                            "VM supervisor did not accept continuation"
+                        );
+                    }
+                    return delivered;
                 }
             }
         }
+        tracing::debug!(
+            permit = exact.key.work.permit.id,
+            replies = replies.len(),
+            "VM promise threshold unavailable"
+        );
         false
     }
 
@@ -531,33 +581,26 @@ async fn refresh_attestations(
     state: &MemberState,
     key: &KeyPair,
     roster: &Roster,
-    attestations: &mut Vec<Signed>,
-) {
-    if !matches!(roster.voter_sets.as_slice(), [pair] if pair.len() == 2)
-        && roster.voter_sets.len() != 2
-    {
-        attestations.clear();
-        return;
-    }
-    let duration = LeaseDuration(LEASE_DURATION_NS);
-    if VerifiedRoster::verify(roster, duration, attestations).is_none() {
-        attestations.clear();
-        let mut pending: FuturesUnordered<_> = state
-            .endpoints
-            .iter()
-            .map(|&endpoint| {
-                promise_exchange(state, key, endpoint, super::super::promise::Request::Roster)
-            })
-            .collect();
-        while let Some(reply) = pending.next().await {
-            if let Some(reply) = reply {
-                attestations.push(reply);
-                if VerifiedRoster::verify(roster, duration, attestations).is_some() {
-                    break;
-                }
+    duration: LeaseDuration,
+) -> Vec<Signed> {
+    let mut attestations = Vec::new();
+    let mut pending: FuturesUnordered<_> = state
+        .endpoints
+        .iter()
+        .map(|&endpoint| {
+            promise_exchange(state, key, endpoint, super::super::promise::Request::Roster)
+        })
+        .collect();
+    while let Some(reply) = pending.next().await {
+        if let Some(reply) = reply {
+            attestations.push(reply);
+            if VerifiedRoster::verify(roster, duration, &attestations).is_some() {
+                return attestations;
             }
         }
     }
+    tracing::debug!(roster = ?roster.id, replies = attestations.len(), "VM promise roster refresh deferred");
+    Vec::new()
 }
 
 pub(in crate::node_enrolment) async fn promise_exchange(
@@ -570,6 +613,9 @@ pub(in crate::node_enrolment) async fn promise_exchange(
         return None;
     };
     let checkpoint = state.checkpoint.as_ref()?;
+    if !matches!(checkpoint.voter_sets.as_slice(), [pair] if pair.len() == 2) {
+        return None;
+    }
     tokio::time::timeout(DEADLINE, async {
         let mut stream = connect(&[endpoint], &state.authorities, Some((key, certificate)))
             .await

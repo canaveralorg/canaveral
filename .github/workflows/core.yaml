@@ -55,7 +55,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           fixture="$CANAVERAL_CI_UNIT_FIXTURE"
-          test_binary=$(cargo test --locked -p canaverald --bin canaverald --no-run --message-format json | jq -r 'select(.target.name == "canaverald" and .profile.test and .executable != null) | .executable')
+          test_binary=$(cargo test --locked -p canaverald --features native-host-fixture --bin canaverald --no-run --message-format json | jq -r 'select(.target.name == "canaverald" and .profile.test and .executable != null) | .executable')
           bash tools/ci/check-protected-vm-lifecycle.sh target/debug/canaverald "$fixture/canaveral-supervisor.service" "$test_binary"
           bash tools/ci/check-protected-vm-lifecycle.sh target/debug/canaverald "$fixture/canaveral-supervisor.service" "$test_binary" split
       - run: cargo test -p canaverald -p canaveral-domain-access -p canaveral-cli --locked

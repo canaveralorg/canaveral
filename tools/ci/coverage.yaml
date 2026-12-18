@@ -11860,7 +11860,9 @@ coverage:
           - canaverald-bin::node_enrolment::member::vm_sessions::tests::host_forwards_only_fresh_replicated_mesh_evidence_for_the_exact_start
           - canaverald-bin::node_enrolment::supervisor::sessions::client::tests::supervisor_client_treats_a_lost_reply_and_wrong_request_as_uncertain
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::installed::installed_supervisor_creates_and_deletes_one_kvm_guest
-          - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::installed::installed_supervisors_keep_both_kvm_guests_running_in_a_two_voter_split
+          # The installed split runs explicitly with --ignored on the Linux
+          # foundation runner. The default Rust inventory covers the driver.
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::driver::vm_driver_continues_only_when_ordinary_authority_is_unavailable
           - canaverald-bin::node_enrolment::control::vm_stop::tests::protected_terminal_observation_preserves_the_exact_scope_evidence
           - canaverald::api::compute::tests::create_selects_cluster_placement_only_for_eligible_vms_after_activation
           - canaverald-bin::node_enrolment::executor::tests::proven_absence_is_terminal_and_bound_to_the_exact_intent

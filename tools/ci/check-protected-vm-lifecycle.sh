@@ -4,6 +4,7 @@ set -euo pipefail
 [[ ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
 if ! sudo -n test -c /dev/kvm; then
   echo 'The hosted runner offers no /dev/kvm. The native VM lifecycle did not run.'
+  if [[ ${4:-} == split ]]; then exit 1; fi
   exit 0
 fi
 binary=$(realpath "$1")
@@ -72,9 +73,9 @@ case "$arch" in
   aarch64) qemu_package=qemu-system-arm; serial=ttyAMA0 ;;
   *) echo "Unsupported test architecture $arch" >&2; exit 1 ;;
 esac
-if ! command -v "qemu-system-$arch" >/dev/null || ! command -v qemu-img >/dev/null || ! command -v cpio >/dev/null; then
+if ! command -v "qemu-system-$arch" >/dev/null || ! command -v qemu-img >/dev/null || ! command -v cpio >/dev/null || ! command -v sqlite3 >/dev/null; then
   sudo apt-get update -qq
-  sudo apt-get install -y --no-install-recommends "$qemu_package" qemu-utils cpio
+  sudo apt-get install -y --no-install-recommends "$qemu_package" qemu-utils cpio sqlite3
 fi
 for user in canaveral-core canaveral-supervisor; do
   id "$user" >/dev/null 2>&1 || sudo useradd --system --user-group "$user"
@@ -115,7 +116,7 @@ if [[ $mode == split ]]; then
   sudo systemctl daemon-reload
   # shellcheck disable=SC2024
   sudo -n -u canaveral-core env CANAVERAL_CI_VM_PROMISES="$root" CANAVERAL_CI_VM_CONSOLE="$serial" \
-    timeout 430s "$root/vm-lifecycle-test" installed_supervisors_keep_both_kvm_guests_running_in_a_two_voter_split --nocapture > "$root/test.log" 2>&1 &
+    timeout 430s "$root/vm-lifecycle-test" installed_supervisors_keep_both_kvm_guests_running_in_a_two_voter_split --ignored --nocapture > "$root/test.log" 2>&1 &
   child=$!
   for _ in {1..650}; do
     if [[ -f $root/fixture/placement-0.json && -f $root/fixture/placement-1.json ]]; then break; fi
