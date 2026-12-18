@@ -443,7 +443,8 @@ machines are really down:
   seeding. It persists the
   conversion before replying. A converted pledge can never become a
   self-pledge again.
-- The recovery node then makes itself the only control node, starts a new
+- The recovery node boots the selected image under its own node ID, keeps
+  the replayed state and makes itself the only control node (D123). It starts a new
   **recovery epoch**, revokes the mesh keys of the listed nodes and carries
   out the failover. The survivors that acknowledged join it as new members.
 - The epoch is a number kept with the cluster's identity in the cluster state
@@ -457,6 +458,19 @@ machines are really down:
   because that machine may be holding promises. Canaveral cannot rule this
   out, and the approval prompt says so. A volume whose engine excludes the
   old writer is still protected.
+
+At installation, Canaveral generates an Ed25519 recovery key pair (D124).
+The operator receives the private key in a mode-0600 file and moves it
+offline. Nodes retain only the public key in replicated state and in each
+control node's durable local state. The CLI signs the installation ID,
+epoch, candidate ID, exact lost and survivor lists, creation time, expiry
+and nonce. Each survivor verifies the signature and binding against its
+durable state and records refusals of expired or replayed approvals.
+
+Losing the private key makes recovery by approval impossible. Rotate the key
+while the cluster is healthy with normal operator authentication and a
+signature from the current key. Installations without a key must create one
+while healthy before they can use recovery by approval.
 
 Phase 1 refuses recovery when two of three control nodes are lost, because the
 single survivor may lack a write the cluster has already acknowledged (D119).
@@ -1261,7 +1275,7 @@ the first interview, D24 to D32 from the second, which settled the four
 decisions that blocked the cluster phase, and D33 from the third. The owner
 settled D34, D35, D36 and D37 on 6 December 2026, D38 to D60 on 9 December
 2026, D75 and D76 on 10 December, D67 to D71 on 14 December, and D72 to D74 and
-D77 to D96 on 15 December, and D118 to D122 on 18 December 2026. D61 to D66 and D97 to D104 were taken by the lead as
+D77 to D96 on 15 December, and D118 to D124 on 18 December 2026. D61 to D66 and D97 to D104 were taken by the lead as
 recommended and await owner confirmation. Quoted text is the owner's own wording where it differed from
 the offered options.
 
@@ -1389,5 +1403,7 @@ the offered options.
 | D120 | Recovery self-pledge conversion (18 December 2026, owner decision) | A bare self-pledge does not count as taking part. A control node that has pledged only to itself may convert once to a lower-ID candidate's authenticated, durable self-pledge for an otherwise identical manifest, before recording a receipt from another node or seeding. It persists the conversion before replying. A converted pledge can never become a self-pledge again. This follows the model's Convert rule and lets simultaneous approvals on two survivors converge on the lower-ID candidate. |
 | D121 | Recovery with a maintenance hold (18 December 2026, owner decision) | For a possibly live hold within the certified clock-loss bound, recovery waits through its drift-adjusted deadline and stop tail even if all holding hosts are fenced. Beyond the bound, recovery refuses with a named error unless the approval lists every holding voter or host-only node as powered off or disconnected. With that approval it skips the uncertified hold and observes the ordinary wait. |
 | D122 | Epochless join offers (18 December 2026, owner decision) | An epochless offer counts as epoch 1, the epoch before any recovery. Older builds can still join a cluster that has never recovered. Once a recovery has started epoch 2 or later, they are refused as an older epoch and told to rejoin. |
+| D123 | Recovery seed identity (18 December 2026, owner decision) | The approved candidate boots the selected image under its own node ID and keeps the replayed state. The new epoch starts with that candidate as its sole voter. |
+| D124 | Recovery approval authentication (18 December 2026, owner decision) | The operator keeps an offline installation recovery key and uses it to sign approvals. Every survivor verifies the signature using its durable copy of the installation public key, independently of quorum. |
 
 D61–D66 were taken as recommended by the lead and await owner confirmation.
