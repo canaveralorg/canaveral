@@ -674,7 +674,7 @@ async fn run_control(role: Control, launch: Launch) -> Result<(), Failure> {
         }
         if ordinary_renewal.enabled() {
             if replica.as_ref().is_some_and(|replica| !replica.is_bootstrap()) {
-                enrolment.prepare_joined_renewal(ordinary_renewal)?;
+                enrolment.prepare_joined_renewal(&store, ordinary_renewal).await?;
             } else {
                 enrolment.enable_ordinary_renewal(&store, ordinary_renewal).await?;
             }

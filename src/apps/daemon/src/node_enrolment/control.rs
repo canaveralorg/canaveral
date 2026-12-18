@@ -601,10 +601,24 @@ impl Listener {
 
     // A joining replica may start before it has caught up or become a voter.
     // Granting still requires the applied roster and current leader authority.
-    pub(crate) fn prepare_joined_renewal(
+    pub(crate) async fn prepare_joined_renewal(
         &mut self,
+        store: &SqliteStore,
         feature: OrdinaryRenewal,
     ) -> Result<(), Failure> {
+        let applied = store
+            .applied_control_snapshot()
+            .await
+            .map_err(|_| local("ordinary_renewal_roster_unsettled"))?;
+        let node_id = store.identity().node_id;
+        if applied.is_some_and(|snapshot| {
+            snapshot
+                .voters
+                .iter()
+                .any(|voters| voters.contains(&node_id))
+        }) {
+            return self.enable_ordinary_renewal(store, feature).await;
+        }
         let lane = renewal::Lane::for_joining_replica(feature)
             .map_err(|error| local(error.condition()))?;
         self.renewal = feature;
