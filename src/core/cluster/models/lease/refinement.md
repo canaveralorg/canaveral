@@ -100,8 +100,7 @@ hold in this permanent impasse.
 
 Phase 1 refuses recovery when two of three control nodes are lost. The
 single survivor does not intersect every write majority, so recovery
-could lose an acknowledged write. The architecture lists this case as
-recoverable. Reconciling that difference awaits the owner's decision.
+could lose an acknowledged write. The owner kept this refusal in D119.
 
 | Model action | Local inputs | Required persistence and ordering |
 | --- | --- | --- |
@@ -717,6 +716,19 @@ full maintenance wait on its local clock. An inherited activation can
 apply only with exact committed-prefix evidence for the original offer
 and the matching acknowledgement set.
 
+Open implementation obligations:
+
+- Before installation, establish a lost-time bound for maintenance. The
+  supervisor's `maintenance_deadline` subtracts `lost_host_ns`, certified at
+  250 ms over the supported 90-second lease hold. Maintenance needs a separate
+  bound or certification over `MAX_MAINTENANCE_DURATION_NS` (one hour).
+- Before daemon wiring, pass the offer's challenge set for the local host to
+  `VerifiedMaintenanceOffer::from_verified` so the supervisor can check that
+  the offer names its request.
+- Gate any change to the one-hour cap on a cluster capability. The cap is
+  consensus-relevant because both offer application and snapshot validation
+  enforce it.
+
 What the models check of this, within their bounds:
 
 - `MaintenanceInstall` (one controller, two hosts, one offer, unit
@@ -771,6 +783,20 @@ The same capability blocks sending offer entries and their snapshots
 over connections negotiated with 0.10.0-rc.1 peers.
 See the [runtime evidence map](../../../../../docs/testing.md#maintenance-lease-evidence)
 for the covered crash windows and the remaining installation steps.
+
+The supervisor journal stages an original request for one execution on the
+supervisor clock. Preparing a verified offer checks that exact request and
+the current execution, then persists its prospective deadline separately
+from ordinary authority. In the same live execution and clock origin, a
+retry can return the same preparation and beginning a new request is refused
+once preparation exists. A successor offer can prepare the same request at
+its own Raft position and supersedes preparation evidence for the old offer.
+A restarted supervisor needs a new request. The bounded `.maintenance`
+sidecar follows the authority record's retention so same-origin reopen can
+recover its preparation. An expired execution or a different clock origin
+cannot use the retained preparation.
+The host daemon still needs to collect preparation evidence across its
+protected executions and send a host acknowledgement for the exact offer.
 
 ## Durable promise reservations
 

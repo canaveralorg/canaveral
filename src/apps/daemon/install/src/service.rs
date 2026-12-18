@@ -273,7 +273,17 @@ pub(crate) struct Status {
     pub daemon_running: bool,
     pub raft_running: Option<bool>,
     member_running: bool,
+    control_join_role: Option<ControlJoinRole>,
     pub installation_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum ControlJoinRole {
+    Learner,
+    Voter,
+    #[serde(other)]
+    Unverified,
 }
 
 pub(crate) const STATUS_TIMEOUT: Duration = Duration::from_secs(8);
@@ -399,13 +409,17 @@ fn ready(host: &impl Host, status: &Status, deployment: &Deployment, deadline: I
         && Instant::now() < deadline
         && match deployment.mode {
             InstallMode::HostJoin => status.member_running && status.raft_running.is_none(),
-            // The control process binds its listener, including TLS config, before
-            // publishing local status. Keep the 401 probe for plain HTTP services.
             InstallMode::Bootstrap | InstallMode::ControlJoin => {
                 status.raft_running == Some(true)
-                    && deployment
-                        .http_probe()
-                        .is_none_or(|address| host.api_ready(address, deadline))
+                    && match (&status.control_join_role, deployment.mode) {
+                        (Some(ControlJoinRole::Learner), InstallMode::ControlJoin) => true,
+                        (Some(ControlJoinRole::Unverified), InstallMode::ControlJoin) => false,
+                        // The listener has bound before local status is published.
+                        // Voters and older releases still use the plain HTTP probe.
+                        _ => deployment
+                            .http_probe()
+                            .is_none_or(|address| host.api_ready(address, deadline)),
+                    }
                     && Instant::now() < deadline
             }
         }

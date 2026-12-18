@@ -620,6 +620,13 @@ impl SqliteStore {
         self.marker
     }
 
+    /// Time since this replica accepted replication traffic from its leader.
+    /// This is local diagnostic evidence, with no quorum or catch-up guarantee.
+    pub fn replication_leader_contact_age(&self) -> Option<Duration> {
+        self.replication.as_ref()?;
+        raft::leader_contact_age(&self.raft)
+    }
+
     /// The committed control trust view: issuers, leaf pins and endpoints.
     /// It changes only when a membership or control entry applies.
     pub fn applied_trust(&self) -> tokio::sync::watch::Receiver<replication::AppliedTrust> {

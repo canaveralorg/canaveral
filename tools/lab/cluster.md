@@ -98,123 +98,86 @@ after publication. Repeat the same command to verify the result. A guest
 crash can leave an unused `.incoming.*` directory. Account for that space
 before another run or recreate the disposable slot.
 
-## Preflight the six-guest deployment
+## Deploy the six-guest cluster
 
-Stage one pinned runtime on c1 through c4 and h1 through h2. With the
-same phase1 profile and home, save the preflight report in the runtime
-evidence directory.
+Stage the same pinned runtime on c1 through c4 and h1 through h2. Use
+the same phase1 profile and home to form the cluster and record its
+live fault topology.
 
 ```bash
-tools/lab/lab deploy "$PIN" "$BUILD_DIR/phase1.json" > "$evidence/deploy-preflight.json"
+tools/lab/lab deploy "$PIN" "$BUILD_DIR/phase1.json" > "$evidence/fault-topology.json"
 ```
 
 The command holds the lab lifecycle lock. It checks all six guests for
-ownership, recorded role, readiness and the effective Lima configuration
-before opening any guest shell. It verifies the pinned manifest and the
-size and SHA-256 of every staged executable as the lab user. The JSON
-report records the build commit, versions and digests, the six intended
-roles, and elapsed time on the Mac. A completed preflight reports
-`status: "blocked"` and exits with status 3. Preflight failures exit
-with status 1 and write a diagnostic to stderr without a JSON report.
-Invalid arguments exit with status 2. Repeating the check reads
-the same staged directory. There is no service or cluster state from
-this command to remove.
+ownership, role, readiness and effective Lima configuration before
+opening guest shells. It verifies the pinned manifest and every staged
+executable before installing any service.
 
-The existing daemon commands support these formation steps in the
-foreground. The [durable membership recipe](#form-durable-membership)
-shows bootstrap, setup and secure offer transfer. Use the
-[daemon learner and membership procedure](../../src/apps/daemon/README.md#enrol-an-inventory-only-member)
-for voter formation.
-
-| Slots | Supported foreground steps |
+| Slots | Deployment |
 | --- | --- |
-| c1 | Start `serve` with `--host false`, a fresh private state directory, and concrete replication and enrolment addresses. Bootstrap the operator and use the authenticated CLI to issue offers. |
-| c2–c4 | Join via the enrolment TLS listener. Grant each member the control role, then use `control-request` and the real membership API to add it as a learner. Start each with its own local state directory and committed replication bind. Commit its advertised HTTP API endpoint. Wait for catch-up and promote the three learners through joint consensus. |
-| h1–h2 | Issue offers with control disabled and the `vm` host role. Run `canaverald join` and start each member from its enrolment state. Each host reports over mTLS and holds no Raft store. |
-| All six | Use the [routed mesh recipe](#qualify-the-managed-mesh) with each node's installation and node IDs and five peer routes. Keep the daemon in the authority namespace and run the worker in the mesh namespace. Require an open gate, five directly verified peer paths per node, and an overlay ping to each peer. |
+| c1 | The installer bootstraps a replicated control-only service. The lab redeems the setup credential and uses the CLI to enrol the other slots. |
+| c2–c4 | The installer stages each control join. The lab enrols the node, grants control, commits learner admission, activates the managed service and commits its API endpoint. After catch-up, it promotes all three in one joint consensus transition. |
+| h1–h2 | The installer stages each host join and activates the enrolled VM host. Each reports over mTLS and holds no Raft store. |
+| All six | A guest-local systemd unit provisions the routed underlay and runs the mesh worker with the daemon account. Deploy checks the open gate and five verified direct paths on each node, then pings their overlay addresses. |
 
-Two gaps block the requested system service deployment and its evidence.
+The installer owns `canaveral-core.service` and
+`/usr/lib/canaveral-core/canaverald`. Control replication and enrolment
+bind to the pinned Lima network. Each control API stays on its own
+loopback port for lab CLI access. Each guest's deployment owner stamp
+includes its DHCP management address. A changed address causes deploy
+to refuse the guest because the installed bindings and routes use the
+original address. For the supported join stages, see
+the [installer integration](../../src/apps/daemon/install/INTEGRATION.md).
 
-- The [installer](../../src/apps/daemon/install/INTEGRATION.md) provisions
-  an empty managed config and starts immediately. A fresh install creates a
-  standalone control store. Adding replication settings after activation
-  cannot convert that store. The installer cannot stage a join or learner
-  admission before activation. Its
-  [health check](../../src/apps/daemon/install/src/service.rs) requires
-  `raftRunning` and an unauthenticated loopback API response of 401.
-  An enrolled host reports no Raft status and serves no tenant API.
-- [Control-set diagnostics](../../src/apps/daemon/src/diagnostics.rs)
-  provide a quorum-backed read of the voter sets. The response's
-  `current.leader` is the author of the membership revision's log entry.
-  It can stay the same after a restart elects a new leader. The
-  [store's leader barrier](../../src/core/cluster/store/src/replication/membership.rs)
-  identifies the current leader, and the daemon uses it for membership
-  writes. The daemon exposes neither that observation nor the current
-  election term through read-only status. Post-restart evidence needs a
-  supported read of both, alongside the roster and mesh checks.
+A successful command emits one `status: "deployed"` JSON record with
+the build commit and pin, installation and node IDs, boot IDs, roles,
+unit states, voter roster and mesh read-back. The live `raft_leader`
+comes from `canaverald status --local` on all four voters. Their reported
+leader and term must agree. The roster records the author and term of
+its committed membership revision. Use the same command after restarting
+the leader unit to capture the current election and verify the same
+installation and roster. Deploy retries a matching inactive installation
+through the installer. To resume an interrupted deployment with a corrected
+runtime before mesh provisioning, stage it on all six guests and pass the
+previous manifest digest as the third argument:
 
-Keep the installer unit `canaveral-core.service` and executable
-`/usr/lib/canaveral-core/canaverald` for the eventual deployment. They
-match the defaults in [the scripted faults change](https://github.com/seventwo-studio/canaveral/pull/307).
-For a differently named service, `lab fault` accepts
-`CANAVERAL_LAB_FAULT_DAEMON_UNIT` and `CANAVERAL_LAB_FAULT_DAEMON_BINARY`.
+```bash
+tools/lab/lab deploy "$PIN" "$BUILD_DIR/phase1.json" "$PREVIOUS_PIN"
+```
 
-The production protected-execution path is still bounded to one voter.
-The [renewal gate](../../src/apps/daemon/src/node_enrolment/renewal.rs)
-requires a stable sole-voter roster, and the
-[`serve` composition](../../src/apps/daemon/src/config/compose/serve.rs)
-refuses ordinary renewal on a joined control replica. The
-[`require_ephemeral_clock` guard](../../src/apps/daemon/src/control_features.rs)
-also refuses multi-voter configurations. Four-voter workload execution
-and failover require production wiring and native evidence beyond
-forming membership and bringing up the mesh.
-Phase 1 work package 7, **Fixed-roster renewal**, owns the gate change.
-It requires fresh majority evidence, prevents a deposed leader from
-signing, and refuses roster changes while the fixed-roster path is
-enabled. This unlocks the renewal wiring for proofs 4–5. Work package 8,
-**VM dispatch/move**, follows it and requires an owner decision.
+Deploy verifies the exact previous owner and staged manifest on each guest
+that still uses the previous build. The installer upgrades in place and the
+lab advances each owner stamp after installation succeeds. A retry accepts
+guests already using the new pin. Use the ordinary two-argument command once
+the transition finishes. A service that stays inactive, mismatched build or
+installation, unavailable quorum, or incomplete mesh prevents a
+successful receipt. Invalid arguments exit with status 2. A failed
+deployment or verification exits with status 1.
+
+An interrupted join with pending local enrolment needs its original
+offer. Preserve the staged guest state and inspect the refusal before
+retrying. A prepared membership change for the same deployment resumes
+under its original operation ID. The lab keeps the operator password and
+session in private files on c1 under the daemon account. Each deploy
+signs in again, including after the previous session expires. The receipt
+contains no password, session, join string or key.
+
+Fixed-roster ordinary renewal supports a settled multi-voter set
+without learners. It pins the roster and requires quorum evidence
+before issuing protected grants. The enrolled daemon composes protected
+VM dispatch and leader-side placement reconciliation when ordinary renewal
+is enabled. Deploy leaves ordinary renewal disabled during formation.
+Ephemeral admission still has a separate [single-voter guard](../../src/apps/daemon/src/control_features.rs).
+Use the workload and fault recipes below for live protected-execution
+evidence.
 
 ## Record the fault topology
 
-The [deployment preflight](#preflight-the-six-guest-deployment) records
-staged binaries and intended guest roles. Its `status: "blocked"` report
-supplies no live endpoints, so `lab fault-group` refuses it before
-contacting guests. Once the cluster is formed, save the fields below in
-`fault-topology.json`. Copy the `guest` and `expected_role` fields for
-each deployed slot from the preflight inventory. Take the remaining
-values from the live node inventory, daemon binds and mesh configuration
-before setting `status` to `"deployed"`.
-
-```json
-{
-  "status": "deployed",
-  "installation_id": "10000000-0000-0000-0000-000000000001",
-  "guests": [
-    {
-      "guest": "cnv-lab-c1",
-      "expected_role": "control",
-      "node_id": "10000000-0000-0000-0000-000000000002",
-      "management_ipv4": "192.168.104.21",
-      "raft_port": 7101,
-      "mesh": {
-        "namespace": "cnv-mesh",
-        "host_link": "cnv-mesh-host",
-        "interface": "cnvwg0",
-        "endpoint": "198.18.124.1",
-        "port": 51821
-      }
-    }
-  ]
-}
-```
-
-`raft_port` is the TCP listener bound to the slot's concrete user-v2
-IPv4 address. Use `null` for a host without a Raft store. The mesh endpoint
-is the routed IPv4 underlay address from mesh provisioning. Record the
-listen port of the named WireGuard interface in its network namespace.
-The lab checks the addresses, listener ports, root-owned mesh marker and
-live WireGuard peer endpoints and routes before starting the cut. This
-fixture covers the direct routed WireGuard paths from the recipe below.
+Pass the live deploy record directly to `lab fault-group`. The command
+uses each slot’s management address, Raft listener (or `null` on hosts)
+and routed WireGuard endpoint and interface. It checks the root-owned
+mesh marker, active listeners, and live peer endpoints and routes before
+starting a cut.
 
 ### Collect live evidence for the asymmetric cut
 
