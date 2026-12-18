@@ -32,9 +32,8 @@ pub(super) enum AppendRelay {
     LocalOnly,
 }
 
-/// The membership, leader-command and loss-release entries enter through
-/// local store APIs. Only a
-/// verified Raft leader can relay the resulting entries in Append.
+/// Internal entries enter through local store APIs. Only a verified Raft
+/// leader can relay the resulting entries in Append.
 pub(super) fn append_relay(payload: &Payload) -> AppendRelay {
     match payload {
         Payload::Blank
@@ -46,6 +45,7 @@ pub(super) fn append_relay(payload: &Payload) -> AppendRelay {
             | Prepared::LeaderIntent(_)
             | Prepared::LeaderConfirmation { .. }
             | Prepared::MeshFence(_)
+            | Prepared::MaintenanceOffer(_)
             | Prepared::ReleaseLossRetention(_)
             | Prepared::VmDispatchSupport(_),
         )
