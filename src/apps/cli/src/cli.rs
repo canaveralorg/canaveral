@@ -25,6 +25,8 @@ mod mcp;
 mod output;
 #[path = "compute/permanent.rs"]
 mod permanent;
+#[path = "cluster/recovery_key.rs"]
+mod recovery_key;
 #[path = "access/resources.rs"]
 mod resources;
 #[path = "storage/volume.rs"]
@@ -100,6 +102,17 @@ enum Operation {
         display_name: Option<String>,
         #[arg(long, help = "Join under the account in the session file")]
         accept: bool,
+        #[arg(
+            long,
+            conflicts_with = "accept",
+            help = "Where an operator's setup writes the new installation recovery key"
+        )]
+        recovery_key_file: Option<PathBuf>,
+    },
+    #[command(about = "Manage the offline installation recovery key")]
+    RecoveryKey {
+        #[command(subcommand)]
+        command: recovery_key::RecoveryKey,
     },
     Login {
         account_id: Uuid,
@@ -588,7 +601,13 @@ pub async fn run(args: Args) -> Result<Option<Value>, Failure> {
             password_file,
             display_name,
             accept,
+            recovery_key_file,
         } => {
+            if recovery_key_file.as_ref().is_some_and(|path| path.exists()) {
+                return Err(local(
+                    "the recovery key file already exists; choose another path",
+                ));
+            }
             let credential = secret(credential_file.as_deref(), "Setup credential: ")?;
             let account_id = setup_account_id(credential.expose())
                 .map_err(|_| Failure::Api(Refusal::invalid_credentials()))?;
@@ -615,7 +634,19 @@ pub async fn run(args: Args) -> Result<Option<Value>, Failure> {
                 ) {
                     eprintln!("Setup status is uncertain. Login ID: {account_id}");
                 }
-                result
+                match result {
+                    Ok(account) if account.get("operator") == Some(&Value::Bool(true)) => {
+                        Ok(operator_recovery_key(
+                            &api,
+                            account,
+                            account_id,
+                            &password,
+                            recovery_key_file,
+                        )
+                        .await)
+                    }
+                    other => other,
+                }
             };
             result?
         }
@@ -674,6 +705,7 @@ pub async fn run(args: Args) -> Result<Option<Value>, Failure> {
                 Err(error) => return Err(error),
             }
         }
+        Operation::RecoveryKey { command } => command.run(&api).await?,
         Operation::Whoami => api.send(client.get_me()).await?,
         Operation::Openapi => api.send(client.get_open_api()).await?,
         Operation::Status => {
@@ -883,4 +915,47 @@ mod input_tests {
         null["connectionIdleSeconds"] = json!(null);
         assert!(decode_known::<IngressLimits>(&null).is_some());
     }
+}
+
+/// After a new operator's setup, generate the installation recovery key on
+/// this machine and register its public key with a short-lived session
+/// (D124). Setup has already succeeded, so a failure here only warns.
+async fn operator_recovery_key(
+    api: &Api,
+    mut account: Value,
+    account_id: Uuid,
+    password: &Secret,
+    key_file: Option<PathBuf>,
+) -> Value {
+    let body = json!({
+        "accountId": account_id, "password": password.expose(), "delivery": "bearer",
+    });
+    let session = api
+        .send_signed_out(api.client.sign_in(Uuid::new_v4(), Body::raw(body)))
+        .await
+        .and_then(|reply| {
+            reply
+                .get("token")
+                .and_then(Value::as_str)
+                .and_then(|token| Credentials::bearer(token.to_owned()).ok())
+                .ok_or(Failure::Network)
+        });
+    let registered = match &session {
+        Ok(credentials) => recovery_key::create(api, credentials, key_file).await,
+        Err(_) => Err(Failure::Network),
+    };
+    if let Ok(credentials) = session {
+        // The session existed only to register the key.
+        let _ = api
+            .send_signed_out(api.client.sign_out().credentials(credentials))
+            .await;
+    }
+    match registered {
+        Ok(recovery) => account["recoveryKey"] = recovery,
+        Err(failure) => eprintln!(
+            "Setup succeeded, but the installation recovery key was not registered ({failure}). \
+             Sign in and run `canaveral recovery-key create`."
+        ),
+    }
+    account
 }

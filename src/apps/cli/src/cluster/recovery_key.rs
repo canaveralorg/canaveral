@@ -1,0 +1,383 @@
+//! The installation recovery key (D124). The key pair is generated here, on
+//! the operator's machine. The private key goes only to a new user-only file
+//! for the operator to move offline; Canaveral receives the public key alone.
+
+use super::{Api, Failure};
+use crate::local;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use canaveral_sdk::{Body, Credentials};
+use clap::Subcommand;
+use ed25519_dalek::{Signer, SigningKey};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+};
+use uuid::Uuid;
+
+/// Must equal the domain's `RECOVERY_ROTATION_CONTEXT`; a test compares them.
+const ROTATION_CONTEXT: &[u8] = b"canaveral recovery key rotation v1\0";
+const PRIVATE_KEY_LINE: &str = "private-key: ";
+
+#[derive(Subcommand)]
+pub(super) enum RecoveryKey {
+    /// Generate the installation recovery key on this machine and register
+    /// its public key. For installations set up before recovery keys.
+    Create {
+        /// Where to write the private key. It must not exist yet.
+        #[arg(long)]
+        key_file: Option<PathBuf>,
+    },
+    /// Replace the recovery key, signing the change with the current key.
+    Rotate {
+        /// The current private key file.
+        #[arg(long)]
+        key_file: PathBuf,
+        /// Where to write the new private key. It must not exist yet.
+        #[arg(long)]
+        new_key_file: Option<PathBuf>,
+    },
+    /// Print the fingerprint of the registered recovery key.
+    Show,
+}
+
+impl RecoveryKey {
+    pub(super) async fn run(self, api: &Api) -> Result<Value, Failure> {
+        match self {
+            Self::Create { key_file } => {
+                let credentials = api.session()?;
+                create(api, &credentials, key_file).await
+            }
+            Self::Rotate {
+                key_file,
+                new_key_file,
+            } => rotate(api, &key_file, new_key_file).await,
+            Self::Show => {
+                let status = api.send(api.client.get_recovery_key()).await?;
+                let fingerprint = status
+                    .get("fingerprint")
+                    .and_then(Value::as_str)
+                    .ok_or(Failure::Network)?;
+                Ok(json!({ "fingerprint": fingerprint }))
+            }
+        }
+    }
+}
+
+/// `sha256:` and the lowercase hex SHA-256 of the raw public key, as the
+/// daemon reports it.
+pub(super) fn fingerprint(public_key: &[u8; 32]) -> String {
+    let mut out = String::from("sha256:");
+    for byte in Sha256::digest(public_key) {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+/// The bytes the current key signs to rotate to `new_key`.
+pub(super) fn rotation_message(installation_id: Uuid, nonce: Uuid, new_key: &[u8; 32]) -> Vec<u8> {
+    let mut message = ROTATION_CONTEXT.to_vec();
+    message.extend_from_slice(installation_id.as_bytes());
+    message.extend_from_slice(nonce.as_bytes());
+    message.extend_from_slice(new_key);
+    message
+}
+
+fn generate() -> Result<SigningKey, Failure> {
+    let mut seed = [0; 32];
+    getrandom::fill(&mut seed).map_err(|_| local("could not generate a recovery key"))?;
+    let key = SigningKey::from_bytes(&seed);
+    seed.fill(0);
+    Ok(key)
+}
+
+fn default_path(installation_id: Uuid, revision: u64) -> PathBuf {
+    PathBuf::from(format!(
+        "canaveral-recovery-key-{installation_id}-{revision}.txt"
+    ))
+}
+
+/// Writes the private key to a new file that only this user can read. An
+/// existing file is never replaced.
+fn write_key_file(path: &Path, key: &SigningKey, installation_id: Uuid) -> Result<(), Failure> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path).map_err(|error| {
+        local(if error.kind() == std::io::ErrorKind::AlreadyExists {
+            "the recovery key file already exists; choose another path"
+        } else {
+            "could not create the recovery key file"
+        })
+    })?;
+    let contents = format!(
+        "# Canaveral installation recovery key. Keep it offline and secret.\n\
+         installation: {installation_id}\n\
+         fingerprint: {}\n\
+         {PRIVATE_KEY_LINE}{}\n",
+        fingerprint(&key.verifying_key().to_bytes()),
+        URL_SAFE_NO_PAD.encode(key.to_bytes()),
+    );
+    file.write_all(contents.as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(|_| local("could not write the recovery key file"))
+}
+
+fn read_key_file(path: &Path) -> Result<SigningKey, Failure> {
+    let text =
+        std::fs::read_to_string(path).map_err(|_| local("could not read the recovery key file"))?;
+    let seed: [u8; 32] = text
+        .lines()
+        .find_map(|line| line.strip_prefix(PRIVATE_KEY_LINE))
+        .and_then(|encoded| URL_SAFE_NO_PAD.decode(encoded.trim()).ok())
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or_else(|| local("the recovery key file holds no private key"))?;
+    Ok(SigningKey::from_bytes(&seed))
+}
+
+fn instructions(path: &Path) {
+    eprintln!(
+        "Wrote the installation recovery private key to {}.\n\
+         Move it offline now: print it or store it in a password manager, then delete the file from this machine.\n\
+         Canaveral keeps only the public key. Without the private key, recovery by approval is impossible.",
+        path.display()
+    );
+}
+
+/// Keeps a key file the daemon may have registered, and removes one it
+/// certainly refused, so a refused attempt leaves nothing behind.
+fn discard_if_refused(path: &Path, failure: &Failure) {
+    if matches!(failure, Failure::Api(_) | Failure::CurrentVersion { .. }) {
+        let _ = std::fs::remove_file(path);
+    } else {
+        eprintln!(
+            "The recovery key may have been registered. Keep {} until `canaveral recovery-key show` confirms its fingerprint.",
+            path.display()
+        );
+    }
+}
+
+async fn installation_id(api: &Api, credentials: &Credentials) -> Result<Uuid, Failure> {
+    let installation = api
+        .send_signed_out(
+            api.client
+                .get_installation()
+                .credentials(credentials.clone()),
+        )
+        .await?;
+    installation
+        .get("id")
+        .and_then(Value::as_str)
+        .and_then(|id| id.parse().ok())
+        .ok_or(Failure::Network)
+}
+
+/// Generates a key pair, writes the private key and registers only the
+/// public key as `credentials`, an operator's session.
+pub(super) async fn create(
+    api: &Api,
+    credentials: &Credentials,
+    key_file: Option<PathBuf>,
+) -> Result<Value, Failure> {
+    let installation_id = installation_id(api, credentials).await?;
+    let path = key_file.unwrap_or_else(|| default_path(installation_id, 1));
+    let key = generate()?;
+    write_key_file(&path, &key, installation_id)?;
+    let public_key = key.verifying_key().to_bytes();
+    drop(key);
+    let body = json!({ "publicKey": URL_SAFE_NO_PAD.encode(public_key) });
+    let call = api
+        .client
+        .register_recovery_key(Body::raw(body))
+        .credentials(credentials.clone());
+    if let Err(failure) = api.send_signed_out(call).await {
+        discard_if_refused(&path, &failure);
+        return Err(failure);
+    }
+    instructions(&path);
+    Ok(json!({ "file": path, "fingerprint": fingerprint(&public_key) }))
+}
+
+async fn rotate(
+    api: &Api,
+    key_file: &Path,
+    new_key_file: Option<PathBuf>,
+) -> Result<Value, Failure> {
+    let credentials = api.session()?;
+    let current = read_key_file(key_file)?;
+    let status = api.send(api.client.get_recovery_key()).await?;
+    if status.get("fingerprint").and_then(Value::as_str)
+        != Some(fingerprint(&current.verifying_key().to_bytes()).as_str())
+    {
+        return Err(local(
+            "the key file does not hold the registered recovery key; check `canaveral recovery-key show`",
+        ));
+    }
+    let revision = status
+        .get("revision")
+        .and_then(Value::as_u64)
+        .ok_or(Failure::Network)?;
+    let installation_id = installation_id(api, &credentials).await?;
+    let path = new_key_file.unwrap_or_else(|| default_path(installation_id, revision + 1));
+    let next = generate()?;
+    write_key_file(&path, &next, installation_id)?;
+    let public_key = next.verifying_key().to_bytes();
+    drop(next);
+    let nonce = Uuid::new_v4();
+    let signature = current
+        .sign(&rotation_message(installation_id, nonce, &public_key))
+        .to_bytes();
+    drop(current);
+    let body = json!({
+        "publicKey": URL_SAFE_NO_PAD.encode(public_key),
+        "nonce": nonce,
+        "signature": URL_SAFE_NO_PAD.encode(signature),
+    });
+    if let Err(failure) = api
+        .send(api.client.rotate_recovery_key(revision, Body::raw(body)))
+        .await
+    {
+        discard_if_refused(&path, &failure);
+        return Err(failure);
+    }
+    instructions(&path);
+    eprintln!(
+        "Destroy every copy of the previous recovery key in {}: it no longer authorises recovery.",
+        key_file.display()
+    );
+    Ok(json!({ "file": path, "fingerprint": fingerprint(&public_key) }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signed_bytes_and_fingerprints_match_the_daemon() {
+        let key = SigningKey::from_bytes(&[5; 32]).verifying_key().to_bytes();
+        let (installation, nonce) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        assert_eq!(
+            ROTATION_CONTEXT,
+            canaveral_domain::RECOVERY_ROTATION_CONTEXT
+        );
+        assert_eq!(
+            rotation_message(installation, nonce, &key),
+            canaveral_domain::rotation_message(installation, nonce, &key)
+        );
+        assert_eq!(
+            fingerprint(&key),
+            canaveral_domain::recovery_key_fingerprint(&key)
+        );
+    }
+
+    #[test]
+    fn key_files_are_user_only_and_never_replaced() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("recovery.txt");
+        let key = generate().unwrap();
+        write_key_file(&path, &key, Uuid::from_u128(9)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        assert_eq!(read_key_file(&path).unwrap().to_bytes(), key.to_bytes());
+        let before = std::fs::read(&path).unwrap();
+        assert!(write_key_file(&path, &generate().unwrap(), Uuid::from_u128(9)).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+}
+
+#[cfg(test)]
+mod request_tests {
+    use super::*;
+    use canaveral_sdk::testing::{FakeApi, FakeResponse};
+
+    fn installation(fake: &FakeApi, id: Uuid) {
+        fake.reply(
+            "getInstallation",
+            FakeResponse::new(
+                200,
+                json!({"id": id, "createdAt": 1, "version": 1, "name": "Canaveral"}),
+            ),
+        );
+    }
+
+    #[tokio::test]
+    async fn create_sends_only_the_public_key_and_discards_a_refused_file() {
+        let fake = FakeApi::new();
+        let directory = tempfile::tempdir().unwrap();
+        let api = super::super::fake_api(&fake, directory.path());
+        let session = api.session().unwrap();
+        let id = Uuid::from_u128(7);
+        let path = directory.path().join("recovery.txt");
+
+        installation(&fake, id);
+        fake.reply("registerRecoveryKey", FakeResponse::new(204, Value::Null));
+        let created = create(&api, &session, Some(path.clone())).await.unwrap();
+        let key = read_key_file(&path).unwrap();
+        let public_key = key.verifying_key().to_bytes();
+        assert_eq!(created["fingerprint"], fingerprint(&public_key));
+        let requests = fake.requests();
+        let operations: Vec<_> = requests
+            .iter()
+            .map(|request| request.operation.as_str())
+            .collect();
+        assert_eq!(operations, ["getInstallation", "registerRecoveryKey"]);
+        assert_eq!(
+            requests[1].body,
+            json!({"publicKey": URL_SAFE_NO_PAD.encode(public_key)})
+        );
+        let sent = format!("{requests:?}");
+        let secret = key.to_bytes();
+        for needle in [
+            URL_SAFE_NO_PAD.encode(secret),
+            base64::engine::general_purpose::STANDARD.encode(secret),
+            secret.iter().map(|byte| format!("{byte:02x}")).collect(),
+            format!("{secret:?}"),
+        ] {
+            assert!(!sent.contains(&needle), "a request carried the private key");
+        }
+
+        // An existing file is never replaced, and nothing is sent.
+        let before = std::fs::read(&path).unwrap();
+        installation(&fake, id);
+        assert!(create(&api, &session, Some(path.clone())).await.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(!fake
+            .requests()
+            .iter()
+            .skip(2)
+            .any(|request| request.operation == "registerRecoveryKey"));
+
+        // A refused registration leaves no key file behind.
+        let refused = directory.path().join("refused.txt");
+        installation(&fake, id);
+        fake.reply(
+            "registerRecoveryKey",
+            FakeResponse::problem(409, "already_exists"),
+        );
+        assert!(create(&api, &session, Some(refused.clone())).await.is_err());
+        assert!(!refused.exists());
+    }
+
+    #[tokio::test]
+    async fn show_prints_the_fingerprint_only() {
+        let fake = FakeApi::new();
+        let directory = tempfile::tempdir().unwrap();
+        let api = super::super::fake_api(&fake, directory.path());
+        let fingerprint = format!("sha256:{}", "ab".repeat(32));
+        fake.reply(
+            "getRecoveryKey",
+            FakeResponse::new(
+                200,
+                json!({"fingerprint": fingerprint, "revision": 3, "registeredAt": 9}),
+            ),
+        );
+        let shown = RecoveryKey::Show.run(&api).await.unwrap();
+        assert_eq!(shown, json!({ "fingerprint": fingerprint }));
+    }
+}

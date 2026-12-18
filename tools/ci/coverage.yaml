@@ -3013,6 +3013,40 @@ coverage:
           - canaveral_store::tests::domain_conformance
           - command_roundtrip::command_roundtrip
   - capabilities:
+      - command:RegisterRecoveryKey
+      - command:RotateRecoveryKey
+      - query:RecoveryKey
+      - error:recovery_key_signature_invalid
+      - error:recovery_key_nonce_used
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::recovery_key::tests::rotation_verifies_only_the_exact_signed_binding
+          - canaveral_store::tests::recovery_key::recovery_key_registers_once_and_rotates_only_with_a_fresh_signed_nonce
+          - canaveral_store::tests::recovery_key::operators_alone_manage_the_recovery_key
+          - canaveral_store::replication::tests::recovery_key::follower_keeps_the_applied_recovery_key_without_quorum
+          - canaveral_store::recovery::tests::schema_upgrade_preserves_existing_raft_state
+          - command_roundtrip::command_roundtrip
+  - capabilities:
+      - api:getRecoveryKey
+      - api:registerRecoveryKey
+      - api:rotateRecoveryKey
+      - cli:recovery-key
+      - cli:recovery-key create
+      - cli:recovery-key rotate
+      - cli:recovery-key show
+    checks:
+      - job: core/foundation
+        tests:
+          - http::recovery_key_routes::recovery_key_routes_register_show_and_rotate_for_operators_only
+          - http::cli_end_to_end
+          - http::openapi_conformance
+          - durable::recovery_key_lifecycle_keeps_private_keys_on_the_operator_machine
+          - canaveral-bin::cli::recovery_key::tests::signed_bytes_and_fingerprints_match_the_daemon
+          - canaveral-bin::cli::recovery_key::tests::key_files_are_user_only_and_never_replaced
+          - canaveral-bin::cli::recovery_key::request_tests::create_sends_only_the_public_key_and_discards_a_refused_file
+          - canaveral-bin::cli::recovery_key::request_tests::show_prints_the_fingerprint_only
+  - capabilities:
       - feature:identity-authority-matrix
     checks:
       - job: core/foundation-store

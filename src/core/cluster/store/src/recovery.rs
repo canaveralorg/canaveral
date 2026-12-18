@@ -55,6 +55,9 @@ pub enum SurrenderError {
     IncompleteSurrenders,
     MaintenanceHoldBeyondCertifiedBound,
     InvalidClockRates,
+    /// No installation recovery key is registered (D124), so no approval
+    /// can be authenticated. Register one while the cluster is healthy.
+    RecoveryKeyUnregistered,
 }
 
 impl fmt::Display for SurrenderError {
@@ -72,6 +75,9 @@ impl fmt::Display for SurrenderError {
             Self::MaintenanceHoldBeyondCertifiedBound => out.write_str("possibly live maintenance hold exceeds the certified clock-loss bound and has an unfenced host"),
             Self::InvalidClockRates => out.write_str("invalid recovery clock rates"),
             Self::AlreadySurrendered => out.write_str("store has surrendered to another approval"),
+            Self::RecoveryKeyUnregistered => out.write_str(
+                "recovery by approval is refused: no installation recovery key is registered; create one with `canaveral recovery-key create` while the cluster is healthy",
+            ),
         }
     }
 }
@@ -399,6 +405,10 @@ fn persist(
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(sql_error)?;
+    // D124: an approval can only be authenticated with a registered key.
+    if local_public_key(&tx)?.is_none() {
+        return Ok(Err(SurrenderError::RecoveryKeyUnregistered));
+    }
     if let Some(Journal {
         mut receipt,
         peer,
@@ -533,3 +543,61 @@ fn eligible_frontier(
 
 #[cfg(test)]
 mod tests;
+
+/// The installation recovery public key as this node last applied it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LocalRecoveryKey {
+    pub public_key: [u8; 32],
+    pub revision: u64,
+}
+
+/// Read the applied recovery public key from the stopped local store,
+/// without Raft or quorum. `None` before an operator registers a key.
+pub async fn local_recovery_key(
+    path: impl AsRef<Path>,
+    local: StoreMarker,
+) -> Result<Option<LocalRecoveryKey>, SurrenderError> {
+    with_journal(path, local, |db| Ok(Ok(local_public_key(db)?))).await
+}
+
+pub(crate) fn local_public_key(db: &Connection) -> StorageResult<Option<LocalRecoveryKey>> {
+    db.query_row(
+        "SELECT public_key, revision FROM recovery_public_key WHERE singleton = 1",
+        [],
+        |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?)),
+    )
+    .optional()
+    .map_err(sql_error)?
+    .map(|(key, revision)| {
+        Ok(LocalRecoveryKey {
+            public_key: key.try_into().map_err(|_| StoreError::Corrupt)?,
+            revision: u64::try_from(revision).map_err(|_| StoreError::Corrupt)?,
+        })
+    })
+    .transpose()
+}
+
+/// Keep the local copy in step with the applied record in the same
+/// transaction. Called for every write of the recovery key record.
+pub(crate) fn mirror_public_key(
+    db: &Connection,
+    record: &canaveral_domain::persistence::Record,
+) -> StorageResult<()> {
+    use canaveral_domain::persistence::Record;
+    match record {
+        Record::Pruned => db
+            .execute("DELETE FROM recovery_public_key", [])
+            .map(|_| ()),
+        Record::RecoveryKey(key) => db
+            .execute(
+                "INSERT INTO recovery_public_key (singleton, public_key, revision)
+                 VALUES (1, ?1, ?2)
+                 ON CONFLICT (singleton) DO UPDATE
+                 SET public_key = excluded.public_key, revision = excluded.revision",
+                rusqlite::params![key.public_key.as_slice(), sql_index(key.revision)?],
+            )
+            .map(|_| ()),
+        _ => return Err(StoreError::Corrupt),
+    }
+    .map_err(sql_error)
+}

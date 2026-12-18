@@ -579,6 +579,20 @@ fn samples() -> Golden {
         ),
         (
             Actor::Session(verifier),
+            Mutation::RegisterRecoveryKey {
+                public_key: [7; 32],
+            },
+        ),
+        (
+            Actor::Session(verifier),
+            Mutation::RotateRecoveryKey {
+                public_key: [8; 32],
+                nonce: id,
+                signature: [9; 64],
+            },
+        ),
+        (
+            Actor::Session(verifier),
             Mutation::EditNode {
                 node_id: id,
                 incarnation: 1,

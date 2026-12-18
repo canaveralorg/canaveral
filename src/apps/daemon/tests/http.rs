@@ -76,6 +76,8 @@ mod exchanges;
 mod hostname_cases;
 #[path = "http/ingress.rs"]
 mod ingress_cases;
+#[path = "http/recovery_key.rs"]
+mod recovery_key_routes;
 
 const PASSWORD: &str = "canaveral test credential password sentinel";
 const PROTOCOL: &str = "canaveral.watch.v1";
@@ -2327,9 +2329,17 @@ async fn tenant_matrix() {
     for (method, template, operation) in operations() {
         let name = operation["operationId"].as_str().unwrap();
         // These use a lease-key fixture and the live agent in capability_routes.
+        // A recovery key registers once and rotates only with a signature from
+        // the current key, so recovery_key_routes checks those operations.
         if matches!(
             name,
-            "issueLeaseKey" | "getCapabilities" | "invokeCapability" | "streamCapabilities"
+            "issueLeaseKey"
+                | "getCapabilities"
+                | "invokeCapability"
+                | "streamCapabilities"
+                | "getRecoveryKey"
+                | "registerRecoveryKey"
+                | "rotateRecoveryKey"
         ) || uncovered_operations().contains(name)
         {
             continue;
@@ -3500,8 +3510,10 @@ async fn cli(server: &Server, session: &std::path::Path, args: &[&str]) -> Value
         let output = std::process::Command::new(bin)
             .args(["--output", "json", "--api", &base])
             .arg("--session-file")
-            .arg(session)
+            .arg(&session)
             .args(&args)
+            // Operator setup writes its recovery key file beside the session.
+            .current_dir(session.parent().unwrap())
             .output()
             .unwrap();
         assert!(
@@ -3559,9 +3571,36 @@ async fn cli_end_to_end() {
             "Local person",
         ]
     };
+    // Setup refuses an existing recovery key file before it redeems anything.
+    let existing = work.path().join("existing-recovery-key");
+    private_test_file(&existing, "keep me");
+    let mut args = vec!["setup"];
+    args.extend(file(setup_path.to_str().unwrap()));
+    args.extend(["--recovery-key-file", existing.to_str().unwrap()]);
+    let refused = std::process::Command::new(common::client_binary())
+        .args(["--output", "json", "--api", &server.base, "--session-file"])
+        .arg(&operator_session)
+        .args(&args)
+        .current_dir(work.path())
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(2));
+    assert_eq!(std::fs::read_to_string(&existing).unwrap(), "keep me");
     let mut args = vec!["setup"];
     args.extend(file(setup_path.to_str().unwrap()));
     let operator = cli(&server, &operator_session, &args).await;
+    // The operator's setup wrote a user-only recovery key beside the session.
+    let recovery_file = work
+        .path()
+        .join(operator["recoveryKey"]["file"].as_str().unwrap());
+    assert_eq!(
+        std::fs::metadata(&recovery_file)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
     cli(
         &server,
         &operator_session,
@@ -3583,6 +3622,10 @@ async fn cli_end_to_end() {
     );
     let status = cli(&server, &operator_session, &["status"]).await;
     assert_eq!(status["nodes"][0]["name"], "Node");
+    assert_eq!(
+        cli(&server, &operator_session, &["recovery-key", "show"]).await,
+        json!({"fingerprint": operator["recoveryKey"]["fingerprint"]})
+    );
 
     let organisation = cli(
         &server,
@@ -3600,6 +3643,8 @@ async fn cli_end_to_end() {
     let mut args = vec!["setup"];
     args.extend(file(owner_setup_path.to_str().unwrap()));
     let owner = cli(&server, &owner_session, &args).await;
+    // Only an operator's setup creates the installation recovery key.
+    assert!(owner.get("recoveryKey").is_none());
     assert_eq!(
         cli(&server, &operator_session, &["org", "show", org]).await["ownerSetup"],
         "complete"

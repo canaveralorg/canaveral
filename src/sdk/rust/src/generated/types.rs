@@ -5768,6 +5768,59 @@ impl Fits for PublicNodeIdentity {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RecoveryKeyRegistration {
+    #[serde(rename = "publicKey")]
+    pub public_key: RecoveryPublicKey,
+}
+
+impl Fits for RecoveryKeyRegistration {
+    fn fits(&self) -> bool {
+        true
+            && self.public_key.fits()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RecoveryKeyRotation {
+    #[serde(rename = "nonce")]
+    pub nonce: Id,
+    #[serde(rename = "publicKey")]
+    pub public_key: RecoveryPublicKey,
+    #[serde(rename = "signature")]
+    pub signature: String,
+}
+
+impl Fits for RecoveryKeyRotation {
+    fn fits(&self) -> bool {
+        true
+            && self.nonce.fits()
+            && self.public_key.fits()
+            && self.signature.fits()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RecoveryKeyStatus {
+    #[serde(rename = "fingerprint")]
+    pub fingerprint: String,
+    #[serde(rename = "registeredAt")]
+    pub registered_at: Timestamp,
+    #[serde(rename = "revision")]
+    pub revision: u64,
+}
+
+impl Fits for RecoveryKeyStatus {
+    fn fits(&self) -> bool {
+        true
+            && self.fingerprint.fits()
+            && self.registered_at.fits()
+            && self.revision.fits()
+    }
+}
+
+pub type RecoveryPublicKey = String;
+
 union! {
     RemotePlacementStep {
         Pending(RemotePlacementStepPending),
@@ -7676,6 +7729,10 @@ pub fn round_trip(
         "ProjectScope" => again::<ProjectScope>(value),
         "PublicControlCa" => again::<PublicControlCa>(value),
         "PublicNodeIdentity" => again::<PublicNodeIdentity>(value),
+        "RecoveryKeyRegistration" => again::<RecoveryKeyRegistration>(value),
+        "RecoveryKeyRotation" => again::<RecoveryKeyRotation>(value),
+        "RecoveryKeyStatus" => again::<RecoveryKeyStatus>(value),
+        "RecoveryPublicKey" => again::<RecoveryPublicKey>(value),
         "RemotePlacementStep" => again::<RemotePlacementStep>(value),
         "RemotePlacementStepBlocked" => again::<RemotePlacementStepBlocked>(value),
         "RemotePlacementStepPending" => again::<RemotePlacementStepPending>(value),

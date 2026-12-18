@@ -163,6 +163,7 @@ components:
                   - forbidden
                   - origin_rejected
                   - certificate_change_forbidden
+                  - recovery_key_signature_invalid
                   - permission_denied
                   - ingress_port_not_delegated
                 status:
@@ -284,6 +285,7 @@ components:
                   - hostname_order_transition
                   - shared_web_listener_required
                   - shared_web_listener_in_use
+                  - recovery_key_nonce_used
                 status:
                   const: 409
       description: Operation or resource conflict
@@ -2307,6 +2309,8 @@ components:
       - receipt_quota_exceeded
       - rate_limited
       - certificate_change_forbidden
+      - recovery_key_signature_invalid
+      - recovery_key_nonce_used
       - node_identity_in_use
       - untrusted_certificate_issuer
       - role_has_reservations
@@ -4903,6 +4907,51 @@ components:
       - endpoints
       - revision
       type: object
+    RecoveryKeyRegistration:
+      additionalProperties: false
+      properties:
+        publicKey:
+          $ref: '#/components/schemas/RecoveryPublicKey'
+      required:
+      - publicKey
+      type: object
+    RecoveryKeyRotation:
+      additionalProperties: false
+      properties:
+        nonce:
+          $ref: '#/components/schemas/Id'
+        publicKey:
+          $ref: '#/components/schemas/RecoveryPublicKey'
+        signature:
+          description: Ed25519 signature by the current recovery key, base64url without padding, over "canaveral recovery key rotation v1", a zero byte, the installation ID, the nonce and the new public key.
+          pattern: ^[A-Za-z0-9_-]{86}$
+          type: string
+      required:
+      - publicKey
+      - nonce
+      - signature
+      type: object
+    RecoveryKeyStatus:
+      additionalProperties: false
+      properties:
+        fingerprint:
+          description: SHA-256 of the raw public key.
+          pattern: ^sha256:[0-9a-f]{64}$
+          type: string
+        registeredAt:
+          $ref: '#/components/schemas/Timestamp'
+        revision:
+          minimum: 1
+          type: integer
+      required:
+      - fingerprint
+      - revision
+      - registeredAt
+      type: object
+    RecoveryPublicKey:
+      description: Raw 32-byte Ed25519 public key, base64url without padding.
+      pattern: ^[A-Za-z0-9_-]{43}$
+      type: string
     RemotePlacementStep:
       description: Derived from committed state when the service is read.
       oneOf:
@@ -6921,6 +6970,144 @@ paths:
         - operator
         scope: installation
       x-domain-binding: Mutation::SetNodeDefaults
+  /installation/recovery-key:
+    get:
+      description: Returns 404 until an operator registers a recovery key. Recovery by approval is refused until then (D124).
+      operationId: getRecoveryKey
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryKeyStatus'
+          description: Success
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '408':
+          $ref: '#/components/responses/Problem408'
+        '500':
+          $ref: '#/components/responses/Problem500'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      security:
+      - sessionCookie: []
+      - sessionBearer: []
+      summary: Read the fingerprint of the installation recovery key
+      x-authorization:
+      - action: read_installation
+        actors:
+        - operator
+        scope: visible
+      x-domain-binding: QueryKind::RecoveryKey
+    patch:
+      description: If-Match carries the current key's revision from getRecoveryKey. The current recovery key signs the new public key, the installation ID and a fresh nonce. A signature that does not verify returns 403 with recovery_key_signature_invalid, and a nonce an earlier rotation used returns 409 with recovery_key_nonce_used. Returns 404 when no key is registered.
+      operationId: rotateRecoveryKey
+      parameters:
+      - $ref: '#/components/parameters/OperationId'
+      - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecoveryKeyRotation'
+        required: true
+      responses:
+        '204':
+          description: Rotated
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '408':
+          $ref: '#/components/responses/Problem408'
+        '409':
+          $ref: '#/components/responses/Problem409'
+        '412':
+          $ref: '#/components/responses/Problem412'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '428':
+          $ref: '#/components/responses/Problem428'
+        '429':
+          $ref: '#/components/responses/Problem429'
+        '500':
+          $ref: '#/components/responses/Problem500'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      security:
+      - sessionCookie: []
+      - sessionBearer: []
+      summary: Replace the installation recovery public key
+      x-authorization:
+      - action: edit_installation
+        actors:
+        - operator
+        scope: visible
+      x-domain-binding: Mutation::RotateRecoveryKey
+    put:
+      description: The CLI generates the key pair on the operator's machine and sends only the public key. An installation registers one key; replacing it needs rotateRecoveryKey, so a second registration returns 409 with already_exists.
+      operationId: registerRecoveryKey
+      parameters:
+      - $ref: '#/components/parameters/OperationId'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecoveryKeyRegistration'
+        required: true
+      responses:
+        '204':
+          description: Registered
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '408':
+          $ref: '#/components/responses/Problem408'
+        '409':
+          $ref: '#/components/responses/Problem409'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '429':
+          $ref: '#/components/responses/Problem429'
+        '500':
+          $ref: '#/components/responses/Problem500'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      security:
+      - sessionCookie: []
+      - sessionBearer: []
+      summary: Register the installation recovery public key
+      x-authorization:
+      - action: edit_installation
+        actors:
+        - operator
+        scope: visible
+      x-domain-binding: Mutation::RegisterRecoveryKey
   /join-tokens:
     get:
       operationId: listJoinTokens

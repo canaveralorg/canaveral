@@ -1,6 +1,7 @@
 use super::*;
 
 mod cluster;
+pub(super) mod recovery_key;
 #[cfg(test)]
 pub(super) use super::compose::cluster::prepare as prepare_cluster;
 pub(super) use super::compose::cluster::{ephemeral_assign, ephemeral_unassign};
@@ -344,6 +345,16 @@ pub(super) fn mutation_access(mutation: &Mutation) -> Decision<Access> {
         ),
         EditInstallation { .. } => (
             route(OperationId::EditInstallation),
+            Target::Installation,
+            &[],
+        ),
+        RegisterRecoveryKey { .. } => (
+            route(OperationId::RegisterRecoveryKey),
+            Target::Installation,
+            &[],
+        ),
+        RotateRecoveryKey { .. } => (
+            route(OperationId::RotateRecoveryKey),
             Target::Installation,
             &[],
         ),
@@ -698,6 +709,14 @@ pub(super) fn prepare(
             put_bootstrap_setup(&mut plan, operator_setup);
             Ok(plan)
         }
+        Mutation::RegisterRecoveryKey { public_key } => {
+            recovery_key::register(reader, at, public_key)
+        }
+        Mutation::RotateRecoveryKey {
+            public_key,
+            nonce,
+            signature,
+        } => recovery_key::rotate(reader, at, version, public_key, *nonce, signature),
         Mutation::EditInstallation { name: new_name } => {
             name(new_name)?;
             let Some(Resource::Installation(mut value)) = resource(reader, Subject::Installation)?

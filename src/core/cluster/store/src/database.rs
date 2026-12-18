@@ -1259,6 +1259,18 @@ fn migrate(
                 snapshot::migrate_recovery_format(&tx, directory)
                     .map_err(|_| OpenError::InvalidSchema)?;
             }
+            // Format 54 keeps a local copy of the applied installation recovery
+            // public key (D124), so a survivor reads it without quorum.
+            54 => {
+                tx.execute_batch(
+                    "CREATE TABLE recovery_public_key (
+                         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                         public_key BLOB NOT NULL CHECK (length(public_key) = 32),
+                         revision INTEGER NOT NULL CHECK (revision > 0)
+                     ) STRICT;",
+                )
+                .map_err(open_sql)?;
+            }
             3 => {
                 tx.execute_batch(include_str!("schema_v3.sql"))
                     .map_err(open_sql)?;

@@ -55,7 +55,7 @@ async fn change_bounds(store: &SqliteStore) -> (Cursor, Cursor) {
 
 #[test]
 fn golden_formats_are_the_first_release_formats() {
-    assert_eq!(crate::format::SCHEMA_VERSION, SCHEMA + 3);
+    assert_eq!(crate::format::SCHEMA_VERSION, SCHEMA + 4);
     assert_eq!(crate::format::RAFT_FORMAT, RAFT);
     assert_eq!(crate::format::SNAPSHOT_FORMAT, "CNVSNP43");
     assert_eq!(crate::format::FRAME_MAGIC, b"CNVV");
@@ -204,7 +204,8 @@ async fn schema_upgrade_reseals_the_first_release_snapshot() {
     assert_eq!(&legacy[..8], SNAPSHOT.as_bytes());
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch(
-        "DROP TABLE recovery_seed_chunks;
+        "DROP TABLE recovery_public_key;
+         DROP TABLE recovery_seed_chunks;
          DELETE FROM snapshot_chunks;
          PRAGMA user_version = 52;",
     )

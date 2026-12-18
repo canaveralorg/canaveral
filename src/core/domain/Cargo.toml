@@ -13,6 +13,7 @@ testing = ["canaveral-domain-cluster/testing"]
 
 [dependencies]
 base64 = "0.22.1"
+ed25519-dalek = "3"
 canaveral-api = { path = "../api" }
 canaveral-domain-cluster = { path = "../cluster/placement" }
 canaveral-domain-compute = { path = "../compute/domain" }

@@ -204,6 +204,8 @@ pub enum QueryKind {
     },
     PlanEphemeralAdmission,
     NodeDefaults,
+    /// The registered installation recovery key's fingerprint.
+    RecoveryKey,
     ExplainPlacement(crate::PlacementRequest),
     ClusterVmWithdrawal {
         work: crate::PermanentWork,
@@ -292,6 +294,7 @@ pub enum View {
     },
     HostnameAcmeAccount(Option<Box<crate::HostnameAcmeAccount>>),
     HostnameWrappingKey(crate::HostnameWrappingKeyStatus),
+    RecoveryKey(crate::RecoveryKeyStatus),
     HostnameIngressCertificate {
         hostname: String,
         material: Box<crate::HostnameCertificateMaterial>,

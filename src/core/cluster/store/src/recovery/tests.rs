@@ -55,6 +55,8 @@ impl Fixture {
             let db = &handle.connection;
             db.execute("UPDATE identity SET bootstrap_pending = 0", [])
                 .map_err(sql_error)?;
+            // Every approval needs a registered recovery key (D124).
+            register_test_key(db)?;
             save_raft_state(db, raft::APPLIED, &applied)?;
             save_raft_state(db, raft::MEMBERSHIP, &membership)
         })
@@ -93,6 +95,15 @@ impl Fixture {
             )
             .unwrap();
     }
+}
+
+fn register_test_key(db: &Connection) -> StorageResult<()> {
+    db.execute(
+        "INSERT INTO recovery_public_key (singleton, public_key, revision) VALUES (1, ?1, 1)",
+        [[9u8; 32].as_slice()],
+    )
+    .map(|_| ())
+    .map_err(sql_error)
 }
 
 fn stored_membership(id: LogId, lists: Vec<BTreeSet<Uuid>>) -> Membership {
@@ -407,8 +418,11 @@ async fn schema_upgrade_preserves_existing_raft_state() {
     let fixture = Fixture::new(1, 2).await;
     {
         let db = fixture.db();
-        db.execute_batch("DROP TABLE recovery_seed_chunks; DROP TABLE recovery_surrender")
-            .unwrap();
+        db.execute_batch(
+            "DROP TABLE recovery_public_key; DROP TABLE recovery_seed_chunks;
+             DROP TABLE recovery_surrender",
+        )
+        .unwrap();
         db.pragma_update(None, "user_version", 50).unwrap();
     }
     let db = Database::open(
@@ -423,6 +437,12 @@ async fn schema_upgrade_preserves_existing_raft_state() {
         Some(fixture.applied)
     );
     assert!(!has_surrendered(&fixture.db()).unwrap());
+    // An installation from before D124 has no key and refuses approvals.
+    assert_eq!(
+        fixture.pledge(fixture.intent.clone()).await,
+        Err(SurrenderError::RecoveryKeyUnregistered)
+    );
+    register_test_key(&fixture.db()).unwrap();
     assert_eq!(
         fixture
             .pledge(fixture.intent.clone())
@@ -438,7 +458,7 @@ async fn schema_upgrade_preserves_existing_raft_state() {
     assert_eq!(
         crate::database::require_supported_schema(version, 50),
         Err(OpenError::NewerSchema {
-            found: 53,
+            found: 54,
             supported: 50
         }),
     );
@@ -569,12 +589,21 @@ async fn recovery_conversion_guards() {
             // A schema 51 self-pledge remains convertible after migration.
             let db = local.db();
             db.execute_batch(
-                "DROP TABLE recovery_seed_chunks;
+                "DROP TABLE recovery_public_key;
+                              DROP TABLE recovery_seed_chunks;
                               ALTER TABLE recovery_surrender DROP COLUMN peer_receipt;
                               ALTER TABLE recovery_surrender DROP COLUMN seeded;
                               PRAGMA user_version = 51;",
             )
             .unwrap();
+            drop(db);
+            // Migrate, then apply a registration as the upgraded node would.
+            Database::open(local.path.clone(), OpenMode::Recovery(local.local), true)
+                .unwrap()
+                .close()
+                .await
+                .unwrap();
+            register_test_key(&local.db()).unwrap();
         }
         if case == "peer recorded" {
             let receipt = candidate.acknowledge(own.clone()).await.unwrap();

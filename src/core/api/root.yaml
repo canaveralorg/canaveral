@@ -98,7 +98,7 @@ components:
                   status:
                     const: 403
                   code:
-                    enum: [volume_report_authority, forbidden, origin_rejected, certificate_change_forbidden, permission_denied, ingress_port_not_delegated]
+                    enum: [volume_report_authority, forbidden, origin_rejected, certificate_change_forbidden, recovery_key_signature_invalid, permission_denied, ingress_port_not_delegated]
     Problem404:
       description: Resource not found
       content:
@@ -146,7 +146,7 @@ components:
                   status:
                     const: 409
                   code:
-                    enum: [volume_shrink, volume_topology_unsupported, volume_quota, volume_contribution, volume_referenced, volume_not_ready, volume_writer_busy, volume_detach_held, volume_report_stale, permanent_quota, permanent_busy, permanent_management_conflict, permanent_report_authority, permanent_report_stale, permanent_placement_stale, ephemeral_intent_conflict, ephemeral_transition, ephemeral_quota, ephemeral_policy_denied, ephemeral_unsatisfiable, ephemeral_admission_changed, operation_conflict, already_exists, first_owner_setup_complete, parent_not_empty, membership_fanout_exceeded, last_owner, stale_incarnation, last_control_node, control_membership_required, node_has_reservations, node_has_direct_reservations, node_identity_in_use, role_has_reservations, node_not_active, failover_reserve_occupied, lease_key_already_issued, conflict, cancelled, control_checkpoint_required, control_leaf_key_inactive, ingress_already_published, ingress_port_taken, ingress_route_limit, ingress_listener_limit, ingress_attachment_unavailable, host_project_network_limit, project_host_addresses_exhausted, project_host_slices_exhausted, project_network_pool_exhausted, project_network_cleanup_pending, ingress_node_unavailable, ingress_platform_unavailable, ingress_withdrawal_pending, ingress_claim_stale, hostname_already_claimed, hostname_unavailable, hostname_proof_stale, hostname_limit, hostname_connection_limit, hostname_project_order_limit, hostname_installation_order_limit, hostname_order_pending, hostname_order_not_due, hostname_order_transition, shared_web_listener_required, shared_web_listener_in_use]
+                    enum: [volume_shrink, volume_topology_unsupported, volume_quota, volume_contribution, volume_referenced, volume_not_ready, volume_writer_busy, volume_detach_held, volume_report_stale, permanent_quota, permanent_busy, permanent_management_conflict, permanent_report_authority, permanent_report_stale, permanent_placement_stale, ephemeral_intent_conflict, ephemeral_transition, ephemeral_quota, ephemeral_policy_denied, ephemeral_unsatisfiable, ephemeral_admission_changed, operation_conflict, already_exists, first_owner_setup_complete, parent_not_empty, membership_fanout_exceeded, last_owner, stale_incarnation, last_control_node, control_membership_required, node_has_reservations, node_has_direct_reservations, node_identity_in_use, role_has_reservations, node_not_active, failover_reserve_occupied, lease_key_already_issued, conflict, cancelled, control_checkpoint_required, control_leaf_key_inactive, ingress_already_published, ingress_port_taken, ingress_route_limit, ingress_listener_limit, ingress_attachment_unavailable, host_project_network_limit, project_host_addresses_exhausted, project_host_slices_exhausted, project_network_pool_exhausted, project_network_cleanup_pending, ingress_node_unavailable, ingress_platform_unavailable, ingress_withdrawal_pending, ingress_claim_stale, hostname_already_claimed, hostname_unavailable, hostname_proof_stale, hostname_limit, hostname_connection_limit, hostname_project_order_limit, hostname_installation_order_limit, hostname_order_pending, hostname_order_not_due, hostname_order_transition, shared_web_listener_required, shared_web_listener_in_use, recovery_key_nonce_used]
     Problem410:
       description: Cursor expired
       content:
@@ -558,6 +558,8 @@ components:
         - receipt_quota_exceeded
         - rate_limited
         - certificate_change_forbidden
+        - recovery_key_signature_invalid
+        - recovery_key_nonce_used
         - node_identity_in_use
         - untrusted_certificate_issuer
         - role_has_reservations

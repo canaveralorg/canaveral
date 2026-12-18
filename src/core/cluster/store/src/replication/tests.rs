@@ -6,6 +6,7 @@ mod maintenance;
 mod membership_seals;
 mod mesh_fencing;
 mod promises;
+mod recovery_key;
 mod tls_processes;
 pub(super) mod vm_dispatch;
 use crate::{

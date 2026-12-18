@@ -288,6 +288,8 @@ fn credential_authorized(mutation: &Mutation) -> bool {
         | Mutation::RemoveNode { .. }
         | Mutation::RotateNodeIdentity { .. }
         | Mutation::EditInstallation { .. }
+        | Mutation::RegisterRecoveryKey { .. }
+        | Mutation::RotateRecoveryKey { .. }
         | Mutation::EditNode { .. }
         | Mutation::CreateOrganisation { .. }
         | Mutation::EditOrganisation { .. }

@@ -1838,6 +1838,8 @@ fn access_case(mutation: &Mutation) -> Option<AccessCase> {
         | Mutation::Initialise { .. }
         | Mutation::RefreshOperatorSetup { .. }
         | Mutation::EditInstallation { .. }
+        | Mutation::RegisterRecoveryKey { .. }
+        | Mutation::RotateRecoveryKey { .. }
         | Mutation::CreateOrganisation { .. }
         | Mutation::EditOrganisation { .. }
         | Mutation::CreateOrganisationMember { .. }

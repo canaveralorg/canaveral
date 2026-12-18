@@ -129,7 +129,8 @@ struct Daemon {
     address: SocketAddr,
     enrolment: Option<SocketAddr>,
     stdout: Lines<BufReader<ChildStdout>>,
-    logs: tokio::task::JoinHandle<()>,
+    /// The daemon's log lines after startup, returned when it exits.
+    logs: tokio::task::JoinHandle<Vec<String>>,
 }
 
 fn replication_address() -> SocketAddr {
@@ -215,8 +216,13 @@ impl Daemon {
         })
         .await
         .unwrap_or_else(|_| panic!("daemon startup timed out: {failure}"));
-        let logs =
-            tokio::spawn(async move { while matches!(messages.next_line().await, Ok(Some(_))) {} });
+        let logs = tokio::spawn(async move {
+            let mut lines = Vec::new();
+            while let Ok(Some(line)) = messages.next_line().await {
+                lines.push(line);
+            }
+            lines
+        });
         let stdout = BufReader::new(process.stdout.take().unwrap()).lines();
         Self {
             process,
@@ -291,6 +297,8 @@ impl Daemon {
                     ])
                     .arg(&work.session)
                     .args(args)
+                    // Operator setup writes its recovery key file here.
+                    .current_dir(work.root.path())
                     .stdin(Stdio::null())
                     .kill_on_drop(true)
                     .output()
@@ -331,7 +339,7 @@ impl Daemon {
         assert_eq!(status.signal(), Some(libc::SIGKILL));
     }
 
-    async fn stop(mut self, signal: &str) {
+    async fn stop(mut self, signal: &str) -> Vec<String> {
         let pid = self.process.id().unwrap().to_string();
         let status = Command::new("/bin/kill")
             .args([signal, &pid])
@@ -348,7 +356,7 @@ impl Daemon {
             self.stdout.next_line().await.unwrap().is_none(),
             "setup was published on restart"
         );
-        self.logs.await.unwrap();
+        self.logs.await.unwrap()
     }
 }
 
@@ -1354,7 +1362,7 @@ fn state_format_version_is_a_standalone_probe() {
         canaveral_store::STATE_FORMAT_VERSION,
         canaveral_store::RAFT_FORMAT_VERSION,
     );
-    assert_eq!((schema, raft), (53, 47));
+    assert_eq!((schema, raft), (54, 47));
     let snapshot = canaveral_store::SNAPSHOT_FORMAT;
     assert_eq!(snapshot, "CNVSNP43");
     assert_eq!(
@@ -3553,4 +3561,174 @@ async fn first_release_exchanges_survive_sigkill_and_restart() {
     }
     drop(watch);
     daemon.stop("-TERM").await;
+}
+
+/// The private key line of a recovery key file the CLI wrote.
+fn recovery_private_key(path: &Path) -> String {
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .find_map(|line| line.strip_prefix("private-key: "))
+        .unwrap()
+        .to_owned()
+}
+
+/// Every encoding of a private key the CLI could have leaked: the file's
+/// base64url line, standard base64, hex and the raw bytes.
+fn private_encodings(encoded: &str) -> Vec<Vec<u8>> {
+    use base64::Engine as _;
+    let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(encoded)
+        .unwrap();
+    assert_eq!(raw.len(), 32);
+    let hex: String = raw.iter().map(|byte| format!("{byte:02x}")).collect();
+    vec![
+        encoded.as_bytes().to_vec(),
+        base64::engine::general_purpose::STANDARD
+            .encode(&raw)
+            .into_bytes(),
+        hex.into_bytes(),
+        serde_json::to_vec(&raw).unwrap(),
+        raw,
+    ]
+}
+
+fn assert_absent(name: &str, bytes: &[u8], needles: &[Vec<u8>]) {
+    for needle in needles {
+        assert!(
+            !bytes
+                .windows(needle.len())
+                .any(|window| window == needle.as_slice()),
+            "{name} holds private recovery key material"
+        );
+    }
+}
+
+#[tokio::test]
+async fn recovery_key_lifecycle_keeps_private_keys_on_the_operator_machine() {
+    let work = WorkingDirectory::new();
+    let mut daemon = Daemon::start(&work, 0).await;
+    // Operator setup generates the key in the CLI's working directory.
+    daemon.login(&work).await;
+    let created: Vec<PathBuf> = std::fs::read_dir(work.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("canaveral-recovery-key-")
+        })
+        .collect();
+    let [first_file] = created.as_slice() else {
+        panic!("setup wrote {created:?}");
+    };
+    assert_eq!(
+        std::fs::metadata(first_file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let first_line = |path: &Path, prefix: &str| {
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .find_map(|line| line.strip_prefix(prefix).map(str::to_owned))
+            .unwrap()
+    };
+    let shown = daemon.cli(&work, &["recovery-key", "show"]).await;
+    assert_eq!(
+        shown,
+        json!({"fingerprint": first_line(first_file, "fingerprint: ")})
+    );
+
+    // A second key is refused and leaves no file behind.
+    let refused_file = work.path().join("refused.txt");
+    let refused = Command::new(common::client_binary())
+        .args([
+            "--output",
+            "json",
+            "--api",
+            &daemon.origin(),
+            "--session-file",
+        ])
+        .arg(&work.session)
+        .args(["recovery-key", "create", "--key-file"])
+        .arg(&refused_file)
+        .current_dir(work.path())
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(5));
+    let problem: Value = serde_json::from_slice(&refused.stderr).unwrap();
+    assert_eq!(problem["code"], "already_exists");
+    assert!(!refused_file.exists());
+
+    // Rotation signs with the current key and never replaces a file.
+    let second_file = work.path().join("second.txt");
+    let rotated = daemon
+        .cli(
+            &work,
+            &[
+                "recovery-key",
+                "rotate",
+                "--key-file",
+                first_file.to_str().unwrap(),
+                "--new-key-file",
+                second_file.to_str().unwrap(),
+            ],
+        )
+        .await;
+    assert_eq!(
+        rotated["fingerprint"],
+        first_line(&second_file, "fingerprint: ")
+    );
+    assert_eq!(
+        daemon.cli(&work, &["recovery-key", "show"]).await["fingerprint"],
+        rotated["fingerprint"]
+    );
+    let stale = Command::new(common::client_binary())
+        .args([
+            "--output",
+            "json",
+            "--api",
+            &daemon.origin(),
+            "--session-file",
+        ])
+        .arg(&work.session)
+        .args(["recovery-key", "rotate", "--key-file"])
+        .arg(first_file)
+        .args(["--new-key-file"])
+        .arg(&second_file)
+        .current_dir(work.path())
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(stale.status.code(), Some(2));
+
+    let needles: Vec<Vec<u8>> = [first_file.as_path(), &second_file]
+        .into_iter()
+        .flat_map(|path| private_encodings(&recovery_private_key(path)))
+        .collect();
+    let logs = daemon.stop("-TERM").await;
+    assert!(!logs.is_empty());
+    assert_absent("the daemon log", logs.join("\n").as_bytes(), &needles);
+    let mut scanned = 0;
+    let mut stack = vec![work.path().join("state"), work.path().join("run")];
+    while let Some(path) = stack.pop() {
+        if path.is_dir() {
+            stack.extend(
+                std::fs::read_dir(&path)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path()),
+            );
+        } else if path.is_file() {
+            assert_absent(
+                &path.display().to_string(),
+                &std::fs::read(&path).unwrap(),
+                &needles,
+            );
+            scanned += 1;
+        }
+    }
+    assert!(scanned > 0);
 }

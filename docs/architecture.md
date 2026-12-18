@@ -473,6 +473,17 @@ while the cluster is healthy with normal operator authentication and a
 signature from the current key. Installations without a key must create one
 while healthy before they can use recovery by approval.
 
+`canaveral setup` creates the key for an operator account once setup
+succeeds. `canaveral recovery-key create` creates one for an installation
+that predates this. Both refuse to overwrite an existing file and send only
+the public key, which an installation registers once. `canaveral
+recovery-key rotate` signs the new public key, the installation ID and a
+fresh nonce with the current key; the cluster refuses a reused nonce and a
+stale revision. `canaveral recovery-key show` prints only the fingerprint.
+Until a public key is registered, each survivor refuses to pledge or
+acknowledge recovery, so an existing installation upgraded without a key
+cannot recover by approval.
+
 Phase 1 refuses recovery when two of three control nodes are lost, because the
 single survivor may lack a write the cluster has already acknowledged (D119).
 If the selected frozen log or its snapshot shows a maintenance hold that may

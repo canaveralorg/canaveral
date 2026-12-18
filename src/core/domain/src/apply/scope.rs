@@ -289,6 +289,7 @@ pub(crate) fn key_owner(key: &RecordKey) -> Owner {
         | K::LeasePermit(_)
         | K::ProtectedHostLiveness(_)
         | K::InstallationEpoch
+        | K::RecoveryKey
         | K::LossTimingProfile
         | K::ProtectedHostLoss(_)
         | K::StatelessReplacement(_)
@@ -469,6 +470,8 @@ pub(crate) fn handler_owner(mutation: &Mutation) -> Owner {
         | M::SetPlacementHold { .. }
         | M::Unassign { .. }
         | M::EditInstallation { .. }
+        | M::RegisterRecoveryKey { .. }
+        | M::RotateRecoveryKey { .. }
         | M::EditNode { .. }
         | M::AdmitProtectedExecution { .. }
         | M::RenewProtectedExecution { .. }

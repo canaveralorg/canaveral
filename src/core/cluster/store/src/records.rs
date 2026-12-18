@@ -272,6 +272,9 @@ impl Transaction for Rows<'_> {
                 writes.retired_vms.push(generation);
             }
         }
+        if key == RecordKey::RecoveryKey {
+            crate::recovery::mirror_public_key(self.connection, &record)?;
+        }
         let encoded_key = encode(&key)?;
         if record == Record::Pruned {
             self.connection

@@ -1,5 +1,5 @@
 //! Coupled persistent and replication formats.
-pub(crate) const SCHEMA_VERSION: u32 = 53;
+pub(crate) const SCHEMA_VERSION: u32 = 54;
 pub(crate) const RAFT_FORMAT: u32 = 47;
 pub(crate) const SNAPSHOT_FORMAT: &str = "CNVSNP43";
 pub(crate) const FRAME_MAGIC: &[u8; 4] = b"CNVV";

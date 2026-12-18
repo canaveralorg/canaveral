@@ -261,6 +261,10 @@ pub enum ErrorCode {
     RateLimited,
     /// `receipt_quota_exceeded`
     ReceiptQuotaExceeded,
+    /// `recovery_key_nonce_used`
+    RecoveryKeyNonceUsed,
+    /// `recovery_key_signature_invalid`
+    RecoveryKeySignatureInvalid,
     /// `request_timeout`
     RequestTimeout,
     /// `reservation_limit_exceeded`
@@ -445,6 +449,8 @@ impl ErrorCode {
         Self::ProjectNetworkPoolExhausted,
         Self::RateLimited,
         Self::ReceiptQuotaExceeded,
+        Self::RecoveryKeyNonceUsed,
+        Self::RecoveryKeySignatureInvalid,
         Self::RequestTimeout,
         Self::ReservationLimitExceeded,
         Self::RoleHasReservations,
@@ -601,6 +607,8 @@ impl ErrorCode {
             Self::ProjectNetworkPoolExhausted => "project_network_pool_exhausted",
             Self::RateLimited => "rate_limited",
             Self::ReceiptQuotaExceeded => "receipt_quota_exceeded",
+            Self::RecoveryKeyNonceUsed => "recovery_key_nonce_used",
+            Self::RecoveryKeySignatureInvalid => "recovery_key_signature_invalid",
             Self::RequestTimeout => "request_timeout",
             Self::ReservationLimitExceeded => "reservation_limit_exceeded",
             Self::RoleHasReservations => "role_has_reservations",
@@ -760,6 +768,8 @@ impl From<&str> for ErrorCode {
             "project_network_pool_exhausted" => Self::ProjectNetworkPoolExhausted,
             "rate_limited" => Self::RateLimited,
             "receipt_quota_exceeded" => Self::ReceiptQuotaExceeded,
+            "recovery_key_nonce_used" => Self::RecoveryKeyNonceUsed,
+            "recovery_key_signature_invalid" => Self::RecoveryKeySignatureInvalid,
             "request_timeout" => Self::RequestTimeout,
             "reservation_limit_exceeded" => Self::ReservationLimitExceeded,
             "role_has_reservations" => Self::RoleHasReservations,

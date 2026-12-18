@@ -815,6 +815,9 @@ pub(crate) async fn install(
             crate::replication::loss_retention::installed(&tx, through).map_err(io_error)?;
             crate::replication::loss_history::discard_evidence(&tx, through).map_err(io_error)?;
             crate::raft::authorize_storage(&gated_db, &tx, &change).map_err(io_error)?;
+            // The restored rows set the local recovery key copy again.
+            tx.execute("DELETE FROM recovery_public_key", [])
+                .map_err(sql)?;
             if identity.epoch == INITIAL_EPOCH {
                 tx.execute_batch("DELETE FROM records; DELETE FROM changes;")
                     .map_err(sql)?;

@@ -60,7 +60,7 @@ on it sits in the one fragment.
 | Owner | Fragment | Operations |
 | --- | --- | --- |
 | Access | [`src/core/access/api/access.yaml`](../src/core/access/api/access.yaml) | 3 |
-| Cluster | [`src/core/cluster/placement/api/cluster.yaml`](../src/core/cluster/placement/api/cluster.yaml) | 20 |
+| Cluster | [`src/core/cluster/placement/api/cluster.yaml`](../src/core/cluster/placement/api/cluster.yaml) | 23 |
 | Compute | [`src/core/compute/domain/api/compute.yaml`](../src/core/compute/domain/api/compute.yaml) | 6 |
 | Container | [`src/core/compute/backends/container/domain/api/container.yaml`](../src/core/compute/backends/container/domain/api/container.yaml) | 6 |
 | Environment | [`src/core/compute/environments/api/environment.yaml`](../src/core/compute/environments/api/environment.yaml) | 14 |
@@ -68,7 +68,7 @@ on it sits in the one fragment.
 | Identity | [`src/core/access/identity/api/identity.yaml`](../src/core/access/identity/api/identity.yaml) | 34 |
 | Network | [`src/core/networking/domain/api/network.yaml`](../src/core/networking/domain/api/network.yaml) | 25 |
 | Storage | [`src/core/storage/domain/api/storage.yaml`](../src/core/storage/domain/api/storage.yaml) | 8 |
-| | Total in [`src/core/api/openapi.yaml`](../src/core/api/openapi.yaml) | 118 |
+| | Total in [`src/core/api/openapi.yaml`](../src/core/api/openapi.yaml) | 121 |
 
 The counts are the `operationId` keys of each fragment on 15 December 2026;
 the generated `OPERATIONS` table is the live count. `src/core/api/root.yaml` keeps

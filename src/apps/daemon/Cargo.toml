@@ -82,6 +82,8 @@ canaveral-install = { path = "install", features = ["testing"] }
 canaveral-network = { path = "../../core/networking/workloads" }
 canaveral-store = { path = "../../core/cluster/store", features = ["test-bootstrap-crash"] }
 canaveral-vm = { path = "../../core/compute/backends/vm", features = ["testing"] }
+# Signs recovery key rotations in the recovery key route tests.
+ed25519-dalek = "3"
 jsonschema = { version = "0.46", default-features = false }
 serde_yaml_ng = "0.10"
 rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }

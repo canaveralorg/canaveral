@@ -191,6 +191,8 @@ pub enum RecordKey {
     LeasePermit(crate::cluster_records::protected::PermitId),
     ProtectedHostLiveness(NodeActor),
     InstallationEpoch,
+    /// The installation recovery public key (D124), a singleton.
+    RecoveryKey,
     LossTimingProfile,
     ProtectedHostLoss(NodeActor),
     StatelessReplacement(Uuid),
@@ -441,6 +443,7 @@ pub enum Record {
     LeaseExecution(Uuid),
     ProtectedHostLiveness(crate::ProtectedHostLiveness),
     InstallationEpoch(u64),
+    RecoveryKey(Box<crate::RecoveryKey>),
     LossTimingProfile(Box<crate::LossTimingProfile>),
     ProtectedHostLoss(Box<crate::ProtectedHostLoss>),
     StatelessReplacement(crate::StatelessReplacement),
@@ -1566,6 +1569,19 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
         QueryKind::PlanEphemeralAdmission => {
             scheduler_control(reader, identity)?;
             View::EphemeralAdmission(environment::choose(reader, at)?)
+        }
+        QueryKind::RecoveryKey => {
+            check(
+                reader,
+                identity,
+                route(OperationId::GetRecoveryKey).action(),
+                Target::Installation,
+            )?;
+            View::RecoveryKey(
+                mutation::recovery_key::current(reader)?
+                    .ok_or(ErrorCode::NotFound)?
+                    .status(),
+            )
         }
         QueryKind::NodeDefaults => {
             check(
