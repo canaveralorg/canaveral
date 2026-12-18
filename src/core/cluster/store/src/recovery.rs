@@ -49,6 +49,8 @@ pub enum SurrenderError {
     InvalidCut,
     TwoOfThreeRefused,
     AlreadySurrendered,
+    ReceiptMismatch,
+    IncompleteSurrenders,
 }
 
 impl fmt::Display for SurrenderError {
@@ -58,14 +60,55 @@ impl fmt::Display for SurrenderError {
             Self::Storage(error) => write!(out, "recovery storage failed ({error:?})"),
             Self::InvalidCut => out.write_str("approval does not match an eligible stable cut"),
             Self::TwoOfThreeRefused => out.write_str(
-                "Phase 1 refuses recovery after losing two of three voters: the survivor does not intersect every write majority",
+                "recovery after losing two of three voters is refused: the survivor does not intersect every write majority",
             ),
+            Self::ReceiptMismatch => out.write_str("surrender receipt does not match the recovery intent or survivor set"),
+            Self::IncompleteSurrenders => out.write_str("surrender receipts are missing for one or more survivors"),
             Self::AlreadySurrendered => out.write_str("store has surrendered to another approval"),
         }
     }
 }
 
 impl std::error::Error for SurrenderError {}
+
+/// Select the source of the complete frozen log and its snapshot base.
+/// The caller supplies authenticated durable receipts for the approved intent.
+/// Equal log IDs select the lowest survivor node ID.
+pub fn select_frozen_log<'a>(
+    intent: &Intent,
+    receipts: &'a [Receipt],
+) -> Result<&'a Receipt, SurrenderError> {
+    validate_cut(intent)?;
+    let mut missing: BTreeSet<_> = intent.voters.difference(&intent.fenced).copied().collect();
+    for receipt in receipts {
+        if receipt.intent != *intent
+            || receipt.local.installation_id != intent.installation_id
+            || receipt.local.epoch != intent.epoch
+            || !missing.remove(&receipt.local.node_id)
+        {
+            return Err(SurrenderError::ReceiptMismatch);
+        }
+    }
+    if !missing.is_empty() {
+        return Err(SurrenderError::IncompleteSurrenders);
+    }
+    receipts
+        .iter()
+        .max_by_key(|receipt| {
+            let LogPosition {
+                term,
+                leader,
+                index,
+            } = receipt.last_log;
+            (
+                term,
+                leader,
+                index,
+                std::cmp::Reverse(receipt.local.node_id),
+            )
+        })
+        .ok_or(SurrenderError::IncompleteSurrenders)
+}
 
 /// Give up the local old-epoch authority under the store ownership lock.
 /// The caller must have stopped its Raft store and verified the operator
@@ -146,18 +189,31 @@ fn persist(
     Ok(Ok(receipt))
 }
 
+fn validate_cut(intent: &Intent) -> Result<(), SurrenderError> {
+    if intent.approval_id.is_nil()
+        || !intent.fenced.is_subset(&intent.voters)
+        || !intent.voters.contains(&intent.candidate)
+        || intent.fenced.contains(&intent.candidate)
+    {
+        return Err(SurrenderError::InvalidCut);
+    }
+    match (intent.voters.len(), intent.fenced.len()) {
+        (2, 1) | (4, 2) => Ok(()),
+        // D119: the sole survivor does not intersect every write majority.
+        (3, 2) => Err(SurrenderError::TwoOfThreeRefused),
+        _ => Err(SurrenderError::InvalidCut),
+    }
+}
+
 fn eligible_frontier(
     db: &Connection,
     local: StoreMarker,
     intent: &Intent,
 ) -> StorageResult<Result<LogId, SurrenderError>> {
-    if intent.approval_id.is_nil()
-        || intent.installation_id != local.installation_id
+    if intent.installation_id != local.installation_id
         || intent.epoch != local.epoch
-        || !intent.fenced.is_subset(&intent.voters)
-        || [local.node_id, intent.candidate]
-            .iter()
-            .any(|id| !intent.voters.contains(id) || intent.fenced.contains(id))
+        || !intent.voters.contains(&local.node_id)
+        || intent.fenced.contains(&local.node_id)
     {
         return Ok(Err(SurrenderError::InvalidCut));
     }
@@ -170,11 +226,8 @@ fn eligible_frontier(
     {
         return Ok(Err(SurrenderError::InvalidCut));
     }
-    match (intent.voters.len(), intent.fenced.len()) {
-        (2, 1) | (4, 2) => {}
-        // See the lease README's "Recovery and return" and the open owner decision.
-        (3, 2) => return Ok(Err(SurrenderError::TwoOfThreeRefused)),
-        _ => return Ok(Err(SurrenderError::InvalidCut)),
+    if let Err(error) = validate_cut(intent) {
+        return Ok(Err(error));
     }
     let mut last = raft::last_applied(db)?.ok_or(StoreError::Corrupt)?;
     let mut statement = db

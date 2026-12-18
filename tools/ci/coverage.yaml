@@ -1324,6 +1324,13 @@ coverage:
           - canaveral_store::recovery::tests::surrender_retains_the_unapplied_tail_and_refuses_a_moved_roster
           - canaveral_store::recovery::tests::schema_upgrade_preserves_existing_raft_state
   - capabilities:
+      - feature:lease-recovery-frozen-log-selection
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::recovery::tests::recovery_selects_the_complete_frozen_source_by_full_log_id
+          - canaveral_store::recovery::tests::recovery_refuses_mismatched_or_incomplete_surrenders
+  - capabilities:
       - feature:snapshot-build-backoff
     checks:
       - job: core/foundation-store

@@ -139,8 +139,11 @@ epoch can surrender, conversion must replace the database or a later slice
 must key the journal by epoch.
 The [tests](../../store/src/recovery/tests.rs) exercise local pledge
 exclusivity, WAL recovery before an old-epoch open for
-`SurrenderFences`, and preserving the unapplied suffix for the future
-selection and replay step of `AcknowledgedWriteSurvives`.
+`SurrenderFences`, and preserving the unapplied suffix for `AcknowledgedWriteSurvives`.
+The offline selector requires one matching receipt from every survivor.
+It orders the frozen frontiers by term, leader node ID, then index and
+breaks equal-log-ID ties by lowest survivor node ID. The selected receipt
+identifies both the log frontier and its own snapshot base.
 Authentication of the roster and approval, receipt exchange and
 conversion, the drain, and new-epoch startup still need runtime wiring.
 

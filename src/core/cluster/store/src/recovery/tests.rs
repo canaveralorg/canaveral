@@ -130,9 +130,7 @@ async fn local_pledge_refuses_the_other_candidate_in_both_orders() {
 
 #[tokio::test]
 async fn surrender_refuses_two_lost_voters_in_a_stable_three_voter_roster() {
-    // Lease README, "Recovery and return": the sole survivor does not
-    // intersect every write majority. Reconciling this with the architecture's
-    // "Recovery by approval" awaits the owner's decision.
+    // D119: the sole survivor does not intersect every write majority.
     let fixture = Fixture::new(1, 3).await;
     assert_eq!(
         fixture.pledge(fixture.intent.clone()).await,
@@ -144,7 +142,7 @@ async fn surrender_refuses_two_lost_voters_in_a_stable_three_voter_roster() {
 #[tokio::test]
 async fn surrender_refuses_ineligible_intents() {
     type Change = fn(&mut Intent);
-    let cases: [(&str, u128, Change); 7] = [
+    let cases: [(&str, u128, Change); 10] = [
         ("three of five fenced", 5, |_| {}),
         ("local fenced", 4, |intent| {
             intent.candidate = Uuid::from_u128(2);
@@ -159,6 +157,17 @@ async fn surrender_refuses_ineligible_intents() {
         ("wrong epoch", 4, |intent| intent.epoch += 1),
         ("wrong installation", 4, |intent| {
             intent.installation_id = Uuid::from_u128(11)
+        }),
+        ("local outside voters", 4, |intent| {
+            intent.voters.remove(&Uuid::from_u128(1));
+            intent.voters.insert(Uuid::from_u128(5));
+            intent.candidate = Uuid::from_u128(2);
+        }),
+        ("one of three fenced", 3, |intent| {
+            intent.fenced = [Uuid::from_u128(3)].into();
+        }),
+        ("one of four fenced", 4, |intent| {
+            intent.fenced = [Uuid::from_u128(4)].into();
         }),
         ("nil approval", 4, |intent| intent.approval_id = Uuid::nil()),
     ];
@@ -404,5 +413,99 @@ async fn schema_upgrade_preserves_existing_raft_state() {
             found: 51,
             supported: 50
         }),
+    );
+}
+
+#[tokio::test]
+async fn recovery_selects_the_complete_frozen_source_by_full_log_id() {
+    // RecoveryLogOrder: term and leader take precedence over index.
+    for (name, left, right, winner) in [
+        ("term", (3, 1, 6), (4, 1, 5), 1),
+        ("leader", (3, 1, 6), (3, 2, 5), 1),
+        ("index", (3, 1, 6), (3, 1, 5), 0),
+        ("tie", (3, 1, 5), (3, 1, 5), 0),
+    ] {
+        let first = Fixture::new(1, 4).await;
+        let second = Fixture::new(2, 4).await;
+        for (fixture, (term, leader, last)) in [(&first, left), (&second, right)] {
+            for index in 5..=last {
+                fixture.append(&Entry {
+                    log_id: position(term, leader, index),
+                    payload: Payload::Normal(raft::Prepared::local(crate::tests::edit(7))),
+                });
+            }
+        }
+        let intent = &first.intent;
+        let base = snapshot::Meta {
+            last_log_id: Some(second.applied),
+            last_membership: stored_membership(second.applied, vec![intent.voters.clone()]),
+        };
+        save_raft_state(&second.db(), snapshot::SNAPSHOT_META, &base).unwrap();
+        let mut receipts = [
+            first.pledge(intent.clone()).await.unwrap(),
+            second.pledge(intent.clone()).await.unwrap(),
+        ];
+        let expected = receipts[winner].clone();
+        assert_eq!(
+            expected.snapshot_base,
+            (winner == 1).then_some(intent.activation)
+        );
+        assert_eq!(
+            select_frozen_log(intent, &receipts),
+            Ok(&expected),
+            "{name}"
+        );
+        receipts.reverse();
+        assert_eq!(
+            select_frozen_log(intent, &receipts),
+            Ok(&expected),
+            "{name}"
+        );
+    }
+
+    let pair = Fixture::new(1, 2).await;
+    let receipt = pair.pledge(pair.intent.clone()).await.unwrap();
+    assert_eq!(
+        select_frozen_log(&pair.intent, std::slice::from_ref(&receipt)),
+        Ok(&receipt)
+    );
+}
+
+#[tokio::test]
+async fn recovery_refuses_mismatched_or_incomplete_surrenders() {
+    let candidate = Fixture::new(1, 4).await;
+    let peer = Fixture::new(2, 4).await;
+    let intent = &candidate.intent;
+    let first = candidate.pledge(intent.clone()).await.unwrap();
+    let second = peer.pledge(intent.clone()).await.unwrap();
+    assert_eq!(
+        select_frozen_log(intent, std::slice::from_ref(&first)),
+        Err(SurrenderError::IncompleteSurrenders)
+    );
+    type Change = fn(&mut Receipt);
+    let cases: [(&str, Change); 6] = [
+        ("intent", |r| r.intent.approval_id = Uuid::from_u128(99)),
+        ("epoch", |r| r.local.epoch += 1),
+        ("installation", |r| {
+            r.local.installation_id = Uuid::from_u128(99)
+        }),
+        ("duplicate", |r| r.local.node_id = Uuid::from_u128(1)),
+        ("fenced", |r| r.local.node_id = Uuid::from_u128(3)),
+        ("outsider", |r| r.local.node_id = Uuid::from_u128(99)),
+    ];
+    for (name, change) in cases {
+        let mut mismatched = second.clone();
+        change(&mut mismatched);
+        assert_eq!(
+            select_frozen_log(intent, &[first.clone(), mismatched]),
+            Err(SurrenderError::ReceiptMismatch),
+            "{name}"
+        );
+    }
+
+    let three = Fixture::new(1, 3).await;
+    assert_eq!(
+        select_frozen_log(&three.intent, &[]),
+        Err(SurrenderError::TwoOfThreeRefused)
     );
 }
