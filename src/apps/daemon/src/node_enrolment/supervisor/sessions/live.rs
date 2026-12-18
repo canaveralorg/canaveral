@@ -654,6 +654,7 @@ impl RunLoop {
     ) {
         let mut launched = false;
         let mut driver_halted = false;
+        let mut last_deadline = None;
         loop {
             let tick = binding.dispatch(Event::Tick);
             let state = if !launched && !self.stopping {
@@ -676,14 +677,32 @@ impl RunLoop {
             } else {
                 State::Uncertain
             };
+            let deadline = tick.report.inventory.armed().map(|arm| arm.deadline);
+            if let Some(deadline) = deadline.filter(|deadline| Some(*deadline) != last_deadline) {
+                last_deadline = Some(deadline);
+                tracing::info!(
+                    target: "canaveral::vm_placement_evidence",
+                    execution = %self.exact.execution.execution_generation,
+                    boot = %self.heartbeat.request.origin.boot,
+                    deadline_ns = %deadline.sent.0.saturating_add(deadline.duration_ns),
+                    "protected VM deadline applied"
+                );
+            }
             *self
                 .state
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Status {
-                state,
-                deadline: tick.report.inventory.armed().map(|arm| arm.deadline),
-            };
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Status { state, deadline };
             if matches!(state, State::Stopped | State::NeverStarted) {
+                if state == State::Stopped {
+                    if let Some((boot, now)) = (self.clock)() {
+                        tracing::info!(
+                            target: "canaveral::vm_placement_evidence",
+                            execution = %self.exact.execution.execution_generation,
+                            boot = %boot, stopped_ns = %now.0,
+                            "protected VM scope confirmed empty"
+                        );
+                    }
+                }
                 return;
             }
             let (action, reply) = match self.receiver.recv_timeout(POLL) {

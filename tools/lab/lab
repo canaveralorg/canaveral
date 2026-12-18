@@ -60,6 +60,7 @@ Usage: tools/lab/lab create NAME [--no-nested]
        tools/lab/lab boot-probe NAME BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256
        tools/lab/lab renewal-probe NAME BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256 PHASE1_JSON
        tools/lab/lab move-probe CONTROL BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256 PHASE1_JSON EVIDENCE_DIR
+       tools/lab/lab proof4 HOST DEPLOY_RECEIPT WORKLOAD_ID EVIDENCE_DIR
        tools/lab/lab sync NAME WORKTREE [REF]
        tools/lab/lab run NAME [--root] -- COMMAND [ARG...]
        tools/lab/lab forward NAME HOST_PORT GUEST_PORT
@@ -129,7 +130,7 @@ fi
 case "$verb" in
   create|start|stop|destroy|list|clean|sync|run|forward|container-runtime|networks-native|mesh-native|executor-native|fault|fault-group|fault-heal)
     if [[ $# == 2 && $2 == --help ]]; then usage; exit 0; fi ;;
-  stage|boot-probe|renewal-probe|move-probe|deploy|reset) if [[ $# == 2 && $2 == --help ]]; then usage; exit 0; fi ;;
+  stage|boot-probe|renewal-probe|move-probe|proof4|deploy|reset) if [[ $# == 2 && $2 == --help ]]; then usage; exit 0; fi ;;
   *) bad_usage "unknown verb: $verb" ;;
 esac
 create_options=(--nested-virt=true)
@@ -180,6 +181,11 @@ case "$verb" in
       bad_usage 'move-probe requires CONTROL BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256 PHASE1_JSON EVIDENCE_DIR'
     [[ ${CANAVERAL_LAB_PROFILE:-} == phase1 && $2 == cnv-lab-c[1-4] ]] ||
       bad_usage 'move-probe requires a phase1 control slot'
+    ;;
+  proof4)
+    [[ $# == 5 && $2 == cnv-lab-h[12] && -f $3 && $4 =~ ^[0-9a-f-]{36}$ && -n $5 && $5 != -* ]] ||
+      bad_usage 'proof4 requires HOST DEPLOY_RECEIPT WORKLOAD_ID EVIDENCE_DIR'
+    [[ ${CANAVERAL_LAB_PROFILE:-} == phase1 ]] || bad_usage 'proof4 requires the phase1 profile'
     ;;
   boot-probe|renewal-probe)
     if [[ $verb == renewal-probe ]]; then
@@ -620,7 +626,7 @@ validate_effective() {
     description=$(jq -ce -s --arg name "$name" --arg dir "$instance" '
       select(length == 1) | .[0] | select(.name == $name and .dir == $dir)
     ' <<< "$description") || die "cannot verify the effective Lima configuration of $name"
-    if [[ $verb == stage || $verb == boot-probe || $verb == renewal-probe || $verb == move-probe || $verb == deploy || $verb == reset ]]; then
+    if [[ $verb == stage || $verb == boot-probe || $verb == renewal-probe || $verb == move-probe || $verb == deploy || $verb == reset || $verb == proof4 ]]; then
       jq -e '.status == "Running" and .sshAddress == "127.0.0.1"' <<< "$description" >/dev/null ||
         die "$verb requires a running guest with loopback SSH: $name"
     fi
@@ -630,7 +636,7 @@ validate_effective() {
   violations=$(effective_violations "$expected" <<< "$description") ||
     die "cannot read the effective Lima configuration of $name"
   if [[ -n $violations ]]; then
-    if [[ $verb == stage || $verb == boot-probe || $verb == renewal-probe || $verb == move-probe || $verb == deploy || $verb == reset ]]; then die "$verb refuses an altered guest configuration: $name"; fi
+    if [[ $verb == stage || $verb == boot-probe || $verb == renewal-probe || $verb == move-probe || $verb == deploy || $verb == reset || $verb == proof4 ]]; then die "$verb refuses an altered guest configuration: $name"; fi
     write_state config-refused
     die "refusing to boot $name: its effective Lima configuration differs from the lab template in: ${violations//$'\n'/, }"
   fi
@@ -996,8 +1002,9 @@ case "$verb" in
       printf '%s\tpending\t%s\tclean with lab clean %s\n' "$other_name" "$(field state "$record")" "$other_name"
     done
     ;;
-  move-probe|deploy|reset)
+  move-probe|deploy|reset|proof4)
     lock_lifecycle
+    proof_host=$name
     deploy_guests=()
     if [[ $verb != move-probe ]]; then
       slots=("${phase1_slots[@]}")
@@ -1019,6 +1026,8 @@ case "$verb" in
       supervise node "$script_dir/phase1-deploy.mjs" "$@" --after "${deploy_after:-}" "${deploy_guests[@]}"
     elif [[ $verb == reset ]]; then
       supervise node "$script_dir/phase1-deploy.mjs" reset "${slots[@]}"
+    elif [[ $verb == proof4 ]]; then
+      supervise node "$script_dir/proof4.mjs" "$1" "$proof_host" "$2" "$3"
     else
       supervise node "$script_dir/move-phase1.mjs" "$control" "$@"
     fi

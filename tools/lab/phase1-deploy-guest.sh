@@ -404,6 +404,72 @@ provision_vm_placement() (
   jq -ce '{host,image_pins,roster_loaded}' "$directory/placement-status.json"
 )
 
+proof4_clock() {
+  local settings tick frequency daemons
+  settings=$(adjtimex --print)
+  tick=$(awk '$1 == "tick:" {print $2}' <<< "$settings")
+  frequency=$(awk '$1 == "frequency:" {print $2}' <<< "$settings")
+  daemons=$(ps -e -o comm= | jq -Rsc 'split("\n") | map(select(test(
+    "^(systemd-timesyn(c|cd)?|chronyd?|ntpd?|ntpsec|openntpd|ptp4l|phc2sys|timemaster|ts2phc)$"))) |
+    map(if startswith("systemd-timesyn") then "systemd-timesyncd" else . end) | unique')
+  node -e '
+    const { readFileSync: read } = require("node:fs");
+    const boot = read("/proc/sys/kernel/random/boot_id", "utf8").trim();
+    const monotonic = process.hrtime.bigint();
+    const [seconds, fraction] = read("/proc/uptime", "utf8").split(" ")[0].split(".");
+    const realtime = Date.now();
+    const after = process.hrtime.bigint();
+    console.log(JSON.stringify({ boot, monotonic_ns: String(monotonic),
+      boottime_ns: String(BigInt(seconds + fraction) * 10000000n),
+      realtime_ns: String(BigInt(realtime) * 1000000n), monotonic_after_ns: String(after),
+      discipline: {tick_us: Number(process.argv[1]), frequency_scaled_ppm: Number(process.argv[2]),
+        time_daemons: JSON.parse(process.argv[3])} }));
+  ' "$tick" "$frequency" "$daemons"
+}
+
+proof4_cut() (
+  local id=$1 mode=$2 peer table cleanup before after
+  shift 2
+  [[ $id =~ ^[0-9a-f]{32}$ ]] || die 'invalid proof 4 fault ID'
+  case $mode in
+    host) [[ $name == cnv-lab-h[12] && $# == 1 ]] || die 'expected one retained host control endpoint' ;;
+    raft) [[ $name == cnv-lab-c[1-4] && $# == 3 ]] || die 'expected three Raft peers' ;;
+    *) die 'unknown proof 4 cut' ;;
+  esac
+  for peer in "$@"; do
+    [[ $peer =~ ^192\.168\.104\.([1-9][0-9]{0,2})$ && ${peer##*.} -lt 255 && $peer != "$address" ]] ||
+      die 'invalid proof 4 fault peer'
+  done
+  table="cnv_proof4_$id"
+  cleanup="canaveral-lab-proof4-$id"
+  # Register timed cleanup before installing any rule. Only this run's table
+  # is touched, including when the management connection closes.
+  systemd-run --quiet --collect --unit="$cleanup" --on-active=150s --timer-property=AccuracySec=1s \
+    /usr/sbin/nft delete table inet "$table"
+  before=$(proof4_clock)
+  {
+    printf 'add table inet %s\n' "$table"
+    printf 'add chain inet %s out { type filter hook output priority -5; policy accept; }\n' "$table"
+    case $mode in
+      host)
+        printf 'add rule inet %s out ip daddr != %s tcp dport 7444 counter drop\n' "$table" "$1"
+        printf 'add rule inet %s out meta nfproto ipv6 tcp dport 7444 counter drop\n' "$table"
+        ;;
+      raft)
+        printf 'add chain inet %s in { type filter hook input priority -5; policy accept; }\n' "$table"
+        for peer in "$@"; do
+          printf 'add rule inet %s out ip daddr %s tcp sport 7101 counter drop\n' "$table" "$peer"
+          printf 'add rule inet %s out ip daddr %s tcp dport 7101 counter drop\n' "$table" "$peer"
+          printf 'add rule inet %s in ip saddr %s tcp sport 7101 counter drop\n' "$table" "$peer"
+          printf 'add rule inet %s in ip saddr %s tcp dport 7101 counter drop\n' "$table" "$peer"
+        done
+        ;;
+    esac
+  } | nft -f -
+  after=$(proof4_clock)
+  jq_object --argjson before "$before" --argjson after "$after" '{before:$before,after:$after}'
+)
+
 case "$operation" in
   inspect)
     service=$(installed)
@@ -426,6 +492,43 @@ case "$operation" in
   stage) install_daemon --stage; echo '{}' ;;
   install) install_daemon; echo '{}' ;;
   vm-placement) provision_vm_placement ;;
+  proof4-clock) proof4_clock ;;
+  proof4-cut) proof4_cut "$@" ;;
+  proof4-rules)
+    [[ $1 =~ ^[0-9a-f]{32}$ ]] || die 'invalid proof 4 fault ID'
+    nft -j list table inet "cnv_proof4_$1"
+    ;;
+  proof4-heal)
+    [[ $1 =~ ^[0-9a-f]{32}$ ]] || die 'invalid proof 4 fault ID'
+    if nft list table inet "cnv_proof4_$1" >/dev/null 2>&1; then
+      nft delete table inet "cnv_proof4_$1"
+    fi
+    systemctl stop "canaveral-lab-proof4-$1.timer"
+    echo '{}'
+    ;;
+  proof4-receipts)
+    [[ $1 =~ ^[0-9a-f-]{36}$ ]] || die 'invalid workload ID'
+    journalctl -b -u "$unit" -o cat --no-pager |
+      jq -Rsc --arg workload "$1" '[split("\n")[] | fromjson? |
+        select(.target == "canaveral::heartbeat_receipt") |
+        .fields.receipt | fromjson | select(.workloadId == $workload)]'
+    ;;
+  proof4-supervisor)
+    [[ $1 =~ ^[0-9a-f-]{36}$ ]] || die 'invalid execution ID'
+    journalctl -b -u canaveral-supervisor.service -o cat --no-pager |
+      jq -Rsc --arg execution "$1" '[split("\n")[] | fromjson? |
+        select(.target == "canaveral::vm_placement_evidence") |
+        .fields | select(.execution == $execution)]'
+    ;;
+  proof4-scope)
+    [[ $name == cnv-lab-h[12] && $1 =~ ^[0-9a-f-]{36}$ ]] || die 'invalid execution scope'
+    scope="/sys/fs/cgroup/canaveral.slice/canaveral-vm.slice/canaveral-vm-$1.scope"
+    if [[ -f $scope/cgroup.events ]] && grep -Fxq 'populated 1' "$scope/cgroup.events"; then
+      echo '{"populated":true}'
+    else
+      echo '{"populated":false}'
+    fi
+    ;;
   operator) operator_setup; echo '{}' ;;
   offer)
     jq_object --arg guest "$1" '{control:false,host:(if $guest | startswith("cnv-lab-h") then ["vm"] else [] end)}' |

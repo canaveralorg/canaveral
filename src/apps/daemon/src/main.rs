@@ -78,6 +78,7 @@ fn main() -> ExitCode {
 #[tokio::main(flavor = "current_thread")]
 async fn run_supervisor(command: &str) -> ExitCode {
     tracing_subscriber::fmt()
+        .json()
         .with_writer(std::io::stderr)
         .init();
     match node_enrolment::supervisor::service_command(command).await {

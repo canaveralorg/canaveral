@@ -1591,6 +1591,30 @@ function deployFixture(t, supervised = false) {
   return { lab, args, env, guests, pin, model, save, mock };
 }
 
+test('phase1 proof 4 requires a late refusal and an on-time physical stop', async () => {
+  const { assessProof4 } = await import('./proof4.mjs');
+  const row = { workloadId: 'vm', executionId: 'run', sender: { nodeId: 'host' },
+    hostBootId: 'host-boot', received: { boot_id: 'old-boot', boot_ns: '100' },
+    stage: 'renewal', outcome: 'granted', grantDeadlineHostBootNs: '300' };
+  const refused = { ...row, received: { boot_id: 'old-boot', boot_ns: '250' },
+    outcome: 'refused', cause: 'Unavailable' };
+  const sample = {
+    oldBoot: 'old-boot', hostBoot: 'host-boot', hostId: 'host', workload: 'vm',
+    execution: 'run', election: { latest_ns: '240' }, raftCut: '150',
+    receipts: [row, refused],
+    supervisor: [{ boot: 'host-boot', deadline_ns: '300' }, { boot: 'host-boot', stopped_ns: '299' }],
+    oldClock: { map: (_boot, ns) => ({ earliest_ns: ns }) },
+  };
+  assert.equal(assessProof4(sample).stopped_host_boot_ns, '299');
+  assert.throws(() => assessProof4({ ...sample, election: { latest_ns: '250' } }), /strictly after/);
+  assert.throws(() => assessProof4({ ...sample, receipts: [row, refused,
+    { ...refused, outcome: 'granted' }] }), /definite refusal/);
+  assert.throws(() => assessProof4({ ...sample, supervisor: [sample.supervisor[0],
+    { boot: 'host-boot', stopped_ns: '301' }] }), /expired/);
+  assert.throws(() => assessProof4({ ...sample, supervisor: [sample.supervisor[0],
+    { boot: 'other-boot', stopped_ns: '299' }] }), /last applied/);
+});
+
 test('phase1 deploy provisions verified placement media on both VM hosts', t => {
   const { lab, args, env, mock } = deployFixture(t, true);
   const { kernel, busybox } = probeInputs();

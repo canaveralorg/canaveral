@@ -217,6 +217,34 @@ Deploy verifies the inputs, creates the boot initramfs and provisions the
 same image on both VM hosts. Each host reports its own supervisor placement
 status in the deployment receipt.
 
+### Proof 4
+
+Deploy with ordinary renewal and protected host failover enabled. Restart
+the current leader and verify the new term with `lab deploy --after RECEIPT`.
+Start the protected stateless VM using the pinned project and image. Once it
+has renewed, run the proof with the VM resource UUID, the current deployment
+receipt and a new evidence directory.
+
+```sh
+tools/lab/lab proof4 cnv-lab-h1 DEPLOY_RECEIPT VM_UUID EVIDENCE_DIR
+```
+
+By design the selected host's control and renewal traffic is constrained
+to the current leader before the Raft cut. The runner then isolates that
+leader from the other three voters on Raft TCP. The host can still send
+heartbeats to the old leader while the remaining voters elect a successor.
+The mesh and management links stay up during the test.
+
+The `linux-arm64-vm` evidence includes guest boot IDs, clock calibration
+brackets, UTC fault timestamps, the successor observation interval and the
+old leader's heartbeat receipts. For manual journal inspection, extract
+the daemon receipt with `jq '.fields.receipt | fromjson'`. A pass requires
+receipts strictly after the successor observation, definite refusals during
+the cut, and a physically empty execution scope on the same host boot no
+later than the deadline of the last valid grant. Overlapping intervals are
+inconclusive. The runner records failure before returning and removes its
+fault tables. A guest timer also expires each fault if management is lost.
+
 Use [`lab reset --confirm`](../tools/lab/cluster.md#reset-the-managed-deployment)
 to purge the managed cluster on all six running slots under the lifecycle
 lock. Save its JSON receipt. The guests, OS disks and staged builds stay
