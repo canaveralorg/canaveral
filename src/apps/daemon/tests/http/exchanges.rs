@@ -35,6 +35,7 @@ async fn installation(store: &MemoryStore) -> String {
         store,
         Actor::Internal,
         Mutation::Initialise {
+            control_only: false,
             lab_loss_timing: false,
             protected_host_failover: false,
             installation_id: testing::journal::INSTALLATION_ID,

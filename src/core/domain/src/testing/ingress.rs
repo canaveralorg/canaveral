@@ -25,6 +25,7 @@ pub async fn ingress_conformance_at_checkpoint<F, Fut>(
         1,
         None,
         Mutation::Initialise {
+            control_only: false,
             lab_loss_timing: false,
             protected_host_failover: false,
             installation_id: id(1),

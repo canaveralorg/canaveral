@@ -595,6 +595,63 @@ async fn durable_request_latency() {
 }
 
 #[tokio::test]
+async fn replicated_bootstrap_commits_configured_host_role() {
+    for (host, expected_roles) in [(false, json!([])), (true, json!(["vm"]))] {
+        let work = WorkingDirectory::new();
+        let configure = |host| {
+            std::fs::write(
+                &work.config,
+                json!({"control": true, "host": host}).to_string(),
+            )
+            .unwrap();
+        };
+        let replication = replication_address();
+        let start = |port| {
+            Command::new(BIN)
+                .args([
+                    "--output",
+                    "json",
+                    "serve",
+                    "--bind",
+                    &format!("127.0.0.1:{port}"),
+                ])
+                .args(["--replication-bind", &replication.to_string()])
+                .arg("--config")
+                .arg(&work.config)
+                .arg("--state-dir")
+                .arg(work.path().join("state"))
+                .arg("--runtime-dir")
+                .arg(work.path().join("run"))
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap()
+        };
+        configure(host);
+        let mut daemon = Daemon::from_child(start(0)).await;
+        daemon.login(&work).await;
+        let marker: Value = serde_json::from_slice(
+            &std::fs::read(work.path().join("state/identity.json")).unwrap(),
+        )
+        .unwrap();
+        let node = marker["nodeId"].as_str().unwrap();
+        let expected = json!({"control": true, "host": expected_roles});
+        let shown = daemon.cli(&work, &["node", "show", node]).await;
+        assert_eq!(shown["cluster"]["roles"], expected);
+        let port = daemon.address.port();
+        daemon.stop("-TERM").await;
+
+        configure(!host);
+        let restarted = Daemon::from_child(start(port)).await;
+        let shown = restarted.cli(&work, &["node", "show", node]).await;
+        assert_eq!(shown["cluster"]["roles"], expected);
+        restarted.stop("-TERM").await;
+    }
+}
+
+#[tokio::test]
 async fn daemon_resumes_bootstrap_after_sigkill() {
     let work = WorkingDirectory::new();
     let mut child = Daemon::command(&work, 0)

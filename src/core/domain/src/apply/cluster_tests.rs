@@ -5136,6 +5136,7 @@ fn loss_application_fixture(
             verifier: verifier(87),
             expires_at: AT + 100,
         },
+        control_only: false,
         lab_loss_timing,
         protected_host_failover,
     };

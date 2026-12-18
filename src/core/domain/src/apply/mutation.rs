@@ -634,6 +634,7 @@ pub(super) fn prepare(
             Err(StoreError::Corrupt.into())
         }
         Mutation::Initialise {
+            control_only,
             lab_loss_timing,
             protected_host_failover,
             installation_id,
@@ -676,17 +677,21 @@ pub(super) fn prepare(
                 }),
             );
             let node = obj(Collection::Nodes, *node_id);
+            let mut cluster = NodeCluster {
+                joined_at: at,
+                updated_at: at,
+                ..NodeCluster::default()
+            };
+            if *control_only {
+                cluster.roles.host.clear();
+            }
             let resource = Resource::Node(Node {
                 id: *node_id,
                 name: node_name.clone(),
                 created_at: at,
                 version: 1,
                 inventory: inventory.clone(),
-                cluster: Box::new(NodeCluster {
-                    joined_at: at,
-                    updated_at: at,
-                    ..NodeCluster::default()
-                }),
+                cluster: Box::new(cluster),
             });
             plan.outcome = Applied::Resource(resource.clone());
             plan.upsert(Subject::Object(node), resource);

@@ -301,6 +301,8 @@ pub enum Mutation {
     },
     Initialise {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        control_only: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         lab_loss_timing: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         protected_host_failover: bool,

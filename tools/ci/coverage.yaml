@@ -1301,6 +1301,12 @@ coverage:
         tests:
           - canaveral_store::tests::create_resumes_only_pending_bootstrap
   - capabilities:
+      - feature:bootstrap-configured-node-roles
+    checks:
+      - job: core/foundation
+        tests:
+          - durable::replicated_bootstrap_commits_configured_host_role
+  - capabilities:
       - feature:empty-member-storage
     checks:
       - job: core/foundation-store
