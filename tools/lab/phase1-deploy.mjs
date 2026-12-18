@@ -56,9 +56,17 @@ async function until(description, check) {
   throw new Error(description);
 }
 
-async function deploy(pin, manifestPath, previousPin, guests) {
+async function deploy(pin, manifestPath, previousPin, after, guests) {
   const started = performance.now();
   const { commit, target, versions, binaries, openapi_sha256 } = buildRecord(pin, manifestPath);
+  const baseline = after ? JSON.parse(read(after, 262144)) : null;
+  const previousLeader = baseline?.raft_leader;
+  if (after && (baseline?.status !== 'deployed' || !uuid.test(baseline.installation_id) ||
+      previousLeader?.status !== 'known' || !uuid.test(previousLeader.nodeId) ||
+      !Number.isSafeInteger(previousLeader.term) || previousLeader.term < 1 ||
+      !Array.isArray(baseline.guests))) {
+    throw new Error('Expected a successful deployment receipt with a known leader and term.');
+  }
   const slots = guests.map(([guest, role], i) => ({
     guest, expected_role: role, endpoint: `198.18.124.${i + 1}`,
     raft_port: role === 'control' ? raftPort : null,
@@ -102,6 +110,13 @@ async function deploy(pin, manifestPath, previousPin, guests) {
     throw new Error('Deployment needs six distinct management addresses.');
   }
   const startingCluster = seed.local.identity?.installation_id;
+  if (baseline && (startingCluster !== baseline.installation_id ||
+      baseline.guests.length !== slots.length ||
+      !slots.every(({ guest, local }) => local.identity && baseline.guests.some(
+        entry => entry?.guest === guest && entry.node_id === local.identity.node_id)) ||
+      !controls.some(({ local }) => local.identity.node_id === previousLeader.nodeId))) {
+    throw new Error('Previous deployment receipt does not match the live installation and slots.');
+  }
   if (members.some(({ local }) => local.identity && local.identity.installation_id !== startingCluster)) {
     throw new Error('A guest belongs to a different cluster.');
   }
@@ -256,31 +271,72 @@ async function deploy(pin, manifestPath, previousPin, guests) {
     })) return false;
     return { elected, observations };
   });
+  if (baseline && live.elected.term <= previousLeader.term) {
+    throw new Error('The live Raft term did not rise above the previous deployment receipt.');
+  }
+  const pings = [];
   for (const [i, slot] of slots.entries()) {
     const seen = live.observations[i];
-    await rpc(slot, 'ping', seen.mesh.peers.map(peer => peer.overlayAddress));
+    const addresses = seen.mesh.peers.map(peer => peer.overlayAddress);
+    const result = await rpc(slot, 'ping', addresses);
+    if (!sameIds(result.reachable, addresses)) throw new Error(`${slot.guest}: incomplete ping receipt`);
+    pings.push({ passed: result.reachable.length, expected: addresses.length, reachable: result.reachable });
   }
   console.log(JSON.stringify({
     status: 'deployed', commit, target, installation_id: installation,
     versions: { canaverald: versions.canaverald, canaveral: versions.canaveral }, build_sha256: pin,
     openapi_sha256, binaries: binaries.map(({ name, size, sha256 }) => ({ name, size, sha256 })),
     raft_leader: live.elected, roster,
+    ...(baseline && { leader_change: {
+      previous: previousLeader, current: live.elected, changed: previousLeader.nodeId !== live.elected.nodeId,
+    } }),
     guests: slots.map(({ guest, expected_role, local, raft_port, endpoint }, i) => ({
       guest, expected_role, node_id: local.identity.node_id, boot_id: live.observations[i].boot_id,
       management_ipv4: local.address, raft_port, service_state: live.observations[i].service_state,
       mesh: {
         namespace: 'cnv-mesh', host_link: 'cnv-mesh-host', interface: 'cnvwg0', endpoint, port: meshPort,
-        read_back: live.observations[i].mesh,
+        read_back: live.observations[i].mesh, ping: pings[i],
       },
     })), elapsed_ms: Math.round(performance.now() - started),
   }));
 }
 
-const [pin, manifest, ...checkedGuests] = process.argv.slice(2);
-const previous = hex.test(checkedGuests[0]) ? checkedGuests.shift() : undefined;
+async function reset(slots) {
+  const guests = [];
+  let interrupted = false;
+  const cancel = () => { interrupted = true; };
+  process.once('SIGTERM', cancel);
+  process.once('SIGINT', cancel);
+  try {
+    for (const [index, guest] of slots.entries()) {
+      if (interrupted) break;
+      try {
+        const result = await transfer(guest, 'phase1-deploy-guest',
+          ['0'.repeat(64), guest, `198.18.124.${index + 1}`, 'reset'], [], 120_000);
+        guests.push({ guest, ...result });
+      } catch (error) {
+        guests.push({ guest, error: error.message });
+      }
+    }
+  } finally {
+    process.off('SIGTERM', cancel);
+    process.off('SIGINT', cancel);
+  }
+  const failed = interrupted || guests.some(guest => guest.error);
+  console.log(JSON.stringify({ status: failed ? 'reset_failed' : 'reset', guests }));
+  if (failed) process.exitCode = 1;
+}
+
+const [pin, manifest, ...args] = process.argv.slice(2);
 try {
-  await deploy(pin, manifest, previous, checkedGuests.map(guest => guest.split(':')));
+  if (pin === 'reset') {
+    await reset([manifest, ...args]);
+  } else {
+    const previous = hex.test(args[0]) ? args.shift() : undefined;
+    const [, after, ...checkedGuests] = args;
+    await deploy(pin, manifest, previous, after, checkedGuests.map(guest => guest.split(':')));
+  }
 } catch (error) {
-  console.error('lab: deploy:', error.message);
+  console.error('lab:', pin === 'reset' ? 'reset:' : 'deploy:', error.message);
   process.exitCode = 1;
 }

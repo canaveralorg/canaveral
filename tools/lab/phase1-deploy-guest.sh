@@ -91,6 +91,71 @@ if [[ ${1:-} == --from=* ]]; then
 fi
 
 jq_object() { jq -cn "$@"; }
+exists() { [[ -e $1 || -L $1 ]]; }
+
+reset_deployment() (
+  local unit_path="/etc/systemd/system/$worker" enabled_path="/etc/systemd/system/$unit.wants/$worker"
+  local build reset_manifest expected temp path
+  local removed=()
+  [[ $# == 0 ]] || die 'reset takes no guest arguments'
+  if ! exists "$base"; then
+    for path in "$state" "$daemon" /etc/canaveral-core /var/lib/.canaveral-core-install.json       "/etc/systemd/system/$unit" "$unit_path" "$enabled_path"; do
+      ! exists "$path" || die 'reset refuses an unmanaged installation'
+    done
+    jq_object '{installer_purged:false, removed:[]}'
+    return
+  fi
+  [[ ! -L $base && $(stat -c '%u:%a' "$base") == 0:755 && -f $base/owner && ! -L $base/owner ]] ||
+    die 'reset requires a managed deployment owner'
+  build=$(jq -er --arg name "$name" 'select(.guest == $name) | .build_sha256' "$base/owner")
+  [[ $build =~ ^[0-9a-f]{64}$ ]] || die 'invalid reset build pin'
+  for path in "$base"/* "$base"/.[!.]* "$base"/..?*; do
+    exists "$path" || continue
+    case ${path##*/} in
+      owner|mesh.json|deploy.sh|provision-linux.sh|linux-links.sh)
+        [[ -f $path && ! -L $path ]] || die 'unexpected managed file'
+        removed+=("$path")
+        ;;
+      *) die 'unexpected content in the managed directory' ;;
+    esac
+  done
+  if exists "$unit_path"; then
+    [[ -f $unit_path && ! -L $unit_path ]] || die 'unexpected mesh worker unit'
+    grep -Fxq "ExecStart=/bin/bash $base/deploy.sh mesh-worker" "$unit_path" ||
+      die 'unexpected mesh worker unit'
+    removed+=("$unit_path")
+  fi
+  if exists "$enabled_path"; then
+    [[ -L $enabled_path && $(readlink "$enabled_path") == "$unit_path" ]] ||
+      die 'unexpected mesh worker enablement'
+    removed+=("$enabled_path")
+  fi
+
+  # Use a verified snapshot of the owner's staged installer so a retry can
+  # finish even after purge has removed the installed daemon executable.
+  reset_manifest="$PWD/runtimes/$build/phase1.json"
+  temp=$(mktemp -d)
+  trap 'rm -rf -- "${temp:?}"' EXIT
+  [[ -f $manifest && $(stat -c %s -- "$reset_manifest") -le 65536 ]] || die 'missing staged reset manifest'
+  cp -- "$reset_manifest" "$temp/phase1.json"
+  [[ $(sha256sum -- "$temp/phase1.json") == "$build "* ]] || die 'staged reset manifest digest differs'
+  expected=$(jq -er '.binaries[] | select(.name == "canaverald").sha256' "$temp/phase1.json")
+  [[ $expected =~ ^[0-9a-f]{64}$ && -f ${reset_manifest%/*}/canaverald ]] || die 'missing staged reset installer'
+  cp -- "${reset_manifest%/*}/canaverald" "$temp/canaverald"
+  [[ $(sha256sum -- "$temp/canaverald") == "$expected "* ]] || die 'staged reset installer digest differs'
+  chmod 700 "$temp/canaverald"
+  if exists "$unit_path"; then systemctl stop "$worker"; fi
+  "$temp/canaverald" uninstall --purge-all-state-without-confirmation >&2
+  rm -f -- "${removed[@]}"
+  rmdir -- "$base"
+  systemctl daemon-reload
+  jq_object --args '$ARGS.positional | {installer_purged:true, removed:.}' "${removed[@]}" "$base"
+)
+
+if [[ $operation == reset ]]; then
+  reset_deployment "$@"
+  exit
+fi
 address=$(ip -j -4 addr show scope global | jq -er '
   [.[].addr_info[].local | select(startswith("192.168.104."))]
   | select(length == 1) | .[0]') || die 'expected one management address on the pinned Lima network'
@@ -106,7 +171,6 @@ owner_stamp() {
     '{build_sha256:$pin, guest:$name, address:$address}'
 }
 stamp=$(owner_stamp "$pin")
-exists() { [[ -e $1 || -L $1 ]]; }
 replacing_build=false
 if exists "$base"; then
   [[ ! -L $base && $(stat -c '%u:%a' "$base") == 0:755 && ! -L $base/owner &&
@@ -376,7 +440,8 @@ EOF
     while read -r peer; do
       ip netns exec "$namespace" ping -6 -n -I cnvwg0 -c 1 -W 2 "$peer" >/dev/null
     done <<< "$addresses"
-    echo '{}'
+    mapfile -t reachable <<< "$addresses"
+    jq_object --args '{reachable:$ARGS.positional}' "${reachable[@]}"
     ;;
   *) die 'unknown deploy operation' ;;
 esac
