@@ -486,8 +486,7 @@ permanent impasse.
 
 When two of three control nodes are lost, the single survivor does not
 intersect every write majority, so recovery could lose an acknowledged
-write. Phase 1 refuses that cut. The architecture lists it as
-recoverable, and reconciling the two awaits the owner's decision.
+write. Phase 1 refuses that cut, as the owner decided in D119.
 
 Correct-list safety assumes a stable, authenticated physical fence
 covering every listed control node, including restart until new
