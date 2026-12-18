@@ -586,7 +586,7 @@ async fn foreign_or_newer_store_refused() {
             }
         );
         assert_eq!(error.to_string(), format!(
-            "store has schema {schema} and Raft format {found}, expected schema 50 and Raft format 47. Recreate the store in a fresh state directory."
+            "store has schema {schema} and Raft format {found}, expected schema 51 and Raft format 47. Recreate the store in a fresh state directory."
         ));
         if [(22, 19), (23, 20)].contains(&(schema, found)) {
             use crate::replication::{MemoryNetwork, PeerIdentity, ReplicationOptions, TokioClock};
@@ -2566,7 +2566,7 @@ async fn current_layout_can_snapshot_and_restore() {
         database::require_supported_schema(version, 2)
             .unwrap_err()
             .to_string(),
-        "store schema 50 is newer than supported schema 2"
+        "store schema 51 is newer than supported schema 2"
     );
     drop(newer);
     let built = snapshot::build(&reopened.database).await.unwrap();
@@ -4095,7 +4095,7 @@ async fn fresh_store_reaches_the_scheduler_format_with_earlier_state() {
     let version: u32 = db
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!((version, database::SCHEMA_VERSION), (50, 50));
+    assert_eq!((version, database::SCHEMA_VERSION), (51, 51));
     // Schema 3 adds the epoch and schema 4 the bootstrap flag.
     let (epoch, bootstrap_pending, raft_format): (i64, bool, u32) = db
         .query_row(

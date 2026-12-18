@@ -5,6 +5,7 @@ mod database;
 mod format;
 mod raft;
 mod records;
+pub mod recovery;
 pub mod replication;
 mod snapshot;
 
@@ -223,6 +224,7 @@ pub enum OpenError {
     MissingDatabase,
     EmptyDatabase,
     BootstrapPending,
+    RecoverySurrendered,
     /// A database can only start in the mode in which it was provisioned.
     StoreModeMismatch,
     ForeignDatabase,
@@ -269,6 +271,7 @@ impl fmt::Display for OpenError {
             }
             Self::MissingDatabase => f.write_str("existing store database is missing"),
             Self::EmptyDatabase => f.write_str("existing store database is empty"),
+            Self::RecoverySurrendered => f.write_str("store has surrendered its old epoch"),
             Self::StoreModeMismatch => {
                 f.write_str("store replication mode does not match local provisioning")
             }

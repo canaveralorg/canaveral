@@ -1311,6 +1311,16 @@ coverage:
           - canaveral_store::tests::epoch::committed_forwarded_entry_requires_the_installation_epoch
           - canaveral_store::tests::epoch::protected_inventory_and_loss_observations_require_the_current_epoch
   - capabilities:
+      - feature:lease-recovery-durable-surrender
+      - feature:lease-recovery-frozen-frontier
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::recovery::tests::competing_approvals_cannot_obtain_both_survivors_receipts
+          - canaveral_store::recovery::tests::surrendered_store_refuses_raft_reopen_and_replays_its_receipt
+          - canaveral_store::recovery::tests::surrender_retains_the_unapplied_tail_and_refuses_a_moved_roster
+          - canaveral_store::recovery::tests::schema_upgrade_preserves_existing_raft_state
+  - capabilities:
       - feature:snapshot-build-backoff
     checks:
       - job: core/foundation-store

@@ -129,6 +129,18 @@ seeds. The overlap becomes reachable only with `ignore-membership`.
 `SurrenderFences` restates the model guard that
 a voter shuts down before pledging and stays shut down across restart.
 
+The [offline store journal](../../store/src/recovery.rs) claims the same
+ownership lock as normal Raft startup. It matches the approval to the
+local stable activation, refuses a later membership in the unapplied
+suffix and commits the intent and frontier before returning a receipt.
+Startup refuses the journal even if the original reply was lost.
+The [tests](../../store/src/recovery/tests.rs) exercise exclusive pledges
+for `SingleRecovery`, WAL recovery before an old-epoch open for
+`SurrenderFences`, and preserving the unapplied suffix for the future
+selection and replay step of `AcknowledgedWriteSurvives`.
+Authentication of the roster and approval, receipt exchange and
+conversion, the drain, and new-epoch startup still need runtime wiring.
+
 The older `RecoveryProof` timing model assumes an approval-time
 anchor and covers a joint cut given independent authentication of both
 lists. Under the assumed cut and real fencing, self-surrender already

@@ -338,6 +338,13 @@ fixture checks cold-start pin reports on promoted voters. The native Phase 1
 timing and replacement trials remain in
 the [cluster rehearsal](../tools/lab/cluster.md).
 
+The [offline recovery tests](../src/core/cluster/store/src/recovery/tests.rs)
+map competing approvals to `SingleRecovery`, an abrupt exit after the
+SQLite commit to `SurrenderFences`, and preservation of an unapplied
+command and refusal of a moved roster to the local input of
+`AcknowledgedWriteSurvives`. The selection, replay and re-enrolment tests
+will exercise those boundaries across multiple control nodes.
+
 Use logical or injected clocks for expiry, backoff and retries. For
 multi-process tests, wait for a readiness line, acknowledgement, socket
 frame or other observable transition. If no event is available, poll the

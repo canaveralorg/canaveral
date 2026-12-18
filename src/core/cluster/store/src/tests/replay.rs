@@ -17,7 +17,7 @@ use std::io::{Read, Seek};
 
 /// Formats these goldens were recorded under. A deliberate format change
 /// updates them together with the goldens.
-const SCHEMA: u32 = 50;
+const SCHEMA: u32 = 51;
 const RAFT: u32 = 47;
 const SNAPSHOT: &str = "CNVSNP42";
 
