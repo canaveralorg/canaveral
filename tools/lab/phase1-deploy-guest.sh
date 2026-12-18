@@ -368,11 +368,12 @@ cli_error() {
 
 provision_vm_placement() (
   local supervisor=canaveral-supervisor directory=/var/lib/canaveral-supervisor
-  local service=canaveral-supervisor.service scratch kernel initrd media file changed=false
+  local service=canaveral-supervisor.service scratch kernel initrd media file group changed=false
   [[ $name == cnv-lab-h[12] && $(installed) == active ]] ||
     die 'VM placement requires an active VM host'
   [[ -d $directory && ! -L $directory && $(stat -c '%U:%a' "$directory") == "$supervisor:700" ]] ||
     die 'expected the private supervisor state directory'
+  group=$(id -g "$supervisor") || die 'could not resolve the supervisor primary group'
   scratch=$(mktemp -d /var/lib/.canaveral-lab-vm.XXXXXXXX)
   trap 'rm -rf -- "${scratch:?}"' EXIT
   head -c 204472321 > "$scratch/transfer.json"
@@ -408,12 +409,12 @@ provision_vm_placement() (
         die 'existing VM media differs from the verified input'
     done
   else
-    chown -R "$supervisor:$supervisor" "$scratch/media"
+    chown -R "$supervisor:$group" "$scratch/media"
     chmod 0400 "$scratch/media/"*
     mv -T -- "$scratch/media" "$media"
   fi
   if ! cmp -s "$scratch/placement.json" "$directory/placement.json"; then
-    chown "$supervisor:$supervisor" "$scratch/placement.json"
+    chown "$supervisor:$group" "$scratch/placement.json"
     mv -T -- "$scratch/placement.json" "$directory/placement.json"
     changed=true
   fi
