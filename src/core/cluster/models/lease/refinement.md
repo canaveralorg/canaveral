@@ -738,6 +738,13 @@ applied committed conflict releases the loss slot, so a new activation
 can bind a later prefix. Do not retroactively revoke a valid activation
 already in that committed prefix.
 
+The store implements the inert offer step. Apply checks the producing
+leadership, exact applied voter roster and host incarnations. Reopen
+and snapshot install preserve the latest offer, including its original
+Raft position. A later offer for the same hosts has its own position.
+See the [runtime evidence map](../../../../../docs/testing.md#maintenance-lease-evidence)
+for the covered crash windows and the remaining installation steps.
+
 ## Durable promise reservations
 
 D113 implements the `Held` exclusion in `LossComposition` with a
