@@ -620,6 +620,12 @@ impl SqliteStore {
         self.marker
     }
 
+    /// Local Raft metrics for diagnostics. A leader role can outlive quorum.
+    pub fn local_raft_role_term(&self) -> Option<(&'static str, u64)> {
+        self.replication.as_ref()?;
+        Some(raft::local_role_term(&self.raft))
+    }
+
     /// Time since this replica accepted replication traffic from its leader.
     /// This is local diagnostic evidence, with no quorum or catch-up guarantee.
     pub fn replication_leader_contact_age(&self) -> Option<Duration> {

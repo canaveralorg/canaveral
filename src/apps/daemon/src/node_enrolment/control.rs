@@ -28,6 +28,7 @@ use tokio::{
 const CA_FILE: &str = "control-ca.json";
 
 mod endpoints_control;
+mod heartbeat_receipt;
 mod ingress_control;
 pub(crate) mod loss_detector;
 #[path = "replica.rs"]
@@ -1295,6 +1296,7 @@ async fn connection(
         .export_keying_material([0; 32], EXPORTER, None)
         .map_err(|_| crypto_error())?;
     let request = read_frame(&mut stream, REQUEST_LIMIT).await?;
+    let receipt = heartbeat_receipt::Pending::new(&request, peer.as_deref(), services);
     if let Request::PromiseV1 { request } = request {
         let reply = match peer {
             Some(chain) => match promise_reply(services, &chain, request).await {
@@ -1317,14 +1319,13 @@ async fn connection(
         refreshed = match cluster_for(store, replicated).await {
             Ok(cluster) if cluster.authorities().contains(&ca.certificate) => cluster,
             _ => {
-                return write_frame(
-                    &mut stream,
-                    &Reply::Rejected {
-                        code: ErrorCode::Unavailable,
-                    },
-                    REPLY_LIMIT,
-                )
-                .await
+                let reply = Reply::Rejected {
+                    code: ErrorCode::Unavailable,
+                };
+                if let Some(receipt) = receipt {
+                    receipt.finish(Some(&reply), "trust_refresh");
+                }
+                return write_frame(&mut stream, &reply, REPLY_LIMIT).await;
             }
         };
         &refreshed
@@ -1417,6 +1418,9 @@ async fn connection(
         if report {
             note_store_answer(services, REPORT, &reply, named).await;
         }
+        if let Some(receipt) = receipt {
+            receipt.finish(Some(&reply), "initial_authority");
+        }
         return write_frame(&mut stream, &reply, reply_limit).await;
     }
     let mesh_v2 = matches!(request, Request::MeshV2 { .. });
@@ -1471,7 +1475,12 @@ async fn connection(
                     biased;
                     // This protocol carries a single request per connection.
                     // EOF or extra bytes cancel a waiter before it takes its turn.
-                    _ = stream.read(&mut unexpected) => return Ok(()),
+                    _ = stream.read(&mut unexpected) => {
+                        if let Some(receipt) = receipt {
+                            receipt.finish(None, "renewal");
+                        }
+                        return Ok(());
+                    },
                     _ = tokio::time::sleep(budget) => renewal::Refused::Unavailable.reply(),
                     result = renewal_reply(services, &chain, &envelope, attempt) => match result {
                         Ok(reply) => reply,
@@ -1484,6 +1493,9 @@ async fn connection(
                 code: ErrorCode::InvalidCredentials,
             },
         };
+        if let Some(receipt) = receipt {
+            receipt.finish(Some(&reply), "renewal");
+        }
         return write_frame(&mut stream, &reply, REPLY_LIMIT).await;
     }
     let result = match &request {

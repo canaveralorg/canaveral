@@ -242,6 +242,19 @@ pub(crate) fn running(raft: &Node) -> bool {
     metrics.running_state.is_ok() && metrics.state != openraft::ServerState::Shutdown
 }
 
+pub(crate) fn local_role_term(raft: &Node) -> (&'static str, u64) {
+    let metrics = raft.metrics();
+    let metrics = metrics.borrow_watched();
+    let role = match metrics.state {
+        openraft::ServerState::Leader => "leader",
+        openraft::ServerState::Follower => "follower",
+        openraft::ServerState::Candidate => "candidate",
+        openraft::ServerState::Learner => "learner",
+        openraft::ServerState::Shutdown => "shutdown",
+    };
+    (role, metrics.current_term)
+}
+
 pub(crate) fn leader_contact_age(raft: &Node) -> Option<Duration> {
     let metrics = raft.metrics();
     let metrics = metrics.borrow_watched();

@@ -281,3 +281,27 @@ artifacts or pins owned by the retired execution.
 Linux starts protected QEMU in the generation scope through the installed broker
 with its scope and PID checks. Firecracker bypasses that broker and is refused.
 Store formats remain SQLite 50, Raft 47 and snapshot `CNVSNP42`.
+
+## Local heartbeat receipts
+
+The control daemon emits a structured `canaveral::heartbeat_receipt` event
+for VM start authority and ordinary heartbeat requests. On a managed Linux
+control node, read the latest matching events in the local service journal:
+
+```sh
+journalctl -u canaveral-core.service --grep='protected VM heartbeat receipt' -n 500 -o cat |
+  jq -r '.fields.receipt | fromjson'
+```
+
+Journal retention and rate limits apply. Export the relevant interval as part
+of the lab run. Each event records receipt and decision timestamps in Unix
+and boot-clock nanoseconds, the TLS sender, the claimed VM identity and
+challenge, the local Raft role and term, and the decision. A grant deadline
+is the original host send time plus the signed duration, expressed in the
+host's boot clock. Correlate it with the host's boot ID and supervisor counter.
+Use the supervisor's installed deadline for the physical stop check because
+it accounts for clock loss, quantization and stop latency. Compare clock-calibrated intervals across
+nodes. A partitioned former leader can retain its local leader role and term
+while refusing renewal. Record the successor's term independently. A control
+receipt records the selected response, before transmission. The host's own
+supervisor records establish which grant it installed and when the VM stopped.

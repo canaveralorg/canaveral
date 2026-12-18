@@ -245,6 +245,8 @@ pub(super) struct Lane {
     #[cfg(test)]
     pub(super) before_write: Option<Arc<dyn Fn() + Send + Sync>>,
     #[cfg(test)]
+    pub(super) last_heartbeat_receipt: std::sync::Mutex<Option<serde_json::Value>>,
+    #[cfg(test)]
     pub(super) signing_calls: std::sync::atomic::AtomicU64,
 }
 
@@ -277,6 +279,8 @@ impl Lane {
             test_clock: None,
             #[cfg(test)]
             before_write: None,
+            #[cfg(test)]
+            last_heartbeat_receipt: Default::default(),
             #[cfg(test)]
             signing_calls: Default::default(),
         }
@@ -638,16 +642,18 @@ fn heartbeat(renewal: &LeaseRenewal) -> Heartbeat {
     }
 }
 
-fn decode(envelope: &str, subject: SubjectId) -> Result<Heartbeat, Refused> {
+pub(super) fn decode_message(envelope: &str) -> Result<Message, Refused> {
     if envelope.len() > 4096usize.div_ceil(3) * 4 {
         return Err(Refused::InvalidRequest);
     }
     let bytes = STANDARD
         .decode(envelope)
         .map_err(|_| Refused::InvalidRequest)?;
-    let Message::Request(heartbeat) =
-        Message::decode(&bytes).map_err(|_| Refused::InvalidRequest)?
-    else {
+    Message::decode(&bytes).map_err(|_| Refused::InvalidRequest)
+}
+
+fn decode(envelope: &str, subject: SubjectId) -> Result<Heartbeat, Refused> {
+    let Message::Request(heartbeat) = decode_message(envelope)? else {
         return Err(Refused::InvalidRequest);
     };
     let execution = execution(heartbeat);

@@ -1518,6 +1518,37 @@ impl Partition<'_> {
             .expect("deposed leader did not answer")
             .unwrap();
         assert_unavailable(reply);
+        let receipt = self
+            .lane
+            .last_heartbeat_receipt
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap();
+        assert_eq!(receipt["outcome"], "refused");
+        assert_eq!(
+            receipt["executionId"],
+            fresh.execution.generation.to_string()
+        );
+        assert_eq!(receipt["challenge"], fresh.request.challenge.to_string());
+        assert_eq!(
+            receipt["sender"]["nodeId"],
+            self.source.1.subject.node_id.to_string()
+        );
+        assert_eq!(
+            receipt["sender"]["incarnation"],
+            self.source.1.subject.incarnation
+        );
+        assert!(receipt["grantDeadlineHostBootNs"].is_null());
+        assert!(receipt["received"]["boot_id"].is_string());
+        assert!(receipt["decided"]["boot_ns"].is_string());
+        if cut == Cut::OneWay {
+            assert_ne!(receipt["raftRole"], "leader");
+            assert!(receipt["raftTerm"].as_u64().unwrap() >= leader.term);
+        } else {
+            assert_eq!(receipt["raftRole"], "leader");
+            assert_eq!(receipt["raftTerm"], authority.term);
+        }
         // The listener can refuse while loading its snapshot, or its
         // request budget can expire first. Exercise the decoded request
         // separately on the same lane, outside the listener timeout.

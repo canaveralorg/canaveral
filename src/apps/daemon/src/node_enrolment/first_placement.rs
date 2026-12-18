@@ -26,7 +26,7 @@ pub(super) struct Grant {
     nonce: Uuid,
     recipient: SubjectId,
     admission: LeaseAdmission,
-    envelope: String,
+    pub(super) envelope: String,
     signature: String,
 }
 
