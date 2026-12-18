@@ -399,9 +399,7 @@ impl Host<'_> {
                     }
                 }
                 Err(failure) if failure.allows_continuation() => {}
-                Err(ContactFailure::Refused(
-                    renewal::Refused::NotAdmitted | renewal::Refused::RenewalMembershipChanged,
-                )) => {
+                Err(failure) if failure.blocks_future_continuation() => {
                     worker.continuation_blocked = true;
                     return;
                 }
@@ -701,34 +699,132 @@ fn read_back(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::node_enrolment::control::renewal_tests::heartbeat_tls;
     use crate::node_enrolment::supervisor::sessions::tests::fixture;
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn slow_renewal_does_not_delay_a_ready_session_past_its_deadline() {
-        let start = tokio::time::Instant::now();
-        let pages = stream::iter([
-            Ok(stream::iter((0..CONCURRENT_SESSIONS).map(Ok))),
-            Ok(stream::iter(
-                (CONCURRENT_SESSIONS..CONCURRENT_SESSIONS + 1).map(Ok),
-            )),
-        ]);
-        let renewals = pages.try_flatten().map_ok(|session| async move {
-            let elapsed = if session == 0 { 10 } else { 1 };
-            tokio::time::sleep(Duration::from_secs(elapsed)).await;
-            Ok::<_, ()>(session)
-        });
-        let mut outcomes = concurrent_sessions(renewals);
-        let deadline = start + Duration::from_secs(3);
-        loop {
-            let session = tokio::time::timeout_at(deadline, outcomes.next())
-                .await
-                .expect("ready renewal missed its deadline")
-                .expect("ready renewal was never scheduled")
-                .unwrap();
-            assert_ne!(session, 0);
-            if session == CONCURRENT_SESSIONS {
-                break;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::{net::UnixListener, task::JoinSet};
+
+        let boot = Uuid::new_v4();
+        let first = fixture(1, boot, State::Running);
+        let subject = SubjectId {
+            installation_id: first.exact.key.installation,
+            node_id: first.exact.execution.node.node_id,
+            incarnation: first.exact.execution.node.incarnation,
+        };
+        let first_exact = first.exact;
+        let pages: Vec<_> = (1..=9)
+            .map(|permit| SessionView::from(&fixture(permit, boot, State::Running)))
+            .collect();
+        let cursor = pages[7].exact.key.slot();
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let path = dir.path().join("renewal.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let first_wave = Arc::new(tokio::sync::Barrier::new(8));
+        let started = Arc::new(tokio::sync::Notify::new());
+        let (ready, mut ready_sessions) = tokio::sync::mpsc::unbounded_channel();
+        let (release, slow) = tokio::sync::oneshot::channel();
+        let service = async {
+            let mut replies = JoinSet::new();
+            let mut slow = Some(slow);
+            loop {
+                tokio::select! {
+                    accepted = listener.accept() => {
+                        let (mut socket, _) = accepted.unwrap();
+                        let frame: serde_json::Value = read_frame(&mut socket, 1 << 20).await.unwrap();
+                        let id = frame["request"].clone();
+                        let operation = (!id.is_null()).then(|| {
+                            serde_json::from_value::<SessionOperation>(frame["operation"].clone()).unwrap()
+                        });
+                        let active = active.clone();
+                        let peak = peak.clone();
+                        let ready = ready.clone();
+                        let first_wave = first_wave.clone();
+                        let started = started.clone();
+                        let wait = match &operation {
+                            Some(SessionOperation::Observe { exact }) if *exact == first_exact => slow.take(),
+                            _ => None,
+                        };
+                        let first_page = pages[..8].to_vec();
+                        let last = pages[8];
+                        replies.spawn(async move {
+                            let reply = match operation {
+                                None => SessionReply::Hello,
+                                Some(SessionOperation::List { after: None }) => SessionReply::Sessions {
+                                    sessions: first_page,
+                                    next: Some(cursor),
+                                },
+                                Some(SessionOperation::List { after: Some(after) }) => {
+                                    assert_eq!(after, cursor);
+                                    SessionReply::Sessions { sessions: vec![last], next: None }
+                                }
+                                Some(SessionOperation::Observe { exact }) => {
+                                    peak.fetch_max(active.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                                    if exact != last.exact && first_wave.wait().await.is_leader() {
+                                        started.notify_one();
+                                    }
+                                    if let Some(wait) = wait {
+                                        wait.await.unwrap();
+                                    } else if exact != last.exact {
+                                        tokio::time::sleep(Duration::from_millis(200)).await;
+                                    } else {
+                                        started.notified().await;
+                                        ready.send(()).unwrap();
+                                    }
+                                    active.fetch_sub(1, Ordering::SeqCst);
+                                    SessionReply::Uncertain
+                                }
+                                _ => panic!("unexpected supervisor operation"),
+                            };
+                            let response = serde_json::json!({ "version": 2, "request": id, "reply": reply });
+                            write_frame(&mut socket, &response, 1 << 20).await.unwrap();
+                        });
+                    }
+                    Some(reply) = replies.join_next(), if !replies.is_empty() => reply.unwrap(),
+                }
             }
+        };
+        let test = async {
+            let supervisor = Client::connect(path, rustix::process::geteuid().as_raw())
+                .await
+                .unwrap();
+            let tls = heartbeat_tls().await;
+            let state = MemberState::placement_fixture(
+                tls.listener.local_addr().unwrap(),
+                tls.checkpoint.authorities.values().next().unwrap().clone(),
+                tls.issued,
+            );
+            let (probe, _requests) = mesh::probe_channel();
+            let host = Host {
+                state: &state,
+                key: &tls.key,
+                probe: &probe,
+                subject,
+                supervisor: &supervisor,
+                clock: None,
+                promises: None,
+                attestations: &[],
+            };
+            let mut workers = BTreeMap::new();
+            let check = async {
+                tokio::time::timeout(Duration::from_secs(2), ready_sessions.recv())
+                    .await
+                    .expect("second page waited for the slow session")
+                    .unwrap();
+                assert_eq!(peak.load(Ordering::SeqCst), 8);
+                release.send(()).unwrap();
+            };
+            let (result, ()) = tokio::join!(host.recover_sessions(&mut workers), check);
+            result.unwrap();
+            assert_eq!(workers.len(), 9);
+        };
+        tokio::select! {
+            () = test => {},
+            () = service => unreachable!(),
         }
     }
 

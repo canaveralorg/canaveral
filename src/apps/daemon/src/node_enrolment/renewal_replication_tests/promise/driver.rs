@@ -12,15 +12,36 @@ use tokio::net::UnixListener;
 
 #[tokio::test]
 async fn vm_driver_continues_only_when_ordinary_authority_is_unavailable() {
-    exercise_driver(false).await;
+    exercise_driver(false, None).await;
 }
 
 #[tokio::test]
 async fn vm_driver_does_not_continue_with_a_joint_roster() {
-    exercise_driver(true).await;
+    exercise_driver(true, None).await;
 }
 
-async fn exercise_driver(joint: bool) {
+#[tokio::test]
+async fn vm_driver_preserves_membership_change_after_busy() {
+    exercise_driver(
+        false,
+        Some((
+            renewal::Refused::RenewalMembershipChanged,
+            renewal::Refused::Busy,
+        )),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn vm_driver_preserves_not_admitted_after_disabled() {
+    exercise_driver(
+        false,
+        Some((renewal::Refused::NotAdmitted, renewal::Refused::Disabled)),
+    )
+    .await;
+}
+
+async fn exercise_driver(joint: bool, refusals: Option<(renewal::Refused, renewal::Refused)>) {
     let (boot, sent) = BootClock::open().unwrap().sample().unwrap();
     let entry = fixture(42, boot, State::Running);
     let exact = entry.exact;
@@ -104,8 +125,10 @@ async fn exercise_driver(joint: bool) {
     let scan = Arc::new(AtomicUsize::new(0));
     let (done, mut completed) = tokio::sync::mpsc::unbounded_channel();
     let mut listeners = Vec::new();
+    let refusals_sent = Arc::new(AtomicUsize::new(0));
     for (index, (ca, listener)) in servers.into_iter().enumerate() {
         let scan = scan.clone();
+        let refusals_sent = refusals_sent.clone();
         let done = done.clone();
         let attestation = attestation.clone();
         listeners.push(tokio::spawn(async move {
@@ -191,6 +214,19 @@ async fn exercise_driver(joint: bool) {
                         not_submitted: true,
                     },
                     Request::Heartbeat { .. } if step == 6 => continue,
+                    Request::Heartbeat { attempt: None, .. } if step == 7 && refusals.is_some() => {
+                        let (first, second) = refusals.unwrap();
+                        let reason = match refusals_sent.fetch_add(1, Ordering::AcqRel) {
+                            0 => first,
+                            1 => second,
+                            _ => panic!("unexpected third renewal probe"),
+                        };
+                        Reply::RenewalRefused {
+                            reason,
+                            leader: None,
+                            not_submitted: true,
+                        }
+                    }
                     Request::Heartbeat { attempt: None, .. } if step == 7 => {
                         Reply::RenewalReady { term: 1 }
                     }
@@ -312,7 +348,11 @@ async fn exercise_driver(joint: bool) {
             vec!["record"],
             vec!["record", "continue"],
             vec!["record", "continue"],
-            vec!["record", "refusal"],
+            if refusals.is_some() {
+                vec!["record"]
+            } else {
+                vec!["record", "refusal"]
+            },
             vec![],
         ];
         for expected in expected {
@@ -326,6 +366,9 @@ async fn exercise_driver(joint: bool) {
     })
     .await
     .unwrap();
+    if refusals.is_some() {
+        assert_eq!(refusals_sent.load(Ordering::Acquire), 2);
+    }
     drop(control);
     for task in listeners.into_iter().chain([supervisor, driver]) {
         task.abort();

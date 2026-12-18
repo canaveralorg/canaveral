@@ -984,6 +984,28 @@ enum ContactFailure {
 }
 
 impl ContactFailure {
+    fn blocks_future_continuation(self) -> bool {
+        matches!(
+            self,
+            Self::Refused(
+                renewal::Refused::NotAdmitted | renewal::Refused::RenewalMembershipChanged
+            )
+        )
+    }
+
+    fn prefer(self, later: Self) -> Self {
+        // Keep the first refusal that also bars future promise rounds.
+        // Otherwise, prefer failures that prevent continuation this round
+        // over transient failures, and use the latest failure within each class.
+        if self.blocks_future_continuation()
+            || (!self.allows_continuation() && later.allows_continuation())
+        {
+            self
+        } else {
+            later
+        }
+    }
+
     fn allows_continuation(self) -> bool {
         matches!(
             self,
@@ -1150,7 +1172,7 @@ async fn submit_heartbeat_wire(
     for endpoint in endpoints {
         let Some((origin, now)) = clock.and_then(BootClock::sample_non_decreasing) else {
             worker.condition(ContactFailure::ClockUnavailable);
-            return Err(ContactFailure::ClockUnavailable);
+            return Err(last_failure.prefer(ContactFailure::ClockUnavailable));
         };
         let remaining = now
             .0
@@ -1159,7 +1181,7 @@ async fn submit_heartbeat_wire(
             .and_then(|age| heartbeat.policy.duration.0.checked_sub(age));
         let Some(remaining) = remaining else {
             worker.condition(ContactFailure::ClockUnavailable);
-            return Err(ContactFailure::ClockUnavailable);
+            return Err(last_failure.prefer(ContactFailure::ClockUnavailable));
         };
         let deadline = tokio::time::Instant::now() + budget.min(Duration::from_nanos(remaining));
         let result = tokio::time::timeout_at(
@@ -1200,22 +1222,9 @@ async fn submit_heartbeat_wire(
             )
         ) {
             worker.pending = PendingHeartbeat::default();
-            return Err(failure);
+            return Err(last_failure.prefer(failure));
         }
-        // Later transport failures cannot turn a refusal into permission to
-        // use promises. A grant or a signed denial still ends the exchange.
-        if last_failure.allows_continuation()
-            || (!failure.allows_continuation()
-                && !matches!(
-                    (last_failure, failure),
-                    (
-                        ContactFailure::Refused(renewal::Refused::NotAdmitted),
-                        ContactFailure::Refused(renewal::Refused::Busy)
-                    )
-                ))
-        {
-            last_failure = failure;
-        }
+        last_failure = last_failure.prefer(failure);
     }
     Err(last_failure)
 }

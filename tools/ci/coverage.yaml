@@ -12016,6 +12016,8 @@ coverage:
           # foundation runner. The default Rust inventory covers the driver.
           - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::driver::vm_driver_continues_only_when_ordinary_authority_is_unavailable
           - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::driver::vm_driver_does_not_continue_with_a_joint_roster
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::driver::vm_driver_preserves_membership_change_after_busy
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::driver::vm_driver_preserves_not_admitted_after_disabled
           - canaverald-bin::node_enrolment::control::vm_stop::tests::protected_terminal_observation_preserves_the_exact_scope_evidence
           - canaverald::api::compute::tests::create_selects_cluster_placement_only_for_eligible_vms_after_activation
           - canaverald-bin::node_enrolment::executor::tests::proven_absence_is_terminal_and_bound_to_the_exact_intent

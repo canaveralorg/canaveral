@@ -3320,7 +3320,7 @@ mod tests {
 
         // Model the snapshot read after publish racing a committed change
         // of enrollment key, while preserving the original TLS identity.
-        let current = cluster(&*store).await.unwrap();
+        let current = cluster(&store).await.unwrap();
         let leaf = leaf_der(&b.certificate).unwrap();
         let (subject, enrolled) = current.authenticate(&leaf).unwrap();
         let mut request = b_mesh.request([15; 32], b_addr);
@@ -3339,7 +3339,7 @@ mod tests {
             Err(Failure::Api(ErrorCode::Unavailable))
         ));
         request.floor = Some(current.mesh_revision);
-        let mut changed = cluster(&*store).await.unwrap();
+        let mut changed = cluster(&store).await.unwrap();
         let current_node = changed
             .nodes
             .iter_mut()
@@ -3427,7 +3427,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let version = cluster(&*store)
+        let version = cluster(&store)
             .await
             .unwrap()
             .nodes
@@ -3673,7 +3673,7 @@ mod tests {
         )
         .await;
         let subject = certificate.subject;
-        let current = cluster(&*store).await.unwrap();
+        let current = cluster(&store).await.unwrap();
         let version = current
             .nodes
             .iter()
@@ -3704,7 +3704,7 @@ mod tests {
                 .unwrap(),
             Outcome::V1(Applied::Resource(_))
         ));
-        let current = cluster(&*store).await.unwrap();
+        let current = cluster(&store).await.unwrap();
         publish_mesh(
             &store,
             false,
@@ -3973,7 +3973,7 @@ mod tests {
             )
             .await;
             let subject = certificate.subject;
-            let current = cluster(&*store).await.unwrap();
+            let current = cluster(&store).await.unwrap();
             let version = current
                 .nodes
                 .iter()
@@ -4004,7 +4004,7 @@ mod tests {
                     .unwrap(),
                 Outcome::V1(Applied::Resource(_))
             ));
-            let current = cluster(&*store).await.unwrap();
+            let current = cluster(&store).await.unwrap();
             publish_mesh(
                 &store,
                 false,
@@ -5368,7 +5368,7 @@ mod tests {
         drop(lost);
         let activated = tokio::time::timeout(DEADLINE, async {
             loop {
-                let snapshot = cluster(&*store).await.unwrap();
+                let snapshot = cluster(&store).await.unwrap();
                 if let Some(node) = snapshot
                     .nodes
                     .into_iter()
@@ -5417,7 +5417,7 @@ mod tests {
         assert_eq!(issued.subject.incarnation, activated.cluster.incarnation);
         let (_, enrolled, _) = decode_claim(&leaf_der(&issued.certificate).unwrap()).unwrap();
         assert_eq!(enrolled, public_key(&bound_key));
-        let current = cluster(&*store)
+        let current = cluster(&store)
             .await
             .unwrap()
             .nodes
@@ -5663,7 +5663,7 @@ mod tests {
         drop(lost);
         let activated = tokio::time::timeout(DEADLINE, async {
             loop {
-                let snapshot = cluster(&*store).await.unwrap();
+                let snapshot = cluster(&store).await.unwrap();
                 if let Some(node) = snapshot
                     .nodes
                     .into_iter()
@@ -5700,7 +5700,7 @@ mod tests {
         let (issued, bundle) = exchange(&mut retry, &replay).await.unwrap();
         let issued = issued.unwrap();
         assert_eq!(bundle.authorities, trusted);
-        let active = cluster(&*store)
+        let active = cluster(&store)
             .await
             .unwrap()
             .nodes
@@ -5752,7 +5752,7 @@ mod tests {
         let alternate = alternate_authority(&store, operator, &control_authority, &inventory).await;
         let old_leaf = alternate.issue(issued.subject, &original_key, 600).unwrap();
         let with_alternate = vec![alternate.certificate.clone(), trusted[0].clone()];
-        let old_node = cluster(&*store)
+        let old_node = cluster(&store)
             .await
             .unwrap()
             .nodes
@@ -5868,7 +5868,7 @@ mod tests {
         )
         .await;
 
-        let snapshot = Arc::new(cluster(&*store).await.unwrap());
+        let snapshot = Arc::new(cluster(&store).await.unwrap());
         let verifier = Verifier {
             webpki: snapshot.client_verifier().unwrap(),
             cluster: snapshot,
@@ -5911,7 +5911,7 @@ mod tests {
                 )
                 .is_err());
         }
-        let mut rotated_bundle = cluster(&*store).await.unwrap();
+        let mut rotated_bundle = cluster(&store).await.unwrap();
         rotated_bundle
             .nodes
             .iter_mut()
@@ -5981,7 +5981,7 @@ mod tests {
                 at: now(),
                 operation: operation(b"remove"),
                 if_match: Some(
-                    cluster(&*store)
+                    cluster(&store)
                         .await
                         .unwrap()
                         .nodes
@@ -6023,7 +6023,7 @@ mod tests {
 
         // Scan the public projection and the replicated store files before and
         // after checkpointing WAL. The private control CA file is excluded.
-        for node in cluster(&*store).await.unwrap().nodes {
+        for node in cluster(&store).await.unwrap().nodes {
             assert!(!serde_json::to_string(&node)
                 .unwrap()
                 .contains(&private_value));
