@@ -1977,10 +1977,21 @@ test('phase1 deploy forms four voters and two hosts, then verifies a new leader 
   assert.doesNotMatch(read(mock + '.json.ops'), /^(stage|install|offer|join|grant-control|membership) /m);
 });
 
-for (const [cliPresent, mesh] of [[true, 'absent'], [false, 'absent'], [true, 'owned'], [true, 'mismatched']]) {
+test('phase1 guest reset refuses an unmanaged mesh marker', t => {
+  const { run, path } = privilegedDeployFixture(t);
+  const marker = path('run/canaveral-mesh/cnv-mesh');
+  mkdirSync(dirname(marker), { recursive: true });
+  writeFileSync(marker, 'unmanaged topology', { mode: 0o600 });
+  const result = run('reset');
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /unmanaged installation/);
+  assert.ok(existsSync(marker));
+});
+
+for (const [cliPresent, mesh] of [[true, 'absent'], [false, 'absent'], [true, 'owned'], [true, 'mismatched'], [true, 'missing staged file'], [true, 'wrong staged mode'], [true, 'wrong staged owner'], [true, 'owned bpffs'], [true, 'foreign bpffs']]) {
   const title = mesh === 'absent' ? `uses the owner pin with CLI present=${cliPresent}` : `checks the ${mesh} mesh marker`;
   test(`phase1 guest reset ${title}`, t => {
-    const { run, claim, state, path } = privilegedDeployFixture(t);
+    const { lab, run, claim, state, path } = privilegedDeployFixture(t);
     const reset = () => run('reset', [], undefined, {}, '0'.repeat(64));
     const installer = '#!/bin/sh\n[ "$*" = "uninstall --purge-all-state-without-confirmation" ] || exit 2\n' +
       'rm -rf "$LAB_GUEST/var/lib/canaveral-core"\n';
@@ -2026,20 +2037,63 @@ for (const [cliPresent, mesh] of [[true, 'absent'], [false, 'absent'], [true, 'o
       mkdirSync(dirname(marker), { recursive: true });
       const topology = { installation, node, endpoint: '198.18.124.1', peers: ['198.18.124.2=192.168.104.12'] };
       writeFileSync(join(base, 'mesh.json'), JSON.stringify(topology));
-      writeFileSync(marker, mesh === 'owned' ? installation : node, { mode: 0o600 });
+      writeFileSync(marker, mesh === 'mismatched' ? node : installation, { mode: 0o600 });
       meshFiles.push(join(base, 'provision-linux.sh'), join(base, 'linux-links.sh'));
       writeFileSync(meshFiles[1], '');
       writeFileSync(meshFiles[0], `#!/bin/bash
 [ "$*" = "teardown --namespace cnv-mesh --host-link cnv-mesh-host --gateway 169.254.241.1 --installation ${installation} --node ${node} --endpoint 198.18.124.1 --peer 198.18.124.2=192.168.104.12" ] || exit 2
 [ "$(cat "$LAB_GUEST/systemctl.log")" = "stop canaveral-lab-mesh.service" ] || exit 2
 [ -d "$LAB_GUEST/var/lib/canaveral-core" ] || exit 2
-[ "$(cat "${marker}")" = "${installation}" ] || { echo 'arguments differ from the owned topology' >&2; exit 1; }
 rm "${marker}"
 `);
       const stat = join(path('..'), 'bin/stat');
-      writeFileSync(stat, read(stat).replace('echo 0:755', 'case "${*: -1}" in */canaveral-lab-managed|*/canaveral) echo 0:755;; *) echo 0:600;; esac'));
+      writeFileSync(stat, read(stat).replace('echo 0:755', 'case "${*: -1}" in */canaveral-lab-managed|*/canaveral) echo 0:755;; */canaveral-mesh) echo 0:700;; *) echo 0:600;; esac'));
+      if (mesh === 'missing staged file') unlinkSync(meshFiles[1]);
+      if (mesh.startsWith('wrong staged')) {
+        const value = mesh === 'wrong staged mode' ? '0:644' : '1001:600';
+        writeFileSync(stat, read(stat).replace('*) echo 0:600', '*/linux-links.sh) echo ' + value + ';; *) echo 0:600'));
+      }
+      if (mesh.includes('staged')) {
+        const result = reset();
+        assert.equal(result.status, 1, result.stderr);
+        assert.match(result.stderr, /missing or unexpected staged mesh topology files/);
+        assert.ok(existsSync(marker) && existsSync(base) && existsSync(state));
+        return;
+      }
+      if (mesh.endsWith('bpffs')) {
+        const pins = path('run/canaveral-lab-mesh-bpf');
+        const mountinfo = path('proc/self/mountinfo');
+        mkdirSync(pins);
+        mkdirSync(dirname(mountinfo), { recursive: true });
+        const source = mesh === 'owned bpffs' ? 'canaveral-lab-' + stageHash(read(join(base, 'mesh.json'))) : 'bpf';
+        writeFileSync(mountinfo, ['42 1 0:42 /', pins, 'rw - bpf', source, 'rw'].join(' ') + '\n');
+        lab.executable('umount', '#!/bin/sh\n[ "$*" = "-- $LAB_GUEST/run/canaveral-lab-mesh-bpf" ] || exit 2\n' +
+          '[ ! -e "$LAB_GUEST/run/canaveral-mesh/cnv-mesh" ] || exit 2\n' +
+          ': > "$LAB_GUEST/proc/self/mountinfo"\n');
+        if (mesh === 'foreign bpffs') {
+          const result = reset();
+          assert.equal(result.status, 1, result.stderr);
+          assert.match(result.stderr, /mesh pin mount ownership cannot be verified/);
+          assert.ok(existsSync(pins) && existsSync(marker) && existsSync(state));
+          return;
+        }
+        meshFiles.push(pins);
+      }
       if (mesh === 'mismatched') {
-        assert.match(reset().stderr, /arguments differ from the owned topology/);
+        const provisioner = readFileSync(new URL('./mesh/provision-linux.sh', import.meta.url), 'utf8')
+          .replace('state_dir=/run/canaveral-mesh', 'state_dir="$LAB_GUEST/run/canaveral-mesh"')
+          .replace('$EUID != 0', '0 != 0');
+        writeFileSync(meshFiles[0], provisioner);
+        copyFileSync(new URL('./mesh/linux-links.sh', import.meta.url), meshFiles[1]);
+        for (const command of ['flock', 'ss', 'sysctl']) lab.executable(command, '#!/bin/sh\nexit 0\n');
+        lab.executable('ip', '#!/bin/bash\nif [[ $* == "-j -4 addr show scope global" ]]; then\n' +
+          '  echo \'[{"addr_info":[{"local":"192.168.104.11"}]}]\'\n' +
+          'else\n  touch "$LAB_GUEST/unexpected-ip"\n  exit 2\nfi\n');
+        const result = reset();
+        assert.equal(result.status, 1, result.stderr);
+        assert.ok(!existsSync(path('unexpected-ip')));
+
+        assert.match(result.stderr, /arguments differ from the owned topology/);
         assert.ok(existsSync(marker) && existsSync(base) && existsSync(state));
         return;
       }
@@ -2051,6 +2105,7 @@ rm "${marker}"
     assert.equal(read(path('unrelated')), 'keep');
     assert.ok(existsSync(runtime));
     assert.ok(!existsSync(base) && !existsSync(unit) && !existsSync(state));
+    assert.ok(!existsSync(path('run/canaveral-lab-mesh-bpf')));
     assert.deepEqual(JSON.parse(reset().stdout), { installer_purged: false, removed: [] });
   });
 

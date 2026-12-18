@@ -33,14 +33,50 @@ provision_mesh() {
   bash "$base/provision-linux.sh" "$mode" "${route[@]}"
 }
 
+exists() { [[ -e $1 || -L $1 ]]; }
+
+pin_mount_source() {
+  local topology="$base/mesh.json" hash
+  [[ -f $topology && ! -L $topology && $(stat -c '%u:%a' -- "$topology") == 0:600 ]] ||
+    die 'missing or unexpected staged mesh topology files'
+  hash=$(sha256sum -- "$topology") || die 'cannot hash staged mesh topology'
+  printf 'canaveral-lab-%s\n' "${hash%% *}"
+}
+
+verify_pin_mount() {
+  local source=$1
+  [[ -d $pins && ! -L $pins ]] || die 'unexpected mesh pin directory'
+  # Require a full mount with the source assigned at creation.
+  # Refuse stacked mounts, submounts and other views of the same filesystem.
+  awk -v target="$pins" -v source="$source" '
+    { views[$3]++ }
+    $5 == target {
+      count++
+      device = $3
+      for (i = 7; i <= NF && $i != "-"; i++) {}
+      if ($4 == "/" && $(i+1) == "bpf" && $(i+2) == source) owned++
+    }
+    index($5, target "/") == 1 { child = 1 }
+    END { exit !(count == 1 && owned == 1 && views[device] == 1 && !child) }
+  ' /proc/self/mountinfo || die 'mesh pin mount ownership cannot be verified'
+}
+
 mesh_worker() {
-  local group
+  local group source
   # Only the disposable lab guest forwards traffic here.
   sysctl -qw net.ipv4.ip_forward=1
   provision_mesh prepare
   group=$(daemon_group)
-  install -d -m 0700 -o "$account" -g "$group" "$state/mesh-adapter" "$pins"
-  mountpoint -q "$pins" || mount -t bpf -o mode=0700 bpf "$pins"
+  install -d -m 0700 -o "$account" -g "$group" "$state/mesh-adapter"
+  source=$(pin_mount_source)
+  if ! exists "$pins"; then
+    mkdir -m 0700 -- "$pins"
+    if ! mount -t bpf -o mode=0700 "$source" "$pins"; then
+      rmdir -- "$pins"
+      die 'cannot mount mesh bpffs'
+    fi
+  fi
+  verify_pin_mount "$source"
   chown "$account:$group" "$pins"
   exec ip netns exec "$namespace" setpriv --reuid "$account" --regid "$group" --clear-groups \
     --bounding-set=-all,+net_admin,+bpf --inh-caps=-all,+net_admin,+bpf --ambient-caps=-all,+net_admin,+bpf \
@@ -114,7 +150,6 @@ while [[ ${1:-} == --* ]]; do
 done
 
 jq_object() { jq -cn "$@"; }
-exists() { [[ -e $1 || -L $1 ]]; }
 
 read_management_address() {
   address=$(ip -j -4 addr show scope global | jq -er '
@@ -148,11 +183,12 @@ remove_build_scratch() {
 
 reset_deployment() (
   local unit_path="/etc/systemd/system/$worker" enabled_path="/etc/systemd/system/$unit.wants/$worker"
-  local build reset_manifest size expected path address actual
+  local build reset_manifest size expected path address source=
   local removed=()
   [[ $# == 0 ]] || die 'reset takes no guest arguments'
   if ! exists "$base"; then
-    for path in "$mesh_marker" "$state" "$daemon" /etc/canaveral-core /var/lib/.canaveral-core-install.json       "/etc/systemd/system/$unit" "$unit_path" "$enabled_path"; do
+    for path in "$mesh_marker" "$pins" "$state" "$daemon" /etc/canaveral-core /var/lib/.canaveral-core-install.json \
+      "/etc/systemd/system/$unit" "$unit_path" "$enabled_path"; do
       ! exists "$path" || die 'reset refuses an unmanaged installation'
     done
     remove_build_scratch
@@ -208,6 +244,10 @@ reset_deployment() (
   [[ $(sha256sum -- "$temp/canaverald") == "$expected "* ]] || die 'staged reset installer digest differs'
   chmod 700 "$temp/canaverald"
   if exists "$unit_path"; then systemctl stop "$worker"; fi
+  if exists "$pins"; then
+    source=$(pin_mount_source)
+    verify_pin_mount "$source"
+  fi
   if exists "$mesh_marker"; then
     # The systemd stop drains the worker cgroup. The provisioner validates
     # the marker and refuses any remaining namespace processes.
@@ -216,6 +256,12 @@ reset_deployment() (
         die 'missing or unexpected staged mesh topology files'
     done
     provision_mesh teardown >&2
+  fi
+  if [[ -n $source ]]; then
+    verify_pin_mount "$source"
+    umount -- "$pins"
+    rmdir -- "$pins"
+    removed+=("$pins")
   fi
   "$temp/canaverald" uninstall --purge-all-state-without-confirmation >&2
   rm -f -- "${removed[@]}"

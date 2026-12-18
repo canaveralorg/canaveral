@@ -200,9 +200,25 @@ evidence.
 
 Run `tools/lab/lab reset --confirm > reset.json` with the phase1 profile
 and its dedicated Lima home. All six owned slots must be running. Reset
-takes the lifecycle lock, runs the installer purge for each managed
-installation, removes the lab-owned deployment directory and mesh unit
-(including its enablement link), then reloads systemd. The staged build,
+takes the lifecycle lock and stops the managed mesh worker on each guest.
+If a topology marker exists, reset uses the staged provisioner to tear
+down the owned routes and namespace. It refuses unmanaged state, missing
+or unsafe staged topology files, a mismatched or symlinked marker, a
+marker without root ownership and mode 0600, and a namespace that still
+contains processes. Reset unmounts the deployment's verified bpffs,
+releasing its pins. It refuses mounts whose ownership cannot be verified,
+including legacy mounts created without the topology-specific source.
+
+If route drift blocks teardown, start `canaveral-lab-mesh.service` once
+so preparation can restore its routes, then retry reset. If teardown
+removed part of the topology or an unverifiable mount blocks reset,
+disable the mesh worker with `sudo systemctl disable --now canaveral-lab-mesh.service`
+and reboot the guest. Disabling the unit prevents it from recreating
+the runtime state before reset can run.
+
+After teardown, reset runs the installer purge, removes the lab-owned
+deployment directory and mesh unit (including its enablement link),
+then reloads systemd. The staged build,
 guests and their OS disks stay in place. The receipt lists the purge
 result and removed lab paths per guest. A guest failure yields
 `reset_failed` and a nonzero exit status.
