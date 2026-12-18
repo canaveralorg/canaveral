@@ -661,16 +661,18 @@ without installing a production timing profile. The daemon test exercises the sa
 
 ## Maintenance installation
 
-The acknowledgement boundary in this section is the models'
-interpretation of [phase 1 proof item 10](../../../../../docs/architecture.md#what-phase-1-must-prove),
-which awaits the owner's confirmation; see
-[the README](README.md#maintenance-acknowledgement-the-models-reading-of-item-10).
+The acknowledgement boundary in this section follows
+[phase 1 proof item 10](../../../../../docs/architecture.md#what-phase-1-must-prove)
+as the owner confirmed it in
+[D118](../../../../../docs/architecture.md#decision-log); see
+[the README](README.md#maintenance-acknowledgement-item-10s-boundary).
 Item 10 requires that a crash before the maintenance lease is
 committed, or before a host has acknowledged it, leaves every lease as
-it was. The models read that, for an offer covering several hosts, as
-every named host acknowledging preparation before activation.
+it was. For a multi-host offer, D118 requires every named host to
+acknowledge durable preparation before activation. A crash before the
+final acknowledgement leaves every lease unchanged.
 
-Under that reading the contract is as follows. A committed offer is
+Under that boundary the contract is as follows. A committed offer is
 inert; activation is separate authority. Each named supervisor durably
 prepares the prospective deadline and acknowledges the same
 authenticated offer. The controller commits activation only after
