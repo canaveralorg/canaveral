@@ -1209,6 +1209,7 @@ coverage:
           - canaveral_store::snapshot::format_version_is_checked_independently_of_checksum
           - canaveral_store::tests::independently_applied_log_produces_identical_snapshot
           - canaveral_store::tests::replay::first_release_snapshot_is_byte_stable
+          - canaveral_store::tests::replay::schema_upgrade_reseals_the_compacted_snapshot
           - canaveral_store::tests::epoch::snapshot_epoch_matches_record_identity_and_local_marker
           - canaveral_store::replication::tests::snapshot_receiver_refuses_a_sender_from_another_epoch
           - canaveral_store::replication::renewal::snapshot_renewal_history_checks_epoch_and_full_leadership

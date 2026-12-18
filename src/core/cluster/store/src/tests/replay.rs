@@ -193,6 +193,49 @@ fn crc64(bytes: &[u8]) -> u64 {
     crc
 }
 
+#[tokio::test]
+async fn schema_upgrade_reseals_the_compacted_snapshot() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("store.db");
+    let (store, _) = first_release_store(&path).await;
+    snapshot::build(&store.database).await.unwrap();
+    store.shutdown().await.unwrap();
+
+    let mut legacy = fs::read(golden("first-release.snapshot")).unwrap();
+    let body = legacy.len() - 16;
+    legacy[..8].copy_from_slice(b"CNVSNP42");
+    let crc = crc64(&legacy[..body]);
+    legacy[body + 8..].copy_from_slice(&crc.to_be_bytes());
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "DROP TABLE recovery_seed_chunks;
+         DELETE FROM snapshot_chunks;
+         PRAGMA user_version = 52;",
+    )
+    .unwrap();
+    for (position, chunk) in legacy.chunks(64 * 1024).enumerate() {
+        db.execute(
+            "INSERT INTO snapshot_chunks (position, data) VALUES (?1, ?2)",
+            rusqlite::params![i64::try_from(position).unwrap(), chunk],
+        )
+        .unwrap();
+    }
+    drop(db);
+
+    let reopened = SqliteStore::open(&path, options()).await.unwrap();
+    let mut snapshot = snapshot::current(&reopened.database)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut migrated = Vec::new();
+    snapshot.snapshot.read_to_end(&mut migrated).unwrap();
+    assert_eq!(
+        migrated,
+        fs::read(golden("first-release.snapshot")).unwrap()
+    );
+    reopened.shutdown().await.unwrap();
+}
+
 /// `body` with a valid length and checksum footer.
 fn sealed(body: &[u8]) -> fs::File {
     let mut file = tempfile::tempfile().unwrap();
@@ -247,7 +290,7 @@ async fn first_release_snapshot_is_byte_stable() {
         "unsupported snapshot format"
     );
     // Older snapshot formats are refused by their magic alone.
-    for older in [b"CNVSNP41", b"CNVSNP40", b"CNVSNP27"] {
+    for older in [b"CNVSNP42", b"CNVSNP41", b"CNVSNP40", b"CNVSNP27"] {
         let mut legacy = body.to_vec();
         legacy[..8].copy_from_slice(older);
         assert_eq!(
