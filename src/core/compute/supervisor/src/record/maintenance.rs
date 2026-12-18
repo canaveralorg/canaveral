@@ -19,8 +19,7 @@ pub struct MaintenanceRequest {
     pub sent: Instant,
 }
 
-/// An offer verified by the authenticated host daemon. The daemon supplies
-/// committed-prefix evidence and verifies that the offer names this request.
+/// Offer metadata supplied by the host daemon for a specific local request.
 #[derive(Clone, Copy)]
 pub struct VerifiedMaintenanceOffer {
     position: LogId,
@@ -29,6 +28,8 @@ pub struct VerifiedMaintenanceOffer {
 }
 
 impl VerifiedMaintenanceOffer {
+    /// The caller must authenticate the committed offer at this position and
+    /// check that it names this host incarnation and the request challenge.
     pub fn from_verified(position: LogId, request: MaintenanceRequest, duration_ns: u64) -> Self {
         Self {
             position,
@@ -57,9 +58,8 @@ struct Journal {
 
 impl FileStore {
     /// Begin a maintenance request using the current supervisor's own origin
-    /// and continuous-clock sample.
-    /// This replaces the previous preparation. A new request always has its
-    /// own challenge, so overwriting a journal cannot refresh a delayed offer.
+    /// and continuous-clock sample. A pending request can be replaced with a
+    /// fresh challenge until it has a durable preparation.
     pub fn begin_maintenance(
         &mut self,
         origin: ClockOrigin,
@@ -68,6 +68,13 @@ impl FileStore {
         let Some((execution, _)) = self.live_maintenance_execution(origin, now)? else {
             return Ok(None);
         };
+        if self.maintenance_journal()?.is_some_and(|journal| {
+            journal.request.execution == execution
+                && journal.request.origin == origin
+                && journal.prepared.is_some()
+        }) {
+            return Ok(None);
+        }
         let mut bytes = [0; 16];
         SystemRandom::new()
             .fill(&mut bytes)
@@ -86,7 +93,8 @@ impl FileStore {
     }
 
     /// Persist the prospective deadline before returning acknowledgement
-    /// evidence. The supervisor supplies its own clock sample and timing limits.
+    /// evidence. Use the supervisor's clock and timing margins with the shared
+    /// maintenance duration limit.
     pub fn prepare_maintenance(
         &mut self,
         offer: VerifiedMaintenanceOffer,
@@ -111,7 +119,7 @@ impl FileStore {
             return Ok(None);
         }
         let Some(deadline) = timing
-            .deadline(offer.request.sent, offer.duration_ns)
+            .maintenance_deadline(offer.request.sent, offer.duration_ns)
             .filter(|deadline| deadline.due > ordinary.due)
         else {
             return Ok(None);

@@ -757,8 +757,14 @@ for the covered crash windows and the remaining installation steps.
 The supervisor journal stages an original request for one execution on the
 supervisor clock. Preparing a verified offer checks that exact request and
 the current execution, then persists its prospective deadline separately
-from ordinary authority. A retry in the same supervisor clock origin can
-return the same preparation. A restarted supervisor needs a new request.
+from ordinary authority. In the same live execution and clock origin, a
+retry can return the same preparation and beginning a new request is refused
+once preparation exists. A successor offer can prepare the same request at
+its own Raft position and supersedes preparation evidence for the old offer.
+A restarted supervisor needs a new request. The bounded `.maintenance`
+sidecar follows the authority record's retention so same-origin reopen can
+recover its preparation. An expired execution or a different clock origin
+cannot use the retained preparation.
 The host daemon still needs to collect preparation evidence across its
 protected executions and send a host acknowledgement for the exact offer.
 

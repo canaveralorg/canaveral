@@ -4014,7 +4014,7 @@ coverage:
       - job: core/host-supervisor
         tests:
           - supervision::maintenance_preparation_is_durable_and_leaves_the_watchdog_unchanged
-          - supervision::maintenance_preparation_refuses_replaced_requests_and_conflicting_offers
+          - supervision::maintenance_preparation_refuses_replaced_requests_and_replayed_offers
   - capabilities:
       - feature:lease-model-mutation-ordinary-renewal-deadline
     checks:

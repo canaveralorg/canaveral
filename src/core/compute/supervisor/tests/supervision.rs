@@ -1,5 +1,6 @@
 mod support;
 
+use canaveral_domain_cluster::{LEASE_DURATION_NS, MAX_MAINTENANCE_DURATION_NS};
 use canaveral_supervisor::*;
 use canaveral_vm::testing::{Injection, Operation, RecoveryCut};
 use canaveral_vm::{
@@ -483,12 +484,16 @@ fn maintenance_preparation_is_durable_and_leaves_the_watchdog_unchanged() {
     let path = directory.path().join("authority");
     let mut store = FileStore::new(path.clone());
     store.provision(first_placement(TARGET)).unwrap();
+    let production_limits = TimingLimits {
+        max_duration_ns: LEASE_DURATION_NS,
+        ..limits()
+    };
     let report = {
         let mut supervisor = open(
             &vm,
             &mut store,
             origin(8, 0).boot,
-            limits(),
+            production_limits,
             true,
             true,
             std::time::Duration::from_secs(2),
@@ -507,9 +512,21 @@ fn maintenance_preparation_is_durable_and_leaves_the_watchdog_unchanged() {
         index: 10,
         leader: TARGET.host,
     };
-    let offer = VerifiedMaintenanceOffer::from_verified(position, request, 10 * SECOND);
-    let timing = Timing::new(limits()).unwrap();
+    let timing = Timing::new(production_limits).unwrap();
+    assert!(timing
+        .deadline(request.sent, MAX_MAINTENANCE_DURATION_NS)
+        .is_none());
+    let offer =
+        VerifiedMaintenanceOffer::from_verified(position, request, MAX_MAINTENANCE_DURATION_NS);
     vm.advance(SECOND);
+    let oversized =
+        VerifiedMaintenanceOffer::from_verified(position, request, MAX_MAINTENANCE_DURATION_NS + 1);
+    assert_eq!(
+        store
+            .prepare_maintenance(oversized, report.origin, vm.now(), timing)
+            .unwrap(),
+        None
+    );
     let prepared = store
         .prepare_maintenance(offer, report.origin, vm.now(), timing)
         .unwrap()
@@ -517,13 +534,20 @@ fn maintenance_preparation_is_durable_and_leaves_the_watchdog_unchanged() {
     assert_eq!(prepared.position, position);
     assert_eq!(prepared.request, request);
     assert_eq!(prepared.deadline.sent, Instant(SECOND));
-    assert_eq!(prepared.deadline.due, Instant(11 * SECOND));
+    assert_eq!(
+        prepared.deadline.due,
+        Instant(SECOND + MAX_MAINTENANCE_DURATION_NS)
+    );
     assert_eq!(std::fs::read(&path).unwrap(), initial);
 
     // Reopen only the store. A retry in the same supervisor clock origin
     // reproduces the durable evidence without extending either deadline.
     let mut reopened = FileStore::new(path.clone());
     vm.advance(SECOND);
+    assert_eq!(
+        reopened.begin_maintenance(report.origin, vm.now()).unwrap(),
+        None
+    );
     assert_eq!(
         reopened
             .prepare_maintenance(offer, report.origin, vm.now(), timing)
@@ -543,7 +567,7 @@ fn maintenance_preparation_is_durable_and_leaves_the_watchdog_unchanged() {
 }
 
 #[test]
-fn maintenance_preparation_refuses_replaced_requests_and_conflicting_offers() {
+fn maintenance_preparation_refuses_replaced_requests_and_replayed_offers() {
     let vm = TestVm::new();
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("authority");
@@ -563,10 +587,16 @@ fn maintenance_preparation_refuses_replaced_requests_and_conflicting_offers() {
         supervisor.report()
     };
     let timing = Timing::new(limits()).unwrap();
-    let first = store
+    let abandoned = store
         .begin_maintenance(report.origin, vm.now())
         .unwrap()
         .unwrap();
+    vm.advance(SECOND);
+    let request = store
+        .begin_maintenance(report.origin, vm.now())
+        .unwrap()
+        .unwrap();
+    assert_ne!(abandoned.id, request.id);
     let position = renewal::LogId {
         term: 3,
         index: 10,
@@ -575,13 +605,27 @@ fn maintenance_preparation_refuses_replaced_requests_and_conflicting_offers() {
     let offer = |position, request, duration| {
         VerifiedMaintenanceOffer::from_verified(position, request, duration)
     };
+    let first_offer = offer(position, request, 10 * SECOND);
+    for stale in [
+        offer(position, abandoned, 10 * SECOND),
+        offer(
+            position,
+            MaintenanceRequest {
+                sent: abandoned.sent,
+                ..request
+            },
+            10 * SECOND,
+        ),
+    ] {
+        assert_eq!(
+            store
+                .prepare_maintenance(stale, report.origin, vm.now(), timing)
+                .unwrap(),
+            None
+        );
+    }
     let prepared = store
-        .prepare_maintenance(
-            offer(position, first, 10 * SECOND),
-            report.origin,
-            vm.now(),
-            timing,
-        )
+        .prepare_maintenance(first_offer, report.origin, vm.now(), timing)
         .unwrap()
         .unwrap();
     let other_leader = renewal::LogId {
@@ -589,14 +633,14 @@ fn maintenance_preparation_refuses_replaced_requests_and_conflicting_offers() {
         ..position
     };
     for conflicting in [
-        offer(other_leader, first, 10 * SECOND),
-        offer(position, first, 11 * SECOND),
+        offer(other_leader, request, 10 * SECOND),
+        offer(position, request, 11 * SECOND),
         offer(
             renewal::LogId {
                 index: 9,
                 ..position
             },
-            first,
+            request,
             10 * SECOND,
         ),
         offer(
@@ -605,7 +649,7 @@ fn maintenance_preparation_refuses_replaced_requests_and_conflicting_offers() {
                 term: 2,
                 ..position
             },
-            first,
+            request,
             10 * SECOND,
         ),
     ] {
@@ -618,58 +662,39 @@ fn maintenance_preparation_refuses_replaced_requests_and_conflicting_offers() {
     }
     assert_eq!(
         store
-            .prepare_maintenance(
-                offer(position, first, 10 * SECOND),
-                report.origin,
-                vm.now(),
-                timing
-            )
+            .prepare_maintenance(first_offer, report.origin, vm.now(), timing)
             .unwrap(),
         Some(prepared)
     );
 
     vm.advance(SECOND);
-    let second = store
-        .begin_maintenance(report.origin, vm.now())
-        .unwrap()
-        .unwrap();
-    assert_ne!(first.id, second.id);
+    assert_eq!(
+        store.begin_maintenance(report.origin, vm.now()).unwrap(),
+        None
+    );
     let successor = renewal::LogId {
         index: 11,
         ..position
     };
-    for stale in [
-        offer(successor, first, 10 * SECOND),
-        offer(
-            successor,
-            MaintenanceRequest {
-                sent: vm.now(),
-                ..first
-            },
-            10 * SECOND,
-        ),
-    ] {
-        assert_eq!(
-            store
-                .prepare_maintenance(stale, report.origin, vm.now(), timing)
-                .unwrap(),
-            None
-        );
-    }
-    let replacement = offer(successor, second, 10 * SECOND);
+    let successor_offer = offer(successor, request, 10 * SECOND);
     assert_eq!(
         store
-            .prepare_maintenance(replacement, origin(8, 2), vm.now(), timing)
+            .prepare_maintenance(successor_offer, origin(8, 2), vm.now(), timing)
             .unwrap(),
         None
     );
+    let replacement = store
+        .prepare_maintenance(successor_offer, report.origin, vm.now(), timing)
+        .unwrap()
+        .unwrap();
+    assert_eq!(replacement.position, successor);
+    assert_eq!(replacement.request, request);
+    assert_eq!(replacement.deadline, prepared.deadline);
     assert_eq!(
         store
-            .prepare_maintenance(replacement, report.origin, vm.now(), timing)
-            .unwrap()
-            .unwrap()
-            .request,
-        second
+            .prepare_maintenance(first_offer, report.origin, vm.now(), timing)
+            .unwrap(),
+        None
     );
     assert_eq!(store.load().unwrap().deadline, report.authority);
 }
