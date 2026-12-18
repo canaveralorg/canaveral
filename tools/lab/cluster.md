@@ -108,6 +108,16 @@ live fault topology.
 tools/lab/lab deploy "$PIN" "$BUILD_DIR/phase1.json" > "$evidence/fault-topology.json"
 ```
 
+To deploy with protected VM failover, pass `--ordinary-renewal` and
+`--protected-host-failover` on the first deploy. Add `--lab-loss-timing`
+to commit eligibility for measured-lab timing profiles. Pass the same
+options on subsequent deploys. The four control services enable ordinary
+renewal, and c1 commits the loss policy at bootstrap. Deploy reads
+`bootstrapOptions` from live control status, checks each value against the
+requested options, and records the result as `bootstrap_options` in the
+receipt. Submit the qualified timing profile separately as described in the
+[daemon loss timing guide](../../src/apps/daemon/README.md#protected-execution-heartbeats).
+
 The command holds the lab lifecycle lock. It checks all six guests for
 ownership, role, readiness and effective Lima configuration before
 opening guest shells. It verifies the pinned manifest and every staged

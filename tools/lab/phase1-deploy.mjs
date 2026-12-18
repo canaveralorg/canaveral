@@ -56,7 +56,7 @@ async function until(description, check) {
   throw new Error(description);
 }
 
-async function deploy(pin, manifestPath, previousPin, guests) {
+async function deploy(pin, manifestPath, previousPin, options, guests) {
   const started = performance.now();
   const { commit, target, versions, binaries, openapi_sha256 } = buildRecord(pin, manifestPath);
   const slots = guests.map(([guest, role], i) => ({
@@ -64,11 +64,15 @@ async function deploy(pin, manifestPath, previousPin, guests) {
     raft_port: role === 'control' ? raftPort : null,
   }));
   const [seed, ...members] = slots;
+  const { ordinaryRenewal, protectedHostFailover, labLossTiming } = options;
   const controls = slots.slice(0, 4);
   const rpc = async (slot, operation, input, ...args) => {
     try {
       return await transfer(slot.guest, 'phase1-deploy-guest',
-        [pin, slot.guest, slot.endpoint, operation, ...(previousPin ? [`--from=${previousPin}`] : []), ...args],
+        [pin, slot.guest, slot.endpoint, operation, ...(previousPin ? [`--from=${previousPin}`] : []),
+          ...(slot.expected_role === 'control' && ordinaryRenewal ? ['--ordinary-renewal'] : []),
+          ...(slot === seed && protectedHostFailover ? ['--protected-host-failover'] : []),
+          ...(slot === seed && labLossTiming ? ['--lab-loss-timing'] : []), ...args],
         input === undefined ? [] : [Buffer.from(JSON.stringify(input))], 45_000, 65536);
     } catch (error) {
       throw new Error(`${slot.guest}: ${operation}: ${error.message}`, { cause: error });
@@ -112,6 +116,11 @@ async function deploy(pin, manifestPath, previousPin, guests) {
   }
 
   const status = slot => rpc(slot, 'status');
+  const verifyOptions = observation => {
+    if (Object.entries(options).some(([key, value]) => observation.bootstrapOptions?.[key] !== value)) {
+      throw new Error('Live control bootstrap options differ from the deployment plan.');
+    }
+  };
   const leader = observation => observation?.raftLeader?.status === 'known' &&
     uuid.test(observation.raftLeader.nodeId) && observation.raftLeader.term > 0 && observation.raftLeader;
   const cluster = () => rpc(seed, 'roster');
@@ -152,7 +161,12 @@ async function deploy(pin, manifestPath, previousPin, guests) {
   }
   const installation = seed.local.identity?.installation_id;
   if (!installation) throw new Error('The seed has no replicated installation identity.');
-  await until('Could not confirm a control quorum via local status.', async () => leader(await status(seed)));
+  await until('Could not confirm a control quorum via local status.', async () => {
+    const seen = await status(seed);
+    if (!leader(seen)) return false;
+    verifyOptions(seen);
+    return true;
+  });
   await rpc(seed, 'operator');
   const controlIds = () => controls.map(({ local }) => local.identity?.node_id);
   let initial = await controlSet();
@@ -254,6 +268,7 @@ async function deploy(pin, manifestPath, previousPin, guests) {
           seen.mesh.peers?.filter(peer => peer.directPathVerified).map(peer => peer.nodeId),
           slots.filter(other => other !== slot).map(other => other.local.identity.node_id));
     })) return false;
+    observations.slice(0, controls.length).forEach(verifyOptions);
     return { elected, observations };
   });
   for (const [i, slot] of slots.entries()) {
@@ -264,7 +279,7 @@ async function deploy(pin, manifestPath, previousPin, guests) {
     status: 'deployed', commit, target, installation_id: installation,
     versions: { canaverald: versions.canaverald, canaveral: versions.canaveral }, build_sha256: pin,
     openapi_sha256, binaries: binaries.map(({ name, size, sha256 }) => ({ name, size, sha256 })),
-    raft_leader: live.elected, roster,
+    raft_leader: live.elected, roster, bootstrap_options: live.observations[0].bootstrapOptions,
     guests: slots.map(({ guest, expected_role, local, raft_port, endpoint }, i) => ({
       guest, expected_role, node_id: local.identity.node_id, boot_id: live.observations[i].boot_id,
       management_ipv4: local.address, raft_port, service_state: live.observations[i].service_state,
@@ -279,7 +294,13 @@ async function deploy(pin, manifestPath, previousPin, guests) {
 const [pin, manifest, ...checkedGuests] = process.argv.slice(2);
 const previous = hex.test(checkedGuests[0]) ? checkedGuests.shift() : undefined;
 try {
-  await deploy(pin, manifest, previous, checkedGuests.map(guest => guest.split(':')));
+  const options = {
+    ordinaryRenewal: checkedGuests.includes('--ordinary-renewal'),
+    protectedHostFailover: checkedGuests.includes('--protected-host-failover'),
+    labLossTiming: checkedGuests.includes('--lab-loss-timing'),
+  };
+  await deploy(pin, manifest, previous, options,
+    checkedGuests.filter(guest => !guest.startsWith('--')).map(guest => guest.split(':')));
 } catch (error) {
   console.error('lab: deploy:', error.message);
   process.exitCode = 1;

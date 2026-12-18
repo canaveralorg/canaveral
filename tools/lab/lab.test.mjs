@@ -1395,6 +1395,8 @@ async function deployGuestModel() {
   const assert = (await import('node:assert/strict')).default;
   const [pin, guest, , operation, ...args] = process.argv.slice(2);
   const previousPin = args[0]?.startsWith('--from=') ? args.shift().slice(7) : undefined;
+  const flags = [];
+  while (args[0]?.startsWith('--')) flags.push(args.shift());
   const [arg] = args;
   const path = process.env.LAB_TEST_DEPLOY_MODEL + '.json';
   const model = JSON.parse(readFileSync(path));
@@ -1422,12 +1424,20 @@ async function deployGuestModel() {
         pending: node?.pending ?? false,
         replacing_build: !!node?.previousPin,
       });
-    case 'stage': break;
+    case 'stage':
+      if (index >= 4) assert.deepEqual(flags, []);
+      break;
     case 'install':
+      if (index >= 4) assert.deepEqual(flags, []);
+      if (index !== 0) assert.ok(!flags.includes('--protected-host-failover') && !flags.includes('--lab-loss-timing'));
+      if (index === 0 && !node) {
+        model.protectedHostFailover = flags.includes('--protected-host-failover');
+        model.labLossTiming = flags.includes('--lab-loss-timing');
+      }
       assert.ok(index === 0 || node);
       assert.ok(index === 0 || index >= 4 || model.learners.includes(id(index)));
       model.nodes[id(index)] = {
-        ...node, id: id(index), active: !model.inactiveSeed || index !== 0, control: index < 4, replicated: index < 4,
+        ...node, ordinaryRenewal: flags.includes('--ordinary-renewal'), id: id(index), active: !model.inactiveSeed || index !== 0, control: index < 4, replicated: index < 4,
       };
       delete model.nodes[id(index)].previousPin;
       save();
@@ -1509,6 +1519,11 @@ async function deployGuestModel() {
         raftRunning: node.control, memberRunning: !node.control,
         raftLeader: process.env.LAB_TEST_DEPLOY_NO_QUORUM ? { status: 'unknown' } :
           { status: 'known', nodeId: model.leader, term: model.term },
+        bootstrapOptions: node.control ? {
+          ordinaryRenewal: node.ordinaryRenewal ?? false,
+          protectedHostFailover: model.protectedHostFailover ?? false,
+          labLossTiming: model.labLossTiming ?? false,
+        } : undefined,
         mesh: { gate: 'open', peers },
       });
     default: throw new Error(`Unexpected deployment operation ${operation}`);
@@ -1717,6 +1732,18 @@ test('phase1 guest script recovers operator sign-in and keeps credential warning
     if (expected !== null) assert.deepEqual(JSON.parse(result.stdout), expected);
   }
   assert.equal(statSync(join(operator, 'password')).ino, password.ino);
+});
+
+test('phase1 deploy verifies opted-in renewal and committed loss policy', t => {
+  const { lab, args, env } = deployFixture(t);
+  const optedIn = lab.run([...args, '--ordinary-renewal', '--protected-host-failover', '--lab-loss-timing'], env);
+  assert.equal(optedIn.status, 0, optedIn.stderr);
+  assert.deepEqual(JSON.parse(optedIn.stdout).bootstrap_options, {
+    ordinaryRenewal: true, protectedHostFailover: true, labLossTiming: true,
+  });
+  const mismatch = lab.run(args, env);
+  assert.notEqual(mismatch.status, 0);
+  assert.match(mismatch.stderr, /bootstrap options differ/);
 });
 
 test('phase1 deploy forms four voters and two hosts, then verifies a new leader without provisioning again', t => {

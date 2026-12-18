@@ -932,6 +932,51 @@ async fn nested_runtime_first_boot_and_restart() {
 }
 
 #[tokio::test]
+async fn managed_bootstrap_reports_committed_loss_policy_after_restart() {
+    let work = WorkingDirectory::new();
+    let settings = json!({
+        "ordinary_renewal": true,
+        "protected_host_failover": true,
+        "loss_timing_lab": cfg!(feature = "lab-raft-faults"),
+        "enrolment_bind": "127.0.0.1:0",
+    });
+    let raft = replication_address().to_string();
+    for restart in [false, true] {
+        let mut settings = settings.clone();
+        if restart {
+            settings["protected_host_failover"] = json!(false);
+            settings["loss_timing_lab"] = json!(false);
+        }
+        std::fs::write(&work.config, serde_json::to_vec(&settings).unwrap()).unwrap();
+        let process = Daemon::command(&work, 0)
+            .args(["--replication-bind", &raft])
+            .spawn()
+            .unwrap();
+        let daemon = Daemon::from_child(process).await;
+        let options = timeout(TIMEOUT, async {
+            loop {
+                let status = work.local_status().await;
+                if !status["bootstrapOptions"].is_null() {
+                    break status["bootstrapOptions"].clone();
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            options,
+            json!({
+                "ordinaryRenewal": true,
+                "protectedHostFailover": true,
+                "labLossTiming": cfg!(feature = "lab-raft-faults"),
+            })
+        );
+        daemon.stop("-TERM").await;
+    }
+}
+
+#[tokio::test]
 async fn restarted_daemon_warns_about_a_conflicting_failover_setting() {
     let work = WorkingDirectory::new();
     let mut initial = Daemon::start(&work, 0).await;

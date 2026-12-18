@@ -1624,6 +1624,38 @@ fn tls_service_health_skips_plain_http_probe() {
 }
 
 #[test]
+fn managed_bootstrap_validates_and_writes_renewal_and_loss_policy() {
+    let mut deployment = Deployment {
+        mode: InstallMode::Bootstrap,
+        network: Network {
+            replication_bind: Some("192.0.2.10:8081".parse().unwrap()),
+            enrolment_bind: Some("192.0.2.10:8082".parse().unwrap()),
+            protected_host_failover: Some(true),
+            loss_timing_lab: Some(true),
+            ..Network::default()
+        },
+    };
+    assert!(deployment.validate().is_err());
+    deployment.network.ordinary_renewal = Some(true);
+    deployment.validate().unwrap();
+    let config: serde_json::Value = serde_json::from_slice(&deployment.config().unwrap()).unwrap();
+    for key in [
+        "ordinary_renewal",
+        "protected_host_failover",
+        "loss_timing_lab",
+    ] {
+        assert_eq!(config[key], true);
+    }
+    deployment.mode = InstallMode::ControlJoin;
+    assert!(deployment.validate().is_err());
+    deployment.network.protected_host_failover = None;
+    deployment.network.loss_timing_lab = None;
+    deployment.validate().unwrap();
+    deployment.network.enrolment_bind = None;
+    assert!(deployment.validate().is_err());
+}
+
+#[test]
 fn distributed_bootstrap_writes_config_and_waits_for_network() {
     let host = Fake::new(Platform::Linux);
     host.installer()

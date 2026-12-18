@@ -90,6 +90,19 @@ if [[ ${1:-} == --from=* ]]; then
   shift
 fi
 
+ordinary_renewal=false
+protected_host_failover=false
+loss_timing_lab=false
+while [[ ${1:-} == --* ]]; do
+  case "$1" in
+    --ordinary-renewal) [[ $name == cnv-lab-c[1-4] ]] || die 'renewal requires control'; ordinary_renewal=true ;;
+    --protected-host-failover) [[ $name == cnv-lab-c1 ]] || die 'failover requires the seed'; protected_host_failover=true ;;
+    --lab-loss-timing) [[ $name == cnv-lab-c1 ]] || die 'lab loss timing requires the seed'; loss_timing_lab=true ;;
+    *) die 'unknown deployment option' ;;
+  esac
+  shift
+done
+
 jq_object() { jq -cn "$@"; }
 address=$(ip -j -4 addr show scope global | jq -er '
   [.[].addr_info[].local | select(startswith("192.168.104."))]
@@ -151,9 +164,14 @@ if [[ $replica != null ]]; then
 fi
 
 network=$(jq_object --arg mesh "$endpoint:51820" --arg mode "$mode" --arg api "$api" \
-  --arg raft "$raft" --arg enrolment "$enrolment" '
+  --arg raft "$raft" --arg enrolment "$enrolment" \
+  --argjson renewal "$ordinary_renewal" --argjson failover "$protected_host_failover" \
+  --argjson lab "$loss_timing_lab" '
   {mesh_advertise:$mesh} + if $mode == "host-join" then {}
-    else {bind:$api,replication_bind:$raft,enrolment_bind:$enrolment} end')
+    else {bind:$api,replication_bind:$raft,enrolment_bind:$enrolment} end
+  + (if $renewal then {ordinary_renewal:true} else {} end)
+  + (if $failover then {protected_host_failover:true} else {} end)
+  + (if $lab then {loss_timing_lab:true} else {} end)')
 installed() {
   local active fragment pid
   active=$(systemctl show -p ActiveState --value "$unit")

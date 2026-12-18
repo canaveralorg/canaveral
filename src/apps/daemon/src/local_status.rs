@@ -34,12 +34,22 @@ struct Report {
     raft_leader: Option<RaftLeader>,
     #[serde(skip_serializing_if = "Option::is_none")]
     renewal_roster_pin: Option<RenewalRosterPin>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bootstrap_options: Option<BootstrapOptions>,
     #[serde(default)]
     member: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     control_join_role: Option<ControlJoinRole>,
     #[serde(skip_serializing_if = "Option::is_none")]
     installation_name: Option<String>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BootstrapOptions {
+    ordinary_renewal: bool,
+    protected_host_failover: bool,
+    lab_loss_timing: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,7 +169,13 @@ impl Monitor {
         })
     }
 
-    pub async fn run(&self, store: &SqliteStore, setup_file: Option<&Path>, replicated: bool) {
+    pub async fn run(
+        &self,
+        store: &SqliteStore,
+        setup_file: Option<&Path>,
+        replicated: bool,
+        ordinary_renewal: bool,
+    ) {
         let mut timer = tokio::time::interval(Duration::from_secs(2));
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut stopped_logged = false;
@@ -207,6 +223,19 @@ impl Monitor {
                     }
                 },
             );
+            let bootstrap_options = if replicated {
+                let (failover, lab_timing) =
+                    tokio::join!(store.protected_host_failover(), store.lab_loss_timing());
+                failover.ok().zip(lab_timing.ok()).map(
+                    |(protected_host_failover, lab_loss_timing)| BootstrapOptions {
+                        ordinary_renewal,
+                        protected_host_failover,
+                        lab_loss_timing,
+                    },
+                )
+            } else {
+                None
+            };
             let report = Report {
                 state_directory: self.state_directory.clone(),
                 reported_at: now(),
@@ -219,6 +248,7 @@ impl Monitor {
                 raft_running: running,
                 raft_leader: Some(raft_leader),
                 renewal_roster_pin,
+                bootstrap_options,
                 member: false,
                 control_join_role,
                 installation_name,
@@ -245,6 +275,7 @@ impl Monitor {
                 reason: LeaderUnknown::NotReplicated,
             }),
             renewal_roster_pin: None,
+            bootstrap_options: None,
             member: true,
             control_join_role: None,
             installation_name: None,
@@ -386,6 +417,13 @@ pub(crate) fn inspect(state: &Path, runtime: &Path) -> Result<Value, Failure> {
         "renewalRosterPin": report.as_ref().filter(|_| live).and_then(|report| report.renewal_roster_pin),
         "mesh": crate::node_enrolment::mesh::status(runtime, state, live),
     });
+    if let Some(options) = report
+        .as_ref()
+        .filter(|_| live)
+        .and_then(|report| report.bootstrap_options)
+    {
+        status["bootstrapOptions"] = json!(options);
+    }
     if live && report.as_ref().is_some_and(|report| report.member) {
         status["memberRunning"] = json!(true);
     }

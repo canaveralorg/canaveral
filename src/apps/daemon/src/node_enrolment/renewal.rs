@@ -286,6 +286,13 @@ impl Lane {
         }
     }
 
+    pub(super) fn for_joining_replica(feature: OrdinaryRenewal) -> Result<Self, StartupRefusal> {
+        let lane = Self::new(feature);
+        lane.sample()
+            .map_err(|_| StartupRefusal::ClockUnavailable)?;
+        Ok(lane)
+    }
+
     pub(super) async fn for_applied_roster(
         store: &SqliteStore,
         feature: OrdinaryRenewal,

@@ -324,6 +324,7 @@ coverage:
           - "lab::phase1 builder pins all four artifacts and refuses a different source or missing probe"
           - "lab::phase1 guest verifies all bytes before probing and publishes only a complete runtime"
           - "lab::phase1 deploy forms four voters and two hosts, then verifies a new leader without provisioning again"
+          - "lab::phase1 deploy verifies opted-in renewal and committed loss policy"
           - "lab::phase1 deploy resumes prepared learner and endpoint changes without preparing them again"
           - "lab::phase1 deploy resumes with a new pinned runtime without replacing enrolled identities"
           - "lab::phase1 guest replaces an explicitly pinned earlier runtime only after installation succeeds"
@@ -413,6 +414,7 @@ coverage:
           - "lab::phase1 builder pins all four artifacts and refuses a different source or missing probe"
           - "lab::phase1 guest verifies all bytes before probing and publishes only a complete runtime"
           - "lab::phase1 deploy forms four voters and two hosts, then verifies a new leader without provisioning again"
+          - "lab::phase1 deploy verifies opted-in renewal and committed loss policy"
           - "lab::phase1 deploy resumes prepared learner and endpoint changes without preparing them again"
           - "lab::phase1 deploy resumes with a new pinned runtime without replacing enrolled identities"
           - "lab::phase1 guest replaces an explicitly pinned earlier runtime only after installation succeeds"
@@ -4995,6 +4997,7 @@ coverage:
           - canaveral_install::tests::invalid_deployment_settings_are_refused
           - canaveral_install::tests::tls_service_health_skips_plain_http_probe
           - canaveral_install::tests::distributed_bootstrap_writes_config_and_waits_for_network
+          - canaveral_install::tests::managed_bootstrap_validates_and_writes_renewal_and_loss_policy
           - canaveral_install::tests::verifies_release_with_literal_0_10_0_manifest
   - capabilities:
       - installer-error:Io
@@ -12616,6 +12619,7 @@ coverage:
         tests:
           - durable::serve_explicitly_enables_ordinary_renewal_on_the_committed_sole_voter
           - durable::restarted_daemon_warns_about_a_conflicting_failover_setting
+          - durable::managed_bootstrap_reports_committed_loss_policy_after_restart
           - durable::serve_refuses_ordinary_renewal_without_the_control_store_and_listener
           - canaverald-bin::node_enrolment::renewal::ordinary_renewal_refuses_unsupported_rosters_and_latches_membership_changes
           - canaverald-bin::node_enrolment::control::renewal_tests::production_renewal_refuses_membership_after_grant

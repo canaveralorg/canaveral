@@ -194,13 +194,13 @@ impl ResolvedServe {
             .node_name
             .or(file.node_name)
             .unwrap_or_else(|| "Local node".into());
-        #[cfg(feature = "lab-raft-faults")]
         let loss_timing_lab = flags
             .loss_timing_lab
             .or(file.loss_timing_lab)
             .unwrap_or(false);
-        #[cfg(not(feature = "lab-raft-faults"))]
-        let loss_timing_lab = false;
+        if loss_timing_lab && !cfg!(feature = "lab-raft-faults") {
+            return Err(local("lab_loss_timing_requires_lab_build"));
+        }
         if loss_timing_lab && !control {
             return Err(local("lab_loss_timing_requires_replicated_control"));
         }
@@ -673,7 +673,11 @@ async fn run_control(role: Control, launch: Launch) -> Result<(), Failure> {
                 .await?;
         }
         if ordinary_renewal.enabled() {
-            enrolment.enable_ordinary_renewal(&store, ordinary_renewal).await?;
+            if replica.as_ref().is_some_and(|replica| !replica.is_bootstrap()) {
+                enrolment.prepare_joined_renewal(ordinary_renewal)?;
+            } else {
+                enrolment.enable_ordinary_renewal(&store, ordinary_renewal).await?;
+            }
         }
         let first_host = replica.as_ref().filter(|replica| {
             replica.is_bootstrap()
@@ -836,7 +840,7 @@ async fn run_control(role: Control, launch: Launch) -> Result<(), Failure> {
                 std::future::pending::<()>().await;
             };
             let result = tokio::select! {
-                _ = monitor.run(&store, Some(path.as_path()), replication.is_some()) => Err(local("local status monitor stopped")),
+                _ = monitor.run(&store, Some(path.as_path()), replication.is_some(), ordinary_renewal.enabled()) => Err(local("local status monitor stopped")),
                 result = control_plane => result,
                 result = inventory => result,
                 _ = replica_transport => Err(local("replication trust refresh stopped")),

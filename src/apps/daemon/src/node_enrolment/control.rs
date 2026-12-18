@@ -599,6 +599,19 @@ impl Listener {
         Ok(())
     }
 
+    // A joining replica may start before it has caught up or become a voter.
+    // Granting still requires the applied roster and current leader authority.
+    pub(crate) fn prepare_joined_renewal(
+        &mut self,
+        feature: OrdinaryRenewal,
+    ) -> Result<(), Failure> {
+        let lane = renewal::Lane::for_joining_replica(feature)
+            .map_err(|error| local(error.condition()))?;
+        self.renewal = feature;
+        self.renewal_lane = Some(Arc::new(lane));
+        Ok(())
+    }
+
     pub(crate) fn set_replicated(&mut self) {
         self.replicated = true;
     }
