@@ -75,7 +75,7 @@ assert_capture() {
     return 1
   fi
   if [[ ${MESH_FIXTURE_MUTATION:-} == "$label" ]]; then
-    failure="mutation escaped / capture matched the unmutated expectation"
+    failure="inconclusive mutation check / capture matched the unmutated expectation"
     failure_command=${command:-"wait $pid (capture ${log##*/})"}
     failure_status=$status
     failure_output=$log
@@ -810,14 +810,19 @@ capture=
 command_to 1 'revoke-relay' '^OK revoke-relay$'
 
 stage "netem-queued relay packet cannot leave after the grant expires"
-ip netns exec "$a" tc qdisc add dev g-in root netem delay 3500ms
+ip netns exec "$a" tc qdisc add dev g-in root netem delay 5000ms
 start_capture "$scratch/queued.log" "$b" uplink 'udp dst port 4506'
-gate_applied 1 1500
+gate_applied 1 3000
 deadline=$(awk '/^OK gate / { deadline=$3 } END { print deadline }' "$scratch/1.log")
 command_to 1 'relay 2 3 5000' '^OK relay$'
 assert_netem_backlog
-wait_deadline "$deadline"
+# The relay permit retains the original grant deadline. Extend the shared
+# gate before that deadline so a closed gate or generation change cannot
+# mask a missing relay check when netem releases the packet.
+live_before=$(grep -c "^GATE_UPDATE " "$scratch/1.log" || true)
 gate_applied 1 60000
+[[ $(grep -c "^GATE_UPDATE " "$scratch/1.log") == $((live_before + 1)) ]]
+wait_deadline "$deadline"
 assert_netem_backlog
 wait_netem_release
 assert_capture relay-deadline "$scratch/queued.log" "$capture" 0

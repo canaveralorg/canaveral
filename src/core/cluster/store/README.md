@@ -24,8 +24,10 @@ Drain callers before invoking `shutdown()`. The file is created with mode
 
 ## Disk format
 
-The SQLite application ID identifies Canaveral. Open requires SQLite schema
-and state format 50 and Raft format 47 before replay. These persist hostname claims and certificate orders. Formats 49, 46 and `CNVSNP41` persist ingress delegations, claims and attachments. Formats 48, 45 and `CNVSNP40` persist project network
+The SQLite application ID identifies Canaveral. Schema 51 adds the local
+recovery surrender journal. Opening a schema 50 database with Raft format 47
+migrates it in place. Raft format 47 is unchanged. Schema 50 added hostname
+claims and certificate orders. Formats 49, 46 and `CNVSNP41` persist ingress delegations, claims and attachments. Formats 48, 45 and `CNVSNP40` persist project network
 allocations. Formats 47 and 44 bound container admissions
 to the launch digest and record proven absence. Formats 46 and 43 added host
 observations to format 45 and Raft 42. The previous markers added
@@ -42,7 +44,7 @@ membership intents, effects, receipts and trust evidence to format 39 and
 Raft 36. Those markers added volume resources, copy charges, attachment epochs and
 engine floors. Schema 38 and Raft 35 introduced the standalone or replicated
 store mode. An opener for the other mode is refused before Raft starts.
-Open requires both exact markers and refuses earlier formats and mixed pairs.
+Open refuses formats earlier than schema 50 and mismatched Raft formats.
 Recreate incompatible stores in a fresh state directory. New stores initialize
 the epoch, snapshot storage, bootstrap flag and snapshot size fields added
 in schemas 3 and 4.
@@ -51,6 +53,7 @@ in schemas 3 and 4.
 | --- | --- |
 | `identity` | Installation UUID, node UUID, epoch, Raft format, bootstrap flag and replication mode |
 | `raft_log` | Encoded Raft entries by log position |
+| `recovery_surrender` | Local approval and frozen log and snapshot positions. A receipt is committed before the offline operation replies and blocks normal Raft startup. |
 | `raft_state` | Vote, applied log ID and membership, snapshot metadata, size and boundary entry identity, purge boundary, committed control state, the pending leader-command intent, replicated `renewal_history`, local `renewal` cutoff and commit attribution, local loss anchor and committed frontier, and the replicated loss prefix hold |
 | `loss_positions` | Exact append evidence, origin-local timing and local leader commit attribution for retained loss entries |
 | `loss_pins` | Replica-local historical voter pins by index and entry digest |
@@ -370,6 +373,7 @@ and the union of the voter sets for eligibility.
 | `set_snapshot_limits` | Local operator, including learners | Updates only this receiver's limits in `Database` | `learner_has_own_node_operations`, `snapshot_install_enforces_configured_receive_limits` |
 | `gate_faulted` | Local process, including learners | Reads only this process's persistence fault flag | `inconsistent_gate_fails_closed_and_recovers_on_restart` |
 | `health` | Local process, including learners | Reports only local database and Raft health, including a pending membership transition read from local Raft state | `learner_has_own_node_operations`, `empty_member_startup_and_identity`, `interrupted_transition_resumes_on_the_old_leader` |
+| `replication_leader_contact_age` | Local replicated process | Observes time since this replica accepted traffic from its current leader. Supplies no quorum evidence or catch-up guarantee | `three_daemons_grow_and_fence_lost_quorum` |
 | `shutdown` | Local owner of the handle, including learners | Consumes the handle and stops its workers and database | `shutdown_releases_duplicated_lock` |
 | `update_gate_state` | Local consensus policy, including learners | Runs a transaction under the local admission guard and writes only the local gate ledger | `learner_has_own_node_operations`, `durable_hold_defers_duplicate_vote` |
 | `view` | Committed member, voter or learner | The local incarnation is a member of this replica's committed membership; returns that membership, the effective one and any pending transition from the same observation, and no domain state | `learner_transport_admits_only_its_own_proposals`, `disjoint_transition_resumes_after_an_interruption_at_each_step` |

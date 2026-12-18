@@ -399,7 +399,7 @@ pub(super) async fn compose(
             if ordinary_renewal.enabled() {
                 return Err(local("ordinary_renewal_requires_replicated_store"));
             }
-            let monitor = Monitor::start(&state, &runtime)?;
+            let monitor = Monitor::start(&state, &runtime, false)?;
             return Ok(Composition::Member(Box::new(Member {
                 _state_lock: state_lock,
                 member,
@@ -440,7 +440,7 @@ pub(super) async fn compose(
         certificate_seconds,
     } = enrolment?;
     private_file::private_dir(&runtime).map_err(|_| local("could not create runtime directory"))?;
-    let monitor = Monitor::start(&state, &runtime)?;
+    let monitor = Monitor::start(&state, &runtime, installed_join)?;
     let database = local_status::store_path(&state)?;
     let mut replica = if let Some(member) = learner {
         Some(

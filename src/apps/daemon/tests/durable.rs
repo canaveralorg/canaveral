@@ -1309,7 +1309,7 @@ fn state_format_version_is_a_standalone_probe() {
         canaveral_store::STATE_FORMAT_VERSION,
         canaveral_store::RAFT_FORMAT_VERSION,
     );
-    assert_eq!((schema, raft), (50, 47));
+    assert_eq!((schema, raft), (51, 47));
     let snapshot = canaveral_store::SNAPSHOT_FORMAT;
     assert_eq!(snapshot, "CNVSNP42");
     assert_eq!(
@@ -2173,7 +2173,19 @@ async fn three_daemons_grow_and_fence_lost_quorum() {
         let join = join.port();
         if restart_before_catch_up {
             let learner_api = daemon.address.port();
-            assert!(host.local_status().await["lastApplied"].is_null());
+            timeout(TIMEOUT, async {
+                loop {
+                    let status = host.local_status().await;
+                    if status["raftRunning"] == true {
+                        assert!(status["lastApplied"].is_null());
+                        assert_eq!(status["controlJoinRole"], "unverified");
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .expect("the empty learner did not publish local status");
             daemon.kill().await;
             daemon =
                 Daemon::from_child(start("restart learner", host, learner_api, raft, join)).await;
@@ -2188,12 +2200,13 @@ async fn three_daemons_grow_and_fence_lost_quorum() {
             .await;
             timeout(TIMEOUT, async {
                 loop {
-                    if host.local_status().await["lastApplied"]
-                        .as_u64()
-                        .is_some_and(|index| {
-                            index >= admission["position"]["index"].as_u64().unwrap()
-                        })
-                    {
+                    let status = host.local_status().await;
+                    if status["controlJoinRole"] == "learner" {
+                        assert_eq!(status["raftRunning"], true);
+                        assert!(
+                            status["lastApplied"].as_u64().unwrap()
+                                >= admission["position"]["index"].as_u64().unwrap()
+                        );
                         break;
                     }
                     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -2371,6 +2384,16 @@ async fn three_daemons_grow_and_fence_lost_quorum() {
     .await;
     assert_eq!(prepared.status(), 200, "{}", prepared.text().await.unwrap());
     finalize(live.clone(), op, expected.clone(), true).await;
+    timeout(TIMEOUT, async {
+        loop {
+            if hosts[0].local_status().await["controlJoinRole"] == "voter" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the promoted learner did not report voter status");
     let before = control_set(leader.address).await;
     let leader_before = wait_for_raft_leader(&control, |leader| {
         leader["nodeId"] == voters[0] && leader["term"].is_u64()

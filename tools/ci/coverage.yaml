@@ -267,7 +267,7 @@ coverage:
       - feature:lab_linux_cluster_profile
       - feature:lab_linux_phase1_profile
       - feature:lab_linux_phase1_runtime_staging
-      - feature:lab_linux_phase1_deploy_preflight
+      - feature:lab_linux_phase1_managed_deploy
       - feature:lab_linux_phase1_boot_probe
       - feature:lab_linux_phase1_renewal_probe
       - feature:lab_linux_phase1_move_probe
@@ -323,7 +323,14 @@ coverage:
           - "lab::phase1 stage rejects a wrong ref, digest, manifest, platform or binary before transfer"
           - "lab::phase1 builder pins all four artifacts and refuses a different source or missing probe"
           - "lab::phase1 guest verifies all bytes before probing and publishes only a complete runtime"
-          - "lab::phase1 deploy reports verified staged runtimes and stops before service changes"
+          - "lab::phase1 deploy forms four voters and two hosts, then verifies a new leader without provisioning again"
+          - "lab::phase1 deploy resumes prepared learner and endpoint changes without preparing them again"
+          - "lab::phase1 deploy resumes with a new pinned runtime without replacing enrolled identities"
+          - "lab::phase1 guest replaces an explicitly pinned earlier runtime only after installation succeeds"
+          - "lab::phase1 deploy refuses interrupted enrolment and an inactive seed that cannot be repaired"
+          - "lab::phase1 guest script refuses unmanaged state and an existing owner with a different build pin"
+          - "lab::phase1 guest script recovers operator sign-in and keeps credential warnings out of receipts"
+          - "lab::phase1 deploy refuses a different cluster or missing quorum before forming membership"
           - "lab::phase1 deploy checks all six guests before reading staged files and refuses altered bytes"
           - "lab::phase1 deploy refuses stopped, unready, non-loopback, wrong-role and missing guests"
           - "lab::phase1 deploy refuses a staged runtime directory with unsafe permissions or a symlink"
@@ -405,7 +412,14 @@ coverage:
           - "lab::phase1 stage rejects a wrong ref, digest, manifest, platform or binary before transfer"
           - "lab::phase1 builder pins all four artifacts and refuses a different source or missing probe"
           - "lab::phase1 guest verifies all bytes before probing and publishes only a complete runtime"
-          - "lab::phase1 deploy reports verified staged runtimes and stops before service changes"
+          - "lab::phase1 deploy forms four voters and two hosts, then verifies a new leader without provisioning again"
+          - "lab::phase1 deploy resumes prepared learner and endpoint changes without preparing them again"
+          - "lab::phase1 deploy resumes with a new pinned runtime without replacing enrolled identities"
+          - "lab::phase1 guest replaces an explicitly pinned earlier runtime only after installation succeeds"
+          - "lab::phase1 deploy refuses interrupted enrolment and an inactive seed that cannot be repaired"
+          - "lab::phase1 guest script refuses unmanaged state and an existing owner with a different build pin"
+          - "lab::phase1 guest script recovers operator sign-in and keeps credential warnings out of receipts"
+          - "lab::phase1 deploy refuses a different cluster or missing quorum before forming membership"
           - "lab::phase1 deploy checks all six guests before reading staged files and refuses altered bytes"
           - "lab::phase1 deploy refuses stopped, unready, non-loopback, wrong-role and missing guests"
           - "lab::phase1 deploy refuses a staged runtime directory with unsafe permissions or a symlink"
@@ -1316,6 +1330,26 @@ coverage:
           - canaveral_store::tests::epoch::normal_entries_cannot_write_or_prune_epoch
           - canaveral_store::tests::epoch::committed_forwarded_entry_requires_the_installation_epoch
           - canaveral_store::tests::epoch::protected_inventory_and_loss_observations_require_the_current_epoch
+  - capabilities:
+      - feature:lease-recovery-durable-surrender
+      - feature:lease-recovery-frozen-frontier
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::recovery::tests::local_pledge_refuses_the_other_candidate_in_both_orders
+          - canaveral_store::recovery::tests::surrender_refuses_two_lost_voters_in_a_stable_three_voter_roster
+          - canaveral_store::recovery::tests::surrender_refuses_ineligible_intents
+          - canaveral_store::recovery::tests::surrender_refuses_unapplied_membership_control_entries
+          - canaveral_store::recovery::tests::surrendered_store_refuses_raft_reopen_and_replays_its_receipt
+          - canaveral_store::recovery::tests::surrender_retains_the_unapplied_tail_and_refuses_a_moved_roster
+          - canaveral_store::recovery::tests::schema_upgrade_preserves_existing_raft_state
+  - capabilities:
+      - feature:lease-recovery-frozen-log-selection
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::recovery::tests::recovery_selects_the_complete_frozen_source_by_full_log_id
+          - canaveral_store::recovery::tests::recovery_refuses_mismatched_or_incomplete_surrenders
   - capabilities:
       - feature:snapshot-build-backoff
     checks:
@@ -4015,6 +4049,13 @@ coverage:
           - canaveral_store::replication::tests::maintenance::uncommitted_offer_disappears_on_leader_stop_without_changing_grants
           - canaveral_store::replication::tests::maintenance::committed_offer_survives_restart_and_snapshot_without_changing_grants
   - capabilities:
+      - feature:lease-maintenance-supervisor-preparation
+    checks:
+      - job: core/host-supervisor
+        tests:
+          - supervision::maintenance_preparation_is_durable_and_leaves_the_watchdog_unchanged
+          - supervision::maintenance_preparation_refuses_replaced_requests_and_replayed_offers
+  - capabilities:
       - feature:lease-model-mutation-ordinary-renewal-deadline
     checks:
       - job: core/lease-mutations
@@ -4744,6 +4785,16 @@ coverage:
         tests:
           - durable::three_daemons_grow_and_fence_lost_quorum
           - durable::joined_daemon_reports_over_mtls_and_survives_restart
+  - capabilities:
+      - feature:installer-control-learner-readiness
+    checks:
+      - job: core/installer
+        tests:
+          - canaveral_install::tests::control_join_readiness_tracks_the_replicating_learner_and_voter
+      - job: core/foundation
+        tests:
+          - canaverald-bin::local_status::tests::control_join_role_requires_matching_applied_membership_and_live_replication
+          - durable::three_daemons_grow_and_fence_lost_quorum
   - capabilities:
       - feature:installer-isolated-vm-supervisor
     checks:
@@ -13550,7 +13601,7 @@ uncovered:
   - capability: feature:lease-promises
     reason: Fixed two-voter mixed safety at fixed rate extremes and probe/retry progress from stabilization pass in the models. The authenticated follower-solicited proof, durable retry interface and three-voter and joint composition still need actual transport integration.
   - capability: feature:lease-maintenance-authority
-    reason: D118 requires every named host to prepare and acknowledge before activation. Fixed-roster models cover mixed authority and inherited activation. The store commits inert offers. Acknowledgement transport, repeated activation across actual Raft terms, the shutdown gate and native installation still need integration.
+    reason: D118 requires every named host to prepare and acknowledge before activation. Fixed-roster models cover mixed authority and inherited activation. The store commits inert offers and the supervisor persists prospective deadlines. Host acknowledgement transport, repeated activation across actual Raft terms, the shutdown gate and native installation still need integration.
   - capability: feature:lease-control-membership
     reason: JointLease and in-memory Raft tests cover joint renewal and loss, seal resumption, and a recreated voter list. Native enforcement through the isolated VM service and the phase 1 stateless VM trial remain open.
   - capability: feature:lease-failover-execution

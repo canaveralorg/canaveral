@@ -12,6 +12,9 @@ use std::{
     path::PathBuf,
 };
 
+mod maintenance;
+pub use maintenance::{MaintenanceRequest, PreparedMaintenance, VerifiedMaintenanceOffer};
+
 const MAGIC: &[u8; 4] = b"CNVS";
 // Version 4 stores displaced runs as a set and derives execution bounds from halt proof.
 // Version 5 adds the supervisor token that scopes every driver mutation.

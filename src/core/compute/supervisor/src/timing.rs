@@ -1,3 +1,4 @@
+use canaveral_domain_cluster::MAX_MAINTENANCE_DURATION_NS;
 use serde::{Deserialize, Serialize};
 
 /// Nanoseconds on one host clock that continues across suspend.
@@ -84,7 +85,20 @@ impl Timing {
     }
 
     pub fn deadline(self, sent: Instant, duration_ns: u64) -> Option<Deadline> {
-        if duration_ns > self.limits.max_duration_ns {
+        self.deadline_with_limit(sent, duration_ns, self.limits.max_duration_ns)
+    }
+
+    pub(crate) fn maintenance_deadline(self, sent: Instant, duration_ns: u64) -> Option<Deadline> {
+        self.deadline_with_limit(sent, duration_ns, MAX_MAINTENANCE_DURATION_NS)
+    }
+
+    fn deadline_with_limit(
+        self,
+        sent: Instant,
+        duration_ns: u64,
+        max_duration_ns: u64,
+    ) -> Option<Deadline> {
+        if duration_ns > max_duration_ns {
             return None;
         }
         let usable = duration_ns.checked_sub(self.limits.lost_host_ns)?;

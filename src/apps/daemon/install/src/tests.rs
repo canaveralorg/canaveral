@@ -64,6 +64,8 @@ struct FakeState {
     running: bool,
     join_verified: bool,
     join_stderr: Vec<u8>,
+    control_join_role: Option<&'static str>,
+    api_unavailable: bool,
     api_probes: usize,
     foreign_service: bool,
     systemd_drop_ins: String,
@@ -913,7 +915,8 @@ impl Host for Fake {
             0,
             serde_json::to_vec(&serde_json::json!({
                 "daemonRunning": ready, "raftRunning": (!host_only).then_some(ready),
-                "memberRunning": ready && host_only, "installationName": INSTALLATION
+                "memberRunning": ready && host_only, "installationName": INSTALLATION,
+                "controlJoinRole": state.control_join_role,
             }))
             .unwrap(),
         ))
@@ -967,7 +970,8 @@ impl Host for Fake {
         );
         let mut state = self.state.borrow_mut();
         state.api_probes += 1;
-        !state.unopenable
+        !state.api_unavailable
+            && !state.unopenable
             && fs::read(self.path(self.layout.binary)).is_ok_and(|bytes| bytes != state.fail_health)
     }
 
@@ -1365,6 +1369,63 @@ fn joining_services_stage_and_recover_at_each_journal_boundary() {
             assert!(!expected.path(expected.layout.state).exists());
         }
     }
+}
+
+#[test]
+fn control_join_readiness_tracks_the_replicating_learner_and_voter() {
+    let host = Fake::new(Platform::Linux);
+    let installer = host.installer();
+    let deployment = Deployment {
+        mode: InstallMode::ControlJoin,
+        network: Network {
+            replication_bind: Some("127.0.0.1:8081".parse().unwrap()),
+            ..Network::default()
+        },
+    };
+    installer
+        .install_with_options(
+            "1.0.0",
+            InstallOptions {
+                deployment: Some(deployment.clone()),
+                stage: true,
+                ..InstallOptions::default()
+            },
+        )
+        .unwrap();
+    {
+        let mut state = host.state.borrow_mut();
+        state.join_verified = true;
+        state.control_join_role = Some("learner");
+        state.api_unavailable = true;
+    }
+    assert_eq!(
+        installer.install("1.0.0").unwrap().change,
+        InstallChange::Installed
+    );
+    assert_eq!(
+        installer.install("1.0.0").unwrap().change,
+        InstallChange::Verified
+    );
+    assert_eq!(host.state.borrow().api_probes, 0);
+
+    let healthy =
+        || service::healthy(&host, host.layout, host.account().owner(), &deployment).unwrap();
+    host.state.borrow_mut().control_join_role = Some("unverified");
+    host.state.borrow_mut().api_unavailable = false;
+    assert!(!healthy());
+    assert_eq!(host.state.borrow().api_probes, 0);
+
+    host.state.borrow_mut().control_join_role = Some("learner");
+    host.state.borrow_mut().fail_health = OLD.into();
+    assert!(!healthy());
+    host.state.borrow_mut().fail_health.clear();
+
+    host.state.borrow_mut().control_join_role = Some("voter");
+    host.state.borrow_mut().api_unavailable = true;
+    assert!(!healthy());
+    host.state.borrow_mut().api_unavailable = false;
+    assert!(healthy());
+    assert_eq!(host.state.borrow().api_probes, 2);
 }
 
 #[test]
