@@ -15,7 +15,8 @@ pub use driver::{
 };
 pub use inventory::{Arm, Dispatched, Inventory};
 pub use record::{
-    Containment, FileStore, FirstPlacement, Record, RecordError, Store, EXPIRY_BATCH,
+    Containment, FileStore, FirstPlacement, MaintenanceRequest, PreparedMaintenance, Record,
+    RecordError, Store, VerifiedMaintenanceOffer, EXPIRY_BATCH,
 };
 pub use state::{
     Admission, AppliedPlacement, ClockOrigin, Command, Completion, Condition, Config, Decision,

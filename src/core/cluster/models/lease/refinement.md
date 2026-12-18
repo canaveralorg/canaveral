@@ -745,6 +745,14 @@ Raft position. A later offer for the same hosts has its own position.
 See the [runtime evidence map](../../../../../docs/testing.md#maintenance-lease-evidence)
 for the covered crash windows and the remaining installation steps.
 
+The supervisor journal stages an original request for one execution on the
+supervisor clock. Preparing a verified offer checks that exact request and
+the current execution, then persists its prospective deadline separately
+from ordinary authority. A retry in the same supervisor clock origin can
+return the same preparation. A restarted supervisor needs a new request.
+The host daemon still needs to collect preparation evidence across its
+protected executions and send a host acknowledgement for the exact offer.
+
 ## Durable promise reservations
 
 D113 implements the `Held` exclusion in `LossComposition` with a

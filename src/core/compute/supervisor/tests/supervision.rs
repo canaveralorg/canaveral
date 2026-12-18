@@ -477,6 +477,204 @@ fn promises_membership_recovery_and_maintenance_leave_the_deadline_unchanged() {
 }
 
 #[test]
+fn maintenance_preparation_is_durable_and_leaves_the_watchdog_unchanged() {
+    let vm = TestVm::new();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("authority");
+    let mut store = FileStore::new(path.clone());
+    store.provision(first_placement(TARGET)).unwrap();
+    let report = {
+        let mut supervisor = open(
+            &vm,
+            &mut store,
+            origin(8, 0).boot,
+            limits(),
+            true,
+            true,
+            std::time::Duration::from_secs(2),
+        );
+        launch(&mut supervisor, 5 * SECOND);
+        supervisor.report()
+    };
+    let initial = std::fs::read(&path).unwrap();
+    vm.advance(SECOND);
+    let request = store
+        .begin_maintenance(report.origin, vm.now())
+        .unwrap()
+        .unwrap();
+    let position = renewal::LogId {
+        term: 3,
+        index: 10,
+        leader: TARGET.host,
+    };
+    let offer = VerifiedMaintenanceOffer::from_verified(position, request, 10 * SECOND);
+    let timing = Timing::new(limits()).unwrap();
+    vm.advance(SECOND);
+    let prepared = store
+        .prepare_maintenance(offer, report.origin, vm.now(), timing)
+        .unwrap()
+        .unwrap();
+    assert_eq!(prepared.position, position);
+    assert_eq!(prepared.request, request);
+    assert_eq!(prepared.deadline.sent, Instant(SECOND));
+    assert_eq!(prepared.deadline.due, Instant(11 * SECOND));
+    assert_eq!(std::fs::read(&path).unwrap(), initial);
+
+    // Reopen only the store. A retry in the same supervisor clock origin
+    // reproduces the durable evidence without extending either deadline.
+    let mut reopened = FileStore::new(path.clone());
+    vm.advance(SECOND);
+    assert_eq!(
+        reopened
+            .prepare_maintenance(offer, report.origin, vm.now(), timing)
+            .unwrap(),
+        Some(prepared)
+    );
+    assert_eq!(vm.physical().state, VmState::Running);
+    vm.advance(2 * SECOND + PAD);
+    assert_eq!(
+        reopened
+            .prepare_maintenance(offer, report.origin, vm.now(), timing)
+            .unwrap(),
+        None
+    );
+    assert_eq!(vm.physical().state, VmState::Stopped);
+    assert_eq!(std::fs::read(&path).unwrap(), initial);
+}
+
+#[test]
+fn maintenance_preparation_refuses_replaced_requests_and_conflicting_offers() {
+    let vm = TestVm::new();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("authority");
+    let mut store = FileStore::new(path);
+    store.provision(first_placement(TARGET)).unwrap();
+    let report = {
+        let mut supervisor = open(
+            &vm,
+            &mut store,
+            origin(8, 0).boot,
+            limits(),
+            true,
+            true,
+            std::time::Duration::from_secs(2),
+        );
+        launch(&mut supervisor, 5 * SECOND);
+        supervisor.report()
+    };
+    let timing = Timing::new(limits()).unwrap();
+    let first = store
+        .begin_maintenance(report.origin, vm.now())
+        .unwrap()
+        .unwrap();
+    let position = renewal::LogId {
+        term: 3,
+        index: 10,
+        leader: TARGET.host,
+    };
+    let offer = |position, request, duration| {
+        VerifiedMaintenanceOffer::from_verified(position, request, duration)
+    };
+    let prepared = store
+        .prepare_maintenance(
+            offer(position, first, 10 * SECOND),
+            report.origin,
+            vm.now(),
+            timing,
+        )
+        .unwrap()
+        .unwrap();
+    let other_leader = renewal::LogId {
+        leader: TARGET.workload,
+        ..position
+    };
+    for conflicting in [
+        offer(other_leader, first, 10 * SECOND),
+        offer(position, first, 11 * SECOND),
+        offer(
+            renewal::LogId {
+                index: 9,
+                ..position
+            },
+            first,
+            10 * SECOND,
+        ),
+        offer(
+            renewal::LogId {
+                index: 11,
+                term: 2,
+                ..position
+            },
+            first,
+            10 * SECOND,
+        ),
+    ] {
+        assert_eq!(
+            store
+                .prepare_maintenance(conflicting, report.origin, vm.now(), timing)
+                .unwrap(),
+            None
+        );
+    }
+    assert_eq!(
+        store
+            .prepare_maintenance(
+                offer(position, first, 10 * SECOND),
+                report.origin,
+                vm.now(),
+                timing
+            )
+            .unwrap(),
+        Some(prepared)
+    );
+
+    vm.advance(SECOND);
+    let second = store
+        .begin_maintenance(report.origin, vm.now())
+        .unwrap()
+        .unwrap();
+    assert_ne!(first.id, second.id);
+    let successor = renewal::LogId {
+        index: 11,
+        ..position
+    };
+    for stale in [
+        offer(successor, first, 10 * SECOND),
+        offer(
+            successor,
+            MaintenanceRequest {
+                sent: vm.now(),
+                ..first
+            },
+            10 * SECOND,
+        ),
+    ] {
+        assert_eq!(
+            store
+                .prepare_maintenance(stale, report.origin, vm.now(), timing)
+                .unwrap(),
+            None
+        );
+    }
+    let replacement = offer(successor, second, 10 * SECOND);
+    assert_eq!(
+        store
+            .prepare_maintenance(replacement, origin(8, 2), vm.now(), timing)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .prepare_maintenance(replacement, report.origin, vm.now(), timing)
+            .unwrap()
+            .unwrap()
+            .request,
+        second
+    );
+    assert_eq!(store.load().unwrap().deadline, report.authority);
+}
+
+#[test]
 fn unprotected_and_single_machine_workloads_are_not_armed_or_stopped() {
     for (protected, has_other_node) in [(true, false), (false, true)] {
         // Neither configuration prepares a protected instance.
