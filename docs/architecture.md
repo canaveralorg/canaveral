@@ -449,6 +449,9 @@ machines are really down:
 - The epoch is a number kept with the cluster's identity in the cluster state
   and on every node, and every message between nodes carries it. A node from
   an older epoch is refused and told to [rejoin](#a-node-returns).
+  Recovery slice 5 temporarily refuses all control-port traffic after
+  switching epochs, including traffic from survivors. Slice 6 opens
+  cleanup-gated rejoin so survivors can receive new credentials.
 - If the operator lists a machine that is in fact running and only
   unreachable, both sides may run the same workload until they reconnect,
   because that machine may be holding promises. Canaveral cannot rule this

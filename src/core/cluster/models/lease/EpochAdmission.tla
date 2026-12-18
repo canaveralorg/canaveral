@@ -10,9 +10,12 @@ Owner == 2
    proof of uniqueness of issued generations are external inputs. *)
 Current == [epoch |-> 2, incarnation |-> 2, generation |-> 2]
 (* Zero represents the absent wire field, which decodes as the initial epoch. *)
-AdmissionEpoch(p) == IF p.epoch = 0 THEN 1 ELSE p.epoch
+AdmissionEpoch(p) ==
+    IF p.epoch # 0 THEN p.epoch
+    ELSE IF Mutation = "absent-as-current" THEN Current.epoch ELSE 1
 Cached ==
     {[Current EXCEPT !.epoch = 0],
+     [Current EXCEPT !.epoch = 1],
      [Current EXCEPT !.incarnation = 1],
      [Current EXCEPT !.generation = 1]}
 Init ==
