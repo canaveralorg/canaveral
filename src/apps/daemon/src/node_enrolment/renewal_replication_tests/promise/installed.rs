@@ -17,8 +17,41 @@ async fn installed_supervisors_keep_both_kvm_guests_running_in_a_two_voter_split
     let Some(root) = std::env::var_os("CANAVERAL_CI_VM_PROMISES").map(PathBuf::from) else {
         return;
     };
+    use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+    let targets = tracing_subscriber::filter::Targets::new()
+        .with_target(
+            "canaverald::node_enrolment::member::vm_sessions",
+            tracing::Level::DEBUG,
+        )
+        .with_target(
+            "canaverald::node_enrolment::first_placement",
+            tracing::Level::DEBUG,
+        )
+        .with_target(
+            "canaverald::node_enrolment::control::first_placement",
+            tracing::Level::DEBUG,
+        );
+    let _ = tracing_subscriber::registry()
+        .with(targets)
+        .with(tracing_subscriber::fmt::layer().with_test_writer())
+        .try_init();
     let _cluster = CLUSTER.lock().await;
     let simulation = LossVoters::with_failover(true);
+    let voter_clock = tokio::spawn({
+        let simulation = simulation.clone();
+        async move {
+            let mut last = tokio::time::Instant::now();
+            loop {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                let now = tokio::time::Instant::now();
+                let elapsed = u64::try_from((now - last).as_nanos()).unwrap();
+                for clock in &simulation.now {
+                    clock.fetch_add(elapsed, Ordering::AcqRel);
+                }
+                last = now;
+            }
+        }
+    });
     let (mut voters, stores, network, checkpoint, operator) = fixed_voters_with_clock(
         VoterFixture::PromisePair(simulation.clone()),
         Arc::new(TokioClock),
@@ -216,8 +249,19 @@ async fn installed_supervisors_keep_both_kvm_guests_running_in_a_two_voter_split
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     })
-    .await
-    .expect("both installed supervisors must launch a KVM guest");
+    .await;
+    let exact = match exact {
+        Ok(exact) => exact,
+        Err(_) => {
+            for (host, client) in clients.iter().enumerate() {
+                eprintln!(
+                    "host {host} inventory: {:?}",
+                    client.call(SessionOperation::List { after: None }).await
+                );
+            }
+            panic!("both installed supervisors must launch a KVM guest");
+        }
+    };
     assert_ne!(exact[0].execution.node, exact[1].execution.node);
     assert_ne!(
         exact[0].execution.execution_generation,
@@ -236,7 +280,7 @@ async fn installed_supervisors_keep_both_kvm_guests_running_in_a_two_voter_split
                     ExecutionLossBounds {
                         slow_host_ppm: 1_000_000,
                         fast_controller_ppm: 1_000_000,
-                        stop_host_ns: 1_000_000_000,
+                        stop_host_ns: 8_000_000_000,
                         lost_host_ns: 0,
                         initiation_real_ns: 0,
                         controller_error_ns: 0,
@@ -402,6 +446,8 @@ async fn installed_supervisors_keep_both_kvm_guests_running_in_a_two_voter_split
         let _ = daemon.await;
         let _ = client.call(SessionOperation::Stop { exact: session }).await;
     }
+    voter_clock.abort();
+    let _ = voter_clock.await;
     readback.abort();
     let _ = readback.await;
     for (stop, server) in servers {
@@ -468,7 +514,7 @@ async fn stage_loss_pin(
     })
     .await
     .expect("the target's ordinary contact did not stop");
-    simulation.now[index].store(4 * LEASE_DURATION_NS, Ordering::Release);
+    simulation.now[index].fetch_add(4 * LEASE_DURATION_NS, Ordering::AcqRel);
     simulation.defer_confirmation[1 - index].store(true, Ordering::Release);
     let mutation = Mutation::DeclareProtectedHostLost {
         node: suspect.node,
