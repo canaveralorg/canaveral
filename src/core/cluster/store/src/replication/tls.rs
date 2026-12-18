@@ -658,12 +658,7 @@ fn certificate_identity(leaf: &CertificateDer<'_>) -> io::Result<PeerIdentity> {
         installation_id: parse(&mut fields)?,
         node_id: parse(&mut fields)?,
         incarnation: parse(&mut fields)?,
-        epoch: fields
-            .next()
-            .map(str::parse)
-            .transpose()
-            .map_err(|_| refused())?
-            .unwrap_or(canaveral_domain::INITIAL_EPOCH),
+        epoch: parse(&mut fields)?,
     };
     if fields.next().is_some() || identities.next().is_some() || !identity.valid() {
         return Err(refused());
@@ -822,5 +817,31 @@ impl<R: AsyncRead + Send + Unpin> ReceiveFrames for TlsReceive<R> {
             lifetime.check()?;
             Ok(frame)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn store_certificate_requires_epoch() {
+        let identity = PeerIdentity {
+            installation_id: uuid::Uuid::from_u128(1),
+            node_id: uuid::Uuid::from_u128(2),
+            incarnation: 1,
+            epoch: 1,
+        };
+        let uri = identity.certificate_uri();
+        let (epochless, _) = uri.rsplit_once(':').unwrap();
+        let cert = |uri: &str| {
+            let mut params = rcgen::CertificateParams::default();
+            params.subject_alt_names = vec![rcgen::SanType::URI(uri.try_into().unwrap())];
+            params
+                .self_signed(&rcgen::KeyPair::generate().unwrap())
+                .unwrap()
+        };
+        assert_eq!(certificate_identity(cert(&uri).der()).unwrap(), identity);
+        assert!(certificate_identity(cert(epochless).der()).is_err());
     }
 }

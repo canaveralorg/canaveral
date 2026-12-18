@@ -522,7 +522,7 @@ proofs() {
     check AdapterAdmission AdapterAdmission none NoOtherProgress NoOtherProgress
     check EpochAdmission EpochAdmission none pass
     check EpochAdmission EpochAdmission none NoPromoted NoPromoted
-    for mutation in ignore-epoch ignore-incarnation ignore-generation skip-revocations; do
+    for mutation in ignore-epoch absent-as-current ignore-incarnation ignore-generation skip-revocations; do
         check EpochAdmission EpochAdmission "$mutation" Guarantee
     done
     check JointTiming JointTiming none pass

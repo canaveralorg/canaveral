@@ -84,6 +84,7 @@ canaveral-store = { path = "../../core/cluster/store", features = ["test-bootstr
 canaveral-vm = { path = "../../core/compute/backends/vm", features = ["testing"] }
 jsonschema = { version = "0.46", default-features = false }
 serde_yaml_ng = "0.10"
+rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
 tokio = { version = "1", features = ["io-util", "process", "test-util"] }
 tokio-tungstenite = "0.29"
 # The SSH fixture of the capability route tests.

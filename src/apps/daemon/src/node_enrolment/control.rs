@@ -1294,21 +1294,20 @@ struct Services<'a> {
 }
 
 // Unversioned identities and request types belong to the initial epoch.
-fn request_epoch(request: &Request) -> u64 {
+fn request_epoch(request: &Request) -> Result<u64, renewal::Refused> {
     match request {
-        Request::Enrol { epoch, .. } => epoch.unwrap_or(EPOCH),
+        Request::Enrol { epoch, .. } => Ok(epoch.unwrap_or(EPOCH)),
         Request::Heartbeat { envelope, .. } => match renewal::decode_message(envelope) {
             Ok(canaveral_supervisor::renewal::Message::Request(heartbeat)) => {
-                heartbeat.execution.placement.epoch
+                Ok(heartbeat.execution.placement.epoch)
             }
-            _ => EPOCH,
+            _ => Err(renewal::Refused::InvalidRequest),
         },
-        _ => EPOCH,
+        _ => Ok(EPOCH),
     }
 }
 
-fn refuse_old_epoch(local_epoch: u64, request: &Request) -> Option<Reply> {
-    let request_epoch = request_epoch(request);
+fn refuse_old_epoch(local_epoch: u64, request_epoch: u64, request: &Request) -> Option<Reply> {
     if request_epoch >= local_epoch {
         return None;
     }
@@ -1353,9 +1352,16 @@ async fn connection(
         .map_err(|_| crypto_error())?;
     let request = read_frame(&mut stream, REQUEST_LIMIT).await?;
     let receipt = heartbeat_receipt::Pending::new(&request, peer.as_deref(), services);
-    if let Some(reply) = refuse_old_epoch(store.marker().epoch, &request) {
+    // Activation temporarily refuses survivor traffic too, until slice 6
+    // provides cleanup-gated rejoin and new control credentials.
+    let refusal = match request_epoch(&request) {
+        Ok(epoch) => refuse_old_epoch(store.marker().epoch, epoch, &request)
+            .map(|reply| (reply, "old_epoch")),
+        Err(reason) => Some((reason.reply(), "invalid_request")),
+    };
+    if let Some((reply, cause)) = refusal {
         if let Some(receipt) = receipt {
-            receipt.finish(Some(&reply), "epoch_admission", Some("old_epoch"));
+            receipt.finish(Some(&reply), "epoch_admission", Some(cause));
         }
         return write_frame(&mut stream, &reply, REPLY_LIMIT).await;
     }

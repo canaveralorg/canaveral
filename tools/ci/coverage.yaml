@@ -1398,11 +1398,13 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_store::recovery::tests::restarted_epoch_refuses_stale_voter_and_append
+          - canaveral_store::replication::tls::tests::store_certificate_requires_epoch
       - job: core/foundation
         tests:
           - canaverald-bin::node_enrolment::control::recovery_tests::enrolment_survives_sigkill_at_every_durable_boundary
-          - canaverald-bin::node_enrolment::control::recovery_tests::epochless_offer_is_admitted_only_before_recovery
-          - canaverald-bin::node_enrolment::control::recovery_tests::stale_epoch_host_heartbeat_is_refused_before_renewal
+          - canaverald-bin::node_enrolment::control::recovery_tests::epochless_offer_counts_as_initial_epoch
+          - canaverald-bin::node_enrolment::control::recovery_tests::recovered_control_port_refuses_stale_and_epochless_requests
+          - canaverald-bin::node_enrolment::control::recovery_tests::stale_and_epochless_enrolment_leave_join_tokens_unused
   - capabilities:
       - feature:snapshot-build-backoff
     checks:
@@ -4355,6 +4357,7 @@ coverage:
       - job: core/lease-mutations
         tests:
           - lease-model::mutations/EpochAdmission/ignore-epoch/Guarantee
+          - lease-model::mutations/EpochAdmission/absent-as-current/Guarantee
           - lease-model::mutations/EpochAdmission/ignore-incarnation/Guarantee
           - lease-model::mutations/EpochAdmission/ignore-generation/Guarantee
           - lease-model::mutations/EpochAdmission/skip-revocations/Guarantee
