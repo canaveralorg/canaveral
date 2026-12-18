@@ -3,9 +3,9 @@
 //! The journal and its transcript come from
 //! `canaveral_domain::testing::journal`; the memory store records the
 //! transcript golden. The record, snapshot and Raft log goldens beside this
-//! file are this store's persistent formats for that journal. Run the tests
-//! with `CANAVERAL_UPDATE_GOLDEN=1` to rewrite every golden instead of
-//! comparing, then review the diff.
+//! file are this store's persistent formats for that journal. The
+//! first-release goldens are frozen at v0.10.0-rc.1. The recovery-format
+//! snapshot records the expected result of upgrading the frozen image.
 
 use super::*;
 use crate::{raft::Payload, snapshot, SnapshotLimits};
@@ -15,11 +15,10 @@ use canaveral_domain::testing::journal::{
 };
 use std::io::{Read, Seek};
 
-/// Formats these goldens were recorded under. A deliberate format change
-/// updates them together with the goldens.
-const SCHEMA: u32 = 53;
+/// Formats recorded by the frozen first-release goldens.
+const SCHEMA: u32 = 50;
 const RAFT: u32 = 47;
-const SNAPSHOT: &str = "CNVSNP43";
+const SNAPSHOT: &str = "CNVSNP42";
 
 /// The first-release snapshot must stay small enough to review and to keep
 /// in the repository.
@@ -56,9 +55,9 @@ async fn change_bounds(store: &SqliteStore) -> (Cursor, Cursor) {
 
 #[test]
 fn golden_formats_are_the_first_release_formats() {
-    assert_eq!(crate::format::SCHEMA_VERSION, SCHEMA);
+    assert_eq!(crate::format::SCHEMA_VERSION, SCHEMA + 3);
     assert_eq!(crate::format::RAFT_FORMAT, RAFT);
-    assert_eq!(crate::format::SNAPSHOT_FORMAT, SNAPSHOT);
+    assert_eq!(crate::format::SNAPSHOT_FORMAT, "CNVSNP43");
     assert_eq!(crate::format::FRAME_MAGIC, b"CNVV");
     assert_eq!(crate::format::ALPN, b"canaveral-store/31");
 }
@@ -201,11 +200,8 @@ async fn schema_upgrade_reseals_the_compacted_snapshot() {
     snapshot::build(&store.database).await.unwrap();
     store.shutdown().await.unwrap();
 
-    let mut legacy = fs::read(golden("first-release.snapshot")).unwrap();
-    let body = legacy.len() - 16;
-    legacy[..8].copy_from_slice(b"CNVSNP42");
-    let crc = crc64(&legacy[..body]);
-    legacy[body + 8..].copy_from_slice(&crc.to_be_bytes());
+    let legacy = fs::read(golden("first-release.snapshot")).unwrap();
+    assert_eq!(&legacy[..8], SNAPSHOT.as_bytes());
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch(
         "DROP TABLE recovery_seed_chunks;
@@ -231,7 +227,7 @@ async fn schema_upgrade_reseals_the_compacted_snapshot() {
     snapshot.snapshot.read_to_end(&mut migrated).unwrap();
     assert_eq!(
         migrated,
-        fs::read(golden("first-release.snapshot")).unwrap()
+        fs::read(golden("recovery-format.snapshot")).unwrap()
     );
     reopened.shutdown().await.unwrap();
 }
@@ -269,8 +265,8 @@ async fn first_release_snapshot_is_byte_stable() {
         "the first-release snapshot is {} bytes",
         bytes.len()
     );
-    assert_eq!(&bytes[..8], SNAPSHOT.as_bytes());
-    let path = golden("first-release.snapshot");
+    assert_eq!(&bytes[..8], crate::format::SNAPSHOT_FORMAT.as_bytes());
+    let path = golden("recovery-format.snapshot");
     check_golden(&path, &bytes);
 
     // The golden is a valid image for its installation.

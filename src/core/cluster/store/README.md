@@ -373,6 +373,7 @@ and the union of the voter sets for eligibility.
 | `set_snapshot_limits` | Local operator, including learners | Updates only this receiver's limits in `Database` | `learner_has_own_node_operations`, `snapshot_install_enforces_configured_receive_limits` |
 | `gate_faulted` | Local process, including learners | Reads only this process's persistence fault flag | `inconsistent_gate_fails_closed_and_recovers_on_restart` |
 | `health` | Local process, including learners | Reports only local database and Raft health, including a pending membership transition read from local Raft state | `learner_has_own_node_operations`, `empty_member_startup_and_identity`, `interrupted_transition_resumes_on_the_old_leader` |
+| `local_raft_role_term` | Local replicated process | Reads the local Raft role and term for diagnostics. A leader role can outlive quorum | `readme_classifies_every_store_entry_point` |
 | `replication_leader_contact_age` | Local replicated process | Observes time since this replica accepted traffic from its current leader. Supplies no quorum evidence or catch-up guarantee | `three_daemons_grow_and_fence_lost_quorum` |
 | `shutdown` | Local owner of the handle, including learners | Consumes the handle and stops its workers and database | `shutdown_releases_duplicated_lock` |
 | `update_gate_state` | Local consensus policy, including learners | Runs a transaction under the local admission guard and writes only the local gate ledger | `learner_has_own_node_operations`, `durable_hold_defers_duplicate_vote` |

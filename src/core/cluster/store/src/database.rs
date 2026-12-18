@@ -358,6 +358,7 @@ impl Database {
         if version < SCHEMA_VERSION {
             migrate(
                 &mut connection,
+                path.parent().ok_or_else(unavailable)?,
                 version,
                 identity,
                 matches!(mode, OpenMode::Bootstrap(_)),
@@ -1095,6 +1096,7 @@ fn require_store_mode(db: &Connection, replicated: bool) -> Result<(), OpenError
 
 fn migrate(
     db: &mut Connection,
+    directory: &Path,
     version: u32,
     identity: StoreMarker,
     bootstrap: bool,
@@ -1254,7 +1256,8 @@ fn migrate(
                      ) STRICT;",
                 )
                 .map_err(open_sql)?;
-                snapshot::migrate_recovery_format(&tx).map_err(|_| OpenError::InvalidSchema)?;
+                snapshot::migrate_recovery_format(&tx, directory)
+                    .map_err(|_| OpenError::InvalidSchema)?;
             }
             3 => {
                 tx.execute_batch(include_str!("schema_v3.sql"))

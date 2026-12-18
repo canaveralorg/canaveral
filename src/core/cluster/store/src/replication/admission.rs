@@ -489,7 +489,15 @@ mod tests {
         let kinds: BTreeSet<_> = commands.iter().map(|(kind, _)| kind.as_str()).collect();
         assert_eq!(kinds.len(), 103, "the fixture names every mutation kind");
         for (kind, command) in &commands {
-            let rule = table(kind);
+            let Command::V2(envelope) = command;
+            let control_only = matches!(
+                envelope.mutation,
+                Mutation::Initialise {
+                    control_only: true,
+                    ..
+                }
+            );
+            let rule = if control_only { None } else { table(kind) };
             // The originator's own command follows the table.
             assert_eq!(
                 requirement(&from(command, voter), voter),
@@ -550,9 +558,10 @@ mod tests {
             let other_incarnation = from(command, previous);
             assert_eq!(
                 permitted(&other_incarnation, current, &voters),
-                // Neither initialise nor sign-in names an incarnation.
+                // Relayable initialise and sign-in do not name an incarnation.
                 matches!(rule, Some(Relay::Credential))
-                    || matches!(kind.as_str(), "initialise" | "sign_in" | "relative_time"),
+                    || (kind == "initialise" && !control_only)
+                    || matches!(kind.as_str(), "sign_in" | "relative_time"),
                 "{kind} for another incarnation of its own node"
             );
             // Nor for another member's node, whether it is a voter or a
@@ -574,7 +583,8 @@ mod tests {
                     voter,
                     &voters
                 ),
-                matches!(kind.as_str(), "initialise" | "sign_in" | "relative_time"),
+                !control_only
+                    && matches!(kind.as_str(), "initialise" | "sign_in" | "relative_time"),
                 "{kind} as internal"
             );
             // A member that is not a voter refuses what needs one itself.

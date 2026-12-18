@@ -6,7 +6,7 @@
 use crate::{
     database::{decode, encode, raft_state, sql_error, sql_index, Database, OpenMode},
     raft::{self, Entry, LogId, Membership, Payload},
-    replication::{CommittedMaintenanceOffer, LogPosition, RenewalInstant},
+    replication::{clock_rates, CommittedMaintenanceOffer, LogPosition, RenewalInstant},
     snapshot, OpenError, StoreMarker,
 };
 use canaveral_domain::{StorageResult, StoreError};
@@ -114,12 +114,16 @@ pub fn select_frozen_log<'a>(
 #[derive(Clone, Copy, Debug)]
 pub struct RecoveryTiming {
     pub ordinary_wait_ns: u64,
+    /// Maximum certified hold measured on the recovery clock.
     pub certified_hold_ns: u64,
+    pub slow_host_ppm: u32,
+    pub fast_controller_ppm: u32,
+    /// Certified stop allowance measured on the recovery clock.
     pub maintenance_stop_tail_ns: u64,
 }
 
 /// In-process drain evidence. Recreating it after a crash starts a fresh wait.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct RecoveryWait {
     selected: Receipt,
     wait_ns: u64,
@@ -169,21 +173,26 @@ fn plan_wait(
     for offer in offers {
         // TODO(proof 10 activation): restrict the hold to durably activated
         // hosts when the frozen image can establish which hosts installed it.
-        let hold = offer.proposal.duration_ns;
-        let through_tail = hold.saturating_add(timing.maintenance_stop_tail_ns);
-        if through_tail <= conservative_age_ns
-            || offer.proposal.hosts.iter().all(|requests| {
-                let host = &requests.host.node_id;
-                selected.intent.fenced.contains(host) || selected.intent.fenced_hosts.contains(host)
-            })
-        {
+        let (slow, fast) = clock_rates(timing.slow_host_ppm, timing.fast_controller_ppm)
+            .ok_or(SurrenderError::MaintenanceHoldBeyondCertifiedBound)?;
+        let hold = (u128::from(offer.proposal.duration_ns) * fast).div_ceil(slow);
+        let through_tail = hold + u128::from(timing.maintenance_stop_tail_ns);
+        if through_tail <= u128::from(conservative_age_ns) {
             continue;
         }
-        if hold > timing.certified_hold_ns {
+        if hold > u128::from(timing.certified_hold_ns) {
+            if offer.proposal.hosts.iter().all(|requests| {
+                let host = &requests.host.node_id;
+                selected.intent.fenced.contains(host) || selected.intent.fenced_hosts.contains(host)
+            }) {
+                continue;
+            }
             return Err(SurrenderError::MaintenanceHoldBeyondCertifiedBound);
         }
         // Keep the full hold for a possibly live offer. A clock fault must
         // never preserve a partial credit from the previous clock.
+        let through_tail = u64::try_from(through_tail)
+            .map_err(|_| SurrenderError::MaintenanceHoldBeyondCertifiedBound)?;
         wait_ns = wait_ns.max(through_tail);
     }
     Ok(RecoveryWait {

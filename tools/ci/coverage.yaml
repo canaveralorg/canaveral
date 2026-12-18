@@ -1325,6 +1325,9 @@ coverage:
       - job: core/foundation
         tests:
           - durable::replicated_bootstrap_commits_configured_host_role
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::apply::cluster_tests::control_only_bootstrap_has_no_host_roles
   - capabilities:
       - feature:empty-member-storage
     checks:
@@ -1360,9 +1363,9 @@ coverage:
     checks:
       - job: core/foundation-store
         tests:
-          - canaveral_domain::apply::cluster_tests::control_only_bootstrap_has_no_host_roles
           - canaveral_store::recovery::tests::approval_binds_host_fences_without_changing_the_voter_cut
           - canaveral_store::recovery::tests::recovery_conversion_guards
+          - canaveral_store::recovery::tests::seeded_self_pledge_refuses_conversion
           - canaveral_store::recovery::tests::recovery_replays_conversion_after_crash_before_reply
           - canaveral_store::recovery::tests::recovery_records_authenticated_receipts_idempotently
   - capabilities:
@@ -1371,6 +1374,7 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_store::recovery::tests::maintenance_holds_extend_or_refuse_recovery
+          - canaveral_store::recovery::tests::replay_gate_forwards_policy_without_signing
           - canaveral_store::recovery::tests::recovery_wait_restarts_and_seed_journals_atomically_across_crashes
   - capabilities:
       - feature:snapshot-build-backoff

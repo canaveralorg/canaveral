@@ -673,14 +673,17 @@ fn read_stored_chunks(tx: &Connection, file: &mut File) -> io::Result<u64> {
 /// Upgrade the stored image in the same transaction as the schema. The
 /// snapshot checksum covers the magic, so changing only the first chunk
 /// would leave a compacted store without a valid snapshot to serve.
-pub(crate) fn migrate_recovery_format(tx: &Connection) -> io::Result<()> {
+pub(crate) fn migrate_recovery_format(
+    tx: &Connection,
+    directory: &std::path::Path,
+) -> io::Result<()> {
     let Some(meta) = raft_state::<Meta>(tx, SNAPSHOT_META).map_err(io_error)? else {
         return Ok(());
     };
     let boundary = raft_state(tx, SNAPSHOT_BOUNDARY)
         .map_err(io_error)?
         .ok_or_else(|| invalid("missing snapshot boundary"))?;
-    let mut file = tempfile::tempfile()?;
+    let mut file = tempfile::tempfile_in(directory)?;
     let size = read_stored_chunks(tx, &mut file)?;
     let body = size
         .checked_sub(FOOTER)

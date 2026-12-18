@@ -20,6 +20,13 @@ pub struct LossTiming {
     pub minimum_wait_ns: u64,
 }
 
+// Shared qualification bounds for loss and recovery waits.
+pub(crate) fn clock_rates(slow_host_ppm: u32, fast_controller_ppm: u32) -> Option<(u128, u128)> {
+    let slow = u128::from(slow_host_ppm);
+    let fast = u128::from(fast_controller_ppm);
+    ((1..=1_000_000).contains(&slow) && fast >= 1_000_000).then_some((slow, fast))
+}
+
 impl LossTiming {
     pub(super) fn wait_ns(self) -> Option<u64> {
         self.hold_ns(LEASE_DURATION_NS)
@@ -28,9 +35,8 @@ impl LossTiming {
 
     pub(super) fn hold_ns(self, duration_nanos: u64) -> Option<u64> {
         const NOMINAL: u128 = 1_000_000;
-        let a = u128::from(self.slow_host_ppm);
-        let b = u128::from(self.fast_controller_ppm);
-        if a == 0 || a > NOMINAL || b < NOMINAL || self.stop_host_ns == 0 || duration_nanos == 0 {
+        let (a, b) = clock_rates(self.slow_host_ppm, self.fast_controller_ppm)?;
+        if self.stop_host_ns == 0 || duration_nanos == 0 {
             return None;
         }
         // ceil(b/a * (D + S + lost) + b * L + E). With a <= 10^6,
