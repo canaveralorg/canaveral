@@ -331,7 +331,7 @@ node tools/ci/check-coverage.mjs
 | Model property | Runtime evidence |
 | --- | --- |
 | `LeaseUnchanged` through `NoCrashBeforeCommit` | A leader appends an offer without a quorum, then stops. Its successor retains the same ordinary grants and cut-off, and the original leader truncates the offer when it rejoins. |
-| `LeaseUnchanged` before `NoCrashBeforeAck` | A committed offer for two hosts survives restart and snapshot installation with the same ordinary grants. This test exercises the store before preparation replies. The model witness includes one acknowledgement, which needs the host preparation and activation paths. |
+| `LeaseUnchanged` before `NoCrashBeforeAck` | A committed offer for two hosts survives restart and snapshot installation with the same ordinary grants. A supervisor persists and replays its preparation while the ordinary watchdog still stops the VM at its original bound. The model witness includes one acknowledgement delivered to control, which needs the authenticated transport. |
 | `SafePlannedShutdown` | The model covers missing and expired installation confirmations. Runtime evidence requires the shutdown gate and fresh confirmation from every named host. |
 
 ## Time, seeds and flakes

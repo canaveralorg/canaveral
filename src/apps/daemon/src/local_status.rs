@@ -1,6 +1,9 @@
 use crate::{local, local_cli::Failure, private_file};
 use canaveral_domain::{Actor, CredentialKind, Query, QueryKind, Store, View};
-use canaveral_store::{replication::RenewalRosterPin, SqliteStore};
+use canaveral_store::{
+    replication::{ControlSnapshot, PeerIdentity, RenewalRosterPin},
+    SqliteStore,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -15,6 +18,7 @@ use uuid::Uuid;
 const STORE_FILE: &str = "state.sqlite3";
 const REPORT_FILE: &str = "status.json";
 const LOCK_FILE: &str = "status.lock";
+const LEARNER_CONTACT_LIMIT: Duration = Duration::from_secs(5);
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -33,7 +37,46 @@ struct Report {
     #[serde(default)]
     member: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    control_join_role: Option<ControlJoinRole>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     installation_name: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum ControlJoinRole {
+    #[default]
+    Unverified,
+    Learner,
+    Voter,
+}
+
+fn control_join_role(
+    expected: PeerIdentity,
+    snapshot: &ControlSnapshot,
+    contact_age: Option<Duration>,
+) -> ControlJoinRole {
+    if snapshot.installation_id != expected.installation_id
+        || snapshot.epoch != expected.epoch
+        || snapshot.voters.is_empty()
+        || !snapshot
+            .peers
+            .get(&expected.node_id)
+            .is_some_and(|peer| peer.identity == expected)
+    {
+        return ControlJoinRole::Unverified;
+    }
+    if snapshot
+        .voters
+        .iter()
+        .any(|set| set.contains(&expected.node_id))
+    {
+        ControlJoinRole::Voter
+    } else if contact_age.is_some_and(|age| age < LEARNER_CONTACT_LIMIT) {
+        ControlJoinRole::Learner
+    } else {
+        ControlJoinRole::Unverified
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -85,11 +128,16 @@ async fn observe_leader(
 pub(crate) struct Monitor {
     state_directory: PathBuf,
     report_file: PathBuf,
+    installed_control_join: bool,
     _lock: File,
 }
 
 impl Monitor {
-    pub fn start(state_directory: &Path, runtime: &Path) -> Result<Self, Failure> {
+    pub fn start(
+        state_directory: &Path,
+        runtime: &Path,
+        installed_control_join: bool,
+    ) -> Result<Self, Failure> {
         let state_directory = state_directory
             .canonicalize()
             .map_err(|_| local("could not resolve the state directory"))?;
@@ -106,6 +154,7 @@ impl Monitor {
         Ok(Self {
             state_directory,
             report_file,
+            installed_control_join,
             _lock: lock,
         })
     }
@@ -123,13 +172,31 @@ impl Monitor {
                 tracing::error!("local Raft has stopped");
                 stopped_logged = true;
             }
-            let (installation_name, raft_leader, renewal_roster_pin) = tokio::join!(
+            let (installation_name, control_join_role, raft_leader, renewal_roster_pin) = tokio::join!(
                 async {
                     if running == Some(true) {
                         installation_status(store, setup_file).await
                     } else {
                         None
                     }
+                },
+                async {
+                    if !self.installed_control_join {
+                        return None;
+                    }
+                    let role = if running == Some(true) {
+                        tokio::time::timeout(
+                            Duration::from_secs(1),
+                            self.observe_control_join(store),
+                        )
+                        .await
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default()
+                    } else {
+                        ControlJoinRole::Unverified
+                    };
+                    Some(role)
                 },
                 observe_leader(store, replicated, running),
                 async {
@@ -153,6 +220,7 @@ impl Monitor {
                 raft_leader: Some(raft_leader),
                 renewal_roster_pin,
                 member: false,
+                control_join_role,
                 installation_name,
             };
             if self.write_report(&report).is_err() && !failed_logged {
@@ -178,6 +246,7 @@ impl Monitor {
             }),
             renewal_roster_pin: None,
             member: true,
+            control_join_role: None,
             installation_name: None,
         };
         loop {
@@ -185,6 +254,19 @@ impl Monitor {
             report.reported_at = now();
             let _ = self.write_report(&report);
         }
+    }
+
+    async fn observe_control_join(&self, store: &SqliteStore) -> Option<ControlJoinRole> {
+        let expected = crate::node_enrolment::MemberState::read(&self.state_directory)
+            .ok()??
+            .replication_identity()
+            .ok()?;
+        let snapshot = store.applied_control_snapshot().await.ok()??;
+        Some(control_join_role(
+            expected,
+            &snapshot,
+            store.replication_leader_contact_age(),
+        ))
     }
 
     fn write_report(&self, report: &Report) -> Result<(), ()> {
@@ -307,6 +389,13 @@ pub(crate) fn inspect(state: &Path, runtime: &Path) -> Result<Value, Failure> {
     if live && report.as_ref().is_some_and(|report| report.member) {
         status["memberRunning"] = json!(true);
     }
+    if let Some(role) = report
+        .as_ref()
+        .filter(|_| live)
+        .and_then(|report| report.control_join_role)
+    {
+        status["controlJoinRole"] = json!(role);
+    }
     if let Some(name) = report
         .filter(|_| live)
         .and_then(|report| report.installation_name)
@@ -351,4 +440,88 @@ fn now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use canaveral_domain::Cursor;
+    use canaveral_store::replication::{Peer, Revision};
+
+    #[test]
+    fn control_join_role_requires_matching_applied_membership_and_live_replication() {
+        let expected = PeerIdentity {
+            installation_id: Uuid::from_u128(1),
+            node_id: Uuid::from_u128(2),
+            incarnation: 1,
+            epoch: 1,
+        };
+        let leader = Uuid::from_u128(3);
+        let revision = Revision {
+            term: 1,
+            index: 4,
+            leader,
+        };
+        let mut snapshot = ControlSnapshot {
+            applied: revision,
+            membership: revision,
+            voters: vec![[leader].into_iter().collect()],
+            peers: [(
+                expected.node_id,
+                Peer {
+                    identity: expected,
+                    addresses: vec![],
+                },
+            )]
+            .into_iter()
+            .collect(),
+            installation_id: expected.installation_id,
+            epoch: expected.epoch,
+            cursor: Cursor(0),
+            nodes: vec![],
+            mesh_fences: Default::default(),
+        };
+        let fresh = Some(Duration::ZERO);
+        assert_eq!(
+            control_join_role(expected, &snapshot, fresh),
+            ControlJoinRole::Learner
+        );
+        for contact_age in [None, Some(LEARNER_CONTACT_LIMIT)] {
+            assert_eq!(
+                control_join_role(expected, &snapshot, contact_age),
+                ControlJoinRole::Unverified
+            );
+        }
+        for mismatched in [
+            PeerIdentity {
+                installation_id: Uuid::from_u128(5),
+                ..expected
+            },
+            PeerIdentity {
+                incarnation: 2,
+                ..expected
+            },
+            PeerIdentity {
+                epoch: 2,
+                ..expected
+            },
+        ] {
+            assert_eq!(
+                control_join_role(mismatched, &snapshot, fresh),
+                ControlJoinRole::Unverified
+            );
+        }
+        snapshot
+            .voters
+            .push([leader, expected.node_id].into_iter().collect());
+        assert_eq!(
+            control_join_role(expected, &snapshot, None),
+            ControlJoinRole::Voter
+        );
+        snapshot.peers.remove(&expected.node_id);
+        assert_eq!(
+            control_join_role(expected, &snapshot, fresh),
+            ControlJoinRole::Unverified
+        );
+    }
 }

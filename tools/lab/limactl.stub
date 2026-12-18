@@ -165,11 +165,11 @@ case $verb in
     fi
     if [[ $1 == --start=false && $2 == --reconnect=false && $3 == --workdir && $4 == /opt/canaveral-lab ]]; then
       if [[ $9 == phase1-deploy-guest ]]; then
-        [[ $# == 10 && $6 == /bin/bash && $7 == -c ]] || exit 2
+        [[ $# -ge 13 && $# -le 15 && $6 == /bin/bash && $7 == -c ]] || exit 2
         hang deploy
         fail "deploy-$5"
         cd "$LIMA_HOME/$5"
-        exec "$6" "$7" "$8" "$9" "${10}"
+        exec "$6" "${@:7}"
       fi
       if [[ $6 == /usr/bin/node ]]; then
         [[ $# == 10 && $7 == --input-type=module && $8 == -e && -f $LAB_TEST_MOVE ]] || exit 2
