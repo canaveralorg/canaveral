@@ -5,6 +5,9 @@ mod database;
 mod format;
 mod raft;
 mod records;
+// The daemon will wire this offline API in a later recovery slice.
+#[doc(hidden)]
+pub mod recovery;
 pub mod replication;
 mod snapshot;
 
@@ -223,6 +226,7 @@ pub enum OpenError {
     MissingDatabase,
     EmptyDatabase,
     BootstrapPending,
+    RecoverySurrendered,
     /// A database can only start in the mode in which it was provisioned.
     StoreModeMismatch,
     ForeignDatabase,
@@ -269,6 +273,7 @@ impl fmt::Display for OpenError {
             }
             Self::MissingDatabase => f.write_str("existing store database is missing"),
             Self::EmptyDatabase => f.write_str("existing store database is empty"),
+            Self::RecoverySurrendered => f.write_str("store has surrendered its old epoch"),
             Self::StoreModeMismatch => {
                 f.write_str("store replication mode does not match local provisioning")
             }
@@ -308,7 +313,8 @@ impl fmt::Display for OpenError {
             } => {
                 write!(
                     f,
-                    "store has schema {found_schema} and Raft format {found_format}, expected schema {expected_schema} and Raft format {expected_format}. Recreate the store in a fresh state directory."
+                    "store has schema {found_schema} and Raft format {found_format}, expected schema {} through {expected_schema} and Raft format {expected_format}. Recreate the store in a fresh state directory.",
+                    database::MIN_RAFT_SCHEMA,
                 )
             }
             Self::Storage(error) => write!(f, "could not open store: {error:?}"),

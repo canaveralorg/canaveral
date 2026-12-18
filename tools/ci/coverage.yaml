@@ -1311,6 +1311,19 @@ coverage:
           - canaveral_store::tests::epoch::committed_forwarded_entry_requires_the_installation_epoch
           - canaveral_store::tests::epoch::protected_inventory_and_loss_observations_require_the_current_epoch
   - capabilities:
+      - feature:lease-recovery-durable-surrender
+      - feature:lease-recovery-frozen-frontier
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::recovery::tests::local_pledge_refuses_the_other_candidate_in_both_orders
+          - canaveral_store::recovery::tests::surrender_refuses_two_lost_voters_in_a_stable_three_voter_roster
+          - canaveral_store::recovery::tests::surrender_refuses_ineligible_intents
+          - canaveral_store::recovery::tests::surrender_refuses_unapplied_membership_control_entries
+          - canaveral_store::recovery::tests::surrendered_store_refuses_raft_reopen_and_replays_its_receipt
+          - canaveral_store::recovery::tests::surrender_retains_the_unapplied_tail_and_refuses_a_moved_roster
+          - canaveral_store::recovery::tests::schema_upgrade_preserves_existing_raft_state
+  - capabilities:
       - feature:snapshot-build-backoff
     checks:
       - job: core/foundation-store
