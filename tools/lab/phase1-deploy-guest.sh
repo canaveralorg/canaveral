@@ -113,14 +113,27 @@ read_management_address() {
 }
 
 verify_installed_cli() {
-  local path=$1 actual expected
+  local path=$1 actual expected inventory
+  shift
   [[ -f $path && ! -L $path && $(stat -c '%u:%a' -- "$path") == 0:755 ]] ||
     die 'unexpected managed CLI file'
   actual=$(sha256sum -- "$path")
-  expected=$(jq -er '.binaries[] | select(.name == "canaveral").sha256' "$2") ||
-    die 'missing staged CLI digest'
-  [[ $expected =~ ^[0-9a-f]{64}$ && $expected == "${actual%% *}" ]] ||
-    die 'managed CLI digest differs'
+  for inventory in "$@"; do
+    expected=$(jq -er '.binaries[] | select(.name == "canaveral").sha256' "$inventory") ||
+      die 'missing staged CLI digest'
+    if [[ $expected =~ ^[0-9a-f]{64}$ && $expected == "${actual%% *}" ]]; then return; fi
+  done
+  die 'managed CLI digest differs'
+}
+
+remove_build_scratch() {
+  local path
+  for path in "$base".build.*; do
+    [[ ${path#"$base".build.} =~ ^[a-zA-Z0-9]{8}$ && -d $path && ! -L $path &&
+      $(stat -c '%u:%a' -- "$path") == 0:700 ]] || continue
+    rm -rf -- "$path"
+    removed+=("$path")
+  done
 }
 
 reset_deployment() (
@@ -132,7 +145,8 @@ reset_deployment() (
     for path in "$state" "$daemon" /etc/canaveral-core /var/lib/.canaveral-core-install.json       "/etc/systemd/system/$unit" "$unit_path" "$enabled_path"; do
       ! exists "$path" || die 'reset refuses an unmanaged installation'
     done
-    jq_object '{installer_purged:false, removed:[]}'
+    remove_build_scratch
+    jq_object --args '$ARGS.positional | {installer_purged:false, removed:.}' ${removed[@]+"${removed[@]}"}
     return
   fi
   [[ ! -L $base && $(stat -c '%u:%a' "$base") == 0:755 && -f $base/owner && ! -L $base/owner ]] ||
@@ -187,6 +201,7 @@ reset_deployment() (
   "$temp/canaverald" uninstall --purge-all-state-without-confirmation >&2
   rm -f -- "${removed[@]}"
   rmdir -- "$base"
+  remove_build_scratch
   systemctl daemon-reload
   jq_object --args '$ARGS.positional | {installer_purged:true, removed:.}' "${removed[@]}" "$base"
 )
@@ -280,14 +295,20 @@ claim() {
   fi
 }
 install_daemon() (
+  swap_cli=false
+  if $replacing_build && [[ $name == cnv-lab-c1 ]] && exists "$base/canaveral"; then
+    [[ $(sha256sum -- "$manifest") == "$pin "* ]] || die 'staged manifest digest differs'
+    verify_installed_cli "$base/canaveral" "$previous_manifest" "$manifest"
+    swap_cli=true
+  fi
   claim
   "$runtime/canaverald" install --mode "$mode" --network-config "$network" "$@" >&2
   if $replacing_build; then
     scratch=$(mktemp -d "$base.build.XXXXXXXX")
     trap 'rm -rf -- "$scratch"' EXIT
-    if [[ $name == cnv-lab-c1 ]] && exists "$base/canaveral"; then
-      verify_installed_cli "$base/canaveral" "$previous_manifest"
+    if $swap_cli; then
       install -m 0755 "$runtime/canaveral" "$scratch/canaveral"
+      verify_installed_cli "$scratch/canaveral" "$manifest"
       # An absent CLI is recoverable by operator setup and accepted by reset.
       rm -- "$base/canaveral"
     fi
@@ -368,7 +389,7 @@ cli_error() {
 
 provision_vm_placement() (
   local supervisor=canaveral-supervisor directory=/var/lib/canaveral-supervisor
-  local service=canaveral-supervisor.service scratch kernel initrd media file group changed=false
+  local service=canaveral-supervisor.service kernel initrd media file group changed=false
   [[ $name == cnv-lab-h[12] && $(installed) == active ]] ||
     die 'VM placement requires an active VM host'
   [[ -d $directory && ! -L $directory && $(stat -c '%U:%a' "$directory") == "$supervisor:700" ]] ||

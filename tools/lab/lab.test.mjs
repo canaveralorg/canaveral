@@ -1653,7 +1653,7 @@ test('phase1 deploy provisions verified placement media on both VM hosts', t => 
     ['vm-placement cnv-lab-h1', 'vm-placement cnv-lab-h2']);
 });
 
-function privilegedDeployFixture(t) {
+function privilegedDeployFixture(t, slot = 'c1') {
   const lab = fixture(t);
   const guest = join(lab.root, 'guest');
   const pin = 'a'.repeat(64);
@@ -1714,7 +1714,10 @@ esac
   lab.executable('install', '#!/bin/sh\n' +
     'if [ "$4" = -o ]; then [ "$7" = 1001 ] || exit 2; exec /usr/bin/install "$1" "$2" "$3" "$8"; fi\n' +
     'exec /usr/bin/install "$@"\n');
-  lab.executable('stat', '#!/bin/bash\ncase $2 in %u:%a) echo 0:755;; %s) size=$(wc -c < "$4"); printf "%d\n" $size;; *) exit 2;; esac\n');
+  lab.executable('stat', '#!/bin/bash\ncase $2 in\n' +
+    '%u:%a) case "$4" in *.build.Foreign1) echo 1001:700;; *.build.????????) echo 0:700;; *) echo 0:755;; esac;;\n' +
+    '%U:%a) echo canaveral-supervisor:700;;\n' +
+    '%s) [[ $# == 4 ]] && shift; size=$(wc -c < "$3"); printf "%d\n" "$size";;\n*) exit 2;; esac\n');
   lab.executable('mv', '#!/bin/sh\n[ "$1" = -T ] && shift\nexec /bin/mv "$@"\n');
   lab.executable('ip', '#!/bin/sh\necho \'[{"addr_info":[{"local":"192.168.104.11"}]}]\'\n');
   lab.executable('systemctl', '#!/bin/sh\n[ "$*" = "show -p ActiveState --value canaveral-core.service" ] && echo inactive\n');
@@ -1724,16 +1727,17 @@ esac
     .replaceAll('$EUID == 0', '1 == 1')
     .replaceAll(/\/(?:opt|var|run|usr|etc|proc)\//g, match => '$LAB_GUEST' + match);
   const run = (operation, args = [], input, env = {}, build = pin) => spawnSync('/bin/bash', [
-    '-c', script, 'phase1-deploy-guest', '--privileged', build, 'cnv-lab-c1', '198.18.124.1', operation, ...args,
+    '-c', script, 'phase1-deploy-guest', '--privileged', build, 'cnv-lab-' + slot,
+    slot === 'c1' ? '198.18.124.1' : '198.18.124.5', operation, ...args,
   ], {
     cwd: guest, input, encoding: 'utf8',
     env: { ...process.env, PATH: join(lab.root, 'bin') + ':' + process.env.PATH, LAB_GUEST: guest, ...env },
   });
   const claim = (build = pin) => {
     mkdirSync(base, { recursive: true, mode: 0o755 });
-    writeFileSync(join(base, 'owner'), JSON.stringify({ build_sha256: build, guest: 'cnv-lab-c1', address: '192.168.104.11' }));
+    writeFileSync(join(base, 'owner'), JSON.stringify({ build_sha256: build, guest: 'cnv-lab-' + slot, address: '192.168.104.11' }));
   };
-  return { run, claim, state, operator, path, daemon };
+  return { lab, run, claim, state, operator, path, daemon };
 }
 
 test('phase1 guest script refuses unmanaged state and an existing owner with a different build pin', t => {
@@ -1783,6 +1787,110 @@ test('phase1 guest replaces an explicitly pinned earlier runtime only after inst
   assert.equal(JSON.parse(read(owner)).build_sha256, pin);
   assert.equal(read(join(state, 'identity.json')), identity);
   assert.equal(JSON.parse(run('inspect').stdout).replacing_build, false);
+});
+
+test('phase1 c1 swaps only a pinned CLI and reset recovers an interrupted swap', t => {
+  const { lab, run, claim, path } = privilegedDeployFixture(t);
+  const base = path('opt/canaveral-lab-managed');
+  const owner = join(base, 'owner');
+  const cli = join(base, 'canaveral');
+  const stage = version => {
+    const daemon = '#!/bin/sh\n# ' + version + '\ncase "$1" in\n' +
+      'install) cp "$0" "$LAB_GUEST/usr/lib/canaveral-core/canaverald" ;;\n' +
+      'uninstall) /bin/rm -f "$LAB_GUEST/usr/lib/canaveral-core/canaverald" ;;\n*) exit 2;; esac\n';
+    const binary = 'CLI ' + version;
+    const manifest = JSON.stringify({ binaries: [
+      { name: 'canaverald', sha256: stageHash(daemon) },
+      { name: 'canaveral', sha256: stageHash(binary) },
+    ] });
+    const pin = stageHash(manifest);
+    const dir = path('runtimes', pin);
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'phase1.json'), manifest);
+    writeFileSync(join(dir, 'canaverald'), daemon, { mode: 0o700 });
+    writeFileSync(join(dir, 'canaveral'), binary, { mode: 0o700 });
+    return { pin, binary };
+  };
+  const previous = stage('previous');
+  const next = stage('next');
+  const install = env => run('install', ['--from=' + previous.pin], undefined, env, next.pin);
+  const reset = () => run('reset', [], undefined, {}, '0'.repeat(64));
+  const ownerPin = () => JSON.parse(read(owner)).build_sha256;
+  const putCli = binary => writeFileSync(cli, binary, { mode: 0o755 });
+  claim(previous.pin);
+  putCli('unknown CLI');
+  const refused = install();
+  assert.equal(refused.status, 1, refused.stderr);
+  assert.match(refused.stderr, /managed CLI digest differs/);
+  assert.equal(ownerPin(), previous.pin);
+  assert.equal(read(cli), 'unknown CLI');
+
+  for (const binary of [previous.binary, next.binary]) {
+    claim(previous.pin);
+    putCli(binary);
+    const swapped = install();
+    assert.equal(swapped.status, 0, swapped.stderr);
+    assert.equal(ownerPin(), next.pin);
+    assert.equal(stageHash(read(cli)), stageHash(next.binary));
+  }
+
+  claim(previous.pin);
+  putCli(previous.binary);
+  lab.executable('rm', '#!/bin/bash\n/bin/rm "$@" || exit\n' +
+    'if [[ $* == "-- $LAB_GUEST/opt/canaveral-lab-managed/canaveral" ]]; then kill -KILL "$PPID"; fi\n');
+  const interrupted = install();
+  assert.equal(interrupted.status, 137, interrupted.stderr);
+  assert.ok(!existsSync(cli));
+  assert.equal(ownerPin(), previous.pin, 'the owner must survive removal of the old CLI');
+  const foreign = base + '.build.Foreign1';
+  const similar = base + '.build.longer-than-eight';
+  const link = base + '.build.Link0001';
+  mkdirSync(foreign);
+  mkdirSync(similar);
+  symlinkSync(foreign, link);
+  lab.executable('systemctl', '#!/bin/sh\n[ "$*" = daemon-reload ]\n');
+  const purged = reset();
+  assert.equal(purged.status, 0, purged.stderr);
+  const scratch = JSON.parse(purged.stdout).removed.filter(file => file.startsWith(base + '.build.'));
+  assert.equal(scratch.length, 1);
+  assert.ok(!existsSync(scratch[0]) && !existsSync(base));
+  assert.ok([foreign, similar, link].every(file => existsSync(file)));
+});
+
+test('phase1 guest assigns placement media to the supervisor primary group', t => {
+  const { lab, run, claim, path } = privilegedDeployFixture(t, 'h1');
+  claim();
+  const directory = path('var/lib/canaveral-supervisor');
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  writeFileSync(join(directory, 'placement-status.json'), '{"host":"h1","image_pins":[],"roster_loaded":true}');
+  const daemon = path('usr/lib/canaveral-core/canaverald');
+  const binary = '#!/bin/sh\n[ "$*" = "--output json vm-placement --system" ] || exit 2\nprintf "{}\\n"\n';
+  writeFileSync(daemon, binary, { mode: 0o755 });
+  writeFileSync(path('runtimes', 'a'.repeat(64), 'phase1.json'), JSON.stringify({
+    binaries: [{ name: 'canaverald', sha256: stageHash(binary) }],
+  }));
+  mkdirSync(path('etc/canaveral-core'));
+  writeFileSync(path('etc/canaveral-core/config.json'), '{"mesh_advertise":"198.18.124.5:51820"}');
+  mkdirSync(path('proc/42'));
+  symlinkSync(daemon, path('proc/42/exe'));
+  lab.executable('systemctl', '#!/bin/sh\ncase "$*" in\n' +
+    '"show -p ActiveState --value canaveral-core.service") echo active;;\n' +
+    '"show -p FragmentPath --value canaveral-core.service") echo "$LAB_GUEST/etc/systemd/system/canaveral-core.service";;\n' +
+    '"show -p MainPID --value canaveral-core.service") echo 42;;\n' +
+    '"restart canaveral-supervisor.service"|"is-active --quiet canaveral-supervisor.service") exit 0;;\n' +
+    '*) exit 2;; esac\n');
+  lab.executable('id', '#!/bin/sh\n[ "$*" = "-g canaveral-supervisor" ] && echo 31415\n');
+  lab.executable('chown', '#!/bin/sh\n[ "$1" != -R ] || shift\n' +
+    '[ "$1" = canaveral-supervisor:31415 ] || exit 2\nprintf "%s\\n" "$1" >> "$LAB_GUEST/chown.log"\n');
+  const result = run('vm-placement', [], JSON.stringify({
+    kernel: Buffer.from('kernel').toString('base64'), kernel_sha256: stageHash('kernel'),
+    initrd: Buffer.from('initrd').toString('base64'), initrd_sha256: stageHash('initrd'),
+    project: 'project', image: 'image',
+  }));
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), { host: 'h1', image_pins: [], roster_loaded: true });
+  assert.equal(read(path('chown.log')), 'canaveral-supervisor:31415\n'.repeat(2));
+  assert.equal(JSON.parse(read(join(directory, 'placement.json'))).images[0].id, 'image');
 });
 
 test('phase1 guest script recovers operator sign-in and keeps credential warnings out of receipts', t => {
