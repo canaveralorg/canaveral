@@ -12633,6 +12633,8 @@ coverage:
           - durable::serve_explicitly_enables_ordinary_renewal_on_the_committed_sole_voter
           - durable::restarted_daemon_warns_about_a_conflicting_failover_setting
           - durable::managed_bootstrap_reports_committed_loss_policy_after_restart
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::joined_learner_starts_renewal_without_a_roster_pin
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::joined_voter_restart_preserves_its_applied_renewal_roster_pin
           - durable::serve_refuses_ordinary_renewal_without_the_control_store_and_listener
           - canaverald-bin::node_enrolment::renewal::ordinary_renewal_refuses_unsupported_rosters_and_latches_membership_changes
           - canaverald-bin::node_enrolment::control::renewal_tests::production_renewal_refuses_membership_after_grant

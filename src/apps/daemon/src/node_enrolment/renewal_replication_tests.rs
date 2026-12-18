@@ -753,6 +753,103 @@ async fn fixed_voters_with_clock(
     (voters, fixed, network, checkpoint, operator)
 }
 
+#[tokio::test]
+async fn joined_learner_starts_renewal_without_a_roster_pin() {
+    let seed = TestVoter::new(78, tempfile::tempdir().unwrap()).await;
+    let learner = TestVoter::new(79, tempfile::tempdir().unwrap()).await;
+    let network = MemoryNetwork::new(SEED, Arc::new(TokioClock));
+    let store = SqliteStore::create_replicated_learner(
+        learner.path(),
+        StoreMarker {
+            installation_id: learner.subject.installation_id,
+            node_id: learner.subject.node_id,
+            epoch: 1,
+        },
+        learner
+            .options(&network, &seed, OrdinaryRenewal::LeaseAware)
+            .await,
+    )
+    .await
+    .unwrap();
+
+    let mut listener = Listener::new(Some(learner.address()));
+    listener.socket = learner.listener;
+    listener.set_replicated();
+    assert!(matches!(
+        renewal::Lane::for_joining_replica(OrdinaryRenewal::FixedEpoch),
+        Err(renewal::StartupRefusal::RequiresStableVoter)
+    ));
+    listener
+        .prepare_joined_renewal(&store, OrdinaryRenewal::LeaseAware)
+        .await
+        .unwrap();
+    assert_eq!(listener.renewal, OrdinaryRenewal::LeaseAware);
+    assert!(listener.renewal_lane.is_some());
+    assert_eq!(store.renewal_roster_pin().await.unwrap(), None);
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn joined_voter_restart_preserves_its_applied_renewal_roster_pin() {
+    let _cluster = CLUSTER.lock().await;
+    let (voters, mut stores, network, checkpoint, _) = fixed_voters_with_clock(
+        VoterFixture::Renewal,
+        Arc::new(TokioClock),
+        tempfile::tempdir,
+    )
+    .await;
+    let store = Arc::try_unwrap(stores.pop().unwrap()).ok().unwrap();
+    let voter = voters.last().unwrap();
+    let marker = store.marker();
+    let revision = store.view().await.unwrap().committed.revision.unwrap();
+    let new_listener = || {
+        let mut listener = Listener::new(None);
+        listener.set_replicated();
+        listener
+    };
+    let mut listener = new_listener();
+    listener.socket = Some(TcpListener::bind("127.0.0.1:0").await.unwrap());
+    assert_eq!(store.renewal_roster_pin().await.unwrap(), None);
+    listener
+        .prepare_joined_renewal(&store, OrdinaryRenewal::LeaseAware)
+        .await
+        .unwrap();
+    let pin = store.renewal_roster_pin().await.unwrap().unwrap();
+    assert_eq!(pin.revision, revision);
+    assert!(!pin.membership_changed);
+    store.shutdown().await.unwrap();
+    drop(listener);
+
+    let reopened = SqliteStore::open_replicated(
+        voter.path(),
+        marker,
+        voter
+            .options(&network, &voters[0], OrdinaryRenewal::LeaseAware)
+            .await,
+    )
+    .await
+    .unwrap();
+    wait_applied(std::slice::from_ref(&reopened), checkpoint.position.index).await;
+    let mut listener = new_listener();
+    listener.socket = Some(TcpListener::bind("127.0.0.1:0").await.unwrap());
+    listener
+        .prepare_joined_renewal(&reopened, OrdinaryRenewal::LeaseAware)
+        .await
+        .unwrap();
+    assert_eq!(listener.renewal, OrdinaryRenewal::LeaseAware);
+    assert!(listener.renewal_lane.is_some());
+    assert_eq!(reopened.renewal_roster_pin().await.unwrap(), Some(pin));
+    reopened.shutdown().await.unwrap();
+    for store in stores {
+        Arc::try_unwrap(store)
+            .ok()
+            .unwrap()
+            .shutdown()
+            .await
+            .unwrap();
+    }
+}
+
 async fn wait_snapshot(store: &SqliteStore, index: u64) {
     let result = tokio::time::timeout(Duration::from_secs(30), async {
         let mut poll = tokio::time::interval(Duration::from_millis(20));

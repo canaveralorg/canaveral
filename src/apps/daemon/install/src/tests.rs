@@ -1678,6 +1678,24 @@ fn distributed_bootstrap_writes_config_and_waits_for_network() {
         host.read(host.layout.config, DOCUMENT_LIMIT).unwrap(),
         br#"{"control":true,"enrolment_bind":"192.0.2.10:8082","host":false,"installed_join":false,"replication_bind":"192.0.2.10:8081"}"#,
     );
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&host.read(host.layout.manifest, DOCUMENT_LIMIT).unwrap()).unwrap();
+    let legacy_deployment = serde_json::json!({
+        "mode": "bootstrap",
+        "network": {
+            "bind": null,
+            "api_advertise": null,
+            "tls_cert": null,
+            "tls_key": null,
+            "replication_bind": "192.0.2.10:8081",
+            "enrolment_bind": "192.0.2.10:8082",
+            "mesh_advertise": null,
+        }
+    });
+    assert_eq!(manifest["deployment"], legacy_deployment);
+    let deployment: Deployment = serde_json::from_value(legacy_deployment.clone()).unwrap();
+    assert_eq!(serde_json::to_value(deployment).unwrap(), legacy_deployment);
+
     let unit = fs::read_to_string(host.path(host.layout.definition)).unwrap();
     assert!(unit.starts_with(
         "[Unit]\nDescription=Canaveral Core\nWants=network-online.target\nAfter=network-online.target\n",

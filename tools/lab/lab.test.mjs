@@ -1391,7 +1391,7 @@ function stageScripts() {
 
 // Model the privileged guest boundary. The receiver still verifies real staged files.
 async function deployGuestModel() {
-  const { readFileSync, writeFileSync, appendFileSync } = await import('node:fs');
+  const { readFileSync, writeFileSync, appendFileSync, existsSync } = await import('node:fs');
   const assert = (await import('node:assert/strict')).default;
   const [pin, guest, , operation, ...args] = process.argv.slice(2);
   const previousPin = args[0]?.startsWith('--from=') ? args.shift().slice(7) : undefined;
@@ -1516,19 +1516,23 @@ async function deployGuestModel() {
       assert.deepEqual(input(), peers.map(peer => peer.overlayAddress));
       return report({ reachable: peers.map(peer => peer.overlayAddress) });
     case 'reset': return report({ installer_purged: true, removed: ['/opt/canaveral-lab-managed'] });
-    case 'status':
+    case 'status': {
+      const optionsSeen = path + '.options-seen-' + index;
+      const hideOptions = node.control && process.env.LAB_TEST_DEPLOY_TRANSIENT_OPTIONS && !existsSync(optionsSeen);
+      if (hideOptions) writeFileSync(optionsSeen, '');
       return report({
         service_state: 'active', daemonRunning: true, boot_id: id(index), storePresent: node.control,
         raftRunning: node.control, memberRunning: !node.control,
         raftLeader: process.env.LAB_TEST_DEPLOY_NO_QUORUM ? { status: 'unknown' } :
           { status: 'known', nodeId: model.leader, term: model.term },
-        bootstrapOptions: node.control ? {
+        bootstrapOptions: node.control && !hideOptions ? {
           ordinaryRenewal: node.ordinaryRenewal ?? false,
           protectedHostFailover: model.protectedHostFailover ?? false,
           labLossTiming: model.labLossTiming ?? false,
         } : undefined,
         mesh: { gate: 'open', peers },
       });
+    }
     default: throw new Error(`Unexpected deployment operation ${operation}`);
   }
   report({});
@@ -1739,7 +1743,10 @@ test('phase1 guest script recovers operator sign-in and keeps credential warning
 
 test('phase1 deploy verifies opted-in renewal and committed loss policy', t => {
   const { lab, args, env } = deployFixture(t);
-  const optedIn = lab.run([...args, '--ordinary-renewal', '--protected-host-failover', '--lab-loss-timing'], env);
+  const optedIn = lab.run(
+    [...args, '--ordinary-renewal', '--protected-host-failover', '--lab-loss-timing'],
+    { ...env, LAB_TEST_DEPLOY_TRANSIENT_OPTIONS: '1' },
+  );
   assert.equal(optedIn.status, 0, optedIn.stderr);
   assert.deepEqual(JSON.parse(optedIn.stdout).bootstrap_options, {
     ordinaryRenewal: true, protectedHostFailover: true, labLossTiming: true,

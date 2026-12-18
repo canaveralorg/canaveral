@@ -81,8 +81,8 @@ requires ordinary renewal and is committed when the installation is created.
 Control joins accept `ordinary_renewal` with an enrolment listener so all
 control replicas can support lease-aware membership. To qualify measured-lab
 loss timing, set `"loss_timing_lab": true` at replicated bootstrap with a
-`lab-raft-faults` build. Loss requires a separate qualified timing profile before it can trigger
-failover.
+`lab-raft-faults` build. Loss requires a separate qualified timing profile before
+it can trigger failover.
 
 Linux host activation also starts `canaveral-supervisor.service`. It uses
 cgroup v2 with `cgroup.kill`, Linux 6.5+ and systemd 255+. The renewal socket

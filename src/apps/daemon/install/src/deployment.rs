@@ -21,8 +21,11 @@ pub struct Network {
     pub replication_bind: Option<SocketAddr>,
     pub enrolment_bind: Option<SocketAddr>,
     pub mesh_advertise: Option<SocketAddr>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ordinary_renewal: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub protected_host_failover: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub loss_timing_lab: Option<bool>,
 }
 

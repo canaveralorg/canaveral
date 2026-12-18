@@ -132,9 +132,12 @@ async function deploy(pin, manifestPath, previousPin, after, options, guests) {
 
   const status = slot => rpc(slot, 'status');
   const verifyOptions = observation => {
-    if (Object.entries(options).some(([key, value]) => observation.bootstrapOptions?.[key] !== value)) {
+    const committed = observation.bootstrapOptions;
+    if (committed == null) return false;
+    if (Object.entries(options).some(([key, value]) => committed[key] !== value)) {
       throw new Error('Live control bootstrap options differ from the deployment plan.');
     }
+    return true;
   };
   const leader = observation => observation?.raftLeader?.status === 'known' &&
     uuid.test(observation.raftLeader.nodeId) && observation.raftLeader.term > 0 && observation.raftLeader;
@@ -178,9 +181,7 @@ async function deploy(pin, manifestPath, previousPin, after, options, guests) {
   if (!installation) throw new Error('The seed has no replicated installation identity.');
   await until('Could not confirm a control quorum via local status.', async () => {
     const seen = await status(seed);
-    if (!leader(seen)) return false;
-    verifyOptions(seen);
-    return true;
+    return leader(seen) && verifyOptions(seen);
   });
   await rpc(seed, 'operator');
   const controlIds = () => controls.map(({ local }) => local.identity?.node_id);
@@ -283,7 +284,7 @@ async function deploy(pin, manifestPath, previousPin, after, options, guests) {
           seen.mesh.peers?.filter(peer => peer.directPathVerified).map(peer => peer.nodeId),
           slots.filter(other => other !== slot).map(other => other.local.identity.node_id));
     })) return false;
-    observations.slice(0, controls.length).forEach(verifyOptions);
+    if (!observations.slice(0, controls.length).map(verifyOptions).every(Boolean)) return false;
     return { elected, observations };
   });
   if (baseline && live.elected.term <= previousLeader.term) {

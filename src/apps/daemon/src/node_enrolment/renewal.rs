@@ -287,6 +287,9 @@ impl Lane {
     }
 
     pub(super) fn for_joining_replica(feature: OrdinaryRenewal) -> Result<Self, StartupRefusal> {
+        if feature == OrdinaryRenewal::FixedEpoch {
+            return Err(StartupRefusal::RequiresStableVoter);
+        }
         let lane = Self::new(feature);
         lane.sample()
             .map_err(|_| StartupRefusal::ClockUnavailable)?;
