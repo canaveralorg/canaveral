@@ -519,6 +519,10 @@ pub(in crate::node_enrolment) enum Operation {
         exact: Exact,
         signed: super::SignedRenewal,
     },
+    Continue {
+        exact: Exact,
+        evidence: Box<ContinuationEvidence>,
+    },
     Activate {
         exact: Option<Exact>,
         handoff: Box<RosterHandoff>,
@@ -527,6 +531,14 @@ pub(in crate::node_enrolment) enum Operation {
         exact: Exact,
         evidence: Box<Retirement>,
     },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::node_enrolment) struct ContinuationEvidence {
+    pub(in crate::node_enrolment) heartbeat: canaveral_supervisor::renewal::Heartbeat,
+    pub(in crate::node_enrolment) attestations: Vec<canaveral_supervisor::promise::Signed>,
+    pub(in crate::node_enrolment) replies: Vec<canaveral_supervisor::promise::Signed>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]

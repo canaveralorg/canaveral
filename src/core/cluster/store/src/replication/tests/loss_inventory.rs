@@ -74,7 +74,7 @@ async fn refused(store: &SqliteStore, authority: LeaderCommandAuthority) {
     );
 }
 
-async fn placed_group() -> (
+pub(super) async fn placed_group() -> (
     Group,
     LeaderCommandAuthority,
     ProtectedSequence,

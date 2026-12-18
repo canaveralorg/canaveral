@@ -153,7 +153,7 @@ impl Roster {
         self.identity(duration).policy
     }
 
-    fn identity(&self, duration: LeaseDuration) -> ConfigurationIdentity {
+    pub(crate) fn identity(&self, duration: LeaseDuration) -> ConfigurationIdentity {
         let mut digest = Sha256::new();
         if self.voter_sets.len() == 1 {
             digest.update(b"canaveral/renewal/voter-keys/v1\0");
@@ -188,7 +188,7 @@ impl Roster {
         self.identity(duration).digest()
     }
 
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         matches!(self.voter_sets.as_slice(), [_] | [_, _])
             && self.voter_sets.iter().all(|set| !set.is_empty())
             && self.voter_sets.iter().flatten().collect::<BTreeSet<_>>()

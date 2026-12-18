@@ -1,6 +1,6 @@
 //! Versioned minority-continuation evidence shared by host and supervisor.
 use crate::{
-    renewal::{Heartbeat, LeaseDuration, LogId, RenewalPolicy, Roster},
+    renewal::{ConfigurationIdentity, Heartbeat, LeaseDuration, LogId, RenewalPolicy, Roster},
     Instant,
 };
 use ring::signature::{UnparsedPublicKey, ECDSA_P256_SHA256_ASN1};
@@ -66,12 +66,22 @@ pub struct VerifiedRoster<'a> {
     proof: &'a ActivationProof,
 }
 
+/// Authority for an outstanding heartbeat, after checking the voter signatures.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Continuation {
+    pub(crate) heartbeat: Heartbeat,
+    pub(crate) trust: ConfigurationIdentity,
+}
+
 impl<'a> VerifiedRoster<'a> {
     pub fn verify(
         roster: &'a Roster,
         duration: LeaseDuration,
         attestations: &'a [Signed],
     ) -> Option<Self> {
+        if !roster.valid() {
+            return None;
+        }
         if !matches!(roster.voter_sets.as_slice(), [stable] if stable.len() == 2)
             && roster.voter_sets.len() != 2
         {
@@ -149,6 +159,10 @@ impl<'a> VerifiedRoster<'a> {
         if boot != heartbeat.request.origin.boot || now.0 < sent || now.0 >= deadline.0 {
             return None;
         }
+        self.continuation(heartbeat, replies).map(|_| deadline)
+    }
+
+    pub fn continuation(&self, heartbeat: Heartbeat, replies: &[Signed]) -> Option<Continuation> {
         let stable = self.roster.voter_sets.len() == 1;
         self.requests(heartbeat)?
             .all(|request| {
@@ -169,7 +183,10 @@ impl<'a> VerifiedRoster<'a> {
                     count > voters.len() / 2
                 }
             })
-            .then_some(deadline)
+            .then_some(Continuation {
+                heartbeat,
+                trust: self.roster.identity(heartbeat.policy.duration),
+            })
     }
 }
 
