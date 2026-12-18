@@ -177,7 +177,12 @@ withdraw a permit or submit another start on the strength of a transport error.
 
 The Linux worker reads its initial checkpoint, enrolled host identity and pinned
 Linux media manifest from its own mode-0600 `placement.json` in the supervisor
-state directory. Entries bind project, image ID and native architecture to
+state directory. Run `canaverald --output json vm-placement --system` under the
+enrolled daemon account to export its host identity and verified checkpoint with
+an empty image list. Provision the image list before starting the supervisor.
+At startup the worker writes mode-0600 `placement-status.json` with the loaded
+host, image pin count and whether it loaded a renewal roster.
+Entries bind project, image ID and native architecture to
 verified disk, kernel and optional initrd files. The directory and pins must be
 provisioned before offering work. Expose inventory when the pin is absent and
 refuse to reserve a new execution. Only a `Prepared` reply with a heartbeat

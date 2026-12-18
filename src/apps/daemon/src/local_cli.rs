@@ -77,6 +77,13 @@ enum Operation {
         #[arg(long)]
         system: bool,
     },
+    #[command(about = "Export this enrolled host's VM supervisor placement pins")]
+    VmPlacement {
+        #[arg(long, env = "CANAVERAL_CORE_STATE_DIR")]
+        state_dir: Option<PathBuf>,
+        #[arg(long)]
+        system: bool,
+    },
     Status {
         #[arg(long, required = true)]
         local: bool,
@@ -162,6 +169,10 @@ pub async fn run(args: Args) -> Result<Option<Value>, Failure> {
         Operation::Serve(serve) => {
             Box::pin(serve.run(args.output)).await?;
             Ok(None)
+        }
+        Operation::VmPlacement { state_dir, system } => {
+            let state = config::state_path(system, state_dir)?;
+            crate::node_enrolment::MemberState::vm_placement(&state).map(Some)
         }
         Operation::Status {
             local: _,
@@ -254,6 +265,7 @@ mod tests {
             "host-executor",
             "host-executor-clear-namespace",
             "mesh-rotate-local",
+            "vm-placement",
             "status",
         ];
         expected.extend(

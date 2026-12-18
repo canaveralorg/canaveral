@@ -26,6 +26,17 @@ async fn worker_negotiates_and_lists_with_a_malformed_manifest() {
     let journal = Journal::recover(&root.path().join("sessions"), FencedSlice::fixture()).unwrap();
     private_file::write_durable(&root.path().join("placement.json"), b"{malformed", false).unwrap();
     let worker = Worker::spawn(root.path(), journal).unwrap();
+    let status_path = root.path().join("placement-status.json");
+    let status: serde_json::Value =
+        serde_json::from_slice(&fs::read(&status_path).unwrap()).unwrap();
+    assert_eq!(
+        status,
+        serde_json::json!({"host": null, "image_pins": 0, "roster_loaded": false})
+    );
+    assert_eq!(
+        fs::metadata(status_path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
     let (mut client, server) = UnixStream::pair().unwrap();
     let uid = client.peer_cred().unwrap().uid();
     let send = async {

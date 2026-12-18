@@ -4824,6 +4824,14 @@ coverage:
           - canaverald-bin::local_status::tests::control_join_role_requires_matching_applied_membership_and_live_replication
           - durable::three_daemons_grow_and_fence_lost_quorum
   - capabilities:
+      - daemon:vm-placement
+      - feature:supervisor-placement-status-file
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::local_cli::tests::daemon_command_surface_is_local
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::worker_negotiates_and_lists_with_a_malformed_manifest
+  - capabilities:
       - feature:installer-isolated-vm-supervisor
     checks:
       - job: core/installer

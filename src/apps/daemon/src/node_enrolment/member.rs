@@ -146,6 +146,21 @@ impl MemberState {
         load(&directory.join(FILE))
     }
 
+    pub(crate) fn vm_placement(directory: &Path) -> Result<serde_json::Value, Failure> {
+        let state = Self::read(directory)?.ok_or_else(|| local("node is not enrolled"))?;
+        let (subject, _) = state.local_identity()?;
+        let checkpoint = state
+            .checkpoint
+            .as_ref()
+            .filter(|pin| pin.validates_pins(state.installation_id, &state.authorities))
+            .ok_or_else(|| local("node has no verified control checkpoint"))?;
+        Ok(serde_json::json!({
+            "host": subject.actor(),
+            "checkpoint": checkpoint,
+            "images": [],
+        }))
+    }
+
     fn write(&self, directory: &Path, replace: bool) -> Result<(), Failure> {
         save(&directory.join(FILE), self, replace)
     }

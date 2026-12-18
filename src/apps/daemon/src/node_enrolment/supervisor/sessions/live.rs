@@ -50,6 +50,13 @@ struct Image {
     media: LinuxMedia,
 }
 
+#[derive(Serialize)]
+struct PlacementStatus {
+    host: Option<NodeActor>,
+    image_pins: usize,
+    roster_loaded: bool,
+}
+
 impl Manifest {
     fn placement(&self, key: Key) -> bool {
         self.host == key.work.node()
@@ -167,6 +174,15 @@ impl Live {
             }
             HostRenewalTrust::from_verified_checkpoint(&checkpoint)
         });
+        let status = PlacementStatus {
+            host: manifest.as_ref().map(|manifest| manifest.host),
+            image_pins: manifest
+                .as_ref()
+                .map_or(0, |manifest| manifest.images.len()),
+            roster_loaded: trust.is_some(),
+        };
+        let status = serde_json::to_vec(&status).map_err(io::Error::other)?;
+        private_file::write_durable(&directory.join("placement-status.json"), &status, true)?;
         let directory = directory.join("vm");
         for &slot in journal.retired.keys() {
             directories::retire(&directory, slot)?;
