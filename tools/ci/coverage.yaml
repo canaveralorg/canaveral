@@ -4730,6 +4730,16 @@ coverage:
           - durable::three_daemons_grow_and_fence_lost_quorum
           - durable::joined_daemon_reports_over_mtls_and_survives_restart
   - capabilities:
+      - feature:installer-control-learner-readiness
+    checks:
+      - job: core/installer
+        tests:
+          - canaveral_install::tests::control_join_readiness_tracks_the_replicating_learner_and_voter
+      - job: core/foundation
+        tests:
+          - canaverald-bin::local_status::tests::control_join_role_requires_matching_applied_membership_and_live_replication
+          - durable::three_daemons_grow_and_fence_lost_quorum
+  - capabilities:
       - feature:installer-isolated-vm-supervisor
     checks:
       - job: core/installer

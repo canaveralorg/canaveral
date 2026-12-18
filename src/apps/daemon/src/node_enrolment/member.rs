@@ -220,6 +220,11 @@ impl MemberState {
         self.local_identity().map(|_| ())
     }
 
+    pub(crate) fn replication_identity(&self) -> Result<PeerIdentity, Failure> {
+        self.local_identity()
+            .map(|(subject, _)| subject.replication_identity())
+    }
+
     pub(super) async fn control_admission(
         &mut self,
         directory: &Path,
