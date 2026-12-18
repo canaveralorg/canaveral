@@ -140,15 +140,24 @@ async fn assert_applied_trust_serves_only_promises(
             let reply = exchange_request(endpoint, root, client, request)
                 .await
                 .unwrap();
-            assert!(
+            let unavailable = if name == "heartbeat" {
+                matches!(
+                    reply,
+                    Reply::RenewalRefused {
+                        reason: renewal::Refused::Unavailable,
+                        leader: None,
+                        not_submitted: false,
+                    }
+                )
+            } else {
                 matches!(
                     reply,
                     Reply::Rejected {
                         code: ErrorCode::Unavailable
                     }
-                ),
-                "{name} bypassed fresh trust"
-            );
+                )
+            };
+            assert!(unavailable, "{name} bypassed fresh trust");
         }))
         .await;
     }
