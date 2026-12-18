@@ -33,6 +33,16 @@ test('missing and comment-only sections fail independently', () => {
   assert.deepEqual(problemHeadings(filled.replace('The Node tests passed.', '<!-- Replace this\nwith checks. -->')), ['Checks']);
 });
 
+test('fenced headings and unterminated comments do not fill a section', () => {
+  for (const fence of ['```', '~~~~']) {
+    const fenced = filled.replace('## Checks\n\nThe Node tests passed.', fence + 'text\n## Checks\n\nThe Node tests passed.\n' + fence);
+    assert.deepEqual(problemHeadings(fenced), ['Checks']);
+    assert.deepEqual(problemHeadings(fence + '\n' + filled + '\n' + fence), ['What', 'Wire and export changes', 'Checks', 'Not verified']);
+  }
+  assert.deepEqual(descriptionProblems(filled.replace('The Node tests passed.', '```sh\nnode --test\n```'), template), []);
+  assert.deepEqual(problemHeadings(filled.replace('The Node tests passed.', '<!-- never closed\nThe Node tests passed.')), ['Checks', 'Not verified']);
+});
+
 test('empty bodies report every section and the template default fills only wire changes', () => {
   for (const body of [null, '', ' \r\n']) {
     assert.deepEqual(problemHeadings(body), ['What', 'Wire and export changes', 'Checks', 'Not verified']);

@@ -11,9 +11,18 @@ const templateUrl = new URL('../../' + templatePath, import.meta.url);
 function sections(markdown) {
   const found = [];
   let section;
-  const lines = markdown.replace(/<!--[\s\S]*?-->/gu, '').split(/\r?\n/u);
+  let fence;
+  // GitHub hides an unterminated comment through the end of the description.
+  const lines = markdown.replace(/<!--[\s\S]*?(?:-->|$)/gu, '').split(/\r?\n/u);
   for (const line of lines) {
-    if (line.startsWith('## ')) {
+    // A heading inside a fenced code block is an example, not a section.
+    const marker = /^ {0,3}(`{3,}|~{3,})/u.exec(line)?.[1];
+    if (fence ? marker?.startsWith(fence) : marker) {
+      fence = fence ? undefined : marker;
+      if (section) section.filled = true;
+    } else if (fence) {
+      if (section && line.trim()) section.filled = true;
+    } else if (line.startsWith('## ')) {
       section = { heading: line.slice(3).trim(), filled: false };
       found.push(section);
     } else if (section && line.trim()) {
