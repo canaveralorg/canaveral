@@ -949,7 +949,7 @@ async fn managed_bootstrap_reports_committed_loss_policy_after_restart() {
         }
         std::fs::write(&work.config, serde_json::to_vec(&settings).unwrap()).unwrap();
         let process = Daemon::command(&work, 0)
-            .args(["--replication-bind", &raft])
+            .args(["--system", "--replication-bind", &raft])
             .spawn()
             .unwrap();
         let daemon = Daemon::from_child(process).await;
