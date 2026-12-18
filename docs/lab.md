@@ -42,10 +42,11 @@ guest's behaviour.
 
 ### What is enforced
 
-The harness uses only a lab-owned Lima home. It creates the home itself,
-with mode 0700 and a `.canaveral-lab-home` marker, and refuses a home that:
+The harness uses only a lab-owned Lima home. It creates the home with
+mode 0700 and a `.canaveral-lab-home` marker. Phase 1 can also initialise
+an empty 0700 directory that you own. The harness refuses a home that:
 
-- it did not create (no marker);
+- has no marker after initialisation;
 - is a symlink, is owned by another user or is writable by group or others;
 - lies below a directory, from `/` down to its parent, that is not a real
   directory owned by root or you, or that is writable by group or others
@@ -167,8 +168,9 @@ has 4 vCPUs, 6 GiB of RAM and a 30 GiB sparse disk.
 ### Phase 1 nested KVM profile
 
 Opt in with `CANAVERAL_LAB_PROFILE=phase1` and a short, absolute
-`CANAVERAL_LAB_HOME` that does not exist yet. The harness creates a
-private home dedicated to this profile. Use the same values for
+`CANAVERAL_LAB_HOME`. The harness creates a private home dedicated to
+this profile or initialises an empty directory you own with mode 0700.
+Use the same values for
 `start`, `stop`, `list`, `clean` and `destroy`. The phase1 home
 cannot be used with the default or cluster profile, and phase1 cannot
 use their homes. Every slot requires nested virtualisation.

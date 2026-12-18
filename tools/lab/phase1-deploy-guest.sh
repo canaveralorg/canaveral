@@ -156,19 +156,52 @@ operator="$state/lab-operator"
 cli() {
   as_daemon "$base/canaveral" --output json --api "http://$api" --session-file "$operator/session.json" "$@"
 }
+setup_account_id() {
+  # Match the SDK's setup_account_id so we can record the login ID before
+  # redemption consumes the credential, even if its response is lost.
+  local hash variant
+  hash=$({ printf 'canaveral/account/v1\0'; tr -d '\r\n' < "$1" | openssl dgst -sha256 -binary; } |
+    sha256sum) || return
+  printf -v variant '%x' "$(( (16#${hash:16:1} & 3) | 8 ))"
+  printf '%s-%s-8%s-%s%s-%s\n' "${hash:0:8}" "${hash:8:4}" "${hash:13:3}" \
+    "$variant" "${hash:17:3}" "${hash:20:12}"
+}
 operator_setup() (
-  if [[ -f $operator/session.json ]]; then return; fi
-  install -m 0755 "$runtime/canaveral" "$base/canaveral"
+  local setup="$state/operator-setup.token" password="$operator/password" account_file="$operator/account-id" id
+  if ! exists "$base/canaveral"; then install -m 0755 "$runtime/canaveral" "$base/canaveral"; fi
   install -d -m 0700 -o "$account" -g "$account" "$operator"
-  # The CLI consumes private credential files. Keep this temporary one in /run.
-  local scratch id
-  scratch=$(mktemp -d "$run/lab-setup.XXXXXXXX")
-  trap 'rm -rf -- "$scratch"' EXIT
-  chown "$account:$account" "$scratch"
-  as_daemon sh -c 'umask 077; openssl rand -base64 36 > "$1"' sh "$scratch/password"
-  id=$(cli setup --credential-file "$state/operator-setup.token" --password-file "$scratch/password" \
-    --display-name "Phase 1 lab operator" | jq -er .id)
-  cli login "$id" --password-file "$scratch/password" >/dev/null
+  if exists "$account_file"; then
+    [[ -s $password ]] || die 'lab operator password is missing'
+    id=$(as_daemon cat "$account_file")
+    if cli login "$id" --password-file "$password" >/dev/null 2>&1; then return; fi
+  else
+    [[ -f $setup ]] || die 'lab operator setup credential is missing'
+    if ! exists "$password"; then
+      as_daemon sh -ec '
+        umask 077
+        scratch=$(mktemp "$1/password.XXXXXXXX")
+        trap '\''rm -f -- "$scratch"'\'' EXIT
+        openssl rand -base64 36 > "$scratch"
+        mv -T -- "$scratch" "$1/password"
+      ' sh "$operator"
+    fi
+    id=$(setup_account_id "$setup")
+    # The account ID is public, but only the service account writes here.
+    printf '%s\n' "$id" | as_daemon sh -ec '
+      umask 077
+      scratch=$(mktemp "$1/account.XXXXXXXX")
+      trap '\''rm -f -- "$scratch"'\'' EXIT
+      cat > "$scratch"
+      mv -T -- "$scratch" "$1/account-id"
+    ' sh "$operator"
+  fi
+  if [[ -f $setup ]]; then
+    # Even a failed command may have committed the redemption. Test sign-in.
+    cli setup --credential-file "$setup" --password-file "$password" \
+      --display-name "Phase 1 lab operator" >/dev/null 2>&1 || true
+  fi
+  cli login "$id" --password-file "$password" >/dev/null 2>&1 ||
+    die 'could not sign in as the lab operator'
 )
 with_request() (
   local request
@@ -177,11 +210,16 @@ with_request() (
   cat > "$request" && chown "$account:$account" "$request" || exit
   cli "$@" "$request"
 )
+cli_error() {
+  # Warnings may precede the CLI's one-line JSON error on stderr.
+  jq -Rrse 'split("\n") | map(fromjson? | objects | (.apiCode // .code) | strings) | last // empty'
+}
 
 case "$operation" in
   inspect)
+    service=$(installed)
     jq_object --arg pin "$pin" --arg address "$address" --arg boot "$(cat /proc/sys/kernel/random/boot_id)" \
-      --arg active "$(installed)" --argjson replica "$replica" --argjson member "$member" '
+      --arg active "$service" --argjson replica "$replica" --argjson member "$member" '
       {build_sha256:$pin,address:$address,boot_id:$boot,active:($active == "active"),
        identity:($replica // $member),replicated:($replica != null),pending:($member.phase == "pending")}'
     ;;
@@ -199,17 +237,19 @@ case "$operation" in
   operator) operator_setup; echo '{}' ;;
   offer)
     jq_object --arg guest "$1" '{control:false,host:(if $guest | startswith("cnv-lab-h") then ["vm"] else [] end)}' |
-      with_request join-token create --name "$1" --roles-file | jq -ce '{joinString}'
+      with_request join-token create --name "$1" --roles-file 2>/dev/null | jq -ce '{joinString}' ||
+      die 'could not issue an enrolment offer'
     ;;
   join)
-    jq -er .joinString | as_daemon "$daemon" --output json join --system --name "$name" |
-      jq -ce '{installationId,nodeId}'
+    jq -er .joinString | as_daemon "$daemon" --output json join --system --name "$name" 2>/dev/null |
+      jq -ce '{installationId,nodeId}' || die 'could not enrol the guest'
     ;;
   grant-control)
-    node=$(cli node show "$1")
+    node=$(cli node show "$1" 2>/dev/null) || die 'could not read the enrolled node'
     if ! jq -e .cluster.roles.control <<< "$node" >/dev/null; then
       printf '%s\n' '{"control":true,"host":[]}' |
-        with_request node update "$1" --version "$(jq -er .version <<< "$node")" --roles-file >/dev/null
+        with_request node update "$1" --version "$(jq -er .version <<< "$node")" --roles-file >/dev/null 2>&1 ||
+        die 'could not grant the control role'
     fi
     echo '{}'
     ;;
@@ -222,22 +262,35 @@ case "$operation" in
       {UpdateEndpoints:{identity:($identity | {installation_id,node_id,epoch,incarnation:1}),
         endpoints:{replication:[$raft],enrolment:[$enrolment],api:$api}}}'
     ;;
-  membership)
-    # The CLI emits API error codes on stderr. Only retry temporary blockers.
-    if output=$(with_request --operation-id "$1" node membership 2>&1); then
-      jq -ce '{position}' <<< "$output"
-    elif jq -e '(.apiCode // .code) | IN("control_checkpoint_required","control_leader_required",
-      "operation_conflict","unavailable","network_error","outcome_unknown")' <<< "$output" >/dev/null 2>&1; then
-      echo '{"retry":true}'
+  membership|membership-receipt)
+    response=$(mktemp "$run/lab-cli.XXXXXXXX")
+    trap 'rm -f -- "$response"' EXIT
+    if errors=$(with_request --operation-id "$1" node membership 3>&1 >"$response" 2>&3 3>&-); then
+      jq -ce 'select(.withdrawn != true) | {position}' "$response" ||
+        die 'the membership request was withdrawn or returned an invalid receipt'
     else
-      die 'the daemon refused the membership request'
+      code=$(cli_error <<< "$errors") || code=
+      case "$code" in
+        operation_conflict)
+          if [[ $operation == membership-receipt ]]; then echo '{"missing":true}'; else echo '{"retry":true}'; fi ;;
+        control_checkpoint_required|control_leader_required|control_quorum_unavailable|unavailable|network_error|outcome_unknown)
+          echo '{"retry":true}' ;;
+        *) die 'the daemon refused the membership request' ;;
+      esac
     fi
     ;;
   roster)
-    if set=$(cli node control-set 2>&1); then
-      cli node list | jq -ce --argjson set "$set" '
-        {controlSet:$set,nodes:[.items[] | {id,state:.cluster.state,roles:.cluster.roles}]}'
-    elif jq -e '.code | IN("unavailable","network_error")' <<< "$set" >/dev/null 2>&1; then
+    response=$(mktemp "$run/lab-cli.XXXXXXXX")
+    trap 'rm -f -- "$response"' EXIT
+    if errors=$(cli node control-set 3>&1 >"$response" 2>&3 3>&-); then
+      control_set=$(cat "$response")
+      if errors=$(cli node list 3>&1 >"$response" 2>&3 3>&-); then
+        jq -ce --argjson set "$control_set" '
+          {controlSet:$set,nodes:[.items[] | {id,state:.cluster.state,roles:.cluster.roles}]}' "$response"
+        exit
+      fi
+    fi
+    if [[ $(cli_error <<< "$errors") =~ ^(unavailable|network_error)$ ]]; then
       echo '{}'
     else
       die 'could not read the control roster with the lab operator session'

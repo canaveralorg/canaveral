@@ -87,7 +87,8 @@ ready once it is stopped.
 
 Use --no-nested on Macs without nested virtualisation.
 CANAVERAL_LAB_HOME overrides the lab-owned Lima home (~/.lima-canaveral).
-The harness creates that directory itself and refuses one it did not create.
+The harness creates that directory itself. Phase 1 can also initialise
+an empty, privately owned directory with mode 0700.
 CANAVERAL_LAB_PROFILE=cluster enables three smaller guests in a dedicated home.
 CANAVERAL_LAB_PROFILE=phase1 enables nested KVM in a fresh dedicated home:
 cnv-lab-c1 through cnv-lab-c4 are controls, cnv-lab-h1 and cnv-lab-h2 are hosts.
@@ -372,10 +373,16 @@ pin_networks() {
 }
 
 prepare_home() {
+  local first_entry
   if [[ ! -e $LIMA_HOME && ! -L $LIMA_HOME ]]; then
     (umask 077; mkdir -- "$LIMA_HOME" && {
       if [[ $profile == phase1 ]]; then printf 'phase1\n'; fi
     } > "$LIMA_HOME/$home_marker")
+  elif [[ $profile == phase1 ]] && private_dir "$LIMA_HOME" &&
+    [[ -n $(find "$LIMA_HOME" -maxdepth 0 -type d -perm 0700) &&
+       -r $LIMA_HOME ]] &&
+    first_entry=$(find "$LIMA_HOME" -mindepth 1 -maxdepth 1 -print -quit) && [[ -z $first_entry ]]; then
+    (umask 077; set -o noclobber; printf 'phase1\n' > "$LIMA_HOME/$home_marker")
   fi
   check_home
 }

@@ -39,6 +39,12 @@ function sameIds(left, right) {
   const sorted = [...right].sort();
   return [...left].sort().every((id, i) => id === sorted[i]);
 }
+function endpointOperation(nodeId) {
+  // The host and the desired endpoints are fixed by the guest's owner stamp.
+  // Reuse the operation ID to read its committed receipt after an interruption.
+  const hash = digest(`canaveral/phase1/endpoints/v1:${nodeId}`);
+  return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-8${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+}
 
 async function until(description, check) {
   const deadline = performance.now() + 120_000;
@@ -97,51 +103,68 @@ async function deploy(pin, manifestPath, guests) {
     uuid.test(observation.raftLeader.nodeId) && observation.raftLeader.term > 0 && observation.raftLeader;
   const cluster = () => rpc(seed, 'roster');
   const controlSet = () => until('Could not confirm a control quorum.', async () => (await cluster()).controlSet);
-  async function membership(kind, nodes, change) {
-    const { current, pending } = await controlSet();
-    const expected = { term: current.term, index: current.index, leader: current.leader };
-    if (pending && (pending.kind !== kind || !sameIds(pending.nodes, nodes))) {
-      throw new Error('A different membership change is pending.');
-    }
-    const id = pending?.operationId ?? randomUUID();
-    const submit = request => rpc(seed, 'membership', request, id);
-    if (!pending) {
-      if (!(await submit({ action: 'prepare', expectedRevision: expected, change })).position) {
-        throw new Error(`Could not prepare ${kind}.`);
-      }
-    }
+  const revision = ({ term, index, leader }) => ({ term, index, leader });
+  const submit = (id, request) => rpc(seed, 'membership', request, id);
+  async function finishMembership({ kind, operationId: id, expectedRevision }) {
     await until(`Could not commit ${kind} with a quorum.`, async () => {
       const { pending: intent } = await controlSet();
-      if (intent?.operationId !== id) throw new Error('Membership intent changed during deployment.');
-      if (intent.checkpointRequired) {
-        const archived = await submit({ action: 'archive', position: intent.checkpointRequired });
+      if (intent && intent.operationId !== id) throw new Error('Membership intent changed during deployment.');
+      if (intent?.checkpointRequired) {
+        const archived = await submit(id, { action: 'archive', position: intent.checkpointRequired });
         if (!archived.position && !archived.retry) throw new Error(`Could not archive ${kind}.`);
         return false;
       }
-      const applied = await submit({
-        action: 'apply', expectedRevision: intent.jointRevision ?? intent.expectedRevision,
+      const applied = await submit(id, {
+        action: 'apply', expectedRevision: intent?.jointRevision ?? expectedRevision,
       });
       if (!applied.position && !applied.retry) throw new Error(`Could not apply ${kind}.`);
       return applied.position;
     });
   }
+  async function membership(kind, change, id = randomUUID()) {
+    const { current, pending } = await controlSet();
+    if (pending) throw new Error('A different membership change is pending.');
+    const expectedRevision = revision(current);
+    await until(`Could not prepare ${kind}.`, async () => {
+      const prepared = await submit(id, { action: 'prepare', expectedRevision, change });
+      if (!prepared.position && !prepared.retry) throw new Error(`Could not prepare ${kind}.`);
+      return prepared.position;
+    });
+    await finishMembership({ kind, operationId: id, expectedRevision });
+  }
 
   if (!seed.local.active) {
-    // A deployed service that is stopped or unhealthy must be repaired in place.
-    if (seed.local.identity) throw new Error('The seed service is inactive. Restore it before deployment.');
+    // Guest inspection has already checked the owner stamp and replicated store.
+    const previous = seed.local.identity;
     await rpc(seed, 'install');
     seed.local = await inspect(seed);
+    if (!seed.local.active) throw new Error('The seed service is inactive after repair.');
+    if (previous && (seed.local.identity?.installation_id !== previous.installation_id ||
+                     seed.local.identity?.node_id !== previous.node_id)) {
+      throw new Error('The seed installation identity changed during repair.');
+    }
   }
   const installation = seed.local.identity?.installation_id;
   if (!installation) throw new Error('The seed has no replicated installation identity.');
   await until('Could not confirm a control quorum via local status.', async () => leader(await status(seed)));
   await rpc(seed, 'operator');
-  const initial = await controlSet();
   const controlIds = () => controls.map(({ local }) => local.identity?.node_id);
-  const settled = !initial.pending && initial.current.voterSets.length === 1 &&
-    sameIds(initial.current.voterSets[0], controlIds());
+  let initial = await controlSet();
+  const resumedEndpoints = new Set();
+  if (initial.pending) {
+    const pending = initial.pending;
+    const [node] = pending.nodes;
+    const allowed = pending.kind === 'transition_voters' ? sameIds(pending.nodes, controlIds()) :
+      ['add_learner', 'update_endpoints'].includes(pending.kind) &&
+      pending.nodes.length === 1 && node && controlIds().slice(1).includes(node);
+    if (!allowed) throw new Error('A different membership change is pending.');
+    await finishMembership(pending);
+    if (pending.kind === 'update_endpoints') resumedEndpoints.add(node);
+    initial = await controlSet();
+  }
+  const settled = initial.current.voterSets.length === 1 && sameIds(initial.current.voterSets[0], controlIds());
   if (!settled) {
-    for (const member of initial.pending?.kind === 'transition_voters' ? [] : members) {
+    for (const member of members) {
       if (!member.local.identity) {
         await rpc(member, 'stage');
         const offer = await rpc(seed, 'offer', undefined, member.guest);
@@ -156,26 +179,31 @@ async function deploy(pin, manifestPath, guests) {
       }
       const id = member.local.identity.node_id;
       if (member.expected_role === 'control' && !member.local.replicated) {
-        await rpc(seed, 'grant-control', undefined, id);
-        const change = await rpc(member, 'request-control');
         const current = await controlSet();
-        if (!current.progress.some(peer => peer.nodeId === id)) {
-          await membership('add_learner', [id], change);
+        if (!current.progress.some(peer => peer.nodeId === id) &&
+            !current.current.voterSets.some(set => set.includes(id))) {
+          await rpc(seed, 'grant-control', undefined, id);
+          await membership('add_learner', await rpc(member, 'request-control'));
         }
       }
       if (!member.local.active) await rpc(member, 'install');
-      if (member.expected_role === 'control' && !initial.current.voterSets.some(set => set.includes(id))) {
-        const change = await rpc(member, 'endpoints');
-        await membership('update_endpoints', [id], change);
+      if (member.expected_role === 'control' && !resumedEndpoints.has(id)) {
+        const op = endpointOperation(id);
+        const expectedRevision = revision((await controlSet()).current);
+        const receipt = await until('Could not check the committed control endpoints.', async () => {
+          const result = await rpc(seed, 'membership-receipt', { action: 'apply', expectedRevision }, op);
+          return (result.position || result.missing) && result;
+        });
+        if (receipt.missing) await membership('update_endpoints', await rpc(member, 'endpoints'), op);
       }
     }
     const voters = controlIds();
     await until('Control learners did not catch up.', async () => {
-      const { pending, progress } = await controlSet();
-      return pending?.kind === 'transition_voters' || controls.slice(1).every(({ local }) =>
+      const { progress } = await controlSet();
+      return controls.slice(1).every(({ local }) =>
         progress.some(peer => peer.nodeId === local.identity.node_id && peer.promotionBlocker === null));
     });
-    await membership('transition_voters', voters, { Transition: { voters, departing: {} } });
+    await membership('transition_voters', { Transition: { voters, departing: {} } });
   }
 
   const roster = await until('Could not verify the four-voter roster and six active members.', async () => {

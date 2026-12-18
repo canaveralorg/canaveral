@@ -123,7 +123,10 @@ executable before installing any service.
 The installer owns `canaveral-core.service` and
 `/usr/lib/canaveral-core/canaverald`. Control replication and enrolment
 bind to the pinned Lima network. Each control API stays on its own
-loopback port for lab CLI access. For the supported join stages, see
+loopback port for lab CLI access. Each guest's deployment owner stamp
+includes its DHCP management address. A changed address causes deploy
+to refuse the guest because the installed bindings and routes use the
+original address. For the supported join stages, see
 the [installer integration](../../src/apps/daemon/install/INTEGRATION.md).
 
 A successful command emits one `status: "deployed"` JSON record with
@@ -133,15 +136,19 @@ comes from `canaverald status --local` on all four voters. Their reported
 leader and term must agree. The roster records the author and term of
 its committed membership revision. Use the same command after restarting
 the leader unit to capture the current election and verify the same
-installation and roster. A stopped service, mismatched build or
+installation and roster. Deploy retries a matching inactive installation
+through the installer. A service that stays inactive, mismatched build or
 installation, unavailable quorum, or incomplete mesh prevents a
 successful receipt. Invalid arguments exit with status 2. A failed
 deployment or verification exits with status 1.
 
 An interrupted join with pending local enrolment needs its original
 offer. Preserve the staged guest state and inspect the refusal before
-retrying. The lab keeps its operator session on c1 under the daemon
-account. The receipt contains no session, join string or key.
+retrying. A prepared membership change for the same deployment resumes
+under its original operation ID. The lab keeps the operator password and
+session in private files on c1 under the daemon account. Each deploy
+signs in again, including after the previous session expires. The receipt
+contains no password, session, join string or key.
 
 Fixed-roster ordinary renewal supports a settled multi-voter set
 without learners. It pins the roster and requires quorum evidence
