@@ -15,19 +15,29 @@ worker=canaveral-lab-mesh.service
 account=canaveral-core
 namespace=cnv-mesh
 pins=/run/canaveral-lab-mesh-bpf
+mesh_marker="/run/canaveral-mesh/$namespace"
 as_daemon() { runuser -u "$account" -- "$@"; }
 daemon_group() { id -g "$account"; }
 
-mesh_worker() {
-  local topology="$base/mesh.json" peer group
+provision_mesh() {
+  local mode=$1 topology="$base/mesh.json" installation node mesh_endpoint peers peer
   local -a route
+  installation=$(jq -er .installation "$topology") || die 'invalid mesh installation'
+  node=$(jq -er .node "$topology") || die 'invalid mesh node'
+  mesh_endpoint=$(jq -er .endpoint "$topology") || die 'invalid mesh endpoint'
+  peers=$(jq -er '.peers[]' "$topology") || die 'invalid mesh peers'
   route=(--namespace "$namespace" --host-link cnv-mesh-host --gateway 169.254.241.1
-    --installation "$(jq -er .installation "$topology")" --node "$(jq -er .node "$topology")"
-    --endpoint "$(jq -er .endpoint "$topology")")
-  while read -r peer; do route+=(--peer "$peer"); done < <(jq -er '.peers[]' "$topology")
+    --installation "$installation" --node "$node" --endpoint "$mesh_endpoint")
+  while IFS= read -r peer; do route+=(--peer "$peer"); done <<< "$peers"
+  if [[ $mode == prepare ]]; then route+=(--acknowledge-host-forwarding); fi
+  bash "$base/provision-linux.sh" "$mode" "${route[@]}"
+}
+
+mesh_worker() {
+  local group
   # Only the disposable lab guest forwards traffic here.
   sysctl -qw net.ipv4.ip_forward=1
-  bash "$base/provision-linux.sh" prepare --acknowledge-host-forwarding "${route[@]}"
+  provision_mesh prepare
   group=$(daemon_group)
   install -d -m 0700 -o "$account" -g "$group" "$state/mesh-adapter" "$pins"
   mountpoint -q "$pins" || mount -t bpf -o mode=0700 bpf "$pins"
@@ -129,7 +139,7 @@ reset_deployment() (
   local removed=()
   [[ $# == 0 ]] || die 'reset takes no guest arguments'
   if ! exists "$base"; then
-    for path in "$state" "$daemon" /etc/canaveral-core /var/lib/.canaveral-core-install.json       "/etc/systemd/system/$unit" "$unit_path" "$enabled_path"; do
+    for path in "$mesh_marker" "$state" "$daemon" /etc/canaveral-core /var/lib/.canaveral-core-install.json       "/etc/systemd/system/$unit" "$unit_path" "$enabled_path"; do
       ! exists "$path" || die 'reset refuses an unmanaged installation'
     done
     jq_object '{installer_purged:false, removed:[]}'
@@ -184,6 +194,15 @@ reset_deployment() (
   [[ $(sha256sum -- "$temp/canaverald") == "$expected "* ]] || die 'staged reset installer digest differs'
   chmod 700 "$temp/canaverald"
   if exists "$unit_path"; then systemctl stop "$worker"; fi
+  if exists "$mesh_marker"; then
+    # The systemd stop drains the worker cgroup. The provisioner validates
+    # the marker and refuses any remaining namespace processes.
+    for path in mesh.json provision-linux.sh linux-links.sh; do
+      [[ -f $base/$path && $(stat -c '%u:%a' -- "$base/$path") == 0:600 ]] ||
+        die 'missing or unexpected staged mesh topology files'
+    done
+    provision_mesh teardown >&2
+  fi
   "$temp/canaverald" uninstall --purge-all-state-without-confirmation >&2
   rm -f -- "${removed[@]}"
   rmdir -- "$base"

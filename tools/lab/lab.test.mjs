@@ -7,7 +7,7 @@ import {
   chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync,
   rmSync, realpathSync, statSync, symlinkSync, unlinkSync, writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -1869,8 +1869,9 @@ test('phase1 deploy forms four voters and two hosts, then verifies a new leader 
   assert.doesNotMatch(read(mock + '.json.ops'), /^(stage|install|offer|join|grant-control|membership) /m);
 });
 
-for (const cliPresent of [true, false]) {
-  test(`phase1 guest reset uses the owner pin with CLI present=${cliPresent}`, t => {
+for (const [cliPresent, mesh] of [[true, 'absent'], [false, 'absent'], [true, 'owned'], [true, 'mismatched']]) {
+  const title = mesh === 'absent' ? `uses the owner pin with CLI present=${cliPresent}` : `checks the ${mesh} mesh marker`;
+  test(`phase1 guest reset ${title}`, t => {
     const { run, claim, state, path } = privilegedDeployFixture(t);
     const reset = () => run('reset', [], undefined, {}, '0'.repeat(64));
     const installer = '#!/bin/sh\n[ "$*" = "uninstall --purge-all-state-without-confirmation" ] || exit 2\n' +
@@ -1909,9 +1910,35 @@ for (const cliPresent of [true, false]) {
     writeFileSync(systemctl, '#!/bin/sh\nprintf "%s\\n" "$*" >> "$LAB_GUEST/systemctl.log"\n');
     writeFileSync(path('unrelated'), 'keep');
     if (!cliPresent) unlinkSync(installedCli);
+    const meshFiles = [];
+    if (mesh !== 'absent') {
+      const installation = '10000000-0000-0000-0000-000000000001';
+      const node = '10000000-0000-0000-0000-000000000002';
+      const marker = path('run/canaveral-mesh/cnv-mesh');
+      mkdirSync(dirname(marker), { recursive: true });
+      const topology = { installation, node, endpoint: '198.18.124.1', peers: ['198.18.124.2=192.168.104.12'] };
+      writeFileSync(join(base, 'mesh.json'), JSON.stringify(topology));
+      writeFileSync(marker, mesh === 'owned' ? installation : node, { mode: 0o600 });
+      meshFiles.push(join(base, 'provision-linux.sh'), join(base, 'linux-links.sh'));
+      writeFileSync(meshFiles[1], '');
+      writeFileSync(meshFiles[0], `#!/bin/bash
+[ "$*" = "teardown --namespace cnv-mesh --host-link cnv-mesh-host --gateway 169.254.241.1 --installation ${installation} --node ${node} --endpoint 198.18.124.1 --peer 198.18.124.2=192.168.104.12" ] || exit 2
+[ "$(cat "$LAB_GUEST/systemctl.log")" = "stop canaveral-lab-mesh.service" ] || exit 2
+[ -d "$LAB_GUEST/var/lib/canaveral-core" ] || exit 2
+[ "$(cat "${marker}")" = "${installation}" ] || { echo 'arguments differ from the owned topology' >&2; exit 1; }
+rm "${marker}"
+`);
+      const stat = join(path('..'), 'bin/stat');
+      writeFileSync(stat, read(stat).replace('echo 0:755', 'case "${*: -1}" in */canaveral-lab-managed|*/canaveral) echo 0:755;; *) echo 0:600;; esac'));
+      if (mesh === 'mismatched') {
+        assert.match(reset().stderr, /arguments differ from the owned topology/);
+        assert.ok(existsSync(marker) && existsSync(base) && existsSync(state));
+        return;
+      }
+    }
     const result = reset();
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(JSON.parse(result.stdout).removed.sort(), [base, ...(cliPresent ? [installedCli] : []), join(base, 'owner'), join(base, 'mesh.json'), unit].sort());
+    assert.deepEqual(JSON.parse(result.stdout).removed.sort(), [base, ...meshFiles, ...(cliPresent ? [installedCli] : []), join(base, 'owner'), join(base, 'mesh.json'), unit].sort());
     assert.equal(read(path('systemctl.log')), 'stop canaveral-lab-mesh.service\ndaemon-reload\n');
     assert.equal(read(path('unrelated')), 'keep');
     assert.ok(existsSync(runtime));
