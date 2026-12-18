@@ -1,4 +1,10 @@
 use super::*;
+
+#[path = "promise/driver.rs"]
+mod driver;
+#[cfg(feature = "native-host-fixture")]
+#[path = "promise/installed.rs"]
+mod installed;
 use canaveral_domain::{ExecutionLossBounds, LossTimingProfile, LossTimingProvenance};
 use canaveral_store::replication::{ReplacementObservation, ReplacementStep};
 use canaveral_supervisor::{
@@ -283,9 +289,25 @@ async fn authenticated_pair_promises_cross_a_voter_restart_heal_and_second_cut()
         .collect();
     let roster =
         canaverald::control_renewal::renewal_roster_from_verified_checkpoint(&checkpoint).unwrap();
+    let state =
+        member::MemberState::vm_pair_fixture(hosts[0].1.clone(), &checkpoint, endpoints.to_vec());
+    let (a, b) = tokio::join!(
+        member::vm_sessions::promise_exchange(
+            &state,
+            &hosts[0].0,
+            endpoints[0],
+            PromiseRequest::Roster
+        ),
+        member::vm_sessions::promise_exchange(
+            &state,
+            &hosts[0].0,
+            endpoints[1],
+            PromiseRequest::Roster
+        ),
+    );
     let attestations = [
-        signed(exchange(endpoints[0], &roots[0], &hosts[0], PromiseRequest::Roster).await),
-        signed(exchange(endpoints[1], &roots[1], &hosts[1], PromiseRequest::Roster).await),
+        a.expect("first pinned voter"),
+        b.expect("second pinned voter"),
     ];
     let scope = VerifiedRoster::verify(&roster, hosts[0].2.policy.duration, &attestations).unwrap();
     let request = |heartbeat| scope.requests(heartbeat).unwrap().next().unwrap();

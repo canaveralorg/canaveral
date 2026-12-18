@@ -129,6 +129,19 @@ impl MemberState {
         state.with_placement_checkpoint(checkpoint.clone())
     }
 
+    #[cfg(test)]
+    pub(super) fn vm_pair_fixture(
+        certificate: Issued,
+        checkpoint: &Checkpoint,
+        endpoints: Vec<SocketAddr>,
+    ) -> Self {
+        let (advertised, pins) = checkpoint.enrolment_material();
+        let mut state = Self::placement_fixture(advertised[0], pins[0].clone(), certificate);
+        state.authorities = pins;
+        state.endpoints = endpoints;
+        state.with_placement_checkpoint(checkpoint.clone())
+    }
+
     pub fn read(directory: &Path) -> Result<Option<Self>, Failure> {
         load(&directory.join(FILE))
     }
@@ -953,6 +966,17 @@ enum ContactFailure {
     Rejected,
 }
 
+impl ContactFailure {
+    fn allows_continuation(self) -> bool {
+        matches!(
+            self,
+            Self::Timeout
+                | Self::Transport
+                | Self::Refused(renewal::Refused::Unavailable | renewal::Refused::NotLeader)
+        )
+    }
+}
+
 impl HeartbeatWorker {
     #[cfg(test)]
     pub(super) fn check_transient_renewal_failure(&self) {
@@ -1047,7 +1071,8 @@ pub(super) async fn submit_heartbeat(
 ) -> Option<VerifiedEnvelope> {
     Some(
         submit_heartbeat_wire(state, key, heartbeat, clock, worker)
-            .await?
+            .await
+            .ok()?
             .verified,
     )
 }
@@ -1064,7 +1089,7 @@ async fn submit_heartbeat_wire(
     heartbeat: Heartbeat,
     clock: Option<&BootClock>,
     worker: &mut HeartbeatWorker,
-) -> Option<HeartbeatReply> {
+) -> Result<HeartbeatReply, ContactFailure> {
     let setup = || {
         let Phase::Active { certificate } = &state.phase else {
             return None;
@@ -1087,12 +1112,12 @@ async fn submit_heartbeat_wire(
     };
     let Some(contact) = setup() else {
         worker.condition(ContactFailure::NoVerifiedControl);
-        return None;
+        return Err(ContactFailure::NoVerifiedControl);
     };
     let mut endpoints = state.endpoints.clone();
     if endpoints.is_empty() {
         worker.condition(ContactFailure::NoVerifiedControl);
-        return None;
+        return Err(ContactFailure::Transport);
     }
     let count = endpoints.len();
     endpoints.rotate_left(worker.next_endpoint % count);
@@ -1104,10 +1129,11 @@ async fn submit_heartbeat_wire(
         endpoints[..=index].rotate_right(1);
     }
     let budget = renewal::contact_budget() / count as u32;
+    let mut last_failure = ContactFailure::Timeout;
     for endpoint in endpoints {
         let Some((origin, now)) = clock.and_then(BootClock::sample_non_decreasing) else {
             worker.condition(ContactFailure::ClockUnavailable);
-            return None;
+            return Err(ContactFailure::ClockUnavailable);
         };
         let remaining = now
             .0
@@ -1116,7 +1142,7 @@ async fn submit_heartbeat_wire(
             .and_then(|age| heartbeat.policy.duration.0.checked_sub(age));
         let Some(remaining) = remaining else {
             worker.condition(ContactFailure::ClockUnavailable);
-            return None;
+            return Err(ContactFailure::ClockUnavailable);
         };
         let deadline = tokio::time::Instant::now() + budget.min(Duration::from_nanos(remaining));
         let result = tokio::time::timeout_at(
@@ -1129,31 +1155,52 @@ async fn submit_heartbeat_wire(
             ),
         )
         .await;
-        match result {
+        let failure = match result {
             Ok(Ok(reply)) => {
                 if matches!(reply.verified.message(), Message::Refusal(_)) {
                     worker.condition(ContactFailure::SignedRefusal);
                 }
-                return Some(reply);
-            }
-            Ok(Err(failure)) => {
-                worker.condition(failure);
                 if matches!(
-                    failure,
-                    ContactFailure::Refused(
-                        renewal::Refused::RequestExpired
-                            | renewal::Refused::AlreadyRecorded
-                            | renewal::Refused::RequestConflict
-                    )
-                ) {
-                    worker.pending = PendingHeartbeat::default();
-                    break;
+                    reply.verified.message(),
+                    Message::Refusal(refusal)
+                        if refusal.reason == canaveral_supervisor::renewal::RefusalReason::NotLeader
+                ) && !last_failure.allows_continuation()
+                {
+                    return Err(last_failure);
                 }
+                return Ok(reply);
             }
-            Err(_) => worker.condition(ContactFailure::Timeout),
+            Ok(Err(failure)) => failure,
+            Err(_) => ContactFailure::Timeout,
+        };
+        worker.condition(failure);
+        if matches!(
+            failure,
+            ContactFailure::Refused(
+                renewal::Refused::RequestExpired
+                    | renewal::Refused::AlreadyRecorded
+                    | renewal::Refused::RequestConflict
+            )
+        ) {
+            worker.pending = PendingHeartbeat::default();
+            return Err(failure);
+        }
+        // Later transport failures cannot turn a refusal into permission to
+        // use promises. A grant or a signed denial still ends the exchange.
+        if last_failure.allows_continuation() || !failure.allows_continuation() {
+            last_failure = failure;
         }
     }
-    None
+    Err(last_failure)
+}
+
+fn renewal_connect_failure(failure: Failure) -> ContactFailure {
+    match failure {
+        Failure::Local(CONTROL_ENDPOINT_UNREACHABLE | CONTROL_TLS_INCOMPLETE) => {
+            ContactFailure::Transport
+        }
+        _ => ContactFailure::Tls,
+    }
 }
 
 impl HeartbeatContact<'_> {
@@ -1195,7 +1242,7 @@ impl HeartbeatContact<'_> {
         }
         let mut stream = connect(&[endpoint], roots, Some(self.identity))
             .await
-            .map_err(|_| ContactFailure::Tls)?;
+            .map_err(renewal_connect_failure)?;
         let previous = pending.submitted_term;
         // Reserve time for the response and carry only a relative work budget.
         // The sender's boot clock is not comparable across nodes.
@@ -1258,7 +1305,7 @@ impl HeartbeatContact<'_> {
     ) -> Result<Reply, ContactFailure> {
         let mut stream = connect(&[endpoint], roots, Some(self.identity))
             .await
-            .map_err(|_| ContactFailure::Tls)?;
+            .map_err(renewal_connect_failure)?;
         exchange_heartbeat(&mut stream, request)
             .await
             .map_err(exchange_failure)
@@ -1304,6 +1351,9 @@ impl HeartbeatContact<'_> {
 fn reply_failure(reply: Reply) -> ContactFailure {
     match reply {
         Reply::RenewalRefused { reason, .. } => ContactFailure::Refused(reason),
+        Reply::Rejected {
+            code: ErrorCode::Unavailable,
+        } => ContactFailure::Refused(renewal::Refused::Unavailable),
         Reply::Rejected {
             code: ErrorCode::RateLimited,
         } => ContactFailure::RateLimited,
@@ -1511,6 +1561,18 @@ fn placement_voter(
     authorities: &[PublicControlCa],
     checkpoint: Option<&Checkpoint>,
 ) -> Result<NodeActor, Failure> {
+    if checkpoint.is_some_and(|checkpoint| checkpoint.voter_sets.len() != 1) {
+        return Err(Failure::Api(ErrorCode::Unavailable));
+    }
+    pinned_voter(stream, installation, authorities, checkpoint)
+}
+
+fn pinned_voter(
+    stream: &Connection,
+    installation: Uuid,
+    authorities: &[PublicControlCa],
+    checkpoint: Option<&Checkpoint>,
+) -> Result<NodeActor, Failure> {
     use rustls::client::{danger::ServerCertVerifier, WebPkiServerVerifier};
     use x509_parser::{extensions::GeneralName, parse_x509_certificate};
 
@@ -1534,7 +1596,10 @@ fn placement_voter(
         return Err(crypto_error());
     }
     let authority = if let Some(checkpoint) = checkpoint {
-        if !matches!(checkpoint.voter_sets.as_slice(), [voters] if voters.contains(&subject.node_id))
+        if !checkpoint
+            .voter_sets
+            .iter()
+            .any(|voters| voters.contains(&subject.node_id))
         {
             return Err(Failure::Api(ErrorCode::Unavailable));
         }

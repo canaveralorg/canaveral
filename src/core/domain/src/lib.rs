@@ -50,7 +50,7 @@ pub use canaveral_domain_cluster::{
     PlacementRequest, ProtectedExecution, PublicControlCa, PublicNodeIdentity, ReportPermit,
     ReservationRequest, Resources, VirtualisationInventory, WorkloadKind,
     CONTROL_ROLE_EFFECT_VERSION, INITIAL_EPOCH, LEASE_DURATION_NS, LEASE_EPOCH, MAX_API_INTEGER,
-    MAX_NODE_RESERVATIONS, MESH_ENDPOINT_PREFIX,
+    MAX_MAINTENANCE_DURATION_NS, MAX_NODE_RESERVATIONS, MESH_ENDPOINT_PREFIX,
 };
 pub use canaveral_domain_environment::{
     BulkLeaseRefusal, EphemeralAdmission, EphemeralHoldGrant, EphemeralKind, EphemeralLease,

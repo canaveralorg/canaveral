@@ -9,6 +9,7 @@ rust-version.workspace = true
 description = "Deterministic host-side self-stop for protected VMs"
 
 [dependencies]
+canaveral-domain-cluster = { path = "../../cluster/placement" }
 ring = "0.17"
 canaveral-vm = { path = "../backends/vm" }
 serde.workspace = true

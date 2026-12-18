@@ -871,6 +871,7 @@ dependencies = [
 name = "canaveral-supervisor"
 version = "0.10.0"
 dependencies = [
+ "canaveral-domain-cluster",
  "canaveral-vm",
  "libc",
  "ring",

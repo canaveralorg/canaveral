@@ -1242,6 +1242,15 @@ impl RaftStateMachine<Types> for Backend {
                                 *command,
                             )?)
                         }
+                        Payload::Normal(Prepared::MaintenanceOffer(request)) => {
+                            Some(crate::replication::maintenance::apply(
+                                &tx,
+                                Rows::new(&tx, #[cfg(test)] handle.fault.as_ref()),
+                                marker,
+                                entry.log_id,
+                                *request,
+                            )?)
+                        }
                         Payload::Normal(Prepared::MembershipAbort {
                             operation_id,
                             intent_position,
@@ -1440,6 +1449,7 @@ pub(crate) enum Prepared {
     ArchiveTrust(Box<crate::replication::TrustCheckpointArchive>),
     ReleaseLossRetention(Box<crate::replication::loss_retention::Release>),
     MeshFence(Box<crate::replication::mesh_fencing::MeshFenceCommand>),
+    MaintenanceOffer(Box<crate::replication::maintenance::OfferRequest>),
     VmDispatchSupport(Box<crate::replication::vm_dispatch::Certification>),
     MembershipAbort {
         operation_id: Uuid,
@@ -1483,6 +1493,9 @@ enum EncodedCommand {
     MeshFence {
         mesh_fence: Box<crate::replication::mesh_fencing::MeshFenceCommand>,
     },
+    MaintenanceOffer {
+        maintenance_offer: Box<crate::replication::maintenance::OfferRequest>,
+    },
     VmDispatchSupport {
         vm_dispatch_support: Box<crate::replication::vm_dispatch::Certification>,
     },
@@ -1514,6 +1527,9 @@ impl From<EncodedCommand> for Prepared {
                 release_loss_retention,
             } => Self::ReleaseLossRetention(release_loss_retention),
             EncodedCommand::MeshFence { mesh_fence } => Self::MeshFence(mesh_fence),
+            EncodedCommand::MaintenanceOffer { maintenance_offer } => {
+                Self::MaintenanceOffer(maintenance_offer)
+            }
             EncodedCommand::VmDispatchSupport {
                 vm_dispatch_support,
             } => Self::VmDispatchSupport(vm_dispatch_support),
@@ -1553,6 +1569,9 @@ impl From<Prepared> for EncodedCommand {
                 release_loss_retention,
             },
             Prepared::MeshFence(mesh_fence) => Self::MeshFence { mesh_fence },
+            Prepared::MaintenanceOffer(maintenance_offer) => {
+                Self::MaintenanceOffer { maintenance_offer }
+            }
             Prepared::VmDispatchSupport(vm_dispatch_support) => Self::VmDispatchSupport {
                 vm_dispatch_support,
             },
