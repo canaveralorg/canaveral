@@ -108,7 +108,7 @@ could lose an acknowledged write. The owner kept this refusal in D119.
 | `Shutdown`, `Pledge`, `Receive` | Authenticated approval, old-group identity and the stopped store's frozen log and snapshot base. Candidate receives a reply from one survivor. | Shut down the old store, then persist the exclusive surrender and frozen frontier in one FULL transaction before replying. Read the journal before starting Raft. Retry the same surrender idempotently and durably record receipts before using them. |
 | `Convert` (D120) | Its own self-pledge and the lower candidate's authenticated durable self-pledge for an otherwise identical manifest. | Convert the self-pledge once, before recording a receipt from anyone else or seeding. Persist that decision before sending the new receipt. A converted survival pledge cannot become a self-pledge again. |
 | `Promise`, `Fault` | Old epoch authority and local pledge/fence status. | A surviving voter cannot grant renewed old authority after surrender, even following restart. Previously delivered host authority may remain physically live until its original deadline and stop tail. |
-| `Anchor`, `Seed`, `Publish`, `Start` | Complete durable surrender set, frozen suffixes and snapshot bases, stable-roster evidence and local elapsed bound. | Start the conservative wait after all receipts are durable. Restart the full wait after uncertain clock continuity. Require a survivor cut intersecting every write majority of one stable configuration. Refuse joint or later membership evidence. Select the complete frozen log and snapshot base with the greatest full OpenRaft log ID, using vote freshness order. Replay with replies and signing disabled. Journal the selected image and new epoch durably before exposing placement authority. |
+| `Anchor`, `Seed`, `Publish`, `Start` | Complete durable surrender set, frozen suffixes and snapshot bases, stable-roster evidence and local elapsed bound. | Start the conservative wait after all receipts are durable. Restart the full wait after uncertain clock continuity. Extend the ordinary wait through each possibly live maintenance hold and its stop tail under D121. Refuse holds beyond the certified clock-loss bound unless all their hosts are fenced by the approval. Require a survivor cut intersecting every write majority of one stable configuration. Refuse joint or later membership evidence. Select the complete frozen log and snapshot base with the greatest full OpenRaft log ID, using vote freshness order. Replay with replies and signing disabled. Journal the selected image and new epoch durably before exposing placement authority. |
 | `Join`, `Clean`, `Promote`, `OldCommand` | New group's committed admission, local incarnation and epoch, revocation and cleanup results. | Persist the new epoch and a higher incarnation before accepting new commands. Discard old vote/lease authority and complete revocation catch-up before new-group promotion. Reject old-epoch commands after reboot. Verify joint promotion and surviving old processes on real multi-controller runs. |
 
 `RecoveryFrontier` checks a one-way split with a follower that durably
@@ -698,6 +698,10 @@ activation only while its ordinary execution is still live. The
 offer binds each named host incarnation to the original supervisor request
 challenges for its protected executions. Each prospective deadline uses the
 sample from the matching request, with a maximum duration of one hour.
+Until proof 10 persists activation, recovery treats each committed offer
+whose window could still be live as a hold for all its hosts, including
+offers preserved in the snapshot base. The approval can fence host-only
+machines separately from voters without changing the survivor cut.
 The store has one pending offer slot for the cluster. A new committed offer
 replaces the pending offer even when their host sets are disjoint. A second
 confirmation from each supervisor reports that it installed the

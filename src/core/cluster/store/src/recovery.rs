@@ -1,13 +1,12 @@
 //! Offline persistence for forced recovery. The daemon exposes no entry point.
 //!
-//! The singleton pledge journal has no epoch key. Before a
-//! later epoch can surrender, conversion must replace the database or the
-//! journal must be keyed by epoch.
+//! The singleton pledge journal belongs to one old epoch. A later
+//! surrender needs a fresh journal or a journal keyed by epoch.
 
 use crate::{
     database::{decode, encode, raft_state, sql_error, sql_index, Database, OpenMode},
     raft::{self, Entry, LogId, Membership, Payload},
-    replication::LogPosition,
+    replication::{CommittedMaintenanceOffer, LogPosition, RenewalInstant},
     snapshot, OpenError, StoreMarker,
 };
 use canaveral_domain::{StorageResult, StoreError};
@@ -29,6 +28,8 @@ pub struct Intent {
     pub activation: LogPosition,
     pub voters: BTreeSet<Uuid>,
     pub fenced: BTreeSet<Uuid>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub fenced_hosts: BTreeSet<Uuid>,
 }
 
 /// The immutable result of giving up a local voter's old authority. The
@@ -52,6 +53,7 @@ pub enum SurrenderError {
     ReceiptMismatch,
     ConflictingReceipt,
     IncompleteSurrenders,
+    MaintenanceHoldBeyondCertifiedBound,
 }
 
 impl fmt::Display for SurrenderError {
@@ -66,6 +68,7 @@ impl fmt::Display for SurrenderError {
             Self::ReceiptMismatch => out.write_str("surrender receipt does not match the recovery intent or survivor set"),
             Self::ConflictingReceipt => out.write_str("survivor already supplied a different surrender receipt"),
             Self::IncompleteSurrenders => out.write_str("surrender receipts are missing for one or more survivors"),
+            Self::MaintenanceHoldBeyondCertifiedBound => out.write_str("possibly live maintenance hold exceeds the certified clock-loss bound and has an unfenced host"),
             Self::AlreadySurrendered => out.write_str("store has surrendered to another approval"),
         }
     }
@@ -105,6 +108,94 @@ pub fn select_frozen_log<'a>(
         })
         .ok_or(SurrenderError::IncompleteSurrenders)
 }
+
+/// Qualified timing limits for the recovery node and old execution hosts.
+/// All waits use conservative elapsed time, with clock allowances included.
+#[derive(Clone, Copy, Debug)]
+pub struct RecoveryTiming {
+    pub ordinary_wait_ns: u64,
+    pub certified_hold_ns: u64,
+    pub maintenance_stop_tail_ns: u64,
+}
+
+/// In-process drain evidence. Recreating it after a crash starts a fresh wait.
+#[derive(Debug)]
+pub struct RecoveryWait {
+    selected: Receipt,
+    wait_ns: u64,
+    anchor: Option<RenewalInstant>,
+    last: Option<RenewalInstant>,
+}
+
+impl RecoveryWait {
+    pub fn selected(&self) -> &Receipt {
+        &self.selected
+    }
+
+    /// Supply successive qualified, suspend-counting samples. Supply None
+    /// whenever continuity is uncertain, even if the origin might be reused.
+    pub fn observe(&mut self, now: Option<RenewalInstant>) -> bool {
+        let now = now.filter(|sample| {
+            !sample.origin.is_nil()
+                && self.last.is_none_or(|last| {
+                    last.origin != sample.origin || last.elapsed_nanos <= sample.elapsed_nanos
+                })
+        });
+        if let Some(now) = now {
+            if self.anchor.is_none_or(|anchor| anchor.origin != now.origin) {
+                self.anchor = Some(now);
+            }
+            self.last = Some(now);
+        } else {
+            // Catching up to the high-water mark cannot count toward the wait.
+            self.anchor = None;
+        }
+        self.anchor
+            .zip(now)
+            .is_some_and(|(anchor, now)| now.elapsed_nanos - anchor.elapsed_nanos >= self.wait_ns)
+    }
+}
+
+/// Derive the drain from a replayed frozen image. The conservative age is a
+/// certified lower bound since the selected log was frozen. Without evidence
+/// of continuity from that cut, pass zero.
+fn plan_wait(
+    selected: Receipt,
+    offers: &[CommittedMaintenanceOffer],
+    timing: RecoveryTiming,
+    conservative_age_ns: u64,
+) -> Result<RecoveryWait, SurrenderError> {
+    let mut wait_ns = timing.ordinary_wait_ns;
+    for offer in offers {
+        // TODO(proof 10 activation): restrict the hold to durably activated
+        // hosts when the frozen image can establish which hosts installed it.
+        let hold = offer.proposal.duration_ns;
+        let through_tail = hold.saturating_add(timing.maintenance_stop_tail_ns);
+        if through_tail <= conservative_age_ns
+            || offer.proposal.hosts.iter().all(|requests| {
+                let host = &requests.host.node_id;
+                selected.intent.fenced.contains(host) || selected.intent.fenced_hosts.contains(host)
+            })
+        {
+            continue;
+        }
+        if hold > timing.certified_hold_ns {
+            return Err(SurrenderError::MaintenanceHoldBeyondCertifiedBound);
+        }
+        // Keep the full hold for a possibly live offer. A clock fault must
+        // never preserve a partial credit from the previous clock.
+        wait_ns = wait_ns.max(through_tail);
+    }
+    Ok(RecoveryWait {
+        selected,
+        wait_ns,
+        anchor: None,
+        last: None,
+    })
+}
+
+mod seed;
+pub use seed::{prepare_seed, PreparedSeed, ReplayGate, SeedReceipt};
 
 fn log_key(position: LogPosition) -> (u64, Uuid, u64) {
     (position.term, position.leader, position.index)
@@ -154,6 +245,8 @@ pub async fn acknowledge(
 /// Validate and durably retain the other survivor's authenticated receipt.
 /// Returns all recorded receipts, including the candidate's self-pledge.
 /// Replaying the same receipt returns the same set after restart.
+/// The pair is the complete set for two survivors of four. A lone
+/// survivor of two already has its complete set after self-surrender.
 pub async fn record_receipt(
     path: impl AsRef<Path>,
     local: StoreMarker,
@@ -215,9 +308,10 @@ pub async fn collected_receipts(
         }
         let mut receipts = vec![receipt];
         receipts.extend(peer);
-        Ok(select_frozen_log(&receipts[0].intent, &receipts)
-            .map(|_| ())
-            .map(|()| receipts))
+        if let Err(error) = select_frozen_log(&receipts[0].intent, &receipts) {
+            return Ok(Err(error));
+        }
+        Ok(Ok(receipts))
     })
     .await
 }
@@ -360,6 +454,8 @@ fn persist(
 fn validate_cut(intent: &Intent) -> Result<(), SurrenderError> {
     if intent.approval_id.is_nil()
         || !intent.fenced.is_subset(&intent.voters)
+        || !intent.fenced_hosts.is_disjoint(&intent.voters)
+        || intent.fenced_hosts.contains(&Uuid::nil())
         || !intent.voters.contains(&intent.candidate)
         || intent.fenced.contains(&intent.candidate)
     {

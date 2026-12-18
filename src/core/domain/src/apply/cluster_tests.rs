@@ -5115,6 +5115,37 @@ fn first_new_admission_after_retirement_requires_three_new_silent_intervals() {
     assert!(crate::protected_host_liveness(&tx, HOST).unwrap().suspect());
 }
 
+#[test]
+fn control_only_bootstrap_has_no_host_roles() {
+    let (mut tx, _) = fixture();
+    let controller = fixture_node(&tx, CONTROL);
+    tx.put(RecordKey::Subject(Subject::Installation), Record::Pruned)
+        .unwrap();
+    let initialised = internal(
+        &mut tx,
+        Mutation::Initialise {
+            installation_id: id(90),
+            node_id: CONTROL.node_id,
+            installation_name: "Control fixture".into(),
+            node_name: controller.name,
+            inventory: controller.inventory,
+            operator_setup: SetupGrant {
+                id: id(87),
+                verifier: verifier(87),
+                expires_at: AT + 100,
+            },
+            control_only: true,
+            lab_loss_timing: false,
+            protected_host_failover: false,
+        },
+    );
+    let Applied::Resource(Resource::Node(node)) = initialised else {
+        panic!("initialisation did not return a node");
+    };
+    assert!(node.cluster.roles.control);
+    assert!(fixture_node(&tx, CONTROL).cluster.roles.host.is_empty());
+}
+
 fn loss_application_fixture(
     lab: bool,
     failover: bool,

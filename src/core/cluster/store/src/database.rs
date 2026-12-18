@@ -1246,6 +1246,18 @@ fn migrate(
                 )
                 .map_err(open_sql)?;
             }
+            53 => {
+                tx.execute_batch(
+                    "CREATE TABLE recovery_seed_chunks (
+                         position INTEGER PRIMARY KEY,
+                         data BLOB NOT NULL
+                     ) STRICT;
+                     UPDATE snapshot_chunks
+                     SET data = CAST(X'434e56534e503433' || substr(data, 9) AS BLOB)
+                     WHERE position = 0 AND substr(data, 1, 8) = X'434e56534e503432';",
+                )
+                .map_err(open_sql)?;
+            }
             3 => {
                 tx.execute_batch(include_str!("schema_v3.sql"))
                     .map_err(open_sql)?;
