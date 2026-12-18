@@ -4829,7 +4829,7 @@ coverage:
     checks:
       - job: core/foundation
         tests:
-          - canaverald-bin::local_cli::tests::daemon_command_surface_is_local
+          - canaverald-bin::node_enrolment::member::tests::vm_placement_exports_only_a_verified_checkpoint
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::worker_negotiates_and_lists_with_a_malformed_manifest
   - capabilities:
       - feature:installer-isolated-vm-supervisor

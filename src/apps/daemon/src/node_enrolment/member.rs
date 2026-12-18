@@ -2304,6 +2304,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn vm_placement_exports_only_a_verified_checkpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            MemberState::vm_placement(dir.path()),
+            Err(Failure::Local("node is not enrolled"))
+        ));
+
+        let fixture = super::super::control::renewal_tests::heartbeat_tls().await;
+        let checkpoint = fixture.checkpoint;
+        let (endpoints, pins) = checkpoint.enrolment_material();
+        let host = fixture.issued.subject.actor();
+        let mut state =
+            MemberState::placement_fixture(endpoints[0], pins[0].clone(), fixture.issued);
+        state.authorities = pins;
+        state.private_key = STANDARD.encode(fixture.key.serialize_der());
+        state.write(dir.path(), false).unwrap();
+        assert!(matches!(
+            MemberState::vm_placement(dir.path()),
+            Err(Failure::Local("node has no verified control checkpoint"))
+        ));
+
+        state = state.with_placement_checkpoint(checkpoint.clone());
+        state.write(dir.path(), true).unwrap();
+        let export = MemberState::vm_placement(dir.path()).unwrap();
+        assert_eq!(
+            export,
+            serde_json::json!({
+                "host": host,
+                "checkpoint": checkpoint,
+                "images": [],
+            })
+        );
+        #[cfg(target_os = "linux")]
+        serde_json::from_value::<super::super::supervisor::sessions::live::Manifest>(export)
+            .unwrap();
+
+        state.authorities = vec![authority()];
+        state.write(dir.path(), true).unwrap();
+        assert!(matches!(
+            MemberState::vm_placement(dir.path()),
+            Err(Failure::Local("node has no verified control checkpoint"))
+        ));
+    }
+
+    #[tokio::test]
     async fn vm_launch_is_checked_before_admission_and_before_returning_start() {
         use canaveral_domain::testing::compute::vm_spec;
         use canaverald::compute::spec::vm_launch_digest;

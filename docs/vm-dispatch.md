@@ -180,8 +180,11 @@ Linux media manifest from its own mode-0600 `placement.json` in the supervisor
 state directory. Run `canaverald --output json vm-placement --system` under the
 enrolled daemon account to export its host identity and verified checkpoint with
 an empty image list. Provision the image list before starting the supervisor.
+After an epoch change, repeat the export with the updated checkpoint, restore
+the image pins, and restart the supervisor so it can accept work for the new epoch.
 At startup the worker writes mode-0600 `placement-status.json` with the loaded
-host, image pin count and whether it loaded a renewal roster.
+host, image pin count and whether it loaded a renewal roster. If the write fails,
+startup fails before readiness so a caller cannot accept a stale status file.
 Entries bind project, image ID and native architecture to
 verified disk, kernel and optional initrd files. The directory and pins must be
 provisioned before offering work. Expose inventory when the pin is absent and
