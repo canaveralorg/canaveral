@@ -1609,9 +1609,11 @@ esac
   writeFileSync(join(runtime, 'canaveral'), cli, { mode: 0o700 });
   linuxStageTools(lab);
   lab.executable('runuser', '#!/bin/sh\nshift 3\nexec "$@"\n');
-  lab.executable('chown', '#!/bin/sh\nexit 0\n');
+  lab.executable('id', '#!/bin/sh\n[ "$*" = "-g canaveral-core" ] && echo 1001\n');
+  lab.executable('chown', '#!/bin/sh\n[ "$1" = canaveral-core:1001 ]\n');
   lab.executable('install', '#!/bin/sh\n' +
-    'if [ "$4" = -o ]; then exec /usr/bin/install "$1" "$2" "$3" "$8"; fi\nexec /usr/bin/install "$@"\n');
+    'if [ "$4" = -o ]; then [ "$7" = 1001 ] || exit 2; exec /usr/bin/install "$1" "$2" "$3" "$8"; fi\n' +
+    'exec /usr/bin/install "$@"\n');
   lab.executable('stat', '#!/bin/bash\nif [[ $2 == %u:%a ]]; then echo 0:755; else exit 2; fi\n');
   lab.executable('mv', '#!/bin/sh\n[ "$1" = -T ] && shift\nexec /bin/mv "$@"\n');
   lab.executable('ip', '#!/bin/sh\necho \'[{"addr_info":[{"local":"192.168.104.11"}]}]\'\n');
@@ -1640,10 +1642,13 @@ test('phase1 guest script refuses unmanaged state and an existing owner with a d
   assert.match(run('inspect').stderr, /unmanaged installation/);
   claim();
   writeFileSync(path('usr/lib/canaveral-core/canaverald'), daemon, { mode: 0o755 });
-  writeFileSync(join(state, 'identity.json'), '{"installation_id":"installation","node_id":"node","replicated":true}');
+  writeFileSync(join(state, 'identity.json'), '{"installationId":"installation","nodeId":"node","epoch":1,"replicated":true}');
   const result = run('inspect');
   assert.equal(result.status, 0, result.stderr);
   assert.equal(JSON.parse(result.stdout).replicated, true);
+  assert.deepEqual(JSON.parse(result.stdout).identity, {
+    installation_id: 'installation', node_id: 'node', epoch: 1, replicated: true,
+  });
   assert.match(run('inspect', [], undefined, {}, 'b'.repeat(64)).stderr, /owner, address or build pin differs/);
 });
 

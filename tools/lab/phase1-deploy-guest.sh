@@ -16,9 +16,10 @@ account=canaveral-core
 namespace=cnv-mesh
 pins=/run/canaveral-lab-mesh-bpf
 as_daemon() { runuser -u "$account" -- "$@"; }
+daemon_group() { id -g "$account"; }
 
 mesh_worker() {
-  local topology="$base/mesh.json" peer
+  local topology="$base/mesh.json" peer group
   local -a route
   route=(--namespace "$namespace" --host-link cnv-mesh-host --gateway 169.254.241.1
     --installation "$(jq -er .installation "$topology")" --node "$(jq -er .node "$topology")"
@@ -27,10 +28,11 @@ mesh_worker() {
   # Only the disposable lab guest forwards traffic here.
   sysctl -qw net.ipv4.ip_forward=1
   bash "$base/provision-linux.sh" prepare --acknowledge-host-forwarding "${route[@]}"
-  install -d -m 0700 -o "$account" -g "$account" "$state/mesh-adapter" "$pins"
+  group=$(daemon_group)
+  install -d -m 0700 -o "$account" -g "$group" "$state/mesh-adapter" "$pins"
   mountpoint -q "$pins" || mount -t bpf -o mode=0700 bpf "$pins"
-  chown "$account:$account" "$pins"
-  exec ip netns exec "$namespace" setpriv --reuid "$account" --regid "$account" --clear-groups \
+  chown "$account:$group" "$pins"
+  exec ip netns exec "$namespace" setpriv --reuid "$account" --regid "$group" --clear-groups \
     --bounding-set=-all,+net_admin,+bpf --inh-caps=-all,+net_admin,+bpf --ambient-caps=-all,+net_admin,+bpf \
     "$daemon" mesh-worker --socket "$run/mesh.sock" --bpffs "$pins" --adapter-runtime "$state/mesh-adapter" \
     --inside g-in --outside g-out --underlay mesh-lan
@@ -111,12 +113,12 @@ if exists "$daemon"; then
 fi
 
 identify() {
-  local file=$1
+  local file=$1 fields=$2
   if ! exists "$file"; then printf 'null\n'; return; fi
-  as_daemon jq -ce '{installation_id,node_id,epoch,replicated,phase:.phase.state}' "$file"
+  as_daemon jq -ce "$fields" "$file"
 }
-replica=$(identify "$state/identity.json")
-member=$(identify "$state/node-enrolment.json")
+replica=$(identify "$state/identity.json" '{installation_id:.installationId,node_id:.nodeId,epoch,replicated}')
+member=$(identify "$state/node-enrolment.json" '{installation_id,node_id,phase:.phase.state}')
 if [[ $replica != null ]]; then
   jq -e --arg mode "$mode" '.replicated == true and $mode != "host-join"' <<< "$replica" >/dev/null ||
     die 'guest already holds an unexpected control store'
@@ -167,9 +169,10 @@ setup_account_id() {
     "$variant" "${hash:17:3}" "${hash:20:12}"
 }
 operator_setup() (
-  local setup="$state/operator-setup.token" password="$operator/password" account_file="$operator/account-id" id
+  local setup="$state/operator-setup.token" password="$operator/password" account_file="$operator/account-id" id group
+  group=$(daemon_group)
   if ! exists "$base/canaveral"; then install -m 0755 "$runtime/canaveral" "$base/canaveral"; fi
-  install -d -m 0700 -o "$account" -g "$account" "$operator"
+  install -d -m 0700 -o "$account" -g "$group" "$operator"
   if exists "$account_file"; then
     [[ -s $password ]] || die 'lab operator password is missing'
     id=$(as_daemon cat "$account_file")
@@ -204,10 +207,11 @@ operator_setup() (
     die 'could not sign in as the lab operator'
 )
 with_request() (
-  local request
+  local request group
+  group=$(daemon_group) || exit
   request=$(mktemp "$operator/request.XXXXXXXX") || exit
   trap 'rm -f -- "$request"' EXIT
-  cat > "$request" && chown "$account:$account" "$request" || exit
+  cat > "$request" && chown "$account:$group" "$request" || exit
   cli "$@" "$request"
 )
 cli_error() {
