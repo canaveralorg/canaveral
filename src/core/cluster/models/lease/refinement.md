@@ -100,8 +100,7 @@ hold in this permanent impasse.
 
 Phase 1 refuses recovery when two of three control nodes are lost. The
 single survivor does not intersect every write majority, so recovery
-could lose an acknowledged write. The architecture lists this case as
-recoverable. Reconciling that difference awaits the owner's decision.
+could lose an acknowledged write. The owner kept this refusal in D119.
 
 | Model action | Local inputs | Required persistence and ordering |
 | --- | --- | --- |

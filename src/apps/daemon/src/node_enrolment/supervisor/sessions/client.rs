@@ -19,7 +19,10 @@ impl Client {
     }
 
     #[cfg(any(target_os = "linux", test))]
-    async fn connect(path: PathBuf, uid: u32) -> Result<Self, Failure> {
+    pub(in crate::node_enrolment) async fn connect(
+        path: PathBuf,
+        uid: u32,
+    ) -> Result<Self, Failure> {
         let client = Self { path, uid };
         let hello = client
             .exchange(&Frame::Hello(Hello {

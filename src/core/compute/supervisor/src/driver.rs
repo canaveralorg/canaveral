@@ -137,6 +137,10 @@ impl<D: Driver + 'static, S: Store> RenewalClient<'_, '_, D, S> {
     pub fn deliver(&mut self, reply: &VerifiedEnvelope) -> Dispatch {
         self.0.dispatch(Event::Renewal(reply))
     }
+
+    pub fn continue_with(&mut self, proof: &crate::promise::Continuation) -> Dispatch {
+        self.0.dispatch(Event::Continuation(proof))
+    }
 }
 
 impl<'a, D: Driver + 'static, S: Store> DriverBinding<'a, D, S> {
@@ -466,7 +470,8 @@ impl<'a, D: Driver + 'static, S: Store> DriverBinding<'a, D, S> {
     }
 
     fn dispatch_inner(&mut self, event: Event<'_>, reserved: Option<ReservedRun>) -> Dispatch {
-        if matches!(event, Event::Renewal(_)) && self.report().inventory.state() == VmState::Running
+        if matches!(event, Event::Renewal(_) | Event::Continuation(_))
+            && self.report().inventory.state() == VmState::Running
         {
             let checked = self.dispatch(Event::Tick);
             if checked.outcome.is_some() {

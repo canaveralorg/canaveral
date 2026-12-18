@@ -123,6 +123,7 @@ pub enum Event<'a> {
     Start,
     Authority(&'a PlacementAuthority),
     Renewal(&'a VerifiedEnvelope),
+    Continuation(&'a crate::promise::Continuation),
     Unsupported(UnsupportedAuthority),
 }
 
@@ -834,6 +835,61 @@ impl Machine {
             record.duration_ns = deadline.duration_ns;
             record.deadline = Some(deadline);
         }
+        self.stage_renewal(record)
+    }
+
+    fn continuation(&mut self, proof: crate::promise::Continuation) -> Decision {
+        let heartbeat = proof.heartbeat;
+        if self.live_execution() != Some(heartbeat.execution) {
+            return Self::outcome(Outcome::WrongExecution);
+        }
+        if heartbeat.request.origin != self.origin {
+            return Self::outcome(Outcome::ForeignOrigin);
+        }
+        let mut record = self
+            .durable
+            .clone()
+            .expect("live execution has durable placement");
+        if self.renewal_trust(&record) != Some(proof.trust) {
+            return Self::outcome(Outcome::WrongRenewalPolicy);
+        }
+        if !record.admitted
+            || !record.caught_up
+            || record.applied_revocation < record.required_revocation
+        {
+            return Self::outcome(Outcome::RevocationsMissing);
+        }
+        if !self
+            .renewal_journal
+            .is_some_and(|journal| journal.entries.contains(&Some(heartbeat)))
+        {
+            return Self::outcome(Outcome::NoOutstandingRequest);
+        }
+        let Some(deadline) = self
+            .timing
+            .deadline(heartbeat.request.sent, heartbeat.policy.duration.0)
+        else {
+            return Self::outcome(Outcome::InvalidDeadline);
+        };
+        if deadline.due <= self.now {
+            return Self::outcome(Outcome::Expired);
+        }
+        let current = self
+            .report
+            .inventory
+            .armed()
+            .expect("live execution is armed")
+            .deadline;
+        if deadline.due <= current.due {
+            return Self::outcome(Outcome::Replay(current));
+        }
+        record.request = Some(heartbeat.request);
+        record.duration_ns = deadline.duration_ns;
+        record.deadline = Some(deadline);
+        self.stage_renewal(record)
+    }
+
+    fn stage_renewal(&mut self, mut record: Record) -> Decision {
         record.renewal_journal = self.renewal_journal;
         record.last_report = Some(self.report.clone());
         self.staged = Some(record);
@@ -933,6 +989,7 @@ impl Machine {
             Event::Start => self.start(reserved),
             Event::Authority(envelope) => self.authority(*envelope),
             Event::Renewal(envelope) => self.renewal(*envelope),
+            Event::Continuation(proof) => self.continuation(*proof),
             Event::Unsupported(kind) => Self::outcome(Outcome::NotSupportedYet(kind)),
         }
     }
