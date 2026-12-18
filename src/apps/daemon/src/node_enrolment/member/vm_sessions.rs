@@ -10,7 +10,7 @@ use canaveral_supervisor::{
 };
 use futures_util::{
     stream::{self, FuturesUnordered},
-    StreamExt,
+    StreamExt, TryStreamExt,
 };
 use std::collections::BTreeMap;
 
@@ -59,9 +59,7 @@ pub(in crate::node_enrolment) async fn drive_with<F>(
     scans.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut supervisor = None;
     let mut cursor = None;
-    let mut sessions = None;
     let mut renewal_workers = BTreeMap::new();
-    let mut active = std::collections::BTreeSet::new();
     let mut attestations = Vec::new();
     let mut refresh_after = tokio::time::Instant::now();
     loop {
@@ -93,23 +91,11 @@ pub(in crate::node_enrolment) async fn drive_with<F>(
             promises,
             attestations: &attestations,
         };
-        match host
-            .recover_page(sessions, &mut renewal_workers, &mut active)
-            .await
-        {
-            Ok(next) => sessions = next,
-            Err(_) => {
-                // A failed exchange says nothing about an operation's effect.
-                // Re-negotiate, then start again with the durable inventory.
-                supervisor = None;
-                sessions = None;
-                active.clear();
-                continue;
-            }
-        }
-        if sessions.is_none() {
-            renewal_workers.retain(|slot, _| active.contains(slot));
-            active.clear();
+        if host.recover_sessions(&mut renewal_workers).await.is_err() {
+            // A failed exchange says nothing about an operation's effect.
+            // Re-negotiate, then start again with the durable inventory.
+            supervisor = None;
+            continue;
         }
         match host.offer_page(cursor).await {
             Ok(next) => cursor = next,
@@ -129,10 +115,14 @@ pub(in crate::node_enrolment) async fn drive_with<F>(
     }
 }
 
-fn concurrent_sessions<F: std::future::Future>(
-    sessions: Vec<F>,
-) -> impl futures_util::Stream<Item = F::Output> + Unpin {
-    stream::iter(sessions).buffer_unordered(CONCURRENT_SESSIONS)
+fn concurrent_sessions<S, F, T, E>(
+    sessions: S,
+) -> impl futures_util::Stream<Item = Result<T, E>> + Send
+where
+    S: futures_util::Stream<Item = Result<F, E>> + Send,
+    F: std::future::Future<Output = Result<T, E>> + Send,
+{
+    sessions.try_buffer_unordered(CONCURRENT_SESSIONS)
 }
 
 impl Host<'_> {
@@ -147,12 +137,60 @@ impl Host<'_> {
             && exact.execution.node == self.subject.actor()
     }
 
-    async fn recover_page(
+    async fn recover_sessions(
+        &self,
+        workers: &mut BTreeMap<Slot, SessionWorker>,
+    ) -> Result<(), Failure> {
+        let pages = stream::try_unfold(Some(None), |cursor| async move {
+            let Some(after) = cursor else {
+                return Ok(None);
+            };
+            let (sessions, next) = self.list_sessions(after).await?;
+            let page = stream::iter(sessions.into_iter().map(Ok));
+            Ok(Some((page, next.map(Some))))
+        });
+        let mut updated = BTreeMap::new();
+        let mut result = Ok(());
+        {
+            // Pull another page as capacity opens, even while a renewal from
+            // an earlier page is still waiting for its own reply.
+            let mut outcomes = concurrent_sessions(pages.try_flatten().map_ok(|session| {
+                let worker = self.exact_local(session.exact).then(|| {
+                    workers
+                        .remove(&session.exact.key.slot())
+                        .unwrap_or_default()
+                });
+                async move {
+                    Ok(match worker {
+                        Some(worker) => Some(self.recover_one(session, worker).await),
+                        None => None,
+                    })
+                }
+            }))
+            .boxed();
+            while let Some(outcome) = outcomes.next().await {
+                match outcome {
+                    Ok(Some((slot, true, worker))) => {
+                        updated.insert(slot, worker);
+                    }
+                    Ok(_) => {}
+                    Err(error) => result = Err(error),
+                }
+            }
+        }
+        if result.is_ok() {
+            *workers = updated;
+        } else {
+            // Keep workers from unread pages when the inventory was incomplete.
+            workers.append(&mut updated);
+        }
+        result
+    }
+
+    async fn list_sessions(
         &self,
         after: Option<Slot>,
-        workers: &mut BTreeMap<Slot, SessionWorker>,
-        active: &mut std::collections::BTreeSet<Slot>,
-    ) -> Result<Option<Slot>, Failure> {
+    ) -> Result<(Vec<SessionView>, Option<Slot>), Failure> {
         let reply = self
             .supervisor
             .call(SessionOperation::List { after })
@@ -164,24 +202,7 @@ impl Host<'_> {
             return Err(Failure::Network);
         }
 
-        let mut outcomes = concurrent_sessions(
-            sessions
-                .into_iter()
-                .filter(|session| self.exact_local(session.exact))
-                .map(|session| {
-                    let slot = session.exact.key.slot();
-                    let worker = workers.remove(&slot).unwrap_or_default();
-                    self.recover_one(session, worker)
-                })
-                .collect::<Vec<_>>(),
-        );
-        while let Some((slot, running, worker)) = outcomes.next().await {
-            if running {
-                active.insert(slot);
-                workers.insert(slot, worker);
-            }
-        }
-        Ok(next)
+        Ok((sessions, next))
     }
 
     async fn recover_one(
@@ -685,20 +706,25 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn slow_renewal_does_not_delay_a_ready_session_past_its_deadline() {
         let start = tokio::time::Instant::now();
-        let renewals = (0..=CONCURRENT_SESSIONS)
-            .map(|session| async move {
-                let elapsed = if session == 0 { 10 } else { 1 };
-                tokio::time::sleep(Duration::from_secs(elapsed)).await;
-                session
-            })
-            .collect();
+        let pages = stream::iter([
+            Ok(stream::iter((0..CONCURRENT_SESSIONS).map(Ok))),
+            Ok(stream::iter(
+                (CONCURRENT_SESSIONS..CONCURRENT_SESSIONS + 1).map(Ok),
+            )),
+        ]);
+        let renewals = pages.try_flatten().map_ok(|session| async move {
+            let elapsed = if session == 0 { 10 } else { 1 };
+            tokio::time::sleep(Duration::from_secs(elapsed)).await;
+            Ok::<_, ()>(session)
+        });
         let mut outcomes = concurrent_sessions(renewals);
         let deadline = start + Duration::from_secs(3);
         loop {
             let session = tokio::time::timeout_at(deadline, outcomes.next())
                 .await
                 .expect("ready renewal missed its deadline")
-                .expect("ready renewal was never scheduled");
+                .expect("ready renewal was never scheduled")
+                .unwrap();
             assert_ne!(session, 0);
             if session == CONCURRENT_SESSIONS {
                 break;
