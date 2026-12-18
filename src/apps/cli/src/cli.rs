@@ -603,7 +603,10 @@ pub async fn run(args: Args) -> Result<Option<Value>, Failure> {
             accept,
             recovery_key_file,
         } => {
-            if recovery_key_file.as_ref().is_some_and(|path| path.exists()) {
+            if recovery_key_file
+                .as_ref()
+                .is_some_and(|path| path.symlink_metadata().is_ok())
+            {
                 return Err(local(
                     "the recovery key file already exists; choose another path",
                 ));

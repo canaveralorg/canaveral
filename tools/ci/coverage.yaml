@@ -342,6 +342,8 @@ coverage:
           - "lab::phase1 deploy refuses interrupted enrolment and an inactive seed that cannot be repaired"
           - "lab::phase1 guest script refuses unmanaged state and an existing owner with a different build pin"
           - "lab::phase1 guest script recovers operator sign-in and keeps credential warnings out of receipts"
+          - "lab::phase1 guest fails operator setup without a registered recovery key"
+          - "lab::phase1 reset purges only the exact managed recovery key file"
           - "lab::phase1 deploy refuses a different cluster or missing quorum before forming membership"
           - "lab::phase1 deploy checks all six guests before reading staged files and refuses altered bytes"
           - "lab::phase1 deploy refuses stopped, unready, non-loopback, wrong-role and missing guests"
@@ -439,6 +441,8 @@ coverage:
           - "lab::phase1 deploy refuses interrupted enrolment and an inactive seed that cannot be repaired"
           - "lab::phase1 guest script refuses unmanaged state and an existing owner with a different build pin"
           - "lab::phase1 guest script recovers operator sign-in and keeps credential warnings out of receipts"
+          - "lab::phase1 guest fails operator setup without a registered recovery key"
+          - "lab::phase1 reset purges only the exact managed recovery key file"
           - "lab::phase1 deploy refuses a different cluster or missing quorum before forming membership"
           - "lab::phase1 deploy checks all six guests before reading staged files and refuses altered bytes"
           - "lab::phase1 deploy refuses stopped, unready, non-loopback, wrong-role and missing guests"
@@ -3044,6 +3048,7 @@ coverage:
           - durable::recovery_key_lifecycle_keeps_private_keys_on_the_operator_machine
           - canaveral-bin::cli::recovery_key::tests::signed_bytes_and_fingerprints_match_the_daemon
           - canaveral-bin::cli::recovery_key::tests::key_files_are_user_only_and_never_replaced
+          - canaveral-bin::cli::recovery_key::tests::an_interrupted_write_leaves_no_key_file_and_a_retry_succeeds
           - canaveral-bin::cli::recovery_key::request_tests::create_sends_only_the_public_key_and_discards_a_refused_file
           - canaveral-bin::cli::recovery_key::request_tests::show_prints_the_fingerprint_only
   - capabilities:

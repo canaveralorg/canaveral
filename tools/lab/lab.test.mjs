@@ -1663,18 +1663,34 @@ function privilegedDeployFixture(t, slot = 'c1') {
   const runtime = path('runtimes', pin);
   const operator = join(state, 'lab-operator');
   const accountId = 'f904b397-9ac1-86e0-87d1-2f71482b8c6f';
+  const labKey = 'sha256:' + 'ab'.repeat(32);
   const daemon = '#!/bin/sh\ncase "$*" in *join*) echo \'{"installationId":"installation","nodeId":"node"}\' ;; *) exit 2 ;; esac\n';
   const cli = `#!/bin/bash
 shift 6
 if [[ $1 == --operation-id ]]; then shift 2; fi
 case "$1 $2" in
   'setup --credential-file')
-    [[ -s $3 && -s $5 ]] || exit 2
+    [[ -s $3 && -s $5 && $8 == --recovery-key-file && ! -e $9 ]] || exit 2
     test "$(cat "$3")" = cnv_setup_fixture || exit 2
     rm "$3"
     touch "$LAB_GUEST/redeemed"
-    echo cnv_session_fixture-warning >&2
+    if [[ \${LAB_FAIL_RECOVERY_KEY:-} == 1 ]]; then
+      echo 'Setup succeeded, but the installation recovery key was not registered.' >&2
+    else
+      printf 'fingerprint: %s\\n' "$LAB_KEY" > "$9"
+      touch "$LAB_GUEST/registered"
+    fi
+    echo 'Setup status is uncertain.' >&2
     exit 1
+    ;;
+  'recovery-key show')
+    [[ -f $LAB_GUEST/registered ]] || { echo '{"apiCode":"not_found"}' >&2; exit 1; }
+    printf '{"fingerprint":"%s"}\\n' "$LAB_KEY"
+    ;;
+  'recovery-key create')
+    [[ $3 == --key-file && ! -e $4 && ! -f $LAB_GUEST/registered ]] || exit 2
+    printf 'fingerprint: %s\\n' "$LAB_KEY" > "$4"
+    touch "$LAB_GUEST/registered"
     ;;
   'login ${accountId}')
     [[ -f $LAB_GUEST/redeemed && -s $4 && \${LAB_FAIL_LOGIN:-} != 1 ]] || exit 2
@@ -1710,13 +1726,15 @@ esac
   linuxStageTools(lab);
   lab.executable('runuser', '#!/bin/sh\nshift 3\nexec "$@"\n');
   lab.executable('id', '#!/bin/sh\n[ "$*" = "-g canaveral-core" ] && echo 1001\n');
-  lab.executable('chown', '#!/bin/sh\n[ "$1" = canaveral-core:1001 ]\n');
+  lab.executable('chown', '#!/bin/sh\ncase "$1" in canaveral-core:1001) ;;\n' +
+    'root:root) printf "%s\\n" "$2" >> "$LAB_GUEST/root-owned" ;;\n*) exit 2;; esac\n');
   lab.executable('install', '#!/bin/sh\n' +
     'if [ "$4" = -o ]; then [ "$7" = 1001 ] || exit 2; exec /usr/bin/install "$1" "$2" "$3" "$8"; fi\n' +
     'exec /usr/bin/install "$@"\n');
   lab.executable('stat', '#!/bin/bash\ncase $2 in\n' +
     '%u:%a) case "$4" in *.build.Foreign1) echo 1001:700;; *.build.????????) echo 0:700;; *) echo 0:755;; esac;;\n' +
-    '%U:%a) echo canaveral-supervisor:700;;\n' +
+    '%U:%a) case "$4" in *recovery-key.txt) echo "${LAB_KEY_OWNER:-root}:600";; ' +
+    '*) echo canaveral-supervisor:700;; esac;;\n' +
     '%s) [[ $# == 4 ]] && shift; size=$(wc -c < "$3"); printf "%d\n" "$size";;\n*) exit 2;; esac\n');
   lab.executable('mv', '#!/bin/sh\n[ "$1" = -T ] && shift\nexec /bin/mv "$@"\n');
   lab.executable('ip', '#!/bin/sh\necho \'[{"addr_info":[{"local":"192.168.104.11"}]}]\'\n');
@@ -1731,13 +1749,14 @@ esac
     slot === 'c1' ? '198.18.124.1' : '198.18.124.5', operation, ...args,
   ], {
     cwd: guest, input, encoding: 'utf8',
-    env: { ...process.env, PATH: join(lab.root, 'bin') + ':' + process.env.PATH, LAB_GUEST: guest, ...env },
+    env: { ...process.env, PATH: join(lab.root, 'bin') + ':' + process.env.PATH, LAB_GUEST: guest,
+      LAB_KEY: labKey, ...env },
   });
   const claim = (build = pin) => {
     mkdirSync(base, { recursive: true, mode: 0o755 });
     writeFileSync(join(base, 'owner'), JSON.stringify({ build_sha256: build, guest: 'cnv-lab-' + slot, address: '192.168.104.11' }));
   };
-  return { lab, run, claim, state, operator, path, daemon };
+  return { lab, run, claim, state, operator, path, daemon, labKey };
 }
 
 test('phase1 guest script refuses unmanaged state and an existing owner with a different build pin', t => {
@@ -1894,7 +1913,7 @@ test('phase1 guest assigns placement media to the supervisor primary group', t =
 });
 
 test('phase1 guest script recovers operator sign-in and keeps credential warnings out of receipts', t => {
-  const { run, claim, state, operator } = privilegedDeployFixture(t);
+  const { run, claim, state, operator, path, labKey } = privilegedDeployFixture(t);
   claim();
   mkdirSync(state, { recursive: true });
   writeFileSync(join(state, 'operator-setup.token'), 'cnv_setup_fixture\n', { mode: 0o600 });
@@ -1920,6 +1939,78 @@ test('phase1 guest script recovers operator sign-in and keeps credential warning
     if (expected !== null) assert.deepEqual(JSON.parse(result.stdout), expected);
   }
   assert.equal(statSync(join(operator, 'password')).ino, password.ino);
+  // Setup wrote the recovery key to the managed path, and every operator
+  // step confirmed the registered fingerprint and kept the file root-owned.
+  const key = join(operator, 'recovery-key.txt');
+  assert.equal(read(key), `fingerprint: ${labKey}\n`);
+  assert.equal(statSync(key).mode & 0o777, 0o600);
+  assert.deepEqual(new Set(read(path('root-owned')).trim().split('\n')), new Set([key]));
+});
+
+test('phase1 guest fails operator setup without a registered recovery key', t => {
+  const { run, claim, state, operator, path, labKey } = privilegedDeployFixture(t);
+  const key = join(operator, 'recovery-key.txt');
+  claim();
+  mkdirSync(state, { recursive: true });
+  writeFileSync(join(state, 'operator-setup.token'), 'cnv_setup_fixture\n', { mode: 0o600 });
+  const failed = run('operator', [], undefined, { LAB_FAIL_RECOVERY_KEY: '1' });
+  assert.equal(failed.status, 1, failed.stderr);
+  // The CLI's warnings reach the operator, and the deploy stops.
+  assert.match(failed.stderr, /recovery key was not registered\.\n/);
+  assert.match(failed.stderr, /Setup status is uncertain/);
+  assert.match(failed.stderr, /lab deploy: the installation recovery key is not registered/);
+  assert.ok(!existsSync(key) && !existsSync(path('registered')));
+
+  // A later deploy registers a key for the installation at the managed path.
+  const adopted = run('operator');
+  assert.equal(adopted.status, 0, adopted.stderr);
+  assert.equal(read(key), `fingerprint: ${labKey}\n`);
+  assert.equal(read(path('root-owned')), key + '\n');
+
+  // A key file that is not the registered key is never accepted or replaced.
+  writeFileSync(key, `fingerprint: sha256:${'cd'.repeat(32)}\n`, { mode: 0o600 });
+  const mismatch = run('operator');
+  assert.equal(mismatch.status, 1);
+  assert.match(mismatch.stderr, /does not hold the registered key/);
+  rmSync(path('registered'));
+  const unregistered = run('operator');
+  assert.equal(unregistered.status, 1);
+  assert.match(unregistered.stderr, /recovery key is not registered/);
+  assert.match(read(key), /cdcd/);
+});
+
+test('phase1 reset purges only the exact managed recovery key file', t => {
+  const { lab, run, claim, operator, path } = privilegedDeployFixture(t);
+  const key = join(operator, 'recovery-key.txt');
+  const reset = env => run('reset', [], undefined, env);
+  lab.executable('systemctl', '#!/bin/sh\n[ "$*" = daemon-reload ]\n');
+  const daemon = '#!/bin/sh\n[ "$*" = "uninstall --purge-all-state-without-confirmation" ] || exit 2\n' +
+    '/bin/rm -rf "$LAB_GUEST/var/lib/canaveral-core"\n';
+  const manifest = JSON.stringify({ binaries: [{ name: 'canaverald', sha256: stageHash(daemon) }] });
+  const pin = stageHash(manifest);
+  mkdirSync(path('runtimes', pin));
+  writeFileSync(path('runtimes', pin, 'phase1.json'), manifest);
+  writeFileSync(path('runtimes', pin, 'canaverald'), daemon, { mode: 0o700 });
+  mkdirSync(operator, { recursive: true });
+
+  // A symlink or an unexpected owner refuses the reset before any purge.
+  claim(pin);
+  symlinkSync(path('elsewhere'), key);
+  assert.match(reset().stderr, /unexpected lab recovery key file/);
+  rmSync(key);
+  writeFileSync(key, 'fingerprint: x\n', { mode: 0o600 });
+  assert.match(reset({ LAB_KEY_OWNER: 'nobody' }).stderr, /unexpected lab recovery key file/);
+  assert.ok(existsSync(key) && existsSync(path('opt/canaveral-lab-managed/owner')));
+
+  for (const owner of ['canaveral-core', 'root']) {
+    claim(pin);
+    mkdirSync(operator, { recursive: true });
+    writeFileSync(key, 'fingerprint: x\n', { mode: 0o600 });
+    const purged = reset({ LAB_KEY_OWNER: owner });
+    assert.equal(purged.status, 0, purged.stderr);
+    assert.ok(JSON.parse(purged.stdout).removed.includes(key));
+    assert.ok(!existsSync(key));
+  }
 });
 
 test('phase1 deploy verifies opted-in renewal and committed loss policy', t => {

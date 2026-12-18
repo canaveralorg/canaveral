@@ -8,6 +8,10 @@ umask 077
 die() { printf 'lab deploy: %s\n' "$1" >&2; exit 1; }
 base=/opt/canaveral-lab-managed
 state=/var/lib/canaveral-core
+operator="$state/lab-operator"
+# The lab installation recovery key (D124): written by operator setup, then
+# kept root-owned beside the operator session until reset purges the state.
+recovery_key="$operator/recovery-key.txt"
 run=/run/canaveral-core
 daemon=/usr/lib/canaveral-core/canaverald
 unit=canaveral-core.service
@@ -201,6 +205,13 @@ reset_deployment() (
       die 'unexpected mesh worker enablement'
     removed+=("$enabled_path")
   fi
+  if exists "$recovery_key"; then
+    # Only the exact managed key file. The purge removes it with the state.
+    [[ -f $recovery_key && ! -L $recovery_key &&
+      $(stat -c '%U:%a' -- "$recovery_key") =~ ^(root|$account):600$ ]] ||
+      die 'unexpected lab recovery key file'
+    removed+=("$recovery_key")
+  fi
 
   expected=$(jq -er '.binaries[] | select(.name == "canaverald").sha256' "$temp/phase1.json")
   [[ $expected =~ ^[0-9a-f]{64}$ && -f ${reset_manifest%/*}/canaverald ]] || die 'missing staged reset installer'
@@ -341,7 +352,6 @@ install_daemon() (
 local_status() {
   as_daemon "$daemon" --output json status --local --system
 }
-operator="$state/lab-operator"
 cli() {
   as_daemon "$base/canaveral" --output json --api "http://$api" --session-file "$operator/session.json" "$@"
 }
@@ -356,14 +366,17 @@ setup_account_id() {
     "$variant" "${hash:17:3}" "${hash:20:12}"
 }
 operator_setup() (
-  local setup="$state/operator-setup.token" password="$operator/password" account_file="$operator/account-id" id group
+  local setup="$state/operator-setup.token" password="$operator/password" account_file="$operator/account-id" id group mode=adopt
   group=$(daemon_group)
   if ! exists "$base/canaveral"; then install -m 0755 "$runtime/canaveral" "$base/canaveral"; fi
   install -d -m 0700 -o "$account" -g "$group" "$operator"
   if exists "$account_file"; then
     [[ -s $password ]] || die 'lab operator password is missing'
     id=$(as_daemon cat "$account_file")
-    if cli login "$id" --password-file "$password" >/dev/null 2>&1; then return; fi
+    if cli login "$id" --password-file "$password" >/dev/null 2>&1; then
+      operator_recovery_key adopt
+      return
+    fi
   else
     [[ -f $setup ]] || die 'lab operator setup credential is missing'
     if ! exists "$password"; then
@@ -386,13 +399,37 @@ operator_setup() (
     ' sh "$operator"
   fi
   if [[ -f $setup ]]; then
-    # Even a failed command may have committed the redemption. Test sign-in.
+    # Even a failed command may have committed the redemption. Test sign-in,
+    # then require the recovery key setup registers. Its warnings stay visible.
     cli setup --credential-file "$setup" --password-file "$password" \
-      --display-name "Phase 1 lab operator" >/dev/null 2>&1 || true
+      --display-name "Phase 1 lab operator" --recovery-key-file "$recovery_key" >/dev/null || true
+    mode=require
   fi
   cli login "$id" --password-file "$password" >/dev/null 2>&1 ||
     die 'could not sign in as the lab operator'
+  operator_recovery_key "$mode"
 )
+# Confirms that the registered recovery key is the one in the managed file
+# and keeps that file root-owned. `adopt` registers one for an installation
+# set up before recovery keys; after this deployment's setup it is required.
+operator_recovery_key() {
+  local registered
+  if ! registered=$(cli recovery-key show | jq -er .fingerprint); then
+    if [[ $1 != adopt ]] || exists "$recovery_key"; then
+      die 'the installation recovery key is not registered; reset the deployment'
+    fi
+    cli recovery-key create --key-file "$recovery_key" >/dev/null ||
+      die 'could not register the installation recovery key'
+    registered=$(cli recovery-key show | jq -er .fingerprint) ||
+      die 'the installation recovery key is not registered; reset the deployment'
+  fi
+  [[ -f $recovery_key && ! -L $recovery_key ]] || die 'the lab recovery key file is missing'
+  { chown root:root "$recovery_key" && chmod 600 "$recovery_key"; } ||
+    die 'could not secure the lab recovery key file'
+  [[ $registered =~ ^sha256:[0-9a-f]{64}$ &&
+    $(grep -c -Fx -- "fingerprint: $registered" "$recovery_key") == 1 ]] ||
+    die 'the lab recovery key file does not hold the registered key'
+}
 with_request() (
   local request group
   group=$(daemon_group) || exit

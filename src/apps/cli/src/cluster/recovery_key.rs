@@ -99,19 +99,9 @@ fn default_path(installation_id: Uuid, revision: u64) -> PathBuf {
 }
 
 /// Writes the private key to a new file that only this user can read. An
-/// existing file is never replaced.
+/// existing file is never replaced, and the final path only ever holds a
+/// complete, synced key: see [`publish_new_file`].
 fn write_key_file(path: &Path, key: &SigningKey, installation_id: Uuid) -> Result<(), Failure> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(path).map_err(|error| {
-        local(if error.kind() == std::io::ErrorKind::AlreadyExists {
-            "the recovery key file already exists; choose another path"
-        } else {
-            "could not create the recovery key file"
-        })
-    })?;
     let contents = format!(
         "# Canaveral installation recovery key. Keep it offline and secret.\n\
          installation: {installation_id}\n\
@@ -120,9 +110,72 @@ fn write_key_file(path: &Path, key: &SigningKey, installation_id: Uuid) -> Resul
         fingerprint(&key.verifying_key().to_bytes()),
         URL_SAFE_NO_PAD.encode(key.to_bytes()),
     );
-    file.write_all(contents.as_bytes())
+    publish_new_file(path, contents.as_bytes(), |_| Ok(())).map_err(|error| {
+        local(if error.kind() == std::io::ErrorKind::AlreadyExists {
+            "the recovery key file already exists; choose another path"
+        } else {
+            "could not write the recovery key file"
+        })
+    })
+}
+
+/// Creates `path` holding `contents`, all or nothing. The contents go to a
+/// new user-only scratch file beside `path` (exclusive creation, so neither
+/// an existing file nor a symlink is followed), which is synced and then
+/// hard-linked to `path`. Linking never replaces an existing file, so the
+/// final name appears only once its contents are durable. The scratch name
+/// is removed and the directory synced before this returns, so the entry
+/// survives a power loss once the caller registers the key. An interrupted
+/// run leaves at most an unregistered scratch file, never a partial file
+/// at `path`, and a retry with the same path succeeds. `before_publish`
+/// lets tests interrupt between writing and publishing.
+fn publish_new_file(
+    path: &Path,
+    contents: &[u8],
+    before_publish: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    if path.symlink_metadata().is_ok() {
+        return Err(ErrorKind::AlreadyExists.into());
+    }
+    let name = path
+        .file_name()
+        .ok_or_else(|| Error::from(ErrorKind::InvalidInput))?;
+    let directory = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let mut scratch_name = std::ffi::OsString::from(".");
+    scratch_name.push(name);
+    scratch_name.push(format!(".{}.partial", Uuid::new_v4().simple()));
+    let scratch = directory.join(scratch_name);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&scratch)?;
+    let published = file
+        .write_all(contents)
         .and_then(|()| file.sync_all())
-        .map_err(|_| local("could not write the recovery key file"))
+        .and_then(|()| before_publish(&scratch))
+        .and_then(|()| std::fs::hard_link(&scratch, path));
+    drop(file);
+    let removed = std::fs::remove_file(&scratch);
+    published?;
+    // Nothing is registered yet, so a failure from here withdraws the file.
+    let durable = removed.and_then(|()| sync_directory(directory));
+    if durable.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    durable
+}
+
+fn sync_directory(directory: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    std::fs::File::open(directory)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = directory;
+    Ok(())
 }
 
 fn read_key_file(path: &Path) -> Result<SigningKey, Failure> {
@@ -288,6 +341,58 @@ mod tests {
         let before = std::fs::read(&path).unwrap();
         assert!(write_key_file(&path, &generate().unwrap(), Uuid::from_u128(9)).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        // A symlink at the final path is never followed or replaced.
+        #[cfg(unix)]
+        {
+            let target = directory.path().join("target.txt");
+            let link = directory.path().join("link.txt");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert!(write_key_file(&link, &key, Uuid::from_u128(9)).is_err());
+            assert!(!target.exists());
+            assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+        }
+        assert_eq!(entries(directory.path()).len(), 1 + usize::from(cfg!(unix)));
+    }
+
+    fn entries(directory: &Path) -> Vec<std::ffi::OsString> {
+        let mut names: Vec<_> = std::fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn an_interrupted_write_leaves_no_key_file_and_a_retry_succeeds() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("recovery.txt");
+
+        // Interrupted after the contents are written but before publishing.
+        let mut scratch = None;
+        let interrupted = publish_new_file(&path, b"partial", |file| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(file).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o600, "the scratch file must start user-only");
+            }
+            scratch = Some(file.to_owned());
+            Err(std::io::ErrorKind::Interrupted.into())
+        });
+        assert!(interrupted.is_err());
+        let scratch = scratch.unwrap();
+        assert_eq!(scratch.parent(), Some(directory.path()));
+        assert!(!path.exists() && !scratch.exists());
+
+        // A crash would leave the scratch file behind: it blocks nothing.
+        std::fs::write(&scratch, b"stale").unwrap();
+        let key = generate().unwrap();
+        write_key_file(&path, &key, Uuid::from_u128(9)).unwrap();
+        assert_eq!(read_key_file(&path).unwrap().to_bytes(), key.to_bytes());
+        assert_eq!(std::fs::read(&scratch).unwrap(), b"stale");
+        assert_eq!(entries(directory.path()).len(), 2);
     }
 }
 

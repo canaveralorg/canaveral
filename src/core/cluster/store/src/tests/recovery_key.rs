@@ -203,6 +203,11 @@ async fn recovery_key_registers_once_and_rotates_only_with_a_fresh_signed_nonce(
         (recovery_key_fingerprint(&second_public).as_str(), 2)
     );
 
+    // Spent nonces are durable: reopen the store before replaying one.
+    store.shutdown().await.unwrap();
+    let store = open(&path).await;
+    assert_eq!(mirrored(&store).await, Some((second_public, 2)));
+
     // A replay under a new operation ID names a spent nonce, even when the
     // current key signs it.
     let mut replay = rotation;
