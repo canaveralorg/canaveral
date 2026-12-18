@@ -560,7 +560,7 @@ async fn refresh_attestations(
     }
 }
 
-async fn promise_exchange(
+pub(in crate::node_enrolment) async fn promise_exchange(
     state: &MemberState,
     key: &KeyPair,
     endpoint: SocketAddr,
@@ -574,7 +574,7 @@ async fn promise_exchange(
         let mut stream = connect(&[endpoint], &state.authorities, Some((key, certificate)))
             .await
             .ok()?;
-        let server = placement_server(
+        let server = pinned_voter(
             &stream,
             state.installation_id,
             &state.authorities,

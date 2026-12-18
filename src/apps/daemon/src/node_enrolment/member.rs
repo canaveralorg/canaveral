@@ -1519,6 +1519,18 @@ fn placement_voter(
     authorities: &[PublicControlCa],
     checkpoint: Option<&Checkpoint>,
 ) -> Result<NodeActor, Failure> {
+    if checkpoint.is_some_and(|checkpoint| checkpoint.voter_sets.len() != 1) {
+        return Err(Failure::Api(ErrorCode::Unavailable));
+    }
+    pinned_voter(stream, installation, authorities, checkpoint)
+}
+
+fn pinned_voter(
+    stream: &Connection,
+    installation: Uuid,
+    authorities: &[PublicControlCa],
+    checkpoint: Option<&Checkpoint>,
+) -> Result<NodeActor, Failure> {
     use rustls::client::{danger::ServerCertVerifier, WebPkiServerVerifier};
     use x509_parser::{extensions::GeneralName, parse_x509_certificate};
 
@@ -1542,7 +1554,10 @@ fn placement_voter(
         return Err(crypto_error());
     }
     let authority = if let Some(checkpoint) = checkpoint {
-        if !matches!(checkpoint.voter_sets.as_slice(), [voters] if voters.contains(&subject.node_id))
+        if !checkpoint
+            .voter_sets
+            .iter()
+            .any(|voters| voters.contains(&subject.node_id))
         {
             return Err(Failure::Api(ErrorCode::Unavailable));
         }
