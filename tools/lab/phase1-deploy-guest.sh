@@ -93,9 +93,15 @@ fi
 jq_object() { jq -cn "$@"; }
 exists() { [[ -e $1 || -L $1 ]]; }
 
+read_management_address() {
+  address=$(ip -j -4 addr show scope global | jq -er '
+    [.[].addr_info[].local | select(startswith("192.168.104."))]
+    | select(length == 1) | .[0]') || die 'expected one management address on the pinned Lima network'
+}
+
 reset_deployment() (
   local unit_path="/etc/systemd/system/$worker" enabled_path="/etc/systemd/system/$unit.wants/$worker"
-  local build reset_manifest expected temp path
+  local build reset_manifest size expected path address
   local removed=()
   [[ $# == 0 ]] || die 'reset takes no guest arguments'
   if ! exists "$base"; then
@@ -107,7 +113,10 @@ reset_deployment() (
   fi
   [[ ! -L $base && $(stat -c '%u:%a' "$base") == 0:755 && -f $base/owner && ! -L $base/owner ]] ||
     die 'reset requires a managed deployment owner'
-  build=$(jq -er --arg name "$name" 'select(.guest == $name) | .build_sha256' "$base/owner")
+  read_management_address
+  build=$(jq -er --arg name "$name" --arg address "$address" \
+    'select(.guest == $name and .address == $address) | .build_sha256' "$base/owner") ||
+    die 'deployment owner or address differs'
   [[ $build =~ ^[0-9a-f]{64}$ ]] || die 'invalid reset build pin'
   for path in "$base"/* "$base"/.[!.]* "$base"/..?*; do
     exists "$path" || continue
@@ -136,7 +145,9 @@ reset_deployment() (
   reset_manifest="$PWD/runtimes/$build/phase1.json"
   temp=$(mktemp -d)
   trap 'rm -rf -- "${temp:?}"' EXIT
-  [[ -f $manifest && $(stat -c %s -- "$reset_manifest") -le 65536 ]] || die 'missing staged reset manifest'
+  [[ -f $reset_manifest && ! -L $reset_manifest ]] || die 'missing staged reset manifest'
+  size=$(stat -c %s -- "$reset_manifest") || die 'could not stat staged reset manifest'
+  [[ $size =~ ^[0-9]+$ && $size -le 65536 ]] || die 'invalid staged reset manifest size'
   cp -- "$reset_manifest" "$temp/phase1.json"
   [[ $(sha256sum -- "$temp/phase1.json") == "$build "* ]] || die 'staged reset manifest digest differs'
   expected=$(jq -er '.binaries[] | select(.name == "canaverald").sha256' "$temp/phase1.json")
@@ -156,9 +167,7 @@ if [[ $operation == reset ]]; then
   reset_deployment "$@"
   exit
 fi
-address=$(ip -j -4 addr show scope global | jq -er '
-  [.[].addr_info[].local | select(startswith("192.168.104."))]
-  | select(length == 1) | .[0]') || die 'expected one management address on the pinned Lima network'
+read_management_address
 api="127.0.0.1:740${endpoint##*.}"
 raft="$address:7101"
 enrolment="$address:7444"

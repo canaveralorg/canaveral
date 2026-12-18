@@ -169,18 +169,6 @@ installation, unavailable quorum, or incomplete mesh prevents a
 successful receipt. Invalid arguments exit with status 2. A failed
 deployment or verification exits with status 1.
 
-### Reset the managed deployment
-
-Run `tools/lab/lab reset --confirm > reset.json` with the phase1 profile
-and its dedicated Lima home. All six owned slots must be running. Reset
-takes the lifecycle lock, runs the installer purge for each managed
-installation, removes the lab-owned deployment directory and mesh unit
-(including its enablement link), then reloads systemd. The staged build,
-guests and their OS disks stay in place. The receipt lists the purge
-result and removed lab paths per guest. A guest failure yields
-`reset_failed` and a nonzero exit status.
-
-
 An interrupted join with pending local enrolment needs its original
 offer. Preserve the staged guest state and inspect the refusal before
 retrying. A prepared membership change for the same deployment resumes
@@ -197,6 +185,17 @@ is enabled. Deploy leaves ordinary renewal disabled during formation.
 Ephemeral admission still has a separate [single-voter guard](../../src/apps/daemon/src/control_features.rs).
 Use the workload and fault recipes below for live protected-execution
 evidence.
+
+### Reset the managed deployment
+
+Run `tools/lab/lab reset --confirm > reset.json` with the phase1 profile
+and its dedicated Lima home. All six owned slots must be running. Reset
+takes the lifecycle lock, runs the installer purge for each managed
+installation, removes the lab-owned deployment directory and mesh unit
+(including its enablement link), then reloads systemd. The staged build,
+guests and their OS disks stay in place. The receipt lists the purge
+result and removed lab paths per guest. A guest failure yields
+`reset_failed` and a nonzero exit status.
 
 ## Record the fault topology
 
