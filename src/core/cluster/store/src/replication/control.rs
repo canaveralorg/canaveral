@@ -359,6 +359,8 @@ pub(crate) struct ControlState {
     pub(super) seal_required: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) vm_dispatch: Option<super::vm_dispatch::Supported>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) maintenance_offer: Option<super::CommittedMaintenanceOffer>,
 }
 
 impl ControlState {
@@ -374,6 +376,10 @@ impl ControlState {
                 .vm_dispatch
                 .as_ref()
                 .is_some_and(|gate| !gate.valid_snapshot(identity, applied))
+            || self.maintenance_offer.as_ref().is_some_and(|offer| {
+                self.vm_dispatch.is_none()
+                    || !offer.valid_snapshot(identity, LogPosition::from_log_id(&applied))
+            })
         {
             return false;
         }

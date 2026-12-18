@@ -4000,6 +4000,15 @@ coverage:
         tests:
           - lease-model::proofs/OrdinaryRenewal/none/pass
   - capabilities:
+      - feature:lease-maintenance-inert-committed-offer
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::replication::tests::maintenance::legacy_voter_blocks_offer_submission_before_append
+          - canaveral_store::replication::tests::maintenance::offer_apply_rejects_stale_membership_and_ineligible_hosts
+          - canaveral_store::replication::tests::maintenance::uncommitted_offer_disappears_on_leader_stop_without_changing_grants
+          - canaveral_store::replication::tests::maintenance::committed_offer_survives_restart_and_snapshot_without_changing_grants
+  - capabilities:
       - feature:lease-model-mutation-ordinary-renewal-deadline
     checks:
       - job: core/lease-mutations
@@ -13530,7 +13539,7 @@ uncovered:
   - capability: feature:lease-promises
     reason: Fixed two-voter mixed safety at fixed rate extremes and probe/retry progress from stabilization pass in the models. The authenticated follower-solicited proof, durable retry interface and three-voter and joint composition still need actual transport integration.
   - capability: feature:lease-maintenance-authority
-    reason: Mixed authority and inherited activation pass with commit and apply as atomic inputs for a fixed roster. The all-host preparation boundary follows D118. Acknowledgement transport, repeated activation across actual Raft terms and native installation still need integration.
+    reason: D118 requires every named host to prepare and acknowledge before activation. Fixed-roster models cover mixed authority and inherited activation. The store commits inert offers. Acknowledgement transport, repeated activation across actual Raft terms, the shutdown gate and native installation still need integration.
   - capability: feature:lease-control-membership
     reason: JointLease and in-memory Raft tests cover joint renewal and loss, seal resumption, and a recreated voter list. Native enforcement through the isolated VM service and the phase 1 stateless VM trial remain open.
   - capability: feature:lease-failover-execution
