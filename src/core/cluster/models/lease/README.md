@@ -478,6 +478,12 @@ illustrative budgets; native trials must measure both.
 
 ## Recovery and return
 
+D120 adopts the checked conversion rule. A bare self-pledge does not count
+as taking part. A survivor can persist one conversion to a lower-ID
+candidate’s authenticated durable self-pledge for the same manifest,
+before recording a peer receipt or seeding. It replies after persisting
+the conversion and cannot pledge to itself again.
+
 Phase 1 enables only recovery with one survivor of a stable pair or two
 survivors of a stable four-voter group. With three survivors, 1 and 2 can
 self-pledge while 3 pledges to 2. Once 2 records 3's receipt it cannot

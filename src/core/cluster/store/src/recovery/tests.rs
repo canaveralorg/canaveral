@@ -77,6 +77,10 @@ impl Fixture {
         surrender(&self.path, self.local, intent).await
     }
 
+    async fn acknowledge(&self, proof: Receipt) -> Result<Receipt, SurrenderError> {
+        acknowledge(&self.path, self.local, proof.local, proof).await
+    }
+
     fn append(&self, entry: &Entry) {
         self.db()
             .execute(
@@ -118,11 +122,28 @@ async fn local_pledge_refuses_the_other_candidate_in_both_orders() {
         peer.approval_id = Uuid::from_u128(43);
         let own = fixture.intent.clone();
         let (first, second) = if peer_first { (peer, own) } else { (own, peer) };
-        let receipt = fixture.pledge(first.clone()).await.unwrap();
+        let candidate = Fixture::new(2, 4).await;
+        let proof = candidate
+            .pledge(if peer_first {
+                first.clone()
+            } else {
+                second.clone()
+            })
+            .await
+            .unwrap();
+        let receipt = if peer_first {
+            fixture.acknowledge(proof.clone()).await.unwrap()
+        } else {
+            fixture.pledge(first.clone()).await.unwrap()
+        };
         assert_eq!(receipt.local, fixture.local);
         assert_eq!(receipt.intent, first);
         assert_eq!(
-            fixture.pledge(second).await,
+            if peer_first {
+                fixture.pledge(second).await
+            } else {
+                fixture.acknowledge(proof).await
+            },
             Err(SurrenderError::AlreadySurrendered)
         );
     }
@@ -284,9 +305,10 @@ async fn surrender_crash_child() {
     let Some(path) = std::env::var_os(CRASH_FIXTURE_PATH) else {
         return;
     };
+    let conversion = std::env::var("CANAVERAL_TEST_CONVERT_INTENT").ok();
     let local = StoreMarker {
         installation_id: Uuid::from_u128(10),
-        node_id: Uuid::from_u128(1),
+        node_id: Uuid::from_u128(if conversion.is_some() { 2 } else { 1 }),
         epoch: canaveral_domain::INITIAL_EPOCH,
     };
     let intent = Intent {
@@ -298,9 +320,12 @@ async fn surrender_crash_child() {
         voters: [1, 2].map(Uuid::from_u128).into(),
         fenced: [Uuid::from_u128(2)].into(),
     };
+    let intent = conversion
+        .as_ref()
+        .map_or(intent, |json| serde_json::from_str(json).unwrap());
     let db = Database::open(path.into(), OpenMode::Recovery(local), true).unwrap();
     db.run(move |handle| -> StorageResult<()> {
-        let receipt = persist(&mut handle.connection, local, intent)
+        let receipt = persist(&mut handle.connection, local, intent, conversion.is_some())
             .unwrap()
             .unwrap();
         assert_eq!(receipt.local, local);
@@ -410,7 +435,7 @@ async fn schema_upgrade_preserves_existing_raft_state() {
     assert_eq!(
         crate::database::require_supported_schema(version, 50),
         Err(OpenError::NewerSchema {
-            found: 51,
+            found: 52,
             supported: 50
         }),
     );
@@ -441,10 +466,9 @@ async fn recovery_selects_the_complete_frozen_source_by_full_log_id() {
             last_membership: stored_membership(second.applied, vec![intent.voters.clone()]),
         };
         save_raft_state(&second.db(), snapshot::SNAPSHOT_META, &base).unwrap();
-        let mut receipts = [
-            first.pledge(intent.clone()).await.unwrap(),
-            second.pledge(intent.clone()).await.unwrap(),
-        ];
+        let own = first.pledge(intent.clone()).await.unwrap();
+        let peer = second.acknowledge(own.clone()).await.unwrap();
+        let mut receipts = [own, peer];
         let expected = receipts[winner].clone();
         assert_eq!(
             expected.snapshot_base,
@@ -477,13 +501,13 @@ async fn recovery_refuses_mismatched_or_incomplete_surrenders() {
     let peer = Fixture::new(2, 4).await;
     let intent = &candidate.intent;
     let first = candidate.pledge(intent.clone()).await.unwrap();
-    let second = peer.pledge(intent.clone()).await.unwrap();
+    let second = peer.acknowledge(first.clone()).await.unwrap();
     assert_eq!(
         select_frozen_log(intent, std::slice::from_ref(&first)),
         Err(SurrenderError::IncompleteSurrenders)
     );
     type Change = fn(&mut Receipt);
-    let cases: [(&str, Change); 6] = [
+    let cases: [(&str, Change); 7] = [
         ("intent", |r| r.intent.approval_id = Uuid::from_u128(99)),
         ("epoch", |r| r.local.epoch += 1),
         ("installation", |r| {
@@ -492,6 +516,13 @@ async fn recovery_refuses_mismatched_or_incomplete_surrenders() {
         ("duplicate", |r| r.local.node_id = Uuid::from_u128(1)),
         ("fenced", |r| r.local.node_id = Uuid::from_u128(3)),
         ("outsider", |r| r.local.node_id = Uuid::from_u128(99)),
+        ("snapshot ahead by leader ID", |r| {
+            r.snapshot_base = Some(LogPosition {
+                leader: Uuid::from_u128(2),
+                index: 1,
+                ..r.last_log
+            });
+        }),
     ];
     for (name, change) in cases {
         let mut mismatched = second.clone();
@@ -503,9 +534,207 @@ async fn recovery_refuses_mismatched_or_incomplete_surrenders() {
         );
     }
 
+    let mut invalid = intent.clone();
+    invalid.fenced.clear();
+    assert_eq!(
+        select_frozen_log(&invalid, &[]),
+        Err(SurrenderError::InvalidCut)
+    );
+
     let three = Fixture::new(1, 3).await;
     assert_eq!(
         select_frozen_log(&three.intent, &[]),
         Err(SurrenderError::TwoOfThreeRefused)
+    );
+}
+
+#[tokio::test]
+async fn recovery_conversion_guards() {
+    for case in [
+        "allowed",
+        "peer recorded",
+        "seeded",
+        "higher",
+        "different manifest",
+        "missing proof",
+        "wrong sender",
+    ] {
+        let (local_id, candidate_id) = if case == "higher" { (1, 2) } else { (2, 1) };
+        let local = Fixture::new(local_id, 4).await;
+        let candidate = Fixture::new(candidate_id, 4).await;
+        let own = local.pledge(local.intent.clone()).await.unwrap();
+        if case == "allowed" {
+            // A schema 51 self-pledge remains convertible after migration.
+            let db = local.db();
+            db.execute_batch(
+                "ALTER TABLE recovery_surrender DROP COLUMN peer_receipt;
+                              ALTER TABLE recovery_surrender DROP COLUMN seeded;
+                              PRAGMA user_version = 51;",
+            )
+            .unwrap();
+        }
+        if case == "peer recorded" {
+            let receipt = candidate.acknowledge(own.clone()).await.unwrap();
+            record_receipt(&local.path, local.local, candidate.local, receipt)
+                .await
+                .unwrap();
+        }
+        if case == "seeded" {
+            local
+                .db()
+                .execute("UPDATE recovery_surrender SET seeded = 1", [])
+                .unwrap();
+        }
+        let mut intent = candidate.intent.clone();
+        intent.approval_id = Uuid::from_u128(44);
+        let mut proof = if case == "peer recorded" {
+            // An authenticated but conflicting self-pledge must not unlock an
+            // already collected receipt. The peer cannot emit this in the model.
+            Receipt {
+                local: candidate.local,
+                intent,
+                ..own.clone()
+            }
+        } else {
+            candidate.pledge(intent).await.unwrap()
+        };
+        if case == "different manifest" {
+            proof.intent.fenced = [2, 4].map(Uuid::from_u128).into();
+        }
+        let result = match case {
+            "missing proof" => local.pledge(proof.intent.clone()).await,
+            "wrong sender" => {
+                acknowledge(&local.path, local.local, local.local, proof.clone()).await
+            }
+            _ => local.acknowledge(proof.clone()).await,
+        };
+        if case == "allowed" {
+            let converted = result.unwrap();
+            assert_eq!(
+                converted,
+                Receipt {
+                    intent: proof.intent.clone(),
+                    ..own
+                }
+            );
+            assert_eq!(local.acknowledge(proof.clone()).await.unwrap(), converted);
+            proof.intent.approval_id = Uuid::from_u128(45);
+            assert_eq!(
+                local.acknowledge(proof).await,
+                Err(SurrenderError::AlreadySurrendered)
+            );
+            assert_eq!(
+                local.pledge(local.intent.clone()).await,
+                Err(SurrenderError::AlreadySurrendered)
+            );
+        } else {
+            let error = if case == "wrong sender" {
+                SurrenderError::ReceiptMismatch
+            } else {
+                SurrenderError::AlreadySurrendered
+            };
+            assert_eq!(result, Err(error), "{case}");
+            assert_eq!(local.pledge(local.intent.clone()).await.unwrap(), own);
+        }
+    }
+}
+
+#[tokio::test]
+async fn recovery_records_authenticated_receipts_idempotently() {
+    let candidate = Fixture::new(1, 4).await;
+    let peer = Fixture::new(2, 4).await;
+    let own = candidate.pledge(candidate.intent.clone()).await.unwrap();
+    let receipt = peer.acknowledge(own.clone()).await.unwrap();
+    for (sender, received) in [
+        (candidate.local, receipt.clone()),
+        (
+            peer.local,
+            Receipt {
+                intent: peer.intent.clone(),
+                ..receipt.clone()
+            },
+        ),
+    ] {
+        assert_eq!(
+            record_receipt(&candidate.path, candidate.local, sender, received).await,
+            Err(SurrenderError::ReceiptMismatch)
+        );
+    }
+    assert_eq!(
+        collected_receipts(&candidate.path, candidate.local).await,
+        Err(SurrenderError::IncompleteSurrenders)
+    );
+    let expected = [own, receipt.clone()];
+    for _ in 0..2 {
+        assert_eq!(
+            record_receipt(
+                &candidate.path,
+                candidate.local,
+                peer.local,
+                receipt.clone()
+            )
+            .await
+            .unwrap(),
+            expected
+        );
+    }
+    assert_eq!(
+        collected_receipts(&candidate.path, candidate.local)
+            .await
+            .unwrap(),
+        expected
+    );
+    let mut conflicting = receipt;
+    conflicting.last_log.index += 1;
+    assert_eq!(
+        record_receipt(&candidate.path, candidate.local, peer.local, conflicting).await,
+        Err(SurrenderError::ConflictingReceipt)
+    );
+}
+
+#[tokio::test]
+async fn recovery_replays_conversion_after_crash_before_reply() {
+    let candidate = Fixture::new(1, 4).await;
+    let survivor = Fixture::new(2, 4).await;
+    let proof = candidate.pledge(candidate.intent.clone()).await.unwrap();
+    let original = survivor.pledge(survivor.intent.clone()).await.unwrap();
+    let status = tokio::time::timeout(
+        crate::STARTUP_TIMEOUT,
+        tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "recovery::tests::surrender_crash_child"])
+            .env(CRASH_FIXTURE_PATH, &survivor.path)
+            .env(
+                "CANAVERAL_TEST_CONVERT_INTENT",
+                serde_json::to_string(&proof.intent).unwrap(),
+            )
+            .kill_on_drop(true)
+            .status(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(status.code(), Some(CRASH_EXIT));
+    assert_eq!(
+        survivor.pledge(survivor.intent.clone()).await,
+        Err(SurrenderError::AlreadySurrendered)
+    );
+    let converted = survivor.acknowledge(proof.clone()).await.unwrap();
+    assert_eq!(
+        converted,
+        Receipt {
+            intent: proof.intent.clone(),
+            ..original
+        }
+    );
+    assert_eq!(
+        record_receipt(
+            &candidate.path,
+            candidate.local,
+            survivor.local,
+            converted.clone()
+        )
+        .await
+        .unwrap(),
+        [proof, converted]
     );
 }

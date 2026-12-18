@@ -1238,6 +1238,14 @@ fn migrate(
                 )
                 .map_err(open_sql)?;
             }
+            52 => {
+                tx.execute_batch(
+                    "ALTER TABLE recovery_surrender ADD COLUMN peer_receipt BLOB;
+                     ALTER TABLE recovery_surrender ADD COLUMN seeded INTEGER NOT NULL
+                         DEFAULT 0 CHECK (seeded IN (0, 1));",
+                )
+                .map_err(open_sql)?;
+            }
             3 => {
                 tx.execute_batch(include_str!("schema_v3.sql"))
                     .map_err(open_sql)?;

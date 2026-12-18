@@ -1,6 +1,6 @@
 //! Offline persistence for forced recovery. The daemon exposes no entry point.
 //!
-//! Schema 51 has a singleton pledge journal without an epoch key. Before a
+//! The singleton pledge journal has no epoch key. Before a
 //! later epoch can surrender, conversion must replace the database or the
 //! journal must be keyed by epoch.
 
@@ -50,6 +50,7 @@ pub enum SurrenderError {
     TwoOfThreeRefused,
     AlreadySurrendered,
     ReceiptMismatch,
+    ConflictingReceipt,
     IncompleteSurrenders,
 }
 
@@ -63,6 +64,7 @@ impl fmt::Display for SurrenderError {
                 "recovery after losing two of three voters is refused: the survivor does not intersect every write majority",
             ),
             Self::ReceiptMismatch => out.write_str("surrender receipt does not match the recovery intent or survivor set"),
+            Self::ConflictingReceipt => out.write_str("survivor already supplied a different surrender receipt"),
             Self::IncompleteSurrenders => out.write_str("surrender receipts are missing for one or more survivors"),
             Self::AlreadySurrendered => out.write_str("store has surrendered to another approval"),
         }
@@ -84,6 +86,7 @@ pub fn select_frozen_log<'a>(
         if receipt.intent != *intent
             || receipt.local.installation_id != intent.installation_id
             || receipt.local.epoch != intent.epoch
+            || !valid_frontier(receipt)
             || !missing.remove(&receipt.local.node_id)
         {
             return Err(SurrenderError::ReceiptMismatch);
@@ -95,22 +98,25 @@ pub fn select_frozen_log<'a>(
     receipts
         .iter()
         .max_by_key(|receipt| {
-            let LogPosition {
-                term,
-                leader,
-                index,
-            } = receipt.last_log;
             (
-                term,
-                leader,
-                index,
+                log_key(receipt.last_log),
                 std::cmp::Reverse(receipt.local.node_id),
             )
         })
         .ok_or(SurrenderError::IncompleteSurrenders)
 }
 
-/// Give up the local old-epoch authority under the store ownership lock.
+fn log_key(position: LogPosition) -> (u64, Uuid, u64) {
+    (position.term, position.leader, position.index)
+}
+
+fn valid_frontier(receipt: &Receipt) -> bool {
+    receipt
+        .snapshot_base
+        .is_none_or(|base| log_key(base) <= log_key(receipt.last_log))
+}
+
+/// Persist the locally authenticated operator approval and give up old-epoch authority.
 /// The caller must have stopped its Raft store and verified the operator
 /// approval before calling. The receipt is returned after a FULL commit.
 pub async fn surrender(
@@ -118,6 +124,109 @@ pub async fn surrender(
     local: StoreMarker,
     intent: Intent,
 ) -> Result<Receipt, SurrenderError> {
+    with_journal(path, local, move |db| persist(db, local, intent, false)).await
+}
+
+/// Acknowledge the candidate's authenticated durable self-pledge. The caller
+/// must authenticate the candidate's identity and obtain the receipt from its
+/// durable journal. The old Raft store must already be stopped.
+pub async fn acknowledge(
+    path: impl AsRef<Path>,
+    local: StoreMarker,
+    authenticated_candidate: StoreMarker,
+    proof: Receipt,
+) -> Result<Receipt, SurrenderError> {
+    if proof.local != authenticated_candidate
+        || proof.local.node_id != proof.intent.candidate
+        || proof.local.installation_id != proof.intent.installation_id
+        || proof.local.epoch != proof.intent.epoch
+        || proof.local.node_id == local.node_id
+        || !valid_frontier(&proof)
+    {
+        return Err(SurrenderError::ReceiptMismatch);
+    }
+    with_journal(path, local, move |db| {
+        persist(db, local, proof.intent, true)
+    })
+    .await
+}
+
+/// Validate and durably retain the other survivor's authenticated receipt.
+/// Returns all recorded receipts, including the candidate's self-pledge.
+/// Replaying the same receipt returns the same set after restart.
+pub async fn record_receipt(
+    path: impl AsRef<Path>,
+    local: StoreMarker,
+    authenticated_survivor: StoreMarker,
+    receipt: Receipt,
+) -> Result<[Receipt; 2], SurrenderError> {
+    if authenticated_survivor != receipt.local || local.node_id == receipt.local.node_id {
+        return Err(SurrenderError::ReceiptMismatch);
+    }
+    with_journal(path, local, move |db| {
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql_error)?;
+        let Some(Journal {
+            receipt: own,
+            peer: previous,
+            ..
+        }) = read_journal(&tx, local)?
+        else {
+            return Ok(Err(SurrenderError::ReceiptMismatch));
+        };
+        if own.intent.candidate != local.node_id {
+            return Ok(Err(SurrenderError::ReceiptMismatch));
+        }
+        let receipts = [own, receipt];
+        if let Err(error) = select_frozen_log(&receipts[0].intent, &receipts) {
+            return Ok(Err(error));
+        }
+        match previous {
+            Some(previous) if previous != receipts[1] => {
+                return Ok(Err(SurrenderError::ConflictingReceipt));
+            }
+            Some(_) => {}
+            None => {
+                tx.execute(
+                    "UPDATE recovery_surrender SET peer_receipt = ?1 WHERE singleton = 1",
+                    [encode(&receipts[1])?],
+                )
+                .map_err(sql_error)?;
+            }
+        }
+        tx.commit().map_err(sql_error)?;
+        Ok(Ok(receipts))
+    })
+    .await
+}
+
+/// Load a candidate's complete durable receipt set after restart.
+pub async fn collected_receipts(
+    path: impl AsRef<Path>,
+    local: StoreMarker,
+) -> Result<Vec<Receipt>, SurrenderError> {
+    with_journal(path, local, move |db| {
+        let Some(Journal { receipt, peer, .. }) = read_journal(db, local)? else {
+            return Ok(Err(SurrenderError::IncompleteSurrenders));
+        };
+        if receipt.intent.candidate != local.node_id {
+            return Ok(Err(SurrenderError::ReceiptMismatch));
+        }
+        let mut receipts = vec![receipt];
+        receipts.extend(peer);
+        Ok(select_frozen_log(&receipts[0].intent, &receipts)
+            .map(|_| ())
+            .map(|()| receipts))
+    })
+    .await
+}
+
+async fn with_journal<T: Send + 'static>(
+    path: impl AsRef<Path>,
+    local: StoreMarker,
+    operation: impl FnOnce(&mut Connection) -> StorageResult<Result<T, SurrenderError>> + Send + 'static,
+) -> Result<T, SurrenderError> {
     let path = path.as_ref().to_owned();
     let db =
         tokio::task::spawn_blocking(move || Database::open(path, OpenMode::Recovery(local), true))
@@ -125,7 +234,7 @@ pub async fn surrender(
             .map_err(|_| SurrenderError::Storage(StoreError::Unavailable))?
             .map_err(SurrenderError::Open)?;
     let result = db
-        .run(move |handle| persist(&mut handle.connection, local, intent))
+        .run(move |handle| operation(&mut handle.connection))
         .await;
     db.close().await.map_err(SurrenderError::Storage)?;
     result.map_err(SurrenderError::Storage)?
@@ -140,37 +249,93 @@ pub(crate) fn has_surrendered(db: &Connection) -> StorageResult<bool> {
     .map_err(sql_error)
 }
 
-fn persist(
-    db: &mut Connection,
-    local: StoreMarker,
-    intent: Intent,
-) -> StorageResult<Result<Receipt, SurrenderError>> {
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(sql_error)?;
-    let existing: Option<Vec<u8>> = tx
+struct Journal {
+    receipt: Receipt,
+    peer: Option<Receipt>,
+    // The future seed transaction must set this together with its durable seed.
+    seeded: bool,
+}
+
+fn read_journal(db: &Connection, local: StoreMarker) -> StorageResult<Option<Journal>> {
+    let row = db
         .query_row(
-            "SELECT receipt FROM recovery_surrender WHERE singleton = 1",
+            "SELECT receipt, peer_receipt, seeded FROM recovery_surrender WHERE singleton = 1",
             [],
-            |row| row.get(0),
+            |row| {
+                Ok((
+                    row.get::<_, Vec<u8>>(0)?,
+                    row.get::<_, Option<Vec<u8>>>(1)?,
+                    row.get(2)?,
+                ))
+            },
         )
         .optional()
         .map_err(sql_error)?;
-    if let Some(bytes) = existing {
+    row.map(|(bytes, peer, seeded)| {
         let receipt: Receipt = decode(&bytes)?;
         if receipt.local != local {
             return Err(StoreError::Corrupt);
         }
-        return Ok(if receipt.intent == intent {
-            Ok(receipt)
-        } else {
-            Err(SurrenderError::AlreadySurrendered)
-        });
+        Ok(Journal {
+            receipt,
+            peer: peer.as_deref().map(decode).transpose()?,
+            seeded,
+        })
+    })
+    .transpose()
+}
+
+fn persist(
+    db: &mut Connection,
+    local: StoreMarker,
+    intent: Intent,
+    has_candidate_proof: bool,
+) -> StorageResult<Result<Receipt, SurrenderError>> {
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(sql_error)?;
+    if let Some(Journal {
+        mut receipt,
+        peer,
+        seeded,
+    }) = read_journal(&tx, local)?
+    {
+        if receipt.intent == intent {
+            return Ok(Ok(receipt));
+        }
+        // D120: compare the manifest with only the candidate and approval
+        // identity replaced. Keeping the same frozen frontier is mandatory.
+        let mut target = receipt.intent.clone();
+        target.candidate = intent.candidate;
+        target.approval_id = intent.approval_id;
+        if !has_candidate_proof
+            || receipt.intent.candidate != local.node_id
+            || intent.candidate >= local.node_id
+            || target != intent
+            || peer.is_some()
+            || seeded
+        {
+            return Ok(Err(SurrenderError::AlreadySurrendered));
+        }
+        if let Err(error) = validate_cut(&intent) {
+            return Ok(Err(error));
+        }
+        receipt.intent = intent;
+        tx.execute(
+            "UPDATE recovery_surrender SET receipt = ?1 WHERE singleton = 1",
+            [encode(&receipt)?],
+        )
+        .map_err(sql_error)?;
+        tx.commit().map_err(sql_error)?;
+        return Ok(Ok(receipt));
     }
     let last = match eligible_frontier(&tx, local, &intent)? {
         Ok(last) => last,
         Err(error) => return Ok(Err(error)),
     };
+    if intent.candidate != local.node_id && !has_candidate_proof {
+        return Ok(Err(SurrenderError::ReceiptMismatch));
+    }
     let snapshot_base = raft_state::<snapshot::Meta>(&tx, snapshot::SNAPSHOT_META)?
         .map(|meta| meta.last_log_id.ok_or(StoreError::Corrupt))
         .transpose()?;
@@ -180,6 +345,9 @@ fn persist(
         last_log: LogPosition::from_log_id(&last),
         snapshot_base: snapshot_base.as_ref().map(LogPosition::from_log_id),
     };
+    if !valid_frontier(&receipt) {
+        return Err(StoreError::Corrupt);
+    }
     tx.execute(
         "INSERT INTO recovery_surrender (singleton, receipt) VALUES (1, ?1)",
         [encode(&receipt)?],

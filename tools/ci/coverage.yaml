@@ -1351,6 +1351,14 @@ coverage:
           - canaveral_store::recovery::tests::recovery_selects_the_complete_frozen_source_by_full_log_id
           - canaveral_store::recovery::tests::recovery_refuses_mismatched_or_incomplete_surrenders
   - capabilities:
+      - feature:lease-recovery-approval-and-receipts
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::recovery::tests::recovery_conversion_guards
+          - canaveral_store::recovery::tests::recovery_replays_conversion_after_crash_before_reply
+          - canaveral_store::recovery::tests::recovery_records_authenticated_receipts_idempotently
+  - capabilities:
       - feature:snapshot-build-backoff
     checks:
       - job: core/foundation-store

@@ -350,8 +350,15 @@ The [offline recovery tests](../src/core/cluster/store/src/recovery/tests.rs)
 map competing approvals to `SingleRecovery`, an abrupt exit after the
 SQLite commit to `SurrenderFences`, and preservation of an unapplied
 command and refusal of a moved roster to the local input of
-`AcknowledgedWriteSurvives`. The selection, replay and re-enrolment tests
-will exercise those boundaries across multiple control nodes.
+`AcknowledgedWriteSurvives`. The selector tests
+`recovery_selects_the_complete_frozen_source_by_full_log_id` and
+`recovery_refuses_mismatched_or_incomplete_surrenders` cover complete-log
+selection and require the exact valid survivor set.
+`recovery_conversion_guards` and
+`recovery_replays_conversion_after_crash_before_reply` exercise D120.
+`recovery_records_authenticated_receipts_idempotently` verifies that the
+candidate retains one immutable receipt per peer. Replay and re-enrolment
+remain to be tested across control nodes.
 
 Use logical or injected clocks for expiry, backoff and retries. For
 multi-process tests, wait for a readiness line, acknowledgement, socket
