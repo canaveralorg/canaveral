@@ -1088,7 +1088,7 @@ both hosts' stale preparations present and both hosts armed;
 `NoInheritedActivation` reaches an inherited activation, both hosts
 armed and a stop tail after turnover.
 
-### Maintenance acknowledgement: the model's reading of item 10
+### Maintenance acknowledgement: item 10's boundary
 
 Phase 1 item 10 requires that "a crash before the maintenance lease is
 committed, or before a host has acknowledged it, leaves every lease as
@@ -1096,11 +1096,10 @@ it was". The architecture does not say which acknowledgement is the
 boundary when one offer covers several hosts. Both maintenance models
 assume that every named host durably prepares the prospective deadline
 and acknowledges the offer before activation, so activation follows
-the last preparation acknowledgement. This is an interpretation
-awaiting the owner's confirmation, not an architecture decision. If
-the owner chooses another boundary, the models and the
-[maintenance contract](refinement.md#maintenance-installation) change
-with it.
+the last preparation acknowledgement. The owner confirmed this
+boundary on 18 December 2026 ([D118](../../../../../docs/architecture.md#decision-log)),
+and the [maintenance contract](refinement.md#maintenance-installation)
+follows it.
 
 Under that assumption, `MaintenanceInstall` checks `LeaseUnchanged`
 through both crash windows (`NoCrashBeforeCommit` and

@@ -661,10 +661,11 @@ without installing a production timing profile. The daemon test exercises the sa
 
 ## Maintenance installation
 
-The acknowledgement boundary in this section is the models'
-interpretation of [phase 1 proof item 10](../../../../../docs/architecture.md#what-phase-1-must-prove),
-which awaits the owner's confirmation; see
-[the README](README.md#maintenance-acknowledgement-the-models-reading-of-item-10).
+The acknowledgement boundary in this section follows
+[phase 1 proof item 10](../../../../../docs/architecture.md#what-phase-1-must-prove)
+as the owner confirmed it in
+[D118](../../../../../docs/architecture.md#decision-log); see
+[the README](README.md#maintenance-acknowledgement-item-10s-boundary).
 Item 10 requires that a crash before the maintenance lease is
 committed, or before a host has acknowledged it, leaves every lease as
 it was. The models read that, for an offer covering several hosts, as
