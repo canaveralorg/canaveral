@@ -99,7 +99,7 @@ Older WAL frames may retain prior page images until checkpoint and reuse.
 
 ## Snapshots and compaction
 
-Snapshot install requires the exact marker `CNVSNP42` and Raft format 47.
+Snapshot install requires the exact marker `CNVSNP43` and Raft format 47.
 The header includes committed control membership state. `CNVSNP37` adds
 remote placement progress. `CNVSNP36` adds
 protected execution ledgers to `CNVSNP35`, which added
@@ -209,7 +209,7 @@ socket's existing address, so a port can be handed over without a
 release-and-rebind gap.
 
 Each TLS connection uses TLS 1.3, client and server certificate validation,
-and ALPN `canaveral-store/30`. Version 2 carried the membership entries and
+and ALPN `canaveral-store/31`. Version 2 carried the membership entries and
 reports applied positions in append replies. Version 3 adds leaf pins,
 endpoint updates, trust archives and the `ActiveLeafPin` query. Its single leaf needs the URI SAN
 `urn:canaveral:store:<installation>:<node>:<incarnation>:<epoch>` and the

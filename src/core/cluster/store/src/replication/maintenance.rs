@@ -121,7 +121,9 @@ pub(crate) fn apply(
     if state.vm_dispatch.is_none() {
         return rejected();
     }
-    state.maintenance_offer = Some(offer);
+    if let Some(prior) = state.maintenance_offer.replace(offer) {
+        state.prior_maintenance_offers.push(prior);
+    }
     save_control_state(tx, &state)?;
     Ok(Applied::Empty.into())
 }

@@ -2173,7 +2173,7 @@ async fn authenticated_legacy_alpn_never_claims_dispatch_support() {
             .with_single_cert(vec![leaf], key)
             .unwrap();
     // This is the protocol the preceding binary advertises.
-    legacy.alpn_protocols = vec![b"canaveral-store/30".to_vec()];
+    legacy.alpn_protocols = vec![b"canaveral-store/31".to_vec()];
     let legacy = tokio_rustls::TlsAcceptor::from(Arc::new(legacy));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let peer = Peer {

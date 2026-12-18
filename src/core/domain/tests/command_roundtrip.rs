@@ -510,6 +510,20 @@ fn samples() -> Golden {
         ),
         (
             Actor::Internal,
+            Mutation::Initialise {
+                control_only: true,
+                lab_loss_timing: false,
+                protected_host_failover: false,
+                installation_id: id,
+                node_id: id,
+                installation_name: name.clone(),
+                node_name: name.clone(),
+                inventory: inventory.clone(),
+                operator_setup: setup.clone(),
+            },
+        ),
+        (
+            Actor::Internal,
             Mutation::RefreshOperatorSetup {
                 setup: setup.clone(),
             },

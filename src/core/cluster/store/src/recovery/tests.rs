@@ -39,6 +39,7 @@ impl Fixture {
             activation: LogPosition::from_log_id(&applied),
             voters: (1..=roster).map(Uuid::from_u128).collect(),
             fenced: (roster / 2 + 1..=roster).map(Uuid::from_u128).collect(),
+            fenced_hosts: BTreeSet::new(),
         };
         let db = Database::open(
             path.clone(),
@@ -319,6 +320,7 @@ async fn surrender_crash_child() {
         activation: LogPosition::from_log_id(&position(2, 1, 4)),
         voters: [1, 2].map(Uuid::from_u128).into(),
         fenced: [Uuid::from_u128(2)].into(),
+        fenced_hosts: BTreeSet::new(),
     };
     let intent = conversion
         .as_ref()
@@ -405,7 +407,8 @@ async fn schema_upgrade_preserves_existing_raft_state() {
     let fixture = Fixture::new(1, 2).await;
     {
         let db = fixture.db();
-        db.execute("DROP TABLE recovery_surrender", []).unwrap();
+        db.execute_batch("DROP TABLE recovery_seed_chunks; DROP TABLE recovery_surrender")
+            .unwrap();
         db.pragma_update(None, "user_version", 50).unwrap();
     }
     let db = Database::open(
@@ -435,7 +438,7 @@ async fn schema_upgrade_preserves_existing_raft_state() {
     assert_eq!(
         crate::database::require_supported_schema(version, 50),
         Err(OpenError::NewerSchema {
-            found: 52,
+            found: 53,
             supported: 50
         }),
     );
@@ -567,7 +570,8 @@ async fn recovery_conversion_guards() {
             // A schema 51 self-pledge remains convertible after migration.
             let db = local.db();
             db.execute_batch(
-                "ALTER TABLE recovery_surrender DROP COLUMN peer_receipt;
+                "DROP TABLE recovery_seed_chunks;
+                              ALTER TABLE recovery_surrender DROP COLUMN peer_receipt;
                               ALTER TABLE recovery_surrender DROP COLUMN seeded;
                               PRAGMA user_version = 51;",
             )
@@ -737,4 +741,229 @@ async fn recovery_replays_conversion_after_crash_before_reply() {
         .unwrap(),
         [proof, converted]
     );
+}
+
+#[test]
+fn approval_binds_host_fences_without_changing_the_voter_cut() {
+    let candidate = Uuid::from_u128(1);
+    let voter = Uuid::from_u128(2);
+    let host = Uuid::from_u128(3);
+    let local = StoreMarker {
+        installation_id: Uuid::from_u128(4),
+        node_id: candidate,
+        epoch: canaveral_domain::INITIAL_EPOCH,
+    };
+    let mut intent = Intent {
+        approval_id: Uuid::from_u128(5),
+        installation_id: local.installation_id,
+        epoch: local.epoch,
+        candidate,
+        activation: LogPosition {
+            term: 1,
+            index: 1,
+            leader: candidate,
+        },
+        voters: [candidate, voter].into(),
+        fenced: [voter].into(),
+        fenced_hosts: [host].into(),
+    };
+    let receipt = Receipt {
+        local,
+        last_log: intent.activation,
+        snapshot_base: None,
+        intent: intent.clone(),
+    };
+    let receipts = [receipt];
+    assert!(select_frozen_log(&intent, &receipts).is_ok());
+    intent.fenced_hosts.clear();
+    assert_eq!(
+        select_frozen_log(&intent, &receipts),
+        Err(SurrenderError::ReceiptMismatch)
+    );
+    intent.fenced_hosts.insert(voter);
+    assert_eq!(validate_cut(&intent), Err(SurrenderError::InvalidCut));
+}
+
+#[tokio::test]
+async fn maintenance_holds_extend_or_refuse_recovery() {
+    use crate::replication::{
+        LeaderCommandAuthority, MaintenanceHostRequests, MaintenanceProposal,
+    };
+    let fixture = Fixture::new(1, 2).await;
+    let selected = fixture.pledge(fixture.intent.clone()).await.unwrap();
+    let host = Uuid::from_u128(3);
+    let timing = RecoveryTiming {
+        ordinary_wait_ns: 10,
+        certified_hold_ns: 20,
+        maintenance_stop_tail_ns: 2,
+    };
+    for (duration_ns, age, fenced, expected) in [
+        (15, 0, false, Ok(17)),
+        (20, 0, false, Ok(22)),
+        (
+            21,
+            0,
+            false,
+            Err(SurrenderError::MaintenanceHoldBeyondCertifiedBound),
+        ),
+        (21, 0, true, Ok(10)),
+        (21, 23, false, Ok(10)),
+    ] {
+        let mut selected = selected.clone();
+        if fenced {
+            selected.intent.fenced_hosts.insert(host);
+        }
+        let offer = CommittedMaintenanceOffer {
+            authority: LeaderCommandAuthority {
+                leader: PeerIdentity::from_marker(fixture.local, 1),
+                term: 2,
+                membership: Revision::from_log_id(fixture.applied),
+            },
+            position: selected.last_log,
+            proposal: MaintenanceProposal {
+                hosts: vec![MaintenanceHostRequests {
+                    host: canaveral_domain::NodeActor {
+                        node_id: host,
+                        incarnation: 1,
+                    },
+                    challenges: vec![Uuid::from_u128(4)],
+                }],
+                duration_ns,
+            },
+        };
+        let result = plan_wait(selected, &[offer], timing, age);
+        assert_eq!(result.map(|wait| wait.wait_ns), expected);
+    }
+}
+
+struct ReplayPolicy;
+impl crate::replication::ConsensusGate for ReplayPolicy {}
+
+async fn prepared_fixture(path: &Path, local: StoreMarker) -> PreparedSeed {
+    prepare_seed(
+        path,
+        local,
+        path,
+        ReplayGate {
+            selected: PeerIdentity::from_marker(local, 1),
+            policy: Arc::new(ReplayPolicy),
+        },
+        RecoveryTiming {
+            ordinary_wait_ns: 10,
+            certified_hold_ns: 20,
+            maintenance_stop_tail_ns: 2,
+        },
+        0,
+    )
+    .await
+    .unwrap()
+}
+
+fn clock_sample(origin: u128, elapsed_nanos: u64) -> Option<RenewalInstant> {
+    Some(RenewalInstant {
+        origin: Uuid::from_u128(origin),
+        elapsed_nanos,
+    })
+}
+
+#[tokio::test]
+async fn seed_crash_child() {
+    let Some(path) = std::env::var_os("CANAVERAL_TEST_SEED_DB") else {
+        return;
+    };
+    let local = StoreMarker {
+        installation_id: Uuid::from_u128(10),
+        node_id: Uuid::from_u128(1),
+        epoch: canaveral_domain::INITIAL_EPOCH,
+    };
+    let mut prepared = prepared_fixture(Path::new(&path), local).await;
+    assert_eq!(prepared.journal(clock_sample(1, 0)).await.unwrap(), None);
+    prepared.journal(clock_sample(1, 10)).await.unwrap();
+    panic!("expected crash inside the seed journal");
+}
+
+#[tokio::test]
+async fn recovery_wait_restarts_and_seed_journals_atomically_across_crashes() {
+    for point in ["before", "after"] {
+        let fixture = Fixture::new(1, 2).await;
+        let frontier = position(3, 1, 5);
+        fixture.append(&Entry {
+            log_id: frontier,
+            payload: Payload::Blank,
+        });
+        let receipt = fixture.pledge(fixture.intent.clone()).await.unwrap();
+        let status = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "recovery::tests::seed_crash_child"])
+            .env("CANAVERAL_TEST_SEED_DB", &fixture.path)
+            .env("CANAVERAL_TEST_SEED_CRASH", point)
+            .status()
+            .await
+            .unwrap();
+        assert_eq!(status.code(), Some(74), "{point}");
+
+        let db = fixture.db();
+        let committed = point == "after";
+        assert_eq!(
+            read_journal(&db, fixture.local).unwrap().unwrap().seeded,
+            committed
+        );
+        let chunks: i64 = db
+            .query_row("SELECT count(*) FROM recovery_seed_chunks", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(chunks > 0, committed);
+        assert_eq!(raft::last_applied(&db).unwrap(), Some(fixture.applied));
+        drop(db);
+
+        let mut prepared = prepared_fixture(&fixture.path, fixture.local).await;
+        for sample in [
+            clock_sample(1, 100),
+            clock_sample(1, 109),
+            None,
+            clock_sample(1, 200),
+            clock_sample(1, 190),
+            clock_sample(1, 200),
+            clock_sample(1, 209),
+            clock_sample(2, 500),
+            clock_sample(2, 509),
+        ] {
+            assert_eq!(prepared.journal(sample).await.unwrap(), None);
+        }
+        let seeded = prepared
+            .journal(clock_sample(2, 510))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(seeded.selected, receipt);
+        assert_eq!(seeded.epoch, fixture.local.epoch + 1);
+        let mut candidate = receipt;
+        candidate.local.node_id = Uuid::from_u128(2);
+        candidate.intent.candidate = candidate.local.node_id;
+        assert_eq!(
+            fixture.acknowledge(candidate).await,
+            Err(SurrenderError::AlreadySurrendered)
+        );
+
+        let db = fixture.db();
+        let mut query = db
+            .prepare("SELECT data FROM recovery_seed_chunks ORDER BY position")
+            .unwrap();
+        let blocks = query.query_map([], |row| row.get::<_, Vec<u8>>(0)).unwrap();
+        let mut image = Vec::new();
+        for block in blocks {
+            image.extend(block.unwrap());
+        }
+        let path = fixture._directory.path().join("seed-image.db");
+        std::fs::write(&path, image).unwrap();
+        let image = Connection::open(path).unwrap();
+        assert_eq!(raft::last_applied(&image).unwrap(), Some(frontier));
+        assert_eq!(
+            canaveral_domain::persistence::installation_epoch(&crate::records::Rows::new(
+                &image, None
+            ))
+            .unwrap(),
+            seeded.epoch
+        );
+    }
 }

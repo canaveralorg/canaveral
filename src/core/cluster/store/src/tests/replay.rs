@@ -17,9 +17,9 @@ use std::io::{Read, Seek};
 
 /// Formats these goldens were recorded under. A deliberate format change
 /// updates them together with the goldens.
-const SCHEMA: u32 = 51;
+const SCHEMA: u32 = 53;
 const RAFT: u32 = 47;
-const SNAPSHOT: &str = "CNVSNP42";
+const SNAPSHOT: &str = "CNVSNP43";
 
 /// The first-release snapshot must stay small enough to review and to keep
 /// in the repository.
@@ -60,7 +60,7 @@ fn golden_formats_are_the_first_release_formats() {
     assert_eq!(crate::format::RAFT_FORMAT, RAFT);
     assert_eq!(crate::format::SNAPSHOT_FORMAT, SNAPSHOT);
     assert_eq!(crate::format::FRAME_MAGIC, b"CNVV");
-    assert_eq!(crate::format::ALPN, b"canaveral-store/30");
+    assert_eq!(crate::format::ALPN, b"canaveral-store/31");
 }
 
 /// The SQLite store reaches the memory store's transcript, keeps its state

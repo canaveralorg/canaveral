@@ -261,6 +261,11 @@ async fn committed_offer_survives_restart_and_snapshot_without_changing_grants()
             .unwrap(),
         None
     );
+    let prior = leader
+        .commit_maintenance_offer(authority, proposal.clone())
+        .await
+        .unwrap()
+        .unwrap();
     let mut proposal = proposal;
     proposal.duration_ns = MAX_MAINTENANCE_DURATION_NS;
     let offer = leader
@@ -324,6 +329,16 @@ async fn committed_offer_survives_restart_and_snapshot_without_changing_grants()
     assert_eq!(
         receiver.applied_maintenance_offer().await.unwrap(),
         Some(offer.clone())
+    );
+    assert_eq!(
+        receiver
+            .database
+            .run(|handle| {
+                Ok(crate::replication::control_state(&handle.connection)?.prior_maintenance_offers)
+            })
+            .await
+            .unwrap(),
+        vec![prior]
     );
     assert_eq!(grants(&receiver, &generations).await, before);
     receiver.shutdown().await.unwrap();

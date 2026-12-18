@@ -438,9 +438,9 @@ machines are really down:
   the operator. A control node takes part in at most one recovery of an
   epoch, its own included. A bare self-pledge does not count as taking part
   (D120). A control node that has pledged only to itself may convert once to
-  a lower-ID candidate's
-  authenticated, durable self-pledge for an otherwise identical manifest,
-  before recording a receipt from another node or seeding. It persists the
+  a lower-ID candidate's authenticated, durable self-pledge for an otherwise
+  identical manifest, before recording a receipt from another node or
+  seeding. It persists the
   conversion before replying. A converted pledge can never become a
   self-pledge again.
 - The recovery node then makes itself the only control node, starts a new
@@ -457,6 +457,10 @@ machines are really down:
 
 Phase 1 refuses recovery when two of three control nodes are lost, because the
 single survivor may lack a write the cluster has already acknowledged (D119).
+If the selected frozen log or its snapshot shows a maintenance hold that may
+still be live, recovery waits through its deadline and stop tail, and refuses
+a hold beyond the certified clock-loss bound unless the approval lists every
+host holding it as powered off or disconnected (D121).
 
 ### A node returns
 
@@ -1251,7 +1255,7 @@ the first interview, D24 to D32 from the second, which settled the four
 decisions that blocked the cluster phase, and D33 from the third. The owner
 settled D34, D35, D36 and D37 on 6 December 2026, D38 to D60 on 9 December
 2026, D75 and D76 on 10 December, D67 to D71 on 14 December, and D72 to D74 and
-D77 to D96 on 15 December, and D118 to D120 on 18 December 2026. D61 to D66 and D97 to D104 were taken by the lead as
+D77 to D96 on 15 December, and D118 to D121 on 18 December 2026. D61 to D66 and D97 to D104 were taken by the lead as
 recommended and await owner confirmation. Quoted text is the owner's own wording where it differed from
 the offered options.
 
@@ -1376,6 +1380,7 @@ the offered options.
 | D117 | Protected VM supervisor trust boundary (17 December 2026, taken by the lead, awaiting owner confirmation) | The supervisor trusts the authenticated host daemon to relay committed state and fresh mesh read-back. It remains safe across crashes, restarts, stale reads and lost or duplicate messages. A start or extension still requires the roster-signed grant for the outstanding challenge. The supervisor owns the deadline and confirms stop from its own scope proof. A compromised daemon or another process with its UID is outside Phase 1. |
 | D118 | Maintenance acknowledgement boundary (18 December 2026, owner decision) | When one maintenance offer names several hosts, it activates only after every named host has durably prepared the new deadline and acknowledged the offer. A crash before the last acknowledgement leaves every lease as it was. This settles the boundary in phase 1 item 10 and matches the checked maintenance models. |
 | D119 | Recovery after losing two of three control nodes (18 December 2026, owner decision) | Phase 1 refuses recovery by approval when two of three control nodes are lost. The single survivor does not intersect every write majority, so it may lack a write the cluster has already acknowledged. Phase 1 enables recovery only for one survivor of two control nodes and two survivors of four. This matches the checked lease models and corrects the recovery section, which listed two of three as recoverable. |
-| D120 | Recovery self-pledge conversion (18 December 2026, owner decision) | A bare self-pledge does not count as taking part. A control node that has pledged only to itself may convert once to a lower-ID candidate’s authenticated, durable self-pledge for an otherwise identical manifest, before recording a receipt from another node or seeding. It persists the conversion before replying. A converted pledge can never become a self-pledge again. This follows the model’s Convert rule and lets simultaneous approvals on two survivors converge on the lower-ID candidate. |
+| D120 | Recovery self-pledge conversion (18 December 2026, owner decision) | A bare self-pledge does not count as taking part. A control node that has pledged only to itself may convert once to a lower-ID candidate's authenticated, durable self-pledge for an otherwise identical manifest, before recording a receipt from another node or seeding. It persists the conversion before replying. A converted pledge can never become a self-pledge again. This follows the model's Convert rule and lets simultaneous approvals on two survivors converge on the lower-ID candidate. |
+| D121 | Recovery with a maintenance hold (18 December 2026, owner decision) | When the selected frozen log shows a maintenance hold that may still be live, recovery waits through its deadline and stop tail. If the hold exceeds the certified clock-loss bound, recovery refuses with a named error until the approval lists every host holding it as powered off or disconnected. |
 
 D61–D66 were taken as recommended by the lead and await owner confirmation.
