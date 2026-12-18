@@ -24,7 +24,7 @@ export function read(path, limit) {
 }
 
 // Keep the verified bytes in memory until the guest has received them.
-export async function transfer(guest, receiverName, args, files, timeoutMs = 180_000) {
+export async function transfer(guest, receiverName, args, files, timeoutMs = 180_000, outputLimit = 4096) {
   const receiver = readFileSync(new URL(`./${receiverName}.sh`, import.meta.url), 'utf8');
   const child = spawn('limactl', [
     '--tty=false', 'shell', '--start=false', '--reconnect=false', '--workdir', '/opt/canaveral-lab',
@@ -48,7 +48,7 @@ export async function transfer(guest, receiverName, args, files, timeoutMs = 180
   let output = '';
   child.stdout.setEncoding('utf8');
   child.stdout.on('data', chunk => {
-    if (output.length + chunk.length > 4096) cancel();
+    if (output.length + chunk.length > outputLimit) cancel();
     else output += chunk;
   });
   try {
@@ -61,5 +61,6 @@ export async function transfer(guest, receiverName, args, files, timeoutMs = 180
     process.off('SIGTERM', cancel);
     process.off('SIGINT', cancel);
   }
-  return JSON.parse(output);
+  try { return JSON.parse(output); }
+  catch { throw new Error('Guest returned an invalid receipt.'); }
 }

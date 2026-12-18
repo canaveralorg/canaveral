@@ -267,7 +267,7 @@ coverage:
       - feature:lab_linux_cluster_profile
       - feature:lab_linux_phase1_profile
       - feature:lab_linux_phase1_runtime_staging
-      - feature:lab_linux_phase1_deploy_preflight
+      - feature:lab_linux_phase1_managed_deploy
       - feature:lab_linux_phase1_boot_probe
       - feature:lab_linux_phase1_renewal_probe
       - feature:lab_linux_phase1_move_probe
@@ -323,7 +323,8 @@ coverage:
           - "lab::phase1 stage rejects a wrong ref, digest, manifest, platform or binary before transfer"
           - "lab::phase1 builder pins all four artifacts and refuses a different source or missing probe"
           - "lab::phase1 guest verifies all bytes before probing and publishes only a complete runtime"
-          - "lab::phase1 deploy reports verified staged runtimes and stops before service changes"
+          - "lab::phase1 deploy forms four voters and two hosts, then verifies a new leader without provisioning again"
+          - "lab::phase1 deploy refuses a different cluster or missing quorum before forming membership"
           - "lab::phase1 deploy checks all six guests before reading staged files and refuses altered bytes"
           - "lab::phase1 deploy refuses stopped, unready, non-loopback, wrong-role and missing guests"
           - "lab::phase1 deploy refuses a staged runtime directory with unsafe permissions or a symlink"
@@ -405,7 +406,8 @@ coverage:
           - "lab::phase1 stage rejects a wrong ref, digest, manifest, platform or binary before transfer"
           - "lab::phase1 builder pins all four artifacts and refuses a different source or missing probe"
           - "lab::phase1 guest verifies all bytes before probing and publishes only a complete runtime"
-          - "lab::phase1 deploy reports verified staged runtimes and stops before service changes"
+          - "lab::phase1 deploy forms four voters and two hosts, then verifies a new leader without provisioning again"
+          - "lab::phase1 deploy refuses a different cluster or missing quorum before forming membership"
           - "lab::phase1 deploy checks all six guests before reading staged files and refuses altered bytes"
           - "lab::phase1 deploy refuses stopped, unready, non-loopback, wrong-role and missing guests"
           - "lab::phase1 deploy refuses a staged runtime directory with unsafe permissions or a symlink"

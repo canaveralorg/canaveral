@@ -78,8 +78,8 @@ a new instance. Start retries any unfinished provisioning. Sync replaces
 the guest source snapshot, keeping the guest-local Cargo target directory.
 Stage verifies a phase1 build and streams it to a running phase1 guest.
 COMMIT is the full Git SHA and SHA256 pins the builder's phase1.json.
-Deploy checks all six staged phase1 runtimes, then reports the deployment
-blockers without installing services.
+Deploy verifies six staged phase1 runtimes, forms the managed cluster,
+and reports the live services, Raft roster and mesh paths.
 Run streams guest output and returns the command's status.
 List shows lab guests, their recovery state and interrupted creates.
 Clean removes an interrupted create, or a lab guest that never became

@@ -1,5 +1,9 @@
 // Called only after lab has checked all six guests under the lifecycle lock.
 import { performance } from 'node:perf_hooks';
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { isIP } from 'node:net';
+import { setTimeout as delay } from 'node:timers/promises';
 import { digest, read, transfer } from './phase1-transfer.mjs';
 import { parseRecord } from '../release/package.mjs';
 import { parseVersion } from '../release/version.mjs';
@@ -7,8 +11,7 @@ import { parseVersion } from '../release/version.mjs';
 const names = ['canaverald', 'canaveral', 'qemu-helper', 'qemu-native'];
 const hex = /^[0-9a-f]{64}$/;
 
-async function preflight(pin, manifestPath, guests) {
-  const started = performance.now();
+function buildRecord(pin, manifestPath) {
   const manifest = read(manifestPath, 65536);
   if (digest(manifest) !== pin) throw new Error('The phase1.json digest differs from the builder pin.');
   const record = parseRecord(manifest);
@@ -25,34 +28,219 @@ async function preflight(pin, manifestPath, guests) {
   }
   parseVersion(versions.canaverald);
 
-  const verified = [];
-  for (const [guest, role] of guests) {
-    const before = performance.now();
+  return record;
+}
+
+const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const raftPort = 7101;
+const meshPort = 51820;
+function sameIds(left, right) {
+  if (!Array.isArray(left) || left.length !== right.length) return false;
+  const sorted = [...right].sort();
+  return [...left].sort().every((id, i) => id === sorted[i]);
+}
+
+async function until(description, check) {
+  const deadline = performance.now() + 120_000;
+  do {
+    const result = await check();
+    if (result) return result;
+    await delay(1000);
+  } while (performance.now() < deadline);
+  throw new Error(description);
+}
+
+async function deploy(pin, manifestPath, guests) {
+  const started = performance.now();
+  const { commit, target, versions, binaries, openapi_sha256 } = buildRecord(pin, manifestPath);
+  const slots = guests.map(([guest, role], i) => ({
+    guest, expected_role: role, endpoint: `198.18.124.${i + 1}`,
+    raft_port: role === 'control' ? raftPort : null,
+  }));
+  const [seed, ...members] = slots;
+  const controls = slots.slice(0, 4);
+  const rpc = async (slot, operation, input, ...args) => {
     try {
-      const receipt = await transfer(guest, 'phase1-deploy-guest', [pin], [], 30_000);
-      if (receipt.build_sha256 !== pin) throw new Error('guest did not confirm the requested runtime');
+      return await transfer(slot.guest, 'phase1-deploy-guest',
+        [pin, slot.guest, slot.endpoint, operation, ...args],
+        input === undefined ? [] : [Buffer.from(JSON.stringify(input))], 45_000, 65536);
     } catch (error) {
-      throw new Error(`${guest}: ${error.message}`, { cause: error });
+      throw new Error(`${slot.guest}: ${operation}: ${error.message}`, { cause: error });
     }
-    verified.push({
-      guest, expected_role: role,
-      elapsed_ms: Math.round(performance.now() - before),
+  };
+  const inspect = async slot => {
+    const receipt = await rpc(slot, 'inspect');
+    if (receipt.build_sha256 !== pin || isIP(receipt.address) !== 4 ||
+        !receipt.address.startsWith('192.168.104.') || !uuid.test(receipt.boot_id) ||
+        (receipt.identity && (!uuid.test(receipt.identity.node_id) ||
+          !uuid.test(receipt.identity.installation_id)))) {
+      throw new Error(`${slot.guest}: invalid deployment identity or build receipt`);
+    }
+    return receipt;
+  };
+  for (const slot of slots) slot.local = await inspect(slot);
+  if (new Set(slots.map(slot => slot.local.address)).size !== slots.length) {
+    throw new Error('Deployment needs six distinct management addresses.');
+  }
+  const startingCluster = seed.local.identity?.installation_id;
+  if (members.some(({ local }) => local.identity && local.identity.installation_id !== startingCluster)) {
+    throw new Error('A guest belongs to a different cluster.');
+  }
+  const knownIds = slots.flatMap(({ local }) => local.identity ? [local.identity.node_id] : []);
+  if (new Set(knownIds).size !== knownIds.length) throw new Error('Guest identities must be distinct.');
+  if (slots.some(({ local }) => local.pending)) {
+    throw new Error('An interrupted enrolment needs its original offer before deployment can resume.');
+  }
+
+  const status = slot => rpc(slot, 'status');
+  const leader = observation => observation?.raftLeader?.status === 'known' &&
+    uuid.test(observation.raftLeader.nodeId) && observation.raftLeader.term > 0 && observation.raftLeader;
+  const cluster = () => rpc(seed, 'roster');
+  const controlSet = () => until('Could not confirm a control quorum.', async () => (await cluster()).controlSet);
+  async function membership(kind, nodes, change) {
+    const { current, pending } = await controlSet();
+    const expected = { term: current.term, index: current.index, leader: current.leader };
+    if (pending && (pending.kind !== kind || !sameIds(pending.nodes, nodes))) {
+      throw new Error('A different membership change is pending.');
+    }
+    const id = pending?.operationId ?? randomUUID();
+    const submit = request => rpc(seed, 'membership', request, id);
+    if (!pending) {
+      if (!(await submit({ action: 'prepare', expectedRevision: expected, change })).position) {
+        throw new Error(`Could not prepare ${kind}.`);
+      }
+    }
+    await until(`Could not commit ${kind} with a quorum.`, async () => {
+      const { pending: intent } = await controlSet();
+      if (intent?.operationId !== id) throw new Error('Membership intent changed during deployment.');
+      if (intent.checkpointRequired) {
+        const archived = await submit({ action: 'archive', position: intent.checkpointRequired });
+        if (!archived.position && !archived.retry) throw new Error(`Could not archive ${kind}.`);
+        return false;
+      }
+      const applied = await submit({
+        action: 'apply', expectedRevision: intent.jointRevision ?? intent.expectedRevision,
+      });
+      if (!applied.position && !applied.retry) throw new Error(`Could not apply ${kind}.`);
+      return applied.position;
     });
   }
 
+  if (!seed.local.active) {
+    // A deployed service that is stopped or unhealthy must be repaired in place.
+    if (seed.local.identity) throw new Error('The seed service is inactive. Restore it before deployment.');
+    await rpc(seed, 'install');
+    seed.local = await inspect(seed);
+  }
+  const installation = seed.local.identity?.installation_id;
+  if (!installation) throw new Error('The seed has no replicated installation identity.');
+  await until('Could not confirm a control quorum via local status.', async () => leader(await status(seed)));
+  await rpc(seed, 'operator');
+  const initial = await controlSet();
+  const controlIds = () => controls.map(({ local }) => local.identity?.node_id);
+  const settled = !initial.pending && initial.current.voterSets.length === 1 &&
+    sameIds(initial.current.voterSets[0], controlIds());
+  if (!settled) {
+    for (const member of initial.pending?.kind === 'transition_voters' ? [] : members) {
+      if (!member.local.identity) {
+        await rpc(member, 'stage');
+        const offer = await rpc(seed, 'offer', undefined, member.guest);
+        if (typeof offer.joinString !== 'string' || !offer.joinString.startsWith('cnv1.')) {
+          throw new Error(`${member.guest}: invalid enrolment offer`);
+        }
+        await rpc(member, 'join', offer);
+        member.local = await inspect(member);
+        if (member.local.identity?.installation_id !== installation) {
+          throw new Error(`${member.guest}: enrolment did not confirm the installation`);
+        }
+      }
+      const id = member.local.identity.node_id;
+      if (member.expected_role === 'control' && !member.local.replicated) {
+        await rpc(seed, 'grant-control', undefined, id);
+        const change = await rpc(member, 'request-control');
+        const current = await controlSet();
+        if (!current.progress.some(peer => peer.nodeId === id)) {
+          await membership('add_learner', [id], change);
+        }
+      }
+      if (!member.local.active) await rpc(member, 'install');
+      if (member.expected_role === 'control' && !initial.current.voterSets.some(set => set.includes(id))) {
+        const change = await rpc(member, 'endpoints');
+        await membership('update_endpoints', [id], change);
+      }
+    }
+    const voters = controlIds();
+    await until('Control learners did not catch up.', async () => {
+      const { pending, progress } = await controlSet();
+      return pending?.kind === 'transition_voters' || controls.slice(1).every(({ local }) =>
+        progress.some(peer => peer.nodeId === local.identity.node_id && peer.promotionBlocker === null));
+    });
+    await membership('transition_voters', voters, { Transition: { voters, departing: {} } });
+  }
+
+  const roster = await until('Could not verify the four-voter roster and six active members.', async () => {
+    const { controlSet: set, nodes } = await cluster();
+    if (!set || set.pending || set.current.voterSets.length !== 1 ||
+        !sameIds(set.current.voterSets[0], controlIds()) ||
+        !sameIds(nodes?.map(node => node.id), slots.map(slot => slot.local.identity?.node_id))) return false;
+    return slots.every(slot => {
+      const node = nodes.find(node => node.id === slot.local.identity.node_id);
+      return node.state === 'active' && node.roles.control === (slot.expected_role === 'control') &&
+        sameIds(node.roles.host, slot.expected_role === 'host' ? ['vm'] : []);
+    }) && { membership: set.current, nodes };
+  });
+
+  const scripts = Object.fromEntries(['provision-linux.sh', 'linux-links.sh'].map(name =>
+    [name, readFileSync(new URL(`./mesh/${name}`, import.meta.url)).toString('base64')]));
+  for (const slot of slots) {
+    await rpc(slot, 'mesh', {
+      installation, node: slot.local.identity.node_id,
+      peers: slots.filter(other => other !== slot).map(other => `${other.endpoint}=${other.local.address}`),
+      scripts,
+    });
+  }
+  const live = await until('Could not verify live services, one quorum leader and five mesh paths per guest.', async () => {
+    const observations = await Promise.all(slots.map(status));
+    const elected = leader(observations[0]);
+    if (!elected || !controlIds().includes(elected.nodeId)) return false;
+    if (!observations.every((seen, i) => {
+      const slot = slots[i];
+      const controlled = slot.expected_role === 'control';
+      const observedLeader = leader(seen);
+      return seen.service_state === 'active' && seen.daemonRunning === true && uuid.test(seen.boot_id) &&
+        (controlled
+          ? seen.storePresent && seen.raftRunning && observedLeader?.nodeId === elected.nodeId &&
+            observedLeader.term === elected.term
+          : seen.storePresent === false && !seen.raftRunning && seen.memberRunning === true) &&
+        seen.mesh?.gate === 'open' && seen.mesh.peers?.length === 5 && sameIds(
+          seen.mesh.peers?.filter(peer => peer.directPathVerified).map(peer => peer.nodeId),
+          slots.filter(other => other !== slot).map(other => other.local.identity.node_id));
+    })) return false;
+    return { elected, observations };
+  });
+  for (const [i, slot] of slots.entries()) {
+    const seen = live.observations[i];
+    await rpc(slot, 'ping', seen.mesh.peers.map(peer => peer.overlayAddress));
+  }
   console.log(JSON.stringify({
-    status: 'blocked', phase: 'preflight', commit, target,
+    status: 'deployed', commit, target, installation_id: installation,
     versions: { canaverald: versions.canaverald, canaveral: versions.canaveral }, build_sha256: pin,
     openapi_sha256, binaries: binaries.map(({ name, size, sha256 }) => ({ name, size, sha256 })),
-    guests: verified, elapsed_ms: Math.round(performance.now() - started),
+    raft_leader: live.elected, roster,
+    guests: slots.map(({ guest, expected_role, local, raft_port, endpoint }, i) => ({
+      guest, expected_role, node_id: local.identity.node_id, boot_id: live.observations[i].boot_id,
+      management_ipv4: local.address, raft_port, service_state: live.observations[i].service_state,
+      mesh: {
+        namespace: 'cnv-mesh', host_link: 'cnv-mesh-host', interface: 'cnvwg0', endpoint, port: meshPort,
+        read_back: live.observations[i].mesh,
+      },
+    })), elapsed_ms: Math.round(performance.now() - started),
   }));
 }
 
 const [pin, manifest, ...checkedGuests] = process.argv.slice(2);
 try {
-  await preflight(pin, manifest, checkedGuests.map(guest => guest.split(':')));
-  console.error('lab: deploy: service installation and current-leader verification are blocked. See tools/lab/cluster.md.');
-  process.exitCode = 3;
+  await deploy(pin, manifest, checkedGuests.map(guest => guest.split(':')));
 } catch (error) {
   console.error('lab: deploy:', error.message);
   process.exitCode = 1;
