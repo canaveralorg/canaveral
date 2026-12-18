@@ -1869,53 +1869,57 @@ test('phase1 deploy forms four voters and two hosts, then verifies a new leader 
   assert.doesNotMatch(read(mock + '.json.ops'), /^(stage|install|offer|join|grant-control|membership) /m);
 });
 
-test('phase1 guest reset with a zero argv pin purges a deployment staged under its owner pin', t => {
-  const { run, claim, state, path } = privilegedDeployFixture(t);
-  const reset = () => run('reset', [], undefined, {}, '0'.repeat(64));
-  const installer = '#!/bin/sh\n[ "$*" = "uninstall --purge-all-state-without-confirmation" ] || exit 2\n' +
-    'rm -rf "$LAB_GUEST/var/lib/canaveral-core"\n';
-  const cli = 'verified operator binary';
-  const manifest = JSON.stringify({ binaries: [
-    { name: 'canaverald', sha256: stageHash(installer) },
-    { name: 'canaveral', sha256: stageHash(cli) },
-  ] });
-  const pin = stageHash(manifest);
-  const runtime = path('runtimes', pin);
-  mkdirSync(runtime);
-  writeFileSync(join(runtime, 'phase1.json'), manifest);
-  writeFileSync(join(runtime, 'canaverald'), installer);
-  mkdirSync(state, { recursive: true });
-  assert.match(reset().stderr, /unmanaged installation/);
-  claim(pin);
-  const base = path('opt/canaveral-lab-managed');
-  const installedCli = join(base, 'canaveral');
-  writeFileSync(installedCli, 'foreign binary', { mode: 0o755 });
-  assert.match(reset().stderr, /managed CLI digest differs/);
-  writeFileSync(installedCli, cli);
-  const leftover = join(base, '.build.leftover');
-  mkdirSync(leftover);
-  assert.match(reset().stderr, /unexpected content/);
-  rmSync(leftover, { recursive: true });
-  const owner = join(base, 'owner');
-  const stamp = read(owner);
-  writeFileSync(owner, stamp.replace('192.168.104.11', '192.168.104.12'));
-  assert.match(reset().stderr, /owner or address differs/);
-  writeFileSync(owner, stamp);
-  writeFileSync(join(base, 'mesh.json'), '{}');
-  const unit = path('etc/systemd/system/canaveral-lab-mesh.service');
-  writeFileSync(unit, `ExecStart=/bin/bash ${base}/deploy.sh mesh-worker\n`);
-  const systemctl = join(path('..'), 'bin/systemctl');
-  writeFileSync(systemctl, '#!/bin/sh\nprintf "%s\\n" "$*" >> "$LAB_GUEST/systemctl.log"\n');
-  writeFileSync(path('unrelated'), 'keep');
-  const result = reset();
-  assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout).removed.sort(), [base, installedCli, join(base, 'owner'), join(base, 'mesh.json'), unit].sort());
-  assert.equal(read(path('systemctl.log')), 'stop canaveral-lab-mesh.service\ndaemon-reload\n');
-  assert.equal(read(path('unrelated')), 'keep');
-  assert.ok(existsSync(runtime));
-  assert.ok(!existsSync(base) && !existsSync(unit) && !existsSync(state));
-  assert.deepEqual(JSON.parse(reset().stdout), { installer_purged: false, removed: [] });
-});
+for (const cliPresent of [true, false]) {
+  test(`phase1 guest reset uses the owner pin with CLI present=${cliPresent}`, t => {
+    const { run, claim, state, path } = privilegedDeployFixture(t);
+    const reset = () => run('reset', [], undefined, {}, '0'.repeat(64));
+    const installer = '#!/bin/sh\n[ "$*" = "uninstall --purge-all-state-without-confirmation" ] || exit 2\n' +
+      'rm -rf "$LAB_GUEST/var/lib/canaveral-core"\n';
+    const cli = 'verified operator binary';
+    const manifest = JSON.stringify({ binaries: [
+      { name: 'canaverald', sha256: stageHash(installer) },
+      { name: 'canaveral', sha256: stageHash(cli) },
+    ] });
+    const pin = stageHash(manifest);
+    const runtime = path('runtimes', pin);
+    mkdirSync(runtime);
+    writeFileSync(join(runtime, 'phase1.json'), manifest);
+    writeFileSync(join(runtime, 'canaverald'), installer);
+    mkdirSync(state, { recursive: true });
+    assert.match(reset().stderr, /unmanaged installation/);
+    claim(pin);
+    const base = path('opt/canaveral-lab-managed');
+    const installedCli = join(base, 'canaveral');
+    writeFileSync(installedCli, 'foreign binary', { mode: 0o755 });
+    assert.match(reset().stderr, /managed CLI digest differs/);
+    writeFileSync(installedCli, cli);
+    const leftover = join(base, '.build.leftover');
+    mkdirSync(leftover);
+    assert.match(reset().stderr, /unexpected content/);
+    rmSync(leftover, { recursive: true });
+    const owner = join(base, 'owner');
+    const stamp = read(owner);
+    writeFileSync(owner, stamp.replace('192.168.104.11', '192.168.104.12'));
+    assert.match(reset().stderr, /owner or address differs/);
+    writeFileSync(owner, stamp);
+    writeFileSync(join(base, 'mesh.json'), '{}');
+    const unit = path('etc/systemd/system/canaveral-lab-mesh.service');
+    writeFileSync(unit, `ExecStart=/bin/bash ${base}/deploy.sh mesh-worker\n`);
+    const systemctl = join(path('..'), 'bin/systemctl');
+    writeFileSync(systemctl, '#!/bin/sh\nprintf "%s\\n" "$*" >> "$LAB_GUEST/systemctl.log"\n');
+    writeFileSync(path('unrelated'), 'keep');
+    if (!cliPresent) unlinkSync(installedCli);
+    const result = reset();
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout).removed.sort(), [base, ...(cliPresent ? [installedCli] : []), join(base, 'owner'), join(base, 'mesh.json'), unit].sort());
+    assert.equal(read(path('systemctl.log')), 'stop canaveral-lab-mesh.service\ndaemon-reload\n');
+    assert.equal(read(path('unrelated')), 'keep');
+    assert.ok(existsSync(runtime));
+    assert.ok(!existsSync(base) && !existsSync(unit) && !existsSync(state));
+    assert.deepEqual(JSON.parse(reset().stdout), { installer_purged: false, removed: [] });
+  });
+
+}
 
 test('phase1 reset requires confirmation, the dedicated home, all six owned slots and the lifecycle lock', t => {
   const { lab, env, guests, mock } = deployFixture(t);

@@ -730,7 +730,7 @@ async fn exchange_operation(
 }
 
 #[cfg(any(target_os = "linux", test))]
-pub(super) mod live;
+pub(in crate::node_enrolment) mod live;
 
 #[cfg(test)]
 pub(in crate::node_enrolment) mod tests;

@@ -112,9 +112,20 @@ read_management_address() {
     | select(length == 1) | .[0]') || die 'expected one management address on the pinned Lima network'
 }
 
+verify_installed_cli() {
+  local path=$1 actual expected
+  [[ -f $path && ! -L $path && $(stat -c '%u:%a' -- "$path") == 0:755 ]] ||
+    die 'unexpected managed CLI file'
+  actual=$(sha256sum -- "$path")
+  expected=$(jq -er '.binaries[] | select(.name == "canaveral").sha256' "$2") ||
+    die 'missing staged CLI digest'
+  [[ $expected =~ ^[0-9a-f]{64}$ && $expected == "${actual%% *}" ]] ||
+    die 'managed CLI digest differs'
+}
+
 reset_deployment() (
   local unit_path="/etc/systemd/system/$worker" enabled_path="/etc/systemd/system/$unit.wants/$worker"
-  local build reset_manifest size expected path address actual previous_manifest
+  local build reset_manifest size expected path address actual
   local removed=()
   [[ $# == 0 ]] || die 'reset takes no guest arguments'
   if ! exists "$base"; then
@@ -149,22 +160,7 @@ reset_deployment() (
         removed+=("$path")
         ;;
       canaveral)
-        [[ -f $path && ! -L $path && $(stat -c '%u:%a' -- "$path") == 0:755 ]] ||
-          die 'unexpected managed CLI file'
-        actual=$(sha256sum -- "$path")
-        expected=$(jq -er '.binaries[] | select(.name == "canaveral").sha256' "$temp/phase1.json") ||
-          die 'missing staged reset CLI digest'
-        if [[ $expected != "${actual%% *}" && -n $previous_pin ]]; then
-          previous_manifest="$PWD/runtimes/$previous_pin/phase1.json"
-          [[ -f $previous_manifest && ! -L $previous_manifest &&
-            $(stat -c %s -- "$previous_manifest") -le 65536 ]] || die 'missing previous build manifest'
-          cp -- "$previous_manifest" "$temp/previous.json"
-          [[ $(sha256sum -- "$temp/previous.json") == "$previous_pin "* ]] ||
-            die 'previous build manifest digest differs'
-          expected=$(jq -er '.binaries[] | select(.name == "canaveral").sha256' "$temp/previous.json")
-        fi
-        [[ $expected =~ ^[0-9a-f]{64}$ && $expected == "${actual%% *}" ]] ||
-          die 'managed CLI digest differs'
+        verify_installed_cli "$path" "$temp/phase1.json"
         removed+=("$path")
         ;;
       *) die 'unexpected content in the managed directory' ;;
@@ -287,14 +283,19 @@ install_daemon() (
   claim
   "$runtime/canaverald" install --mode "$mode" --network-config "$network" "$@" >&2
   if $replacing_build; then
-    scratch=$(mktemp -d "$base/.build.XXXXXXXX")
+    scratch=$(mktemp -d "$base.build.XXXXXXXX")
     trap 'rm -rf -- "$scratch"' EXIT
     if [[ $name == cnv-lab-c1 ]] && exists "$base/canaveral"; then
+      verify_installed_cli "$base/canaveral" "$previous_manifest"
       install -m 0755 "$runtime/canaveral" "$scratch/canaveral"
-      mv -T -- "$scratch/canaveral" "$base/canaveral"
+      # An absent CLI is recoverable by operator setup and accepted by reset.
+      rm -- "$base/canaveral"
     fi
     printf '%s\n' "$stamp" > "$scratch/owner"
     mv -T -- "$scratch/owner" "$base/owner"
+    if exists "$scratch/canaveral"; then
+      mv -T -- "$scratch/canaveral" "$base/canaveral"
+    fi
   fi
 )
 local_status() {
