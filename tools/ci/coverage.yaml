@@ -9419,6 +9419,15 @@ coverage:
           - http::compute_vm_cases::an_interrupted_destroy_is_finished_through_pending_removals
 
   - capabilities:
+      - feature:replicated-control-tls-admission-without-quorum
+      - feature:replicated-control-request-authority-without-quorum
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::deposed_leader_refuses_a_live_vm_heartbeat_and_the_host_stops_at_the_last_grant
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::four_voters_move_a_drained_vm_across_an_election_and_catch_up_the_old_leader
+
+  - capabilities:
       - feature:compute-protected-vm-launch
     checks:
       - job: core/foundation

@@ -178,16 +178,9 @@ async fn listener_cluster(
     store: &SqliteStore,
     listener: &Listener,
 ) -> Result<(Cluster, TrustBasis), Failure> {
-    if listener.replicated
-        && listener.renewal == OrdinaryRenewal::LeaseAware
-        && store
-            .promise_roster()
-            .await
-            .map_err(|_| Failure::Api(ErrorCode::Unavailable))?
-            .is_some()
-    {
-        // Keep TLS available at a minority voter, including after restart.
-        // Each request still performs its own authority check.
+    if listener.replicated {
+        // Use locally applied, committed trust for TLS admission at every
+        // replicated control. Requests still check their own authority.
         Ok((applied_cluster(store).await?, TrustBasis::Applied))
     } else {
         Ok((
@@ -1339,10 +1332,11 @@ async fn connection(
         };
         return write_frame(&mut stream, &reply, REPLY_LIMIT).await;
     }
-    // TLS can complete using applied credentials during a cut. Every
-    // other request must refresh that trust before handling its payload.
+    // TLS can complete using applied credentials during a cut. Heartbeats
+    // refresh trust inside their own request budget below.
     let refreshed;
-    let captured = if basis == TrustBasis::Applied {
+    let captured = if basis == TrustBasis::Applied && !matches!(request, Request::Heartbeat { .. })
+    {
         refreshed = match cluster_for(store, replicated).await {
             Ok(cluster) if cluster.authorities().contains(&ca.certificate) => cluster,
             _ => {
@@ -1509,7 +1503,7 @@ async fn connection(
                         return Ok(());
                     },
                     _ = tokio::time::sleep(budget) => (renewal::Refused::Unavailable.reply(), Some("budget_expired")),
-                    answer = renewal_reply(services, &chain, &envelope, attempt) => answer,
+                    answer = renewal_reply(services, basis, &chain, &envelope, attempt) => answer,
                 }
             }
             None => (
@@ -2540,15 +2534,26 @@ fn authenticate_renewal(
 
 async fn renewal_reply(
     services: Services<'_>,
+    basis: TrustBasis,
     chain: &[CertificateDer<'_>],
     envelope: &str,
     attempt: Option<renewal::Attempt>,
 ) -> (Reply, Option<&'static str>) {
-    let Ok(current) = cluster_for(services.store, services.replicated).await else {
-        return (
-            renewal::Refused::Unavailable.reply(),
-            Some("snapshot_unavailable"),
-        );
+    let current = cluster_for(services.store, services.replicated).await;
+    let current = match current {
+        Ok(current)
+            if basis == TrustBasis::Fresh
+                || current.authorities().contains(&services.ca.certificate) =>
+        {
+            current
+        }
+        _ => {
+            let cause = match basis {
+                TrustBasis::Applied => "trust_unavailable",
+                TrustBasis::Fresh => "snapshot_unavailable",
+            };
+            return (renewal::Refused::Unavailable.reply(), Some(cause));
+        }
     };
     let subject = match authenticate_renewal(&current, services.limits, chain) {
         Ok(subject) => subject,

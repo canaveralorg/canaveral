@@ -1439,8 +1439,6 @@ impl Partition<'_> {
         }
     }
 
-    // A partition can prevent a new handshake as the listener refreshes
-    // its TLS snapshot. Require a reply on an already authenticated connection.
     async fn connect(&self) -> tokio_rustls::client::TlsStream<TcpStream> {
         connect_heartbeat(
             self.endpoint,
@@ -1464,7 +1462,6 @@ impl Partition<'_> {
         let signed = calls.load(Ordering::SeqCst);
         assert!(signed > 0);
         let cutoff = store.renewal_cutoff().await.unwrap().unwrap();
-        let mut stream = self.connect().await;
         if cut == Cut::OneWay {
             for (index, voter) in voters.iter().enumerate() {
                 if index != old {
@@ -1475,7 +1472,6 @@ impl Partition<'_> {
         } else {
             self.split(&[old]);
         }
-        // Leave time in the six-second session for the one-second request.
         let (new, leader) = tokio::time::timeout(Duration::from_secs(4), async {
             let new = elected(voters, stores, Some(old)).await;
             let leader = stores[new].leader_command_authority().await.unwrap();
@@ -1500,6 +1496,7 @@ impl Partition<'_> {
         })
         .await
         .expect("no successor and matching local role before the heartbeat window");
+        let mut stream = self.connect().await;
         // Only a live, armed guest can originate this new challenge.
         let fresh = transport.record_request(None).await.unwrap().unwrap();
         assert_eq!(fresh.execution, last_granted.execution);
@@ -1518,7 +1515,7 @@ impl Partition<'_> {
             false,
             Duration::from_secs(1),
         ));
-        send_heartbeat(&mut stream, fresh, attempt).await;
+        send_heartbeat(&mut stream, fresh, None).await;
         let reply = tokio::time::timeout(DEADLINE, read_frame::<Reply>(&mut stream, REPLY_LIMIT))
             .await
             .expect("deposed leader did not answer")
@@ -1532,10 +1529,8 @@ impl Partition<'_> {
             .clone()
             .unwrap();
         assert_eq!(receipt["outcome"], "refused");
-        assert!(matches!(
-            receipt["cause"].as_str(),
-            Some("snapshot_unavailable" | "budget_expired" | "quorum_unavailable")
-        ));
+        assert_eq!(receipt["stage"], "renewal");
+        assert_eq!(receipt["cause"], "trust_unavailable");
         assert_eq!(
             receipt["executionId"],
             fresh.execution.generation.to_string()
@@ -1559,9 +1554,7 @@ impl Partition<'_> {
             assert_eq!(receipt["raftRoleSampledAfterDecision"], "leader");
             assert_eq!(receipt["raftTermSampledAfterDecision"], authority.term);
         }
-        // The listener can refuse while loading its snapshot, or its
-        // request budget can expire first. Exercise the decoded request
-        // separately on the same lane, outside the listener timeout.
+        // Exercise renewal authority independently of the connection trust check.
         // Even a follower needs an outbound barrier RPC to return a hint.
         let ca = &voters[old].ca;
         let envelope = STANDARD.encode(Message::Request(fresh).encode().unwrap());
@@ -1622,9 +1615,9 @@ impl Partition<'_> {
             assert_eq!(admission_for_run(replica, first).await, Some(admitted));
             assert_eq!(replica.health().await.unwrap().last_applied, Some(before));
         }
-        let mut stream = self.connect().await;
         eprintln!("four-voter split: original leader {old}, partner {pair}");
         self.split(&[old, pair]);
+        let mut stream = self.connect().await;
         let send_stop = async {
             write_frame(
                 &mut stream,
@@ -1695,6 +1688,7 @@ async fn start_four_voter_lab() -> FourVoterLab {
     let checkpoint = control_proof::current(&stores[old]).await.unwrap();
     let roster = roster_from_verified_checkpoint(&checkpoint).unwrap();
     let store = &stores[old];
+    assert!(store.promise_roster().await.unwrap().is_none());
     let mut changed =
         std::array::from_fn::<_, 6, _>(|_| roster_from_verified_checkpoint(&checkpoint).unwrap());
     changed[0].keys.values_mut().next().unwrap()[1] ^= 1;
@@ -1920,8 +1914,6 @@ async fn four_voter_move(cut: Cut) {
         unassign(successor, voters[new].subject.actor(), source.subject, work).await,
         Applied::Rejected(ErrorCode::PermanentBusy)
     );
-    // A listener drops its TLS snapshot when a partition prevents a
-    // linearizable read. Wait for its refresh before sending the retry.
     drop(
         connect_heartbeat(
             addresses[new],
