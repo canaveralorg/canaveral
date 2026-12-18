@@ -144,10 +144,25 @@ the build commit and pin, installation and node IDs, boot IDs, roles,
 unit states, voter roster and mesh read-back. The live `raft_leader`
 comes from `canaverald status --local` on all four voters. Their reported
 leader and term must agree. The roster records the author and term of
-its committed membership revision. Use the same command after restarting
-the leader unit to capture the current election and verify the same
-installation and roster. Deploy retries a matching inactive installation
-through the installer. To resume an interrupted deployment with a corrected
+its committed membership revision. Each guest's `mesh.ping` records five
+successful overlay pings and the addresses that replied. Label any values checked separately by
+hand as hand-observed when reporting the run.
+
+Save the deploy receipt before restarting. Match its `raft_leader.nodeId`
+to a guest's `node_id`, then restart that guest's daemon unit and verify
+the election against the saved receipt:
+
+```bash
+tools/lab/lab run "$LEADER_SLOT" --root -- systemctl restart canaveral-core.service
+tools/lab/lab deploy "$PIN" "$BUILD_DIR/phase1.json" --after "$PREVIOUS_RECEIPT" > after.json
+```
+
+All four voters must agree on a higher term for the same installation
+and nodes. The new receipt's `leader_change` records both observations
+and whether the leader ID changed.
+
+Deploy retries a matching inactive installation for the seed and members
+still joining the control set. To resume an interrupted deployment with a corrected
 runtime before mesh provisioning, stage it on all six guests and pass the
 previous manifest digest as the third argument:
 
@@ -163,6 +178,18 @@ the transition finishes. A service that stays inactive, mismatched build or
 installation, unavailable quorum, or incomplete mesh prevents a
 successful receipt. Invalid arguments exit with status 2. A failed
 deployment or verification exits with status 1.
+
+### Reset the managed deployment
+
+Run `tools/lab/lab reset --confirm > reset.json` with the phase1 profile
+and its dedicated Lima home. All six owned slots must be running. Reset
+takes the lifecycle lock, runs the installer purge for each managed
+installation, removes the lab-owned deployment directory and mesh unit
+(including its enablement link), then reloads systemd. The staged build,
+guests and their OS disks stay in place. The receipt lists the purge
+result and removed lab paths per guest. A guest failure yields
+`reset_failed` and a nonzero exit status.
+
 
 An interrupted join with pending local enrolment needs its original
 offer. Preserve the staged guest state and inspect the refusal before
