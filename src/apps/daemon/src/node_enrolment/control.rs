@@ -1323,7 +1323,7 @@ async fn connection(
                     code: ErrorCode::Unavailable,
                 };
                 if let Some(receipt) = receipt {
-                    receipt.finish(Some(&reply), "trust_refresh");
+                    receipt.finish(Some(&reply), "trust_refresh", Some("trust_unavailable"));
                 }
                 return write_frame(&mut stream, &reply, REPLY_LIMIT).await;
             }
@@ -1419,7 +1419,7 @@ async fn connection(
             note_store_answer(services, REPORT, &reply, named).await;
         }
         if let Some(receipt) = receipt {
-            receipt.finish(Some(&reply), "initial_authority");
+            receipt.finish(Some(&reply), "initial_authority", None);
         }
         return write_frame(&mut stream, &reply, reply_limit).await;
     }
@@ -1467,7 +1467,7 @@ async fn connection(
         return write_frame(&mut stream, &reply, REPLY_LIMIT).await;
     }
     if let Request::Heartbeat { envelope, attempt } = request {
-        let reply = match peer {
+        let (reply, cause) = match peer {
             Some(chain) => {
                 let mut unexpected = [0];
                 let budget = attempt.map_or(DEADLINE - HANDSHAKE_TIMEOUT, renewal::Attempt::budget);
@@ -1477,24 +1477,23 @@ async fn connection(
                     // EOF or extra bytes cancel a waiter before it takes its turn.
                     _ = stream.read(&mut unexpected) => {
                         if let Some(receipt) = receipt {
-                            receipt.finish(None, "renewal");
+                            receipt.finish(None, "renewal", Some("connection_closed_or_unexpected_input"));
                         }
                         return Ok(());
                     },
-                    _ = tokio::time::sleep(budget) => renewal::Refused::Unavailable.reply(),
-                    result = renewal_reply(services, &chain, &envelope, attempt) => match result {
-                        Ok(reply) => reply,
-                        Err(Failure::Api(code)) if code != ErrorCode::Unavailable => Reply::Rejected { code },
-                        Err(_) => renewal::Refused::Unavailable.reply(),
-                    },
+                    _ = tokio::time::sleep(budget) => (renewal::Refused::Unavailable.reply(), Some("budget_expired")),
+                    answer = renewal_reply(services, &chain, &envelope, attempt) => answer,
                 }
             }
-            None => Reply::Rejected {
-                code: ErrorCode::InvalidCredentials,
-            },
+            None => (
+                Reply::Rejected {
+                    code: ErrorCode::InvalidCredentials,
+                },
+                None,
+            ),
         };
         if let Some(receipt) = receipt {
-            receipt.finish(Some(&reply), "renewal");
+            receipt.finish(Some(&reply), "renewal", cause);
         }
         return write_frame(&mut stream, &reply, REPLY_LIMIT).await;
     }
@@ -2517,10 +2516,26 @@ async fn renewal_reply(
     chain: &[CertificateDer<'_>],
     envelope: &str,
     attempt: Option<renewal::Attempt>,
-) -> Result<Reply, Failure> {
-    let current = cluster_for(services.store, services.replicated).await?;
-    let subject = authenticate_renewal(&current, services.limits, chain)?;
-    Ok(renewal::answer(
+) -> (Reply, Option<&'static str>) {
+    let Ok(current) = cluster_for(services.store, services.replicated).await else {
+        return (
+            renewal::Refused::Unavailable.reply(),
+            Some("snapshot_unavailable"),
+        );
+    };
+    let subject = match authenticate_renewal(&current, services.limits, chain) {
+        Ok(subject) => subject,
+        Err(Failure::Api(code)) if code != ErrorCode::Unavailable => {
+            return (Reply::Rejected { code }, None);
+        }
+        Err(_) => {
+            return (
+                renewal::Refused::Unavailable.reply(),
+                Some("authentication_unavailable"),
+            );
+        }
+    };
+    renewal::answer_with_cause(
         services.store,
         (services.renewal, services.renewal_lane),
         current.checkpoint.as_ref(),
@@ -2529,7 +2544,7 @@ async fn renewal_reply(
         envelope,
         attempt,
     )
-    .await)
+    .await
 }
 
 async fn checkpoint_reply(

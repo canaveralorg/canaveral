@@ -9395,6 +9395,8 @@ coverage:
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::drained_vm_moves_between_enrolled_hosts_only_after_the_exact_remote_stop
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::four_voters_move_a_drained_vm_across_an_election_and_catch_up_the_old_leader
           - canaverald-bin::node_enrolment::control::heartbeat_receipt::receipt_decodes_the_grant_and_uses_the_hosts_original_send_time
+          - canaverald-bin::node_enrolment::control::heartbeat_receipt::receipt_budget_suppresses_admission_refusals_and_preserves_cancellations_and_authority
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::four_voters_accept_abandonment_after_the_initial_grant
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::deposed_leader_refuses_a_live_vm_heartbeat_and_the_host_stops_at_the_last_grant
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::one_way_raft_cut_deposes_the_old_leader_before_the_live_vm_moves
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::live_vm_renews_between_two_elections_and_moves_only_after_the_second_deadline
