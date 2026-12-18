@@ -257,6 +257,9 @@ async fn exercise_driver(joint: bool) {
                         next: None,
                     },
                     Operation::Observe { exact: target } if target == exact => {
+                        if joint {
+                            seen.send("observe").unwrap();
+                        }
                         SessionReply::Observation(SessionView::from(&entry))
                     }
                     Operation::Record { exact: target, .. } if target == exact => {
@@ -293,21 +296,25 @@ async fn exercise_driver(joint: bool) {
         .await;
     });
     tokio::time::timeout(Duration::from_secs(30), async {
-        let expected = if joint {
-            vec![vec![], vec!["record"]]
-        } else {
-            vec![
-                vec![],
-                vec!["record", "continue"],
-                vec!["record", "continue"],
-                vec![],
-                vec!["record"],
-                vec!["record", "continue"],
-                vec!["record", "continue"],
-                vec!["record", "refusal"],
-                vec![],
-            ]
-        };
+        if joint {
+            // Placement is unavailable in a joint configuration. A second
+            // observation proves the first sweep finished without recording
+            // a heartbeat for pair continuation.
+            assert_eq!(operations.recv().await, Some("observe"));
+            assert_eq!(operations.recv().await, Some("observe"));
+            return;
+        }
+        let expected = [
+            vec![],
+            vec!["record", "continue"],
+            vec!["record", "continue"],
+            vec![],
+            vec!["record"],
+            vec!["record", "continue"],
+            vec!["record", "continue"],
+            vec!["record", "refusal"],
+            vec![],
+        ];
         for expected in expected {
             let checked = completed.recv().await.unwrap();
             assert_eq!(
