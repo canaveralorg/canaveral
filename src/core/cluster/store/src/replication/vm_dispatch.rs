@@ -1,4 +1,4 @@
-//! Capability gate for the VM dispatch entries introduced after rc.1.
+//! Capability gate for protected VM entries introduced after rc.1.
 //!
 //! An authenticated ALPN is checked for each channel before sending a new
 //! entry. Separately, a leader commits its observations about the exact
@@ -71,6 +71,9 @@ fn certification(prepared: &Prepared) -> bool {
 
 pub(super) fn dispatch_command(prepared: &Prepared) -> bool {
     match prepared {
+        // The same protected-VM voter certification gates offer submission and
+        // prevents legacy connections from receiving these log entries or snapshots.
+        Prepared::MaintenanceOffer(_) => true,
         Prepared::Command { command, .. } => new_command(command),
         Prepared::LeaderIntent(request) | Prepared::LeaderConfirmation { request, .. } => {
             new_command(request.command())

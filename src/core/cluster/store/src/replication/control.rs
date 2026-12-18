@@ -377,7 +377,8 @@ impl ControlState {
                 .as_ref()
                 .is_some_and(|gate| !gate.valid_snapshot(identity, applied))
             || self.maintenance_offer.as_ref().is_some_and(|offer| {
-                !offer.valid_snapshot(identity, LogPosition::from_log_id(&applied))
+                self.vm_dispatch.is_none()
+                    || !offer.valid_snapshot(identity, LogPosition::from_log_id(&applied))
             })
         {
             return false;

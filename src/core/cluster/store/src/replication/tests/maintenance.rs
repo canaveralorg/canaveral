@@ -1,5 +1,14 @@
 use super::{loss_inventory::placed_group, mesh_fencing::enrol_host, *};
-use canaveral_domain::{Applied, NodeActor, LEASE_DURATION_NS};
+use crate::{
+    raft::{self, Backend, Payload},
+    records::Rows,
+    replication::maintenance::{apply, OfferRequest},
+};
+use canaveral_domain::{
+    persistence::{Record, RecordKey, Transaction},
+    Applied, Collection, ErrorCode, NodeState, Object, Resource, Subject, LEASE_DURATION_NS,
+    MAX_MAINTENANCE_DURATION_NS,
+};
 
 async fn fixture() -> (
     Group,
@@ -25,7 +34,16 @@ async fn fixture() -> (
         group,
         authority,
         MaintenanceProposal {
-            hosts: vec![first.admission.execution.node, other],
+            hosts: vec![
+                MaintenanceHostRequests {
+                    host: first.admission.execution.node,
+                    challenges: vec![Uuid::from_u128(61001), Uuid::from_u128(61002)],
+                },
+                MaintenanceHostRequests {
+                    host: other,
+                    challenges: vec![Uuid::from_u128(61003)],
+                },
+            ],
             duration_ns: 2 * LEASE_DURATION_NS,
         },
         vec![first.execution_generation(), second.execution_generation()],
@@ -50,11 +68,112 @@ async fn grants(
 }
 
 #[tokio::test(start_paused = true)]
+async fn legacy_voter_blocks_offer_submission_before_append() {
+    let (group, authority, proposal, _) = fixture().await;
+    let leader = group.node(0);
+    group.network.set_legacy_vm_peer(group.id(2), true);
+    assert!(!leader.enable_vm_dispatch().await.unwrap());
+    let before = leader.raft.metrics().borrow_watched().last_log_index;
+    assert!(leader
+        .commit_maintenance_offer(authority, proposal.clone())
+        .await
+        .is_err());
+    assert_eq!(
+        leader.raft.metrics().borrow_watched().last_log_index,
+        before
+    );
+    assert_eq!(leader.applied_maintenance_offer().await.unwrap(), None);
+
+    group.network.set_legacy_vm_peer(group.id(2), false);
+    assert!(leader.enable_vm_dispatch().await.unwrap());
+    let offer = leader
+        .commit_maintenance_offer(authority, proposal)
+        .await
+        .unwrap()
+        .unwrap();
+    group.applied(2, offer.position.index).await;
+    assert_eq!(
+        group.node(2).applied_maintenance_offer().await.unwrap(),
+        Some(offer)
+    );
+    group.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn offer_apply_rejects_stale_membership_and_ineligible_hosts() {
+    let (group, authority, mut proposal, _) = fixture().await;
+    let leader = group.node(0);
+    assert!(leader.enable_vm_dispatch().await.unwrap());
+    proposal
+        .hosts
+        .sort_unstable_by_key(|requests| requests.host.node_id);
+    let marker = leader.marker();
+    leader
+        .database
+        .run(move |handle| {
+            let tx = handle.connection.transaction().unwrap();
+            let last = raft::last_applied(&tx)?.unwrap();
+            let position = raft::LogId::new(*last.committed_leader_id(), last.index + 1);
+            let apply_offer = |authority, proposal| {
+                apply(
+                    &tx,
+                    Rows::new(&tx, None),
+                    marker,
+                    position,
+                    OfferRequest {
+                        authority,
+                        proposal,
+                    },
+                )
+            };
+            let host_id = proposal.hosts[0].host.node_id;
+            let mut rows = Rows::new(&tx, None);
+            let host = rows.node(host_id)?.unwrap();
+            let mut inactive = host.clone();
+            inactive.cluster.state = NodeState::Joining;
+            let mut control_only = host.clone();
+            control_only.cluster.roles.control = true;
+            control_only.cluster.roles.host.clear();
+            let rejected = Applied::Rejected(ErrorCode::PreconditionRequired).into();
+            assert_eq!(
+                apply_offer(
+                    LeaderCommandAuthority {
+                        membership: Revision {
+                            index: authority.membership.index - 1,
+                            ..authority.membership
+                        },
+                        ..authority
+                    },
+                    proposal.clone()
+                )?,
+                rejected
+            );
+            let key = RecordKey::Subject(Subject::Object(Object {
+                collection: Collection::Nodes,
+                id: host_id,
+            }));
+            for ineligible in [inactive, control_only] {
+                rows.put(key.clone(), Record::Resource(Resource::Node(ineligible)))?;
+                assert_eq!(apply_offer(authority, proposal.clone())?, rejected);
+                assert!(control_state(&tx)?.maintenance_offer.is_none());
+            }
+            rows.put(key, Record::Resource(Resource::Node(host)))?;
+            assert_eq!(apply_offer(authority, proposal)?, Applied::Empty.into());
+            Ok(())
+        })
+        .await
+        .unwrap();
+    group.close().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn uncommitted_offer_disappears_on_leader_stop_without_changing_grants() {
     let (mut group, authority, proposal, generations) = fixture().await;
     let before = grants(group.node(1), &generations).await;
     let cutoff = group.node(1).renewal_cutoff().await.unwrap();
     let leader = group.node(0);
+    let original_cutoff = leader.renewal_cutoff().await.unwrap();
+    assert!(leader.enable_vm_dispatch().await.unwrap());
     let index = leader
         .raft
         .metrics()
@@ -63,6 +182,7 @@ async fn uncommitted_offer_disappears_on_leader_stop_without_changing_grants() {
         .unwrap()
         + 1;
     for peer in 1..3 {
+        group.applied(peer, index - 1).await;
         group.network.cut(group.id(0), group.id(peer), true);
     }
     let (result, ()) = tokio::join!(
@@ -90,6 +210,29 @@ async fn uncommitted_offer_disappears_on_leader_stop_without_changing_grants() {
     );
     assert_eq!(group.node(1).renewal_cutoff().await.unwrap(), cutoff);
     assert_eq!(grants(group.node(1), &generations).await, before);
+    group.gates[0]
+        .postpone_campaign
+        .store(true, Ordering::Release);
+    for peer in 1..3 {
+        group.network.cut(group.id(0), group.id(peer), false);
+    }
+    group.restart(0).await;
+    group.applied(0, index).await;
+    let reopened = group.node(0);
+    let entries = Backend(reopened.database.clone())
+        .try_get_log_entries(index..=index)
+        .await
+        .unwrap();
+    let [entry] = entries.as_slice() else {
+        panic!("missing replacement entry at {index}")
+    };
+    assert!(matches!(entry.payload, Payload::Blank));
+    let replacement = LogPosition::from_log_id(&entry.log_id);
+    assert_eq!(replacement.leader, group.id(1));
+    assert!(replacement.term > authority.term);
+    assert_eq!(reopened.applied_maintenance_offer().await.unwrap(), None);
+    assert_eq!(reopened.renewal_cutoff().await.unwrap(), original_cutoff);
+    assert_eq!(grants(reopened, &generations).await, before);
     group.close().await;
 }
 
@@ -97,8 +240,29 @@ async fn uncommitted_offer_disappears_on_leader_stop_without_changing_grants() {
 async fn committed_offer_survives_restart_and_snapshot_without_changing_grants() {
     let (mut group, authority, proposal, generations) = fixture().await;
     let leader = group.node(0);
+    assert!(leader.enable_vm_dispatch().await.unwrap());
     let before = grants(leader, &generations).await;
     let cutoff = leader.renewal_cutoff().await.unwrap().unwrap();
+    let mut invalid = proposal.clone();
+    invalid.duration_ns = MAX_MAINTENANCE_DURATION_NS + 1;
+    assert_eq!(
+        leader
+            .commit_maintenance_offer(authority, invalid)
+            .await
+            .unwrap(),
+        None
+    );
+    let mut invalid = proposal.clone();
+    invalid.hosts[0].challenges = vec![Uuid::nil()];
+    assert_eq!(
+        leader
+            .commit_maintenance_offer(authority, invalid)
+            .await
+            .unwrap(),
+        None
+    );
+    let mut proposal = proposal;
+    proposal.duration_ns = MAX_MAINTENANCE_DURATION_NS;
     let offer = leader
         .commit_maintenance_offer(authority, proposal.clone())
         .await
@@ -112,10 +276,7 @@ async fn committed_offer_survives_restart_and_snapshot_without_changing_grants()
     assert_eq!(grants(leader, &generations).await, before);
     assert_eq!(leader.renewal_cutoff().await.unwrap(), Some(cutoff));
     let mut stale_hosts = proposal.clone();
-    stale_hosts.hosts[0] = NodeActor {
-        incarnation: stale_hosts.hosts[0].incarnation + 1,
-        ..stale_hosts.hosts[0]
-    };
+    stale_hosts.hosts[0].host.incarnation += 1;
     assert_eq!(
         leader
             .commit_maintenance_offer(authority, stale_hosts)

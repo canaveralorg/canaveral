@@ -1242,7 +1242,7 @@ the first interview, D24 to D32 from the second, which settled the four
 decisions that blocked the cluster phase, and D33 from the third. The owner
 settled D34, D35, D36 and D37 on 6 December 2026, D38 to D60 on 9 December
 2026, D75 and D76 on 10 December, D67 to D71 on 14 December, and D72 to D74 and
-D77 to D96 on 15 December. D61 to D66 and D97 to D104 were taken by the lead as
+D77 to D96 on 15 December, and D118 on 18 December 2026. D61 to D66 and D97 to D104 were taken by the lead as
 recommended and await owner confirmation. Quoted text is the owner's own wording where it differed from
 the offered options.
 
@@ -1365,5 +1365,6 @@ the offered options.
 | D115 | Loss closes execution authority before replacement (17 December 2026, taken by the lead, awaiting owner confirmation) | Failover defaults off and is enabled only by a committed installation bootstrap. With failover enabled, qualified loss and the cutoff for new protected admissions, renewals and promises for the exact incarnation apply atomically. An inert loss requires fresh timed confirmation. D110 read-back or a same-origin drain under committed, deployment-qualified mesh clock bounds confirms exclusion. A successor without comparable observations waits a full drain. One receipt bound to the exact loss and revocation atomically releases the source reservation and assigns a surviving host with a fresh execution generation. |
 | D116 | Cluster placement of stateless Linux VMs (17 December 2026, owner decision) | The cluster may place, move and replace stateless Linux VMs on enrolled host-only nodes with the VM role. Phase 1 excludes attached volumes, secret references and GPU memory. Automatic failover requires the committed opt-in at cluster creation under D115. VMs with their own storage and macOS guests stay on the machine where they were created. This amends D100's VM self-placement rule. |
 | D117 | Protected VM supervisor trust boundary (17 December 2026, taken by the lead, awaiting owner confirmation) | The supervisor trusts the authenticated host daemon to relay committed state and fresh mesh read-back. It remains safe across crashes, restarts, stale reads and lost or duplicate messages. A start or extension still requires the roster-signed grant for the outstanding challenge. The supervisor owns the deadline and confirms stop from its own scope proof. A compromised daemon or another process with its UID is outside Phase 1. |
+| D118 | Maintenance acknowledgement boundary (18 December 2026, owner decision) | When one maintenance offer names several hosts, it activates only after every named host has durably prepared the new deadline and acknowledged the offer. A crash before the last acknowledgement leaves every lease as it was. This settles the boundary in phase 1 item 10 and matches the checked maintenance models. |
 
 D61–D66 were taken as recommended by the lead and await owner confirmation.
