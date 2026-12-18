@@ -10,32 +10,45 @@ use crate::{
 };
 use canaveral_domain::{
     Applied, ErrorCode, NodeActor, NodeState, Outcome, StorageResult, StoreError,
+    MAX_MAINTENANCE_DURATION_NS,
 };
 use futures_util::StreamExt;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+/// The original supervisor request challenges for the protected executions on one host.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MaintenanceHostRequests {
+    pub host: NodeActor,
+    pub challenges: Vec<Uuid>,
+}
 
 /// A request to prepare a maintenance deadline for the exact host incarnations.
 /// The duration is measured from each host's original request sample.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MaintenanceProposal {
-    pub hosts: Vec<NodeActor>,
+    pub hosts: Vec<MaintenanceHostRequests>,
     pub duration_ns: u64,
 }
 
 impl MaintenanceProposal {
     fn valid(&self) -> bool {
-        self.duration_ns > 0
+        (1..=MAX_MAINTENANCE_DURATION_NS).contains(&self.duration_ns)
             && !self.hosts.is_empty()
-            && self
-                .hosts
-                .iter()
-                .all(|host| !host.node_id.is_nil() && host.incarnation > 0)
+            && self.hosts.iter().all(|requests| {
+                !requests.host.node_id.is_nil()
+                    && requests.host.incarnation > 0
+                    && !requests.challenges.is_empty()
+                    && requests.challenges.iter().all(|id| !id.is_nil())
+                    && requests.challenges.windows(2).all(|pair| pair[0] < pair[1])
+            })
             && self
                 .hosts
                 .windows(2)
-                .all(|pair| pair[0].node_id < pair[1].node_id)
+                .all(|pair| pair[0].host.node_id < pair[1].host.node_id)
             && wire::encode(self, MAX_COMMAND_BYTES).is_ok()
     }
 }
@@ -43,8 +56,8 @@ impl MaintenanceProposal {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct OfferRequest {
-    authority: LeaderCommandAuthority,
-    proposal: MaintenanceProposal,
+    pub(super) authority: LeaderCommandAuthority,
+    pub(super) proposal: MaintenanceProposal,
 }
 
 /// A committed offer is evidence for preparation only. Every retry written at
@@ -94,7 +107,8 @@ pub(crate) fn apply(
     {
         return rejected();
     }
-    for host in &offer.proposal.hosts {
+    for requests in &offer.proposal.hosts {
+        let host = requests.host;
         if !rows.node(host.node_id)?.is_some_and(|node| {
             node.cluster.incarnation == host.incarnation
                 && node.cluster.state == NodeState::Active
@@ -104,6 +118,9 @@ pub(crate) fn apply(
         }
     }
     let mut state = control_state(tx)?;
+    if state.vm_dispatch.is_none() {
+        return rejected();
+    }
     state.maintenance_offer = Some(offer);
     save_control_state(tx, &state)?;
     Ok(Applied::Empty.into())
@@ -118,7 +135,12 @@ impl SqliteStore {
         authority: LeaderCommandAuthority,
         mut proposal: MaintenanceProposal,
     ) -> StorageResult<Option<CommittedMaintenanceOffer>> {
-        proposal.hosts.sort_unstable();
+        proposal
+            .hosts
+            .sort_unstable_by_key(|requests| requests.host.node_id);
+        for requests in &mut proposal.hosts {
+            requests.challenges.sort_unstable();
+        }
         if !proposal.valid() {
             return Ok(None);
         }

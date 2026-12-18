@@ -4004,6 +4004,8 @@ coverage:
     checks:
       - job: core/foundation-store
         tests:
+          - canaveral_store::replication::tests::maintenance::legacy_voter_blocks_offer_submission_before_append
+          - canaveral_store::replication::tests::maintenance::offer_apply_rejects_stale_membership_and_ineligible_hosts
           - canaveral_store::replication::tests::maintenance::uncommitted_offer_disappears_on_leader_stop_without_changing_grants
           - canaveral_store::replication::tests::maintenance::committed_offer_survives_restart_and_snapshot_without_changing_grants
   - capabilities:

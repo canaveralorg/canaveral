@@ -676,7 +676,11 @@ prepares the prospective deadline and acknowledges the same
 authenticated offer. The controller commits activation only after
 collecting every named acknowledgement. Each supervisor installs an
 activation only while its ordinary execution is still live. The
-proposed deadline uses the original request time. A second
+offer binds each named host incarnation to the original supervisor request
+challenges for its protected executions. Each prospective deadline uses the
+sample from the matching request, with a maximum duration of one hour.
+The store has one pending offer slot for the cluster. A new committed offer
+replaces the pending offer even when their host sets are disjoint. A second
 confirmation from each supervisor reports that it installed the
 activation before the planned shutdown. A missing installation
 confirmation blocks the planned shutdown. Check each confirmation
@@ -742,6 +746,9 @@ The store implements the inert offer step. Apply checks the producing
 leadership, exact applied voter roster and host incarnations. Reopen
 and snapshot install preserve the latest offer, including its original
 Raft position. A later offer for the same hosts has its own position.
+Offer submission requires committed protected VM support for the voters.
+The same capability blocks sending offer entries and their snapshots
+over connections negotiated with 0.10.0-rc.1 peers.
 See the [runtime evidence map](../../../../../docs/testing.md#maintenance-lease-evidence)
 for the covered crash windows and the remaining installation steps.
 
