@@ -59,19 +59,22 @@ struct Journal {
 impl FileStore {
     /// Begin a maintenance request using the current supervisor's own origin
     /// and continuous-clock sample. A pending request can be replaced with a
-    /// fresh challenge until it has a durable preparation.
+    /// fresh challenge unless its durable preparation can still extend
+    /// ordinary authority.
     pub fn begin_maintenance(
         &mut self,
         origin: ClockOrigin,
         now: Instant,
     ) -> Result<Option<MaintenanceRequest>, RecordError> {
-        let Some((execution, _)) = self.live_maintenance_execution(origin, now)? else {
+        let Some((execution, ordinary)) = self.live_maintenance_execution(origin, now)? else {
             return Ok(None);
         };
         if self.maintenance_journal()?.is_some_and(|journal| {
             journal.request.execution == execution
                 && journal.request.origin == origin
-                && journal.prepared.is_some()
+                && journal.prepared.is_some_and(|prepared| {
+                    prepared.deadline.due > ordinary.due && now < prepared.deadline.due
+                })
         }) {
             return Ok(None);
         }

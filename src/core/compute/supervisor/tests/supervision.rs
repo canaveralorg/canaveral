@@ -700,6 +700,111 @@ fn maintenance_preparation_refuses_replaced_requests_and_replayed_offers() {
 }
 
 #[test]
+fn maintenance_preparation_allows_retry_after_ordinary_authority_catches_up() {
+    let vm = TestVm::new();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("authority");
+    let mut store = FileStore::new(path.clone());
+    let control = renewal_tests::ScriptedControl::new();
+    let roster = control.configuration().roster;
+    let duration = renewal::LeaseDuration(LEASE_DURATION_NS);
+    let configuration = renewal::ConfigurationInput {
+        roster,
+        duration,
+        authenticated_digest: roster.configuration_digest(duration),
+    };
+    store
+        .provision(
+            first_placement(TARGET)
+                .with_renewal_configuration(configuration)
+                .unwrap(),
+        )
+        .unwrap();
+    let production_limits = TimingLimits {
+        fast_rate_ppm: 1_001_000,
+        max_duration_ns: LEASE_DURATION_NS,
+        initiation_real_ns: 500_000_000,
+        completion_host_ns: 8 * SECOND,
+        lost_host_ns: 250_000_000,
+        timer_quantum_ns: 25_000_000,
+    };
+    let timing = Timing::new(production_limits).unwrap();
+    let mut supervisor = open(
+        &vm,
+        &mut store,
+        origin(8, 0).boot,
+        production_limits,
+        true,
+        true,
+        std::time::Duration::from_secs(2),
+    );
+    launch(&mut supervisor, LEASE_DURATION_NS);
+    let origin = supervisor.report().origin;
+    supervisor
+        .apply_renewal_configuration(Some(configuration))
+        .unwrap();
+    let mut renew = || {
+        let heartbeat = supervisor.renewal_client().record_request(None).unwrap();
+        let reply = control.grant(heartbeat, 2);
+        match supervisor.dispatch(Event::Renewal(&reply)).outcome {
+            Some(Outcome::Accepted(deadline)) => deadline,
+            outcome => panic!("expected a renewed deadline, got {outcome:?}"),
+        }
+    };
+    // The test accesses the maintenance sidecar between supervisor events.
+    let mut maintenance = FileStore::new(path);
+    let request = maintenance
+        .begin_maintenance(origin, vm.now())
+        .unwrap()
+        .unwrap();
+    let position = renewal::LogId {
+        term: 3,
+        index: 10,
+        leader: TARGET.host,
+    };
+    let offer = VerifiedMaintenanceOffer::from_verified(position, request, 120 * SECOND);
+    let prepared = maintenance
+        .prepare_maintenance(offer, origin, vm.now(), timing)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        maintenance.begin_maintenance(origin, vm.now()).unwrap(),
+        None
+    );
+
+    vm.advance(30 * SECOND);
+    assert_eq!(renew().due, prepared.deadline.due);
+    let retry = maintenance
+        .begin_maintenance(origin, vm.now())
+        .unwrap()
+        .unwrap();
+    assert_ne!(retry.id, request.id);
+    assert_eq!(retry.execution, request.execution);
+
+    let position = renewal::LogId {
+        index: 11,
+        ..position
+    };
+    let offer = VerifiedMaintenanceOffer::from_verified(position, retry, 120 * SECOND);
+    let prepared = maintenance
+        .prepare_maintenance(offer, origin, vm.now(), timing)
+        .unwrap()
+        .unwrap();
+    for _ in 0..2 {
+        vm.advance(60 * SECOND);
+        renew();
+    }
+    assert!(vm.now() > prepared.deadline.due);
+    let after_expiry = maintenance
+        .begin_maintenance(origin, vm.now())
+        .unwrap()
+        .unwrap();
+    assert_ne!(after_expiry.id, retry.id);
+    assert_eq!(after_expiry.execution, retry.execution);
+    assert_eq!(after_expiry.sent, vm.now());
+}
+
+#[test]
 fn unprotected_and_single_machine_workloads_are_not_armed_or_stopped() {
     for (protected, has_other_node) in [(true, false), (false, true)] {
         // Neither configuration prepares a protected instance.

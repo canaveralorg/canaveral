@@ -699,6 +699,19 @@ full maintenance wait on its local clock. An inherited activation can
 apply only with exact committed-prefix evidence for the original offer
 and the matching acknowledgement set.
 
+Open implementation obligations:
+
+- Before installation, establish a lost-time bound for maintenance. The
+  supervisor's `maintenance_deadline` subtracts `lost_host_ns`, certified at
+  250 ms over the supported 90-second lease hold. Maintenance needs a separate
+  bound or certification over `MAX_MAINTENANCE_DURATION_NS` (one hour).
+- Before daemon wiring, pass the offer's challenge set for the local host to
+  `VerifiedMaintenanceOffer::from_verified` so the supervisor can check that
+  the offer names its request.
+- Gate any change to the one-hour cap on a cluster capability. The cap is
+  consensus-relevant because both offer application and snapshot validation
+  enforce it.
+
 What the models check of this, within their bounds:
 
 - `MaintenanceInstall` (one controller, two hosts, one offer, unit
