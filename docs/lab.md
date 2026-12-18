@@ -203,7 +203,18 @@ the same pinned Linux ARM64 runtime to every slot without a native build
 in a guest. It verifies the daemon, CLI, QEMU helper and native boot
 test. [`lab deploy`](../tools/lab/cluster.md#deploy-the-six-guest-cluster)
 rechecks the staged files, forms the managed four-voter cluster with
-two VM hosts, and records the live quorum and mesh. With separate operator approval,
+two VM hosts, and records the live quorum, mesh and five overlay pings
+per guest. To verify a leader restart, save the deploy receipt, restart
+the leader's `canaveral-core.service`, then rerun `lab deploy` with
+`--after RECEIPT`. The new receipt records the higher term and whether
+the leader changed.
+
+Use [`lab reset --confirm`](../tools/lab/cluster.md#reset-the-managed-deployment)
+to purge the managed cluster on all six running slots under the lifecycle
+lock. Save its JSON receipt. The guests, OS disks and staged builds stay
+in place.
+
+With separate operator approval,
 [`lab boot-probe`](../tools/lab/cluster.md#probe-the-stateless-vm-on-both-hosts)
 boots the same stateless VM on each workload host and checks the serial
 marker, pause, resume and stop. The probe leaves the control slots alone.

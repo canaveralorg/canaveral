@@ -55,7 +55,8 @@ Usage: tools/lab/lab create NAME [--no-nested]
        tools/lab/lab list
        tools/lab/lab clean NAME
        tools/lab/lab stage NAME BUILD_DIR COMMIT SHA256
-       tools/lab/lab deploy BUILD_SHA256 PHASE1_JSON [PREVIOUS_BUILD_SHA256]
+       tools/lab/lab deploy BUILD_SHA256 PHASE1_JSON [PREVIOUS_BUILD_SHA256] [--after RECEIPT]
+       tools/lab/lab reset --confirm
        tools/lab/lab boot-probe NAME BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256
        tools/lab/lab renewal-probe NAME BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256 PHASE1_JSON
        tools/lab/lab move-probe CONTROL BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256 PHASE1_JSON EVIDENCE_DIR
@@ -128,7 +129,7 @@ fi
 case "$verb" in
   create|start|stop|destroy|list|clean|sync|run|forward|container-runtime|networks-native|mesh-native|executor-native|fault|fault-group|fault-heal)
     if [[ $# == 2 && $2 == --help ]]; then usage; exit 0; fi ;;
-  stage|boot-probe|renewal-probe|move-probe|deploy) if [[ $# == 2 && $2 == --help ]]; then usage; exit 0; fi ;;
+  stage|boot-probe|renewal-probe|move-probe|deploy|reset) if [[ $# == 2 && $2 == --help ]]; then usage; exit 0; fi ;;
   *) bad_usage "unknown verb: $verb" ;;
 esac
 create_options=(--nested-virt=true)
@@ -144,10 +145,19 @@ case "$verb" in
     ;;
   list) [[ $# == 1 ]] || bad_usage 'list takes no arguments' ;;
   start|stop|destroy|clean|container-runtime) [[ $# == 2 ]] || bad_usage "$verb requires NAME" ;;
+  reset)
+    [[ $# == 2 && $2 == --confirm ]] || bad_usage 'reset requires --confirm'
+    [[ ${CANAVERAL_LAB_PROFILE:-} == phase1 ]] || bad_usage 'reset requires the phase1 profile'
+    ;;
   deploy)
+    deploy_after=
+    if [[ $# -ge 5 && ${*: -2:1} == --after && -f ${*: -1} ]]; then
+      deploy_after=${*: -1}
+      set -- "${@:1:$#-2}"
+    fi
     [[ ( $# == 3 || ( $# == 4 && $4 =~ ^[0-9a-f]{64}$ && $4 != "$2" ) ) &&
       $2 =~ ^[0-9a-f]{64}$ && -f $3 ]] ||
-      bad_usage 'deploy requires BUILD_SHA256 PHASE1_JSON [PREVIOUS_BUILD_SHA256]'
+      bad_usage 'deploy requires BUILD_SHA256 PHASE1_JSON [PREVIOUS_BUILD_SHA256] [--after RECEIPT]'
     [[ ${CANAVERAL_LAB_PROFILE:-} == phase1 ]] || bad_usage 'deploy requires the phase1 profile'
     ;;
   move-probe)
@@ -186,7 +196,7 @@ case "$verb" in
   fault-heal) [[ $# == 2 && $2 =~ ^[0-9a-f]{32}$ ]] || bad_usage 'fault-heal requires a cut ID' ;;
 esac
 name=${2:-}
-if [[ $verb == deploy ]]; then
+if [[ $verb == deploy || $verb == reset ]]; then
   name=
   shift
 else
@@ -196,7 +206,7 @@ valid_name() {
   local LC_ALL=C
   [[ $1 =~ ^cnv-lab-[a-z0-9]([a-z0-9-]{0,22}[a-z0-9])?$ ]]
 }
-if [[ $verb != list && $verb != deploy && $verb != fault-group && $verb != fault-heal ]] && ! valid_name "$name"; then
+if [[ $verb != list && $verb != deploy && $verb != reset && $verb != fault-group && $verb != fault-heal ]] && ! valid_name "$name"; then
   bad_usage 'invalid instance name'
 fi
 
@@ -263,7 +273,7 @@ case "$profile" in
     case $verb in
       networks-native|mesh-native|executor-native) die 'the phase1 profile uses prebuilt binaries; its guests are not build workers' ;;
     esac
-    if [[ $verb != list && $verb != deploy && $verb != fault-group && $verb != fault-heal ]]; then
+    if [[ $verb != list && $verb != deploy && $verb != reset && $verb != fault-group && $verb != fault-heal ]]; then
       role=$(phase1_role "$name") || bad_usage 'phase1 uses only cnv-lab-c1..4 and cnv-lab-h1..2'
     fi
     ;;
@@ -397,7 +407,7 @@ elif [[ $verb == list && ! -e $LIMA_HOME && ! -L $LIMA_HOME ]]; then
 else
   check_home
 fi
-pin_networks
+if [[ $verb != reset ]]; then pin_networks; fi
 export LIMA_HOME
 pending_dir="$LIMA_HOME/.canaveral-lab-pending"
 if [[ -e $pending_dir || -L $pending_dir ]]; then
@@ -440,7 +450,7 @@ write_state() {
 }
 
 case $verb in
-  create|list|deploy|fault-group|fault-heal) ;;
+  create|list|deploy|reset|fault-group|fault-heal) ;;
   clean) [[ -e $pending || -L $pending ]] || check_owner ;;
   *) check_owner ;;
 esac
@@ -595,7 +605,7 @@ validate_effective() {
     description=$(jq -ce -s --arg name "$name" --arg dir "$instance" '
       select(length == 1) | .[0] | select(.name == $name and .dir == $dir)
     ' <<< "$description") || die "cannot verify the effective Lima configuration of $name"
-    if [[ $verb == stage || $verb == boot-probe || $verb == renewal-probe || $verb == move-probe || $verb == deploy ]]; then
+    if [[ $verb == stage || $verb == boot-probe || $verb == renewal-probe || $verb == move-probe || $verb == deploy || $verb == reset ]]; then
       jq -e '.status == "Running" and .sshAddress == "127.0.0.1"' <<< "$description" >/dev/null ||
         die "$verb requires a running guest with loopback SSH: $name"
     fi
@@ -605,7 +615,7 @@ validate_effective() {
   violations=$(effective_violations "$expected" <<< "$description") ||
     die "cannot read the effective Lima configuration of $name"
   if [[ -n $violations ]]; then
-    if [[ $verb == stage || $verb == boot-probe || $verb == renewal-probe || $verb == move-probe || $verb == deploy ]]; then die "$verb refuses an altered guest configuration: $name"; fi
+    if [[ $verb == stage || $verb == boot-probe || $verb == renewal-probe || $verb == move-probe || $verb == deploy || $verb == reset ]]; then die "$verb refuses an altered guest configuration: $name"; fi
     write_state config-refused
     die "refusing to boot $name: its effective Lima configuration differs from the lab template in: ${violations//$'\n'/, }"
   fi
@@ -971,10 +981,10 @@ case "$verb" in
       printf '%s\tpending\t%s\tclean with lab clean %s\n' "$other_name" "$(field state "$record")" "$other_name"
     done
     ;;
-  move-probe|deploy)
+  move-probe|deploy|reset)
     lock_lifecycle
     deploy_guests=()
-    if [[ $verb == deploy ]]; then
+    if [[ $verb != move-probe ]]; then
       slots=("${phase1_slots[@]}")
     else
       control=$name
@@ -991,7 +1001,9 @@ case "$verb" in
       if [[ $verb == deploy ]]; then deploy_guests+=("$name:$role"); fi
     done
     if [[ $verb == deploy ]]; then
-      supervise node "$script_dir/phase1-deploy.mjs" "$@" "${deploy_guests[@]}"
+      supervise node "$script_dir/phase1-deploy.mjs" "$@" --after "${deploy_after:-}" "${deploy_guests[@]}"
+    elif [[ $verb == reset ]]; then
+      supervise node "$script_dir/phase1-deploy.mjs" reset "${slots[@]}"
     else
       supervise node "$script_dir/move-phase1.mjs" "$control" "$@"
     fi
