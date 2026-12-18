@@ -4749,6 +4749,7 @@ coverage:
           - canaveral_install::tests::supervisor_protocol_replacement_waits_for_the_slice_to_empty
           - canaveral_install::tests::joining_services_stage_and_recover_at_each_journal_boundary
   - capabilities:
+      - supervisor-event:Continuation
       - feature:supervisor-isolated-deadline
       - feature:supervisor-restart-admission-fence
     checks:
@@ -4775,6 +4776,7 @@ coverage:
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::worker_negotiates_and_lists_with_a_malformed_manifest
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::start_requires_the_pinned_roster_signature_exact_challenge_and_new_watermark
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::live_session_requires_durable_dispatch_and_scope_proof_before_retiring
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::live_session_applies_only_a_verified_promise_for_an_outstanding_heartbeat
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::live_refuses_execution_conflicts_and_rechecks_mesh_in_the_run_loop
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::new_prepares_use_the_verified_roster_after_rotation_and_restart
           - canaverald-bin::node_enrolment::supervisor::sessions::tests::an_unknown_operation_closes_without_a_reply
@@ -11867,6 +11869,9 @@ coverage:
           - canaverald-bin::node_enrolment::member::vm_sessions::tests::host_forwards_only_fresh_replicated_mesh_evidence_for_the_exact_start
           - canaverald-bin::node_enrolment::supervisor::sessions::client::tests::supervisor_client_treats_a_lost_reply_and_wrong_request_as_uncertain
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::installed::installed_supervisor_creates_and_deletes_one_kvm_guest
+          # The installed split runs explicitly with --ignored on the Linux
+          # foundation runner. The default Rust inventory covers the driver.
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::driver::vm_driver_continues_only_when_ordinary_authority_is_unavailable
           - canaverald-bin::node_enrolment::control::vm_stop::tests::protected_terminal_observation_preserves_the_exact_scope_evidence
           - canaverald::api::compute::tests::create_selects_cluster_placement_only_for_eligible_vms_after_activation
           - canaverald-bin::node_enrolment::executor::tests::proven_absence_is_terminal_and_bound_to_the_exact_intent
