@@ -3388,6 +3388,18 @@ coverage:
           - canaveral_domain::apply::cluster_tests::reserve_enforces_the_limit_and_the_claim_rule_without_the_scheduler
           - canaveral_domain::apply::cluster_tests::only_an_active_control_actor_assigns_failover_claims
   - capabilities:
+      - feature:phase1-vm-evidence-selector
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain_cluster::permit::tests::vm_reservation_matches_the_phase1_evidence_selector
+      - job: core/lab-linux
+        tests:
+          - lab::phase1 selects the same VM reservation as the Rust placement contract
+      - job: core/lab-macos
+        tests:
+          - lab::phase1 selects the same VM reservation as the Rust placement contract
+  - capabilities:
       - feature:reservation-limit-restore-and-fencing
     checks:
       - job: core/foundation-store

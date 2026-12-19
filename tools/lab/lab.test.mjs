@@ -1,4 +1,5 @@
 import { bootMedia } from './phase1-media.mjs';
+import { vmWorkloadId } from './phase1-workload-id.mjs';
 import './phase1-evidence.test.mjs';
 import './soak.test.mjs';
 import assert from 'node:assert/strict';
@@ -22,6 +23,18 @@ const faultGuestScript = fileURLToPath(new URL('./fault-guest.sh', import.meta.u
 const locksScript = fileURLToPath(new URL('./locks.sh', import.meta.url));
 const GiB = 1024 ** 3;
 const token = 'ab'.repeat(16);
+
+test('phase1 selects the same VM reservation as the Rust placement contract', () => {
+  const [org, project, vm] = [1, 2, 3].map(n => '00000000-0000-0000-0000-' + String(n).padStart(12, '0'));
+  const slot = vmWorkloadId(org, project, vm);
+  assert.equal(slot, '1043aab4-5602-8f4d-b139-8d0258f454fa');
+  assert.notEqual(slot, vm);
+  assert.notEqual(slot, vmWorkloadId(project, org, vm));
+  assert.notEqual(slot, vmWorkloadId(org, project, org));
+  for (const bad of [null, [org], 'vm', '00000000-0000-0000-0000-000000000000', slot.toUpperCase()]) {
+    assert.throws(() => vmWorkloadId(org, project, bad), /UUIDs/);
+  }
+});
 
 function fixture(t, { freshHome = false } = {}) {
   // Lima's socket path budget applies even with the fake backend.

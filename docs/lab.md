@@ -222,11 +222,14 @@ status in the deployment receipt.
 Deploy with ordinary renewal and protected host failover enabled. Restart
 the current leader and verify the new term with `lab deploy --after RECEIPT`.
 Start the protected stateless VM using the pinned project and image. Once it
-has renewed, run the proof with the VM resource UUID, the current deployment
-receipt and a new evidence directory.
+has renewed, use the replica-zero reservation UUID (`workloadId`) from the
+heartbeat receipt. Verify the sender and execution against the source
+supervisor. The VM's resource UUID (`vmId`) identifies the API object and
+cannot select these receipts. The [lab helper](../tools/lab/phase1-workload-id.mjs)
+derives the reservation from the organisation, project and VM resource UUIDs.
 
 ```sh
-tools/lab/lab proof4 cnv-lab-h1 DEPLOY_RECEIPT VM_UUID EVIDENCE_DIR
+tools/lab/lab proof4 cnv-lab-h1 DEPLOY_RECEIPT WORKLOAD_ID EVIDENCE_DIR
 ```
 
 By design the selected host's control and renewal traffic is constrained
@@ -281,13 +284,13 @@ machines on an ordinary home network.
 
 Deploy with ordinary renewal and protected host failover and without
 `--lab-loss-timing`. Start the protected stateless VM on a host and wait
-until it has renewed. Then run the soak with the VM resource UUID, the
+until it has renewed. Then run the soak with the [reservation UUID](#proof-4), the
 current deployment receipt, a new evidence directory and, optionally, a
 duration from 300 to 3600 seconds. The default is 1800 seconds, twenty
 lease periods.
 
 ```sh
-tools/lab/lab soak cnv-lab-h1 DEPLOY_RECEIPT VM_UUID EVIDENCE_DIR [SECONDS]
+tools/lab/lab soak cnv-lab-h1 DEPLOY_RECEIPT WORKLOAD_ID EVIDENCE_DIR [SECONDS]
 ```
 
 The soak holds the lifecycle lock, so no fault, probe or lifecycle command
