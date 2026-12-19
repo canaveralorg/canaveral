@@ -123,7 +123,13 @@ a placement reason for hosts without it, is an [open owner
 decision](../../../../docs/architecture.md#open-decisions) and a format change.
 
 Configure the denied list with all additional node, mesh and control-plane
-destinations reachable through the uplink. The threat model includes malformed
+destinations reachable through the uplink. Without an uplink the filter names
+the placeholder interface `cvl-no-uplink`. Filters the previous release
+installed name `cnv-no-uplink`; their owner signature is computed apart from
+the placeholder, so they stay owned and the next rules change replaces them.
+Both names are reserved for one release: neither can be configured as the
+uplink, and while any link carries either name the engine refuses to install
+or trust a filter. The threat model includes malformed
 DNS and forged Ethernet, IPv4 and ARP source addresses from a workload.
 A privileged host process can change its kernel, firewall or persistent state
 and is part of the trusted host boundary.

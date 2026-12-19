@@ -25,6 +25,29 @@ pub(crate) fn source(mac: &str, address: Ipv4Addr) -> [String; 2] {
     ]
 }
 
+/// The interface a project filter names as its uplink when the host has
+/// none. No link may carry the name, so no rule that names it can match.
+pub(crate) const NO_UPLINK: &str = "cvl-no-uplink";
+
+/// The placeholder before `cvl`. The filter signature does not include the
+/// placeholder, so filters installed under it stay owned after an upgrade
+/// and the next rules change replaces them. It stays reserved for one
+/// release (CVRL-205).
+pub(crate) const NO_UPLINK_BEFORE_CVL: &str = "cnv-no-uplink";
+
+/// Whether `name` is reserved as the missing uplink, under either prefix.
+/// Neither can be configured as an uplink.
+pub(crate) fn reserved_uplink(name: &str) -> bool {
+    name == NO_UPLINK || name == NO_UPLINK_BEFORE_CVL
+}
+
+/// Whether a link carries a placeholder name that filters without an uplink
+/// may still name. A filter is neither installed nor trusted while one does:
+/// its uplink rules would admit egress through that link.
+pub(crate) fn uplink_placeholder_taken<'a>(links: impl IntoIterator<Item = &'a str>) -> bool {
+    links.into_iter().any(reserved_uplink)
+}
+
 /// The project's /20 in the routing pool. It holds the project's slice on
 /// every host.
 pub(crate) fn project_prefix(slice: Subnet) -> Subnet {
@@ -504,6 +527,62 @@ mod tests {
         assert!(empty.contains("set live { type ifname; flags timeout; }"));
         assert!(empty.contains("set outbound { type ipv4_addr; flags timeout; }"));
         assert!(empty.contains("chain snat_egress { type nat hook postrouting"));
+    }
+
+    /// A host without an uplink names `cvl-no-uplink` in its filters. The
+    /// previous `cnv-no-uplink` stays reserved: filters installed under it
+    /// stay owned until replaced. A link under either name refuses filters.
+    #[test]
+    fn missing_uplink_placeholders_are_reserved_under_both_prefixes() {
+        assert_eq!(NO_UPLINK, "cvl-no-uplink");
+        assert_eq!(NO_UPLINK_BEFORE_CVL, "cnv-no-uplink");
+        // Both fit an interface name, so a link could take either.
+        assert!([NO_UPLINK, NO_UPLINK_BEFORE_CVL]
+            .iter()
+            .all(|name| name.len() <= 15));
+        for name in [NO_UPLINK, NO_UPLINK_BEFORE_CVL] {
+            assert!(reserved_uplink(name), "{name}");
+            assert!(uplink_placeholder_taken(["lo", "eth0", name]), "{name}");
+        }
+        for name in [
+            "",
+            "wan0",
+            "cvl-no-uplink0",
+            "cnv-no-uplin",
+            "CVL-NO-UPLINK",
+        ] {
+            assert!(!reserved_uplink(name), "{name}");
+        }
+        assert!(!uplink_placeholder_taken(["lo", "eth0", "cbtest", "cv2"]));
+        assert!(!uplink_placeholder_taken([]));
+
+        let mut filter = Filter {
+            name: "cbtest",
+            owner: "fixture",
+            subnet: Subnet {
+                base: Ipv4Addr::new(10, 161, 0, 0),
+                prefix: 24,
+            },
+            uplink: NO_UPLINK,
+            denied: &[],
+            dns_port: 53,
+            mesh: None,
+            ports: &[],
+            now: clock(1000),
+            wall: 1_800_000_000,
+        };
+        let current = filter.render(false);
+        assert!(current.contains("oifname \"cvl-no-uplink\""));
+        assert!(!current.contains("cnv-no-uplink"));
+        // The only difference from a filter the previous release installed
+        // is the placeholder; the owner signature is computed apart from it.
+        filter.uplink = NO_UPLINK_BEFORE_CVL;
+        assert_eq!(
+            filter
+                .render(false)
+                .replace(NO_UPLINK_BEFORE_CVL, NO_UPLINK),
+            current
+        );
     }
 
     #[test]

@@ -2,8 +2,8 @@ use super::*;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 
-const FIRST: &str = "cnv-host-a";
-const SECOND: &str = "cnv-host-b";
+const FIRST: &str = "cvl-host-a";
+const SECOND: &str = "cvl-host-b";
 const LINK: &str = "mesh-fixture";
 const TRANSIT: &str = "mesh-transit";
 
@@ -159,7 +159,7 @@ fn ingress_counters(host: &Guest, chain: &str) -> Vec<u64> {
 /// show that only the P packet passes it, so a later forward drop cannot
 /// hide a missing ingress check, and the P packet reaches the replica.
 fn verify_mesh_ingress(second: &Guest, server: &Guest, destination: Ipv4Addr) {
-    let injector = Guest::new("cnv-routed-inject");
+    let injector = Guest::new("cvl-routed-inject");
     let host_source = Ipv4Addr::new(198, 18, 1, 3);
     let foreign_source = Ipv4Addr::new(10, 128, 16, 67);
     let project_source = Ipv4Addr::new(10, 128, 0, 8);
@@ -478,9 +478,9 @@ pub(super) fn run() {
         b.run(Command::EnsureRouted(other, other_slice)),
         Outcome::Ensured(other_slice)
     );
-    let client = Guest::new("cnv-routed-src");
-    let server = Guest::new("cnv-routed-dst");
-    let foreign = Guest::new("cnv-routed-foreign");
+    let client = Guest::new("cvl-routed-src");
+    let server = Guest::new("cvl-routed-dst");
+    let foreign = Guest::new("cvl-routed-foreign");
     let a_address = Ipv4Addr::new(10, 128, 0, 2);
     let b_address = Ipv4Addr::new(10, 128, 0, 66);
     let q_address = Ipv4Addr::new(10, 128, 16, 2);

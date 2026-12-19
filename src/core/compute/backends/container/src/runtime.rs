@@ -42,6 +42,7 @@ pub(crate) fn retain_member_exit(
 #[cfg(any(target_os = "linux", test))]
 fn natural_exits_at_cutoff(
     execution: Execution,
+    prefix: ObjectPrefix,
     members: &[ContainerSpec],
     states: Vec<EngineMember>,
     live: &BTreeSet<String>,
@@ -51,7 +52,9 @@ fn natural_exits_at_cutoff(
         .zip(states)
         .enumerate()
         .filter_map(|(ordinal, (member, state))| match state {
-            EngineMember::Exited(status) if !live.contains(&execution.object(&member.name)) => {
+            EngineMember::Exited(status)
+                if !live.contains(&execution.object(prefix, &member.name)) =>
+            {
                 Some((u16::try_from(ordinal).ok()?, status))
             }
             _ => None,
@@ -86,6 +89,20 @@ pub(crate) struct Target<'a> {
     pub(crate) images: Option<&'a [PulledImage]>,
     #[cfg(target_os = "linux")]
     pub(crate) watchdog: Option<&'a StopWatchdog>,
+    pub(crate) prefix: ObjectPrefix,
+}
+
+impl Target<'_> {
+    /// The engine object name of `member` under this replica's prefix.
+    pub(crate) fn object(&self, member: &MemberName) -> String {
+        self.execution.object(self.prefix, member)
+    }
+
+    /// The same digest under the other prefix. Its presence makes the
+    /// member ambiguous, and an ambiguous member is never adopted.
+    pub(crate) fn other_object(&self, member: &MemberName) -> String {
+        self.execution.object(self.prefix.other(), member)
+    }
 }
 
 /// The engine side of [`ImagePreparer`].
@@ -203,6 +220,10 @@ struct Entry {
     evidence: Vec<Lifecycle>,
     replica_evidence: Lifecycle,
     exclusion: Option<ExclusionProof>,
+    /// Absent in entries the previous release journaled: they keep the
+    /// `cnv-` objects they already issued.
+    #[serde(default = "ObjectPrefix::journaled_before_cvl")]
+    prefix: ObjectPrefix,
 }
 
 #[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
@@ -223,6 +244,7 @@ impl Entry {
             images: None,
             #[cfg(target_os = "linux")]
             watchdog: None,
+            prefix: self.prefix,
         }
     }
 
@@ -545,6 +567,7 @@ impl Runtime {
         }
         Ok(natural_exits_at_cutoff(
             execution,
+            entry.prefix,
             &entry.spec.containers,
             probe.states,
             live,
@@ -942,6 +965,7 @@ impl Runtime {
                 images: None,
                 #[cfg(target_os = "linux")]
                 watchdog: None,
+                prefix: ObjectPrefix::CURRENT,
             };
             let foreign = self.engine.probe(&target).map_or_else(
                 |_| Vec::new(),
@@ -981,7 +1005,7 @@ impl Runtime {
                 .copied()
                 .unwrap_or(EngineMember::Unknown);
             if observed == EngineMember::Foreign {
-                foreign.insert(execution.object(&member.name));
+                foreign.insert(execution.object(entry.prefix, &member.name));
             }
             let lifecycle = match observed {
                 EngineMember::Running => Lifecycle::Running,
@@ -1072,11 +1096,9 @@ impl Runtime {
                 !self.state.replicas.iter().any(|entry| {
                     entry.execution.organisation == execution.organisation
                         && entry.phase != Phase::Destroyed
-                        && entry
-                            .spec
-                            .containers
-                            .iter()
-                            .any(|member| entry.execution.object(&member.name) == *name)
+                        && entry.spec.containers.iter().any(|member| {
+                            entry.execution.object(entry.prefix, &member.name) == *name
+                        })
                 })
             })
             .take(MAX_INVENTORY_NAMES)
@@ -1199,6 +1221,7 @@ impl Runtime {
             phase: Phase::Creating,
             stamp: Uuid::nil(),
             pending: None,
+            prefix: ObjectPrefix::CURRENT,
         };
         let target = candidate.target(self.root, self.namespace_owner(candidate.execution));
         let prior = self.engine.probe(&target);

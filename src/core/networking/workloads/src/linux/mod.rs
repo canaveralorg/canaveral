@@ -293,10 +293,12 @@ impl Linux {
     pub fn new(config: LinuxConfig) -> Result<Self, Error> {
         if config.dns_port == 0
             || config.denied.len() > 256
-            || config
-                .uplink
-                .as_ref()
-                .is_some_and(|name| !name_ok(name) || name.starts_with("cb") || name == "lo")
+            || config.uplink.as_ref().is_some_and(|name| {
+                !name_ok(name)
+                    || name.starts_with("cb")
+                    || name == "lo"
+                    || policy::reserved_uplink(name)
+            })
             || config.upstream.is_some_and(|address| {
                 address.port() == 0
                     || !policy::public(*address.ip())
@@ -555,6 +557,9 @@ impl Linux {
             .iter()
             .map(|endpoint| names.port(endpoint))
             .collect();
+        if !self.uplink_placeholder_free()? {
+            return Err(Error::Engine);
+        }
         let signature = self.signature(names, inventory)?;
         let mut content = String::new();
         for family in tables.keys() {
@@ -565,7 +570,7 @@ impl Linux {
                 name: &names.bridge,
                 owner: &signature,
                 subnet: inventory.subnet,
-                uplink: self.config.uplink.as_deref().unwrap_or("cnv-no-uplink"),
+                uplink: self.config.uplink.as_deref().unwrap_or(policy::NO_UPLINK),
                 denied: &self.config.denied,
                 dns_port: self.config.dns_port,
                 mesh: self.mesh_interface(inventory.subnet)?,
@@ -592,7 +597,26 @@ impl Linux {
         }
     }
 
+    /// Whether no link carries a missing-uplink placeholder, or the engine has
+    /// a real uplink and so names none (see [`policy::uplink_placeholder_taken`]).
+    fn uplink_placeholder_free(&self) -> Result<bool, Error> {
+        if self.config.uplink.is_some() {
+            return Ok(true);
+        }
+        let links = self.links()?;
+        if policy::uplink_placeholder_taken(links.iter().map(|link| link.ifname.as_str())) {
+            fixture_note(format_args!(
+                "a link carries a missing-uplink placeholder name; project filters are refused"
+            ));
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
     fn rules_match(&self, names: &Names, inventory: &Inventory) -> Result<bool, Error> {
+        if !self.uplink_placeholder_free()? {
+            return Ok(false);
+        }
         let tables = self.tables(names)?;
         let signature = self.signature(names, inventory)?;
         let verified = tables.len() == 2 && tables.values().all(|actual| actual == &signature);

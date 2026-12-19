@@ -106,7 +106,8 @@ mod linux {
         let inventory = ctr(root, &["containers", "list", "--quiet"]);
         let members: Vec<_> = inventory
             .lines()
-            .filter(|row| row.starts_with("cnv-"))
+            // A fresh journal names every member object `cvl-`.
+            .filter(|row| row.starts_with("cvl-"))
             .collect();
         assert_eq!(members.len(), count);
         let snapshots = root.join("root/io.containerd.snapshotter.v1.overlayfs/snapshots");

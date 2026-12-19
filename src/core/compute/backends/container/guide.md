@@ -70,6 +70,20 @@ full execution. Tasks inherit their owned container association and OCI
 ownership annotation. An owned container label distinguishes a fresh isolated
 namespace from an execution bound to a project attachment.
 
+Each member's container ID, snapshot key, task ID and member cgroup share one
+name: a prefix and the SHA-256 of its execution and member name. A replica's
+journal entry records the prefix when the entry is created. New replicas use
+`cvl-`. An entry the previous release journaled has no recorded prefix and
+keeps the `cnv-` names it already issued, so an upgraded host keeps managing
+its running replicas and never creates a second set of objects for them. The
+entry records `cnv` at its next checkpoint. A member whose digest also names
+an object or member cgroup under the other prefix is ambiguous: the replica
+is held, create refuses with `Ownership`, and neither set is changed until an
+operator removes the stray one. An unknown recorded prefix refuses to open
+the journal. Containment cutoffs count member cgroups under both prefixes.
+The `cnv-` names are accepted for one release; a replica that still has them
+must be replaced by a new execution before the release that drops them.
+
 A journal never adopts a namespace labelled with another journal's UUID. A
 host removed and joined again opens a fresh journal, so a namespace its
 previous incarnation left behind refuses every create with `Ownership`. The
@@ -416,7 +430,7 @@ desired at that generation.
 
 ### Placement status
 
-A single service read (`GET` on the service, `cnv permanent ... service show`) carries
+A single service read (`GET` on the service, `cvl permanent ... service show`) carries
 `replicaSteps`: one entry per desired replica slot with its
 `remotePlacement` step. Control computes it from committed state when the
 service is read and never stores it, so every control node at the same
@@ -939,7 +953,7 @@ Use a private working directory for the commands below.
 
 ~~~bash
 umask 077
-cnv() { canaveral --api "$API" --session-file "$SESSION" --output json "$@"; }
+cvl() { canaveral --api "$API" --session-file "$SESSION" --output json "$@"; }
 auth() { jq -r '"header = \"Authorization: Bearer " + .token + "\""' "$SESSION"; }
 curl_ca=()
 if [[ -n ${CANAVERAL_CORE_CA_CERT:-} ]]; then curl_ca=(--cacert "$CANAVERAL_CORE_CA_CERT"); fi
@@ -952,9 +966,9 @@ CLIENT=$(id)
 SERVER_IMAGE=$(id)
 CLIENT_IMAGE=$(id)
 
-cnv org create hello-lab --id "$ORG" --self-owner
-cnv project --organisation "$ORG" create hello --id "$PROJECT"
-cnv key --organisation "$ORG" --project "$PROJECT" create hello \
+cvl org create hello-lab --id "$ORG" --self-owner
+cvl project --organisation "$ORG" create hello --id "$PROJECT"
+cvl key --organisation "$ORG" --project "$PROJECT" create hello \
   --project-read --permanent-write > hello-key.json
 base="$API/api/v1/organisations/$ORG/projects/$PROJECT"
 request "$base/ephemeral-policy" |
@@ -975,22 +989,22 @@ Hub use `registry-1.docker.io`, for example
 Control allows eight seconds to resolve the images for a service generation. The
 project API key provides API access only.
 
-Set `NODE2` to the enrolled host's node ID from `cnv node list`. Configure its
+Set `NODE2` to the enrolled host's node ID from `cvl node list`. Configure its
 container role, tenancy and permanent budget using the existing node
 revision. Permanent budgets start at zero. Inspect node 2 with
-`cnv node usage "$NODE2"` and set a permanent budget that covers both
+`cvl node usage "$NODE2"` and set a permanent budget that covers both
 containers and fits within inventory. The example uses 1000 millicores
 on a 2-vCPU node. Keep node 3 shared.
 
 ~~~bash
-version=$(cnv node show "$NODE2" | jq -er .version)
+version=$(cvl node show "$NODE2" | jq -er .version)
 printf '%s\n' '{"control":false,"host":["container"]}' > roles.json
 jq -n --arg org "$ORG" '{kind:"dedicated",organisationId:$org}' > tenancy.json
 jq -n '
   {cpuMillicores:0,memoryBytes:0,diskBytes:0,gpuMemoryBytes:0} as $zero |
   {permanent:($zero + {cpuMillicores:1000,memoryBytes:1073741824,diskBytes:536870912}),
    ephemeral:$zero,headroom:$zero,failoverReserve:null}' > budgets.json
-cnv node update "$NODE2" --version "$version" --roles-file roles.json \
+cvl node update "$NODE2" --version "$version" --roles-file roles.json \
   --tenancy-file tenancy.json --budgets-file budgets.json
 ~~~
 
@@ -1159,15 +1173,15 @@ jq -n --arg arch "$ARCH" --arg image "$SERVER_IMAGE" '
    ports:[{name:"http",port:8080}],healthCheck:{port:"http",intervalSeconds:5,
    timeoutSeconds:1,successThreshold:2,failureThreshold:1},
    restartPolicy:"never",volumes:[],secrets:[]}]}}}' > server.json
-cnv permanent --organisation "$ORG" --project "$PROJECT" service create "$SERVER" --spec server.json
+cvl permanent --organisation "$ORG" --project "$PROJECT" service create "$SERVER" --spec server.json
 for attempt in {1..45}; do
-  if cnv permanent --organisation "$ORG" --project "$PROJECT" service show "$SERVER" |
+  if cvl permanent --organisation "$ORG" --project "$PROJECT" service show "$SERVER" |
     jq -e '.observed[] | select(.state == "ready")'; then
     break
   fi
   sleep 2
 done
-cnv permanent --organisation "$ORG" --project "$PROJECT" service show "$SERVER" |
+cvl permanent --organisation "$ORG" --project "$PROJECT" service show "$SERVER" |
   jq -e '.observed[] | select(.state == "ready")' || exit 1
 
 jq --arg image "$CLIENT_IMAGE" --arg url "http://svc-$SERVER.cnv:8080/" '
@@ -1175,7 +1189,7 @@ jq --arg image "$CLIENT_IMAGE" --arg url "http://svc-$SERVER.cnv:8080/" '
   (.name = "fetch" | .image.id = $image | .ports = [] | .healthCheck = null |
    .command = ["/bin/wget"] | .args = ["-q", "-O-", $url])' \
   server.json > client.json
-cnv permanent --organisation "$ORG" --project "$PROJECT" service create "$CLIENT" --spec client.json
+cvl permanent --organisation "$ORG" --project "$PROJECT" service create "$CLIENT" --spec client.json
 ~~~
 
 The declared `command` replaces the image's empty `Entrypoint` and drops
@@ -1199,7 +1213,7 @@ the replica.
 
 ### Container output
 
-`cnv permanent --organisation ORG --project PROJECT service show SERVICE`
+`cvl permanent --organisation ORG --project PROJECT service show SERVICE`
 requests `?output=last_exit` on the single-service read. A plain GET omits
 `replicaOutput` and skips the host relay. When the caller requests output,
 each desired replica slot has its ordinal and one of the following states.
@@ -1346,8 +1360,8 @@ The replacement uses a fresh permit and the edited generation's pinned
 image and launch settings.
 
 ~~~bash
-version=$(cnv permanent --organisation "$ORG" --project "$PROJECT" service show "$CLIENT" | jq -er .version)
-cnv permanent --organisation "$ORG" --project "$PROJECT" service delete "$CLIENT" --version "$version"
+version=$(cvl permanent --organisation "$ORG" --project "$PROJECT" service show "$CLIENT" | jq -er .version)
+cvl permanent --organisation "$ORG" --project "$PROJECT" service delete "$CLIENT" --version "$version"
 ~~~
 
 If a replica stops being ready or leaves the endpoint list, read the host
