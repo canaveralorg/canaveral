@@ -671,8 +671,11 @@ async fn retire_untrusted_authority(
     let node_id = store.identity().node_id;
     // Applied trust can lag this node's own admission: a joining control can
     // apply a snapshot from before it became one. Destroy the local CA key
-    // only when a fresh read agrees that this node is not an active control.
+    // only on committed evidence that this replica applied its own departure,
+    // which a departed node can no longer confirm with a fresh read, or when
+    // a fresh read agrees that this node is not an active control.
     if basis == TrustBasis::Applied
+        && store.applied_departure().await.ok().flatten().is_none()
         && !cluster_for(store, true).await.is_ok_and(|fresh| {
             !fresh.nodes.iter().any(|node| {
                 node.id == node_id

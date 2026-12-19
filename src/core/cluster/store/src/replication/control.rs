@@ -685,6 +685,25 @@ fn trust_bundle(
         .collect()
 }
 
+/// The committed position at which this replica applied its own departure:
+/// the first retained trust evidence that leaves `node` out after earlier
+/// evidence named its control CA, provided no later evidence names it again.
+/// Evidence is recorded for every applied trusted configuration, so a replica
+/// that has not yet applied its own admission has none naming it.
+pub(crate) fn applied_departure(db: &Connection, node: Uuid) -> StorageResult<Option<LogPosition>> {
+    let mut departure = None;
+    let mut named = false;
+    for evidence in control_state(db)?.evidence.values() {
+        if evidence.trust_bundle.contains_key(&node) {
+            named = true;
+            departure = None;
+        } else if named && departure.is_none() {
+            departure = Some(evidence.position);
+        }
+    }
+    Ok(departure)
+}
+
 pub(super) fn trusted(membership: &Membership) -> bool {
     membership.nodes().any(|(_, member)| member.ca.is_some())
 }

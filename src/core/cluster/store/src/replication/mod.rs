@@ -94,7 +94,8 @@ pub(crate) use control::{
     node_write_rejection, MembershipEffect,
 };
 pub(crate) use control::{
-    control_state, save_control_state, valid_control_endpoints, valid_pin, ControlState,
+    applied_departure, control_state, save_control_state, valid_control_endpoints, valid_pin,
+    ControlState,
 };
 pub use control::{
     AppliedTrust, CommittedTrustEvidence, ControlEndpoints, DepartingVoter, MembershipChange,

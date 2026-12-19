@@ -11481,7 +11481,8 @@ coverage:
           - canaverald::control_membership::tests::node_relay_is_bound_to_the_reporting_identity_and_command
           - canaverald-bin::node_enrolment::control::replica::tests::learner_reinstalls_seed_pins_on_restart_before_catch_up
           - canaverald-bin::node_enrolment::control::replica::tests::ca_cleanup_waits_for_applied_trust_to_release_the_local_issuer
-          - canaverald-bin::node_enrolment::control::renewal_replication_tests::joining_control_keeps_its_ca_until_fresh_trust_drops_it
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::joining_control_keeps_its_ca_before_applying_its_admission
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::departed_voter_listener_drops_its_ca_after_applying_its_departure
           - canaverald::control_proof::tests::archived_successor_is_verifiable_without_contacting_its_signers
           - http::forwarded_write_replays_after_lost_raft_reply
           - http::tenant_matrix
@@ -11526,6 +11527,13 @@ coverage:
         tests:
           - durable::provisioned_replica_refuses_to_bootstrap_after_database_loss
           - durable::acknowledged_cli_writes_survive_sigkill
+  - capabilities:
+      - membership-op:applied_departure
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::departed_voter_listener_drops_its_ca_after_applying_its_departure
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::joining_control_keeps_its_ca_before_applying_its_admission
   - capabilities:
       - command:ObserveHost
       - query:HostContact

@@ -316,7 +316,9 @@ trust. Every request except promise issuance checks fresh authority behind a
 read barrier. Promise issuance still requires an eligible promise roster.
 Applied trust can lag a joining control's own admission, so a control destroys
 its local CA key only after a fresh read shows it is no longer an active
-control.
+control, or after it has applied committed trust evidence that drops its CA
+following evidence that named it. A departed replica can no longer pass a read
+barrier, and a joining one has applied no evidence that names it.
 
 **Derived protocol and verification status.** The
 [lease model](../src/core/cluster/models/lease/README.md) checks the following under its stated

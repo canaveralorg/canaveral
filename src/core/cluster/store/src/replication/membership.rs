@@ -783,6 +783,19 @@ impl SqliteStore {
             .await
     }
 
+    /// The committed position at which this replica applied its own removal
+    /// from control trust, or `None` while it is trusted, is being admitted,
+    /// or has applied nothing that ever named it. A departed replica can no
+    /// longer pass a read barrier, so this local evidence is what lets it
+    /// retire its control CA.
+    pub async fn applied_departure(&self) -> StorageResult<Option<LogPosition>> {
+        let lane = self.replication.as_ref().ok_or(StoreError::Unavailable)?;
+        let node = lane.local.node_id;
+        self.database
+            .snapshot(move |rows| rows.applied_departure(node))
+            .await
+    }
+
     /// The node's routed project slices at the applied position a mesh plan
     /// was built from, or `None` when the store has applied another entry
     /// since: the caller's plan no longer matches and must be built again.
