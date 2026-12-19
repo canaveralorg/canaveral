@@ -480,6 +480,9 @@ checking the fixture identity, retry cleanup inside that guest with
 
 For `vm-pause`, the provisioner supplies `/opt/canaveral-lab/bin/node` in
 the actor guest. Phase 1 links that path to Ubuntu's `/usr/bin/node`.
+Check that link before using an older phase 1 guest. An already provisioned
+guest skips this step on restart. Recreate an empty disposable guest with
+the current provisioner if the helper is missing.
 Start a standalone
 disposable QEMU fixture with KVM and add
 the following arguments to its launch command inside `NAME`. Create

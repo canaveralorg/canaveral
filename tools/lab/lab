@@ -1028,7 +1028,7 @@ case "$verb" in
     proof_host=$name
     deploy_guests=()
     spares=()
-    if [[ $verb != move-probe && $verb != proof4 ]]; then
+    if [[ $verb == deploy || $verb == reset ]]; then
       # Controls c1..cN and both hosts. A spare control slot that exists must
       # pass the same checks, so the guest can show it holds no deployment.
       slots=()
@@ -1040,7 +1040,7 @@ case "$verb" in
         fi
       done
       slots+=(cnv-lab-h1 cnv-lab-h2)
-    elif [[ $verb == proof4 ]]; then
+    elif [[ $verb == proof4 || $verb == soak ]]; then
       slots=("${phase1_slots[@]}")
     else
       control=$name
