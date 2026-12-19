@@ -1389,6 +1389,28 @@ coverage:
           - canaveral_store::recovery::tests::recovery_replays_conversion_after_crash_before_reply
           - canaveral_store::recovery::tests::recovery_records_authenticated_receipts_idempotently
   - capabilities:
+      - cli:recovery-key approve
+      - feature:lease-recovery-signed-approval-intake
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::recovery::tests::intake::intake_records_a_verified_approval_and_changes_nothing_else
+          - canaveral_store::recovery::tests::intake::intake_refuses_a_bad_signature_or_another_key
+          - canaveral_store::recovery::tests::intake::intake_refuses_each_wrong_binding
+          - canaveral_store::recovery::tests::intake::intake_refuses_expired_and_misdated_approvals
+          - canaveral_store::recovery::tests::intake::intake_refuses_a_replayed_approval_after_restart
+          - canaveral_store::recovery::tests::intake::intake_refuses_without_a_registered_key
+          - canaveral_store::recovery::tests::intake::the_disabled_entry_point_refuses_before_reading_the_store
+          - canaveral_store::recovery::tests::intake::a_survivor_acknowledges_only_the_candidates_identical_signed_approval
+          - canaveral_domain::recovery_approval::tests::every_signed_field_changes_the_message
+          - canaveral_domain::recovery_approval::tests::approvals_verify_only_under_the_signing_key
+          - canaveral_domain::recovery_approval::tests::the_window_refuses_expired_future_and_overlong_approvals
+      - job: core/foundation
+        tests:
+          - canaveral-bin::cli::recovery_key::approval::tests::approval_bytes_match_the_survivors
+          - canaveral-bin::cli::recovery_key::approval::tests::approve_signs_the_manifest_for_every_survivor_to_verify
+          - canaveral-bin::cli::recovery_key::approval::tests::approve_refuses_what_no_survivor_would_accept
+  - capabilities:
       - feature:lease-recovery-seed-and-maintenance-drain
     checks:
       - job: core/foundation-store

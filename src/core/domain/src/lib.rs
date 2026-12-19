@@ -13,6 +13,7 @@ pub mod network;
 mod operation;
 mod permanent;
 pub mod persistence;
+mod recovery_approval;
 mod recovery_key;
 mod remote_service;
 mod store;
@@ -116,6 +117,11 @@ pub use permanent::{
     PermanentSpec, PermanentState, PlacementBlockReason, RemotePlacementStep, ReplicaReport,
     ReplicaState, ReplicaSteps, RouteAudience, RouteBackend, RouteListener, RouteSpec, SecretRef,
     StopEvidence, VolumeRef,
+};
+pub use recovery_approval::{
+    approval_message, verify_approval, ApprovalWindow, RecoveryApproval, RecoveryLogPosition,
+    SignedRecoveryApproval, MAX_RECOVERY_APPROVAL_LIFETIME_SECS, RECOVERY_APPROVAL_CLOCK_SKEW_SECS,
+    RECOVERY_APPROVAL_CONTEXT,
 };
 pub use recovery_key::{
     recovery_key_fingerprint, rotation_message, valid_recovery_public_key, verify_rotation,

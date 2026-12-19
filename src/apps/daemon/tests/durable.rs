@@ -1362,7 +1362,7 @@ fn state_format_version_is_a_standalone_probe() {
         canaveral_store::STATE_FORMAT_VERSION,
         canaveral_store::RAFT_FORMAT_VERSION,
     );
-    assert_eq!((schema, raft), (54, 47));
+    assert_eq!((schema, raft), (55, 47));
     let snapshot = canaveral_store::SNAPSHOT_FORMAT;
     assert_eq!(snapshot, "CNVSNP43");
     assert_eq!(

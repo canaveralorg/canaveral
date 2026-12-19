@@ -1271,6 +1271,17 @@ fn migrate(
                 )
                 .map_err(open_sql)?;
             }
+            // Format 55 records each signed recovery approval a survivor took
+            // in, so a used nonce is refused after a restart (D124).
+            55 => {
+                tx.execute_batch(
+                    "CREATE TABLE recovery_approval (
+                         nonce BLOB PRIMARY KEY CHECK (length(nonce) = 16),
+                         approval BLOB NOT NULL
+                     ) STRICT;",
+                )
+                .map_err(open_sql)?;
+            }
             3 => {
                 tx.execute_batch(include_str!("schema_v3.sql"))
                     .map_err(open_sql)?;
