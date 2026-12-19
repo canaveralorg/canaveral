@@ -318,7 +318,10 @@ Applied trust can lag a joining control's own admission, so a control destroys
 its local CA key only after a fresh read shows it is no longer an active
 control, or after it has applied committed trust evidence that drops its CA
 following evidence that named it. A departed replica can no longer pass a read
-barrier, and a joining one has applied no evidence that names it.
+barrier, and a joining one has applied no evidence that names it. A voter
+removed outright stops replicating at the joint configuration, so it never
+applies its final removal and keeps its CA until a later decision covers that
+case.
 
 **Derived protocol and verification status.** The
 [lease model](../src/core/cluster/models/lease/README.md) checks the following under its stated

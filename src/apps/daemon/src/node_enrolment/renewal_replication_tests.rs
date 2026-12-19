@@ -857,6 +857,7 @@ async fn departed_voter_listener_drops_its_ca_after_applying_its_departure() {
     let store = &stores[departing];
     let (stop, server) = voters[departing].serve_with(store.clone(), OrdinaryRenewal::Disabled);
     assert!(store.applied_departure().await.unwrap().is_none());
+    assert!(ca_file.is_file(), "the departing voter has no CA to drop");
 
     let remaining = voters
         .iter()
@@ -905,8 +906,12 @@ async fn departed_voter_listener_drops_its_ca_after_applying_its_departure() {
     // A departed voter cannot confirm its departure with a fresh read.
     assert!(store.read_control_snapshot().await.is_err());
     tokio::time::timeout(DEADLINE, async {
-        while ca_file.symlink_metadata().is_ok() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+        loop {
+            match ca_file.symlink_metadata() {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+                Err(error) => panic!("could not inspect the CA file: {error}"),
+                Ok(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+            }
         }
     })
     .await
