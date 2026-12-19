@@ -32,7 +32,9 @@ A missing, renamed, skipped or failed job fails the gate. See
 `PR message policy` checks the title and commit subjects, and `pr-description`
 checks the description. Both metadata checks run on opening, editing,
 reopening, pushing to or marking a pull request ready, including for drafts.
-They run separately from validation and are outside `ci-required`.
+They run separately from validation and are outside `ci-required`. The ruleset
+requires `pr-description` next to `ci-required`, so a pull request with an
+incomplete description cannot enter the queue.
 `pr-description` reads the description from the event that started it, so a
 re-run of an older run checks the older text. Edit the description to check
 it again.
@@ -651,7 +653,7 @@ State recorded on 15 December 2026.
 | --- | --- | --- |
 | Default workflow token read-only, and Actions cannot create or approve pull requests | Set. A workflow token cannot supply the required review or write a check named `ci-required` | Repository administrator |
 | `ci-required` is the required check, pinned to GitHub Actions as its source | Set | Repository administrator |
-| `pr-description` as a required check | Unset as of 18 December 2026. Advisory until an administrator adds it to the ruleset next to `ci-required`. The job already reports success on merge groups, so requiring it can satisfy the queue check. | Repository administrator |
+| `pr-description` is a required check next to `ci-required`, pinned to GitHub Actions | Set on 19 December 2026. The job reports success on merge groups, so it also satisfies the queue check. | Repository administrator |
 | `main` requires a pull request and squash merges through the merge queue (all-green grouping), and forbids force pushes and deletion | Set | Repository administrator |
 | Immutable releases | On | Repository administrator |
 | Code-owner review | Advisory. [`.github/CODEOWNERS`](../.github/CODEOWNERS) names owners, but no ruleset requires their review. The rule is switched on once agents open pull requests from their own GitHub App identity, so the owner's approval counts, and CODEOWNERS is narrowed to the CI trust boundary | Repository administrator, after that change |
