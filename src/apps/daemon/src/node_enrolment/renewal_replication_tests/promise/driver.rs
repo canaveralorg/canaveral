@@ -4,7 +4,7 @@ use crate::node_enrolment::supervisor::sessions::{
 };
 use canaveral_supervisor::{
     promise::{ActivationProof, Statement},
-    renewal::{LeaseDuration, Refusal, RefusalReason},
+    renewal::{LeaseDuration, LogId, Refusal, RefusalReason, RenewalGrant},
     BootClock,
 };
 use std::sync::atomic::AtomicUsize;
@@ -533,4 +533,326 @@ async fn vm_driver_offers_heartbeats_to_the_reachable_voter_while_placement_wait
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
     }
+}
+
+/// What the withdrawal supervisor saw, by operation and permit.
+type Seen = (&'static str, u64);
+
+/// A loopback supervisor that lists every given session as running, even
+/// after a Stop, so that only the daemon's own withdrawal can end renewal.
+fn listing_supervisor(
+    socket: UnixListener,
+    sessions: Vec<(Entry, Heartbeat)>,
+    seen: mpsc::UnboundedSender<Seen>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let find = |exact| {
+            sessions
+                .iter()
+                .find(|(entry, _)| entry.exact == exact)
+                .unwrap_or_else(|| panic!("unknown execution {exact:?}"))
+        };
+        loop {
+            let (mut socket, _) = socket.accept().await.unwrap();
+            let Ok(frame) = read_frame::<serde_json::Value>(&mut socket, 1 << 20).await else {
+                continue;
+            };
+            let id = &frame["request"];
+            let reply = if id.is_null() {
+                SessionReply::Hello
+            } else {
+                let operation =
+                    serde_json::from_value::<Operation>(frame["operation"].clone()).unwrap();
+                let note = |name, exact: crate::node_enrolment::supervisor::sessions::Exact| {
+                    seen.send((name, exact.key.work.permit.id)).unwrap();
+                };
+                match operation {
+                    Operation::List { after: None } => SessionReply::Sessions {
+                        sessions: sessions
+                            .iter()
+                            .map(|(entry, _)| SessionView::from(entry))
+                            .collect(),
+                        next: None,
+                    },
+                    Operation::Observe { exact } => {
+                        SessionReply::Observation(SessionView::from(&find(exact).0))
+                    }
+                    Operation::Record { exact, .. } => {
+                        note("record", exact);
+                        SessionReply::Heartbeat(Box::new(find(exact).1))
+                    }
+                    Operation::Deliver { exact, .. } => {
+                        note("deliver", exact);
+                        SessionReply::Delivered
+                    }
+                    Operation::Continue { exact, .. } => {
+                        note("continue", exact);
+                        SessionReply::Delivered
+                    }
+                    Operation::Stop { exact } => {
+                        note("stop", exact);
+                        SessionReply::Uncertain
+                    }
+                    _ => panic!("unexpected supervisor operation"),
+                }
+            };
+            let response = serde_json::json!({ "version": 2, "request": id, "reply": reply });
+            let _ = write_frame(&mut socket, &response, 1 << 20).await;
+        }
+    })
+}
+
+/// One reachable control for a host running two protected executions. It
+/// refuses the committed spec of the first with `refusal` and serves the
+/// second.
+struct Withdrawal {
+    refusal: ErrorCode,
+    /// Hold the first execution's signed renewal attempt until its Stop, then
+    /// answer with a grant. Placement answers its spec only after the hold
+    /// began, so the grant is in flight while inventory withdraws it.
+    in_flight: bool,
+}
+
+async fn exercise_withdrawal(case: Withdrawal) -> Vec<Seen> {
+    let (boot, sent) = BootClock::open().unwrap().sample().unwrap();
+    let withdrawn = fixture(42, boot, State::Running);
+    let kept = fixture(43, boot, State::Running);
+    assert_ne!(withdrawn.exact.key.slot(), kept.exact.key.slot());
+    let host = subject_of(&withdrawn);
+    assert_eq!(subject_of(&kept), host);
+    let Controls {
+        checkpoint,
+        servers,
+    } = controls(host, withdrawn.exact.key.epoch, 1, false).await;
+    let roster =
+        canaverald::control_renewal::renewal_roster_from_verified_checkpoint(&checkpoint).unwrap();
+    let heartbeat_of = |entry: &Entry| {
+        let mut heartbeat = entry.heartbeat;
+        heartbeat.request.sent = sent;
+        heartbeat.policy = roster.policy(LeaseDuration(LEASE_DURATION_NS));
+        heartbeat
+    };
+    let (target, other) = (heartbeat_of(&withdrawn), heartbeat_of(&kept));
+    let key = key().unwrap();
+    let issued = servers[0].0.issue(host, &key, 600).unwrap();
+    let (addresses, _) = checkpoint.enrolment_material();
+    let (control, member) = tokio::sync::watch::channel(member::MemberState::vm_pair_fixture(
+        issued,
+        &checkpoint,
+        addresses,
+    ));
+    let (attempted, attempt) = tokio::sync::watch::channel(false);
+    let (stopped, stop) = tokio::sync::watch::channel(false);
+    let (granted, mut grant) = tokio::sync::watch::channel(false);
+    let (attempted, stopped, granted) = (Arc::new(attempted), Arc::new(stopped), Arc::new(granted));
+    let (ca, listener) = servers.into_iter().next().unwrap();
+    let in_flight = case.in_flight;
+    let refusal = case.refusal;
+    let withdrawn_work = withdrawn.exact.key.work;
+    let reachable = tokio::spawn(async move {
+        let acceptor = acceptor(&ca);
+        let signing_key = Arc::new(key_from_base64(&ca.private_key).unwrap());
+        let issuer = ca.node.node_id;
+        let mut exchanges = tokio::task::JoinSet::new();
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let acceptor = acceptor.clone();
+            let signing_key = signing_key.clone();
+            let (mut attempt, mut stop) = (attempt.clone(), stop.clone());
+            let (attempted, granted) = (attempted.clone(), granted.clone());
+            let controller = ca.node;
+            // Answer each exchange on its own, so that a held renewal
+            // attempt cannot hold back the placement read.
+            exchanges.spawn(async move {
+                let Ok(mut stream) = acceptor.accept(stream).await else {
+                    return;
+                };
+                let Ok(request) = read_frame(&mut stream, REQUEST_LIMIT).await else {
+                    return;
+                };
+                let reply = match request {
+                    Request::PlacementV1 {
+                        request: placement::Request::VmSpec { work, .. },
+                    } if work == withdrawn_work => {
+                        if in_flight {
+                            attempt.wait_for(|begun| *begun).await.unwrap();
+                        }
+                        Reply::Rejected { code: refusal }
+                    }
+                    Request::PlacementV1 {
+                        request: placement::Request::VmSpec { nonce, work },
+                    } => {
+                        let PermanentConfig::Vm(spec) =
+                            canaveral_domain::testing::compute::vm_spec(std::env::consts::ARCH)
+                                .workload
+                        else {
+                            unreachable!()
+                        };
+                        Reply::PlacementV1 {
+                            reply: placement::Reply::VmSpec {
+                                nonce,
+                                controller,
+                                recipient: host,
+                                work,
+                                spec: Box::new(spec),
+                            },
+                        }
+                    }
+                    Request::PlacementV1 {
+                        request: placement::Request::VmOffers { nonce, .. },
+                    } => Reply::PlacementV1 {
+                        reply: placement::Reply::VmOffers {
+                            nonce,
+                            controller,
+                            recipient: host,
+                            offer: None,
+                            next_after: None,
+                        },
+                    },
+                    Request::PlacementV1 { .. } => Reply::Rejected {
+                        code: ErrorCode::Unavailable,
+                    },
+                    Request::Heartbeat { envelope, attempt }
+                        if in_flight
+                            && renewal::decode_message(&envelope)
+                                == Ok(Message::Request(target)) =>
+                    {
+                        match attempt {
+                            None => Reply::RenewalReady { term: 1 },
+                            Some(_) => {
+                                attempted.send_replace(true);
+                                stop.wait_for(|stopped| *stopped).await.unwrap();
+                                let envelope = Message::Grant(RenewalGrant {
+                                    heartbeat: target,
+                                    issuer,
+                                    renewal: LogId {
+                                        term: 1,
+                                        index: target.policy.roster.index + 1,
+                                        leader: issuer,
+                                    },
+                                    required_revocation: 0,
+                                })
+                                .encode()
+                                .unwrap();
+                                let signature = signing_key
+                                    .sign(&Message::signing_bytes(&envelope))
+                                    .unwrap();
+                                let reply = Reply::Renewal {
+                                    envelope: STANDARD.encode(envelope),
+                                    signature: STANDARD.encode(signature),
+                                };
+                                write_frame(&mut stream, &reply, REPLY_LIMIT).await.unwrap();
+                                granted.send_replace(true);
+                                return;
+                            }
+                        }
+                    }
+                    // Everything else meets a deposed leader's unsigned
+                    // refusal, which never reaches the supervisor.
+                    Request::Heartbeat { .. } => renewal::Refused::Unavailable.reply(),
+                    _ => panic!("unexpected request at the reachable control"),
+                };
+                let _ = write_frame(&mut stream, &reply, REPLY_LIMIT).await;
+            });
+            while exchanges.try_join_next().transpose().unwrap().is_some() {}
+        }
+    });
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let path = dir.path().join("renewal.sock");
+    let socket = UnixListener::bind(&path).unwrap();
+    let (seen, mut operations) = mpsc::unbounded_channel();
+    let supervisor = listing_supervisor(socket, vec![(withdrawn, target), (kept, other)], seen);
+    let (probe, _probes) = mesh::probe_channel();
+    let uid = rustix::process::geteuid().as_raw();
+    let driver = tokio::spawn(async move {
+        member::vm_sessions::drive_with(member, &key, host, probe, move || {
+            Client::connect(path.clone(), uid)
+        })
+        .await;
+    });
+    let mut log = Vec::new();
+    let completed = tokio::time::timeout(Duration::from_secs(60), async {
+        // Up to the first Stop for the withdrawn execution.
+        loop {
+            let operation = operations.recv().await.unwrap();
+            log.push(operation);
+            if operation == ("stop", 42) {
+                stopped.send_replace(true);
+                break;
+            }
+        }
+        let stop = log.len();
+        if in_flight {
+            grant.wait_for(|sent| *sent).await.unwrap();
+        }
+        // Two later Records for the kept execution, so at least one whole
+        // renewal round listed both sessions as running after the Stop.
+        let mut rounds = 0;
+        while rounds < 2 {
+            let operation = operations.recv().await.unwrap();
+            log.push(operation);
+            rounds += usize::from(operation == ("record", 43));
+        }
+        stop
+    })
+    .await;
+    let Ok(stop) = completed else {
+        panic!("the withdrawal did not complete: {log:?}");
+    };
+    assert!(
+        log[stop..]
+            .iter()
+            .all(|(name, permit)| *permit != 42 || *name == "stop"),
+        "a withdrawn execution was renewed after its Stop: {log:?}"
+    );
+    assert!(
+        log.iter().all(|seen| *seen != ("stop", 43)),
+        "Stop named another execution: {log:?}"
+    );
+    assert!(
+        log.iter().all(|seen| *seen != ("deliver", 42)),
+        "a reply was delivered for the withdrawn execution: {log:?}"
+    );
+    drop(control);
+    for task in [reachable, supervisor, driver] {
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+    }
+    log
+}
+
+/// An authenticated control that no longer has the work stops it. The host
+/// requests Stop for that exact execution and records no heartbeat for it
+/// again, while its other execution keeps renewing.
+#[tokio::test]
+async fn vm_driver_withdraws_an_execution_control_does_not_find() {
+    let log = exercise_withdrawal(Withdrawal {
+        refusal: ErrorCode::NotFound,
+        in_flight: false,
+    })
+    .await;
+    assert!(log.contains(&("stop", 42)), "{log:?}");
+}
+
+#[tokio::test]
+async fn vm_driver_withdraws_an_execution_without_report_authority() {
+    let log = exercise_withdrawal(Withdrawal {
+        refusal: ErrorCode::PermanentReportAuthority,
+        in_flight: false,
+    })
+    .await;
+    assert!(log.contains(&("stop", 42)), "{log:?}");
+}
+
+/// A grant already in flight when inventory withdraws the execution must
+/// not re-arm it: the host checks withdrawal again right before Deliver.
+#[tokio::test]
+async fn vm_driver_drops_a_grant_that_arrives_after_withdrawal() {
+    let log = exercise_withdrawal(Withdrawal {
+        refusal: ErrorCode::NotFound,
+        in_flight: true,
+    })
+    .await;
+    let stop = log.iter().position(|seen| *seen == ("stop", 42)).unwrap();
+    assert!(log[..stop].contains(&("record", 42)), "{log:?}");
 }

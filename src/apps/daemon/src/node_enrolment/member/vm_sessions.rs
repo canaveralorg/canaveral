@@ -12,7 +12,7 @@ use futures_util::{
     stream::{self, FuturesUnordered},
     StreamExt, TryStreamExt,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 const SCAN: Duration = Duration::from_secs(2);
 const ATTESTATION_RETRY: Duration = Duration::from_secs(30);
@@ -31,30 +31,58 @@ struct InventoryWorker {
     reported_running: bool,
 }
 
+/// Workers of one sweep by slot, each with the exact execution it serves.
+type Workers<W> = BTreeMap<Slot, (Exact, W)>;
+
 /// Executions an authenticated control definitively refused in placement.
 /// The inventory sweep requests their stop, and the renewal sweep stops
 /// asking for more time for them. Unavailable placement is not a refusal.
+///
+/// Each entry names one exact execution. Another execution in the same slot
+/// is not withdrawn by it. Renewal holds a read guard from its withdrawal
+/// check until the supervisor answers `Record`, `Deliver` or `Continue`.
+/// Withdrawal takes the write guard, so it waits for those exchanges, and a
+/// Stop requested after it reaches the supervisor after every one of them.
+/// No reply that arrives later can be delivered for the execution.
 #[derive(Default)]
-struct Withdrawn(std::sync::Mutex<BTreeMap<Slot, Exact>>);
+struct Withdrawn(tokio::sync::RwLock<BTreeMap<Slot, Exact>>);
 
 impl Withdrawn {
-    fn insert(&self, exact: Exact) {
-        self.lock().insert(exact.key.slot(), exact);
+    async fn insert(&self, exact: Exact) {
+        self.0.write().await.insert(exact.key.slot(), exact);
     }
 
-    fn contains(&self, exact: Exact) -> bool {
-        self.lock().get(&exact.key.slot()) == Some(&exact)
+    async fn contains(&self, exact: Exact) -> bool {
+        Self::names(&*self.0.read().await, exact)
     }
 
-    /// Forget executions that a complete listing no longer reports.
-    fn retain(&self, listed: &BTreeSet<Slot>) {
-        self.lock().retain(|slot, _| listed.contains(slot));
+    fn names(withdrawn: &BTreeMap<Slot, Exact>, exact: Exact) -> bool {
+        withdrawn.get(&exact.key.slot()) == Some(&exact)
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<Slot, Exact>> {
+    /// Forget executions that a complete listing no longer reports. An
+    /// incomplete listing must not reach here: it proves no absence.
+    async fn retain(&self, listed: &BTreeMap<Slot, Exact>) {
         self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .write()
+            .await
+            .retain(|slot, exact| listed.get(slot) == Some(exact));
+    }
+
+    /// Run a renewal effect for an execution that is not withdrawn, holding
+    /// withdrawal off until the effect completes. `None` if withdrawn.
+    async fn unless<T>(
+        &self,
+        exact: Exact,
+        effect: impl std::future::Future<Output = T>,
+    ) -> Option<T> {
+        let withdrawn = self.0.read().await;
+        if Self::names(&withdrawn, exact) {
+            return None;
+        }
+        let result = effect.await;
+        drop(withdrawn);
+        Some(result)
     }
 }
 
@@ -67,6 +95,7 @@ struct Host<'a> {
     clock: Option<&'a BootClock>,
     promises: Option<VerifiedRoster<'a>>,
     attestations: &'a [Signed],
+    withdrawn: &'a Withdrawn,
 }
 
 pub(in crate::node_enrolment) async fn drive(
@@ -133,6 +162,7 @@ impl Drivers<'_> {
             clock: self.clock,
             promises,
             attestations,
+            withdrawn: self.withdrawn,
         }
     }
 
@@ -157,11 +187,7 @@ impl Drivers<'_> {
             };
             let latest = self.state.borrow().clone();
             let host = self.host(&latest, client, None, &[]);
-            if host
-                .reconcile_sessions(&mut workers, self.withdrawn)
-                .await
-                .is_err()
-            {
+            if host.reconcile_sessions(&mut workers).await.is_err() {
                 // A failed exchange says nothing about an operation's effect.
                 // Re-negotiate, then start again with the durable inventory.
                 supervisor = None;
@@ -206,11 +232,7 @@ impl Drivers<'_> {
                 .and_then(|roster| VerifiedRoster::verify(roster, duration, &attestations));
             let needs_attestations = roster.is_some() && promises.is_none();
             let host = self.host(&latest, client, promises, &attestations);
-            if host
-                .renew_sessions(&mut workers, self.withdrawn)
-                .await
-                .is_err()
-            {
+            if host.renew_sessions(&mut workers).await.is_err() {
                 supervisor = None;
                 continue;
             }
@@ -269,13 +291,14 @@ impl Host<'_> {
     }
 
     /// Visit every listed local session with its worker. A visit that
-    /// returns `true` keeps its worker for the next sweep. Returns the slots
-    /// of all local sessions in a complete listing.
+    /// returns `true` keeps its worker for the next sweep. A worker kept for
+    /// one execution is never handed to another execution in its slot.
+    /// Returns every local session of a complete listing.
     async fn sweep<W, V, R>(
         &self,
-        workers: &mut BTreeMap<Slot, W>,
+        workers: &mut Workers<W>,
         visit: V,
-    ) -> Result<BTreeSet<Slot>, Failure>
+    ) -> Result<BTreeMap<Slot, Exact>, Failure>
     where
         W: Default + Send,
         V: Fn(SessionView, W) -> R + Sync,
@@ -290,21 +313,28 @@ impl Host<'_> {
             Ok(Some((page, next.map(Some))))
         });
         let mut updated = BTreeMap::new();
-        let mut listed = BTreeSet::new();
+        let mut listed = BTreeMap::new();
         let mut result = Ok(());
         {
             let visit = &visit;
             // Pull another page as capacity opens, even while a session from
             // an earlier page is still waiting for its own reply.
             let mut outcomes = concurrent_sessions(pages.try_flatten().map_ok(|session| {
-                let slot = session.exact.key.slot();
-                let worker = self.exact_local(session.exact).then(|| {
-                    listed.insert(slot);
-                    workers.remove(&slot).unwrap_or_default()
+                let exact = session.exact;
+                let slot = exact.key.slot();
+                let worker = self.exact_local(exact).then(|| {
+                    listed.insert(slot, exact);
+                    // A reused slot starts afresh: a pending challenge, a
+                    // continuation block or a running report belongs to
+                    // the execution it was learned for.
+                    workers
+                        .remove(&slot)
+                        .filter(|(kept, _)| *kept == exact)
+                        .map_or_else(W::default, |(_, worker)| worker)
                 });
                 async move {
                     Ok(match worker {
-                        Some(worker) => Some((slot, visit(session, worker).await)),
+                        Some(worker) => Some((slot, exact, visit(session, worker).await)),
                         None => None,
                     })
                 }
@@ -312,8 +342,8 @@ impl Host<'_> {
             .boxed();
             while let Some(outcome) = outcomes.next().await {
                 match outcome {
-                    Ok(Some((slot, (true, worker)))) => {
-                        updated.insert(slot, worker);
+                    Ok(Some((slot, exact, (true, worker)))) => {
+                        updated.insert(slot, (exact, worker));
                     }
                     Ok(_) => {}
                     Err(error) => result = Err(error),
@@ -331,17 +361,11 @@ impl Host<'_> {
 
     /// Renew every running local execution that control has not withdrawn.
     /// This needs only the supervisor's list and the heartbeat path.
-    async fn renew_sessions(
-        &self,
-        workers: &mut BTreeMap<Slot, RenewalWorker>,
-        withdrawn: &Withdrawn,
-    ) -> Result<(), Failure> {
+    async fn renew_sessions(&self, workers: &mut Workers<RenewalWorker>) -> Result<(), Failure> {
         self.sweep(workers, |session, mut worker| async move {
-            let renew = session.state == State::Running && !withdrawn.contains(session.exact);
-            if renew {
-                self.renew(session.exact, &mut worker).await;
-            }
-            (renew, worker)
+            let renewing =
+                session.state == State::Running && self.renew(session.exact, &mut worker).await;
+            (renewing, worker)
         })
         .await
         .map(drop)
@@ -349,16 +373,15 @@ impl Host<'_> {
 
     async fn reconcile_sessions(
         &self,
-        workers: &mut BTreeMap<Slot, InventoryWorker>,
-        withdrawn: &Withdrawn,
+        workers: &mut Workers<InventoryWorker>,
     ) -> Result<(), Failure> {
         let listed = self
             .sweep(workers, |session, mut worker| async move {
-                let running = self.reconcile(session, &mut worker, withdrawn).await;
+                let running = self.reconcile(session, &mut worker).await;
                 (running, worker)
             })
             .await?;
-        withdrawn.retain(&listed);
+        self.withdrawn.retain(&listed).await;
         Ok(())
     }
 
@@ -382,12 +405,7 @@ impl Host<'_> {
 
     /// Report terminal results, stop work control has withdrawn and report
     /// running work. Renewal does not wait for any of this.
-    async fn reconcile(
-        &self,
-        session: SessionView,
-        worker: &mut InventoryWorker,
-        withdrawn: &Withdrawn,
-    ) -> bool {
+    async fn reconcile(&self, session: SessionView, worker: &mut InventoryWorker) -> bool {
         let exact = session.exact;
         let observed = self
             .supervisor
@@ -416,8 +434,9 @@ impl Host<'_> {
                     Err(Failure::Api(
                         ErrorCode::PermanentReportAuthority | ErrorCode::NotFound,
                     )) => {
-                        // Withdraw renewal before asking for the stop.
-                        withdrawn.insert(exact);
+                        // Withdraw renewal before asking for the stop. This
+                        // waits for a renewal exchange already under way.
+                        self.withdrawn.insert(exact).await;
                         let _ = self.supervisor.call(SessionOperation::Stop { exact }).await;
                     }
                     Ok(placement::Reply::VmSpec { .. })
@@ -513,7 +532,12 @@ impl Host<'_> {
     /// Offer the outstanding heartbeat to control first. Only a transient
     /// failure or a `NotLeader` reply can lead to durable promises. Placement
     /// availability does not decide whether control sees the heartbeat.
-    async fn renew(&self, exact: Exact, worker: &mut RenewalWorker) {
+    /// Returns `false` once the exact execution is withdrawn: its worker
+    /// goes, and no reply reaches the supervisor for it.
+    async fn renew(&self, exact: Exact, worker: &mut RenewalWorker) -> bool {
+        if self.withdrawn.contains(exact).await {
+            return false;
+        }
         // Without a verified renewal roster no control can answer, and a pair
         // roster for promises is itself a renewal roster.
         if self
@@ -523,7 +547,7 @@ impl Host<'_> {
             .and_then(renewal_roster_from_verified_checkpoint)
             .is_none()
         {
-            return;
+            return true;
         }
         let heartbeat = &mut worker.heartbeat;
         if let Some(handoff) = &self.state.renewal_handoff {
@@ -536,68 +560,92 @@ impl Host<'_> {
                 .await;
         }
         let retry = heartbeat.pending.challenge;
-        let request = match self
-            .supervisor
-            .call(SessionOperation::Record { exact, retry })
+        let Some(recorded) = self
+            .withdrawn
+            .unless(
+                exact,
+                self.supervisor
+                    .call(SessionOperation::Record { exact, retry }),
+            )
             .await
-        {
+        else {
+            return false;
+        };
+        let request = match recorded {
             Ok(SessionReply::Heartbeat(heartbeat)) => *heartbeat,
             _ => {
                 heartbeat.pending = PendingHeartbeat::default();
-                return;
+                return true;
             }
         };
         if renewal::execution(request) != exact.execution {
-            return;
+            return true;
         }
         heartbeat.pending.challenge = Some(request.request.challenge);
         match submit_heartbeat_wire(self.state, self.key, request, self.clock, heartbeat).await {
             Ok(reply) => {
                 let message = reply.verified.message();
-                let delivered = self
-                    .supervisor
-                    .call(SessionOperation::Deliver {
+                // The reply may have been in flight while inventory withdrew
+                // the execution. Check again, right before delivery.
+                let Some(delivered) = self
+                    .withdrawn
+                    .unless(
                         exact,
-                        signed: reply.signed,
-                    })
-                    .await;
+                        self.supervisor.call(SessionOperation::Deliver {
+                            exact,
+                            signed: reply.signed,
+                        }),
+                    )
+                    .await
+                else {
+                    return false;
+                };
                 match message {
                     Message::Grant(_) => {
                         if matches!(delivered, Ok(SessionReply::Delivered)) {
                             worker.continuation_blocked = false;
                             heartbeat.pending = PendingHeartbeat::default();
                         }
-                        return;
+                        return true;
                     }
                     Message::Refusal(reply) if reply.reason == RefusalReason::NotLeader => {}
                     _ => {
                         worker.continuation_blocked = true;
-                        return;
+                        return true;
                     }
                 }
             }
             Err(failure) if failure.allows_continuation() => {}
             Err(failure) if failure.blocks_future_continuation() => {
                 worker.continuation_blocked = true;
-                return;
+                return true;
             }
-            Err(_) => return,
+            Err(_) => return true,
         }
-        if !worker.continuation_blocked && self.continue_session(exact, request).await {
-            heartbeat.pending = PendingHeartbeat::default();
+        if worker.continuation_blocked {
+            return true;
         }
+        match self.continue_session(exact, request).await {
+            Some(true) => heartbeat.pending = PendingHeartbeat::default(),
+            Some(false) => {}
+            None => return false,
+        }
+        true
     }
 
-    async fn continue_session(&self, exact: Exact, heartbeat: Heartbeat) -> bool {
+    /// Gather durable promises and hand them to the supervisor. `Some(true)`
+    /// when it accepted them, `None` when the execution was withdrawn
+    /// before they could be handed over.
+    async fn continue_session(&self, exact: Exact, heartbeat: Heartbeat) -> Option<bool> {
         let Some(roster) = &self.promises else {
-            return false;
+            return Some(false);
         };
         let Some(requests) = roster.requests(heartbeat) else {
             tracing::debug!(
                 permit = exact.key.work.permit.id,
                 "VM heartbeat does not match the promise roster"
             );
-            return false;
+            return Some(false);
         };
         let mut pending = FuturesUnordered::new();
         for request in requests {
@@ -617,17 +665,21 @@ impl Host<'_> {
             if let Some(reply) = reply {
                 replies.push(reply);
                 if roster.continuation(heartbeat, &replies).is_some() {
+                    // Promises can take longer to gather than a withdrawal.
                     let result = self
-                        .supervisor
-                        .call(SessionOperation::Continue {
+                        .withdrawn
+                        .unless(
                             exact,
-                            evidence: Box::new(ContinuationEvidence {
-                                heartbeat,
-                                attestations: self.attestations.to_vec(),
-                                replies,
+                            self.supervisor.call(SessionOperation::Continue {
+                                exact,
+                                evidence: Box::new(ContinuationEvidence {
+                                    heartbeat,
+                                    attestations: self.attestations.to_vec(),
+                                    replies,
+                                }),
                             }),
-                        })
-                        .await;
+                        )
+                        .await?;
                     let delivered = matches!(result, Ok(SessionReply::Delivered));
                     if !delivered {
                         tracing::debug!(
@@ -636,7 +688,7 @@ impl Host<'_> {
                             "VM supervisor did not accept continuation"
                         );
                     }
-                    return delivered;
+                    return Some(delivered);
                 }
             }
         }
@@ -645,7 +697,7 @@ impl Host<'_> {
             replies = replies.len(),
             "VM promise threshold unavailable"
         );
-        false
+        Some(false)
     }
 
     async fn offer_page(&self, after: Option<Uuid>) -> Result<Option<Uuid>, Failure> {
@@ -985,6 +1037,7 @@ mod tests {
                 clock: None,
                 promises: None,
                 attestations: &[],
+                withdrawn: &Withdrawn::default(),
             };
             let mut workers = BTreeMap::new();
             let check = async {
@@ -995,9 +1048,7 @@ mod tests {
                 assert_eq!(peak.load(Ordering::SeqCst), 8);
                 release.send(()).unwrap();
             };
-            let withdrawn = Withdrawn::default();
-            let (result, ()) =
-                tokio::join!(host.reconcile_sessions(&mut workers, &withdrawn), check);
+            let (result, ()) = tokio::join!(host.reconcile_sessions(&mut workers), check);
             result.unwrap();
             assert_eq!(workers.len(), 9);
         };
@@ -1005,6 +1056,256 @@ mod tests {
             () = test => {},
             () = service => unreachable!(),
         }
+    }
+
+    /// The same permit slot under another execution: a reused slot.
+    fn successor(entry: &crate::node_enrolment::supervisor::sessions::Entry) -> Exact {
+        let mut exact = entry.exact;
+        exact.execution.execution_generation = Uuid::from_u128(999);
+        assert_ne!(exact, entry.exact);
+        assert_eq!(exact.key.slot(), entry.exact.key.slot());
+        exact
+    }
+
+    #[tokio::test]
+    async fn withdrawal_names_one_exact_execution() {
+        let boot = Uuid::new_v4();
+        let first = fixture(1, boot, State::Running).exact;
+        let reused = successor(&fixture(1, boot, State::Running));
+        let other = fixture(2, boot, State::Running).exact;
+        let withdrawn = Withdrawn::default();
+        withdrawn.insert(first).await;
+        assert!(withdrawn.contains(first).await);
+        assert!(!withdrawn.contains(reused).await);
+        assert!(!withdrawn.contains(other).await);
+        assert_eq!(withdrawn.unless(first, async {}).await, None);
+        assert_eq!(withdrawn.unless(reused, async { 7 }).await, Some(7));
+        assert_eq!(withdrawn.unless(other, async { 8 }).await, Some(8));
+        // A later withdrawal in the slot replaces the earlier one.
+        withdrawn.insert(reused).await;
+        assert!(withdrawn.contains(reused).await);
+        assert!(!withdrawn.contains(first).await);
+    }
+
+    #[tokio::test]
+    async fn withdrawal_waits_for_a_renewal_exchange_under_way() {
+        let exact = fixture(1, Uuid::new_v4(), State::Running).exact;
+        let withdrawn = Withdrawn::default();
+        let (entered, mut inside) = tokio::sync::oneshot::channel();
+        let (release, held) = tokio::sync::oneshot::channel::<()>();
+        let order = std::sync::Mutex::new(Vec::new());
+        let exchange = withdrawn.unless(exact, async {
+            entered.send(()).unwrap();
+            held.await.unwrap();
+            order.lock().unwrap().push("delivered");
+        });
+        let withdraw = async {
+            (&mut inside).await.unwrap();
+            let insert = withdrawn.insert(exact);
+            tokio::pin!(insert);
+            // The write guard cannot be taken while the exchange holds its
+            // read guard.
+            assert!(tokio::time::timeout(Duration::from_millis(50), &mut insert)
+                .await
+                .is_err());
+            release.send(()).unwrap();
+            insert.await;
+            order.lock().unwrap().push("withdrawn");
+        };
+        let (delivered, ()) = tokio::join!(exchange, withdraw);
+        assert_eq!(delivered, Some(()));
+        assert_eq!(*order.lock().unwrap(), ["delivered", "withdrawn"]);
+        assert_eq!(withdrawn.unless(exact, async {}).await, None);
+    }
+
+    /// A loopback supervisor that lists one session per page and observes
+    /// every session as uncertain. A broken listing fails after its first
+    /// page, as when the supervisor socket drops mid-sweep.
+    #[derive(Clone, Default)]
+    struct Listing(Arc<std::sync::Mutex<(Vec<SessionView>, bool)>>);
+
+    impl Listing {
+        fn set(&self, sessions: Vec<SessionView>, broken: bool) {
+            *self.0.lock().unwrap() = (sessions, broken);
+        }
+
+        async fn serve(self, listener: tokio::net::UnixListener) {
+            let mut replies = tokio::task::JoinSet::new();
+            loop {
+                tokio::select! {
+                    accepted = listener.accept() => {
+                        let (mut socket, _) = accepted.unwrap();
+                        let listing = self.clone();
+                        replies.spawn(async move {
+                            let frame: serde_json::Value = read_frame(&mut socket, 1 << 20).await.unwrap();
+                            let id = frame["request"].clone();
+                            let reply = if id.is_null() {
+                                SessionReply::Hello
+                            } else {
+                                match serde_json::from_value::<SessionOperation>(frame["operation"].clone()).unwrap() {
+                                    SessionOperation::List { after } => {
+                                        let (sessions, broken) = listing.0.lock().unwrap().clone();
+                                        if broken && after.is_some() {
+                                            return;
+                                        }
+                                        let mut rest = sessions
+                                            .into_iter()
+                                            .filter(|session| after.is_none_or(|after| session.exact.key.slot() > after));
+                                        let page: Vec<_> = rest.next().into_iter().collect();
+                                        let next = rest.next().and(page.first()).map(|session| session.exact.key.slot());
+                                        SessionReply::Sessions { sessions: page, next }
+                                    }
+                                    SessionOperation::Observe { .. } => SessionReply::Uncertain,
+                                    _ => panic!("unexpected supervisor operation"),
+                                }
+                            };
+                            let response = serde_json::json!({ "version": 2, "request": id, "reply": reply });
+                            write_frame(&mut socket, &response, 1 << 20).await.unwrap();
+                        });
+                    }
+                    Some(reply) = replies.join_next(), if !replies.is_empty() => reply.unwrap(),
+                }
+            }
+        }
+    }
+
+    /// A supervisor serving a listing, and what a host needs besides.
+    struct Parts {
+        supervisor: Client,
+        tls: crate::node_enrolment::control::renewal_tests::HeartbeatTls,
+        state: MemberState,
+        probe: mesh::Probe,
+        service: tokio::task::JoinHandle<()>,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Parts {
+        async fn serving(listing: &Listing) -> Self {
+            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            let path = dir.path().join("renewal.sock");
+            let listener = tokio::net::UnixListener::bind(&path).unwrap();
+            let service = tokio::spawn(listing.clone().serve(listener));
+            let supervisor = Client::connect(path, rustix::process::geteuid().as_raw())
+                .await
+                .unwrap();
+            let tls = heartbeat_tls().await;
+            let state = MemberState::placement_fixture(
+                tls.listener.local_addr().unwrap(),
+                tls.checkpoint.authorities.values().next().unwrap().clone(),
+                tls.issued.clone(),
+            );
+            let (probe, _requests) = mesh::probe_channel();
+            Self {
+                supervisor,
+                tls,
+                state,
+                probe,
+                service,
+                _dir: dir,
+            }
+        }
+
+        fn host<'a>(&'a self, subject: SubjectId, withdrawn: &'a Withdrawn) -> Host<'a> {
+            Host {
+                state: &self.state,
+                key: &self.tls.key,
+                probe: &self.probe,
+                subject,
+                supervisor: &self.supervisor,
+                clock: None,
+                promises: None,
+                attestations: &[],
+                withdrawn,
+            }
+        }
+    }
+
+    impl Drop for Parts {
+        fn drop(&mut self) {
+            self.service.abort();
+        }
+    }
+
+    fn subject_of(exact: Exact) -> SubjectId {
+        SubjectId {
+            installation_id: exact.key.installation,
+            node_id: exact.execution.node.node_id,
+            incarnation: exact.execution.node.incarnation,
+        }
+    }
+
+    #[tokio::test]
+    async fn withdrawal_outlives_a_partial_listing_and_ends_with_a_complete_one() {
+        let boot = Uuid::new_v4();
+        let kept = SessionView::from(&fixture(1, boot, State::Running));
+        let entry = fixture(2, boot, State::Running);
+        let refused = SessionView::from(&entry);
+        let reused = SessionView {
+            exact: successor(&entry),
+            ..refused
+        };
+        let listing = Listing::default();
+        let withdrawn = Withdrawn::default();
+        withdrawn.insert(refused.exact).await;
+        let parts = Parts::serving(&listing).await;
+        let host = parts.host(subject_of(kept.exact), &withdrawn);
+        let mut workers = BTreeMap::new();
+        // The listing breaks before the withdrawn session's page: an
+        // incomplete listing proves no absence.
+        listing.set(vec![kept, refused], true);
+        assert!(host.reconcile_sessions(&mut workers).await.is_err());
+        assert!(host.withdrawn.contains(refused.exact).await);
+        // A complete listing that still holds it keeps it withdrawn.
+        listing.set(vec![kept, refused], false);
+        host.reconcile_sessions(&mut workers).await.unwrap();
+        assert!(host.withdrawn.contains(refused.exact).await);
+        // A complete listing with another execution in the slot ends
+        // the withdrawal, and that execution was never withdrawn.
+        listing.set(vec![kept, reused], false);
+        host.reconcile_sessions(&mut workers).await.unwrap();
+        assert!(!host.withdrawn.contains(refused.exact).await);
+        assert!(!host.withdrawn.contains(reused.exact).await);
+        // A complete listing without it ends the withdrawal too.
+        host.withdrawn.insert(reused.exact).await;
+        listing.set(vec![kept], false);
+        host.reconcile_sessions(&mut workers).await.unwrap();
+        assert!(!host.withdrawn.contains(reused.exact).await);
+    }
+
+    #[tokio::test]
+    async fn a_reused_slot_starts_with_a_fresh_worker() {
+        let boot = Uuid::new_v4();
+        let entry = fixture(1, boot, State::Running);
+        let first = SessionView::from(&entry);
+        let reused = SessionView {
+            exact: successor(&entry),
+            ..first
+        };
+        let later = SessionView::from(&fixture(2, boot, State::Running));
+        let slot = first.exact.key.slot();
+        let listing = Listing::default();
+        let parts = Parts::serving(&listing).await;
+        let withdrawn = Withdrawn::default();
+        let host = parts.host(subject_of(first.exact), &withdrawn);
+        let count = |_, visits: u32| async move { (true, visits + 1) };
+        let mut workers: Workers<u32> = BTreeMap::new();
+        listing.set(vec![first], false);
+        host.sweep(&mut workers, count).await.unwrap();
+        host.sweep(&mut workers, count).await.unwrap();
+        assert_eq!(workers[&slot], (first.exact, 2));
+        // A partial listing keeps the workers of unread pages.
+        workers.insert(later.exact.key.slot(), (later.exact, 5));
+        listing.set(vec![first, later], true);
+        assert!(host.sweep(&mut workers, count).await.is_err());
+        assert_eq!(workers[&slot], (first.exact, 3));
+        assert_eq!(workers[&later.exact.key.slot()], (later.exact, 5));
+        // Another execution in the slot gets nothing kept for the
+        // first, and a complete listing drops unlisted workers.
+        listing.set(vec![reused], false);
+        let listed = host.sweep(&mut workers, count).await.unwrap();
+        assert_eq!(workers.len(), 1);
+        assert_eq!(workers[&slot], (reused.exact, 1));
+        assert_eq!(listed, BTreeMap::from([(slot, reused.exact)]));
     }
 
     #[test]

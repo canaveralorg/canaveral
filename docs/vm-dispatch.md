@@ -207,8 +207,37 @@ report, a mesh plan or a mesh probe. A failure in any of these does not hold
 back a heartbeat. A separate inventory sweep reads each session's committed
 spec, reports running and terminal results, pages offers and starts work. If
 an authenticated control answers that read with `PermanentReportAuthority` or
-`NotFound`, the sweep removes the exact execution from renewal and then
-requests Stop. An unavailable or unreachable placement read removes nothing.
+`NotFound`, the sweep withdraws the exact execution from renewal and then
+requests Stop. An unavailable or unreachable placement read withdraws nothing.
+
+A withdrawal names one exact execution, not its permit slot. Another
+execution in the same slot keeps renewing. Each sweep also keeps its
+per-session state, such as a pending challenge, a continuation block or a
+running report, only for the exact execution it was learned for. A slot that
+lists a different execution starts afresh. A withdrawal lasts while the
+supervisor lists that execution. Only a complete listing that no longer holds
+it ends the withdrawal. A listing that fails part way changes nothing.
+
+Renewal checks withdrawal before `Record`, `Deliver` and `Continue`, and
+holds it off until the supervisor answers each of them. Withdrawal therefore
+waits for those exchanges, which each take at most the three-second bound,
+and its Stop reaches the supervisor after them. While a withdrawal waits,
+renewal starts none of these exchanges. A grant or promise set that arrives
+after the withdrawal is not delivered. Inventory requests Stop again on every
+round in which the session is still running.
+
+Both sweeps visit at most eight sessions at once. A sweep reads the next
+List page as soon as capacity opens, so a session that waits on its reply
+does not hold back later pages. Each sweep starts a round at most every two
+seconds. A round ends when its slowest session does, and an overrunning round
+is followed by the next at once, so a slow session delays the next renewal of
+every session.
+
+Withdrawals and per-session state live only in the daemon's memory. A
+restarted daemon renews every running execution the supervisor lists again
+until its inventory sweep reads that execution's spec. A refusal then
+withdraws it and requests Stop once more. A restarted daemon reconnects with
+no attestations and no pending challenges. The restart itself grants no time.
 
 Each heartbeat attempt starts with the control that last answered. It then
 tries the other enrolment endpoints within the heartbeat contact budget. A
