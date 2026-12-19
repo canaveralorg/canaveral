@@ -57,10 +57,12 @@ unresolved items under [open decisions](architecture.md#open-decisions).
 
 ## Public alpha release plan
 
-The first public alpha needs Developer ID signatures, accepted notarisation
-and clean installation trials of the exact candidate. RC1 predates those
-signatures. Its immutable archives and earlier trial results cannot qualify
-another build.
+**Proposal for owner review.** Here, public alpha means the first signed
+build announced for external testing. RC1 is already publicly downloadable.
+This plan adds clean guest trials on all three platforms and Developer ID
+signatures with accepted notarisation even for a prerelease. It leaves
+[D91 and D92](architecture.md#decision-log) and the existing workflow gates
+unchanged. The RC1 archives and trial records cover those bytes alone.
 
 ### Signing and approvals
 
@@ -77,7 +79,9 @@ reviewer checks the candidate commit and workflow before allowing
 `sign-macos` to run on a GitHub-hosted `macos-15` runner. The job imports
 the certificate into a temporary keychain, signs the binaries and submits
 them to Apple. Require the job's acceptance message and `developer-id` in
-`release.json`. The current script discards the submission record on exit.
+`release.json`. The script discards the submission record on exit. The
+credential holder can retrieve the submission ID with `xcrun notarytool
+history` and retain it with the candidate's acceptance record.
 
 ### Candidate trials
 
@@ -96,17 +100,31 @@ in disposable guests.
 
 For the alpha, require all three guest trials, including Linux arm64. Record
 the candidate digest and test environment for each. Check sign-in, state
-across a guest reboot, upgrade from RC1 and removal. Hosted trials omit
-the reboot. On macOS inspect both binaries for the expected Developer ID
-Application authority, team identifier, hardened runtime and secure timestamp.
-Check notarisation online in a clean guest.
+across a guest reboot and removal. Hosted trials omit the reboot.
+
+Exercise [upgrade and rollback](../src/apps/daemon/install/TRIAL.md#upgrade-rollback-and-recovery)
+from RC1 in a separate disposable guest for each target. The state format
+has changed since RC1. Expect the ordinary upgrade to refuse the change
+without altering state. After checking the migration and rollback procedure,
+run `sudo ./canaverald install --allow-state-format-change` from the verified
+candidate archive. The public installer cannot pass this flag through.
+Check the account and acknowledged state again after reboot.
+
+In the clean macOS guest, run this script from the extracted archive
+directory with network access. For both binaries, inspect the output for
+`Authority=Developer ID Application: …`, the expected `TeamIdentifier`,
+the `runtime` flag and a secure `Timestamp`. A successful display command
+alone does not verify the signer's identity.
 
 ```sh
-for binary in canaverald canaveral; do
+(
+set -e
+for binary in ./canaverald ./canaveral; do
   codesign --verify --strict --verbose=2 "$binary" || exit 1
   codesign -dv --verbose=4 "$binary" || exit 1
   codesign --verify --check-notarization -R="notarized" "$binary" || exit 1
 done
+)
 ```
 
 ### Publication and recovery
@@ -118,8 +136,9 @@ starts publication. Require all three hosted `postcheck` jobs to pass.
 Before announcing the release, download the public files without repository
 credentials. Verify the tag identity, compare the digest of `SHA256SUMS`
 with the tag's `Candidate-Digest` and check the release's immutable and
-prerelease status. Repeat the guest trials with the [public installer](#the-install-script)
-and repeat the macOS checks. Record the results, then update the README,
+prerelease status. Repeat fresh installations with the [public installer](#the-install-script).
+Repeat the separate upgrade and macOS checks using the verified published
+archives. Record the results, then update the README,
 [support](../.github/SUPPORT.md) and [security](../.github/SECURITY.md) pages.
 
 If verification fails after publication, suspend the announcement and warn
@@ -380,6 +399,10 @@ first time a binary runs. The script prints no secret.
 
 1. In repository Settings → Environments, create or select `release-signing`.
    Restrict deployments to the `main` branch used by the candidate workflow.
+   For the proposed alpha, configure a required owner reviewer and verify
+   the approval rule before enabling signing. Use a separate dispatcher if
+   self-review is disabled. Naming the environment in the workflow alone
+   does not request a review.
 2. Add the five environment secrets below through GitHub's secret fields.
    Keep the values out of issues, logs and commits.
 

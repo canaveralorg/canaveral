@@ -48,8 +48,8 @@ The web client and the TypeScript SDK were removed on 2026-12-15.
 
 Use a disposable test machine running Linux x86-64, Linux arm64 or macOS on
 Apple silicon. The prerelease uses ad-hoc macOS signatures. It has no
-Developer ID signature or notarisation. See the [release plan](docs/releasing.md#public-alpha-release-plan)
-for the checks before public alpha.
+Developer ID signature or notarisation. The [release plan](docs/releasing.md#public-alpha-release-plan)
+proposes checks for a future signed build.
 
 Install [cosign](https://docs.sigstore.dev/cosign/system_config/installation/)
 first. Run these commands in an empty directory. The script verifies the
@@ -64,7 +64,8 @@ curl -fsSLo install.sh "https://github.com/seventwo-studio/canaveral/releases/do
 
 Use the explicit tag for both steps. GitHub excludes prereleases from
 `latest`. The [installer guide](docs/releasing.md#the-install-script)
-describes the verification and upgrade steps.
+describes verification. For an existing installation, see the
+[upgrade procedure](src/apps/daemon/install/TRIAL.md#upgrade-rollback-and-recovery).
 
 ## Build and check
 
