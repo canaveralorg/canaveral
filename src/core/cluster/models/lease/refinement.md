@@ -143,6 +143,15 @@ The offline selector requires one matching receipt from every survivor.
 It orders the frozen frontiers by term, leader node ID, then index and
 breaks equal-log-ID ties by lowest survivor node ID. The selected receipt
 identifies both the log frontier and its own snapshot base.
+
+Two availability cases still need a decision before enabling intake.
+If the candidate pledges before expiry and another survivor first receives
+the approval after expiry, that survivor cannot accept it. A new nonce
+cannot replace the candidate's pledge. Also, survivors with different
+applied recovery keys may be unable to verify one common approval.
+In both cases the missing receipt prevents seeding. An operator must
+never clear a surrender to work around either refusal.
+
 The signed intake verifies the approval against the local copy of the
 installation recovery key and binds it to the survivor's frozen state (D124). It retries
 the identical approval idempotently, refuses any other use of a taken nonce

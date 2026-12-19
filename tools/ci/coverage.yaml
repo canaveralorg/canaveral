@@ -1426,6 +1426,7 @@ coverage:
         tests:
           - canaveral-bin::cli::recovery_key::approval::tests::approval_bytes_match_the_survivors
           - canaveral-bin::cli::recovery_key::approval::tests::approve_signs_the_manifest_for_every_survivor_to_verify
+          - canaveral-bin::cli::recovery_key::approval::tests::approve_bounds_the_printed_document_for_survivors
           - canaveral-bin::cli::recovery_key::approval::tests::approve_refuses_what_no_survivor_would_accept
           - client_binary::recovery_key_approve_signs_offline
   - capabilities:

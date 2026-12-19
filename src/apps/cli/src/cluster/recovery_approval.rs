@@ -14,6 +14,8 @@ use uuid::Uuid;
 const APPROVAL_CONTEXT: &[u8] = b"canaveral recovery approval v1\0";
 /// Must equal the domain's `MAX_RECOVERY_APPROVAL_LIFETIME_SECS`.
 const MAX_LIFETIME_MINUTES: u64 = 60;
+/// The survivor accepts at most this many bytes, including the final newline.
+const APPROVAL_LIMIT: usize = 64 * 1024;
 const MANIFEST_LIMIT: u64 = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -153,6 +155,18 @@ pub(super) fn approve(
     };
     let signature = key.sign(&approval_message(&approval)).to_bytes();
     drop(key);
+    let signed = json!({
+        "approval": approval,
+        "signature": URL_SAFE_NO_PAD.encode(signature),
+    });
+    // Both output modes must be readable by a survivor. The default pretty
+    // form is larger than compact JSON, particularly for long host lists.
+    let bytes = serde_json::to_vec_pretty(&signed).expect("JSON value");
+    if bytes.len() >= APPROVAL_LIMIT {
+        return Err(local(
+            "the signed recovery approval exceeds the 64 KiB limit",
+        ));
+    }
     eprintln!(
         "Signed recovery approval {} for candidate {}. It expires in {expires_in_minutes} minutes.\n\
          Every machine listed as lost must really be powered off or disconnected. If one is still \
@@ -160,10 +174,7 @@ pub(super) fn approve(
          until they reconnect.",
         approval.nonce, approval.candidate,
     );
-    Ok(json!({
-        "approval": approval,
-        "signature": URL_SAFE_NO_PAD.encode(signature),
-    }))
+    Ok(signed)
 }
 
 fn read_manifest(path: &Path) -> Result<Manifest, Failure> {
@@ -235,6 +246,10 @@ mod tests {
     #[test]
     fn approval_bytes_match_the_survivors() {
         assert_eq!(
+            APPROVAL_LIMIT,
+            canaveral_domain::MAX_RECOVERY_APPROVAL_BYTES
+        );
+        assert_eq!(
             APPROVAL_CONTEXT,
             canaveral_domain::RECOVERY_APPROVAL_CONTEXT
         );
@@ -267,6 +282,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn approve_signs_the_manifest_for_every_survivor_to_verify() {
         let key = SigningKey::from_bytes(&[5; 32]);
@@ -303,6 +319,38 @@ mod tests {
         assert!(!canaveral_domain::verify_approval(&other, &signed));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn approve_bounds_the_printed_document_for_survivors() {
+        let key = SigningKey::from_bytes(&[5; 32]);
+        let mut input = manifest();
+        // The compact manifest fits but its indented approval would not.
+        input["lostHosts"] = json!((10..1510).map(Uuid::from_u128).collect::<Vec<_>>());
+        assert!(input.to_string().len() < APPROVAL_LIMIT);
+        let large = files(&key, Uuid::from_u128(10), &input);
+        assert!(matches!(
+            approve(&large.key, &large.manifest, 15),
+            Err(Failure::Local(message)) if message.contains("64 KiB")
+        ));
+        input["lostHosts"].as_array_mut().unwrap().truncate(1300);
+        let smaller = files(&key, Uuid::from_u128(10), &input);
+        let value = approve(&smaller.key, &smaller.manifest, 15).unwrap();
+        let printed = format!("{value:#}\n");
+        canaveral_domain::SignedRecoveryApproval::from_json(printed.as_bytes()).unwrap();
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn approve_is_refused_off_unix() {
+        let key = SigningKey::from_bytes(&[5; 32]);
+        let input = files(&key, Uuid::from_u128(10), &manifest());
+        assert!(matches!(
+            approve(&input.key, &input.manifest, 15),
+            Err(Failure::Local(message)) if message.contains("only on Unix")
+        ));
+    }
+
+    #[cfg(unix)]
     #[test]
     fn approve_refuses_what_no_survivor_would_accept() {
         let key = SigningKey::from_bytes(&[5; 32]);
