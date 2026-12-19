@@ -673,17 +673,38 @@ daemon install. It copies the archive's `canaveral` CLI unchanged to
 `PREFIX/lib/canaveral-cli/canaveral` and links `PREFIX/bin/canaveral`
 and the short form `PREFIX/bin/cvl` to it, so `cvl --help` runs the same
 program. `PREFIX` is `/usr/local` unless `--prefix` or
-`CANAVERAL_PREFIX` names another absolute directory. A rerun or an upgrade
-replaces the binary and keeps the links. The script never replaces a path it
-did not install: if `PREFIX/bin/canaveral`, `PREFIX/bin/cvl` or the
-`PREFIX/lib/canaveral-cli` directory holds anything else, it stops before
-downloading or changing anything and names the path. A link is the script's
-only when it points at exactly that binary, and the directory only when it is
-owned by the installing account, writable by no one else and holds nothing
-but the binary and its staged copy. `sh install.sh --uninstall-cli` removes
-the links, the binary and the directory, leaves anything else in place with a
-warning and needs no download. It leaves the service, which
-`canaverald uninstall` removes.
+`CANAVERAL_PREFIX` names another absolute directory. An upgrade replaces the
+binary and keeps the links; a rerun of the same release changes nothing.
+
+The script never replaces a path it did not install. Permissions alone do not
+make a path its own: the directory carries a marker,
+`PREFIX/lib/canaveral-cli/.canaveral-install-sh`, whose first line is
+`canaveral-install-sh 1` and whose other lines give the SHA-256 of the binary
+it installed, and of the next one while an upgrade is under way. The directory
+is the script's only when it is a real directory owned by the installing
+account, writable by no one else, without an access control list, and holds
+nothing but the marker, a binary the marker names and their staged copies,
+each a private regular file. A link is the script's only when it points at
+exactly that binary and the directory is not someone else's. Anything that
+cannot be listed, read or checked counts as someone else's. If
+`PREFIX/bin/canaveral`, `PREFIX/bin/cvl` or the directory holds anything
+else, or `PREFIX/bin` or `PREFIX/lib` is a symbolic link, the script stops
+before downloading or changing anything and names the path.
+
+The script creates each missing directory with mode 0755 whatever the umask of
+`sudo`, and checks the CLI directory again after creating it, before it sets a
+mode or copies into it. On macOS it removes an access control list the new
+directory inherits; elsewhere it uses `setfacl -b` when it is installed. It
+stages the binary in that private directory, writes the marker naming it
+before the copy and renames the copy into place, so a run stopped at any step
+leaves a directory that a rerun finishes and `--uninstall-cli` removes. An
+empty directory, or one holding only the staged marker, is what a stopped first
+run leaves, and counts as the script's. `sh install.sh --uninstall-cli` removes
+the links, the binary, the marker last and the directory, leaves anything else
+in place with a warning and needs no download. It leaves the service, which
+`canaverald uninstall` removes. The checks guard against what was already
+there; they do not stop another account that can write to `PREFIX/bin` or
+`PREFIX/lib` from racing the script while it runs.
 `CANAVERAL_RELEASES_URL` replaces the releases address, and
 `CANAVERAL_SUDO` the command that gains root (empty for none).
 

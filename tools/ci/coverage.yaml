@@ -6483,6 +6483,12 @@ coverage:
           - release::the install script removes only the CLI it installed
           - release::the install script refuses a CLI path it did not install before any change
           - release::the install script checks its CLI arguments and the archive
+          - release::the install script refuses a CLI directory or binary without its marker, and removal leaves it
+          - release::the install script installs only into real bin and lib directories
+          - release::the install script finishes or removes what an interrupted run left
+          - release::the install script leaves an unchanged CLI as it is
+          - release::the install script sets its modes under a strict umask in every POSIX shell here
+          - release::the install script keeps access control lists off its macOS staging directory
           - release::the release workflow publishes a resolved candidate on its tag and dispatches only a pinned dry run
           - release::the install script checks the signature as the release workflow at the tag before installing
   - capabilities:

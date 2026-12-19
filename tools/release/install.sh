@@ -16,10 +16,13 @@
 # PREFIX/lib/canaveral-cli/canaveral and links PREFIX/bin/canaveral and the
 # short form PREFIX/bin/cvl to it. PREFIX is /usr/local unless --prefix or
 # CANAVERAL_PREFIX names another absolute directory. A rerun replaces the
-# binary and keeps the links. The script never replaces what it did not
-# install: before any change it refuses when one of those paths holds
-# something else. --uninstall-cli removes only what it installed and leaves
-# the service, which `canaverald uninstall` removes.
+# binary only when it differs and keeps the links. The script never replaces
+# what it did not install: a marker file in PREFIX/lib/canaveral-cli records
+# that it made the directory and the digest of the binary it put there, and
+# before any change it refuses when one of those paths holds something else,
+# PREFIX/bin or PREFIX/lib is a symbolic link, or the directory is writable by
+# anyone but its owner. --uninstall-cli removes only what it installed and
+# leaves the service, which `canaverald uninstall` removes.
 #
 # The signature must come from the release workflow of
 # seventwo-studio/canaveral at the release tag. --checksum-only skips it when
@@ -102,9 +105,16 @@ esac
 while [ "${prefix%/}" != "$prefix" ]; do prefix=${prefix%/}; done
 [ -n "$prefix" ] || fail 'The prefix must not be /.'
 bin=$prefix/bin
-cli_home=$prefix/lib/canaveral-cli
+lib=$prefix/lib
+cli_home=$lib/canaveral-cli
 cli=$cli_home/canaveral
 staged=$cli_home/.canaveral.new
+# The marker proves that this script made the CLI directory and names the
+# binaries it put there. Its staged copy replaces it in one rename.
+marker=$cli_home/.canaveral-install-sh
+marker_staged=$marker.new
+marker_format='canaveral-install-sh 1'
+system=$(uname -s)
 
 if [ "${CANAVERAL_SUDO+set}" = set ]; then
   sudo=$CANAVERAL_SUDO
@@ -118,10 +128,122 @@ as_root() {
   ${sudo:+"$sudo"} "$@"
 }
 
-# A command link is ours when it is a symbolic link to exactly $cli.
+# The SHA-256 of a file, or a failure when it cannot be read.
+if command -v sha256sum > /dev/null 2>&1; then
+  digest_tool='sha256sum'
+elif command -v shasum > /dev/null 2>&1; then
+  digest_tool='shasum -a 256'
+else
+  digest_tool=
+fi
+digest() {
+  [ -n "$digest_tool" ] || return 1
+  # shellcheck disable=SC2086 # The tool and its arguments split on purpose.
+  sum=$($digest_tool < "$1") || return 1
+  sum=${sum%% *}
+  is_digest "$sum" || return 1
+  printf '%s\n' "$sum"
+}
+is_digest() {
+  case $1 in *[!0-9a-f]* | '') return 1 ;; esac
+  [ ${#1} -eq 64 ]
+}
+
+warn() {
+  printf 'install.sh: %s\n' "$*" >&2
+}
+
+# Fails unless the path is owned by the account that installs, writable by
+# no one else and carries no access control list. Anything that cannot be
+# checked fails.
+owned() {
+  found=$(find "$1" -prune -user "$owner" -print) || return 1
+  [ -n "$found" ]
+}
+private() {
+  found=$(find "$1" -prune -user "$owner" ! -perm -0020 ! -perm -0002 -print) || return 1
+  [ -n "$found" ] && ! has_acl "$1"
+}
+# Succeeds when the path has an access control list, or when that cannot be
+# read. macOS shows an ACL as extra lines of `ls -lde`; elsewhere `ls -ld`
+# marks one with a + after the mode.
+has_acl() {
+  if [ "$system" = Darwin ]; then
+    listing=$(ls -lde "$1") || return 0
+    case $listing in *"$newline"*) return 0 ;; esac
+  else
+    listing=$(ls -ld "$1") || return 0
+    case ${listing%% *} in *+) return 0 ;; esac
+  fi
+  return 1
+}
+
+# Reads the marker into $recorded, the digests a binary of ours may have.
+# Fails on anything but the format line and at most two digest lines.
+read_marker() {
+  recorded='' lines=0
+  while IFS= read -r line; do
+    lines=$((lines + 1))
+    if [ "$lines" -eq 1 ]; then
+      [ "$line" = "$marker_format" ] || return 1
+      continue
+    fi
+    [ "$lines" -le 3 ] || return 1
+    case $line in
+      'sha256 '*) is_digest "${line#sha256 }" || return 1 ;;
+      *) return 1 ;;
+    esac
+    recorded="$recorded ${line#sha256 }"
+  done < "$marker" || return 1
+  [ "$lines" -ge 1 ]
+}
+recorded_has() {
+  case "$recorded " in *" $1 "*) return 0 ;; esac
+  return 1
+}
+
+# Sets $home to what the CLI directory is:
+#   absent   nothing is there
+#   partial  a private directory an interrupted first run left, holding at
+#            most the staged marker
+#   ours     a private directory with this script's marker, holding only the
+#            binary the marker names, its staged copy and the staged marker,
+#            each a private regular file
+#   foreign  anything else, including anything that could not be checked
+# and $installed to the digest of the binary when it is ours.
+check_home() {
+  home=foreign recorded='' installed=''
+  if [ -L "$lib" ] || [ -L "$cli_home" ]; then return 0; fi
+  if [ ! -e "$cli_home" ]; then
+    [ -e "$lib" ] && [ ! -d "$lib" ] || home=absent
+    return 0
+  fi
+  [ -d "$cli_home" ] && private "$cli_home" || return 0
+  extra=$(find "$cli_home" -mindepth 1 -maxdepth 1 ! -name canaveral ! -name .canaveral.new \
+    ! -name .canaveral-install-sh ! -name .canaveral-install-sh.new -print) || return 0
+  [ -z "$extra" ] || return 0
+  for file in "$cli" "$staged" "$marker" "$marker_staged"; do
+    if [ -L "$file" ]; then return 0; fi
+    if [ -e "$file" ]; then [ -f "$file" ] && private "$file" || return 0; fi
+  done
+  if [ ! -e "$marker" ]; then
+    [ -e "$cli" ] || [ -e "$staged" ] || home=partial
+    return 0
+  fi
+  read_marker || return 0
+  if [ -e "$cli" ]; then
+    installed=$(digest "$cli") || return 0
+    recorded_has "$installed" || return 0
+  fi
+  home=ours
+}
+
+# A command link is ours when it is a symbolic link to exactly $cli and the
+# CLI directory is not someone else's. Uses $home from check_home.
 link_state() {
   if [ -L "$1" ]; then
-    if [ "$(readlink "$1")" = "$cli" ]; then echo ours; else echo foreign; fi
+    target=$(readlink "$1") || { echo foreign; return; }
+    if [ "$target" = "$cli" ] && [ "$home" != foreign ]; then echo ours; else echo foreign; fi
   elif [ -e "$1" ]; then
     echo foreign
   else
@@ -129,70 +251,122 @@ link_state() {
   fi
 }
 
-# Owned by the account that installs it, writable by no one else.
-private() {
-  [ -n "$(find "$1" -prune -user "$owner" ! -perm -0020 ! -perm -0002 -print)" ]
-}
-
-# The CLI directory is ours when it holds nothing but the binary and its
-# staged replacement, each a regular file, all private to the installer.
-home_state() {
-  if [ -L "$cli_home" ]; then
-    echo foreign
-  elif [ ! -e "$cli_home" ]; then
-    echo absent
-  elif [ ! -d "$cli_home" ] || ! private "$cli_home" ||
-    [ -n "$(find "$cli_home" -mindepth 1 -maxdepth 1 ! -name canaveral ! -name .canaveral.new -print)" ]; then
-    echo foreign
-  else
-    for file in "$cli" "$staged"; do
-      if [ -L "$file" ] || { [ -e "$file" ] && { [ ! -f "$file" ] || ! private "$file"; }; }; then
-        echo foreign
-        return
-      fi
-    done
-    echo ours
-  fi
-}
-
 # Refuse before changing anything that this script did not install.
 cli_preflight() {
-  if [ -e "$bin" ] && [ ! -d "$bin" ]; then
-    fail "$bin is not a directory. $1"
-  fi
+  for dir in "$bin" "$lib"; do
+    [ ! -L "$dir" ] || fail "$dir is a symbolic link. The script installs the CLI only into real directories. $1"
+    if [ -e "$dir" ] && [ ! -d "$dir" ]; then
+      fail "$dir is not a directory. $1"
+    fi
+  done
+  check_home
+  [ "$home" != foreign ] ||
+    fail "$cli_home exists and was not installed by this script. Remove it or choose another --prefix. $1"
   for path in "$bin/canaveral" "$bin/cvl"; do
     [ "$(link_state "$path")" != foreign ] ||
       fail "$path exists and was not installed by this script. Remove it or choose another --prefix. $1"
   done
-  [ "$(home_state)" != foreign ] ||
-    fail "$cli_home exists and was not installed by this script. Remove it or choose another --prefix. $1"
+}
+
+# Creates each missing directory down to $1 with mode 0755, whatever the
+# umask of the command that gains root, and checks what it made.
+make_dir() {
+  [ ! -d "$1" ] || return 0
+  [ ! -e "$1" ] && [ ! -L "$1" ] || fail "$1 is not a directory. The service is installed; rerun to install the CLI."
+  make_dir "$(dirname "$1")"
+  as_root mkdir "$1"
+  if [ -L "$1" ] || [ ! -d "$1" ] || ! owned "$1"; then fail "$1 changed while it was created."; fi
+  as_root chmod 0755 "$1"
+}
+
+# Replaces the marker in one rename. Its digests follow the format line.
+write_marker() {
+  { printf '%s\n' "$marker_format"; for sum in "$@"; do printf 'sha256 %s\n' "$sum"; done; } > "$work/marker"
+  [ ! -e "$marker_staged" ] && [ ! -L "$marker_staged" ] || as_root rm -f "$marker_staged"
+  as_root cp "$work/marker" "$marker_staged"
+  as_root chmod 0644 "$marker_staged"
+  as_root mv -f "$marker_staged" "$marker"
 }
 
 cli_install() {
-  as_root mkdir -p "$bin" "$cli_home"
-  as_root chmod 0755 "$cli_home"
-  as_root rm -f "$staged"
-  as_root cp "$1" "$staged"
-  as_root chmod 0755 "$staged"
-  as_root mv -f "$staged" "$cli"
+  new=$(digest "$1") || fail "Could not read $1."
+  make_dir "$bin"
+  make_dir "$lib"
+  for dir in "$bin" "$lib"; do
+    [ ! -L "$dir" ] && [ -d "$dir" ] || fail "$dir is not a real directory."
+  done
+  check_home
+  if [ "$home" = absent ]; then
+    as_root mkdir "$cli_home"
+    if [ -L "$cli_home" ] || [ ! -d "$cli_home" ] || ! owned "$cli_home"; then fail "$cli_home changed while it was created."; fi
+    as_root chmod 0755 "$cli_home"
+    # A directory inherits an ACL from its parent; the staging directory keeps none.
+    if has_acl "$cli_home"; then
+      if [ "$system" = Darwin ]; then
+        as_root chmod -N "$cli_home" || true
+      elif command -v setfacl > /dev/null 2>&1; then
+        as_root setfacl -b "$cli_home" || true
+      fi
+      ! has_acl "$cli_home" || fail "$cli_home inherited an access control list that the script could not remove."
+    fi
+    check_home
+  fi
+  case $home in
+    ours) ;;
+    # An interrupted first run may have stopped before the mode was set.
+    partial) [ -n "$(find "$cli_home" -prune -perm 0755 -print)" ] || as_root chmod 0755 "$cli_home" ;;
+    *) fail "$cli_home exists and was not installed by this script. Remove it or choose another --prefix." ;;
+  esac
+  if [ "$installed" = "$new" ]; then
+    # The same binary: leave it, and drop what an interrupted run left.
+    [ "$recorded" = " $new" ] || write_marker "$new"
+  else
+    # The marker names the new binary before the staged copy exists, so an
+    # interrupted run leaves a directory that is still ours.
+    pending="${installed:+ $installed} $new"
+    [ "$recorded" = "$pending" ] || write_marker ${installed:+"$installed"} "$new"
+    [ ! -e "$staged" ] && [ ! -L "$staged" ] || as_root rm -f "$staged"
+    as_root cp "$1" "$staged"
+    as_root chmod 0755 "$staged"
+    if [ -L "$staged" ] || [ ! -f "$staged" ] || ! private "$staged" || [ "$(digest "$staged")" != "$new" ]; then
+      fail "The staged copy $staged does not match the archive."
+    fi
+    as_root mv -f "$staged" "$cli"
+    [ -z "$installed" ] || write_marker "$new"
+  fi
+  for file in "$staged" "$marker_staged"; do
+    [ ! -e "$file" ] && [ ! -L "$file" ] || as_root rm -f "$file"
+  done
   for link in canaveral cvl; do
-    [ "$(link_state "$bin/$link")" = ours ] || as_root ln -s "$cli" "$bin/$link"
+    case $(link_state "$bin/$link") in
+      ours) ;;
+      absent) as_root ln -s "$cli" "$bin/$link" ;;
+      *) fail "$bin/$link exists and was not installed by this script. Remove it or choose another --prefix." ;;
+    esac
   done
 }
 
+# Removes the links before the binary and the marker last, so an
+# interrupted removal is still ours to finish.
 cli_uninstall() {
-  for link in canaveral cvl; do
-    case $(link_state "$bin/$link") in
-      ours) as_root rm -f "$bin/$link" ;;
-      foreign) printf 'install.sh: leaving %s, which this script did not install.\n' "$bin/$link" >&2 ;;
-    esac
-  done
-  case $(home_state) in
-    ours)
-      as_root rm -f "$staged" "$cli"
+  check_home
+  if [ -L "$bin" ]; then
+    warn "leaving $bin/canaveral and $bin/cvl: $bin is a symbolic link."
+  else
+    for link in canaveral cvl; do
+      case $(link_state "$bin/$link") in
+        ours) as_root rm -f "$bin/$link" ;;
+        foreign) warn "leaving $bin/$link, which this script did not install." ;;
+      esac
+    done
+  fi
+  case $home in
+    ours | partial)
+      as_root rm -f "$cli" "$staged" "$marker_staged"
+      as_root rm -f "$marker"
       as_root rmdir "$cli_home"
       ;;
-    foreign) printf 'install.sh: leaving %s, which this script did not install.\n' "$cli_home" >&2 ;;
+    foreign) warn "leaving $cli_home, which this script did not install." ;;
   esac
 }
 
@@ -208,7 +382,6 @@ if [ -n "$uninstall_cli" ]; then
   exit 0
 fi
 
-system=$(uname -s)
 machine=$(uname -m)
 case $system in
   Linux) os=linux ;;
@@ -228,13 +401,7 @@ esac
 
 command -v curl > /dev/null 2>&1 || fail 'curl is required.'
 command -v tar > /dev/null 2>&1 || fail 'tar is required.'
-if command -v sha256sum > /dev/null 2>&1; then
-  digest() { sha256sum "$1" | cut -d ' ' -f 1; }
-elif command -v shasum > /dev/null 2>&1; then
-  digest() { shasum -a 256 "$1" | cut -d ' ' -f 1; }
-else
-  fail 'sha256sum or shasum is required.'
-fi
+[ -n "$digest_tool" ] || fail 'sha256sum or shasum is required.'
 if [ -n "$checksum_only" ]; then
   echo 'install.sh: warning: --checksum-only skips the signature. The checksums prove the download is intact, not who made it.' >&2
 elif ! command -v cosign > /dev/null 2>&1; then
