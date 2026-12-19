@@ -2028,7 +2028,10 @@ impl Host {
             .join()
             .map_err(engine_unavailable)?
             .map_err(|_| local("host_executor_namespace_unavailable"))?;
-        let resolver_body = format!("nameserver {gateway}\nsearch cnv\n");
+        // New attachments search the `cvl` project zone. Resolver files written
+        // by the previous release keep `search cnv`, which the project resolver
+        // and the container runtime still accept for one release.
+        let resolver_body = format!("nameserver {gateway}\nsearch {}\n", network::PROJECT_ZONE);
         private_file::write_durable(resolver, resolver_body.as_bytes(), false)
             .map_err(engine_unavailable)?;
         fs::set_permissions(resolver, fs::Permissions::from_mode(0o444))

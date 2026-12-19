@@ -756,11 +756,13 @@ mod linux {
         assert_eq!(lab.run(Command::Ready(a_handle, true)), Outcome::Updated);
         assert_eq!(lab.run(Command::Ready(b_handle, true)), Outcome::Updated);
 
-        let resolved = lab.dns(&client, a_net.gateway(), "web.cnv");
+        let resolved = lab.dns(&client, a_net.gateway(), "web.cvl");
         assert_eq!(resolved, a_addr.to_string());
+        // The previous release's zone keeps answering for one release.
+        assert_eq!(lab.dns(&client, a_net.gateway(), "web.cnv"), resolved);
         assert!(client.ping(resolved));
         assert_eq!(
-            lab.dns(&b_web, b_net.gateway(), "web.cnv"),
+            lab.dns(&b_web, b_net.gateway(), "web.cvl"),
             b_addr.to_string()
         );
         println!(
@@ -785,7 +787,7 @@ mod linux {
             .args([
                 "--dns-flood",
                 &b_net.gateway().to_string(),
-                "web.cnv",
+                "web.cvl",
                 &FLOOD.to_string(),
             ])
             .status()
@@ -805,7 +807,7 @@ mod linux {
             "per-source DNS meter dropped {dropped} of {FLOOD}"
         );
         assert_eq!(
-            lab.dns_queued(&b_web, b_net.gateway(), "web.cnv"),
+            lab.dns_queued(&b_web, b_net.gateway(), "web.cvl"),
             b_addr.to_string(),
             "a flood from one member starved another on the same bridge"
         );
@@ -828,7 +830,7 @@ mod linux {
         assert_eq!(
             lab.client(
                 &b_burst,
-                &["--dns-burst", &gateway_b, "web.cnv", "12"],
+                &["--dns-burst", &gateway_b, "web.cvl", "12"],
                 true
             ),
             "24"
@@ -840,7 +842,7 @@ mod linux {
         );
         println!("native packet proof: a same-bridge start-up burst passes the DNS meter");
         assert_eq!(
-            lab.client(&b_burst, &["--dns-tcp-pair", &gateway_b, "web.cnv"], true),
+            lab.client(&b_burst, &["--dns-tcp-pair", &gateway_b, "web.cvl"], true),
             "served"
         );
         println!(
@@ -859,7 +861,7 @@ mod linux {
         let refused = full_set_refusals(&table);
         let sent = b_full
             .command(&std::env::current_exe().unwrap())
-            .args(["--dns-flood", &gateway_b, "web.cnv", "1"])
+            .args(["--dns-flood", &gateway_b, "web.cvl", "1"])
             .status()
             .unwrap();
         assert!(sent.success());
@@ -879,7 +881,7 @@ mod linux {
         assert_eq!(lab.driver.poll_dns(&lab.floors).unwrap(), 0);
         nft(&["flush", "set", "inet", &table, "dns_queries"]);
         assert_eq!(
-            lab.dns(&b_full, b_net.gateway(), "web.cnv"),
+            lab.dns(&b_full, b_net.gateway(), "web.cvl"),
             b_addr.to_string()
         );
         lab.detach(full_handle);
@@ -914,7 +916,7 @@ mod linux {
             .args([
                 "--dns-from",
                 &a_net.gateway().to_string(),
-                "web.cnv",
+                "web.cvl",
                 &client_addr.to_string(),
             ])
             .status()
@@ -1077,7 +1079,7 @@ mod linux {
         );
 
         assert_eq!(lab.run(Command::Ready(a_handle, false)), Outcome::Updated);
-        assert_eq!(lab.dns(&client, a_net.gateway(), "web.cnv"), "rcode 3");
+        assert_eq!(lab.dns(&client, a_net.gateway(), "web.cvl"), "rcode 3");
         println!("native packet proof: not-ready endpoint withdrawn from DNS");
 
         let timed = Guest::new("fixture-timed");
@@ -1119,7 +1121,7 @@ mod linux {
 
         assert_eq!(lab.run(Command::Ready(a_handle, true)), Outcome::Updated);
         assert_eq!(
-            lab.dns(&client, a_net.gateway(), "web.cnv"),
+            lab.dns(&client, a_net.gateway(), "web.cvl"),
             a_addr.to_string()
         );
         let before_exit = host_veth_count();
@@ -1145,13 +1147,13 @@ mod linux {
             "the departed port's address is still reserved"
         );
         assert_eq!(
-            lab.dns(&late_guest, a_net.gateway(), "client.cnv"),
+            lab.dns(&late_guest, a_net.gateway(), "client.cvl"),
             client_addr.to_string()
         );
         println!("native packet proof: same-project Ready and Attach after another veth vanished");
         lab.detach(a_handle);
         lab.detach(late_handle);
-        assert_eq!(lab.dns(&client, a_net.gateway(), "web.cnv"), "rcode 3");
+        assert_eq!(lab.dns(&client, a_net.gateway(), "web.cvl"), "rcode 3");
         println!("native packet proof: port-53 EDNS and detach after guest namespace disappears");
 
         assert!(client.ping(PUBLIC));

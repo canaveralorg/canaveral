@@ -124,6 +124,15 @@ fn claim(reader: &impl Reader, route: Object) -> StorageResult<Option<HostnameCl
     }
 }
 
+/// Whether a stored claim may be projected to ingress nodes. A claim stored
+/// before its name became reserved, such as one under the `cvl` project zone
+/// from before that zone was reserved, keeps its records and can still be
+/// withdrawn, but is never served: its name is no longer canonical, and an
+/// ingress node refuses a whole projection that carries such a name.
+fn servable(claim: &HostnameClaim) -> bool {
+    canonical_hostname(&claim.hostname).as_deref() == Ok(claim.hostname.as_str())
+}
+
 pub(in crate::apply::network) fn holds_route(
     reader: &impl Reader,
     route: Object,
@@ -1382,5 +1391,39 @@ mod tests {
             panic!("expected persisted attempts");
         };
         assert_eq!(times, vec![3]);
+    }
+
+    #[test]
+    fn a_claim_stored_before_its_name_was_reserved_is_never_served() {
+        let claim = |hostname: &str| HostnameClaim {
+            route: obj(
+                Collection::Permanent {
+                    project: ProjectScope {
+                        organisation_id: Uuid::from_u128(1),
+                        project_id: Uuid::from_u128(2),
+                    },
+                    resource_kind: PermanentKind::Route,
+                },
+                Uuid::from_u128(3),
+            ),
+            route_generation: 1,
+            hostname: hostname.into(),
+            generation: 7,
+            nodes: Vec::new(),
+            state: HostnameState::Active,
+            verification: None,
+            proof_revision: 0,
+            ordered_proof_revision: 0,
+            last_failed_proof_at: None,
+            order_attempt: None,
+        };
+        for served in ["app.example.com", "cvl.example.com", "app.xcvl"] {
+            assert!(servable(&claim(served)), "{served}");
+        }
+        // `cvl` was not reserved before this release, so a stored claim can
+        // carry it. Neither project zone nor a non-canonical name is served.
+        for inert in ["app.cvl", "app.cnv", "App.example.com", "app.example.com."] {
+            assert!(!servable(&claim(inert)), "{inert}");
+        }
     }
 }

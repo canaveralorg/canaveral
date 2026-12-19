@@ -613,7 +613,7 @@ mod linux {
             .unwrap();
         let namespace = PinnedNamespace::create(network_dir.path().join("namespace"));
         let resolver = network_dir.path().join("resolv.conf");
-        let contents = b"nameserver 192.168.10.1\nsearch cnv\n";
+        let contents = b"nameserver 192.168.10.1\nsearch cvl\n";
         let write_resolver = |path: &Path| {
             std::fs::write(path, contents).unwrap();
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o444)).unwrap();

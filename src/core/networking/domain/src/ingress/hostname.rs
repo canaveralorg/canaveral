@@ -7,7 +7,10 @@ pub const HOSTNAME_PROOF_MAX_AGE: u64 = 30;
 pub const HOSTNAME_FAILED_PROOF_INTERVAL: u64 = 5;
 pub const HOSTNAME_PROOF_PREFIX: &str = "_canaveral.";
 pub const MAX_INGRESS_HOSTNAME_BYTES: usize = 253 - HOSTNAME_PROOF_PREFIX.len();
+// `cvl` is the project DNS zone. `cnv`, the previous release's zone, stays
+// reserved at least as long as the project resolver still answers it.
 const RESERVED_ZONES: &[&str] = &[
+    "cvl",
     "cnv",
     "localhost",
     "invalid",
@@ -22,7 +25,8 @@ const RESERVED_ZONES: &[&str] = &[
 ];
 pub const MAX_HOSTNAME_ORDERS_PER_DAY: u16 = 1024;
 
-/// DNS uses absolute names. The project resolver owns the entire .cnv zone.
+/// DNS uses absolute names. The project resolver owns the entire .cvl zone and,
+/// for one release, the legacy .cnv zone.
 pub fn canonical_hostname(name: &str) -> Result<String, ErrorCode> {
     let invalid = ErrorCode::HostnameInvalid;
     if name.len() > 1024 {
@@ -243,6 +247,12 @@ mod tests {
             ("bücher。example。com。", "xn--bcher-kva.example.com"),
             ("xn--bcher-kva.example.com", "xn--bcher-kva.example.com"),
             ("example.com", "example.com"),
+            // Only the project zone itself is reserved, not names that
+            // merely contain its label.
+            ("cvl.example.com", "cvl.example.com"),
+            ("cnv.example.com", "cnv.example.com"),
+            ("web.xcvl", "web.xcvl"),
+            ("web.cvl-app.dev", "web.cvl-app.dev"),
         ] {
             assert_eq!(canonical_hostname(input).unwrap(), expected);
         }
@@ -286,6 +296,11 @@ mod tests {
             "example",
             "1.in-addr.arpa",
             "1.ip6.arpa",
+            "cvl",
+            "a.cvl",
+            "svc-01234567-0123-4567-89ab-0123456789ab.cvl",
+            "a.b.CVL.",
+            "cnv",
             "a.cnv",
             "a.b.CNV.",
         ] {

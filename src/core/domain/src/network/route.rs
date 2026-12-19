@@ -99,12 +99,17 @@ mod tests {
         let cases = [
             (
                 "reserved hostname",
-                route(https("web.cnv"), service(1, "http")),
+                route(https("web.cvl"), service(1, "http")),
                 Err(ErrorCode::HostnameReserved),
             ),
             (
                 "reserved hostname before a bad backend",
-                route(https("web.cnv"), service(0, "http")),
+                route(https("web.cvl"), service(0, "http")),
+                Err(ErrorCode::HostnameReserved),
+            ),
+            (
+                "hostname in the legacy project zone",
+                route(https("web.cnv"), service(1, "http")),
                 Err(ErrorCode::HostnameReserved),
             ),
             (

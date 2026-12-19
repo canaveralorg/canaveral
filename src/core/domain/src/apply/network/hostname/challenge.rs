@@ -116,6 +116,9 @@ pub(in crate::apply::network) fn project(
         MAX_HOSTNAME_ORDERS_PER_DAY,
     )? {
         let mut claim = claim(reader, route)?.ok_or(StoreError::Corrupt)?;
+        if !servable(&claim) {
+            continue;
+        }
         let Some(addresses) = addresses(reader, &claim, host)? else {
             continue;
         };

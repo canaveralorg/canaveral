@@ -15,7 +15,7 @@ re-exports it at `canaveral_domain::network` and keeps the records.
 | Ensure routed | Install the exact committed /26 and verify the host and mesh ranges before adding the bridge. |
 | Attach | Reserve an address and return a handle bound to the project, assignment and attachment. The Linux consumer supplies an open descriptor for a network namespace that contains only loopback. Outbound attachments need an uplink and timed attachments need at least four seconds remaining at admission. |
 | Attach routed | Install the exact reserved address on the routed slice. The workload namespace routes the project's /20 through the slice gateway, whatever its egress, so it reaches the project's slices on other hosts; only `Egress::Outbound` adds a default route. This path requires an attachment deadline and permits project traffic only. |
-| Ready | Add or withdraw the service and replica name from the project's `cnv` DNS zone. |
+| Ready | Add or withdraw the service and replica name from the project's `cvl` DNS zone. |
 | Renew deadline | Replace a live attachment's cutoff with a strictly later certified deadline in the same boot. The exact handle and previously installed cutoff bind the change. |
 | Fence | Withdraw all endpoints of the assignment and block their traffic. An optional deadline also fences the endpoints in the kernel. |
 | Detach | Require retirement proof for the exact handle, withdraw its rules and verify its veth and tracked flows are absent before releasing the address. The workload namespace may already be gone. |
@@ -135,7 +135,10 @@ A privileged host process can change its kernel, firewall or persistent state
 and is part of the trusted host boundary.
 
 Each resolver listens on its project gateway and the firewall admits queries
-only through the matching project bridge. It serves ready service and
+only through the matching project bridge. The project zone is `cvl`: a
+service answers as `<name>.cvl`, and only names of exactly that shape are
+endpoints. See [the project zone](#the-project-zone) for the previous `cnv`
+zone. It serves ready service and
 replica names with TTL zero, including multi-replica A records. It handles one
 IN question per UDP packet, up to 512 bytes, and accepts a single EDNS(0)
 OPT record. It ignores query AD and CD flags and returns FORMERR on invalid
@@ -257,6 +260,28 @@ resolver polling cadence. Installing or tightening a deadline requires an
 admitted local operation. The kernel applies installed deadlines with the
 controller idle.
 
+## The project zone
+
+`cvl` is the project DNS zone (`PROJECT_ZONE`). The release before it served
+`cnv`, and for one release the resolver answers `cnv` exactly like `cvl`
+(`LEGACY_PROJECT_ZONE`). The two zones share one name space: `web.cvl` and
+`web.cnv` return the same records and the same response code, a question in
+either zone is never forwarded upstream, and names other than
+`<name>.<zone>` are NXDOMAIN in both.
+
+| What was written before the upgrade | What happens on an upgraded host |
+| -- | -- |
+| A service spec that names `svc-<id>.cnv` or `<name>.cnv` | Resolves as before. Change it to `.cvl` within the release. |
+| A running replica's resolver file with `search cnv` | Kept and still verified by the container runtime, so the replica keeps running and short names still resolve. |
+| A new attachment | Gets `search cvl`. |
+| A route or hostname claim under `.cvl` | New ones are refused, like `.cnv`. Control stops projecting a stored claim to ingress nodes; its records stay and it can still be withdrawn. |
+
+Each host's resolver answers for itself, so while a cluster is upgraded host
+by host, a workload on a host still running the previous release resolves
+only `cnv`. Use short names or `.cnv` until every host runs this release. The
+release after this one stops answering `cnv` and the container runtime stops
+accepting `search cnv`; both labels stay reserved for ingress hostnames.
+
 ## Integration seams
 
 - The container integration needs to supply an owned, empty Linux network
@@ -269,12 +294,14 @@ controller idle.
   checks prepared tasks' namespace and resolver inodes before releasing
   them. Keep the sources visible to the
   private containerd and runc until stop and detach finish. Configure the
-  resolver source with `nameserver <gateway>` and `search cnv` and the
+  resolver source with `nameserver <gateway>` and `search cvl` and the
   network engine with DNS port 53. The local zone resolves only qualified
-  `name.cnv` names. Supply each controller's committed
-  authority floors independently, use explicit readiness for DNS, and
-  prove retirement of the exact handle before detach. A `Degraded` replica
-  observation supplies neither readiness nor retirement proof.
+  `name.cvl` names. A resolver source written by the previous release with
+  `search cnv` is still accepted; see [the project zone](#the-project-zone).
+  Supply each controller's committed authority floors independently, use
+  explicit readiness for DNS, and prove retirement of the exact handle before
+  detach. A `Degraded` replica observation supplies neither readiness nor
+  retirement proof.
 - `canaveral-vm` needs a driver-owned namespace or a future TAP adapter that
   binds the virtual NIC to the attachment. Keep the identity with the VM
   generation and drain the attachment before releasing the driver resource.

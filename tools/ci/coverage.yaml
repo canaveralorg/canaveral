@@ -11125,6 +11125,22 @@ coverage:
       - job: core/project-network-native
         tests: [project_network_native::single_node_project_packets]
   - capabilities:
+      - feature:project-dns-cvl-zone-with-one-release-cnv-compatibility
+    checks:
+      - job: core/project-network
+        tests: [canaveral_network::resolver::tests::legacy_project_zone_answers_like_the_project_zone_for_one_release]
+      - job: core/project-network-native
+        tests: [project_network_native::single_node_project_packets]
+      - job: core/container
+        tests: [canaveral_container::attached_network::resolver_file_accepts_the_project_zone_and_the_legacy_zone_only]
+      - job: core/host-executor-native
+        tests: [canaverald-bin::node_enrolment::control::renewal_tests::host_executor_native::enrolled_container_stops_when_its_control_grants_end]
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain_network::hostname::tests::canonical_hostname_accepts_exact_names_and_refuses_non_dns_inputs
+          - canaveral_domain::network::route::tests::route_validation_table
+          - canaveral_domain::apply::network::hostname::tests::a_claim_stored_before_its_name_was_reserved_is_never_served
+  - capabilities:
       - network-error:Journal
       - network-error:Io
       - network-refusal:Retired

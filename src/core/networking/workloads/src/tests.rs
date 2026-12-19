@@ -754,7 +754,7 @@ fn inputs_and_limits_fail_closed() {
     let fake = Fake::default();
     let path = dir.path().canonicalize().unwrap();
     assert!(ProjectId::try_from(Uuid::nil()).is_err());
-    for name in ["", "-edge", "A", "escaped.cnv", "with/slash", "trailing-"] {
+    for name in ["", "-edge", "A", "escaped.cvl", "with/slash", "trailing-"] {
         assert!(EndpointName::try_from(name.to_owned()).is_err());
     }
     assert!(matches!(
@@ -1581,7 +1581,7 @@ fn dns_answers_from_the_published_view_while_a_renewal_holds_the_controller() {
     // A project /30 holds one member, which asks for its own service.
     let client_address = server_address;
     let snapshot = driver.dns();
-    let query = dns_query(&["web", "cnv"]);
+    let query = dns_query(&["web", "cvl"]);
     let answer = |at: u64| match snapshot.view().serve(
         network,
         client_address,
@@ -1872,7 +1872,7 @@ fn member_fences_and_operations_silence_only_their_member() {
     let (a, a_address) = attach(&mut driver, 3, spec(project, 11));
     run(&mut driver, 4, Command::Ready(b, true));
     run(&mut driver, 5, Command::Ready(a, true));
-    let query = |name: &str| dns_query(&[name, "cnv"]);
+    let query = |name: &str| dns_query(&[name, "cvl"]);
     // What one name resolves to, from the published view and from lookup,
     // which must agree.
     let names = |driver: &ProjectNetworks<Fake>, name: &EndpointName| {

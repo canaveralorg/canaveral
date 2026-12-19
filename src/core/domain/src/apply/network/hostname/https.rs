@@ -59,6 +59,9 @@ pub(in crate::apply::network) fn project(
         else {
             return Err(StoreError::Corrupt.into());
         };
+        if !servable(&claim) {
+            continue;
+        }
         let Some(addresses) = challenge::addresses_for(reader, &claim, host, &[443])? else {
             continue;
         };

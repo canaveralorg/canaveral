@@ -574,7 +574,7 @@ pub(super) fn run() {
     verify_mesh_ingress(&second, &server, b_address);
 
     let resolver = a.driver.dns_server();
-    let name = "routed.cnv";
+    let name = "routed.cvl";
     let mut query = client
         .command(&executable)
         .args(["--routed-tcp-dns", &a_slice.gateway().to_string(), name])

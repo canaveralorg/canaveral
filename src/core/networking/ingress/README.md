@@ -197,7 +197,8 @@ slice.
 Create a public route with the `https` listener and the named TCP port of a
 service in the same project. Canaveral uses the lower-case IDNA name, without
 the trailing dot. IP literals, single labels, wildcards, and names in reserved
-DNS zones are refused, including the installation’s internal `.cnv` zone.
+DNS zones are refused, including the installation’s internal `.cvl` project
+zone and `.cnv`, the project zone of the previous release.
 The canonical name is limited to 242 bytes to leave room for the proof prefix.
 
 From the operator client, reserve the shared web ports on each advertised
