@@ -419,12 +419,14 @@ bound refuses. A bound that differs from the one used at preparation would
 produce a different deadline from the acknowledged one, so activation
 refuses it as `WrongOffer`.
 
-A refusal changes neither the record nor the arm. A retry of an installed
+A rejected offer leaves the record and arm unchanged. A retry of an installed
 activation returns a fresh confirmation without moving the arm, even after a
-later request has replaced the sidecar. A crash between the record write and
-the arm leaves the watchdog at the earlier ordinary bound, and a restarted
-supervisor has a new origin and no authority, so it cannot confirm. An
-ordinary renewal stays open under a maintenance arm: a shorter grant leaves
+later request has replaced the sidecar. If the supervisor crashes after
+the record write and before confirming the arm, the watchdog keeps the
+ordinary deadline unless the new arm already took effect. In that case
+the watchdog enforces the maintenance deadline. Neither outcome supplies a
+confirmation. A restarted supervisor has a new origin and no authority.
+An ordinary renewal stays open under a maintenance arm. A shorter grant leaves
 it in force, and a later one replaces it and retires the installation.
 
 Integration still owes the following:
