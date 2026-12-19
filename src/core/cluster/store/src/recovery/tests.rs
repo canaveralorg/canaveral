@@ -338,9 +338,11 @@ async fn surrender_crash_child() {
         .map_or(intent, |json| serde_json::from_str(json).unwrap());
     let db = Database::open(path.into(), OpenMode::Recovery(local), true).unwrap();
     db.run(move |handle| -> StorageResult<()> {
-        let receipt = persist(&mut handle.connection, local, intent, conversion.is_some())
-            .unwrap()
-            .unwrap();
+        let receipt = committed(&mut handle.connection, |tx| {
+            persist(tx, local, intent, conversion.is_some())
+        })
+        .unwrap()
+        .unwrap();
         assert_eq!(receipt.local, local);
         // Leave the WAL uncheckpointed and lose the reply.
         std::process::exit(CRASH_EXIT);
@@ -419,7 +421,8 @@ async fn schema_upgrade_preserves_existing_raft_state() {
     {
         let db = fixture.db();
         db.execute_batch(
-            "DROP TABLE recovery_public_key; DROP TABLE recovery_seed_chunks;
+            "DROP TABLE recovery_approval; DROP TABLE recovery_approval_refusal; DROP TABLE recovery_public_key;
+             DROP TABLE recovery_seed_chunks;
              DROP TABLE recovery_surrender",
         )
         .unwrap();
@@ -458,7 +461,7 @@ async fn schema_upgrade_preserves_existing_raft_state() {
     assert_eq!(
         crate::database::require_supported_schema(version, 50),
         Err(OpenError::NewerSchema {
-            found: 54,
+            found: 55,
             supported: 50
         }),
     );
@@ -589,7 +592,8 @@ async fn recovery_conversion_guards() {
             // A schema 51 self-pledge remains convertible after migration.
             let db = local.db();
             db.execute_batch(
-                "DROP TABLE recovery_public_key;
+                "DROP TABLE recovery_approval; DROP TABLE recovery_approval_refusal;
+                              DROP TABLE recovery_public_key;
                               DROP TABLE recovery_seed_chunks;
                               ALTER TABLE recovery_surrender DROP COLUMN peer_receipt;
                               ALTER TABLE recovery_surrender DROP COLUMN seeded;
@@ -1121,3 +1125,6 @@ async fn seeded_self_pledge_refuses_conversion() {
         Err(SurrenderError::AlreadySurrendered)
     );
 }
+
+#[path = "intake_tests.rs"]
+mod intake;

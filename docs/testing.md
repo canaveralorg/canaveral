@@ -367,8 +367,18 @@ selection and require the exact valid survivor set.
 `recovery_conversion_guards` and
 `recovery_replays_conversion_after_crash_before_reply` exercise D120.
 `recovery_records_authenticated_receipts_idempotently` verifies that the
-candidate retains one immutable receipt per peer. Replay and re-enrolment
-remain to be tested across control nodes.
+candidate retains one immutable receipt per peer. The
+[signed intake tests](../src/core/cluster/store/src/recovery/intake_tests.rs)
+cover D124 on each survivor. They refuse a forged, altered,
+other-key, rotated-out-key or other-context signature without recording
+anything. They refuse an approval that is expired, misdated, bound to
+another installation, epoch, roster, candidate or lost list, or that loses
+two of three, and record each refusal. Taking in the exact approval again
+returns the same receipt, even after a restart or expiry. Another approval
+with a taken nonce, or the original approval after a D120 conversion, is
+refused and recorded as a replay. A schema 54 store upgrades with its key and
+pledge intact. The disabled entry point refuses before opening the store.
+Replay and re-enrolment remain to be tested across control nodes.
 
 Use logical or injected clocks for expiry, backoff and retries. For
 multi-process tests, wait for a readiness line, acknowledgement, socket

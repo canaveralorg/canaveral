@@ -1397,6 +1397,38 @@ coverage:
           - canaveral_store::recovery::tests::recovery_replays_conversion_after_crash_before_reply
           - canaveral_store::recovery::tests::recovery_records_authenticated_receipts_idempotently
   - capabilities:
+      - cli:recovery-key approve
+      - feature:lease-recovery-signed-approval-intake
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::recovery::tests::intake::intake_records_a_verified_approval_and_changes_nothing_else
+          - canaveral_store::recovery::tests::intake::intake_refuses_unauthenticated_approvals_and_records_nothing
+          - canaveral_store::recovery::tests::intake::intake_refuses_an_approval_signed_with_a_rotated_out_key
+          - canaveral_store::recovery::tests::intake::intake_refuses_each_wrong_binding
+          - canaveral_store::recovery::tests::intake::intake_refuses_two_of_three_lost
+          - canaveral_store::recovery::tests::intake::intake_refuses_and_records_expired_and_misdated_approvals
+          - canaveral_store::recovery::tests::intake::a_refusal_count_saturates_and_its_last_time_never_moves_back
+          - canaveral_store::recovery::tests::intake::a_retry_of_the_taken_approval_returns_its_receipt_after_restart
+          - canaveral_store::recovery::tests::intake::intake_refuses_and_records_another_approval_with_a_taken_nonce
+          - canaveral_store::recovery::tests::intake::a_converted_survivor_refuses_its_original_approval_as_a_replay
+          - canaveral_store::recovery::tests::intake::intake_refuses_without_a_registered_key
+          - canaveral_store::recovery::tests::intake::the_disabled_entry_point_refuses_before_reading_the_store
+          - canaveral_store::recovery::tests::intake::a_survivor_acknowledges_only_the_candidates_identical_signed_approval
+          - canaveral_store::recovery::tests::intake::a_schema_54_store_upgrades_to_signed_intake
+          - canaveral_store::recovery::tests::intake::a_schema_54_pledge_survives_the_upgrade_and_refuses_another_approval
+          - canaveral_domain::recovery_approval::tests::every_signed_field_changes_the_message
+          - canaveral_domain::recovery_approval::tests::approvals_verify_only_under_the_signing_key
+          - canaveral_domain::recovery_approval::tests::a_signature_from_another_context_does_not_verify
+          - canaveral_domain::recovery_approval::tests::only_the_exact_json_form_parses
+          - canaveral_domain::recovery_approval::tests::the_window_refuses_expired_future_and_overlong_approvals
+      - job: core/foundation
+        tests:
+          - canaveral-bin::cli::recovery_key::approval::tests::approval_bytes_match_the_survivors
+          - canaveral-bin::cli::recovery_key::approval::tests::approve_signs_the_manifest_for_every_survivor_to_verify
+          - canaveral-bin::cli::recovery_key::approval::tests::approve_refuses_what_no_survivor_would_accept
+          - client_binary::recovery_key_approve_signs_offline
+  - capabilities:
       - feature:lease-recovery-seed-and-maintenance-drain
     checks:
       - job: core/foundation-store

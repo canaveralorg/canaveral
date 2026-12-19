@@ -143,8 +143,12 @@ The offline selector requires one matching receipt from every survivor.
 It orders the frozen frontiers by term, leader node ID, then index and
 breaks equal-log-ID ties by lowest survivor node ID. The selected receipt
 identifies both the log frontier and its own snapshot base.
-Authentication of the roster and approval, receipt exchange and
-conversion, the drain, and new-epoch startup still need runtime wiring.
+The signed intake verifies the approval against the local copy of the
+installation recovery key and binds it to the survivor's frozen state (D124). It retries
+the identical approval idempotently, refuses any other use of a taken nonce
+and records refusals of authentic approvals. Its entry point is disabled in
+this build. Authentication of the roster, receipt exchange and conversion,
+the drain, and new-epoch startup still need runtime wiring.
 
 The older `RecoveryProof` timing model assumes an approval-time
 anchor and covers a joint cut given independent authentication of both

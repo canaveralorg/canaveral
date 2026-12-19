@@ -98,3 +98,77 @@ async fn openapi_prints_the_served_contract() {
     let problem: Value = serde_json::from_slice(&output.stderr).unwrap();
     assert_eq!(problem["code"], "unauthenticated");
 }
+
+/// `recovery-key approve` signs on an offline machine: with no profile, no
+/// session, no home directory and no reachable installation.
+#[cfg(unix)]
+#[test]
+fn recovery_key_approve_signs_offline() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    use std::os::unix::fs::PermissionsExt;
+    use uuid::Uuid;
+
+    let key = ed25519_dalek::SigningKey::from_bytes(&[5; 32]);
+    let installation = Uuid::from_u128(10);
+    let directory = tempfile::tempdir().unwrap();
+    let key_file = directory.path().join("recovery.key");
+    std::fs::write(
+        &key_file,
+        format!(
+            "installation: {installation}\nprivate-key: {}\n",
+            URL_SAFE_NO_PAD.encode(key.to_bytes())
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let manifest = directory.path().join("manifest.json");
+    let nodes = |ids: &[u128]| -> Vec<Uuid> { ids.iter().copied().map(Uuid::from_u128).collect() };
+    std::fs::write(
+        &manifest,
+        serde_json::json!({
+            "installationId": installation,
+            "epoch": 1,
+            "candidate": Uuid::from_u128(1),
+            "activation": { "term": 2, "leader": Uuid::from_u128(1), "index": 4 },
+            "voters": nodes(&[1, 2]),
+            "lost": nodes(&[2]),
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let run = |minutes: &str| {
+        Command::new(env!("CARGO_BIN_EXE_canaveral"))
+            .args(["--output", "json", "--api", "https://127.0.0.1:9"])
+            .args(["recovery-key", "approve", "--key-file"])
+            .arg(&key_file)
+            .arg("--manifest")
+            .arg(&manifest)
+            .args(["--expires-in-minutes", minutes])
+            .env_clear()
+            .output()
+            .unwrap()
+    };
+    let output = run("10");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let signed = canaveral_domain::SignedRecoveryApproval::from_json(&output.stdout).unwrap();
+    assert!(canaveral_domain::verify_approval(
+        &key.verifying_key().to_bytes(),
+        &signed
+    ));
+    assert_eq!((signed.approval.epoch, signed.approval.new_epoch), (1, 2));
+    assert_eq!(signed.approval.expires_at - signed.approval.created_at, 600);
+    // The prompt states the risk of a false list, and no key material leaks.
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("powered off or disconnected"), "{stderr}");
+    let private = URL_SAFE_NO_PAD.encode(key.to_bytes());
+    assert!(!String::from_utf8_lossy(&output.stdout).contains(&private));
+    assert!(!stderr.contains(&private));
+    // A refusal is reported without signing anything.
+    let refused = run("61");
+    assert!(!refused.status.success());
+    assert!(!String::from_utf8_lossy(&refused.stdout).contains("\"signature\""));
+}

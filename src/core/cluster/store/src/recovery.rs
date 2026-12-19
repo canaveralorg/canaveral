@@ -1,4 +1,5 @@
-//! Offline persistence for forced recovery. The daemon exposes no entry point.
+//! Offline persistence for forced recovery. The daemon exposes no entry point,
+//! and [`RECOVERY_ENTRY`] keeps signed approval intake disabled.
 //!
 //! The singleton pledge journal belongs to one old epoch. A later
 //! surrender needs a fresh journal or a journal keyed by epoch.
@@ -58,6 +59,17 @@ pub enum SurrenderError {
     /// No installation recovery key is registered (D124), so no approval
     /// can be authenticated. Register one while the cluster is healthy.
     RecoveryKeyUnregistered,
+    /// Recovery by approval is not enabled in this build (lease package (h)).
+    RecoveryDisabled,
+    /// The approval is not signed by the registered recovery key.
+    ApprovalSignatureInvalid,
+    /// The approval expired before this survivor received it.
+    ApprovalExpired,
+    /// The approval's validity window is not acceptable: created in the
+    /// future, or expiring before creation or too long after it.
+    ApprovalWindowInvalid,
+    /// This survivor has already taken in an approval with this nonce.
+    ApprovalReplayed,
 }
 
 impl fmt::Display for SurrenderError {
@@ -78,6 +90,11 @@ impl fmt::Display for SurrenderError {
             Self::RecoveryKeyUnregistered => out.write_str(
                 "recovery by approval is refused: no installation recovery key is registered; create one with `canaveral recovery-key create` while the cluster is healthy",
             ),
+            Self::RecoveryDisabled => out.write_str("recovery by approval is not enabled in this build"),
+            Self::ApprovalSignatureInvalid => out.write_str("recovery approval is not signed by the registered installation recovery key"),
+            Self::ApprovalExpired => out.write_str("recovery approval has expired; sign a new one"),
+            Self::ApprovalWindowInvalid => out.write_str("recovery approval was created in the future or has an invalid lifetime"),
+            Self::ApprovalReplayed => out.write_str("recovery approval was already used on this node; sign a new one"),
         }
     }
 }
@@ -224,39 +241,359 @@ fn valid_frontier(receipt: &Receipt) -> bool {
         .is_none_or(|base| log_key(base) <= log_key(receipt.last_log))
 }
 
-/// Persist the locally authenticated operator approval and give up old-epoch authority.
-/// The caller must have stopped its Raft store and verified the operator
-/// approval before calling. The receipt is returned after a FULL commit.
-pub async fn surrender(
+/// Whether this build may act on a recovery approval. Recovery by approval
+/// stays disabled until lease package (h) is proven on real machines, so the
+/// only value outside this crate's tests is [`RecoveryEntry::Disabled`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum RecoveryEntry {
+    Disabled,
+    #[cfg(test)]
+    Enabled,
+}
+
+/// The recovery entry point of this build.
+pub const RECOVERY_ENTRY: RecoveryEntry = RecoveryEntry::Disabled;
+
+/// The candidate's durable self-pledge, needed by a survivor that is not the
+/// candidate. The caller authenticates the candidate's identity and obtains
+/// the receipt from the candidate's durable journal.
+#[derive(Clone, Debug)]
+pub struct CandidateProof {
+    pub authenticated_candidate: StoreMarker,
+    pub receipt: Receipt,
+}
+
+/// Take in an operator approval signed with the offline installation
+/// recovery key (D124) and give up old-epoch authority under it.
+///
+/// The approval is verified against this node's durable copy of the
+/// registered public key and bound to its own frozen state: installation,
+/// old epoch and the next epoch, the stable voter configuration and its
+/// activation log ID, the candidate and the lost voters and hosts. Expired,
+/// future-dated and already used approvals are refused. The nonce is
+/// recorded in the same transaction as the slice-3 receipt. A survivor that
+/// is not the candidate also needs the candidate's durable self-pledge for
+/// the identical approval.
+///
+/// Sending the exact approval again after it was taken in returns the same
+/// receipt, so a reply lost in a crash can be recovered. Any other use of a
+/// taken nonce is refused as a replay.
+///
+/// A refusal changes no recovery state. When the approval carries a valid
+/// signature, the refusal is recorded durably with its reason, as the
+/// refinement contract requires for expired and replayed approvals; see
+/// [`approval_refusals`]. An approval without a valid signature, or offered
+/// before any key is registered, records nothing: anyone could send one.
+///
+/// Intake never seeds, starts a new epoch or changes placement authority.
+/// The old Raft store must already be stopped. `now` is this node's wall
+/// clock in Unix seconds.
+pub async fn intake(
+    entry: RecoveryEntry,
+    path: impl AsRef<Path>,
+    local: StoreMarker,
+    approval: canaveral_domain::SignedRecoveryApproval,
+    candidate: Option<CandidateProof>,
+    now: u64,
+) -> Result<Receipt, SurrenderError> {
+    if entry == RecoveryEntry::Disabled {
+        return Err(SurrenderError::RecoveryDisabled);
+    }
+    if let Some(proof) = &candidate {
+        check_candidate_proof(local, proof.authenticated_candidate, &proof.receipt)?;
+    }
+    with_journal(path, local, move |db| {
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql_error)?;
+        let result = match check_approval(&tx, local, &approval, now)? {
+            Checked::Unauthenticated(error) => return Ok(Err(error)),
+            Checked::Retry(receipt) => return Ok(Ok(receipt)),
+            Checked::Refused(error) => Err(error),
+            Checked::Fresh(intent) => match &candidate {
+                Some(proof) if proof.receipt.intent != intent => {
+                    Err(SurrenderError::ReceiptMismatch)
+                }
+                _ => persist(&tx, local, intent, candidate.is_some())?,
+            },
+        };
+        match result {
+            Ok(receipt) => {
+                tx.execute(
+                    "INSERT INTO recovery_approval (nonce, approval) VALUES (?1, ?2)",
+                    rusqlite::params![
+                        approval.approval.nonce.as_bytes().as_slice(),
+                        encode(&approval)?
+                    ],
+                )
+                .map_err(sql_error)?;
+                tx.commit().map_err(sql_error)?;
+                Ok(Ok(receipt))
+            }
+            Err(error) => {
+                // Nothing the attempt wrote survives; record only the refusal.
+                tx.rollback().map_err(sql_error)?;
+                record_refusal(db, &approval, error, now)?;
+                Ok(Err(error))
+            }
+        }
+    })
+    .await
+}
+
+/// What [`check_approval`] decided before any binding to frozen state.
+enum Checked {
+    /// The signature is not the registered key's, or there is no key.
+    Unauthenticated(SurrenderError),
+    /// Authentic, but refused; the refusal is recorded.
+    Refused(SurrenderError),
+    /// The identical approval was taken in before; this is its receipt.
+    Retry(Receipt),
+    /// Authentic and unused: the intent it approves.
+    Fresh(Intent),
+}
+
+/// Check the signature, nonce, window and epoch step of an approval. Binding
+/// to the frozen state is checked by [`persist`].
+fn check_approval(
+    db: &Connection,
+    local: StoreMarker,
+    signed: &canaveral_domain::SignedRecoveryApproval,
+    now: u64,
+) -> StorageResult<Checked> {
+    use canaveral_domain::ApprovalWindow;
+    // D124: an approval can only be authenticated with a registered key.
+    let Some(key) = local_public_key(db)? else {
+        return Ok(Checked::Unauthenticated(
+            SurrenderError::RecoveryKeyUnregistered,
+        ));
+    };
+    if !canaveral_domain::verify_approval(&key.public_key, signed) {
+        return Ok(Checked::Unauthenticated(
+            SurrenderError::ApprovalSignatureInvalid,
+        ));
+    }
+    let approval = &signed.approval;
+    let intent = Intent {
+        approval_id: approval.nonce,
+        installation_id: approval.installation_id,
+        epoch: approval.epoch,
+        candidate: approval.candidate,
+        activation: LogPosition {
+            term: approval.activation.term,
+            leader: approval.activation.leader,
+            index: approval.activation.index,
+        },
+        voters: approval.voters.clone(),
+        fenced: approval.lost.clone(),
+        fenced_hosts: approval.lost_hosts.clone(),
+    };
+    let taken: Option<Vec<u8>> = db
+        .query_row(
+            "SELECT approval FROM recovery_approval WHERE nonce = ?1",
+            [approval.nonce.as_bytes().as_slice()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql_error)?;
+    if let Some(taken) = taken {
+        let taken: canaveral_domain::SignedRecoveryApproval = decode(&taken)?;
+        // Only the exact approval, still the one the journal holds, is a
+        // retry. A conversion (D120) has since replaced the journal's intent.
+        if taken == *signed {
+            if let Some(journal) = read_journal(db, local)? {
+                if journal.receipt.intent == intent {
+                    return Ok(Checked::Retry(journal.receipt));
+                }
+            }
+        }
+        return Ok(Checked::Refused(SurrenderError::ApprovalReplayed));
+    }
+    match approval.window(now) {
+        ApprovalWindow::Valid => {}
+        ApprovalWindow::Expired => return Ok(Checked::Refused(SurrenderError::ApprovalExpired)),
+        ApprovalWindow::NotYetValid | ApprovalWindow::InvalidLifetime => {
+            return Ok(Checked::Refused(SurrenderError::ApprovalWindowInvalid));
+        }
+    }
+    // The approval names the epoch the candidate would seed (D123).
+    if approval.epoch.checked_add(1) != Some(approval.new_epoch) {
+        return Ok(Checked::Refused(SurrenderError::InvalidCut));
+    }
+    Ok(Checked::Fresh(intent))
+}
+
+/// Record that an authentic approval was refused. One row per nonce and
+/// reason bounds the table by the approvals the operator signed; a repeat
+/// raises the saturating count and the last time.
+fn record_refusal(
+    db: &mut Connection,
+    signed: &canaveral_domain::SignedRecoveryApproval,
+    error: SurrenderError,
+    now: u64,
+) -> StorageResult<()> {
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(sql_error)?;
+    let now = i64::try_from(now).unwrap_or(i64::MAX);
+    tx.execute(
+        "INSERT INTO recovery_approval_refusal
+             (nonce, reason, approval, first_refused_at, last_refused_at, refusals)
+         VALUES (?1, ?2, ?3, ?4, ?4, 1)
+         ON CONFLICT (nonce, reason) DO UPDATE SET
+             last_refused_at = max(last_refused_at, excluded.last_refused_at),
+             refusals = refusals + (refusals < ?5)",
+        rusqlite::params![
+            signed.approval.nonce.as_bytes().as_slice(),
+            refusal_reason(error),
+            encode(signed)?,
+            now,
+            i64::MAX,
+        ],
+    )
+    .map_err(sql_error)?;
+    tx.commit().map_err(sql_error)
+}
+
+/// The stable code recorded for a refusal.
+fn refusal_reason(error: SurrenderError) -> &'static str {
+    match error {
+        SurrenderError::Open(_) | SurrenderError::Storage(_) => "storage",
+        SurrenderError::InvalidCut => "invalid-cut",
+        SurrenderError::TwoOfThreeRefused => "two-of-three",
+        SurrenderError::AlreadySurrendered => "already-surrendered",
+        SurrenderError::ReceiptMismatch => "receipt-mismatch",
+        SurrenderError::ConflictingReceipt => "conflicting-receipt",
+        SurrenderError::IncompleteSurrenders => "incomplete-surrenders",
+        SurrenderError::MaintenanceHoldBeyondCertifiedBound => "maintenance-hold",
+        SurrenderError::InvalidClockRates => "clock-rates",
+        SurrenderError::RecoveryKeyUnregistered => "key-unregistered",
+        SurrenderError::RecoveryDisabled => "disabled",
+        SurrenderError::ApprovalSignatureInvalid => "signature",
+        SurrenderError::ApprovalExpired => "expired",
+        SurrenderError::ApprovalWindowInvalid => "window",
+        SurrenderError::ApprovalReplayed => "replayed",
+    }
+}
+
+/// A durable record of authentic approvals this survivor refused.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ApprovalRefusal {
+    pub nonce: Uuid,
+    /// A stable code such as `expired`, `replayed` or `invalid-cut`.
+    pub reason: String,
+    /// The first refused approval with this nonce and reason.
+    pub approval: canaveral_domain::SignedRecoveryApproval,
+    /// This node's wall clock, in Unix seconds.
+    pub first_refused_at: u64,
+    pub last_refused_at: u64,
+    pub refusals: u64,
+}
+
+/// Read the recorded approval refusals from the stopped local store, ordered
+/// by nonce and reason.
+pub async fn approval_refusals(
+    path: impl AsRef<Path>,
+    local: StoreMarker,
+) -> Result<Vec<ApprovalRefusal>, SurrenderError> {
+    with_journal(path, local, |db| {
+        let mut statement = db
+            .prepare(
+                "SELECT nonce, reason, approval, first_refused_at, last_refused_at, refusals
+                 FROM recovery_approval_refusal ORDER BY nonce, reason",
+            )
+            .map_err(sql_error)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, Vec<u8>>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, i64>(5)?,
+                ))
+            })
+            .map_err(sql_error)?;
+        let mut refusals = Vec::new();
+        for row in rows {
+            let (nonce, reason, approval, first, last, count) = row.map_err(sql_error)?;
+            let unsigned = |value: i64| u64::try_from(value).map_err(|_| StoreError::Corrupt);
+            refusals.push(ApprovalRefusal {
+                nonce: Uuid::from_slice(&nonce).map_err(|_| StoreError::Corrupt)?,
+                reason,
+                approval: decode(&approval)?,
+                first_refused_at: unsigned(first)?,
+                last_refused_at: unsigned(last)?,
+                refusals: unsigned(count)?,
+            });
+        }
+        Ok(Ok(refusals))
+    })
+    .await
+}
+
+/// Persist an approval whose authentication the caller has already checked.
+/// Only tests use it; every other caller goes through [`intake`].
+#[cfg(test)]
+pub(crate) async fn surrender(
     path: impl AsRef<Path>,
     local: StoreMarker,
     intent: Intent,
 ) -> Result<Receipt, SurrenderError> {
-    with_journal(path, local, move |db| persist(db, local, intent, false)).await
+    with_journal(path, local, move |db| {
+        committed(db, |tx| persist(tx, local, intent, false))
+    })
+    .await
 }
 
-/// Acknowledge the candidate's authenticated durable self-pledge. The caller
-/// must authenticate the candidate's identity and obtain the receipt from its
-/// durable journal. The old Raft store must already be stopped.
-pub async fn acknowledge(
+/// Acknowledge the candidate's durable self-pledge without an approval
+/// signature. Only tests use it; every other caller goes through [`intake`].
+#[cfg(test)]
+pub(crate) async fn acknowledge(
     path: impl AsRef<Path>,
     local: StoreMarker,
     authenticated_candidate: StoreMarker,
     proof: Receipt,
 ) -> Result<Receipt, SurrenderError> {
+    check_candidate_proof(local, authenticated_candidate, &proof)?;
+    with_journal(path, local, move |db| {
+        committed(db, |tx| persist(tx, local, proof.intent, true))
+    })
+    .await
+}
+
+#[cfg(test)]
+fn committed(
+    db: &mut Connection,
+    operation: impl FnOnce(&rusqlite::Transaction<'_>) -> StorageResult<Result<Receipt, SurrenderError>>,
+) -> StorageResult<Result<Receipt, SurrenderError>> {
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(sql_error)?;
+    let result = operation(&tx)?;
+    if result.is_ok() {
+        tx.commit().map_err(sql_error)?;
+    }
+    Ok(result)
+}
+
+fn check_candidate_proof(
+    local: StoreMarker,
+    authenticated_candidate: StoreMarker,
+    proof: &Receipt,
+) -> Result<(), SurrenderError> {
     if proof.local != authenticated_candidate
         || proof.local.node_id != proof.intent.candidate
         || proof.local.installation_id != proof.intent.installation_id
         || proof.local.epoch != proof.intent.epoch
         || proof.local.node_id == local.node_id
-        || !valid_frontier(&proof)
+        || !valid_frontier(proof)
     {
         return Err(SurrenderError::ReceiptMismatch);
     }
-    with_journal(path, local, move |db| {
-        persist(db, local, proof.intent, true)
-    })
-    .await
+    Ok(())
 }
 
 /// Validate and durably retain the other survivor's authenticated receipt.
@@ -396,24 +733,23 @@ fn read_journal(db: &Connection, local: StoreMarker) -> StorageResult<Option<Jou
     .transpose()
 }
 
+/// Record the receipt for `intent` in the caller's transaction, which the
+/// caller commits only on success.
 fn persist(
-    db: &mut Connection,
+    tx: &rusqlite::Transaction<'_>,
     local: StoreMarker,
     intent: Intent,
     has_candidate_proof: bool,
 ) -> StorageResult<Result<Receipt, SurrenderError>> {
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(sql_error)?;
     // D124: an approval can only be authenticated with a registered key.
-    if local_public_key(&tx)?.is_none() {
+    if local_public_key(tx)?.is_none() {
         return Ok(Err(SurrenderError::RecoveryKeyUnregistered));
     }
     if let Some(Journal {
         mut receipt,
         peer,
         seeded,
-    }) = read_journal(&tx, local)?
+    }) = read_journal(tx, local)?
     {
         if receipt.intent == intent {
             return Ok(Ok(receipt));
@@ -441,17 +777,16 @@ fn persist(
             [encode(&receipt)?],
         )
         .map_err(sql_error)?;
-        tx.commit().map_err(sql_error)?;
         return Ok(Ok(receipt));
     }
-    let last = match eligible_frontier(&tx, local, &intent)? {
+    let last = match eligible_frontier(tx, local, &intent)? {
         Ok(last) => last,
         Err(error) => return Ok(Err(error)),
     };
     if intent.candidate != local.node_id && !has_candidate_proof {
         return Ok(Err(SurrenderError::ReceiptMismatch));
     }
-    let snapshot_base = raft_state::<snapshot::Meta>(&tx, snapshot::SNAPSHOT_META)?
+    let snapshot_base = raft_state::<snapshot::Meta>(tx, snapshot::SNAPSHOT_META)?
         .map(|meta| meta.last_log_id.ok_or(StoreError::Corrupt))
         .transpose()?;
     let receipt = Receipt {
@@ -468,7 +803,6 @@ fn persist(
         [encode(&receipt)?],
     )
     .map_err(sql_error)?;
-    tx.commit().map_err(sql_error)?;
     Ok(Ok(receipt))
 }
 

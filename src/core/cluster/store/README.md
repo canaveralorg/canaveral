@@ -25,7 +25,10 @@ Drain callers before invoking `shutdown()`. The file is created with mode
 ## Disk format
 
 The SQLite application ID identifies Canaveral. Schema 51 adds the local
-recovery surrender journal. Opening a schema 50 database with Raft format 47
+recovery surrender journal. Schema 54 keeps a local copy of the applied
+installation recovery public key. Schema 55 records the signed recovery
+approvals a survivor took in and its refusals of authentic ones (D124).
+Opening a schema 50 database with Raft format 47
 migrates it in place. Raft format 47 is unchanged. Schema 50 added hostname
 claims and certificate orders. Formats 49, 46 and `CNVSNP41` persist ingress delegations, claims and attachments. Formats 48, 45 and `CNVSNP40` persist project network
 allocations. Formats 47 and 44 bound container admissions
@@ -54,6 +57,9 @@ in schemas 3 and 4.
 | `identity` | Installation UUID, node UUID, epoch, Raft format, bootstrap flag and replication mode |
 | `raft_log` | Encoded Raft entries by log position |
 | `recovery_surrender` | Local approval and frozen log and snapshot positions. A receipt is committed before the offline operation replies and blocks normal Raft startup. |
+| `recovery_public_key` | Local copy of the applied installation recovery public key and its revision, read without quorum to verify approvals |
+| `recovery_approval` | Each signed approval taken in, by nonce, committed with its receipt. The identical approval returns the same receipt; any other use of the nonce is refused as a replay. |
+| `recovery_approval_refusal` | Refusals of approvals with a valid signature, one row per nonce and reason with the first refused approval, first and last local time and a saturating count. Unauthenticated approvals are not recorded. |
 | `raft_state` | Vote, applied log ID and membership, snapshot metadata, size and boundary entry identity, purge boundary, committed control state, the pending leader-command intent, replicated `renewal_history`, local `renewal` cutoff and commit attribution, local loss anchor and committed frontier, and the replicated loss prefix hold |
 | `loss_positions` | Exact append evidence, origin-local timing and local leader commit attribution for retained loss entries |
 | `loss_pins` | Replica-local historical voter pins by index and entry digest |

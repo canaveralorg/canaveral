@@ -109,6 +109,7 @@
     "canaveral-domain::operation": "identity converted",
     "canaveral-domain::permanent": "unsplit compute container network storage CVRL-103",
     "canaveral-domain::persistence": "foundation converted",
+    "canaveral-domain::recovery_approval": "cluster",
     "canaveral-domain::recovery_key": "cluster",
     "canaveral-domain::remote_service": "composition converted",
     "canaveral-domain::store": "foundation converted",

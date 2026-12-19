@@ -499,6 +499,13 @@ another operator machine, and write no file.
 `canaveral recovery-key verify` recomputes the public key from the private
 key in a file, without following a symlink, and compares it with the
 registered key. It is supported only on Unix and refuses elsewhere.
+`canaveral recovery-key approve` signs a recovery manifest with the key in
+such a file, on Unix and without any connection, and refuses a manifest no
+survivor would accept. An approval is valid for at most an hour. Each
+survivor takes in a nonce once. Sending the same approval again returns the
+same receipt, and a refusal of an approval with a valid signature is recorded
+on the survivor. Taking in an approval changes nothing else, and recovery by
+approval stays disabled in this build.
 Until a public key is registered, each survivor refuses to pledge or
 acknowledge recovery, so an existing installation upgraded without a key
 cannot recover by approval.
