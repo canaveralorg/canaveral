@@ -965,9 +965,9 @@ mod tests {
             .contains_key(&store.identity().node_id));
         let ca_file = path.join(CA_FILE);
         assert!(ca_file.is_file());
-        retire_untrusted_authority(&store, path, true);
+        retire_untrusted_authority(&store, path, true, TrustBasis::Fresh).await;
         assert!(ca_file.is_file());
-        retire_untrusted_authority(&store, path, false);
+        retire_untrusted_authority(&store, path, false, TrustBasis::Fresh).await;
         assert!(!ca_file.exists());
         store.shutdown().await.unwrap();
     }
