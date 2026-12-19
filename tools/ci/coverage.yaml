@@ -6470,7 +6470,15 @@ coverage:
           - canaveral_install::tests::new_installs_name_the_group_cvl_and_record_the_prefix
           - canaveral_install::tests::upgrade_keeps_the_legacy_group_and_ownership_of_an_rc1_install
           - canaveral_install::tests::the_recorded_group_prefix_is_authoritative
-          - canaveral_install::tests::legacy_group_prefix_is_accepted_through_the_0_10_release_line
+          - canaveral_install::tests::rc1_legacy_groups_stay_supported_until_a_migration_replaces_them
+          - canaveral_install::tests::group_prefix_values_are_checked_apart_from_the_account_digest
+          - canaveral_install::tests::interrupted_rc1_fresh_install_retries_under_the_legacy_prefix
+          - canaveral_install::tests::interrupted_rc1_upgrade_and_rollback_keep_the_legacy_group
+          - canaveral_install::tests::interrupted_rc1_removal_retries_under_the_legacy_prefix
+          - canaveral_install::tests::removal_of_an_interrupted_rc1_install_without_a_group_creates_none
+          - canaveral_install::tests::an_interrupted_rc1_operation_refuses_an_installed_group_that_vanished
+          - canaveral_install::tests::interrupted_rc1_directory_import_is_finished_under_the_legacy_prefix
+          - canaveral_install::tests::removal_recovers_an_interrupted_rc1_directory_import
           - canaveral_install::tests::verifies_release_with_literal_0_10_0_manifest
   - capabilities:
       - feature:release-install-script-cli

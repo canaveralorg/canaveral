@@ -1004,8 +1004,9 @@ impl<'a, H: Host> Installer<'a, H> {
         if self.layout.platform == Platform::Linux {
             self.remove_empty(parent(self.layout.binary))?;
         }
-        self.prune_assets(manifest, None)?;
-        self.remove_empty(self.layout.assets)?;
+        // An interrupted dsimport leaves a record that only its journaled
+        // document identifies, so the documents outlive the accounts.
+        self.prune_assets(manifest, None, true)?;
         if purge {
             self.host.remove_file(self.layout.config)?;
             self.host.remove_directory(self.layout.runtime, true)?;
@@ -1017,9 +1018,15 @@ impl<'a, H: Host> Installer<'a, H> {
                 self.host.remove_directory(layout.state, true)?;
                 account::remove(self.host, layout, account)?;
             }
+            for group in [false, true] {
+                self.host
+                    .remove_file(&account::import_path(self.layout, group))?;
+            }
+            self.remove_empty(self.layout.assets)?;
             self.host.remove_file(self.layout.manifest)?;
             self.release_scratch()?;
         } else {
+            self.remove_empty(self.layout.assets)?;
             manifest.active = false;
             manifest.enable_parent_owned = false;
             manifest.blobs.clear();

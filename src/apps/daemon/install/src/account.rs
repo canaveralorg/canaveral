@@ -26,10 +26,12 @@ const MAC_SHELL: &str = "/usr/bin/false";
 ///
 /// The prefix is part of the journaled account. A manifest without it was
 /// written before the prefix was recorded, by 0.10.0-rc.1, and names the
-/// legacy prefix. The legacy prefix is never serialized, so such a manifest
-/// and its account digest stay byte for byte as rc.1 wrote them. The 0.10
-/// release line accepts the legacy prefix; see
-/// `tests::legacy_group_prefix_is_accepted_through_the_0_10_release_line`.
+/// legacy prefix. The legacy prefix is never serialized, so an upgrade leaves
+/// such a manifest's account object and `account_sha256` as rc.1 wrote them;
+/// the rest of the manifest changes with the release. Every 0.10 release
+/// accepts the legacy prefix, and a later one keeps it until a migration
+/// replaces it; see
+/// `tests::rc1_legacy_groups_stay_supported_until_a_migration_replaces_them`.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) enum GroupPrefix {
     #[default]
