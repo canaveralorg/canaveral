@@ -317,6 +317,10 @@ while refusing renewal. Record the successor's term independently. A control
 receipt records the selected response, before transmission. The host's own
 supervisor records establish which grant it installed and when the VM stopped.
 
+TLS admission at active replicated controls uses locally applied, committed
+trust. Every request except promise issuance checks fresh authority behind a
+read barrier. Promise issuance still requires an eligible promise roster.
+
 Refusals include a JSON `reason` and a local-only `cause`. The cause
 distinguishes request budget expiry (`budget_expired`), failure to refresh
 trust (`trust_unavailable`), failure to obtain the control snapshot
