@@ -12149,7 +12149,7 @@ coverage:
           - canaverald-bin::node_enrolment::member::tests::heartbeat_preserves_not_admitted_after_busy
           - canaverald-bin::node_enrolment::member::tests::vm_placement_retries_a_follower_or_lost_reply_but_preserves_a_refusal
           - canaverald-bin::node_enrolment::member::vm_sessions::tests::host_forwards_only_fresh_replicated_mesh_evidence_for_the_exact_start
-          - canaverald-bin::node_enrolment::member::vm_sessions::tests::slow_renewal_does_not_delay_a_ready_session_past_its_deadline
+          - canaverald-bin::node_enrolment::member::vm_sessions::tests::a_slow_session_does_not_hold_back_the_next_page
           - canaverald-bin::node_enrolment::supervisor::sessions::client::tests::supervisor_client_treats_a_lost_reply_and_wrong_request_as_uncertain
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::installed::installed_supervisor_creates_and_deletes_one_kvm_guest
           # The installed split runs explicitly with --ignored on the Linux
@@ -12158,6 +12158,7 @@ coverage:
           - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::driver::vm_driver_does_not_continue_with_a_joint_roster
           - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::driver::vm_driver_preserves_membership_change_after_busy
           - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::driver::vm_driver_preserves_not_admitted_after_disabled
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::driver::vm_driver_offers_heartbeats_to_the_reachable_voter_while_placement_waits
           - canaverald-bin::node_enrolment::control::vm_stop::tests::protected_terminal_observation_preserves_the_exact_scope_evidence
           - canaverald::api::compute::tests::create_selects_cluster_placement_only_for_eligible_vms_after_activation
           - canaverald-bin::node_enrolment::executor::tests::proven_absence_is_terminal_and_bound_to_the_exact_intent

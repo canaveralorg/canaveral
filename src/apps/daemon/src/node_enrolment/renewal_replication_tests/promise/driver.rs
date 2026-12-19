@@ -1,6 +1,6 @@
 use super::*;
 use crate::node_enrolment::supervisor::sessions::{
-    tests::fixture, Client, Operation, Reply as SessionReply, SessionView, State,
+    tests::fixture, Client, Entry, Operation, Reply as SessionReply, SessionView, State,
 };
 use canaveral_supervisor::{
     promise::{ActivationProof, Statement},
@@ -8,7 +8,10 @@ use canaveral_supervisor::{
     BootClock,
 };
 use std::sync::atomic::AtomicUsize;
-use tokio::net::UnixListener;
+use tokio::{
+    net::UnixListener,
+    sync::{mpsc, oneshot},
+};
 
 #[tokio::test]
 async fn vm_driver_continues_only_when_ordinary_authority_is_unavailable() {
@@ -41,20 +44,18 @@ async fn vm_driver_preserves_not_admitted_after_disabled() {
     .await;
 }
 
-async fn exercise_driver(joint: bool, refusals: Option<(renewal::Refused, renewal::Refused)>) {
-    let (boot, sent) = BootClock::open().unwrap().sample().unwrap();
-    let entry = fixture(42, boot, State::Running);
-    let exact = entry.exact;
-    let host = SubjectId {
-        installation_id: exact.key.installation,
-        node_id: exact.execution.node.node_id,
-        incarnation: exact.execution.node.incarnation,
-    };
+/// The voters of one checkpoint, each with a bound control listener.
+struct Controls {
+    checkpoint: Checkpoint,
+    servers: Vec<(Authority, TcpListener)>,
+}
+
+async fn controls(host: SubjectId, epoch: u64, voters: u128, joint: bool) -> Controls {
     let mut authorities = BTreeMap::new();
     let mut endpoints = BTreeMap::new();
     let mut peers = BTreeMap::new();
     let mut servers = Vec::new();
-    for id in [Uuid::from_u128(6), Uuid::from_u128(7)] {
+    for id in (6..6 + voters).map(Uuid::from_u128) {
         let subject = SubjectId {
             node_id: id,
             incarnation: 1,
@@ -80,7 +81,7 @@ async fn exercise_driver(joint: bool, refusals: Option<(renewal::Refused, renewa
     }
     let checkpoint = Checkpoint {
         installation_id: host.installation_id,
-        epoch: exact.key.epoch,
+        epoch,
         position: Position {
             term: 1,
             index: 4,
@@ -103,6 +104,113 @@ async fn exercise_driver(joint: bool, refusals: Option<(renewal::Refused, renewa
         }),
         alternate_leaf_pins: Default::default(),
     };
+    Controls {
+        checkpoint,
+        servers,
+    }
+}
+
+fn subject_of(entry: &Entry) -> SubjectId {
+    SubjectId {
+        installation_id: entry.exact.key.installation,
+        node_id: entry.exact.execution.node.node_id,
+        incarnation: entry.exact.execution.node.incarnation,
+    }
+}
+
+fn acceptor(ca: &Authority) -> tokio_rustls::TlsAcceptor {
+    let config = rustls::ServerConfig::builder_with_provider(provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(
+            ca.server_key().unwrap(),
+        )));
+    tokio_rustls::TlsAcceptor::from(Arc::new(config))
+}
+
+/// Renewal rounds, numbered by the supervisor's `Record` calls. Before it
+/// answers a round's `Record`, the supervisor hands the test a sender and
+/// waits, so the test can check everything the previous round did.
+struct Rounds {
+    step: Arc<AtomicUsize>,
+    done: mpsc::UnboundedSender<oneshot::Sender<()>>,
+}
+
+/// A loopback supervisor holding one running session. It names each
+/// renewal operation on `seen`.
+fn supervisor(
+    socket: UnixListener,
+    entry: Entry,
+    heartbeat: Heartbeat,
+    seen: mpsc::UnboundedSender<&'static str>,
+    rounds: Option<Rounds>,
+) -> tokio::task::JoinHandle<()> {
+    let exact = entry.exact;
+    tokio::spawn(async move {
+        let mut round = 0;
+        loop {
+            let (mut socket, _) = socket.accept().await.unwrap();
+            // A caller that timed out while a round was held may be gone.
+            let Ok(frame) = read_frame::<serde_json::Value>(&mut socket, 1 << 20).await else {
+                continue;
+            };
+            let id = &frame["request"];
+            let reply = if id.is_null() {
+                SessionReply::Hello
+            } else {
+                match serde_json::from_value::<Operation>(frame["operation"].clone()).unwrap() {
+                    Operation::List { .. } => SessionReply::Sessions {
+                        sessions: vec![SessionView::from(&entry)],
+                        next: None,
+                    },
+                    Operation::Observe { exact: target } if target == exact => {
+                        SessionReply::Observation(SessionView::from(&entry))
+                    }
+                    Operation::Record { exact: target, .. } if target == exact => {
+                        if let Some(rounds) = &rounds {
+                            if round > 0 {
+                                let (checked, wait) = oneshot::channel();
+                                rounds.done.send(checked).unwrap();
+                                wait.await.unwrap();
+                            }
+                            rounds.step.store(round, Ordering::Release);
+                        }
+                        round += 1;
+                        seen.send("record").unwrap();
+                        SessionReply::Heartbeat(Box::new(heartbeat))
+                    }
+                    Operation::Continue {
+                        exact: target,
+                        evidence,
+                    } if target == exact => {
+                        seen.send("continue").unwrap();
+                        assert_eq!(evidence.heartbeat, heartbeat);
+                        assert_eq!(evidence.attestations.len(), 2);
+                        assert_eq!(evidence.replies.len(), 1);
+                        SessionReply::Delivered
+                    }
+                    Operation::Deliver { exact: target, .. } if target == exact => {
+                        seen.send("refusal").unwrap();
+                        SessionReply::Delivered
+                    }
+                    _ => panic!("unexpected supervisor operation"),
+                }
+            };
+            let response = serde_json::json!({ "version": 2, "request": id, "reply": reply });
+            let _ = write_frame(&mut socket, &response, 1 << 20).await;
+        }
+    })
+}
+
+async fn exercise_driver(joint: bool, refusals: Option<(renewal::Refused, renewal::Refused)>) {
+    let (boot, sent) = BootClock::open().unwrap().sample().unwrap();
+    let entry = fixture(42, boot, State::Running);
+    let host = subject_of(&entry);
+    let Controls {
+        checkpoint,
+        servers,
+    } = controls(host, entry.exact.key.epoch, 2, joint).await;
     let roster =
         canaverald::control_renewal::renewal_roster_from_verified_checkpoint(&checkpoint).unwrap();
     let mut heartbeat = entry.heartbeat;
@@ -122,24 +230,16 @@ async fn exercise_driver(joint: bool, refusals: Option<(renewal::Refused, renewa
         &checkpoint,
         addresses,
     ));
-    let scan = Arc::new(AtomicUsize::new(0));
-    let (done, mut completed) = tokio::sync::mpsc::unbounded_channel();
+    let step = Arc::new(AtomicUsize::new(0));
+    let (done, mut completed) = mpsc::unbounded_channel();
     let mut listeners = Vec::new();
     let refusals_sent = Arc::new(AtomicUsize::new(0));
-    for (index, (ca, listener)) in servers.into_iter().enumerate() {
-        let scan = scan.clone();
+    for (ca, listener) in servers {
+        let step = step.clone();
         let refusals_sent = refusals_sent.clone();
-        let done = done.clone();
         let attestation = attestation.clone();
         listeners.push(tokio::spawn(async move {
-            let config = rustls::ServerConfig::builder_with_provider(provider())
-                .with_protocol_versions(&[&rustls::version::TLS13])
-                .unwrap()
-                .with_no_client_auth()
-                .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(
-                    ca.server_key().unwrap(),
-                )));
-            let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+            let acceptor = acceptor(&ca);
             let signing_key = key_from_base64(&ca.private_key).unwrap();
             let issuer = ca.node.node_id;
             loop {
@@ -150,7 +250,7 @@ async fn exercise_driver(joint: bool, refusals: Option<(renewal::Refused, renewa
                 let Ok(request) = read_frame(&mut stream, REQUEST_LIMIT).await else {
                     continue;
                 };
-                let step = scan.load(Ordering::Acquire);
+                let step = step.load(Ordering::Acquire);
                 let reply = match request {
                     Request::PromiseV1 { request } => {
                         assert!(!joint, "joint roster must not request pair promises");
@@ -174,47 +274,52 @@ async fn exercise_driver(joint: bool, refusals: Option<(renewal::Refused, renewa
                             },
                         }
                     }
+                    // Inventory runs on its own. Renewal no longer waits for it,
+                    // so its answers cannot change what a round renews.
                     Request::PlacementV1 {
                         request: placement::Request::VmSpec { nonce, work },
-                    } => match step {
-                        3 => Reply::Rejected {
-                            code: ErrorCode::InvalidRequest,
-                        },
-                        1 | 4..=7 => {
-                            let PermanentConfig::Vm(spec) =
-                                canaveral_domain::testing::compute::vm_spec(std::env::consts::ARCH)
-                                    .workload
-                            else {
-                                unreachable!()
-                            };
-                            Reply::PlacementV1 {
-                                reply: placement::Reply::VmSpec {
-                                    nonce,
-                                    controller: ca.node,
-                                    recipient: host,
-                                    work,
-                                    spec: Box::new(spec),
-                                },
-                            }
+                    } => {
+                        let PermanentConfig::Vm(spec) =
+                            canaveral_domain::testing::compute::vm_spec(std::env::consts::ARCH)
+                                .workload
+                        else {
+                            unreachable!()
+                        };
+                        Reply::PlacementV1 {
+                            reply: placement::Reply::VmSpec {
+                                nonce,
+                                controller: ca.node,
+                                recipient: host,
+                                work,
+                                spec: Box::new(spec),
+                            },
                         }
-                        _ => Reply::Rejected {
-                            code: ErrorCode::Unavailable,
+                    }
+                    Request::PlacementV1 {
+                        request: placement::Request::VmOffers { nonce, .. },
+                    } => Reply::PlacementV1 {
+                        reply: placement::Reply::VmOffers {
+                            nonce,
+                            controller: ca.node,
+                            recipient: host,
+                            offer: None,
+                            next_after: None,
                         },
                     },
-                    Request::Heartbeat { attempt: None, .. } if step == 4 => {
+                    Request::Heartbeat { attempt: None, .. } if step == 2 => {
                         Reply::RenewalRefused {
                             reason: renewal::Refused::AlreadyRecorded,
                             leader: None,
                             not_submitted: false,
                         }
                     }
-                    Request::Heartbeat { .. } if step == 5 => Reply::RenewalRefused {
+                    Request::Heartbeat { .. } if step == 3 => Reply::RenewalRefused {
                         reason: renewal::Refused::NotLeader,
                         leader: None,
                         not_submitted: true,
                     },
-                    Request::Heartbeat { .. } if step == 6 => continue,
-                    Request::Heartbeat { attempt: None, .. } if step == 7 && refusals.is_some() => {
+                    Request::Heartbeat { .. } if step == 4 => continue,
+                    Request::Heartbeat { attempt: None, .. } if step == 5 && refusals.is_some() => {
                         let (first, second) = refusals.unwrap();
                         let reason = match refusals_sent.fetch_add(1, Ordering::AcqRel) {
                             0 => first,
@@ -227,12 +332,12 @@ async fn exercise_driver(joint: bool, refusals: Option<(renewal::Refused, renewa
                             not_submitted: true,
                         }
                     }
-                    Request::Heartbeat { attempt: None, .. } if step == 7 => {
+                    Request::Heartbeat { attempt: None, .. } if step == 5 => {
                         Reply::RenewalReady { term: 1 }
                     }
                     Request::Heartbeat {
                         attempt: Some(_), ..
-                    } if step == 7 => {
+                    } if step == 5 => {
                         let envelope = Message::Refusal(Refusal {
                             heartbeat,
                             issuer,
@@ -249,24 +354,6 @@ async fn exercise_driver(joint: bool, refusals: Option<(renewal::Refused, renewa
                             signature: STANDARD.encode(signature),
                         }
                     }
-                    Request::PlacementV1 {
-                        request: placement::Request::VmOffers { nonce, .. },
-                    } => {
-                        assert_eq!(index, 0);
-                        scan.fetch_add(1, Ordering::AcqRel);
-                        let (checked, wait) = tokio::sync::oneshot::channel();
-                        done.send(checked).unwrap();
-                        wait.await.unwrap();
-                        Reply::PlacementV1 {
-                            reply: placement::Reply::VmOffers {
-                                nonce,
-                                controller: ca.node,
-                                recipient: host,
-                                offer: None,
-                                next_after: None,
-                            },
-                        }
-                    }
                     _ => Reply::Rejected {
                         code: ErrorCode::Unavailable,
                     },
@@ -278,51 +365,17 @@ async fn exercise_driver(joint: bool, refusals: Option<(renewal::Refused, renewa
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let path = dir.path().join("renewal.sock");
     let socket = UnixListener::bind(&path).unwrap();
-    let (seen, mut operations) = tokio::sync::mpsc::unbounded_channel();
-    let supervisor = tokio::spawn(async move {
-        loop {
-            let (mut socket, _) = socket.accept().await.unwrap();
-            let frame: serde_json::Value = read_frame(&mut socket, 1 << 20).await.unwrap();
-            let id = &frame["request"];
-            let reply = if id.is_null() {
-                SessionReply::Hello
-            } else {
-                match serde_json::from_value::<Operation>(frame["operation"].clone()).unwrap() {
-                    Operation::List { .. } => SessionReply::Sessions {
-                        sessions: vec![SessionView::from(&entry)],
-                        next: None,
-                    },
-                    Operation::Observe { exact: target } if target == exact => {
-                        if joint {
-                            seen.send("observe").unwrap();
-                        }
-                        SessionReply::Observation(SessionView::from(&entry))
-                    }
-                    Operation::Record { exact: target, .. } if target == exact => {
-                        seen.send("record").unwrap();
-                        SessionReply::Heartbeat(Box::new(heartbeat))
-                    }
-                    Operation::Continue {
-                        exact: target,
-                        evidence,
-                    } if target == exact => {
-                        assert_eq!(evidence.heartbeat, heartbeat);
-                        assert_eq!(evidence.attestations.len(), 2);
-                        assert_eq!(evidence.replies.len(), 1);
-                        seen.send("continue").unwrap();
-                        SessionReply::Delivered
-                    }
-                    Operation::Deliver { exact: target, .. } if target == exact => {
-                        seen.send("refusal").unwrap();
-                        SessionReply::Delivered
-                    }
-                    _ => panic!("unexpected supervisor operation"),
-                }
-            };
-            let response = serde_json::json!({ "version": 2, "request": id, "reply": reply });
-            write_frame(&mut socket, &response, 1 << 20).await.unwrap();
-        }
-    });
+    let (seen, mut operations) = mpsc::unbounded_channel();
+    let supervisor = supervisor(
+        socket,
+        entry,
+        heartbeat,
+        seen,
+        Some(Rounds {
+            step: step.clone(),
+            done,
+        }),
+    );
     let (probe, _probes) = mesh::probe_channel();
     let uid = rustix::process::geteuid().as_raw();
     let driver = tokio::spawn(async move {
@@ -331,29 +384,31 @@ async fn exercise_driver(joint: bool, refusals: Option<(renewal::Refused, renewa
         })
         .await;
     });
+    // Every round offers its heartbeat to control. Only a transient failure
+    // or `NotLeader` from control leads to pair continuation, and only while
+    // no authoritative refusal blocks it. The first round precedes the pair
+    // attestations, and a joint roster never has pair promises.
+    let pair = |operations: &[&'static str]| -> Vec<&'static str> {
+        operations
+            .iter()
+            .copied()
+            .filter(|operation| !joint || *operation != "continue")
+            .collect()
+    };
     tokio::time::timeout(Duration::from_secs(30), async {
-        if joint {
-            // Placement is unavailable in a joint configuration. A second
-            // observation proves the first sweep finished without recording
-            // a heartbeat for pair continuation.
-            assert_eq!(operations.recv().await, Some("observe"));
-            assert_eq!(operations.recv().await, Some("observe"));
-            return;
-        }
         let expected = [
-            vec![],
-            vec!["record", "continue"],
-            vec!["record", "continue"],
-            vec![],
-            vec!["record"],
-            vec!["record", "continue"],
-            vec!["record", "continue"],
+            pair(&["record"]),
+            pair(&["record", "continue"]),
+            pair(&["record"]),
+            pair(&["record", "continue"]),
+            pair(&["record", "continue"]),
             if refusals.is_some() {
                 vec!["record"]
             } else {
                 vec!["record", "refusal"]
             },
-            vec![],
+            // A blocked session keeps asking for an ordinary grant.
+            vec!["record"],
         ];
         for expected in expected {
             let checked = completed.recv().await.unwrap();
@@ -371,6 +426,110 @@ async fn exercise_driver(joint: bool, refusals: Option<(renewal::Refused, renewa
     }
     drop(control);
     for task in listeners.into_iter().chain([supervisor, driver]) {
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+    }
+}
+
+/// Proof 4 cut: the host reaches only the deposed leader of a four-voter
+/// roster, so there are no pair promises. That control refuses heartbeats and
+/// never answers placement, and the other voters never complete TLS. The
+/// heartbeats must still reach the reachable control, round after round,
+/// while inventory waits, and nothing may extend the supervisor's deadline.
+#[tokio::test]
+async fn vm_driver_offers_heartbeats_to_the_reachable_voter_while_placement_waits() {
+    let (boot, sent) = BootClock::open().unwrap().sample().unwrap();
+    let entry = fixture(42, boot, State::Running);
+    let host = subject_of(&entry);
+    let Controls {
+        checkpoint,
+        servers,
+    } = controls(host, entry.exact.key.epoch, 4, false).await;
+    let roster =
+        canaverald::control_renewal::renewal_roster_from_verified_checkpoint(&checkpoint).unwrap();
+    let mut heartbeat = entry.heartbeat;
+    heartbeat.request.sent = sent;
+    heartbeat.policy = roster.policy(LeaseDuration(LEASE_DURATION_NS));
+    let key = key().unwrap();
+    let issued = servers[0].0.issue(host, &key, 600).unwrap();
+    let (addresses, _) = checkpoint.enrolment_material();
+    assert_eq!(addresses.len(), 4);
+    let (control, member) = tokio::sync::watch::channel(member::MemberState::vm_pair_fixture(
+        issued,
+        &checkpoint,
+        addresses,
+    ));
+    let mut servers = servers.into_iter();
+    let (ca, listener) = servers.next().unwrap();
+    // The kernel completes TCP for these listeners but nothing answers TLS,
+    // as when the network drops every later packet.
+    let silent: Vec<_> = servers.collect();
+    let (heartbeats, mut offered) = mpsc::unbounded_channel();
+    let (placement, mut placements) = mpsc::unbounded_channel();
+    let reachable = tokio::spawn(async move {
+        let acceptor = acceptor(&ca);
+        let mut held = Vec::new();
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let Ok(mut stream) = acceptor.accept(stream).await else {
+                continue;
+            };
+            let Ok(request) = read_frame(&mut stream, REQUEST_LIMIT).await else {
+                continue;
+            };
+            match request {
+                Request::Heartbeat {
+                    envelope,
+                    attempt: None,
+                } => {
+                    heartbeats.send(envelope).unwrap();
+                    // A deposed leader that cannot refresh trust or pass a
+                    // read barrier answers with this unsigned refusal.
+                    let refusal = renewal::Refused::Unavailable.reply();
+                    let _ = write_frame(&mut stream, &refusal, REPLY_LIMIT).await;
+                }
+                Request::PlacementV1 { .. } => {
+                    placement.send(()).unwrap();
+                    // Keep the read open until the host abandons it.
+                    held.push(stream);
+                }
+                _ => panic!("unexpected request at the reachable voter"),
+            }
+        }
+    });
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let path = dir.path().join("renewal.sock");
+    let socket = UnixListener::bind(&path).unwrap();
+    let (seen, mut operations) = mpsc::unbounded_channel();
+    let supervisor = supervisor(socket, entry, heartbeat, seen, None);
+    let (probe, _probes) = mesh::probe_channel();
+    let uid = rustix::process::geteuid().as_raw();
+    let driver = tokio::spawn(async move {
+        member::vm_sessions::drive_with(member, &key, host, probe, move || {
+            Client::connect(path.clone(), uid)
+        })
+        .await;
+    });
+    tokio::time::timeout(Duration::from_secs(30), async {
+        placements.recv().await.unwrap();
+        for _ in 0..3 {
+            let envelope = offered.recv().await.unwrap();
+            assert_eq!(
+                renewal::decode_message(&envelope),
+                Ok(Message::Request(heartbeat))
+            );
+        }
+    })
+    .await
+    .expect("the reachable voter did not keep receiving heartbeats");
+    let operations = std::iter::from_fn(|| operations.try_recv().ok()).collect::<Vec<_>>();
+    assert!(operations.len() >= 3, "{operations:?}");
+    assert!(
+        operations.iter().all(|operation| *operation == "record"),
+        "an unsigned refusal or unavailable placement extended the deadline: {operations:?}"
+    );
+    drop((control, silent));
+    for task in [reachable, supervisor, driver] {
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
     }

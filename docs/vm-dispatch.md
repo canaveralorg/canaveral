@@ -198,6 +198,24 @@ and signs that minimum. The supervisor requires a live replicated mesh read-back
 at or above it before Start. The watchdog remains armed if the daemon loses the
 socket.
 
+The enrolled daemon renews separately from inventory. Each round lists the
+supervisor's sessions. For every running local execution, the daemon records
+the outstanding heartbeat and sends it to control on the ordinary renewal path.
+Renewal needs only a verified renewal roster, the heartbeat path and the
+supervisor. It does not wait for a placement read, an offer page, a running
+report, a mesh plan or a mesh probe. A failure in any of these does not hold
+back a heartbeat. A separate inventory sweep reads each session's committed
+spec, reports running and terminal results, pages offers and starts work. If
+an authenticated control answers that read with `PermanentReportAuthority` or
+`NotFound`, the sweep removes the exact execution from renewal and then
+requests Stop. An unavailable or unreachable placement read removes nothing.
+
+Each heartbeat attempt starts with the control that last answered. It then
+tries the other enrolment endpoints within the heartbeat contact budget. A
+deposed or partitioned leader that the host can still reach therefore receives
+each round and records a refusal receipt. The supervisor keeps the deadline
+set by the last grant, because an unsigned refusal never reaches it.
+
 While connected to a stable pair of voters, the host daemon gathers signed
 activation attestations. A running session can request durable promises after
 a transport failure, an unavailable control reply or a renewal reply of
