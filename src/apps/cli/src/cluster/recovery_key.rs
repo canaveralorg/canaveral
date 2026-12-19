@@ -407,6 +407,27 @@ fn unregistered_notice(path: &Path, failure: &Failure) -> String {
     }
 }
 
+/// What setup warns after it fails to register the recovery key: `given`
+/// is the public key passed with `--recovery-public-key`, if any. A given
+/// key may still have been registered, and its private key lives on another
+/// machine, so the operator checks the fingerprint and retries the same key
+/// rather than generating a new one.
+pub(super) fn setup_unregistered_notice(failure: &Failure, given: Option<&[u8; 32]>) -> String {
+    match given {
+        Some(public_key) => format!(
+            "Setup succeeded, but the installation recovery public key may not be registered ({failure}). \
+             Sign in and run `canaveral recovery-key show`: if it reports fingerprint {}, the key is registered. \
+             If no recovery key is registered, run `canaveral recovery-key create --public-key {}` with the same public key.",
+            fingerprint(public_key),
+            URL_SAFE_NO_PAD.encode(public_key)
+        ),
+        None => format!(
+            "Setup succeeded, but the installation recovery key was not registered ({failure}). \
+             Sign in and run `canaveral recovery-key create`."
+        ),
+    }
+}
+
 /// Where a new recovery key comes from.
 pub(super) enum NewKey {
     /// Generate a key pair here and write the private key to this file, or
@@ -539,6 +560,23 @@ mod tests {
             fingerprint(&key),
             canaveral_domain::recovery_key_fingerprint(&key)
         );
+    }
+
+    #[test]
+    fn setup_keeps_a_given_public_key_when_registration_fails() {
+        let public_key = SigningKey::from_bytes(&[7; 32]).verifying_key().to_bytes();
+        let given = setup_unregistered_notice(&Failure::Network, Some(&public_key));
+        assert!(given.contains("canaveral recovery-key show"));
+        assert!(given.contains(&fingerprint(&public_key)));
+        let retry = format!(
+            "canaveral recovery-key create --public-key {}`",
+            URL_SAFE_NO_PAD.encode(public_key)
+        );
+        assert!(given.contains(&retry));
+        // Plain `create` would generate a new key pair here instead.
+        assert!(!given.contains("recovery-key create`"));
+        let generated = setup_unregistered_notice(&Failure::Network, None);
+        assert!(generated.contains("Sign in and run `canaveral recovery-key create`."));
     }
 
     #[test]

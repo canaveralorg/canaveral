@@ -113,7 +113,9 @@ function readRecoveryKey(path) {
   }
 }
 // Returns the lab key, creating it first if there is none. The key reaches
-// the final path complete and synced, and never replaces a file.
+// the final path complete and synced, and never replaces a file. The scratch
+// file holds private key material from its first byte, so it is removed
+// whether the write, the sync or the publication fails.
 function labRecoveryKey() {
   const path = recoveryKeyPath();
   const existing = readRecoveryKey(path);
@@ -121,18 +123,20 @@ function labRecoveryKey() {
   const seed = randomBytes(32);
   const { fingerprint } = recoveryKeyFrom(seed);
   const scratch = `${path}.${randomUUID()}.partial`;
-  const fd = openSync(scratch, 'wx', 0o600);
+  let fd;
   try {
-    writeFileSync(fd, `${recoveryKeyHeader}fingerprint: ${fingerprint}\nprivate-key: ${seed.toString('base64url')}\n`);
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-    seed.fill(0);
-  }
-  try {
+    fd = openSync(scratch, 'wx', 0o600);
+    try {
+      writeFileSync(fd, `${recoveryKeyHeader}fingerprint: ${fingerprint}\nprivate-key: ${seed.toString('base64url')}\n`);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
     linkSync(scratch, path);
   } finally {
-    unlinkSync(scratch);
+    seed.fill(0);
+    // Only a scratch file this call created is removed.
+    if (fd !== undefined) unlinkSync(scratch);
   }
   const directory = openSync(dirname(path), 'r');
   try { fsyncSync(directory); } finally { closeSync(directory); }

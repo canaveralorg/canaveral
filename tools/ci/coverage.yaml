@@ -344,6 +344,7 @@ coverage:
           - "lab::phase1 guest script recovers operator sign-in and keeps credential warnings out of receipts"
           - "lab::phase1 guest registers only the lab recovery public key and reports the registered one"
           - "lab::phase1 deploy keeps the recovery private key on the Mac and sends guests only the public key"
+          - "lab::phase1 deploy removes the scratch key file when writing or syncing it fails"
           - "lab::phase1 deploy refuses a recovery key file that is not the lab key"
           - "lab::phase1 reset removes only the lab recovery key it owns, after every guest is reset"
           - "lab::phase1 deploy refuses a different cluster or missing quorum before forming membership"
@@ -445,6 +446,7 @@ coverage:
           - "lab::phase1 guest script recovers operator sign-in and keeps credential warnings out of receipts"
           - "lab::phase1 guest registers only the lab recovery public key and reports the registered one"
           - "lab::phase1 deploy keeps the recovery private key on the Mac and sends guests only the public key"
+          - "lab::phase1 deploy removes the scratch key file when writing or syncing it fails"
           - "lab::phase1 deploy refuses a recovery key file that is not the lab key"
           - "lab::phase1 reset removes only the lab recovery key it owns, after every guest is reset"
           - "lab::phase1 deploy refuses a different cluster or missing quorum before forming membership"
@@ -3049,10 +3051,12 @@ coverage:
         tests:
           - http::recovery_key_routes::recovery_key_routes_register_show_and_rotate_for_operators_only
           - http::cli_end_to_end
+          - http::cli_setup_registers_a_given_recovery_public_key
           - http::openapi_conformance
           - durable::recovery_key_lifecycle_keeps_private_keys_on_the_operator_machine
           - canaveral-bin::cli::recovery_key::tests::signed_bytes_and_fingerprints_match_the_daemon
           - canaveral-bin::cli::recovery_key::tests::key_files_are_user_only_and_never_replaced
+          - canaveral-bin::cli::recovery_key::tests::setup_keeps_a_given_public_key_when_registration_fails
           - canaveral-bin::cli::recovery_key::tests::an_interrupted_write_leaves_no_key_file_and_a_retry_succeeds
           - canaveral-bin::cli::recovery_key::request_tests::create_sends_only_the_public_key_and_keeps_a_refused_file
           - canaveral-bin::cli::recovery_key::request_tests::create_registers_a_given_public_key_without_writing_a_file

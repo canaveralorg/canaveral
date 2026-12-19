@@ -936,6 +936,10 @@ async fn operator_recovery_key(
     password: &Secret,
     new_key: recovery_key::NewKey,
 ) -> Value {
+    let given = match &new_key {
+        recovery_key::NewKey::Public(public_key) => Some(*public_key),
+        recovery_key::NewKey::File(_) => None,
+    };
     let body = json!({
         "accountId": account_id, "password": password.expose(), "delivery": "bearer",
     });
@@ -962,8 +966,8 @@ async fn operator_recovery_key(
     match registered {
         Ok(recovery) => account["recoveryKey"] = recovery,
         Err(failure) => eprintln!(
-            "Setup succeeded, but the installation recovery key was not registered ({failure}). \
-             Sign in and run `canaveral recovery-key create`."
+            "{}",
+            recovery_key::setup_unregistered_notice(&failure, given.as_ref())
         ),
     }
     account

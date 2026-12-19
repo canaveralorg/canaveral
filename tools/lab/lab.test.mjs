@@ -2035,6 +2035,42 @@ test('phase1 deploy keeps the recovery private key on the Mac and sends guests o
   assert.equal(read(keyPath), text);
 });
 
+test('phase1 deploy removes the scratch key file when writing or syncing it fails', t => {
+  const { lab, args, env } = deployFixture(t);
+  // A preload makes the key writer fail after the private key is in the
+  // scratch file: a short write, or a failed sync of the complete file.
+  for (const fault of ['write', 'sync']) {
+    const preload = join(lab.root, `fail-${fault}.mjs`);
+    writeFileSync(preload, `
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const { writeFileSync, fsyncSync } = fs;
+      const keyFds = new Set();
+      const fail = () => Object.assign(new Error('injected ${fault} failure'), { code: 'EIO' });
+      fs.writeFileSync = (target, data, ...rest) => {
+        if (typeof target !== 'number' || !String(data).includes('private-key: ')) {
+          return writeFileSync(target, data, ...rest);
+        }
+        if (${JSON.stringify(fault)} === 'sync') {
+          keyFds.add(target);
+          return writeFileSync(target, data, ...rest);
+        }
+        writeFileSync(target, String(data).slice(0, -8), ...rest);
+        throw fail();
+      };
+      fs.fsyncSync = fd => {
+        if (keyFds.has(fd)) throw fail();
+        return fsyncSync(fd);
+      };
+      syncBuiltinESMExports();
+    `);
+    const result = lab.run(args, { ...env, NODE_OPTIONS: `--import=${preload}` });
+    assert.equal(result.status, 1, fault);
+    assert.match(result.stderr, new RegExp(`injected ${fault} failure`), fault);
+    assert.deepEqual(readdirSync(lab.path()).filter(name => name.includes('recovery')), [], fault);
+  }
+});
+
 test('phase1 deploy refuses a recovery key file that is not the lab key', t => {
   const { lab, args, env, mock } = deployFixture(t);
   const keyPath = lab.path('phase1-recovery-key.txt');

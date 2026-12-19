@@ -3541,6 +3541,80 @@ fn private_test_file(path: &std::path::Path, value: &str) {
         .unwrap();
 }
 
+/// An operator who generated the recovery key on another machine passes its
+/// public key to setup: the installation registers it, and setup writes no
+/// private key file on this one.
+#[tokio::test]
+async fn cli_setup_registers_a_given_recovery_public_key() {
+    let store = Arc::new(MemoryStore::default());
+    let work = tempfile::tempdir().unwrap();
+    let setup = initialise(&*store, work.path(), "Canaveral", "Node", true)
+        .await
+        .unwrap()
+        .setup_credential
+        .unwrap();
+    let server = Server::start(Arc::clone(&store)).await;
+    // The CLI runs in its own directory, so any file it writes shows there.
+    let operator = tempfile::tempdir().unwrap();
+    let session = operator.path().join("operator.json");
+    let setup_path = work.path().join("setup");
+    let password_path = work.path().join("password");
+    private_test_file(&setup_path, &setup);
+    private_test_file(&password_path, PASSWORD);
+    let public_key = ed25519_dalek::SigningKey::from_bytes(&[11; 32])
+        .verifying_key()
+        .to_bytes();
+    let encoded = base64::Engine::encode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        public_key,
+    );
+    let fingerprint = recovery_key_fingerprint(&public_key);
+    let created = cli(
+        &server,
+        &session,
+        &[
+            "setup",
+            "--credential-file",
+            setup_path.to_str().unwrap(),
+            "--password-file",
+            password_path.to_str().unwrap(),
+            "--display-name",
+            "Remote operator",
+            "--recovery-public-key",
+            &encoded,
+        ],
+    )
+    .await;
+    assert_eq!(
+        created["recoveryKey"],
+        json!({ "fingerprint": fingerprint })
+    );
+    let written: Vec<_> = std::fs::read_dir(operator.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert!(
+        written.iter().all(|name| name == "operator.json"),
+        "setup wrote {written:?}"
+    );
+    cli(
+        &server,
+        &session,
+        &[
+            "login",
+            created["id"].as_str().unwrap(),
+            "--password-file",
+            password_path.to_str().unwrap(),
+        ],
+    )
+    .await;
+    assert_eq!(
+        cli(&server, &session, &["recovery-key", "show"]).await,
+        json!({ "fingerprint": fingerprint })
+    );
+    server.stop().await;
+}
+
 #[tokio::test]
 async fn cli_end_to_end() {
     use std::os::unix::fs::PermissionsExt;
