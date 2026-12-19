@@ -156,6 +156,52 @@ impl<'a> Machine<'a> {
         self.running.peers()
     }
 
+    /// Send a fresh plan challenge at the current time.
+    pub(in crate::node_enrolment) fn challenge(&mut self) -> Uuid {
+        self.running.challenge()
+    }
+
+    pub(in crate::node_enrolment) fn boot(&self) -> Uuid {
+        self.running.clock.boot_id()
+    }
+
+    /// The grant this worker's status would offer a local controller now,
+    /// built from the same deadline, gate and revision fields the native
+    /// worker reports.
+    pub(in crate::node_enrolment) fn grant(&self) -> Option<Grant> {
+        let running = &self.running;
+        let now = running.clock.now();
+        Status {
+            condition: Condition::MeshEnforced,
+            gate: match running.deadline {
+                Some(deadline) if now < deadline && self.data.snapshot().is_some() => {
+                    GateState::Open
+                }
+                Some(_) => GateState::Expired,
+                None => GateState::Closed,
+            },
+            peers: Vec::new(),
+            kernel_deadline: running
+                .deadline
+                .map(|deadline| (running.clock.boot_id(), deadline)),
+            grant_revision: running.observed_revision,
+            grant_replicated: running.observed_replicated,
+            needs_operator: None,
+        }
+        .grant_at(
+            running.subject,
+            running.subject.node_id,
+            running.clock.boot_id(),
+            now,
+        )
+    }
+
+    /// Whether the data plane releases an overlay packet from a host that
+    /// `peer_plan` names.
+    pub(in crate::node_enrolment) fn admits(&self, node: Uuid) -> bool {
+        self.packet(node, peer_key(node), 1)
+    }
+
     pub(in crate::node_enrolment) fn packet(
         &self,
         node: Uuid,
@@ -203,6 +249,31 @@ pub(super) fn plan(subject: SubjectId, revision: u64, nonce: Uuid) -> Plan {
             public_key: STANDARD.encode([31; 32]),
             endpoint: "192.0.2.3:51820".parse().unwrap(),
         }],
+    }
+}
+
+fn peer_key(node: Uuid) -> [u8; 32] {
+    [node.as_u128() as u8; 32]
+}
+
+/// A plan naming exactly `peers`, each at incarnation 1 with `peer_key`.
+pub(in crate::node_enrolment) fn peer_plan(
+    subject: SubjectId,
+    revision: u64,
+    nonce: Uuid,
+    peers: &[Uuid],
+) -> Plan {
+    Plan {
+        peers: peers
+            .iter()
+            .map(|&node| PlannedPeer {
+                node,
+                incarnation: 1,
+                public_key: STANDARD.encode(peer_key(node)),
+                endpoint: SocketAddr::new([192, 0, 2, node.as_u128() as u8].into(), 51820),
+            })
+            .collect(),
+        ..plan(subject, revision, nonce)
     }
 }
 

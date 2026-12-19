@@ -13730,6 +13730,7 @@ coverage:
           - canaverald-bin::node_enrolment::mesh::tests::a_reversed_clock_refuses_the_outstanding_mesh_grant_and_closes_admission
           - canaverald-bin::node_enrolment::ingress::tests::ingress_renews_only_after_the_snapshot_covers_the_mesh_grant
           - canaverald-bin::node_enrolment::ingress::tests::ingress_driver_prepares_no_gate_while_revocation_is_held_back
+          - canaverald-bin::node_enrolment::ingress::catch_up_tests::ingress_forwards_only_retained_backends_after_expiry_and_complete_catch_up
           - canaverald-bin::node_enrolment::control::renewal_tests::ingress_snapshot_uses_authenticated_ingress_node_over_mtls
           - canaverald::ingress::tests::ingress_tcp_freshness_stops_new_connections_and_preserves_a_granted_stream
 

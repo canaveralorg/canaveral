@@ -483,6 +483,9 @@ fn complete_observations(
 }
 
 #[cfg(test)]
+mod catch_up_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::{future::Future, pin::Pin};

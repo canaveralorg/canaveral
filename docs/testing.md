@@ -351,6 +351,29 @@ These fixtures supply a synthetic bound for time lost during maintenance.
 No deployed clock profile qualifies an extended interval. The tests do
 not authorise a planned shutdown.
 
+## Ingress revocation catch-up evidence
+
+[Proof 9](../tools/lab/cluster.md#phase-1-proof-9-ingress-expiry-and-catch-up)
+needs a message-level fixture beside the live cut. The
+[catch-up fixture](../src/apps/daemon/src/node_enrolment/ingress/catch_up_tests.rs)
+composes the mesh worker's revision state machine and in-memory data plane
+with the production ingress driver and forwarding reactor. Loopback TCP
+clients and backends carry tagged traffic. The test holds back, drops or
+delivers control and mesh replies and moves both boot clocks by hand.
+
+| Proof 9 assertion | Fixture evidence |
+| --- | --- |
+| A worker that misses a revocation stops at its own deadline | With control cut, established streams to both hosts still relay 1 ms before the mesh deadline. New admissions have already stopped at the snapshot age. At the deadline every stream closes at both ends and the mesh drops both peers. No message arrives. The late mesh renewal is refused. |
+| A stale snapshot cannot reopen forwarding | The mesh accepts revision 12 on a fresh challenge. Then the ingress snapshot committed at index 11 arrives. The driver probes the new grant but prepares no gate and binds no listener. Neither backend receives a connection. |
+| Only complete catch-up reopens retained routes | The snapshot at index 12 gates only the retained host's permit. New connections reach only the retained backend. The route whose only backend sits on the revoked host stays closed. |
+
+Every snapshot in the fixture still lists the revoked host's permits.
+The fixture platform gates a remote backend only while the live mesh
+plan names its host. This copies the Linux adapter's prefix check, which
+runs only in the Linux executor fixture job. The fixture does not replace
+the live trial. It has no real packet gate, WireGuard peer, partition or
+second machine.
+
 
 ## Time, seeds and flakes
 
