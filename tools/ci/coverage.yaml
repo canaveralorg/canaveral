@@ -545,6 +545,35 @@ coverage:
           - "lab::guest service freeze thaws after a restart and preserves failed cleanup state"
           - "lab::nested QMP pause and cleanup use only the named KVM fixture and same socket"
   - capabilities:
+      - feature:lab_linux_phase1_netem_soak
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 soak wrapper validates the host, duration and profile before dispatch"
+          - "lab::phase1 soak plan requires default timings, a placed host and a bounded duration"
+          - "lab::phase1 soak runner checks every guest before impairing and records both ends of a full run"
+          - "lab::phase1 soak runner reports false loss, replacement and stop as failures"
+          - "lab::phase1 soak runner removes the impairment when interrupted or when a start fails"
+          - "lab::phase1 soak runner refuses before any change without a live protected execution or default timings"
+          - "lab::phase1 soak assessment needs every observation for a pass"
+          - "lab::phase1 soak guest registers its timer first and impairs only cluster peers on a default root"
+          - "lab::phase1 soak guest refuses unowned slots, other root qdiscs, SSH on the link and invalid peers"
+          - "lab::phase1 soak guest cleanup removes only its own root and heal reports netem counters"
+          - "lab::phase1 soak guest reads loss, replacement and suspicion conditions from the daemon journal"
+      - job: core/lab-macos
+        tests:
+          - "lab::phase1 soak wrapper validates the host, duration and profile before dispatch"
+          - "lab::phase1 soak plan requires default timings, a placed host and a bounded duration"
+          - "lab::phase1 soak runner checks every guest before impairing and records both ends of a full run"
+          - "lab::phase1 soak runner reports false loss, replacement and stop as failures"
+          - "lab::phase1 soak runner removes the impairment when interrupted or when a start fails"
+          - "lab::phase1 soak runner refuses before any change without a live protected execution or default timings"
+          - "lab::phase1 soak assessment needs every observation for a pass"
+          - "lab::phase1 soak guest registers its timer first and impairs only cluster peers on a default root"
+          - "lab::phase1 soak guest refuses unowned slots, other root qdiscs, SSH on the link and invalid peers"
+          - "lab::phase1 soak guest cleanup removes only its own root and heal reports netem counters"
+          - "lab::phase1 soak guest reads loss, replacement and suspicion conditions from the daemon journal"
+  - capabilities:
       - feature:lab_macos_restore_clone
     checks:
       - job: core/lab-macos

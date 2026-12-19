@@ -1,5 +1,6 @@
 import { bootMedia } from './phase1-media.mjs';
 import './phase1-evidence.test.mjs';
+import './soak.test.mjs';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, createPrivateKey, createPublicKey, randomBytes } from 'node:crypto';
@@ -1702,6 +1703,29 @@ test('phase1 proof 4 wrapper validates the host and dispatches the deployment re
   assert.match(lab.run(['proof4', 'cnv-lab-c1', ...args.slice(2)], env).stderr,
     /proof4 requires HOST/);
   assert.match(lab.run(args, env).stderr, /Expected a six-guest deployment receipt/);
+});
+
+test('phase1 soak wrapper validates the host, duration and profile before dispatch', t => {
+  const { lab, env } = deployFixture(t);
+  const receipt = lab.path('soak-receipt.json');
+  writeFileSync(receipt, '{}');
+  const workload = '10000000-0000-0000-0000-000000000001';
+  const args = ['soak', 'cnv-lab-h1', receipt, workload, lab.path('evidence')];
+  for (const invalid of [['soak', 'cnv-lab-c1', ...args.slice(2)], [...args, '299'], [...args, '3601'],
+    [...args, '600s'], ['soak', 'cnv-lab-h1', receipt, 'vm', lab.path('evidence')]]) {
+    const result = lab.run(invalid, env);
+    assert.equal(result.status, 2, invalid.join(' '));
+    assert.match(result.stderr, /soak requires HOST DEPLOY_RECEIPT/);
+  }
+  assert.match(lab.run(args, { ...env, CANAVERAL_LAB_PROFILE: 'default' }).stderr, /soak requires the phase1 profile/);
+  const calls = lab.calls().length;
+  for (const extra of [[], ['600']]) {
+    const result = lab.run([...args, ...extra], env);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /lab soak: Expected a six-guest deployment receipt/);
+  }
+  assert.ok(lab.calls().slice(calls).every(call => !call.includes('shell')), 'no guest command before the receipt passes');
+  assert.ok(!existsSync(lab.path('evidence')));
 });
 
 test('phase1 deploy provisions verified placement media on both VM hosts', t => {

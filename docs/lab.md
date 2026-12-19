@@ -270,6 +270,91 @@ after clock uncertainty. The [move recipe](../tools/lab/cluster.md#move-the-stat
 describes the clock bounds and inconclusive runs. Independent voter guests
 and host-loss failover still require separate runs.
 
+### Netem soak
+
+The soak checks that a jittery, lossy network on its own does not make the
+managed cluster record a loss, replace or stop a live protected VM under the
+default timings. It is a VM rehearsal on one Mac. The guests share its CPU,
+clocks, uplink and power, so the soak does not show
+[phase 1 item 11](architecture.md#what-phase-1-must-prove), which needs real
+machines on an ordinary home network.
+
+Deploy with ordinary renewal and protected host failover and without
+`--lab-loss-timing`. Start the protected stateless VM on a host and wait
+until it has renewed. Then run the soak with the VM resource UUID, the
+current deployment receipt, a new evidence directory and, optionally, a
+duration from 300 to 3600 seconds. The default is 1800 seconds, twenty
+lease periods.
+
+```sh
+tools/lab/lab soak cnv-lab-h1 DEPLOY_RECEIPT VM_UUID EVIDENCE_DIR [SECONDS]
+```
+
+The soak holds the lifecycle lock, so no fault, probe or lifecycle command
+runs at the same time. It refuses to start, before changing anything, unless
+all of these hold:
+
+- The receipt describes the six-guest deployment with renewal and failover
+  enabled and lab loss timing off.
+- Every slot is owned, ready, running and has its template configuration.
+  Each guest still has the receipt's boot ID and an active daemon, and the
+  four voters agree on one leader.
+- Each guest's managed owner record names that slot, its management address
+  and the receipt's build. That address is on exactly one interface, the
+  SSH session does not use that link, the link's root qdisc is a kernel
+  default (handle `0:`), no earlier soak is recorded and `sch_netem` is
+  available.
+- The leader holds a renewal grant for the VM from the selected host, the
+  host's supervisor has a live deadline and the VM's scope is populated.
+
+On each of the six guests the soak changes only egress on the user-v2 link.
+It adds a root `prio` qdisc with handle `c5a1:`, a `netem` child with handle
+`c5a2:` and one `u32` filter for each of the other five guests' management
+addresses and WireGuard endpoints. Only packets to those addresses pass
+through the fixed profile `home-jitter-v1`:
+
+```text
+delay 30ms 20ms distribution normal loss 2% limit 10000
+```
+
+Each direction of a cluster path is impaired once, by its sender. Other
+traffic, ingress, SSH, other interfaces and the Mac's own network are left
+alone. Netem draws delay and loss at random, so repeated runs share the
+distribution, not the packet sequence. Jitter can reorder packets.
+
+Before its first `tc` change, each guest registers a transient systemd timer,
+`canaveral-lab-soak-ID.timer`, that removes the soak qdiscs 90 seconds after
+the requested duration even if SSH or the Mac goes away. The command removes
+them from every guest it sent a start to when the soak ends, when a step
+fails and on SIGINT or SIGTERM. Removal deletes only a `prio` root with handle
+`c5a1:` recorded for that soak ID, then checks that the kernel restored a
+default root. A guest reboot also clears it. If the command cannot confirm
+removal, it exits 1 and names the timer deadline. To remove it sooner, check
+`tc qdisc show dev IFACE` in the guest for `prio c5a1:`, delete that root and
+remove `/run/canaveral-lab-soak`.
+
+Every 15 seconds the soak reads daemon status on all six guests and the VM's
+scope on the host. After removing the impairment it reads the final scope,
+the host's supervisor records, heartbeat receipts on all four voters, daemon
+loss, replacement and suspicion conditions on every guest, supervisor
+records on both hosts, and clock calibrations of the host and voters taken
+before and after.
+
+`soak.json` in the evidence directory records the receipt identity, the
+profile, each guest's preflight qdiscs and netem counters, and every
+observation round. Each start and removal carries the guest's boot ID, boot
+clock and UTC time, with Mac monotonic timestamps on both sides of the call.
+The calibrations map each impaired interval onto the Mac's timeline.
+
+| Result | Meaning | Exit |
+| --- | --- | --- |
+| `passed` | Every observation is present. No loss was recorded, nothing replaced the VM, it never stopped, and every guest kept its boot and daemon. | 0 |
+| `failed` | A loss was recorded, a heartbeat for the VM came from another host or execution, a replacement condition was logged, the VM's scope was empty or its supervisor recorded a stop, or a guest's boot or daemon changed. | 1 |
+| `inconclusive` | Evidence is missing: the soak was interrupted, an observation failed, an impairment was not confirmed from start to end, netem saw no packets, the qdiscs differed after removal, no renewal grant or deadline covered the soak, or a clock calibration failed. | 3 |
+
+A refusal records `refused` and exits 1. Suspicion conditions are listed
+without failing the soak, because a suspect host only stops new placement.
+
 ### Recovery states
 
 The harness records each lab guest's state in the instance directory.
