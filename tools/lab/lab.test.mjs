@@ -110,6 +110,10 @@ echo "disk 100000000 10000000 \${LAB_TEST_FREE_KIB:-90000000} 1% /"
       const path = fileURLToPath(new URL(`./${name}`, import.meta.url));
       return spawnSync(path, args, { env: { ...env, ...overrides }, encoding: 'utf8' });
     },
+    runNode(scriptPath, args, overrides) {
+      return spawnSync(process.execPath, [scriptPath, ...args],
+        { env: { ...env, ...overrides }, encoding: 'utf8' });
+    },
     calls() {
       return existsSync(log) ? readFileSync(log, 'utf8').split('\0').slice(0, -1) : [];
     },
@@ -4291,6 +4295,144 @@ if (process.platform === 'darwin') {
     assert.match(run.stderr, /non-root user on an Apple silicon Mac/);
   });
 }
+
+const workloadScript = fileURLToPath(new URL('./phase1-workload.mjs', import.meta.url));
+const workloadStatusScript = fileURLToPath(new URL('./phase1-workload-status.mjs', import.meta.url));
+const workloadGuestScript = fileURLToPath(new URL('./phase1-workload-guest.sh', import.meta.url));
+
+function workloadFixture(t) {
+  const lab = fixture(t);
+  const pin = 'a'.repeat(64);
+  const orgId = '00000001-0000-0000-0000-000000000001';
+  const projectId = '00000001-0000-0000-0000-000000000002';
+  const imageId = '00000001-0000-0000-0000-000000000003';
+  const vmId = '00000001-0000-0000-0000-000000000004';
+  const receipt = {
+    status: 'deployed', build_sha256: pin, commit: 'b'.repeat(40),
+    bootstrap_options: { ordinaryRenewal: true, protectedHostFailover: true },
+    guests: ['c1', 'c2', 'c3', 'c4', 'h1', 'h2'].map((s, i) => ({
+      guest: 'cnv-lab-' + s, expected_role: i < 4 ? 'control' : 'host',
+      boot_id: `10000000-0000-0000-0000-00000000000${i + 1}`,
+      node_id: `20000000-0000-0000-0000-00000000000${i + 1}`,
+      management_ipv4: `192.168.104.${20 + i}`,
+    })),
+    raft_leader: { nodeId: '20000000-0000-0000-0000-000000000001', term: 1 },
+  };
+  const receiptPath = join(lab.root, 'receipt.json');
+  writeFileSync(receiptPath, JSON.stringify(receipt), { mode: 0o600 });
+  const descriptorPath = join(lab.root, 'descriptor.json');
+  writeFileSync(descriptorPath, JSON.stringify({
+    project: { organisationId: orgId, projectId }, image: imageId,
+  }));
+  return { lab, pin, orgId, projectId, imageId, vmId, receiptPath, descriptorPath };
+}
+
+test('phase1 workload guest script validates slot, pin format and OS requirements', () => {
+  const run = (...args) => spawnSync('bash', [workloadGuestScript, ...args], { encoding: 'utf8' });
+  const pin = 'a'.repeat(64);
+  for (const args of [
+    [pin.slice(1), 'cnv-lab-c1', '198.18.124.1', 'list-vm-nodes'],
+    [pin, 'cnv-lab-h1', '198.18.124.1', 'list-vm-nodes'],
+    [pin, 'cnv-lab-c1', '198.18.124.2', 'list-vm-nodes'],
+    [pin, 'cnv-lab-c1'],
+  ]) {
+    const result = run(...args);
+    assert.equal(result.status, 1, args.join(' '));
+    assert.match(result.stderr, /expected phase1 c1/, args.join(' '));
+  }
+  // On Mac the Linux check fires for otherwise-valid args.
+  const linuxResult = run(pin, 'cnv-lab-c1', '198.18.124.1', 'list-vm-nodes');
+  assert.equal(linuxResult.status, 1);
+  assert.match(linuxResult.stderr, /Linux ARM64|expected phase1 c1/);
+  // Syntax check.
+  assert.equal(spawnSync('bash', ['-n', workloadGuestScript], { encoding: 'utf8' }).status, 0);
+});
+
+test('phase1 workload create rejects invalid args before connecting to c1', t => {
+  const { lab } = workloadFixture(t);
+  const pin = 'a'.repeat(64);
+  const vmId = '00000001-0000-0000-0000-000000000004';
+  const before = lab.calls().length;
+
+  const noPin = lab.runNode(workloadScript, []);
+  assert.equal(noPin.status, 1);
+  assert.match(noPin.stderr, /PIN must be a 64-character hex string/);
+
+  const badPin = lab.runNode(workloadScript, ['short', '/dev/null', '/dev/null', vmId]);
+  assert.equal(badPin.status, 1);
+  assert.match(badPin.stderr, /PIN must be a 64-character hex string/);
+
+  const badVm = lab.runNode(workloadScript, [pin, '/dev/null', '/dev/null', 'not-a-uuid']);
+  assert.equal(badVm.status, 1);
+  assert.match(badVm.stderr, /VM UUID is invalid/);
+
+  // Receipt PIN mismatch.
+  const { receiptPath, descriptorPath } = workloadFixture(t);
+  const pinMismatch = lab.runNode(workloadScript,
+    ['b'.repeat(64), receiptPath, descriptorPath, vmId]);
+  assert.equal(pinMismatch.status, 1);
+  assert.match(pinMismatch.stderr, /PIN does not match/);
+
+  // No Lima calls for all of the above.
+  assert.equal(lab.calls().length, before);
+});
+
+test('phase1 workload create creates org, project and VM and reports receipt', t => {
+  const { lab, pin, orgId, projectId, imageId, vmId, receiptPath, descriptorPath } =
+    workloadFixture(t);
+  const result = lab.runNode(workloadScript, [pin, receiptPath, descriptorPath, vmId]);
+  assert.equal(result.status, 0, result.stderr);
+  const out = JSON.parse(result.stdout);
+  assert.equal(out.status, 'workload_ready');
+  assert.equal(out.build_sha256, pin);
+  assert.equal(out.organisationId, orgId);
+  assert.equal(out.projectId, projectId);
+  assert.equal(out.imageId, imageId);
+  assert.equal(out.vmId, vmId);
+  assert.equal(out.org.status, 'created');
+  assert.equal(out.org.organisationId, orgId);
+  assert.equal(out.project.status, 'created');
+  assert.equal(out.project.projectId, projectId);
+  assert.equal(out.vm.status, 'created');
+  assert.equal(out.vm.vmId, vmId);
+  assert.equal(out.vmNodes.length, 2);
+  const calls = lab.calls();
+  for (const op of ['list-vm-nodes', 'create-org', 'create-project', 'create-vm']) {
+    assert.ok(calls.includes(op), `expected ${op} in calls`);
+  }
+  assert.ok(calls.includes(orgId));
+  assert.ok(calls.includes(vmId));
+});
+
+test('phase1 workload create fails when no VM host nodes are available', t => {
+  const { lab, pin, vmId, receiptPath, descriptorPath } = workloadFixture(t);
+  const result = lab.runNode(workloadScript, [pin, receiptPath, descriptorPath, vmId],
+    { LAB_TEST_VM_NODES: '{"nodes":[]}' });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /No VM host nodes are available/);
+  assert.ok(!lab.calls().includes('create-org'));
+});
+
+test('phase1 workload status shows all resources and node usage', t => {
+  const { lab, pin, vmId, receiptPath, descriptorPath } = workloadFixture(t);
+  const result = lab.runNode(workloadStatusScript, [pin, receiptPath, descriptorPath, vmId]);
+  assert.equal(result.status, 0, result.stderr);
+  const out = JSON.parse(result.stdout);
+  assert.equal(out.status, 'workload_status');
+  assert.equal(out.build_sha256, pin);
+  assert.equal(out.org.name, 'Phase 1 Lab');
+  assert.equal(out.project.name, 'Phase 1 Lab');
+  assert.equal(out.vm.name, 'phase1-lab-vm');
+  assert.equal(out.vmNodes.length, 2);
+  assert.equal(out.nodeUsage.length, 2);
+  const calls = lab.calls();
+  for (const op of ['show-org', 'show-project', 'show-vm', 'list-vm-nodes', 'node-usage']) {
+    assert.ok(calls.includes(op), `expected ${op} in calls`);
+  }
+  for (const op of ['create-org', 'create-project', 'create-vm']) {
+    assert.ok(!calls.includes(op), `unexpected ${op} in status calls`);
+  }
+});
 
 // Invariant IV for the Apple examples: the ref is checked before any build.
 test('Apple rehearsal refuses a ref without the VM driver types before building', t => {

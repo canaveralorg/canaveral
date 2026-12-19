@@ -200,6 +200,43 @@ case $verb in
             qemu_package:"1:8.2.2+ds", result:"real_qemu_kvm_boot passed"} + $extra + $patch'
         exit
       fi
+      if [[ $9 == phase1-workload-guest ]]; then
+        [[ $# -ge 13 && $# -le 17 && $5 == cnv-lab-c1 && $6 == /bin/bash && $7 == -c ]] || exit 2
+        hang workload
+        fail "workload-${13}"
+        case "${13}" in
+          create-org)
+            if [[ ${LAB_TEST_WORKLOAD_EXISTS:-} == org ]]; then
+              jq -cn --arg id "${14}" '{status:"exists",organisationId:$id}'
+            else
+              jq -cn --arg id "${14}" '{status:"created",organisationId:$id}'
+            fi ;;
+          create-project)
+            if [[ ${LAB_TEST_WORKLOAD_EXISTS:-} == project ]]; then
+              jq -cn --arg id "${15}" '{status:"exists",projectId:$id}'
+            else
+              jq -cn --arg id "${15}" '{status:"created",projectId:$id}'
+            fi ;;
+          create-vm)
+            if [[ ${LAB_TEST_WORKLOAD_EXISTS:-} == vm ]]; then
+              jq -cn --arg id "${17}" '{status:"exists",vmId:$id}'
+            else
+              jq -cn --arg id "${17}" '{status:"created",vmId:$id}'
+            fi ;;
+          show-org)     jq -cn --arg id "${14}" '{id:$id,name:"Phase 1 Lab"}' ;;
+          show-project) jq -cn --arg id "${15}" '{id:$id,name:"Phase 1 Lab"}' ;;
+          show-vm)      jq -cn --arg id "${16}" '{id:$id,name:"phase1-lab-vm",workloadState:"placed"}' ;;
+          list-vm-nodes)
+            if [[ -n ${LAB_TEST_VM_NODES:-} ]]; then
+              printf '%s\n' "$LAB_TEST_VM_NODES"
+            else
+              printf '%s\n' '{"nodes":[{"id":"10000000-0000-0000-0000-000000000005","state":"active","roles":{"host":["vm"]}},{"id":"10000000-0000-0000-0000-000000000006","state":"active","roles":{"host":["vm"]}}]}'
+            fi ;;
+          node-usage)   jq -cn --arg id "${14}" '{nodeId:$id,used:{cpuMillicores:100,memoryBytes:134217728}}' ;;
+          *) exit 2 ;;
+        esac
+        exit
+      fi
       [[ $6 == /bin/bash && $7 == -c && $9 == stage-guest && ( $# == 16 || $# == 17 ) ]] || exit 2
       cat > "$LAB_TEST_ARCHIVE"
       hang stage

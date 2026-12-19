@@ -520,6 +520,88 @@ directory for the next run. This rehearsal relies on a cooperative
 source, has no workload network or persistent disk, and leaves host loss,
 independent voter machines and production dispatch unverified.
 
+## Phase 1 workload helper
+
+Create the organisation, project and protected Linux VM needed to run the
+proofs against a deployed phase 1 cluster. The helper uses the pinned deployed
+VM media identity (`{project:{organisationId,projectId},image}`) from the
+deploy descriptor and an explicit VM UUID to provision resources through the
+operator session on c1. All credentials remain inside their established
+boundaries: the operator session stays on c1, passwords are managed by the
+daemon and recovery keys remain on the Mac.
+
+### Create the workload
+
+Requires a running six-guest cluster with the `--protected-host-failover` flag
+applied and VM media provisioned on both hosts. Run from the Mac in the worktree
+root; `PIN`, `DEPLOY_RECEIPT`, `DESCRIPTOR` and `VM_UUID` are the same as for
+the proof 4 and move-probe commands.
+
+```bash
+node tools/lab/phase1-workload.mjs \
+  "$PIN" "$DEPLOY_RECEIPT" "$DESCRIPTOR" "$VM_UUID"
+```
+
+The command creates the organisation and project idempotently (safe to re-run),
+then creates the protected VM workload resource. It verifies that at least one
+VM host node is active before attempting any creates. On success it writes a
+JSON receipt to stdout:
+
+```json
+{
+  "status": "workload_ready",
+  "build_sha256": "...",
+  "organisationId": "...", "projectId": "...", "imageId": "...", "vmId": "...",
+  "org": {"status": "created"},
+  "project": {"status": "created"},
+  "vm": {"status": "created"},
+  "vmNodes": [...]
+}
+```
+
+Each `status` field is `"created"` on the first run and `"exists"` on
+subsequent runs. The VM UUID passed here is the resource used in
+`lab proof4` and `lab move-probe`.
+
+### Check workload state
+
+Read the current state of all three resources plus host node budgets without
+modifying anything. Use this to confirm the workload is placed before running
+proofs.
+
+```bash
+node tools/lab/phase1-workload-status.mjs \
+  "$PIN" "$DEPLOY_RECEIPT" "$DESCRIPTOR" "$VM_UUID"
+```
+
+### Safe lab setup
+
+1. Deploy the phase 1 cluster with both `--protected-host-failover` and
+   `--vm-media=DESCRIPTOR`:
+   ```bash
+   "$lab" deploy "$PIN" "$MANIFEST" --protected-host-failover --vm-media="$DESCRIPTOR"
+   ```
+2. Run the boot probe on both hosts to confirm the VM boots:
+   ```bash
+   "$lab" boot-probe cnv-lab-h1 "$PIN" "$IMAGE" "$IMAGE_SHA256" \
+     "$BUSYBOX" "$BUSYBOX_SHA256" "$MANIFEST" "$BOOT_EVIDENCE/h1"
+   "$lab" boot-probe cnv-lab-h2 "$PIN" "$IMAGE" "$IMAGE_SHA256" \
+     "$BUSYBOX" "$BUSYBOX_SHA256" "$MANIFEST" "$BOOT_EVIDENCE/h2"
+   ```
+3. Create the workload resource:
+   ```bash
+   node tools/lab/phase1-workload.mjs "$PIN" "$DEPLOY_RECEIPT" "$DESCRIPTOR" "$VM_UUID"
+   ```
+4. Verify placement:
+   ```bash
+   node tools/lab/phase1-workload-status.mjs "$PIN" "$DEPLOY_RECEIPT" "$DESCRIPTOR" "$VM_UUID"
+   ```
+5. Proceed to `lab proof4` or `lab renewal-probe` using the same `$VM_UUID`.
+
+The VM spec is 500 milliCPU, 256 MiB RAM and 256 MiB disk — within the h1 and
+h2 budget of 2 vCPU and 4 GiB each. No secrets or persistent volumes are
+attached. The organisation and project names are fixed as "Phase 1 Lab".
+
 ## Phase 1 proof 9 ingress expiry and catch-up
 
 This live trial remains open. Use the existing single-voter ingress issuer,

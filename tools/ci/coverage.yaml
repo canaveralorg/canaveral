@@ -284,6 +284,7 @@ coverage:
       - feature:lab_executor_native_stubbed_dispatch
       - feature:lab_project_probe_stubbed_dispatch
       - feature:lab_http_capture_stubbed_evidence
+      - feature:lab-phase1-workload-helper
     checks:
       - job: core/lab-linux
         tests:
@@ -395,6 +396,11 @@ coverage:
           - "lab::executor-native dispatches the enrolled host fixture command with guest scratch space"
           - "lab::project probe validates arguments before Lima and runs only in an owned guest"
           - "lab::HTTP capture requires DNS, GET and 200 and never overwrites evidence"
+          - "lab::phase1 workload guest script validates slot, pin format and OS requirements"
+          - "lab::phase1 workload create rejects invalid args before connecting to c1"
+          - "lab::phase1 workload create creates org, project and VM and reports receipt"
+          - "lab::phase1 workload create fails when no VM host nodes are available"
+          - "lab::phase1 workload status shows all resources and node usage"
       - job: core/lab-macos
         tests:
           - "lab::help and invalid arguments never invoke Lima"
@@ -503,6 +509,11 @@ coverage:
           - "lab::executor-native dispatches the enrolled host fixture command with guest scratch space"
           - "lab::project probe validates arguments before Lima and runs only in an owned guest"
           - "lab::HTTP capture requires DNS, GET and 200 and never overwrites evidence"
+          - "lab::phase1 workload guest script validates slot, pin format and OS requirements"
+          - "lab::phase1 workload create rejects invalid args before connecting to c1"
+          - "lab::phase1 workload create creates org, project and VM and reports receipt"
+          - "lab::phase1 workload create fails when no VM host nodes are available"
+          - "lab::phase1 workload status shows all resources and node usage"
   - capabilities:
       - feature:lab_fault_stubbed_dispatch_and_evidence
       - feature:lab_fault_guest_partition_scope_and_expiry
