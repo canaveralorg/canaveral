@@ -342,7 +342,12 @@ node tools/ci/check-coverage.mjs
 | --- | --- |
 | `LeaseUnchanged` through `NoCrashBeforeCommit` | A leader appends an offer without a quorum, then stops. Its successor retains the same ordinary grants and cut-off, and the original leader truncates the offer when it rejoins. |
 | `LeaseUnchanged` before `NoCrashBeforeAck` | A committed offer for two hosts survives restart and snapshot installation with the same ordinary grants. A supervisor persists and replays its preparation while the ordinary watchdog still stops the VM at its original bound. The model witness includes one acknowledgement delivered to control, which needs the authenticated transport. |
-| `SafePlannedShutdown` | The model covers missing and expired installation confirmations. Runtime evidence requires the shutdown gate and fresh confirmation from every named host. |
+| `ExactInstallation` | The [supervisor tests](../src/core/compute/supervisor/tests/supervision/maintenance.rs) apply an activation to a running fixture. A missing or insufficient clock bound, a replaced offer, a different challenge list or a changed execution cannot extend the arm. A successful retry returns a fresh sample of the same installed deadline. |
+| `SafePlannedShutdown` | The model covers missing and expired installation confirmations. The supervisor fixture confirms one execution after it reads back the armed deadline. A shutdown still requires fresh confirmations from every named host and a gate that checks them together. |
+
+These fixtures supply a synthetic bound for time lost during maintenance.
+No deployed clock profile qualifies an extended interval. The tests do
+not authorise a planned shutdown.
 
 ## Time, seeds and flakes
 

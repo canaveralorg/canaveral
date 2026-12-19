@@ -796,13 +796,22 @@ The supervisor journal stages an original request for one execution on the
 supervisor clock. Preparing a verified offer checks that exact request and
 the current execution, then persists its prospective deadline separately
 from ordinary authority. In the same live execution and clock origin, a
-retry can return the same preparation and beginning a new request is refused
-once preparation exists. A successor offer can prepare the same request at
+retry can return the same preparation. A new request must wait while a
+preparation can still extend the live deadline. A successor offer can prepare the same request at
 its own Raft position and supersedes preparation evidence for the old offer.
 A restarted supervisor needs a new request. The bounded `.maintenance`
 sidecar follows the authority record's retention so same-origin reopen can
 recover its preparation. An expired execution or a different clock origin
 cannot use the retained preparation.
+
+The supervisor can install an authenticated activation for the exact prepared
+offer, execution and challenge list. It requires a lost-time bound qualified
+for the offered interval. It persists the deadline and activation together
+before arming, then confirms only after reading back the installed arm.
+The [supervisor fixtures](../../../compute/supervisor/tests/supervision/maintenance.rs)
+exercise this boundary with a synthetic clock bound. A production profile
+still needs a qualified bound for the full interval.
+
 The host daemon still needs to collect preparation evidence across its
 protected executions and send a host acknowledgement for the exact offer.
 
