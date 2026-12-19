@@ -1,7 +1,7 @@
 use super::{
     renewal_tests::{
-        admit_heartbeat, enrol_renewal_hosts, heartbeat_for, place_host_vm, serve_renewal_listener,
-        verified_grant,
+        admit_heartbeat, enrol_renewal_hosts, enrol_vm_hosts, heartbeat_for, place_host_vm,
+        serve_renewal_listener, verified_grant,
     },
     *,
 };
@@ -790,6 +790,49 @@ async fn joined_learner_starts_renewal_without_a_roster_pin() {
 }
 
 #[tokio::test]
+async fn joining_control_keeps_its_ca_until_fresh_trust_drops_it() {
+    let seed = TestVoter::new(78, tempfile::tempdir().unwrap()).await;
+    let learner = TestVoter::new(79, tempfile::tempdir().unwrap()).await;
+    let network = MemoryNetwork::new(SEED, Arc::new(TokioClock));
+    let store = SqliteStore::create_replicated_learner(
+        learner.path(),
+        StoreMarker {
+            installation_id: learner.subject.installation_id,
+            node_id: learner.subject.node_id,
+            epoch: 1,
+        },
+        learner
+            .options(&network, &seed, OrdinaryRenewal::LeaseAware)
+            .await,
+    )
+    .await
+    .unwrap();
+    // The learner has applied nothing that names it, so neither its applied
+    // trust nor a fresh read confirms that it is a control.
+    assert!(!store
+        .applied_trust()
+        .borrow()
+        .issuers
+        .contains_key(&learner.subject.node_id));
+    let directory = learner.directory.path();
+    let ca_file = directory.join(CA_FILE);
+    assert!(ca_file.is_file());
+    tokio::time::timeout(
+        DEADLINE,
+        retire_untrusted_authority(&store, directory, true, TrustBasis::Applied),
+    )
+    .await
+    .unwrap();
+    assert!(
+        ca_file.is_file(),
+        "applied trust alone destroyed the CA of a joining control"
+    );
+    retire_untrusted_authority(&store, directory, true, TrustBasis::Fresh).await;
+    assert!(!ca_file.exists());
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn joined_voter_restart_preserves_its_applied_renewal_roster_pin() {
     let _cluster = CLUSTER.lock().await;
     let (voters, mut stores, network, checkpoint, _) = fixed_voters_with_clock(
@@ -1116,6 +1159,108 @@ async fn follower_and_deposed_leader_refuse_and_successor_keeps_send_stamp() {
         stop.send(()).unwrap();
         server.await.unwrap();
     }
+    for store in stores {
+        Arc::try_unwrap(store)
+            .ok()
+            .unwrap()
+            .shutdown()
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn deposed_four_voter_leader_admits_mtls_after_quorum_loss() {
+    let _cluster = CLUSTER.lock().await;
+    let (mut voters, stores, network, operator) = four_vm_voters().await;
+    let old = elected(&voters, &stores, None).await;
+    let store = &stores[old];
+    let checkpoint = control_proof::current(store).await.unwrap();
+    let authority = store.leader_command_authority().await.unwrap();
+    assert!(store.promise_roster().await.unwrap().is_none());
+    let (key, issued) = enrol_vm_hosts(
+        store,
+        operator,
+        &voters[0].ca,
+        voters[old].directory.path(),
+        1,
+    )
+    .await
+    .pop()
+    .unwrap();
+    let heartbeat = heartbeat_for(issued.subject, &checkpoint);
+
+    let lane = Arc::new(renewal::Lane::for_fixed_roster(store).await.unwrap());
+    let socket = voters[old].listener.take().unwrap();
+    let endpoint = socket.local_addr().unwrap();
+    let (refresh_tx, mut refreshes) = tokio::sync::watch::channel(0);
+    let listener = Listener {
+        socket: Some(socket),
+        replicated: true,
+        renewal: OrdinaryRenewal::FixedEpoch,
+        test_renewal_lane: Some(lane.clone()),
+        test_refreshes: Some(refresh_tx),
+        ..Listener::new(None)
+    };
+    let (stop, receiver) = tokio::sync::watch::channel(());
+    let directory = voters[old].directory.path().to_owned();
+    let replica = store.clone();
+    let server = tokio::spawn(async move {
+        listen(listener, replica, &directory, true, 600, None, receiver).await;
+    });
+    let ca = &voters[old].ca.certificate;
+    drop(connect_heartbeat(endpoint, ca, (&key, &issued)).await);
+
+    let old_id = voters[old].subject.node_id;
+    for (index, voter) in voters.iter().enumerate() {
+        if index != old {
+            network.cut(old_id, voter.subject.node_id, true);
+            network.cut(voter.subject.node_id, old_id, true);
+        }
+    }
+    let successor = elected(&voters, &stores, Some(old)).await;
+    assert!(
+        stores[successor]
+            .leader_command_authority()
+            .await
+            .unwrap()
+            .term
+            > authority.term
+    );
+    assert!(store.read_control_snapshot().await.is_err());
+    // The first completion can be from a refresh already in flight.
+    // The second must have started after the failed fresh read.
+    let target = *refreshes.borrow_and_update() + 2;
+    tokio::time::timeout(2 * DEADLINE, refreshes.wait_for(|count| *count >= target))
+        .await
+        .expect("deposed listener did not refresh after losing quorum")
+        .unwrap();
+
+    let mut stream = tokio::time::timeout(
+        DEADLINE,
+        connect(&[endpoint], std::slice::from_ref(ca), Some((&key, &issued))),
+    )
+    .await
+    .expect("new mTLS handshake timed out after the listener refreshed")
+    .expect("new mTLS handshake failed after the listener refreshed");
+    send_heartbeat(&mut stream, heartbeat, None).await;
+    let reply = tokio::time::timeout(DEADLINE, read_frame::<Reply>(&mut stream, REPLY_LIMIT))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        reply,
+        Reply::RenewalRefused {
+            reason: renewal::Refused::Unavailable,
+            ..
+        }
+    ));
+    let receipt = lane.last_heartbeat_receipt.lock().unwrap().clone().unwrap();
+    assert_eq!(receipt["outcome"], "refused");
+    assert_eq!(receipt["cause"], "trust_unavailable");
+
+    stop.send(()).unwrap();
+    server.await.unwrap();
     for store in stores {
         Arc::try_unwrap(store)
             .ok()
