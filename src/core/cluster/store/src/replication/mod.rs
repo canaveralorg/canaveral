@@ -67,7 +67,11 @@ pub(crate) mod maintenance;
 pub use loss_detector::ProtectedHostObservation;
 pub(crate) use loss_inventory::clock_rates;
 pub use loss_inventory::LossTiming;
-pub use maintenance::{CommittedMaintenanceOffer, MaintenanceHostRequests, MaintenanceProposal};
+pub use maintenance::{
+    AuthenticatedMaintenanceAcknowledgement, CommittedMaintenanceActivation,
+    CommittedMaintenanceOffer, MaintenanceAcknowledgement, MaintenanceAcknowledgementError,
+    MaintenanceAcknowledgements, MaintenanceHostRequests, MaintenanceProposal,
+};
 pub(crate) mod loss_retention;
 pub(crate) use leader_command::{
     confirmed, pending, pending_survives, rejected as rejected_leader_command, save_pending, stage,

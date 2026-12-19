@@ -1264,6 +1264,20 @@ impl RaftStateMachine<Types> for Backend {
                                 *request,
                             )?)
                         }
+                        Payload::Normal(Prepared::MaintenanceActivation(request)) => {
+                            let unresolved_loss = crate::replication::maintenance::unresolved_loss(
+                                pending.as_ref(),
+                                database.gate().map(|(_, gate)| gate.as_ref()),
+                            );
+                            Some(crate::replication::maintenance::activate(
+                                &tx,
+                                Rows::new(&tx, #[cfg(test)] handle.fault.as_ref()),
+                                marker,
+                                entry.log_id,
+                                *request,
+                                unresolved_loss,
+                            )?)
+                        }
                         Payload::Normal(Prepared::MembershipAbort {
                             operation_id,
                             intent_position,
@@ -1463,6 +1477,7 @@ pub(crate) enum Prepared {
     ReleaseLossRetention(Box<crate::replication::loss_retention::Release>),
     MeshFence(Box<crate::replication::mesh_fencing::MeshFenceCommand>),
     MaintenanceOffer(Box<crate::replication::maintenance::OfferRequest>),
+    MaintenanceActivation(Box<crate::replication::maintenance::ActivationRequest>),
     VmDispatchSupport(Box<crate::replication::vm_dispatch::Certification>),
     MembershipAbort {
         operation_id: Uuid,
@@ -1509,6 +1524,9 @@ enum EncodedCommand {
     MaintenanceOffer {
         maintenance_offer: Box<crate::replication::maintenance::OfferRequest>,
     },
+    MaintenanceActivation {
+        maintenance_activation: Box<crate::replication::maintenance::ActivationRequest>,
+    },
     VmDispatchSupport {
         vm_dispatch_support: Box<crate::replication::vm_dispatch::Certification>,
     },
@@ -1543,6 +1561,9 @@ impl From<EncodedCommand> for Prepared {
             EncodedCommand::MaintenanceOffer { maintenance_offer } => {
                 Self::MaintenanceOffer(maintenance_offer)
             }
+            EncodedCommand::MaintenanceActivation {
+                maintenance_activation,
+            } => Self::MaintenanceActivation(maintenance_activation),
             EncodedCommand::VmDispatchSupport {
                 vm_dispatch_support,
             } => Self::VmDispatchSupport(vm_dispatch_support),
@@ -1584,6 +1605,11 @@ impl From<Prepared> for EncodedCommand {
             Prepared::MeshFence(mesh_fence) => Self::MeshFence { mesh_fence },
             Prepared::MaintenanceOffer(maintenance_offer) => {
                 Self::MaintenanceOffer { maintenance_offer }
+            }
+            Prepared::MaintenanceActivation(maintenance_activation) => {
+                Self::MaintenanceActivation {
+                    maintenance_activation,
+                }
             }
             Prepared::VmDispatchSupport(vm_dispatch_support) => Self::VmDispatchSupport {
                 vm_dispatch_support,

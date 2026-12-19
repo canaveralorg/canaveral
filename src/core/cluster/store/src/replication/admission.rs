@@ -46,6 +46,7 @@ pub(super) fn append_relay(payload: &Payload) -> AppendRelay {
             | Prepared::LeaderConfirmation { .. }
             | Prepared::MeshFence(_)
             | Prepared::MaintenanceOffer(_)
+            | Prepared::MaintenanceActivation(_)
             | Prepared::ReleaseLossRetention(_)
             | Prepared::VmDispatchSupport(_),
         )

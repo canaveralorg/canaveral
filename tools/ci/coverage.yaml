@@ -4194,6 +4194,16 @@ coverage:
           - canaveral_store::replication::tests::maintenance::uncommitted_offer_disappears_on_leader_stop_without_changing_grants
           - canaveral_store::replication::tests::maintenance::committed_offer_survives_restart_and_snapshot_without_changing_grants
   - capabilities:
+      - feature:lease-maintenance-replicated-activation
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::replication::tests::maintenance::activation_counts_only_exact_authenticated_acknowledgements
+          - canaveral_store::replication::tests::maintenance::activation_apply_rejects_stale_authority_offer_hosts_and_unresolved_loss
+          - canaveral_store::replication::tests::maintenance::staged_loss_intent_blocks_activation
+          - canaveral_store::replication::tests::maintenance::uncommitted_activation_disappears_and_a_new_leader_retries_it
+          - canaveral_store::replication::tests::maintenance::activation_survives_replacement_restart_and_snapshot
+  - capabilities:
       - feature:lease-maintenance-supervisor-preparation
     checks:
       - job: core/host-supervisor
@@ -13823,7 +13833,7 @@ uncovered:
   - capability: feature:lease-promises
     reason: Fixed two-voter mixed safety at fixed rate extremes and probe/retry progress from stabilization pass in the models. The authenticated follower-solicited proof, durable retry interface and three-voter and joint composition still need actual transport integration.
   - capability: feature:lease-maintenance-authority
-    reason: D118 requires every named host to prepare and acknowledge before activation. Fixed-roster models cover mixed authority and inherited activation. The store commits inert offers and the supervisor persists prospective deadlines. Host acknowledgement transport, repeated activation across actual Raft terms, the shutdown gate and native installation still need integration.
+    reason: D118 requires every named host to prepare and acknowledge before activation. Fixed-roster models cover mixed authority and inherited activation. The store commits inert offers and, from a complete authenticated acknowledgement set, a replicated activation, and the supervisor persists prospective deadlines. Host acknowledgement transport, the loss gate's maintenance hold, supervisor installation, the shutdown gate and native installation still need integration.
   - capability: feature:lease-control-membership
     reason: JointLease and in-memory Raft tests cover joint renewal and loss, seal resumption, and a recreated voter list. Native enforcement through the isolated VM service and the phase 1 stateless VM trial remain open.
   - capability: feature:lease-failover-execution

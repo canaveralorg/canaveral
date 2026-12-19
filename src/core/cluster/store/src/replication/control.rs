@@ -365,9 +365,42 @@ pub(crate) struct ControlState {
     // recovery's holds and prune offers once their hosts can no longer use them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) prior_maintenance_offers: Vec<super::CommittedMaintenanceOffer>,
+    /// Every committed activation in log order. A successor offer leaves
+    /// them in place, so their conservative holds survive replacement.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) maintenance_activations: Vec<super::CommittedMaintenanceActivation>,
 }
 
 impl ControlState {
+    /// Each activation names a retained offer that was current when it
+    /// applied, with that offer's exact acknowledgement set, at most once.
+    fn maintenance_activations_valid(&self, identity: StoreMarker, applied: LogPosition) -> bool {
+        let offers: Vec<_> = self
+            .prior_maintenance_offers
+            .iter()
+            .chain(&self.maintenance_offer)
+            .collect();
+        (self.maintenance_activations.is_empty() || self.vm_dispatch.is_some())
+            && offers
+                .windows(2)
+                .all(|pair| pair[0].position.index < pair[1].position.index)
+            && self
+                .maintenance_activations
+                .windows(2)
+                .all(|pair| pair[0].offer.index < pair[1].offer.index)
+            && self.maintenance_activations.iter().all(|activation| {
+                offers
+                    .iter()
+                    .position(|offer| offer.position == activation.offer)
+                    .is_some_and(|at| {
+                        activation.valid_snapshot(identity, applied, offers[at])
+                            && offers.get(at + 1).is_none_or(|successor| {
+                                activation.position.index < successor.position.index
+                            })
+                    })
+            })
+    }
+
     pub(crate) fn valid_snapshot(
         &self,
         identity: StoreMarker,
@@ -390,6 +423,7 @@ impl ControlState {
                 self.vm_dispatch.is_none()
                     || !offer.valid_snapshot(identity, LogPosition::from_log_id(&applied))
             })
+            || !self.maintenance_activations_valid(identity, LogPosition::from_log_id(&applied))
         {
             return false;
         }

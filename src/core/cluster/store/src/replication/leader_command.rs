@@ -66,6 +66,11 @@ pub(crate) struct PendingLeaderCommand {
 }
 
 impl PendingLeaderCommand {
+    /// The staged command that still waits for its confirmation entry.
+    pub(crate) fn command(&self) -> &Command {
+        &self.request.command
+    }
+
     pub(crate) fn valid(
         &self,
         marker: crate::StoreMarker,

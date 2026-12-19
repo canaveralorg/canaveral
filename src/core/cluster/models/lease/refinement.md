@@ -789,6 +789,27 @@ Raft position. A later offer for the same hosts has its own position.
 Offer submission requires committed protected VM support for the voters.
 The same capability blocks sending offer entries and their snapshots
 over connections negotiated with 0.10.0-rc.1 peers.
+
+The store also implements replicated activation. The leader collects
+acknowledgements in memory for the applied offer. The caller must
+authenticate each sender as the exact host incarnation the
+acknowledgement names. Each acknowledgement binds that incarnation, the
+offer's full Raft position and the host's exact challenge set. Each host
+counts once. An acknowledgement for a replaced offer, for another index
+or term, from another sender or incarnation, or with a partial or extra
+challenge set does not count. With a missing host the store appends
+nothing. Apply commits an activation only for the current offer, once,
+under the current leadership and the offer's voter roster. Every named
+host must still be the active host incarnation, and no loss intent may
+be staged unresolved at that prefix. An incoming leader can activate an
+inherited offer with the same exact set. Activations stay in the
+replicated control state after a successor offer, restart and snapshot
+install. Snapshot validation ties each activation to its retained offer
+before any successor. Activation changes no ordinary grant or cut-off,
+and recovery still treats every retained offer as a hold. The log entry
+uses the same capability gate as offers and needs no format increment.
+The loss gate does not yet retain the activated hold. No supervisor
+installs an activation yet.
 See the [runtime evidence map](../../../../../docs/testing.md#maintenance-lease-evidence)
 for the covered crash windows and the remaining installation steps.
 

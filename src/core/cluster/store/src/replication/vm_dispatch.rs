@@ -73,7 +73,7 @@ pub(super) fn dispatch_command(prepared: &Prepared) -> bool {
     match prepared {
         // The same protected-VM voter certification gates offer submission and
         // prevents legacy connections from receiving these log entries or snapshots.
-        Prepared::MaintenanceOffer(_) => true,
+        Prepared::MaintenanceOffer(_) | Prepared::MaintenanceActivation(_) => true,
         Prepared::Command { command, .. } => new_command(command),
         Prepared::LeaderIntent(request) | Prepared::LeaderConfirmation { request, .. } => {
             new_command(request.command())
