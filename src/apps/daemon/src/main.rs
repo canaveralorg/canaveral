@@ -88,7 +88,7 @@ async fn run_supervisor(command: &str) -> ExitCode {
     }
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(unix, test)))]
 fn supervisor_logger<W>(writer: W) -> impl tracing::Subscriber
 where
     W: for<'a> tracing_subscriber::fmt::MakeWriter<'a> + Send + Sync + 'static,
