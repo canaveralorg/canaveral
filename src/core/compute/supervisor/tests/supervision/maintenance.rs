@@ -619,6 +619,12 @@ fn maintenance_installation_keeps_ordinary_renewal_open() {
         renew(&mut supervisor, 2),
         Some(Outcome::Replay(prepared.deadline))
     );
+    // Neither the durable grant nor the arm is weakened.
+    assert_eq!(
+        FileStore::new(path.clone()).load().unwrap().deadline,
+        Some(prepared.deadline)
+    );
+    assert_eq!(supervisor.report().armed(), Some(prepared.deadline));
     assert_eq!(
         supervisor
             .install_maintenance(activate(offer), Some(BOUND))
@@ -638,4 +644,388 @@ fn maintenance_installation_keeps_ordinary_renewal_open() {
     );
     assert_eq!(supervisor.report().authority, Some(later));
     assert_eq!(FileStore::new(path).load().unwrap().deadline, Some(later));
+}
+
+/// A wait clock that runs a scripted action once the next driver arm has
+/// returned and before the binding sees its reply.
+type ArmAction = (usize, Box<dyn FnOnce() + Send>);
+
+struct ArmCut {
+    inner: ManualWait,
+    log: DispatchLog,
+    action: std::sync::Mutex<Option<ArmAction>>,
+}
+
+impl ArmCut {
+    fn new(vm: &TestVm) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            inner: ManualWait::default(),
+            log: std::sync::Arc::clone(&vm.durable_at_dispatch),
+            action: std::sync::Mutex::new(None),
+        })
+    }
+
+    fn arms(&self) -> usize {
+        let log = self.log.lock().unwrap();
+        log.iter().filter(|(call, _)| *call == "arm").count()
+    }
+
+    fn at_next_arm(&self, action: impl FnOnce() + Send + 'static) {
+        *self.action.lock().unwrap() = Some((self.arms(), Box::new(action)));
+    }
+}
+
+impl DriverWaitClock for ArmCut {
+    fn wait(&self, completed: &std::sync::mpsc::Receiver<()>, budget: std::time::Duration) -> bool {
+        let done = self.inner.wait(completed, budget);
+        let due = {
+            let mut action = self.action.lock().unwrap();
+            if action.as_ref().is_some_and(|(seen, _)| self.arms() > *seen) {
+                action.take()
+            } else {
+                None
+            }
+        };
+        if let Some((_, action)) = due {
+            action();
+        }
+        done
+    }
+
+    fn wait_for_save(
+        &self,
+        completed: &std::sync::mpsc::Receiver<()>,
+        budget: std::time::Duration,
+    ) -> bool {
+        self.inner.wait_for_save(completed, budget)
+    }
+}
+
+fn running_with<'a>(
+    vm: &TestVm,
+    store: &'a mut FileStore,
+    clock: std::sync::Arc<dyn DriverWaitClock>,
+) -> DriverBinding<'a, TestVm, FileStore> {
+    let mut supervisor = DriverBinding::recover_with_wait_clock(
+        std::sync::Arc::new(vm.clone()),
+        store,
+        vm.handle.clone(),
+        Config {
+            target: Target {
+                workload: vm.handle.id,
+                ..TARGET
+            },
+            boot: origin(8, 0).boot,
+            timing: Timing::new(limits()).unwrap(),
+            protected: true,
+            has_other_node: true,
+        },
+        std::time::Duration::from_secs(2),
+        clock,
+    )
+    .unwrap();
+    launch(&mut supervisor, 5 * SECOND);
+    supervisor
+}
+
+fn inject_arm(vm: &TestVm, point: Injection) {
+    vm.memory.inject(
+        Operation::ArmDeadline,
+        point,
+        DriverError::OutcomeUnknown(ErrorCode::ScriptedFailure),
+    );
+}
+
+#[test]
+fn maintenance_crash_before_the_arm_is_confirmed_never_confirms_or_resurrects() {
+    // Cut power after the record carrying the maintenance deadline is
+    // durable: once before the driver arm takes effect and once after it
+    // took effect but before the supervisor saw the reply.
+    for (effect, restart) in [(false, false), (false, true), (true, false), (true, true)] {
+        let Host {
+            vm,
+            path,
+            mut store,
+            _directory,
+        } = host();
+        let clock = ArmCut::new(&vm);
+        let mut supervisor = running_with(&vm, &mut store, clock.clone());
+        let origin = supervisor.report().origin;
+        let ordinary = supervisor.report().authority.unwrap();
+        vm.advance(SECOND);
+        let (offer, prepared) = prepare(&path, origin, vm.now(), limits(), OFFER);
+        if !effect {
+            inject_arm(&vm, Injection::Before);
+        }
+        clock.at_next_arm(|| panic!("power cut at the driver arm"));
+        let crash = catch_unwind(AssertUnwindSafe(|| {
+            supervisor.install_maintenance(activate(offer), Some(BOUND))
+        }));
+        assert!(crash.is_err());
+        drop(supervisor);
+
+        // The record carries the maintenance deadline, but its saved report
+        // still shows the ordinary arm, so it never reads as installed.
+        let durable = FileStore::new(path.clone()).load().unwrap();
+        assert_eq!(durable.deadline, Some(prepared.deadline));
+        assert_eq!(
+            durable.last_report.as_ref().unwrap().armed(),
+            Some(ordinary)
+        );
+        // The host daemon cannot request, prepare or retry the stale offer
+        // against it while the supervisor is down.
+        let timing = Timing::new(limits()).unwrap();
+        let mut sidecar = FileStore::new(path.clone());
+        assert_eq!(sidecar.begin_maintenance(origin, vm.now()).unwrap(), None);
+        assert_eq!(
+            sidecar
+                .prepare_maintenance(offer, origin, vm.now(), timing, Some(BOUND))
+                .unwrap(),
+            None
+        );
+
+        if !restart {
+            // With no supervisor, the watchdog keeps the old bound unless the
+            // arm itself took effect, and never passes the acknowledged
+            // maintenance deadline.
+            vm.advance(ordinary.due.0 - 1 - vm.now().0);
+            assert_eq!(vm.physical().state, VmState::Running);
+            vm.advance(ordinary.complete_by.0 + PAD - vm.now().0);
+            if effect {
+                assert_eq!(vm.physical().state, VmState::Running);
+                vm.advance(prepared.deadline.complete_by.0 + PAD - vm.now().0);
+            }
+            assert_eq!(vm.physical().state, VmState::Stopped);
+            continue;
+        }
+
+        // A restarted supervisor has a new origin and no authority. It
+        // fences the journaled run and refuses the retried activation.
+        let mut reopened = FileStore::new(path.clone());
+        let mut restarted = open(
+            &vm,
+            &mut reopened,
+            origin.boot,
+            limits(),
+            true,
+            true,
+            std::time::Duration::from_secs(2),
+        );
+        let report = restarted.report();
+        let renewed = report.origin;
+        assert_ne!(renewed, origin);
+        assert_eq!(report.authority, None);
+        assert_eq!(report.armed(), None);
+        assert_eq!(vm.physical().state, VmState::Stopped);
+        assert_eq!(
+            restarted.install_maintenance(activate(offer), Some(BOUND)),
+            Err(MaintenanceRefusal::ExecutionNotLive)
+        );
+        assert_eq!(
+            restarted.dispatch(Event::Start).outcome,
+            Some(Outcome::StartRefused)
+        );
+        assert_eq!(vm.physical().state, VmState::Stopped);
+        let mut sidecar = FileStore::new(path.clone());
+        assert_eq!(sidecar.begin_maintenance(renewed, vm.now()).unwrap(), None);
+        assert_eq!(
+            sidecar
+                .prepare_maintenance(offer, renewed, vm.now(), timing, Some(BOUND))
+                .unwrap(),
+            None
+        );
+
+        // A fresh grant starts a new run. The stale installation and offer
+        // do not carry over to it.
+        launch(&mut restarted, 5 * SECOND);
+        let fresh = restarted.report().authority.unwrap();
+        assert!(fresh.due < prepared.deadline.due);
+        assert_eq!(
+            FileStore::new(path.clone()).load().unwrap().deadline,
+            Some(fresh)
+        );
+        assert_eq!(
+            restarted.install_maintenance(activate(offer), Some(BOUND)),
+            Err(MaintenanceRefusal::WrongExecution)
+        );
+        assert_eq!(
+            sidecar
+                .prepare_maintenance(offer, renewed, vm.now(), timing, Some(BOUND))
+                .unwrap(),
+            None
+        );
+        assert_eq!(restarted.report().authority, Some(fresh));
+
+        // Only a new request and offer for the new run can install.
+        let position = renewal::LogId { index: 20, ..OFFER };
+        let (successor, prepared) = prepare(&path, renewed, vm.now(), limits(), position);
+        let confirmation = restarted
+            .install_maintenance(
+                VerifiedMaintenanceActivation::from_verified(
+                    renewal::LogId { index: 22, ..OFFER },
+                    successor,
+                ),
+                Some(BOUND),
+            )
+            .unwrap();
+        assert_eq!(confirmation.origin, renewed);
+        assert_eq!(confirmation.installed.deadline, prepared.deadline);
+    }
+}
+
+#[test]
+fn maintenance_arm_failure_or_late_reply_fences_without_confirmation() {
+    #[derive(Clone, Copy, Debug)]
+    enum Cut {
+        ArmRefused,
+        ReplyLost,
+        ReplyAfterOrdinaryDeadline,
+    }
+    for cut in [
+        Cut::ArmRefused,
+        Cut::ReplyLost,
+        Cut::ReplyAfterOrdinaryDeadline,
+    ] {
+        let Host {
+            vm,
+            path,
+            mut store,
+            _directory,
+        } = host();
+        let clock = ArmCut::new(&vm);
+        let mut supervisor = running_with(&vm, &mut store, clock.clone());
+        let origin = supervisor.report().origin;
+        let ordinary = supervisor.report().authority.unwrap();
+        vm.advance(SECOND);
+        let (offer, prepared) = prepare(&path, origin, vm.now(), limits(), OFFER);
+        match cut {
+            Cut::ArmRefused => inject_arm(&vm, Injection::Before),
+            Cut::ReplyLost => inject_arm(&vm, Injection::After),
+            Cut::ReplyAfterOrdinaryDeadline => {
+                // The arm takes effect, but its reply arrives after the
+                // ordinary deadline and before the old watchdog fires.
+                let late = vm.clone();
+                clock.at_next_arm(move || late.advance(ordinary.due.0 - late.now().0 + L / 2));
+            }
+        }
+        assert_eq!(
+            supervisor.install_maintenance(activate(offer), Some(BOUND)),
+            Err(MaintenanceRefusal::NotConfirmed),
+            "{cut:?}"
+        );
+        // The supervisor fenced the run instead of trusting an unconfirmed
+        // or late arm.
+        assert_eq!(vm.physical().state, VmState::Stopped, "{cut:?}");
+        assert_eq!(supervisor.report().inventory.state(), VmState::Stopped);
+        assert_eq!(
+            supervisor.install_maintenance(activate(offer), Some(BOUND)),
+            Err(MaintenanceRefusal::ExecutionNotLive),
+            "{cut:?}"
+        );
+        assert_eq!(
+            supervisor.dispatch(Event::Start).outcome,
+            Some(Outcome::StartRefused)
+        );
+        if let Cut::ReplyAfterOrdinaryDeadline = cut {
+            // The expiry is reported against the ordinary arm in force.
+            let expiries = supervisor.expiry_evidence().unwrap();
+            assert_eq!(expiries.len(), 1);
+            assert_eq!(expiries[0].due, ordinary.due);
+        }
+        let mut sidecar = FileStore::new(path.clone());
+        assert_eq!(sidecar.begin_maintenance(origin, vm.now()).unwrap(), None);
+        drop(supervisor);
+        vm.advance(prepared.deadline.complete_by.0 + PAD - vm.now().0);
+        assert_eq!(vm.physical().state, VmState::Stopped);
+    }
+}
+
+#[test]
+fn installed_maintenance_survives_watermarks_and_fences_on_a_shorter_placement() {
+    let Host {
+        vm,
+        path,
+        mut store,
+        _directory,
+    } = host();
+    let mut supervisor = running(&vm, &mut store, limits());
+    let origin = supervisor.report().origin;
+    vm.advance(SECOND);
+    let (offer, prepared) = prepare(&path, origin, vm.now(), limits(), OFFER);
+    let installed = supervisor
+        .install_maintenance(activate(offer), Some(BOUND))
+        .unwrap()
+        .installed;
+
+    // An admission-only update advances watermarks and keeps the
+    // maintenance arm and its activation.
+    vm.advance(SECOND);
+    let applied = AppliedPlacement {
+        target: TARGET,
+        placement: PLACEMENT,
+    };
+    let admission = |revocation| Admission {
+        target: TARGET,
+        placement: PLACEMENT,
+        admitted: true,
+        required_revocation: revocation,
+        applied_revocation: revocation,
+    };
+    let update = PlacementAuthority::from_verified_watermarks(
+        Grant {
+            target: TARGET,
+            placement: PLACEMENT,
+            request: supervisor.record_placement_request().unwrap(),
+            duration_ns: 6 * SECOND,
+        },
+        applied,
+        admission(5),
+    );
+    assert_eq!(
+        supervisor.dispatch(Event::Authority(&update)).outcome,
+        Some(Outcome::Accepted(prepared.deadline))
+    );
+    assert_eq!(supervisor.report().armed(), Some(prepared.deadline));
+    let durable = FileStore::new(path.clone()).load().unwrap();
+    assert_eq!(durable.deadline, Some(prepared.deadline));
+    assert_eq!(durable.applied_revocation, 5);
+    assert_eq!(
+        supervisor
+            .install_maintenance(activate(offer), Some(BOUND))
+            .map(|confirmation| confirmation.installed),
+        Ok(installed)
+    );
+
+    // A placement grant that ends before the maintenance arm is a
+    // reduction: the supervisor records it and fences the run rather than
+    // keep a longer arm than the durable grant.
+    let shorter = PlacementAuthority::from_verified(
+        Grant {
+            target: TARGET,
+            placement: PLACEMENT,
+            request: supervisor.record_placement_request().unwrap(),
+            duration_ns: limits().max_duration_ns,
+        },
+        applied,
+        admission(6),
+    );
+    assert_eq!(
+        supervisor.dispatch(Event::Authority(&shorter)).outcome,
+        Some(Outcome::NonForwardDeadline)
+    );
+    assert_eq!(vm.physical().state, VmState::Stopped);
+    let durable = FileStore::new(path.clone())
+        .load()
+        .unwrap()
+        .deadline
+        .unwrap();
+    assert!(durable.due < prepared.deadline.due);
+    assert_eq!(
+        supervisor.install_maintenance(activate(offer), Some(BOUND)),
+        Err(MaintenanceRefusal::ExecutionNotLive)
+    );
+    assert_eq!(
+        supervisor.dispatch(Event::Start).outcome,
+        Some(Outcome::StartRefused)
+    );
 }

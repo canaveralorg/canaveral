@@ -4264,6 +4264,9 @@ coverage:
           - supervision::maintenance::maintenance_activation_refuses_another_host_incarnation_or_generation
           - supervision::maintenance::maintenance_activation_refuses_lost_continuity_and_expired_leases
           - supervision::maintenance::maintenance_installation_keeps_ordinary_renewal_open
+          - supervision::maintenance::maintenance_crash_before_the_arm_is_confirmed_never_confirms_or_resurrects
+          - supervision::maintenance::maintenance_arm_failure_or_late_reply_fences_without_confirmation
+          - supervision::maintenance::installed_maintenance_survives_watermarks_and_fences_on_a_shorter_placement
   - capabilities:
       - feature:lease-maintenance-qualified-clock-bound
     checks:
