@@ -355,6 +355,9 @@ local_status() {
 cli() {
   as_daemon "$base/canaveral" --output json --api "http://$api" --session-file "$operator/session.json" "$@"
 }
+root_cli() {
+  "$base/canaveral" --output json --api "http://$api" --session-file "$operator/session.json" "$@"
+}
 setup_account_id() {
   # Match the SDK's setup_account_id so we can record the login ID before
   # redemption consumes the credential, even if its response is lost.
@@ -409,9 +412,10 @@ operator_setup() (
     die 'could not sign in as the lab operator'
   operator_recovery_key "$mode"
 )
-# Confirms that the registered recovery key is the one in the managed file
-# and keeps that file root-owned. `adopt` registers one for an installation
-# set up before recovery keys; after this deployment's setup it is required.
+# Confirms that the registered recovery key is the one whose private key is
+# in the managed file, and keeps that file root-owned. `adopt` registers one
+# for an installation set up before recovery keys; after this deployment's
+# setup it is required.
 operator_recovery_key() {
   local registered
   if ! registered=$(cli recovery-key show | jq -er .fingerprint); then
@@ -424,10 +428,13 @@ operator_recovery_key() {
       die 'the installation recovery key is not registered; reset the deployment'
   fi
   [[ -f $recovery_key && ! -L $recovery_key ]] || die 'the lab recovery key file is missing'
-  { chown root:root "$recovery_key" && chmod 600 "$recovery_key"; } ||
-    die 'could not secure the lab recovery key file'
-  [[ $registered =~ ^sha256:[0-9a-f]{64}$ &&
-    $(grep -c -Fx -- "fingerprint: $registered" "$recovery_key") == 1 ]] ||
+  [[ $registered =~ ^sha256:[0-9a-f]{64}$ ]] || die 'unexpected registered recovery key fingerprint'
+  # As root, the CLI opens the file once without following a symlink, takes
+  # it over through that descriptor (root-owned, 0600) and recomputes the
+  # public key from the private key in it. The service account owns this
+  # directory, so nothing here acts on the path after that open.
+  root_cli recovery-key verify --key-file "$recovery_key" --fingerprint "$registered" \
+    --take-ownership >/dev/null ||
     die 'the lab recovery key file does not hold the registered key'
 }
 with_request() (

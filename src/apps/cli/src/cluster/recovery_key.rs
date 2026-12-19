@@ -40,6 +40,20 @@ pub(super) enum RecoveryKey {
     },
     /// Print the fingerprint of the registered recovery key.
     Show,
+    /// Check that a key file holds the registered recovery key, recomputing
+    /// the public key from the private key in it.
+    Verify {
+        /// The private key file. A symlink is never followed.
+        #[arg(long)]
+        key_file: PathBuf,
+        /// Compare with this fingerprint instead of asking the installation.
+        #[arg(long)]
+        fingerprint: Option<String>,
+        /// Before reading, give the file to the user running this command
+        /// with mode 0600, through the same descriptor that was checked.
+        #[arg(long)]
+        take_ownership: bool,
+    },
 }
 
 impl RecoveryKey {
@@ -61,6 +75,11 @@ impl RecoveryKey {
                     .ok_or(Failure::Network)?;
                 Ok(json!({ "fingerprint": fingerprint }))
             }
+            Self::Verify {
+                key_file,
+                fingerprint,
+                take_ownership,
+            } => verify(api, &key_file, fingerprint, take_ownership).await,
         }
     }
 }
@@ -100,8 +119,13 @@ fn default_path(installation_id: Uuid, revision: u64) -> PathBuf {
 
 /// Writes the private key to a new file that only this user can read. An
 /// existing file is never replaced, and the final path only ever holds a
-/// complete, synced key: see [`publish_new_file`].
-fn write_key_file(path: &Path, key: &SigningKey, installation_id: Uuid) -> Result<(), Failure> {
+/// complete, synced key: see [`publish_new_file`]. Returns the identity of
+/// the file it published, so a later discard removes only that file.
+fn write_key_file(
+    path: &Path,
+    key: &SigningKey,
+    installation_id: Uuid,
+) -> Result<Identity, Failure> {
     let contents = format!(
         "# Canaveral installation recovery key. Keep it offline and secret.\n\
          installation: {installation_id}\n\
@@ -110,37 +134,118 @@ fn write_key_file(path: &Path, key: &SigningKey, installation_id: Uuid) -> Resul
         fingerprint(&key.verifying_key().to_bytes()),
         URL_SAFE_NO_PAD.encode(key.to_bytes()),
     );
-    publish_new_file(path, contents.as_bytes(), |_| Ok(())).map_err(|error| {
-        local(if error.kind() == std::io::ErrorKind::AlreadyExists {
-            "the recovery key file already exists; choose another path"
-        } else {
-            "could not write the recovery key file"
-        })
-    })
+    match publish_new_file(path, contents.as_bytes(), &mut Publish) {
+        Ok(identity) => Ok(identity),
+        Err(Unpublished::Refused(error)) => Err(local(
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                "the recovery key file already exists; choose another path"
+            } else {
+                "could not write the recovery key file"
+            },
+        )),
+        Err(Unpublished::Unconfirmed(error)) => {
+            eprintln!(
+                "Wrote a recovery key to {} but could not confirm it is stored durably ({error}). \
+                 It was not registered: delete the file and try again.",
+                path.display()
+            );
+            Err(local(
+                "could not store the recovery key file durably; it was not registered",
+            ))
+        }
+    }
 }
+
+/// The device and inode of a file this run published. Paths alone are never
+/// trusted to name it: another process may replace the entry at any time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Identity {
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+}
+
+impl Identity {
+    fn of(metadata: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Self {
+                device: metadata.dev(),
+                inode: metadata.ino(),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = metadata;
+            Self {}
+        }
+    }
+
+    /// Whether `path` itself, not following a symlink, is still this file.
+    /// Off Unix there is no identity to compare, so nothing matches.
+    fn names(self, path: &Path) -> bool {
+        cfg!(unix)
+            && path
+                .symlink_metadata()
+                .is_ok_and(|metadata| Identity::of(&metadata) == self)
+    }
+}
+
+/// Why [`publish_new_file`] did not finish.
+#[derive(Debug)]
+enum Unpublished {
+    /// Nothing is at the final path: it was never linked.
+    Refused(std::io::Error),
+    /// The file is at the final path, but removing the scratch name or
+    /// syncing the directory failed. It is left in place and never rolled
+    /// back, because the entry may no longer be this file by then.
+    Unconfirmed(std::io::Error),
+}
+
+/// The steps of [`publish_new_file`] that tests replace to interrupt it.
+trait Steps {
+    fn before_link(&mut self, _scratch: &Path) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn link(&mut self, scratch: &Path, path: &Path) -> std::io::Result<()> {
+        std::fs::hard_link(scratch, path)
+    }
+    fn after_link(&mut self, _path: &Path) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+struct Publish;
+impl Steps for Publish {}
 
 /// Creates `path` holding `contents`, all or nothing. The contents go to a
 /// new user-only scratch file beside `path` (exclusive creation, so neither
 /// an existing file nor a symlink is followed), which is synced and then
-/// hard-linked to `path`. Linking never replaces an existing file, so the
-/// final name appears only once its contents are durable. The scratch name
-/// is removed and the directory synced before this returns, so the entry
-/// survives a power loss once the caller registers the key. An interrupted
-/// run leaves at most an unregistered scratch file, never a partial file
-/// at `path`, and a retry with the same path succeeds. `before_publish`
-/// lets tests interrupt between writing and publishing.
+/// hard-linked to `path`. Linking never replaces an existing file, and a
+/// failed link (including a filesystem without hard links) stops before
+/// anything is at `path`: there is no fallback that could replace a file.
+/// The final name appears only once its contents are durable.
+///
+/// After the link succeeds nothing is ever removed from `path`. If removing
+/// the scratch name or syncing the directory then fails, the complete,
+/// unregistered file stays at `path` and the caller reports it, because by
+/// then the entry may name a file another process put there. An interrupted
+/// run leaves at most an unregistered scratch file, never a partial file at
+/// `path`, and a retry with the same path succeeds.
 fn publish_new_file(
     path: &Path,
     contents: &[u8],
-    before_publish: impl FnOnce(&Path) -> std::io::Result<()>,
-) -> std::io::Result<()> {
+    steps: &mut impl Steps,
+) -> Result<Identity, Unpublished> {
     use std::io::{Error, ErrorKind};
     if path.symlink_metadata().is_ok() {
-        return Err(ErrorKind::AlreadyExists.into());
+        return Err(Unpublished::Refused(ErrorKind::AlreadyExists.into()));
     }
     let name = path
         .file_name()
-        .ok_or_else(|| Error::from(ErrorKind::InvalidInput))?;
+        .ok_or_else(|| Unpublished::Refused(Error::from(ErrorKind::InvalidInput)))?;
     let directory = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
@@ -153,21 +258,25 @@ fn publish_new_file(
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&scratch)?;
-    let published = file
+    let mut file = options.open(&scratch).map_err(Unpublished::Refused)?;
+    let linked = file
         .write_all(contents)
         .and_then(|()| file.sync_all())
-        .and_then(|()| before_publish(&scratch))
-        .and_then(|()| std::fs::hard_link(&scratch, path));
+        .and_then(|()| file.metadata())
+        .and_then(|metadata| {
+            steps.before_link(&scratch)?;
+            steps.link(&scratch, path)?;
+            Ok(Identity::of(&metadata))
+        });
     drop(file);
     let removed = std::fs::remove_file(&scratch);
-    published?;
-    // Nothing is registered yet, so a failure from here withdraws the file.
-    let durable = removed.and_then(|()| sync_directory(directory));
-    if durable.is_err() {
-        let _ = std::fs::remove_file(path);
-    }
-    durable
+    let identity = linked.map_err(Unpublished::Refused)?;
+    steps
+        .after_link(path)
+        .and(removed)
+        .and_then(|()| sync_directory(directory))
+        .map_err(Unpublished::Unconfirmed)?;
+    Ok(identity)
 }
 
 fn sync_directory(directory: &Path) -> std::io::Result<()> {
@@ -178,16 +287,121 @@ fn sync_directory(directory: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn read_key_file(path: &Path) -> Result<SigningKey, Failure> {
-    let text =
-        std::fs::read_to_string(path).map_err(|_| local("could not read the recovery key file"))?;
+/// The private key in a key file's text. A `fingerprint:` label, when the
+/// file has one, must be the fingerprint of that key.
+fn parse_key(text: &str) -> Result<SigningKey, Failure> {
     let seed: [u8; 32] = text
         .lines()
         .find_map(|line| line.strip_prefix(PRIVATE_KEY_LINE))
         .and_then(|encoded| URL_SAFE_NO_PAD.decode(encoded.trim()).ok())
         .and_then(|bytes| bytes.try_into().ok())
         .ok_or_else(|| local("the recovery key file holds no private key"))?;
-    Ok(SigningKey::from_bytes(&seed))
+    let key = SigningKey::from_bytes(&seed);
+    let derived = fingerprint(&key.verifying_key().to_bytes());
+    if text
+        .lines()
+        .filter_map(|line| line.strip_prefix("fingerprint:"))
+        .any(|label| label.trim() != derived)
+    {
+        return Err(local(
+            "the recovery key file's fingerprint does not match its private key",
+        ));
+    }
+    Ok(key)
+}
+
+fn read_key_file(path: &Path) -> Result<SigningKey, Failure> {
+    let text =
+        std::fs::read_to_string(path).map_err(|_| local("could not read the recovery key file"))?;
+    parse_key(&text)
+}
+
+/// The most a key file may hold; ours are a few hundred bytes.
+const KEY_FILE_LIMIT: u64 = 64 * 1024;
+
+/// Opens `path` once without following a symlink or blocking on a FIFO,
+/// accepts only a regular file with a single link and, with
+/// `take_ownership`, gives it to the user running this command with mode
+/// 0600 through that same descriptor before reading it. Nothing here acts
+/// on the path again after the open, so a concurrent swap of the entry can
+/// only make the check fail, never redirect it to another file.
+fn open_key_file(path: &Path, take_ownership: bool) -> Result<SigningKey, Failure> {
+    use std::io::Read;
+    let unreadable = || local("could not read the recovery key file");
+    #[cfg(unix)]
+    let file = {
+        use rustix::fs::{Mode, OFlags};
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        std::fs::File::from(rustix::fs::open(path, flags, Mode::empty()).map_err(|_| unreadable())?)
+    };
+    #[cfg(not(unix))]
+    let file = std::fs::File::open(path).map_err(|_| unreadable())?;
+    let metadata = file.metadata().map_err(|_| unreadable())?;
+    #[cfg(unix)]
+    let single = std::os::unix::fs::MetadataExt::nlink(&metadata) == 1;
+    #[cfg(not(unix))]
+    let single = true;
+    if !metadata.is_file() || !single {
+        return Err(local(
+            "the recovery key file must be a regular file with a single link",
+        ));
+    }
+    if take_ownership {
+        claim(&file)?;
+    }
+    let mut text = String::new();
+    file.take(KEY_FILE_LIMIT + 1)
+        .read_to_string(&mut text)
+        .map_err(|_| unreadable())?;
+    if text.len() as u64 > KEY_FILE_LIMIT {
+        return Err(local("the recovery key file is too large"));
+    }
+    parse_key(&text)
+}
+
+#[cfg(unix)]
+fn claim(file: &std::fs::File) -> Result<(), Failure> {
+    use rustix::{
+        fs::{fchmod, fchown, Mode},
+        process::{getegid, geteuid},
+    };
+    fchown(file, Some(geteuid()), Some(getegid()))
+        .and_then(|()| fchmod(file, Mode::from_raw_mode(0o600)))
+        .map_err(|_| local("could not take ownership of the recovery key file"))
+}
+
+#[cfg(not(unix))]
+fn claim(_file: &std::fs::File) -> Result<(), Failure> {
+    Err(local("taking ownership of a key file needs Unix"))
+}
+
+/// Checks the private key in `key_file` against `expected`, or against the
+/// registered key when no fingerprint is given.
+async fn verify(
+    api: &Api,
+    key_file: &Path,
+    expected: Option<String>,
+    take_ownership: bool,
+) -> Result<Value, Failure> {
+    let key = open_key_file(key_file, take_ownership)?;
+    let derived = fingerprint(&key.verifying_key().to_bytes());
+    drop(key);
+    let expected = match expected {
+        Some(expected) => expected,
+        None => api
+            .send(api.client.get_recovery_key())
+            .await?
+            .get("fingerprint")
+            .and_then(Value::as_str)
+            .ok_or(Failure::Network)?
+            .to_owned(),
+    };
+    if expected != derived {
+        return Err(local(
+            "the key file does not hold the registered recovery key",
+        ));
+    }
+    Ok(json!({ "fingerprint": derived }))
 }
 
 fn instructions(path: &Path) {
@@ -200,13 +414,17 @@ fn instructions(path: &Path) {
 }
 
 /// Keeps a key file the daemon may have registered, and removes one it
-/// certainly refused, so a refused attempt leaves nothing behind.
-fn discard_if_refused(path: &Path, failure: &Failure) {
-    if matches!(failure, Failure::Api(_) | Failure::CurrentVersion { .. }) {
-        let _ = std::fs::remove_file(path);
-    } else {
+/// certainly refused, so a refused attempt leaves nothing behind. It
+/// removes the entry only while it is still the file this run published.
+fn discard_if_refused(path: &Path, published: Identity, failure: &Failure) {
+    if !matches!(failure, Failure::Api(_) | Failure::CurrentVersion { .. }) {
         eprintln!(
             "The recovery key may have been registered. Keep {} until `canaveral recovery-key show` confirms its fingerprint.",
+            path.display()
+        );
+    } else if !published.names(path) || std::fs::remove_file(path).is_err() {
+        eprintln!(
+            "The recovery key was not registered. Could not confirm that {} is still the key file this command wrote, so it was left in place: delete it.",
             path.display()
         );
     }
@@ -237,7 +455,7 @@ pub(super) async fn create(
     let installation_id = installation_id(api, credentials).await?;
     let path = key_file.unwrap_or_else(|| default_path(installation_id, 1));
     let key = generate()?;
-    write_key_file(&path, &key, installation_id)?;
+    let published = write_key_file(&path, &key, installation_id)?;
     let public_key = key.verifying_key().to_bytes();
     drop(key);
     let body = json!({ "publicKey": URL_SAFE_NO_PAD.encode(public_key) });
@@ -246,7 +464,7 @@ pub(super) async fn create(
         .register_recovery_key(Body::raw(body))
         .credentials(credentials.clone());
     if let Err(failure) = api.send_signed_out(call).await {
-        discard_if_refused(&path, &failure);
+        discard_if_refused(&path, published, &failure);
         return Err(failure);
     }
     instructions(&path);
@@ -275,7 +493,7 @@ async fn rotate(
     let installation_id = installation_id(api, &credentials).await?;
     let path = new_key_file.unwrap_or_else(|| default_path(installation_id, revision + 1));
     let next = generate()?;
-    write_key_file(&path, &next, installation_id)?;
+    let published = write_key_file(&path, &next, installation_id)?;
     let public_key = next.verifying_key().to_bytes();
     drop(next);
     let nonce = Uuid::new_v4();
@@ -292,7 +510,7 @@ async fn rotate(
         .send(api.client.rotate_recovery_key(revision, Body::raw(body)))
         .await
     {
-        discard_if_refused(&path, &failure);
+        discard_if_refused(&path, published, &failure);
         return Err(failure);
     }
     instructions(&path);
@@ -364,25 +582,50 @@ mod tests {
         names
     }
 
+    /// Interrupts [`publish_new_file`] at a chosen step.
+    #[derive(Default)]
+    struct Interrupt {
+        before_link: Option<fn(&Path) -> std::io::Result<()>>,
+        link: Option<fn(&Path, &Path) -> std::io::Result<()>>,
+        after_link: Option<fn(&Path) -> std::io::Result<()>>,
+        scratch: Option<PathBuf>,
+    }
+
+    impl Steps for Interrupt {
+        fn before_link(&mut self, scratch: &Path) -> std::io::Result<()> {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(scratch).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o600, "the scratch file must start user-only");
+            }
+            self.scratch = Some(scratch.to_owned());
+            self.before_link.map_or(Ok(()), |step| step(scratch))
+        }
+        fn link(&mut self, scratch: &Path, path: &Path) -> std::io::Result<()> {
+            match self.link {
+                Some(step) => step(scratch, path),
+                None => std::fs::hard_link(scratch, path),
+            }
+        }
+        fn after_link(&mut self, path: &Path) -> std::io::Result<()> {
+            self.after_link.map_or(Ok(()), |step| step(path))
+        }
+    }
+
     #[test]
     fn an_interrupted_write_leaves_no_key_file_and_a_retry_succeeds() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("recovery.txt");
 
         // Interrupted after the contents are written but before publishing.
-        let mut scratch = None;
-        let interrupted = publish_new_file(&path, b"partial", |file| {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let mode = std::fs::metadata(file).unwrap().permissions().mode();
-                assert_eq!(mode & 0o777, 0o600, "the scratch file must start user-only");
-            }
-            scratch = Some(file.to_owned());
-            Err(std::io::ErrorKind::Interrupted.into())
-        });
-        assert!(interrupted.is_err());
-        let scratch = scratch.unwrap();
+        let mut steps = Interrupt {
+            before_link: Some(|_| Err(std::io::ErrorKind::Interrupted.into())),
+            ..Interrupt::default()
+        };
+        let interrupted = publish_new_file(&path, b"partial", &mut steps);
+        assert!(matches!(interrupted, Err(Unpublished::Refused(_))));
+        let scratch = steps.scratch.unwrap();
         assert_eq!(scratch.parent(), Some(directory.path()));
         assert!(!path.exists() && !scratch.exists());
 
@@ -393,6 +636,191 @@ mod tests {
         assert_eq!(read_key_file(&path).unwrap().to_bytes(), key.to_bytes());
         assert_eq!(std::fs::read(&scratch).unwrap(), b"stale");
         assert_eq!(entries(directory.path()).len(), 2);
+    }
+
+    #[test]
+    fn a_failed_link_publishes_nothing() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("recovery.txt");
+
+        // A filesystem without hard links: no fallback writes the file.
+        let mut steps = Interrupt {
+            link: Some(|_, _| Err(std::io::ErrorKind::Unsupported.into())),
+            ..Interrupt::default()
+        };
+        let failed = publish_new_file(&path, b"key", &mut steps);
+        assert!(
+            matches!(failed, Err(Unpublished::Refused(error)) if error.kind() == std::io::ErrorKind::Unsupported)
+        );
+        assert!(entries(directory.path()).is_empty());
+
+        // A file that appears at the final path just before the link is
+        // neither replaced nor removed.
+        let mut steps = Interrupt {
+            before_link: Some(|scratch| {
+                std::fs::write(scratch.parent().unwrap().join("recovery.txt"), b"theirs")
+            }),
+            ..Interrupt::default()
+        };
+        let raced = publish_new_file(&path, b"key", &mut steps);
+        assert!(
+            matches!(raced, Err(Unpublished::Refused(error)) if error.kind() == std::io::ErrorKind::AlreadyExists)
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"theirs");
+        assert_eq!(entries(directory.path()), ["recovery.txt"]);
+    }
+
+    #[test]
+    fn a_published_file_is_never_rolled_back() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("recovery.txt");
+
+        // Another process replaces the entry after the link, and the
+        // directory sync then fails: the replacement is left alone.
+        let mut steps = Interrupt {
+            after_link: Some(|path| {
+                std::fs::remove_file(path)?;
+                std::fs::write(path, b"theirs")?;
+                Err(std::io::ErrorKind::Other.into())
+            }),
+            ..Interrupt::default()
+        };
+        let unconfirmed = publish_new_file(&path, b"key", &mut steps);
+        assert!(matches!(unconfirmed, Err(Unpublished::Unconfirmed(_))));
+        assert_eq!(std::fs::read(&path).unwrap(), b"theirs");
+        assert_eq!(entries(directory.path()), ["recovery.txt"]);
+
+        // Without a replacement, the complete file stays for the caller to
+        // report, since nothing was registered.
+        std::fs::remove_file(&path).unwrap();
+        let mut steps = Interrupt {
+            after_link: Some(|_| Err(std::io::ErrorKind::Other.into())),
+            ..Interrupt::default()
+        };
+        let unconfirmed = publish_new_file(&path, b"key", &mut steps);
+        assert!(matches!(unconfirmed, Err(Unpublished::Unconfirmed(_))));
+        assert_eq!(std::fs::read(&path).unwrap(), b"key");
+        assert_eq!(entries(directory.path()), ["recovery.txt"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_key_is_discarded_only_while_it_is_still_the_published_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("recovery.txt");
+        let refused = Failure::Api(super::super::Refusal::unauthenticated());
+
+        let published = write_key_file(&path, &generate().unwrap(), Uuid::from_u128(9)).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, b"theirs").unwrap();
+        discard_if_refused(&path, published, &refused);
+        assert_eq!(std::fs::read(&path).unwrap(), b"theirs");
+
+        // A symlink to the published file is not the published entry.
+        let original = directory.path().join("original.txt");
+        let published =
+            write_key_file(&original, &generate().unwrap(), Uuid::from_u128(9)).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&original, &path).unwrap();
+        discard_if_refused(&path, published, &refused);
+        assert!(path.symlink_metadata().unwrap().file_type().is_symlink());
+
+        // A failure that may follow registration keeps even our own file.
+        discard_if_refused(&original, published, &Failure::Network);
+        assert!(original.exists());
+        discard_if_refused(&original, published, &refused);
+        assert!(!original.exists());
+    }
+
+    fn key_text(key: &SigningKey) -> String {
+        format!(
+            "fingerprint: {}\n{PRIVATE_KEY_LINE}{}\n",
+            fingerprint(&key.verifying_key().to_bytes()),
+            URL_SAFE_NO_PAD.encode(key.to_bytes())
+        )
+    }
+
+    #[test]
+    fn verification_recomputes_the_public_key_from_the_private_key() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("recovery.txt");
+        let key = generate().unwrap();
+        write_key_file(&path, &key, Uuid::from_u128(9)).unwrap();
+        assert_eq!(
+            open_key_file(&path, false).unwrap().to_bytes(),
+            key.to_bytes()
+        );
+
+        let label = format!(
+            "fingerprint: {}\n",
+            fingerprint(&key.verifying_key().to_bytes())
+        );
+        let other = URL_SAFE_NO_PAD.encode(generate().unwrap().to_bytes());
+        for (contents, reason) in [
+            (label.clone(), "a fingerprint label alone"),
+            (
+                format!("{label}{PRIVATE_KEY_LINE}\n"),
+                "an empty private key",
+            ),
+            (
+                format!("{label}{PRIVATE_KEY_LINE}not base64!\n"),
+                "a corrupt private key",
+            ),
+            (
+                format!("{label}{PRIVATE_KEY_LINE}AAAA\n"),
+                "a truncated private key",
+            ),
+            (
+                format!("{label}{PRIVATE_KEY_LINE}{other}\n"),
+                "a label for another key",
+            ),
+        ] {
+            let file = directory.path().join("bad.txt");
+            std::fs::write(&file, contents).unwrap();
+            assert!(open_key_file(&file, false).is_err(), "accepted {reason}");
+            assert!(read_key_file(&file).is_err(), "accepted {reason}");
+        }
+        let large = directory.path().join("large.txt");
+        std::fs::write(
+            &large,
+            key_text(&key) + &"#".repeat(KEY_FILE_LIMIT as usize),
+        )
+        .unwrap();
+        assert!(open_key_file(&large, false).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn verification_opens_only_a_regular_file_with_one_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("recovery.txt");
+        let key = generate().unwrap();
+        std::fs::write(&path, key_text(&key)).unwrap();
+
+        let link = directory.path().join("link.txt");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(open_key_file(&link, true).is_err());
+
+        let hard = directory.path().join("hard.txt");
+        std::fs::hard_link(&path, &hard).unwrap();
+        assert!(open_key_file(&path, true).is_err());
+        std::fs::remove_file(&hard).unwrap();
+
+        // A FIFO is refused without blocking on the open.
+        let fifo = directory.path().join("fifo.txt");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.unwrap().success());
+        assert!(open_key_file(&fifo, true).is_err());
+
+        // Taking ownership makes the checked file user-only.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            open_key_file(&path, true).unwrap().to_bytes(),
+            key.to_bytes()
+        );
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 }
 
@@ -484,5 +912,41 @@ mod request_tests {
         );
         let shown = RecoveryKey::Show.run(&api).await.unwrap();
         assert_eq!(shown, json!({ "fingerprint": fingerprint }));
+    }
+
+    #[tokio::test]
+    async fn verify_compares_the_derived_key_with_the_registered_one() {
+        let fake = FakeApi::new();
+        let directory = tempfile::tempdir().unwrap();
+        let api = super::super::fake_api(&fake, directory.path());
+        let path = directory.path().join("recovery.txt");
+        let key = generate().unwrap();
+        write_key_file(&path, &key, Uuid::from_u128(9)).unwrap();
+        let derived = fingerprint(&key.verifying_key().to_bytes());
+        let verify = |fingerprint: Option<String>| RecoveryKey::Verify {
+            key_file: path.clone(),
+            fingerprint,
+            take_ownership: false,
+        };
+
+        let given = verify(Some(derived.clone())).run(&api).await.unwrap();
+        assert_eq!(given, json!({ "fingerprint": derived }));
+        let other = format!("sha256:{}", "ab".repeat(32));
+        assert!(verify(Some(other.clone())).run(&api).await.is_err());
+        assert!(
+            fake.requests().is_empty(),
+            "a given fingerprint needs no request"
+        );
+
+        for (registered, accepted) in [(&derived, true), (&other, false)] {
+            fake.reply(
+                "getRecoveryKey",
+                FakeResponse::new(
+                    200,
+                    json!({"fingerprint": registered, "revision": 1, "registeredAt": 9}),
+                ),
+            );
+            assert_eq!(verify(None).run(&api).await.is_ok(), accepted);
+        }
     }
 }

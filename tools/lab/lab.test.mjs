@@ -1663,7 +1663,10 @@ function privilegedDeployFixture(t, slot = 'c1') {
   const runtime = path('runtimes', pin);
   const operator = join(state, 'lab-operator');
   const accountId = 'f904b397-9ac1-86e0-87d1-2f71482b8c6f';
-  const labKey = 'sha256:' + 'ab'.repeat(32);
+  // The mock CLI derives a fingerprint from the private key as the real one
+  // does, from the hash of its private-key line.
+  const labPrivate = 'fixture-private-key';
+  const labKey = 'sha256:' + stageHash(labPrivate);
   const daemon = '#!/bin/sh\ncase "$*" in *join*) echo \'{"installationId":"installation","nodeId":"node"}\' ;; *) exit 2 ;; esac\n';
   const cli = `#!/bin/bash
 shift 6
@@ -1677,7 +1680,7 @@ case "$1 $2" in
     if [[ \${LAB_FAIL_RECOVERY_KEY:-} == 1 ]]; then
       echo 'Setup succeeded, but the installation recovery key was not registered.' >&2
     else
-      printf 'fingerprint: %s\\n' "$LAB_KEY" > "$9"
+      printf 'fingerprint: %s\\nprivate-key: %s\\n' "$LAB_KEY" "$LAB_PRIVATE" > "$9"
       touch "$LAB_GUEST/registered"
     fi
     echo 'Setup status is uncertain.' >&2
@@ -1689,8 +1692,18 @@ case "$1 $2" in
     ;;
   'recovery-key create')
     [[ $3 == --key-file && ! -e $4 && ! -f $LAB_GUEST/registered ]] || exit 2
-    printf 'fingerprint: %s\\n' "$LAB_KEY" > "$4"
+    printf 'fingerprint: %s\\nprivate-key: %s\\n' "$LAB_KEY" "$LAB_PRIVATE" > "$4"
     touch "$LAB_GUEST/registered"
+    ;;
+  'recovery-key verify')
+    # Only root verifies, takes the file over and recomputes the key.
+    [[ -z \${LAB_AS_DAEMON:-} && $3 == --key-file && -f $4 && ! -L $4 &&
+      $5 == --fingerprint && $7 == --take-ownership ]] || exit 2
+    private=$(sed -n 's/^private-key: //p' "$4")
+    [[ -n $private && sha256:$(printf %s "$private" | sha256sum | cut -c1-64) == "$6" ]] ||
+      { echo '{"code":"local"}' >&2; exit 1; }
+    printf '%s\\n' "$4" >> "$LAB_GUEST/root-owned"
+    printf '{"fingerprint":"%s"}\\n' "$6"
     ;;
   'login ${accountId}')
     [[ -f $LAB_GUEST/redeemed && -s $4 && \${LAB_FAIL_LOGIN:-} != 1 ]] || exit 2
@@ -1724,10 +1737,12 @@ esac
   }));
   writeFileSync(join(runtime, 'canaveral'), cli, { mode: 0o700 });
   linuxStageTools(lab);
-  lab.executable('runuser', '#!/bin/sh\nshift 3\nexec "$@"\n');
+  lab.executable('runuser', '#!/bin/sh\nshift 3\nexport LAB_AS_DAEMON=1\nexec "$@"\n');
   lab.executable('id', '#!/bin/sh\n[ "$*" = "-g canaveral-core" ] && echo 1001\n');
-  lab.executable('chown', '#!/bin/sh\ncase "$1" in canaveral-core:1001) ;;\n' +
-    'root:root) printf "%s\\n" "$2" >> "$LAB_GUEST/root-owned" ;;\n*) exit 2;; esac\n');
+  // Root never changes the key file's owner by pathname: only the CLI does,
+  // through the descriptor it checked.
+  lab.executable('chown', '#!/bin/sh\ncase "$1" in canaveral-core:1001) ;;\n*) exit 2;; esac\n');
+  lab.executable('chmod', '#!/bin/sh\ncase "$*" in *recovery-key*) exit 2;; esac\nexec /bin/chmod "$@"\n');
   lab.executable('install', '#!/bin/sh\n' +
     'if [ "$4" = -o ]; then [ "$7" = 1001 ] || exit 2; exec /usr/bin/install "$1" "$2" "$3" "$8"; fi\n' +
     'exec /usr/bin/install "$@"\n');
@@ -1750,13 +1765,13 @@ esac
   ], {
     cwd: guest, input, encoding: 'utf8',
     env: { ...process.env, PATH: join(lab.root, 'bin') + ':' + process.env.PATH, LAB_GUEST: guest,
-      LAB_KEY: labKey, ...env },
+      LAB_KEY: labKey, LAB_PRIVATE: labPrivate, ...env },
   });
   const claim = (build = pin) => {
     mkdirSync(base, { recursive: true, mode: 0o755 });
     writeFileSync(join(base, 'owner'), JSON.stringify({ build_sha256: build, guest: 'cnv-lab-' + slot, address: '192.168.104.11' }));
   };
-  return { lab, run, claim, state, operator, path, daemon, labKey };
+  return { lab, run, claim, state, operator, path, daemon, labKey, labPrivate };
 }
 
 test('phase1 guest script refuses unmanaged state and an existing owner with a different build pin', t => {
@@ -1913,7 +1928,7 @@ test('phase1 guest assigns placement media to the supervisor primary group', t =
 });
 
 test('phase1 guest script recovers operator sign-in and keeps credential warnings out of receipts', t => {
-  const { run, claim, state, operator, path, labKey } = privilegedDeployFixture(t);
+  const { run, claim, state, operator, path, labKey, labPrivate } = privilegedDeployFixture(t);
   claim();
   mkdirSync(state, { recursive: true });
   writeFileSync(join(state, 'operator-setup.token'), 'cnv_setup_fixture\n', { mode: 0o600 });
@@ -1942,13 +1957,13 @@ test('phase1 guest script recovers operator sign-in and keeps credential warning
   // Setup wrote the recovery key to the managed path, and every operator
   // step confirmed the registered fingerprint and kept the file root-owned.
   const key = join(operator, 'recovery-key.txt');
-  assert.equal(read(key), `fingerprint: ${labKey}\n`);
+  assert.equal(read(key), `fingerprint: ${labKey}\nprivate-key: ${labPrivate}\n`);
   assert.equal(statSync(key).mode & 0o777, 0o600);
   assert.deepEqual(new Set(read(path('root-owned')).trim().split('\n')), new Set([key]));
 });
 
 test('phase1 guest fails operator setup without a registered recovery key', t => {
-  const { run, claim, state, operator, path, labKey } = privilegedDeployFixture(t);
+  const { run, claim, state, operator, path, labKey, labPrivate } = privilegedDeployFixture(t);
   const key = join(operator, 'recovery-key.txt');
   claim();
   mkdirSync(state, { recursive: true });
@@ -1964,14 +1979,26 @@ test('phase1 guest fails operator setup without a registered recovery key', t =>
   // A later deploy registers a key for the installation at the managed path.
   const adopted = run('operator');
   assert.equal(adopted.status, 0, adopted.stderr);
-  assert.equal(read(key), `fingerprint: ${labKey}\n`);
+  assert.equal(read(key), `fingerprint: ${labKey}\nprivate-key: ${labPrivate}\n`);
   assert.equal(read(path('root-owned')), key + '\n');
 
-  // A key file that is not the registered key is never accepted or replaced.
+  // A key file that is not the registered key is never accepted or replaced,
+  // even when its label names the registered key: the deploy checks the
+  // private key itself.
+  for (const contents of [
+    `fingerprint: sha256:${'cd'.repeat(32)}\nprivate-key: other\n`,
+    `fingerprint: ${labKey}\n`,
+    `fingerprint: ${labKey}\nprivate-key: \n`,
+    `fingerprint: ${labKey}\nprivate-key: ${labPrivate}-corrupt\n`,
+  ]) {
+    rmSync(key);
+    writeFileSync(key, contents, { mode: 0o600 });
+    const mismatch = run('operator');
+    assert.equal(mismatch.status, 1);
+    assert.match(mismatch.stderr, /does not hold the registered key/);
+    assert.equal(read(key), contents);
+  }
   writeFileSync(key, `fingerprint: sha256:${'cd'.repeat(32)}\n`, { mode: 0o600 });
-  const mismatch = run('operator');
-  assert.equal(mismatch.status, 1);
-  assert.match(mismatch.stderr, /does not hold the registered key/);
   rmSync(path('registered'));
   const unregistered = run('operator');
   assert.equal(unregistered.status, 1);

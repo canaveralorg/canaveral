@@ -26,6 +26,9 @@ serde_json.workspace = true
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 uuid = { workspace = true, features = ["v4"] }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["fs", "process"] }
+
 [dev-dependencies]
 axum = "0.8"
 # Only to check the CLI's copy of the output escape against the host's.

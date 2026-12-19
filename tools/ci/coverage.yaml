@@ -3039,6 +3039,7 @@ coverage:
       - cli:recovery-key create
       - cli:recovery-key rotate
       - cli:recovery-key show
+      - cli:recovery-key verify
     checks:
       - job: core/foundation
         tests:
@@ -3051,6 +3052,12 @@ coverage:
           - canaveral-bin::cli::recovery_key::tests::an_interrupted_write_leaves_no_key_file_and_a_retry_succeeds
           - canaveral-bin::cli::recovery_key::request_tests::create_sends_only_the_public_key_and_discards_a_refused_file
           - canaveral-bin::cli::recovery_key::request_tests::show_prints_the_fingerprint_only
+          - canaveral-bin::cli::recovery_key::tests::a_failed_link_publishes_nothing
+          - canaveral-bin::cli::recovery_key::tests::a_published_file_is_never_rolled_back
+          - canaveral-bin::cli::recovery_key::tests::a_refused_key_is_discarded_only_while_it_is_still_the_published_file
+          - canaveral-bin::cli::recovery_key::tests::verification_recomputes_the_public_key_from_the_private_key
+          - canaveral-bin::cli::recovery_key::tests::verification_opens_only_a_regular_file_with_one_link
+          - canaveral-bin::cli::recovery_key::request_tests::verify_compares_the_derived_key_with_the_registered_one
   - capabilities:
       - feature:identity-authority-matrix
     checks:
