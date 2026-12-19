@@ -311,6 +311,13 @@ cases, each of which a review raised:
 7. A node that ran out of lease, gets a new one, and has not yet applied a
    revocation it missed.
 
+TLS admission at active replicated controls uses locally applied, committed
+trust. Every request except promise issuance checks fresh authority behind a
+read barrier. Promise issuance still requires an eligible promise roster.
+Applied trust can lag a joining control's own admission, so a control destroys
+its local CA key only after a fresh read shows it is no longer an active
+control.
+
 **Derived protocol and verification status.** The
 [lease model](../src/core/cluster/models/lease/README.md) checks the following under its stated
 finite bounds. D30, D31 and D109 define timing, cut-offs and signing freshness.
