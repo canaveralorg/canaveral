@@ -1,0 +1,399 @@
+// Checks a measured-lab loss timing profile against the managed phase1
+// deployment it is meant for. See docs/lab.md#lab-loss-timing-profile.
+//
+// It is read-only. It changes no guest, unit, daemon setting or local file.
+// It does not apply the profile, because the managed lab has no supported
+// route to the daemon's loss_timing_profile setting (see `application`
+// below). It never derives, defaults or rounds a bound: every value comes
+// from the operator's profile and is checked against measurement receipts.
+import { lstatSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { digest, read, transfer } from './phase1-transfer.mjs';
+
+const label = 'linux-arm64-vm-lab-loss-timing';
+const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const nil = '00000000-0000-0000-0000-000000000000';
+const hex64 = /^[0-9a-f]{64}$/;
+const decimal = /^(0|[1-9][0-9]{0,19})$/;
+const U32 = 4_294_967_295;
+const NOMINAL_PPM = 1_000_000;
+const exitCodes = { qualified: 0, refused: 1, missing_evidence: 3 };
+
+export const measurementKind = 'canaveral-lab-loss-timing-measurement';
+
+// Who must be measured for each bound, and which way the profile may differ
+// from the conservative measured value. A slow-rate bound may be no faster
+// than the slowest measurement; every other bound may be no smaller than
+// the largest. Host bounds come from the host that runs each execution;
+// controller bounds from every voter, because any voter can lead; mesh
+// survivor bounds from every guest.
+export const boundRules = Object.freeze({
+  slowHostPpm: { subjects: 'host', atMost: true, ppm: true },
+  stopHostNs: { subjects: 'host' },
+  lostHostNs: { subjects: 'host' },
+  initiationRealNs: { subjects: 'host' },
+  fastControllerPpm: { subjects: 'voters', ppm: true },
+  controllerErrorNs: { subjects: 'voters' },
+  slowSurvivorPpm: { subjects: 'guests', atMost: true, ppm: true, mesh: true },
+  survivorClockLossNs: { subjects: 'guests', mesh: true },
+  fastObserverPpm: { subjects: 'voters', ppm: true, mesh: true },
+  observerErrorNs: { subjects: 'voters', mesh: true },
+});
+const executionFields = ['slowHostPpm', 'fastControllerPpm', 'stopHostNs', 'lostHostNs', 'initiationRealNs',
+  'controllerErrorNs'];
+const meshFields = ['slowSurvivorPpm', 'fastObserverPpm', 'survivorClockLossNs', 'observerErrorNs'];
+
+function need(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const exactKeys = (value, required, optional = []) => object(value) &&
+  required.every(key => Object.hasOwn(value, key)) &&
+  Object.keys(value).every(key => required.includes(key) || optional.includes(key));
+const cleanText = (value, limit) => typeof value === 'string' && value.trim() !== '' &&
+  Buffer.byteLength(value) <= limit && !/\p{Cc}/u.test(value);
+
+// The deployment must be the managed phase1 topology, c1..cN and both hosts
+// in order, bootstrapped with lab loss timing and ordinary renewal.
+export function lossTimingDeployment(receipt) {
+  const voters = receipt?.voters;
+  need(receipt?.status === 'deployed' && hex64.test(receipt.build_sha256 ?? '') &&
+    /^[0-9a-f]{40}$/.test(receipt.commit ?? '') && uuid.test(receipt.installation_id ?? '') &&
+    Number.isSafeInteger(voters) && voters >= 1 && voters <= 4 && Array.isArray(receipt.guests) &&
+    receipt.guests.length === voters + 2, 'Expected a managed phase1 deployment receipt.');
+  const names = [...Array.from({ length: voters }, (_, i) => `cnv-lab-c${i + 1}`), 'cnv-lab-h1', 'cnv-lab-h2'];
+  const endpoints = [...Array.from({ length: voters }, (_, i) => i + 1), 5, 6];
+  need(receipt.guests.every((slot, i) => slot?.guest === names[i] &&
+    slot.expected_role === (i < voters ? 'control' : 'host') && uuid.test(slot.boot_id ?? '') &&
+    uuid.test(slot.node_id ?? '') && /^192\.168\.104\.\d{1,3}$/.test(slot.management_ipv4 ?? '') &&
+    slot.mesh?.endpoint === `198.18.124.${endpoints[i]}`) &&
+    new Set(receipt.guests.map(slot => slot.node_id)).size === names.length &&
+    new Set(receipt.guests.map(slot => slot.management_ipv4)).size === names.length,
+  'The receipt does not describe the managed phase1 slots in order.');
+  const options = receipt.bootstrap_options;
+  need(options?.labLossTiming === true,
+    'A measured-lab profile qualifies loss only in a deployment bootstrapped with --lab-loss-timing.');
+  need(options.ordinaryRenewal === true, 'Loss detection requires a deployment with ordinary renewal.');
+  const guests = receipt.guests.map(slot => ({
+    guest: slot.guest, role: slot.expected_role, node_id: slot.node_id, boot_id: slot.boot_id,
+    management_ipv4: slot.management_ipv4, endpoint: slot.mesh.endpoint,
+  }));
+  return {
+    build_sha256: receipt.build_sha256, commit: receipt.commit, installation_id: receipt.installation_id,
+    voters, failover: options.protectedHostFailover === true, guests,
+    controls: guests.slice(0, voters), hosts: guests.slice(voters),
+  };
+}
+
+// The daemon's LossTimingProfile, restricted to measured-lab provenance and
+// to integers JavaScript holds exactly.
+export function parseLossTimingProfile(bytes, expectedVersion) {
+  let profile;
+  try { profile = JSON.parse(bytes.toString('utf8')); }
+  catch { throw new Error('The profile is not JSON.'); }
+  need(exactKeys(profile, ['version', 'provenance', 'evidence', 'executions'], ['meshDrain']),
+    'The profile must have version, provenance, evidence, executions and optionally meshDrain, and nothing else.');
+  need(Number.isSafeInteger(profile.version) && profile.version > 0, 'The profile version must be a positive integer.');
+  need(profile.version === expectedVersion, `The profile has version ${profile.version}, not the expected ${expectedVersion}.`);
+  need(profile.provenance !== 'measured-native',
+    'A lab profile cannot claim measured-native provenance; native trials determine production values.');
+  need(profile.provenance === 'measured-lab',
+    `Provenance ${JSON.stringify(profile.provenance)} cannot qualify loss here; only measured-lab can.`);
+  need(cleanText(profile.evidence, 2048), 'The profile evidence must be a 1 to 2048 byte reference without control characters.');
+  need(object(profile.executions) && Object.keys(profile.executions).length > 0,
+    'The profile must give bounds for at least one execution.');
+  for (const [execution, bounds] of Object.entries(profile.executions)) {
+    need(uuid.test(execution) && execution !== nil, `Execution key ${execution} is not a lowercase, non-nil UUID.`);
+    need(exactKeys(bounds, executionFields), `Execution ${execution} must give exactly ${executionFields.join(', ')}.`);
+    for (const field of executionFields) {
+      const value = bounds[field];
+      need(Number.isSafeInteger(value) && value >= 0, `Execution ${execution}: ${field} must be a non-negative integer below 2^53.`);
+    }
+    need(bounds.slowHostPpm >= 1 && bounds.slowHostPpm <= NOMINAL_PPM,
+      `Execution ${execution}: slowHostPpm must be from 1 to ${NOMINAL_PPM}.`);
+    need(bounds.fastControllerPpm >= NOMINAL_PPM && bounds.fastControllerPpm <= U32,
+      `Execution ${execution}: fastControllerPpm must be at least ${NOMINAL_PPM}.`);
+    need(bounds.stopHostNs > 0, `Execution ${execution}: stopHostNs must be positive.`);
+  }
+  if (profile.meshDrain !== undefined) {
+    const mesh = profile.meshDrain;
+    need(exactKeys(mesh, meshFields), `meshDrain must give exactly ${meshFields.join(', ')}.`);
+    need(meshFields.every(field => Number.isSafeInteger(mesh[field]) && mesh[field] > 0),
+      'Every meshDrain bound must be a positive integer below 2^53.');
+    need(mesh.slowSurvivorPpm <= NOMINAL_PPM && mesh.fastObserverPpm >= NOMINAL_PPM && mesh.fastObserverPpm <= U32,
+      'meshDrain rates must have slowSurvivorPpm at most and fastObserverPpm at least 1000000.');
+  }
+  return profile;
+}
+
+// A measurement receipt states the conservative edge of one bound for one
+// guest of this deployment: the worst observed value widened by the
+// measurement's own uncertainty. Fixture and native receipts are refused.
+export function parseMeasurement(bytes, deployment) {
+  const sha256 = digest(bytes);
+  let receipt;
+  try { receipt = JSON.parse(bytes.toString('utf8')); }
+  catch { throw new Error(`Measurement sha256:${sha256} is not JSON.`); }
+  const name = `Measurement sha256:${sha256}`;
+  need(object(receipt) && receipt.kind === measurementKind && receipt.schema === 1,
+    `${name} is not a ${measurementKind} schema 1 receipt.`);
+  need(!('fixture' in receipt) && !('test_data' in receipt), `${name} is fixture data.`);
+  need(receipt.provenance === 'measured-lab', `${name} has provenance ${JSON.stringify(receipt.provenance)}, not measured-lab.`);
+  need(exactKeys(receipt, ['kind', 'schema', 'provenance', 'installation_id', 'build_sha256', 'commit', 'bound',
+    'subject', 'conservative_value', 'samples', 'method']), `${name} has missing or unexpected fields.`);
+  need(receipt.installation_id === deployment.installation_id && receipt.build_sha256 === deployment.build_sha256 &&
+    receipt.commit === deployment.commit, `${name} was measured on another installation or build.`);
+  need(Object.hasOwn(boundRules, receipt.bound), `${name} measures an unknown bound.`);
+  need(exactKeys(receipt.subject, ['node_id', 'boot_id']), `${name} must name the measured node and boot.`);
+  const slot = deployment.guests.find(guest => guest.node_id === receipt.subject.node_id);
+  need(slot && slot.boot_id === receipt.subject.boot_id, `${name} names a node or boot outside this deployment.`);
+  const rule = boundRules[receipt.bound];
+  const eligible = rule.subjects === 'host' ? slot.role === 'host' : rule.subjects === 'voters' ? slot.role === 'control' : true;
+  need(eligible, `${name}: ${receipt.bound} must be measured on a ${rule.subjects === 'host' ? 'host' : 'voter'}.`);
+  need(typeof receipt.conservative_value === 'string' && decimal.test(receipt.conservative_value),
+    `${name}: conservative_value must be a decimal string.`);
+  need(Number.isSafeInteger(receipt.samples) && receipt.samples > 0, `${name}: samples must be a positive integer.`);
+  need(cleanText(receipt.method, 512), `${name}: method must be a 1 to 512 byte description.`);
+  return { sha256, bound: receipt.bound, guest: slot.guest, node_id: slot.node_id,
+    value: receipt.conservative_value, samples: receipt.samples };
+}
+
+// Executions are actual only when a voter granted their renewal to an owned
+// host on its deployed boot and that host's supervisor records them on the
+// same boot.
+export function actualExecutions(deployment, observations) {
+  const hosts = new Map(deployment.hosts.map(slot => [slot.node_id, slot]));
+  const granted = new Map();
+  for (const slot of deployment.controls) {
+    for (const row of observations[slot.guest].renewals) {
+      const host = hosts.get(row.node);
+      if (!host || row.host_boot !== host.boot_id || !uuid.test(row.execution ?? '')) continue;
+      const seen = granted.get(row.execution);
+      need(!seen || seen.host === host, `Execution ${row.execution} was renewed for two hosts.`);
+      granted.set(row.execution, { host, workload: row.workload });
+    }
+  }
+  const actual = new Map();
+  const live = [];
+  const unconfirmed = [];
+  for (const host of deployment.hosts) {
+    for (const row of observations[host.guest].executions) {
+      const grant = granted.get(row.execution);
+      const running = row.deadline === true && row.stopped !== true;
+      if (grant?.host === host) actual.set(row.execution, { ...grant, live: running });
+      else if (running) unconfirmed.push({ execution: row.execution, host });
+    }
+  }
+  for (const [execution, entry] of actual) if (entry.live) live.push(execution);
+  return { actual, live, unconfirmed };
+}
+
+const compare = (a, b) => (BigInt(a) > BigInt(b) ? 1 : BigInt(a) < BigInt(b) ? -1 : 0);
+
+// Every bound the profile uses needs a measurement from each subject it
+// depends on. A missing one leaves the profile unqualified. A profile value
+// tighter than a measurement is refused.
+export function assessMeasurements(profile, measurements, deployment, actual) {
+  const index = new Map();
+  for (const measurement of measurements) {
+    const key = `${measurement.bound} ${measurement.node_id}`;
+    need(!index.has(key), `Two measurements of ${measurement.bound} for ${measurement.guest}.`);
+    index.set(key, measurement);
+  }
+  const missing = [];
+  const used = new Set();
+  const check = (bound, value, subjects, owner) => {
+    for (const slot of subjects) {
+      const measurement = index.get(`${bound} ${slot.node_id}`);
+      if (!measurement) { missing.push(`${bound} for ${slot.guest} (${owner}).`); continue; }
+      used.add(measurement.sha256);
+      const order = compare(value, measurement.value);
+      need(boundRules[bound].atMost ? order <= 0 : order >= 0,
+        `${owner}: ${bound} ${value} is tighter than the ${measurement.value} measured on ${slot.guest}.`);
+    }
+  };
+  for (const [execution, bounds] of Object.entries(profile.executions)) {
+    const host = actual.get(execution).host;
+    for (const bound of executionFields) {
+      const subjects = boundRules[bound].subjects === 'host' ? [host] : deployment.controls;
+      check(bound, bounds[bound], subjects, `execution ${execution}`);
+    }
+  }
+  if (profile.meshDrain) {
+    for (const bound of meshFields) {
+      check(bound, profile.meshDrain[bound],
+        boundRules[bound].subjects === 'guests' ? deployment.guests : deployment.controls, 'meshDrain');
+    }
+  }
+  const reference = measurementSetReference(measurements);
+  need(!measurements.length || profile.evidence.includes(reference), `The profile evidence must contain ${reference}.`);
+  return { missing, reference, unused: measurements.filter(m => !used.has(m.sha256)).map(m => `sha256:${m.sha256}`) };
+}
+
+// One reference binds the profile's committed evidence to exactly this set of
+// receipts. The daemon caps evidence at 2048 bytes, too few for every digest.
+export function measurementSetReference(measurements) {
+  const lines = measurements.map(m => `sha256:${m.sha256}\n`).sort().join('');
+  return `lab-measurements:sha256:${digest(Buffer.from(lines))}`;
+}
+
+// The daemon reads loss_timing_profile only at startup, and the managed lab
+// offers no supported way to set it. These facts are fixed by the installer
+// and the daemon, not by this deployment.
+export const application = Object.freeze({
+  status: 'not-performed',
+  reason: 'The managed lab has no supported route to the daemon loss_timing_profile setting. The installer ' +
+    'records the digest of /etc/canaveral-core/config.json and treats any canaveral-core.service drop-in as ' +
+    'foreign, and its network settings reject the field. The service manager environment would reach every ' +
+    'unit and outlive lab reset.',
+  requires: 'An owner-approved installer or lab deploy option that writes loss_timing_profile into the managed ' +
+    'configuration of each voter.',
+});
+export const commitment = Object.freeze({
+  status: 'unverified',
+  reason: 'Local status reports no committed profile. The leader logs loss_timing_profile_conflict only for an ' +
+    'equal version with different content and logs unavailability at debug level, so a commit leaves no ' +
+    'positive signal.',
+});
+
+// The safe rolling order for a future application: followers one at a
+// time, then the leader, each back in agreement before the next.
+function rollingOrder(deployment, leader) {
+  const followers = deployment.controls.filter(slot => slot.node_id !== leader);
+  const leaderSlot = deployment.controls.find(slot => slot.node_id === leader);
+  return {
+    order: [...followers, leaderSlot].map(slot => slot.guest),
+    quorum: deployment.voters >= 3 ? 'kept: one voter at a time leaves a majority'
+      : `lost: restarting one of ${deployment.voters} voters leaves no majority, so it would pause renewal`,
+  };
+}
+
+export async function planLossTiming({ receipt, profileBytes, version, measurementBytes }, io) {
+  const deployment = lossTimingDeployment(receipt);
+  const profile = parseLossTimingProfile(profileBytes, version);
+  const measurements = measurementBytes.map(bytes => parseMeasurement(bytes, deployment));
+  need(new Set(measurements.map(m => m.sha256)).size === measurements.length, 'A measurement is given twice.');
+
+  const states = await Promise.all(deployment.guests.map(slot => io.deploy(slot, 'status')));
+  states.forEach((state, i) => need(state?.boot_id === deployment.guests[i].boot_id && state.service_state === 'active',
+    `${deployment.guests[i].guest}: the guest boot or daemon changed since the deployment receipt.`));
+  const voterStates = states.slice(0, deployment.voters);
+  const leader = voterStates[0].raftLeader;
+  need(leader?.status === 'known' && deployment.controls.some(slot => slot.node_id === leader.nodeId) &&
+    voterStates.every(state => state.raftLeader?.nodeId === leader.nodeId && state.raftLeader?.term === leader.term),
+  'The voters do not agree on one known leader.');
+  need(voterStates.every(state => state.bootstrapOptions?.labLossTiming === true),
+    'A voter does not report the committed lab loss timing mode.');
+
+  const observed = await Promise.all(deployment.guests.map(slot => io.observe(slot)));
+  const observations = {};
+  observed.forEach((seen, i) => {
+    const slot = deployment.guests[i];
+    need(seen?.guest === slot.guest && seen.boot_id === slot.boot_id &&
+      seen.identity?.installation_id === deployment.installation_id && seen.identity?.node_id === slot.node_id,
+    `${slot.guest}: the guest identity differs from the deployment receipt.`);
+    need(seen.unit?.active === 'active' && seen.unit.managed_fragment === true && seen.unit.drop_ins === false &&
+      seen.unit.managed_executable === true, `${slot.guest}: the daemon unit is not the managed unit.`);
+    need(slot.role === 'host' ? Array.isArray(seen.executions) : Array.isArray(seen.renewals) && Array.isArray(seen.conditions),
+      `${slot.guest}: incomplete observation.`);
+    observations[slot.guest] = seen;
+  });
+
+  const { actual, live, unconfirmed } = actualExecutions(deployment, observations);
+  for (const execution of Object.keys(profile.executions)) {
+    need(actual.has(execution), `Execution ${execution} is not an execution of this deployment's hosts.`);
+  }
+  const versions = deployment.controls.flatMap(slot => observations[slot.guest].conditions)
+    .map(row => row.version).filter(Number.isSafeInteger);
+  const seenVersion = versions.length ? Math.max(...versions) : null;
+  need(seenVersion === null || profile.version > seenVersion,
+    `The leader commits only newer versions; voters have logged version ${seenVersion}.`);
+
+  const { missing, reference, unused } = assessMeasurements(profile, measurements, deployment, actual);
+  for (const execution of live) {
+    if (!Object.hasOwn(profile.executions, execution)) {
+      missing.push(`Bounds for live execution ${execution} on ${actual.get(execution).host.guest}; ` +
+        'loss would report loss_timing_profile_incomplete.');
+    }
+  }
+  for (const { execution, host } of unconfirmed) {
+    missing.push(`A granted renewal on a voter for live execution ${execution} on ${host.guest}; ` +
+      'without one its identity and coverage are unconfirmed.');
+  }
+  const status = missing.length ? 'missing_evidence' : 'qualified';
+  return {
+    label, status, applied: false,
+    deployment: { installation_id: deployment.installation_id, build_sha256: deployment.build_sha256,
+      commit: deployment.commit, voters: deployment.voters, failover: deployment.failover },
+    leader: { node_id: leader.nodeId, term: leader.term },
+    profile: {
+      version: profile.version, sha256: digest(profileBytes), provenance: profile.provenance,
+      executions: Object.keys(profile.executions).map(execution => {
+        const { host, workload, live: running } = actual.get(execution);
+        return { execution, host: host.guest, workload, live: running };
+      }),
+      mesh_drain: Boolean(profile.meshDrain),
+    },
+    measurements: measurements.map(({ sha256, bound, guest, value, samples }) =>
+      ({ sha256: `sha256:${sha256}`, bound, guest, value, samples })),
+    measurement_set: reference,
+    unused_measurements: unused,
+    logged_profile_version: seenVersion,
+    configured_now: Object.fromEntries(deployment.controls.map(slot =>
+      [slot.guest, observations[slot.guest].unit.profile_configured])),
+    missing,
+    application: { ...application, ...rollingOrder(deployment, leader.nodeId) },
+    commitment,
+  };
+}
+
+// Run only against the lab's own Lima home, the same check tools/lab/lab makes.
+export function labHome(env = process.env) {
+  const home = env.CANAVERAL_LAB_HOME ?? join(homedir(), '.lima-canaveral');
+  need(home.startsWith('/'), 'CANAVERAL_LAB_HOME must be absolute.');
+  const stat = lstatSync(home, { throwIfNoEntry: false });
+  const marker = join(home, '.canaveral-lab-home');
+  const markerStat = lstatSync(marker, { throwIfNoEntry: false });
+  need(stat?.isDirectory() && stat.uid === process.getuid() && (stat.mode & 0o777) === 0o700 &&
+    markerStat?.isFile() && readFileSync(marker, 'utf8').trim() === 'phase1',
+  `Not a phase1 lab home: ${home}`);
+  return home;
+}
+
+export function defaultIo(receipt) {
+  return {
+    deploy: (slot, operation) => transfer(slot.guest, 'phase1-deploy-guest',
+      [receipt.build_sha256, slot.guest, slot.endpoint, operation], [], 7000, 4 << 20),
+    observe: slot => transfer(slot.guest, 'loss-timing-guest',
+      [receipt.build_sha256, slot.guest, 'observe', slot.management_ipv4], [], 60_000, 4 << 20),
+  };
+}
+
+export async function main(args, { env = process.env, io, log = console.log } = {}) {
+  const [verb, receiptPath, profilePath, version, ...measurementPaths] = args;
+  need(verb === 'plan' && receiptPath && profilePath && /^[1-9][0-9]{0,14}$/.test(version ?? ''),
+    'usage: loss-timing.mjs plan DEPLOY_RECEIPT PROFILE_JSON VERSION [MEASUREMENT_RECEIPT...]');
+  const receipt = JSON.parse(read(receiptPath, 262144));
+  const profileBytes = read(profilePath, 1 << 20);
+  const measurementBytes = measurementPaths.map(path => read(path, 65536));
+  let runIo = io;
+  if (!runIo) {
+    env.LIMA_HOME = labHome(env);
+    for (const key of Object.keys(env)) if (key.startsWith('LIMA_') && key !== 'LIMA_HOME') delete env[key];
+    runIo = defaultIo(receipt);
+  }
+  const plan = await planLossTiming({ receipt, profileBytes, version: Number(version), measurementBytes }, runIo);
+  log(JSON.stringify(plan, null, 2));
+  return exitCodes[plan.status];
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main(process.argv.slice(2)).then(code => { process.exitCode = code; }, error => {
+    console.log(JSON.stringify({ label, status: 'refused', applied: false, error: error.message }));
+    console.error('lab loss-timing:', error.message);
+    process.exitCode = exitCodes.refused;
+  });
+}

@@ -1,0 +1,428 @@
+// Offline tests for the phase1 lab loss timing plan. None starts Lima or a
+// guest. The bound values below are test inputs, not measurements.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import {
+  application, boundRules, labHome, lossTimingDeployment, main, measurementKind, measurementSetReference,
+  parseLossTimingProfile, parseMeasurement, planLossTiming,
+} from './loss-timing.mjs';
+import { digest } from './phase1-transfer.mjs';
+
+const guestScript = fileURLToPath(new URL('./loss-timing-guest.sh', import.meta.url));
+const node = n => `10000000-0000-0000-0000-00000000000${n}`;
+const boot = n => `20000000-0000-0000-0000-00000000000${n}`;
+const installation = '30000000-0000-0000-0000-000000000001';
+const e1 = '40000000-0000-0000-0000-000000000001';
+const e2 = '40000000-0000-0000-0000-000000000002';
+const workload = '50000000-0000-0000-0000-000000000001';
+const pin = 'a'.repeat(64);
+const commit = 'b'.repeat(40);
+
+function receipt({ voters = 4, ...options } = {}) {
+  const names = [...Array.from({ length: voters }, (_, i) => `cnv-lab-c${i + 1}`), 'cnv-lab-h1', 'cnv-lab-h2'];
+  const endpoints = [...Array.from({ length: voters }, (_, i) => i + 1), 5, 6];
+  return {
+    status: 'deployed', build_sha256: pin, commit, installation_id: installation, voters,
+    bootstrap_options: { ordinaryRenewal: true, protectedHostFailover: false, labLossTiming: true, ...options },
+    guests: names.map((guest, i) => ({
+      guest, expected_role: i < voters ? 'control' : 'host', node_id: node(endpoints[i]), boot_id: boot(endpoints[i]),
+      management_ipv4: `192.168.104.${endpoints[i] + 1}`, mesh: { endpoint: `198.18.124.${endpoints[i]}` },
+    })),
+  };
+}
+
+const bounds = {
+  slowHostPpm: 999_000, fastControllerPpm: 1_001_000, stopHostNs: 2_000_000_000, lostHostNs: 100_000_000,
+  initiationRealNs: 500_000_000, controllerErrorNs: 100_000_000,
+};
+const measured = {
+  slowHostPpm: '999500', fastControllerPpm: '1000500', stopHostNs: '1500000000', lostHostNs: '50000000',
+  initiationRealNs: '400000000', controllerErrorNs: '80000000', slowSurvivorPpm: '999500', fastObserverPpm: '1000500',
+  survivorClockLossNs: '50000000', observerErrorNs: '80000000',
+};
+const mesh = { slowSurvivorPpm: 999_000, fastObserverPpm: 1_001_000, survivorClockLossNs: 60_000_000, observerErrorNs: 90_000_000 };
+
+function measurement(bound, n, extra = {}) {
+  return Buffer.from(JSON.stringify({
+    kind: measurementKind, schema: 1, provenance: 'measured-lab', installation_id: installation, build_sha256: pin,
+    commit, bound, subject: { node_id: node(n), boot_id: boot(n) }, conservative_value: measured[bound], samples: 40,
+    method: 'Boot clock against Mac monotonic brackets.', ...extra,
+  }));
+}
+
+// Every receipt a two-execution profile needs, optionally with mesh drain.
+function measurements({ withMesh = false, skip = [] } = {}) {
+  const list = [];
+  for (const [bound, rule] of Object.entries(boundRules)) {
+    if (rule.mesh && !withMesh) continue;
+    const subjects = rule.subjects === 'host' ? [5, 6] : rule.subjects === 'voters' ? [1, 2, 3, 4] : [1, 2, 3, 4, 5, 6];
+    for (const n of subjects) if (!skip.includes(`${bound} ${n}`)) list.push(measurement(bound, n));
+  }
+  return list;
+}
+
+const reference = list => measurementSetReference(list.map(bytes => ({ sha256: digest(bytes) })));
+function profile({ list = measurements(), executions = { [e1]: bounds, [e2]: bounds }, ...fields } = {}) {
+  return Buffer.from(JSON.stringify({ version: 2, provenance: 'measured-lab', evidence: `lab run 7 ${reference(list)}`,
+    executions, ...fields }));
+}
+
+// A synthetic, healthy deployment: e1 runs on h1 and e2 on h2.
+function io(scenario = {}) {
+  const calls = [];
+  return {
+    calls,
+    async deploy(slot, operation) {
+      calls.push(['deploy', slot.guest, operation]);
+      assert.equal(operation, 'status');
+      return {
+        boot_id: scenario.rebooted === slot.guest ? boot(9) : slot.boot_id, service_state: 'active',
+        ...(slot.role === 'control' && {
+          raftLeader: { status: 'known', nodeId: node(scenario.split === slot.guest ? 2 : 1), term: 4 },
+          bootstrapOptions: { ordinaryRenewal: true, protectedHostFailover: false, labLossTiming: true },
+        }),
+      };
+    },
+    async observe(slot) {
+      calls.push(['observe', slot.guest]);
+      const host = slot.role === 'host';
+      return {
+        guest: slot.guest, role: host ? 'host' : 'voter', boot_id: slot.boot_id,
+        identity: { installation_id: installation, node_id: slot.node_id },
+        unit: { active: 'active', managed_fragment: true, drop_ins: scenario.dropIn === slot.guest, managed_executable: true,
+          profile_configured: { process_environment: false, manager_environment: false, config_field: false } },
+        renewals: host ? null : [
+          { execution: e1, node: node(5), host_boot: boot(5), workload, grants: 12 },
+          { execution: e2, node: node(6), host_boot: boot(6), workload, grants: 3 },
+          // A grant to a host boot from before the deployment is not actual.
+          { execution: '40000000-0000-0000-0000-000000000009', node: node(5), host_boot: boot(8), workload, grants: 1 },
+          ...(scenario.extra ? [{ execution: scenario.extra, node: node(6), host_boot: boot(6), workload, grants: 1 }] : []),
+        ],
+        conditions: host ? null : scenario.logged && slot.guest === 'cnv-lab-c1'
+          ? [{ condition: 'loss_timing_profile_conflict', version: scenario.logged, count: 1 }] : [],
+        executions: !host ? null : slot.guest === 'cnv-lab-h1'
+          ? [{ execution: e1, deadline: true, stopped: false }, { execution: '40000000-0000-0000-0000-000000000009', deadline: true, stopped: !scenario.orphan }]
+          : [{ execution: e2, deadline: true, stopped: scenario.e2Stopped ?? false },
+            ...(scenario.extra ? [{ execution: scenario.extra, deadline: true, stopped: false }] : [])],
+      };
+    },
+  };
+}
+
+const plan = (input, scenario) => planLossTiming({
+  receipt: receipt(), profileBytes: profile(), version: 2, measurementBytes: measurements(), ...input,
+}, io(scenario));
+
+test('phase1 loss timing deployment requires lab loss timing, renewal and the managed slots', () => {
+  const deployment = lossTimingDeployment(receipt());
+  assert.deepEqual(deployment.controls.map(slot => slot.guest), ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-c4']);
+  assert.deepEqual(deployment.hosts.map(slot => slot.node_id), [node(5), node(6)]);
+  assert.equal(lossTimingDeployment(receipt({ voters: 2 })).guests.length, 4);
+  assert.throws(() => lossTimingDeployment(receipt({ labLossTiming: false })), /--lab-loss-timing/);
+  assert.throws(() => lossTimingDeployment(receipt({ labLossTiming: undefined })), /--lab-loss-timing/);
+  assert.throws(() => lossTimingDeployment(receipt({ ordinaryRenewal: false })), /ordinary renewal/);
+  const shifted = receipt();
+  shifted.guests[4].guest = 'cnv-lab-h2';
+  assert.throws(() => lossTimingDeployment(shifted), /managed phase1 slots/);
+  const endpoint = receipt();
+  endpoint.guests[1].mesh.endpoint = '198.18.124.3';
+  assert.throws(() => lossTimingDeployment(endpoint), /managed phase1 slots/);
+  assert.throws(() => lossTimingDeployment({ ...receipt(), voters: 5 }), /deployment receipt/);
+  assert.throws(() => lossTimingDeployment({ ...receipt(), status: 'reset' }), /deployment receipt/);
+});
+
+test('phase1 loss timing profile refuses missing bounds, native or unqualified provenance and the wrong version', () => {
+  assert.equal(parseLossTimingProfile(profile(), 2).version, 2);
+  assert.equal(parseLossTimingProfile(profile({ meshDrain: mesh }), 2).meshDrain.fastObserverPpm, 1_001_000);
+  const { lostHostNs, ...partial } = bounds;
+  void lostHostNs;
+  const cases = [
+    [profile(), 3, /not the expected 3/],
+    [profile({ provenance: 'measured-native' }), 2, /cannot claim measured-native/],
+    [profile({ provenance: 'unqualified' }), 2, /only measured-lab/],
+    [profile({ provenance: 'fixture' }), 2, /only measured-lab/],
+    [profile({ executions: { [e1]: partial } }), 2, /must give exactly/],
+    [profile({ executions: { [e1]: { ...bounds, extra: 1 } } }), 2, /must give exactly/],
+    [profile({ executions: { [e1]: { ...bounds, stopHostNs: 0 } } }), 2, /stopHostNs must be positive/],
+    [profile({ executions: { [e1]: { ...bounds, slowHostPpm: 1_000_001 } } }), 2, /slowHostPpm/],
+    [profile({ executions: { [e1]: { ...bounds, fastControllerPpm: 999_999 } } }), 2, /fastControllerPpm/],
+    [profile({ executions: { [e1]: { ...bounds, lostHostNs: 2 ** 60 } } }), 2, /below 2\^53/],
+    [profile({ executions: { [e1]: { ...bounds, lostHostNs: '5' } } }), 2, /below 2\^53/],
+    [profile({ executions: { "4000000A-0000-0000-0000-00000000000B": bounds } }), 2, /lowercase, non-nil/],
+    [profile({ executions: { '00000000-0000-0000-0000-000000000000': bounds } }), 2, /lowercase, non-nil/],
+    [profile({ executions: {} }), 2, /at least one execution/],
+    [profile({ evidence: ' ' }), 2, /evidence/],
+    [profile({ evidence: 'run\n7' }), 2, /evidence/],
+    [profile({ meshDrain: { ...mesh, observerErrorNs: 0 } }), 2, /meshDrain bound/],
+    [profile({ meshDrain: { slowSurvivorPpm: 1 } }), 2, /meshDrain must give exactly/],
+    [profile({ unknown: true }), 2, /nothing else/],
+    [Buffer.from('{'), 2, /not JSON/],
+  ];
+  for (const [bytes, version, message] of cases) assert.throws(() => parseLossTimingProfile(bytes, version), message);
+});
+
+test('phase1 loss timing measurements refuse fixtures, other builds and ineligible subjects', () => {
+  const deployment = lossTimingDeployment(receipt());
+  const parsed = parseMeasurement(measurement('stopHostNs', 5), deployment);
+  assert.deepEqual([parsed.bound, parsed.guest, parsed.value], ['stopHostNs', 'cnv-lab-h1', '1500000000']);
+  const cases = [
+    [measurement('stopHostNs', 5, { fixture: true }), /fixture data/],
+    [measurement('stopHostNs', 5, { test_data: {} }), /fixture data/],
+    [measurement('stopHostNs', 5, { provenance: 'measured-native' }), /not measured-lab/],
+    [measurement('stopHostNs', 5, { build_sha256: 'c'.repeat(64) }), /another installation or build/],
+    [measurement('stopHostNs', 5, { installation_id: node(9) }), /another installation or build/],
+    [measurement('stopHostNs', 5, { subject: { node_id: node(5), boot_id: boot(8) } }), /outside this deployment/],
+    [measurement('stopHostNs', 1), /must be measured on a host/],
+    [measurement('fastControllerPpm', 5), /must be measured on a voter/],
+    [measurement('stopHostNs', 5, { conservative_value: 15 }), /decimal string/],
+    [measurement('stopHostNs', 5, { samples: 0 }), /samples/],
+    [measurement('stopHostNs', 5, { bound: 'guessNs' }), /unknown bound/],
+    [measurement('stopHostNs', 5, { extra: 1 }), /unexpected fields/],
+    [measurement('stopHostNs', 5, { kind: 'proof4' }), /schema 1 receipt/],
+  ];
+  for (const [bytes, message] of cases) assert.throws(() => parseMeasurement(bytes, deployment), message);
+  assert.ok(parseMeasurement(measurement('survivorClockLossNs', 6), deployment));
+});
+
+test('phase1 loss timing plan qualifies only actual executions with every bound measured and applies nothing', async () => {
+  const scenario = io();
+  const list = measurements({ withMesh: true });
+  const result = await planLossTiming({ receipt: receipt(), version: 2, measurementBytes: list,
+    profileBytes: profile({ list, meshDrain: mesh }) }, scenario);
+  assert.equal(result.status, 'qualified', JSON.stringify(result.missing));
+  assert.equal(result.applied, false);
+  assert.deepEqual(result.missing, []);
+  assert.deepEqual(result.unused_measurements, []);
+  assert.equal(result.measurement_set, reference(list));
+  assert.deepEqual(result.profile.executions, [
+    { execution: e1, host: 'cnv-lab-h1', workload, live: true },
+    { execution: e2, host: 'cnv-lab-h2', workload, live: true },
+  ]);
+  assert.equal(result.application.status, 'not-performed');
+  assert.equal(result.application.reason, application.reason);
+  assert.deepEqual(result.application.order, ['cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-c4', 'cnv-lab-c1']);
+  assert.match(result.application.quorum, /^kept/);
+  assert.equal(result.commitment.status, 'unverified');
+  assert.equal(result.logged_profile_version, null);
+  // Only read-only status and observation calls reach the guests.
+  assert.deepEqual([...new Set(scenario.calls.map(call => call.at(-1) === 'status' ? 'status' : call[0]))], ['status', 'observe']);
+  assert.equal(scenario.calls.length, 12);
+
+  const two = await planLossTiming({ receipt: receipt({ voters: 2 }), version: 2, profileBytes: profile({ list: measurements().filter(bytes =>
+    ![3, 4].includes(Number(JSON.parse(bytes).subject.node_id.at(-1)))) }),
+  measurementBytes: measurements().filter(bytes => ![3, 4].includes(Number(JSON.parse(bytes).subject.node_id.at(-1)))) }, io());
+  assert.equal(two.status, 'qualified', JSON.stringify(two.missing));
+  assert.match(two.application.quorum, /^lost/);
+});
+
+test('phase1 loss timing plan reports missing measurements and uncovered live executions', async () => {
+  const none = await plan({ measurementBytes: [] });
+  assert.equal(none.status, 'missing_evidence');
+  assert.equal(none.missing.length, 2 * (4 + 2 * 4));
+  assert.ok(none.missing.includes(`stopHostNs for cnv-lab-h1 (execution ${e1}).`));
+  assert.ok(none.missing.includes(`fastControllerPpm for cnv-lab-c3 (execution ${e2}).`));
+
+  const list = measurements({ skip: ['lostHostNs 6'] });
+  const partial = await plan({ measurementBytes: list, profileBytes: profile({ list }) });
+  assert.deepEqual(partial.missing, [`lostHostNs for cnv-lab-h2 (execution ${e2}).`]);
+
+  const third = '40000000-0000-0000-0000-000000000003';
+  const uncovered = await plan({}, { extra: third });
+  assert.equal(uncovered.status, 'missing_evidence');
+  assert.match(uncovered.missing[0], new RegExp(`live execution ${third} on cnv-lab-h2.*loss_timing_profile_incomplete`));
+
+  const orphan = await plan({}, { orphan: true });
+  assert.deepEqual(orphan.missing, ['A granted renewal on a voter for live execution 40000000-0000-0000-0000-000000000009 ' +
+    'on cnv-lab-h1; without one its identity and coverage are unconfirmed.']);
+
+  const meshList = measurements({ withMesh: true, skip: ['survivorClockLossNs 4'] });
+  const meshMissing = await plan({ measurementBytes: meshList, profileBytes: profile({ list: meshList, meshDrain: mesh }) });
+  assert.deepEqual(meshMissing.missing, ['survivorClockLossNs for cnv-lab-c4 (meshDrain).']);
+
+  const host1 = measurements().filter(bytes => JSON.parse(bytes).subject.node_id !== node(6));
+  const stopped = await plan({ measurementBytes: host1, profileBytes: profile({ list: host1, executions: { [e1]: bounds } }) },
+    { e2Stopped: true });
+  assert.equal(stopped.status, 'qualified', 'a stopped execution needs no bounds');
+  assert.equal(stopped.unused_measurements.length, 0);
+});
+
+test('phase1 loss timing plan refuses unknown executions, tighter bounds, stale versions and changed guests', async () => {
+  const unknown = '40000000-0000-0000-0000-000000000009';
+  await assert.rejects(plan({ profileBytes: profile({ executions: { [e1]: bounds, [unknown]: bounds } }) }),
+    /not an execution of this deployment/);
+  await assert.rejects(plan({ profileBytes: profile({ executions: { [e1]: { ...bounds, stopHostNs: 1_000_000_000 } } }) }),
+    /stopHostNs 1000000000 is tighter than the 1500000000 measured on cnv-lab-h1/);
+  await assert.rejects(plan({ profileBytes: profile({ executions: { [e1]: { ...bounds, slowHostPpm: 999_900 } } }) }),
+    /slowHostPpm 999900 is tighter/);
+  await assert.rejects(plan({ profileBytes: profile({ executions: { [e1]: { ...bounds, fastControllerPpm: 1_000_000 } } }) }),
+    /fastControllerPpm 1000000 is tighter than the 1000500 measured on cnv-lab-c1/);
+  await assert.rejects(plan({ profileBytes: profile({ evidence: 'lab run 7' }) }), /evidence must contain lab-measurements:sha256:/);
+  await assert.rejects(plan({ measurementBytes: [...measurements(), measurements()[0]] }), /given twice/);
+  const duplicate = measurement('stopHostNs', 5, { samples: 41 });
+  await assert.rejects(plan({ measurementBytes: [...measurements(), duplicate] }), /Two measurements of stopHostNs/);
+  await assert.rejects(plan({}, { logged: 2 }), /only newer versions; voters have logged version 2/);
+  assert.equal((await plan({}, { logged: 1 })).logged_profile_version, 1);
+  await assert.rejects(plan({}, { rebooted: 'cnv-lab-h2' }), /cnv-lab-h2: the guest boot or daemon changed/);
+  await assert.rejects(plan({}, { split: 'cnv-lab-c3' }), /agree on one known leader/);
+  await assert.rejects(plan({}, { dropIn: 'cnv-lab-c2' }), /not the managed unit/);
+  await assert.rejects(plan({ receipt: receipt({ labLossTiming: false }) }), /--lab-loss-timing/);
+});
+
+test('phase1 loss timing command validates its arguments and the lab home before any guest call', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'cnv-loss-timing.'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const files = { receipt: join(directory, 'receipt.json'), profile: join(directory, 'profile.json') };
+  writeFileSync(files.receipt, JSON.stringify(receipt()));
+  writeFileSync(files.profile, profile());
+  const list = measurements();
+  const paths = list.map((bytes, i) => { const path = join(directory, `m${i}.json`); writeFileSync(path, bytes); return path; });
+  let output;
+  const code = await main(['plan', files.receipt, files.profile, '2', ...paths], { io: io(), log: text => { output = text; } });
+  assert.equal(code, 0);
+  assert.equal(JSON.parse(output).status, 'qualified');
+  assert.equal(await main(['plan', files.receipt, files.profile, '2'], { io: io(), log: () => {} }), 3);
+  for (const args of [['apply', files.receipt, files.profile, '2'], ['plan', files.receipt, files.profile, '0'],
+    ['plan', files.receipt, files.profile]]) {
+    await assert.rejects(main(args, { io: io(), log: () => {} }), /usage/);
+  }
+
+  const home = join(directory, 'home');
+  assert.throws(() => labHome({ CANAVERAL_LAB_HOME: 'relative' }), /absolute/);
+  assert.throws(() => labHome({ CANAVERAL_LAB_HOME: home }), /Not a phase1 lab home/);
+  mkdirSync(home, { mode: 0o700 });
+  writeFileSync(join(home, '.canaveral-lab-home'), 'ubuntu\n');
+  assert.throws(() => labHome({ CANAVERAL_LAB_HOME: home }), /Not a phase1 lab home/);
+  writeFileSync(join(home, '.canaveral-lab-home'), 'phase1\n');
+  assert.equal(labHome({ CANAVERAL_LAB_HOME: home }), home);
+  const env = { CANAVERAL_LAB_HOME: join(directory, 'missing'), LIMA_INSTANCE: 'x' };
+  await assert.rejects(main(['plan', files.receipt, files.profile, '2'], { env, log: () => {} }), /Not a phase1 lab home/);
+});
+
+// Source the guest script with stubbed system tools. Bash functions shadow
+// systemctl, journalctl, runuser and readlink.
+function guest(t, body, { DAEMON_ENV, CONFIG, SLOT_BOOT, ...env } = {}) {
+  const directory = mkdtempSync(join(tmpdir(), 'cnv-loss-timing-guest.'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  mkdirSync(join(directory, 'proc/sys/kernel/random'), { recursive: true });
+  mkdirSync(join(directory, 'proc/77'), { recursive: true });
+  writeFileSync(join(directory, 'proc/sys/kernel/random/boot_id'), `${boot(SLOT_BOOT ?? 1)}\n`);
+  writeFileSync(join(directory, 'proc/77/environ'), DAEMON_ENV ?? 'PATH=/usr/bin\0HOME=/var/lib/canaveral-core\0');
+  writeFileSync(join(directory, 'marker'), '');
+  writeFileSync(join(directory, 'owner'), JSON.stringify({ build_sha256: pin, guest: 'cnv-lab-c1', address: '192.168.104.2' }));
+  writeFileSync(join(directory, 'config.json'), CONFIG ?? '{"control":true}');
+  writeFileSync(join(directory, 'identity.json'), JSON.stringify({ installationId: installation, nodeId: node(1), epoch: 1 }));
+  const result = spawnSync('bash', ['-c', `
+    source "$1"
+    dir=$2
+    proc=$dir/proc marker=$dir/marker owner=$dir/owner config=$dir/config.json state=$dir
+    log() { printf '%s\\n' "$*" >> "$dir/log"; }
+    runuser() { shift 3; "$@"; }
+    readlink() { echo /usr/lib/canaveral-core/canaverald; }
+    systemctl() {
+      log "systemctl $*"
+      case "$1" in
+        show) printf 'ActiveState=active\\nFragmentPath=/etc/systemd/system/canaveral-core.service\\nDropInPaths=%s\\nMainPID=77\\n' "\${DROP_IN:-}" ;;
+        show-environment) printf 'LANG=C.UTF-8\\n%s' "\${MANAGER_ENV:-}" ;;
+        *) return 9 ;;
+      esac
+    }
+    journalctl() {
+      log "journalctl $*"
+      if [[ $* == *canaveral-supervisor.service* ]]; then printf '%s\\n' "$SUPERVISOR"
+      elif [[ $* == *'-o json'* ]]; then printf '%s\\n' "$CONDITIONS"
+      else printf '%s\\n' "$RECEIPTS"
+      fi
+    }
+    ${body}
+  `, 'bash', guestScript, directory], {
+    encoding: 'utf8', env: { ...process.env, RECEIPTS: '', CONDITIONS: '', SUPERVISOR: '', ...env },
+  });
+  let log = '';
+  try { log = spawnSync('cat', [join(directory, 'log')], { encoding: 'utf8' }).stdout; } catch {}
+  return { ...result, log };
+}
+
+test('phase1 loss timing guest reports identity, unit, renewals and conditions without changing anything', t => {
+  const heartbeat = (fields) => JSON.stringify({ target: 'canaveral::heartbeat_receipt', fields: { receipt: JSON.stringify(fields) } });
+  const grant = { executionId: e1, sender: { nodeId: node(5) }, hostBootId: boot(5), workloadId: workload, outcome: 'granted' };
+  const receipts = [heartbeat(grant), heartbeat(grant), heartbeat({ ...grant, outcome: 'refused' }),
+    heartbeat({ ...grant, executionId: e2, sender: { nodeId: node(6) }, hostBootId: boot(6) }), 'noise canaveral::heartbeat_receipt'].join('\n');
+  const line = fields => JSON.stringify({ MESSAGE: JSON.stringify({ fields }) });
+  const conditions = [line({ condition: 'loss_timing_profile_conflict', version: 3 }),
+    line({ condition: 'protected_host_loss_recorded', node: node(5), profile_version: 2 }),
+    line({ condition: 'protected_host_loss_recorded', node: node(6), profile_version: 2 }),
+    line({ condition: 'protected_host_suspect', node: node(5) }), line({ message: 'other' })].join('\n');
+  const result = guest(t, `observe ${pin} cnv-lab-c1 192.168.104.2`, { RECEIPTS: receipts, CONDITIONS: conditions });
+  assert.equal(result.status, 0, result.stderr);
+  const seen = JSON.parse(result.stdout);
+  assert.deepEqual(seen.identity, { installation_id: installation, node_id: node(1) });
+  assert.equal(seen.boot_id, boot(1));
+  assert.deepEqual(seen.unit, { active: 'active', managed_fragment: true, drop_ins: false, managed_executable: true,
+    profile_configured: { process_environment: false, manager_environment: false, config_field: false } });
+  assert.deepEqual(seen.renewals, [
+    { execution: e1, node: node(5), host_boot: boot(5), workload, grants: 2 },
+    { execution: e2, node: node(6), host_boot: boot(6), workload, grants: 1 },
+  ]);
+  assert.deepEqual(seen.conditions, [
+    { condition: 'loss_timing_profile_conflict', version: 3, count: 1 },
+    { condition: 'protected_host_loss_recorded', version: 2, count: 2 },
+  ]);
+  assert.equal(seen.executions, null);
+  // Reads only: no systemctl verb other than show and show-environment.
+  assert.deepEqual([...new Set(result.log.trim().split('\n').map(entry => entry.split(' ').slice(0, 2).join(' ')))],
+    ['journalctl -b', 'systemctl show', 'systemctl show-environment']);
+
+  const configured = guest(t, `observe ${pin} cnv-lab-c1 192.168.104.2`, {
+    DAEMON_ENV: 'PATH=/usr/bin\0CANAVERAL_CORE_LOSS_TIMING_PROFILE=/secret/path\0',
+    MANAGER_ENV: 'CANAVERAL_CORE_LOSS_TIMING_PROFILE=/x\n', CONFIG: '{"loss_timing_profile":"/y"}', DROP_IN: '/etc/x.d/a.conf',
+  });
+  assert.equal(configured.status, 0, configured.stderr);
+  const unit = JSON.parse(configured.stdout).unit;
+  assert.deepEqual(unit.profile_configured, { process_environment: true, manager_environment: true, config_field: true });
+  assert.equal(unit.drop_ins, true);
+  assert.doesNotMatch(configured.stdout, /secret|\/x|\/y/);
+});
+
+test('phase1 loss timing guest reads supervisor records on hosts and refuses unowned slots', t => {
+  const supervisor = [
+    JSON.stringify({ target: 'canaveral::vm_placement_evidence', fields: { execution: e1, boot: boot(5), deadline_ns: '9' } }),
+    JSON.stringify({ target: 'canaveral::vm_placement_evidence', fields: { execution: e2, boot: boot(5), deadline_ns: '9' } }),
+    JSON.stringify({ target: 'canaveral::vm_placement_evidence', fields: { execution: e2, boot: boot(5), stopped_ns: '12' } }),
+    JSON.stringify({ target: 'canaveral::vm_placement_evidence', fields: { execution: e1, boot: boot(8), stopped_ns: '1' } }),
+    'noise',
+  ].join('\n');
+  const host = guest(t, `
+    echo '{"build_sha256":"${pin}","guest":"cnv-lab-h1","address":"192.168.104.6"}' > "$owner"
+    echo '{"installation_id":"${installation}","node_id":"${node(5)}","phase":{"state":"enrolled"}}' > "$dir/node-enrolment.json"
+    observe ${pin} cnv-lab-h1 192.168.104.6`, { SUPERVISOR: supervisor, SLOT_BOOT: 5 });
+  assert.equal(host.status, 0, host.stderr);
+  const seen = JSON.parse(host.stdout);
+  assert.equal(seen.role, 'host');
+  assert.deepEqual(seen.identity, { installation_id: installation, node_id: node(5) });
+  assert.deepEqual(seen.executions, [
+    { execution: e1, deadline: true, stopped: false },
+    { execution: e2, deadline: true, stopped: true },
+  ]);
+  assert.equal(seen.renewals, null);
+
+  const cases = [
+    [`observe ${pin} cnv-lab-c2 192.168.104.2`, /not the deployed slot/],
+    [`observe ${'f'.repeat(64)} cnv-lab-c1 192.168.104.2`, /not the deployed slot/],
+    [`observe ${pin} cnv-lab-c1 192.168.104.9`, /not the deployed slot/],
+    [`rm "$marker"; observe ${pin} cnv-lab-c1 192.168.104.2`, /managed, provisioned/],
+    [`loss_timing_main ${pin} cnv-lab-c1 apply 192.168.104.2`, /unknown loss-timing operation/],
+    [`loss_timing_main ${pin} cnv-lab-c1 observe 10.0.0.1`, /management address/],
+    [`loss_timing_main ${pin} cnv-lab-x1 observe 192.168.104.2`, /phase1 slot/],
+  ];
+  for (const [body, message] of cases) {
+    const result = guest(t, body);
+    assert.notEqual(result.status, 0, body);
+    assert.match(result.stderr, message, body);
+    assert.doesNotMatch(result.log, /systemctl (start|stop|restart|set-environment|daemon-reload)/, body);
+  }
+});

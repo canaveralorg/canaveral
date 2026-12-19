@@ -585,6 +585,31 @@ coverage:
           - "lab::phase1 soak guest cleanup removes only its own root and heal reports netem counters"
           - "lab::phase1 soak guest reads loss, replacement and suspicion conditions from the daemon journal"
   - capabilities:
+      - feature:lab_linux_phase1_loss_timing_plan
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 loss timing deployment requires lab loss timing, renewal and the managed slots"
+          - "lab::phase1 loss timing profile refuses missing bounds, native or unqualified provenance and the wrong version"
+          - "lab::phase1 loss timing measurements refuse fixtures, other builds and ineligible subjects"
+          - "lab::phase1 loss timing plan qualifies only actual executions with every bound measured and applies nothing"
+          - "lab::phase1 loss timing plan reports missing measurements and uncovered live executions"
+          - "lab::phase1 loss timing plan refuses unknown executions, tighter bounds, stale versions and changed guests"
+          - "lab::phase1 loss timing command validates its arguments and the lab home before any guest call"
+          - "lab::phase1 loss timing guest reports identity, unit, renewals and conditions without changing anything"
+          - "lab::phase1 loss timing guest reads supervisor records on hosts and refuses unowned slots"
+      - job: core/lab-macos
+        tests:
+          - "lab::phase1 loss timing deployment requires lab loss timing, renewal and the managed slots"
+          - "lab::phase1 loss timing profile refuses missing bounds, native or unqualified provenance and the wrong version"
+          - "lab::phase1 loss timing measurements refuse fixtures, other builds and ineligible subjects"
+          - "lab::phase1 loss timing plan qualifies only actual executions with every bound measured and applies nothing"
+          - "lab::phase1 loss timing plan reports missing measurements and uncovered live executions"
+          - "lab::phase1 loss timing plan refuses unknown executions, tighter bounds, stale versions and changed guests"
+          - "lab::phase1 loss timing command validates its arguments and the lab home before any guest call"
+          - "lab::phase1 loss timing guest reports identity, unit, renewals and conditions without changing anything"
+          - "lab::phase1 loss timing guest reads supervisor records on hosts and refuses unowned slots"
+  - capabilities:
       - feature:lab_macos_restore_clone
     checks:
       - job: core/lab-macos

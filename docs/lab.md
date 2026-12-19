@@ -358,6 +358,76 @@ The calibrations map each impaired interval onto the Mac's timeline.
 A refusal records `refused` and exits 1. Suspicion conditions are listed
 without failing the soak, because a suspect host only stops new placement.
 
+### Lab loss timing profile
+
+The loss timing plan checks whether a `measured-lab`
+[loss timing profile](../src/apps/daemon/README.md) qualifies for the
+running managed deployment. It is read-only and does not apply the profile.
+The daemon reads `loss_timing_profile` only when it starts. The installer
+records the digest of the managed `config.json` and treats any
+`canaveral-core.service` drop-in as foreign. Its network settings also
+reject the field. The service manager environment would reach every unit
+and outlive `lab reset`. Applying a profile therefore needs an
+owner-approved installer or deploy option first. Local status does not
+report the committed profile, so the plan always records the commitment as
+unverified.
+
+Deploy with `--lab-loss-timing` and start the protected executions. Then
+run the plan with the deploy receipt, the profile, its version and one
+receipt for each measurement:
+
+```sh
+CANAVERAL_LAB_HOME=~/.lima-canaveral node tools/lab/loss-timing.mjs plan \
+  DEPLOY_RECEIPT PROFILE_JSON VERSION [MEASUREMENT_RECEIPT...]
+```
+
+The plan refuses the profile, exits 1 and changes nothing when any of these
+is true:
+
+- The receipt is not the managed topology with lab loss timing and ordinary
+  renewal.
+- A guest's boot or identity differs from the receipt, or its daemon is not
+  the managed unit.
+- The voters do not agree on one leader that reports lab mode.
+- The profile does not have every bound as an exact integer, or has
+  `measured-native`, `unqualified` or any other provenance.
+- The version differs from VERSION or is not newer than one the voters
+  logged.
+- An execution key was not granted a renewal for an owned host on its
+  deployed boot and recorded by that host's supervisor.
+- A measurement is fixture data, comes from another build or names a guest
+  outside the deployment.
+- A profile value is tighter than a measurement.
+- The profile `evidence` does not contain the reported `measurement_set`.
+
+It exits 3 with a `missing` list when a bound has no measurement for a
+subject, or when a live execution is uncovered or lacks a granted renewal.
+It exits 0 with status `qualified` when nothing is missing. Its stdout also
+records the safe rolling order for a later application: followers first,
+the leader last. The order keeps a majority only with three or more voters.
+
+No lab tool measures these bounds yet. A measurement receipt is JSON with
+`kind` `canaveral-lab-loss-timing-measurement`, `schema` 1, `provenance`
+`measured-lab`, the deployment's `installation_id`, `build_sha256` and
+`commit`, one `bound`, a `subject` with the guest's `node_id` and `boot_id`,
+a decimal `conservative_value`, a positive `samples` count and a short
+`method`. The conservative value is the worst observed value widened by the
+measurement's own uncertainty. Each bound needs these receipts:
+
+| Bound | Measured on | What to measure | Profile value |
+| --- | --- | --- | --- |
+| `slowHostPpm` | The host of each execution | Slowest rate of its suspend-counting clock against the Mac's monotonic clock, from calibration brackets over long idle, loaded and paused intervals | At most the measurement |
+| `stopHostNs` | The host of each execution | Host time from a lease deadline to a physically empty VM scope, over repeated watchdog expiries | At least the measurement |
+| `lostHostNs` | The host of each execution | Largest cumulative host clock time missing over one lease hold, such as guest pauses and steal | At least the measurement |
+| `initiationRealNs` | The host of each execution | Real time from a deadline to the supervisor starting the stop | At least the measurement |
+| `fastControllerPpm` | Every voter | Fastest rate of its suspend-counting clock against the Mac's monotonic clock | At least the measurement |
+| `controllerErrorNs` | Every voter | Largest wake error and timer quantization of the loss detector's interval | At least the measurement |
+| `meshDrain` survivor bounds | Every guest | `slowSurvivorPpm`, slowest clock rate; `survivorClockLossNs`, largest missing clock time | As above |
+| `meshDrain` observer bounds | Every voter | `fastObserverPpm`, fastest clock rate; `observerErrorNs`, largest observation error | As above |
+
+A guest reboot invalidates its measurements. Never take a value from an
+example or a test.
+
 ### Recovery states
 
 The harness records each lab guest's state in the instance directory.

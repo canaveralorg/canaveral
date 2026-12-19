@@ -2,6 +2,7 @@ import { bootMedia } from './phase1-media.mjs';
 import { vmWorkloadId } from './phase1-workload-id.mjs';
 import './phase1-evidence.test.mjs';
 import './soak.test.mjs';
+import './loss-timing.test.mjs';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, createPrivateKey, createPublicKey, randomBytes } from 'node:crypto';
