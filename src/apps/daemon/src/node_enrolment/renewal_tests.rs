@@ -398,18 +398,36 @@ async fn vm_host_revision(store: &SqliteStore, subject: SubjectId) -> Version {
         .ledger_revision
 }
 
+/// Reads fixture state. Like [`settle`], it retries `Unavailable`: a
+/// replicated read needs a read barrier, which fails while a slow runner
+/// briefly loses or changes its leader. Tests that expect a refused read
+/// call `read` directly.
+async fn read_settled(
+    store: &SqliteStore,
+    query: impl Fn() -> Query,
+) -> canaveral_domain::Versioned<View> {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let mut retry = tokio::time::interval(Duration::from_millis(20));
+        loop {
+            retry.tick().await;
+            match store.read(query()).await {
+                Err(canaveral_domain::StoreError::Unavailable) => continue,
+                result => break result.unwrap().unwrap(),
+            }
+        }
+    })
+    .await
+    .expect("fixture read did not settle")
+}
+
 async fn fixture_node(store: &SqliteStore, node_id: Uuid) -> Node {
-    let View::Resource(Resource::Node(node)) = store
-        .read(Query {
-            actor: Actor::Internal,
-            at: now(),
-            kind: QueryKind::LocalNode { node_id },
-        })
-        .await
-        .unwrap()
-        .unwrap()
-        .value
-    else {
+    let read = read_settled(store, || Query {
+        actor: Actor::Internal,
+        at: now(),
+        kind: QueryKind::LocalNode { node_id },
+    })
+    .await;
+    let View::Resource(Resource::Node(node)) = read.value else {
         panic!("no fixture node");
     };
     node
@@ -456,19 +474,16 @@ pub(super) fn heartbeat_for(subject: SubjectId, checkpoint: &Checkpoint) -> Hear
 /// Admits `heartbeat` for the current permit of the host's VM slot 0, which
 /// [`place_host_vm`] placed during fixture setup.
 pub(super) async fn admit_heartbeat(store: &SqliteStore, subject: SubjectId, heartbeat: Heartbeat) {
-    let View::PermanentExecution(view) = store
-        .read(Query {
-            actor: Actor::Node(subject.actor()),
-            at: now(),
-            kind: QueryKind::PermanentExecution {
-                object: host_vm(subject, 0),
-                replica: 0,
-            },
-        })
-        .await
-        .unwrap()
-        .unwrap()
-        .value
+    let View::PermanentExecution(view) = read_settled(store, || Query {
+        actor: Actor::Node(subject.actor()),
+        at: now(),
+        kind: QueryKind::PermanentExecution {
+            object: host_vm(subject, 0),
+            replica: 0,
+        },
+    })
+    .await
+    .value
     else {
         panic!("no placed VM for the heartbeat");
     };

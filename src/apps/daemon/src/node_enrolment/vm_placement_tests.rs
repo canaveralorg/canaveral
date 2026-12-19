@@ -1018,18 +1018,15 @@ async fn admission_for_execution(
     store: &SqliteStore,
     execution_generation: Uuid,
 ) -> Option<LeaseAdmission> {
-    let View::LeaseAdmission(value) = store
-        .read(Query {
-            actor: Actor::Internal,
-            at: 0,
-            kind: QueryKind::LeaseAdmission {
-                execution_generation,
-            },
-        })
-        .await
-        .unwrap()
-        .unwrap()
-        .value
+    let View::LeaseAdmission(value) = read_settled(store, || Query {
+        actor: Actor::Internal,
+        at: 0,
+        kind: QueryKind::LeaseAdmission {
+            execution_generation,
+        },
+    })
+    .await
+    .value
     else {
         panic!("missing admission view")
     };
