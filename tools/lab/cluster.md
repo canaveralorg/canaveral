@@ -176,7 +176,10 @@ lab advances each owner stamp after installation succeeds. A retry accepts
 guests already using the new pin. Use the ordinary two-argument command once
 the transition finishes. A service that stays inactive, mismatched build or
 installation, unavailable quorum, or incomplete mesh prevents a
-successful receipt. Invalid arguments exit with status 2. A failed
+successful receipt. If the final service and mesh check times out, the
+last observation names each waiting slot and its missing checks, including
+which peers still lack a verified direct path. Capture standard error
+alongside the receipt. Invalid arguments exit with status 2. A failed
 deployment or verification exits with status 1.
 
 An interrupted join with pending local enrolment needs its original

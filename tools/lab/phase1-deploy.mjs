@@ -154,14 +154,14 @@ function removeRecoveryKey() {
   return 'removed';
 }
 
-async function until(description, check) {
+async function until(description, check, details) {
   const deadline = performance.now() + 120_000;
   do {
     const result = await check();
     if (result) return result;
     await delay(1000);
   } while (performance.now() < deadline);
-  throw new Error(description);
+  throw new Error(details ? `${description} ${details()}` : description);
 }
 
 async function deploy(pin, manifestPath, previousPin, after, { vmMedia, ...options }, guests) {
@@ -395,26 +395,43 @@ async function deploy(pin, manifestPath, previousPin, after, { vmMedia, ...optio
       scripts,
     });
   }
+  // Only print the slot names and failed checks. Status and RPC payloads may
+  // include local paths, credentials or other data that must stay in the lab.
+  let pending;
   const live = await until('Could not verify live services, one quorum leader and five mesh paths per guest.', async () => {
     const observations = await Promise.all(slots.map(status));
     const elected = leader(observations[0]);
-    if (!elected || !controlIds().includes(elected.nodeId)) return false;
-    if (!observations.every((seen, i) => {
+    pending = [];
+    for (const [i, seen] of observations.entries()) {
       const slot = slots[i];
-      const controlled = slot.expected_role === 'control';
-      const observedLeader = leader(seen);
-      return seen.service_state === 'active' && seen.daemonRunning === true && uuid.test(seen.boot_id) &&
-        (controlled
-          ? seen.storePresent && seen.raftRunning && observedLeader?.nodeId === elected.nodeId &&
-            observedLeader.term === elected.term
-          : seen.storePresent === false && !seen.raftRunning && seen.memberRunning === true) &&
-        seen.mesh?.gate === 'open' && seen.mesh.peers?.length === 5 && sameIds(
-          seen.mesh.peers?.filter(peer => peer.directPathVerified).map(peer => peer.nodeId),
-          slots.filter(other => other !== slot).map(other => other.local.identity.node_id));
-    })) return false;
-    if (!observations.slice(0, controls.length).map(verifyOptions).every(Boolean)) return false;
+      const missing = [];
+      if (seen.service_state !== 'active') missing.push('active service');
+      if (seen.daemonRunning !== true) missing.push('running daemon');
+      if (!uuid.test(seen.boot_id)) missing.push('boot ID');
+      if (slot.expected_role === 'control') {
+        if (!seen.storePresent || !seen.raftRunning) missing.push('running Raft store');
+        const observed = leader(seen);
+        if (!observed || !controlIds().includes(observed.nodeId)) missing.push('known voter leader');
+        else if (elected && (observed.nodeId !== elected.nodeId || observed.term !== elected.term)) {
+          missing.push('leader and term matching the seed');
+        }
+        if (!verifyOptions(seen)) missing.push('committed bootstrap options');
+      } else if (seen.storePresent !== false || seen.raftRunning || seen.memberRunning !== true) {
+        missing.push('host-only membership');
+      }
+      if (seen.mesh?.gate !== 'open') missing.push('open mesh gate');
+      const peers = Array.isArray(seen.mesh?.peers) ? seen.mesh.peers : [];
+      const verified = peers.filter(peer => peer?.directPathVerified === true).map(peer => peer.nodeId);
+      const expected = slots.filter(other => other !== slot);
+      if (peers.length !== expected.length || !sameIds(verified, expected.map(other => other.local.identity.node_id))) {
+        const absent = expected.filter(other => !verified.includes(other.local.identity.node_id));
+        missing.push(absent.length ? 'direct paths to ' + absent.map(other => other.guest).join(', ') : 'exact peer set');
+      }
+      if (missing.length) pending.push(`${slot.guest}: ${missing.join(', ')}`);
+    }
+    if (pending.length) return false;
     return { elected, observations };
-  });
+  }, () => 'Last observation: ' + pending.join('; '));
   if (baseline && live.elected.term <= previousLeader.term) {
     throw new Error('The live Raft term did not rise above the previous deployment receipt.');
   }

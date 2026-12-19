@@ -1543,6 +1543,8 @@ async function deployGuestModel() {
       const optionsSeen = path + '.options-seen-' + index;
       const hideOptions = node.control && process.env.LAB_TEST_DEPLOY_TRANSIENT_OPTIONS && !existsSync(optionsSeen);
       if (hideOptions) writeFileSync(optionsSeen, '');
+      const stalled = process.env.LAB_TEST_DEPLOY_STALLED === guest;
+      if (stalled) peers[0].directPathVerified = false;
       return report({
         service_state: 'active', daemonRunning: true, boot_id: id(index), storePresent: node.control,
         raftRunning: node.control, memberRunning: !node.control,
@@ -1553,7 +1555,7 @@ async function deployGuestModel() {
           protectedHostFailover: model.protectedHostFailover ?? false,
           labLossTiming: model.labLossTiming ?? false,
         } : undefined,
-        mesh: { gate: 'open', peers },
+        mesh: { gate: stalled ? 'cnv_session_fixture-private' : 'open', peers },
       });
     }
     default: throw new Error(`Unexpected deployment operation ${operation}`);
@@ -2410,6 +2412,23 @@ test('phase1 deploy refuses a different cluster or missing quorum before forming
   assertDeployRefused(lab, args, { ...env, NODE_OPTIONS: `--import=${clock}`, LAB_TEST_DEPLOY_NO_QUORUM: '1' },
     /Could not confirm a control quorum/);
   assert.doesNotMatch(read(mock + '.json.ops'), /^(stage|install|offer|join|membership) /m);
+});
+
+test('phase1 deploy identifies a stalled guest and its missing mesh path without printing raw status', t => {
+  const { lab, args, env, mock, model, save } = deployFixture(t);
+  // Start with a settled roster. Only the final readiness poll should wait.
+  for (const index of model.guests.keys()) {
+    const id = `10000000-0000-0000-0000-00000000000${index + 1}`;
+    model.nodes[id] = { id, active: true, control: index < 4, replicated: index < 4 };
+  }
+  model.voterSets = [Object.keys(model.nodes).slice(0, 4)];
+  save(model);
+  const clock = join(lab.root, 'clock.mjs');
+  writeFileSync(clock, 'let tick = 0; performance.now = () => tick += 120001;\n');
+  assertDeployRefused(lab, args, {
+    ...env, NODE_OPTIONS: `--import=${clock}`, LAB_TEST_DEPLOY_STALLED: 'cnv-lab-h2',
+  }, /Last observation: cnv-lab-h2: open mesh gate, direct paths to cnv-lab-c1\s*$/);
+  assert.doesNotMatch(read(mock + '.json.ops'), /^ping /m);
 });
 
 test('phase1 deploy refuses stopped, unready, non-loopback, wrong-role and missing guests', t => {
