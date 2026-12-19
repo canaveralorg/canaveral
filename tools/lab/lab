@@ -55,8 +55,8 @@ Usage: tools/lab/lab create NAME [--no-nested]
        tools/lab/lab list
        tools/lab/lab clean NAME
        tools/lab/lab stage NAME BUILD_DIR COMMIT SHA256
-       tools/lab/lab deploy BUILD_SHA256 PHASE1_JSON [PREVIOUS_BUILD_SHA256] [--ordinary-renewal] [--protected-host-failover] [--lab-loss-timing] [--after RECEIPT]
-       tools/lab/lab reset --confirm
+       tools/lab/lab deploy BUILD_SHA256 PHASE1_JSON [PREVIOUS_BUILD_SHA256] [--voters=N] [--ordinary-renewal] [--protected-host-failover] [--lab-loss-timing] [--after RECEIPT]
+       tools/lab/lab reset --confirm [--voters=N]
        tools/lab/lab boot-probe NAME BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256
        tools/lab/lab renewal-probe NAME BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256 PHASE1_JSON
        tools/lab/lab move-probe CONTROL BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256 PHASE1_JSON EVIDENCE_DIR
@@ -80,8 +80,10 @@ a new instance. Start retries any unfinished provisioning. Sync replaces
 the guest source snapshot, keeping the guest-local Cargo target directory.
 Stage verifies a phase1 build and streams it to a running phase1 guest.
 COMMIT is the full Git SHA and SHA256 pins the builder's phase1.json.
-Deploy verifies six staged phase1 runtimes, forms the managed cluster,
-and reports the live services, Raft roster and mesh paths.
+Deploy verifies the staged phase1 runtimes on cnv-lab-c1 through c<N>
+and both hosts, forms the managed cluster with N voters (1–4, default 4),
+and reports the live services, Raft roster and mesh paths. Reset takes
+the same N. Both refuse a spare control slot that holds a deployment.
 Run streams guest output and returns the command's status.
 List shows lab guests, their recovery state and interrupted creates.
 Clean removes an interrupted create, or a lab guest that never became
@@ -147,7 +149,10 @@ case "$verb" in
   list) [[ $# == 1 ]] || bad_usage 'list takes no arguments' ;;
   start|stop|destroy|clean|container-runtime) [[ $# == 2 ]] || bad_usage "$verb requires NAME" ;;
   reset)
-    [[ $# == 2 && $2 == --confirm ]] || bad_usage 'reset requires --confirm'
+    [[ ( $# == 2 || ( $# == 3 && $3 =~ ^--voters=[1-4]$ ) ) && $2 == --confirm ]] ||
+      bad_usage 'reset requires --confirm [--voters=N] with N from 1 to 4'
+    voters=4
+    if [[ $# == 3 ]]; then voters=${3#--voters=}; fi
     [[ ${CANAVERAL_LAB_PROFILE:-} == phase1 ]] || bad_usage 'reset requires the phase1 profile'
     ;;
   deploy)
@@ -159,7 +164,7 @@ case "$verb" in
     fi
     [[ $# -ge 3 && $2 =~ ^[0-9a-f]{64}$ && -f $3 ]] ||
       bad_usage 'deploy requires BUILD_SHA256 PHASE1_JSON [PREVIOUS_BUILD_SHA256] [OPTIONS]'
-    ordinary=false failover=false
+    ordinary=false failover=false voters=
     deploy_options=("${@:4}")
     if [[ ${deploy_options[0]:-} =~ ^[0-9a-f]{64}$ && ${deploy_options[0]} != "$2" ]]; then
       deploy_options=("${deploy_options[@]:1}")
@@ -169,10 +174,16 @@ case "$verb" in
         --ordinary-renewal) ordinary=true ;;
         --protected-host-failover) failover=true ;;
         --lab-loss-timing) ;;
+        --voters=*)
+          [[ -z $voters ]] || bad_usage 'deploy accepts one --voters option'
+          [[ $option =~ ^--voters=[1-4]$ ]] || bad_usage 'voters must be 1 to 4'
+          voters=${option#--voters=}
+          ;;
         --vm-media=*) [[ -f ${option#*=} ]] || bad_usage 'VM media descriptor not found' ;;
         *) bad_usage 'invalid deploy option' ;;
       esac
     done
+    voters=${voters:-4}
     if $failover && ! $ordinary; then bad_usage 'protected host failover requires ordinary renewal'; fi
     [[ ${CANAVERAL_LAB_PROFILE:-} == phase1 ]] || bad_usage 'deploy requires the phase1 profile'
     ;;
@@ -1006,13 +1017,26 @@ case "$verb" in
     lock_lifecycle
     proof_host=$name
     deploy_guests=()
-    if [[ $verb != move-probe ]]; then
+    spares=()
+    if [[ $verb != move-probe && $verb != proof4 ]]; then
+      # Controls c1..cN and both hosts. A spare control slot that exists must
+      # pass the same checks, so the guest can show it holds no deployment.
+      slots=()
+      for slot in 1 2 3 4; do
+        if ((slot <= voters)); then
+          slots+=("cnv-lab-c$slot")
+        elif [[ -e $LIMA_HOME/cnv-lab-c$slot || -L $LIMA_HOME/cnv-lab-c$slot ]]; then
+          spares+=("cnv-lab-c$slot")
+        fi
+      done
+      slots+=(cnv-lab-h1 cnv-lab-h2)
+    elif [[ $verb == proof4 ]]; then
       slots=("${phase1_slots[@]}")
     else
       control=$name
       slots=("$control" cnv-lab-h1 cnv-lab-h2)
     fi
-    for name in "${slots[@]}"; do
+    for name in "${slots[@]}" ${spares[@]+"${spares[@]}"}; do
       instance="$LIMA_HOME/$name"
       owner="$instance/$owner_name"
       role=$(phase1_role "$name")
@@ -1020,12 +1044,13 @@ case "$verb" in
       [[ $(state_of "$instance") == ready && -f $instance/$provisioned_name && ! -L $instance/$provisioned_name ]] ||
         die "$verb requires a provisioned, ready guest: $name"
       validate_effective
-      if [[ $verb == deploy ]]; then deploy_guests+=("$name:$role"); fi
+      if [[ " ${spares[*]-} " == *" $name "* ]]; then role=spare; fi
+      deploy_guests+=("$name:$role")
     done
     if [[ $verb == deploy ]]; then
       supervise node "$script_dir/phase1-deploy.mjs" "$@" --after "${deploy_after:-}" "${deploy_guests[@]}"
     elif [[ $verb == reset ]]; then
-      supervise node "$script_dir/phase1-deploy.mjs" reset "${slots[@]}"
+      supervise node "$script_dir/phase1-deploy.mjs" reset "--voters=$voters" "${deploy_guests[@]}"
     elif [[ $verb == proof4 ]]; then
       supervise node "$script_dir/proof4.mjs" "$1" "$proof_host" "$2" "$3"
     else

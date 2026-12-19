@@ -1,4 +1,6 @@
-// Called only after lab has checked all six guests under the lifecycle lock.
+// Called only after lab has checked every active and spare slot under the
+// lifecycle lock. A topology has N voters on cnv-lab-c1..cN (1 to 4) and the
+// two hosts. Each slot keeps one mesh endpoint whatever the topology.
 import { performance } from 'node:perf_hooks';
 import { createPrivateKey, createPublicKey, randomBytes, randomUUID } from 'node:crypto';
 import {
@@ -37,6 +39,36 @@ function buildRecord(pin, manifestPath) {
 }
 
 const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const slotEndpoints = {
+  'cnv-lab-c1': 1, 'cnv-lab-c2': 2, 'cnv-lab-c3': 3, 'cnv-lab-c4': 4, 'cnv-lab-h1': 5, 'cnv-lab-h2': 6,
+};
+function slotEndpoint(guest) {
+  if (!Object.hasOwn(slotEndpoints, guest)) throw new Error(`Unknown phase 1 slot: ${guest}`);
+  return `198.18.124.${slotEndpoints[guest]}`;
+}
+// Checks that lab passed exactly c1..cN and both hosts, in order, plus only
+// spare control slots above N. Returns the active slots and the spares.
+function topology(voters, guests) {
+  if (!Number.isSafeInteger(voters) || voters < 1 || voters > 4) throw new Error('Voters must be 1 to 4.');
+  const active = guests.filter(([, role]) => role !== 'spare');
+  const spares = guests.filter(([, role]) => role === 'spare').map(([guest]) => guest);
+  const expected = [...Array.from({ length: voters }, (_, i) => [`cnv-lab-c${i + 1}`, 'control']),
+    ['cnv-lab-h1', 'host'], ['cnv-lab-h2', 'host']];
+  const allowedSpares = Array.from({ length: 4 - voters }, (_, i) => `cnv-lab-c${voters + i + 1}`);
+  if (active.length !== expected.length ||
+      !active.every(([guest, role], i) => guest === expected[i][0] && role === expected[i][1]) ||
+      new Set(spares).size !== spares.length || !spares.every(guest => allowedSpares.includes(guest))) {
+    throw new Error(`The checked slots do not match a ${voters}-voter topology.`);
+  }
+  return { active, spares };
+}
+function parseVoters(flags) {
+  const given = flags.filter(flag => flag.startsWith('--voters='));
+  if (given.length > 1 || (given.length && !/^--voters=[1-4]$/.test(given[0]))) {
+    throw new Error('Voters must be given once, from 1 to 4.');
+  }
+  return given.length ? Number(given[0].slice('--voters='.length)) : 4;
+}
 const raftPort = 7101;
 const meshPort = 51820;
 function placementMedia(path) {
@@ -164,8 +196,33 @@ async function until(description, check, details) {
   throw new Error(details ? `${description} ${details()}` : description);
 }
 
-async function deploy(pin, manifestPath, previousPin, after, { vmMedia, ...options }, guests) {
+// Asks each spare control slot whether it holds any lab deployment. A spare
+// that does may be a voter of this installation, so the command stops
+// before changing anything: it never drops a voter or orphans its key.
+async function checkSpares(spares, voters) {
+  const results = [];
+  for (const guest of spares) {
+    let vacant;
+    try {
+      ({ vacant } = await transfer(guest, 'phase1-deploy-guest',
+        ['0'.repeat(64), guest, slotEndpoint(guest), 'vacant'], [], 45_000, 4096));
+    } catch (error) {
+      throw new Error(`${guest}: vacant: ${error.message}`, { cause: error });
+    }
+    if (typeof vacant !== 'boolean') throw new Error(`${guest}: invalid vacancy receipt`);
+    results.push({ guest, vacant });
+  }
+  const held = results.filter(spare => !spare.vacant).map(spare => spare.guest);
+  if (held.length) {
+    throw new Error(`${held.join(', ')} ${held.length === 1 ? 'holds' : 'hold'} a lab deployment outside the ` +
+      `${voters}-voter topology; deploy or reset with the voter count it was deployed with.`);
+  }
+  return results;
+}
+
+async function deploy(pin, manifestPath, previousPin, after, { vmMedia, voters, ...options }, guests) {
   const started = performance.now();
+  const { active, spares } = topology(voters, guests);
   const { commit, target, versions, binaries, openapi_sha256 } = buildRecord(pin, manifestPath);
   const media = vmMedia && placementMedia(vmMedia);
   if (media && !binaries.some(file => file.name === 'vm-supervisor')) {
@@ -179,13 +236,14 @@ async function deploy(pin, manifestPath, previousPin, after, { vmMedia, ...optio
       !Array.isArray(baseline.guests))) {
     throw new Error('Expected a successful deployment receipt with a known leader and term.');
   }
-  const slots = guests.map(([guest, role], i) => ({
-    guest, expected_role: role, endpoint: `198.18.124.${i + 1}`,
+  const slots = active.map(([guest, role]) => ({
+    guest, expected_role: role, endpoint: slotEndpoint(guest),
     raft_port: role === 'control' ? raftPort : null,
   }));
   const [seed, ...members] = slots;
   const { ordinaryRenewal, protectedHostFailover, labLossTiming } = options;
-  const controls = slots.slice(0, 4);
+  const controls = slots.slice(0, voters);
+  const peerEndpoints = slot => slots.filter(other => other !== slot).map(other => other.endpoint).sort();
   const rpc = async (slot, operation, input, ...args) => {
     try {
       return await transfer(slot.guest, 'phase1-deploy-guest',
@@ -203,7 +261,9 @@ async function deploy(pin, manifestPath, previousPin, after, { vmMedia, ...optio
     if (receipt.build_sha256 !== pin || isIP(receipt.address) !== 4 ||
         !receipt.address.startsWith('192.168.104.') || !uuid.test(receipt.boot_id) ||
         (receipt.identity && (!uuid.test(receipt.identity.node_id) ||
-          !uuid.test(receipt.identity.installation_id)))) {
+          !uuid.test(receipt.identity.installation_id))) ||
+        (receipt.mesh_endpoints != null && (!Array.isArray(receipt.mesh_endpoints) ||
+          !receipt.mesh_endpoints.every(endpoint => typeof endpoint === 'string')))) {
       throw new Error(`${slot.guest}: invalid deployment identity or build receipt`);
     }
     return receipt;
@@ -223,13 +283,23 @@ async function deploy(pin, manifestPath, previousPin, after, { vmMedia, ...optio
   };
   for (const slot of slots) slot.local = await inspect(slot);
   if (new Set(slots.map(slot => slot.local.address)).size !== slots.length) {
-    throw new Error('Deployment needs six distinct management addresses.');
+    throw new Error('Each guest needs a distinct management address.');
   }
+  // A provisioned mesh records the topology it was formed with. Refuse a
+  // different one before any change: membership would move before the mesh.
+  const reshaped = slots.filter(slot => slot.local.mesh_endpoints != null &&
+    JSON.stringify([...slot.local.mesh_endpoints].sort()) !== JSON.stringify(peerEndpoints(slot)));
+  if (reshaped.length) {
+    throw new Error(`${reshaped.map(slot => slot.guest).join(', ')}: deployed with a different topology than ` +
+      `${voters} voters; reset with the voter count it was deployed with first.`);
+  }
+  await checkSpares(spares, voters);
   const startingCluster = seed.local.identity?.installation_id;
   if (baseline && (startingCluster !== baseline.installation_id ||
       baseline.guests.length !== slots.length ||
       !slots.every(({ guest, local }) => local.identity && baseline.guests.some(
         entry => entry?.guest === guest && entry.node_id === local.identity.node_id)) ||
+      (baseline.voters !== undefined && baseline.voters !== voters) ||
       !controls.some(({ local }) => local.identity.node_id === previousLeader.nodeId))) {
     throw new Error('Previous deployment receipt does not match the live installation and slots.');
   }
@@ -262,7 +332,7 @@ async function deploy(pin, manifestPath, previousPin, after, { vmMedia, ...optio
           const seen = leader(observation);
           return seen?.nodeId === elected.nodeId && seen.term === elected.term;
         })) {
-      throw new Error('The live Raft term did not rise above the previous deployment receipt on all four voters.');
+      throw new Error('The live Raft term did not rise above the previous deployment receipt on every voter.');
     }
   }
   const cluster = () => rpc(seed, 'roster');
@@ -313,6 +383,21 @@ async function deploy(pin, manifestPath, previousPin, after, { vmMedia, ...optio
     throw new Error('The installation recovery key is not the lab key on this Mac; reset the deployment.');
   }
   const controlIds = () => controls.map(({ local }) => local.identity?.node_id);
+  // Every voter, learner and enrolled node must belong to an active slot of
+  // this topology. Anything else would be dropped or orphaned by the plan.
+  const { controlSet: observed, nodes: enrolled } = await until('Could not confirm a control quorum.',
+    async () => { const seen = await cluster(); return seen.controlSet && seen; });
+  const activeIds = new Set(slots.flatMap(({ local }) => local.identity ? [local.identity.node_id] : []));
+  const controlKnown = new Set(controlIds().filter(Boolean));
+  const outside = [
+    ...[...observed.current.voterSets.flat(), ...(observed.pending?.nodes ?? []),
+      ...(observed.progress ?? []).map(peer => peer.nodeId)].filter(id => !controlKnown.has(id)),
+    ...(Array.isArray(enrolled) ? enrolled : []).map(node => node.id).filter(id => !activeIds.has(id)),
+  ];
+  if (outside.length) {
+    throw new Error(`The installation has ${new Set(outside).size} control or enrolled node(s) outside the ` +
+      `${voters}-voter topology; deploy or reset with the voter count it was deployed with.`);
+  }
   let initial = await controlSet();
   const resumedEndpoints = new Set();
   if (initial.pending) {
@@ -326,55 +411,53 @@ async function deploy(pin, manifestPath, previousPin, after, { vmMedia, ...optio
     if (pending.kind === 'update_endpoints') resumedEndpoints.add(node);
     initial = await controlSet();
   }
+  // With one voter the seed already equals the target set, but both hosts
+  // still have to enrol, so every member is visited in either case.
   const settled = initial.current.voterSets.length === 1 && sameIds(initial.current.voterSets[0], controlIds());
-  if (!settled) {
-    for (const member of members) {
-      if (!member.local.identity) {
-        await rpc(member, 'stage');
-        const offer = await rpc(seed, 'offer', undefined, member.guest);
-        if (typeof offer.joinString !== 'string' || !offer.joinString.startsWith('cnv1.')) {
-          throw new Error(`${member.guest}: invalid enrolment offer`);
-        }
-        await rpc(member, 'join', offer);
-        member.local = await inspect(member);
-        if (member.local.identity?.installation_id !== installation) {
-          throw new Error(`${member.guest}: enrolment did not confirm the installation`);
-        }
+  for (const member of members) {
+    if (!member.local.identity) {
+      await rpc(member, 'stage');
+      const offer = await rpc(seed, 'offer', undefined, member.guest);
+      if (typeof offer.joinString !== 'string' || !offer.joinString.startsWith('cnv1.')) {
+        throw new Error(`${member.guest}: invalid enrolment offer`);
       }
-      const id = member.local.identity.node_id;
-      if (member.expected_role === 'control' && !member.local.replicated) {
-        const current = await controlSet();
-        if (!current.progress.some(peer => peer.nodeId === id) &&
-            !current.current.voterSets.some(set => set.includes(id))) {
-          await rpc(seed, 'grant-control', undefined, id);
-          await membership('add_learner', await rpc(member, 'request-control'));
-        }
-      }
-      if (!member.local.active || member.local.replacing_build) await install(member);
-      if (member.expected_role === 'control' && !resumedEndpoints.has(id)) {
-        const op = endpointOperation(id);
-        const expectedRevision = revision((await controlSet()).current);
-        const receipt = await until('Could not check the committed control endpoints.', async () => {
-          const result = await rpc(seed, 'membership-receipt', { action: 'apply', expectedRevision }, op);
-          return (result.position || result.missing) && result;
-        });
-        if (receipt.missing) await membership('update_endpoints', await rpc(member, 'endpoints'), op);
+      await rpc(member, 'join', offer);
+      member.local = await inspect(member);
+      if (member.local.identity?.installation_id !== installation) {
+        throw new Error(`${member.guest}: enrolment did not confirm the installation`);
       }
     }
-    const voters = controlIds();
+    const id = member.local.identity.node_id;
+    if (!settled && member.expected_role === 'control' && !member.local.replicated) {
+      const current = await controlSet();
+      if (!current.progress.some(peer => peer.nodeId === id) &&
+          !current.current.voterSets.some(set => set.includes(id))) {
+        await rpc(seed, 'grant-control', undefined, id);
+        await membership('add_learner', await rpc(member, 'request-control'));
+      }
+    }
+    if (!member.local.active || member.local.replacing_build) await install(member);
+    if (!settled && member.expected_role === 'control' && !resumedEndpoints.has(id)) {
+      const op = endpointOperation(id);
+      const expectedRevision = revision((await controlSet()).current);
+      const receipt = await until('Could not check the committed control endpoints.', async () => {
+        const result = await rpc(seed, 'membership-receipt', { action: 'apply', expectedRevision }, op);
+        return (result.position || result.missing) && result;
+      });
+      if (receipt.missing) await membership('update_endpoints', await rpc(member, 'endpoints'), op);
+    }
+  }
+  if (!settled) {
+    const target = controlIds();
     await until('Control learners did not catch up.', async () => {
       const { progress } = await controlSet();
       return controls.slice(1).every(({ local }) =>
         progress.some(peer => peer.nodeId === local.identity.node_id && peer.promotionBlocker === null));
     });
-    await membership('transition_voters', { Transition: { voters, departing: {} } });
-  } else {
-    for (const member of members.filter(slot => slot.local.replacing_build)) {
-      await install(member);
-    }
+    await membership('transition_voters', { Transition: { voters: target, departing: {} } });
   }
 
-  const roster = await until('Could not verify the four-voter roster and six active members.', async () => {
+  const roster = await until(`Could not verify the ${voters}-voter roster and ${slots.length} active members.`, async () => {
     const { controlSet: set, nodes } = await cluster();
     if (!set || set.pending || set.current.voterSets.length !== 1 ||
         !sameIds(set.current.voterSets[0], controlIds()) ||
@@ -398,7 +481,7 @@ async function deploy(pin, manifestPath, previousPin, after, { vmMedia, ...optio
   // Only print the slot names and failed checks. Status and RPC payloads may
   // include local paths, credentials or other data that must stay in the lab.
   let pending;
-  const live = await until('Could not verify live services, one quorum leader and five mesh paths per guest.', async () => {
+  const live = await until(`Could not verify live services, one quorum leader and ${slots.length - 1} mesh paths per guest.`, async () => {
     const observations = await Promise.all(slots.map(status));
     const elected = leader(observations[0]);
     pending = [];
@@ -453,7 +536,7 @@ async function deploy(pin, manifestPath, previousPin, after, { vmMedia, ...optio
     }
   }
   console.log(JSON.stringify({
-    status: 'deployed', commit, target, installation_id: installation,
+    status: 'deployed', commit, target, voters, installation_id: installation,
     versions: { canaverald: versions.canaverald, canaveral: versions.canaveral }, build_sha256: pin,
     openapi_sha256, binaries: binaries.map(({ name, size, sha256 }) => ({ name, size, sha256 })),
     raft_leader: live.elected, roster, bootstrap_options: live.observations[0].bootstrapOptions,
@@ -472,18 +555,30 @@ async function deploy(pin, manifestPath, previousPin, after, { vmMedia, ...optio
   }));
 }
 
-async function reset(slots) {
+async function reset(voters, checked) {
+  const { active, spares: spareSlots } = topology(voters, checked);
+  // A spare that still holds a deployment may be a voter that needs the lab
+  // key. Reset nothing then, and keep the key.
+  let spares;
+  try {
+    spares = await checkSpares(spareSlots, voters);
+  } catch (error) {
+    console.error('lab: reset:', error.message);
+    console.log(JSON.stringify({ status: 'reset_failed', voters, guests: [], recovery_key: 'kept' }));
+    process.exitCode = 1;
+    return;
+  }
   const guests = [];
   let interrupted = false;
   const cancel = () => { interrupted = true; };
   process.once('SIGTERM', cancel);
   process.once('SIGINT', cancel);
   try {
-    for (const [index, guest] of slots.entries()) {
+    for (const [guest] of active) {
       if (interrupted) break;
       try {
         const result = await transfer(guest, 'phase1-deploy-guest',
-          ['0'.repeat(64), guest, `198.18.124.${index + 1}`, 'reset'], [], 120_000);
+          ['0'.repeat(64), guest, slotEndpoint(guest), 'reset'], [], 120_000);
         guests.push({ guest, ...result });
       } catch (error) {
         guests.push({ guest, error: error.message });
@@ -505,14 +600,15 @@ async function reset(slots) {
       failed = true;
     }
   }
-  console.log(JSON.stringify({ status: failed ? 'reset_failed' : 'reset', guests, recovery_key }));
+  console.log(JSON.stringify({ status: failed ? 'reset_failed' : 'reset', voters, guests, spares, recovery_key }));
   if (failed) process.exitCode = 1;
 }
 
 const [pin, manifest, ...args] = process.argv.slice(2);
 try {
   if (pin === 'reset') {
-    await reset([manifest, ...args]);
+    if (!/^--voters=[1-4]$/.test(manifest)) throw new Error('Voters must be given once, from 1 to 4.');
+    await reset(parseVoters([manifest]), args.map(guest => guest.split(':')));
   } else {
     const previous = hex.test(args[0]) ? args.shift() : undefined;
     const afterIndex = args.indexOf('--after');
@@ -524,6 +620,7 @@ try {
       protectedHostFailover: flags.includes('--protected-host-failover'),
       labLossTiming: flags.includes('--lab-loss-timing'),
       vmMedia: flags.find(flag => flag.startsWith('--vm-media='))?.slice('--vm-media='.length),
+      voters: parseVoters(flags),
     };
     await deploy(pin, manifest, previous, after, options, checkedGuests.map(guest => guest.split(':')));
   }

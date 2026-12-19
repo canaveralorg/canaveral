@@ -1400,19 +1400,27 @@ async function deployGuestModel() {
   const [arg] = args;
   const path = process.env.LAB_TEST_DEPLOY_MODEL + '.json';
   const model = JSON.parse(readFileSync(path));
-  const index = model.guests.indexOf(guest);
+  appendFileSync(path + '.ops', `${operation} ${guest}\n`);
+  if (operation === 'vacant') {
+    assert.ok(!model.guests.includes(guest));
+    return console.log(JSON.stringify({ vacant: !(model.heldSpares ?? []).includes(guest) }));
+  }
+  // Node IDs and addresses follow the slot, not its place in a topology.
+  const slotOf = name => ['c1', 'c2', 'c3', 'c4', 'h1', 'h2'].indexOf(name.slice('cnv-lab-'.length));
+  assert.ok(model.guests.includes(guest));
+  const index = slotOf(guest);
+  const isControl = guest.startsWith('cnv-lab-c');
   const id = i => `10000000-0000-0000-0000-00000000000${i + 1}`;
   const node = model.nodes[id(index)];
   const seed = id(0);
   const position = { term: 1, index: model.index, leader: seed };
   const input = () => JSON.parse(readFileSync(0));
   const changeKinds = { AddLearner: 'add_learner', UpdateEndpoints: 'update_endpoints', Transition: 'transition_voters' };
-  const peers = model.guests.map((_, i) => ({
+  const peers = model.guests.map(slotOf).map(i => ({
     nodeId: id(i), overlayAddress: `fd00::${i + 1}`, directPathVerified: true,
   })).filter(peer => peer.nodeId !== id(index));
   const report = value => console.log(JSON.stringify(value));
   const save = () => writeFileSync(path, JSON.stringify(model));
-  appendFileSync(path + '.ops', `${operation} ${guest}\n`);
 
   switch (operation) {
     case 'inspect':
@@ -1420,24 +1428,25 @@ async function deployGuestModel() {
       return report({
         build_sha256: pin, address: '192.168.104.' + (index + 11), boot_id: id(index),
         identity: node && { node_id: node.id, installation_id: node.foreign ? id(8) : id(7) },
-        active: node?.active ?? false, replicated: index < 4 && !!node?.replicated,
+        active: node?.active ?? false, replicated: isControl && !!node?.replicated,
         pending: node?.pending ?? false,
-        replacing_build: !!node?.previousPin,
+        replacing_build: !!node?.previousPin, mesh_endpoints: model.mesh?.[guest] ?? null,
       });
     case 'stage':
-      if (index >= 4) assert.deepEqual(flags, []);
+      if (!isControl) assert.deepEqual(flags, []);
       break;
     case 'install':
-      if (index >= 4) assert.deepEqual(flags, []);
+      if (!isControl) assert.deepEqual(flags, []);
       if (index !== 0) assert.ok(!flags.includes('--protected-host-failover') && !flags.includes('--lab-loss-timing'));
       if (index === 0 && !node) {
         model.protectedHostFailover = flags.includes('--protected-host-failover');
         model.labLossTiming = flags.includes('--lab-loss-timing');
       }
       assert.ok(index === 0 || node);
-      assert.ok(index === 0 || index >= 4 || model.learners.includes(id(index)));
+      assert.ok(index === 0 || !isControl || model.learners.includes(id(index)) ||
+        model.voterSets.some(set => set.includes(id(index))));
       model.nodes[id(index)] = {
-        ...node, ordinaryRenewal: flags.includes('--ordinary-renewal'), id: id(index), active: !model.inactiveSeed || index !== 0, control: index < 4, replicated: index < 4,
+        ...node, ordinaryRenewal: flags.includes('--ordinary-renewal'), id: id(index), active: !model.inactiveSeed || index !== 0, control: isControl, replicated: isControl,
       };
       delete model.nodes[id(index)].previousPin;
       save();
@@ -1522,9 +1531,15 @@ async function deployGuestModel() {
       save();
       return report({ position });
     }
-    case 'mesh': assert.equal(input().peers.length, 5); break;
+    case 'mesh': {
+      const { peers: meshPeers } = input();
+      assert.equal(meshPeers.length, model.guests.length - 1);
+      model.mesh = { ...model.mesh, [guest]: meshPeers.map(peer => peer.split('=')[0]).sort() };
+      save();
+      break;
+    }
     case 'vm-placement': {
-      assert.ok(index >= 4);
+      assert.ok(!isControl);
       const { createHash } = await import('node:crypto');
       const media = input();
       for (const name of ['kernel', 'initrd']) {
@@ -1563,7 +1578,8 @@ async function deployGuestModel() {
   report({});
 }
 
-function deployFixture(t, supervised = false) {
+// Builds c1..cN and both hosts, plus any spare control slots in `spares`.
+function deployFixture(t, supervised = false, { voters = 4, spares = [] } = {}) {
   const lab = fixture(t);
   linuxStageTools(lab);
   mkdirSync(lab.path('_config'), { mode: 0o700 });
@@ -1571,14 +1587,15 @@ function deployFixture(t, supervised = false) {
   chmodSync(lab.path('_config', 'networks.yaml'), 0o600);
   writeFileSync(lab.path('.canaveral-lab-home'), 'phase1\n', { mode: 0o600 });
   chmodSync(lab.path('.canaveral-lab-home'), 0o600);
-  const guests = ['c1', 'c2', 'c3', 'c4', 'h1', 'h2'].map(slot => 'cnv-lab-' + slot);
+  const guests = [...Array.from({ length: voters }, (_, i) => `c${i + 1}`), 'h1', 'h2']
+    .map(slot => 'cnv-lab-' + slot);
   const names = supervised ? supervisedNames : stageNames;
   const files = names.map(phase1Elf);
   const manifest = stageJson(phase1Build(files));
   const pin = stageHash(manifest);
   const path = join(lab.root, 'phase1.json');
   writeFileSync(path, manifest);
-  for (const guest of guests) {
+  for (const guest of [...guests, ...spares]) {
     const control = guest.startsWith('cnv-lab-c');
     const dir = lab.instance(guest, 'owned', { profile: 'phase1' });
     const owner = join(dir, '.canaveral-lab-owner');
@@ -1592,7 +1609,7 @@ function deployFixture(t, supervised = false) {
     writeFileSync(join(runtime, 'phase1.json'), manifest);
     files.forEach((bytes, i) => writeFileSync(join(runtime, names[i]), bytes, { mode: 0o700 }));
   }
-  const args = ['deploy', pin, path];
+  const args = ['deploy', pin, path, ...(voters === 4 ? [] : [`--voters=${voters}`])];
   const mock = join(lab.root, 'deploy.mjs');
   const model = {
     guests, nodes: {}, learners: [], endpoints: [], index: 1, term: 1, leader: '10000000-0000-0000-0000-000000000001',
@@ -1759,9 +1776,10 @@ esac
   const script = read(fileURLToPath(new URL('./phase1-deploy-guest.sh', import.meta.url)))
     .replaceAll('$EUID == 0', '1 == 1')
     .replaceAll(/\/(?:opt|var|run|usr|etc|proc)\//g, match => '$LAB_GUEST' + match);
-  const run = (operation, args = [], input, env = {}, build = pin) => spawnSync('/bin/bash', [
+  const slotEndpoint = '198.18.124.' + ({ h1: 5, h2: 6 }[slot] ?? slot.slice(1));
+  const run = (operation, args = [], input, env = {}, build = pin, endpoint = slotEndpoint) => spawnSync('/bin/bash', [
     '-c', script, 'phase1-deploy-guest', '--privileged', build, 'cnv-lab-' + slot,
-    slot === 'c1' ? '198.18.124.1' : '198.18.124.5', operation, ...args,
+    endpoint, operation, ...args,
   ], {
     cwd: guest, input, encoding: 'utf8',
     env: { ...process.env, PATH: join(lab.root, 'bin') + ':' + process.env.PATH, LAB_GUEST: guest,
@@ -2199,6 +2217,202 @@ test('phase1 deploy forms four voters and two hosts, then verifies a new leader 
     }
   }
   assert.doesNotMatch(read(mock + '.json.ops'), /^(stage|install|offer|join|grant-control|membership) /m);
+});
+
+test('phase1 deploy forms one, two and three voters with both hosts at their own endpoints', t => {
+  for (const voters of [1, 2, 3]) {
+    const spares = Array.from({ length: 4 - voters }, (_, i) => `cnv-lab-c${voters + i + 1}`);
+    const { lab, args, env, guests, mock, save } = deployFixture(t, false, { voters, spares: spares.slice(0, 1) });
+    const flags = ['--ordinary-renewal', '--protected-host-failover', '--lab-loss-timing'];
+    const result = lab.run([...args, ...flags], env);
+    assert.equal(result.status, 0, result.stderr);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.voters, voters);
+    assert.deepEqual(report.bootstrap_options,
+      { ordinaryRenewal: true, protectedHostFailover: true, labLossTiming: true });
+    assert.deepEqual(report.guests.map(({ guest, expected_role }) => [guest, expected_role]),
+      guests.map(guest => [guest, guest.startsWith('cnv-lab-c') ? 'control' : 'host']));
+    const controls = report.guests.slice(0, voters).map(guest => guest.node_id);
+    assert.deepEqual(report.roster.membership.voterSets, [controls]);
+    assert.deepEqual(report.roster.nodes.map(node => node.id).sort(),
+      report.guests.map(guest => guest.node_id).sort());
+    // Endpoints stay with the slot: the hosts keep .5 and .6 in every topology.
+    const endpoints = report.guests.map(guest => guest.mesh.endpoint);
+    assert.deepEqual(endpoints, [...controls.map((_, i) => `198.18.124.${i + 1}`), '198.18.124.5', '198.18.124.6']);
+    const model = JSON.parse(read(mock + '.json'));
+    for (const guest of report.guests) {
+      assert.equal(guest.mesh.read_back.peers.length, guests.length - 1);
+      assert.deepEqual(guest.mesh.ping, {
+        passed: guests.length - 1, expected: guests.length - 1, reachable: guest.mesh.read_back.peers.map(peer => peer.overlayAddress),
+      });
+      assert.deepEqual(model.mesh[guest.guest], endpoints.filter(endpoint => endpoint !== guest.mesh.endpoint));
+    }
+    const operations = read(mock + '.json.ops');
+    // Both hosts enrol even when the seed alone is already the voter set.
+    for (const host of ['cnv-lab-h1', 'cnv-lab-h2']) {
+      assert.match(operations, new RegExp(`^join ${host}$[\\s\\S]*^install ${host}$`, 'm'));
+    }
+    assert.deepEqual(operations.match(/^vacant .*$/gm), spares.slice(0, 1).map(guest => `vacant ${guest}`));
+    // A spare slot is only asked whether it is vacant.
+    assert.doesNotMatch(operations, new RegExp(`^(?!vacant )\\S+ cnv-lab-c[${voters + 1}-4]$`, 'm'));
+    if (voters === 1) assert.doesNotMatch(operations, /^(grant-control|membership) /m);
+    else assert.equal(operations.match(/^grant-control /gm).length, voters - 1);
+
+    // A restart elects again under a higher term without enrolling anything.
+    const receipt = join(lab.root, `deploy-${voters}.json`);
+    writeFileSync(receipt, result.stdout);
+    save({ ...model, leader: report.guests[voters - 1].node_id, term: 2 });
+    writeFileSync(mock + '.json.ops', '');
+    const after = lab.run([...args, ...flags, '--after', receipt], env);
+    assert.equal(after.status, 0, after.stderr);
+    assert.deepEqual(JSON.parse(after.stdout).leader_change, {
+      previous: report.raft_leader, current: { status: 'known', nodeId: controls.at(-1), term: 2 },
+      changed: voters > 1,
+    });
+    assert.doesNotMatch(read(mock + '.json.ops'), /^(stage|install|offer|join|grant-control|membership) /m);
+  }
+});
+
+test('phase1 deploy refuses a voter count outside one to four before any guest command', t => {
+  const { lab, args, env } = deployFixture(t);
+  for (const flags of [['--voters=0'], ['--voters=5'], ['--voters=two'], ['--voters=2', '--voters=3']]) {
+    const result = lab.run([...args, ...flags], env);
+    assert.equal(result.status, 2, flags.join(' '));
+    assert.match(result.stderr, /voters/);
+  }
+  for (const flags of [['--voters=5'], ['--voters=1', 'cnv-lab-c1'], ['--voters']]) {
+    assert.equal(lab.run(['reset', '--confirm', ...flags], env).status, 2, flags.join(' '));
+  }
+  assert.ok(!lab.calls().includes('shell'));
+});
+
+test('phase1 deploy never drops a deployed voter outside the requested topology', t => {
+  const seed = '10000000-0000-0000-0000-000000000001';
+  const third = '10000000-0000-0000-0000-000000000003';
+  const changes = /^(stage|install|offer|join|grant-control|membership|mesh|operator) /m;
+
+  // A running spare that holds a deployment stops the command before any change.
+  let { lab, args, env, model, save, mock } = deployFixture(t, false, { voters: 2, spares: ['cnv-lab-c3', 'cnv-lab-c4'] });
+  save({ ...model, heldSpares: ['cnv-lab-c4'] });
+  assertDeployRefused(lab, args, env, /cnv-lab-c4 holds a lab deployment outside the 2-voter topology/);
+  assert.doesNotMatch(read(mock + '.json.ops'), changes);
+  assert.ok(!existsSync(lab.path('phase1-recovery-key.txt')));
+
+  // A spare slot that exists must be running and owned so it can be checked.
+  writeFileSync(lab.path('cnv-lab-c3', '.test-status'), 'Stopped\n');
+  assertDeployRefused(lab, args, env, /requires a running guest.*cnv-lab-c3/);
+  unlinkSync(lab.path('cnv-lab-c3', '.test-status'));
+  const owner = lab.path('cnv-lab-c3', '.canaveral-lab-owner');
+  writeFileSync(owner, read(owner).replace('role control', 'role host'));
+  assertDeployRefused(lab, args, env, /invalid phase1 profile, role or ownership.*cnv-lab-c3/);
+
+  // A voter whose slot is gone is still in the roster: refuse to transition it away.
+  ({ lab, args, env, model, save, mock } = deployFixture(t, false, { voters: 2 }));
+  model.nodes[seed] = { id: seed, active: true, control: true, replicated: true };
+  model.nodes[third] = { id: third, active: true, control: true, replicated: true };
+  model.voterSets = [[seed, third]];
+  save(model);
+  assertDeployRefused(lab, args, env, /1 control or enrolled node\(s\) outside the 2-voter topology/);
+  assert.doesNotMatch(read(mock + '.json.ops'), /^(stage|install|offer|join|grant-control|membership|mesh) /m);
+
+  // A provisioned mesh from another topology is refused before membership moves.
+  delete model.nodes[third];
+  model.voterSets = [[seed]];
+  model.mesh = { 'cnv-lab-c1': ['198.18.124.2', '198.18.124.3', '198.18.124.5', '198.18.124.6'] };
+  save(model);
+  writeFileSync(mock + '.json.ops', '');
+  assertDeployRefused(lab, args, env, /cnv-lab-c1: deployed with a different topology than 2 voters/);
+  assert.doesNotMatch(read(mock + '.json.ops'), changes);
+
+  // A receipt from another voter count cannot anchor a restart check.
+  delete model.mesh;
+  save(model);
+  const result = lab.run(args, env);
+  assert.equal(result.status, 0, result.stderr);
+  const receipt = join(lab.root, 'previous.json');
+  writeFileSync(receipt, JSON.stringify({ ...JSON.parse(result.stdout), voters: 3 }));
+  assertDeployRefused(lab, [...args, '--after', receipt], env, /receipt does not match/);
+});
+
+test('phase1 reset with fewer voters resets only active slots and keeps the key for a held spare', t => {
+  const { lab, env, save, model, mock } = deployFixture(t, false, { voters: 2, spares: ['cnv-lab-c3'] });
+  const keyPath = lab.path('phase1-recovery-key.txt');
+  const key = labRecoveryKey();
+  writeFileSync(keyPath, key.text, { mode: 0o600 });
+  const reset = (...flags) => {
+    const result = lab.run(['reset', '--confirm', ...flags], env);
+    return { ...result, receipt: result.stdout && JSON.parse(result.stdout) };
+  };
+
+  // The default four voters needs c4, which this lab never created.
+  assert.match(reset().stderr, /not owned.*cnv-lab-c4/);
+
+  save({ ...model, heldSpares: ['cnv-lab-c3'] });
+  let result = reset('--voters=2');
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /cnv-lab-c3 holds a lab deployment outside the 2-voter topology/);
+  assert.deepEqual(result.receipt, { status: 'reset_failed', voters: 2, guests: [], recovery_key: 'kept' });
+  assert.equal(read(keyPath), key.text);
+  assert.doesNotMatch(read(mock + '.json.ops'), /^reset /m);
+
+  save(model);
+  result = reset('--voters=2');
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.receipt.status, 'reset');
+  assert.equal(result.receipt.voters, 2);
+  assert.deepEqual(result.receipt.guests.map(({ guest }) => guest),
+    ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-h1', 'cnv-lab-h2']);
+  assert.ok(result.receipt.guests.every(guest => guest.installer_purged));
+  assert.deepEqual(result.receipt.spares, [{ guest: 'cnv-lab-c3', vacant: true }]);
+  assert.equal(result.receipt.recovery_key, 'removed');
+  assert.ok(!existsSync(keyPath));
+  assert.doesNotMatch(read(mock + '.json.ops'), /^reset cnv-lab-c3$/m);
+});
+
+test('phase1 guest keeps slot endpoints, reports spare vacancy and checks mesh topology and pings', t => {
+  const spare = privilegedDeployFixture(t, 'c3');
+  assert.match(spare.run('vacant', [], undefined, {}, 'a'.repeat(64), '198.18.124.4').stderr,
+    /mesh endpoint differs from the slot/);
+  let result = spare.run('vacant');
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), { vacant: true });
+  mkdirSync(spare.path('opt/canaveral-lab-managed'), { recursive: true });
+  assert.deepEqual(JSON.parse(spare.run('vacant').stdout), { vacant: false });
+  assert.match(spare.run('vacant', ['extra']).stderr, /only to a spare control slot/);
+
+  const { lab, run, claim, path } = privilegedDeployFixture(t);
+  assert.match(run('vacant').stderr, /only to a spare control slot/);
+  lab.executable('systemctl', '#!/bin/sh\ncase "$1" in show) echo inactive ;; is-enabled) exit 1 ;; ' +
+    '*) printf "%s\\n" "$*" >> "$LAB_GUEST/systemctl.log" ;; esac\n');
+  claim();
+  const scripts = { 'provision-linux.sh': '', 'linux-links.sh': '' };
+  const mesh = peers => run('mesh', [], JSON.stringify({
+    installation: 'installation', node: 'node', peers, scripts,
+  }));
+  for (const peers of [
+    ['198.18.124.3=192.168.104.13', '198.18.124.5=192.168.104.14', '198.18.124.6=192.168.104.15'],
+    ['198.18.124.5=192.168.104.14'],
+    ['198.18.124.5=192.168.104.14', '198.18.124.6=192.168.104.14'],
+    ['198.18.124.1=192.168.104.14', '198.18.124.5=192.168.104.15', '198.18.124.6=192.168.104.16'],
+  ]) {
+    assert.match(mesh(peers).stderr, /mesh peers do not form a lab topology/, peers.join(' '));
+  }
+  assert.ok(!existsSync(path('opt/canaveral-lab-managed/mesh.json')));
+  const single = ['198.18.124.5=192.168.104.14', '198.18.124.6=192.168.104.15'];
+  result = mesh(single);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(read(path('systemctl.log')), /^enable canaveral-lab-mesh.service$/m);
+  result = run('inspect');
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout).mesh_endpoints, ['198.18.124.5', '198.18.124.6']);
+  assert.match(mesh([...single, '198.18.124.2=192.168.104.12']).stderr, /topology differs from the deployed guest/);
+
+  assert.match(run('ping', [], JSON.stringify(['fd00::5', 'fd00::6', 'fd00::2'])).stderr,
+    /one overlay address per mesh peer/);
+  assert.match(run('ping', [], JSON.stringify(['fd00::5', 'fd00::5'])).stderr, /one overlay address per mesh peer/);
+  result = run('ping', [], JSON.stringify(['fd00::5', 'fd00::6']));
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), { reachable: ['fd00::5', 'fd00::6'] });
 });
 
 for (const [cliPresent, mesh] of [[true, 'absent'], [false, 'absent'], [true, 'owned'], [true, 'mismatched']]) {

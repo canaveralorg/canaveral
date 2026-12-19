@@ -57,6 +57,14 @@ if [[ ${1:-} == --privileged && $EUID == 0 ]]; then privileged=true; shift; fi
 [[ $(uname -s) == Linux && $(uname -m) == aarch64 ]] || die 'requires a Linux ARM64 guest'
 pin=$1 name=$2 endpoint=$3 operation=$4
 shift 4
+# Each slot keeps its mesh endpoint in every topology: c1..c4 use .1 to .4,
+# h1 uses .5 and h2 uses .6.
+case $name in
+  cnv-lab-c?) slot_endpoint=198.18.124.${name#cnv-lab-c} ;;
+  cnv-lab-h1) slot_endpoint=198.18.124.5 ;;
+  cnv-lab-h2) slot_endpoint=198.18.124.6 ;;
+esac
+[[ $endpoint == "$slot_endpoint" ]] || die 'the mesh endpoint differs from the slot'
 runtime="$PWD/runtimes/$pin"
 manifest="$runtime/phase1.json"
 
@@ -228,6 +236,18 @@ reset_deployment() (
 
 if [[ $operation == reset ]]; then
   reset_deployment "$@"
+  exit
+fi
+# A spare control slot outside the requested topology. Report whether it
+# holds anything a deployment or an installer would have left.
+if [[ $operation == vacant ]]; then
+  [[ $# == 0 && $name == cnv-lab-c[2-4] ]] || die 'vacancy applies only to a spare control slot'
+  vacant=true
+  for path in "$base" "$mesh_marker" "$state" "$daemon" /etc/canaveral-core /var/lib/.canaveral-core-install.json \
+    "/etc/systemd/system/$unit" "/etc/systemd/system/$worker"; do
+    if exists "$path"; then vacant=false; fi
+  done
+  jq_object --argjson vacant "$vacant" '{vacant:$vacant}'
   exit
 fi
 read_management_address
@@ -555,12 +575,19 @@ proof4_cut() (
 case "$operation" in
   inspect)
     service=$(installed)
+    # The peer endpoints of a provisioned mesh, so the Mac can refuse a
+    # different topology before it changes membership.
+    mesh_endpoints=null
+    if exists "$base/mesh.json"; then
+      mesh_endpoints=$(jq -ce '[.peers[] | split("=")[0]] | sort' "$base/mesh.json") ||
+        die 'invalid deployed mesh topology'
+    fi
     jq_object --arg pin "$pin" --arg address "$address" --arg boot "$(cat /proc/sys/kernel/random/boot_id)" \
       --arg active "$service" --argjson replica "$replica" --argjson member "$member" \
-      --argjson replacing "$replacing_build" '
+      --argjson replacing "$replacing_build" --argjson mesh "$mesh_endpoints" '
       {build_sha256:$pin,address:$address,boot_id:$boot,active:($active == "active"),
        identity:($replica // $member),replicated:($replica != null),pending:($member.phase == "pending"),
-       replacing_build:$replacing}'
+       replacing_build:$replacing,mesh_endpoints:$mesh}'
     ;;
   status)
     service=$(installed)
@@ -687,7 +714,17 @@ case "$operation" in
   mesh)
     [[ -f $base/owner ]] || die 'install the managed daemon before preparing mesh'
     mesh_input=$(cat)
-    topology=$(jq -ce --arg endpoint "$endpoint" 'del(.scripts) + {endpoint:$endpoint}' <<< "$mesh_input")
+    # The peers and this slot must form one lab topology: c1..cN and both
+    # hosts, each at its own endpoint, with distinct management addresses.
+    topology=$(jq -ce --arg endpoint "$endpoint" '
+      select((.peers | type) == "array" and all(.peers[]; type == "string" and
+        test("^198\\.18\\.124\\.[1-6]=192\\.168\\.104\\.[0-9]{1,3}$"))) |
+      ([.peers[] | split("=")[0]] + [$endpoint] | map(ltrimstr("198.18.124.") | tonumber) | sort) as $slots |
+      select(($slots | length) >= 3 and ($slots | length) <= 6 and ($slots | unique | length) == ($slots | length) and
+        $slots == [range(1; ($slots | length) - 1)] + [5, 6]) |
+      select(([.peers[] | split("=")[1]] | unique | length) == (.peers | length)) |
+      del(.scripts) + {endpoint:$endpoint}' <<< "$mesh_input") ||
+      die 'mesh peers do not form a lab topology'
     if exists "$base/mesh.json"; then
       [[ $(cat "$base/mesh.json") == "$topology" ]] || die 'mesh topology differs from the deployed guest'
     else
@@ -718,12 +755,15 @@ EOF
     echo '{}'
     ;;
   ping)
-    addresses=$(jq -er 'select(length == 5 and all(.[];test("^[0-9a-f:]+$"))) | .[]')
+    # One overlay address for each peer in this guest's deployed topology.
+    peers=$(jq -er '.peers | length' "$base/mesh.json") || die 'ping requires a deployed mesh topology'
+    addresses=$(jq -er --argjson peers "$peers" '
+      select(length == $peers and (unique | length) == $peers and all(.[]; test("^[0-9a-f:]+$"))) | .[]') ||
+      die 'expected one overlay address per mesh peer'
     while read -r peer; do
       ip netns exec "$namespace" ping -6 -n -I cnvwg0 -c 1 -W 2 "$peer" >/dev/null
     done <<< "$addresses"
-    mapfile -t reachable <<< "$addresses"
-    jq_object --args '{reachable:$ARGS.positional}' "${reachable[@]}"
+    jq -Rnc '{reachable:[inputs]}' <<< "$addresses"
     ;;
   *) die 'unknown deploy operation' ;;
 esac

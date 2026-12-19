@@ -108,6 +108,27 @@ live fault topology.
 tools/lab/lab deploy "$PIN" "$BUILD_DIR/phase1.json" > "$evidence/fault-topology.json"
 ```
 
+### Choose the voter count
+
+Pass `--voters=N`, with N from 1 to 4, to form N control voters on
+`cnv-lab-c1` through `cnv-lab-cN` with both hosts. The default is
+four, the six-guest topology this section describes. Stage the runtime
+on the active slots only. Each slot keeps its mesh endpoint in every
+topology: c1 to c4 use `198.18.124.1` to `.4`, h1 uses `.5` and h2
+uses `.6`. With one voter the seed already forms the target voter set,
+and deploy still enrols both hosts. The receipt records `voters`, and
+each guest pings one overlay address per peer in its topology.
+
+A control slot above N is a spare. Deploy ignores a spare that does not
+exist in the lab home. A spare that exists must be owned, provisioned,
+running and unaltered, and must hold no lab deployment or installer
+state. Deploy refuses, before it changes anything, when a spare holds a
+deployment, when the roster has a voter, learner or enrolled node
+outside the active slots, or when a guest's provisioned mesh records a
+different topology. Use the voter count the installation was deployed
+with, or reset with that count first. A deploy never removes a voter.
+Proof 4 still requires a four-voter receipt.
+
 To deploy with protected VM failover, pass `--ordinary-renewal` and
 `--protected-host-failover` on the first deploy. Add `--lab-loss-timing`
 to commit eligibility for measured-lab timing profiles. Pass the same
@@ -118,8 +139,8 @@ requested options, and records the result as `bootstrap_options` in the
 receipt. Submit the qualified timing profile separately as described in the
 [daemon loss timing guide](../../src/apps/daemon/README.md#protected-execution-heartbeats).
 
-The command holds the lab lifecycle lock. It checks all six guests for
-ownership, role, readiness and effective Lima configuration before
+The command holds the lab lifecycle lock. It checks every active slot
+and existing spare for ownership, role, readiness and effective Lima configuration before
 opening guest shells. It verifies the pinned manifest and every staged
 executable before installing any service.
 
@@ -142,7 +163,7 @@ the [installer integration](../../src/apps/daemon/install/INTEGRATION.md).
 A successful command emits one `status: "deployed"` JSON record with
 the build commit and pin, installation and node IDs, boot IDs, roles,
 unit states, voter roster and mesh read-back. The live `raft_leader`
-comes from `canaverald status --local` on all four voters. Their reported
+comes from `canaverald status --local` on every voter. Their reported
 leader and term must agree. The roster records the author and term of
 its committed membership revision. Each guest's `mesh.ping` records five
 successful overlay pings and the addresses that replied. Label any values checked separately by
@@ -157,13 +178,13 @@ tools/lab/lab run "$LEADER_SLOT" --root -- systemctl restart canaveral-core.serv
 tools/lab/lab deploy "$PIN" "$BUILD_DIR/phase1.json" --after "$PREVIOUS_RECEIPT" > after.json
 ```
 
-All four voters must agree on a higher term for the same installation
+Every voter must agree on a higher term for the same installation
 and nodes. The new receipt's `leader_change` records both observations
 and whether the leader ID changed.
 
 Deploy retries a matching inactive installation for the seed and members
 still joining the control set. To resume an interrupted deployment with a corrected
-runtime before mesh provisioning, stage it on all six guests and pass the
+runtime before mesh provisioning, stage it on every active guest and pass the
 previous manifest digest as the third argument:
 
 ```bash
@@ -210,7 +231,11 @@ evidence.
 ### Reset the managed deployment
 
 Run `tools/lab/lab reset --confirm > reset.json` with the phase1 profile
-and its dedicated Lima home. All six owned slots must be running. Reset
+and its dedicated Lima home. Add `--voters=N` for a deployment formed
+with fewer than four voters. Every active slot must be owned and running,
+with the same spare rule as deploy. Reset first asks each existing spare
+whether it holds a deployment. If one does, reset changes nothing, keeps
+the recovery key, reports `reset_failed` and exits nonzero. Reset
 takes the lifecycle lock, runs the installer purge for each managed
 installation, removes the lab-owned deployment directory and mesh unit
 (including its enablement link), then reloads systemd. The staged build,
