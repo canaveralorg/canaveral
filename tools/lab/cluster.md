@@ -47,10 +47,12 @@ clean checkout, set `COMMIT` to the reviewed full Git SHA and run
 bash tools/lab/build-phase1.sh "$COMMIT"
 ```
 
-The builder uses two Cargo jobs. It builds the release daemon and CLI, the
+The builder uses two Cargo jobs. It builds the lab daemon and CLI, the
 QEMU watchdog helper and the existing [native KVM boot test](../../src/core/compute/backends/vm/tests/native.rs).
 It lists the test without booting a VM. The daemon must return the exact
-OpenAPI document from the checkout. The builder writes a lab-only
+OpenAPI document from the checkout. The builder also checks the staged
+daemon for `serve --loss-timing-lab` and the Raft fault hook. Each capability
+still requires its own opt-in on the disposable guests. The builder writes a lab-only
 `phase1.json` alongside the release tool's two-binary `build.json`.
 Keep the commit and the printed SHA-256 of `phase1.json` with the build
 evidence. The digest identifies trusted output. It cannot authenticate
@@ -60,7 +62,7 @@ To include the [renewal probe](#check-renewal-and-watchdog-expiry-on-both-hosts)
 use the following build command instead. The reviewed commit must contain
 both the lab harness and the separate-process supervisor test. The builder
 requires the exact ignored test in the daemon test binary. It leaves the
-release daemon and CLI unchanged.
+lab daemon and CLI unchanged.
 
 ```bash
 bash tools/lab/build-phase1.sh "$COMMIT" --supervised

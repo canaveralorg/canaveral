@@ -2781,10 +2781,14 @@ test('phase1 deploy stops at the first guest transfer failure and releases the l
   assert.deepEqual(guests, ['cnv-lab-c1', 'cnv-lab-c2']);
 });
 
-test('phase1 builder pins all four artifacts and refuses a different source or missing probe', t => {
+test('phase1 builder pins the artifacts and refuses a different source, missing probe or absent fault hooks', t => {
   const lab = fixture(t);
   linuxStageTools(lab);
   const scripts = stageScripts();
+  const plainDaemon = scripts[0];
+  const daemon = plainDaemon.toString().replace('case "$1" in',
+    'case "$1" in serve) test "$2" = --help && echo --loss-timing-lab ;;');
+  scripts[0] = Buffer.from(daemon + '# lab dropped outbound Raft request\n');
   const build = phase1Build(scripts);
   const source = join(lab.root, 'checkout');
   mkdirSync(join(source, 'src/core/api'), { recursive: true });
@@ -2803,6 +2807,9 @@ out="$CARGO_TARGET_DIR/release"
 mkdir -p "$out/examples"
 case "$1" in
   build)
+    if [[ " $* " == *' -p canaverald '* ]]; then
+      [[ " $* " == *' --features lab-raft-faults '* ]] || exit 2
+    fi
     cp canaverald canaveral "$out"
     cp qemu-helper "$out/examples" ;;
   test)
@@ -2826,6 +2833,11 @@ cp release-build.json "$4/build.json"
     cwd: lab.root, encoding: 'utf8', env: { ...process.env, PATH: join(lab.root, 'bin') + ':' + process.env.PATH },
   });
   assert.match(run('b'.repeat(40)).stderr, /clean checkout/);
+  for (const broken of [plainDaemon, daemon, scripts[0].toString().replace('--loss-timing-lab', '--other')]) {
+    writeFileSync(join(source, 'canaverald'), broken);
+    assert.match(run(stageCommit).stderr, /lacks the lab timing option or the Raft fault hook/);
+  }
+  writeFileSync(join(source, 'canaverald'), scripts[0]);
   const result = run(stageCommit);
   assert.equal(result.status, 0, result.stderr);
   const dir = /^directory=(.*)$/m.exec(result.stdout)[1];
