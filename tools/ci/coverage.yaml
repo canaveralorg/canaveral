@@ -342,8 +342,10 @@ coverage:
           - "lab::phase1 deploy refuses interrupted enrolment and an inactive seed that cannot be repaired"
           - "lab::phase1 guest script refuses unmanaged state and an existing owner with a different build pin"
           - "lab::phase1 guest script recovers operator sign-in and keeps credential warnings out of receipts"
-          - "lab::phase1 guest fails operator setup without a registered recovery key"
-          - "lab::phase1 reset purges only the exact managed recovery key file"
+          - "lab::phase1 guest registers only the lab recovery public key and reports the registered one"
+          - "lab::phase1 deploy keeps the recovery private key on the Mac and sends guests only the public key"
+          - "lab::phase1 deploy refuses a recovery key file that is not the lab key"
+          - "lab::phase1 reset removes only the lab recovery key it owns, after every guest is reset"
           - "lab::phase1 deploy refuses a different cluster or missing quorum before forming membership"
           - "lab::phase1 deploy checks all six guests before reading staged files and refuses altered bytes"
           - "lab::phase1 deploy refuses stopped, unready, non-loopback, wrong-role and missing guests"
@@ -441,8 +443,10 @@ coverage:
           - "lab::phase1 deploy refuses interrupted enrolment and an inactive seed that cannot be repaired"
           - "lab::phase1 guest script refuses unmanaged state and an existing owner with a different build pin"
           - "lab::phase1 guest script recovers operator sign-in and keeps credential warnings out of receipts"
-          - "lab::phase1 guest fails operator setup without a registered recovery key"
-          - "lab::phase1 reset purges only the exact managed recovery key file"
+          - "lab::phase1 guest registers only the lab recovery public key and reports the registered one"
+          - "lab::phase1 deploy keeps the recovery private key on the Mac and sends guests only the public key"
+          - "lab::phase1 deploy refuses a recovery key file that is not the lab key"
+          - "lab::phase1 reset removes only the lab recovery key it owns, after every guest is reset"
           - "lab::phase1 deploy refuses a different cluster or missing quorum before forming membership"
           - "lab::phase1 deploy checks all six guests before reading staged files and refuses altered bytes"
           - "lab::phase1 deploy refuses stopped, unready, non-loopback, wrong-role and missing guests"
@@ -3050,11 +3054,13 @@ coverage:
           - canaveral-bin::cli::recovery_key::tests::signed_bytes_and_fingerprints_match_the_daemon
           - canaveral-bin::cli::recovery_key::tests::key_files_are_user_only_and_never_replaced
           - canaveral-bin::cli::recovery_key::tests::an_interrupted_write_leaves_no_key_file_and_a_retry_succeeds
-          - canaveral-bin::cli::recovery_key::request_tests::create_sends_only_the_public_key_and_discards_a_refused_file
+          - canaveral-bin::cli::recovery_key::request_tests::create_sends_only_the_public_key_and_keeps_a_refused_file
+          - canaveral-bin::cli::recovery_key::request_tests::create_registers_a_given_public_key_without_writing_a_file
+          - canaveral-bin::cli::recovery_key::request_tests::a_missing_key_file_sends_no_request
           - canaveral-bin::cli::recovery_key::request_tests::show_prints_the_fingerprint_only
           - canaveral-bin::cli::recovery_key::tests::a_failed_link_publishes_nothing
           - canaveral-bin::cli::recovery_key::tests::a_published_file_is_never_rolled_back
-          - canaveral-bin::cli::recovery_key::tests::a_refused_key_is_discarded_only_while_it_is_still_the_published_file
+          - canaveral-bin::cli::recovery_key::tests::a_failed_registration_reports_where_the_key_file_is
           - canaveral-bin::cli::recovery_key::tests::verification_recomputes_the_public_key_from_the_private_key
           - canaveral-bin::cli::recovery_key::tests::verification_opens_only_a_regular_file_with_one_link
           - canaveral-bin::cli::recovery_key::request_tests::verify_compares_the_derived_key_with_the_registered_one

@@ -480,9 +480,13 @@ the public key, which an installation registers once. `canaveral
 recovery-key rotate` signs the new public key, the installation ID and a
 fresh nonce with the current key; the cluster refuses a reused nonce and a
 stale revision. `canaveral recovery-key show` prints only the fingerprint.
+When the installation refuses the public key, the CLI keeps the key file it
+wrote and reports its path; it never deletes a key file. `--recovery-public-key`
+on setup and `--public-key` on create register a public key generated on
+another operator machine, and write no file.
 `canaveral recovery-key verify` recomputes the public key from the private
 key in a file, without following a symlink, and compares it with the
-registered key.
+registered key. It is supported only on Unix and refuses elsewhere.
 Until a public key is registered, each survivor refuses to pledge or
 acknowledge recovery, so an existing installation upgraded without a key
 cannot recover by approval.

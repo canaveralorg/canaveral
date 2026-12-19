@@ -3641,7 +3641,8 @@ async fn recovery_key_lifecycle_keeps_private_keys_on_the_operator_machine() {
         json!({"fingerprint": first_line(first_file, "fingerprint: ")})
     );
 
-    // A second key is refused and leaves no file behind.
+    // A second key is refused. The CLI keeps the file it wrote and reports
+    // its path, so the operator decides what to do with it.
     let refused_file = work.path().join("refused.txt");
     let refused = Command::new(common::client_binary())
         .args([
@@ -3659,9 +3660,39 @@ async fn recovery_key_lifecycle_keeps_private_keys_on_the_operator_machine() {
         .await
         .unwrap();
     assert_eq!(refused.status.code(), Some(5));
+    let stderr = String::from_utf8(refused.stderr).unwrap();
+    let (notice, problem) = stderr.trim_end().rsplit_once('\n').unwrap();
+    let problem: Value = serde_json::from_str(problem).unwrap();
+    assert_eq!(problem["code"], "already_exists");
+    assert!(notice.contains(refused_file.to_str().unwrap()), "{notice}");
+    assert!(first_line(&refused_file, "private-key: ").len() > 40);
+
+    // A given public key is refused the same way, and nothing is written.
+    let before = std::fs::read_dir(work.path()).unwrap().count();
+    let refused = Command::new(common::client_binary())
+        .args([
+            "--output",
+            "json",
+            "--api",
+            &daemon.origin(),
+            "--session-file",
+        ])
+        .arg(&work.session)
+        .args(["recovery-key", "create", "--public-key"])
+        .arg({
+            use base64::Engine as _;
+            let seed = [3; 32];
+            let public_key = ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key();
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(public_key.to_bytes())
+        })
+        .current_dir(work.path())
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(5), "{refused:?}");
     let problem: Value = serde_json::from_slice(&refused.stderr).unwrap();
     assert_eq!(problem["code"], "already_exists");
-    assert!(!refused_file.exists());
+    assert_eq!(std::fs::read_dir(work.path()).unwrap().count(), before);
 
     // Rotation signs with the current key and never replaces a file.
     let second_file = work.path().join("second.txt");

@@ -187,6 +187,14 @@ session in private files on c1 under the daemon account. Each deploy
 signs in again, including after the previous session expires. The receipt
 contains no password, session, join string or key.
 
+The installation recovery key stays on the Mac (D124). The first deploy
+generates it as `phase1-recovery-key.txt` in the lab home, a user-only
+file in the CLI's key file format, and sends c1 only the public key. The
+operator's setup registers that public key, and a later deploy registers
+it if the installation has none. Each deploy fails unless the registered
+fingerprint matches the key in the lab home. No guest ever holds the
+private key.
+
 Fixed-roster ordinary renewal supports a settled multi-voter set
 without learners. It pins the roster and requires quorum evidence
 before issuing protected grants. The enrolled daemon composes protected
@@ -204,8 +212,12 @@ takes the lifecycle lock, runs the installer purge for each managed
 installation, removes the lab-owned deployment directory and mesh unit
 (including its enablement link), then reloads systemd. The staged build,
 guests and their OS disks stay in place. The receipt lists the purge
-result and removed lab paths per guest. A guest failure yields
-`reset_failed` and a nonzero exit status.
+result and removed lab paths per guest. Once every guest is reset, reset
+removes the lab recovery key from the lab home and reports
+`recovery_key` as `removed` or `absent`. It removes only the lab's own
+file: a regular file of yours with mode 0600 and the lab's header, never
+a symlink. Anything else at that path stays and fails the reset. A guest
+failure yields `reset_failed`, keeps the key and exits nonzero.
 
 ## Record the fault topology
 

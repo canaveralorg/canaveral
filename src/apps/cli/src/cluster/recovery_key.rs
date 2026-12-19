@@ -28,6 +28,11 @@ pub(super) enum RecoveryKey {
         /// Where to write the private key. It must not exist yet.
         #[arg(long)]
         key_file: Option<PathBuf>,
+        /// Register this Ed25519 public key (unpadded base64url) instead of
+        /// generating a key pair here, when the key was generated on another
+        /// operator machine. No private key is written.
+        #[arg(long, conflicts_with = "key_file")]
+        public_key: Option<String>,
     },
     /// Replace the recovery key, signing the change with the current key.
     Rotate {
@@ -41,7 +46,7 @@ pub(super) enum RecoveryKey {
     /// Print the fingerprint of the registered recovery key.
     Show,
     /// Check that a key file holds the registered recovery key, recomputing
-    /// the public key from the private key in it.
+    /// the public key from the private key in it. Unix only.
     Verify {
         /// The private key file. A symlink is never followed.
         #[arg(long)]
@@ -59,9 +64,16 @@ pub(super) enum RecoveryKey {
 impl RecoveryKey {
     pub(super) async fn run(self, api: &Api) -> Result<Value, Failure> {
         match self {
-            Self::Create { key_file } => {
+            Self::Create {
+                key_file,
+                public_key,
+            } => {
+                let new = match public_key {
+                    Some(text) => NewKey::Public(parse_public_key(&text)?),
+                    None => NewKey::File(key_file),
+                };
                 let credentials = api.session()?;
-                create(api, &credentials, key_file).await
+                create(api, &credentials, new).await
             }
             Self::Rotate {
                 key_file,
@@ -117,15 +129,21 @@ fn default_path(installation_id: Uuid, revision: u64) -> PathBuf {
     ))
 }
 
+/// The public key in unpadded base64url, as `--public-key` takes it. It must
+/// be a valid Ed25519 public key.
+pub(super) fn parse_public_key(text: &str) -> Result<[u8; 32], Failure> {
+    URL_SAFE_NO_PAD
+        .decode(text.trim())
+        .ok()
+        .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+        .filter(|key| ed25519_dalek::VerifyingKey::from_bytes(key).is_ok())
+        .ok_or_else(|| local("the recovery public key must be an Ed25519 key in base64url"))
+}
+
 /// Writes the private key to a new file that only this user can read. An
 /// existing file is never replaced, and the final path only ever holds a
-/// complete, synced key: see [`publish_new_file`]. Returns the identity of
-/// the file it published, so a later discard removes only that file.
-fn write_key_file(
-    path: &Path,
-    key: &SigningKey,
-    installation_id: Uuid,
-) -> Result<Identity, Failure> {
+/// complete, synced key: see [`publish_new_file`].
+fn write_key_file(path: &Path, key: &SigningKey, installation_id: Uuid) -> Result<(), Failure> {
     let contents = format!(
         "# Canaveral installation recovery key. Keep it offline and secret.\n\
          installation: {installation_id}\n\
@@ -135,7 +153,7 @@ fn write_key_file(
         URL_SAFE_NO_PAD.encode(key.to_bytes()),
     );
     match publish_new_file(path, contents.as_bytes(), &mut Publish) {
-        Ok(identity) => Ok(identity),
+        Ok(()) => Ok(()),
         Err(Unpublished::Refused(error)) => Err(local(
             if error.kind() == std::io::ErrorKind::AlreadyExists {
                 "the recovery key file already exists; choose another path"
@@ -153,43 +171,6 @@ fn write_key_file(
                 "could not store the recovery key file durably; it was not registered",
             ))
         }
-    }
-}
-
-/// The device and inode of a file this run published. Paths alone are never
-/// trusted to name it: another process may replace the entry at any time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Identity {
-    #[cfg(unix)]
-    device: u64,
-    #[cfg(unix)]
-    inode: u64,
-}
-
-impl Identity {
-    fn of(metadata: &std::fs::Metadata) -> Self {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            Self {
-                device: metadata.dev(),
-                inode: metadata.ino(),
-            }
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = metadata;
-            Self {}
-        }
-    }
-
-    /// Whether `path` itself, not following a symlink, is still this file.
-    /// Off Unix there is no identity to compare, so nothing matches.
-    fn names(self, path: &Path) -> bool {
-        cfg!(unix)
-            && path
-                .symlink_metadata()
-                .is_ok_and(|metadata| Identity::of(&metadata) == self)
     }
 }
 
@@ -238,7 +219,7 @@ fn publish_new_file(
     path: &Path,
     contents: &[u8],
     steps: &mut impl Steps,
-) -> Result<Identity, Unpublished> {
+) -> Result<(), Unpublished> {
     use std::io::{Error, ErrorKind};
     if path.symlink_metadata().is_ok() {
         return Err(Unpublished::Refused(ErrorKind::AlreadyExists.into()));
@@ -262,21 +243,16 @@ fn publish_new_file(
     let linked = file
         .write_all(contents)
         .and_then(|()| file.sync_all())
-        .and_then(|()| file.metadata())
-        .and_then(|metadata| {
-            steps.before_link(&scratch)?;
-            steps.link(&scratch, path)?;
-            Ok(Identity::of(&metadata))
-        });
+        .and_then(|()| steps.before_link(&scratch))
+        .and_then(|()| steps.link(&scratch, path));
     drop(file);
     let removed = std::fs::remove_file(&scratch);
-    let identity = linked.map_err(Unpublished::Refused)?;
+    linked.map_err(Unpublished::Refused)?;
     steps
         .after_link(path)
         .and(removed)
         .and_then(|()| sync_directory(directory))
-        .map_err(Unpublished::Unconfirmed)?;
-    Ok(identity)
+        .map_err(Unpublished::Unconfirmed)
 }
 
 fn sync_directory(directory: &Path) -> std::io::Result<()> {
@@ -317,6 +293,7 @@ fn read_key_file(path: &Path) -> Result<SigningKey, Failure> {
 }
 
 /// The most a key file may hold; ours are a few hundred bytes.
+#[cfg(unix)]
 const KEY_FILE_LIMIT: u64 = 64 * 1024;
 
 /// Opens `path` once without following a symlink or blocking on a FIFO,
@@ -325,22 +302,17 @@ const KEY_FILE_LIMIT: u64 = 64 * 1024;
 /// 0600 through that same descriptor before reading it. Nothing here acts
 /// on the path again after the open, so a concurrent swap of the entry can
 /// only make the check fail, never redirect it to another file.
+#[cfg(unix)]
 fn open_key_file(path: &Path, take_ownership: bool) -> Result<SigningKey, Failure> {
+    use rustix::fs::{Mode, OFlags};
     use std::io::Read;
     let unreadable = || local("could not read the recovery key file");
-    #[cfg(unix)]
-    let file = {
-        use rustix::fs::{Mode, OFlags};
-        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-        std::fs::File::from(rustix::fs::open(path, flags, Mode::empty()).map_err(|_| unreadable())?)
-    };
-    #[cfg(not(unix))]
-    let file = std::fs::File::open(path).map_err(|_| unreadable())?;
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = std::fs::File::from(
+        rustix::fs::open(path, flags, Mode::empty()).map_err(|_| unreadable())?,
+    );
     let metadata = file.metadata().map_err(|_| unreadable())?;
-    #[cfg(unix)]
     let single = std::os::unix::fs::MetadataExt::nlink(&metadata) == 1;
-    #[cfg(not(unix))]
-    let single = true;
     if !metadata.is_file() || !single {
         return Err(local(
             "the recovery key file must be a regular file with a single link",
@@ -370,9 +342,14 @@ fn claim(file: &std::fs::File) -> Result<(), Failure> {
         .map_err(|_| local("could not take ownership of the recovery key file"))
 }
 
+/// Off Unix there is no way to open a file without following a symlink or to
+/// count its links, so verification and taking ownership are refused before
+/// the path is touched.
 #[cfg(not(unix))]
-fn claim(_file: &std::fs::File) -> Result<(), Failure> {
-    Err(local("taking ownership of a key file needs Unix"))
+fn open_key_file(_path: &Path, _take_ownership: bool) -> Result<SigningKey, Failure> {
+    Err(local(
+        "verifying a recovery key file is supported only on Unix",
+    ))
 }
 
 /// Checks the private key in `key_file` against `expected`, or against the
@@ -413,21 +390,30 @@ fn instructions(path: &Path) {
     );
 }
 
-/// Keeps a key file the daemon may have registered, and removes one it
-/// certainly refused, so a refused attempt leaves nothing behind. It
-/// removes the entry only while it is still the file this run published.
-fn discard_if_refused(path: &Path, published: Identity, failure: &Failure) {
-    if !matches!(failure, Failure::Api(_) | Failure::CurrentVersion { .. }) {
-        eprintln!(
+/// What to tell the operator when registering the key in the file at `path`
+/// fails. The file is never removed: by then the entry may name a file
+/// another process put there, so only the operator can tell what it holds.
+fn unregistered_notice(path: &Path, failure: &Failure) -> String {
+    if matches!(failure, Failure::Api(_) | Failure::CurrentVersion { .. }) {
+        format!(
+            "The recovery key was not registered. The key file is still at {}: inspect it, then delete it.",
+            path.display()
+        )
+    } else {
+        format!(
             "The recovery key may have been registered. Keep {} until `canaveral recovery-key show` confirms its fingerprint.",
             path.display()
-        );
-    } else if !published.names(path) || std::fs::remove_file(path).is_err() {
-        eprintln!(
-            "The recovery key was not registered. Could not confirm that {} is still the key file this command wrote, so it was left in place: delete it.",
-            path.display()
-        );
+        )
     }
+}
+
+/// Where a new recovery key comes from.
+pub(super) enum NewKey {
+    /// Generate a key pair here and write the private key to this file, or
+    /// to a default path in the working directory.
+    File(Option<PathBuf>),
+    /// Register a public key generated on another operator machine.
+    Public([u8; 32]),
 }
 
 async fn installation_id(api: &Api, credentials: &Credentials) -> Result<Uuid, Failure> {
@@ -445,30 +431,42 @@ async fn installation_id(api: &Api, credentials: &Credentials) -> Result<Uuid, F
         .ok_or(Failure::Network)
 }
 
-/// Generates a key pair, writes the private key and registers only the
-/// public key as `credentials`, an operator's session.
+/// Registers only a public key as `credentials`, an operator's session:
+/// one generated here, whose private key goes to a new file, or one given.
 pub(super) async fn create(
     api: &Api,
     credentials: &Credentials,
-    key_file: Option<PathBuf>,
+    new: NewKey,
 ) -> Result<Value, Failure> {
-    let installation_id = installation_id(api, credentials).await?;
-    let path = key_file.unwrap_or_else(|| default_path(installation_id, 1));
-    let key = generate()?;
-    let published = write_key_file(&path, &key, installation_id)?;
-    let public_key = key.verifying_key().to_bytes();
-    drop(key);
+    let (public_key, file) = match new {
+        NewKey::Public(public_key) => (public_key, None),
+        NewKey::File(key_file) => {
+            let installation_id = installation_id(api, credentials).await?;
+            let path = key_file.unwrap_or_else(|| default_path(installation_id, 1));
+            let key = generate()?;
+            write_key_file(&path, &key, installation_id)?;
+            (key.verifying_key().to_bytes(), Some(path))
+        }
+    };
     let body = json!({ "publicKey": URL_SAFE_NO_PAD.encode(public_key) });
     let call = api
         .client
         .register_recovery_key(Body::raw(body))
         .credentials(credentials.clone());
     if let Err(failure) = api.send_signed_out(call).await {
-        discard_if_refused(&path, published, &failure);
+        if let Some(path) = &file {
+            eprintln!("{}", unregistered_notice(path, &failure));
+        }
         return Err(failure);
     }
-    instructions(&path);
-    Ok(json!({ "file": path, "fingerprint": fingerprint(&public_key) }))
+    let fingerprint = fingerprint(&public_key);
+    Ok(match file {
+        Some(path) => {
+            instructions(&path);
+            json!({ "file": path, "fingerprint": fingerprint })
+        }
+        None => json!({ "fingerprint": fingerprint }),
+    })
 }
 
 async fn rotate(
@@ -493,7 +491,7 @@ async fn rotate(
     let installation_id = installation_id(api, &credentials).await?;
     let path = new_key_file.unwrap_or_else(|| default_path(installation_id, revision + 1));
     let next = generate()?;
-    let published = write_key_file(&path, &next, installation_id)?;
+    write_key_file(&path, &next, installation_id)?;
     let public_key = next.verifying_key().to_bytes();
     drop(next);
     let nonce = Uuid::new_v4();
@@ -510,7 +508,7 @@ async fn rotate(
         .send(api.client.rotate_recovery_key(revision, Body::raw(body)))
         .await
     {
-        discard_if_refused(&path, published, &failure);
+        eprintln!("{}", unregistered_notice(&path, &failure));
         return Err(failure);
     }
     instructions(&path);
@@ -703,35 +701,20 @@ mod tests {
         assert_eq!(entries(directory.path()), ["recovery.txt"]);
     }
 
-    #[cfg(unix)]
     #[test]
-    fn a_refused_key_is_discarded_only_while_it_is_still_the_published_file() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("recovery.txt");
+    fn a_failed_registration_reports_where_the_key_file_is() {
+        let path = Path::new("dir/recovery.txt");
         let refused = Failure::Api(super::super::Refusal::unauthenticated());
-
-        let published = write_key_file(&path, &generate().unwrap(), Uuid::from_u128(9)).unwrap();
-        std::fs::remove_file(&path).unwrap();
-        std::fs::write(&path, b"theirs").unwrap();
-        discard_if_refused(&path, published, &refused);
-        assert_eq!(std::fs::read(&path).unwrap(), b"theirs");
-
-        // A symlink to the published file is not the published entry.
-        let original = directory.path().join("original.txt");
-        let published =
-            write_key_file(&original, &generate().unwrap(), Uuid::from_u128(9)).unwrap();
-        std::fs::remove_file(&path).unwrap();
-        std::os::unix::fs::symlink(&original, &path).unwrap();
-        discard_if_refused(&path, published, &refused);
-        assert!(path.symlink_metadata().unwrap().file_type().is_symlink());
-
-        // A failure that may follow registration keeps even our own file.
-        discard_if_refused(&original, published, &Failure::Network);
-        assert!(original.exists());
-        discard_if_refused(&original, published, &refused);
-        assert!(!original.exists());
+        let notice = unregistered_notice(path, &refused);
+        assert!(notice.contains("was not registered") && notice.contains("dir/recovery.txt"));
+        let uncertain = unregistered_notice(path, &Failure::Network);
+        assert!(
+            uncertain.contains("may have been registered")
+                && uncertain.contains("dir/recovery.txt")
+        );
     }
 
+    #[cfg(unix)]
     fn key_text(key: &SigningKey) -> String {
         format!(
             "fingerprint: {}\n{PRIVATE_KEY_LINE}{}\n",
@@ -740,6 +723,7 @@ mod tests {
         )
     }
 
+    #[cfg(unix)]
     #[test]
     fn verification_recomputes_the_public_key_from_the_private_key() {
         let directory = tempfile::tempdir().unwrap();
@@ -840,7 +824,7 @@ mod request_tests {
     }
 
     #[tokio::test]
-    async fn create_sends_only_the_public_key_and_discards_a_refused_file() {
+    async fn create_sends_only_the_public_key_and_keeps_a_refused_file() {
         let fake = FakeApi::new();
         let directory = tempfile::tempdir().unwrap();
         let api = super::super::fake_api(&fake, directory.path());
@@ -850,7 +834,9 @@ mod request_tests {
 
         installation(&fake, id);
         fake.reply("registerRecoveryKey", FakeResponse::new(204, Value::Null));
-        let created = create(&api, &session, Some(path.clone())).await.unwrap();
+        let created = create(&api, &session, NewKey::File(Some(path.clone())))
+            .await
+            .unwrap();
         let key = read_key_file(&path).unwrap();
         let public_key = key.verifying_key().to_bytes();
         assert_eq!(created["fingerprint"], fingerprint(&public_key));
@@ -878,7 +864,8 @@ mod request_tests {
         // An existing file is never replaced, and nothing is sent.
         let before = std::fs::read(&path).unwrap();
         installation(&fake, id);
-        assert!(create(&api, &session, Some(path.clone())).await.is_err());
+        let new = NewKey::File(Some(path.clone()));
+        assert!(create(&api, &session, new).await.is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert!(!fake
             .requests()
@@ -886,15 +873,110 @@ mod request_tests {
             .skip(2)
             .any(|request| request.operation == "registerRecoveryKey"));
 
-        // A refused registration leaves no key file behind.
+        // A refused registration keeps the complete key file it wrote: the
+        // CLI reports its path and never deletes it.
         let refused = directory.path().join("refused.txt");
         installation(&fake, id);
         fake.reply(
             "registerRecoveryKey",
             FakeResponse::problem(409, "already_exists"),
         );
-        assert!(create(&api, &session, Some(refused.clone())).await.is_err());
-        assert!(!refused.exists());
+        let sent = fake.requests().len();
+        let new = NewKey::File(Some(refused.clone()));
+        assert!(create(&api, &session, new).await.is_err());
+        let kept = read_key_file(&refused).unwrap().verifying_key().to_bytes();
+        let requests = fake.requests();
+        assert_eq!(
+            requests.last().unwrap().body,
+            json!({"publicKey": URL_SAFE_NO_PAD.encode(kept)})
+        );
+        assert_eq!(requests.len(), sent + 2);
+    }
+
+    #[tokio::test]
+    async fn create_registers_a_given_public_key_without_writing_a_file() {
+        let fake = FakeApi::new();
+        let directory = tempfile::tempdir().unwrap();
+        let api = super::super::fake_api(&fake, directory.path());
+        let before = std::fs::read_dir(directory.path()).unwrap().count();
+        let public_key = generate().unwrap().verifying_key().to_bytes();
+        let encoded = URL_SAFE_NO_PAD.encode(public_key);
+        let create = |public_key: &str| RecoveryKey::Create {
+            key_file: None,
+            public_key: Some(public_key.to_owned()),
+        };
+
+        // Not an Ed25519 public key: refused before any request.
+        let point = (0..=u8::MAX)
+            .map(|byte| [byte; 32])
+            .find(|bytes| ed25519_dalek::VerifyingKey::from_bytes(bytes).is_err())
+            .unwrap();
+        for bad in [
+            "not base64!".to_owned(),
+            URL_SAFE_NO_PAD.encode([1; 31]),
+            URL_SAFE_NO_PAD.encode(point),
+        ] {
+            assert!(create(&bad).run(&api).await.is_err(), "accepted {bad}");
+        }
+        assert!(fake.requests().is_empty());
+
+        fake.reply("registerRecoveryKey", FakeResponse::new(204, Value::Null));
+        let created = create(&encoded).run(&api).await.unwrap();
+        assert_eq!(created, json!({"fingerprint": fingerprint(&public_key)}));
+        let requests = fake.requests();
+        let operations: Vec<_> = requests.iter().map(|r| r.operation.as_str()).collect();
+        assert_eq!(operations, ["registerRecoveryKey"]);
+        assert_eq!(requests[0].body, json!({"publicKey": encoded}));
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), before);
+    }
+
+    #[tokio::test]
+    async fn a_missing_key_file_sends_no_request() {
+        let fake = FakeApi::new();
+        let directory = tempfile::tempdir().unwrap();
+        let api = super::super::fake_api(&fake, directory.path());
+        let missing = directory.path().join("missing.txt");
+        let verify = RecoveryKey::Verify {
+            key_file: missing.clone(),
+            fingerprint: None,
+            take_ownership: false,
+        };
+        assert!(verify.run(&api).await.is_err());
+        let rotate = RecoveryKey::Rotate {
+            key_file: missing.clone(),
+            new_key_file: Some(directory.path().join("new.txt")),
+        };
+        assert!(rotate.run(&api).await.is_err());
+        assert!(
+            fake.requests().is_empty(),
+            "a missing key file sent a request"
+        );
+        assert!(!missing.exists() && !directory.path().join("new.txt").exists());
+    }
+
+    /// Off Unix, verification refuses before it reads the file or asks the
+    /// installation, with or without taking ownership.
+    #[cfg(not(unix))]
+    #[tokio::test]
+    async fn verify_is_refused_off_unix() {
+        let fake = FakeApi::new();
+        let directory = tempfile::tempdir().unwrap();
+        let api = super::super::fake_api(&fake, directory.path());
+        let path = directory.path().join("recovery.txt");
+        let key = generate().unwrap();
+        write_key_file(&path, &key, Uuid::from_u128(9)).unwrap();
+        for take_ownership in [false, true] {
+            let verify = RecoveryKey::Verify {
+                key_file: path.clone(),
+                fingerprint: None,
+                take_ownership,
+            };
+            assert!(matches!(
+                verify.run(&api).await,
+                Err(Failure::Local(message)) if message.contains("only on Unix")
+            ));
+        }
+        assert!(fake.requests().is_empty());
     }
 
     #[tokio::test]
@@ -914,6 +996,7 @@ mod request_tests {
         assert_eq!(shown, json!({ "fingerprint": fingerprint }));
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn verify_compares_the_derived_key_with_the_registered_one() {
         let fake = FakeApi::new();

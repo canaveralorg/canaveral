@@ -9,9 +9,6 @@ die() { printf 'lab deploy: %s\n' "$1" >&2; exit 1; }
 base=/opt/canaveral-lab-managed
 state=/var/lib/canaveral-core
 operator="$state/lab-operator"
-# The lab installation recovery key (D124): written by operator setup, then
-# kept root-owned beside the operator session until reset purges the state.
-recovery_key="$operator/recovery-key.txt"
 run=/run/canaveral-core
 daemon=/usr/lib/canaveral-core/canaverald
 unit=canaveral-core.service
@@ -205,13 +202,6 @@ reset_deployment() (
       die 'unexpected mesh worker enablement'
     removed+=("$enabled_path")
   fi
-  if exists "$recovery_key"; then
-    # Only the exact managed key file. The purge removes it with the state.
-    [[ -f $recovery_key && ! -L $recovery_key &&
-      $(stat -c '%U:%a' -- "$recovery_key") =~ ^(root|$account):600$ ]] ||
-      die 'unexpected lab recovery key file'
-    removed+=("$recovery_key")
-  fi
 
   expected=$(jq -er '.binaries[] | select(.name == "canaverald").sha256' "$temp/phase1.json")
   [[ $expected =~ ^[0-9a-f]{64}$ && -f ${reset_manifest%/*}/canaverald ]] || die 'missing staged reset installer'
@@ -355,9 +345,6 @@ local_status() {
 cli() {
   as_daemon "$base/canaveral" --output json --api "http://$api" --session-file "$operator/session.json" "$@"
 }
-root_cli() {
-  "$base/canaveral" --output json --api "http://$api" --session-file "$operator/session.json" "$@"
-}
 setup_account_id() {
   # Match the SDK's setup_account_id so we can record the login ID before
   # redemption consumes the credential, even if its response is lost.
@@ -368,8 +355,10 @@ setup_account_id() {
   printf '%s-%s-8%s-%s%s-%s\n' "${hash:0:8}" "${hash:8:4}" "${hash:13:3}" \
     "$variant" "${hash:17:3}" "${hash:20:12}"
 }
+# $1 is the lab's recovery public key. Its private key stays on the
+# operator's Mac (D124).
 operator_setup() (
-  local setup="$state/operator-setup.token" password="$operator/password" account_file="$operator/account-id" id group mode=adopt
+  local setup="$state/operator-setup.token" password="$operator/password" account_file="$operator/account-id" id group
   group=$(daemon_group)
   if ! exists "$base/canaveral"; then install -m 0755 "$runtime/canaveral" "$base/canaveral"; fi
   install -d -m 0700 -o "$account" -g "$group" "$operator"
@@ -377,7 +366,7 @@ operator_setup() (
     [[ -s $password ]] || die 'lab operator password is missing'
     id=$(as_daemon cat "$account_file")
     if cli login "$id" --password-file "$password" >/dev/null 2>&1; then
-      operator_recovery_key adopt
+      operator_recovery_key "$1"
       return
     fi
   else
@@ -402,40 +391,28 @@ operator_setup() (
     ' sh "$operator"
   fi
   if [[ -f $setup ]]; then
-    # Even a failed command may have committed the redemption. Test sign-in,
-    # then require the recovery key setup registers. Its warnings stay visible.
+    # Even a failed command may have committed the redemption. Test sign-in.
+    # Setup registers the public key; its warnings stay visible.
     cli setup --credential-file "$setup" --password-file "$password" \
-      --display-name "Phase 1 lab operator" --recovery-key-file "$recovery_key" >/dev/null || true
-    mode=require
+      --display-name "Phase 1 lab operator" --recovery-public-key "$1" >/dev/null || true
   fi
   cli login "$id" --password-file "$password" >/dev/null 2>&1 ||
     die 'could not sign in as the lab operator'
-  operator_recovery_key "$mode"
+  operator_recovery_key "$1"
 )
-# Confirms that the registered recovery key is the one whose private key is
-# in the managed file, and keeps that file root-owned. `adopt` registers one
-# for an installation set up before recovery keys; after this deployment's
-# setup it is required.
+# Registers the lab's recovery public key ($1) when the installation has no
+# key, and reports the registered fingerprint. The lab compares it with the
+# key it keeps on the Mac, so an installation with another key fails there.
 operator_recovery_key() {
   local registered
-  if ! registered=$(cli recovery-key show | jq -er .fingerprint); then
-    if [[ $1 != adopt ]] || exists "$recovery_key"; then
-      die 'the installation recovery key is not registered; reset the deployment'
-    fi
-    cli recovery-key create --key-file "$recovery_key" >/dev/null ||
+  if ! registered=$(cli recovery-key show 2>/dev/null | jq -er .fingerprint); then
+    cli recovery-key create --public-key "$1" >/dev/null ||
       die 'could not register the installation recovery key'
     registered=$(cli recovery-key show | jq -er .fingerprint) ||
-      die 'the installation recovery key is not registered; reset the deployment'
+      die 'the installation recovery key is not registered'
   fi
-  [[ -f $recovery_key && ! -L $recovery_key ]] || die 'the lab recovery key file is missing'
   [[ $registered =~ ^sha256:[0-9a-f]{64}$ ]] || die 'unexpected registered recovery key fingerprint'
-  # As root, the CLI opens the file once without following a symlink, takes
-  # it over through that descriptor (root-owned, 0600) and recomputes the
-  # public key from the private key in it. The service account owns this
-  # directory, so nothing here acts on the path after that open.
-  root_cli recovery-key verify --key-file "$recovery_key" --fingerprint "$registered" \
-    --take-ownership >/dev/null ||
-    die 'the lab recovery key file does not hold the registered key'
+  jq -cn --arg fingerprint "$registered" '{fingerprint:$fingerprint}'
 }
 with_request() (
   local request group
@@ -641,7 +618,11 @@ case "$operation" in
       echo '{"populated":false}'
     fi
     ;;
-  operator) operator_setup; echo '{}' ;;
+  operator)
+    recovery_public_key=$(jq -er '.publicKey | select(test("^[A-Za-z0-9_-]{43}$"))') ||
+      die 'invalid lab recovery public key'
+    operator_setup "$recovery_public_key"
+    ;;
   offer)
     jq_object --arg guest "$1" '{control:false,host:(if $guest | startswith("cnv-lab-h") then ["vm"] else [] end)}' |
       with_request join-token create --name "$1" --roles-file 2>/dev/null | jq -ce '{joinString}' ||

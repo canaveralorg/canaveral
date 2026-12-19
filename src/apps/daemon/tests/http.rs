@@ -3586,6 +3586,19 @@ async fn cli_end_to_end() {
         .unwrap();
     assert_eq!(refused.status.code(), Some(2));
     assert_eq!(std::fs::read_to_string(&existing).unwrap(), "keep me");
+    // So does a recovery public key that is not an Ed25519 key: the real
+    // setup below still redeems the same credential.
+    let mut args = vec!["setup"];
+    args.extend(file(setup_path.to_str().unwrap()));
+    args.extend(["--recovery-public-key", "not-a-key"]);
+    let refused = std::process::Command::new(common::client_binary())
+        .args(["--output", "json", "--api", &server.base, "--session-file"])
+        .arg(&operator_session)
+        .args(&args)
+        .current_dir(work.path())
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(2));
     let mut args = vec!["setup"];
     args.extend(file(setup_path.to_str().unwrap()));
     let operator = cli(&server, &operator_session, &args).await;

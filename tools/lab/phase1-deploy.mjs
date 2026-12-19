@@ -1,8 +1,12 @@
 // Called only after lab has checked all six guests under the lifecycle lock.
 import { performance } from 'node:perf_hooks';
-import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { createPrivateKey, createPublicKey, randomBytes, randomUUID } from 'node:crypto';
+import {
+  closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync,
+  unlinkSync, writeFileSync,
+} from 'node:fs';
 import { isIP } from 'node:net';
+import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { digest, read, transfer } from './phase1-transfer.mjs';
 import { parseRecord } from '../release/package.mjs';
@@ -61,6 +65,89 @@ function endpointOperation(nodeId) {
   // Reuse the operation ID to read its committed receipt after an interruption.
   const hash = digest(`canaveral/phase1/endpoints/v1:${nodeId}`);
   return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-8${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+}
+
+// The lab's installation recovery key (D124). Its private key stays on this
+// Mac, in the lab home; a guest only ever receives the public key. The file
+// uses the CLI's key file format, so `canaveral recovery-key` can use it.
+const recoveryKeyHeader = '# Canaveral lab installation recovery key. Kept by the lab on this Mac.\n';
+const pkcs8Ed25519 = Buffer.from('302e020100300506032b657004220420', 'hex');
+export function recoveryKeyPath() {
+  const home = process.env.LIMA_HOME;
+  if (!home?.startsWith('/')) throw new Error('The lab home is not set.');
+  return join(home, 'phase1-recovery-key.txt');
+}
+function recoveryKeyFrom(seed) {
+  const privateKey = createPrivateKey({ key: Buffer.concat([pkcs8Ed25519, seed]), format: 'der', type: 'pkcs8' });
+  const raw = Buffer.from(createPublicKey(privateKey).export({ format: 'jwk' }).x, 'base64url');
+  return { publicKey: raw.toString('base64url'), fingerprint: `sha256:${digest(raw)}` };
+}
+// Reads the lab's own key file: opened once without following a symlink, a
+// regular single-link file of this user with mode 0600, the lab's header
+// and a fingerprint label that matches the private key. Anything else at
+// the path is refused and left alone.
+function readRecoveryKey(path) {
+  let fd;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw new Error(`Unexpected lab recovery key file: ${path}`);
+  }
+  try {
+    const stat = fstatSync(fd, { bigint: true });
+    if (!stat.isFile() || stat.nlink !== 1n || stat.uid !== BigInt(process.getuid()) ||
+        (stat.mode & 0o777n) !== 0o600n || stat.size > 4096n) {
+      throw new Error(`Unexpected lab recovery key file: ${path}`);
+    }
+    const text = readFileSync(fd, 'utf8');
+    const seed = /^private-key: ([A-Za-z0-9_-]{43})$/m.exec(text)?.[1];
+    const key = seed && recoveryKeyFrom(Buffer.from(seed, 'base64url'));
+    if (!text.startsWith(recoveryKeyHeader) || !key ||
+        /^fingerprint: (.*)$/m.exec(text)?.[1] !== key.fingerprint) {
+      throw new Error(`Unexpected lab recovery key file: ${path}`);
+    }
+    return { ...key, dev: stat.dev, ino: stat.ino };
+  } finally {
+    closeSync(fd);
+  }
+}
+// Returns the lab key, creating it first if there is none. The key reaches
+// the final path complete and synced, and never replaces a file.
+function labRecoveryKey() {
+  const path = recoveryKeyPath();
+  const existing = readRecoveryKey(path);
+  if (existing) return existing;
+  const seed = randomBytes(32);
+  const { fingerprint } = recoveryKeyFrom(seed);
+  const scratch = `${path}.${randomUUID()}.partial`;
+  const fd = openSync(scratch, 'wx', 0o600);
+  try {
+    writeFileSync(fd, `${recoveryKeyHeader}fingerprint: ${fingerprint}\nprivate-key: ${seed.toString('base64url')}\n`);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+    seed.fill(0);
+  }
+  try {
+    linkSync(scratch, path);
+  } finally {
+    unlinkSync(scratch);
+  }
+  const directory = openSync(dirname(path), 'r');
+  try { fsyncSync(directory); } finally { closeSync(directory); }
+  return readRecoveryKey(path);
+}
+// Removes the lab key only after every guest was reset, and only while the
+// path is still the lab's own file. The lab home is private to this user.
+function removeRecoveryKey() {
+  const path = recoveryKeyPath();
+  const key = readRecoveryKey(path);
+  if (!key) return 'absent';
+  const now = lstatSync(path, { bigint: true });
+  if (now.dev !== key.dev || now.ino !== key.ino) throw new Error(`Unexpected lab recovery key file: ${path}`);
+  unlinkSync(path);
+  return 'removed';
 }
 
 async function until(description, check) {
@@ -216,7 +303,11 @@ async function deploy(pin, manifestPath, previousPin, after, { vmMedia, ...optio
     const seen = await status(seed);
     return leader(seen) && verifyOptions(seen);
   });
-  await rpc(seed, 'operator');
+  const recoveryKey = labRecoveryKey();
+  const operator = await rpc(seed, 'operator', { publicKey: recoveryKey.publicKey });
+  if (operator?.fingerprint !== recoveryKey.fingerprint) {
+    throw new Error('The installation recovery key is not the lab key on this Mac; reset the deployment.');
+  }
   const controlIds = () => controls.map(({ local }) => local.identity?.node_id);
   let initial = await controlSet();
   const resumedEndpoints = new Set();
@@ -381,8 +472,19 @@ async function reset(slots) {
     process.off('SIGTERM', cancel);
     process.off('SIGINT', cancel);
   }
-  const failed = interrupted || guests.some(guest => guest.error);
-  console.log(JSON.stringify({ status: failed ? 'reset_failed' : 'reset', guests }));
+  let failed = interrupted || guests.some(guest => guest.error);
+  // The installation is gone only once every guest was reset: keep its
+  // recovery key until then.
+  let recovery_key = 'kept';
+  if (!failed) {
+    try {
+      recovery_key = removeRecoveryKey();
+    } catch (error) {
+      recovery_key = { error: error.message };
+      failed = true;
+    }
+  }
+  console.log(JSON.stringify({ status: failed ? 'reset_failed' : 'reset', guests, recovery_key }));
   if (failed) process.exitCode = 1;
 }
 

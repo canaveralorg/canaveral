@@ -108,6 +108,14 @@ enum Operation {
             help = "Where an operator's setup writes the new installation recovery key"
         )]
         recovery_key_file: Option<PathBuf>,
+        #[arg(
+            long,
+            conflicts_with_all = ["accept", "recovery_key_file"],
+            help = "Register this Ed25519 public key (base64url) as the installation recovery \
+                    key instead of generating one, when the key was generated on another \
+                    operator machine"
+        )]
+        recovery_public_key: Option<String>,
     },
     #[command(about = "Manage the offline installation recovery key")]
     RecoveryKey {
@@ -602,7 +610,12 @@ pub async fn run(args: Args) -> Result<Option<Value>, Failure> {
             display_name,
             accept,
             recovery_key_file,
+            recovery_public_key,
         } => {
+            let new_key = match recovery_public_key {
+                Some(text) => recovery_key::NewKey::Public(recovery_key::parse_public_key(&text)?),
+                None => recovery_key::NewKey::File(recovery_key_file.clone()),
+            };
             if recovery_key_file
                 .as_ref()
                 .is_some_and(|path| path.symlink_metadata().is_ok())
@@ -638,16 +651,9 @@ pub async fn run(args: Args) -> Result<Option<Value>, Failure> {
                     eprintln!("Setup status is uncertain. Login ID: {account_id}");
                 }
                 match result {
-                    Ok(account) if account.get("operator") == Some(&Value::Bool(true)) => {
-                        Ok(operator_recovery_key(
-                            &api,
-                            account,
-                            account_id,
-                            &password,
-                            recovery_key_file,
-                        )
-                        .await)
-                    }
+                    Ok(account) if account.get("operator") == Some(&Value::Bool(true)) => Ok(
+                        operator_recovery_key(&api, account, account_id, &password, new_key).await,
+                    ),
                     other => other,
                 }
             };
@@ -928,7 +934,7 @@ async fn operator_recovery_key(
     mut account: Value,
     account_id: Uuid,
     password: &Secret,
-    key_file: Option<PathBuf>,
+    new_key: recovery_key::NewKey,
 ) -> Value {
     let body = json!({
         "accountId": account_id, "password": password.expose(), "delivery": "bearer",
@@ -944,7 +950,7 @@ async fn operator_recovery_key(
                 .ok_or(Failure::Network)
         });
     let registered = match &session {
-        Ok(credentials) => recovery_key::create(api, credentials, key_file).await,
+        Ok(credentials) => recovery_key::create(api, credentials, new_key).await,
         Err(_) => Err(Failure::Network),
     };
     if let Ok(credentials) = session {
