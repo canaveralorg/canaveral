@@ -32,6 +32,9 @@ sudo -n install -d -m 0755 -o "$(id -u)" -g "$(id -g)" "$lab"
 mkdir -p "$lab/bin" "$lab/source" "$lab/target" "$lab/cargo" "$lab/rustup"
 
 if [[ $profile == phase1 ]]; then
+  # The standalone QMP fault worker uses a fixed path under every profile.
+  # Phase 1 installs Node from Ubuntu instead of downloading a toolchain.
+  ln -sfn /usr/bin/node "$lab/bin/node"
   # Identify the disposable guest for streamed lab commands.
   sudo -n install -m 0600 /dev/null /etc/canaveral-lab-guest
   printf '%s\n' 'Canaveral phase 1 runtime tools ready.'

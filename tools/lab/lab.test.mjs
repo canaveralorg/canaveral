@@ -3127,6 +3127,7 @@ test('phase1 provisions a runtime without downloading build tools', t => {
   const lab = fixture(t);
   const calls = join(lab.root, 'runtime');
   lab.executable('sudo', '#!/bin/sh\nprintf "%s\\n" "$*" >> "$LAB_TEST_PROVISION"\n');
+  lab.executable('ln', '#!/bin/sh\nprintf "ln %s\\n" "$*" >> "$LAB_TEST_PROVISION"\n');
   lab.executable('mkdir', '#!/bin/sh\nexit 0\n');
   lab.executable('curl', '#!/bin/sh\nexit 47\n');
   const result = spawnSync('bash', [provisionScript, 'phase1'], {
@@ -3140,6 +3141,7 @@ test('phase1 provisions a runtime without downloading build tools', t => {
     assert.ok(commands.split(/\s+/).includes(name));
   }
   assert.doesNotMatch(commands, /build-essential|pkg-config|git|sysctl/);
+  assert.ok(commands.split('\n').includes('ln -sfn /usr/bin/node /opt/canaveral-lab/bin/node'));
   assert.match(commands, /install -m 0600 \/dev\/null \/etc\/canaveral-lab-guest/);
 });
 

@@ -390,8 +390,9 @@ If cleanup fails, the actor log reports the retained state directory. After
 checking the fixture identity, retry cleanup inside that guest with
 `sudo bash "$state/worker" restore`, using that directory as `state`.
 
-For `vm-pause`, provide the lab Node executable at
-`/opt/canaveral-lab/bin/node` in the actor guest. Start a standalone
+For `vm-pause`, the provisioner supplies `/opt/canaveral-lab/bin/node` in
+the actor guest. Phase 1 links that path to Ubuntu's `/usr/bin/node`.
+Start a standalone
 disposable QEMU fixture with KVM and add
 the following arguments to its launch command inside `NAME`. Create
 `/run/canaveral-lab-qemu` as a root-owned directory with mode `0700`, and
