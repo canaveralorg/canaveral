@@ -2079,7 +2079,11 @@ test('phase1 deploy refuses a recovery key file that is not the lab key', t => {
   const valid = labRecoveryKey();
   const cases = [
     ['a symlink', () => symlinkSync(lab.path('elsewhere'), keyPath)],
-    ['a group-readable file', () => writeFileSync(keyPath, valid.text, { mode: 0o640 })],
+    ['a group-readable file', () => {
+      writeFileSync(keyPath, valid.text, { mode: 0o600 });
+      // A private umask would mask the group bit at creation time.
+      chmodSync(keyPath, 0o640);
+    }],
     ['a file without the lab header', () => writeFileSync(keyPath, valid.text.slice(labRecoveryHeader.length), { mode: 0o600 })],
     ['a label for another key', () => writeFileSync(keyPath,
       valid.text.replace(valid.fingerprint, labRecoveryKey().fingerprint), { mode: 0o600 })],
