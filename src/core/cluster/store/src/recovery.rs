@@ -70,6 +70,19 @@ pub enum SurrenderError {
     ApprovalWindowInvalid,
     /// This survivor has already taken in an approval with this nonce.
     ApprovalReplayed,
+    /// Publication needs the durable seed journal; the drain has not ended.
+    NotSeeded,
+    /// The candidate's own pledge was not taken in from a signed approval
+    /// that verifies under its durable recovery key (D124).
+    PledgeUnauthenticated,
+    /// The frozen cut has a membership change, its seal or a leader command
+    /// in flight, so it is not one stable roster that can be rebased.
+    ControlChangeInFlight,
+    /// The replayed state has no installation record, which every store
+    /// after the initial epoch must hold before it can be opened.
+    InstallationUnrecorded,
+    /// The target already holds a different publication.
+    ConflictingPublication,
 }
 
 impl fmt::Display for SurrenderError {
@@ -95,6 +108,11 @@ impl fmt::Display for SurrenderError {
             Self::ApprovalExpired => out.write_str("recovery approval has expired; sign a new one"),
             Self::ApprovalWindowInvalid => out.write_str("recovery approval was created in the future or has an invalid lifetime"),
             Self::ApprovalReplayed => out.write_str("recovery approval was already used on this node; sign a new one"),
+            Self::NotSeeded => out.write_str("recovery seed is not durable yet; complete the drain before publishing"),
+            Self::PledgeUnauthenticated => out.write_str("the candidate's pledge was not taken in from a verified signed approval"),
+            Self::ControlChangeInFlight => out.write_str("the frozen cut has a membership change, seal or leader command in flight and cannot start a recovery epoch"),
+            Self::InstallationUnrecorded => out.write_str("the replayed state has no installation record and cannot start a recovery epoch"),
+            Self::ConflictingPublication => out.write_str("the recovery target already holds a different publication"),
         }
     }
 }
@@ -228,7 +246,9 @@ fn plan_wait(
     })
 }
 
+mod publish;
 mod seed;
+pub use publish::{publish, PublishReceipt};
 pub use seed::{prepare_seed, PreparedSeed, ReplayGate, SeedReceipt};
 
 fn log_key(position: LogPosition) -> (u64, Uuid, u64) {
@@ -375,20 +395,7 @@ fn check_approval(
         ));
     }
     let approval = &signed.approval;
-    let intent = Intent {
-        approval_id: approval.nonce,
-        installation_id: approval.installation_id,
-        epoch: approval.epoch,
-        candidate: approval.candidate,
-        activation: LogPosition {
-            term: approval.activation.term,
-            leader: approval.activation.leader,
-            index: approval.activation.index,
-        },
-        voters: approval.voters.clone(),
-        fenced: approval.lost.clone(),
-        fenced_hosts: approval.lost_hosts.clone(),
-    };
+    let intent = approval_intent(approval);
     let taken: Option<Vec<u8>> = db
         .query_row(
             "SELECT approval FROM recovery_approval WHERE nonce = ?1",
@@ -422,6 +429,24 @@ fn check_approval(
         return Ok(Checked::Refused(SurrenderError::InvalidCut));
     }
     Ok(Checked::Fresh(intent))
+}
+
+/// The intent a signed approval names.
+fn approval_intent(approval: &canaveral_domain::RecoveryApproval) -> Intent {
+    Intent {
+        approval_id: approval.nonce,
+        installation_id: approval.installation_id,
+        epoch: approval.epoch,
+        candidate: approval.candidate,
+        activation: LogPosition {
+            term: approval.activation.term,
+            leader: approval.activation.leader,
+            index: approval.activation.index,
+        },
+        voters: approval.voters.clone(),
+        fenced: approval.lost.clone(),
+        fenced_hosts: approval.lost_hosts.clone(),
+    }
 }
 
 /// Record that an authentic approval was refused. One row per nonce and
@@ -474,6 +499,11 @@ fn refusal_reason(error: SurrenderError) -> &'static str {
         SurrenderError::ApprovalExpired => "expired",
         SurrenderError::ApprovalWindowInvalid => "window",
         SurrenderError::ApprovalReplayed => "replayed",
+        SurrenderError::NotSeeded => "not-seeded",
+        SurrenderError::PledgeUnauthenticated => "pledge-unauthenticated",
+        SurrenderError::ControlChangeInFlight => "control-change-in-flight",
+        SurrenderError::InstallationUnrecorded => "installation-unrecorded",
+        SurrenderError::ConflictingPublication => "conflicting-publication",
     }
 }
 
@@ -700,7 +730,7 @@ pub(crate) fn has_surrendered(db: &Connection) -> StorageResult<bool> {
 struct Journal {
     receipt: Receipt,
     peer: Option<Receipt>,
-    // The future seed transaction must set this together with its durable seed.
+    // The seed transaction sets this together with its durable seed.
     seeded: bool,
 }
 

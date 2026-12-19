@@ -1128,3 +1128,6 @@ async fn seeded_self_pledge_refuses_conversion() {
 
 #[path = "intake_tests.rs"]
 mod intake;
+
+#[path = "publish_tests.rs"]
+mod publish;

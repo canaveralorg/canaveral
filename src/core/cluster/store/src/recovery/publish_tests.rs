@@ -1,0 +1,680 @@
+//! Publish and Start (D123): the candidate boots the selected image under
+//! its own node ID as the sole voter of the new epoch, and the frozen
+//! stores stay exactly as they were.
+
+use super::intake::{approval, dump, operator_key, sign, NOW};
+use super::*;
+use crate::replication::{control_state, save_control_state, ControlState};
+use canaveral_domain::Store as _;
+use std::path::Path;
+
+const CANDIDATE: u128 = 1;
+const SOURCE: u128 = 2;
+
+/// A replicated store that ran its own installation, frozen on a stable
+/// roster with the operator's recovery key registered.
+struct Survivor {
+    _directory: tempfile::TempDir,
+    path: PathBuf,
+    local: StoreMarker,
+}
+
+impl Survivor {
+    async fn new(node: u128) -> Self {
+        Self::with_snapshot(node, false).await
+    }
+
+    /// With `snapshot`, the store builds a snapshot and purges the log it
+    /// covers, so its frozen receipt names a snapshot base.
+    async fn with_snapshot(node: u128, snapshot: bool) -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("store.db");
+        let local = StoreMarker {
+            installation_id: Uuid::from_u128(10),
+            node_id: Uuid::from_u128(node),
+            epoch: canaveral_domain::INITIAL_EPOCH,
+        };
+        let network = MemoryNetwork::new(1, Arc::new(TokioClock));
+        let options =
+            ReplicationOptions::new(network.attach(PeerIdentity::from_marker(local, 1)).unwrap());
+        let store = SqliteStore::create_replicated(
+            &path,
+            OpenOptions {
+                installation_id: Some(local.installation_id),
+                node_id: Some(local.node_id),
+            },
+            options,
+        )
+        .await
+        .unwrap();
+        crate::tests::bootstrap(&store).await;
+        if snapshot {
+            store.raft.trigger().snapshot().await.unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                while store.health().await.unwrap().snapshot_last_index.is_none() {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+        store.shutdown().await.unwrap();
+        let survivor = Self {
+            _directory: directory,
+            path,
+            local,
+        };
+        survivor
+            .db()
+            .execute(
+                "INSERT INTO recovery_public_key (singleton, public_key, revision) VALUES (1, ?1, 1)
+                 ON CONFLICT (singleton) DO UPDATE SET public_key = excluded.public_key",
+                [operator_key().verifying_key().to_bytes().as_slice()],
+            )
+            .unwrap();
+        if snapshot {
+            let db = survivor.db();
+            let base = raft_state::<snapshot::Meta>(&db, snapshot::SNAPSHOT_META)
+                .unwrap()
+                .unwrap()
+                .last_log_id
+                .unwrap();
+            db.execute(
+                "DELETE FROM raft_log WHERE position <= ?1",
+                [sql_index(base.index).unwrap()],
+            )
+            .unwrap();
+            save_raft_state(&db, raft::PURGED, &base).unwrap();
+        }
+        survivor
+    }
+
+    fn db(&self) -> Connection {
+        Connection::open(&self.path).unwrap()
+    }
+
+    fn membership(&self) -> Membership {
+        raft_state(&self.db(), raft::MEMBERSHIP).unwrap().unwrap()
+    }
+
+    /// Replace the applied roster, keeping the store's own data and log.
+    fn freeze(&self, activation: LogId, voters: &BTreeSet<Uuid>) {
+        save_raft_state(
+            &self.db(),
+            raft::MEMBERSHIP,
+            &stored_membership(activation, vec![voters.clone()]),
+        )
+        .unwrap();
+    }
+
+    fn applied(&self) -> LogId {
+        raft::last_applied(&self.db()).unwrap().unwrap()
+    }
+
+    /// Append an unapplied entry, which the seed replays.
+    fn extend(&self, term: u64) -> LogId {
+        let applied = self.applied();
+        let id = position(term, self.local.node_id.as_u128(), applied.index + 1);
+        self.db()
+            .execute(
+                "INSERT INTO raft_log (position, entry) VALUES (?1, ?2)",
+                params![
+                    sql_index(id.index).unwrap(),
+                    encode(&Entry {
+                        log_id: id,
+                        payload: Payload::Blank,
+                    })
+                    .unwrap()
+                ],
+            )
+            .unwrap();
+        id
+    }
+
+    fn records(&self) -> Vec<Vec<rusqlite::types::Value>> {
+        records(&self.path)
+    }
+}
+
+/// Every domain record except the committed epoch, which the seed moves.
+fn records(path: &Path) -> Vec<Vec<rusqlite::types::Value>> {
+    let epoch = rusqlite::types::Value::Blob(
+        encode(&canaveral_domain::persistence::RecordKey::InstallationEpoch).unwrap(),
+    );
+    let mut rows = dump(path).remove("records").unwrap();
+    rows.retain(|row| row[0] != epoch);
+    rows
+}
+
+fn committed_epoch(path: &Path) -> u64 {
+    canaveral_domain::persistence::installation_epoch(&crate::records::Rows::new(
+        &Connection::open(path).unwrap(),
+        None,
+    ))
+    .unwrap()
+}
+
+fn intent(voters: u128, lost: impl IntoIterator<Item = u128>, activation: LogId) -> Intent {
+    Intent {
+        approval_id: Uuid::from_u128(77),
+        installation_id: Uuid::from_u128(10),
+        epoch: canaveral_domain::INITIAL_EPOCH,
+        candidate: Uuid::from_u128(CANDIDATE),
+        activation: LogPosition::from_log_id(&activation),
+        voters: (1..=voters).map(Uuid::from_u128).collect(),
+        fenced: lost.into_iter().map(Uuid::from_u128).collect(),
+        fenced_hosts: BTreeSet::new(),
+    }
+}
+
+/// Two survivors of four: the candidate's own log is shorter than the
+/// other survivor's, which therefore supplies the selected image.
+async fn pair() -> (Survivor, Survivor, Intent) {
+    let candidate = Survivor::new(CANDIDATE).await;
+    let source = Survivor::with_snapshot(SOURCE, true).await;
+    let activation = candidate.membership().log_id().unwrap();
+    let intent = intent(4, [3, 4], activation);
+    candidate.freeze(activation, &intent.voters);
+    source.freeze(activation, &intent.voters);
+    source.extend(candidate.applied().committed_leader_id().term + 1);
+    (candidate, source, intent)
+}
+
+async fn pledge(candidate: &Survivor, source: Option<&Survivor>, intent: &Intent) {
+    let signed = sign(approval(intent));
+    let own = intake(
+        RecoveryEntry::Enabled,
+        &candidate.path,
+        candidate.local,
+        signed.clone(),
+        None,
+        NOW,
+    )
+    .await
+    .unwrap();
+    if let Some(source) = source {
+        let receipt = intake(
+            RecoveryEntry::Enabled,
+            &source.path,
+            source.local,
+            signed,
+            Some(CandidateProof {
+                authenticated_candidate: candidate.local,
+                receipt: own,
+            }),
+            NOW,
+        )
+        .await
+        .unwrap();
+        record_receipt(&candidate.path, candidate.local, source.local, receipt)
+            .await
+            .unwrap();
+    }
+}
+
+async fn seed(candidate: &Survivor, selected: &Survivor) -> SeedReceipt {
+    let mut prepared = prepare_seed(
+        &candidate.path,
+        candidate.local,
+        &selected.path,
+        ReplayGate {
+            selected: PeerIdentity::from_marker(selected.local, 1),
+            policy: Arc::new(ReplayPolicy),
+        },
+        RecoveryTiming {
+            ordinary_wait_ns: 10,
+            certified_hold_ns: 20,
+            slow_host_ppm: 1_000_000,
+            fast_controller_ppm: 1_000_000,
+            maintenance_stop_tail_ns: 2,
+        },
+        0,
+    )
+    .await
+    .unwrap();
+    assert_eq!(prepared.journal(clock_sample(1, 0)).await.unwrap(), None);
+    prepared
+        .journal(clock_sample(1, 10))
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// A recovery ready to publish, with the candidate's frozen store seeded
+/// from the other survivor's log.
+async fn seeded_pair() -> (Survivor, Survivor, SeedReceipt) {
+    let (candidate, source, intent) = pair().await;
+    pledge(&candidate, Some(&source), &intent).await;
+    let seed = seed(&candidate, &source).await;
+    (candidate, source, seed)
+}
+
+fn target() -> (tempfile::TempDir, PathBuf) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("recovered.db");
+    (directory, path)
+}
+
+async fn publish_to(candidate: &Survivor, target: &Path) -> Result<PublishReceipt, SurrenderError> {
+    publish(
+        RecoveryEntry::Enabled,
+        &candidate.path,
+        candidate.local,
+        target,
+    )
+    .await
+}
+
+async fn start(path: &Path, marker: StoreMarker) -> (MemoryNetwork, SqliteStore) {
+    let network = MemoryNetwork::new(1, Arc::new(TokioClock));
+    let options = ReplicationOptions::new(
+        network
+            .attach(PeerIdentity::from_marker(marker, 1))
+            .unwrap(),
+    );
+    let store = SqliteStore::open_replicated(path, marker, options)
+        .await
+        .unwrap();
+    (network, store)
+}
+
+/// Raw bytes of a frozen store, after its last close checkpointed the WAL.
+fn frozen_bytes(survivor: &Survivor) -> Vec<u8> {
+    assert!(!sibling_exists(&survivor.path, "-wal"));
+    std::fs::read(&survivor.path).unwrap()
+}
+
+fn sibling_exists(path: &Path, suffix: &str) -> bool {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    Path::new(&name).exists()
+}
+
+fn entries(directory: &Path) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+#[tokio::test]
+async fn the_candidate_boots_another_survivors_image_under_its_own_id_as_sole_voter() {
+    let (candidate, source, seed) = seeded_pair().await;
+    assert_eq!(
+        seed.selected.local, source.local,
+        "the other survivor's log is longer"
+    );
+    assert_eq!(seed.boot_node_id, candidate.local.node_id, "D123");
+    assert!(seed.selected.snapshot_base.is_some());
+    let frozen = (frozen_bytes(&candidate), frozen_bytes(&source));
+    let replayed = source.records();
+    assert_ne!(replayed, candidate.records());
+
+    let (_directory, path) = target();
+    let receipt = publish_to(&candidate, &path).await.unwrap();
+    let marker = StoreMarker {
+        epoch: candidate.local.epoch + 1,
+        ..candidate.local
+    };
+    assert_eq!(receipt.marker, marker);
+    assert_eq!(receipt.seed, seed);
+    assert_eq!(receipt.membership.leader, marker.node_id);
+    assert_eq!(receipt.membership.index, seed.selected.last_log.index + 1);
+    assert!(receipt.membership.term > seed.selected.last_log.term);
+
+    // The published image keeps the selected survivor's replayed state and
+    // none of its local recovery journal or old-epoch snapshot.
+    let published = dump(&path);
+    assert_eq!(records(&path), replayed);
+    assert_eq!(committed_epoch(&path), marker.epoch);
+    for table in [
+        "recovery_surrender",
+        "recovery_seed_chunks",
+        "recovery_approval",
+        "recovery_approval_refusal",
+        "snapshot_chunks",
+    ] {
+        assert!(published[table].is_empty(), "{table}");
+    }
+    let db = Connection::open(&path).unwrap();
+    let membership: Membership = raft_state(&db, raft::MEMBERSHIP).unwrap().unwrap();
+    assert_eq!(
+        membership.get_joint_config().as_slice(),
+        [BTreeSet::from([marker.node_id])]
+    );
+    let applied = raft::last_applied(&db).unwrap().unwrap();
+    assert_eq!(LogPosition::from_log_id(&applied), receipt.membership);
+    assert_eq!(membership.log_id(), &Some(applied));
+    assert!(control_state(&db)
+        .unwrap()
+        .valid_snapshot(marker, applied, &membership));
+    drop(db);
+
+    let (_network, store) = start(&path, marker).await;
+    assert_eq!(store.marker(), marker);
+    assert!(store.is_sole_voter().await.unwrap());
+    let (role, term) = store.local_raft_role_term().unwrap();
+    assert_eq!(role, "leader");
+    assert!(term >= receipt.membership.term);
+    // The new epoch commits through Raft under the candidate's own ID.
+    store
+        .propose(crate::tests::initialise(store.identity()))
+        .await
+        .unwrap();
+    let health = store.health().await.unwrap();
+    let progress = health.last_applied.unwrap();
+    assert!(progress > receipt.membership.index);
+    // The old epoch's snapshot was dropped; Raft rebuilt one covering the
+    // purged log from the replayed state at start.
+    assert!(health.snapshot_last_index >= Some(receipt.membership.index));
+    store.shutdown().await.unwrap();
+    let (_network, store) = start(&path, marker).await;
+    assert!(store.health().await.unwrap().last_applied.unwrap() >= progress);
+    store.shutdown().await.unwrap();
+
+    // Nothing touched either frozen store, and both still refuse Raft.
+    assert_eq!((frozen_bytes(&candidate), frozen_bytes(&source)), frozen);
+    for survivor in [&candidate, &source] {
+        let network = MemoryNetwork::new(1, Arc::new(TokioClock));
+        let options = ReplicationOptions::new(
+            network
+                .attach(PeerIdentity::from_marker(survivor.local, 1))
+                .unwrap(),
+        );
+        assert_eq!(
+            SqliteStore::open_replicated(&survivor.path, survivor.local, options)
+                .await
+                .err(),
+            Some(OpenError::RecoverySurrendered)
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_lone_survivor_of_two_publishes_its_own_log() {
+    let candidate = Survivor::new(CANDIDATE).await;
+    let activation = candidate.membership().log_id().unwrap();
+    let intent = intent(2, [2], activation);
+    candidate.freeze(activation, &intent.voters);
+    pledge(&candidate, None, &intent).await;
+    let seed = seed(&candidate, &candidate).await;
+    assert_eq!(seed.selected.local, candidate.local);
+    let replayed = candidate.records();
+
+    let (_directory, path) = target();
+    let receipt = publish_to(&candidate, &path).await.unwrap();
+    assert_eq!(records(&path), replayed);
+    assert_eq!(committed_epoch(&path), receipt.marker.epoch);
+    let (_network, store) = start(&path, receipt.marker).await;
+    assert!(store.is_sole_voter().await.unwrap());
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn publish_crash_child() {
+    let (Some(path), Some(target)) = (
+        std::env::var_os("CANAVERAL_TEST_PUBLISH_DB"),
+        std::env::var_os("CANAVERAL_TEST_PUBLISH_TARGET"),
+    ) else {
+        return;
+    };
+    let candidate = StoreMarker {
+        installation_id: Uuid::from_u128(10),
+        node_id: Uuid::from_u128(CANDIDATE),
+        epoch: canaveral_domain::INITIAL_EPOCH,
+    };
+    let _ = publish(RecoveryEntry::Enabled, path, candidate, target).await;
+    panic!("expected a crash inside the publication");
+}
+
+#[tokio::test]
+async fn publication_completes_or_confirms_after_a_crash_and_after_start() {
+    let (candidate, source, _seed) = seeded_pair().await;
+    let frozen = (frozen_bytes(&candidate), frozen_bytes(&source));
+    let (_reference_directory, reference) = target();
+    let expected = publish_to(&candidate, &reference).await.unwrap();
+
+    for point in ["staged", "renamed"] {
+        let (directory, path) = target();
+        let status = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "recovery::tests::publish::publish_crash_child"])
+            .env("CANAVERAL_TEST_PUBLISH_DB", &candidate.path)
+            .env("CANAVERAL_TEST_PUBLISH_TARGET", &path)
+            .env("CANAVERAL_TEST_PUBLISH_CRASH", point)
+            .status()
+            .await
+            .unwrap();
+        assert_eq!(status.code(), Some(75), "{point}");
+        let staged = ["recovered.db.publish".to_owned()];
+        let renamed = ["recovered.db".to_owned()];
+        assert_eq!(
+            entries(directory.path()),
+            if point == "staged" { &staged } else { &renamed },
+            "{point}"
+        );
+
+        // The retry finishes or confirms the same publication.
+        assert_eq!(publish_to(&candidate, &path).await.unwrap(), expected);
+        assert_eq!(dump(&path), dump(&reference), "{point}");
+
+        // After the store has started and written, a retry confirms the
+        // publication and changes nothing.
+        let (_network, store) = start(&path, expected.marker).await;
+        store
+            .propose(crate::tests::initialise(store.identity()))
+            .await
+            .unwrap();
+        store.shutdown().await.unwrap();
+        let started = dump(&path);
+        assert_eq!(publish_to(&candidate, &path).await.unwrap(), expected);
+        assert_eq!(dump(&path), started, "{point}");
+    }
+
+    // A target holding another publication is refused.
+    let (_directory, path) = target();
+    std::fs::copy(&reference, &path).unwrap();
+    let db = Connection::open(&path).unwrap();
+    let mut other = expected.clone();
+    other.seed.chunks += 1;
+    save_raft_state(&db, crate::recovery::publish::PUBLICATION, &other).unwrap();
+    drop(db);
+    assert_eq!(
+        publish_to(&candidate, &path).await,
+        Err(SurrenderError::ConflictingPublication)
+    );
+    assert_eq!((frozen_bytes(&candidate), frozen_bytes(&source)), frozen);
+}
+
+#[tokio::test]
+async fn publish_refuses_each_missing_premise_and_leaves_no_store() {
+    let (directory, path) = target();
+    let refuse = |error: SurrenderError| {
+        assert!(
+            entries(directory.path()).is_empty(),
+            "{error:?} left a store"
+        );
+        error
+    };
+
+    assert_eq!(
+        refuse(
+            publish(
+                RecoveryEntry::Disabled,
+                "/nonexistent/store.db",
+                StoreMarker {
+                    installation_id: Uuid::from_u128(10),
+                    node_id: Uuid::from_u128(CANDIDATE),
+                    epoch: 1
+                },
+                &path,
+            )
+            .await
+            .unwrap_err()
+        ),
+        SurrenderError::RecoveryDisabled
+    );
+
+    let (candidate, source, intent) = pair().await;
+    assert_eq!(
+        refuse(publish_to(&candidate, &path).await.unwrap_err()),
+        SurrenderError::IncompleteSurrenders
+    );
+    pledge(&candidate, None, &intent).await;
+    assert_eq!(
+        refuse(publish_to(&candidate, &path).await.unwrap_err()),
+        SurrenderError::IncompleteSurrenders
+    );
+    let signed = sign(approval(&intent));
+    let proof = read_journal(&candidate.db(), candidate.local)
+        .unwrap()
+        .unwrap()
+        .receipt;
+    let receipt = intake(
+        RecoveryEntry::Enabled,
+        &source.path,
+        source.local,
+        signed,
+        Some(CandidateProof {
+            authenticated_candidate: candidate.local,
+            receipt: proof,
+        }),
+        NOW,
+    )
+    .await
+    .unwrap();
+    record_receipt(&candidate.path, candidate.local, source.local, receipt)
+        .await
+        .unwrap();
+    assert_eq!(
+        refuse(publish_to(&candidate, &path).await.unwrap_err()),
+        SurrenderError::NotSeeded
+    );
+    seed(&candidate, &source).await;
+
+    // Only the approved candidate publishes.
+    assert_eq!(
+        refuse(
+            publish(RecoveryEntry::Enabled, &source.path, source.local, &path)
+                .await
+                .unwrap_err()
+        ),
+        SurrenderError::ReceiptMismatch
+    );
+    // Into an empty directory only.
+    std::fs::write(directory.path().join("other"), b"x").unwrap();
+    assert_eq!(
+        publish_to(&candidate, &path).await.unwrap_err(),
+        SurrenderError::Open(OpenError::NonEmptyDirectory)
+    );
+    std::fs::remove_file(directory.path().join("other")).unwrap();
+    assert!(publish_to(&candidate, &path).await.is_ok());
+
+    // A pledge written without a verified signed approval.
+    let unsigned = Survivor::new(CANDIDATE).await;
+    let activation = unsigned.membership().log_id().unwrap();
+    let lone = self::intent(2, [2], activation);
+    unsigned.freeze(activation, &lone.voters);
+    surrender(&unsigned.path, unsigned.local, lone.clone())
+        .await
+        .unwrap();
+    seed(&unsigned, &unsigned).await;
+    let (directory, path) = target();
+    assert_eq!(
+        publish_to(&unsigned, &path).await.unwrap_err(),
+        SurrenderError::PledgeUnauthenticated
+    );
+    assert!(entries(directory.path()).is_empty());
+
+    // A frozen cut with a membership seal still required.
+    let sealed = Survivor::new(CANDIDATE).await;
+    let activation = sealed.membership().log_id().unwrap();
+    let lone = self::intent(2, [2], activation);
+    sealed.freeze(activation, &lone.voters);
+    let db = sealed.db();
+    let mut state = serde_json::to_value(control_state(&db).unwrap()).unwrap();
+    state["seal_required"] = serde_json::Value::Bool(true);
+    let state: ControlState = serde_json::from_value(state).unwrap();
+    save_control_state(&db, &state).unwrap();
+    drop(db);
+    pledge(&sealed, None, &lone).await;
+    seed(&sealed, &sealed).await;
+    let (directory, path) = target();
+    assert_eq!(
+        publish_to(&sealed, &path).await.unwrap_err(),
+        SurrenderError::ControlChangeInFlight
+    );
+    assert!(entries(directory.path()).is_empty());
+
+    // A replayed state without an installation record cannot open after
+    // the initial epoch, so publication refuses it by name.
+    let bare = Fixture::new(1, 2).await;
+    bare.db()
+        .execute(
+            "UPDATE recovery_public_key SET public_key = ?1",
+            [operator_key().verifying_key().to_bytes().as_slice()],
+        )
+        .unwrap();
+    intake(
+        RecoveryEntry::Enabled,
+        &bare.path,
+        bare.local,
+        sign(approval(&bare.intent)),
+        None,
+        NOW,
+    )
+    .await
+    .unwrap();
+    let mut prepared = prepared_fixture(&bare.path, bare.local).await;
+    prepared.journal(clock_sample(1, 0)).await.unwrap();
+    prepared
+        .journal(clock_sample(1, 10))
+        .await
+        .unwrap()
+        .unwrap();
+    let (directory, path) = target();
+    assert_eq!(
+        publish(RecoveryEntry::Enabled, &bare.path, bare.local, &path)
+            .await
+            .unwrap_err(),
+        SurrenderError::InstallationUnrecorded
+    );
+    assert!(entries(directory.path()).is_empty());
+}
+
+#[tokio::test]
+async fn a_trusted_roster_starts_a_trust_chain_of_its_own_epoch() {
+    let fixture = Fixture::new(1, 2).await;
+    let marker = StoreMarker {
+        epoch: fixture.local.epoch + 1,
+        ..fixture.local
+    };
+    let key = rcgen::KeyPair::generate().unwrap();
+    let mut params = rcgen::CertificateParams::default();
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let ca = canaveral_domain::PublicControlCa::from_der(params.self_signed(&key).unwrap().der())
+        .unwrap();
+    let mut member = raft::Member::new(marker.node_id);
+    member.ca = Some(ca.clone());
+    let id = position(3, 1, 9);
+    let membership = Membership::new(
+        Some(id),
+        raft::Voters::new(
+            vec![BTreeSet::from([marker.node_id])],
+            BTreeMap::from([(marker.node_id, member)]),
+        )
+        .unwrap(),
+    );
+    let db = fixture.db();
+    assert!(crate::replication::rebase_for_recovery(&db, marker, &membership).unwrap());
+    let state = control_state(&db).unwrap();
+    assert!(state.valid_snapshot(marker, id, &membership));
+    let trust = serde_json::to_value(&state).unwrap();
+    let evidence = trust["evidence"].as_object().unwrap();
+    assert_eq!(evidence.len(), 1);
+    let first = &evidence["9"];
+    assert_eq!(first["epoch"], 2);
+    assert!(first["predecessor"].is_null());
+    assert_eq!(trust["voter_activations"].as_array().unwrap().len(), 1);
+}

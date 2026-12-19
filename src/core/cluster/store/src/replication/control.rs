@@ -1078,6 +1078,58 @@ impl ControlState {
     }
 }
 
+/// Rebase committed control state on the sole-voter roster that opens a
+/// recovery epoch (D123). Trust evidence belongs to one epoch, so the old
+/// epoch's chain stays in the frozen stores and the new epoch starts its own
+/// chain at `membership`. Overrides and pins are kept for the nodes the
+/// roster still names, as an applied membership change keeps them.
+/// Maintenance offers, renewal and VM dispatch state are left untouched.
+/// Returns `false` and writes nothing while a membership change or its seal
+/// is in flight: the frozen cut is then not one stable roster.
+pub(crate) fn rebase_for_recovery(
+    tx: &Connection,
+    marker: StoreMarker,
+    membership: &Membership,
+) -> StorageResult<bool> {
+    let mut state = control_state(tx)?;
+    if state.pending.is_some() || state.seal_required {
+        return Ok(false);
+    }
+    let id = membership.log_id().ok_or(StoreError::Corrupt)?;
+    let position = LogPosition::from_log_id(&id);
+    let named = |node: &Uuid| membership.get_node(node).is_some();
+    state.retiring_leaf_pins.retain(|node, _| named(node));
+    state.pin_overrides.retain(|node, _| named(node));
+    state.endpoint_overrides.retain(|node, _| named(node));
+    state.revoked_learner_cas.retain(named);
+    if membership
+        .voter_ids()
+        .any(|voter| state.revoked_learner_cas.contains(&voter))
+    {
+        return Err(StoreError::Corrupt);
+    }
+    state.voter_activations = vec![Revision::from_log_id(id)];
+    state.evidence.clear();
+    if trusted(membership) {
+        let local = PeerIdentity::from_marker(marker, 1);
+        let evidence = CommittedTrustEvidence {
+            installation_id: marker.installation_id,
+            epoch: marker.epoch,
+            position,
+            predecessor: None,
+            configuration: trust_configuration(local, membership, &state),
+            trust_bundle: trust_bundle(membership, &state.revoked_learner_cas),
+            predecessor_trust_bundle: None,
+            final_disposition: None,
+            predecessor_disposition: None,
+            archived_signatures: BTreeMap::new(),
+        };
+        state.evidence.insert(position.index, evidence);
+    }
+    save_control_state(tx, &state)?;
+    Ok(true)
+}
+
 pub(crate) fn apply_control_membership(
     tx: &Connection,
     marker: StoreMarker,

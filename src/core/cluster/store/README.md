@@ -60,7 +60,7 @@ in schemas 3 and 4.
 | `recovery_public_key` | Local copy of the applied installation recovery public key and its revision, read without quorum to verify approvals |
 | `recovery_approval` | Each signed approval taken in, by nonce, committed with its receipt. The identical approval returns the same receipt; any other use of the nonce is refused as a replay. |
 | `recovery_approval_refusal` | Refusals of approvals with a valid signature, one row per nonce and reason with the first refused approval, first and last local time and a saturating count. Unauthenticated approvals are not recorded. |
-| `raft_state` | Vote, applied log ID and membership, snapshot metadata, size and boundary entry identity, purge boundary, committed control state, the pending leader-command intent, replicated `renewal_history`, local `renewal` cutoff and commit attribution, local loss anchor and committed frontier, and the replicated loss prefix hold |
+| `raft_state` | Vote, applied log ID and membership, snapshot metadata, size and boundary entry identity, purge boundary, committed control state, the pending leader-command intent, replicated `renewal_history`, local `renewal` cutoff and commit attribution, local loss anchor and committed frontier, the replicated loss prefix hold, a frozen candidate's `recovery_seed` receipt and a published store's `recovery_publication` receipt |
 | `loss_positions` | Exact append evidence, origin-local timing and local leader commit attribution for retained loss entries |
 | `loss_pins` | Replica-local historical voter pins by index and entry digest |
 | `renewal_confirmations` | Latest exact renewal confirmation by active execution ID |
@@ -190,6 +190,49 @@ A one-millisecond interval collects up to 32 proposals for one Raft log
 append. Replies remain per command and depend on that command being
 committed and applied. A lost reply can be retried with its original
 operation ID.
+
+## Recovery publication
+
+`recovery::publish` turns a recovery candidate's durable seed into the
+store that boots the recovery epoch (D123). It is offline, refuses while
+`RECOVERY_ENTRY` is disabled and has no production caller. It reads the
+candidate's frozen store under its ownership lock and never writes it. It
+sends no Raft message, signs nothing and replies to no one.
+
+It needs the candidate's own pledge taken in from a signed approval that
+verifies under its durable recovery key, a receipt from every survivor and
+the seed journal written after the full drain. The seed journal names the
+candidate as the boot node ID even when another survivor supplied the
+image. The image must still be exactly the selected survivor's frozen log
+and snapshot base, replayed, at the seeded epoch. It must hold an
+installation record, which every store after the initial epoch needs to
+open, and one stable roster that names the candidate. A membership change,
+its seal or a leader command in flight is refused. Each missing premise
+refuses with a named error and leaves no store.
+
+The published store keeps every replayed domain record, loss pin and
+position, renewal ledger and cutoff, promise reservation, maintenance offer
+and revocation. It changes only what the new epoch needs:
+
+- The identity is the candidate's node ID in the new epoch.
+- One membership entry in a fresh term, above every vote and entry in the
+  image and led by the candidate, is appended and applied with a matching
+  committed vote. The candidate is the sole voter and keeps its member
+  metadata from the old roster.
+- The control state starts a trust chain of the new epoch at that entry and
+  keeps endpoint and pin overrides only for the candidate.
+- The old epoch's snapshot is dropped. When the log was purged, Raft
+  rebuilds a snapshot from the replayed state at start.
+- The selected survivor's local surrender, seed, approvals and refusals are
+  left in its frozen store.
+
+The image is written beside the target, rewritten in one transaction,
+synced and then renamed into a directory that holds nothing else. A crash
+leaves no store or the complete one. A retry removes the staging file and
+finishes, or opens the existing store and returns the same receipt without
+changing it, also after the store has started. Start it with
+`open_replicated` and the returned marker. The [lease refinement](../models/lease/refinement.md#recovery)
+lists the gates that remain before recovery can be enabled.
 
 ## Replication
 

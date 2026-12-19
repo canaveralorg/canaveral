@@ -1479,6 +1479,16 @@ coverage:
           - canaveral_store::recovery::tests::replay_gate_forwards_policy_without_signing
           - canaveral_store::recovery::tests::recovery_wait_restarts_and_seed_journals_atomically_across_crashes
   - capabilities:
+      - feature:lease-recovery-publish-and-start
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::recovery::tests::publish::the_candidate_boots_another_survivors_image_under_its_own_id_as_sole_voter
+          - canaveral_store::recovery::tests::publish::a_lone_survivor_of_two_publishes_its_own_log
+          - canaveral_store::recovery::tests::publish::publication_completes_or_confirms_after_a_crash_and_after_start
+          - canaveral_store::recovery::tests::publish::publish_refuses_each_missing_premise_and_leaves_no_store
+          - canaveral_store::recovery::tests::publish::a_trusted_roster_starts_a_trust_chain_of_its_own_epoch
+  - capabilities:
       - feature:lease-recovery-old-epoch-refusal
     checks:
       - job: core/foundation-store

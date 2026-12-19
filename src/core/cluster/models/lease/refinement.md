@@ -159,6 +159,43 @@ and records refusals of authentic approvals. Its entry point is disabled in
 this build. Authentication of the roster, receipt exchange and conversion,
 the drain, and new-epoch startup still need runtime wiring.
 
+The offline [publication](../../store/src/recovery/publish.rs) covers
+`Publish` and `Start` for D123. It requires the candidate's pledge to come
+from a signed approval that verifies under its durable key, every
+survivor's receipt and the seed journal written after the drain, which
+records the candidate as the boot node ID. It checks that the image is
+still the selected frozen log and snapshot base, replayed, at the new
+epoch, with an installation record and one stable roster naming the
+candidate, and refuses a membership change, seal or leader command in
+flight. It boots the replayed state under the candidate's node ID with one
+membership entry in a fresh term that makes the candidate the sole voter,
+also when another survivor supplied the log. It keeps every replayed pin,
+hold, offer and revocation and never writes the frozen stores. It stages,
+syncs and renames the result, so a crash leaves no store or the complete
+one and a retry confirms the same receipt. The [tests](../../store/src/recovery/publish_tests.rs)
+cover a candidate booting the other survivor's image, the lone survivor,
+crashes before and after the rename, a retry after start, each missing
+premise and byte-identical frozen stores.
+
+These gates remain before recovery by approval can be enabled:
+
+1. **Old readers.** Publication writes the first noninitial epoch with
+   schema 55 and the current snapshot format and ALPN, which earlier
+   binaries accept. The schema, snapshot format and ALPN must change
+   together, as above, before any published store can exist outside tests.
+   `RECOVERY_ENTRY` keeps publication refused until then.
+2. **Snapshots for new members.** Replayed renewal history and maintenance
+   offers name old-epoch leaders, so a new-epoch receiver refuses a
+   snapshot that carries them. Joining needs those holds carried in a form
+   valid in the new epoch, without dropping them.
+3. **Holds bound to the old epoch.** The published store keeps the
+   source's origin-bound renewal cutoff, promise reservations and loss
+   anchor. The runtime must show that each is either honoured or replaced
+   by a fresh full wait when the candidate's clock origin differs.
+4. **Runtime.** A production entry point, the fixed epochs listed below,
+   revocation of the listed nodes' mesh keys, survivor rejoin (`Join`,
+   `Clean`, `Promote`) and acceptance on real machines.
+
 The older `RecoveryProof` timing model assumes an approval-time
 anchor and covers a joint cut given independent authentication of both
 lists. Under the assumed cut and real fencing, self-surrender already

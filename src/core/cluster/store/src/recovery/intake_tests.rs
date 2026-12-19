@@ -7,9 +7,9 @@ use canaveral_domain::{RecoveryApproval, RecoveryLogPosition, SignedRecoveryAppr
 use ed25519_dalek::{Signer, SigningKey};
 use rusqlite::types::Value;
 
-const NOW: u64 = 1_800_000_000;
+pub(super) const NOW: u64 = 1_800_000_000;
 
-fn operator_key() -> SigningKey {
+pub(super) fn operator_key() -> SigningKey {
     SigningKey::from_bytes(&[7; 32])
 }
 
@@ -29,7 +29,7 @@ async fn keyed(node: u128, roster: u128) -> Fixture {
     fixture
 }
 
-fn approval(intent: &Intent) -> RecoveryApproval {
+pub(super) fn approval(intent: &Intent) -> RecoveryApproval {
     RecoveryApproval {
         installation_id: intent.installation_id,
         epoch: intent.epoch,
@@ -59,7 +59,7 @@ fn sign_with(key: &SigningKey, approval: RecoveryApproval) -> SignedRecoveryAppr
     }
 }
 
-fn sign(approval: RecoveryApproval) -> SignedRecoveryApproval {
+pub(super) fn sign(approval: RecoveryApproval) -> SignedRecoveryApproval {
     sign_with(&operator_key(), approval)
 }
 
@@ -82,7 +82,12 @@ async fn take(
 
 /// Every row of every table, to show what an intake changed.
 fn state(fixture: &Fixture) -> BTreeMap<String, Vec<Vec<Value>>> {
-    let db = fixture.db();
+    dump(&fixture.path)
+}
+
+/// Every row of every table of the database at `path`.
+pub(super) fn dump(path: &Path) -> BTreeMap<String, Vec<Vec<Value>>> {
+    let db = Connection::open(path).unwrap();
     let tables: Vec<String> = db
         .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
         .unwrap()
