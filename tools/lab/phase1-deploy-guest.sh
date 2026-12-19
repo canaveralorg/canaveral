@@ -572,7 +572,37 @@ proof4_cut() (
   jq_object --argjson before "$before" --argjson after "$after" '{before:$before,after:$after}'
 )
 
+# Read-only systemd identity of one managed unit for the host-loss proofs.
+# Only these validated properties leave the guest: no environment, command
+# line or journal text.
+host_loss_unit() {
+  systemctl show --property=ActiveState,SubState,InvocationID,MainPID,NRestarts,FreezerState,ExecMainStartTimestampMonotonic \
+    -- "$1" | jq -Rsce '
+    [split("\n")[] | select(length > 0) | capture("^(?<key>[A-Za-z]+)=(?<value>.*)$")] | from_entries |
+    {active: (.ActiveState | select(type == "string" and test("^[a-z-]{1,32}$"))),
+     sub: (.SubState | select(type == "string" and test("^[a-z-]{1,32}$"))),
+     invocation: (.InvocationID | select(type == "string") |
+       if . == "" then null else select(test("^[0-9a-f]{32}$")) end),
+     main_pid: (.MainPID | select(type == "string" and test("^[0-9]{1,10}$")) | tonumber),
+     restarts: (.NRestarts | select(type == "string" and test("^[0-9]{1,10}$")) | tonumber),
+     freezer: (.FreezerState | select(type == "string" and test("^[a-z-]{1,32}$"))),
+     started_monotonic_us: (.ExecMainStartTimestampMonotonic | select(type == "string" and test("^[0-9]{1,20}$")))}'
+}
+
 case "$operation" in
+  host-loss-units)
+    [[ $# == 0 ]] || die 'host-loss-units takes no arguments'
+    core=$(host_loss_unit "$unit") || die 'unexpected daemon unit properties'
+    supervisor=null
+    if [[ $name == cnv-lab-h[12] ]]; then
+      supervisor=$(host_loss_unit canaveral-supervisor.service) || die 'unexpected supervisor unit properties'
+    fi
+    realtime=$(date -u +%s%N)
+    [[ $realtime =~ ^[1-9][0-9]{18}$ ]] || die 'unexpected guest wall clock'
+    jq_object --arg boot "$(cat /proc/sys/kernel/random/boot_id)" --arg realtime "$realtime" \
+      --argjson core "$core" --argjson supervisor "$supervisor" \
+      '{boot_id:$boot, realtime_ns:$realtime, core:$core, supervisor:$supervisor}'
+    ;;
   inspect)
     service=$(installed)
     # The peer endpoints of a provisioned mesh, so the Mac can refuse a

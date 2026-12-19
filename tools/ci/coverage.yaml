@@ -610,6 +610,35 @@ coverage:
           - "lab::phase1 loss timing guest reports identity, unit, renewals and conditions without changing anything"
           - "lab::phase1 loss timing guest reads supervisor records on hosts and refuses unowned slots"
   - capabilities:
+      - feature:lab_linux_phase1_host_loss_proofs
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 host loss arguments name a proof, variant, slots, witness, profile and new evidence directory"
+          - "lab::phase1 host loss plan requires the three-voter deployment, placed hosts, a witness and a qualified profile"
+          - "lab::phase1 host loss checks harness ownership of all five slots and parses fault run logs"
+          - "lab::phase1 host loss refuses before any fault without an owned live deployment, execution or profile coverage"
+          - "lab::phase1 host loss proof 1 powers off the target through lab fault and passes only within the stated bound"
+          - "lab::phase1 host loss proof 2 cuts the target with lab fault-group and needs its supervisor stop before the replacement"
+          - "lab::phase1 host loss pause and kill variants pass only with the daemon fault observed"
+          - "lab::phase1 host loss fails a second or misplaced replacement or a false loss and never passes on missing evidence"
+          - "lab::phase1 host loss heals the cut and records an interruption as inconclusive"
+          - "lab::phase1 guest reports only validated daemon and supervisor unit identities"
+          - "lab::phase1 host loss entry point refuses without the phase1 lab profile or owned slots before any guest call"
+      - job: core/lab-macos
+        tests:
+          - "lab::phase1 host loss arguments name a proof, variant, slots, witness, profile and new evidence directory"
+          - "lab::phase1 host loss plan requires the three-voter deployment, placed hosts, a witness and a qualified profile"
+          - "lab::phase1 host loss checks harness ownership of all five slots and parses fault run logs"
+          - "lab::phase1 host loss refuses before any fault without an owned live deployment, execution or profile coverage"
+          - "lab::phase1 host loss proof 1 powers off the target through lab fault and passes only within the stated bound"
+          - "lab::phase1 host loss proof 2 cuts the target with lab fault-group and needs its supervisor stop before the replacement"
+          - "lab::phase1 host loss pause and kill variants pass only with the daemon fault observed"
+          - "lab::phase1 host loss fails a second or misplaced replacement or a false loss and never passes on missing evidence"
+          - "lab::phase1 host loss heals the cut and records an interruption as inconclusive"
+          - "lab::phase1 guest reports only validated daemon and supervisor unit identities"
+          - "lab::phase1 host loss entry point refuses without the phase1 lab profile or owned slots before any guest call"
+  - capabilities:
       - feature:lab_macos_restore_clone
     checks:
       - job: core/lab-macos

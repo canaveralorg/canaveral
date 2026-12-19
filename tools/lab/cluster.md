@@ -604,6 +604,58 @@ The VM spec is 500 milliCPU, 256 MiB RAM and 256 MiB disk — within the h1 and
 h2 budget of 2 vCPU and 4 GiB each. No secrets or persistent volumes are
 attached. The organisation and project names are fixed as "Phase 1 Lab".
 
+## Prove host loss (proofs 1 and 2)
+
+`tools/lab/host-loss.mjs` drives [phase 1 items 1 and 2](../../docs/architecture.md#what-phase-1-must-prove)
+on a three-voter deployment (`--voters=3`) with ordinary renewal and protected
+host failover. Installing the loss timing profile and starting the protected
+VM are separate steps. Start the VM on the target host and let it renew. Then
+run Node directly with the phase1 profile and home. Each run needs a new
+evidence directory.
+
+```bash
+node tools/lab/host-loss.mjs --proof=1 --variant=power-off --target=cnv-lab-h1 \
+  --witness=cnv-lab-c3 --receipt="$RECEIPT" --workload="$VM_UUID" \
+  --timing-profile="$PROFILE" --within-s="$STATED_S" "$evidence/loss-1"
+node tools/lab/host-loss.mjs --proof=2 --variant=cut --target=cnv-lab-h1 \
+  --witness=cnv-lab-c3 --receipt="$RECEIPT" --workload="$VM_UUID" \
+  --timing-profile="$PROFILE" "$evidence/loss-2-cut"
+```
+
+Repeat proof 2 with `--variant=pause` and `--variant=kill`. `--cut-s`
+sets the cut from 120 to 300 seconds; the default is 300. Proof 1 takes the
+stated replacement bound only from `--within-s`. The runner never assumes a
+bound.
+
+Before any fault, the runner refuses unless all of these hold: `lab list`
+shows the five slots owned, ready and running; each guest's owner stamp, boot,
+installation and node match the receipt; the three voters agree on a leader;
+the target holds the current renewal grant, a live supervisor deadline and a
+populated scope; and the profile file is valid for the deployment's timing
+mode and covers that execution. It injects faults only through `lab fault`
+(`guest-power-off`, `daemon-pause` or `daemon-kill`) and
+`lab fault-group TARGET VOTERS,SURVIVOR paths` inside the guests. It
+never changes the Mac's network. Guest reads use the deploy and soak guest
+verbs, including `host-loss-units`, which reports only validated systemd
+identities.
+
+`host-loss.json` keeps the run ID, each fault's run ID and log, both
+calibrations of the voters and of a cut target, boot and unit identities
+before and after, the original and replacement executions, every
+observation round, receipts, supervisor records and loss conditions. The
+original stops at Lima's confirmed power-off, or at the target supervisor's
+empty-scope record mapped onto the Mac's timeline. The replacement cannot
+start before the earliest receipt of its initial authority request. The run
+passes only if the stop's latest bound is before that start's earliest bound.
+For proof 1, the time from the last heartbeat receipt to the replacement
+observed running must also be within the bound. A daemon restart outside the kill variant,
+a kill with no new invocation, a pause never observed frozen, a stop after
+the cut or pause ended, a refused loss or any missing record makes the run
+`inconclusive` (exit 3). Overlap, a second replacement, a replacement on
+another host or a loss of another node is `failed` (exit 1). A refusal writes
+`refused` and exits 1. An unconfirmed fault cleanup also exits 1. Restart a
+powered-off target with `lab start`.
+
 ## Phase 1 proof 9 ingress expiry and catch-up
 
 This live trial remains open. Use the existing single-voter ingress issuer,
