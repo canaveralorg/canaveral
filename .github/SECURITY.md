@@ -2,9 +2,10 @@
 
 ## Supported versions
 
-No release of the new core is published. `main` is under construction and is
-not supported: it gets no security fixes as a release would, and nothing on it
-should run where a vulnerability would matter. Release 0.9, at tag
+The new core has no supported release yet. Use `main` and
+[`v0.10.0-rc.1`](https://github.com/seventwo-studio/canaveral/releases/tag/v0.10.0-rc.1)
+only for isolated testing. Neither receives release security fixes.
+Release 0.9, at tag
 [`v0.9.0`](https://github.com/seventwo-studio/canaveral/tree/v0.9.0), is not
 supported either.
 

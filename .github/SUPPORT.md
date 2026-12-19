@@ -1,7 +1,8 @@
 # Support
 
-Canaveral is built in the open. The new core has no released version yet.
-Once 0.10.0 is published, this is what it supports:
+The [first release candidate](https://github.com/seventwo-studio/canaveral/releases/tag/v0.10.0-rc.1)
+is available for testing. Support starts with the final 0.10.0 release
+and covers the following configurations.
 
 - A single-node install (the daemon and the CLI on one machine) on Linux
   x86-64 and on macOS on Apple silicon.

@@ -1,8 +1,9 @@
 #!/bin/sh
 # Install canaverald from a published Canaveral release.
 #
-#   curl -fsSL https://github.com/seventwo-studio/canaveral/releases/latest/download/install.sh | sh
-#   sh install.sh --version X.Y.Z
+#   version=X.Y.Z  # Use the exact version, including any -rc.N suffix.
+#   curl -fsSLo install.sh "https://github.com/seventwo-studio/canaveral/releases/download/v$version/install.sh" &&
+#     sh install.sh --version "$version"
 #
 # The script picks the archive for this machine, checks the keyless Sigstore
 # signature over the release's SHA256SUMS with cosign, checks the archive

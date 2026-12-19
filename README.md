@@ -10,11 +10,10 @@ behind it.
 
 ## Status
 
-The core is being rewritten in Rust. It is under construction and **not
-released**: nothing can be installed from `main` as a supported product, and a
-passing test here does not show that a guest boots or a machine fails over on real
-hardware. The contract documents say what is implemented and what is not accepted
-yet. [Support](.github/SUPPORT.md) says what 0.10.0 will support once it is published.
+The Rust core is available as a [prerelease for testing](https://github.com/seventwo-studio/canaveral/releases/tag/v0.10.0-rc.1).
+There is no supported stable release of the new core yet.
+See the [evidence](docs/evidence.md) for what has run on real hardware and
+[support](.github/SUPPORT.md) for the planned scope of 0.10.0.
 
 Release 0.9, the earlier TypeScript controller, is no longer on `main`. Its code
 and documents are at tag
@@ -47,22 +46,25 @@ The web client and the TypeScript SDK were removed on 2026-12-15.
 
 ## Install
 
-Once a release is published, this installs the daemon on Linux x86-64, Linux
-arm64 or macOS on Apple silicon. It needs
-[cosign](https://docs.sigstore.dev/cosign/system_config/installation/): the
-script checks the keyless Sigstore signature over the release's `SHA256SUMS`,
-checks the archive against `SHA256SUMS` and runs `canaverald install` with
-`sudo`:
+Use a disposable test machine running Linux x86-64, Linux arm64 or macOS on
+Apple silicon. The prerelease uses ad-hoc macOS signatures. It has no
+Developer ID signature or notarisation. See the [release plan](docs/releasing.md#public-alpha-release-plan)
+for the checks before public alpha.
+
+Install [cosign](https://docs.sigstore.dev/cosign/system_config/installation/)
+first. Run these commands in an empty directory. The script verifies the
+Sigstore signature on `SHA256SUMS`, checks the archive against it and runs
+`canaverald install` with `sudo`.
 
 ```sh
-curl -fsSL https://github.com/seventwo-studio/canaveral/releases/latest/download/install.sh | sh
+version=0.10.0-rc.1
+curl -fsSLo install.sh "https://github.com/seventwo-studio/canaveral/releases/download/v$version/install.sh" &&
+  sh install.sh --version "$version"
 ```
 
-Add `-s -- --version X.Y.Z` after `sh` for a particular release.
-`--checksum-only` installs without cosign; the checksums then prove the
-download is intact, not who made it. No release of
-the new core is published yet; [releasing](docs/releasing.md#the-install-script)
-describes the script, the release candidate workflow and the publisher.
+Use the explicit tag for both steps. GitHub excludes prereleases from
+`latest`. The [installer guide](docs/releasing.md#the-install-script)
+describes the verification and upgrade steps.
 
 ## Build and check
 

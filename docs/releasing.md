@@ -12,7 +12,8 @@ was published on 16 December 2026. Its [release workflow](https://github.com/sev
 passed the installation checks on all three platforms. For this prerelease,
 pass `--version 0.10.0-rc.1` to the installer. The
 [runbook](#runbook-publish-a-candidate) lists the steps for another candidate. For the owner's remaining steps toward `0.10.0`, see the
-[owner checklist](#first-release-owner-checklist).
+[owner checklist](#first-release-owner-checklist). External users are covered by
+the [public alpha release plan](#public-alpha-release-plan).
 
 ## First release owner checklist
 
@@ -56,6 +57,79 @@ These are separate from the tag workflow.
 | Organisation owner | Inventory external `uses:` entries across affected repositories, including composite actions and called workflows. In organisation Settings → Actions → General, compare the selected actions and reusable workflows with that inventory. Remove only unused grants and keep SHA pinning. | Confirm candidate, release and validation dependencies remain allowed, including `sigstore/cosign-installer`. Check affected workflows for policy refusals on their next runs. |
 | Enterprise owner | Review the enterprise policy for secret scanning and push protection. Permit both for the organisation, then have an administrator enable scanning and push protection in the repository's security settings or its assigned security configuration. | Confirm both settings show enabled on this repository. |
 | Product owner | Review D61–D66 and D97–D104 in the [decision log](architecture.md#decision-log). Confirm or revise each, then accept, replace or defer each unresolved [open decision](architecture.md#open-decisions). Skip dashboard deployment, closed by D73. | Record accepted answers in the architecture with their rationale. Keep deferred questions open. |
+
+## Public alpha release plan
+
+The first public alpha needs Developer ID signatures, accepted notarisation
+and clean installation trials of the exact candidate. RC1 predates those
+signatures. Its immutable archives and earlier trial results cannot qualify
+another build.
+
+### Signing and approvals
+
+The owner chooses a new `0.10.0-rc.N` prerelease or final `0.10.0`.
+Use a version that matches the workspace. A prerelease may carry ad-hoc macOS
+signatures, so check the signing mode explicitly. A final version also needs every
+[mandatory proof](evidence.md#mandatory-proof).
+
+The owner controls the Apple Developer account, Developer ID Application
+certificate, private key and notarisation API key. Repository administrators
+manage access to [the signing environment](#macos-signing-and-final-releases).
+The owner authorises credential setup and each signing run. The environment
+reviewer checks the candidate commit and workflow before allowing
+`sign-macos` to run on a GitHub-hosted `macos-15` runner. The job imports
+the certificate into a temporary keychain, signs the binaries and submits
+them to Apple. Require the job's acceptance message and `developer-id` in
+`release.json`. The current script discards the submission record on exit.
+
+### Candidate trials
+
+Pass the [promotion dry run](#promote-and-publish-a-candidate). Download
+`release-dry-run-<version>` and [verify it](#verify-a-download) using the
+dry run's `release.yaml@refs/heads/main` identity. The public installer
+accepts only a tag identity. For the dry run, use the verified archive's
+[`canaverald install` procedure](../src/apps/daemon/install/TRIAL.md#install-and-inspect)
+in disposable guests.
+
+| Target | Hosted trial | Clean guest trial |
+| --- | --- | --- |
+| Linux x86-64 | `ubuntu-24.04` | [Linux procedure](lab.md#phase-0-linux-installer-trial), x86-64 guest |
+| Linux arm64 | `ubuntu-24.04-arm` | [Linux procedure](lab.md#phase-0-linux-installer-trial), arm64 guest |
+| macOS arm64 | `macos-15` | [macOS procedure](lab.md#phase-0-macos-installer-trial), Apple silicon |
+
+For the alpha, require all three guest trials, including Linux arm64. Record
+the candidate digest and test environment for each. Check sign-in, state
+across a guest reboot, upgrade from RC1 and removal. Hosted trials omit
+the reboot. On macOS inspect both binaries for the expected Developer ID
+Application authority, team identifier, hardened runtime and secure timestamp.
+Check notarisation online in a clean guest.
+
+```sh
+for binary in canaverald canaveral; do
+  codesign --verify --strict --verbose=2 "$binary" || exit 1
+  codesign -dv --verbose=4 "$binary" || exit 1
+  codesign --verify --check-notarization -R="notarized" "$binary" || exit 1
+done
+```
+
+### Publication and recovery
+
+Stop before tagging if a check fails or remains unverified. Only after owner
+approval may an administrator push the candidate's annotated tag. That push
+starts publication. Require all three hosted `postcheck` jobs to pass.
+
+Before announcing the release, download the public files without repository
+credentials. Verify the tag identity, compare the digest of `SHA256SUMS`
+with the tag's `Candidate-Digest` and check the release's immutable and
+prerelease status. Repeat the guest trials with the [public installer](#the-install-script)
+and repeat the macOS checks. Record the results, then update the README,
+[support](../.github/SUPPORT.md) and [security](../.github/SECURITY.md) pages.
+
+If verification fails after publication, suspend the announcement and warn
+users through the release notes. Keep the tag and assets intact. Fix the
+cause and publish a new candidate or patch through the same checks.
+An upgrade that cannot start restores the previous release. The installer
+refuses a downgrade.
 
 ## What a release contains
 
@@ -558,8 +632,9 @@ release and covered by `SHA256SUMS`. It is POSIX `sh` and passes
 ShellCheck. It embeds no version, so the same bytes serve every release.
 
 ```sh
-curl -fsSL https://github.com/seventwo-studio/canaveral/releases/latest/download/install.sh | sh
-sh install.sh --version 0.10.0-rc.1
+version=0.10.0-rc.1
+curl -fsSLo install.sh "https://github.com/seventwo-studio/canaveral/releases/download/v$version/install.sh" &&
+  sh install.sh --version "$version"
 ```
 
 It maps `uname` to `linux-x86_64`, `linux-arm64` or `macos-arm64` and
@@ -705,20 +780,21 @@ node tools/release/goldens.mjs freeze v0.10.0-rc.1                # after a clea
 
 ## Verify a download
 
-This applies once releases are published. A user, for release `0.10.0`:
+Use the tag of the release you downloaded. For the first release candidate,
+follow these steps in the directory containing the files.
 
-1. checks the signature in `SHA256SUMS.sigstore.json` over `SHA256SUMS`
+1. Check the signature in `SHA256SUMS.sigstore.json` over `SHA256SUMS`
    against the identity of the release workflow at the release tag. The
    install script runs the same command.
 
    ```sh
    cosign verify-blob --bundle SHA256SUMS.sigstore.json \
-     --certificate-identity https://github.com/seventwo-studio/canaveral/.github/workflows/release.yaml@refs/tags/v0.10.0 \
+     --certificate-identity https://github.com/seventwo-studio/canaveral/.github/workflows/release.yaml@refs/tags/v0.10.0-rc.1 \
      --certificate-oidc-issuer https://token.actions.githubusercontent.com \
      SHA256SUMS
    ```
 
-2. checks the downloaded files in their directory:
+2. Check the downloaded files against the signed checksums.
 
    ```sh
    sha256sum --check --ignore-missing SHA256SUMS        # Linux
