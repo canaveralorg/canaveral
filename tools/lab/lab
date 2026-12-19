@@ -55,10 +55,12 @@ Usage: tools/lab/lab create NAME [--no-nested]
        tools/lab/lab list
        tools/lab/lab clean NAME
        tools/lab/lab stage NAME BUILD_DIR COMMIT SHA256
-       tools/lab/lab deploy BUILD_SHA256 PHASE1_JSON
+       tools/lab/lab deploy BUILD_SHA256 PHASE1_JSON [PREVIOUS_BUILD_SHA256] [--ordinary-renewal] [--protected-host-failover] [--lab-loss-timing] [--after RECEIPT]
+       tools/lab/lab reset --confirm
        tools/lab/lab boot-probe NAME BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256
        tools/lab/lab renewal-probe NAME BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256 PHASE1_JSON
        tools/lab/lab move-probe CONTROL BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256 PHASE1_JSON EVIDENCE_DIR
+       tools/lab/lab proof4 HOST DEPLOY_RECEIPT WORKLOAD_ID EVIDENCE_DIR
        tools/lab/lab sync NAME WORKTREE [REF]
        tools/lab/lab run NAME [--root] -- COMMAND [ARG...]
        tools/lab/lab forward NAME HOST_PORT GUEST_PORT
@@ -78,8 +80,8 @@ a new instance. Start retries any unfinished provisioning. Sync replaces
 the guest source snapshot, keeping the guest-local Cargo target directory.
 Stage verifies a phase1 build and streams it to a running phase1 guest.
 COMMIT is the full Git SHA and SHA256 pins the builder's phase1.json.
-Deploy checks all six staged phase1 runtimes, then reports the deployment
-blockers without installing services.
+Deploy verifies six staged phase1 runtimes, forms the managed cluster,
+and reports the live services, Raft roster and mesh paths.
 Run streams guest output and returns the command's status.
 List shows lab guests, their recovery state and interrupted creates.
 Clean removes an interrupted create, or a lab guest that never became
@@ -87,7 +89,8 @@ ready once it is stopped.
 
 Use --no-nested on Macs without nested virtualisation.
 CANAVERAL_LAB_HOME overrides the lab-owned Lima home (~/.lima-canaveral).
-The harness creates that directory itself and refuses one it did not create.
+The harness creates that directory itself. Phase 1 can also initialise
+an empty, privately owned directory with mode 0700.
 CANAVERAL_LAB_PROFILE=cluster enables three smaller guests in a dedicated home.
 CANAVERAL_LAB_PROFILE=phase1 enables nested KVM in a fresh dedicated home:
 cnv-lab-c1 through cnv-lab-c4 are controls, cnv-lab-h1 and cnv-lab-h2 are hosts.
@@ -127,7 +130,7 @@ fi
 case "$verb" in
   create|start|stop|destroy|list|clean|sync|run|forward|container-runtime|networks-native|mesh-native|executor-native|fault|fault-group|fault-heal)
     if [[ $# == 2 && $2 == --help ]]; then usage; exit 0; fi ;;
-  stage|boot-probe|renewal-probe|move-probe|deploy) if [[ $# == 2 && $2 == --help ]]; then usage; exit 0; fi ;;
+  stage|boot-probe|renewal-probe|move-probe|proof4|deploy|reset) if [[ $# == 2 && $2 == --help ]]; then usage; exit 0; fi ;;
   *) bad_usage "unknown verb: $verb" ;;
 esac
 create_options=(--nested-virt=true)
@@ -143,9 +146,34 @@ case "$verb" in
     ;;
   list) [[ $# == 1 ]] || bad_usage 'list takes no arguments' ;;
   start|stop|destroy|clean|container-runtime) [[ $# == 2 ]] || bad_usage "$verb requires NAME" ;;
+  reset)
+    [[ $# == 2 && $2 == --confirm ]] || bad_usage 'reset requires --confirm'
+    [[ ${CANAVERAL_LAB_PROFILE:-} == phase1 ]] || bad_usage 'reset requires the phase1 profile'
+    ;;
   deploy)
-    [[ $# == 3 && $2 =~ ^[0-9a-f]{64}$ && -f $3 ]] ||
-      bad_usage 'deploy requires BUILD_SHA256 PHASE1_JSON'
+    deploy_after=
+    if [[ $# -ge 5 && ${*: -2:1} == --after ]]; then
+      deploy_after=${*: -1}
+      [[ -f $deploy_after ]] || bad_usage "receipt not found: $deploy_after"
+      set -- "${@:1:$#-2}"
+    fi
+    [[ $# -ge 3 && $2 =~ ^[0-9a-f]{64}$ && -f $3 ]] ||
+      bad_usage 'deploy requires BUILD_SHA256 PHASE1_JSON [PREVIOUS_BUILD_SHA256] [OPTIONS]'
+    ordinary=false failover=false
+    deploy_options=("${@:4}")
+    if [[ ${deploy_options[0]:-} =~ ^[0-9a-f]{64}$ && ${deploy_options[0]} != "$2" ]]; then
+      deploy_options=("${deploy_options[@]:1}")
+    fi
+    for option in ${deploy_options[@]+"${deploy_options[@]}"}; do
+      case "$option" in
+        --ordinary-renewal) ordinary=true ;;
+        --protected-host-failover) failover=true ;;
+        --lab-loss-timing) ;;
+        --vm-media=*) [[ -f ${option#*=} ]] || bad_usage 'VM media descriptor not found' ;;
+        *) bad_usage 'invalid deploy option' ;;
+      esac
+    done
+    if $failover && ! $ordinary; then bad_usage 'protected host failover requires ordinary renewal'; fi
     [[ ${CANAVERAL_LAB_PROFILE:-} == phase1 ]] || bad_usage 'deploy requires the phase1 profile'
     ;;
   move-probe)
@@ -153,6 +181,11 @@ case "$verb" in
       bad_usage 'move-probe requires CONTROL BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256 PHASE1_JSON EVIDENCE_DIR'
     [[ ${CANAVERAL_LAB_PROFILE:-} == phase1 && $2 == cnv-lab-c[1-4] ]] ||
       bad_usage 'move-probe requires a phase1 control slot'
+    ;;
+  proof4)
+    [[ $# == 5 && $2 == cnv-lab-h[12] && -f $3 && $4 =~ ^[0-9a-f-]{36}$ && -n $5 && $5 != -* ]] ||
+      bad_usage 'proof4 requires HOST DEPLOY_RECEIPT WORKLOAD_ID EVIDENCE_DIR'
+    [[ ${CANAVERAL_LAB_PROFILE:-} == phase1 ]] || bad_usage 'proof4 requires the phase1 profile'
     ;;
   boot-probe|renewal-probe)
     if [[ $verb == renewal-probe ]]; then
@@ -184,7 +217,7 @@ case "$verb" in
   fault-heal) [[ $# == 2 && $2 =~ ^[0-9a-f]{32}$ ]] || bad_usage 'fault-heal requires a cut ID' ;;
 esac
 name=${2:-}
-if [[ $verb == deploy ]]; then
+if [[ $verb == deploy || $verb == reset ]]; then
   name=
   shift
 else
@@ -194,7 +227,7 @@ valid_name() {
   local LC_ALL=C
   [[ $1 =~ ^cnv-lab-[a-z0-9]([a-z0-9-]{0,22}[a-z0-9])?$ ]]
 }
-if [[ $verb != list && $verb != deploy && $verb != fault-group && $verb != fault-heal ]] && ! valid_name "$name"; then
+if [[ $verb != list && $verb != deploy && $verb != reset && $verb != fault-group && $verb != fault-heal ]] && ! valid_name "$name"; then
   bad_usage 'invalid instance name'
 fi
 
@@ -261,7 +294,7 @@ case "$profile" in
     case $verb in
       networks-native|mesh-native|executor-native) die 'the phase1 profile uses prebuilt binaries; its guests are not build workers' ;;
     esac
-    if [[ $verb != list && $verb != deploy && $verb != fault-group && $verb != fault-heal ]]; then
+    if [[ $verb != list && $verb != deploy && $verb != reset && $verb != fault-group && $verb != fault-heal ]]; then
       role=$(phase1_role "$name") || bad_usage 'phase1 uses only cnv-lab-c1..4 and cnv-lab-h1..2'
     fi
     ;;
@@ -372,10 +405,16 @@ pin_networks() {
 }
 
 prepare_home() {
+  local first_entry
   if [[ ! -e $LIMA_HOME && ! -L $LIMA_HOME ]]; then
     (umask 077; mkdir -- "$LIMA_HOME" && {
       if [[ $profile == phase1 ]]; then printf 'phase1\n'; fi
     } > "$LIMA_HOME/$home_marker")
+  elif [[ $profile == phase1 ]] && private_dir "$LIMA_HOME" &&
+    [[ -n $(find "$LIMA_HOME" -maxdepth 0 -type d -perm 0700) &&
+       -r $LIMA_HOME ]] &&
+    first_entry=$(find "$LIMA_HOME" -mindepth 1 -maxdepth 1 -print -quit) && [[ -z $first_entry ]]; then
+    (umask 077; set -o noclobber; printf 'phase1\n' > "$LIMA_HOME/$home_marker")
   fi
   check_home
 }
@@ -389,7 +428,7 @@ elif [[ $verb == list && ! -e $LIMA_HOME && ! -L $LIMA_HOME ]]; then
 else
   check_home
 fi
-pin_networks
+if [[ $verb != reset ]]; then pin_networks; fi
 export LIMA_HOME
 pending_dir="$LIMA_HOME/.canaveral-lab-pending"
 if [[ -e $pending_dir || -L $pending_dir ]]; then
@@ -432,7 +471,7 @@ write_state() {
 }
 
 case $verb in
-  create|list|deploy|fault-group|fault-heal) ;;
+  create|list|deploy|reset|fault-group|fault-heal) ;;
   clean) [[ -e $pending || -L $pending ]] || check_owner ;;
   *) check_owner ;;
 esac
@@ -587,7 +626,7 @@ validate_effective() {
     description=$(jq -ce -s --arg name "$name" --arg dir "$instance" '
       select(length == 1) | .[0] | select(.name == $name and .dir == $dir)
     ' <<< "$description") || die "cannot verify the effective Lima configuration of $name"
-    if [[ $verb == stage || $verb == boot-probe || $verb == renewal-probe || $verb == move-probe || $verb == deploy ]]; then
+    if [[ $verb == stage || $verb == boot-probe || $verb == renewal-probe || $verb == move-probe || $verb == deploy || $verb == reset || $verb == proof4 ]]; then
       jq -e '.status == "Running" and .sshAddress == "127.0.0.1"' <<< "$description" >/dev/null ||
         die "$verb requires a running guest with loopback SSH: $name"
     fi
@@ -597,7 +636,7 @@ validate_effective() {
   violations=$(effective_violations "$expected" <<< "$description") ||
     die "cannot read the effective Lima configuration of $name"
   if [[ -n $violations ]]; then
-    if [[ $verb == stage || $verb == boot-probe || $verb == renewal-probe || $verb == move-probe || $verb == deploy ]]; then die "$verb refuses an altered guest configuration: $name"; fi
+    if [[ $verb == stage || $verb == boot-probe || $verb == renewal-probe || $verb == move-probe || $verb == deploy || $verb == reset || $verb == proof4 ]]; then die "$verb refuses an altered guest configuration: $name"; fi
     write_state config-refused
     die "refusing to boot $name: its effective Lima configuration differs from the lab template in: ${violations//$'\n'/, }"
   fi
@@ -963,10 +1002,11 @@ case "$verb" in
       printf '%s\tpending\t%s\tclean with lab clean %s\n' "$other_name" "$(field state "$record")" "$other_name"
     done
     ;;
-  move-probe|deploy)
+  move-probe|deploy|reset|proof4)
     lock_lifecycle
+    proof_host=$name
     deploy_guests=()
-    if [[ $verb == deploy ]]; then
+    if [[ $verb != move-probe ]]; then
       slots=("${phase1_slots[@]}")
     else
       control=$name
@@ -983,7 +1023,11 @@ case "$verb" in
       if [[ $verb == deploy ]]; then deploy_guests+=("$name:$role"); fi
     done
     if [[ $verb == deploy ]]; then
-      supervise node "$script_dir/phase1-deploy.mjs" "$@" "${deploy_guests[@]}"
+      supervise node "$script_dir/phase1-deploy.mjs" "$@" --after "${deploy_after:-}" "${deploy_guests[@]}"
+    elif [[ $verb == reset ]]; then
+      supervise node "$script_dir/phase1-deploy.mjs" reset "${slots[@]}"
+    elif [[ $verb == proof4 ]]; then
+      supervise node "$script_dir/proof4.mjs" "$1" "$proof_host" "$2" "$3"
     else
       supervise node "$script_dir/move-phase1.mjs" "$control" "$@"
     fi

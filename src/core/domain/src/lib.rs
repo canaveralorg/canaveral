@@ -13,6 +13,7 @@ pub mod network;
 mod operation;
 mod permanent;
 pub mod persistence;
+mod recovery_key;
 mod remote_service;
 mod store;
 mod wire;
@@ -115,6 +116,10 @@ pub use permanent::{
     PermanentSpec, PermanentState, PlacementBlockReason, RemotePlacementStep, ReplicaReport,
     ReplicaState, ReplicaSteps, RouteAudience, RouteBackend, RouteListener, RouteSpec, SecretRef,
     StopEvidence, VolumeRef,
+};
+pub use recovery_key::{
+    recovery_key_fingerprint, rotation_message, valid_recovery_public_key, verify_rotation,
+    RecoveryKey, RecoveryKeyStatus, MAX_RECOVERY_ROTATIONS, RECOVERY_ROTATION_CONTEXT,
 };
 pub use remote_service::{
     PlacementTime, RemoteDispatch, RemotePlacement, RemoteProgress, RemoteRefusal, RemoteResult,

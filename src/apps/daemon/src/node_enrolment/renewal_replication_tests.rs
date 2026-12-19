@@ -1,23 +1,23 @@
 use super::{
     renewal_tests::{
-        admit_heartbeat, enrol_renewal_hosts, heartbeat_for, place_host_vm, serve_renewal_listener,
-        verified_grant,
+        admit_heartbeat, enrol_renewal_hosts, enrol_vm_hosts, heartbeat_for, place_host_vm,
+        serve_renewal_listener, verified_grant,
     },
     *,
 };
 use crate::node_enrolment::member::connect;
 use canaveral_store::{
     replication::{
-        Clock, ConsensusGate, ControlEndpoints, DurableChange, FaultAction, LeaderBarrier,
-        LeaderBarrierError, MembershipChange, MembershipError, MembershipIntent, MemoryNetwork,
-        Peer, ReplicationOptions, Task, TokioClock, TrustCheckpointArchive,
+        Clock, ConsensusGate, ControlEndpoints, DepartingVoter, DurableChange, FaultAction,
+        LeaderBarrier, LeaderBarrierError, MembershipChange, MembershipError, MembershipIntent,
+        MemoryNetwork, Peer, ReplicationOptions, Task, TokioClock, TrustCheckpointArchive,
     },
     CompactionOptions, OpenOptions, StartupOptions, StoreMarker,
 };
 use canaveral_supervisor::renewal::{Heartbeat, Message};
 use canaverald::{control_renewal::ControlRenewalGate, ControlDomainEffect};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
@@ -362,11 +362,16 @@ async fn commit_membership(
                     let message = evidence
                         .checkpoint_bytes(evidence.predecessor_digest())
                         .unwrap();
+                    // A joint predecessor needs signers from both of its sets.
                     let previous = evidence.predecessor.as_ref().unwrap();
-                    assert_eq!(previous.voter_sets.len(), 1);
                     let signatures = voters
                         .iter()
-                        .filter(|voter| previous.voter_sets[0].contains(&voter.subject.node_id))
+                        .filter(|voter| {
+                            previous
+                                .voter_sets
+                                .iter()
+                                .any(|set| set.contains(&voter.subject.node_id))
+                        })
                         .map(|voter| {
                             (
                                 voter.subject.node_id,
@@ -552,6 +557,8 @@ impl LossVoters {
 
 enum VoterFixture {
     Renewal,
+    /// Three voters that keep renewal disabled, so membership can change.
+    Membership,
     VmMove,
     Loss(Arc<LossVoters>),
     PromisePair(Arc<LossVoters>),
@@ -569,7 +576,7 @@ async fn fixed_voters_with_clock(
     Actor,
 ) {
     let ids = match fixture {
-        VoterFixture::Renewal | VoterFixture::Loss(_) => 78..=80,
+        VoterFixture::Renewal | VoterFixture::Membership | VoterFixture::Loss(_) => 78..=80,
         VoterFixture::VmMove => 78..=81,
         VoterFixture::PromisePair(_) => 78..=79,
     };
@@ -725,9 +732,11 @@ async fn fixed_voters_with_clock(
     }
     let mut fixed = Vec::new();
     for (index, (marker, voter)) in markers.into_iter().zip(&voters).enumerate() {
-        let mut options = voter
-            .options(&network, first, OrdinaryRenewal::FixedEpoch)
-            .await;
+        let feature = match fixture {
+            VoterFixture::Membership => OrdinaryRenewal::Disabled,
+            _ => OrdinaryRenewal::FixedEpoch,
+        };
+        let mut options = voter.options(&network, first, feature).await;
         match &fixture {
             VoterFixture::Loss(simulation) => options.gate = Arc::new(simulation.gate(index)),
             VoterFixture::PromisePair(simulation) => {
@@ -751,6 +760,234 @@ async fn fixed_voters_with_clock(
     }
     let fixed = fixed.into_iter().map(Arc::new).collect();
     (voters, fixed, network, checkpoint, operator)
+}
+
+#[tokio::test]
+async fn joined_learner_starts_renewal_without_a_roster_pin() {
+    let seed = TestVoter::new(78, tempfile::tempdir().unwrap()).await;
+    let learner = TestVoter::new(79, tempfile::tempdir().unwrap()).await;
+    let network = MemoryNetwork::new(SEED, Arc::new(TokioClock));
+    let store = SqliteStore::create_replicated_learner(
+        learner.path(),
+        StoreMarker {
+            installation_id: learner.subject.installation_id,
+            node_id: learner.subject.node_id,
+            epoch: 1,
+        },
+        learner
+            .options(&network, &seed, OrdinaryRenewal::LeaseAware)
+            .await,
+    )
+    .await
+    .unwrap();
+
+    let mut listener = Listener::new(Some(learner.address()));
+    listener.socket = learner.listener;
+    listener.set_replicated();
+    assert!(matches!(
+        renewal::Lane::for_joining_replica(OrdinaryRenewal::FixedEpoch),
+        Err(renewal::StartupRefusal::RequiresStableVoter)
+    ));
+    listener
+        .prepare_joined_renewal(&store, OrdinaryRenewal::LeaseAware)
+        .await
+        .unwrap();
+    assert_eq!(listener.renewal, OrdinaryRenewal::LeaseAware);
+    assert!(listener.renewal_lane.is_some());
+    assert_eq!(store.renewal_roster_pin().await.unwrap(), None);
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn joining_control_keeps_its_ca_before_applying_its_admission() {
+    let seed = TestVoter::new(78, tempfile::tempdir().unwrap()).await;
+    let learner = TestVoter::new(79, tempfile::tempdir().unwrap()).await;
+    let network = MemoryNetwork::new(SEED, Arc::new(TokioClock));
+    let store = SqliteStore::create_replicated_learner(
+        learner.path(),
+        StoreMarker {
+            installation_id: learner.subject.installation_id,
+            node_id: learner.subject.node_id,
+            epoch: 1,
+        },
+        learner
+            .options(&network, &seed, OrdinaryRenewal::LeaseAware)
+            .await,
+    )
+    .await
+    .unwrap();
+    // The learner has applied nothing that names it, so neither its applied
+    // trust, its committed evidence nor a fresh read confirms that it is a
+    // control or that it departed.
+    assert!(store.applied_departure().await.unwrap().is_none());
+    assert!(!store
+        .applied_trust()
+        .borrow()
+        .issuers
+        .contains_key(&learner.subject.node_id));
+    let directory = learner.directory.path();
+    let ca_file = directory.join(CA_FILE);
+    assert!(ca_file.is_file());
+    tokio::time::timeout(
+        DEADLINE,
+        retire_untrusted_authority(&store, directory, true, TrustBasis::Applied),
+    )
+    .await
+    .unwrap();
+    assert!(
+        ca_file.is_file(),
+        "applied trust alone destroyed the CA of a joining control"
+    );
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn departed_voter_listener_drops_its_ca_after_applying_its_departure() {
+    let _cluster = CLUSTER.lock().await;
+    let (mut voters, stores, _network, _checkpoint, _operator) = fixed_voters_with_clock(
+        VoterFixture::Membership,
+        Arc::new(TokioClock),
+        tempfile::tempdir,
+    )
+    .await;
+    let leader = elected(&voters, &stores, None).await;
+    let departing = (leader + 1) % voters.len();
+    let departing_id = voters[departing].subject.node_id;
+    let ca_file = voters[departing].directory.path().join(CA_FILE);
+    let store = &stores[departing];
+    let (stop, server) = voters[departing].serve_with(store.clone(), OrdinaryRenewal::Disabled);
+    assert!(store.applied_departure().await.unwrap().is_none());
+    assert!(ca_file.is_file(), "the departing voter has no CA to drop");
+
+    let remaining = voters
+        .iter()
+        .map(|voter| voter.subject.node_id)
+        .filter(|id| *id != departing_id)
+        .collect();
+    commit_membership(
+        &stores[leader],
+        MembershipChange::Transition {
+            voters: remaining,
+            // The demoted learner keeps replicating, so it applies the
+            // final configuration that revokes its CA. A removed voter
+            // stops at the joint configuration, which still trusts it.
+            departing: BTreeMap::from([(
+                departing_id,
+                DepartingVoter::RetainLearner { keep_ca: false },
+            )]),
+        },
+        300,
+        &voters,
+    )
+    .await;
+    let committed = stores[leader]
+        .view()
+        .await
+        .unwrap()
+        .committed
+        .revision
+        .unwrap();
+    let departure = tokio::time::timeout(DEADLINE, async {
+        loop {
+            if let Some(position) = store.applied_departure().await.unwrap() {
+                return position;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the departing voter did not apply its committed departure");
+    assert_eq!(departure.index, committed.index);
+    assert!(!store
+        .applied_trust()
+        .borrow()
+        .issuers
+        .contains_key(&departing_id));
+    // A departed voter cannot confirm its departure with a fresh read.
+    assert!(store.read_control_snapshot().await.is_err());
+    tokio::time::timeout(DEADLINE, async {
+        loop {
+            match ca_file.symlink_metadata() {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+                Err(error) => panic!("could not inspect the CA file: {error}"),
+                Ok(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+            }
+        }
+    })
+    .await
+    .expect("the replicated listener kept the CA of a departed voter");
+
+    stop.send(()).unwrap();
+    server.await.unwrap();
+    for store in stores {
+        Arc::try_unwrap(store)
+            .ok()
+            .unwrap()
+            .shutdown()
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn joined_voter_restart_preserves_its_applied_renewal_roster_pin() {
+    let _cluster = CLUSTER.lock().await;
+    let (voters, mut stores, network, checkpoint, _) = fixed_voters_with_clock(
+        VoterFixture::Renewal,
+        Arc::new(TokioClock),
+        tempfile::tempdir,
+    )
+    .await;
+    let store = Arc::try_unwrap(stores.pop().unwrap()).ok().unwrap();
+    let voter = voters.last().unwrap();
+    let marker = store.marker();
+    let revision = store.view().await.unwrap().committed.revision.unwrap();
+    let new_listener = || {
+        let mut listener = Listener::new(None);
+        listener.set_replicated();
+        listener
+    };
+    let mut listener = new_listener();
+    listener.socket = Some(TcpListener::bind("127.0.0.1:0").await.unwrap());
+    assert_eq!(store.renewal_roster_pin().await.unwrap(), None);
+    listener
+        .prepare_joined_renewal(&store, OrdinaryRenewal::LeaseAware)
+        .await
+        .unwrap();
+    let pin = store.renewal_roster_pin().await.unwrap().unwrap();
+    assert_eq!(pin.revision, revision);
+    assert!(!pin.membership_changed);
+    store.shutdown().await.unwrap();
+    drop(listener);
+
+    let reopened = SqliteStore::open_replicated(
+        voter.path(),
+        marker,
+        voter
+            .options(&network, &voters[0], OrdinaryRenewal::LeaseAware)
+            .await,
+    )
+    .await
+    .unwrap();
+    wait_applied(std::slice::from_ref(&reopened), checkpoint.position.index).await;
+    let mut listener = new_listener();
+    listener.socket = Some(TcpListener::bind("127.0.0.1:0").await.unwrap());
+    listener
+        .prepare_joined_renewal(&reopened, OrdinaryRenewal::LeaseAware)
+        .await
+        .unwrap();
+    assert_eq!(listener.renewal, OrdinaryRenewal::LeaseAware);
+    assert!(listener.renewal_lane.is_some());
+    assert_eq!(reopened.renewal_roster_pin().await.unwrap(), Some(pin));
+    reopened.shutdown().await.unwrap();
+    for store in stores {
+        Arc::try_unwrap(store)
+            .ok()
+            .unwrap()
+            .shutdown()
+            .await
+            .unwrap();
+    }
 }
 
 async fn wait_snapshot(store: &SqliteStore, index: u64) {
@@ -1019,6 +1256,108 @@ async fn follower_and_deposed_leader_refuse_and_successor_keeps_send_stamp() {
         stop.send(()).unwrap();
         server.await.unwrap();
     }
+    for store in stores {
+        Arc::try_unwrap(store)
+            .ok()
+            .unwrap()
+            .shutdown()
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn deposed_four_voter_leader_admits_mtls_after_quorum_loss() {
+    let _cluster = CLUSTER.lock().await;
+    let (mut voters, stores, network, operator) = four_vm_voters().await;
+    let old = elected(&voters, &stores, None).await;
+    let store = &stores[old];
+    let checkpoint = control_proof::current(store).await.unwrap();
+    let authority = store.leader_command_authority().await.unwrap();
+    assert!(store.promise_roster().await.unwrap().is_none());
+    let (key, issued) = enrol_vm_hosts(
+        store,
+        operator,
+        &voters[0].ca,
+        voters[old].directory.path(),
+        1,
+    )
+    .await
+    .pop()
+    .unwrap();
+    let heartbeat = heartbeat_for(issued.subject, &checkpoint);
+
+    let lane = Arc::new(renewal::Lane::for_fixed_roster(store).await.unwrap());
+    let socket = voters[old].listener.take().unwrap();
+    let endpoint = socket.local_addr().unwrap();
+    let (refresh_tx, mut refreshes) = tokio::sync::watch::channel(0);
+    let listener = Listener {
+        socket: Some(socket),
+        replicated: true,
+        renewal: OrdinaryRenewal::FixedEpoch,
+        test_renewal_lane: Some(lane.clone()),
+        test_refreshes: Some(refresh_tx),
+        ..Listener::new(None)
+    };
+    let (stop, receiver) = tokio::sync::watch::channel(());
+    let directory = voters[old].directory.path().to_owned();
+    let replica = store.clone();
+    let server = tokio::spawn(async move {
+        listen(listener, replica, &directory, true, 600, None, receiver).await;
+    });
+    let ca = &voters[old].ca.certificate;
+    drop(connect_heartbeat(endpoint, ca, (&key, &issued)).await);
+
+    let old_id = voters[old].subject.node_id;
+    for (index, voter) in voters.iter().enumerate() {
+        if index != old {
+            network.cut(old_id, voter.subject.node_id, true);
+            network.cut(voter.subject.node_id, old_id, true);
+        }
+    }
+    let successor = elected(&voters, &stores, Some(old)).await;
+    assert!(
+        stores[successor]
+            .leader_command_authority()
+            .await
+            .unwrap()
+            .term
+            > authority.term
+    );
+    assert!(store.read_control_snapshot().await.is_err());
+    // The first completion can be from a refresh already in flight.
+    // The second must have started after the failed fresh read.
+    let target = *refreshes.borrow_and_update() + 2;
+    tokio::time::timeout(2 * DEADLINE, refreshes.wait_for(|count| *count >= target))
+        .await
+        .expect("deposed listener did not refresh after losing quorum")
+        .unwrap();
+
+    let mut stream = tokio::time::timeout(
+        DEADLINE,
+        connect(&[endpoint], std::slice::from_ref(ca), Some((&key, &issued))),
+    )
+    .await
+    .expect("new mTLS handshake timed out after the listener refreshed")
+    .expect("new mTLS handshake failed after the listener refreshed");
+    send_heartbeat(&mut stream, heartbeat, None).await;
+    let reply = tokio::time::timeout(DEADLINE, read_frame::<Reply>(&mut stream, REPLY_LIMIT))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        reply,
+        Reply::RenewalRefused {
+            reason: renewal::Refused::Unavailable,
+            ..
+        }
+    ));
+    let receipt = lane.last_heartbeat_receipt.lock().unwrap().clone().unwrap();
+    assert_eq!(receipt["outcome"], "refused");
+    assert_eq!(receipt["cause"], "trust_unavailable");
+
+    stop.send(()).unwrap();
+    server.await.unwrap();
     for store in stores {
         Arc::try_unwrap(store)
             .ok()

@@ -535,10 +535,14 @@ dependencies = [
  "canaveral-domain",
  "canaveral-sdk",
  "clap",
+ "ed25519-dalek",
  "futures-util",
+ "getrandom 0.4.3",
  "rpassword",
+ "rustix",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
  "uuid",
@@ -596,6 +600,7 @@ dependencies = [
  "canaveral-domain-identity",
  "canaveral-domain-network",
  "canaveral-domain-storage",
+ "ed25519-dalek",
  "getrandom 0.4.3",
  "serde",
  "serde_json",
@@ -851,7 +856,9 @@ dependencies = [
 name = "canaveral-store"
 version = "0.10.0"
 dependencies = [
+ "base64 0.22.1",
  "canaveral-domain",
+ "ed25519-dalek",
  "futures-util",
  "openraft",
  "rcgen",
@@ -871,6 +878,7 @@ dependencies = [
 name = "canaveral-supervisor"
 version = "0.10.0"
 dependencies = [
+ "canaveral-domain-cluster",
  "canaveral-vm",
  "libc",
  "ring",
@@ -930,6 +938,7 @@ dependencies = [
  "canaverald",
  "clap",
  "curve25519-dalek 5.1.0",
+ "ed25519-dalek",
  "futures-util",
  "getrandom 0.4.3",
  "hickory-resolver",
@@ -944,6 +953,7 @@ dependencies = [
  "rcgen",
  "reqwest",
  "ring",
+ "rusqlite",
  "russh",
  "russh-sftp",
  "rustix",

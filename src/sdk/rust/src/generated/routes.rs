@@ -169,6 +169,36 @@ pub(crate) const SET_NODE_DEFAULTS: Route = Route {
     body: true,
 };
 
+/// `getRecoveryKey`: `GET /installation/recovery-key`
+pub(crate) const GET_RECOVERY_KEY: Route = Route {
+    operation_id: "getRecoveryKey",
+    method: "GET",
+    path: "/installation/recovery-key",
+    query: &[],
+    versioned: false,
+    body: false,
+};
+
+/// `registerRecoveryKey`: `PUT /installation/recovery-key`
+pub(crate) const REGISTER_RECOVERY_KEY: Route = Route {
+    operation_id: "registerRecoveryKey",
+    method: "PUT",
+    path: "/installation/recovery-key",
+    query: &[],
+    versioned: false,
+    body: true,
+};
+
+/// `rotateRecoveryKey`: `PATCH /installation/recovery-key`
+pub(crate) const ROTATE_RECOVERY_KEY: Route = Route {
+    operation_id: "rotateRecoveryKey",
+    method: "PATCH",
+    path: "/installation/recovery-key",
+    query: &[],
+    versioned: true,
+    body: true,
+};
+
 /// `listJoinTokens`: `GET /join-tokens`
 pub(crate) const LIST_JOIN_TOKENS: Route = Route {
     operation_id: "listJoinTokens",
@@ -1187,6 +1217,9 @@ pub(crate) const ROUTES: &[Route] = &[
     GET_JOIN_MATERIAL,
     GET_NODE_DEFAULTS,
     SET_NODE_DEFAULTS,
+    GET_RECOVERY_KEY,
+    REGISTER_RECOVERY_KEY,
+    ROTATE_RECOVERY_KEY,
     LIST_JOIN_TOKENS,
     CREATE_JOIN_TOKEN,
     REVOKE_JOIN_TOKEN,

@@ -146,6 +146,21 @@ impl MemberState {
         load(&directory.join(FILE))
     }
 
+    pub(crate) fn vm_placement(directory: &Path) -> Result<serde_json::Value, Failure> {
+        let state = Self::read(directory)?.ok_or_else(|| local("node is not enrolled"))?;
+        let (subject, _) = state.local_identity()?;
+        let checkpoint = state
+            .checkpoint
+            .as_ref()
+            .filter(|pin| pin.validates_pins(state.installation_id, &state.authorities))
+            .ok_or_else(|| local("node has no verified control checkpoint"))?;
+        Ok(serde_json::json!({
+            "host": subject.actor(),
+            "checkpoint": checkpoint,
+            "images": [],
+        }))
+    }
+
     fn write(&self, directory: &Path, replace: bool) -> Result<(), Failure> {
         save(&directory.join(FILE), self, replace)
     }
@@ -231,6 +246,11 @@ impl MemberState {
 
     pub(crate) fn require_active(&self) -> Result<(), Failure> {
         self.local_identity().map(|_| ())
+    }
+
+    pub(crate) fn replication_identity(&self) -> Result<PeerIdentity, Failure> {
+        self.local_identity()
+            .map(|(subject, _)| subject.replication_identity())
     }
 
     pub(super) async fn control_admission(
@@ -365,6 +385,7 @@ pub(crate) async fn join(args: Join) -> Result<serde_json::Value, Failure> {
         .export_keying_material([0; 32], EXPORTER, None)
         .map_err(|_| crypto_error())?;
     let mut request = Request::Enrol {
+        epoch: offer.epoch,
         installation_id: state.installation_id,
         operation_id: *operation_id,
         previous_incarnation: *previous_incarnation,
@@ -947,6 +968,7 @@ pub(super) struct HeartbeatWorker {
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum ContactFailure {
     NoVerifiedControl,
+    NoControlEndpoints,
     SupervisorUnavailable,
     ClockUnavailable,
     Timeout,
@@ -962,6 +984,28 @@ enum ContactFailure {
 }
 
 impl ContactFailure {
+    fn blocks_future_continuation(self) -> bool {
+        matches!(
+            self,
+            Self::Refused(
+                renewal::Refused::NotAdmitted | renewal::Refused::RenewalMembershipChanged
+            )
+        )
+    }
+
+    fn prefer(self, later: Self) -> Self {
+        // Keep the first refusal that also bars future promise rounds.
+        // Otherwise, prefer failures that prevent continuation this round
+        // over transient failures, and use the latest failure within each class.
+        if self.blocks_future_continuation()
+            || (!self.allows_continuation() && later.allows_continuation())
+        {
+            self
+        } else {
+            later
+        }
+    }
+
     fn allows_continuation(self) -> bool {
         matches!(
             self,
@@ -1111,8 +1155,8 @@ async fn submit_heartbeat_wire(
     };
     let mut endpoints = state.endpoints.clone();
     if endpoints.is_empty() {
-        worker.condition(ContactFailure::NoVerifiedControl);
-        return Err(ContactFailure::Transport);
+        worker.condition(ContactFailure::NoControlEndpoints);
+        return Err(ContactFailure::NoControlEndpoints);
     }
     let count = endpoints.len();
     endpoints.rotate_left(worker.next_endpoint % count);
@@ -1128,7 +1172,7 @@ async fn submit_heartbeat_wire(
     for endpoint in endpoints {
         let Some((origin, now)) = clock.and_then(BootClock::sample_non_decreasing) else {
             worker.condition(ContactFailure::ClockUnavailable);
-            return Err(ContactFailure::ClockUnavailable);
+            return Err(last_failure.prefer(ContactFailure::ClockUnavailable));
         };
         let remaining = now
             .0
@@ -1137,7 +1181,7 @@ async fn submit_heartbeat_wire(
             .and_then(|age| heartbeat.policy.duration.0.checked_sub(age));
         let Some(remaining) = remaining else {
             worker.condition(ContactFailure::ClockUnavailable);
-            return Err(ContactFailure::ClockUnavailable);
+            return Err(last_failure.prefer(ContactFailure::ClockUnavailable));
         };
         let deadline = tokio::time::Instant::now() + budget.min(Duration::from_nanos(remaining));
         let result = tokio::time::timeout_at(
@@ -1178,13 +1222,9 @@ async fn submit_heartbeat_wire(
             )
         ) {
             worker.pending = PendingHeartbeat::default();
-            return Err(failure);
+            return Err(last_failure.prefer(failure));
         }
-        // Later transport failures cannot turn a refusal into permission to
-        // use promises. A grant or a signed denial still ends the exchange.
-        if last_failure.allows_continuation() || !failure.allows_continuation() {
-            last_failure = failure;
-        }
+        last_failure = last_failure.prefer(failure);
     }
     Err(last_failure)
 }
@@ -1461,6 +1501,7 @@ pub(super) async fn exchange(
         write_frame(stream, request, REQUEST_LIMIT).await?;
         match read_frame(stream, REPLY_LIMIT).await? {
             Reply::Rejected { code } => Err(Failure::Api(code)),
+            Reply::OldEpochV1 => Err(local("older recovery epoch refused; rejoin is required")),
             Reply::Accepted { certificate, trust } => {
                 roots(&trust.authorities)?;
                 if trust.endpoints.len() > 16
@@ -2284,6 +2325,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn vm_placement_exports_only_a_verified_checkpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            MemberState::vm_placement(dir.path()),
+            Err(Failure::Local("node is not enrolled"))
+        ));
+
+        let fixture = super::super::control::renewal_tests::heartbeat_tls().await;
+        let checkpoint = fixture.checkpoint;
+        let (endpoints, pins) = checkpoint.enrolment_material();
+        let host = fixture.issued.subject.actor();
+        let mut state =
+            MemberState::placement_fixture(endpoints[0], pins[0].clone(), fixture.issued);
+        state.authorities = pins;
+        state.private_key = STANDARD.encode(fixture.key.serialize_der());
+        state.write(dir.path(), false).unwrap();
+        assert!(matches!(
+            MemberState::vm_placement(dir.path()),
+            Err(Failure::Local("node has no verified control checkpoint"))
+        ));
+
+        state = state.with_placement_checkpoint(checkpoint.clone());
+        state.write(dir.path(), true).unwrap();
+        let export = MemberState::vm_placement(dir.path()).unwrap();
+        assert_eq!(
+            export,
+            serde_json::json!({
+                "host": host,
+                "checkpoint": checkpoint,
+                "images": [],
+            })
+        );
+        #[cfg(target_os = "linux")]
+        serde_json::from_value::<super::super::supervisor::sessions::live::Manifest>(export)
+            .unwrap();
+
+        state.authorities = vec![authority()];
+        state.write(dir.path(), true).unwrap();
+        assert!(matches!(
+            MemberState::vm_placement(dir.path()),
+            Err(Failure::Local("node has no verified control checkpoint"))
+        ));
+    }
+
+    #[tokio::test]
     async fn vm_launch_is_checked_before_admission_and_before_returning_start() {
         use canaveral_domain::testing::compute::vm_spec;
         use canaverald::compute::spec::vm_launch_digest;
@@ -2428,6 +2514,85 @@ mod tests {
             Err(HostEnrolmentFailure::Stop(Failure::Local(
                 "member enrolment does not match the first voter"
             )))
+        ));
+    }
+
+    #[tokio::test]
+    async fn heartbeat_reports_missing_control_endpoints() {
+        let fixture = super::super::control::renewal_tests::heartbeat_tls().await;
+        let mut state = MemberState::placement_fixture(
+            fixture.listener.local_addr().unwrap(),
+            fixture
+                .checkpoint
+                .authorities
+                .values()
+                .next()
+                .unwrap()
+                .clone(),
+            fixture.issued,
+        )
+        .with_placement_checkpoint(fixture.checkpoint);
+        state.endpoints.clear();
+        let mut worker = HeartbeatWorker::default();
+        let result =
+            submit_heartbeat_wire(&state, &fixture.key, fixture.heartbeat, None, &mut worker).await;
+        assert!(matches!(result, Err(ContactFailure::NoControlEndpoints)));
+    }
+
+    #[tokio::test]
+    async fn heartbeat_preserves_not_admitted_after_busy() {
+        let fixture = super::super::control::renewal_tests::heartbeat_tls().await;
+        let busy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = fixture.listener.local_addr().unwrap();
+        let mut state = MemberState::placement_fixture(
+            endpoint,
+            fixture
+                .checkpoint
+                .authorities
+                .values()
+                .next()
+                .unwrap()
+                .clone(),
+            fixture.issued,
+        )
+        .with_placement_checkpoint(fixture.checkpoint);
+        state.endpoints = vec![endpoint, busy.local_addr().unwrap()];
+        let clock = BootClock::open().unwrap();
+        let (boot, sent) = clock.sample().unwrap();
+        let mut heartbeat = fixture.heartbeat;
+        heartbeat.request.origin.boot = boot;
+        heartbeat.request.sent = sent;
+        let serve = |listener: tokio::net::TcpListener, reason| {
+            let acceptor = fixture.acceptor.clone();
+            async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut stream = acceptor.accept(stream).await.unwrap();
+                assert!(matches!(
+                    read_frame(&mut stream, REQUEST_LIMIT).await.unwrap(),
+                    Request::Heartbeat { attempt: None, .. }
+                ));
+                write_frame(
+                    &mut stream,
+                    &Reply::RenewalRefused {
+                        reason,
+                        leader: None,
+                        not_submitted: true,
+                    },
+                    REPLY_LIMIT,
+                )
+                .await
+                .unwrap();
+            }
+        };
+        let mut worker = HeartbeatWorker::default();
+        let (_, _, result) = tokio::join!(
+            serve(fixture.listener, renewal::Refused::NotAdmitted),
+            serve(busy, renewal::Refused::Busy),
+            submit_heartbeat_wire(&state, &fixture.key, heartbeat, Some(&clock), &mut worker),
+        );
+        assert!(matches!(
+            result,
+            Err(ContactFailure::Refused(renewal::Refused::NotAdmitted))
         ));
     }
 

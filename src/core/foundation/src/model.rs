@@ -201,6 +201,8 @@ errors! {
     ReceiptQuotaExceeded => ("receipt_quota_exceeded", 429, "Operation receipt quota reached"),
     RateLimited => ("rate_limited", 429, "Too many requests"),
     CertificateChangeForbidden => ("certificate_change_forbidden", 403, "Certificate changes require a control node"),
+    RecoveryKeySignatureInvalid => ("recovery_key_signature_invalid", 403, "Recovery key signature does not verify"),
+    RecoveryKeyNonceUsed => ("recovery_key_nonce_used", 409, "Recovery key rotation nonce already used"),
     UntrustedCertificateIssuer => ("untrusted_certificate_issuer", 409, "Issuing control node CA is not in the trust bundle"),
     NodeIdentityInUse => ("node_identity_in_use", 409, "Public identity already used by another node"),
     RoleHasReservations => ("role_has_reservations", 409, "Host role still has reservations"),

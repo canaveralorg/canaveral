@@ -311,6 +311,18 @@ cases, each of which a review raised:
 7. A node that ran out of lease, gets a new one, and has not yet applied a
    revocation it missed.
 
+TLS admission at active replicated controls uses locally applied, committed
+trust. Every request except promise issuance checks fresh authority behind a
+read barrier. Promise issuance still requires an eligible promise roster.
+Applied trust can lag a joining control's own admission, so a control destroys
+its local CA key only after a fresh read shows it is no longer an active
+control, or after it has applied committed trust evidence that drops its CA
+following evidence that named it. A departed replica can no longer pass a read
+barrier, and a joining one has applied no evidence that names it. A voter
+removed outright stops replicating at the joint configuration, so it never
+applies its final removal and keeps its CA until a later decision covers that
+case.
+
 **Derived protocol and verification status.** The
 [lease model](../src/core/cluster/models/lease/README.md) checks the following under its stated
 finite bounds. D30, D31 and D109 define timing, cut-offs and signing freshness.
@@ -422,7 +434,7 @@ the phase 1 proofs (A11).
 ### Recovery by approval
 
 When the control role has lost its majority and cannot get it back (one of two
-control nodes is gone, or two of three), the survivors cannot commit a change
+control nodes is gone, or two of four), the survivors cannot commit a change
 and cannot tell a dead peer from an unreachable one. Approval is therefore not
 an ordinary change. It is a forced recovery in which the operator states which
 machines are really down:
@@ -436,18 +448,70 @@ machines are really down:
   never again help form a majority there, even after a crash and restart. A
   survivor that cannot be reached must come back or be added to the list by
   the operator. A control node takes part in at most one recovery of an
-  epoch, its own included, so two survivors can never both recover.
-- The recovery node then makes itself the only control node, starts a new
+  epoch, its own included. A bare self-pledge does not count as taking part
+  (D120). A control node that has pledged only to itself may convert once to
+  a lower-ID candidate's authenticated, durable self-pledge for an otherwise
+  identical manifest, before recording a receipt from another node or
+  seeding. It persists the
+  conversion before replying. A converted pledge can never become a
+  self-pledge again.
+- The recovery node boots the selected image under its own node ID, keeps
+  the replayed state and makes itself the only control node (D123). It starts a new
   **recovery epoch**, revokes the mesh keys of the listed nodes and carries
   out the failover. The survivors that acknowledged join it as new members.
 - The epoch is a number kept with the cluster's identity in the cluster state
   and on every node, and every message between nodes carries it. A node from
   an older epoch is refused and told to [rejoin](#a-node-returns).
+  Recovery slice 5 temporarily refuses all control-port traffic after
+  switching epochs, including traffic from survivors. Slice 6 opens
+  cleanup-gated rejoin so survivors can receive new credentials.
 - If the operator lists a machine that is in fact running and only
   unreachable, both sides may run the same workload until they reconnect,
   because that machine may be holding promises. Canaveral cannot rule this
   out, and the approval prompt says so. A volume whose engine excludes the
   old writer is still protected.
+
+At installation, the Canaveral CLI generates an Ed25519 recovery key pair
+on the operator's machine (D124). It writes the private key to a mode-0600
+file for the operator to move offline, so the private key never reaches a
+node. Nodes retain only the public key in replicated state and in each
+control node's durable local state. The CLI signs the installation ID,
+epoch, candidate ID, exact lost and survivor lists, creation time, expiry
+and nonce. Each survivor verifies the signature and binding against its
+durable state and records refusals of expired or replayed approvals.
+
+Losing the private key makes recovery by approval impossible. Rotate the key
+while the cluster is healthy with normal operator authentication and a
+signature from the current key. Installations without a key must create one
+while healthy before they can use recovery by approval.
+
+`canaveral setup` creates the key for an operator account once setup
+succeeds. `canaveral recovery-key create` creates one for an installation
+that predates this. Both refuse to overwrite an existing file and send only
+the public key, which an installation registers once. `canaveral
+recovery-key rotate` signs the new public key, the installation ID and a
+fresh nonce with the current key; the cluster refuses a reused nonce and a
+stale revision. `canaveral recovery-key show` prints only the fingerprint.
+When the installation refuses the public key, the CLI keeps the key file it
+wrote and reports its path; it never deletes a key file. `--recovery-public-key`
+on setup and `--public-key` on create register a public key generated on
+another operator machine, and write no file.
+`canaveral recovery-key verify` recomputes the public key from the private
+key in a file, without following a symlink, and compares it with the
+registered key. It is supported only on Unix and refuses elsewhere.
+Until a public key is registered, each survivor refuses to pledge or
+acknowledge recovery, so an existing installation upgraded without a key
+cannot recover by approval.
+
+Phase 1 refuses recovery when two of three control nodes are lost, because the
+single survivor may lack a write the cluster has already acknowledged (D119).
+If the selected frozen log or its snapshot shows a maintenance hold that may
+still be live and is within the certified clock-loss bound, recovery waits
+through its drift-adjusted deadline and stop tail even when every holding host
+is fenced. Recovery refuses a hold beyond the bound unless the approval lists
+every holding voter or host-only node as powered off or disconnected. With that
+approval it skips the uncertified hold and still observes the ordinary wait
+(D121).
 
 ### A node returns
 
@@ -1242,7 +1306,7 @@ the first interview, D24 to D32 from the second, which settled the four
 decisions that blocked the cluster phase, and D33 from the third. The owner
 settled D34, D35, D36 and D37 on 6 December 2026, D38 to D60 on 9 December
 2026, D75 and D76 on 10 December, D67 to D71 on 14 December, and D72 to D74 and
-D77 to D96 on 15 December, and D118 on 18 December 2026. D61 to D66 and D97 to D104 were taken by the lead as
+D77 to D96 on 15 December, and D118 to D124 on 18 December 2026. D61 to D66 and D97 to D104 were taken by the lead as
 recommended and await owner confirmation. Quoted text is the owner's own wording where it differed from
 the offered options.
 
@@ -1366,5 +1430,11 @@ the offered options.
 | D116 | Cluster placement of stateless Linux VMs (17 December 2026, owner decision) | The cluster may place, move and replace stateless Linux VMs on enrolled host-only nodes with the VM role. Phase 1 excludes attached volumes, secret references and GPU memory. Automatic failover requires the committed opt-in at cluster creation under D115. VMs with their own storage and macOS guests stay on the machine where they were created. This amends D100's VM self-placement rule. |
 | D117 | Protected VM supervisor trust boundary (17 December 2026, taken by the lead, awaiting owner confirmation) | The supervisor trusts the authenticated host daemon to relay committed state and fresh mesh read-back. It remains safe across crashes, restarts, stale reads and lost or duplicate messages. A start or extension still requires the roster-signed grant for the outstanding challenge. The supervisor owns the deadline and confirms stop from its own scope proof. A compromised daemon or another process with its UID is outside Phase 1. |
 | D118 | Maintenance acknowledgement boundary (18 December 2026, owner decision) | When one maintenance offer names several hosts, it activates only after every named host has durably prepared the new deadline and acknowledged the offer. A crash before the last acknowledgement leaves every lease as it was. This settles the boundary in phase 1 item 10 and matches the checked maintenance models. |
+| D119 | Recovery after losing two of three control nodes (18 December 2026, owner decision) | Phase 1 refuses recovery by approval when two of three control nodes are lost. The single survivor does not intersect every write majority, so it may lack a write the cluster has already acknowledged. Phase 1 enables recovery only for one survivor of two control nodes and two survivors of four. This matches the checked lease models and corrects the recovery section, which listed two of three as recoverable. |
+| D120 | Recovery self-pledge conversion (18 December 2026, owner decision) | A bare self-pledge does not count as taking part. A control node that has pledged only to itself may convert once to a lower-ID candidate's authenticated, durable self-pledge for an otherwise identical manifest, before recording a receipt from another node or seeding. It persists the conversion before replying. A converted pledge can never become a self-pledge again. This follows the model's Convert rule and lets simultaneous approvals on two survivors converge on the lower-ID candidate. |
+| D121 | Recovery with a maintenance hold (18 December 2026, owner decision) | For a possibly live hold within the certified clock-loss bound, recovery waits through its drift-adjusted deadline and stop tail even if all holding hosts are fenced. Beyond the bound, recovery refuses with a named error unless the approval lists every holding voter or host-only node as powered off or disconnected. With that approval it skips the uncertified hold and observes the ordinary wait. |
+| D122 | Epochless join offers (18 December 2026, owner decision) | An epochless offer counts as epoch 1, the epoch before any recovery. Older builds can still join a cluster that has never recovered. Once a recovery has started epoch 2 or later, they are refused as an older epoch and told to rejoin. |
+| D123 | Recovery seed identity (18 December 2026, owner decision) | The approved candidate boots the selected image under its own node ID and keeps the replayed state. The new epoch starts with that candidate as its sole voter. |
+| D124 | Recovery approval authentication (18 December 2026, owner decision) | The operator keeps an offline installation recovery key and uses it to sign approvals. Every survivor verifies the signature using its durable copy of the installation public key, independently of quorum. |
 
 D61–D66 were taken as recommended by the lead and await owner confirmation.

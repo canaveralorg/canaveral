@@ -17,6 +17,7 @@ pub async fn hostname_conformance(
         1,
         None,
         Mutation::Initialise {
+            control_only: false,
             lab_loss_timing: false,
             protected_host_failover: false,
             installation_id: id(1),

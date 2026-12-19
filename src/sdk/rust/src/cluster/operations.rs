@@ -59,6 +59,24 @@ crate::operations::operations! {
     set_node_defaults: SET_NODE_DEFAULTS
         () if_match [version] json [body: crate::types::NodeDefaultsPatch]
         -> crate::types::NodeDefaults;
+    /// Read the fingerprint of the installation recovery key.
+    ///
+    /// `getRecoveryKey`: `GET /installation/recovery-key`
+    get_recovery_key: GET_RECOVERY_KEY
+        ()
+        -> crate::types::RecoveryKeyStatus;
+    /// Register the installation recovery public key.
+    ///
+    /// `registerRecoveryKey`: `PUT /installation/recovery-key`
+    register_recovery_key: REGISTER_RECOVERY_KEY
+        () json [body: crate::types::RecoveryKeyRegistration]
+        -> ();
+    /// Replace the installation recovery public key.
+    ///
+    /// `rotateRecoveryKey`: `PATCH /installation/recovery-key`
+    rotate_recovery_key: ROTATE_RECOVERY_KEY
+        () if_match [version] json [body: crate::types::RecoveryKeyRotation]
+        -> ();
     /// List join token metadata.
     ///
     /// `listJoinTokens`: `GET /join-tokens`

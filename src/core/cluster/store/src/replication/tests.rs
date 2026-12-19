@@ -6,6 +6,7 @@ mod maintenance;
 mod membership_seals;
 mod mesh_fencing;
 mod promises;
+mod recovery_key;
 mod tls_processes;
 pub(super) mod vm_dispatch;
 use crate::{
@@ -5122,12 +5123,12 @@ async fn durable_gate_records_self_vote_and_holds_through_apply() {
 
 #[test]
 fn replication_has_no_clock_lease_authority() {
-    // Four metrics readers are known. `has_leader` is diagnostic only,
-    // `running` reads the server state, and
+    // Six metrics readers are known. `has_leader`, `local_role_term` and `leader_contact_age`
+    // supply local diagnostics, `running` reads the server state, and
     // `unmatched` and `await_matched` read the matched log ids of the
     // leader's acknowledged replication. None of them is a lease.
     let raft = include_str!("../raft.rs");
-    assert_eq!(raft.matches("let metrics = raft.metrics();").count(), 3);
+    assert_eq!(raft.matches("let metrics = raft.metrics();").count(), 5);
     assert_eq!(raft.matches("let mut changes = raft.metrics();").count(), 1);
     let source = [
         include_str!("mod.rs").to_owned(),

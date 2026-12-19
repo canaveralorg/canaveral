@@ -191,6 +191,7 @@ enum Endpoint {
     RemoveNode,
     NodeIdentity,
     NodeDefaults,
+    RecoveryKey,
     JoinTokens,
     JoinToken,
     Organisations,
@@ -1014,6 +1015,7 @@ async fn get<S: Store>(
             timed_resource_response(state, StatusCode::OK, resource, None).await
         }
         View::Me(me) => Ok(Json(me).into_response()),
+        View::RecoveryKey(status) => Ok(Json(status).into_response()),
         View::VolumeRecovery(status) => Ok(Json(status).into_response()),
         View::NodeUsage(usage) => Ok(Json(usage).into_response()),
         View::JoinMaterial(mut material) => {

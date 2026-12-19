@@ -36,7 +36,7 @@ const POLL: Duration = Duration::from_millis(50);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Manifest {
+pub(in crate::node_enrolment) struct Manifest {
     host: NodeActor,
     checkpoint: Checkpoint,
     images: Vec<Image>,
@@ -48,6 +48,13 @@ struct Image {
     project: ProjectScope,
     id: Uuid,
     media: LinuxMedia,
+}
+
+#[derive(Serialize)]
+struct PlacementStatus {
+    host: Option<NodeActor>,
+    image_pins: usize,
+    roster_loaded: bool,
 }
 
 impl Manifest {
@@ -167,6 +174,15 @@ impl Live {
             }
             HostRenewalTrust::from_verified_checkpoint(&checkpoint)
         });
+        let status = PlacementStatus {
+            host: manifest.as_ref().map(|manifest| manifest.host),
+            image_pins: manifest
+                .as_ref()
+                .map_or(0, |manifest| manifest.images.len()),
+            roster_loaded: trust.is_some(),
+        };
+        let status = serde_json::to_vec(&status).map_err(io::Error::other)?;
+        private_file::write_durable(&directory.join("placement-status.json"), &status, true)?;
         let directory = directory.join("vm");
         for &slot in journal.retired.keys() {
             directories::retire(&directory, slot)?;
@@ -556,6 +572,7 @@ fn spawn_run<D: Driver + Send + Sync + 'static>(
     let thread_state = state.clone();
     let thread_clock = clock.clone();
     let initial_trust = trust.clone();
+    let dispatch = tracing::dispatcher::get_default(Clone::clone);
     native.spawn(
         Supervision {
             target,
@@ -603,7 +620,9 @@ fn spawn_run<D: Driver + Send + Sync + 'static>(
                 heartbeat,
                 stopping: false,
             };
-            actor.drive(&mut binding, applied, || stop(&instance));
+            tracing::dispatcher::with_default(&dispatch, || {
+                actor.drive(&mut binding, applied, || stop(&instance));
+            });
         },
     )?;
     let (exact, heartbeat) = ready.recv_timeout(DRIVER_BOUND).map_err(io::Error::other)?;
@@ -638,6 +657,7 @@ impl RunLoop {
     ) {
         let mut launched = false;
         let mut driver_halted = false;
+        let mut last_deadline = None;
         loop {
             let tick = binding.dispatch(Event::Tick);
             let state = if !launched && !self.stopping {
@@ -660,13 +680,24 @@ impl RunLoop {
             } else {
                 State::Uncertain
             };
+            let deadline = tick.report.inventory.armed().map(|arm| arm.deadline);
+            if let Some(deadline) = deadline.filter(|deadline| Some(*deadline) != last_deadline) {
+                last_deadline = Some(deadline);
+                record_deadline(
+                    self.exact.execution.execution_generation,
+                    self.heartbeat.request.origin.boot,
+                    deadline.sent.0.saturating_add(deadline.duration_ns),
+                );
+            }
+            if state == State::Stopped {
+                if let Some((boot, now)) = (self.clock)() {
+                    record_stop(self.exact.execution.execution_generation, boot, now.0);
+                }
+            }
             *self
                 .state
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Status {
-                state,
-                deadline: tick.report.inventory.armed().map(|arm| arm.deadline),
-            };
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Status { state, deadline };
             if matches!(state, State::Stopped | State::NeverStarted) {
                 return;
             }
@@ -824,6 +855,22 @@ fn anchored_successors(
         .iter()
         .position(|trust| policy(trust) == policy(current))?;
     Some(chain.into_iter().skip(pinned + 1).collect())
+}
+
+fn record_deadline(execution: Uuid, boot: Uuid, deadline_ns: u64) {
+    tracing::info!(
+        target: "canaveral::vm_placement_evidence",
+        execution = %execution, boot = %boot, deadline_ns = %deadline_ns,
+        "protected VM deadline applied"
+    );
+}
+
+fn record_stop(execution: Uuid, boot: Uuid, stopped_ns: u64) {
+    tracing::info!(
+        target: "canaveral::vm_placement_evidence",
+        execution = %execution, boot = %boot, stopped_ns = %stopped_ns,
+        "protected VM scope confirmed empty"
+    );
 }
 
 fn terminal_state(

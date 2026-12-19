@@ -497,6 +497,21 @@ fn samples() -> Golden {
         (
             Actor::Internal,
             Mutation::Initialise {
+                control_only: false,
+                lab_loss_timing: false,
+                protected_host_failover: false,
+                installation_id: id,
+                node_id: id,
+                installation_name: name.clone(),
+                node_name: name.clone(),
+                inventory: inventory.clone(),
+                operator_setup: setup.clone(),
+            },
+        ),
+        (
+            Actor::Internal,
+            Mutation::Initialise {
+                control_only: true,
                 lab_loss_timing: false,
                 protected_host_failover: false,
                 installation_id: id,
@@ -561,6 +576,20 @@ fn samples() -> Golden {
         (
             Actor::Session(verifier),
             Mutation::EditInstallation { name: name.clone() },
+        ),
+        (
+            Actor::Session(verifier),
+            Mutation::RegisterRecoveryKey {
+                public_key: [7; 32],
+            },
+        ),
+        (
+            Actor::Session(verifier),
+            Mutation::RotateRecoveryKey {
+                public_key: [8; 32],
+                nonce: id,
+                signature: [9; 64],
+            },
         ),
         (
             Actor::Session(verifier),

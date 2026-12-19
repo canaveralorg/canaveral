@@ -1,5 +1,6 @@
 use crate::{
-    records::Rows, snapshot, OpenError, OpenIdentity, OpenOptions, SnapshotLimits, StoreMarker,
+    records::Rows, recovery, snapshot, OpenError, OpenIdentity, OpenOptions, SnapshotLimits,
+    StoreMarker,
 };
 use canaveral_domain::persistence::{installation_epoch, Reader, Record, RecordKey};
 use canaveral_domain::{Resource, StorageResult, StoreError, Subject, INITIAL_EPOCH};
@@ -16,12 +17,24 @@ use uuid::Uuid;
 
 const APPLICATION_ID: u32 = 0x434e5653; // CNVS
 pub(crate) use crate::format::{RAFT_FORMAT, SCHEMA_VERSION};
+pub(crate) const MIN_RAFT_SCHEMA: u32 = 50;
 
 #[derive(Clone, Copy)]
 pub(crate) enum OpenMode {
     Bootstrap(OpenOptions),
     EmptyMember(StoreMarker),
     Existing(OpenIdentity),
+    Recovery(StoreMarker),
+}
+
+impl OpenMode {
+    fn existing_identity(self) -> Option<OpenIdentity> {
+        match self {
+            Self::Existing(expected) => Some(expected),
+            Self::Recovery(marker) => Some(marker.into()),
+            Self::Bootstrap(_) | Self::EmptyMember(_) => None,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -189,7 +202,7 @@ impl Database {
         let path = match fs::canonicalize(&path) {
             Ok(path) => path,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                if matches!(mode, OpenMode::Existing(_)) {
+                if mode.existing_identity().is_some() {
                     return Err(OpenError::MissingDatabase);
                 }
                 let name = path.file_name().ok_or_else(unavailable)?;
@@ -315,8 +328,8 @@ impl Database {
             (0, identity)
         } else {
             match mode {
-                OpenMode::Existing(expected) => {
-                    let found = inspect_existing(&connection, expected)?;
+                OpenMode::Existing(_) | OpenMode::Recovery(_) => {
+                    let found = inspect_existing(&connection, mode.existing_identity().unwrap())?;
                     require_store_mode(&connection, replicated)?;
                     if bootstrap_pending(&connection, found.0)? {
                         return Err(OpenError::BootstrapPending);
@@ -345,11 +358,17 @@ impl Database {
         if version < SCHEMA_VERSION {
             migrate(
                 &mut connection,
+                path.parent().ok_or_else(unavailable)?,
                 version,
                 identity,
                 matches!(mode, OpenMode::Bootstrap(_)),
                 replicated,
             )?;
+        }
+        if !matches!(mode, OpenMode::Recovery(_))
+            && recovery::has_surrendered(&connection).map_err(OpenError::Storage)?
+        {
+            return Err(OpenError::RecoverySurrendered);
         }
         let directory = path.parent().ok_or_else(unavailable)?;
         for entry in fs::read_dir(directory).map_err(|_| unavailable())? {
@@ -911,7 +930,9 @@ fn inspect_format(db: &Connection, version: u32) -> Result<(), OpenError> {
             )
             .map_err(open_sql)?,
     };
-    if version < SCHEMA_VERSION || raft_format != RAFT_FORMAT {
+    // Schema 51 adds only a local journal. The Raft log and snapshots at
+    // schema 50 can be read without conversion.
+    if version < MIN_RAFT_SCHEMA || raft_format != RAFT_FORMAT {
         return Err(OpenError::UnsupportedRaftFormat {
             found_schema: version,
             expected_schema: SCHEMA_VERSION,
@@ -941,27 +962,8 @@ fn inspect_existing(
         }
         return Err(OpenError::ForeignDatabase);
     }
-    require_supported_schema(version, SCHEMA_VERSION)?;
+    inspect_format(db, version)?;
     quick_check(db)?;
-    let raft_format: u32 = match version {
-        0 => return Err(OpenError::InvalidSchema),
-        1 => 0,
-        _ => db
-            .query_row(
-                "SELECT raft_format FROM identity WHERE singleton = 1",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(open_sql)?,
-    };
-    if version < SCHEMA_VERSION || raft_format != RAFT_FORMAT {
-        return Err(OpenError::UnsupportedRaftFormat {
-            found_schema: version,
-            expected_schema: SCHEMA_VERSION,
-            found_format: raft_format,
-            expected_format: RAFT_FORMAT,
-        });
-    }
     let identity = read_identity(db, version)?;
     let (options, epoch) = match expected {
         OpenIdentity::InitialEpoch(options) => (options, INITIAL_EPOCH),
@@ -1094,6 +1096,7 @@ fn require_store_mode(db: &Connection, replicated: bool) -> Result<(), OpenError
 
 fn migrate(
     db: &mut Connection,
+    directory: &Path,
     version: u32,
     identity: StoreMarker,
     bootstrap: bool,
@@ -1104,21 +1107,10 @@ fn migrate(
         .map_err(open_sql)?;
     // Schema IDs 10 through 37 belong to other drafts.
     // Existing stores must pass the format check before this initializer runs.
-    for next in (version + 1..=9).chain([
-        38,
-        39,
-        40,
-        41,
-        42,
-        43,
-        44,
-        45,
-        46,
-        47,
-        48,
-        49,
-        SCHEMA_VERSION,
-    ]) {
+    for next in (1..=9)
+        .chain(38..=SCHEMA_VERSION)
+        .filter(|next| *next > version)
+    {
         match next {
             1 => {
                 tx.execute_batch(include_str!("schema_v1.sql"))
@@ -1235,9 +1227,49 @@ fn migrate(
                     .map_err(open_sql)?;
             }
             // Format 50 adds hostname claims and certificate orders.
-            SCHEMA_VERSION => {
+            50 => {
                 tx.execute("UPDATE identity SET raft_format = ?1", [RAFT_FORMAT])
                     .map_err(open_sql)?;
+            }
+            51 => {
+                tx.execute_batch(
+                    "CREATE TABLE recovery_surrender (
+                         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                         receipt BLOB NOT NULL
+                     ) STRICT;",
+                )
+                .map_err(open_sql)?;
+            }
+            52 => {
+                tx.execute_batch(
+                    "ALTER TABLE recovery_surrender ADD COLUMN peer_receipt BLOB;
+                     ALTER TABLE recovery_surrender ADD COLUMN seeded INTEGER NOT NULL
+                         DEFAULT 0 CHECK (seeded IN (0, 1));",
+                )
+                .map_err(open_sql)?;
+            }
+            53 => {
+                tx.execute_batch(
+                    "CREATE TABLE recovery_seed_chunks (
+                         position INTEGER PRIMARY KEY,
+                         data BLOB NOT NULL
+                     ) STRICT;",
+                )
+                .map_err(open_sql)?;
+                snapshot::migrate_recovery_format(&tx, directory)
+                    .map_err(|_| OpenError::InvalidSchema)?;
+            }
+            // Format 54 keeps a local copy of the applied installation recovery
+            // public key (D124), so a survivor reads it without quorum.
+            54 => {
+                tx.execute_batch(
+                    "CREATE TABLE recovery_public_key (
+                         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                         public_key BLOB NOT NULL CHECK (length(public_key) = 32),
+                         revision INTEGER NOT NULL CHECK (revision > 0)
+                     ) STRICT;",
+                )
+                .map_err(open_sql)?;
             }
             3 => {
                 tx.execute_batch(include_str!("schema_v3.sql"))

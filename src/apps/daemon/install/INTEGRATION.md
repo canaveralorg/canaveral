@@ -16,8 +16,9 @@ The CLI requires the caller to own the credential file, even under sudo.
 
 Health verification runs the installed executable as the service account
 with `status --local --system --state-dir PATH --runtime-dir PATH --output json`.
-It expects `daemonRunning` and `raftRunning` to be true and an unauthenticated
-loopback request to `GET /api/v1/installation` to return 401. Interactive purge
+Bootstrap and voter verification require `daemonRunning` and `raftRunning`.
+For plain HTTP they also require an unauthenticated loopback request to
+`GET /api/v1/installation` to return 401. Interactive purge
 reads `installationName` from the daemon's live status and verifies it again
 after confirmation.
 
@@ -57,14 +58,31 @@ before promoting the learner.
 | --- | --- |
 | `bootstrap` | Plain `install` keeps the loopback API and single-node roles. To seed a replicated control-only service, supply `--mode bootstrap` and a network object with concrete `replication_bind` and `enrolment_bind` addresses. |
 | `host-join` | An optional `mesh_advertise` address identifies the mesh endpoint. Health requires a fresh member status report and no Raft process. |
-| `control-join` | Supply `replication_bind` and optionally `enrolment_bind` and `mesh_advertise`. Health requires local Raft and the bound control listener. |
+| `control-join` | Supply `replication_bind` and optionally `enrolment_bind` and `mesh_advertise`. Health requires local Raft, the bound control listener and a verified learner or voter report. |
 
 Both control modes accept `bind`, `api_advertise`, `tls_cert` and `tls_key`.
 For a non-loopback API bind, provide both absolute TLS paths readable by the
 service account. TLS health uses the live report published after the listener
-binds. Plain HTTP health also requires the 401 response at the configured
-address. These settings carry addresses and file paths. The journal stores
-no join offer or private key contents.
+binds. A joining control daemon reports `controlJoinRole: learner` once it
+has applied membership for its enrolled installation and incarnation, and
+has received recent replication traffic from its leader. This is sufficient
+for learner activation, since the API read needs voter authority. Promotion
+still checks catch-up independently. An unverified join fails activation,
+including on TLS. After promotion, the normal voter check applies. Older
+control releases without the role field retain their original health check
+for upgrade rollback.
+
+These settings carry addresses and file paths. The journal stores no join
+offer or private key contents.
+
+A replicated bootstrap can set `"ordinary_renewal": true` and
+`"protected_host_failover": true` in the same network object. Failover
+requires ordinary renewal and is committed when the installation is created.
+Control joins accept `ordinary_renewal` with an enrolment listener so all
+control replicas can support lease-aware membership. To qualify measured-lab
+loss timing, set `"loss_timing_lab": true` at replicated bootstrap with a
+`lab-raft-faults` build. Loss requires a separate qualified timing profile before
+it can trigger failover.
 
 Linux host activation also starts `canaveral-supervisor.service`. It uses
 cgroup v2 with `cgroup.kill`, Linux 6.5+ and systemd 255+. The renewal socket

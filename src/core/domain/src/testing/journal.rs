@@ -260,6 +260,7 @@ pub fn first_release_journal() -> Vec<JournalStep> {
         Actor::Internal,
         None,
         Mutation::Initialise {
+            control_only: false,
             lab_loss_timing: false,
             protected_host_failover: false,
             installation_id: INSTALLATION_ID,

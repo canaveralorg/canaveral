@@ -331,7 +331,7 @@ node tools/ci/check-coverage.mjs
 | Model property | Runtime evidence |
 | --- | --- |
 | `LeaseUnchanged` through `NoCrashBeforeCommit` | A leader appends an offer without a quorum, then stops. Its successor retains the same ordinary grants and cut-off, and the original leader truncates the offer when it rejoins. |
-| `LeaseUnchanged` before `NoCrashBeforeAck` | A committed offer for two hosts survives restart and snapshot installation with the same ordinary grants. This test exercises the store before preparation replies. The model witness includes one acknowledgement, which needs the host preparation and activation paths. |
+| `LeaseUnchanged` before `NoCrashBeforeAck` | A committed offer for two hosts survives restart and snapshot installation with the same ordinary grants. A supervisor persists and replays its preparation while the ordinary watchdog still stops the VM at its original bound. The model witness includes one acknowledgement delivered to control, which needs the authenticated transport. |
 | `SafePlannedShutdown` | The model covers missing and expired installation confirmations. Runtime evidence requires the shutdown gate and fresh confirmation from every named host. |
 
 ## Time, seeds and flakes
@@ -345,6 +345,20 @@ kills one voter and checks ten successive signatures. The durable daemon
 fixture checks cold-start pin reports on promoted voters. The native Phase 1
 timing and replacement trials remain in
 the [cluster rehearsal](../tools/lab/cluster.md).
+
+The [offline recovery tests](../src/core/cluster/store/src/recovery/tests.rs)
+map competing approvals to `SingleRecovery`, an abrupt exit after the
+SQLite commit to `SurrenderFences`, and preservation of an unapplied
+command and refusal of a moved roster to the local input of
+`AcknowledgedWriteSurvives`. The selector tests
+`recovery_selects_the_complete_frozen_source_by_full_log_id` and
+`recovery_refuses_mismatched_or_incomplete_surrenders` cover complete-log
+selection and require the exact valid survivor set.
+`recovery_conversion_guards` and
+`recovery_replays_conversion_after_crash_before_reply` exercise D120.
+`recovery_records_authenticated_receipts_idempotently` verifies that the
+candidate retains one immutable receipt per peer. Replay and re-enrolment
+remain to be tested across control nodes.
 
 Use logical or injected clocks for expiry, backoff and retries. For
 multi-process tests, wait for a readiness line, acknowledgement, socket

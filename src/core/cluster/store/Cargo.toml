@@ -31,5 +31,7 @@ x509-parser = { version = "0.18", default-features = false }
 
 [dev-dependencies]
 canaveral-domain = { path = "../../domain", features = ["testing"] }
+base64 = "0.22"
+ed25519-dalek = "3"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 tokio = { version = "1", features = ["io-std", "process", "rt-multi-thread", "test-util"] }

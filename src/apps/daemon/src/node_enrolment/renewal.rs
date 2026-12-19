@@ -30,6 +30,7 @@ pub(super) enum Refused {
     InvalidRequest,
     WrongNode,
     UnsupportedEpoch,
+    OldEpoch,
     NotAdmitted,
     RequestConflict,
     AlreadyRecorded,
@@ -244,6 +245,9 @@ pub(super) struct Lane {
     pub(super) test_clock: Option<Arc<dyn Fn() -> (Uuid, LeaseInstant) + Send + Sync>>,
     #[cfg(test)]
     pub(super) before_write: Option<Arc<dyn Fn() + Send + Sync>>,
+    pub(super) next_rejected_receipt: std::sync::Mutex<Option<tokio::time::Instant>>,
+    #[cfg(test)]
+    pub(super) last_heartbeat_receipt: std::sync::Mutex<Option<serde_json::Value>>,
     #[cfg(test)]
     pub(super) signing_calls: std::sync::atomic::AtomicU64,
 }
@@ -277,9 +281,22 @@ impl Lane {
             test_clock: None,
             #[cfg(test)]
             before_write: None,
+            next_rejected_receipt: Default::default(),
+            #[cfg(test)]
+            last_heartbeat_receipt: Default::default(),
             #[cfg(test)]
             signing_calls: Default::default(),
         }
+    }
+
+    pub(super) fn for_joining_replica(feature: OrdinaryRenewal) -> Result<Self, StartupRefusal> {
+        if feature == OrdinaryRenewal::FixedEpoch {
+            return Err(StartupRefusal::RequiresStableVoter);
+        }
+        let lane = Self::new(feature);
+        lane.sample()
+            .map_err(|_| StartupRefusal::ClockUnavailable)?;
+        Ok(lane)
     }
 
     pub(super) async fn for_applied_roster(
@@ -638,16 +655,18 @@ fn heartbeat(renewal: &LeaseRenewal) -> Heartbeat {
     }
 }
 
-fn decode(envelope: &str, subject: SubjectId) -> Result<Heartbeat, Refused> {
+pub(super) fn decode_message(envelope: &str) -> Result<Message, Refused> {
     if envelope.len() > 4096usize.div_ceil(3) * 4 {
         return Err(Refused::InvalidRequest);
     }
     let bytes = STANDARD
         .decode(envelope)
         .map_err(|_| Refused::InvalidRequest)?;
-    let Message::Request(heartbeat) =
-        Message::decode(&bytes).map_err(|_| Refused::InvalidRequest)?
-    else {
+    Message::decode(&bytes).map_err(|_| Refused::InvalidRequest)
+}
+
+fn decode(envelope: &str, subject: SubjectId) -> Result<Heartbeat, Refused> {
+    let Message::Request(heartbeat) = decode_message(envelope)? else {
         return Err(Refused::InvalidRequest);
     };
     let execution = execution(heartbeat);
@@ -733,6 +752,7 @@ fn prepare_for_mode(
     }))
 }
 
+#[cfg(test)]
 pub(super) async fn answer(
     store: &Arc<SqliteStore>,
     (feature, lane): (OrdinaryRenewal, &Arc<Lane>),
@@ -742,15 +762,37 @@ pub(super) async fn answer(
     envelope: &str,
     attempt: Option<Attempt>,
 ) -> Reply {
+    answer_with_cause(
+        store,
+        (feature, lane),
+        checkpoint,
+        subject,
+        (ca, key),
+        envelope,
+        attempt,
+    )
+    .await
+    .0
+}
+
+pub(super) async fn answer_with_cause(
+    store: &Arc<SqliteStore>,
+    (feature, lane): (OrdinaryRenewal, &Arc<Lane>),
+    checkpoint: Option<&Checkpoint>,
+    subject: SubjectId,
+    (ca, key): (&PublicControlCa, &str),
+    envelope: &str,
+    attempt: Option<Attempt>,
+) -> (Reply, Option<&'static str>) {
     if !feature.enabled() {
-        return Refused::Disabled.reply();
+        return (Refused::Disabled.reply(), None);
     }
     if let Err(reason) = lane.check_membership(store).await {
-        return reason.reply();
+        return (reason.reply(), None);
     }
     let request = match decode(envelope, subject) {
         Ok(request) => request,
-        Err(reason) => return reason.reply(),
+        Err(reason) => return (reason.reply(), None),
     };
     let leader = if feature == OrdinaryRenewal::LeaseAware {
         store.renewal_leader_hint().await.ok()
@@ -762,10 +804,15 @@ pub(super) async fn answer(
             .map(|barrier| barrier.leader)
     };
     let Some(leader) = leader else {
-        return Refused::Unavailable.reply();
+        let cause = if feature == OrdinaryRenewal::LeaseAware {
+            "leader_hint_unavailable"
+        } else {
+            "quorum_unavailable"
+        };
+        return (Refused::Unavailable.reply(), Some(cause));
     };
     let Some(checkpoint) = checkpoint else {
-        return Refused::Unavailable.reply();
+        return (Refused::Unavailable.reply(), Some("snapshot_unavailable"));
     };
     if leader.node_id != store.identity().node_id {
         // This is an unsigned hint on the authenticated channel. The member
@@ -778,11 +825,14 @@ pub(super) async fn answer(
                 id: leader.node_id,
                 address,
             });
-        return Reply::RenewalRefused {
-            reason: Refused::NotLeader,
-            not_submitted: false,
-            leader: contact,
-        };
+        return (
+            Reply::RenewalRefused {
+                reason: Refused::NotLeader,
+                not_submitted: false,
+                leader: contact,
+            },
+            None,
+        );
     }
     let result = match attempt {
         Some(attempt) => grant(store, checkpoint, request, (ca, key), attempt, lane).await,
@@ -797,7 +847,7 @@ pub(super) async fn answer(
                 })
             }),
     };
-    result.unwrap_or_else(Refused::reply)
+    (result.unwrap_or_else(Refused::reply), None)
 }
 
 pub(super) async fn grant(

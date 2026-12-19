@@ -177,7 +177,15 @@ withdraw a permit or submit another start on the strength of a transport error.
 
 The Linux worker reads its initial checkpoint, enrolled host identity and pinned
 Linux media manifest from its own mode-0600 `placement.json` in the supervisor
-state directory. Entries bind project, image ID and native architecture to
+state directory. Run `canaverald --output json vm-placement --system` under the
+enrolled daemon account to export its host identity and verified checkpoint with
+an empty image list. Provision the image list before starting the supervisor.
+After an epoch change, repeat the export with the updated checkpoint, restore
+the image pins, and restart the supervisor so it can accept work for the new epoch.
+At startup the worker writes mode-0600 `placement-status.json` with the loaded
+host, image pin count and whether it loaded a renewal roster. If the write fails,
+startup fails before readiness so a caller cannot accept a stale status file.
+Entries bind project, image ID and native architecture to
 verified disk, kernel and optional initrd files. The directory and pins must be
 provisioned before offering work. Expose inventory when the pin is absent and
 refuse to reserve a new execution. Only a `Prepared` reply with a heartbeat
@@ -281,3 +289,47 @@ artifacts or pins owned by the retired execution.
 Linux starts protected QEMU in the generation scope through the installed broker
 with its scope and PID checks. Firecracker bypasses that broker and is refused.
 Store formats remain SQLite 50, Raft 47 and snapshot `CNVSNP42`.
+
+## Local heartbeat receipts
+
+The control daemon emits a structured `canaveral::heartbeat_receipt` event
+for VM start authority and ordinary heartbeat requests. On a managed Linux
+control node, read the latest matching events in the local service journal:
+
+```sh
+journalctl -u canaveral-core.service --grep='protected VM heartbeat receipt' -n 500 -o cat |
+  jq -r '.fields.receipt | fromjson'
+```
+
+Journal retention and rate limits apply. Export the relevant interval as part
+of the lab run. Each event records receipt and decision timestamps in Unix
+and boot-clock nanoseconds, the TLS sender, the claimed VM identity and
+challenge, and the decision. The listener samples Raft role and term after
+the decision in `raftRoleSampledAfterDecision` and
+`raftTermSampledAfterDecision`. The store can change role or term between
+authority checks and the response, especially during an election. A grant deadline
+is the original host send time plus the signed duration, expressed in the
+host's boot clock. Correlate it with the host's boot ID and supervisor counter.
+Use the supervisor's installed deadline for the physical stop check because
+it accounts for clock loss, quantization and stop latency. Compare clock-calibrated intervals across
+nodes. A partitioned former leader can retain its local leader role and term
+while refusing renewal. Record the successor's term independently. A control
+receipt records the selected response, before transmission. The host's own
+supervisor records establish which grant it installed and when the VM stopped.
+
+TLS admission at active replicated controls uses locally applied, committed
+trust. Every request except promise issuance checks fresh authority behind a
+read barrier. Promise issuance still requires an eligible promise roster.
+
+Refusals include a JSON `reason` and a local-only `cause`. The cause
+distinguishes request budget expiry (`budget_expired`), failure to refresh
+trust (`trust_unavailable`), failure to obtain the control snapshot
+(`snapshot_unavailable`), and quorum barrier failure
+(`quorum_unavailable`). When no more specific cause is available it uses
+the serialized refusal reason. Credential and request rate-limit
+refusals share a daemon-wide budget of one receipt per second. Grants
+and refusals from authority checks bypass this budget.
+
+A missing client certificate, an undecodable leaf certificate, or a
+request-frame read failure produces no receipt. EOF or unexpected input
+after a heartbeat frame cancels the waiter and records the cancellation.

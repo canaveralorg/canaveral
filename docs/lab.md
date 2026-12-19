@@ -42,10 +42,11 @@ guest's behaviour.
 
 ### What is enforced
 
-The harness uses only a lab-owned Lima home. It creates the home itself,
-with mode 0700 and a `.canaveral-lab-home` marker, and refuses a home that:
+The harness uses only a lab-owned Lima home. It creates the home with
+mode 0700 and a `.canaveral-lab-home` marker. Phase 1 can also initialise
+an empty 0700 directory that you own. The harness refuses a home that:
 
-- it did not create (no marker);
+- has no marker after initialisation;
 - is a symlink, is owned by another user or is writable by group or others;
 - lies below a directory, from `/` down to its parent, that is not a real
   directory owned by root or you, or that is writable by group or others
@@ -167,8 +168,9 @@ has 4 vCPUs, 6 GiB of RAM and a 30 GiB sparse disk.
 ### Phase 1 nested KVM profile
 
 Opt in with `CANAVERAL_LAB_PROFILE=phase1` and a short, absolute
-`CANAVERAL_LAB_HOME` that does not exist yet. The harness creates a
-private home dedicated to this profile. Use the same values for
+`CANAVERAL_LAB_HOME`. The harness creates a private home dedicated to
+this profile or initialises an empty directory you own with mode 0700.
+Use the same values for
 `start`, `stop`, `list`, `clean` and `destroy`. The phase1 home
 cannot be used with the default or cluster profile, and phase1 cannot
 use their homes. Every slot requires nested virtualisation.
@@ -199,9 +201,56 @@ for commands and the limits of the rehearsal evidence. Use
 [`lab stage`](../tools/lab/cluster.md#stage-the-phase-1-runtime) to deliver
 the same pinned Linux ARM64 runtime to every slot without a native build
 in a guest. It verifies the daemon, CLI, QEMU helper and native boot
-test. [`lab deploy`](../tools/lab/cluster.md#preflight-the-six-guest-deployment)
-rechecks the staged files in all six slots and reports the deployment
-blockers before it changes services. With separate operator approval,
+test. [`lab deploy`](../tools/lab/cluster.md#deploy-the-six-guest-cluster)
+rechecks the staged files, forms the managed four-voter cluster with
+two VM hosts, and records the live quorum, mesh and five overlay pings
+per guest. To verify a leader restart, save the deploy receipt, restart
+the leader's `canaveral-core.service`, then rerun `lab deploy` with
+`--after RECEIPT`. The new receipt records the higher term and whether
+the leader changed.
+
+For protected VM placement, add `--vm-media=DESCRIPTOR.json` to deploy a
+supervised build. The descriptor contains `project` with `organisationId`
+and `projectId`, an `image` UUID, a raw ARM64 `kernel` path and static ARM64
+`busybox` path, and their `kernel_sha256` and `busybox_sha256` digests.
+Deploy verifies the inputs, creates the boot initramfs and provisions the
+same image on both VM hosts. Each host reports its own supervisor placement
+status in the deployment receipt.
+
+### Proof 4
+
+Deploy with ordinary renewal and protected host failover enabled. Restart
+the current leader and verify the new term with `lab deploy --after RECEIPT`.
+Start the protected stateless VM using the pinned project and image. Once it
+has renewed, run the proof with the VM resource UUID, the current deployment
+receipt and a new evidence directory.
+
+```sh
+tools/lab/lab proof4 cnv-lab-h1 DEPLOY_RECEIPT VM_UUID EVIDENCE_DIR
+```
+
+By design the selected host's control and renewal traffic is constrained
+to the current leader before the Raft cut. The runner then isolates that
+leader from the other three voters on Raft TCP. The host can still send
+heartbeats to the old leader while the remaining voters elect a successor.
+The mesh and management links stay up during the test.
+
+The `linux-arm64-vm` evidence includes guest boot IDs, clock calibration
+brackets, UTC fault timestamps, the successor observation interval and the
+old leader's heartbeat receipts. For manual journal inspection, extract
+the daemon receipt with `jq '.fields.receipt | fromjson'`. A pass requires
+receipts strictly after the successor observation, definite refusals during
+the cut, and a physically empty execution scope on the same host boot no
+later than the deadline of the last valid grant. Overlapping intervals are
+inconclusive. The runner records failure before returning and removes its
+fault tables. A guest timer also expires each fault if management is lost.
+
+Use [`lab reset --confirm`](../tools/lab/cluster.md#reset-the-managed-deployment)
+to purge the managed cluster on all six running slots under the lifecycle
+lock. Save its JSON receipt. The guests, OS disks and staged builds stay
+in place.
+
+With separate operator approval,
 [`lab boot-probe`](../tools/lab/cluster.md#probe-the-stateless-vm-on-both-hosts)
 boots the same stateless VM on each workload host and checks the serial
 marker, pause, resume and stop. The probe leaves the control slots alone.

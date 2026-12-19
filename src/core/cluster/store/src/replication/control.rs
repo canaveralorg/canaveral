@@ -360,7 +360,11 @@ pub(crate) struct ControlState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) vm_dispatch: Option<super::vm_dispatch::Supported>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) maintenance_offer: Option<super::CommittedMaintenanceOffer>,
+    pub(crate) maintenance_offer: Option<super::CommittedMaintenanceOffer>,
+    // TODO(proof 10 activation): use durable activation records to narrow
+    // recovery's holds and prune offers once their hosts can no longer use them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) prior_maintenance_offers: Vec<super::CommittedMaintenanceOffer>,
 }
 
 impl ControlState {
@@ -376,6 +380,12 @@ impl ControlState {
                 .vm_dispatch
                 .as_ref()
                 .is_some_and(|gate| !gate.valid_snapshot(identity, applied))
+            || self.prior_maintenance_offers.iter().any(|offer| {
+                self.maintenance_offer.as_ref().is_none_or(|latest| {
+                    offer.position.index >= latest.position.index
+                        || !offer.valid_snapshot(identity, LogPosition::from_log_id(&applied))
+                })
+            })
             || self.maintenance_offer.as_ref().is_some_and(|offer| {
                 self.vm_dispatch.is_none()
                     || !offer.valid_snapshot(identity, LogPosition::from_log_id(&applied))
@@ -673,6 +683,25 @@ fn trust_bundle(
         .filter(|(id, _)| !revoked.contains(id))
         .filter_map(|(id, member)| member.ca.clone().map(|ca| (*id, ca)))
         .collect()
+}
+
+/// The committed position at which this replica applied its own departure:
+/// the first retained trust evidence that leaves `node` out after earlier
+/// evidence named its control CA, provided no later evidence names it again.
+/// Evidence is recorded for every applied trusted configuration, so a replica
+/// that has not yet applied its own admission has none naming it.
+pub(crate) fn applied_departure(db: &Connection, node: Uuid) -> StorageResult<Option<LogPosition>> {
+    let mut departure = None;
+    let mut named = false;
+    for evidence in control_state(db)?.evidence.values() {
+        if evidence.trust_bundle.contains_key(&node) {
+            named = true;
+            departure = None;
+        } else if named && departure.is_none() {
+            departure = Some(evidence.position);
+        }
+    }
+    Ok(departure)
 }
 
 pub(super) fn trusted(membership: &Membership) -> bool {

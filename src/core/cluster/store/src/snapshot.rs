@@ -645,6 +645,72 @@ fn publish(
     save_raft_state(tx, SNAPSHOT_SIZE, &file.metadata()?.len()).map_err(io_error)
 }
 
+fn read_stored_chunks(tx: &Connection, file: &mut File) -> io::Result<u64> {
+    let mut statement = tx
+        .prepare("SELECT data FROM snapshot_chunks ORDER BY position")
+        .map_err(sql)?;
+    let mut rows = statement.query([]).map_err(sql)?;
+    let mut size = 0;
+    while let Some(row) = rows.next().map_err(sql)? {
+        let data = row
+            .get_ref(0)
+            .map_err(sql)?
+            .as_blob()
+            .map_err(|_| invalid("invalid snapshot chunk"))?;
+        size += data.len() as u64;
+        if data.len() > CHUNK {
+            return Err(invalid("invalid stored snapshot size"));
+        }
+        file.write_all(data)?;
+    }
+    let expected: Option<u64> = raft_state(tx, SNAPSHOT_SIZE).map_err(io_error)?;
+    if expected.is_some_and(|expected| size != expected) {
+        return Err(invalid("stored snapshot size mismatch"));
+    }
+    Ok(size)
+}
+
+/// Upgrade the stored image in the same transaction as the schema. The
+/// snapshot checksum covers the magic, so changing only the first chunk
+/// would leave a compacted store without a valid snapshot to serve.
+pub(crate) fn migrate_recovery_format(
+    tx: &Connection,
+    directory: &std::path::Path,
+) -> io::Result<()> {
+    let Some(meta) = raft_state::<Meta>(tx, SNAPSHOT_META).map_err(io_error)? else {
+        return Ok(());
+    };
+    let boundary = raft_state(tx, SNAPSHOT_BOUNDARY)
+        .map_err(io_error)?
+        .ok_or_else(|| invalid("missing snapshot boundary"))?;
+    let mut file = tempfile::tempfile_in(directory)?;
+    let size = read_stored_chunks(tx, &mut file)?;
+    let body = size
+        .checked_sub(FOOTER)
+        .filter(|body| *body >= MAGIC.len() as u64)
+        .ok_or_else(|| invalid("invalid snapshot size"))?;
+    file.rewind()?;
+    let mut magic = [0; 8];
+    file.read_exact(&mut magic)?;
+    if &magic == MAGIC {
+        return Ok(());
+    }
+    if &magic != b"CNVSNP42" {
+        return Err(invalid("unsupported snapshot format"));
+    }
+    let checksum_before = checksum(&mut file, body, || Ok(()))?;
+    let mut footer = [0; FOOTER as usize];
+    file.read_exact(&mut footer)?;
+    if footer[..8] != size.to_be_bytes() || footer[8..] != checksum_before.to_be_bytes() {
+        return Err(invalid("invalid snapshot footer"));
+    }
+    file.rewind()?;
+    file.write_all(MAGIC)?;
+    file.seek(SeekFrom::Start(body))?;
+    finish(&mut file, || Ok(()))?;
+    publish(tx, &mut file, &meta, boundary, || Ok(()))
+}
+
 pub(crate) async fn current(db: &Database) -> io::Result<Option<Snapshot>> {
     let identity = db.marker();
     db.snapshot_io(move |reader, directory| {
@@ -653,27 +719,7 @@ pub(crate) async fn current(db: &Database) -> io::Result<Option<Snapshot>> {
             return Ok(None);
         };
         let mut file = tempfile::tempfile_in(directory)?;
-        let mut statement = tx
-            .prepare("SELECT data FROM snapshot_chunks ORDER BY position")
-            .map_err(sql)?;
-        let mut rows = statement.query([]).map_err(sql)?;
-        let mut size = 0;
-        while let Some(row) = rows.next().map_err(sql)? {
-            let data = row
-                .get_ref(0)
-                .map_err(sql)?
-                .as_blob()
-                .map_err(|_| invalid("invalid snapshot chunk"))?;
-            size += data.len() as u64;
-            if data.len() > CHUNK {
-                return Err(invalid("invalid stored snapshot size"));
-            }
-            file.write_all(data)?;
-        }
-        let expected: Option<u64> = raft_state(&tx, SNAPSHOT_SIZE).map_err(io_error)?;
-        if expected.is_some_and(|expected| size != expected) {
-            return Err(invalid("stored snapshot size mismatch"));
-        }
+        read_stored_chunks(&tx, &mut file)?;
         let (header, _) = envelope(
             &mut file,
             identity,
@@ -769,6 +815,9 @@ pub(crate) async fn install(
             crate::replication::loss_retention::installed(&tx, through).map_err(io_error)?;
             crate::replication::loss_history::discard_evidence(&tx, through).map_err(io_error)?;
             crate::raft::authorize_storage(&gated_db, &tx, &change).map_err(io_error)?;
+            // The restored rows set the local recovery key copy again.
+            tx.execute("DELETE FROM recovery_public_key", [])
+                .map_err(sql)?;
             if identity.epoch == INITIAL_EPOCH {
                 tx.execute_batch("DELETE FROM records; DELETE FROM changes;")
                     .map_err(sql)?;
@@ -2154,7 +2203,7 @@ async fn permanent_snapshot_round_trips_observations_permits_and_tombstones() {
     let mut magic = [0; 8];
     image.snapshot.rewind().unwrap();
     image.snapshot.read_exact(&mut magic).unwrap();
-    assert_eq!(&magic, b"CNVSNP42");
+    assert_eq!(&magic, b"CNVSNP43");
     let limits = crate::SnapshotLimits::default();
     let (header, bytes) = envelope(&mut image.snapshot, source.marker(), limits).unwrap();
     assert_eq!(header.raft_format, crate::database::RAFT_FORMAT);

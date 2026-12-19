@@ -2,12 +2,12 @@ import { bootMedia } from './phase1-media.mjs';
 import './phase1-evidence.test.mjs';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey, randomBytes } from 'node:crypto';
 import {
   chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync,
-  rmSync, realpathSync, statSync, symlinkSync, unlinkSync, writeFileSync,
+  lstatSync, rmSync, realpathSync, statSync, symlinkSync, unlinkSync, writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -1389,7 +1389,179 @@ function stageScripts() {
   ].map(text => Buffer.from(text));
 }
 
-function deployFixture(t) {
+// Model the privileged guest boundary. The receiver still verifies real staged files.
+async function deployGuestModel() {
+  const { readFileSync, writeFileSync, appendFileSync, existsSync } = await import('node:fs');
+  const assert = (await import('node:assert/strict')).default;
+  const [pin, guest, , operation, ...args] = process.argv.slice(2);
+  const previousPin = args[0]?.startsWith('--from=') ? args.shift().slice(7) : undefined;
+  const flags = [];
+  while (args[0]?.startsWith('--')) flags.push(args.shift());
+  const [arg] = args;
+  const path = process.env.LAB_TEST_DEPLOY_MODEL + '.json';
+  const model = JSON.parse(readFileSync(path));
+  const index = model.guests.indexOf(guest);
+  const id = i => `10000000-0000-0000-0000-00000000000${i + 1}`;
+  const node = model.nodes[id(index)];
+  const seed = id(0);
+  const position = { term: 1, index: model.index, leader: seed };
+  const input = () => JSON.parse(readFileSync(0));
+  const changeKinds = { AddLearner: 'add_learner', UpdateEndpoints: 'update_endpoints', Transition: 'transition_voters' };
+  const peers = model.guests.map((_, i) => ({
+    nodeId: id(i), overlayAddress: `fd00::${i + 1}`, directPathVerified: true,
+  })).filter(peer => peer.nodeId !== id(index));
+  const report = value => console.log(JSON.stringify(value));
+  const save = () => writeFileSync(path, JSON.stringify(model));
+  appendFileSync(path + '.ops', `${operation} ${guest}\n`);
+
+  switch (operation) {
+    case 'inspect':
+      assert.ok(!node?.previousPin || node.previousPin === previousPin);
+      return report({
+        build_sha256: pin, address: '192.168.104.' + (index + 11), boot_id: id(index),
+        identity: node && { node_id: node.id, installation_id: node.foreign ? id(8) : id(7) },
+        active: node?.active ?? false, replicated: index < 4 && !!node?.replicated,
+        pending: node?.pending ?? false,
+        replacing_build: !!node?.previousPin,
+      });
+    case 'stage':
+      if (index >= 4) assert.deepEqual(flags, []);
+      break;
+    case 'install':
+      if (index >= 4) assert.deepEqual(flags, []);
+      if (index !== 0) assert.ok(!flags.includes('--protected-host-failover') && !flags.includes('--lab-loss-timing'));
+      if (index === 0 && !node) {
+        model.protectedHostFailover = flags.includes('--protected-host-failover');
+        model.labLossTiming = flags.includes('--lab-loss-timing');
+      }
+      assert.ok(index === 0 || node);
+      assert.ok(index === 0 || index >= 4 || model.learners.includes(id(index)));
+      model.nodes[id(index)] = {
+        ...node, ordinaryRenewal: flags.includes('--ordinary-renewal'), id: id(index), active: !model.inactiveSeed || index !== 0, control: index < 4, replicated: index < 4,
+      };
+      delete model.nodes[id(index)].previousPin;
+      save();
+      break;
+    case 'operator': {
+      assert.ok(node.active);
+      const { publicKey, ...rest } = input();
+      assert.deepEqual(rest, {});
+      assert.match(publicKey, /^[A-Za-z0-9_-]{43}$/);
+      // The installation registers the first key it is given.
+      model.recoveryPublicKey ??= publicKey;
+      save();
+      const { createHash } = await import('node:crypto');
+      const raw = Buffer.from(model.recoveryPublicKey, 'base64url');
+      return report({ fingerprint: 'sha256:' + createHash('sha256').update(raw).digest('hex') });
+    }
+    case 'offer': return report({ joinString: 'cnv1.test-fixture' });
+    case 'join':
+      assert.deepEqual(input(), { joinString: 'cnv1.test-fixture' });
+      model.nodes[id(index)] = { id: id(index), active: false, control: false };
+      save();
+      break;
+    case 'grant-control':
+      model.nodes[arg].control = true;
+      save();
+      break;
+    case 'request-control':
+      assert.ok(node.control);
+      return report({ AddLearner: { peer: { identity: { node_id: node.id } } } });
+    case 'endpoints':
+      assert.ok(node.active);
+      return report({ UpdateEndpoints: { identity: { node_id: node.id } } });
+    case 'roster':
+      return report({ controlSet: {
+        current: { ...position, epoch: 1, voterSets: model.voterSets },
+        pending: model.pending,
+        progress: model.learners.map(nodeId => ({ nodeId, promotionBlocker: model.nodes[nodeId].active ? null : 'behind_leader' })),
+      }, nodes: Object.values(model.nodes).map(({ id: nodeId, control }) => ({
+        id: nodeId, state: 'active', roles: { control, host: control ? [] : ['vm'] },
+      })) });
+    case 'membership-receipt':
+      assert.equal(input().action, 'apply');
+      return report(model.receipts[arg] ? { position: model.receipts[arg] } : { missing: true });
+    case 'membership': {
+      const request = input();
+      appendFileSync(path + '.ops', `${request.action}\n`);
+      if (request.action === 'prepare') {
+        assert.deepEqual(request.expectedRevision, position);
+        const [kind, change] = Object.entries(request.change)[0];
+        const nodes = change.voters ?? [change.peer?.identity.node_id ?? change.identity?.node_id];
+        if (kind === 'Transition') assert.deepEqual(model.endpoints, nodes.slice(1));
+        model.pending = { kind: changeKinds[kind], nodes, operationId: arg, expectedRevision: position };
+        if (model.pending.kind === model.interrupt && nodes[0] === id(2)) {
+          delete model.interrupt;
+          save();
+          process.exitCode = 1;
+          return;
+        }
+      } else {
+        const pending = model.pending;
+        assert.equal(arg, pending.operationId);
+        if (request.action === 'archive') {
+          assert.deepEqual(request.position, pending.checkpointRequired);
+          delete pending.checkpointRequired;
+        } else if (pending.kind === 'transition_voters' && !pending.jointRevision) {
+          model.voterSets.push(pending.nodes);
+          pending.jointRevision = { ...position, index: ++model.index };
+          pending.checkpointRequired = pending.jointRevision;
+          save();
+          return report({ retry: true });
+        } else {
+          assert.deepEqual(request.expectedRevision, pending.jointRevision ?? pending.expectedRevision);
+          assert.ok(!pending.checkpointRequired);
+          if (pending.kind === 'add_learner') model.learners.push(...pending.nodes);
+          if (pending.kind === 'update_endpoints') model.endpoints.push(...pending.nodes);
+          if (pending.kind === 'transition_voters') model.voterSets = [pending.nodes];
+          model.index++;
+          model.receipts[arg] = position;
+          model.pending = null;
+        }
+      }
+      save();
+      return report({ position });
+    }
+    case 'mesh': assert.equal(input().peers.length, 5); break;
+    case 'vm-placement': {
+      assert.ok(index >= 4);
+      const { createHash } = await import('node:crypto');
+      const media = input();
+      for (const name of ['kernel', 'initrd']) {
+        assert.equal(createHash('sha256').update(Buffer.from(media[name], 'base64')).digest('hex'),
+          media[name + '_sha256']);
+      }
+      return report({ host: { nodeId: node.id }, image_pins: 1, roster_loaded: true });
+    }
+    case 'ping':
+      assert.deepEqual(input(), peers.map(peer => peer.overlayAddress));
+      return report({ reachable: peers.map(peer => peer.overlayAddress) });
+    case 'reset':
+      if (model.failReset) process.exit(1);
+      return report({ installer_purged: true, removed: ['/opt/canaveral-lab-managed'] });
+    case 'status': {
+      const optionsSeen = path + '.options-seen-' + index;
+      const hideOptions = node.control && process.env.LAB_TEST_DEPLOY_TRANSIENT_OPTIONS && !existsSync(optionsSeen);
+      if (hideOptions) writeFileSync(optionsSeen, '');
+      return report({
+        service_state: 'active', daemonRunning: true, boot_id: id(index), storePresent: node.control,
+        raftRunning: node.control, memberRunning: !node.control,
+        raftLeader: process.env.LAB_TEST_DEPLOY_NO_QUORUM ? { status: 'unknown' } :
+          { status: 'known', nodeId: model.leader, term: model.term },
+        bootstrapOptions: node.control && !hideOptions ? {
+          ordinaryRenewal: node.ordinaryRenewal ?? false,
+          protectedHostFailover: model.protectedHostFailover ?? false,
+          labLossTiming: model.labLossTiming ?? false,
+        } : undefined,
+        mesh: { gate: 'open', peers },
+      });
+    }
+    default: throw new Error(`Unexpected deployment operation ${operation}`);
+  }
+  report({});
+}
+
+function deployFixture(t, supervised = false) {
   const lab = fixture(t);
   linuxStageTools(lab);
   mkdirSync(lab.path('_config'), { mode: 0o700 });
@@ -1398,7 +1570,8 @@ function deployFixture(t) {
   writeFileSync(lab.path('.canaveral-lab-home'), 'phase1\n', { mode: 0o600 });
   chmodSync(lab.path('.canaveral-lab-home'), 0o600);
   const guests = ['c1', 'c2', 'c3', 'c4', 'h1', 'h2'].map(slot => 'cnv-lab-' + slot);
-  const files = stageNames.map(phase1Elf);
+  const names = supervised ? supervisedNames : stageNames;
+  const files = names.map(phase1Elf);
   const manifest = stageJson(phase1Build(files));
   const pin = stageHash(manifest);
   const path = join(lab.root, 'phase1.json');
@@ -1415,46 +1588,777 @@ function deployFixture(t) {
     const runtime = join(dir, 'runtimes', pin);
     mkdirSync(runtime, { recursive: true, mode: 0o700 });
     writeFileSync(join(runtime, 'phase1.json'), manifest);
-    files.forEach((bytes, i) => writeFileSync(join(runtime, stageNames[i]), bytes, { mode: 0o700 }));
+    files.forEach((bytes, i) => writeFileSync(join(runtime, names[i]), bytes, { mode: 0o700 }));
   }
   const args = ['deploy', pin, path];
-  const env = { ...phase1Env, LAB_TEST_INSTANCE_STATUS: 'Running' };
-  return { lab, args, env, guests, pin };
+  const mock = join(lab.root, 'deploy.mjs');
+  const model = {
+    guests, nodes: {}, learners: [], endpoints: [], index: 1, term: 1, leader: '10000000-0000-0000-0000-000000000001',
+    pending: null, receipts: {}, voterSets: [['10000000-0000-0000-0000-000000000001']],
+  };
+  writeFileSync(mock, `await (${deployGuestModel})();\n`);
+  const save = value => writeFileSync(mock + '.json', JSON.stringify(value));
+  save(model);
+  lab.executable('sudo', '#!/bin/sh\nshift 7\nexec node "$LAB_TEST_DEPLOY_MODEL" "$@"\n');
+  const env = { ...phase1Env, LAB_TEST_INSTANCE_STATUS: 'Running', LAB_TEST_DEPLOY_MODEL: mock };
+  return { lab, args, env, guests, pin, model, save, mock };
 }
 
-test('phase1 deploy reports verified staged runtimes and stops before service changes', t => {
-  const { lab, args, env, guests, pin } = deployFixture(t);
+test('phase1 proof 4 requires a late refusal and an on-time physical stop', async () => {
+  const { assessProof4 } = await import('./proof4.mjs');
+  const row = { workloadId: 'vm', executionId: 'run', sender: { nodeId: 'host' },
+    hostBootId: 'host-boot', received: { boot_id: 'old-boot', boot_ns: '100' },
+    stage: 'renewal', outcome: 'granted', grantDeadlineHostBootNs: '300' };
+  const refused = { ...row, received: { boot_id: 'old-boot', boot_ns: '250' },
+    outcome: 'refused', cause: 'Unavailable' };
+  const sample = {
+    oldBoot: 'old-boot', hostBoot: 'host-boot', hostId: 'host', workload: 'vm',
+    execution: 'run', election: { latest_ns: '240' }, raftCut: '150',
+    receipts: [row, refused],
+    supervisor: [{ boot: 'host-boot', deadline_ns: '300' }, { boot: 'host-boot', stopped_ns: '299' }],
+    oldClock: { map: (_boot, ns) => ({ earliest_ns: ns }) },
+  };
+  assert.equal(assessProof4(sample).stopped_host_boot_ns, '299');
+  for (const received of [undefined, { boot_id: 'old-boot', boot_ns: 'invalid' }]) {
+    assert.throws(() => assessProof4({ ...sample, receipts: [row, refused, { ...row, received }] }),
+      /invalid receive timestamp/);
+  }
+  assert.throws(() => assessProof4({ ...sample, election: { latest_ns: '250' } }), /strictly after/);
+  assert.throws(() => assessProof4({ ...sample, receipts: [row, refused,
+    { ...refused, outcome: 'granted' }] }), /definite refusal/);
+  assert.throws(() => assessProof4({ ...sample, supervisor: [sample.supervisor[0],
+    { boot: 'host-boot', stopped_ns: '301' }] }), /expired/);
+  assert.throws(() => assessProof4({ ...sample, supervisor: [sample.supervisor[0],
+    { boot: 'other-boot', stopped_ns: '299' }] }), /last applied/);
+});
+
+test('phase1 proof 4 wrapper validates the host and dispatches the deployment receipt', t => {
+  const { lab, env } = deployFixture(t);
+  const receipt = lab.path('proof-receipt.json');
+  writeFileSync(receipt, '{}');
+  const workload = '10000000-0000-0000-0000-000000000001';
+  const args = ['proof4', 'cnv-lab-h1', receipt, workload, lab.path('evidence')];
+  assert.match(lab.run(['proof4', 'cnv-lab-c1', ...args.slice(2)], env).stderr,
+    /proof4 requires HOST/);
+  assert.match(lab.run(args, env).stderr, /Expected a six-guest deployment receipt/);
+});
+
+test('phase1 deploy provisions verified placement media on both VM hosts', t => {
+  const { lab, args, env, mock } = deployFixture(t, true);
+  const { kernel, busybox } = probeInputs();
+  const kernelPath = lab.path('Image');
+  const busyboxPath = lab.path('busybox');
+  const descriptor = lab.path('vm-media.json');
+  const id = '10000000-0000-0000-0000-000000000001';
+  writeFileSync(kernelPath, kernel);
+  writeFileSync(busyboxPath, busybox);
+  writeFileSync(descriptor, JSON.stringify({
+    project: { organisationId: id, projectId: id }, image: id,
+    kernel: kernelPath, kernel_sha256: stageHash(kernel),
+    busybox: busyboxPath, busybox_sha256: stageHash(busybox),
+  }));
+  const result = lab.run([...args, `--vm-media=${descriptor}`], env);
+  assert.equal(result.status, 0, result.stderr);
+  const guests = JSON.parse(result.stdout).guests;
+  assert.deepEqual(guests.filter(guest => guest.placement).map(guest => guest.guest),
+    ['cnv-lab-h1', 'cnv-lab-h2']);
+  assert.deepEqual(read(mock + '.json.ops').split('\n').filter(line => line.startsWith('vm-placement ')),
+    ['vm-placement cnv-lab-h1', 'vm-placement cnv-lab-h2']);
+});
+
+function privilegedDeployFixture(t, slot = 'c1') {
+  const lab = fixture(t);
+  const guest = join(lab.root, 'guest');
+  const pin = 'a'.repeat(64);
+  const path = (...parts) => join(guest, ...parts);
+  const base = path('opt/canaveral-lab-managed');
+  const state = path('var/lib/canaveral-core');
+  const runtime = path('runtimes', pin);
+  const operator = join(state, 'lab-operator');
+  const accountId = 'f904b397-9ac1-86e0-87d1-2f71482b8c6f';
+  // The lab's public recovery key. The mock CLI's fingerprint is the hash of
+  // the registered key's text.
+  const labPublic = 'p'.repeat(43);
+  const labKey = 'sha256:' + stageHash(labPublic);
+  const daemon = '#!/bin/sh\ncase "$*" in *join*) echo \'{"installationId":"installation","nodeId":"node"}\' ;; *) exit 2 ;; esac\n';
+  const cli = `#!/bin/bash
+shift 6
+if [[ $1 == --operation-id ]]; then shift 2; fi
+case "$1 $2" in
+  'setup --credential-file')
+    [[ -s $3 && -s $5 && $8 == --recovery-public-key && $9 == "$LAB_PUBLIC" && $# == 9 ]] || exit 2
+    test "$(cat "$3")" = cnv_setup_fixture || exit 2
+    rm "$3"
+    touch "$LAB_GUEST/redeemed"
+    if [[ \${LAB_FAIL_RECOVERY_KEY:-} == 1 ]]; then
+      echo 'Setup succeeded, but the installation recovery key was not registered.' >&2
+    else
+      printf %s "$9" > "$LAB_GUEST/registered"
+    fi
+    echo 'Setup status is uncertain.' >&2
+    exit 1
+    ;;
+  'recovery-key show')
+    [[ -f $LAB_GUEST/registered ]] || { echo '{"apiCode":"not_found"}' >&2; exit 1; }
+    printf '{"fingerprint":"sha256:%s"}\\n' "$(sha256sum < "$LAB_GUEST/registered" | cut -c1-64)"
+    ;;
+  'recovery-key create')
+    [[ $3 == --public-key && $# == 4 && ! -f $LAB_GUEST/registered &&
+      \${LAB_FAIL_CREATE:-} != 1 ]] || exit 2
+    printf %s "$4" > "$LAB_GUEST/registered"
+    ;;
+  'login ${accountId}')
+    [[ -f $LAB_GUEST/redeemed && -s $4 && \${LAB_FAIL_LOGIN:-} != 1 ]] || exit 2
+    printf 'cnv_session_fixture\\n' > "$LAB_GUEST/var/lib/canaveral-core/lab-operator/session.json"
+    ;;
+  'node control-set')
+    echo cnv_session_fixture-warning >&2
+    [[ \${LAB_EXPIRED_SESSION:-} != 1 ]] || { echo '{"code":"unauthenticated"}' >&2; exit 1; }
+    echo '{"current":{"term":1}}'
+    ;;
+  'node list') echo '{"items":[]}' ;;
+  'node membership')
+    echo cnv_session_fixture-warning >&2
+    case "$(jq -r .action "$3")" in
+      apply) echo '{"position":{"term":1,"index":4},"withdrawn":false}' ;;
+      *) echo '{"code":"operation_conflict"}' >&2; exit 1 ;;
+    esac
+    ;;
+  'join-token create')
+    echo cnv_session_fixture-warning >&2
+    echo '{"joinString":"cnv1.test-fixture"}'
+    ;;
+  *) exit 2 ;;
+esac
+`;
+  for (const dir of [runtime, path('run/canaveral-core'), path('proc/sys/kernel/random'),
+    path('etc/systemd/system'), path('usr/lib/canaveral-core')]) mkdirSync(dir, { recursive: true });
+  writeFileSync(path('proc/sys/kernel/random/boot_id'), '10000000-0000-0000-0000-000000000001\n');
+  writeFileSync(join(runtime, 'phase1.json'), JSON.stringify({
+    binaries: [{ name: 'canaverald', sha256: stageHash(daemon) }],
+  }));
+  writeFileSync(join(runtime, 'canaveral'), cli, { mode: 0o700 });
+  linuxStageTools(lab);
+  lab.executable('runuser', '#!/bin/sh\nshift 3\nexec "$@"\n');
+  lab.executable('id', '#!/bin/sh\n[ "$*" = "-g canaveral-core" ] && echo 1001\n');
+  lab.executable('chown', '#!/bin/sh\n[ "$1" = canaveral-core:1001 ]\n');
+  lab.executable('install', '#!/bin/sh\n' +
+    'if [ "$4" = -o ]; then [ "$7" = 1001 ] || exit 2; exec /usr/bin/install "$1" "$2" "$3" "$8"; fi\n' +
+    'exec /usr/bin/install "$@"\n');
+  lab.executable('stat', '#!/bin/bash\ncase $2 in\n' +
+    '%u:%a) case "$4" in *.build.Foreign1) echo 1001:700;; *.build.????????) echo 0:700;; *) echo 0:755;; esac;;\n' +
+    '%U:%a) echo canaveral-supervisor:700;;\n' +
+    '%s) [[ $# == 4 ]] && shift; size=$(wc -c < "$3"); printf "%d\n" "$size";;\n*) exit 2;; esac\n');
+  lab.executable('mv', '#!/bin/sh\n[ "$1" = -T ] && shift\nexec /bin/mv "$@"\n');
+  lab.executable('ip', '#!/bin/sh\necho \'[{"addr_info":[{"local":"192.168.104.11"}]}]\'\n');
+  lab.executable('systemctl', '#!/bin/sh\n[ "$*" = "show -p ActiveState --value canaveral-core.service" ] && echo inactive\n');
+
+  // Run the real privileged branch with guest paths confined to the fixture.
+  const script = read(fileURLToPath(new URL('./phase1-deploy-guest.sh', import.meta.url)))
+    .replaceAll('$EUID == 0', '1 == 1')
+    .replaceAll(/\/(?:opt|var|run|usr|etc|proc)\//g, match => '$LAB_GUEST' + match);
+  const run = (operation, args = [], input, env = {}, build = pin) => spawnSync('/bin/bash', [
+    '-c', script, 'phase1-deploy-guest', '--privileged', build, 'cnv-lab-' + slot,
+    slot === 'c1' ? '198.18.124.1' : '198.18.124.5', operation, ...args,
+  ], {
+    cwd: guest, input, encoding: 'utf8',
+    env: { ...process.env, PATH: join(lab.root, 'bin') + ':' + process.env.PATH, LAB_GUEST: guest,
+      LAB_PUBLIC: labPublic, ...env },
+  });
+  const claim = (build = pin) => {
+    mkdirSync(base, { recursive: true, mode: 0o755 });
+    writeFileSync(join(base, 'owner'), JSON.stringify({ build_sha256: build, guest: 'cnv-lab-' + slot, address: '192.168.104.11' }));
+  };
+  return { lab, run, claim, state, operator, path, daemon, labKey, labPublic };
+}
+
+test('phase1 guest script refuses unmanaged state and an existing owner with a different build pin', t => {
+  const { run, claim, state, path, daemon } = privilegedDeployFixture(t);
+  mkdirSync(state, { recursive: true });
+  assert.match(run('inspect').stderr, /unmanaged installation/);
+  claim();
+  writeFileSync(path('usr/lib/canaveral-core/canaverald'), daemon, { mode: 0o755 });
+  writeFileSync(join(state, 'identity.json'), '{"installationId":"installation","nodeId":"node","epoch":1,"replicated":true}');
+  const result = run('inspect');
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).replicated, true);
+  assert.deepEqual(JSON.parse(result.stdout).identity, {
+    installation_id: 'installation', node_id: 'node', epoch: 1, replicated: true,
+  });
+  assert.match(run('inspect', [], undefined, {}, 'b'.repeat(64)).stderr, /owner, address or build pin differs/);
+});
+
+test('phase1 guest replaces an explicitly pinned earlier runtime only after installation succeeds', t => {
+  const { run, claim, state, path, daemon } = privilegedDeployFixture(t);
+  const pin = 'a'.repeat(64);
+  const candidate = '#!/bin/bash\n[[ ${LAB_FAIL_INSTALL:-0} == 0 ]] || exit 1\n[[ $1 == install ]] || exit 2\n' +
+    'cp "$0" "$LAB_GUEST/usr/lib/canaveral-core/canaverald"\n';
+  const record = binary => JSON.stringify({ binaries: [{ name: 'canaverald', sha256: stageHash(binary) }] });
+  const previous = stageHash(record(daemon));
+  const identity = '{"installationId":"installation","nodeId":"node","epoch":1,"replicated":true}';
+  const owner = path('opt/canaveral-lab-managed/owner');
+  const installed = path('usr/lib/canaveral-core/canaverald');
+  mkdirSync(path('runtimes', previous), { recursive: true });
+  writeFileSync(path('runtimes', previous, 'phase1.json'), record(daemon));
+  writeFileSync(path('runtimes', pin, 'phase1.json'), record(candidate));
+  writeFileSync(path('runtimes', pin, 'canaverald'), candidate, { mode: 0o700 });
+  claim(previous);
+  mkdirSync(state, { recursive: true });
+  writeFileSync(join(state, 'identity.json'), identity);
+  writeFileSync(installed, daemon, { mode: 0o755 });
+
+  const from = [`--from=${previous}`];
+  assert.equal(JSON.parse(run('inspect', from).stdout).replacing_build, true);
+  assert.match(run('inspect', ['--from=' + 'b'.repeat(64)]).stderr, /owner, address or build pin differs/);
+  assert.notEqual(run('install', from, undefined, { LAB_FAIL_INSTALL: '1' }).status, 0);
+  assert.equal(JSON.parse(read(owner)).build_sha256, previous);
+
+  const upgraded = run('install', from);
+  assert.equal(upgraded.status, 0, upgraded.stderr);
+  assert.equal(read(installed), candidate);
+  assert.equal(JSON.parse(read(owner)).build_sha256, pin);
+  assert.equal(read(join(state, 'identity.json')), identity);
+  assert.equal(JSON.parse(run('inspect').stdout).replacing_build, false);
+});
+
+test('phase1 c1 swaps only a pinned CLI and reset recovers an interrupted swap', t => {
+  const { lab, run, claim, path } = privilegedDeployFixture(t);
+  const base = path('opt/canaveral-lab-managed');
+  const owner = join(base, 'owner');
+  const cli = join(base, 'canaveral');
+  const stage = version => {
+    const daemon = '#!/bin/sh\n# ' + version + '\ncase "$1" in\n' +
+      'install) cp "$0" "$LAB_GUEST/usr/lib/canaveral-core/canaverald" ;;\n' +
+      'uninstall) /bin/rm -f "$LAB_GUEST/usr/lib/canaveral-core/canaverald" ;;\n*) exit 2;; esac\n';
+    const binary = 'CLI ' + version;
+    const manifest = JSON.stringify({ binaries: [
+      { name: 'canaverald', sha256: stageHash(daemon) },
+      { name: 'canaveral', sha256: stageHash(binary) },
+    ] });
+    const pin = stageHash(manifest);
+    const dir = path('runtimes', pin);
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'phase1.json'), manifest);
+    writeFileSync(join(dir, 'canaverald'), daemon, { mode: 0o700 });
+    writeFileSync(join(dir, 'canaveral'), binary, { mode: 0o700 });
+    return { pin, binary };
+  };
+  const previous = stage('previous');
+  const next = stage('next');
+  const install = env => run('install', ['--from=' + previous.pin], undefined, env, next.pin);
+  const reset = () => run('reset', [], undefined, {}, '0'.repeat(64));
+  const ownerPin = () => JSON.parse(read(owner)).build_sha256;
+  const putCli = binary => writeFileSync(cli, binary, { mode: 0o755 });
+  claim(previous.pin);
+  putCli('unknown CLI');
+  const refused = install();
+  assert.equal(refused.status, 1, refused.stderr);
+  assert.match(refused.stderr, /managed CLI digest differs/);
+  assert.equal(ownerPin(), previous.pin);
+  assert.equal(read(cli), 'unknown CLI');
+
+  for (const binary of [previous.binary, next.binary]) {
+    claim(previous.pin);
+    putCli(binary);
+    const swapped = install();
+    assert.equal(swapped.status, 0, swapped.stderr);
+    assert.equal(ownerPin(), next.pin);
+    assert.equal(stageHash(read(cli)), stageHash(next.binary));
+  }
+
+  claim(previous.pin);
+  putCli(previous.binary);
+  lab.executable('rm', '#!/bin/bash\n/bin/rm "$@" || exit\n' +
+    'if [[ $* == "-- $LAB_GUEST/opt/canaveral-lab-managed/canaveral" ]]; then kill -KILL "$PPID"; fi\n');
+  const interrupted = install();
+  assert.equal(interrupted.status, 137, interrupted.stderr);
+  assert.ok(!existsSync(cli));
+  assert.equal(ownerPin(), previous.pin, 'the owner must survive removal of the old CLI');
+  const foreign = base + '.build.Foreign1';
+  const similar = base + '.build.longer-than-eight';
+  const link = base + '.build.Link0001';
+  mkdirSync(foreign);
+  mkdirSync(similar);
+  symlinkSync(foreign, link);
+  lab.executable('systemctl', '#!/bin/sh\n[ "$*" = daemon-reload ]\n');
+  const purged = reset();
+  assert.equal(purged.status, 0, purged.stderr);
+  const scratch = JSON.parse(purged.stdout).removed.filter(file => file.startsWith(base + '.build.'));
+  assert.equal(scratch.length, 1);
+  assert.ok(!existsSync(scratch[0]) && !existsSync(base));
+  assert.ok([foreign, similar, link].every(file => existsSync(file)));
+});
+
+test('phase1 guest assigns placement media to the supervisor primary group', t => {
+  const { lab, run, claim, path } = privilegedDeployFixture(t, 'h1');
+  claim();
+  const directory = path('var/lib/canaveral-supervisor');
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  writeFileSync(join(directory, 'placement-status.json'), '{"host":"h1","image_pins":[],"roster_loaded":true}');
+  const daemon = path('usr/lib/canaveral-core/canaverald');
+  const binary = '#!/bin/sh\n[ "$*" = "--output json vm-placement --system" ] || exit 2\nprintf "{}\\n"\n';
+  writeFileSync(daemon, binary, { mode: 0o755 });
+  writeFileSync(path('runtimes', 'a'.repeat(64), 'phase1.json'), JSON.stringify({
+    binaries: [{ name: 'canaverald', sha256: stageHash(binary) }],
+  }));
+  mkdirSync(path('etc/canaveral-core'));
+  writeFileSync(path('etc/canaveral-core/config.json'), '{"mesh_advertise":"198.18.124.5:51820"}');
+  mkdirSync(path('proc/42'));
+  symlinkSync(daemon, path('proc/42/exe'));
+  lab.executable('systemctl', '#!/bin/sh\ncase "$*" in\n' +
+    '"show -p ActiveState --value canaveral-core.service") echo active;;\n' +
+    '"show -p FragmentPath --value canaveral-core.service") echo "$LAB_GUEST/etc/systemd/system/canaveral-core.service";;\n' +
+    '"show -p MainPID --value canaveral-core.service") echo 42;;\n' +
+    '"restart canaveral-supervisor.service"|"is-active --quiet canaveral-supervisor.service") exit 0;;\n' +
+    '*) exit 2;; esac\n');
+  lab.executable('id', '#!/bin/sh\n[ "$*" = "-g canaveral-supervisor" ] && echo 31415\n');
+  lab.executable('chown', '#!/bin/sh\n[ "$1" != -R ] || shift\n' +
+    '[ "$1" = canaveral-supervisor:31415 ] || exit 2\nprintf "%s\\n" "$1" >> "$LAB_GUEST/chown.log"\n');
+  const result = run('vm-placement', [], JSON.stringify({
+    kernel: Buffer.from('kernel').toString('base64'), kernel_sha256: stageHash('kernel'),
+    initrd: Buffer.from('initrd').toString('base64'), initrd_sha256: stageHash('initrd'),
+    project: 'project', image: 'image',
+  }));
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), { host: 'h1', image_pins: [], roster_loaded: true });
+  assert.equal(read(path('chown.log')), 'canaveral-supervisor:31415\n'.repeat(2));
+  assert.equal(JSON.parse(read(join(directory, 'placement.json'))).images[0].id, 'image');
+});
+
+test('phase1 guest script recovers operator sign-in and keeps credential warnings out of receipts', t => {
+  const { run, claim, state, operator, path, labKey, labPublic } = privilegedDeployFixture(t);
+  claim();
+  mkdirSync(state, { recursive: true });
+  writeFileSync(join(state, 'operator-setup.token'), 'cnv_setup_fixture\n', { mode: 0o600 });
+  const key = JSON.stringify({ publicKey: labPublic });
+  const interrupted = run('operator', [], key, { LAB_FAIL_LOGIN: '1' });
+  assert.equal(interrupted.status, 1, interrupted.stderr);
+  assert.match(interrupted.stderr, /could not sign in/);
+  assert.ok(!existsSync(join(state, 'operator-setup.token')));
+  const password = statSync(join(operator, 'password'));
+  assert.equal(password.mode & 0o777, 0o600);
+  assert.equal(password.uid, process.getuid());
+  for (const [operation, args, request, env, expected] of [
+    ['operator', [], key, {}, { fingerprint: labKey }],
+    ['roster', [], undefined, {}, { controlSet: { current: { term: 1 } }, nodes: [] }],
+    ['membership', ['operation-id'], '{"action":"apply"}', {}, { position: { term: 1, index: 4 } }],
+    ['membership-receipt', ['operation-id'], '{"action":"probe"}', {}, { missing: true }],
+    ['roster', [], undefined, { LAB_EXPIRED_SESSION: '1' }, null],
+    ['operator', [], key, {}, { fingerprint: labKey }],
+    ['roster', [], undefined, {}, { controlSet: { current: { term: 1 } }, nodes: [] }],
+  ]) {
+    const result = run(operation, args, request, env);
+    assert.doesNotMatch(result.stdout + result.stderr, /cnv1\.|cnv_session_|session\.json/);
+    assert.equal(result.status, expected === null ? 1 : 0, result.stderr);
+    if (expected !== null) assert.deepEqual(JSON.parse(result.stdout), expected);
+  }
+  assert.equal(statSync(join(operator, 'password')).ino, password.ino);
+  // Setup registered the lab's public key, and no recovery key file exists
+  // on the guest.
+  assert.equal(read(path('registered')), labPublic);
+  assert.deepEqual(readdirSync(operator).sort(), ['account-id', 'password', 'session.json']);
+});
+
+test('phase1 guest registers only the lab recovery public key and reports the registered one', t => {
+  const { run, claim, state, path, labKey, labPublic } = privilegedDeployFixture(t);
+  const key = JSON.stringify({ publicKey: labPublic });
+  claim();
+  mkdirSync(state, { recursive: true });
+  writeFileSync(join(state, 'operator-setup.token'), 'cnv_setup_fixture\n', { mode: 0o600 });
+  // A request without a well-formed public key changes nothing.
+  for (const request of ['{}', JSON.stringify({ publicKey: 'short' }),
+    JSON.stringify({ publicKey: `${'p'.repeat(42)}=` })]) {
+    const refused = run('operator', [], request);
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, /invalid lab recovery public key/);
+  }
+  assert.ok(existsSync(join(state, 'operator-setup.token')) && !existsSync(path('redeemed')));
+
+  // Setup that does not register the key: its warning stays visible, and
+  // the deploy registers the public key itself.
+  const adopted = run('operator', [], key, { LAB_FAIL_RECOVERY_KEY: '1' });
+  assert.equal(adopted.status, 0, adopted.stderr);
+  assert.match(adopted.stderr, /recovery key was not registered\.\n/);
+  assert.deepEqual(JSON.parse(adopted.stdout), { fingerprint: labKey });
+  assert.equal(read(path('registered')), labPublic);
+
+  // An installation with another key reports that key, unchanged, for the
+  // lab to refuse; a failed registration fails the deploy.
+  writeFileSync(path('registered'), 'q'.repeat(43));
+  const other = run('operator', [], key);
+  assert.equal(other.status, 0, other.stderr);
+  assert.deepEqual(JSON.parse(other.stdout), { fingerprint: 'sha256:' + stageHash('q'.repeat(43)) });
+  assert.equal(read(path('registered')), 'q'.repeat(43));
+  rmSync(path('registered'));
+  const failed = run('operator', [], key, { LAB_FAIL_CREATE: '1' });
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /could not register the installation recovery key/);
+});
+
+// The lab's key file, as phase1-deploy.mjs writes it.
+const labRecoveryHeader = '# Canaveral lab installation recovery key. Kept by the lab on this Mac.\n';
+function labRecoveryKey(seed = randomBytes(32)) {
+  const prefix = Buffer.from('302e020100300506032b657004220420', 'hex');
+  const privateKey = createPrivateKey({ key: Buffer.concat([prefix, seed]), format: 'der', type: 'pkcs8' });
+  const publicKey = createPublicKey(privateKey).export({ format: 'jwk' }).x;
+  const fingerprint = 'sha256:' + stageHash(Buffer.from(publicKey, 'base64url'));
+  return {
+    publicKey, fingerprint, seed: seed.toString('base64url'),
+    text: `${labRecoveryHeader}fingerprint: ${fingerprint}\nprivate-key: ${seed.toString('base64url')}\n`,
+  };
+}
+
+test('phase1 deploy keeps the recovery private key on the Mac and sends guests only the public key', t => {
+  const { lab, args, env, save, mock } = deployFixture(t);
+  const keyPath = lab.path('phase1-recovery-key.txt');
+  const first = lab.run(args, env);
+  assert.equal(first.status, 0, first.stderr);
+  const text = read(keyPath);
+  assert.equal(statSync(keyPath).mode & 0o777, 0o600);
+  const seed = Buffer.from(/^private-key: (.*)$/m.exec(text)[1], 'base64url');
+  const expected = labRecoveryKey(seed);
+  assert.equal(text, expected.text);
+  const model = JSON.parse(read(mock + '.json'));
+  assert.equal(model.recoveryPublicKey, expected.publicKey);
+  assert.ok(!(read(mock + '.json') + first.stdout + first.stderr).includes(expected.seed));
+  assert.deepEqual(readdirSync(lab.path()).filter(name => name.includes('recovery')),
+    ['phase1-recovery-key.txt']);
+
+  // A later deploy reuses the key, and fails if the installation holds another.
+  const again = lab.run(args, env);
+  assert.equal(again.status, 0, again.stderr);
+  assert.equal(read(keyPath), text);
+  save({ ...JSON.parse(read(mock + '.json')), recoveryPublicKey: labRecoveryKey().publicKey });
+  const other = lab.run(args, env);
+  assert.equal(other.status, 1);
+  assert.match(other.stderr, /not the lab key on this Mac/);
+  assert.equal(read(keyPath), text);
+});
+
+test('phase1 deploy removes the scratch key file when writing or syncing it fails', t => {
+  const { lab, args, env } = deployFixture(t);
+  // A preload makes the key writer fail after the private key is in the
+  // scratch file: a short write, or a failed sync of the complete file.
+  for (const fault of ['write', 'sync']) {
+    const preload = join(lab.root, `fail-${fault}.mjs`);
+    writeFileSync(preload, `
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const { writeFileSync, fsyncSync } = fs;
+      const keyFds = new Set();
+      const fail = () => Object.assign(new Error('injected ${fault} failure'), { code: 'EIO' });
+      fs.writeFileSync = (target, data, ...rest) => {
+        if (typeof target !== 'number' || !String(data).includes('private-key: ')) {
+          return writeFileSync(target, data, ...rest);
+        }
+        if (${JSON.stringify(fault)} === 'sync') {
+          keyFds.add(target);
+          return writeFileSync(target, data, ...rest);
+        }
+        writeFileSync(target, String(data).slice(0, -8), ...rest);
+        throw fail();
+      };
+      fs.fsyncSync = fd => {
+        if (keyFds.has(fd)) throw fail();
+        return fsyncSync(fd);
+      };
+      syncBuiltinESMExports();
+    `);
+    const result = lab.run(args, { ...env, NODE_OPTIONS: `--import=${preload}` });
+    assert.equal(result.status, 1, fault);
+    assert.match(result.stderr, new RegExp(`injected ${fault} failure`), fault);
+    assert.deepEqual(readdirSync(lab.path()).filter(name => name.includes('recovery')), [], fault);
+  }
+});
+
+test('phase1 deploy refuses a recovery key file that is not the lab key', t => {
+  const { lab, args, env, mock } = deployFixture(t);
+  const keyPath = lab.path('phase1-recovery-key.txt');
+  const valid = labRecoveryKey();
+  const cases = [
+    ['a symlink', () => symlinkSync(lab.path('elsewhere'), keyPath)],
+    ['a group-readable file', () => writeFileSync(keyPath, valid.text, { mode: 0o640 })],
+    ['a file without the lab header', () => writeFileSync(keyPath, valid.text.slice(labRecoveryHeader.length), { mode: 0o600 })],
+    ['a label for another key', () => writeFileSync(keyPath,
+      valid.text.replace(valid.fingerprint, labRecoveryKey().fingerprint), { mode: 0o600 })],
+    ['a second link', () => {
+      writeFileSync(keyPath, valid.text, { mode: 0o600 });
+      linkSync(keyPath, lab.path('linked.txt'));
+    }],
+  ];
+  for (const [what, make] of cases) {
+    rmSync(keyPath, { force: true });
+    rmSync(lab.path('linked.txt'), { force: true });
+    make();
+    const before = lstatSync(keyPath);
+    const refused = lab.run(args, env);
+    assert.equal(refused.status, 1, what);
+    assert.match(refused.stderr, /Unexpected lab recovery key file/, what);
+    assert.equal(lstatSync(keyPath).ino, before.ino, what);
+    assert.ok(!read(mock + '.json.ops').includes('operator '), what);
+  }
+});
+
+test('phase1 reset removes only the lab recovery key it owns, after every guest is reset', t => {
+  const { lab, env, save, model } = deployFixture(t);
+  const keyPath = lab.path('phase1-recovery-key.txt');
+  const reset = () => {
+    const result = lab.run(['reset', '--confirm'], env);
+    return { status: result.status, receipt: JSON.parse(result.stdout) };
+  };
+  const key = labRecoveryKey();
+
+  // A guest that is not reset keeps the key.
+  writeFileSync(keyPath, key.text, { mode: 0o600 });
+  save({ ...model, failReset: true });
+  let result = reset();
+  assert.equal(result.status, 1);
+  assert.equal(result.receipt.recovery_key, 'kept');
+  assert.equal(read(keyPath), key.text);
+  save(model);
+
+  // Anything other than the lab's own file stays and fails the reset.
+  for (const make of [
+    () => symlinkSync(lab.path('elsewhere'), keyPath),
+    () => writeFileSync(keyPath, 'fingerprint: sha256:00\n', { mode: 0o600 }),
+  ]) {
+    rmSync(keyPath);
+    make();
+    result = reset();
+    assert.equal(result.status, 1);
+    assert.equal(result.receipt.status, 'reset_failed');
+    assert.match(result.receipt.recovery_key.error, /Unexpected lab recovery key file/);
+    assert.ok(lstatSync(keyPath));
+  }
+
+  rmSync(keyPath);
+  writeFileSync(keyPath, key.text, { mode: 0o600 });
+  result = reset();
+  assert.equal(result.status, 0);
+  assert.equal(result.receipt.recovery_key, 'removed');
+  assert.ok(!existsSync(keyPath));
+  assert.equal(reset().receipt.recovery_key, 'absent');
+});
+
+test('phase1 deploy verifies opted-in renewal and committed loss policy', t => {
+  const { lab, args, env } = deployFixture(t);
+  const optedIn = lab.run(
+    [...args, '--ordinary-renewal', '--protected-host-failover', '--lab-loss-timing'],
+    { ...env, LAB_TEST_DEPLOY_TRANSIENT_OPTIONS: '1' },
+  );
+  assert.equal(optedIn.status, 0, optedIn.stderr);
+  assert.deepEqual(JSON.parse(optedIn.stdout).bootstrap_options, {
+    ordinaryRenewal: true, protectedHostFailover: true, labLossTiming: true,
+  });
+  const mismatch = lab.run(args, env);
+  assert.notEqual(mismatch.status, 0);
+  assert.match(mismatch.stderr, /bootstrap options differ/);
+});
+
+test('phase1 deploy forms four voters and two hosts, then verifies a new leader without provisioning again', t => {
+  const { lab, args, env, guests, pin, save, mock } = deployFixture(t);
+  const receipt = join(lab.root, 'previous-deploy.json');
+  assert.match(lab.run([...args, '--after', receipt], env).stderr, /receipt not found/);
   for (let attempt = 0; attempt < 2; attempt++) {
-    const result = lab.run(args, env);
-    assert.equal(result.status, 3, result.stderr);
-    assert.match(result.stderr, /service installation and current-leader verification are blocked/);
+    const result = lab.run(attempt ? [...args, '--after', receipt] : args, env);
+    assert.equal(result.status, 0, result.stderr);
+    assert.doesNotMatch(result.stdout + result.stderr, /cnv1\.|cnv_session_|session\.json/);
     const report = JSON.parse(result.stdout);
-    assert.equal(report.status, 'blocked');
-    assert.equal(report.phase, 'preflight');
+    assert.equal(report.status, 'deployed');
     assert.equal(report.commit, stageCommit);
     assert.equal(report.build_sha256, pin);
     assert.equal(report.versions.canaverald, '0.10.0');
     assert.deepEqual(report.binaries.map(file => file.name), stageNames);
     assert.deepEqual(report.guests.map(({ guest, expected_role }) => [guest, expected_role]),
       guests.map((guest, index) => [guest, index < 4 ? 'control' : 'host']));
-    assert.ok(report.guests.every(guest => guest.elapsed_ms >= 0));
+    assert.ok(report.guests.every(guest => guest.service_state === 'active' && guest.mesh.read_back.peers.length === 5));
+    assert.deepEqual(report.roster.membership.voterSets, [report.guests.slice(0, 4).map(guest => guest.node_id)]);
+    assert.deepEqual(report.raft_leader, { status: 'known', nodeId: report.guests[attempt].node_id, term: attempt + 1 });
     assert.ok(!existsSync(lab.path('.canaveral-lab-lock')));
 
+    assert.ok(report.guests.every(({ mesh }) => mesh.ping.passed === 5 && mesh.ping.expected === 5));
     if (attempt === 0) {
-      const preflight = join(lab.root, 'deploy-preflight.json');
-      writeFileSync(preflight, result.stdout);
-      const callCount = lab.calls().length;
-      const evidence = join(lab.root, 'cut');
-      const cut = lab.run(['fault-group', guests[0], guests[1], 'raft-requests-one-way', preflight, evidence, '5'], env);
-      assert.equal(cut.status, 1, cut.stderr);
-      assert.match(cut.stderr, /lab deploy preflight contains no live endpoints; use fault-topology\.json/);
-      assert.equal(lab.calls().length, callCount);
-      assert.deepEqual(labLocks(lab.home), []);
-      assert.ok(!existsSync(evidence));
+      writeFileSync(receipt, result.stdout);
+      const before = read(mock + '.json.ops');
+      assertDeployRefused(lab, [...args, '--after', receipt], env, /term did not rise/);
+      assert.doesNotMatch(read(mock + '.json.ops').slice(before.length), /^(install|operator|mesh|membership) /m);
+      const model = JSON.parse(read(mock + '.json'));
+      assert.match(read(mock + '.json.ops'), /prepare\n[\s\S]*apply\n[\s\S]*archive\n[\s\S]*apply\n/);
+      save({ ...model, leader: report.guests[1].node_id, term: 2 });
+      writeFileSync(mock + '.json.ops', '');
+    } else {
+      assert.deepEqual(report.leader_change, {
+        previous: JSON.parse(read(receipt)).raft_leader, current: report.raft_leader, changed: true,
+      });
     }
   }
-  assert.equal(lab.calls().filter(call => call === 'phase1-deploy-guest').length, 12);
-  assert.ok(!lab.calls().some(call => ['sudo', 'systemctl', 'start', 'stop', 'delete'].includes(call)));
+  assert.doesNotMatch(read(mock + '.json.ops'), /^(stage|install|offer|join|grant-control|membership) /m);
+});
+
+for (const [cliPresent, mesh] of [[true, 'absent'], [false, 'absent'], [true, 'owned'], [true, 'mismatched']]) {
+  const title = mesh === 'absent' ? `uses the owner pin with CLI present=${cliPresent}` : `checks the ${mesh} mesh marker`;
+  test(`phase1 guest reset ${title}`, t => {
+    const { run, claim, state, path } = privilegedDeployFixture(t);
+    const reset = () => run('reset', [], undefined, {}, '0'.repeat(64));
+    const installer = '#!/bin/sh\n[ "$*" = "uninstall --purge-all-state-without-confirmation" ] || exit 2\n' +
+      'rm -rf "$LAB_GUEST/var/lib/canaveral-core"\n';
+    const cli = 'verified operator binary';
+    const manifest = JSON.stringify({ binaries: [
+      { name: 'canaverald', sha256: stageHash(installer) },
+      { name: 'canaveral', sha256: stageHash(cli) },
+    ] });
+    const pin = stageHash(manifest);
+    const runtime = path('runtimes', pin);
+    mkdirSync(runtime);
+    writeFileSync(join(runtime, 'phase1.json'), manifest);
+    writeFileSync(join(runtime, 'canaverald'), installer);
+    mkdirSync(state, { recursive: true });
+    assert.match(reset().stderr, /unmanaged installation/);
+    claim(pin);
+    const base = path('opt/canaveral-lab-managed');
+    const installedCli = join(base, 'canaveral');
+    writeFileSync(installedCli, 'foreign binary', { mode: 0o755 });
+    assert.match(reset().stderr, /managed CLI digest differs/);
+    writeFileSync(installedCli, cli);
+    const leftover = join(base, '.build.leftover');
+    mkdirSync(leftover);
+    assert.match(reset().stderr, /unexpected content/);
+    rmSync(leftover, { recursive: true });
+    const owner = join(base, 'owner');
+    const stamp = read(owner);
+    writeFileSync(owner, stamp.replace('192.168.104.11', '192.168.104.12'));
+    assert.match(reset().stderr, /owner or address differs/);
+    writeFileSync(owner, stamp);
+    writeFileSync(join(base, 'mesh.json'), '{}');
+    const unit = path('etc/systemd/system/canaveral-lab-mesh.service');
+    writeFileSync(unit, `ExecStart=/bin/bash ${base}/deploy.sh mesh-worker\n`);
+    const systemctl = join(path('..'), 'bin/systemctl');
+    writeFileSync(systemctl, '#!/bin/sh\nprintf "%s\\n" "$*" >> "$LAB_GUEST/systemctl.log"\n');
+    writeFileSync(path('unrelated'), 'keep');
+    if (!cliPresent) unlinkSync(installedCli);
+    const meshFiles = [];
+    if (mesh !== 'absent') {
+      const installation = '10000000-0000-0000-0000-000000000001';
+      const node = '10000000-0000-0000-0000-000000000002';
+      const marker = path('run/canaveral-mesh/cnv-mesh');
+      mkdirSync(dirname(marker), { recursive: true });
+      const topology = { installation, node, endpoint: '198.18.124.1', peers: ['198.18.124.2=192.168.104.12'] };
+      writeFileSync(join(base, 'mesh.json'), JSON.stringify(topology));
+      writeFileSync(marker, mesh === 'owned' ? installation : node, { mode: 0o600 });
+      meshFiles.push(join(base, 'provision-linux.sh'), join(base, 'linux-links.sh'));
+      writeFileSync(meshFiles[1], '');
+      writeFileSync(meshFiles[0], `#!/bin/bash
+[ "$*" = "teardown --namespace cnv-mesh --host-link cnv-mesh-host --gateway 169.254.241.1 --installation ${installation} --node ${node} --endpoint 198.18.124.1 --peer 198.18.124.2=192.168.104.12" ] || exit 2
+[ "$(cat "$LAB_GUEST/systemctl.log")" = "stop canaveral-lab-mesh.service" ] || exit 2
+[ -d "$LAB_GUEST/var/lib/canaveral-core" ] || exit 2
+[ "$(cat "${marker}")" = "${installation}" ] || { echo 'arguments differ from the owned topology' >&2; exit 1; }
+rm "${marker}"
+`);
+      const stat = join(path('..'), 'bin/stat');
+      writeFileSync(stat, read(stat).replace('echo 0:755', 'case "${*: -1}" in */canaveral-lab-managed|*/canaveral) echo 0:755;; *) echo 0:600;; esac'));
+      if (mesh === 'mismatched') {
+        assert.match(reset().stderr, /arguments differ from the owned topology/);
+        assert.ok(existsSync(marker) && existsSync(base) && existsSync(state));
+        return;
+      }
+    }
+    const result = reset();
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout).removed.sort(), [base, ...meshFiles, ...(cliPresent ? [installedCli] : []), join(base, 'owner'), join(base, 'mesh.json'), unit].sort());
+    assert.equal(read(path('systemctl.log')), 'stop canaveral-lab-mesh.service\ndaemon-reload\n');
+    assert.equal(read(path('unrelated')), 'keep');
+    assert.ok(existsSync(runtime));
+    assert.ok(!existsSync(base) && !existsSync(unit) && !existsSync(state));
+    assert.deepEqual(JSON.parse(reset().stdout), { installer_purged: false, removed: [] });
+  });
+
+}
+
+test('phase1 reset requires confirmation, the dedicated home, all six owned slots and the lifecycle lock', t => {
+  const { lab, env, guests, mock } = deployFixture(t);
+  const args = ['reset', '--confirm'];
+  assert.match(lab.run(['reset'], env).stderr, /requires --confirm/);
+  assert.match(lab.run(args).stderr, /requires the phase1 profile/);
+  assert.match(lab.run([...args, 'cnv-lab-c5'], env).stderr, /requires --confirm/);
+  const marker = lab.path('.canaveral-lab-home');
+  writeFileSync(marker, '');
+  assert.match(lab.run(args, env).stderr, /dedicated Lima home/);
+  writeFileSync(marker, 'phase1\n');
+  const lock = lab.path('.canaveral-lab-lock');
+  mkdirSync(lock);
+  assert.match(lab.run(args, env).stderr, /another lab lifecycle command is active/);
+  rmSync(lock, { recursive: true });
+  const owner = lab.path(guests.at(-1), '.canaveral-lab-owner');
+  const stamp = read(owner);
+  unlinkSync(owner);
+  assert.match(lab.run(args, env).stderr, /not owned.*h2/);
+  assert.ok(!existsSync(mock + '.json.ops'));
+  writeFileSync(owner, stamp, { mode: 0o600 });
+
+  const result = lab.run(args, env);
+  assert.equal(result.status, 0, result.stderr);
+  const receipt = JSON.parse(result.stdout);
+  assert.equal(receipt.status, 'reset');
+  assert.deepEqual(receipt.guests.map(({ guest }) => guest), guests);
+  assert.ok(receipt.guests.every(guest => guest.installer_purged));
+  assert.ok(!lab.calls().some(arg => ['start', 'stop', 'delete'].includes(arg)));
+});
+
+test('phase1 deploy resumes prepared learner and endpoint changes without preparing them again', t => {
+  for (const kind of ['add_learner', 'update_endpoints']) {
+    const { lab, args, env, model, save, mock } = deployFixture(t);
+    save({ ...model, interrupt: kind });
+    assertDeployRefused(lab, args, env, /membership: Guest transfer or verification failed/);
+    assert.equal(JSON.parse(read(mock + '.json')).pending.kind, kind);
+    writeFileSync(mock + '.json.ops', '');
+
+    const result = lab.run(args, env);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).status, 'deployed');
+    const operations = read(mock + '.json.ops');
+    assert.match(operations, /membership cnv-lab-c1\napply\n/);
+    assert.equal(operations.match(/\n(prepare|apply)\n/)?.[1], 'apply');
+    assert.doesNotMatch(operations, /^endpoints cnv-lab-c2$/m);
+    if (kind === 'update_endpoints') assert.doesNotMatch(operations, /^endpoints cnv-lab-c3$/m);
+  }
+});
+
+test('phase1 deploy resumes with a new pinned runtime without replacing enrolled identities', t => {
+  const { lab, args, env, model, save, mock } = deployFixture(t);
+  const previousPin = 'b'.repeat(64);
+  const learner = '10000000-0000-0000-0000-000000000002';
+  model.nodes[model.leader] = { id: model.leader, active: true, control: true, replicated: true, previousPin };
+  model.nodes[learner] = { id: learner, active: false, control: true, replicated: true, previousPin };
+  model.learners.push(learner);
+  save(model);
+  const result = lab.run([...args, previousPin], env);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout).guests.slice(0, 2).map(guest => guest.node_id),
+    [model.leader, learner]);
+  const operations = read(mock + '.json.ops');
+  assert.match(operations, /install cnv-lab-c1\n/);
+  assert.match(operations, /install cnv-lab-c2\n/);
+  assert.doesNotMatch(operations, /^(stage|join) cnv-lab-c[12]$/m);
+});
+
+test('phase1 deploy refuses interrupted enrolment and an inactive seed that cannot be repaired', t => {
+  const { lab, args, env, model, save, mock } = deployFixture(t);
+  const other = '10000000-0000-0000-0000-000000000002';
+  model.nodes[model.leader] = { id: model.leader, active: false, control: true, replicated: true };
+  model.nodes[other] = { id: other, active: false, pending: true };
+  save(model);
+  assertDeployRefused(lab, args, env, /interrupted enrolment needs its original offer/);
+  assert.doesNotMatch(read(mock + '.json.ops'), /^install /m);
+
+  delete model.nodes[other];
+  save({ ...model, inactiveSeed: true });
+  assertDeployRefused(lab, args, env, /seed service is inactive after repair/);
+  assert.match(read(mock + '.json.ops'), /^install cnv-lab-c1$/m);
+
+  save(model);
+  const result = lab.run(args, env);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).guests[0].node_id, model.leader);
 });
 
 test('phase1 deploy checks all six guests before reading staged files and refuses altered bytes', t => {
@@ -1488,8 +2392,25 @@ function assertDeployRefused(lab, args, env, message) {
   assert.equal(result.status, 1, result.stderr);
   assert.equal(result.stdout, '');
   assert.match(result.stderr, message);
+  assert.doesNotMatch(result.stderr, /cnv1\.|cnv_session_|session\.json/);
   assert.ok(!existsSync(lab.path('.canaveral-lab-lock')));
 }
+
+test('phase1 deploy refuses a different cluster or missing quorum before forming membership', t => {
+  const { lab, args, env, model, save, mock } = deployFixture(t);
+  model.nodes['10000000-0000-0000-0000-000000000001'] = { id: model.leader, active: true, control: true };
+  const other = '10000000-0000-0000-0000-000000000002';
+  model.nodes[other] = { id: other, active: true, control: true, foreign: true };
+  save(model);
+  assertDeployRefused(lab, args, env, /belongs to a different cluster/);
+  delete model.nodes[other];
+  save(model);
+  const clock = join(lab.root, 'clock.mjs');
+  writeFileSync(clock, 'let tick = 0; performance.now = () => tick += 120001;\n');
+  assertDeployRefused(lab, args, { ...env, NODE_OPTIONS: `--import=${clock}`, LAB_TEST_DEPLOY_NO_QUORUM: '1' },
+    /Could not confirm a control quorum/);
+  assert.doesNotMatch(read(mock + '.json.ops'), /^(stage|install|offer|join|membership) /m);
+});
 
 test('phase1 deploy refuses stopped, unready, non-loopback, wrong-role and missing guests', t => {
   const { lab, args, env } = deployFixture(t);
@@ -1534,7 +2455,7 @@ test('phase1 deploy refuses a staged runtime directory with unsafe permissions o
 test('phase1 deploy stops at the first guest transfer failure and releases the lifecycle lock', t => {
   const { lab, args, env } = deployFixture(t);
   assertDeployRefused(lab, args, { ...env, LAB_TEST_FAIL: 'deploy-cnv-lab-c2' },
-    /cnv-lab-c2: Guest transfer or verification failed/);
+    /cnv-lab-c2: inspect: Guest transfer or verification failed/);
   const calls = lab.calls();
   const guests = calls.flatMap((arg, index) => arg === 'phase1-deploy-guest' ? [calls[index - 4]] : []);
   assert.deepEqual(guests, ['cnv-lab-c1', 'cnv-lab-c2']);
@@ -2206,6 +3127,10 @@ test('phase1 provisions a runtime without downloading build tools', t => {
 test('phase1 reserves the full six guests from the first create', t => {
   const lab = fixture(t, { freshHome: true });
   const create = env => lab.run(['create', 'cnv-lab-c1'], { ...phase1Env, ...env });
+  mkdirSync(lab.home, { mode: 0o700 });
+  writeFileSync(lab.path('.foreign'), '');
+  assert.match(create().stderr, /not a lab-owned Lima home/);
+  unlinkSync(lab.path('.foreign'));
   assert.match(create({ LAB_TEST_CPUS: '11' }).stderr, /four logical CPUs/);
   assert.match(create({ LAB_TEST_CPUS: 'unknown' }).stderr, /cannot read the host logical CPU count/);
   assert.match(create({ LAB_TEST_MEMORY_BYTES: String(32 * GiB), LAB_TEST_MEMORY_FREE: '74' }).stderr, /need 24 GiB of free memory/);

@@ -37,6 +37,9 @@ pub(super) const BINDINGS: &[Binding] = &[
     (OperationId::RemoveNode, Endpoint::RemoveNode),
     (OperationId::GetNodeDefaults, Endpoint::NodeDefaults),
     (OperationId::SetNodeDefaults, Endpoint::NodeDefaults),
+    (OperationId::GetRecoveryKey, Endpoint::RecoveryKey),
+    (OperationId::RegisterRecoveryKey, Endpoint::RecoveryKey),
+    (OperationId::RotateRecoveryKey, Endpoint::RecoveryKey),
     (OperationId::RotateNodeIdentity, Endpoint::NodeIdentity),
     (OperationId::ListJoinTokens, Endpoint::JoinTokens),
     (OperationId::CreateJoinToken, Endpoint::JoinToken),
@@ -78,6 +81,7 @@ pub(super) async fn query<S: Store>(
     Ok(Some(match endpoint {
         Endpoint::Installation => Read::Query(QueryKind::Get(Subject::Installation)),
         Endpoint::NodeDefaults => Read::Query(QueryKind::NodeDefaults),
+        Endpoint::RecoveryKey => Read::Query(QueryKind::RecoveryKey),
         Endpoint::Placement => Read::Query(QueryKind::ExplainPlacement(placement_request(query)?)),
         Endpoint::NodeUsage => Read::Query(QueryKind::NodeUsage {
             node_id: required(ids.node_id)?,
@@ -214,6 +218,22 @@ input!(NodeDefaultsPatch {
 });
 input!(NodeIdentityPatch { mesh_public_key: String, endpoints: Vec<String> });
 input!(JoinTokenPut { token: String, ttl_seconds: Option<u32>, name: Option<String>, roles: Option<NodeRoles> });
+input!(RecoveryKeyPut { public_key: String });
+input!(RecoveryKeyPatch {
+    public_key: String,
+    nonce: Uuid,
+    signature: String
+});
+
+/// Decodes unpadded base64url into exactly `N` bytes.
+fn key_bytes<const N: usize>(text: &str) -> ApiResult<[u8; N]> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(text)
+        .ok()
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or_else(|| ErrorCode::InvalidRequest.into())
+}
 
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
@@ -234,7 +254,8 @@ pub(super) async fn mutation(
     match (endpoint, method) {
         (RemoveNode | JoinToken, &Method::DELETE)
         | (Installation | Node | NodeDefaults | NodeIdentity, &Method::PATCH)
-        | (JoinToken, &Method::PUT) => Ok(decode(endpoint, method, ids, node, request).await),
+        | (JoinToken | RecoveryKey, &Method::PUT)
+        | (RecoveryKey, &Method::PATCH) => Ok(decode(endpoint, method, ids, node, request).await),
         _ => Err(Box::new(request)),
     }
 }
@@ -309,6 +330,20 @@ async fn decode(
                     certificate_issuer: prior.certificate_issuer,
                     revision: 0,
                 },
+            }
+        }
+        (RecoveryKey, &Method::PUT) => {
+            let RecoveryKeyPut { public_key } = body(request).await?;
+            Mutation::RegisterRecoveryKey {
+                public_key: key_bytes(&public_key)?,
+            }
+        }
+        (RecoveryKey, &Method::PATCH) => {
+            let patch: RecoveryKeyPatch = body(request).await?;
+            Mutation::RotateRecoveryKey {
+                public_key: key_bytes(&patch.public_key)?,
+                nonce: patch.nonce,
+                signature: key_bytes(&patch.signature)?,
             }
         }
         (JoinToken, &Method::PUT) => {

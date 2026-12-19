@@ -177,6 +177,7 @@ async fn enrolment_survives_sigkill_at_every_durable_boundary() {
     let endpoint: SocketAddr = server.marker("ENROLMENT_LISTENING ").await.parse().unwrap();
     assert!(endpoint.ip().is_loopback());
     let offer = Offer {
+        epoch: None,
         installation_id,
         endpoints: vec![endpoint],
         authorities: vec![ca.certificate],
@@ -233,4 +234,328 @@ async fn enrolment_survives_sigkill_at_every_durable_boundary() {
     assert_eq!(joined.cluster.state, NodeState::Active);
     assert_eq!(joined.cluster.incarnation, 1);
     store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn epochless_offer_counts_as_initial_epoch() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../core/api/fixtures/join-string-v1.json"
+    ))
+    .unwrap();
+    let offer = Offer::decode(fixture["encoded"].as_str().unwrap()).unwrap();
+    assert_eq!(offer.epoch, None);
+    let directory = tempfile::tempdir().unwrap();
+    let request = Request::Enrol {
+        epoch: offer.epoch,
+        installation_id: offer.installation_id,
+        operation_id: Uuid::new_v4(),
+        node_id: Uuid::new_v4(),
+        previous_incarnation: None,
+        name: "test".into(),
+        inventory: canaverald::inventory(directory.path(), true).await.unwrap(),
+        mesh_public_key: String::new(),
+        token: offer.token,
+        csr: String::new(),
+        proof: String::new(),
+    };
+    let epoch = request_epoch(&request).unwrap();
+    assert_eq!(epoch, EPOCH);
+    assert!(refuse_old_epoch(1, epoch, &request).is_none());
+    let reply = refuse_old_epoch(2, epoch, &request).unwrap();
+    assert_eq!(
+        serde_json::to_string(&reply).unwrap(),
+        include_str!("control/old-epoch-v1.json").trim_end()
+    );
+}
+
+async fn reopen_at_epoch_two(store: Arc<SqliteStore>, path: &Path) -> SqliteStore {
+    use canaveral_domain::persistence::{Record, RecordKey};
+
+    let mut marker = store.marker();
+    marker.epoch = 2;
+    Arc::try_unwrap(store)
+        .ok()
+        .unwrap()
+        .shutdown()
+        .await
+        .unwrap();
+
+    // Install the same rows as a recovery seed, before activation is wired.
+    {
+        let mut db = rusqlite::Connection::open(path).unwrap();
+        let tx = db.transaction().unwrap();
+        tx.execute("UPDATE identity SET epoch = 2", []).unwrap();
+        tx.execute(
+            "INSERT INTO records (key, data) VALUES (?1, ?2)",
+            rusqlite::params![
+                serde_json::to_vec(&RecordKey::InstallationEpoch).unwrap(),
+                serde_json::to_vec(&Record::InstallationEpoch(marker.epoch)).unwrap()
+            ],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+    let store = SqliteStore::open(path, marker).await.unwrap();
+    assert_eq!(store.marker().epoch, 2);
+    store
+}
+
+async fn join_token(store: &SqliteStore, operator: Actor) -> (Uuid, String) {
+    let id = Uuid::new_v4();
+    let token = CredentialKind::Join.generate().unwrap();
+    propose(
+        store,
+        None,
+        operator,
+        Mutation::CreateJoinToken {
+            id,
+            verifier: CredentialKind::Join.verifier(&token).unwrap(),
+            ttl_seconds: None,
+            name: None,
+            roles: None,
+        },
+        Some(Operation {
+            id: Uuid::new_v4(),
+            fingerprint: Fingerprint::of(b"epoch admission fixture"),
+        }),
+    )
+    .await
+    .unwrap();
+    (id, token)
+}
+
+fn signed_enrolment(
+    store: &SqliteStore,
+    inventory: NodeInventory,
+    token: String,
+    signing: &KeyPair,
+    epoch: Option<u64>,
+) -> Request {
+    let node_id = Uuid::new_v4();
+    let mut request = Request::Enrol {
+        epoch,
+        installation_id: store.identity().installation_id,
+        operation_id: Uuid::new_v4(),
+        node_id,
+        previous_incarnation: None,
+        name: "Epoch admission fixture".into(),
+        inventory,
+        mesh_public_key: STANDARD.encode([1; 32]),
+        token,
+        csr: STANDARD.encode(csr(signing, node_id).unwrap()),
+        proof: String::new(),
+    };
+    request.sign(&[0; 32], signing).unwrap();
+    request
+}
+
+#[tokio::test]
+async fn stale_and_epochless_enrolment_leave_join_tokens_unused() {
+    use canaveral_domain::{Collection, JoinTokenState, Object, Subject};
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.db");
+    let (store, operator) = super::tests::fixture(directory.path(), &path).await;
+    let ca = control_identity(&store, directory.path(), true, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let inventory = canaverald::inventory(directory.path(), true).await.unwrap();
+    let mut attempts = Vec::new();
+    for epoch in [Some(1), None] {
+        let (id, token) = join_token(&store, operator).await;
+        attempts.push((
+            id,
+            signed_enrolment(&store, inventory.clone(), token, &key().unwrap(), epoch),
+        ));
+    }
+    let store = reopen_at_epoch_two(store, &path).await;
+    for (id, request) in attempts {
+        let result = enrol(&store, &ca, None, [0; 32], request, 600, false).await;
+        let view = store
+            .read(Query {
+                actor: operator,
+                at: now(),
+                kind: QueryKind::Get(Subject::Object(Object {
+                    collection: Collection::JoinTokens,
+                    id,
+                })),
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        let View::Resource(Resource::JoinToken(token)) = view.value else {
+            panic!("expected join token");
+        };
+        assert_eq!(token.state, JoinTokenState::Available);
+        assert!(token.used_by.is_none());
+        assert!(matches!(
+            result,
+            Err(Failure::Local("node certificate operation failed"))
+        ));
+    }
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn recovered_control_port_refuses_stale_and_epochless_requests() {
+    use canaveral_supervisor::renewal::Message;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.db");
+    let (store, operator) = super::tests::fixture(directory.path(), &path).await;
+    let ca = control_identity(&store, directory.path(), true, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let inventory = canaverald::inventory(directory.path(), true).await.unwrap();
+    let (_, token) = join_token(&store, operator).await;
+    let signing = key().unwrap();
+    let issued = enrol(
+        &store,
+        &ca,
+        None,
+        [0; 32],
+        signed_enrolment(&store, inventory.clone(), token, &signing, None),
+        600,
+        false,
+    )
+    .await
+    .unwrap();
+    let store = Arc::new(reopen_at_epoch_two(store, &path).await);
+    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = socket.local_addr().unwrap();
+    let (stop, receiver) = tokio::sync::watch::channel(());
+    let lane = Arc::new(renewal::Lane::new(OrdinaryRenewal::FixedEpoch));
+    let transport = tokio::spawn({
+        let store = store.clone();
+        let path = directory.path().to_owned();
+        let lane = lane.clone();
+        async move {
+            listen(
+                Listener {
+                    socket: Some(socket),
+                    test_renewal_lane: Some(lane),
+                    ..Listener::new(None)
+                },
+                store,
+                &path,
+                true,
+                600,
+                None,
+                receiver,
+            )
+            .await;
+        }
+    });
+    let send = async |request| {
+        let mut stream = timeout(LIMIT, async {
+            loop {
+                match super::super::member::connect(
+                    &[endpoint],
+                    std::slice::from_ref(&ca.certificate),
+                    Some((&signing, &issued)),
+                )
+                .await
+                {
+                    Ok(stream) => break stream,
+                    Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+                }
+            }
+        })
+        .await
+        .expect("recovered control listener did not accept the member");
+        write_frame(&mut stream, &request, REQUEST_LIMIT)
+            .await
+            .unwrap();
+        timeout(LIMIT, read_frame::<Reply>(&mut stream, REPLY_LIMIT))
+            .await
+            .unwrap()
+            .unwrap()
+    };
+
+    let heartbeat = super::renewal_tests::heartbeat_tls().await.heartbeat;
+    assert_eq!(heartbeat.execution.placement.epoch, 1);
+    let reply = send(Request::Heartbeat {
+        envelope: STANDARD.encode(Message::Request(heartbeat).encode().unwrap()),
+        attempt: None,
+    })
+    .await;
+    assert!(
+        matches!(
+            reply,
+            Reply::RenewalRefused {
+                reason: renewal::Refused::OldEpoch,
+                not_submitted: true,
+                leader: None,
+            }
+        ),
+        "{}",
+        serde_json::to_value(&reply).unwrap()
+    );
+    {
+        let receipt = lane.last_heartbeat_receipt.lock().unwrap();
+        let receipt = receipt.as_ref().unwrap();
+        assert_eq!(receipt["stage"], "epoch_admission");
+        assert_eq!(receipt["cause"], "old_epoch");
+    }
+    for request in [
+        Request::PromiseV1 {
+            request: promise::Request::Roster,
+        },
+        Request::MeshV2 {
+            request: mesh::Request {
+                nonce: Uuid::new_v4(),
+                public_key: [1; 32],
+                endpoint,
+                publish_new_key: false,
+                previous_public: None,
+                floor: None,
+                applied: None,
+            },
+        },
+        Request::PlacementV1 {
+            request: placement::Request::Poll {
+                nonce: Uuid::new_v4(),
+                after: None,
+            },
+        },
+        Request::Report {
+            inventory,
+            renew: false,
+            confirmed: None,
+        },
+    ] {
+        let reply = send(request).await;
+        assert!(
+            matches!(reply, Reply::OldEpochV1),
+            "{}",
+            serde_json::to_value(&reply).unwrap()
+        );
+    }
+    let reply = send(Request::Heartbeat {
+        envelope: "not a heartbeat".into(),
+        attempt: None,
+    })
+    .await;
+    assert!(
+        matches!(
+            reply,
+            Reply::RenewalRefused {
+                reason: renewal::Refused::InvalidRequest,
+                ..
+            }
+        ),
+        "{}",
+        serde_json::to_value(&reply).unwrap()
+    );
+
+    stop.send(()).unwrap();
+    transport.await.unwrap();
+    Arc::try_unwrap(store)
+        .ok()
+        .unwrap()
+        .shutdown()
+        .await
+        .unwrap();
 }

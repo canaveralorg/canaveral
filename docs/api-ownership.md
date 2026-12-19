@@ -132,7 +132,7 @@ Notes on boundaries that the URL does not show:
 
 ### Cluster
 
-13 paths, 18 operations.
+14 paths, 21 operations.
 
 | Method | Path | Operation ID |
 | --- | --- | --- |
@@ -150,6 +150,9 @@ Notes on boundaries that the URL does not show:
 | DELETE | `/nodes/{nodeId}` | `removeNode` |
 | GET | `/installation/node-defaults` | `getNodeDefaults` |
 | PATCH | `/installation/node-defaults` | `setNodeDefaults` |
+| GET | `/installation/recovery-key` | `getRecoveryKey` |
+| PUT | `/installation/recovery-key` | `registerRecoveryKey` |
+| PATCH | `/installation/recovery-key` | `rotateRecoveryKey` |
 | PATCH | `/nodes/{nodeId}/identity` | `rotateNodeIdentity` |
 | GET | `/join-tokens` | `listJoinTokens` |
 | PUT | `/join-tokens/{joinTokenId}` | `createJoinToken` |
@@ -293,11 +296,11 @@ Every component sits in its owner's fragment. The table names its sole editor.
 
 ### Cluster
 
-44 components.
+48 components.
 
 | Kind | Components |
 | --- | --- |
-| Schemas (42) | `BucketUsage`, `CaFingerprint`, `ControlCaIssuer`, `ControlEndpoints`, `ControlLeafSpki`, `ControlLogPosition`, `ControlMembershipChange`, `ControlMembershipReceipt`, `ControlMembershipRequest`, `ControlPeerIdentity`, `ControlSetConfirmation`, `ControlSetReport`, `EnrolmentProblem`, `HostRoleV1`, `Installation`, `InstallationDiagnostics`, `JoinMaterial`, `JoinToken`, `JoinTokenPage`, `JoinTokenPut`, `JoinTokenState`, `Node`, `NodeBudgets`, `NodeCluster`, `NodeDefaults`, `NodeDefaultsPatch`, `NodeIdentityPatch`, `NodeInventory`, `NodePage`, `NodePatch`, `NodeRoles`, `NodeState`, `NodeTenancy`, `NodeUsage`, `PlacementBlockReason`, `PlacementDecision`, `PlacementExplanation`, `PlacementNode`, `PlacementProblem`, `PublicControlCa`, `PublicNodeIdentity`, `RemotePlacementStep` |
+| Schemas (46) | `BucketUsage`, `CaFingerprint`, `ControlCaIssuer`, `ControlEndpoints`, `ControlLeafSpki`, `ControlLogPosition`, `ControlMembershipChange`, `ControlMembershipReceipt`, `ControlMembershipRequest`, `ControlPeerIdentity`, `ControlSetConfirmation`, `ControlSetReport`, `EnrolmentProblem`, `HostRoleV1`, `Installation`, `InstallationDiagnostics`, `JoinMaterial`, `JoinToken`, `JoinTokenPage`, `JoinTokenPut`, `JoinTokenState`, `Node`, `NodeBudgets`, `NodeCluster`, `NodeDefaults`, `NodeDefaultsPatch`, `NodeIdentityPatch`, `NodeInventory`, `NodePage`, `NodePatch`, `NodeRoles`, `NodeState`, `NodeTenancy`, `NodeUsage`, `PlacementBlockReason`, `PlacementDecision`, `PlacementExplanation`, `PlacementNode`, `PlacementProblem`, `PublicControlCa`, `PublicNodeIdentity`, `RecoveryKeyRegistration`, `RecoveryKeyRotation`, `RecoveryKeyStatus`, `RecoveryPublicKey`, `RemotePlacementStep` |
 | Responses (1) | `JoinMaterialUnavailable` |
 | Parameters (1) | `nodeId` |
 

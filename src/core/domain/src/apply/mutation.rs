@@ -1,6 +1,7 @@
 use super::*;
 
 mod cluster;
+pub(super) mod recovery_key;
 #[cfg(test)]
 pub(super) use super::compose::cluster::prepare as prepare_cluster;
 pub(super) use super::compose::cluster::{ephemeral_assign, ephemeral_unassign};
@@ -347,6 +348,16 @@ pub(super) fn mutation_access(mutation: &Mutation) -> Decision<Access> {
             Target::Installation,
             &[],
         ),
+        RegisterRecoveryKey { .. } => (
+            route(OperationId::RegisterRecoveryKey),
+            Target::Installation,
+            &[],
+        ),
+        RotateRecoveryKey { .. } => (
+            route(OperationId::RotateRecoveryKey),
+            Target::Installation,
+            &[],
+        ),
         EditNode { node_id, .. } => (
             route(OperationId::EditNode),
             Target::Object(obj(Collection::Nodes, node_id)),
@@ -634,6 +645,7 @@ pub(super) fn prepare(
             Err(StoreError::Corrupt.into())
         }
         Mutation::Initialise {
+            control_only,
             lab_loss_timing,
             protected_host_failover,
             installation_id,
@@ -676,23 +688,35 @@ pub(super) fn prepare(
                 }),
             );
             let node = obj(Collection::Nodes, *node_id);
+            let mut cluster = NodeCluster {
+                joined_at: at,
+                updated_at: at,
+                ..NodeCluster::default()
+            };
+            if *control_only {
+                cluster.roles.host.clear();
+            }
             let resource = Resource::Node(Node {
                 id: *node_id,
                 name: node_name.clone(),
                 created_at: at,
                 version: 1,
                 inventory: inventory.clone(),
-                cluster: Box::new(NodeCluster {
-                    joined_at: at,
-                    updated_at: at,
-                    ..NodeCluster::default()
-                }),
+                cluster: Box::new(cluster),
             });
             plan.outcome = Applied::Resource(resource.clone());
             plan.upsert(Subject::Object(node), resource);
             put_bootstrap_setup(&mut plan, operator_setup);
             Ok(plan)
         }
+        Mutation::RegisterRecoveryKey { public_key } => {
+            recovery_key::register(reader, at, public_key)
+        }
+        Mutation::RotateRecoveryKey {
+            public_key,
+            nonce,
+            signature,
+        } => recovery_key::rotate(reader, at, version, public_key, *nonce, signature),
         Mutation::EditInstallation { name: new_name } => {
             name(new_name)?;
             let Some(Resource::Installation(mut value)) = resource(reader, Subject::Installation)?

@@ -136,6 +136,7 @@ async fn initialise_inner(
         Actor::Internal,
         at,
         Mutation::Initialise {
+            control_only: !host_enabled,
             lab_loss_timing: loss.lab_timing,
             protected_host_failover: loss.failover,
             installation_id: identity.installation_id,

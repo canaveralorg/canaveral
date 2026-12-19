@@ -100,16 +100,15 @@ hold in this permanent impasse.
 
 Phase 1 refuses recovery when two of three control nodes are lost. The
 single survivor does not intersect every write majority, so recovery
-could lose an acknowledged write. The architecture lists this case as
-recoverable. Reconciling that difference awaits the owner's decision.
+could lose an acknowledged write. The owner kept this refusal in D119.
 
 | Model action | Local inputs | Required persistence and ordering |
 | --- | --- | --- |
-| `Fence`, `Approve` | Exact stable roster and external attestation that named machines are powered off, or cut off from every host and running no protected execution. Recovery candidate's current epoch and own surrender journal. | Authenticate the offline approval and bind it to installation, epoch, candidate and lost/survivor lists. No process reads live peer or model fence state. Test loss of reachability without actual fencing and power-on of a fenced controller. |
+| `Fence`, `Approve` | Exact stable roster and external attestation that named machines are powered off, or cut off from every host and running no protected execution. Recovery candidate's current epoch and own surrender journal. | Verify the installation recovery key signature (D124) and bind the approval to installation, epoch, candidate, exact lost and survivor lists, creation time, expiry and nonce. Reject and record expired or replayed approvals. No process reads live peer or model fence state. Test loss of reachability without actual fencing and power-on of a fenced controller. |
 | `Shutdown`, `Pledge`, `Receive` | Authenticated approval, old-group identity and the stopped store's frozen log and snapshot base. Candidate receives a reply from one survivor. | Shut down the old store, then persist the exclusive surrender and frozen frontier in one FULL transaction before replying. Read the journal before starting Raft. Retry the same surrender idempotently and durably record receipts before using them. |
-| `Convert` | Its own self-pledge and the lower candidate's authenticated durable self-pledge for an otherwise identical manifest. | Convert the self-pledge once, before recording a receipt from anyone else or seeding. Persist that decision before sending the new receipt. A converted survival pledge cannot become a self-pledge again. |
+| `Convert` (D120) | Its own self-pledge and the lower candidate's authenticated durable self-pledge for an otherwise identical manifest. | Convert the self-pledge once, before recording a receipt from anyone else or seeding. Persist that decision before sending the new receipt. A converted survival pledge cannot become a self-pledge again. |
 | `Promise`, `Fault` | Old epoch authority and local pledge/fence status. | A surviving voter cannot grant renewed old authority after surrender, even following restart. Previously delivered host authority may remain physically live until its original deadline and stop tail. |
-| `Anchor`, `Seed`, `Publish`, `Start` | Complete durable surrender set, frozen suffixes and snapshot bases, stable-roster evidence and local elapsed bound. | Start the conservative wait after all receipts are durable. Restart the full wait after uncertain clock continuity. Require a survivor cut intersecting every write majority of one stable configuration. Refuse joint or later membership evidence. Select the complete frozen log and snapshot base with the greatest full OpenRaft log ID, using vote freshness order. Replay with replies and signing disabled. Journal the selected image and new epoch durably before exposing placement authority. |
+| `Anchor`, `Seed`, `Publish`, `Start` | Complete durable surrender set, frozen suffixes and snapshot bases, stable-roster evidence and local elapsed bound. | Start the conservative wait after all receipts are durable. Restart the full wait after uncertain clock continuity. Extend the ordinary wait through each possibly live, drift-adjusted maintenance hold within the certified clock-loss bound and its stop tail, even when all holding hosts are fenced. Beyond the bound, refuse unless the approval fences every holding voter or host-only node. With that approval skip the uncertified hold and observe the ordinary wait. Require a survivor cut intersecting every write majority of one stable configuration. Refuse joint or later membership evidence. Select the complete frozen log and snapshot base with the greatest full OpenRaft log ID, using vote freshness order. Replay with replies and signing disabled. Journal the selected image, its boot node ID and new epoch durably before exposing placement authority. Publish and Start boot under the candidate's own node ID with the replayed state and a sole-voter roster, including when another survivor supplied the selected log (D123). |
 | `Join`, `Clean`, `Promote`, `OldCommand` | New group's committed admission, local incarnation and epoch, revocation and cleanup results. | Persist the new epoch and a higher incarnation before accepting new commands. Discard old vote/lease authority and complete revocation catch-up before new-group promotion. Reject old-epoch commands after reboot. Verify joint promotion and surviving old processes on real multi-controller runs. |
 
 `RecoveryFrontier` checks a one-way split with a follower that durably
@@ -128,6 +127,24 @@ execution is absent. The `RecoveryFrontierMembership` baseline never
 seeds. The overlap becomes reachable only with `ignore-membership`.
 `SurrenderFences` restates the model guard that
 a voter shuts down before pledging and stays shut down across restart.
+
+The [offline store journal](../../store/src/recovery.rs) claims the same
+ownership lock as normal Raft startup. It matches the approval to the
+local stable activation, refuses a later membership in the unapplied
+suffix and commits the intent and frontier before returning a receipt.
+Startup refuses the journal even if the original reply was lost. Schema 51
+stores one pledge in a singleton row without an epoch key. Before a later
+epoch can surrender, conversion must replace the database or a later slice
+must key the journal by epoch.
+The [tests](../../store/src/recovery/tests.rs) exercise local pledge
+exclusivity, WAL recovery before an old-epoch open for
+`SurrenderFences`, and preserving the unapplied suffix for `AcknowledgedWriteSurvives`.
+The offline selector requires one matching receipt from every survivor.
+It orders the frozen frontiers by term, leader node ID, then index and
+breaks equal-log-ID ties by lowest survivor node ID. The selected receipt
+identifies both the log frontier and its own snapshot base.
+Authentication of the roster and approval, receipt exchange and
+conversion, the drain, and new-epoch startup still need runtime wiring.
 
 The older `RecoveryProof` timing model assumes an approval-time
 anchor and covers a joint cut given independent authentication of both
@@ -681,6 +698,10 @@ activation only while its ordinary execution is still live. The
 offer binds each named host incarnation to the original supervisor request
 challenges for its protected executions. Each prospective deadline uses the
 sample from the matching request, with a maximum duration of one hour.
+Until proof 10 persists activation, recovery treats each committed offer
+whose window could still be live as a hold for all its hosts, including
+offers preserved in the snapshot base. The approval can fence host-only
+machines separately from voters without changing the survivor cut.
 The store has one pending offer slot for the cluster. A new committed offer
 replaces the pending offer even when their host sets are disjoint. A second
 confirmation from each supervisor reports that it installed the
@@ -698,6 +719,19 @@ leader restores its own applied activation cut-off or charges a fresh
 full maintenance wait on its local clock. An inherited activation can
 apply only with exact committed-prefix evidence for the original offer
 and the matching acknowledgement set.
+
+Open implementation obligations:
+
+- Before installation, establish a lost-time bound for maintenance. The
+  supervisor's `maintenance_deadline` subtracts `lost_host_ns`, certified at
+  250 ms over the supported 90-second lease hold. Maintenance needs a separate
+  bound or certification over `MAX_MAINTENANCE_DURATION_NS` (one hour).
+- Before daemon wiring, pass the offer's challenge set for the local host to
+  `VerifiedMaintenanceOffer::from_verified` so the supervisor can check that
+  the offer names its request.
+- Gate any change to the one-hour cap on a cluster capability. The cap is
+  consensus-relevant because both offer application and snapshot validation
+  enforce it.
 
 What the models check of this, within their bounds:
 
@@ -753,6 +787,20 @@ The same capability blocks sending offer entries and their snapshots
 over connections negotiated with 0.10.0-rc.1 peers.
 See the [runtime evidence map](../../../../../docs/testing.md#maintenance-lease-evidence)
 for the covered crash windows and the remaining installation steps.
+
+The supervisor journal stages an original request for one execution on the
+supervisor clock. Preparing a verified offer checks that exact request and
+the current execution, then persists its prospective deadline separately
+from ordinary authority. In the same live execution and clock origin, a
+retry can return the same preparation and beginning a new request is refused
+once preparation exists. A successor offer can prepare the same request at
+its own Raft position and supersedes preparation evidence for the old offer.
+A restarted supervisor needs a new request. The bounded `.maintenance`
+sidecar follows the authority record's retention so same-origin reopen can
+recover its preparation. An expired execution or a different clock origin
+cannot use the retained preparation.
+The host daemon still needs to collect preparation evidence across its
+protected executions and send a host acknowledgement for the exact offer.
 
 ## Durable promise reservations
 

@@ -64,6 +64,8 @@ struct FakeState {
     running: bool,
     join_verified: bool,
     join_stderr: Vec<u8>,
+    control_join_role: Option<&'static str>,
+    api_unavailable: bool,
     api_probes: usize,
     foreign_service: bool,
     systemd_drop_ins: String,
@@ -913,7 +915,8 @@ impl Host for Fake {
             0,
             serde_json::to_vec(&serde_json::json!({
                 "daemonRunning": ready, "raftRunning": (!host_only).then_some(ready),
-                "memberRunning": ready && host_only, "installationName": INSTALLATION
+                "memberRunning": ready && host_only, "installationName": INSTALLATION,
+                "controlJoinRole": state.control_join_role,
             }))
             .unwrap(),
         ))
@@ -967,7 +970,8 @@ impl Host for Fake {
         );
         let mut state = self.state.borrow_mut();
         state.api_probes += 1;
-        !state.unopenable
+        !state.api_unavailable
+            && !state.unopenable
             && fs::read(self.path(self.layout.binary)).is_ok_and(|bytes| bytes != state.fail_health)
     }
 
@@ -1368,6 +1372,63 @@ fn joining_services_stage_and_recover_at_each_journal_boundary() {
 }
 
 #[test]
+fn control_join_readiness_tracks_the_replicating_learner_and_voter() {
+    let host = Fake::new(Platform::Linux);
+    let installer = host.installer();
+    let deployment = Deployment {
+        mode: InstallMode::ControlJoin,
+        network: Network {
+            replication_bind: Some("127.0.0.1:8081".parse().unwrap()),
+            ..Network::default()
+        },
+    };
+    installer
+        .install_with_options(
+            "1.0.0",
+            InstallOptions {
+                deployment: Some(deployment.clone()),
+                stage: true,
+                ..InstallOptions::default()
+            },
+        )
+        .unwrap();
+    {
+        let mut state = host.state.borrow_mut();
+        state.join_verified = true;
+        state.control_join_role = Some("learner");
+        state.api_unavailable = true;
+    }
+    assert_eq!(
+        installer.install("1.0.0").unwrap().change,
+        InstallChange::Installed
+    );
+    assert_eq!(
+        installer.install("1.0.0").unwrap().change,
+        InstallChange::Verified
+    );
+    assert_eq!(host.state.borrow().api_probes, 0);
+
+    let healthy =
+        || service::healthy(&host, host.layout, host.account().owner(), &deployment).unwrap();
+    host.state.borrow_mut().control_join_role = Some("unverified");
+    host.state.borrow_mut().api_unavailable = false;
+    assert!(!healthy());
+    assert_eq!(host.state.borrow().api_probes, 0);
+
+    host.state.borrow_mut().control_join_role = Some("learner");
+    host.state.borrow_mut().fail_health = OLD.into();
+    assert!(!healthy());
+    host.state.borrow_mut().fail_health.clear();
+
+    host.state.borrow_mut().control_join_role = Some("voter");
+    host.state.borrow_mut().api_unavailable = true;
+    assert!(!healthy());
+    host.state.borrow_mut().api_unavailable = false;
+    assert!(healthy());
+    assert_eq!(host.state.borrow().api_probes, 2);
+}
+
+#[test]
 fn failed_first_join_activation_keeps_identity_for_retry() {
     for platform in PLATFORMS {
         for mode in [InstallMode::HostJoin, InstallMode::ControlJoin] {
@@ -1563,6 +1624,38 @@ fn tls_service_health_skips_plain_http_probe() {
 }
 
 #[test]
+fn managed_bootstrap_validates_and_writes_renewal_and_loss_policy() {
+    let mut deployment = Deployment {
+        mode: InstallMode::Bootstrap,
+        network: Network {
+            replication_bind: Some("192.0.2.10:8081".parse().unwrap()),
+            enrolment_bind: Some("192.0.2.10:8082".parse().unwrap()),
+            protected_host_failover: Some(true),
+            loss_timing_lab: Some(true),
+            ..Network::default()
+        },
+    };
+    assert!(deployment.validate().is_err());
+    deployment.network.ordinary_renewal = Some(true);
+    deployment.validate().unwrap();
+    let config: serde_json::Value = serde_json::from_slice(&deployment.config().unwrap()).unwrap();
+    for key in [
+        "ordinary_renewal",
+        "protected_host_failover",
+        "loss_timing_lab",
+    ] {
+        assert_eq!(config[key], true);
+    }
+    deployment.mode = InstallMode::ControlJoin;
+    assert!(deployment.validate().is_err());
+    deployment.network.protected_host_failover = None;
+    deployment.network.loss_timing_lab = None;
+    deployment.validate().unwrap();
+    deployment.network.enrolment_bind = None;
+    assert!(deployment.validate().is_err());
+}
+
+#[test]
 fn distributed_bootstrap_writes_config_and_waits_for_network() {
     let host = Fake::new(Platform::Linux);
     host.installer()
@@ -1585,6 +1678,24 @@ fn distributed_bootstrap_writes_config_and_waits_for_network() {
         host.read(host.layout.config, DOCUMENT_LIMIT).unwrap(),
         br#"{"control":true,"enrolment_bind":"192.0.2.10:8082","host":false,"installed_join":false,"replication_bind":"192.0.2.10:8081"}"#,
     );
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&host.read(host.layout.manifest, DOCUMENT_LIMIT).unwrap()).unwrap();
+    let legacy_deployment = serde_json::json!({
+        "mode": "bootstrap",
+        "network": {
+            "bind": null,
+            "api_advertise": null,
+            "tls_cert": null,
+            "tls_key": null,
+            "replication_bind": "192.0.2.10:8081",
+            "enrolment_bind": "192.0.2.10:8082",
+            "mesh_advertise": null,
+        }
+    });
+    assert_eq!(manifest["deployment"], legacy_deployment);
+    let deployment: Deployment = serde_json::from_value(legacy_deployment.clone()).unwrap();
+    assert_eq!(serde_json::to_value(deployment).unwrap(), legacy_deployment);
+
     let unit = fs::read_to_string(host.path(host.layout.definition)).unwrap();
     assert!(unit.starts_with(
         "[Unit]\nDescription=Canaveral Core\nWants=network-online.target\nAfter=network-online.target\n",

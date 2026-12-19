@@ -71,6 +71,20 @@ pub fn installation_epoch(reader: &dyn Reader) -> StorageResult<u64> {
     }
 }
 
+/// The registered installation recovery key (D124), if any. Survivors read it
+/// from their own applied state, without quorum.
+pub fn recovery_key(reader: &dyn Reader) -> StorageResult<Option<crate::RecoveryKey>> {
+    match reader.get(&RecordKey::RecoveryKey)? {
+        None => Ok(None),
+        Some(Record::RecoveryKey(key)) if valid_recovery_key(&key) => Ok(Some(*key)),
+        _ => Err(StoreError::Corrupt),
+    }
+}
+
+fn valid_recovery_key(key: &crate::RecoveryKey) -> bool {
+    key.revision > 0 && crate::valid_recovery_public_key(&key.public_key)
+}
+
 fn valid_epoch_record(epoch: u64) -> bool {
     epoch > INITIAL_EPOCH && i64::try_from(epoch).is_ok()
 }
@@ -130,6 +144,10 @@ pub fn check_snapshot_row(
             if valid_epoch_record(*epoch) => {}
         (RecordKey::InstallationEpoch, _) | (_, Record::InstallationEpoch(_)) => {
             return Err("invalid installation epoch row in snapshot");
+        }
+        (RecordKey::RecoveryKey, Record::RecoveryKey(key)) if valid_recovery_key(key) => {}
+        (RecordKey::RecoveryKey, _) | (_, Record::RecoveryKey(_)) => {
+            return Err("invalid recovery key row in snapshot");
         }
         (RecordKey::MeshFences, Record::MeshFences(fences)) if fences.valid() => {}
         (RecordKey::MeshFences, _) | (_, Record::MeshFences(_)) => {

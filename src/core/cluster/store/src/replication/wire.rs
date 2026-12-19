@@ -155,6 +155,8 @@ impl Envelope {
     }
 
     pub fn check(&self, source: PeerIdentity, destination: PeerIdentity) -> io::Result<()> {
+        destination.refuse_old_epoch(self.source)?;
+        destination.refuse_old_epoch(self.destination)?;
         if self.source != source || self.destination != destination {
             return Err(refused());
         }
@@ -545,7 +547,7 @@ fn current_frame_golden() {
         bytes.iter().map(|byte| format!("{byte:02x}")).collect()
     }
 
-    assert_eq!(crate::format::ALPN, b"canaveral-store/30");
+    assert_eq!(crate::format::ALPN, b"canaveral-store/31");
     assert_eq!(MAGIC, b"CNVV");
     let local = PeerIdentity {
         installation_id: Uuid::from_u128(0x0100),

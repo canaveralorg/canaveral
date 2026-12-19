@@ -9,7 +9,7 @@ use openraft::{
     async_runtime::WatchReceiver,
     storage::{EntryResponder, IOFlushed, LogState, RaftLogStorage, RaftStateMachine},
     type_config::alias::{EntryOf, LogIdOf, SnapshotMetaOf, StoredMembershipOf, VoteOf},
-    Config, Raft, RaftLogReader, RaftSnapshotBuilder, SnapshotPolicy,
+    Config, Instant, Raft, RaftLogReader, RaftSnapshotBuilder, SnapshotPolicy,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{
@@ -240,6 +240,28 @@ pub(crate) fn running(raft: &Node) -> bool {
     let metrics = raft.metrics();
     let metrics = metrics.borrow_watched();
     metrics.running_state.is_ok() && metrics.state != openraft::ServerState::Shutdown
+}
+
+pub(crate) fn local_role_term(raft: &Node) -> (&'static str, u64) {
+    let metrics = raft.metrics();
+    let metrics = metrics.borrow_watched();
+    let role = match metrics.state {
+        openraft::ServerState::Leader => "leader",
+        openraft::ServerState::Follower => "follower",
+        openraft::ServerState::Candidate => "candidate",
+        openraft::ServerState::Learner => "learner",
+        openraft::ServerState::Shutdown => "shutdown",
+    };
+    (role, metrics.current_term)
+}
+
+pub(crate) fn leader_contact_age(raft: &Node) -> Option<Duration> {
+    let metrics = raft.metrics();
+    let metrics = metrics.borrow_watched();
+    metrics
+        .last_leader_contact
+        .as_ref()
+        .map(|contact| contact.elapsed())
 }
 
 /// Of `targets`, those that this node, leading in `term`, has not seen store

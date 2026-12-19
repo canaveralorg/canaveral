@@ -301,6 +301,8 @@ pub enum Mutation {
     },
     Initialise {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        control_only: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         lab_loss_timing: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         protected_host_failover: bool,
@@ -417,6 +419,18 @@ pub enum Mutation {
     },
     EditInstallation {
         name: String,
+    },
+    /// Register the first installation recovery public key (D124).
+    RegisterRecoveryKey {
+        public_key: [u8; 32],
+    },
+    /// Replace the recovery public key. `signature` is the current key's
+    /// Ed25519 signature over `rotation_message`.
+    RotateRecoveryKey {
+        public_key: [u8; 32],
+        nonce: Uuid,
+        #[serde(with = "crate::recovery_key::signature_bytes")]
+        signature: [u8; 64],
     },
     EditNode {
         node_id: Uuid,

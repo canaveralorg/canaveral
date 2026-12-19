@@ -129,7 +129,8 @@ struct Daemon {
     address: SocketAddr,
     enrolment: Option<SocketAddr>,
     stdout: Lines<BufReader<ChildStdout>>,
-    logs: tokio::task::JoinHandle<()>,
+    /// The daemon's log lines after startup, returned when it exits.
+    logs: tokio::task::JoinHandle<Vec<String>>,
 }
 
 fn replication_address() -> SocketAddr {
@@ -215,8 +216,13 @@ impl Daemon {
         })
         .await
         .unwrap_or_else(|_| panic!("daemon startup timed out: {failure}"));
-        let logs =
-            tokio::spawn(async move { while matches!(messages.next_line().await, Ok(Some(_))) {} });
+        let logs = tokio::spawn(async move {
+            let mut lines = Vec::new();
+            while let Ok(Some(line)) = messages.next_line().await {
+                lines.push(line);
+            }
+            lines
+        });
         let stdout = BufReader::new(process.stdout.take().unwrap()).lines();
         Self {
             process,
@@ -291,6 +297,8 @@ impl Daemon {
                     ])
                     .arg(&work.session)
                     .args(args)
+                    // Operator setup writes its recovery key file here.
+                    .current_dir(work.root.path())
                     .stdin(Stdio::null())
                     .kill_on_drop(true)
                     .output()
@@ -331,7 +339,7 @@ impl Daemon {
         assert_eq!(status.signal(), Some(libc::SIGKILL));
     }
 
-    async fn stop(mut self, signal: &str) {
+    async fn stop(mut self, signal: &str) -> Vec<String> {
         let pid = self.process.id().unwrap().to_string();
         let status = Command::new("/bin/kill")
             .args([signal, &pid])
@@ -348,7 +356,7 @@ impl Daemon {
             self.stdout.next_line().await.unwrap().is_none(),
             "setup was published on restart"
         );
-        self.logs.await.unwrap();
+        self.logs.await.unwrap()
     }
 }
 
@@ -592,6 +600,63 @@ async fn durable_request_latency() {
     }
     // This first run printed the path before setup, which the test read.
     daemon.stop("-INT").await;
+}
+
+#[tokio::test]
+async fn replicated_bootstrap_commits_configured_host_role() {
+    for (host, expected_roles) in [(false, json!([])), (true, json!(["vm"]))] {
+        let work = WorkingDirectory::new();
+        let configure = |host| {
+            std::fs::write(
+                &work.config,
+                json!({"control": true, "host": host}).to_string(),
+            )
+            .unwrap();
+        };
+        let replication = replication_address();
+        let start = |port| {
+            Command::new(BIN)
+                .args([
+                    "--output",
+                    "json",
+                    "serve",
+                    "--bind",
+                    &format!("127.0.0.1:{port}"),
+                ])
+                .args(["--replication-bind", &replication.to_string()])
+                .arg("--config")
+                .arg(&work.config)
+                .arg("--state-dir")
+                .arg(work.path().join("state"))
+                .arg("--runtime-dir")
+                .arg(work.path().join("run"))
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap()
+        };
+        configure(host);
+        let mut daemon = Daemon::from_child(start(0)).await;
+        daemon.login(&work).await;
+        let marker: Value = serde_json::from_slice(
+            &std::fs::read(work.path().join("state/identity.json")).unwrap(),
+        )
+        .unwrap();
+        let node = marker["nodeId"].as_str().unwrap();
+        let expected = json!({"control": true, "host": expected_roles});
+        let shown = daemon.cli(&work, &["node", "show", node]).await;
+        assert_eq!(shown["cluster"]["roles"], expected);
+        let port = daemon.address.port();
+        daemon.stop("-TERM").await;
+
+        configure(!host);
+        let restarted = Daemon::from_child(start(port)).await;
+        let shown = restarted.cli(&work, &["node", "show", node]).await;
+        assert_eq!(shown["cluster"]["roles"], expected);
+        restarted.stop("-TERM").await;
+    }
 }
 
 #[tokio::test]
@@ -872,6 +937,51 @@ async fn nested_runtime_first_boot_and_restart() {
     );
     assert_eq!(std::fs::read(state.join("identity.json")).unwrap(), marker);
     daemon.stop("-TERM").await;
+}
+
+#[tokio::test]
+async fn managed_bootstrap_reports_committed_loss_policy_after_restart() {
+    let work = WorkingDirectory::new();
+    let settings = json!({
+        "ordinary_renewal": true,
+        "protected_host_failover": true,
+        "loss_timing_lab": cfg!(feature = "lab-raft-faults"),
+        "enrolment_bind": "127.0.0.1:0",
+    });
+    let raft = replication_address().to_string();
+    for restart in [false, true] {
+        let mut settings = settings.clone();
+        if restart {
+            settings["protected_host_failover"] = json!(false);
+            settings["loss_timing_lab"] = json!(false);
+        }
+        std::fs::write(&work.config, serde_json::to_vec(&settings).unwrap()).unwrap();
+        let process = Daemon::command(&work, 0)
+            .args(["--system", "--replication-bind", &raft])
+            .spawn()
+            .unwrap();
+        let daemon = Daemon::from_child(process).await;
+        let options = timeout(TIMEOUT, async {
+            loop {
+                let status = work.local_status().await;
+                if !status["bootstrapOptions"].is_null() {
+                    break status["bootstrapOptions"].clone();
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            options,
+            json!({
+                "ordinaryRenewal": true,
+                "protectedHostFailover": true,
+                "labLossTiming": cfg!(feature = "lab-raft-faults"),
+            })
+        );
+        daemon.stop("-TERM").await;
+    }
 }
 
 #[tokio::test]
@@ -1252,9 +1362,9 @@ fn state_format_version_is_a_standalone_probe() {
         canaveral_store::STATE_FORMAT_VERSION,
         canaveral_store::RAFT_FORMAT_VERSION,
     );
-    assert_eq!((schema, raft), (50, 47));
+    assert_eq!((schema, raft), (54, 47));
     let snapshot = canaveral_store::SNAPSHOT_FORMAT;
-    assert_eq!(snapshot, "CNVSNP42");
+    assert_eq!(snapshot, "CNVSNP43");
     assert_eq!(
         output.stdout,
         format!("schema={schema} raft={raft} snapshot={snapshot}\n").as_bytes()
@@ -2116,7 +2226,19 @@ async fn three_daemons_grow_and_fence_lost_quorum() {
         let join = join.port();
         if restart_before_catch_up {
             let learner_api = daemon.address.port();
-            assert!(host.local_status().await["lastApplied"].is_null());
+            timeout(TIMEOUT, async {
+                loop {
+                    let status = host.local_status().await;
+                    if status["raftRunning"] == true {
+                        assert!(status["lastApplied"].is_null());
+                        assert_eq!(status["controlJoinRole"], "unverified");
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .expect("the empty learner did not publish local status");
             daemon.kill().await;
             daemon =
                 Daemon::from_child(start("restart learner", host, learner_api, raft, join)).await;
@@ -2131,12 +2253,13 @@ async fn three_daemons_grow_and_fence_lost_quorum() {
             .await;
             timeout(TIMEOUT, async {
                 loop {
-                    if host.local_status().await["lastApplied"]
-                        .as_u64()
-                        .is_some_and(|index| {
-                            index >= admission["position"]["index"].as_u64().unwrap()
-                        })
-                    {
+                    let status = host.local_status().await;
+                    if status["controlJoinRole"] == "learner" {
+                        assert_eq!(status["raftRunning"], true);
+                        assert!(
+                            status["lastApplied"].as_u64().unwrap()
+                                >= admission["position"]["index"].as_u64().unwrap()
+                        );
                         break;
                     }
                     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -2314,6 +2437,16 @@ async fn three_daemons_grow_and_fence_lost_quorum() {
     .await;
     assert_eq!(prepared.status(), 200, "{}", prepared.text().await.unwrap());
     finalize(live.clone(), op, expected.clone(), true).await;
+    timeout(TIMEOUT, async {
+        loop {
+            if hosts[0].local_status().await["controlJoinRole"] == "voter" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the promoted learner did not report voter status");
     let before = control_set(leader.address).await;
     let leader_before = wait_for_raft_leader(&control, |leader| {
         leader["nodeId"] == voters[0] && leader["term"].is_u64()
@@ -3428,4 +3561,205 @@ async fn first_release_exchanges_survive_sigkill_and_restart() {
     }
     drop(watch);
     daemon.stop("-TERM").await;
+}
+
+/// The private key line of a recovery key file the CLI wrote.
+fn recovery_private_key(path: &Path) -> String {
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .find_map(|line| line.strip_prefix("private-key: "))
+        .unwrap()
+        .to_owned()
+}
+
+/// Every encoding of a private key the CLI could have leaked: the file's
+/// base64url line, standard base64, hex and the raw bytes.
+fn private_encodings(encoded: &str) -> Vec<Vec<u8>> {
+    use base64::Engine as _;
+    let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(encoded)
+        .unwrap();
+    assert_eq!(raw.len(), 32);
+    let hex: String = raw.iter().map(|byte| format!("{byte:02x}")).collect();
+    vec![
+        encoded.as_bytes().to_vec(),
+        base64::engine::general_purpose::STANDARD
+            .encode(&raw)
+            .into_bytes(),
+        hex.into_bytes(),
+        serde_json::to_vec(&raw).unwrap(),
+        raw,
+    ]
+}
+
+fn assert_absent(name: &str, bytes: &[u8], needles: &[Vec<u8>]) {
+    for needle in needles {
+        assert!(
+            !bytes
+                .windows(needle.len())
+                .any(|window| window == needle.as_slice()),
+            "{name} holds private recovery key material"
+        );
+    }
+}
+
+#[tokio::test]
+async fn recovery_key_lifecycle_keeps_private_keys_on_the_operator_machine() {
+    let work = WorkingDirectory::new();
+    let mut daemon = Daemon::start(&work, 0).await;
+    // Operator setup generates the key in the CLI's working directory.
+    daemon.login(&work).await;
+    let created: Vec<PathBuf> = std::fs::read_dir(work.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("canaveral-recovery-key-")
+        })
+        .collect();
+    let [first_file] = created.as_slice() else {
+        panic!("setup wrote {created:?}");
+    };
+    assert_eq!(
+        std::fs::metadata(first_file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let first_line = |path: &Path, prefix: &str| {
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .find_map(|line| line.strip_prefix(prefix).map(str::to_owned))
+            .unwrap()
+    };
+    let shown = daemon.cli(&work, &["recovery-key", "show"]).await;
+    assert_eq!(
+        shown,
+        json!({"fingerprint": first_line(first_file, "fingerprint: ")})
+    );
+
+    // A second key is refused. The CLI keeps the file it wrote and reports
+    // its path, so the operator decides what to do with it.
+    let refused_file = work.path().join("refused.txt");
+    let refused = Command::new(common::client_binary())
+        .args([
+            "--output",
+            "json",
+            "--api",
+            &daemon.origin(),
+            "--session-file",
+        ])
+        .arg(&work.session)
+        .args(["recovery-key", "create", "--key-file"])
+        .arg(&refused_file)
+        .current_dir(work.path())
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(5));
+    let stderr = String::from_utf8(refused.stderr).unwrap();
+    let (notice, problem) = stderr.trim_end().rsplit_once('\n').unwrap();
+    let problem: Value = serde_json::from_str(problem).unwrap();
+    assert_eq!(problem["code"], "already_exists");
+    assert!(notice.contains(refused_file.to_str().unwrap()), "{notice}");
+    assert!(first_line(&refused_file, "private-key: ").len() > 40);
+
+    // A given public key is refused the same way, and nothing is written.
+    let before = std::fs::read_dir(work.path()).unwrap().count();
+    let refused = Command::new(common::client_binary())
+        .args([
+            "--output",
+            "json",
+            "--api",
+            &daemon.origin(),
+            "--session-file",
+        ])
+        .arg(&work.session)
+        .args(["recovery-key", "create", "--public-key"])
+        .arg({
+            use base64::Engine as _;
+            let seed = [3; 32];
+            let public_key = ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key();
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(public_key.to_bytes())
+        })
+        .current_dir(work.path())
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(5), "{refused:?}");
+    let problem: Value = serde_json::from_slice(&refused.stderr).unwrap();
+    assert_eq!(problem["code"], "already_exists");
+    assert_eq!(std::fs::read_dir(work.path()).unwrap().count(), before);
+
+    // Rotation signs with the current key and never replaces a file.
+    let second_file = work.path().join("second.txt");
+    let rotated = daemon
+        .cli(
+            &work,
+            &[
+                "recovery-key",
+                "rotate",
+                "--key-file",
+                first_file.to_str().unwrap(),
+                "--new-key-file",
+                second_file.to_str().unwrap(),
+            ],
+        )
+        .await;
+    assert_eq!(
+        rotated["fingerprint"],
+        first_line(&second_file, "fingerprint: ")
+    );
+    assert_eq!(
+        daemon.cli(&work, &["recovery-key", "show"]).await["fingerprint"],
+        rotated["fingerprint"]
+    );
+    let stale = Command::new(common::client_binary())
+        .args([
+            "--output",
+            "json",
+            "--api",
+            &daemon.origin(),
+            "--session-file",
+        ])
+        .arg(&work.session)
+        .args(["recovery-key", "rotate", "--key-file"])
+        .arg(first_file)
+        .args(["--new-key-file"])
+        .arg(&second_file)
+        .current_dir(work.path())
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(stale.status.code(), Some(2));
+
+    let needles: Vec<Vec<u8>> = [first_file.as_path(), &second_file]
+        .into_iter()
+        .flat_map(|path| private_encodings(&recovery_private_key(path)))
+        .collect();
+    let logs = daemon.stop("-TERM").await;
+    assert!(!logs.is_empty());
+    assert_absent("the daemon log", logs.join("\n").as_bytes(), &needles);
+    let mut scanned = 0;
+    let mut stack = vec![work.path().join("state"), work.path().join("run")];
+    while let Some(path) = stack.pop() {
+        if path.is_dir() {
+            stack.extend(
+                std::fs::read_dir(&path)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path()),
+            );
+        } else if path.is_file() {
+            assert_absent(
+                &path.display().to_string(),
+                &std::fs::read(&path).unwrap(),
+                &needles,
+            );
+            scanned += 1;
+        }
+    }
+    assert!(scanned > 0);
 }

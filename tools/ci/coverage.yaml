@@ -267,7 +267,9 @@ coverage:
       - feature:lab_linux_cluster_profile
       - feature:lab_linux_phase1_profile
       - feature:lab_linux_phase1_runtime_staging
-      - feature:lab_linux_phase1_deploy_preflight
+      - feature:lab_linux_phase1_managed_deploy
+      - feature:lab-phase1-vm-placement-provisioning
+      - feature:lab-phase1-deposed-leader-proof
       - feature:lab_linux_phase1_boot_probe
       - feature:lab_linux_phase1_renewal_probe
       - feature:lab_linux_phase1_move_probe
@@ -323,7 +325,29 @@ coverage:
           - "lab::phase1 stage rejects a wrong ref, digest, manifest, platform or binary before transfer"
           - "lab::phase1 builder pins all four artifacts and refuses a different source or missing probe"
           - "lab::phase1 guest verifies all bytes before probing and publishes only a complete runtime"
-          - "lab::phase1 deploy reports verified staged runtimes and stops before service changes"
+          - "lab::phase1 deploy forms four voters and two hosts, then verifies a new leader without provisioning again"
+          - "lab::phase1 deploy verifies opted-in renewal and committed loss policy"
+          - "lab::phase1 deploy provisions verified placement media on both VM hosts"
+          - "lab::phase1 proof 4 requires a late refusal and an on-time physical stop"
+          - "lab::phase1 guest reset uses the owner pin with CLI present=true"
+          - "lab::phase1 guest reset uses the owner pin with CLI present=false"
+          - "lab::phase1 guest reset checks the owned mesh marker"
+          - "lab::phase1 guest reset checks the mismatched mesh marker"
+          - "lab::phase1 reset requires confirmation, the dedicated home, all six owned slots and the lifecycle lock"
+          - "lab::phase1 deploy resumes prepared learner and endpoint changes without preparing them again"
+          - "lab::phase1 deploy resumes with a new pinned runtime without replacing enrolled identities"
+          - "lab::phase1 guest replaces an explicitly pinned earlier runtime only after installation succeeds"
+          - "lab::phase1 c1 swaps only a pinned CLI and reset recovers an interrupted swap"
+          - "lab::phase1 guest assigns placement media to the supervisor primary group"
+          - "lab::phase1 deploy refuses interrupted enrolment and an inactive seed that cannot be repaired"
+          - "lab::phase1 guest script refuses unmanaged state and an existing owner with a different build pin"
+          - "lab::phase1 guest script recovers operator sign-in and keeps credential warnings out of receipts"
+          - "lab::phase1 guest registers only the lab recovery public key and reports the registered one"
+          - "lab::phase1 deploy keeps the recovery private key on the Mac and sends guests only the public key"
+          - "lab::phase1 deploy removes the scratch key file when writing or syncing it fails"
+          - "lab::phase1 deploy refuses a recovery key file that is not the lab key"
+          - "lab::phase1 reset removes only the lab recovery key it owns, after every guest is reset"
+          - "lab::phase1 deploy refuses a different cluster or missing quorum before forming membership"
           - "lab::phase1 deploy checks all six guests before reading staged files and refuses altered bytes"
           - "lab::phase1 deploy refuses stopped, unready, non-loopback, wrong-role and missing guests"
           - "lab::phase1 deploy refuses a staged runtime directory with unsafe permissions or a symlink"
@@ -405,7 +429,27 @@ coverage:
           - "lab::phase1 stage rejects a wrong ref, digest, manifest, platform or binary before transfer"
           - "lab::phase1 builder pins all four artifacts and refuses a different source or missing probe"
           - "lab::phase1 guest verifies all bytes before probing and publishes only a complete runtime"
-          - "lab::phase1 deploy reports verified staged runtimes and stops before service changes"
+          - "lab::phase1 deploy forms four voters and two hosts, then verifies a new leader without provisioning again"
+          - "lab::phase1 deploy verifies opted-in renewal and committed loss policy"
+          - "lab::phase1 guest reset uses the owner pin with CLI present=true"
+          - "lab::phase1 guest reset uses the owner pin with CLI present=false"
+          - "lab::phase1 guest reset checks the owned mesh marker"
+          - "lab::phase1 guest reset checks the mismatched mesh marker"
+          - "lab::phase1 reset requires confirmation, the dedicated home, all six owned slots and the lifecycle lock"
+          - "lab::phase1 deploy resumes prepared learner and endpoint changes without preparing them again"
+          - "lab::phase1 deploy resumes with a new pinned runtime without replacing enrolled identities"
+          - "lab::phase1 guest replaces an explicitly pinned earlier runtime only after installation succeeds"
+          - "lab::phase1 c1 swaps only a pinned CLI and reset recovers an interrupted swap"
+          - "lab::phase1 guest assigns placement media to the supervisor primary group"
+          - "lab::phase1 deploy refuses interrupted enrolment and an inactive seed that cannot be repaired"
+          - "lab::phase1 guest script refuses unmanaged state and an existing owner with a different build pin"
+          - "lab::phase1 guest script recovers operator sign-in and keeps credential warnings out of receipts"
+          - "lab::phase1 guest registers only the lab recovery public key and reports the registered one"
+          - "lab::phase1 deploy keeps the recovery private key on the Mac and sends guests only the public key"
+          - "lab::phase1 deploy removes the scratch key file when writing or syncing it fails"
+          - "lab::phase1 deploy refuses a recovery key file that is not the lab key"
+          - "lab::phase1 reset removes only the lab recovery key it owns, after every guest is reset"
+          - "lab::phase1 deploy refuses a different cluster or missing quorum before forming membership"
           - "lab::phase1 deploy checks all six guests before reading staged files and refuses altered bytes"
           - "lab::phase1 deploy refuses stopped, unready, non-loopback, wrong-role and missing guests"
           - "lab::phase1 deploy refuses a staged runtime directory with unsafe permissions or a symlink"
@@ -1181,7 +1225,7 @@ coverage:
           - canaveral_store::tests::current_layout_can_snapshot_and_restore
           - canaveral_store::tests::replay::golden_formats_are_the_first_release_formats
           - canaveral_store::tests::replay::first_release_records_are_stable
-          - canaveral_store::tests::replay::raft_log_entry_golden
+          - canaveral_store::tests::replay::first_release_raft_log_entry_is_byte_stable
           - canaveral_store::replication::wire::current_frame_golden
   - capabilities:
       - feature:snapshot-format
@@ -1191,6 +1235,7 @@ coverage:
           - canaveral_store::snapshot::format_version_is_checked_independently_of_checksum
           - canaveral_store::tests::independently_applied_log_produces_identical_snapshot
           - canaveral_store::tests::replay::first_release_snapshot_is_byte_stable
+          - canaveral_store::tests::replay::schema_upgrade_reseals_the_first_release_snapshot
           - canaveral_store::tests::epoch::snapshot_epoch_matches_record_identity_and_local_marker
           - canaveral_store::replication::tests::snapshot_receiver_refuses_a_sender_from_another_epoch
           - canaveral_store::replication::renewal::snapshot_renewal_history_checks_epoch_and_full_leadership
@@ -1301,6 +1346,15 @@ coverage:
         tests:
           - canaveral_store::tests::create_resumes_only_pending_bootstrap
   - capabilities:
+      - feature:bootstrap-configured-node-roles
+    checks:
+      - job: core/foundation
+        tests:
+          - durable::replicated_bootstrap_commits_configured_host_role
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::apply::cluster_tests::control_only_bootstrap_has_no_host_roles
+  - capabilities:
       - feature:empty-member-storage
     checks:
       - job: core/foundation-store
@@ -1310,6 +1364,57 @@ coverage:
           - canaveral_store::tests::epoch::normal_entries_cannot_write_or_prune_epoch
           - canaveral_store::tests::epoch::committed_forwarded_entry_requires_the_installation_epoch
           - canaveral_store::tests::epoch::protected_inventory_and_loss_observations_require_the_current_epoch
+  - capabilities:
+      - feature:lease-recovery-durable-surrender
+      - feature:lease-recovery-frozen-frontier
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::recovery::tests::local_pledge_refuses_the_other_candidate_in_both_orders
+          - canaveral_store::recovery::tests::surrender_refuses_two_lost_voters_in_a_stable_three_voter_roster
+          - canaveral_store::recovery::tests::surrender_refuses_ineligible_intents
+          - canaveral_store::recovery::tests::surrender_refuses_unapplied_membership_control_entries
+          - canaveral_store::recovery::tests::surrendered_store_refuses_raft_reopen_and_replays_its_receipt
+          - canaveral_store::recovery::tests::surrender_retains_the_unapplied_tail_and_refuses_a_moved_roster
+          - canaveral_store::recovery::tests::schema_upgrade_preserves_existing_raft_state
+  - capabilities:
+      - feature:lease-recovery-frozen-log-selection
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::recovery::tests::recovery_selects_the_complete_frozen_source_by_full_log_id
+          - canaveral_store::recovery::tests::recovery_refuses_mismatched_or_incomplete_surrenders
+  - capabilities:
+      - feature:lease-recovery-approval-and-receipts
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::recovery::tests::approval_binds_host_fences_without_changing_the_voter_cut
+          - canaveral_store::recovery::tests::recovery_conversion_guards
+          - canaveral_store::recovery::tests::seeded_self_pledge_refuses_conversion
+          - canaveral_store::recovery::tests::recovery_replays_conversion_after_crash_before_reply
+          - canaveral_store::recovery::tests::recovery_records_authenticated_receipts_idempotently
+  - capabilities:
+      - feature:lease-recovery-seed-and-maintenance-drain
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::recovery::tests::maintenance_holds_extend_or_refuse_recovery
+          - canaveral_store::recovery::tests::replay_gate_forwards_policy_without_signing
+          - canaveral_store::recovery::tests::recovery_wait_restarts_and_seed_journals_atomically_across_crashes
+  - capabilities:
+      - feature:lease-recovery-old-epoch-refusal
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::recovery::tests::restarted_epoch_refuses_stale_voter_and_append
+          - canaveral_store::replication::tls::tests::store_certificate_requires_epoch
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::control::recovery_tests::enrolment_survives_sigkill_at_every_durable_boundary
+          - canaverald-bin::node_enrolment::control::recovery_tests::epochless_offer_counts_as_initial_epoch
+          - canaverald-bin::node_enrolment::control::recovery_tests::recovered_control_port_refuses_stale_and_epochless_requests
+          - canaverald-bin::node_enrolment::control::recovery_tests::stale_and_epochless_enrolment_leave_join_tokens_unused
   - capabilities:
       - feature:snapshot-build-backoff
     checks:
@@ -2918,6 +3023,52 @@ coverage:
           - canaveral_store::tests::domain_conformance
           - command_roundtrip::command_roundtrip
   - capabilities:
+      - command:RegisterRecoveryKey
+      - command:RotateRecoveryKey
+      - query:RecoveryKey
+      - error:recovery_key_signature_invalid
+      - error:recovery_key_nonce_used
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::recovery_key::tests::rotation_verifies_only_the_exact_signed_binding
+          - canaveral_store::tests::recovery_key::recovery_key_registers_once_and_rotates_only_with_a_fresh_signed_nonce
+          - canaveral_store::tests::recovery_key::operators_alone_manage_the_recovery_key
+          - canaveral_store::replication::tests::recovery_key::follower_keeps_the_applied_recovery_key_without_quorum
+          - canaveral_store::recovery::tests::schema_upgrade_preserves_existing_raft_state
+          - command_roundtrip::command_roundtrip
+  - capabilities:
+      - api:getRecoveryKey
+      - api:registerRecoveryKey
+      - api:rotateRecoveryKey
+      - cli:recovery-key
+      - cli:recovery-key create
+      - cli:recovery-key rotate
+      - cli:recovery-key show
+      - cli:recovery-key verify
+    checks:
+      - job: core/foundation
+        tests:
+          - http::recovery_key_routes::recovery_key_routes_register_show_and_rotate_for_operators_only
+          - http::cli_end_to_end
+          - http::cli_setup_registers_a_given_recovery_public_key
+          - http::openapi_conformance
+          - durable::recovery_key_lifecycle_keeps_private_keys_on_the_operator_machine
+          - canaveral-bin::cli::recovery_key::tests::signed_bytes_and_fingerprints_match_the_daemon
+          - canaveral-bin::cli::recovery_key::tests::key_files_are_user_only_and_never_replaced
+          - canaveral-bin::cli::recovery_key::tests::setup_keeps_a_given_public_key_when_registration_fails
+          - canaveral-bin::cli::recovery_key::tests::an_interrupted_write_leaves_no_key_file_and_a_retry_succeeds
+          - canaveral-bin::cli::recovery_key::request_tests::create_sends_only_the_public_key_and_keeps_a_refused_file
+          - canaveral-bin::cli::recovery_key::request_tests::create_registers_a_given_public_key_without_writing_a_file
+          - canaveral-bin::cli::recovery_key::request_tests::a_missing_key_file_sends_no_request
+          - canaveral-bin::cli::recovery_key::request_tests::show_prints_the_fingerprint_only
+          - canaveral-bin::cli::recovery_key::tests::a_failed_link_publishes_nothing
+          - canaveral-bin::cli::recovery_key::tests::a_published_file_is_never_rolled_back
+          - canaveral-bin::cli::recovery_key::tests::a_failed_registration_reports_where_the_key_file_is
+          - canaveral-bin::cli::recovery_key::tests::verification_recomputes_the_public_key_from_the_private_key
+          - canaveral-bin::cli::recovery_key::tests::verification_opens_only_a_regular_file_with_one_link
+          - canaveral-bin::cli::recovery_key::request_tests::verify_compares_the_derived_key_with_the_registered_one
+  - capabilities:
       - feature:identity-authority-matrix
     checks:
       - job: core/foundation-store
@@ -4009,6 +4160,13 @@ coverage:
           - canaveral_store::replication::tests::maintenance::uncommitted_offer_disappears_on_leader_stop_without_changing_grants
           - canaveral_store::replication::tests::maintenance::committed_offer_survives_restart_and_snapshot_without_changing_grants
   - capabilities:
+      - feature:lease-maintenance-supervisor-preparation
+    checks:
+      - job: core/host-supervisor
+        tests:
+          - supervision::maintenance_preparation_is_durable_and_leaves_the_watchdog_unchanged
+          - supervision::maintenance_preparation_refuses_replaced_requests_and_replayed_offers
+  - capabilities:
       - feature:lease-model-mutation-ordinary-renewal-deadline
     checks:
       - job: core/lease-mutations
@@ -4255,6 +4413,7 @@ coverage:
       - job: core/lease-mutations
         tests:
           - lease-model::mutations/EpochAdmission/ignore-epoch/Guarantee
+          - lease-model::mutations/EpochAdmission/absent-as-current/Guarantee
           - lease-model::mutations/EpochAdmission/ignore-incarnation/Guarantee
           - lease-model::mutations/EpochAdmission/ignore-generation/Guarantee
           - lease-model::mutations/EpochAdmission/skip-revocations/Guarantee
@@ -4739,6 +4898,30 @@ coverage:
           - durable::three_daemons_grow_and_fence_lost_quorum
           - durable::joined_daemon_reports_over_mtls_and_survives_restart
   - capabilities:
+      - feature:installer-control-learner-readiness
+    checks:
+      - job: core/installer
+        tests:
+          - canaveral_install::tests::control_join_readiness_tracks_the_replicating_learner_and_voter
+      - job: core/foundation
+        tests:
+          - canaverald-bin::local_status::tests::control_join_role_requires_matching_applied_membership_and_live_replication
+          - durable::three_daemons_grow_and_fence_lost_quorum
+  - capabilities:
+      - daemon:vm-placement
+      - feature:supervisor-placement-status-file
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::member::tests::vm_placement_exports_only_a_verified_checkpoint
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::worker_negotiates_and_lists_with_a_malformed_manifest
+  - capabilities:
+      - feature:supervisor-placement-evidence-json
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::placement_evidence_uses_the_supervisor_json_log_contract
+  - capabilities:
       - feature:installer-isolated-vm-supervisor
     checks:
       - job: core/installer
@@ -4930,6 +5113,7 @@ coverage:
           - canaveral_install::tests::invalid_deployment_settings_are_refused
           - canaveral_install::tests::tls_service_health_skips_plain_http_probe
           - canaveral_install::tests::distributed_bootstrap_writes_config_and_waits_for_network
+          - canaveral_install::tests::managed_bootstrap_validates_and_writes_renewal_and_loss_policy
           - canaveral_install::tests::verifies_release_with_literal_0_10_0_manifest
   - capabilities:
       - installer-error:Io
@@ -9309,6 +9493,16 @@ coverage:
           - http::compute_vm_cases::an_interrupted_destroy_is_finished_through_pending_removals
 
   - capabilities:
+      - feature:replicated-control-tls-admission-without-quorum
+      - feature:replicated-control-request-authority-without-quorum
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::deposed_four_voter_leader_admits_mtls_after_quorum_loss
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::deposed_leader_refuses_a_live_vm_heartbeat_and_the_host_stops_at_the_last_grant
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::four_voters_move_a_drained_vm_across_an_election_and_catch_up_the_old_leader
+
+  - capabilities:
       - feature:compute-protected-vm-launch
     checks:
       - job: core/foundation
@@ -9325,6 +9519,9 @@ coverage:
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mtls
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::drained_vm_moves_between_enrolled_hosts_only_after_the_exact_remote_stop
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::four_voters_move_a_drained_vm_across_an_election_and_catch_up_the_old_leader
+          - canaverald-bin::node_enrolment::control::heartbeat_receipt::receipt_decodes_the_grant_and_uses_the_hosts_original_send_time
+          - canaverald-bin::node_enrolment::control::heartbeat_receipt::receipt_budget_suppresses_admission_refusals_and_preserves_cancellations_and_authority
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::four_voters_accept_abandonment_after_the_initial_grant
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::deposed_leader_refuses_a_live_vm_heartbeat_and_the_host_stops_at_the_last_grant
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::one_way_raft_cut_deposes_the_old_leader_before_the_live_vm_moves
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::live_vm_renews_between_two_elections_and_moves_only_after_the_second_deadline
@@ -11284,6 +11481,8 @@ coverage:
           - canaverald::control_membership::tests::node_relay_is_bound_to_the_reporting_identity_and_command
           - canaverald-bin::node_enrolment::control::replica::tests::learner_reinstalls_seed_pins_on_restart_before_catch_up
           - canaverald-bin::node_enrolment::control::replica::tests::ca_cleanup_waits_for_applied_trust_to_release_the_local_issuer
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::joining_control_keeps_its_ca_before_applying_its_admission
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::departed_voter_listener_drops_its_ca_after_applying_its_departure
           - canaverald::control_proof::tests::archived_successor_is_verifiable_without_contacting_its_signers
           - http::forwarded_write_replays_after_lost_raft_reply
           - http::tenant_matrix
@@ -11328,6 +11527,13 @@ coverage:
         tests:
           - durable::provisioned_replica_refuses_to_bootstrap_after_database_loss
           - durable::acknowledged_cli_writes_survive_sigkill
+  - capabilities:
+      - membership-op:applied_departure
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::departed_voter_listener_drops_its_ca_after_applying_its_departure
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::joining_control_keeps_its_ca_before_applying_its_admission
   - capabilities:
       - command:ObserveHost
       - query:HostContact
@@ -11865,13 +12071,19 @@ coverage:
           - canaverald-bin::node_enrolment::first_placement::tests::first_placement_checks_signed_horizon_and_full_committed_binding
           - canaverald-bin::node_enrolment::first_placement::tests::protected_vm_admission_requires_the_committed_launch_and_signed_revocation
           - canaverald-bin::node_enrolment::member::tests::vm_launch_is_checked_before_admission_and_before_returning_start
+          - canaverald-bin::node_enrolment::member::tests::heartbeat_reports_missing_control_endpoints
+          - canaverald-bin::node_enrolment::member::tests::heartbeat_preserves_not_admitted_after_busy
           - canaverald-bin::node_enrolment::member::tests::vm_placement_retries_a_follower_or_lost_reply_but_preserves_a_refusal
           - canaverald-bin::node_enrolment::member::vm_sessions::tests::host_forwards_only_fresh_replicated_mesh_evidence_for_the_exact_start
+          - canaverald-bin::node_enrolment::member::vm_sessions::tests::slow_renewal_does_not_delay_a_ready_session_past_its_deadline
           - canaverald-bin::node_enrolment::supervisor::sessions::client::tests::supervisor_client_treats_a_lost_reply_and_wrong_request_as_uncertain
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::installed::installed_supervisor_creates_and_deletes_one_kvm_guest
           # The installed split runs explicitly with --ignored on the Linux
           # foundation runner. The default Rust inventory covers the driver.
           - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::driver::vm_driver_continues_only_when_ordinary_authority_is_unavailable
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::driver::vm_driver_does_not_continue_with_a_joint_roster
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::driver::vm_driver_preserves_membership_change_after_busy
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::driver::vm_driver_preserves_not_admitted_after_disabled
           - canaverald-bin::node_enrolment::control::vm_stop::tests::protected_terminal_observation_preserves_the_exact_scope_evidence
           - canaverald::api::compute::tests::create_selects_cluster_placement_only_for_eligible_vms_after_activation
           - canaverald-bin::node_enrolment::executor::tests::proven_absence_is_terminal_and_bound_to_the_exact_intent
@@ -12550,6 +12762,9 @@ coverage:
         tests:
           - durable::serve_explicitly_enables_ordinary_renewal_on_the_committed_sole_voter
           - durable::restarted_daemon_warns_about_a_conflicting_failover_setting
+          - durable::managed_bootstrap_reports_committed_loss_policy_after_restart
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::joined_learner_starts_renewal_without_a_roster_pin
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::joined_voter_restart_preserves_its_applied_renewal_roster_pin
           - durable::serve_refuses_ordinary_renewal_without_the_control_store_and_listener
           - canaverald-bin::node_enrolment::renewal::ordinary_renewal_refuses_unsupported_rosters_and_latches_membership_changes
           - canaverald-bin::node_enrolment::control::renewal_tests::production_renewal_refuses_membership_after_grant
@@ -13544,7 +13759,7 @@ uncovered:
   - capability: feature:lease-promises
     reason: Fixed two-voter mixed safety at fixed rate extremes and probe/retry progress from stabilization pass in the models. The authenticated follower-solicited proof, durable retry interface and three-voter and joint composition still need actual transport integration.
   - capability: feature:lease-maintenance-authority
-    reason: D118 requires every named host to prepare and acknowledge before activation. Fixed-roster models cover mixed authority and inherited activation. The store commits inert offers. Acknowledgement transport, repeated activation across actual Raft terms, the shutdown gate and native installation still need integration.
+    reason: D118 requires every named host to prepare and acknowledge before activation. Fixed-roster models cover mixed authority and inherited activation. The store commits inert offers and the supervisor persists prospective deadlines. Host acknowledgement transport, repeated activation across actual Raft terms, the shutdown gate and native installation still need integration.
   - capability: feature:lease-control-membership
     reason: JointLease and in-memory Raft tests cover joint renewal and loss, seal resumption, and a recreated voter list. Native enforcement through the isolated VM service and the phase 1 stateless VM trial remain open.
   - capability: feature:lease-failover-execution

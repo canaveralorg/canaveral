@@ -21,6 +21,12 @@ pub struct Network {
     pub replication_bind: Option<SocketAddr>,
     pub enrolment_bind: Option<SocketAddr>,
     pub mesh_advertise: Option<SocketAddr>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ordinary_renewal: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub protected_host_failover: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loss_timing_lab: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -48,6 +54,9 @@ impl Deployment {
             replication_bind,
             enrolment_bind,
             mesh_advertise,
+            ordinary_renewal,
+            protected_host_failover,
+            loss_timing_lab,
         } = &self.network;
         if self.mode == InstallMode::HostJoin
             && (bind.is_some()
@@ -58,6 +67,25 @@ impl Deployment {
                 || enrolment_bind.is_some())
         {
             return Err(Error::Invalid("host-join accepts only mesh settings"));
+        }
+        if (protected_host_failover.is_some() || loss_timing_lab.is_some()) && self.joins() {
+            return Err(Error::Invalid(
+                "loss policy settings require bootstrap mode",
+            ));
+        }
+        if (*ordinary_renewal == Some(true) || *loss_timing_lab == Some(true))
+            && (self.mode == InstallMode::HostJoin
+                || replication_bind.is_none()
+                || enrolment_bind.is_none())
+        {
+            return Err(Error::Invalid(
+                "renewal and lab loss timing require replicated control with enrolment",
+            ));
+        }
+        if *protected_host_failover == Some(true) && *ordinary_renewal != Some(true) {
+            return Err(Error::Invalid(
+                "protected host failover requires ordinary renewal",
+            ));
         }
         if self.mode == InstallMode::ControlJoin && replication_bind.is_none() {
             return Err(Error::Invalid("control-join requires replication_bind"));

@@ -1465,6 +1465,17 @@ impl Validate for GetProjectParams {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetRecoveryKeyParams {
+}
+
+impl Validate for GetRecoveryKeyParams {
+    fn validate(&self) -> Result<(), Invalid> {
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GetRouteParams {
     pub organisation_id: Id,
     pub project_id: Id,
@@ -2261,6 +2272,19 @@ pub type RedeemSetupRequest = SetupRedeem;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RegisterRecoveryKeyParams {
+}
+
+impl Validate for RegisterRecoveryKeyParams {
+    fn validate(&self) -> Result<(), Invalid> {
+        Ok(())
+    }
+}
+
+pub type RegisterRecoveryKeyRequest = RecoveryKeyRegistration;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReleaseEphemeralParams {
     pub organisation_id: Id,
     pub project_id: Id,
@@ -2340,6 +2364,19 @@ impl Validate for RotateNodeIdentityParams {
 }
 
 pub type RotateNodeIdentityRequest = NodeIdentityPatch;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RotateRecoveryKeyParams {
+}
+
+impl Validate for RotateRecoveryKeyParams {
+    fn validate(&self) -> Result<(), Invalid> {
+        Ok(())
+    }
+}
+
+pub type RotateRecoveryKeyRequest = RecoveryKeyRotation;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -3023,6 +3060,75 @@ impl SetNodeDefaultsResponse {
     pub fn to_json(&self) -> Result<Option<Vec<u8>>, serde_json::Error> {
         match self {
             Self::Ok(body) => serde_json::to_vec(body).map(Some),
+        }
+    }
+}
+
+/// The successes of `getRecoveryKey`, one variant per status.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GetRecoveryKeyResponse {
+    /// 200
+    Ok(RecoveryKeyStatus),
+}
+
+impl GetRecoveryKeyResponse {
+    /// The HTTP status.
+    pub fn status(&self) -> u16 {
+        match self {
+            Self::Ok(_) => 200,
+        }
+    }
+
+    /// The JSON body, or `None` for a status without one.
+    pub fn to_json(&self) -> Result<Option<Vec<u8>>, serde_json::Error> {
+        match self {
+            Self::Ok(body) => serde_json::to_vec(body).map(Some),
+        }
+    }
+}
+
+/// The successes of `rotateRecoveryKey`, one variant per status.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RotateRecoveryKeyResponse {
+    /// 204
+    NoContent,
+}
+
+impl RotateRecoveryKeyResponse {
+    /// The HTTP status.
+    pub fn status(&self) -> u16 {
+        match self {
+            Self::NoContent => 204,
+        }
+    }
+
+    /// The JSON body, or `None` for a status without one.
+    pub fn to_json(&self) -> Result<Option<Vec<u8>>, serde_json::Error> {
+        match self {
+            Self::NoContent => Ok(None),
+        }
+    }
+}
+
+/// The successes of `registerRecoveryKey`, one variant per status.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RegisterRecoveryKeyResponse {
+    /// 204
+    NoContent,
+}
+
+impl RegisterRecoveryKeyResponse {
+    /// The HTTP status.
+    pub fn status(&self) -> u16 {
+        match self {
+            Self::NoContent => 204,
+        }
+    }
+
+    /// The JSON body, or `None` for a status without one.
+    pub fn to_json(&self) -> Result<Option<Vec<u8>>, serde_json::Error> {
+        match self {
+            Self::NoContent => Ok(None),
         }
     }
 }

@@ -22,7 +22,7 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 use x509_parser::{extensions::GeneralName, parse_x509_certificate};
 
 use crate::format::ALPN;
-const VM_DISPATCH_ALPN: &[u8] = b"canaveral-store/30-vm-dispatch";
+const VM_DISPATCH_ALPN: &[u8] = b"canaveral-store/31-vm-dispatch";
 const IDENTITY_PREFIX: &str = "urn:canaveral:store:";
 
 /// Mutual TLS 1.3. In addition to trust chains and key possession, the lane
@@ -399,6 +399,7 @@ impl Transport for TlsTransport {
 
     fn open<'a>(&'a self, peer: &'a Peer) -> Task<'a, io::Result<Channel>> {
         Box::pin(async move {
+            self.identity.refuse_old_epoch(peer.identity)?;
             if !self.identity.same_group(peer.identity) || !peer.identity.valid() {
                 return Err(refused());
             }
@@ -432,6 +433,7 @@ impl Transport for TlsTransport {
                 let (_, tls) = stream.get_ref();
                 let vm_dispatch = tls.alpn_protocol() == Some(VM_DISPATCH_ALPN);
                 let identity = tls_identity(
+                    self.identity,
                     tls.peer_certificates(),
                     tls.alpn_protocol(),
                     enrolled.as_deref(),
@@ -494,6 +496,7 @@ impl Transport for TlsTransport {
             let (_, tls) = stream.get_ref();
             let vm_dispatch = tls.alpn_protocol() == Some(VM_DISPATCH_ALPN);
             let identity = tls_identity(
+                self.identity,
                 tls.peer_certificates(),
                 tls.alpn_protocol(),
                 enrolled.as_deref(),
@@ -599,6 +602,7 @@ fn handshake_error(error: io::Error) -> io::Error {
 }
 
 fn tls_identity(
+    local: PeerIdentity,
     certificates: Option<&[CertificateDer<'_>]>,
     alpn: Option<&[u8]>,
     enrolled: Option<&EnrolledPeers>,
@@ -611,6 +615,7 @@ fn tls_identity(
         return Err(refused());
     };
     let identity = certificate_identity(leaf)?;
+    local.refuse_old_epoch(identity)?;
     if let Some(peers) = enrolled {
         let (_, certificate) = parse_x509_certificate(leaf.as_ref()).map_err(|_| refused())?;
         let pin = certificate.public_key().raw;
@@ -812,5 +817,31 @@ impl<R: AsyncRead + Send + Unpin> ReceiveFrames for TlsReceive<R> {
             lifetime.check()?;
             Ok(frame)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn store_certificate_requires_epoch() {
+        let identity = PeerIdentity {
+            installation_id: uuid::Uuid::from_u128(1),
+            node_id: uuid::Uuid::from_u128(2),
+            incarnation: 1,
+            epoch: 1,
+        };
+        let uri = identity.certificate_uri();
+        let (epochless, _) = uri.rsplit_once(':').unwrap();
+        let cert = |uri: &str| {
+            let mut params = rcgen::CertificateParams::default();
+            params.subject_alt_names = vec![rcgen::SanType::URI(uri.try_into().unwrap())];
+            params
+                .self_signed(&rcgen::KeyPair::generate().unwrap())
+                .unwrap()
+        };
+        assert_eq!(certificate_identity(cert(&uri).der()).unwrap(), identity);
+        assert!(certificate_identity(cert(epochless).der()).is_err());
     }
 }

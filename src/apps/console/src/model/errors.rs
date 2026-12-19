@@ -640,6 +640,14 @@ fn known(code: &ErrorCode) -> Option<Wording> {
             "Only a control node can change certificates.",
             "Make the change on a control node.",
         ),
+        RecoveryKeySignatureInvalid => w(
+            "The recovery key signature does not match the registered recovery key.",
+            "Sign again with the installation recovery key.",
+        ),
+        RecoveryKeyNonceUsed => w(
+            "This recovery key request was already used.",
+            "Create a new request and sign it again.",
+        ),
         UntrustedCertificateIssuer => w(
             "The certificate comes from a control node the installation does not trust.",
             ASK_OPERATOR,

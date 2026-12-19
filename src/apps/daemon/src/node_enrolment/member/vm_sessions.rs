@@ -8,7 +8,10 @@ use canaveral_supervisor::{
     renewal::{LeaseDuration, RefusalReason, Roster},
     Instant as BootInstant, Request as Challenge,
 };
-use futures_util::{stream::FuturesUnordered, StreamExt};
+use futures_util::{
+    stream::{self, FuturesUnordered},
+    StreamExt, TryStreamExt,
+};
 use std::collections::BTreeMap;
 
 const SCAN: Duration = Duration::from_secs(2);
@@ -56,9 +59,7 @@ pub(in crate::node_enrolment) async fn drive_with<F>(
     scans.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut supervisor = None;
     let mut cursor = None;
-    let mut sessions = None;
     let mut renewal_workers = BTreeMap::new();
-    let mut active = std::collections::BTreeSet::new();
     let mut attestations = Vec::new();
     let mut refresh_after = tokio::time::Instant::now();
     loop {
@@ -90,23 +91,11 @@ pub(in crate::node_enrolment) async fn drive_with<F>(
             promises,
             attestations: &attestations,
         };
-        match host
-            .recover_page(sessions, &mut renewal_workers, &mut active)
-            .await
-        {
-            Ok(next) => sessions = next,
-            Err(_) => {
-                // A failed exchange says nothing about an operation's effect.
-                // Re-negotiate, then start again with the durable inventory.
-                supervisor = None;
-                sessions = None;
-                active.clear();
-                continue;
-            }
-        }
-        if sessions.is_none() {
-            renewal_workers.retain(|slot, _| active.contains(slot));
-            active.clear();
+        if host.recover_sessions(&mut renewal_workers).await.is_err() {
+            // A failed exchange says nothing about an operation's effect.
+            // Re-negotiate, then start again with the durable inventory.
+            supervisor = None;
+            continue;
         }
         match host.offer_page(cursor).await {
             Ok(next) => cursor = next,
@@ -126,6 +115,16 @@ pub(in crate::node_enrolment) async fn drive_with<F>(
     }
 }
 
+fn concurrent_sessions<S, F, T, E>(
+    sessions: S,
+) -> impl futures_util::Stream<Item = Result<T, E>> + Send
+where
+    S: futures_util::Stream<Item = Result<F, E>> + Send,
+    F: std::future::Future<Output = Result<T, E>> + Send,
+{
+    sessions.try_buffer_unordered(CONCURRENT_SESSIONS)
+}
+
 impl Host<'_> {
     async fn control(&self, request: placement::Request) -> Result<placement::Reply, Failure> {
         contact_placement(self.state, self.key, request, self.probe.clone()).await
@@ -138,12 +137,60 @@ impl Host<'_> {
             && exact.execution.node == self.subject.actor()
     }
 
-    async fn recover_page(
+    async fn recover_sessions(
+        &self,
+        workers: &mut BTreeMap<Slot, SessionWorker>,
+    ) -> Result<(), Failure> {
+        let pages = stream::try_unfold(Some(None), |cursor| async move {
+            let Some(after) = cursor else {
+                return Ok(None);
+            };
+            let (sessions, next) = self.list_sessions(after).await?;
+            let page = stream::iter(sessions.into_iter().map(Ok));
+            Ok(Some((page, next.map(Some))))
+        });
+        let mut updated = BTreeMap::new();
+        let mut result = Ok(());
+        {
+            // Pull another page as capacity opens, even while a renewal from
+            // an earlier page is still waiting for its own reply.
+            let mut outcomes = concurrent_sessions(pages.try_flatten().map_ok(|session| {
+                let worker = self.exact_local(session.exact).then(|| {
+                    workers
+                        .remove(&session.exact.key.slot())
+                        .unwrap_or_default()
+                });
+                async move {
+                    Ok(match worker {
+                        Some(worker) => Some(self.recover_one(session, worker).await),
+                        None => None,
+                    })
+                }
+            }))
+            .boxed();
+            while let Some(outcome) = outcomes.next().await {
+                match outcome {
+                    Ok(Some((slot, true, worker))) => {
+                        updated.insert(slot, worker);
+                    }
+                    Ok(_) => {}
+                    Err(error) => result = Err(error),
+                }
+            }
+        }
+        if result.is_ok() {
+            *workers = updated;
+        } else {
+            // Keep workers from unread pages when the inventory was incomplete.
+            workers.append(&mut updated);
+        }
+        result
+    }
+
+    async fn list_sessions(
         &self,
         after: Option<Slot>,
-        workers: &mut BTreeMap<Slot, SessionWorker>,
-        active: &mut std::collections::BTreeSet<Slot>,
-    ) -> Result<Option<Slot>, Failure> {
+    ) -> Result<(Vec<SessionView>, Option<Slot>), Failure> {
         let reply = self
             .supervisor
             .call(SessionOperation::List { after })
@@ -155,23 +202,7 @@ impl Host<'_> {
             return Err(Failure::Network);
         }
 
-        for chunk in sessions.chunks(CONCURRENT_SESSIONS) {
-            let mut outcomes = FuturesUnordered::new();
-            for &session in chunk {
-                if self.exact_local(session.exact) {
-                    let slot = session.exact.key.slot();
-                    let worker = workers.remove(&slot).unwrap_or_default();
-                    outcomes.push(self.recover_one(session, worker));
-                }
-            }
-            while let Some((slot, running, worker)) = outcomes.next().await {
-                if running {
-                    active.insert(slot);
-                    workers.insert(slot, worker);
-                }
-            }
-        }
-        Ok(next)
+        Ok((sessions, next))
     }
 
     async fn recover_one(
@@ -368,9 +399,7 @@ impl Host<'_> {
                     }
                 }
                 Err(failure) if failure.allows_continuation() => {}
-                Err(ContactFailure::Refused(
-                    renewal::Refused::NotAdmitted | renewal::Refused::RenewalMembershipChanged,
-                )) => {
+                Err(failure) if failure.blocks_future_continuation() => {
                     worker.continuation_blocked = true;
                     return;
                 }
@@ -670,7 +699,134 @@ fn read_back(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::node_enrolment::control::renewal_tests::heartbeat_tls;
     use crate::node_enrolment::supervisor::sessions::tests::fixture;
+
+    #[tokio::test]
+    async fn slow_renewal_does_not_delay_a_ready_session_past_its_deadline() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::{net::UnixListener, task::JoinSet};
+
+        let boot = Uuid::new_v4();
+        let first = fixture(1, boot, State::Running);
+        let subject = SubjectId {
+            installation_id: first.exact.key.installation,
+            node_id: first.exact.execution.node.node_id,
+            incarnation: first.exact.execution.node.incarnation,
+        };
+        let first_exact = first.exact;
+        let pages: Vec<_> = (1..=9)
+            .map(|permit| SessionView::from(&fixture(permit, boot, State::Running)))
+            .collect();
+        let cursor = pages[7].exact.key.slot();
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let path = dir.path().join("renewal.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let first_wave = Arc::new(tokio::sync::Barrier::new(8));
+        let started = Arc::new(tokio::sync::Notify::new());
+        let (ready, mut ready_sessions) = tokio::sync::mpsc::unbounded_channel();
+        let (release, slow) = tokio::sync::oneshot::channel();
+        let service = async {
+            let mut replies = JoinSet::new();
+            let mut slow = Some(slow);
+            loop {
+                tokio::select! {
+                    accepted = listener.accept() => {
+                        let (mut socket, _) = accepted.unwrap();
+                        let frame: serde_json::Value = read_frame(&mut socket, 1 << 20).await.unwrap();
+                        let id = frame["request"].clone();
+                        let operation = (!id.is_null()).then(|| {
+                            serde_json::from_value::<SessionOperation>(frame["operation"].clone()).unwrap()
+                        });
+                        let active = active.clone();
+                        let peak = peak.clone();
+                        let ready = ready.clone();
+                        let first_wave = first_wave.clone();
+                        let started = started.clone();
+                        let wait = match &operation {
+                            Some(SessionOperation::Observe { exact }) if *exact == first_exact => slow.take(),
+                            _ => None,
+                        };
+                        let first_page = pages[..8].to_vec();
+                        let last = pages[8];
+                        replies.spawn(async move {
+                            let reply = match operation {
+                                None => SessionReply::Hello,
+                                Some(SessionOperation::List { after: None }) => SessionReply::Sessions {
+                                    sessions: first_page,
+                                    next: Some(cursor),
+                                },
+                                Some(SessionOperation::List { after: Some(after) }) => {
+                                    assert_eq!(after, cursor);
+                                    SessionReply::Sessions { sessions: vec![last], next: None }
+                                }
+                                Some(SessionOperation::Observe { exact }) => {
+                                    peak.fetch_max(active.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                                    if exact != last.exact && first_wave.wait().await.is_leader() {
+                                        started.notify_one();
+                                    }
+                                    if let Some(wait) = wait {
+                                        wait.await.unwrap();
+                                    } else if exact != last.exact {
+                                        tokio::time::sleep(Duration::from_millis(200)).await;
+                                    } else {
+                                        started.notified().await;
+                                        ready.send(()).unwrap();
+                                    }
+                                    active.fetch_sub(1, Ordering::SeqCst);
+                                    SessionReply::Uncertain
+                                }
+                                _ => panic!("unexpected supervisor operation"),
+                            };
+                            let response = serde_json::json!({ "version": 2, "request": id, "reply": reply });
+                            write_frame(&mut socket, &response, 1 << 20).await.unwrap();
+                        });
+                    }
+                    Some(reply) = replies.join_next(), if !replies.is_empty() => reply.unwrap(),
+                }
+            }
+        };
+        let test = async {
+            let supervisor = Client::connect(path, rustix::process::geteuid().as_raw())
+                .await
+                .unwrap();
+            let tls = heartbeat_tls().await;
+            let state = MemberState::placement_fixture(
+                tls.listener.local_addr().unwrap(),
+                tls.checkpoint.authorities.values().next().unwrap().clone(),
+                tls.issued,
+            );
+            let (probe, _requests) = mesh::probe_channel();
+            let host = Host {
+                state: &state,
+                key: &tls.key,
+                probe: &probe,
+                subject,
+                supervisor: &supervisor,
+                clock: None,
+                promises: None,
+                attestations: &[],
+            };
+            let mut workers = BTreeMap::new();
+            let check = async {
+                tokio::time::timeout(Duration::from_secs(2), ready_sessions.recv())
+                    .await
+                    .expect("second page waited for the slow session")
+                    .unwrap();
+                assert_eq!(peak.load(Ordering::SeqCst), 8);
+                release.send(()).unwrap();
+            };
+            let (result, ()) = tokio::join!(host.recover_sessions(&mut workers), check);
+            result.unwrap();
+            assert_eq!(workers.len(), 9);
+        };
+        tokio::select! {
+            () = test => {},
+            () = service => unreachable!(),
+        }
+    }
 
     #[test]
     fn host_forwards_only_fresh_replicated_mesh_evidence_for_the_exact_start() {

@@ -103,6 +103,12 @@ impl Rows<'_> {
     pub(crate) fn control_state(&self) -> StorageResult<crate::replication::ControlState> {
         crate::replication::control_state(self.connection)
     }
+    pub(crate) fn applied_departure(
+        &self,
+        node: uuid::Uuid,
+    ) -> StorageResult<Option<crate::replication::LogPosition>> {
+        crate::replication::applied_departure(self.connection, node)
+    }
     pub(crate) fn applied_membership(
         &self,
     ) -> StorageResult<Option<(crate::raft::LogId, crate::raft::Membership)>> {
@@ -271,6 +277,9 @@ impl Transaction for Rows<'_> {
                 }
                 writes.retired_vms.push(generation);
             }
+        }
+        if key == RecordKey::RecoveryKey {
+            crate::recovery::mirror_public_key(self.connection, &record)?;
         }
         let encoded_key = encode(&key)?;
         if record == Record::Pruned {
