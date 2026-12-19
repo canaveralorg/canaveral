@@ -516,6 +516,8 @@ pub(crate) struct Listener {
     #[cfg(test)]
     test_peers: TestPeers,
     #[cfg(test)]
+    test_refreshes: Option<tokio::sync::watch::Sender<u64>>,
+    #[cfg(test)]
     test_handshake_pool: Option<tokio::sync::oneshot::Sender<Arc<Semaphore>>>,
     #[cfg(test)]
     test_renewal_lane: Option<Arc<renewal::Lane>>,
@@ -542,6 +544,8 @@ impl Listener {
             fail_once: false,
             #[cfg(test)]
             test_peers: TestPeers::default(),
+            #[cfg(test)]
+            test_refreshes: None,
             #[cfg(test)]
             test_handshake_pool: None,
             #[cfg(test)]
@@ -658,8 +662,27 @@ impl Listener {
     }
 }
 
-fn retire_untrusted_authority(store: &SqliteStore, directory: &Path, replicated: bool) {
+async fn retire_untrusted_authority(
+    store: &SqliteStore,
+    directory: &Path,
+    replicated: bool,
+    basis: TrustBasis,
+) {
     let node_id = store.identity().node_id;
+    // Applied trust can lag this node's own admission: a joining control can
+    // apply a snapshot from before it became one. Destroy the local CA key
+    // only when a fresh read agrees that this node is not an active control.
+    if basis == TrustBasis::Applied
+        && !cluster_for(store, true).await.is_ok_and(|fresh| {
+            !fresh.nodes.iter().any(|node| {
+                node.id == node_id
+                    && node.cluster.roles.control
+                    && node.cluster.state == NodeState::Active
+            })
+        })
+    {
+        return;
+    }
     let trusted_locally = replicated && {
         let trust = store.applied_trust();
         let trust = trust.borrow();
@@ -737,7 +760,12 @@ pub(crate) async fn listen(
                 }
             } => {
                 if enabled { listener.bind().await; }
-                let Ok((mut current, mut basis)) = listener_cluster(&store, &listener).await else {
+                let trust = listener_cluster(&store, &listener).await;
+                #[cfg(test)]
+                if let Some(refreshes) = &listener.test_refreshes {
+                    refreshes.send_modify(|count| *count += 1);
+                }
+                let Ok((mut current, mut basis)) = trust else {
                     snapshot = None;
                     continue;
                 };
@@ -751,7 +779,7 @@ pub(crate) async fn listen(
                     snapshot = None;
                 }
                 if local.is_none() {
-                    retire_untrusted_authority(&store, directory, listener.replicated);
+                    retire_untrusted_authority(&store, directory, listener.replicated, basis).await;
                 } else if enabled && authority.is_none() {
                     let managed = current.checkpoint.as_ref().and_then(|checkpoint| {
                         let node_id = store.identity().node_id;
