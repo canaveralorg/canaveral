@@ -1,6 +1,10 @@
 # Canaveral CLI
 
 `canaveral` manages a running installation through the [public API](../../core/api/openapi.yaml).
+`cvl` is its short form: the [install script](../../../docs/releasing.md#the-install-script)
+links both names to the one binary, so `cvl status` and `canaveral status`
+are the same command and help and usage show the name you typed. The binary,
+its package and the `CANAVERAL_*` environment variables keep the long name.
 Every command and the MCP server reach it through the [SDK](../../sdk/rust/guide.md).
 The CLI links no workspace crate but the SDK: its build has no store, driver
 or apply dependency. Its tests alone also link `canaveral-domain`, to check

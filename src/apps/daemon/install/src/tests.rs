@@ -39,6 +39,8 @@ struct FakeState {
     commands: Vec<Vec<String>>,
     account: bool,
     group: bool,
+    /// The service group is named with the prefix of 0.10.0-rc.1.
+    legacy_group: bool,
     supervisor_account: bool,
     supervisor_group: bool,
     supervisor_loaded: bool,
@@ -118,10 +120,38 @@ impl Fake {
     }
 
     fn account(&self) -> Account {
+        self.account_with(self.state.borrow().legacy_group)
+    }
+
+    fn account_with(&self, legacy_group: bool) -> Account {
         Account {
             uid: self.uid(),
             gid: self.gid(),
             marker: MARKER.into(),
+            group_prefix: if legacy_group {
+                account::GroupPrefix::Legacy
+            } else {
+                account::GroupPrefix::Current
+            },
+        }
+    }
+
+    /// Turn the installed account into one 0.10.0-rc.1 provisioned: the group
+    /// is named `cnv-<marker>` and the manifest does not record the prefix.
+    #[cfg(test)]
+    fn make_legacy(&self) {
+        self.state.borrow_mut().legacy_group = true;
+        let installer = self.installer();
+        let mut manifest = installer.load().unwrap().unwrap();
+        manifest.account = self.account();
+        manifest.account_sha256 = account_hash(&manifest.account).unwrap();
+        installer.save(&manifest).unwrap();
+        for group in [false, true] {
+            let path = account::import_path(self.layout, group);
+            if self.entry(&path).unwrap().is_some() {
+                let document = account::import_document(self.layout, &manifest.account, group);
+                self.file(&path, document.as_bytes(), 0o600, 0, 0);
+            }
         }
     }
 
@@ -470,7 +500,8 @@ impl Host for Fake {
         let comment = format!("Canaveral Core {marker}");
         let record = format!("/Users/{account}");
         let import = format!("{}/account.import", self.layout.assets);
-        let group = self.account().group();
+        let fake_account = self.account_with(state.legacy_group);
+        let group = fake_account.group();
         let group_record = format!("/Groups/{group}");
         let group_import = format!("{}/group.import", self.layout.assets);
         let supervisor = self.layout.supervisor();
@@ -478,6 +509,7 @@ impl Host for Fake {
             uid: 601,
             gid: 601,
             marker: SUPERVISOR_MARKER.into(),
+            group_prefix: account::GroupPrefix::Current,
         };
         let supervisor_group = supervisor_account.group();
         match (program, args) {
@@ -602,7 +634,7 @@ impl Host for Fake {
                     0,
                     serde_json::to_vec(&serde_json::json!({
                         "dsAttrTypeStandard:RecordName": [group],
-                        "dsAttrTypeStandard:GeneratedUID": [self.account().group_marker()],
+                        "dsAttrTypeStandard:GeneratedUID": [fake_account.group_marker()],
                         "dsAttrTypeStandard:PrimaryGroupID": [gid],
                         "dsAttrTypeStandard:GroupMembers": [],
                     }))
@@ -692,7 +724,7 @@ impl Host for Fake {
                 let file = fs::read_to_string(self.path(path)).unwrap();
                 assert_eq!(
                     file,
-                    account::import_document(self.layout, &self.account(), false)
+                    account::import_document(self.layout, &fake_account, false)
                 );
                 assert!(!present && state.group);
                 state.account = true;
@@ -701,7 +733,7 @@ impl Host for Fake {
                 let file = fs::read_to_string(self.path(path)).unwrap();
                 assert_eq!(
                     file,
-                    account::import_document(self.layout, &self.account(), true)
+                    account::import_document(self.layout, &fake_account, true)
                 );
                 assert!(!state.group);
                 state.group = true;
@@ -848,6 +880,22 @@ impl Host for Fake {
                 drop(state);
                 self.stop();
                 self.failed()?;
+                return Ok(output(0, ""));
+            }
+            // A service group name with the other prefix does not exist.
+            ("/usr/bin/getent", ["group", name])
+                if name.starts_with("cnv-") || name.starts_with("cvl-") =>
+            {
+                return Ok(output(2, ""));
+            }
+            ("/usr/bin/dscl", ["-plist", "/Local/Default", "-read", path])
+                if path.starts_with("/Groups/cnv-") || path.starts_with("/Groups/cvl-") =>
+            {
+                return Ok(output(185, "DS Error: -14136 (eDSRecordNotFound)"));
+            }
+            ("/usr/bin/dscacheutil", ["-q", "group", "-a", "name", name])
+                if name.starts_with("cnv-") || name.starts_with("cvl-") =>
+            {
                 return Ok(output(0, ""));
             }
             _ => panic!("unexpected OS command {program} {args:?}"),
@@ -1709,6 +1757,9 @@ fn verifies_release_with_literal_0_10_0_manifest() {
         StateFormat::parse("schema=50 raft=47 snapshot=CNVSNP42");
     let installer = host.installer();
     installer.install("0.10.0").unwrap();
+    // The literal manifest records no group prefix, as 0.10.0-rc.1 wrote it,
+    // and that installer named the group cnv-<marker>.
+    host.state.borrow_mut().legacy_group = true;
     let fixture = include_bytes!("../fixtures/manifest-0.10.0.json");
     host.file(host.layout.manifest, fixture, 0o600, 0, 0);
     assert_eq!(
@@ -2508,6 +2559,202 @@ fn dedicated_group_is_retained_with_state_and_purged_after_account() {
         installer.uninstall(Removal::DeleteAllState).unwrap();
         assert!(!host.state.borrow().account && !host.state.borrow().group);
     }
+}
+
+/// Every OS command argument that names a service group.
+#[cfg(test)]
+fn group_names(host: &Fake) -> Vec<String> {
+    host.state
+        .borrow()
+        .commands
+        .iter()
+        .flatten()
+        .map(|arg| arg.trim_start_matches("/Groups/").to_owned())
+        .filter(|arg| arg.starts_with("cnv-") || arg.starts_with("cvl-"))
+        .collect()
+}
+
+/// Commands that create, change or delete an account or group record.
+#[cfg(test)]
+fn account_mutations(host: &Fake) -> Vec<Vec<String>> {
+    host.state
+        .borrow()
+        .commands
+        .iter()
+        .filter(|command| {
+            matches!(
+                command[0].as_str(),
+                "/usr/sbin/groupadd"
+                    | "/usr/sbin/groupdel"
+                    | "/usr/sbin/groupmod"
+                    | "/usr/sbin/useradd"
+                    | "/usr/sbin/userdel"
+                    | "/usr/sbin/usermod"
+                    | "/usr/bin/dsimport"
+            ) || (command[0] == "/usr/bin/dscl" && !command.iter().any(|arg| arg == "-read"))
+        })
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn new_installs_name_the_group_cvl_and_record_the_prefix() {
+    for platform in PLATFORMS {
+        let host = Fake::new(platform);
+        let installer = host.installer();
+        installer.install("1.0.0").unwrap();
+        let manifest = installer.load().unwrap().unwrap();
+        assert_eq!(manifest.account.group_prefix, account::GroupPrefix::Current);
+        let group = manifest.account.group();
+        assert_eq!(group, "cvl-1e1394fc1558478a939c457a9c");
+        assert!(group.len() <= 32, "{group} exceeds the group name limit");
+        let names = group_names(&host);
+        assert!(names.contains(&group), "{platform:?}: {names:?}");
+        assert!(names.iter().all(|name| name == &group), "{names:?}");
+        let text =
+            String::from_utf8(host.read(host.layout.manifest, DOCUMENT_LIMIT).unwrap()).unwrap();
+        assert!(text.contains("\"group_prefix\": \"cvl\""), "{text}");
+        // Installing the same release again verifies the recorded group.
+        assert_eq!(
+            installer.install("1.0.0").unwrap().change,
+            InstallChange::Verified
+        );
+    }
+}
+
+#[test]
+fn upgrade_keeps_the_legacy_group_and_ownership_of_an_rc1_install() {
+    for platform in PLATFORMS {
+        let host = install_previous_release(platform);
+        host.make_legacy();
+        let installer = host.installer();
+        let before = installer.load().unwrap().unwrap();
+        assert_eq!(before.account.group(), "cnv-1e1394fc1558478a939c457a9c");
+        let text =
+            String::from_utf8(host.read(host.layout.manifest, DOCUMENT_LIMIT).unwrap()).unwrap();
+        assert!(!text.contains("group_prefix"), "{text}");
+        host.state.borrow_mut().commands.clear();
+
+        host.offer(NEW, Some(format(1)));
+        assert_eq!(
+            installer.install("1.1.0").unwrap().change,
+            InstallChange::Upgraded
+        );
+        let after = installer.load().unwrap().unwrap();
+        assert_eq!(after.account, before.account, "{platform:?}");
+        assert_eq!(after.account_sha256, before.account_sha256);
+        assert!(after.release.as_ref().unwrap().version == "1.1.0");
+        let text =
+            String::from_utf8(host.read(host.layout.manifest, DOCUMENT_LIMIT).unwrap()).unwrap();
+        assert!(!text.contains("group_prefix"), "{text}");
+        assert_eq!(account_mutations(&host), Vec::<Vec<String>>::new());
+        let names = group_names(&host);
+        assert!(!names.is_empty() && names.iter().all(|name| name.starts_with("cnv-")));
+        let state = host.state.borrow();
+        assert!(state.account && state.group && state.running);
+        drop(state);
+
+        // A retry of the same release is a verified no-op.
+        assert_eq!(
+            installer.install("1.1.0").unwrap().change,
+            InstallChange::Verified
+        );
+        assert_eq!(account_mutations(&host), Vec::<Vec<String>>::new());
+
+        // Uninstall keeps the legacy account and group with the state, and a
+        // purge removes the group by its legacy name.
+        installer.uninstall(Removal::KeepState).unwrap();
+        assert!(host.state.borrow().account && host.state.borrow().group);
+        installer.uninstall(Removal::DeleteAllState).unwrap();
+        assert!(!host.state.borrow().account && !host.state.borrow().group);
+        assert!(account_mutations(&host)
+            .iter()
+            .flatten()
+            .filter(|arg| arg.contains("cnv-") || arg.contains("cvl-"))
+            .all(|arg| arg.contains("cnv-1e1394fc1558478a939c457a9c")));
+        installer.uninstall(Removal::DeleteAllState).unwrap();
+
+        // The next fresh install uses the current prefix.
+        host.state.borrow_mut().legacy_group = false;
+        installer.install("1.1.0").unwrap();
+        assert_eq!(
+            installer.load().unwrap().unwrap().account.group(),
+            "cvl-1e1394fc1558478a939c457a9c"
+        );
+    }
+}
+
+#[test]
+fn the_recorded_group_prefix_is_authoritative() {
+    for platform in PLATFORMS {
+        // The manifest records cvl but the group on disk is named cnv: the
+        // installer neither guesses between prefixes nor renames the group.
+        let host = Fake::new(platform);
+        let installer = host.installer();
+        installer.install("1.0.0").unwrap();
+        host.state.borrow_mut().legacy_group = true;
+        host.state.borrow_mut().commands.clear();
+        let mutations = host.state.borrow().mutations;
+        assert!(matches!(installer.install("1.0.0"), Err(Error::Foreign(_))));
+        assert!(matches!(
+            installer.uninstall(Removal::DeleteAllState),
+            Err(Error::Foreign(_))
+        ));
+        assert_eq!(account_mutations(&host), Vec::<Vec<String>>::new());
+        assert_eq!(host.state.borrow().mutations, mutations);
+
+        // The reverse: a legacy manifest whose group was named cvl.
+        let host = Fake::new(platform);
+        let installer = host.installer();
+        installer.install("1.0.0").unwrap();
+        host.make_legacy();
+        host.state.borrow_mut().legacy_group = false;
+        host.state.borrow_mut().commands.clear();
+        assert!(matches!(installer.install("1.0.0"), Err(Error::Foreign(_))));
+        assert_eq!(account_mutations(&host), Vec::<Vec<String>>::new());
+    }
+
+    // Only the two known prefixes load, and the legacy one is never written.
+    let host = Fake::new(Platform::Linux);
+    let installer = host.installer();
+    installer.install("1.0.0").unwrap();
+    let text = String::from_utf8(host.read(host.layout.manifest, DOCUMENT_LIMIT).unwrap()).unwrap();
+    for (prefix, loads) in [
+        ("cvl", true),
+        ("cnv", false),
+        ("CVL", false),
+        ("abc", false),
+    ] {
+        let edited = text.replace(
+            "\"group_prefix\": \"cvl\"",
+            &format!("\"group_prefix\": \"{prefix}\""),
+        );
+        host.file(host.layout.manifest, edited.as_bytes(), 0o600, 0, 0);
+        assert_eq!(installer.load().is_ok(), loads, "{prefix}");
+    }
+}
+
+/// The 0.10 release line reads the `cnv-` groups that 0.10.0-rc.1 created
+/// and keeps them (CVRL-205). This test fails when the workspace version
+/// leaves 0.10, so the next minor release must decide first: migrate the
+/// legacy group in place (same GID, new name) or refuse it with
+/// instructions, then remove `GroupPrefix::Legacy` or extend this window.
+#[test]
+fn legacy_group_prefix_is_accepted_through_the_0_10_release_line() {
+    let version = Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
+    assert_eq!(
+        (version.major, version.minor),
+        (0, 10),
+        "the one-release compatibility window for cnv- service groups has ended"
+    );
+    let legacy: Account =
+        serde_json::from_str(&format!(r#"{{"uid":600,"gid":600,"marker":"{MARKER}"}}"#)).unwrap();
+    assert_eq!(legacy.group_prefix, account::GroupPrefix::Legacy);
+    assert_eq!(legacy.group(), "cnv-1e1394fc1558478a939c457a9c");
+    assert_eq!(
+        serde_json::to_string(&legacy).unwrap(),
+        format!(r#"{{"uid":600,"gid":600,"marker":"{MARKER}"}}"#)
+    );
 }
 
 #[test]

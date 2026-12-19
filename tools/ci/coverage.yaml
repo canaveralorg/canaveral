@@ -6430,6 +6430,27 @@ coverage:
           - release::the compatibility gate wants every format change explained
           - release::only the published image manifest precedes the first core state format
   - capabilities:
+      - feature:installer-service-group-prefix
+    checks:
+      - job: core/installer
+        tests:
+          - canaveral_install::tests::new_installs_name_the_group_cvl_and_record_the_prefix
+          - canaveral_install::tests::upgrade_keeps_the_legacy_group_and_ownership_of_an_rc1_install
+          - canaveral_install::tests::the_recorded_group_prefix_is_authoritative
+          - canaveral_install::tests::legacy_group_prefix_is_accepted_through_the_0_10_release_line
+          - canaveral_install::tests::verifies_release_with_literal_0_10_0_manifest
+  - capabilities:
+      - feature:release-install-script-cli
+    checks:
+      - job: core/tools
+        tests:
+          - release::the install script installs the CLI with cvl as its short form
+          - release::the install script reinstalls and upgrades the CLI in place
+          - release::the install script removes only the CLI it installed
+          - release::the install script refuses a CLI path it did not install before any change
+          - release::the install script checks its CLI arguments and the archive
+          - release::the install script checks the signature as the release workflow at the tag before installing
+  - capabilities:
       - feature:ci-installer-trial-environment
     checks:
       - job: validate

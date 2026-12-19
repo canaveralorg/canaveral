@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -50,17 +50,23 @@ const pathWithout = name => (process.env.PATH ?? '').split(delimiter).filter(dir
 
 /**
  * A releases server with one release per version. Each archive's canaverald is
- * a script that records how the installer called it. Each release is signed by
+ * a script that records how the installer called it, and its canaveral a
+ * script that prints its version, the name it was run as and its arguments.
+ * The CLI goes to a fresh prefix inside the test directory. Each release is signed by
  * `signer(version)`, the release workflow at its tag unless a test says
  * otherwise; `cosign: false` leaves cosign off PATH.
  */
-async function fixture(t, { versions = ['0.10.0-rc.1', '0.10.0'], latest = '0.10.0', target = 'linux-x86_64', tamper, unlisted, signer = IDENTITY, cosign = true } = {}) {
+async function fixture(t, { versions = ['0.10.0-rc.1', '0.10.0'], latest = '0.10.0', target = 'linux-x86_64', tamper, unlisted, signer = IDENTITY, cosign = true, cli = true } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'canaveral-install-test-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const marker = join(directory, 'installed'), files = new Map();
   for (const version of versions) {
     const daemon = Buffer.from(`#!/bin/sh\nprintf '%s %s\\n' "${version}" "$*" > '${marker}'\n`);
-    const archive = pack([{ name: `${archiveRoot(version, target)}/canaverald`, mode: 0o755, bytes: daemon }]);
+    const client = Buffer.from(`#!/bin/sh\nprintf '%s %s %s\\n' "${version}" "$(basename "$0")" "$*"\n`);
+    const archive = pack([
+      { name: `${archiveRoot(version, target)}/canaverald`, mode: 0o755, bytes: daemon },
+      ...cli ? [{ name: `${archiveRoot(version, target)}/canaveral`, mode: 0o755, bytes: client }] : [],
+    ]);
     const name = archiveName(version, target);
     const sums = unlisted ? '' : `${sha256(tamper ? Buffer.from('other') : archive)}  ${name}\n`;
     files.set(`/download/v${version}/${name}`, archive);
@@ -97,9 +103,10 @@ async function fixture(t, { versions = ['0.10.0-rc.1', '0.10.0'], latest = '0.10
     chmodSync(join(bin, 'cosign'), 0o755);
   }
   // sudo records that it ran and runs the command.
-  writeFileSync(join(bin, 'sudo'), `#!/bin/sh\necho sudo >> '${join(directory, 'sudo.log')}'\nexec "$@"\n`);
+  writeFileSync(join(bin, 'sudo'), `#!/bin/sh\necho "sudo $1" >> '${join(directory, 'sudo.log')}'\nexec "$@"\n`);
   chmodSync(join(bin, 'sudo'), 0o755);
-  const environment = { ...process.env, PATH: `${bin}${delimiter}${pathWithout('cosign')}`, CANAVERAL_RELEASES_URL: `http://127.0.0.1:${server.address().port}`, CANAVERAL_SUDO: '' };
+  const prefix = join(directory, 'prefix');
+  const environment = { ...process.env, PATH: `${bin}${delimiter}${pathWithout('cosign')}`, CANAVERAL_RELEASES_URL: `http://127.0.0.1:${server.address().port}`, CANAVERAL_SUDO: '', CANAVERAL_PREFIX: prefix };
   const install = (...args) => run('sh', [SCRIPT, ...args], { env: environment });
   /** Run with sudo from PATH, as a user who is not root does. */
   const installWithSudo = (...args) => {
@@ -108,7 +115,7 @@ async function fixture(t, { versions = ['0.10.0-rc.1', '0.10.0'], latest = '0.10
   };
   const installed = () => existsSync(marker) ? readFileSync(marker, 'utf8') : null;
   const read = name => existsSync(join(directory, name)) ? readFileSync(join(directory, name), 'utf8') : '';
-  return { install, installWithSudo, installed, requests, uname, cosignCalls: () => read('cosign.log').split('\n').filter(Boolean), sudoCalls: () => read('sudo.log').split('\n').filter(Boolean) };
+  return { install, installWithSudo, installed, requests, uname, prefix, directory, cosignCalls: () => read('cosign.log').split('\n').filter(Boolean), sudoCalls: () => read('sudo.log').split('\n').filter(Boolean) };
 }
 
 test('the install script installs the version asked for after checking it', async t => {
@@ -161,8 +168,8 @@ test('the install script embeds no version and keeps to POSIX sh', () => {
   const text = readFileSync(SCRIPT, 'utf8');
   assert.ok(text.startsWith('#!/bin/sh\n'));
   assert.doesNotMatch(text, /\d+\.\d+\.\d+-rc\.\d|0\.10\.0/);
-  // POSIX sh: no bash arrays, [[ tests or local.
-  assert.doesNotMatch(text, /\[\[|\blocal\b|\bdeclare\b|=\(/);
+  // POSIX sh: no bash arrays, [[ tests, local or declare (the default prefix /usr/local is a path).
+  assert.doesNotMatch(text, /\[\[|^\s*(local|declare)\b|[;&|]\s*(local|declare)\b|=\(/m);
 });
 
 test('the install script checks the signature as the release workflow at the tag before installing', async t => {
@@ -173,7 +180,11 @@ test('the install script checks the signature as the release workflow at the tag
   const [call, ...rest] = cosignCalls();
   assert.deepEqual(rest, []);
   assert.match(call, new RegExp(`^verify-blob --bundle \\S+/SHA256SUMS\\.sigstore\\.json --certificate-identity ${IDENTITY('0.10.0').replaceAll('.', '\\.')} --certificate-oidc-issuer ${ISSUER.replaceAll('.', '\\.')} \\S+/SHA256SUMS$`));
-  assert.deepEqual(sudoCalls(), ['sudo']);
+  // Every change runs through sudo: the daemon installer and each CLI step.
+  const calls = sudoCalls();
+  assert.equal(calls[0], 'sudo id');
+  assert.match(calls[1], /^sudo \S+\/canaveral-0\.10\.0-linux-x86_64\/canaverald$/);
+  assert.deepEqual(calls.slice(2), ['sudo mkdir', 'sudo chmod', 'sudo rm', 'sudo cp', 'sudo chmod', 'sudo mv', 'sudo ln', 'sudo ln']);
 });
 
 test('the install script refuses a bad signature and another signing identity', async t => {
@@ -201,4 +212,126 @@ test('the install script needs cosign unless --checksum-only is given', async t 
   // The checksum still holds without the signature.
   const tampered = await fixture(t, { cosign: false, tamper: true });
   await assert.rejects(tampered.install('--checksum-only', '--version', '0.10.0'), /does not match SHA256SUMS/);
+});
+
+/** What the CLI prefix holds: each path with its kind, a link's target or a file's text. */
+function cliFiles(prefix) {
+  const found = {};
+  const walk = path => {
+    for (const name of readdirSync(path)) {
+      const child = join(path, name), stat = lstatSync(child), key = child.slice(prefix.length + 1);
+      if (stat.isSymbolicLink()) found[key] = `-> ${readlinkSync(child)}`;
+      else if (stat.isDirectory()) { found[key] = `dir ${(stat.mode & 0o777).toString(8)}`; walk(child); }
+      else found[key] = `file ${(stat.mode & 0o777).toString(8)} ${readFileSync(child, 'utf8')}`;
+    }
+  };
+  if (existsSync(prefix)) walk(prefix);
+  return found;
+}
+
+const installedCli = (prefix, version) => ({
+  bin: 'dir 755',
+  'bin/canaveral': `-> ${prefix}/lib/canaveral-cli/canaveral`,
+  'bin/cvl': `-> ${prefix}/lib/canaveral-cli/canaveral`,
+  lib: 'dir 755',
+  'lib/canaveral-cli': 'dir 755',
+  'lib/canaveral-cli/canaveral': `file 755 #!/bin/sh\nprintf '%s %s %s\\n' "${version}" "$(basename "$0")" "$*"\n`,
+});
+
+test('the install script installs the CLI with cvl as its short form', async t => {
+  const { install, installed, prefix } = await fixture(t);
+  const { stdout } = await install('--version', '0.10.0-rc.1');
+  assert.equal(installed(), '0.10.0-rc.1 install\n');
+  assert.deepEqual(cliFiles(prefix), installedCli(prefix, '0.10.0-rc.1'));
+  assert.match(stdout, new RegExp(`Installed the Canaveral CLI as ${prefix}/bin/canaveral, with the short form ${prefix}/bin/cvl\\.`));
+  // Both names run the one real binary, which sees the name it was run as.
+  const cvl = await run(join(prefix, 'bin', 'cvl'), ['--help']);
+  assert.equal(cvl.stdout, '0.10.0-rc.1 cvl --help\n');
+  const canaveral = await run(join(prefix, 'bin', 'canaveral'), ['--version']);
+  assert.equal(canaveral.stdout, '0.10.0-rc.1 canaveral --version\n');
+});
+
+test('the install script reinstalls and upgrades the CLI in place', async t => {
+  const { install, installed, prefix } = await fixture(t);
+  await install('--version', '0.10.0-rc.1');
+  const link = lstatSync(join(prefix, 'bin', 'cvl'));
+  // A rerun of the same release changes nothing.
+  await install('--version', '0.10.0-rc.1');
+  assert.deepEqual(cliFiles(prefix), installedCli(prefix, '0.10.0-rc.1'));
+  // An upgrade replaces the binary and keeps the links.
+  await install('--version', '0.10.0');
+  assert.equal(installed(), '0.10.0 install\n');
+  assert.deepEqual(cliFiles(prefix), installedCli(prefix, '0.10.0'));
+  assert.equal(lstatSync(join(prefix, 'bin', 'cvl')).ino, link.ino);
+  assert.equal((await run(join(prefix, 'bin', 'cvl'), [])).stdout, '0.10.0 cvl \n');
+  // A staged copy that an interrupted run left behind is replaced.
+  writeFileSync(join(prefix, 'lib', 'canaveral-cli', '.canaveral.new'), 'partial');
+  await install('--version', '0.10.0');
+  assert.deepEqual(cliFiles(prefix), installedCli(prefix, '0.10.0'));
+});
+
+test('the install script removes only the CLI it installed', async t => {
+  const { install, installed, prefix } = await fixture(t);
+  await install('--version', '0.10.0');
+  writeFileSync(join(prefix, 'bin', 'other'), 'kept');
+  const { stdout } = await install('--uninstall-cli');
+  assert.match(stdout, /Removed the Canaveral CLI from .*canaverald uninstall removes it\./);
+  assert.deepEqual(cliFiles(prefix), { bin: 'dir 755', 'bin/other': 'file 644 kept', lib: 'dir 755' });
+  // The service stays, and a second removal changes nothing.
+  assert.equal(installed(), '0.10.0 install\n');
+  await install('--uninstall-cli');
+  assert.deepEqual(cliFiles(prefix), { bin: 'dir 755', 'bin/other': 'file 644 kept', lib: 'dir 755' });
+  // Removal leaves a cvl that is not ours and still removes the rest.
+  await install('--version', '0.10.0');
+  rmSync(join(prefix, 'bin', 'cvl'));
+  writeFileSync(join(prefix, 'bin', 'cvl'), 'another cvl');
+  const { stderr } = await install('--uninstall-cli', `--prefix=${prefix}/`);
+  assert.match(stderr, /leaving .*\/bin\/cvl, which this script did not install/);
+  assert.deepEqual(cliFiles(prefix), { bin: 'dir 755', 'bin/cvl': 'file 644 another cvl', 'bin/other': 'file 644 kept', lib: 'dir 755' });
+});
+
+test('the install script refuses a CLI path it did not install before any change', async t => {
+  const cases = {
+    'a cvl command': prefix => writeFileSync(join(prefix, 'bin', 'cvl'), 'another cvl'),
+    'a canaveral binary': prefix => writeFileSync(join(prefix, 'bin', 'canaveral'), 'copied from the archive'),
+    'a cvl link elsewhere': prefix => symlinkSync('/usr/bin/true', join(prefix, 'bin', 'cvl')),
+    'a canaveral link to a relative path': prefix => symlinkSync('../lib/canaveral-cli/canaveral', join(prefix, 'bin', 'canaveral')),
+    'another file in the CLI directory': prefix => { mkdirSync(join(prefix, 'lib', 'canaveral-cli'), { recursive: true }); writeFileSync(join(prefix, 'lib', 'canaveral-cli', 'notes'), ''); },
+    'a writable CLI directory': prefix => { mkdirSync(join(prefix, 'lib', 'canaveral-cli'), { recursive: true }); chmodSync(join(prefix, 'lib', 'canaveral-cli'), 0o777); },
+    'a CLI directory that is a link': prefix => { mkdirSync(join(prefix, 'lib'), { recursive: true }); symlinkSync(prefix, join(prefix, 'lib', 'canaveral-cli')); },
+    'a directory as the binary': prefix => mkdirSync(join(prefix, 'lib', 'canaveral-cli', 'canaveral'), { recursive: true }),
+  };
+  for (const [what, arrange] of Object.entries(cases)) {
+    const { install, installed, requests, prefix } = await fixture(t);
+    mkdirSync(join(prefix, 'bin'), { recursive: true });
+    arrange(prefix);
+    const before = cliFiles(prefix);
+    await assert.rejects(install('--version', '0.10.0'), /exists and was not installed by this script\. Remove it or choose another --prefix\. Nothing was changed\./, what);
+    assert.equal(installed(), null, what);
+    assert.deepEqual(requests, [], what);
+    assert.deepEqual(cliFiles(prefix), before, what);
+  }
+  const { install, installed, prefix } = await fixture(t);
+  mkdirSync(prefix);
+  writeFileSync(join(prefix, 'bin'), '');
+  await assert.rejects(install('--version', '0.10.0'), /bin is not a directory\. Nothing was changed\./);
+  assert.equal(installed(), null);
+});
+
+test('the install script checks its CLI arguments and the archive', async t => {
+  const { install, installed } = await fixture(t);
+  for (const [args, message] of [
+    [['--version', '0.10.0', '--prefix', 'relative/dir'], /The prefix relative\/dir is not an absolute directory/],
+    [['--version', '0.10.0', '--prefix=/'], /The prefix must not be \//],
+    [['--version', '0.10.0', '--prefix', '/tmp/a\nb'], /must not contain a newline/],
+    [['--version', '0.10.0', '--prefix'], /--prefix needs a value/],
+    [['--uninstall-cli', '--version', '0.10.0'], /--uninstall-cli takes no --version or --checksum-only/],
+    [['--checksum-only', '--uninstall-cli'], /--uninstall-cli takes no --version or --checksum-only/],
+  ]) {
+    await assert.rejects(install(...args), message);
+  }
+  assert.equal(installed(), null);
+  const missing = await fixture(t, { cli: false });
+  await assert.rejects(missing.install('--version', '0.10.0'), /holds no canaveral\./);
+  assert.equal(missing.installed(), null);
 });

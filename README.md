@@ -67,6 +67,10 @@ Use the explicit tag for both steps. GitHub excludes prereleases from
 describes verification. For an existing installation, see the
 [upgrade procedure](src/apps/daemon/install/TRIAL.md#upgrade-rollback-and-recovery).
 
+The published RC1 script installs only the daemon. The command-line client
+ships in the archive as `canaveral`. The installer in this source tree also
+links `canaveral` and its short form `cvl` in `/usr/local/bin`.
+
 ## Build and check
 
 You need the Rust toolchain pinned in `rust-toolchain.toml`. The repository

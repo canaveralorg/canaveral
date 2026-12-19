@@ -2,6 +2,8 @@
 
 This crate installs the running daemon executable as a launchd job on Apple silicon macOS or a systemd unit on Linux. It provisions an unprivileged user and dedicated primary group, records ownership, and reconciles interrupted changes. The daemon CLI integration is described in [INTEGRATION.md](INTEGRATION.md).
 
+The dedicated group is named `cvl-` and 26 hexadecimal digits of the installation's account marker. 0.10.0-rc.1 named it `cnv-` and the same digits. The manifest records the prefix with the account (`"group_prefix": "cvl"`); an rc.1 manifest has no such field and means `cnv`. An upgrade, repair or uninstall keeps the recorded prefix: it never renames the group or changes its GID, so the user, group and file ownership stay as provisioned, and the rc.1 manifest stays byte for byte as written. The installer never guesses between prefixes: a group under the other name is refused as foreign. A fresh install after a purge uses `cvl`. The 0.10 release line accepts `cnv`; a test fails when the workspace leaves 0.10, so the next minor release must first decide whether to rename such groups in place or refuse them.
+
 A same-version install verifies or repairs the service. Joining modes stage the account, managed configuration and executable before the service definition. The existing enrolment and learner admission commands run under that account. See [the joining procedure](INTEGRATION.md#install-a-member-into-an-existing-cluster). An upgrade verifies health for the journaled role before committing. A failed upgrade restores the previous executable and service definition.
 
 On Linux, `host-join` also provisions the dedicated `canaveral-supervisor`

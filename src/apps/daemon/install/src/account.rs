@@ -18,12 +18,48 @@ const ID: &str = "/usr/bin/id";
 const HOME: &str = "/nonexistent";
 const LINUX_SHELL: &str = "/usr/sbin/nologin";
 const MAC_SHELL: &str = "/usr/bin/false";
+
+/// The short name that starts the dedicated group's name. 0.10.0-rc.1
+/// named groups `cnv-<marker>`. Later releases name a new group
+/// `cvl-<marker>` and keep the prefix an installation was created with, so
+/// an upgrade never renames an account record or changes file ownership.
+///
+/// The prefix is part of the journaled account. A manifest without it was
+/// written before the prefix was recorded, by 0.10.0-rc.1, and names the
+/// legacy prefix. The legacy prefix is never serialized, so such a manifest
+/// and its account digest stay byte for byte as rc.1 wrote them. The 0.10
+/// release line accepts the legacy prefix; see
+/// `tests::legacy_group_prefix_is_accepted_through_the_0_10_release_line`.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) enum GroupPrefix {
+    #[default]
+    #[serde(rename = "cnv")]
+    Legacy,
+    #[serde(rename = "cvl")]
+    Current,
+}
+
+impl GroupPrefix {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Legacy => "cnv",
+            Self::Current => "cvl",
+        }
+    }
+
+    fn is_legacy(&self) -> bool {
+        *self == Self::Legacy
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Account {
     pub uid: u32,
     pub gid: u32,
     pub marker: String,
+    #[serde(default, skip_serializing_if = "GroupPrefix::is_legacy")]
+    pub group_prefix: GroupPrefix,
 }
 
 impl Account {
@@ -39,7 +75,8 @@ impl Account {
         // Linux group records have no comment or UUID attribute. Encode the
         // transaction's marker in the name, within the OS name length limit.
         format!(
-            "cnv-{}",
+            "{}-{}",
+            self.group_prefix.as_str(),
             self.marker
                 .replace('-', "")
                 .chars()
@@ -119,6 +156,7 @@ pub(crate) fn plan_distinct(
                 uid: number,
                 gid: number,
                 marker: host.new_marker(),
+                group_prefix: GroupPrefix::Current,
             };
             if group_status(host, layout, &account)?.is_some() {
                 return Err(foreign(layout));
@@ -186,7 +224,7 @@ const RECORD_METADATA: [&str; 5] = [
     "AppleMetaRecordName",
 ];
 
-fn import_path(layout: Layout, group: bool) -> String {
+pub(crate) fn import_path(layout: Layout, group: bool) -> String {
     let file = if group {
         "group.import"
     } else {

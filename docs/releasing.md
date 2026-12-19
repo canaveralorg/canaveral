@@ -665,7 +665,21 @@ release workflow at tag `v<version>`, before it downloads the archive. It
 refuses the archive unless its SHA-256 matches the one line that lists it, and
 runs
 `canaverald install` from the archive with `sudo` unless it runs as root.
-It installs the daemon only; the `canaveral` CLI stays in the archive.
+It then installs the archive's `canaveral` CLI, unchanged, as
+`PREFIX/lib/canaveral-cli/canaveral` and links `PREFIX/bin/canaveral`
+and the short form `PREFIX/bin/cvl` to it, so `cvl --help` runs the same
+program. `PREFIX` is `/usr/local` unless `--prefix` or
+`CANAVERAL_PREFIX` names another absolute directory. A rerun or an upgrade
+replaces the binary and keeps the links. The script never replaces a path it
+did not install: if `PREFIX/bin/canaveral`, `PREFIX/bin/cvl` or the
+`PREFIX/lib/canaveral-cli` directory holds anything else, it stops before
+downloading or changing anything and names the path. A link is the script's
+only when it points at exactly that binary, and the directory only when it is
+owned by the installing account, writable by no one else and holds nothing
+but the binary and its staged copy. `sh install.sh --uninstall-cli` removes
+the links, the binary and the directory, leaves anything else in place with a
+warning and needs no download. It leaves the service, which
+`canaverald uninstall` removes.
 `CANAVERAL_RELEASES_URL` replaces the releases address, and
 `CANAVERAL_SUDO` the command that gains root (empty for none).
 
