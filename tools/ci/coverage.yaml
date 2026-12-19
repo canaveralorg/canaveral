@@ -5396,6 +5396,17 @@ coverage:
           - "ci-scoping::the plan must keep the always-run jobs: selected core job behind an unselected caller"
           - ci-scoping::a gate without an explicit draft flag applies the full rule
   - capabilities:
+      - feature:pr-description
+    checks:
+      - job: validate
+        tests:
+          - pr-description::filled descriptions allow CRLF, extra sections and case-insensitive headings
+          - pr-description::missing and comment-only sections fail independently
+          - pr-description::fenced headings and unterminated comments do not fill a section
+          - pr-description::empty bodies report every section and the template default fills only wire changes
+          - pr-description::only the Renovate author is exempt
+          - pr-description::the CLI reports validation and usage exit codes for files, stdin and events
+  - capabilities:
       - feature:ci-shared-cache-refresh
     checks:
       - job: validate

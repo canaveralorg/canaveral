@@ -29,6 +29,14 @@ validation and `ci-required` never waits for it.
 A missing, renamed, skipped or failed job fails the gate. See
 [required CI](#required-ci-and-draft-feedback) for the rules of each stage.
 
+`PR message policy` checks the title and commit subjects, and `pr-description`
+checks the description. Both metadata checks run on opening, editing,
+reopening, pushing to or marking a pull request ready, including for drafts.
+They run separately from validation and are outside `ci-required`.
+`pr-description` reads the description from the event that started it, so a
+re-run of an older run checks the older text. Edit the description to check
+it again.
+
 ## Evidence by layer
 
 | Layer | What it proves | Where it runs |
@@ -643,11 +651,16 @@ State recorded on 15 December 2026.
 | --- | --- | --- |
 | Default workflow token read-only, and Actions cannot create or approve pull requests | Set. A workflow token cannot supply the required review or write a check named `ci-required` | Repository administrator |
 | `ci-required` is the required check, pinned to GitHub Actions as its source | Set | Repository administrator |
+| `pr-description` as a required check | Unset as of 18 December 2026. Advisory until an administrator adds it to the ruleset next to `ci-required`. The job already reports success on merge groups, so requiring it can satisfy the queue check. | Repository administrator |
 | `main` requires a pull request and squash merges through the merge queue (all-green grouping), and forbids force pushes and deletion | Set | Repository administrator |
 | Immutable releases | On | Repository administrator |
 | Code-owner review | Advisory. [`.github/CODEOWNERS`](../.github/CODEOWNERS) names owners, but no ruleset requires their review. The rule is switched on once agents open pull requests from their own GitHub App identity, so the owner's approval counts, and CODEOWNERS is narrowed to the CI trust boundary | Repository administrator, after that change |
 | Allowed-actions list | Set at organisation level | Organisation administrator |
 | Secret scanning and push protection | Blocked by an enterprise policy | Enterprise owner |
+
+Keep `PR message policy` advisory while it lacks a `merge_group` trigger.
+The organisation ruleset's commit message pattern enforces the squash
+title at merge.
 
 CODEOWNERS covers the workflows and local actions, `tools/ci/**`, the other
 gate tooling (`tools/ci/check-no-python.mjs`, `tools/ci/check-boundaries.mjs`,
@@ -807,8 +820,11 @@ and cache refreshes.
 ### Hosted checklist
 
 - [x] [Time the draft checks](#hosted-timing-samples) against the one-minute target.
-- [ ] Mark it ready without pushing. Check that the selected smoke jobs start
-  after fast checks and that a failure blocks queue entry.
+- [x] On 18 December 2026 the [draft run of #400](https://github.com/seventwo-studio/canaveral/actions/runs/50296083525)
+  ran only the fast checks in 0:52 and skipped smoke. Marking it ready without
+  pushing started [a ready run](https://github.com/seventwo-studio/canaveral/actions/runs/50296464119)
+  in which `smoke (rust)` began after `validate` passed.
+- [ ] Check that a failed smoke job blocks queue entry.
 - [x] [A draft changing only this guide](https://github.com/seventwo-studio/canaveral/actions/runs/49580926912/job/152671796784)
   had no affected areas and skipped core builds. Drafts always defer smoke.
 - [ ] Check that an ordinary label edit carries the current result.
