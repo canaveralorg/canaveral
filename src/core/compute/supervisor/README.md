@@ -383,6 +383,65 @@ When clock evidence is unavailable, the report carries proof without a
 completion timestamp. An unresolved report requires the service
 manager or operator to escalate outside this library.
 
+## Maintenance preparation and activation
+
+The supervisor side of [D118](../../../../docs/architecture.md#decision-log)
+has three durable steps on one live execution and one clock origin. None of
+them is wired into the daemon, and no production clock bound exists, so
+maintenance stays disabled.
+
+1. **Request.** `FileStore::begin_maintenance` stages a random challenge for
+   the running execution in the `.maintenance` sidecar.
+2. **Preparation.** `VerifiedMaintenanceOffer::from_verified` takes the
+   authenticated offer's position and this host's entry: node ID,
+   incarnation and the exact challenge list. The list must be sorted, free
+   of nil and repeated IDs, and name this request; its digest is bound into
+   the preparation. `prepare_maintenance` refuses another host, incarnation,
+   placement or driver generation, and persists the prospective deadline
+   separately from ordinary authority. The watchdog does not move.
+3. **Activation.** `DriverBinding::install_maintenance` takes a
+   `VerifiedMaintenanceActivation` that names the offer and follows it in the
+   log. It refuses unless the durable preparation matches the offer's
+   position, request, challenge digest and deadline exactly, and the
+   execution is still live under its ordinary authority. The installed
+   deadline and its activation are written in one authority record before
+   the driver arm moves, through the same persist-then-arm path as a
+   renewal. The method then reads the record back and returns a
+   `MaintenanceConfirmation` only if the saved report shows the confirmed arm
+   at that deadline. That is the second confirmation, sampled on the host
+   clock.
+
+Both preparation and activation take `Option<MaintenanceClockBound>`.
+`TimingLimits::lost_host_ns` is qualified only over the ordinary lease
+hold, and the maintenance deadline never charges it. A missing bound,
+one whose interval is shorter than the offer, or one below the ordinary
+bound refuses. A bound that differs from the one used at preparation would
+produce a different deadline from the acknowledged one, so activation
+refuses it as `WrongOffer`.
+
+A refusal changes neither the record nor the arm. A retry of an installed
+activation returns a fresh confirmation without moving the arm, even after a
+later request has replaced the sidecar. A crash between the record write and
+the arm leaves the watchdog at the earlier ordinary bound, and a restarted
+supervisor has a new origin and no authority, so it cannot confirm. An
+ordinary renewal stays open under a maintenance arm: a shorter grant leaves
+it in force, and a later one replaces it and retires the installation.
+
+Integration still owes the following:
+
+- The host daemon authenticates the committed offer and activation, checks
+  that the challenge list names exactly the requests of the host's protected
+  executions, collects every execution's preparation into one host
+  acknowledgement, and returns each confirmation to control.
+- Control checks each confirmation against the exact installation, charges
+  time since `sampled`, delivery delay and clock uncertainty, and blocks the
+  planned shutdown without a usable confirmation from every named host.
+- A host can pass a `MaintenanceClockBound` only after a qualification of
+  its clock over the maintenance interval. Until then both steps refuse.
+- A placement grant for a running execution that ends before an installed
+  maintenance arm is refused as `NonForwardDeadline` and fences the run, as
+  any shorter placement deadline does.
+
 ## Process and native admission
 
 Run the binding in a small supervised process separate from the daemon. The
@@ -507,8 +566,10 @@ must verify the boot clock, stop evidence and driver timing. The renewal
 oracle always prints its effective seed. `CANAVERAL_RENEWAL_SEED` sets it for
 replay or soak runs.
 
-Promise carrying, membership activation, recovery and maintenance grants
-return `NotSupportedYet` without changing the deadline while the model
-remains unaccepted. Loss decisions, returning-node cleanup and readmission,
-including detaching obsolete volumes, are later packages. Mesh ingress,
-relay expiry and revocation enforcement belong to the mesh layer.
+`Event::Unsupported` for promise, membership, recovery and maintenance
+authority returns `NotSupportedYet` without changing the deadline.
+Maintenance activation uses only the
+[checked path above](#maintenance-preparation-and-activation). Loss
+decisions, returning-node cleanup and readmission, including detaching
+obsolete volumes, are later packages. Mesh ingress, relay expiry and
+revocation enforcement belong to the mesh layer.

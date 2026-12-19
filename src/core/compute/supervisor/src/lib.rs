@@ -15,12 +15,13 @@ pub use driver::{
 };
 pub use inventory::{Arm, Dispatched, Inventory};
 pub use record::{
-    Containment, FileStore, FirstPlacement, MaintenanceRequest, PreparedMaintenance, Record,
-    RecordError, Store, VerifiedMaintenanceOffer, EXPIRY_BATCH,
+    Containment, FileStore, FirstPlacement, InstalledMaintenance, MaintenanceConfirmation,
+    MaintenanceInstallation, MaintenanceRefusal, MaintenanceRequest, PreparedMaintenance, Record,
+    RecordError, Store, VerifiedMaintenanceActivation, VerifiedMaintenanceOffer, EXPIRY_BATCH,
 };
 pub use state::{
     Admission, AppliedPlacement, ClockOrigin, Command, Completion, Condition, Config, Decision,
     EmergencyStopResult, Event, Grant, Machine, Outcome, Placement, PlacementAuthority,
     ProtectedLeaseExpired, Report, Request, Target, UnsupportedAuthority,
 };
-pub use timing::{Deadline, Instant, InvalidTiming, Timing, TimingLimits};
+pub use timing::{Deadline, Instant, InvalidTiming, MaintenanceClockBound, Timing, TimingLimits};

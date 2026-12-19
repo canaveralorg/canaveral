@@ -4200,6 +4200,25 @@ coverage:
         tests:
           - supervision::maintenance_preparation_is_durable_and_leaves_the_watchdog_unchanged
           - supervision::maintenance_preparation_refuses_replaced_requests_and_replayed_offers
+          - supervision::maintenance::maintenance_activation_refuses_another_host_incarnation_or_generation
+  - capabilities:
+      - supervisor-event:Maintenance
+      - feature:lease-maintenance-supervisor-activation
+    checks:
+      - job: core/host-supervisor
+        tests:
+          - supervision::maintenance::maintenance_activation_installs_the_prepared_deadline_and_confirms_it
+          - supervision::maintenance::maintenance_activation_refuses_stale_replaced_and_partial_offers
+          - supervision::maintenance::maintenance_activation_refuses_another_host_incarnation_or_generation
+          - supervision::maintenance::maintenance_activation_refuses_lost_continuity_and_expired_leases
+          - supervision::maintenance::maintenance_installation_keeps_ordinary_renewal_open
+  - capabilities:
+      - feature:lease-maintenance-qualified-clock-bound
+    checks:
+      - job: core/host-supervisor
+        tests:
+          - supervision::maintenance_preparation_is_durable_and_leaves_the_watchdog_unchanged
+          - supervision::maintenance::maintenance_activation_requires_a_qualified_bound_covering_the_offer
   - capabilities:
       - feature:lease-model-mutation-ordinary-renewal-deadline
     checks:

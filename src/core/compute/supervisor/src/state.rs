@@ -124,6 +124,8 @@ pub enum Event<'a> {
     Authority(&'a PlacementAuthority),
     Renewal(&'a VerifiedEnvelope),
     Continuation(&'a crate::promise::Continuation),
+    /// Install a store-checked maintenance activation on the live execution.
+    Maintenance(&'a crate::MaintenanceInstallation),
     Unsupported(UnsupportedAuthority),
 }
 
@@ -408,6 +410,10 @@ impl Machine {
         self.staged.clone()
     }
 
+    pub(crate) fn timing(&self) -> Timing {
+        self.timing
+    }
+
     pub(crate) fn stop_bound(&self) -> std::time::Duration {
         std::time::Duration::from_nanos(self.timing.completion_host_ns())
     }
@@ -597,7 +603,13 @@ impl Machine {
             .report
             .inventory
             .armed()
-            .is_none_or(|arm| arm.deadline.duration_ns != policy.duration.0)
+            .is_none_or(|arm| {
+                // An installed maintenance arm keeps ordinary renewal open.
+                arm.deadline.duration_ns != policy.duration.0
+                    && record
+                        .maintenance
+                        .is_none_or(|installed| installed.deadline != arm.deadline)
+            })
             || self.now.0.checked_add(policy.duration.0).is_none()
             // The authenticated bootstrap roster is at Raft (term 0, index 0).
             // A signed renewal must still come from a nonzero committing term.
@@ -834,6 +846,7 @@ impl Machine {
             record.request = Some(heartbeat.request);
             record.duration_ns = deadline.duration_ns;
             record.deadline = Some(deadline);
+            record.maintenance = None;
         }
         self.stage_renewal(record)
     }
@@ -886,6 +899,59 @@ impl Machine {
         record.request = Some(heartbeat.request);
         record.duration_ns = deadline.duration_ns;
         record.deadline = Some(deadline);
+        record.maintenance = None;
+        self.stage_renewal(record)
+    }
+
+    /// Install a maintenance deadline that the store matched against the
+    /// exact durable preparation. The record carries the deadline and its
+    /// activation in one write before the driver arm moves. Challenge 0 marks
+    /// the anchor as a maintenance request; ordinary challenges start at 1.
+    fn maintenance(&mut self, installation: crate::MaintenanceInstallation) -> Decision {
+        if installation.origin != self.origin {
+            return Self::outcome(Outcome::ForeignOrigin);
+        }
+        if self.live_execution() != Some(installation.execution) {
+            return Self::outcome(Outcome::WrongExecution);
+        }
+        let mut record = self
+            .durable
+            .clone()
+            .expect("live execution has durable placement");
+        if !record.admitted
+            || !record.caught_up
+            || record.applied_revocation < record.required_revocation
+        {
+            return Self::outcome(Outcome::RevocationsMissing);
+        }
+        let installed = installation.installed;
+        let deadline = installed.deadline;
+        let current = self
+            .report
+            .inventory
+            .armed()
+            .expect("live execution is armed")
+            .deadline;
+        if record.maintenance == Some(installed) && current == deadline {
+            return Self::outcome(Outcome::Replay(current));
+        }
+        if !deadline.valid() || deadline.sent > self.now {
+            return Self::outcome(Outcome::InvalidDeadline);
+        }
+        if deadline.due <= self.now {
+            return Self::outcome(Outcome::Expired);
+        }
+        if deadline.due <= current.due {
+            return Self::outcome(Outcome::NonForwardDeadline);
+        }
+        record.request = Some(Request {
+            origin: self.origin,
+            challenge: 0,
+            sent: deadline.sent,
+        });
+        record.duration_ns = deadline.duration_ns;
+        record.deadline = Some(deadline);
+        record.maintenance = Some(installed);
         self.stage_renewal(record)
     }
 
@@ -990,6 +1056,7 @@ impl Machine {
             Event::Authority(envelope) => self.authority(*envelope),
             Event::Renewal(envelope) => self.renewal(*envelope),
             Event::Continuation(proof) => self.continuation(*proof),
+            Event::Maintenance(installation) => self.maintenance(*installation),
             Event::Unsupported(kind) => Self::outcome(Outcome::NotSupportedYet(kind)),
         }
     }
@@ -1227,6 +1294,12 @@ impl Machine {
             renewal_disabled: same_epoch.is_some_and(|record| record.renewal_disabled),
             renewal_journal: self.renewal_journal,
             pending_expiry: self.pending_expiry,
+            // An admission update that keeps an installed maintenance arm
+            // keeps its activation; any other deadline replaces it.
+            maintenance: same_epoch
+                .filter(|old| old.placement == p)
+                .and_then(|old| old.maintenance)
+                .filter(|installed| deadline == Some(installed.deadline)),
         };
         self.staged = Some(record);
         self.watermarks_pending = watermarks_only;

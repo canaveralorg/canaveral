@@ -13,7 +13,11 @@ use std::{
 };
 
 mod maintenance;
-pub use maintenance::{MaintenanceRequest, PreparedMaintenance, VerifiedMaintenanceOffer};
+pub use maintenance::{
+    InstalledMaintenance, MaintenanceConfirmation, MaintenanceInstallation, MaintenanceRefusal,
+    MaintenanceRequest, PreparedMaintenance, VerifiedMaintenanceActivation,
+    VerifiedMaintenanceOffer,
+};
 
 const MAGIC: &[u8; 4] = b"CNVS";
 // Version 4 stores displaced runs as a set and derives execution bounds from halt proof.
@@ -118,6 +122,7 @@ impl Floor {
         record.request = None;
         record.duration_ns = 0;
         record.deadline = None;
+        record.maintenance = None;
     }
 }
 
@@ -178,6 +183,10 @@ pub struct Record {
     pub(crate) renewal_journal: Option<Journal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pending_expiry: Option<ProtectedLeaseExpired>,
+    /// The maintenance activation whose deadline this record's `deadline` is.
+    /// An ordinary renewal or promise that moves the deadline clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) maintenance: Option<InstalledMaintenance>,
 }
 
 #[derive(Debug)]
@@ -281,13 +290,16 @@ impl Record {
                                 && generations.insert(generation)
                         })
                 })
-        }) && self.deadline.is_none_or(|deadline| {
-            deadline.valid()
-                && self
-                    .request
-                    .is_some_and(|request| request.sent == deadline.sent)
-                && deadline.duration_ns == self.duration_ns
-        })
+        }) && self
+            .maintenance
+            .is_none_or(|installed| self.deadline == Some(installed.deadline))
+            && self.deadline.is_none_or(|deadline| {
+                deadline.valid()
+                    && self
+                        .request
+                        .is_some_and(|request| request.sent == deadline.sent)
+                    && deadline.duration_ns == self.duration_ns
+            })
     }
 }
 
@@ -385,6 +397,7 @@ impl FirstPlacement {
             renewal_disabled: false,
             renewal_journal: None,
             pending_expiry: None,
+            maintenance: None,
         }
     }
 }
@@ -1081,6 +1094,7 @@ mod tests {
                 entries,
             }),
             pending_expiry: Some(expiry),
+            maintenance: None,
         }
     }
 

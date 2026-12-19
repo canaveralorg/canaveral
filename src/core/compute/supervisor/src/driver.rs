@@ -470,8 +470,10 @@ impl<'a, D: Driver + 'static, S: Store> DriverBinding<'a, D, S> {
     }
 
     fn dispatch_inner(&mut self, event: Event<'_>, reserved: Option<ReservedRun>) -> Dispatch {
-        if matches!(event, Event::Renewal(_) | Event::Continuation(_))
-            && self.report().inventory.state() == VmState::Running
+        if matches!(
+            event,
+            Event::Renewal(_) | Event::Continuation(_) | Event::Maintenance(_)
+        ) && self.report().inventory.state() == VmState::Running
         {
             let checked = self.dispatch(Event::Tick);
             if checked.outcome.is_some() {
@@ -1015,6 +1017,62 @@ impl<'a, D: Driver + 'static, S: Store> DriverBinding<'a, D, S> {
                 Err(Outcome::DriverTimedOut)
             }
         }
+    }
+}
+
+impl<D: Driver + 'static> DriverBinding<'_, D, crate::FileStore> {
+    /// Install an authenticated maintenance activation on this live
+    /// execution, then return the second confirmation read back from the
+    /// durable record and its confirmed arm.
+    ///
+    /// The activation must name the exact offer this supervisor durably
+    /// prepared, with the same challenge list, request and deadline. The
+    /// deadline is charged with `bound`, a missing-time bound qualified over
+    /// the offered duration; without one nothing is installed. Every refusal
+    /// leaves the record, the arm and the watchdog as they were. A retry of
+    /// an installed activation returns a fresh confirmation without moving
+    /// the arm.
+    pub fn install_maintenance(
+        &mut self,
+        activation: crate::VerifiedMaintenanceActivation,
+        bound: Option<crate::MaintenanceClockBound>,
+    ) -> Result<crate::MaintenanceConfirmation, crate::MaintenanceRefusal> {
+        use crate::MaintenanceRefusal as Refusal;
+        let refused = |dispatch: Dispatch| {
+            Refusal::Supervisor(dispatch.outcome.unwrap_or(Outcome::StartRefused))
+        };
+        if let Some(outcome) = self.offline {
+            return Err(Refusal::Supervisor(outcome));
+        }
+        if !self.machine.managed() {
+            return Err(Refusal::Supervisor(Outcome::Unmanaged));
+        }
+        // Observe the run before trusting the saved report.
+        let observed = self.dispatch(Event::Tick);
+        if observed.outcome.is_some() {
+            return Err(refused(observed));
+        }
+        let origin = self.machine.report().origin;
+        let now = self
+            .clock()
+            .map_err(|outcome| refused(self.disable(outcome)))?;
+        let installation = self.store.maintenance_installation(
+            activation,
+            origin,
+            now,
+            self.machine.timing(),
+            bound,
+        )?;
+        let dispatch = self.dispatch(Event::Maintenance(&installation));
+        match dispatch.outcome {
+            Some(Outcome::Accepted(deadline) | Outcome::Replay(deadline))
+                if deadline == installation.installed.deadline => {}
+            _ => return Err(refused(dispatch)),
+        }
+        let now = self
+            .clock()
+            .map_err(|outcome| refused(self.disable(outcome)))?;
+        self.store.maintenance_confirmation(installation, now)
     }
 }
 
