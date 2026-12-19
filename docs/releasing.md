@@ -49,14 +49,11 @@ while any is outstanding.
 
 ### Other owner actions
 
-These are separate from the tag workflow.
-
-| Who | Steps | Completion check |
-| --- | --- | --- |
-| Dependency maintainer | Check [Renovate access and its latest run](testing.md#dependency-updates). | The configuration loads and updates require review. |
-| Organisation owner | Inventory external `uses:` entries across affected repositories, including composite actions and called workflows. In organisation Settings → Actions → General, compare the selected actions and reusable workflows with that inventory. Remove only unused grants and keep SHA pinning. | Confirm candidate, release and validation dependencies remain allowed, including `sigstore/cosign-installer`. Check affected workflows for policy refusals on their next runs. |
-| Enterprise owner | Review the enterprise policy for secret scanning and push protection. Permit both for the organisation, then have an administrator enable scanning and push protection in the repository's security settings or its assigned security configuration. | Confirm both settings show enabled on this repository. |
-| Product owner | Review D61–D66 and D97–D104 in the [decision log](architecture.md#decision-log). Confirm or revise each, then accept, replace or defer each unresolved [open decision](architecture.md#open-decisions). Skip dashboard deployment, closed by D73. | Record accepted answers in the architecture with their rationale. Keep deferred questions open. |
+Maintainers track one-time account and organisation tasks separately.
+The repeatable checks are in [dependency updates](testing.md#dependency-updates)
+and the [release checklist](#first-release-owner-checklist). Record design
+decisions in the [decision log](architecture.md#decision-log) and keep
+unresolved items under [open decisions](architecture.md#open-decisions).
 
 ## Public alpha release plan
 
