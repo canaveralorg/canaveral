@@ -83,8 +83,9 @@ subcommands, and that the daemon serves no static assets.
 - A push to `main` verifies the full queue result for the landed SHA.
   See [main after the queue](../docs/testing.md#main-after-the-queue)
   for fallback rules and how to force a full run.
-- **Description.** The `pr-description` check enforces the template sections
-  when a pull request is opened, edited, reopened, updated or marked ready.
+- **Description.** The required `pr-description` check enforces the template
+  sections when a pull request is opened, edited, reopened, updated or marked
+  ready.
   Drafts get the same check. Before creating or editing a pull request, run
   `node tools/ci/pr-description.mjs body.md`, then use
   `gh pr create --body-file body.md` or `gh pr edit --body-file body.md`.
