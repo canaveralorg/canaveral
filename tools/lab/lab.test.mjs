@@ -632,6 +632,48 @@ test('guest partition rules bind to the selected pair and expire independently o
   }
 });
 
+test('shared user-v2 links exclude the verified SSH gateway from faults', () => {
+  const own = '192.168.104.1';
+  const peer = '192.168.104.3';
+  const gateway = '192.168.104.2';
+  const route = { dev: 'eth0', gateway, prefsrc: own };
+  const run = ({ source = gateway, server = own, target = peer, link = 'lima0',
+    defaults = [route], address = own, peerDevice = 'eth0', port = '22' } = {}) => {
+    const result = spawnSync('bash', ['-ec', `
+      source "$1"
+      SSH_CONNECTION=$2 routes=$3 addr=$4 peerDevice=$5
+      ip() {
+        case "$*" in
+          '-j -4 route show default') echo "$routes" ;;
+          '-j -4 address show dev eth0 scope global')
+            echo '[{"addr_info":[{"prefixlen":24,"scope":"global","local":"'"$addr"'"}]}]' ;;
+          '-j -4 route get '*)
+            echo '[{"dev":"'"$peerDevice"'","prefsrc":"'"$addr"'"}]' ;;
+          '-j -4 route show table all via '*) echo '[]' ;;
+          *) exit 99 ;;
+        esac
+      }
+      command() { [[ $1 == -v && $2 == nft ]]; }
+      event() { :; }
+      run_service() { echo "selected $iface $own $peer"; }
+      apply_fault partition 10 "$6" "$addr" "$7" '' ''
+    `, 'bash', faultGuestScript, `${source} 3311 ${server} ${port}`, JSON.stringify(defaults),
+    address, peerDevice, link, target], { encoding: 'utf8' });
+    return result;
+  };
+  const good = run();
+  assert.equal(good.status, 0, good.stderr);
+  assert.match(good.stdout, /selected eth0 192\.168\.104\.1 192\.168\.104\.3/);
+  for (const options of [{ target: gateway }, { source: peer }, { port: '2222' },
+    { server: peer }, { address: peer, target: own }, { link: 'en0' }, { peerDevice: 'eth1' },
+    { defaults: [] }, { defaults: [route, route] }, { defaults: [{ ...route, gateway: peer }] },
+    { defaults: [{ ...route, dev: 'eth1' }] }, { defaults: [{ ...route, prefsrc: peer }] }]) {
+    const refused = run(options);
+    assert.equal(refused.status, 1, JSON.stringify(options));
+    assert.doesNotMatch(refused.stdout, /selected/);
+  }
+});
+
 test('guest service freeze thaws after a restart and preserves failed cleanup state', t => {
   const directory = mkdtempSync('/tmp/cnv-fault-restore.');
   t.after(() => rmSync(directory, { recursive: true, force: true }));

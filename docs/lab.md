@@ -352,8 +352,11 @@ tools/lab/lab fault cnv-lab-a cnv-lab-b partition-one-way "$TMPDIR/fault-a-to-b"
 | `vm-pause` | Pause and resume a dedicated nested KVM/QEMU fixture through its private QMP monitor. |
 
 Partitions require `nftables` in `NAME`. The command discovers both addresses
-and checks direct routes. It refuses a cut if management SSH uses that subnet
-or either guest routes other endpoints through its peer. This excludes the
+and checks direct routes. If management SSH shares the user-v2 link, the
+guest must confirm that the SSH client is its sole default gateway
+(`192.168.104.2`) and that the server address belongs to `eth0`. The
+gateway cannot be a fault target. The command refuses other shared-link
+layouts and peers that route additional endpoints. This excludes the
 routed mesh topology in the three-guest recipe. Its own nftables table
 matches only the selected interfaces and IPv4 address pair. A timed set
 element expires in the guest kernel if table cleanup is interrupted.

@@ -524,6 +524,7 @@ coverage:
           - "lab::guest power-off schedules a double-force systemctl request and records the method"
           - "lab::guest daemon faults require the configured unit and executable to match"
           - "lab::guest partition rules bind to the selected pair and expire independently of SSH"
+          - "lab::shared user-v2 links exclude the verified SSH gateway from faults"
           - "lab::guest service freeze thaws after a restart and preserves failed cleanup state"
           - "lab::nested QMP pause and cleanup use only the named KVM fixture and same socket"
       - job: core/lab-macos
@@ -540,6 +541,7 @@ coverage:
           - "lab::guest power-off schedules a double-force systemctl request and records the method"
           - "lab::guest daemon faults require the configured unit and executable to match"
           - "lab::guest partition rules bind to the selected pair and expire independently of SSH"
+          - "lab::shared user-v2 links exclude the verified SSH gateway from faults"
           - "lab::guest service freeze thaws after a restart and preserves failed cleanup state"
           - "lab::nested QMP pause and cleanup use only the named KVM fixture and same socket"
   - capabilities:
