@@ -551,7 +551,7 @@ gh workflow run release.yaml --ref main -f tag=v0.10.0-rc.1   # a dry run of a p
 | `sign` | both | Downloads the verified `release-inputs` and checks the `SHA256SUMS` digest against the resolved digest. Installs cosign with `sigstore/cosign-installer`, runs `cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS`, checks the bundle with `cosign verify-blob` against the identity `https://github.com/<repository>/.github/workflows/release.yaml@<ref>` and the issuer `https://token.actions.githubusercontent.com`, and uploads it as `release-signature` |
 | `publish-dry-run` | dispatch | Downloads the same `release-inputs` used for signing, checks the record again, puts the signature beside `SHA256SUMS` and runs `cli.mjs publish --destination dir` with the notes into the runner's temporary directory, then uploads the would-be release as `release-dry-run-<version>` |
 | `publish` | tag push | Downloads `release-inputs` and `release-signature` from the same run, checks the record against the tag's digest again, puts the signature beside `SHA256SUMS` and runs `cli.mjs publish --destination github` with the notes. The [publisher](#publish-a-release) marks a candidate as a prerelease; GitHub marks only a final release as the latest |
-| `postcheck` | tag push | On `ubuntu-24.04`, `ubuntu-24.04-arm` and `macos-15`: installs cosign, downloads the published `install.sh` without a token, runs `sh install.sh --version <version>`, checks that the installed `canaverald --version` and the archive's `canaveral --version` print the version, then runs `canaverald uninstall --purge-all-state-without-confirmation` |
+| `postcheck` | tag push | On `ubuntu-24.04`, `ubuntu-24.04-arm` and `macos-15`, installs cosign, downloads the published `install.sh` without a token and runs `sh install.sh --version <version>`. Checks the daemon and both installed CLI names against the release version, runs `cvl --help`, compares the installed CLI with the archive, then removes the CLI and uninstalls the service with `--purge-all-state-without-confirmation`. |
 
 Only `publish` may write, and only `contents: write`. `sign` may mint the OIDC
 token (`id-token: write`) that the keyless signature needs; every other job
@@ -649,7 +649,9 @@ only. An administrator's release tag is enough to publish: the
 
 [`install.sh`](../tools/release/install.sh) is published with every
 release and covered by `SHA256SUMS`. It is POSIX `sh` and passes
-ShellCheck. It embeds no version, so the same bytes serve every release.
+ShellCheck. It embeds no version. Each tag carries the script from its own
+source revision. The published 0.10.0-rc.1 script below installs only the
+daemon. Its CLI remains in the archive.
 
 ```sh
 version=0.10.0-rc.1
@@ -665,7 +667,9 @@ release workflow at tag `v<version>`, before it downloads the archive. It
 refuses the archive unless its SHA-256 matches the one line that lists it, and
 runs
 `canaverald install` from the archive with `sudo` unless it runs as root.
-It then installs the archive's `canaveral` CLI, unchanged, as
+
+The script in the current source tree adds CLI installation after a successful
+daemon install. It copies the archive's `canaveral` CLI unchanged to
 `PREFIX/lib/canaveral-cli/canaveral` and links `PREFIX/bin/canaveral`
 and the short form `PREFIX/bin/cvl` to it, so `cvl --help` runs the same
 program. `PREFIX` is `/usr/local` unless `--prefix` or

@@ -486,6 +486,9 @@ test('the release workflow publishes a resolved candidate on its tag and dispatc
   assert.doesNotMatch(publish, /environment:/);
   for (const command of ['candidate.mjs check-record --assets inputs/candidate', '--digest "$DIGEST"', 'cli.mjs publish --assets inputs/candidate --destination github']) assert.ok(publish.includes(command), command);
   const postcheck = job('postcheck');
+  for (const command of ['/usr/local/bin/canaveral --version', '/usr/local/bin/cvl --version',
+    '/usr/local/bin/cvl --help', 'cmp "$name/canaveral" /usr/local/bin/cvl',
+    'sh install.sh --uninstall-cli']) assert.ok(postcheck.includes(command), command);
   assert.match(postcheck, /^ {4}needs: \[resolve, publish\]$/m);
   assert.match(postcheck, /^ {4}permissions: \{\}$/m);
   for (const runner of ['ubuntu-24.04', 'ubuntu-24.04-arm', 'macos-15']) assert.match(postcheck, new RegExp(`runner: ${runner}\n`));

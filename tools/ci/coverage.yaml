@@ -6441,6 +6441,7 @@ coverage:
           - canaveral_install::tests::verifies_release_with_literal_0_10_0_manifest
   - capabilities:
       - feature:release-install-script-cli
+      - feature:release-installed-cli-postcheck
     checks:
       - job: core/tools
         tests:
@@ -6449,6 +6450,7 @@ coverage:
           - release::the install script removes only the CLI it installed
           - release::the install script refuses a CLI path it did not install before any change
           - release::the install script checks its CLI arguments and the archive
+          - release::the release workflow publishes a resolved candidate on its tag and dispatches only a pinned dry run
           - release::the install script checks the signature as the release workflow at the tag before installing
   - capabilities:
       - feature:ci-installer-trial-environment
