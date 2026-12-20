@@ -1,4 +1,5 @@
 use super::*;
+use crate::node_enrolment::private_scratch;
 use clap::Parser;
 use std::{os::unix::process::ExitStatusExt, path::PathBuf, process::Stdio};
 use tokio::{
@@ -131,8 +132,8 @@ impl Process {
 
 #[tokio::test]
 async fn enrolment_survives_sigkill_at_every_durable_boundary() {
-    let control = tempfile::tempdir().unwrap();
-    let member = tempfile::tempdir().unwrap();
+    let control = private_scratch();
+    let member = private_scratch();
     let member_state = member.path().join("state");
     private_file::private_state_dir(&member_state).unwrap();
     let db = control.path().join("store.sqlite3");

@@ -4314,7 +4314,7 @@ mod tests {
         )
         .await;
         let state = MemberState::placement_fixture(endpoint, trusted[0].clone(), first.clone());
-        let path = tempfile::tempdir().unwrap();
+        let path = crate::node_enrolment::private_scratch();
         let mut host = placement::Member::open(path.path(), first.subject).unwrap();
         let executor =
             super::super::executor::Queue::test_queue(path.path().join("queue"), first.subject);

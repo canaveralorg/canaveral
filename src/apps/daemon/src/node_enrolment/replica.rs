@@ -949,7 +949,7 @@ mod tests {
 
     #[tokio::test]
     async fn ca_cleanup_waits_for_applied_trust_to_release_the_local_issuer() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::node_enrolment::private_scratch();
         let path = directory.path();
         let database = path.join("store/state.sqlite3");
         let mut replica =
@@ -1014,7 +1014,7 @@ mod tests {
 
     #[tokio::test]
     async fn learner_reinstalls_seed_pins_on_restart_before_catch_up() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::node_enrolment::private_scratch();
         let path = directory.path();
         let database = path.join("store/state.sqlite3");
         let installation_id = Uuid::from_u128(40);

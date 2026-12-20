@@ -1,6 +1,7 @@
 //! A fourth node stages its learner replica against three voters.
 
 use super::*;
+use crate::node_enrolment::private_scratch;
 
 /// A private state directory under `parent` holding the control CA that
 /// `control-request` wrote in `source`.
@@ -61,7 +62,7 @@ async fn staged_learner_takes_its_admission_from_a_follower_or_the_leader() {
     let address = voters.iter().map(TestVoter::address).collect::<Vec<_>>();
 
     // c4 enrols as a host with the control role, as the lab's spare does.
-    let c4 = TestVoter::new(90, tempfile::tempdir().unwrap()).await;
+    let c4 = TestVoter::new(90, private_scratch()).await;
     enrol_voter(&stores[leader], operator, &voters[0], &c4, 3).await;
     let certificate = voters[0].ca.issue(c4.subject, &c4.leaf_key, 600).unwrap();
     let state = staged_directory(c4.directory.path(), c4.directory.path());
@@ -82,7 +83,7 @@ async fn staged_learner_takes_its_admission_from_a_follower_or_the_leader() {
     commit_membership(&stores[leader], change, 400, &voters).await;
 
     // The same enrolled node, staged from a copy that contacts the leader first.
-    let copy_parent = tempfile::tempdir().unwrap();
+    let copy_parent = private_scratch();
     let copy = staged_directory(copy_parent.path(), &state);
     let leader_first = MemberState::enrolled_fixture(
         &copy,

@@ -545,7 +545,7 @@ async fn routed_ingress_admits_exact_ports_and_withdraws_before_address_reuse() 
         node_id: node.node_id,
         incarnation: node.incarnation,
     };
-    let state = crate::node_enrolment::executor::tests::private_scratch();
+    let state = crate::node_enrolment::private_scratch();
     let host = Arc::new(FixtureHost {
         networks_offline: Default::default(),
         fail_next_network_access: Default::default(),
@@ -1904,7 +1904,7 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
         })
     };
 
-    let state = crate::node_enrolment::executor::tests::private_scratch();
+    let state = crate::node_enrolment::private_scratch();
     let host = Arc::new(FixtureHost {
         networks_offline: Default::default(),
         fail_next_network_access: Default::default(),

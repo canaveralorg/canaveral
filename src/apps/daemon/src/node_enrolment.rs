@@ -38,6 +38,17 @@ pub(crate) use control::{listen, loss_detector, run_local_mesh, Listener};
 use member::recover_fixture;
 pub(crate) use member::{join, lock_state, run_member, Join, MemberState};
 
+/// Private state refuses group-writable parents, including a scratch
+/// directory created with the default permissions under umask 0002.
+#[cfg(test)]
+fn private_scratch() -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+    tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap()
+}
+
 #[derive(Debug)]
 pub(crate) enum HostEnrolmentFailure {
     Retry(Failure),

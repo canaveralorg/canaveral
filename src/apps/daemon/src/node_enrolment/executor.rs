@@ -906,6 +906,7 @@ pub(crate) use worker::FixtureControl;
 pub(super) mod tests {
     use super::*;
     use crate::node_enrolment::placement::Executor;
+    use crate::node_enrolment::private_scratch;
 
     #[test]
     fn a_namespace_clear_needs_the_stopped_executor_and_names_each_refusal() {
@@ -1398,17 +1399,6 @@ pub(super) mod tests {
         queue.enqueue(&conflicting).unwrap();
         assert!(queue.enqueue(&dispatch).is_err());
         assert_eq!(queue.start(&dispatch).await, RemoteResult::Unknown);
-    }
-
-    /// A user-only scratch directory. Private state refuses a parent that
-    /// others can write, and `tempfile::tempdir` follows the inherited umask,
-    /// so a umask such as 0002 would otherwise leave it group-writable.
-    pub(in crate::node_enrolment) fn private_scratch() -> tempfile::TempDir {
-        use std::os::unix::fs::PermissionsExt;
-        tempfile::Builder::new()
-            .permissions(std::fs::Permissions::from_mode(0o700))
-            .tempdir()
-            .unwrap()
     }
 
     pub(in crate::node_enrolment) fn fixture() -> (SubjectId, RemoteDispatch) {
