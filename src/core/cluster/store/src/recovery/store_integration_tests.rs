@@ -5,19 +5,28 @@
 //! exact cleanup and a qualified mesh exclusion, and is then added under the
 //! same node ID as an empty learner that takes the epoch through Raft and
 //! a snapshot and catches up across a restart. Slot 0's revocation stays
-//! open throughout.
+//! open throughout. The same cut runs once more from a selected image that
+//! carries a real keyed protected grant and the initial epoch's real VM
+//! dispatch capability, replayed under the renewal policy: the slot-1
+//! learner then needs the epoch's own, fresh dispatch certification.
 //!
 //! Stand-ins, as in the other recovery tests: the test-only
 //! [`RecoveryEntry::Enabled`] gate, the fixture recovery key and signed
 //! approval, the frozen roster and node rows the fixture plants into the
 //! survivors, the fixture domain effect, an in-memory network, the leader's
 //! test clock gate and caller-asserted authentication of the returning
-//! node's keys, cleanup report and certificate. The publication carries no
-//! VM dispatch history. The qualified timing profile is committed through
-//! an ordinary Raft entry, not planted.
+//! node's keys, cleanup report and certificate, and the in-memory network's
+//! switch that makes a voter's transport unable to carry dispatch. The
+//! qualified timing profile is committed through an ordinary Raft entry,
+//! not planted.
 
 use super::*;
+use crate::recovery::tests::grant::{
+    dispatch::{dispatch, inherited, on_disk},
+    keyed_grants, renewal, RenewalGate, Survivor as Renewed,
+};
 use crate::replication::{MembershipChange, MembershipError, MembershipIntent, Peer};
+use canaveral_domain::testing::ProtectedSequence;
 
 /// The lost voter whose revocation takes slot 0 of the cut.
 const SLOT_0: u128 = 3;
@@ -43,23 +52,122 @@ struct Epoch {
     marker: StoreMarker,
     cut: u64,
     gate: Arc<ClockGate>,
+    /// The leader's policy: the clock gate alone, or with the renewal
+    /// policy and lease-aware membership.
+    policy: Arc<dyn ConsensusGate>,
     leader: SqliteStore,
+}
+
+/// Voter 4 was enrolled with an enrolment key it can prove again.
+fn enrolled(row: &mut Node) {
+    if row.id == Uuid::from_u128(SLOT_1) {
+        row.cluster.identity.enrolment_public_key = Some(ENROLMENT.into());
+    }
+}
+
+/// The daemon's renewal policy with lease-aware membership, read on a test
+/// clock. The seed replay, the leader and the learner classify renewals
+/// the same way.
+struct RenewalClock(Arc<ClockGate>);
+
+impl ConsensusGate for RenewalClock {
+    fn lease_aware_membership(&self) -> bool {
+        true
+    }
+
+    fn renewal_clock(&self) -> Option<RenewalInstant> {
+        self.0.renewal_clock()
+    }
+
+    fn requires_leader_proof(&self, command: &Command) -> bool {
+        RenewalGate.requires_leader_proof(command)
+    }
+
+    fn is_renewal(&self, command: &Command) -> bool {
+        RenewalGate.is_renewal(command)
+    }
+
+    fn renewal_execution_key(&self, command: &Command) -> Option<Uuid> {
+        RenewalGate.renewal_execution_key(command)
+    }
+
+    fn retired_renewal_execution_key(&self, command: &Command) -> Option<Uuid> {
+        RenewalGate.retired_renewal_execution_key(command)
+    }
+}
+
+/// The holds of the old epoch a member keeps: the keyed grants, the
+/// renewal history and the initial epoch's dispatch capability.
+type Holds = (
+    BTreeMap<Uuid, serde_json::Value>,
+    serde_json::Value,
+    serde_json::Value,
+);
+
+/// What the other survivor's frozen store held before the recovery.
+struct Frozen {
+    sequence: ProtectedSequence,
+    grants: BTreeMap<Uuid, serde_json::Value>,
+    initial: serde_json::Value,
 }
 
 impl Epoch {
     async fn new() -> Self {
-        // Voter 4 was enrolled with an enrolment key it can prove again.
-        let (candidate, source, _) = trusted_pair_rows(|row| {
-            if row.id == Uuid::from_u128(SLOT_1) {
-                row.cluster.identity.enrolment_public_key = Some(ENROLMENT.into());
-            }
-        })
-        .await;
+        let (candidate, source, _) = trusted_pair_rows(enrolled).await;
+        let gate = Arc::new(ClockGate::default());
+        Self::published(candidate, source, gate.clone(), gate).await
+    }
+
+    /// The same cut, where the other survivor's store, the selected image,
+    /// is node 2's own installation with protected host failover: its leader
+    /// confirmed a real keyed protected grant and activated VM dispatch for
+    /// its exact voter. The candidate seeds it under the renewal policy and
+    /// leads the epoch under it, with lease-aware membership.
+    async fn renewed() -> (Self, Frozen) {
+        let (store, sequence) = Renewed::renewed_as(SOURCE, true).await;
+        let db = Connection::open(&store.path).unwrap();
+        let grants = keyed_grants(&db);
+        assert_eq!(
+            grants.keys().copied().collect::<Vec<_>>(),
+            vec![sequence.execution_generation()]
+        );
+        let (initial, own) = dispatch(&db);
+        let old_voter = PeerIdentity::from_marker(store.local, 1);
+        assert_eq!(
+            initial["peers"],
+            serde_json::json!({ old_voter.node_id.to_string(): old_voter })
+        );
+        assert!(own.is_null());
+        drop(db);
+        let source = Survivor {
+            _directory: store._directory,
+            path: store.path,
+            local: store.local,
+        };
+        let (candidate, source, _) =
+            trusted_pair_from(source, Arc::new(RenewalGate), enrolled).await;
+        let gate = Arc::new(ClockGate::default());
+        let policy = Arc::new(RenewalClock(gate.clone()));
+        let epoch = Self::published(candidate, source, gate, policy).await;
+        let frozen = Frozen {
+            sequence,
+            grants,
+            initial,
+        };
+        (epoch, frozen)
+    }
+
+    async fn published(
+        candidate: Survivor,
+        source: Survivor,
+        gate: Arc<ClockGate>,
+        policy: Arc<dyn ConsensusGate>,
+    ) -> Self {
         let receipt = publish_to(&candidate).await.unwrap();
+        assert_eq!(receipt.seed.selected.local, source.local);
         let path = target(&candidate);
         let network = MemoryNetwork::new(11, Arc::new(TokioClock));
-        let gate = Arc::new(ClockGate::default());
-        let leader = lead(&network, &path, receipt.marker, &gate).await;
+        let leader = lead(&network, &path, receipt.marker, &policy).await;
         assert!(leader.is_sole_voter().await.unwrap());
         Self {
             _candidate: candidate,
@@ -69,14 +177,33 @@ impl Epoch {
             marker: receipt.marker,
             cut: receipt.membership.index,
             gate,
+            policy,
             leader,
         }
     }
 
     async fn restart(mut self) -> Self {
         self.leader.shutdown().await.unwrap();
-        self.leader = lead(&self.network, &self.path, self.marker, &self.gate).await;
+        self.leader = lead(&self.network, &self.path, self.marker, &self.policy).await;
         self
+    }
+
+    async fn holds(&self) -> Holds {
+        on_disk(&self.leader, inherited).await
+    }
+
+    async fn dispatch(&self) -> (serde_json::Value, serde_json::Value) {
+        on_disk(&self.leader, dispatch).await
+    }
+
+    async fn revision(&self) -> Revision {
+        self.leader
+            .view()
+            .await
+            .unwrap()
+            .committed
+            .revision
+            .unwrap()
     }
 
     fn leader_peer(&self) -> Peer {
@@ -174,6 +301,17 @@ impl Epoch {
     /// Ask the leader to admit `peer` as a learner through the managed,
     /// operator-authorized membership path.
     async fn admit(&self, peer: Peer, operation: u128) -> Result<(), MembershipError> {
+        let (operation, revision) = self.prepare(peer, operation).await?;
+        self.apply(operation, revision).await
+    }
+
+    /// Prepare the managed addition of `peer` as a learner at the committed
+    /// revision, and name the operation to apply.
+    async fn prepare(
+        &self,
+        peer: Peer,
+        operation: u128,
+    ) -> Result<(Uuid, Revision), MembershipError> {
         let revision = self.leader.view().await?.committed.revision.unwrap();
         let intent = MembershipIntent {
             operation_id: Uuid::from_u128(operation),
@@ -188,8 +326,12 @@ impl Epoch {
             },
         };
         self.leader.prepare_membership(intent.clone()).await?;
+        Ok((intent.operation_id, revision))
+    }
+
+    async fn apply(&self, operation: Uuid, revision: Revision) -> Result<(), MembershipError> {
         self.leader
-            .apply_membership(intent.operation_id, revision)
+            .apply_membership(operation, revision)
             .await
             .map(|_| ())
     }
@@ -211,10 +353,10 @@ async fn lead(
     network: &MemoryNetwork,
     path: &Path,
     marker: StoreMarker,
-    gate: &Arc<ClockGate>,
+    policy: &Arc<dyn ConsensusGate>,
 ) -> SqliteStore {
     let mut options = reattach(network, PeerIdentity::from_marker(marker, 1)).await;
-    options.gate = gate.clone();
+    options.gate = policy.clone();
     options.membership_domain_effect = Some(effect());
     SqliteStore::open_replicated(path, marker, options)
         .await
@@ -460,5 +602,240 @@ async fn slot_1_of_a_two_of_four_cut_rejoins_is_promoted_then_learns_the_epoch_a
     let learned = super::super::fences(&learner_path);
     assert_slot_0(&learned, cut);
     assert_eq!(learned.revocations[&slot_1_at].cleaned, Some(slot_1(3)));
+    e.leader.shutdown().await.unwrap();
+}
+
+/// The two-of-four cut and the lone survivor's inherited obligations
+/// together. The other survivor's image carries a real keyed protected
+/// grant and the initial epoch's real dispatch capability, which names
+/// only that survivor's identity of epoch 1. The candidate replays it under
+/// the renewal policy and publishes both revocations at one cut. Slot 1
+/// rejoins and is promoted under lease-aware membership; the epoch's first
+/// membership entry then needs a capability of the epoch's own, so while
+/// the sole voter cannot negotiate dispatch the learner is refused and
+/// nothing commits. Once it can, the epoch certifies exactly its voter and
+/// a genuinely empty, gated learner under slot 1's node ID takes the epoch
+/// from a snapshot. The keyed grant, both capabilities and both cut slots
+/// stay exactly as written across a restart of both.
+#[tokio::test]
+async fn slot_1_of_a_two_of_four_cut_learns_a_keyed_grant_under_fresh_dispatch_across_restart() {
+    let (mut e, frozen) = Epoch::renewed().await;
+    let cut = e.cut;
+    let slot_1_at = MeshRevision {
+        index: cut,
+        slot: 1,
+    };
+    let key = frozen.sequence.execution_generation();
+
+    // Publication kept the replayed grant and capability exactly, and
+    // revoked both lost voters at one cut.
+    let published = e.fences().await;
+    assert_eq!(published.revocations.len(), 2);
+    assert_slot_0(&published, cut);
+    assert_eq!(
+        published.revocations[&slot_1_at],
+        fence(SLOT_1, 2, "mesh-key-4")
+    );
+    let holds = e.holds().await;
+    assert_eq!(holds.0, frozen.grants);
+    assert_eq!(holds.2, frozen.initial);
+    assert_eq!(
+        e.dispatch().await,
+        (frozen.initial.clone(), serde_json::Value::Null)
+    );
+    // The inherited capability certifies no voter of this epoch.
+    assert!(!e.leader.vm_dispatch_enabled().await.unwrap());
+
+    let learner_marker = StoreMarker {
+        node_id: Uuid::from_u128(SLOT_1),
+        ..e.marker
+    };
+    let learner_identity = PeerIdentity::from_marker(learner_marker, 3);
+    let learner_peer = Peer {
+        identity: learner_identity,
+        addresses: Vec::new(),
+    };
+
+    // Before the join no membership may depend on the revoked key.
+    assert_eq!(
+        e.admit(learner_peer.clone(), LEAF).await,
+        Err(MembershipError::PolicyRefused)
+    );
+    assert_eq!(
+        e.dispatch().await,
+        (frozen.initial.clone(), serde_json::Value::Null)
+    );
+
+    // Join, quarantine across a leader restart, then exact cleanup and a
+    // full drain under committed bounds promote slot 1 only.
+    assert_eq!(
+        e.leader
+            .propose(command(
+                Actor::Internal,
+                9_500,
+                None,
+                Mutation::SetLossTimingProfile {
+                    profile: Box::new(qualified()),
+                },
+            ))
+            .await
+            .unwrap(),
+        Applied::Empty.into()
+    );
+    assert_eq!(
+        e.leader
+            .rejoin_survivor(AuthenticatedRejoin::from_authenticated(e.request()))
+            .await
+            .unwrap(),
+        Applied::Empty.into()
+    );
+    e = e.restart().await;
+    assert_eq!(
+        row(&e.leader, Uuid::from_u128(SLOT_1)).await.cluster.state,
+        NodeState::Joining
+    );
+    assert_eq!(
+        e.admit(learner_peer.clone(), LEAF + 1).await,
+        Err(MembershipError::PolicyRefused)
+    );
+    let cleanup = e.cleanup(slot_1(3)).await;
+    let certificate = e.certificate().await;
+    assert_eq!(
+        e.promote(&cleanup, &certificate, 100 * SECOND).await,
+        RejoinPromotionStep::Promoted
+    );
+    let promoted = row(&e.leader, Uuid::from_u128(SLOT_1)).await;
+    assert_eq!(promoted.cluster.state, NodeState::Active);
+    let journal = e.fences().await;
+    assert_eq!(journal.revocations[&slot_1_at].cleaned, Some(slot_1(3)));
+    assert_slot_0(&journal, cut);
+    // Neither the rejoin nor the refusals touched an inherited hold, and the
+    // epoch still has no capability of its own.
+    assert_eq!(e.holds().await, holds);
+    assert_eq!(
+        e.dispatch().await,
+        (frozen.initial.clone(), serde_json::Value::Null)
+    );
+
+    // A genuinely empty, gated learner under slot 1's node ID.
+    let directory = tempfile::tempdir().unwrap();
+    let learner_path = directory.path().join("store.db");
+    let learner_options = |mut options: ReplicationOptions, leader: Peer| {
+        options.gate = Arc::new(RenewalClock(Arc::new(ClockGate::default())));
+        options.seed_peers = vec![leader];
+        options.membership_domain_effect = Some(effect());
+        options
+    };
+    let learner = crate::recovery::create_learner(
+        RecoveryEntry::Enabled,
+        &learner_path,
+        learner_marker,
+        learner_options(
+            reattach(&e.network, learner_identity).await,
+            e.leader_peer(),
+        ),
+    )
+    .await
+    .unwrap();
+
+    // The epoch's first membership entry cannot rely on the inherited
+    // capability: while the sole voter's own transport cannot carry
+    // dispatch, applying the prepared learner is refused and no membership
+    // or capability commits.
+    let revision = e.revision().await;
+    let (operation, prepared) = e.prepare(learner_peer.clone(), LEAF + 2).await.unwrap();
+    assert_eq!(prepared, revision);
+    e.network.set_legacy_vm_peer(e.marker.node_id, true);
+    assert_eq!(
+        e.apply(operation, revision).await,
+        Err(MembershipError::PolicyRefused)
+    );
+    assert_eq!(e.revision().await, revision);
+    assert_eq!(
+        e.dispatch().await,
+        (frozen.initial.clone(), serde_json::Value::Null)
+    );
+    assert!(!e.leader.vm_dispatch_enabled().await.unwrap());
+
+    // Retried once the voter can negotiate, the epoch certifies exactly its
+    // own voter before the learner's entry and leaves the inherited
+    // capability alone.
+    e.network.set_legacy_vm_peer(e.marker.node_id, false);
+    e.apply(operation, revision).await.unwrap();
+    let added = e.revision().await;
+    let (kept, own) = e.dispatch().await;
+    assert_eq!(kept, frozen.initial);
+    let leader_identity = PeerIdentity::from_marker(e.marker, 1);
+    assert_eq!(own.as_object().unwrap().len(), 1);
+    assert_eq!(
+        own["2"]["peers"],
+        serde_json::json!({ e.marker.node_id.to_string(): leader_identity })
+    );
+    let first = own["2"]["first"]["index"].as_u64().unwrap();
+    assert!(first > revision.index && first < added.index);
+    assert!(e.leader.vm_dispatch_enabled().await.unwrap());
+
+    // Raft sends the learner the epoch's snapshot. It restores the keyed
+    // grant at the old epoch and holds both capabilities and both slots.
+    e.leader.propose(crate::tests::edit(1)).await.unwrap();
+    let through = e.leader.health().await.unwrap().last_applied.unwrap();
+    wait_applied(&learner, through).await;
+    assert_eq!(learner.local_raft_role_term().unwrap().0, "learner");
+    assert!(!learner.is_sole_voter().await.unwrap());
+    assert_eq!(on_disk(&learner, inherited).await, holds);
+    assert_eq!(
+        on_disk(&learner, dispatch).await,
+        (frozen.initial.clone(), own.clone())
+    );
+    let restored = on_disk(&learner, keyed_grants).await;
+    let renewed: Command = serde_json::from_value(restored[&key]["command"].clone()).unwrap();
+    assert_eq!(renewal(&renewed), Some(&frozen.sequence.renewal));
+    learner.shutdown().await.unwrap();
+    assert_eq!(recovery_learner_key(&learner_path), None);
+    let installed = raft_state::<snapshot::Meta>(
+        &Connection::open(&learner_path).unwrap(),
+        snapshot::SNAPSHOT_META,
+    )
+    .unwrap()
+    .and_then(|meta| meta.last_log_id)
+    .unwrap();
+    assert!(installed.index >= cut);
+    assert_eq!(super::super::fences(&learner_path), e.fences().await);
+    assert_eq!(nodes(&learner_path)[&Uuid::from_u128(SLOT_1)], promoted);
+
+    // Across a restart of both, every hold, the epoch's own certification
+    // and both slots stay as written, and the learner catches up again.
+    e = e.restart().await;
+    assert_eq!(e.holds().await, holds);
+    assert_eq!(e.dispatch().await, (frozen.initial.clone(), own.clone()));
+    assert!(e.leader.vm_dispatch_enabled().await.unwrap());
+    let learner = SqliteStore::open_replicated(
+        &learner_path,
+        learner_marker,
+        learner_options(
+            reattach(&e.network, learner_identity).await,
+            e.leader_peer(),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(on_disk(&learner, inherited).await, holds);
+    e.leader.propose(crate::tests::edit(2)).await.unwrap();
+    let through = e.leader.health().await.unwrap().last_applied.unwrap();
+    wait_applied(&learner, through).await;
+    assert_eq!(learner.local_raft_role_term().unwrap().0, "learner");
+    assert_eq!(
+        on_disk(&learner, dispatch).await,
+        (frozen.initial.clone(), own)
+    );
+    learner.shutdown().await.unwrap();
+    let learned = super::super::fences(&learner_path);
+    assert_eq!(learned.revocations.len(), 2);
+    assert_slot_0(&learned, cut);
+    assert_eq!(learned.revocations[&slot_1_at].cleaned, Some(slot_1(3)));
+    assert_eq!(
+        keyed_grants(&Connection::open(&learner_path).unwrap()),
+        frozen.grants
+    );
     e.leader.shutdown().await.unwrap();
 }

@@ -507,7 +507,7 @@ capability exactly, and restarts. Images that relabel the grant or either
 capability, file one under the wrong epoch or place the epoch's own before
 its base are refused.
 
-The [store integration test](../src/core/cluster/store/src/recovery/store_integration_tests.rs)
+The first [store integration test](../src/core/cluster/store/src/recovery/store_integration_tests.rs)
 uses a publication without VM dispatch history. Two survivors of four
 revoke both lost voters at one cut. The lost voter in slot 1
 returns through `Join` and stays quarantined across a leader restart. The
@@ -522,6 +522,16 @@ snapshot, applies the log and catches up across a restart of both nodes.
 Slot 0's revocation stays open throughout. It uses the test-only
 `Enabled` gate and the fixture key, rows, domain effect, in-memory network
 and clock gate as stand-ins.
+A second test runs the same cut from a selected image that is the other
+survivor's own installation, with a real keyed protected grant and a real
+dispatch activation for that survivor's exact voter. The candidate replays
+it under the renewal policy, and leads under that policy with lease-aware
+membership. Slot 1 rejoins and is promoted; the inherited capability
+certifies no voter, so applying the slot-1 learner is refused while the
+sole voter's transport cannot carry dispatch, and nothing commits. Applying
+the same operation again certifies exactly the voter of the epoch first.
+The gated, empty learner restores the grant and holds both capabilities and
+both cut slots exactly, across a restart of both nodes.
 
 The [keyed grant tests](../src/core/cluster/store/src/recovery/grant_tests.rs)
 confirm a real protected renewal through the leader-command path, publish

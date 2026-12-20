@@ -52,7 +52,9 @@ fn member(network: &MemoryNetwork, marker: StoreMarker) -> ReplicationOptions {
 
 /// The store's dispatch capabilities as JSON: the initial epoch's and each
 /// recovery epoch's own, by epoch.
-fn dispatch(db: &Connection) -> (serde_json::Value, serde_json::Value) {
+pub(in crate::recovery::tests) fn dispatch(
+    db: &Connection,
+) -> (serde_json::Value, serde_json::Value) {
     let state = serde_json::to_value(control_state(db).unwrap()).unwrap();
     (
         state["vm_dispatch"].clone(),
@@ -60,14 +62,14 @@ fn dispatch(db: &Connection) -> (serde_json::Value, serde_json::Value) {
     )
 }
 
-fn renewal_history(db: &Connection) -> serde_json::Value {
+pub(in crate::recovery::tests) fn renewal_history(db: &Connection) -> serde_json::Value {
     serde_json::to_value(crate::replication::renewal::history(db).unwrap()).unwrap()
 }
 
 /// Every hold a member of the recovery epoch must carry exactly as the old
 /// epoch left it: the keyed grants, the renewal history and the initial
 /// epoch's capability.
-fn inherited(
+pub(in crate::recovery::tests) fn inherited(
     db: &Connection,
 ) -> (
     BTreeMap<Uuid, serde_json::Value>,
@@ -93,7 +95,7 @@ async fn wait_applied(store: &SqliteStore, index: u64) {
         .unwrap();
 }
 
-async fn on_disk<T: Send + 'static>(
+pub(in crate::recovery::tests) async fn on_disk<T: Send + 'static>(
     store: &SqliteStore,
     read: impl FnOnce(&Connection) -> T + Send + 'static,
 ) -> T {

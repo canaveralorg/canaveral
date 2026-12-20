@@ -18,9 +18,9 @@ const JOINER: u128 = 9;
 
 /// The daemon's renewal policy: a protected renewal needs its leader's
 /// proof and is keyed by the admission-ledger execution it renews.
-struct RenewalGate;
+pub(super) struct RenewalGate;
 
-fn renewal(command: &Command) -> Option<&canaveral_domain::LeaseRenewal> {
+pub(super) fn renewal(command: &Command) -> Option<&canaveral_domain::LeaseRenewal> {
     let Command::V2(body) = command;
     match &body.mutation {
         Mutation::RenewProtectedExecution { renewal, .. } => Some(renewal),
@@ -99,10 +99,10 @@ fn options(network: &MemoryNetwork, marker: StoreMarker) -> ReplicationOptions {
 /// A stopped replicated store whose leader admitted one protected
 /// execution and confirmed its renewal through the leader-command path,
 /// so its renewal history holds one real keyed grant.
-struct Survivor {
-    _directory: tempfile::TempDir,
-    path: PathBuf,
-    local: StoreMarker,
+pub(super) struct Survivor {
+    pub(super) _directory: tempfile::TempDir,
+    pub(super) path: PathBuf,
+    pub(super) local: StoreMarker,
 }
 
 impl Survivor {
@@ -115,11 +115,16 @@ impl Survivor {
     /// ordinary path, so the store also carries the initial epoch's real
     /// dispatch capability for its exact voter.
     async fn renewed_with(dispatch: bool) -> (Self, ProtectedSequence) {
+        Self::renewed_as(CANDIDATE, dispatch).await
+    }
+
+    /// [`Self::renewed_with`] as the installation of node `node`.
+    pub(super) async fn renewed_as(node: u128, dispatch: bool) -> (Self, ProtectedSequence) {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("store.db");
         let local = StoreMarker {
             installation_id: Uuid::from_u128(10),
-            node_id: Uuid::from_u128(CANDIDATE),
+            node_id: Uuid::from_u128(node),
             epoch: canaveral_domain::INITIAL_EPOCH,
         };
         let network = MemoryNetwork::new(1, Arc::new(TokioClock));
@@ -277,7 +282,7 @@ async fn publish_to(candidate: &Survivor) -> Result<PublishReceipt, SurrenderErr
 }
 
 /// The keyed renewal confirmations a store retains, by execution, as JSON.
-fn keyed_grants(db: &Connection) -> BTreeMap<Uuid, serde_json::Value> {
+pub(super) fn keyed_grants(db: &Connection) -> BTreeMap<Uuid, serde_json::Value> {
     let mut statement = db
         .prepare("SELECT execution_id, grant FROM renewal_confirmations")
         .unwrap();
@@ -471,7 +476,7 @@ async fn publication_refuses_a_keyed_protected_grant_no_new_member_could_restore
 }
 
 #[path = "dispatch_tests.rs"]
-mod dispatch;
+pub(super) mod dispatch;
 
 fn save_grant(db: &Connection, key: Uuid, grant: &serde_json::Value) {
     db.execute(

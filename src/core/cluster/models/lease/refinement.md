@@ -348,6 +348,9 @@ uses a two-of-four cut without VM dispatch history. It keeps slot 1 in
 quarantine across a restart, refuses stale cleanup and a proof for slot 0,
 then promotes the returning node after a full drain. That node joins as an
 empty learner and catches up across another restart. Slot 0 stays open.
+A second run of that cut selects an image with a real keyed grant and
+dispatch activation; the learner joins only after the epoch certifies its
+own voter afresh, and keeps the grant and both slots across restart.
 
 The runtime must meet these requirements before enabling rejoin.
 

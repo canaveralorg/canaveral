@@ -292,13 +292,22 @@ async fn pledge(candidate: &Survivor, source: Option<&Survivor>, intent: &Intent
 }
 
 async fn seed(candidate: &Survivor, selected: &Survivor) -> SeedReceipt {
+    seed_under(candidate, selected, Arc::new(ReplayPolicy)).await
+}
+
+/// [`seed`], replaying the selected log under `policy`.
+async fn seed_under(
+    candidate: &Survivor,
+    selected: &Survivor,
+    policy: Arc<dyn crate::replication::ConsensusGate>,
+) -> SeedReceipt {
     let mut prepared = prepare_seed(
         &candidate.path,
         candidate.local,
         &selected.path,
         ReplayGate {
             selected: PeerIdentity::from_marker(selected.local, 1),
-            policy: Arc::new(ReplayPolicy),
+            policy,
         },
         RecoveryTiming {
             ordinary_wait_ns: 10,
@@ -558,8 +567,18 @@ async fn trusted_pair_with(
 async fn trusted_pair_rows(
     prepare: impl Fn(&mut Node),
 ) -> (Survivor, Survivor, BTreeMap<Uuid, PublicControlCa>) {
-    let candidate = Survivor::new(CANDIDATE).await;
     let source = Survivor::with_snapshot(SOURCE, true).await;
+    trusted_pair_from(source, Arc::new(ReplayPolicy), prepare).await
+}
+
+/// [`trusted_pair_rows`] with `source` as the other survivor, whose log
+/// the candidate seeds under `policy`.
+async fn trusted_pair_from(
+    source: Survivor,
+    policy: Arc<dyn crate::replication::ConsensusGate>,
+    prepare: impl Fn(&mut Node),
+) -> (Survivor, Survivor, BTreeMap<Uuid, PublicControlCa>) {
+    let candidate = Survivor::new(CANDIDATE).await;
     let activation = candidate.membership().log_id().unwrap();
     let intent = intent(4, [3, 4], activation);
     let cas: BTreeMap<_, _> = (1..=6)
@@ -602,7 +621,7 @@ async fn trusted_pair_rows(
     drop(db);
     source.extend(candidate.applied().committed_leader_id().term + 1);
     pledge(&candidate, Some(&source), &intent).await;
-    seed(&candidate, &source).await;
+    seed_under(&candidate, &source, policy).await;
     (candidate, source, cas)
 }
 
