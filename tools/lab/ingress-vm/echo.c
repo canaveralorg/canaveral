@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/random.h>
 #include <sys/socket.h>
 #include <time.h>
@@ -20,12 +21,12 @@ static void check(int ok, const char *what) {
     }
 }
 
-static int listen_on(unsigned short port) {
+static int listen_on(const char *ip, unsigned short port) {
     int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     check(fd >= 0, "socket");
     const struct sockaddr_in address = {
         .sin_family = AF_INET,
-        .sin_addr.s_addr = inet_addr("10.128.0.67"),
+        .sin_addr.s_addr = inet_addr(ip),
         .sin_port = htons(port),
     };
     check(bind(fd, (const struct sockaddr *)&address, sizeof address) == 0, "bind");
@@ -43,14 +44,82 @@ static int from(int fd, const char *expected) {
     return client;
 }
 
-// The parent runs two tagged exchanges on the same connection. Drain any
-// unexpected data before replying to a simultaneous witness query.
-int main(void) {
+static uint64_t boot_ns(void) {
+    struct timespec now;
+    check(clock_gettime(CLOCK_BOOTTIME, &now) == 0, "sample guest clock");
+    return (uint64_t)now.tv_sec * 1000000000 + now.tv_nsec;
+}
+
+// The enrolled-host trial drives independent long and short TCP streams.
+// The TAP has exactly two peers. Only the guest can produce the counters.
+static void streams(uint64_t boot) {
+    enum { SLOTS = 64 };
+    const char *guest = "198.18.250.2", *peer = "198.18.250.1";
+    struct pollfd fds[SLOTS] = {
+        { .fd = listen_on(guest, 8010), .events = POLLIN },
+        { .fd = listen_on(guest, 8011), .events = POLLIN },
+    };
+    uint64_t requests = 0, connections = 0, last = 0, at = 0;
+    uint64_t input[SLOTS] = {0};
+    size_t used[SLOTS] = {0};
+    int witness[SLOTS] = {0};
+    for (int i = 2; i < SLOTS; i++) fds[i].fd = -1;
+    for (;;) {
+        int ready = poll(fds, SLOTS, -1);
+        if (ready < 0 && errno == EINTR) continue;
+        check(ready > 0, "stream poll");
+        for (int i = 0; i < 2; i++) {
+            if (!fds[i].revents) continue;
+            int j = 2;
+            while (j < SLOTS && fds[j].fd >= 0) j++;
+            check(j < SLOTS, "stream capacity");
+            fds[j] = (struct pollfd){.fd = from(fds[i].fd, peer), .events = POLLIN};
+            used[j] = 0;
+            witness[j] = i;
+            if (!i) connections++;
+        }
+        for (int i = 2; i < SLOTS; i++) {
+            if (!fds[i].revents) continue;
+            ssize_t n = recv(fds[i].fd, (char *)&input[i] + used[i],
+                             sizeof input[i] - used[i], 0);
+            if (n < 0 && errno == EINTR) continue;
+            if (n > 0) {
+                used[i] += (size_t)n;
+                if (used[i] < sizeof input[i]) continue;
+                used[i] = 0;
+                uint64_t tag = be64toh(input[i]);
+                check((tag == 0) == witness[i], "stream type");
+                uint64_t now = boot_ns();
+                if (!witness[i]) {
+                    requests++;
+                    last = tag;
+                    at = now;
+                }
+                uint64_t reply[] = {input[i], htobe64(boot), htobe64(now),
+                                    htobe64(requests), htobe64(connections),
+                                    htobe64(last), htobe64(at)};
+                // A stream can disappear during the cut. The accounting
+                // precedes the write, so even a lost reply is observable.
+                if (send(fds[i].fd, reply, sizeof reply, MSG_NOSIGNAL) == sizeof reply)
+                    continue;
+            } else if (n < 0) {
+                check(errno == ECONNRESET, "stream read");
+            }
+            close(fds[i].fd);
+            fds[i].fd = -1;
+        }
+    }
+}
+
+int main(int argc, char **argv) {
     uint64_t boot, requests = 0, connections = 0;
     check(getrandom(&boot, sizeof boot, 0) == sizeof boot, "guest nonce");
+    if (argc == 2 && !strcmp(argv[1], "streams")) streams(boot);
+    check(argc == 1, "probe mode");
+    // The single-guest trial runs two tagged exchanges on one connection.
     struct pollfd fds[] = {
-        { .fd = listen_on(8010), .events = POLLIN },
-        { .fd = listen_on(8011), .events = POLLIN },
+        { .fd = listen_on("10.128.0.67", 8010), .events = POLLIN },
+        { .fd = listen_on("10.128.0.67", 8011), .events = POLLIN },
         { .fd = -1, .events = POLLIN },
     };
     for (;;) {
@@ -74,9 +143,7 @@ int main(void) {
         }
         check(n == 1 && (!witness || !tag), "read request");
         if (!witness) ++requests;
-        struct timespec now;
-        check(clock_gettime(CLOCK_BOOTTIME, &now) == 0, "sample guest clock");
-        uint64_t ns = (uint64_t)now.tv_sec * 1000000000 + now.tv_nsec;
+        uint64_t ns = boot_ns();
         uint64_t frame[] = {
             htobe64(tag), htobe64(boot), htobe64(ns),
             htobe64(requests), htobe64(connections),

@@ -4,7 +4,7 @@
 # isolated network fixture runs as root. The VM supervisor drops privilege.
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
-[[ $EUID == 0 && $# == 2 && $(uname -m) == aarch64 &&
+[[ $EUID == 0 && $(uname -m) == aarch64 &&
    $(hostname) == lima-cvl-lab-[ab] &&
    $PWD == /opt/canaveral-lab/source &&
    -f /etc/canaveral-lab-guest && ! -L /etc/canaveral-lab-guest &&
@@ -13,9 +13,14 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin
   echo 'requires a disposable aarch64 KVM build guest' >&2
   exit 1
 }
-[[ $1 =~ ^/opt/canaveral-lab/target/debug/deps/canaverald-[0-9a-f]{16}$ &&
+media=false
+if [[ $# == 1 && $1 == --media ]]; then
+  media=true
+elif ! [[ $# == 2 && $1 =~ ^/opt/canaveral-lab/target/debug/deps/canaverald-[0-9a-f]{16}$ &&
    $2 == /opt/canaveral-lab/target/debug/examples/qemu-helper &&
-   -x $1 && -x $2 && ! -L $1 && ! -L $2 ]] || exit 1
+   -x $1 && -x $2 && ! -L $1 && ! -L $2 ]]; then
+  exit 1
+fi
 kernel=/boot/vmlinuz-$(uname -r)
 [[ -r /usr/lib/ipxe/qemu/efi-virtio.rom && -x /usr/sbin/conntrack ]] || {
   echo 'install ipxe-qemu and conntrack in the disposable guest first' >&2
@@ -27,8 +32,6 @@ done
 work=$(mktemp -d /opt/cvl-wire.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
 umask 022
-install -m 0555 "$1" "$work/supervisor"
-install -m 0555 "$2" "$work/qemu-helper"
 gzip -dc "$kernel" > "$work/Image"
 head -c 1048576 /dev/zero > "$work/base.raw"
 mkdir -p "$work/initramfs/"{bin,dev,proc}
@@ -42,6 +45,15 @@ marker=CANAVERAL_PHASE1_BOOT_$(sha256sum initramfs/bin/guest-probe | cut -d' ' -
 echo "$marker" > initramfs/marker
 (cd initramfs && find . -print0 | cpio --null -o -H newc --quiet) > initrd
 chmod 0444 base.raw Image initrd
+if "$media"; then
+  # One-way transfer from the disposable builder to the nested host.
+  printf '%s\n' "$marker" > marker
+  sha256sum base.raw Image initrd marker > checksums
+  tar -cf - base.raw Image initrd marker checksums
+  exit 0
+fi
+install -m 0555 "$1" "$work/supervisor"
+install -m 0555 "$2" "$work/qemu-helper"
 chmod 0711 "$work"
 sha256sum supervisor qemu-helper base.raw Image initrd
 test_name=node_enrolment::executor::worker::ingress::native::routed_ingress_cuts_a_live_kvm_stream_before_reopening_other_backends
