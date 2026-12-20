@@ -258,11 +258,18 @@ The grader exits 0 for pass, 1 for fail and 3 for inconclusive. It fails on
 evidence that contradicts the table above, and is inconclusive when evidence
 is missing, including when neither a sample nor the watch showed the old permit
 stopped with `absence_confirmed`, or when the guest could not read
-containerd's task list. A contradiction in another sample still fails. A
-watched stop counts only when the watch reached its checkpoint. A watch
+containerd's task list. A contradiction in another sample still fails. If
+the guest started a watch, it must reach its checkpoint even when a poll
+caught the stop. A trailing change of another resource kind can make the
+filtered CLI time out. That leaves the stop inconclusive. A watch
 observation of the old permit that names another organisation, project,
 service, generation or replica fails, as does an exit or `exit_confirmed` in
-either source. Receipts without `watch` are graded on their samples alone.
+either source. Polls must match the old replica and generation too. Both
+sources must show an unchanged exit count for every old permit observation.
+Receipts without `watch` are graded on their samples alone. As with the polls,
+this check relies on the original guest output. It cannot authenticate an
+edited receipt. The cursor stays in the disposable guest and is visible in
+the CLI arguments there while a read runs.
 HTTP is graded only once the first phase showed an answer. Keep the five files
 and the grade together.
 

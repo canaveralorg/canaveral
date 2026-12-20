@@ -319,10 +319,18 @@ export function grade(evidence) {
     const seen = need(record.samples, 'the samples').flatMap(sample => observedFor(sample.observed, old));
     const final = observedFor(need(executor, FILES.executor).service?.observed, old);
     const polled = [...seen, ...final];
+    const [original] = observedFor(rc1.service.observed, old);
+    const replica = need(original.replica, 'the RC1 replica');
+    const generation = need(rc1.service.generation, 'the RC1 generation');
+    expect(original.generation === generation, 'the old permit belongs to another generation');
+    for (const entry of polled) {
+      expect(entry.generation === generation && entry.replica === replica,
+        `a poll observed permit ${old} on another replica or generation`);
+    }
     const watched = watchedFor(record.watch, rc1, old);
     const all = [...polled, ...watched];
     expect(!all.some(entry => entry.stopEvidence === 'exit_confirmed'), `control committed an exit for permit ${old}`);
-    const baseline = need(observedFor(rc1.service.observed, old)[0]?.exits, 'the RC1 exit count');
+    const baseline = need(original.exits, 'the RC1 exit count');
     expect(Number.isSafeInteger(baseline) && baseline >= 0, 'the RC1 exit count is invalid');
     // Missing counts cannot show that the old task was contained without
     // counting an exit. A contradictory count in either source still fails.
@@ -332,11 +340,14 @@ export function grade(evidence) {
       }
     }
     need(all.every(entry => entry.exits != null) || null, `the exit count for permit ${old} in every observation`);
+    // Missing historical changes might contradict a poll. Only older receipts
+    // that did not attempt a watch can stand on their polls alone.
+    if (record.watch !== undefined) {
+      need(record.watch.end === 'checkpoint' || null, 'a completed watch through the checkpoint');
+    }
     const fenced = entry => entry.state === 'stopped' && entry.stopEvidence === 'absence_confirmed';
     if (polled.some(fenced)) return `permit ${old} stopped with absence_confirmed, seen by a poll`;
     need(watched.some(fenced) || null, `a stopped absence_confirmed observation of permit ${old}`);
-    // Unread changes could contradict the stop, so a partial read gives no credit.
-    need(record.watch.end === 'checkpoint' || null, 'a completed watch through the checkpoint');
     return `permit ${old} stopped with absence_confirmed, in a committed change read from the watch`;
   });
   check('executor.replacement', () => {

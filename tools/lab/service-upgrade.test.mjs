@@ -949,6 +949,8 @@ test('service upgrade grading is inconclusive on missing evidence or an unseen f
   for (const sample of unseen.executorTransition.samples) {
     sample.observed = sample.observed?.filter(entry => entry.permitId !== 41) ?? null;
   }
+  assert.equal(statusOf(grade(evidenceOf(unseen)), 'executor.fence'), 'pass');
+  delete unseen.executorTransition.watch;
   const fence = grade(evidenceOf(unseen));
   assert.equal(statusOf(fence, 'executor.fence'), 'inconclusive');
   assert.equal(fence.verdict, 'inconclusive');
@@ -1037,7 +1039,20 @@ test('service upgrade grading credits a watched stop only when it binds the old 
   }
   // A contradiction in the watch fails beside a good poll.
   const polled = clone(rehearsal(t).records);
+  for (const end of ['read_failed', 'limit', undefined]) {
+    polled.executorTransition.watch.end = end;
+    assert.equal(fence(polled).status, 'inconclusive');
+  }
   stop(polled).exits = 1;
+  assert.equal(fence(polled).status, 'fail');
+  delete polled.executorTransition.watch;
+  assert.equal(fence(polled).status, 'pass');
+  const old = polled.executorTransition.samples.flatMap(sample => sample.observed ?? [])
+    .find(entry => entry.state === 'stopped');
+  old.replica++;
+  assert.equal(fence(polled).status, 'fail');
+  old.replica--;
+  old.generation++;
   assert.equal(fence(polled).status, 'fail');
 });
 
