@@ -327,6 +327,12 @@ export async function runProof6(plan, io, output) {
     }
     throw new Error(abort.signal.aborted ? 'Interrupted.' : message);
   };
+  // Ends the bound's timer with the wait, so it cannot hold the process open.
+  const within = async (done, ms) => {
+    const settled = new AbortController();
+    try { await Promise.race([done, io.sleep(ms, settled.signal)]); }
+    finally { settled.abort(); }
+  };
   const calibrate = async slot => {
     const { discipline } = await io.deploy(slot, 'proof4-clock');
     const capture = phase1ClockCapture(slot.boot_id, discipline, io.hrtime);
@@ -718,7 +724,7 @@ export async function runProof6(plan, io, output) {
       };
       // The pause thaws on its own; collect after it, so c1 answers again.
       if (pause && !pause.settled()) {
-        await Promise.race([pause.done, io.sleep((plan.pauseS + proof6Limits.child_margin_s) * 1000)]);
+        await within(pause.done, (plan.pauseS + proof6Limits.child_margin_s) * 1000);
       }
       const all = c4.node_id ? [...guests, c4] : guests;
       for (const slot of all) {
@@ -747,7 +753,7 @@ export async function runProof6(plan, io, output) {
     }
   } finally {
     const bound = proof6Limits.child_margin_s * 1000 + (pause ? plan.pauseS * 1000 : 0);
-    if (children.length) await Promise.race([Promise.all(children), io.sleep(bound)]);
+    if (children.length) await within(Promise.all(children), bound);
     for (const [key, record] of Object.entries(evidence.faults)) {
       record.run_log = parseRunLog(io.readText(join(output, key, 'run.log')));
       record.id ??= record.run_log?.id;

@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { timingSummary } from './loss-timing.mjs';
-import { assessProof6, eligibilityGap, endpointOperation, harnessRevision, parseProof6Args, proof6LabControls,
+import { assessProof6, defaultIo, eligibilityGap, endpointOperation, harnessRevision, parseProof6Args, proof6LabControls,
   proof6Limits, proof6Plan, runProof6, stagedOptions } from './proof6.mjs';
 
 const names = ['c1', 'c2', 'c3', 'h1', 'h2'].map(slot => 'cnv-lab-' + slot);
@@ -876,6 +876,42 @@ test('phase1 proof 6 records the harness revision and marks the reset hint befor
   assert.equal(harnessRevision(fake({ status: 128, stdout: '' })).revision, null);
   assert.equal(harnessRevision(fake({ status: 0, stdout: 'not a sha' })).revision, null);
   assert.equal(harnessRevision(() => { throw new Error('no git'); }).error, 'no git');
+});
+
+test('phase1 proof 6 leaves no pause or child drain timer pending once the child work settles', async () => {
+  const real = defaultIo(receipt()).sleep;
+  const bound = (plan().pauseS + proof6Limits.child_margin_s) * 1000;
+  // A completed run drains its children. A failed freeze check also collects
+  // while the pause is still running.
+  for (const [failFreezeCheck, status, races] of [[false, 'passed', 1], [true, 'inconclusive', 2]]) {
+    const planned = plan();
+    const io = world(planned);
+    const { deploy, sleep: simulated } = io;
+    let failed = false;
+    io.deploy = async (slot, operation, ...rest) => {
+      if (failFreezeCheck && !failed && io.state.pauseFrom !== null && operation === 'host-loss-units') {
+        failed = true;
+        throw new Error('Guest host-loss-units failed.');
+      }
+      return deploy(slot, operation, ...rest);
+    };
+    let started = 0;
+    let pending = 0;
+    // Only the bounds that race a lab child also run on real timers.
+    io.sleep = (ms, signal) => {
+      const advanced = simulated(ms, signal);
+      if (ms !== bound) return advanced;
+      started++;
+      pending++;
+      return real(ms, signal).finally(() => { pending--; });
+    };
+    const evidence = await runProof6(planned, io, '/evidence/run');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(evidence.status, status, JSON.stringify(evidence.result, null, 2));
+    assert.equal(evidence.cleanup, 'confirmed');
+    assert.equal(started, races);
+    assert.equal(pending, 0);
+  }
 });
 
 test('phase1 proof 6 entry point refuses without the phase1 lab profile or owned slots before any guest call', t => {
