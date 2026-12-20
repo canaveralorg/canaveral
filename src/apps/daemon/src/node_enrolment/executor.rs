@@ -910,7 +910,7 @@ pub(super) mod tests {
     #[test]
     fn a_namespace_clear_needs_the_stopped_executor_and_names_each_refusal() {
         use canaveral_container::ClearRefusal::*;
-        let directory = tempfile::tempdir().unwrap();
+        let directory = private_scratch();
         let queue = directory.path().join("queue");
         let running = own_queue(&queue).unwrap();
         assert_eq!(
@@ -1031,7 +1031,7 @@ pub(super) mod tests {
     #[test]
     fn dns_probe_waits_for_the_exact_committed_attachment() {
         let (subject, dispatch) = fixture();
-        let directory = tempfile::tempdir().unwrap();
+        let directory = private_scratch();
         let queue = Queue::open_with_clock(directory.path().join("queue"), subject, None).unwrap();
         queue.enqueue(&dispatch).unwrap();
         let generation = queue.intent(&dispatch).unwrap().unwrap().generation;
@@ -1066,7 +1066,7 @@ pub(super) mod tests {
     #[test]
     fn queue_scan_skips_corrupt_and_misnamed_intents() {
         let (subject, dispatch) = fixture();
-        let directory = tempfile::tempdir().unwrap();
+        let directory = private_scratch();
         let queue = Queue::open_with_clock(directory.path().join("queue"), subject, None).unwrap();
         queue.enqueue(&dispatch).unwrap();
         let intent = queue.intent(&dispatch).unwrap().unwrap();
@@ -1078,7 +1078,7 @@ pub(super) mod tests {
     #[test]
     fn retired_queue_row_cleanup_resumes_and_preserves_a_namespace_pin() {
         let (subject, dispatch) = fixture();
-        let directory = tempfile::tempdir().unwrap();
+        let directory = private_scratch();
         let queue = Queue::open_with_clock(directory.path().join("queue"), subject, None).unwrap();
         queue.enqueue(&dispatch).unwrap();
         let intent = queue.intent(&dispatch).unwrap().unwrap();
@@ -1104,7 +1104,7 @@ pub(super) mod tests {
     #[test]
     fn acknowledged_prelaunch_refusal_prunes_without_a_lease_record() {
         let (subject, dispatch) = fixture();
-        let directory = tempfile::tempdir().unwrap();
+        let directory = private_scratch();
         let queue = Queue::open_with_clock(directory.path().join("queue"), subject, None).unwrap();
         queue.enqueue(&dispatch).unwrap();
         let intent = queue.intent(&dispatch).unwrap().unwrap();
@@ -1198,7 +1198,7 @@ pub(super) mod tests {
     fn renewal_recording_failure_is_counted_and_visible_after_reopen() {
         use canaveral_supervisor::Outcome;
         let (subject, dispatch) = fixture();
-        let directory = tempfile::tempdir().unwrap();
+        let directory = private_scratch();
         let root = directory.path().join("queue");
         let queue = Queue::open_with_clock(root.clone(), subject, None).unwrap();
         queue.enqueue(&dispatch).unwrap();
@@ -1238,7 +1238,7 @@ pub(super) mod tests {
     #[test]
     fn authority_loss_is_named_in_the_receipt_and_survives_cleanup() {
         let (subject, dispatch) = fixture();
-        let directory = tempfile::tempdir().unwrap();
+        let directory = private_scratch();
         let queue = Queue::open_with_clock(directory.path().join("queue"), subject, None).unwrap();
         queue.enqueue(&dispatch).unwrap();
         let intent = queue.intent(&dispatch).unwrap().unwrap();
@@ -1386,7 +1386,7 @@ pub(super) mod tests {
     #[tokio::test]
     async fn a_failed_handoff_is_refused_only_while_no_intent_is_on_disk() {
         let (subject, dispatch) = fixture();
-        let directory = tempfile::tempdir().unwrap();
+        let directory = private_scratch();
         let queue = Queue::open_with_clock(directory.path().join("queue"), subject, None).unwrap();
         let mut wrong = dispatch.clone();
         wrong.work.permit.reservation_revision = None;
@@ -1398,6 +1398,17 @@ pub(super) mod tests {
         queue.enqueue(&conflicting).unwrap();
         assert!(queue.enqueue(&dispatch).is_err());
         assert_eq!(queue.start(&dispatch).await, RemoteResult::Unknown);
+    }
+
+    /// A user-only scratch directory. Private state refuses a parent that
+    /// others can write, and `tempfile::tempdir` follows the inherited umask,
+    /// so a umask such as 0002 would otherwise leave it group-writable.
+    pub(in crate::node_enrolment) fn private_scratch() -> tempfile::TempDir {
+        use std::os::unix::fs::PermissionsExt;
+        tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap()
     }
 
     pub(in crate::node_enrolment) fn fixture() -> (SubjectId, RemoteDispatch) {
@@ -1466,7 +1477,7 @@ pub(super) mod tests {
     #[tokio::test]
     async fn superseded_dispatch_observes_only_its_durable_terminal_receipt() {
         let (subject, original) = fixture();
-        let directory = tempfile::tempdir().unwrap();
+        let directory = private_scratch();
         let queue = Queue::open_with_clock(directory.path().join("queue"), subject, None).unwrap();
         queue.enqueue(&original).unwrap();
         let intent = queue.intent(&original).unwrap().unwrap();
@@ -1526,7 +1537,7 @@ pub(super) mod tests {
     #[tokio::test]
     async fn executor_observes_exact_durable_work_without_launching() {
         let (subject, mut dispatch) = fixture();
-        let directory = tempfile::tempdir().unwrap();
+        let directory = private_scratch();
         let queue =
             Queue::open_with_clock(directory.path().join("private"), subject, None).unwrap();
         assert_eq!(queue.observe(&dispatch).await, RemoteResult::Unknown);
@@ -1591,7 +1602,7 @@ pub(super) mod tests {
     #[tokio::test]
     async fn proven_absence_is_terminal_and_bound_to_the_exact_intent() {
         let (subject, dispatch) = fixture();
-        let directory = tempfile::tempdir().unwrap();
+        let directory = private_scratch();
         let queue =
             Queue::open_with_clock(directory.path().join("private"), subject, None).unwrap();
         assert_eq!(queue.start(&dispatch).await, RemoteResult::Unknown);

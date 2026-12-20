@@ -874,7 +874,7 @@ fn mesh_public_key_matches_rfc7748() {
 
 #[test]
 fn durable_mesh_identity_rotates_without_disclosing_the_private_key() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = crate::node_enrolment::executor::tests::private_scratch();
     let directory = temp.path().join("state");
     private_file::private_state_dir(&directory).unwrap();
     let local = subject();
