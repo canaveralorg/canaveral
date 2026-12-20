@@ -284,15 +284,15 @@ clocks, uplink and power, so the soak does not show
 [phase 1 item 11](architecture.md#what-phase-1-must-prove), which needs real
 machines on an ordinary home network.
 
-Deploy with ordinary renewal and protected host failover and without
-`--lab-loss-timing`. Start the protected stateless VM on a host and wait
+Deploy with ordinary renewal and protected host failover. Choose the loss
+timing mode below. Start the protected stateless VM on a host and wait
 until it has renewed. Then run the soak with the [reservation UUID](#proof-4), the
 current deployment receipt, a new evidence directory and, optionally, a
 duration from 300 to 3600 seconds. The default is 1800 seconds, twenty
 lease periods.
 
 ```sh
-tools/lab/lab soak cnv-lab-h1 DEPLOY_RECEIPT WORKLOAD_ID EVIDENCE_DIR [SECONDS]
+tools/lab/lab soak cnv-lab-h1 DEPLOY_RECEIPT WORKLOAD_ID EVIDENCE_DIR [SECONDS [LOSS_PROFILE]]
 ```
 
 The soak holds the lifecycle lock, so no fault, probe or lifecycle command
@@ -300,7 +300,13 @@ runs at the same time. It refuses to start, before changing anything, unless
 all of these hold:
 
 - The receipt describes the six-guest deployment with renewal and failover
-  enabled and lab loss timing off.
+  enabled. Without a profile, use a deployment with lab loss timing off.
+  This measures continuity, but cannot prove the absence of false failover.
+  For a run that can pass, use the same default lease duration and heartbeat
+  intervals with `--lab-loss-timing` and provide an applied, measured lab
+  profile. Its bounds must include this execution and mesh drain. The
+  preflight checks the version, provenance and digest on all four voters
+  before applying any impairment. Every round checks them again.
 - Every slot is owned, ready, running and has its template configuration.
   Each guest still has the receipt's boot ID and an active daemon, and the
   four voters agree on one leader.
@@ -383,12 +389,15 @@ The calibrations map each impaired interval onto the Mac's timeline.
 
 | Result | Meaning | Exit |
 | --- | --- | --- |
-| `passed` | Every observation is present. No loss was recorded, nothing replaced the VM, it never stopped, and every guest kept its boot and daemon. | 0 |
-| `failed` | A loss was recorded, a heartbeat for the VM came from another host or execution, a replacement condition was logged, the VM's scope was empty or its supervisor recorded a stop, or a guest's boot or daemon changed. | 1 |
+| `passed` | All voters confirmed the measured profile throughout. Every observation is present. No loss was attempted or recorded, nothing replaced the VM, it never stopped, and every guest kept its boot and daemon. | 0 |
+| `failed` | A loss was recorded or blocked by admission or timing checks, a heartbeat for the VM came from another host or execution, a replacement condition was logged, the VM's scope was empty or its supervisor recorded a stop, or a guest's boot or daemon changed. | 1 |
 | `inconclusive` | Evidence is missing: the soak was interrupted, an observation failed, an impairment was not confirmed from start to end, a start receipt differed from the preflight link, targets or qdiscs, netem saw no packets, removal did not restore the original qdiscs, no renewal grant or deadline covered the soak, or a clock calibration failed. | 3 |
 
-A refusal records `refused` and exits 1. Suspicion conditions are listed
-without failing the soak, because a suspect host only stops new placement.
+A refusal records `refused` and exits 1. Suspicion alone is listed separately.
+Blocked loss attempts appear under `blocked_loss`. A run without an applied,
+verified profile is inconclusive unless a definite failure was observed.
+See the [first five-minute run](../tools/lab/cluster-results.md#first-five-minute-impairment)
+for an example of a VM stopping without a recorded loss.
 
 ### Lab loss timing profile
 

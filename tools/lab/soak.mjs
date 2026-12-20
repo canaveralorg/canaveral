@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { phase1ClockCapture, phase1ClockMapping } from './phase1-evidence.mjs';
+import { parseLossTimingProfile, timingSummary } from './loss-timing.mjs';
 import { read, transfer } from './phase1-transfer.mjs';
 
 // The guest timer removes the impairment cleanup_margin_s after the duration.
@@ -36,7 +37,7 @@ function requireSoak(condition, message) {
 
 // Validate the deployment receipt and derive each guest's impaired peers:
 // the other five management addresses and WireGuard endpoints.
-export function soakPlan(receipt, hostName, workload, seconds) {
+export function soakPlan(receipt, hostName, workload, seconds, measured = false) {
   requireSoak(receipt?.status === 'deployed' && /^[a-f0-9]{64}$/.test(receipt.build_sha256) &&
     /^[a-f0-9]{40}$/.test(receipt.commit) && uuid.test(receipt.installation_id) &&
     receipt.guests?.length === names.length &&
@@ -51,9 +52,10 @@ export function soakPlan(receipt, hostName, workload, seconds) {
   const options = receipt.bootstrap_options;
   requireSoak(options?.ordinaryRenewal === true && options?.protectedHostFailover === true,
     'The soak requires ordinary renewal and protected host failover.');
-  requireSoak(options.labLossTiming === false,
-    'The soak requires the default timings; this deployment uses lab loss timing.');
-  requireSoak(typeof workload === 'string' && uuid.test(workload), 'Expected the protected VM resource UUID.');
+  requireSoak(options.labLossTiming === measured, measured
+    ? 'A measured loss profile needs a deployment with lab loss timing enabled.'
+    : 'The soak requires the default timings unless a measured lab profile is supplied.');
+  requireSoak(typeof workload === 'string' && uuid.test(workload), 'Expected the protected VM workload UUID.');
   requireSoak(Number.isSafeInteger(seconds) && seconds >= soakLimits.min_s && seconds <= soakLimits.max_s,
     `The soak lasts ${soakLimits.min_s} to ${soakLimits.max_s} seconds.`);
   const guests = receipt.guests.map((slot, i) => ({
@@ -83,13 +85,19 @@ export function soakLinkFor(check, guests) {
       slot.targets.includes(link.ssh_client)));
 }
 const atLeast = (value, floor) => ns.test(value ?? '') && ns.test(floor ?? '') && BigInt(value) >= BigInt(floor);
+const blockedAttempts = new Set(['no_qualified_timing_profile', 'loss_timing_profile_lab_only',
+  'loss_timing_profile_incomplete', 'loss_raft_admission_refused']);
+const matchesProfile = (actual, expected) => expected?.status === 'applied' &&
+  ['status', 'version', 'provenance', 'sha256', 'meshDrain'].every(field => actual?.[field] === expected[field]);
 
 // Definite failures come first. Any gap in the evidence otherwise makes the
 // run inconclusive; a pass needs every observation.
-export function assessSoak({ host, workload, execution, controls, guests, seconds, rounds, starts, heals,
+export function assessSoak({ host, workload, execution, controls, guests, seconds, rounds, starts, heals, expectedTiming,
   checks, receipts, conditions, supervisor, finalScope, clocks, interrupted, errors = [] }) {
   const falseLoss = [], replacement = [], stop = [], disruption = [], missing = [...errors], suspects = [];
   const otherHost = [];
+  const blockedLoss = [];
+  if (!expectedTiming) missing.push('No verified loss profile covered this execution. Failover eligibility was unproven.');
   if (interrupted) missing.push('The soak was interrupted before its full duration.');
   const window = guest => starts[guest] && heals[guest] &&
     { from: starts[guest].before, to: heals[guest].at };
@@ -125,6 +133,9 @@ export function assessSoak({ host, workload, execution, controls, guests, second
     round.guests.forEach((sample, i) => {
       if (!sample.error && (sample.boot_id !== guests[i].boot_id || sample.service_state !== 'active')) {
         disruption.push(`Round ${round.index}: ${guests[i].guest} boot or daemon changed.`);
+      }
+      if (expectedTiming && guests[i].role === 'control' && !matchesProfile(sample.lossTiming, expectedTiming)) {
+        missing.push(`Round ${round.index}: ${guests[i].guest} no longer confirms the loss profile.`);
       }
     });
     if (round.scope && !round.scope.error && round.scope.populated !== true) {
@@ -177,12 +188,16 @@ export function assessSoak({ host, workload, execution, controls, guests, second
     const seen = conditions[slot.guest];
     if (!seen || !Array.isArray(seen.core)) { missing.push(`${slot.guest}: no daemon loss conditions.`); continue; }
     const from = starts[slot.guest]?.before?.realtime_ns;
+    // The guest query includes two minutes of history for finding the last
+    // live deadline. Without a start, that history cannot prove a fault.
+    if (!from) continue;
     for (const row of seen.core) {
       // Count an entry without a usable timestamp rather than drop it.
       const at = /^[1-9][0-9]*$/.test(String(row.realtime_us ?? '')) ? String(row.realtime_us) + '000' : null;
       if (from && at && !atLeast(at, from)) continue;
       const entry = `${slot.guest}: ${row.condition} for node ${row.node}`;
       if (row.condition === 'protected_host_loss_recorded') falseLoss.push(entry);
+      else if (blockedAttempts.has(row.condition)) blockedLoss.push(entry);
       else if (row.condition === 'protected_vm_replacement') replacement.push(entry);
       else if (row.condition === 'protected_host_suspect') suspects.push(entry);
     }
@@ -204,7 +219,7 @@ export function assessSoak({ host, workload, execution, controls, guests, second
     if (clock?.error) missing.push(`${guest}: clock calibration ${clock.error}`);
   }
 
-  const failures = { false_loss: falseLoss, replacement, stop, disruption };
+  const failures = { false_loss: falseLoss, blocked_loss: blockedLoss, replacement, stop, disruption };
   const failed = Object.values(failures).some(list => list.length);
   const verdict = failed ? 'failed' : missing.length ? 'inconclusive' : 'passed';
   return { verdict, ...failures, missing, suspects, renewals, other_host_executions: [...new Set(otherHost)] };
@@ -228,8 +243,11 @@ export function defaultIo(receipt) {
   };
 }
 
-export async function runSoak({ receipt, hostName, workload, output, seconds }, io) {
-  const { guests, host, controls } = soakPlan(receipt, hostName, workload, seconds);
+export async function runSoak({ receipt, hostName, workload, output, seconds, timingProfile }, io) {
+  const { guests, host, controls } = soakPlan(receipt, hostName, workload, seconds, timingProfile !== undefined);
+  const profile = timingProfile === undefined ? undefined
+    : parseLossTimingProfile(timingProfile, JSON.parse(timingProfile.toString('utf8')).version);
+  const expectedTiming = profile && timingSummary(profile);
   const id = io.id();
   const abort = new AbortController();
   const onSignal = signal => {
@@ -293,6 +311,13 @@ export async function runSoak({ receipt, hostName, workload, output, seconds }, 
       states.slice(0, 4).every(state => state.raftLeader?.nodeId === leader.nodeId &&
         state.raftLeader?.term === leader.term), 'The four voters do not agree on one known leader.');
     evidence.leader_before = leader;
+    evidence.loss_timing = Object.fromEntries(controls.map((slot, i) =>
+      [slot.guest, states[i].lossTiming ?? { status: 'unknown' }]));
+    if (expectedTiming) {
+      requireSoak(expectedTiming.meshDrain && Object.values(evidence.loss_timing)
+        .every(value => matchesProfile(value, expectedTiming)),
+      'All four voters must have applied the exact measured loss profile with mesh drain bounds.');
+    }
     const checks = await Promise.all(guests.map(slot => io.soak(slot, 'check', slot.management_ipv4)));
     checks.forEach((check, i) => {
       requireSoak(check.guest === guests[i].guest && check.address === guests[i].management_ipv4 &&
@@ -307,6 +332,8 @@ export async function runSoak({ receipt, hostName, workload, output, seconds }, 
     const grant = initial.findLast(row => row.stage === 'renewal' && row.outcome === 'granted' &&
       row.sender?.nodeId === host.node_id && row.hostBootId === host.boot_id && uuid.test(row.executionId ?? ''));
     requireSoak(grant, 'The leader has no renewal grant for this workload on the selected host.');
+    requireSoak(!profile || Object.hasOwn(profile.executions, grant.executionId),
+      'The applied loss profile does not cover the protected execution.');
     evidence.execution = grant.executionId;
     const running = await io.deploy(host, 'proof4-supervisor', grant.executionId, since(host));
     requireSoak(running.some(row => row.boot === host.boot_id && ns.test(row.deadline_ns ?? '')) &&
@@ -345,6 +372,7 @@ export async function runSoak({ receipt, hostName, workload, output, seconds }, 
         index, utc: samples[0].utc, mac_sent_ns: samples[0].mac_sent_ns, mac_received_ns: scopeSample.mac_received_ns,
         guests: samples.map(sample => sample.error ? { error: sample.error } : {
           boot_id: sample.value.boot_id, service_state: sample.value.service_state,
+          lossTiming: sample.value.lossTiming ?? null,
           leader: sample.value.raftLeader ? { nodeId: sample.value.raftLeader.nodeId, term: sample.value.raftLeader.term } : null,
         }),
         scope: scopeSample.error ? { error: scopeSample.error } : { populated: scopeSample.value.populated },
@@ -404,6 +432,7 @@ export async function runSoak({ receipt, hostName, workload, output, seconds }, 
         }
       }
       evidence.result = assessSoak({
+        expectedTiming,
         host, workload, execution: evidence.execution, controls, guests, seconds, rounds: evidence.rounds,
         starts: evidence.starts, heals: evidence.heals, checks: evidence.checks,
         receipts: Object.fromEntries(Object.entries(evidence.receipts).map(([guest, rows]) => [guest, Array.isArray(rows) ? rows : undefined])),
@@ -426,13 +455,15 @@ export async function runSoak({ receipt, hostName, workload, output, seconds }, 
   return evidence;
 }
 
-async function main([receiptPath, hostName, workload, output, seconds = String(soakLimits.default_s)]) {
+async function main([receiptPath, hostName, workload, output, seconds = String(soakLimits.default_s), timingPath]) {
   const receipt = JSON.parse(read(receiptPath, 262144));
   requireSoak(/^[1-9][0-9]*$/.test(seconds), 'Expected the soak duration in whole seconds.');
-  const evidence = await runSoak({ receipt, hostName, workload, output, seconds: Number(seconds) }, defaultIo(receipt));
+  const timingProfile = timingPath === undefined ? undefined : read(timingPath, 1 << 20);
+  const evidence = await runSoak({ receipt, hostName, workload, output, seconds: Number(seconds), timingProfile }, defaultIo(receipt));
   const { verdict, false_loss, replacement, stop, disruption, missing, renewals } = evidence.result;
   console.log(JSON.stringify({ label, status: evidence.status, cleanup: evidence.cleanup_status,
-    false_loss: false_loss.length, replacement: replacement.length, stop: stop.length,
+    false_loss: false_loss.length, blocked_loss: evidence.result.blocked_loss.length,
+    replacement: replacement.length, stop: stop.length,
     disruption: disruption.length, missing: missing.length, renewals, evidence: join(output, 'soak.json') }));
   if (evidence.cleanup_status === 'failed') {
     console.error('lab soak: could not confirm removal on every guest; each guest timer removes it',

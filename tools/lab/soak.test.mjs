@@ -7,12 +7,20 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { assessSoak, runSoak, soakLimits, soakLinkFor, soakPlan, soakProfile } from './soak.mjs';
+import { timingSummary } from './loss-timing.mjs';
 
 const guestScript = fileURLToPath(new URL('./soak-guest.sh', import.meta.url));
 const names = ['c1', 'c2', 'c3', 'c4', 'h1', 'h2'].map(slot => 'cnv-lab-' + slot);
 const node = n => `10000000-0000-0000-0000-00000000000${n}`;
 const boot = n => `20000000-0000-0000-0000-00000000000${n}`;
 const execution = '40000000-0000-0000-0000-000000000001';
+const profile = {
+  version: 3, provenance: 'measured-lab', evidence: 'synthetic fixture only',
+  executions: { [execution]: { slowHostPpm: 990000, fastControllerPpm: 1010000,
+    stopHostNs: 500000000, lostHostNs: 250000000, initiationRealNs: 300000000, controllerErrorNs: 5000000 } },
+  meshDrain: { slowSurvivorPpm: 990000, fastObserverPpm: 1010000, survivorClockLossNs: 15000000, observerErrorNs: 2000000 },
+};
+const applied = timingSummary(profile);
 const workload = '50000000-0000-0000-0000-000000000001';
 const soakId = 'c'.repeat(32);
 const qdiscs = [{ kind: 'fq_codel', handle: '0:', parent: null, root: true }];
@@ -125,7 +133,8 @@ function harness(scenario = {}) {
             if (rounds === scenario.failRound) throw new Error('Guest transfer or verification failed.');
           }
           return { boot_id: slot.boot_id, service_state: 'active',
-            ...(slot.role === 'control' && { raftLeader: { status: 'known', nodeId: node(1), term: 3 } }) };
+            ...(slot.role === 'control' && { raftLeader: { status: 'known', nodeId: node(1), term: 3 },
+              lossTiming: scenario.timing ? scenario.timing(slot, rounds) : applied }) };
         case 'proof4-clock':
           return { boot: slot.boot_id, boottime_ns: rounded(), monotonic_ns: String(clock),
             monotonic_after_ns: String(clock + 1n), realtime_ns: stamp(slot).realtime_ns,
@@ -186,7 +195,8 @@ function harness(scenario = {}) {
 }
 
 const options = (output, addresses = dedicatedAddresses) =>
-  ({ receipt: receipt({}, addresses), hostName: 'cnv-lab-h1', workload, output, seconds: 300 });
+  ({ receipt: receipt({ labLossTiming: true }, addresses), hostName: 'cnv-lab-h1', workload, output, seconds: 300,
+    timingProfile: Buffer.from(JSON.stringify(profile)) });
 
 test('phase1 soak runner checks every guest before impairing and records both ends of a full run', async () => {
   const { io, calls, signals, written } = harness();
@@ -215,6 +225,27 @@ test('phase1 soak runner checks every guest before impairing and records both en
   }
   assert.equal(written['/evidence/soak.json'].status, 'passed');
   assert.equal(signals.listenerCount('SIGTERM'), 0);
+});
+
+test('phase1 soak binds each round to a measured loss profile for the running execution', async () => {
+  const baseline = harness({ timing: () => ({ status: 'absent' }) });
+  const unqualified = await runSoak({ ...options('/evidence'), receipt: receipt(), timingProfile: undefined }, baseline.io);
+  assert.equal(unqualified.status, 'inconclusive');
+  assert.equal(unqualified.loss_timing['cnv-lab-c1'].status, 'absent');
+  assert.match(unqualified.result.missing.join(' '), /Failover eligibility/);
+  const unknown = harness({ timing: () => undefined });
+  await assert.rejects(runSoak(options('/evidence'), unknown.io), /exact measured loss profile/);
+  assert.ok(!unknown.calls.some(call => call[2] === 'start'));
+  const other = { ...profile, executions: { [node(1)]: profile.executions[execution] } };
+  const wrong = harness({ timing: () => timingSummary(other) });
+  await assert.rejects(runSoak({ ...options('/evidence'), timingProfile: Buffer.from(JSON.stringify(other)) },
+    wrong.io), /does not cover the protected execution/);
+  assert.ok(!wrong.calls.some(call => call[2] === 'start'));
+  const changed = harness({ timing: (slot, round) => slot.guest === 'cnv-lab-c2' && round === 2
+    ? { ...applied, sha256: '0'.repeat(64) } : applied });
+  const during = await runSoak(options('/evidence'), changed.io);
+  assert.equal(during.status, 'inconclusive');
+  assert.match(during.result.missing.join(' '), /no longer confirms the loss profile/);
 });
 
 test('phase1 soak runner reports false loss, replacement and stop as failures', async () => {
@@ -256,7 +287,8 @@ test('phase1 soak runner refuses before any change without a live protected exec
   assert.ok(!refused.calls.some(call => call[2] === 'start' || call[2] === 'heal'));
   assert.equal(refused.written['/evidence/soak.json'].status, 'refused');
   const lab = harness();
-  await assert.rejects(runSoak({ ...options('/evidence'), receipt: receipt({ labLossTiming: true }) }, lab.io), /default timings/);
+  await assert.rejects(runSoak({ ...options('/evidence'), timingProfile: undefined }, lab.io), /default timings/);
+  await assert.rejects(runSoak({ ...options('/evidence'), receipt: receipt() }, lab.io), /lab loss timing enabled/);
   assert.deepEqual(lab.calls, []);
 });
 
@@ -313,9 +345,9 @@ test('phase1 soak assessment needs every observation for a pass', () => {
   const plan = soakPlan(receipt(), 'cnv-lab-h1', workload, 300);
   const at = n => ({ boot: '', boottime_ns: String(n), realtime_ns: String(1_766_000_000_000_000_000n + BigInt(n)) });
   const base = () => ({
-    host: plan.host, workload, execution, controls: plan.controls, guests: plan.guests, seconds: 300,
+    host: plan.host, workload, execution, controls: plan.controls, guests: plan.guests, seconds: 300, expectedTiming: applied,
     rounds: Array.from({ length: 20 }, (_, index) => ({ index, guests: plan.guests.map(slot =>
-      ({ boot_id: slot.boot_id, service_state: 'active' })), scope: { populated: true } })),
+      ({ boot_id: slot.boot_id, service_state: 'active', lossTiming: applied })), scope: { populated: true } })),
     starts: Object.fromEntries(plan.guests.map(slot => [slot.guest,
       { profile: soakProfile, before: { ...at(1_000_000_000), boot: slot.boot_id } }])),
     heals: Object.fromEntries(plan.guests.map(slot => [slot.guest,
@@ -364,6 +396,17 @@ test('phase1 soak assessment needs every observation for a pass', () => {
     assert.match(outcome.missing.join('\n'), message);
   }
 
+  for (const condition of ['no_qualified_timing_profile', 'loss_timing_profile_lab_only',
+    'loss_timing_profile_incomplete', 'loss_raft_admission_refused']) {
+    const sample = base();
+    sample.conditions['cnv-lab-c2'].core = [{ condition, node: node(5), realtime_us: '1766000001000000' }];
+    const blocked = assessSoak(sample);
+    assert.equal(blocked.verdict, 'failed');
+    assert.equal(blocked.blocked_loss.length, 1);
+    assert.deepEqual(blocked.false_loss, [], 'refusal is distinct from a recorded loss');
+    delete sample.starts['cnv-lab-c2'];
+    assert.equal(assessSoak(sample).verdict, 'inconclusive', 'preflight history cannot prove an in-window fault');
+  }
   const suspect = base();
   suspect.conditions['cnv-lab-c1'].core = [{ condition: 'protected_host_suspect', node: node(5), realtime_us: '1766000001000000' }];
   suspect.conditions['cnv-lab-c2'].core = [{ condition: 'protected_host_loss_recorded', node: node(5), realtime_us: '1766000000000000' }];

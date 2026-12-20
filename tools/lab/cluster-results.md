@@ -894,7 +894,21 @@ the Mac's CPU, clocks, power and physical network.
 ### Single-command faults
 
 The [phase 1 harness](../../docs/lab.md) included the provisioned Node
-path for QMP and the shared-link gateway check. A first partition attempt
+path for QMP from `698a413c9`. The table identifies the lab script
+revisions separately from the deployed binaries. The binaries throughout
+this section predate the independent renewal fix in `a346b6b3b`.
+
+| Runs | Harness source |
+| --- | --- |
+| VM pause | `a346b6b3b` |
+| Two packet partitions | `53e54883f` with the shared-link change to `fault-guest.sh` subsequently committed as `6cef2c717` |
+| Guest power-off, boot and renewal probes | `a434dad90` |
+| Move probe | `0bc3f36ba` |
+| Daemon pause and kill | `fa6634523` |
+| Group cuts and early heal | `765141055` |
+| Five-minute impairment | `305f146b8` |
+
+A first partition attempt
 refused the single-interface layout before applying any rule. On these
 guests SSH used the same interface as guest traffic. The corrected harness
 validated the management gateway and excluded it from fault targets.
@@ -971,6 +985,31 @@ for one execution. The final process sample showed one QEMU on h1 and
 none on h2. The CLI still reported `observation_pending`. This is evidence
 of placement and renewal, with workload readiness still unverified.
 
+### First five-minute impairment
+
+The [six-guest soak](../../docs/lab.md#netem-soak) **failed** from
+00:05:03.002 to 00:10:03.311 UTC on 20 December. It used the deployment
+above, default lease timings and `home-jitter-v1` (30 ms delay, 20 ms
+normal jitter and 2% random loss). The workload selector was the replica
+reservation ID from the leader's grant.
+
+```bash
+tools/lab/lab soak cnv-lab-h1 "$RECEIPT" "$WORKLOAD_ID" "$RUN/soak" 300
+```
+
+| Observation | Result |
+| --- | --- |
+| Traffic | The six queues counted 138,354 sent packets and 2,783 drops. |
+| Renewal | The last grant was at 00:05:02.153 UTC. No grant was observed during impairment. The leader logged 366 Raft heartbeat warnings. |
+| Expiry | The supervisor recorded one stop at 2,464,389,926,282 ns on the host boot clock, 188,318,157 ns before its last applied deadline. The scope was empty from observation 6 onward. |
+| Failover | No recorded loss or replacement. The leader had reported suspicion and no qualified profile before the cut. The run did not establish whether an eligible replacement would have occurred. |
+| Recovery | The runner removed the rules and reported the original queues restored. A separate read found the original `fq_codel` root with handle `0:` on all six links. |
+
+The 17 stop entries in the result are repeated observations of one stopped
+VM. The earlier suspicion and blocked loss attempt preceded application by
+about 117 seconds and are excluded from the in-window count. The profile
+was not readable in local status on this revision.
+
 ### Evidence digests
 
 The raw logs stay private. Each fault digest hashes `run.log`, `actor.log`
@@ -994,4 +1033,5 @@ ef1dbf951a1e17fbffaa7d279e767e1048ec2278b3607a7909b7bd61bd489a40  boot-h1
 aade1719a9f6331d16211151d132efa699348babb562e0e3d320da0f6560f48c  move-probe
 22820488c09516e38ab16a495b497e36f72b856bf565707701b359b578b043d6  deployment
 1bb79e8f9fb01c853f18d345b35477998be0b489ade5b2124ef95b3f550dea11  leader-sample
+6fce115fb54f9edacad1624a62c6471562d04caa055cd6b9703d626520980cca  soak.json
 ```

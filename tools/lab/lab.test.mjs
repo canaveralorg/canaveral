@@ -1731,14 +1731,15 @@ test('phase1 soak wrapper validates the host, duration and profile before dispat
   const workload = '10000000-0000-0000-0000-000000000001';
   const args = ['soak', 'cnv-lab-h1', receipt, workload, lab.path('evidence')];
   for (const invalid of [['soak', 'cnv-lab-c1', ...args.slice(2)], [...args, '299'], [...args, '3601'],
-    [...args, '600s'], ['soak', 'cnv-lab-h1', receipt, 'vm', lab.path('evidence')]]) {
+    [...args, '600s'], [...args, '300', lab.path('absent')], [...args, '300', receipt, 'extra'],
+    ['soak', 'cnv-lab-h1', receipt, 'vm', lab.path('evidence')]]) {
     const result = lab.run(invalid, env);
     assert.equal(result.status, 2, invalid.join(' '));
     assert.match(result.stderr, /soak requires HOST DEPLOY_RECEIPT/);
   }
   assert.match(lab.run(args, { ...env, CANAVERAL_LAB_PROFILE: 'default' }).stderr, /soak requires the phase1 profile/);
   const calls = lab.calls().length;
-  for (const extra of [[], ['600']]) {
+  for (const extra of [[], ['600'], ['300', receipt]]) {
     const result = lab.run([...args, ...extra], env);
     assert.equal(result.status, 1);
     assert.match(result.stderr, /lab soak: Expected a six-guest deployment receipt/);

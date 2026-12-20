@@ -129,6 +129,23 @@ export function parseLossTimingProfile(bytes, expectedVersion) {
   return profile;
 }
 
+// The daemon hashes serde_json::to_vec on the applied LossTimingProfile.
+// Match struct field order and BTreeMap<Uuid, _> order, independent of how
+// the original JSON was formatted. The parser bounds values to exact integers.
+export function timingSummary(profile) {
+  const fields = (keys, item) => Object.fromEntries(keys.map(k => [k, item[k]]));
+  const ordered = {
+    version: profile.version,
+    provenance: profile.provenance,
+    evidence: profile.evidence,
+    executions: Object.fromEntries(Object.keys(profile.executions).sort()
+      .map(id => [id, fields(executionFields, profile.executions[id])])),
+    ...(profile.meshDrain && { meshDrain: fields(meshFields, profile.meshDrain) }),
+  };
+  return { status: 'applied', version: String(profile.version), provenance: profile.provenance,
+    sha256: digest(Buffer.from(JSON.stringify(ordered))), meshDrain: Boolean(profile.meshDrain) };
+}
+
 // A measurement receipt states the conservative edge of one bound for one
 // guest of this deployment: the worst observed value widened by the
 // measurement's own uncertainty. Fixture and native receipts are refused.
