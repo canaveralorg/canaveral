@@ -36,6 +36,10 @@
 //! - `rejoin` runs as `restart`, then takes the losing survivor back on the
 //!   published work image up to the learner admission it cannot reach (see
 //!   the `rejoin_stage` module).
+//! - `return-lost` runs as `restart` on one survivor of two, then takes the
+//!   lost listed voter back as its next incarnation on the published work
+//!   image, naming it from the approved cut and the survivor's frozen row
+//!   (see the `return_lost` module). With two of four it refuses.
 //! - `held-grant` runs `crash` on two of four survivors whose only holds are
 //!   keyed protected renewal confirmations, and carries the selected
 //!   source's confirmations through publication, read-back and both starts
@@ -105,6 +109,7 @@ enum Stage {
     Compete,
     Crash,
     Rejoin,
+    ReturnLost,
     HeldGrant,
 }
 
@@ -112,6 +117,7 @@ impl Stage {
     fn name(self) -> String {
         match self {
             Self::HeldGrant => "held-grant".to_owned(),
+            Self::ReturnLost => "return-lost".to_owned(),
             other => format!("{other:?}").to_lowercase(),
         }
     }
@@ -161,10 +167,11 @@ async fn offline_rehearsal_on_detached_copies() {
         Ok("compete") => Stage::Compete,
         Ok("crash") => Stage::Crash,
         Ok("rejoin") => Stage::Rejoin,
+        Ok("return-lost") => Stage::ReturnLost,
         Ok("held-grant") => Stage::HeldGrant,
         _ => panic!(
             "REHEARSAL refused: {STAGE} must be derive, intake, publish, restart, compete, crash, \
-             rejoin or held-grant"
+             rejoin, return-lost or held-grant"
         ),
     };
     let digest = std::env::var(SUMS_DIGEST)
@@ -227,6 +234,7 @@ async fn run_in(
         | Stage::Compete
         | Stage::Crash
         | Stage::Rejoin
+        | Stage::ReturnLost
         | Stage::HeldGrant => {
             let flow = match stage {
                 Stage::Compete => Flow::Compete,
@@ -236,6 +244,9 @@ async fn run_in(
             if flow != Flow::Sequential && cut.survivors.len() != 2 {
                 let name = stage.name();
                 return refuse(format!("{name} requires two survivors of four"));
+            }
+            if stage == Stage::ReturnLost && cut.survivors.len() != 1 {
+                return refuse("return-lost requires one survivor of two");
             }
             // Validate both frozen copies before intake and keep the selected grants.
             let held = if stage == Stage::HeldGrant {
@@ -258,6 +269,7 @@ async fn run_in(
                         | Stage::Compete
                         | Stage::Crash
                         | Stage::Rejoin
+                        | Stage::ReturnLost
                         | Stage::HeldGrant,
                         Some(published),
                     ) => {
@@ -271,6 +283,15 @@ async fn run_in(
                         }
                         if stage == Stage::HeldGrant {
                             report.put("held_grant", "verified");
+                        }
+                        if stage == Stage::ReturnLost {
+                            rejoin_stage::return_lost::rehearse(
+                                &published,
+                                &cut,
+                                &expected,
+                                &mut report,
+                            )
+                            .await?;
                         }
                         if stage == Stage::Rejoin {
                             match &fenced {
@@ -293,12 +314,16 @@ async fn run_in(
                         | Stage::Compete
                         | Stage::Crash
                         | Stage::Rejoin
+                        | Stage::ReturnLost
                         | Stage::HeldGrant,
                         None,
                     ) => {
                         report.put("restart", "skipped:publication-skipped");
                         if stage == Stage::Rejoin {
                             report.put("rejoin", "skipped:publication-skipped");
+                        }
+                        if stage == Stage::ReturnLost {
+                            report.put("return_lost", "skipped:publication-skipped");
                         }
                     }
                     _ => {}
