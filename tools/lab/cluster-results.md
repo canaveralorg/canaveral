@@ -2184,3 +2184,55 @@ SHA-256 digests of the two private receipts follow.
 f42957388385fa52d6dbdd21afa72a7a8629787caaaffc4a1a56b2a5f5bd26cd  pre-ack
 348d8a71da8a75c2d68705648d5d80b9ed8644776d67e5053321f5951f5588c0  extension
 ```
+
+## Detached recovery on 20 December 2026
+
+The [offline rehearsal driver](../../docs/testing.md#time-seeds-and-flakes)
+ran on copies from two disposable deployments on one Mac. Each had
+two enrolled hosts and no running workload. The Linux ARM64 runtime
+and store test binary came from `c4870aa2e`. All daemons were stopped
+cleanly. The lab powered off the excluded voters before copying any
+surviving store. The driver ran as an unprivileged user in c1 with no
+network access. No store was copied to the Mac.
+
+Each installation had a stable voter set, an applied log with no
+replay tail, no active holds and a revision 1 public key mirrored
+on its survivors. The
+offline CLI signed a separate three-minute approval for each candidate
+after every manifest field was checked against the deployment. Each
+stage used a new private working copy. Publication repeated intake.
+
+| Voters left | Membership at the cut | Intake and immutable readback |
+| --- | --- | --- |
+| Two of four, 13:24 UTC | Term 1, index 100. Six node rows. | Both survivors pledged to themselves. The higher ID converted once to the lower one and replay of its old approval recorded one refusal. The candidate collected two receipts. Both surrendered copies refused an ordinary open. Publication revoked the two lost mesh keys. |
+| One of two, 13:26 UTC | Term 1, index 62. Four node rows. | The survivor returned the same receipt on retry, collected one receipt and refused the old epoch. Publication revoked the other voter's mesh key. |
+
+In each case repeating publication returned the same receipt. Readback
+found the approved candidate as the only voter in epoch 2, no learners,
+the same recovery key and candidate CA, and the same node IDs,
+incarnations and mesh keys. The old dispatch record was retained.
+There was no new epoch dispatch authority or claim. The driver found
+no retained renewal history on these deployments.
+
+The lab compared the SHA-256 digests of the surviving original stores
+and identities before and after the rehearsal. They matched. It removed
+the copies, approvals, manifests and test binary before resetting the
+deployments.
+
+These runs cover the store operations on real deployment data. The
+entry point was test-only, peer authentication was assumed, and the
+clock, wait and domain effect used test substitutes. One driver called
+the survivors in sequence. Neither run started a published store,
+rejoined a returning node or tested concurrent recovery processes.
+Recovery by approval stays disabled in the shipping build.
+
+SHA-256 digests of the private stage logs follow.
+
+```text
+149285488e1ae5b0fbc59682ababede68a856581d451d299cf0bab73d80b666f  two of four, derive
+c87be185cb8c999a9b673b01c0666627363ec3169a7d74108df38cd6d259f960  two of four, intake
+1ab6b9ef90420d653ac15a0c9d6d8513f7c70a7ed040bfb099e0fcff8ed2ac29  two of four, publication
+5b46728eb8cd6e854201f6b1e0a74ce01084e14041922406e727e7e882868233  one of two, derive
+28c1bc24e80f4e5c693be94cd152015133cda86792e76cbd06bd5c04445853f8  one of two, intake
+8da04f43ac5cc436f2af04221b368c21bccda3c946ef22955fd6ad3339aa939d  one of two, publication
+```
