@@ -33,6 +33,9 @@
 //!   the candidate records the receipt, checks that nothing can publish,
 //!   and replays the conversion for an identical receipt (see
 //!   [`crash_before_receipt`]).
+//! - `rejoin` runs as `restart`, then takes the losing survivor back on the
+//!   published work image up to the learner admission it cannot reach (see
+//!   the `rejoin_stage` module).
 //!
 //! Each invocation copies the inputs again into a fresh private work
 //! directory, works only on those copies and removes them before it
@@ -96,6 +99,7 @@ enum Stage {
     Restart,
     Compete,
     Crash,
+    Rejoin,
 }
 
 /// The sanitised result of one invocation, in order.
@@ -141,8 +145,10 @@ async fn offline_rehearsal_on_detached_copies() {
         Ok("restart") => Stage::Restart,
         Ok("compete") => Stage::Compete,
         Ok("crash") => Stage::Crash,
+        Ok("rejoin") => Stage::Rejoin,
         _ => panic!(
-            "REHEARSAL refused: {STAGE} must be derive, intake, publish, restart, compete or crash"
+            "REHEARSAL refused: {STAGE} must be derive, intake, publish, restart, compete, crash \
+             or rejoin"
         ),
     };
     let digest = std::env::var(SUMS_DIGEST)
@@ -199,7 +205,12 @@ async fn run_in(
             write_manifests(&root.join(OUTPUT), &cut)?;
             report.put("manifests_written", cut.survivors.len());
         }
-        Stage::Intake | Stage::Publish | Stage::Restart | Stage::Compete | Stage::Crash => {
+        Stage::Intake
+        | Stage::Publish
+        | Stage::Restart
+        | Stage::Compete
+        | Stage::Crash
+        | Stage::Rejoin => {
             let flow = match stage {
                 Stage::Compete => Flow::Compete,
                 Stage::Crash => Flow::Crash,
@@ -214,7 +225,10 @@ async fn run_in(
             if stage != Stage::Intake {
                 let published = seed_and_publish(&cut, &receipts, &mut report).await?;
                 match (stage, published) {
-                    (Stage::Restart | Stage::Compete | Stage::Crash, Some(published)) => {
+                    (
+                        Stage::Restart | Stage::Compete | Stage::Crash | Stage::Rejoin,
+                        Some(published),
+                    ) => {
                         let expected = Expected::of(&cut, receipts.candidate, &published.receipt)?;
                         let fenced = FencedSurvivor::of(&cut, receipts.candidate)?;
                         restart_published(&published, &expected, fenced.as_ref(), &mut report)
@@ -222,9 +236,27 @@ async fn run_in(
                         if stage == Stage::Crash {
                             report.put("crash_winner_restart", "verified");
                         }
+                        if stage == Stage::Rejoin {
+                            match &fenced {
+                                Some(survivor) => {
+                                    rejoin_stage::rehearse(
+                                        &published,
+                                        &cut,
+                                        &expected,
+                                        survivor,
+                                        &mut report,
+                                    )
+                                    .await?;
+                                }
+                                None => report.put("rejoin", "skipped:no-other-survivor"),
+                            }
+                        }
                     }
-                    (Stage::Restart | Stage::Compete | Stage::Crash, None) => {
+                    (Stage::Restart | Stage::Compete | Stage::Crash | Stage::Rejoin, None) => {
                         report.put("restart", "skipped:publication-skipped");
+                        if stage == Stage::Rejoin {
+                            report.put("rejoin", "skipped:publication-skipped");
+                        }
                     }
                     _ => {}
                 }
@@ -3324,3 +3356,6 @@ async fn the_driver_refuses_unsafe_inputs_and_preserves_every_original() {
         refusal("the temporary directory looks like a daemon state directory")
     );
 }
+
+#[path = "rejoin_stage_tests.rs"]
+mod rejoin_stage;

@@ -602,12 +602,13 @@ single-link regular files with the same owner and no group or other access.
   the stored marker.
 - `approval-0.json` and, for two survivors, `approval-1.json`, the output of
   `canaveral recovery-key approve` for the manifest with the same number, for
-  the intake, publish, restart, compete and crash stages;
+  the intake, publish, restart, compete, crash and
+  rejoin stages;
 - `SHA256SUMS`, in `sha256sum` text format, for every other file.
 
 Any other file, link or SQLite sidecar is refused. Run one stage per
 invocation. Set `CANAVERAL_OFFLINE_REHEARSAL_STAGE` to `derive`, `intake`,
-`publish`, `restart`, `compete` or `crash`:
+`publish`, `restart`, `compete`, `crash` or `rejoin`:
 
 ```sh
 CANAVERAL_OFFLINE_REHEARSAL=disposable-copies-only \
@@ -744,7 +745,46 @@ must each be refused as old and leave the leader's vote unchanged.
 count the starts that showed this. One of two, a skipped publication and the
 `publish` stage report none. The requests go straight to the leader's request
 handler, not over a transport. There is no accepted-peer control, because the
-recovered group has only its sole voter, and nothing here rejoins a node.
+recovered group has only its sole voter, and these stages rejoin no node.
+
+The opt-in `rejoin` stage takes the same inputs and runs as `restart`. Then,
+with two of four, it starts the published work image again under a test clock
+and tries to take the other survivor back as its next incarnation, through
+the store's `Join`, promotion and membership paths. It takes the enrolment key
+from the committed node row only, and reports `rejoin=skipped:<reason>` and no
+rejoin counter when there is nothing to try: `publication-skipped`,
+`no-other-survivor`, `no-committed-enrolment`,
+`enrolment-is-not-a-leaf-key`, `stale-incarnation`, `node-not-active` or
+`node-has-volume-copies` (the driver cannot report what a real node holds).
+`node-has-demands`, when the store refuses `Join` for reservations or host
+network slices, and `test-timing-profile-refused` follow the counters already
+reported.
+
+A wrong enrolment key is refused without a write (`rejoin_wrong_enrolment`),
+and so is learner admission before `Join` (`rejoin_early_admission`). `Join`
+leaves the node `Joining`, without the control role or mesh admission, across
+a restart (`rejoin_join`, `rejoin_quarantine_restart`,
+`rejoin_quarantine_admission`). The missing control role
+described below would refuse those admissions by itself, so they do not isolate
+the quarantine. A report from another sender, a stale
+revocation watermark and a wrong enrolment key are refused without a write
+(`rejoin_wrong_cleanup_refusals=3`). An exact, empty report and the full mesh
+drain then promote it, closing only its own revocation (`rejoin_promotion`,
+`rejoin_other_revocations`).
+
+The stage then stops. The domain's learner rule needs the control role on the
+node row. Publication removed it and neither `Join` nor promotion restores it,
+so admission is refused (`rejoin_admission=refused`,
+`rejoin_admission_missing=control-role`) and the result is
+`rejoin=incomplete:control-role-not-restored`. How a returning control node
+gets the role back is not settled in this code. No learner is added, and no
+snapshot install or catch-up is shown. The survivor's original image is checked
+again and still refuses its old epoch (`rejoin_original_image`).
+
+The stage's stand-ins are an in-memory network, the test clock, a synthetic
+timing profile committed to the work image, a synthetic mesh key, certificate
+fingerprint and disposable P-256 CA, the empty cleanup report and
+caller-asserted authentication of the returning node.
 
 The opt-in `compete` stage requires two survivors of four and uses the two
 existing CLI-signed approvals, one naming each survivor. Two tasks in the
@@ -803,9 +843,9 @@ authentication and a domain effect that applies the domain's own
 `remove_control_authority` under the version the frozen log records (or a
 placeholder when no retained entry records one). The restart evidence is
 local store startup only. Production recovery, daemon startup, real
-transports and TLS, replication or rejoin, signing or dispatch authority,
+transports and TLS, replication, a completed rejoin, signing or dispatch authority,
 host fencing, replaying a tail, draining holds, and wait timing on a
-qualified clock remain untested here. Ten regular tests use fixture stores.
+qualified clock remain untested here. Twelve regular tests use fixture stores.
 The competition fixture puts the higher-ID survivor first and gives it the
 selected log. The lower candidate still publishes and starts twice. With
 an unapplied tail on the selected log, the same competition converges and
