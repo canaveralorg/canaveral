@@ -1819,11 +1819,13 @@ test('phase1 apply-timing checks inputs and locks the exact managed voter topolo
   const measurement = lab.path('host timing.json');
   const args = ['apply-timing', receipt, profile, '12', measurement];
   const spare = ['apply-timing', '--spare=cnv-lab-c4', ...args.slice(1)];
+  for (const file of [receipt, profile, measurement]) writeFileSync(file, '{}');
   for (const invalid of [spare.with(1, '--spare=cnv-lab-c2'), spare.with(0, 'apply-pair-timing'), [...args, spare[1]],
     [spare[0], spare[1], ...spare.slice(1)]]) {
-    assert.equal(lab.run(invalid, env).status, 2);
+    const refused = lab.run(invalid, env);
+    assert.equal(refused.status, 2);
+    assert.match(refused.stderr.split('\n')[0], /--spare/);
   }
-  for (const file of [receipt, profile, measurement]) writeFileSync(file, '{}');
   const calls = lab.calls().length;
   for (const invalid of [args.slice(0, -1), [...args, lab.path('missing')], args.with(1, lab.path('absent')),
     ...['', '00', '0', '-1', '1.2', '1e9', '1234567890123456'].map(version => args.with(3, version))]) {
@@ -1854,6 +1856,17 @@ test('phase1 apply-timing checks inputs and locks the exact managed voter topolo
   unlinkSync(lab.path('cnv-lab-h2', '.canaveral-lab-owner'));
   assert.match(lab.run(args, env).stderr, /not owned.*h2/);
   assert.ok(lab.calls().slice(calls).every(call => !call.includes('shell')));
+
+  // With an owned c4, the wrapper must actually pass the opt-in to the
+  // command. It only inspects the spare before refusing this partial receipt.
+  const all = deployFixture(t, true, { voters: 4 });
+  const held = all.lab.path('three.json');
+  writeFileSync(held, JSON.stringify({ voters: 3, build_sha256: all.pin }));
+  const inspected = all.lab.run(spare.with(2, held), all.env);
+  assert.equal(inspected.status, 1);
+  assert.match(inspected.stderr, /Expected a managed phase1 deployment receipt/);
+  assert.equal(readFileSync(all.mock + '.json.ops', 'utf8'), 'inspect cnv-lab-c4\n');
+  assert.ok(!existsSync(all.lab.path('.canaveral-lab-lock')));
 });
 
 test('phase1 apply-pair-timing checks inputs and locks exactly the two-voter pair', t => {
