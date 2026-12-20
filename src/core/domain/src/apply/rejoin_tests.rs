@@ -167,7 +167,7 @@ fn a_keyless_survivor_is_fenced_by_identity_until_cleanup() {
     put_node(&mut r.f.tx, host);
     assert_eq!(r.join(&r.request()), Ok(NEXT));
     let fences = mesh_fences(&r.f.tx).unwrap();
-    assert!(fences.revocations[&REVOCATION].public_key.is_empty());
+    assert!(fences.revocations[&REVOCATION.into()].public_key.is_empty());
     assert!(!fences.allows(HOST, ""));
     assert!(!fences.allows(NEXT, FRESH));
     assert!(fences.allows(SECOND, ""));
@@ -223,12 +223,58 @@ fn rejoin_marks_an_existing_revocation_and_binds_its_exact_successor() {
 }
 
 #[test]
+fn rejoin_closes_only_its_own_fence_in_a_shared_recovery_cut() {
+    let mut r = Rejoin::new();
+    let mut fences = mesh_fences(&r.f.tx).unwrap();
+    let index = REVOCATION - 1;
+    let first = crate::MeshRevision::at(index);
+    let second = crate::MeshRevision { index, slot: 1 };
+    for (revision, target, public_key) in [
+        (first, SECOND, "other-revoked-key".into()),
+        (second, HOST, r.old_key.clone()),
+    ] {
+        fences.revocations.insert(
+            revision,
+            MeshRevocation {
+                target,
+                public_key,
+                cleaned: None,
+                recovery_incarnation: None,
+            },
+        );
+    }
+    let untouched = fences.revocations[&first].clone();
+    r.f.tx
+        .put(RecordKey::MeshFences, Record::MeshFences(fences))
+        .unwrap();
+    assert_eq!(r.join(&r.request()), Ok(NEXT));
+    let pending = mesh_fences(&r.f.tx).unwrap();
+    assert_eq!(pending.revocations.len(), 2);
+    assert_eq!(pending.revocations[&first], untouched);
+    assert_eq!(
+        pending.revocations[&second].recovery_incarnation,
+        Some(NEXT.incarnation)
+    );
+    assert!(!pending.allows(NEXT, FRESH));
+
+    let mut cleanup = r.cleanup();
+    cleanup.revocations_through = index;
+    assert_eq!(r.promote(&cleanup, &certificate()), Ok(NEXT));
+    let closed = mesh_fences(&r.f.tx).unwrap();
+    assert_eq!(closed.revocations[&first], untouched);
+    assert_eq!(closed.revocations[&second].cleaned, Some(NEXT));
+    assert!(closed.allows(NEXT, FRESH));
+    assert!(!closed.allows(SECOND, "unrelated-key"));
+    assert!(!closed.allows(NEXT, &r.old_key));
+}
+
+#[test]
 fn rejoin_refuses_a_rotated_or_cleaned_fence_without_aborting_apply() {
     for cleaned in [None, Some(NEXT)] {
         let mut r = Rejoin::new();
         let mut fences = mesh_fences(&r.f.tx).unwrap();
         fences.revocations.insert(
-            REVOCATION - 1,
+            (REVOCATION - 1).into(),
             MeshRevocation {
                 target: HOST,
                 public_key: r.old_key.clone(),
@@ -740,7 +786,7 @@ fn quarantine_survives_a_copy_of_the_records_and_corrupt_fences_fail_closed() {
     let mut skipped = mesh_fences(&r.f.tx).unwrap();
     skipped
         .revocations
-        .get_mut(&REVOCATION)
+        .get_mut(&REVOCATION.into())
         .unwrap()
         .recovery_incarnation = Some(NEXT.incarnation + 1);
     for corrupt in [

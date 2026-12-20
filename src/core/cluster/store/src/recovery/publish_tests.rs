@@ -547,6 +547,17 @@ async fn trusted_pair() -> (Survivor, Survivor, BTreeMap<Uuid, PublicControlCa>)
 async fn trusted_pair_with(
     candidate_row: impl Fn(&mut Node),
 ) -> (Survivor, Survivor, BTreeMap<Uuid, PublicControlCa>) {
+    trusted_pair_rows(|row| {
+        if row.id == Uuid::from_u128(CANDIDATE) {
+            candidate_row(row);
+        }
+    })
+    .await
+}
+
+async fn trusted_pair_rows(
+    prepare: impl Fn(&mut Node),
+) -> (Survivor, Survivor, BTreeMap<Uuid, PublicControlCa>) {
     let candidate = Survivor::new(CANDIDATE).await;
     let source = Survivor::with_snapshot(SOURCE, true).await;
     let activation = candidate.membership().log_id().unwrap();
@@ -584,9 +595,7 @@ async fn trusted_pair_with(
         if node == 4 {
             row.cluster.incarnation = 2;
         }
-        if id == candidate.local.node_id {
-            candidate_row(&mut row);
-        }
+        prepare(&mut row);
         rows.put(node_key(id), Record::Resource(Resource::Node(row)))
             .unwrap();
     }
@@ -1114,8 +1123,10 @@ async fn a_trusted_roster_starts_a_trust_chain_of_its_own_epoch() {
 async fn a_demoted_founder_without_a_mesh_key_can_be_revoked_and_acknowledged() {
     // The founder never ran a mesh worker. The new sole voter has its
     // own key, so revoking the founder cannot fence a voter by key.
-    let (candidate, source, _) = trusted_pair_with(|node| {
-        node.cluster.identity.mesh_public_key = "current-voter-key".into();
+    let (candidate, source, _) = trusted_pair_rows(|node| {
+        if node.id == Uuid::from_u128(SOURCE) {
+            node.cluster.identity.mesh_public_key.clear();
+        }
     })
     .await;
     let previous = nodes(&source.path).remove(&source.local.node_id).unwrap();
@@ -1169,7 +1180,10 @@ async fn a_demoted_founder_without_a_mesh_key_can_be_revoked_and_acknowledged() 
     )
     .unwrap();
     assert_eq!(
-        store.acknowledge_mesh(survivor, revision).await.unwrap(),
+        store
+            .acknowledge_mesh(survivor, revision.index)
+            .await
+            .unwrap(),
         canaveral_domain::Applied::Empty.into()
     );
     let fences = store
@@ -1178,7 +1192,7 @@ async fn a_demoted_founder_without_a_mesh_key_can_be_revoked_and_acknowledged() 
         .unwrap()
         .unwrap()
         .mesh_fences;
-    assert!(fences.acknowledged(survivor, revision));
+    assert!(fences.acknowledged(survivor, revision.index));
     store.shutdown().await.unwrap();
 }
 
@@ -2461,6 +2475,58 @@ async fn two_of_four_revokes_both_lost_voters_mesh_keys_at_one_cut() {
             .mesh_fences,
         published
     );
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn publication_fences_a_keyless_voter_and_acknowledges_every_slot_at_its_cut() {
+    // A surviving voter and the second listed voter never published keys.
+    // The empty string is not a shared identity.
+    let (candidate, source, _) = trusted_pair_rows(|row| {
+        if [SOURCE, 4].contains(&row.id.as_u128()) {
+            row.cluster.identity.mesh_public_key.clear();
+        }
+    })
+    .await;
+    let before = nodes(&source.path);
+    let survivor = actor(&before[&source.local.node_id]);
+    let lost = actor(&before[&Uuid::from_u128(4)]);
+    let path = target(&candidate);
+    let receipt = publish_to(&candidate).await.unwrap();
+    let published = fences(&path);
+    let cut = published.latest_index().unwrap();
+    assert_eq!(published.at(cut).count(), 2);
+    let second = &published.revocations[&MeshRevision {
+        index: cut,
+        slot: 1,
+    }];
+    assert_eq!(second.target, lost);
+    assert!(second.public_key.is_empty());
+    assert!(published.allows(survivor, ""));
+    assert!(!published.allows(lost, ""));
+    assert!(!published.allows(lost, "new-key"));
+    assert!(published.needs_ack(survivor, cut));
+
+    // Exercise a committed read-back through the membership entry, not
+    // just the in-memory predicate. Both slots must survive the restart.
+    let (_network, store) = start(&path, receipt.marker).await;
+    assert_eq!(
+        store.acknowledge_mesh(survivor, cut).await.unwrap(),
+        canaveral_domain::Applied::Empty.into()
+    );
+    store.shutdown().await.unwrap();
+    let (_network, store) = start(&path, receipt.marker).await;
+    let read = store
+        .read_control_snapshot()
+        .await
+        .unwrap()
+        .unwrap()
+        .mesh_fences;
+    assert_eq!(read.revocations, published.revocations);
+    assert!(read.acknowledged(survivor, cut));
+    assert!(!read.needs_ack(survivor, cut));
+    assert!(!read.allows(lost, ""));
+    assert!(read.allows(survivor, ""));
     store.shutdown().await.unwrap();
 }
 

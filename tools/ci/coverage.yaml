@@ -1914,6 +1914,7 @@ coverage:
           - canaveral_store::recovery::tests::publish::a_witness_binds_one_candidate_file_publication_and_epoch
           - canaveral_store::recovery::tests::publish::publication_revokes_every_listed_mesh_key_at_the_sole_voter_entry
           - canaveral_store::recovery::tests::publish::two_of_four_revokes_both_lost_voters_mesh_keys_at_one_cut
+          - canaveral_store::recovery::tests::publish::publication_fences_a_keyless_voter_and_acknowledges_every_slot_at_its_cut
           - canaveral_store::recovery::tests::publish::publication_refuses_rather_than_skip_a_listed_mesh_key
           - canaveral_domain::mesh_authority::tests::revocations_one_entry_commits_share_its_index_in_slots
           - canaveral_domain::mesh_authority::tests::a_revision_has_one_key_and_slots_fill_in_order_for_distinct_nodes
@@ -1930,6 +1931,7 @@ coverage:
           - canaveral_store::recovery::tests::publish::ordinary_reenrolment_after_recovery_can_activate_then_confirm_mesh_cleanup
           - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::a_returning_survivor_rejoins_quarantined_and_keeps_stale_copies
           - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::rejoin_marks_an_existing_revocation_and_binds_its_exact_successor
+          - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::rejoin_closes_only_its_own_fence_in_a_shared_recovery_cut
           - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::rejoin_refuses_a_rotated_or_cleaned_fence_without_aborting_apply
           - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::a_keyless_survivor_is_fenced_by_identity_until_cleanup
           - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::commands_for_the_earlier_incarnation_or_before_cleanup_are_refused
