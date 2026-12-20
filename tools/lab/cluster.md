@@ -892,13 +892,23 @@ the restoration instructions. Resume with a new evidence directory and
 without `--stage-only`. The usual preflight runs again. Staging alone
 does not measure c4's timing or give it a vote.
 
+To include c4, [measure the staged spare](../../docs/lab.md#cover-a-staged-spare-learner)
+and apply the new profile. Resume with that profile, the original three-voter
+receipt and one `--measurement=PATH` for every file in the composition's
+`apply_receipts` list. Keep the receipt bytes with the run. The runner
+accepts up to 64 receipts of 64 KiB each. This mode requires a profile for
+the one live execution on its observed host. It checks every bound and the
+measurement set against the profile before promotion and records c4's
+identity, boot, build and settings before and after the trial. A separate
+assessment needs the same profile and measurements. An omitted or changed
+receipt or a different learner leaves c4's timing unverified.
+
 The runner then enrols c4 as a learner through the existing guest verbs, as
 deploy enrols c2 to c4, and waits for it to catch up. It then reads back
 c4's running lab settings and waits for c4's own status to report
 `controlJoinRole` `learner` with the same applied profile. A caught-up c4
 learner from a staged or interrupted run resumes under the same identity.
-Inside the window it
-commits the joint transition to four voters through c1. It then polls all four
+Inside the window it commits the joint transition to four voters through c1. It then polls all four
 voters until each confirms that c1 still leads in the same term: a voter may
 report no leader for a moment after the promotion. Every poll must start and
 complete, and the pause must begin, within 15 seconds of the roster read that
@@ -926,12 +936,10 @@ the exact applied profile before it, c4 as a learner, all four in every poll
 after the promotion, c2 to c4 at the election and every voter in each observation
 round it answered. A frozen c1 is not asked, but it must answer once after
 the pause. An unreadable status or a different profile at any of these
-points makes it `unshown`. The profile is composed on the three-voter
-deployment, so its controller bounds are measured on c1 to c3 only;
-`loss_coverage` and the loss path record c1 to c3 as `measured_voters` and
-c4 as `unmeasured_voters`. Even with the exact applied digest, c4's
-controller error was never measured, so the loss path is `unshown`, with
-coverage `unmeasured_leader`, if c4 is elected or any voter or host reports
+points makes it `unshown`. Without the bound measurement receipts, only the
+three original voters count as measured. With them, c4 counts too if
+the same measured node and boot remain in service. When c4 is unmeasured,
+the loss path is `unshown` with coverage `unmeasured_leader` if c4 is elected or any voter or host reports
 it as leader after the promotion, in any confirmation or election poll or in
 any observation round. A grant issued by c4 or a receipt sampling its role as
 leader also shows that it led, even between polls. Every election poll is kept too, and reports and grants are

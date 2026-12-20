@@ -14,7 +14,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { hostLossProfile, labSlotsReady, parseRunLog } from './host-loss.mjs';
-import { matchesProfile } from './loss-timing.mjs';
+import { matchesProfile, profileCoverage, proof6Candidate } from './loss-timing.mjs';
 import { phase1ClockCapture, phase1ClockMapping } from './phase1-evidence.mjs';
 import { digest, read, transfer } from './phase1-transfer.mjs';
 
@@ -119,6 +119,7 @@ const options = ['receipt', 'workload', 'timing-profile', 'witness', 'loss-evide
 export function parseProof6Args(argv) {
   const flags = {};
   const positional = [];
+  const measurementPaths = [];
   let stageOnly = false;
   for (const arg of argv) {
     if (arg === '--stage-only') {
@@ -128,6 +129,11 @@ export function parseProof6Args(argv) {
     }
     const match = /^--([a-z-]+)=(.*)$/s.exec(arg);
     if (!match) { positional.push(arg); continue; }
+    if (match[1] === 'measurement') {
+      requireProof6(match[2] && measurementPaths.length < 64, 'Expected one to 64 non-empty --measurement paths.');
+      measurementPaths.push(match[2]);
+      continue;
+    }
     requireProof6(options.includes(match[1]) && !Object.hasOwn(flags, match[1]) && match[2] !== '',
       `Unknown, repeated or empty option --${match[1]}.`);
     flags[match[1]] = match[2];
@@ -135,6 +141,7 @@ export function parseProof6Args(argv) {
   requireProof6(positional.length === 1 && positional[0] && !positional[0].startsWith('-'),
     'Expected one new evidence directory after the options.');
   for (const name of options.slice(0, 4)) requireProof6(flags[name], `--${name} is required.`);
+  requireProof6(!stageOnly || !measurementPaths.length, '--measurement is unavailable with --stage-only.');
   let pauseS;
   if (Object.hasOwn(flags, 'pause-s')) {
     requireProof6(!stageOnly, '--pause-s is unavailable with --stage-only.');
@@ -142,6 +149,7 @@ export function parseProof6Args(argv) {
     pauseS = Number(flags['pause-s']);
   }
   return { receiptPath: flags.receipt, workload: flags.workload, profilePath: flags['timing-profile'],
+    ...(measurementPaths.length && { measurementPaths }),
     ...(stageOnly ? { stageOnly } : {}), witness: flags.witness, lossEvidencePath: flags['loss-evidence'], pauseS, output: positional[0] };
 }
 
@@ -162,7 +170,7 @@ export function proof6LossReference(evidence, receipt, profile, sha256) {
 }
 
 export function proof6Plan(receipt, { workload, witness, pauseS, profile, profileSha256, receiptPath,
-  lossEvidence, lossEvidenceSha256, stageOnly = false }) {
+  lossEvidence, lossEvidenceSha256, measurementBytes, stageOnly = false }) {
   requireProof6(typeof stageOnly === 'boolean', 'Invalid staging mode.');
   requireProof6(receipt?.status === 'deployed' && receipt.voters === 3 && /^[a-f0-9]{64}$/.test(receipt.build_sha256) &&
     /^[a-f0-9]{40}$/.test(receipt.commit) && uuid.test(receipt.installation_id ?? '') &&
@@ -196,13 +204,15 @@ export function proof6Plan(receipt, { workload, witness, pauseS, profile, profil
     `--pause-s is ${proof6Limits.pause_min_s} to ${proof6Limits.pause_max_s} seconds.`);
   requireProof6(typeof receiptPath === 'string' && isAbsolute(receiptPath), 'Expected the absolute receipt path.');
   const checked = hostLossProfile(profile, flags.labLossTiming);
+  if (measurementBytes !== undefined) {
+    requireProof6(!stageOnly && Array.isArray(measurementBytes) && measurementBytes.length > 0 &&
+      measurementBytes.length <= 64 && measurementBytes.every(bytes => Buffer.isBuffer(bytes) && bytes.length <= 65536),
+    'Expected one to 64 measurement receipts for a staged learner.');
+  }
   return {
     guests, voters, seed: voters[0], witness: observer, workload, pauseS, receiptPath, stageOnly,
-    // The measured-lab profile was composed on this three-voter deployment,
-    // so its controller bounds were measured on c1 to c3 only. c4 applies the
-    // same digest once it replicates it, but its controller error was never
-    // measured.
-    measuredVoters: voters.map(slot => slot.guest), unmeasuredVoters: [staged.guest],
+    // The full receipt and raw measurements stay out of the evidence file.
+    ...(measurementBytes && { measurements: { receipt, profileBytes: Buffer.from(JSON.stringify(profile)), measurementBytes } }),
     labLossTiming: flags.labLossTiming, failover: true, labControls,
     profile: { sha256: profileSha256, ...checked },
     lossReference: proof6LossReference(lossEvidence, receipt, checked, lossEvidenceSha256),
@@ -290,6 +300,45 @@ const statusRecord = state => ({ leader: state?.raftLeader ?? null, controlJoinR
 const confirmBy = (requested, settled) => [settled + seconds(proof6Limits.confirm_s),
   requested + seconds(proof6Limits.lease_s)].reduce((a, b) => (a < b ? a : b));
 
+// Retain the fields needed to check the spare's identity, including on an
+// independent read after the trial. No enrolment material belongs here.
+function spareInspection(row) {
+  const { build_sha256, boot_id, address, active, pending, replacing_build, replicated,
+    mesh_endpoints, lab_settings, lab_guest, identity } = row;
+  return { build_sha256, boot_id, address, active, pending, replacing_build, replicated,
+    mesh_endpoints, lab_settings, lab_guest, identity: identity && {
+      node_id: identity.node_id, installation_id: identity.installation_id, replicated: identity.replicated,
+    } };
+}
+
+// Rebuild coverage from the exact input receipts. A committed digest alone
+// cannot establish that the learner contributed its own four voter bounds.
+function measuredSpare(plan, evidence, before) {
+  const { receipt, profileBytes, measurementBytes } = plan.measurements;
+  const candidate = proof6Candidate(receipt, before);
+  const covered = profileCoverage({ receipt, profileBytes, version: plan.profile.version, measurementBytes,
+    executions: { [evidence.execution]: evidence.target }, candidate });
+  requireProof6(covered.status === 'covered', 'Missing learner or deployment measurements: ' + covered.missing.join(', '));
+  requireProof6(covered.sha256 === plan.profile.applied.sha256 &&
+    sameIds(covered.measured_voters, [...plan.voters.map(slot => slot.guest), staged.guest]),
+  'The measurement receipts do not cover the planned profile and all four controllers.');
+  return { candidate, covered };
+}
+
+function measuredControllers(plan, evidence) {
+  const coverage = evidence.loss_coverage;
+  const { candidate, covered } = measuredSpare(plan, evidence, coverage?.before);
+  const after = proof6Candidate(plan.measurements.receipt, coverage.after);
+  const actual = evidence.staged;
+  requireProof6(isDeepStrictEqual(candidate, after) && actual?.guest === candidate.guest &&
+    actual.node_id === candidate.node_id && actual.boot_id === candidate.boot_id &&
+    actual.management_ipv4 === candidate.management_ipv4 &&
+    actual.status?.controlJoinRole === 'learner' && !eligibilityGap(actual.status, plan.profile.applied) &&
+    coverage.measurement_set === covered.measurement_set,
+  'The measured learner, boot, profile or measurement set changed.');
+  return covered.measured_voters;
+}
+
 export async function runProof6(plan, io, output) {
   const { guests, voters, seed, witness, workload } = plan;
   const hosts = guests.filter(slot => slot.role === 'host');
@@ -300,7 +349,7 @@ export async function runProof6(plan, io, output) {
     label, scope, proof: 6, run_id: io.id(), revision: plan.receipt.commit, build_sha256: plan.receipt.build_sha256,
     installation_id: plan.receipt.installation_id, receipt_path: plan.receiptPath, workload, witness: witness.guest,
     harness: io.harness ? io.harness() : { revision: null, error: 'not read' },
-    loss_coverage: { measured_voters: plan.measuredVoters, unmeasured_voters: plan.unmeasuredVoters,
+    loss_coverage: { measured_voters: voters.map(slot => slot.guest), unmeasured_voters: [staged.guest],
       basis: 'The measured-lab profile bounds controller error only on the voters of the deployment it was composed on.' },
     stage_only: plan.stageOnly, pause_s: plan.stageOnly ? null : plan.pauseS,
     voters_before: voters.map(slot => slot.guest), staged_voter: staged.guest,
@@ -521,6 +570,16 @@ export async function runProof6(plan, io, output) {
       (await io.deploy(target, 'proof4-scope', [grant.executionId])).populated === true &&
       (await io.deploy(other, 'proof4-scope', [grant.executionId])).populated === false,
     'The protected execution has no live supervisor deadline and populated scope on one host alone.');
+
+    if (plan.measurements) {
+      const before = spareInspection(spare);
+      const { candidate, covered } = measuredSpare(plan, evidence, before);
+      requireProof6(!set.pending && set.progress?.some(peer => peer.nodeId === candidate.node_id &&
+        peer.promotionBlocker === null), 'Measured cnv-lab-c4 must already be a caught-up learner.');
+      evidence.loss_coverage = { before, measurement_set: covered.measurement_set,
+        measured_voters: covered.measured_voters, unmeasured_voters: [],
+        basis: 'The committed measurement set covers the voters and the staged learner on this boot.' };
+    }
 
     // Stage c4 as a caught-up learner, as lab deploy enrols c2 to c4.
     phase = 'stage';
@@ -753,6 +812,9 @@ export async function runProof6(plan, io, output) {
       for (const slot of all) {
         const unit = await collect(() => units(slot));
         evidence.identities.after[slot.guest] = unit.error ? unit : { boot_id: unit.boot_id, core: unit.core, supervisor: unit.supervisor };
+      }
+      if (plan.measurements) {
+        evidence.loss_coverage.after = await collect(async () => spareInspection(await io.deploy(c4, 'inspect')));
       }
       const roster = await collect(() => io.deploy(seed, 'roster'));
       evidence.membership_after = roster.error ? roster : roster.controlSet ?? null;
@@ -1044,7 +1106,16 @@ export function assessProof6(plan, evidence) {
   // election poll, as the elected successor or in any observation round. The
   // profile's bounds then do not cover the controller that would record a
   // loss, whatever digest it applied.
-  const measuredVoters = plan.measuredVoters ?? voters.map(slot => slot.guest);
+  let measuredVoters = voters.map(slot => slot.guest);
+  if (plan.measurements || evidence.loss_coverage?.measurement_set) {
+    try {
+      requireProof6(plan.measurements, 'Supply the original --measurement receipts to reassess learner coverage.');
+      measuredVoters = measuredControllers(plan, evidence);
+    } catch (error) {
+      missing.push('Learner timing coverage: ' + error.message);
+      ineligible.push(staged.guest + ' (unverified timing measurements)');
+    }
+  }
   const unmeasured = controls.filter(slot => !measuredVoters.includes(slot.guest));
   const unmeasuredIds = new Map(unmeasured.map(slot => [slot.node_id, slot.guest]));
   const unmeasuredLeadership = [];
@@ -1143,7 +1214,7 @@ export function assessProof6(plan, evidence) {
     profile: { version: plan.profile.version, provenance: plan.profile.provenance, sha256: plan.profile.sha256,
       covers_execution: plan.profile.executions.includes(execution), applied: expected },
     commitment: ineligible.length ? 'unconfirmed' : 'applied',
-    measured_voters: measuredVoters, unmeasured_voters: plan.unmeasuredVoters ?? [staged.guest],
+    measured_voters: measuredVoters, unmeasured_voters: measuredVoters.includes(staged.guest) ? [] : [staged.guest],
     coverage: unmeasuredLeadership.length ? 'unmeasured_leader' : firstGap !== null ? 'unobserved_term' : 'measured_leaders',
     first_unobserved_term: firstGap,
     unmeasured_leadership: unmeasuredLeadership,
@@ -1179,6 +1250,7 @@ async function main(argv) {
   const lossBytes = parsed.lossEvidencePath ? read(parsed.lossEvidencePath, 16 << 20) : null;
   const receipt = JSON.parse(receiptBytes);
   const plan = proof6Plan(receipt, { ...parsed, profile: JSON.parse(profileBytes), profileSha256: digest(profileBytes),
+    measurementBytes: parsed.measurementPaths?.map(path => read(path, 65536)),
     receiptPath: realpathSync(parsed.receiptPath), lossEvidence: lossBytes ? JSON.parse(lossBytes) : undefined,
     lossEvidenceSha256: lossBytes ? digest(lossBytes) : undefined });
   const evidence = await runProof6(plan, defaultIo(receipt, plan.labControls), parsed.output);

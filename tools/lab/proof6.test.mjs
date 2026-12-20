@@ -8,7 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { timingSummary } from './loss-timing.mjs';
+import { digest } from './phase1-transfer.mjs';
+import { boundRules, measurementKind, measurementSetReference, timingSummary } from './loss-timing.mjs';
 import { assessProof6, defaultIo, eligibilityGap, endpointOperation, harnessRevision, parseProof6Args, proof6LabControls,
   proof6Limits, proof6Plan, runProof6, stagedOptions } from './proof6.mjs';
 
@@ -140,7 +141,7 @@ function world(planned, scenario = {}) {
   let clock = 200n * second;
   const t0 = clock;
   const c4 = { identity: null, active: false, replicated: false, learner: false, endpoints: false, staged: false,
-    ...(scenario.learner && { identity: { installation_id: installation, node_id: n4 }, active: true, replicated: true,
+    ...(scenario.learner && { identity: { installation_id: installation, node_id: n4, replicated: true }, active: true, replicated: true,
       learner: true, endpoints: true, staged: true }) };
   const plannedLab = scenario.labSettings ?? { lab_raft_cuts: false, lab_loss_timing_profile: true };
   const noLab = { lab_raft_cuts: false, lab_loss_timing_profile: false };
@@ -223,7 +224,7 @@ function world(planned, scenario = {}) {
               boot_id: boot(7), active: c4.active, pending: false, replacing_build: false, identity: c4.identity,
               replicated: c4.replicated, mesh_endpoints: scenario.c4Mesh ?? null,
               lab_settings: scenario.c4Settings !== undefined ? scenario.c4Settings : c4.staged ? plannedLab : null,
-              lab_guest: scenario.c4Guest ?? true };
+              lab_guest: scenario.c4Guest ?? true, ...(state.electedAt !== null && scenario.afterSpare) };
           }
           return { build_sha256: 'a'.repeat(64), address: slot.management_ipv4, active: true, pending: false,
             replacing_build: false, boot_id: slot.boot_id, identity: { installation_id: installation, node_id: slot.node_id },
@@ -777,6 +778,100 @@ test('phase1 proof 6 is inconclusive without a distinct election, activation, re
   assert.match(undated.missing.join(' '), /cnv-lab-c3: no start time bounds its loss conditions/);
   const early = reassess(copy => { copy.election.not_before_mac_ns = String(BigInt(copy.activation.confirmed_mac_ns) - second); });
   assert.match(early.missing.join(' '), /not shown after the membership change/);
+});
+
+// One measured execution on h1. The controller and observer bounds include
+// the learner. Only the original five mesh guests supply survivor samples.
+function measured(options = {}) {
+  const values = { ...bounds, ...profile().meshDrain };
+  const measurementBytes = [];
+  for (const [bound, rule] of Object.entries(boundRules)) {
+    const subjects = rule.subjects === 'host' ? [4] : rule.subjects === 'voters' ? [1, 2, 3, 7] : [1, 2, 3, 4, 5];
+    for (const n of subjects) {
+      if (n === 7 && options.skip === bound) continue;
+      const subject = { node_id: node(n), boot_id: boot(n) };
+      if (n === 7) Object.assign(subject, options.subject);
+      measurementBytes.push(Buffer.from(JSON.stringify({
+        kind: measurementKind, schema: 1, provenance: 'measured-lab', installation_id: installation,
+        build_sha256: receipt().build_sha256, commit: receipt().commit, bound, subject,
+        conservative_value: String(values[bound] + (n === 7 && options.tighter === bound ? 1 : 0)),
+        samples: 40, method: 'Simulated guest clocks.',
+      })));
+    }
+  }
+  const evidence = measurementSetReference(measurementBytes.map(bytes => ({ sha256: digest(bytes) })));
+  const input = profile({ evidence });
+  return { measurementBytes, profile: input, profileSha256: digest(Buffer.from(JSON.stringify(input))) };
+}
+
+test('phase1 proof 6 credits a measured learner elected on its original boot only with the bound receipts', async () => {
+  const args = ['--receipt=r', '--workload=' + workload, '--witness=cnv-lab-c3', '--timing-profile=p', 'out'];
+  const samples = ['--measurement=a', '--measurement=b'];
+  assert.deepEqual(parseProof6Args([...args, ...samples]).measurementPaths, ['a', 'b']);
+  for (const bad of [['--measurement='], ['--measurement=a', '--stage-only'], Array(65).fill('--measurement=a')]) {
+    assert.throws(() => parseProof6Args([...args, ...bad]));
+  }
+  const input = measured();
+  const { planned, evidence, error } = await run(input, { learner: true, successor: n4 });
+  assert.equal(evidence.status, 'passed', error?.message ?? JSON.stringify(evidence.result?.missing));
+  assert.equal(evidence.result.election.successor_guest, 'cnv-lab-c4');
+  const path = evidence.result.loss_path;
+  assert.equal(path.status, 'enabled');
+  assert.deepEqual(path.measured_voters, [...names.slice(0, 3), 'cnv-lab-c4']);
+  assert.deepEqual(path.unmeasured_voters, []);
+  assert.equal(evidence.loss_coverage.measurement_set, input.profile.evidence);
+  assert.equal(evidence.loss_coverage.before.boot_id, boot(7));
+  assert.deepEqual(evidence.loss_coverage.after, evidence.loss_coverage.before);
+  const saved = JSON.parse(JSON.stringify(evidence));
+  assert.equal(assessProof6(planned, saved).verdict, 'passed');
+  // Neither a derived list nor the text in the report is a substitute for
+  // the receipt bytes at reassessment.
+  const unbound = plan({ ...input, measurementBytes: undefined });
+  unbound.measuredVoters = path.measured_voters;
+  const rejected = assessProof6(unbound, saved);
+  assert.equal(rejected.verdict, 'inconclusive');
+  assert.equal(rejected.loss_path.coverage, 'unmeasured_leader');
+  for (const change of [
+    e => { e.loss_coverage.before.identity.node_id = node(9); },
+    e => { e.loss_coverage.after.boot_id = boot(9); },
+    e => { e.loss_coverage.after.build_sha256 = 'f'.repeat(64); },
+    e => { delete e.loss_coverage.after; },
+    e => { e.loss_coverage.measurement_set += '0'; },
+    e => { e.staged.management_ipv4 = '192.168.104.40'; },
+  ]) {
+    const copy = structuredClone(saved);
+    change(copy);
+    const grade = assessProof6(planned, copy);
+    assert.equal(grade.verdict, 'inconclusive');
+    assert.equal(grade.loss_path.coverage, 'unmeasured_leader');
+  }
+  input.measurementBytes.pop();
+  assert.equal(assessProof6(plan(input), saved).verdict, 'inconclusive');
+});
+
+test('phase1 proof 6 refuses incomplete or mismatched learner measurements before a promotion or a pause', async () => {
+  const changed = measured();
+  changed.measurementBytes[0] = Buffer.concat([changed.measurementBytes[0], Buffer.from(' ')]);
+  for (const [input, learner, reason] of [
+    [measured(), false, /inspection/],
+    [changed, true, /profile evidence/],
+    [measured({ subject: { boot_id: boot(9) } }), true, /outside this deployment/],
+    [measured({ subject: { node_id: node(9) } }), true, /outside this deployment/],
+    [measured({ skip: 'controllerErrorNs' }), true, /missing.*measurement/i],
+    [measured({ skip: 'fastObserverPpm' }), true, /missing.*measurement/i],
+    [measured({ tighter: 'observerErrorNs' }), true, /observerErrorNs/],
+  ]) {
+    const { io, error, evidence } = await run(input, { learner, successor: n4 });
+    assert.equal(evidence.status, 'refused');
+    assert.match(error.message, reason);
+    assert.equal(evidence.result, undefined);
+    assert.deepEqual(changing(io), []);
+    assert.deepEqual(labCalls(io), []);
+  }
+  const drift = await run(measured(), { learner: true, successor: n4, afterSpare: { boot_id: boot(9) } });
+  assert.equal(drift.evidence.status, 'inconclusive');
+  assert.equal(drift.evidence.result.loss_path.coverage, 'unmeasured_leader');
+  assert.equal(drift.evidence.cleanup, 'confirmed');
 });
 
 test('phase1 proof 6 is inconclusive with the loss path unshown when the unmeasured c4 is elected or seen leading', async () => {
