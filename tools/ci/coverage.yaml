@@ -12591,6 +12591,7 @@ coverage:
           - canaveral_store::replication::tests::tls_processes::learner_keeps_admitted_issuers_until_replay_reaches_its_admission
           - canaveral_store::replication::tests::learner_catch_up::learner_catches_up_and_joins_under_a_non_founder_leader_after_the_founder_left
           - canaveral_store::replication::tests::learner_catch_up::learner_restarted_behind_its_admission_catches_up_from_the_pinned_seed
+          - canaveral_store::replication::tests::tls_processes::tls_learner_catches_up_through_its_pinned_admission
   - capabilities:
       - feature:committed-control-endpoints
     checks:
