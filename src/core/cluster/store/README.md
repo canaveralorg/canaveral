@@ -1094,11 +1094,12 @@ Applied trust below the floor is not installed, because the newer
 checkpoint already reflects every change it records. Applied trust at the
 floor's index from a different entry is refused as another history. The
 first applied trust at or past the floor replaces the seed issuers for
-good, including any withdrawal or revocation it records. The daemon pins
-again from the same checkpoint on every start until the learner is ready,
-so a restart behind the floor keeps the seed and a restart past it drops
-the seed at once. `Transport::seed_revision` reports the floor to the lane
-for seed admission; transports without one report none.
+good, including any withdrawal or revocation it records. On every start
+with saved admission, the daemon pins the checkpoint again. It reconciles
+stored trust before starting replication, so a restart behind the floor
+keeps the seed and a restart at or past it drops the seed at once.
+`Transport::seed_revision` reports the floor to the lane for seed admission.
+Transports without one report none.
 
 Managed control CAs use ECDSA P-256 for checkpoint signatures. The final
 joint step reports `CheckpointRequired(position)` until the cluster holds a

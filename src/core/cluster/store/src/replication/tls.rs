@@ -154,9 +154,9 @@ impl TlsTransport {
     /// omit the voters that now lead it. Applied trust below the floor is
     /// therefore not installed: every change it records is already reflected
     /// in the newer checkpoint. Applied trust at or past the floor replaces
-    /// the seed issuers for good. The daemon pins again from the same
-    /// checkpoint on each start until the learner is ready, so a restart
-    /// behind the floor keeps the seed and one past it drops it at once.
+    /// the seed issuers for good. Each start with saved admission pins
+    /// the checkpoint again. Reconciliation before replication starts
+    /// drops the seed at once if stored trust has reached the floor.
     pub fn pin_seed_issuers(
         &self,
         admission: &super::Configuration,
