@@ -18,6 +18,9 @@ mod kvm;
 #[path = "process/move_tests.rs"]
 mod handoff;
 
+#[path = "process/pre_ack_tests.rs"]
+mod pre_ack;
+
 const CHILD: &str = "CNV_TEST_VM_SUPERVISOR_CHILD";
 const SETUP: Duration = Duration::from_secs(45);
 const CLEANUP: Duration = Duration::from_secs(30);

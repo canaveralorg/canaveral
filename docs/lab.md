@@ -1618,6 +1618,39 @@ does not exercise a daemon crash, network partition, replacement host or
 platform timing qualification. The phase 1 trials still need timestamps
 from both sides.
 
+### Crash before the last maintenance acknowledgement
+
+A second ignored Linux test reuses this harness for the
+[D118](architecture.md#decision-log) boundary. Run it on the same kind of
+worker, with the same inputs and build, as a separate run.
+
+```sh
+cargo test --locked -p canaverald --features native-host-fixture --bin canaverald \
+  node_enrolment::control::renewal_tests::vm_placement_tests::process::pre_ack::real_kvm_keeps_the_ordinary_lease_when_the_relay_dies_before_the_last_acknowledgement \
+  -- --ignored --exact --nocapture --test-threads=1
+```
+
+The test starts two child processes: the supervisor, and a relay that
+carries every frame between it and Control. After the renewal, the
+supervisor durably prepares the deadline of an offer that Control commits
+in its replicated store. The offer names this host and a second enrolled
+host, so this host's acknowledgement is not the last one. The store refuses
+to activate the offer. Control then kills the relay with `SIGKILL`. The
+supervisor must see its channel close, keep the renewed deadline in its
+durable record and its arm, and let the QEMU watchdog halt the run within
+the same window as the renewal test, long before the prepared deadline. It
+confirms the expiry and an empty scope. Control keeps the reservation
+until it commits that report and sees no activation.
+
+The output keeps the renewal test's four observation lines and adds one
+line with the prepared and armed deadlines. The test uses a test-only
+maintenance bound, not a qualified one, and calls the supervisor binding's
+maintenance operations directly, without the session worker, its socket
+or its gate. No supervisor runs for the second host. The relay only
+copies bytes. The supervisor writes its stop report to a private file,
+which Control reads after the supervisor exits. Nothing here opens
+maintenance in a shipping build.
+
 ## Move between separate VM supervisors
 
 Run the portable test on a development machine with loopback available.

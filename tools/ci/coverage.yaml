@@ -15185,6 +15185,8 @@ unhosted:
     reason: The real_kvm_move_between_supervisors test requires two approved KVM workers, private management relays and pinned stateless guest media
   - capability: vm-native-kvm-supervised-renewal
     reason: The separate_supervisor_confirms_real_kvm_watchdog_halt test requires an approved KVM worker and pinned stateless guest media
+  - capability: vm-native-kvm-maintenance-pre-acknowledgement-crash
+    reason: The real_kvm_keeps_the_ordinary_lease_when_the_relay_dies_before_the_last_acknowledgement test requires an approved KVM worker and pinned stateless guest media
   - capability: vm-native-firmware-tap-cgroup
     reason: Requires native firmware, networking and delegated cgroup trials on approved hosts
   - capability: linux-mesh-physical-suspend

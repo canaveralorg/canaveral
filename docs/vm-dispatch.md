@@ -398,7 +398,11 @@ clock bound. Until those exist, the gate refuses before
 anything is journaled. Once open, an installed deadline reaches the native watchdog
 through the ordinary arm. A supervisor restart still fences every running
 execution, so a crash before the activation leaves the ordinary lease in
-force.
+force. An ignored KVM test, described in
+[the lab guide](lab.md#crash-before-the-last-maintenance-acknowledgement),
+prepares a committed offer on a real supervisor, kills the relay before the
+offer's last acknowledgement and checks that the native watchdog halts the
+run at the ordinary deadline. It uses a test-only bound.
 
 ## Stop, restart and retirement
 
