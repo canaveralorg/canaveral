@@ -22,6 +22,10 @@ impl Control for Arc<SqliteStore> {
         <SqliteStore as Control>::barrier(self, authority).await
     }
 
+    async fn prepare_wait(&self, authority: LeaderCommandAuthority) {
+        <SqliteStore as Control>::prepare_wait(self, authority).await
+    }
+
     async fn state(&self) -> Option<DetectorState> {
         <SqliteStore as Control>::state(self).await
     }

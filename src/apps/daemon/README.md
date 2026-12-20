@@ -812,6 +812,14 @@ five-second intervals without an accepted renewal mark the incarnation
 suspect. An accepted renewal resets the intervals. Elections preserve
 completed intervals and sample unfinished intervals again.
 
+With protected host failover enabled, the leader starts its own loss wait
+while a protected host is still healthy. It checks again at the regular
+five-second interval, so a failed quorum read or a clock break can be
+retried. An uninterrupted term and clock preserve the first installation.
+The store still checks the current leadership, the timing profile and every
+hold on admission. The 105-second minimum runs from the later of the
+installation and the relevant grant's local application.
+
 Use `serve --loss-timing-profile PATH`, `CANAVERAL_CORE_LOSS_TIMING_PROFILE`
 or the `loss_timing_profile` configuration field to submit a JSON timing
 profile from a replicated control node. The leader commits newer versions.

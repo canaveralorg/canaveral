@@ -41,6 +41,8 @@ pub(super) trait Control {
     /// A read barrier in the authority's own term, so a new leader reads
     /// every committed entry before it acts on what it reads.
     async fn barrier(&self, authority: LeaderCommandAuthority) -> bool;
+    /// Best effort only. The store always checks the wait again on loss.
+    async fn prepare_wait(&self, authority: LeaderCommandAuthority);
     async fn state(&self) -> Option<DetectorState>;
     /// True only when the command applied.
     async fn propose(&self, authority: LeaderCommandAuthority, command: Command) -> bool;
@@ -67,6 +69,12 @@ impl Control for SqliteStore {
         self.leader_barrier().await.is_ok_and(|barrier| {
             barrier.leader == authority.leader && barrier.through.term == authority.term
         })
+    }
+
+    async fn prepare_wait(&self, authority: LeaderCommandAuthority) {
+        if self.prepare_loss_wait(authority).await.is_err() {
+            tracing::debug!(term = authority.term, "loss wait preparation deferred");
+        }
     }
 
     async fn state(&self) -> Option<DetectorState> {
@@ -253,6 +261,20 @@ impl Detector {
             self.next_loss = None;
             return;
         };
+        // Install the leader's own clock anchor before suspicion. A healthy
+        // repeat keeps the original installation, a clock break or election
+        // needs a new one. Retry only on the ordinary interval. This never
+        // substitutes for the store's barrier and wait on the actual loss.
+        if failover
+            && hosts.iter().any(|host| {
+                host.host_only
+                    && !host.authority_closed
+                    && !host.loss_recorded
+                    && !host.liveness.suspect()
+            })
+        {
+            store.prepare_wait(authority).await;
+        }
         if let Some(profile) = self.committed.change(committed.as_ref()) {
             // The version and digest only: the evidence text stays in the store.
             tracing::info!(

@@ -48,6 +48,7 @@ fn profile() -> LossTimingProfile {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Event {
+    Prepare,
     Silence(u8),
     SilenceRefused,
     LossRefused,
@@ -134,6 +135,14 @@ impl Control for Script {
 
     async fn barrier(&self, _: LeaderCommandAuthority) -> bool {
         self.with(|world| world.leader)
+    }
+
+    async fn prepare_wait(&self, expected: LeaderCommandAuthority) {
+        assert_eq!(expected, authority());
+        self.with(|world| {
+            assert!(world.leader);
+            world.record(Event::Prepare);
+        });
     }
 
     async fn state(&self) -> Option<DetectorState> {
@@ -266,7 +275,13 @@ async fn the_leader_records_loss_and_places_within_a_second_of_admission() {
         .filter(|(_, event)| matches!(event, Event::Silence(_) | Event::SilenceRefused))
         .map(|(at, _)| *at)
         .collect();
+    // The healthy interval and the first two silent intervals prepare the
+    // wait. A fast loss retry must not add another preparation barrier.
+    let preparation = script.times(Event::Prepare);
+    assert_eq!(preparation.len(), 3);
+    assert_eq!(preparation[0], Duration::ZERO);
     assert_eq!(silences.len(), 3);
+    assert!(preparation[1] >= silences[0] && preparation[2] < silences[2]);
     assert_eq!(script.times(Event::Silence(3)), [silences[2]]);
     assert!(gaps(&silences)
         .iter()
@@ -414,6 +429,36 @@ async fn a_run_of_committed_steps_stops_at_the_budget() {
         replacement.due,
         Some(start + COMMIT * (PROGRESS_BUDGET as u32 + 1) + MESH_READBACK)
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_the_opted_in_leader_prepares_the_wait_before_suspicion() {
+    let script = Script::new(Duration::ZERO, 1);
+    let mut detector = Detector::default();
+    let clock = Paused(Due::now());
+
+    // Observing a committed profile or recording silence is insufficient.
+    for enabled in [false, true] {
+        detector
+            .turn_interval(&script, &clock, None, enabled, false)
+            .await;
+    }
+    script.with(|world| world.leader = false);
+    detector
+        .turn_interval(&script, &clock, None, true, true)
+        .await;
+    assert!(script.events().is_empty());
+
+    script.with(|world| world.leader = true);
+    detector
+        .turn_interval(&script, &clock, None, true, true)
+        .await;
+    assert_eq!(script.events(), [(Duration::ZERO, Event::Prepare)]);
+
+    // Loss retry scheduling and replacement progress must not cause another
+    // installation between heartbeat boundaries.
+    detector.pass(&script, &clock, None, true, true).await;
+    assert_eq!(script.events(), [(Duration::ZERO, Event::Prepare)]);
 }
 
 #[tokio::test(start_paused = true)]

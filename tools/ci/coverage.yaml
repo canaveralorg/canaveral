@@ -12547,6 +12547,7 @@ coverage:
   - capabilities:
       - command:DeclareProtectedHostLost
       - feature:lease-declare-loss
+      - feature:protected-host-loss-wait-before-suspicion
       - feature:lease-stateless-replacement
     checks:
       - job: core/foundation
@@ -12555,6 +12556,7 @@ coverage:
           - canaverald-bin::node_enrolment::control::loss_detector::replacement::silence_to_replacement_survives_turnover_and_reopen
           - canaverald-bin::node_enrolment::control::loss_detector::replacement::enablement::opted_out_installation_stays_disabled_when_successor_requests_failover
           - canaverald-bin::node_enrolment::control::loss_detector::cadence::the_leader_records_loss_and_places_within_a_second_of_admission
+          - canaverald-bin::node_enrolment::control::loss_detector::cadence::only_the_opted_in_leader_prepares_the_wait_before_suspicion
           - canaverald-bin::node_enrolment::control::loss_detector::cadence::lost_leadership_pauses_loss_and_replacement_until_it_returns
           - canaverald-bin::node_enrolment::control::loss_detector::cadence::a_run_of_committed_steps_stops_at_the_budget
           - canaverald-bin::node_enrolment::control::loss_detector::cadence::every_pass_schedules_the_next_one_in_the_future
