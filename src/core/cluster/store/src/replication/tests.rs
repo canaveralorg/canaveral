@@ -306,6 +306,8 @@ struct TestGate {
     record_loss_evidence: AtomicBool,
     loss_bounds: StateLock<Option<[Option<u64>; 3]>>,
     protected_bounds: StateLock<Vec<(canaveral_domain::LeaseAdmission, LossTiming)>>,
+    /// Synthetic maintenance-qualified limits with their interval ceiling.
+    maintenance_bound: StateLock<Option<(u64, LossTiming)>>,
     withdraw_bound_after_preflight: AtomicBool,
     last_loss_cutoff: StateLock<Option<RenewalCutoff>>,
     loss_clock_after_preflight: StateLock<Option<RenewalInstant>>,
@@ -454,6 +456,21 @@ impl ConsensusGate for TestGate {
             .unwrap()
             .iter()
             .find_map(|(known, limits)| (known == admission).then_some(*limits)))
+    }
+
+    fn maintenance_loss_timing(
+        &self,
+        _: &Command,
+        _: canaveral_domain::NodeActor,
+        duration_nanos: u64,
+        _: &dyn canaveral_domain::persistence::Reader,
+    ) -> StorageResult<Option<LossTiming>> {
+        Ok(self
+            .maintenance_bound
+            .lock()
+            .unwrap()
+            .filter(|(interval, _)| duration_nanos <= *interval)
+            .map(|(_, timing)| timing))
     }
 
     fn authorize_promise(

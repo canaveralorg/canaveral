@@ -827,6 +827,31 @@ async fn maintenance_holds_extend_or_refuse_recovery() {
     };
     let voter = *selected.intent.fenced.iter().next().unwrap();
     let beyond = Err(SurrenderError::MaintenanceHoldBeyondCertifiedBound);
+    let offer =
+        |selected: &Receipt, holders: Vec<Uuid>, duration_ns, index| CommittedMaintenanceOffer {
+            authority: LeaderCommandAuthority {
+                leader: PeerIdentity::from_marker(fixture.local, 1),
+                term: 2,
+                membership: Revision::from_log_id(fixture.applied),
+            },
+            position: LogPosition {
+                index,
+                ..selected.last_log
+            },
+            proposal: MaintenanceProposal {
+                hosts: holders
+                    .into_iter()
+                    .map(|node_id| MaintenanceHostRequests {
+                        host: canaveral_domain::NodeActor {
+                            node_id,
+                            incarnation: 1,
+                        },
+                        challenges: vec![Uuid::from_u128(4)],
+                    })
+                    .collect(),
+                duration_ns,
+            },
+        };
     for (duration_ns, age, fenced, holders, expected) in [
         (15, 17, false, vec![host], Ok(18)),
         (20, 0, false, vec![host], Ok(23)),
@@ -842,28 +867,37 @@ async fn maintenance_holds_extend_or_refuse_recovery() {
         if fenced {
             selected.intent.fenced_hosts.insert(host);
         }
-        let offer = CommittedMaintenanceOffer {
-            authority: LeaderCommandAuthority {
-                leader: PeerIdentity::from_marker(fixture.local, 1),
-                term: 2,
-                membership: Revision::from_log_id(fixture.applied),
-            },
-            position: selected.last_log,
-            proposal: MaintenanceProposal {
-                hosts: holders
-                    .into_iter()
-                    .map(|node_id| MaintenanceHostRequests {
-                        host: canaveral_domain::NodeActor {
-                            node_id,
-                            incarnation: 1,
-                        },
-                        challenges: vec![Uuid::from_u128(4)],
-                    })
-                    .collect(),
-                duration_ns,
-            },
-        };
+        let offer = offer(&selected, holders, duration_ns, selected.last_log.index);
         let result = plan_wait(selected, &[offer], timing, age);
+        assert_eq!(result.map(|wait| wait.wait_ns), expected);
+    }
+    // A replaced offer keeps its own, longer hold beside its successor's.
+    let index = selected.last_log.index;
+    let offers = [
+        offer(&selected, vec![host], 20, index - 1),
+        offer(&selected, vec![host], 5, index),
+    ];
+    assert_eq!(
+        plan_wait(selected.clone(), &offers, timing, 0).map(|wait| wait.wait_ns),
+        Ok(23)
+    );
+    // Without a certified stop allowance no hold is shown to have ended,
+    // however old: refuse unless every holder is powered off (D121).
+    let untailed = RecoveryTiming {
+        maintenance_stop_tail_ns: 0,
+        ..timing
+    };
+    for (fenced, age, expected) in [
+        (false, 0, beyond),
+        (false, 1_000, beyond),
+        (true, 0, Ok(10)),
+    ] {
+        let mut selected = selected.clone();
+        if fenced {
+            selected.intent.fenced_hosts.insert(host);
+        }
+        let offer = offer(&selected, vec![host, voter], 1, index);
+        let result = plan_wait(selected, &[offer], untailed, age);
         assert_eq!(result.map(|wait| wait.wait_ns), expected);
     }
     let invalid = RecoveryTiming {

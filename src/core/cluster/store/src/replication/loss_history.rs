@@ -362,6 +362,13 @@ fn timed_admission(
         grant_cutoff: cutoff,
     };
     if !super::loss_inventory::drained(tx, &rows, gate, &admission, request.command())?
+        || !super::loss_inventory::maintenance_drained(
+            tx,
+            &rows,
+            gate,
+            &admission,
+            request.command(),
+        )?
         || !gate.authorize_timed_loss(&admission, request.command(), &rows)
     {
         return Ok(None);

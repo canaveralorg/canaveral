@@ -267,8 +267,9 @@ pub(crate) struct ActivationRequest {
 
 /// Committed authority for the named supervisors to install the deadlines
 /// they prepared for one offer. It changes no ordinary grant or cut-off,
-/// and it outlives a successor offer, so recovery and the loss gate can keep
-/// its hold. Nothing consumes it yet.
+/// and it outlives a successor offer. The loss gate holds every incarnation
+/// of each named node through its full maintenance hold; recovery still holds
+/// every retained offer. No supervisor receives it yet.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CommittedMaintenanceActivation {
@@ -368,12 +369,33 @@ pub(crate) fn activate(
             .iter()
             .any(|prior| prior.offer == activation.offer)
         || !hosts_eligible(&rows, &offer.proposal)?
+        || authority_closed(&rows, &offer.proposal)?
     {
         return rejected();
     }
     state.maintenance_activations.push(activation);
     save_control_state(tx, &state)?;
     Ok(Applied::Empty.into())
+}
+
+/// A committed loss that closed a named incarnation's authority came first in
+/// the prefix. Activating after it would extend the host past its replacement.
+fn authority_closed(rows: &Rows<'_>, proposal: &MaintenanceProposal) -> StorageResult<bool> {
+    for requests in &proposal.hosts {
+        if canaveral_domain::persistence::protected_host_authority_closed(rows, requests.host)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Start the leader's local hold for an activation this replica just applied.
+pub(crate) fn record_applied(
+    tx: &Connection,
+    db: &crate::Database,
+    position: LogId,
+) -> StorageResult<()> {
+    super::loss_inventory::record_activation(tx, db, LogPosition::from_log_id(&position))
 }
 
 impl SqliteStore {

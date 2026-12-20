@@ -1,9 +1,14 @@
-use super::{loss_inventory::placed_group, mesh_fencing::enrol_host, *};
+use super::{
+    loss_inventory::{placed_group, refused, timing},
+    mesh_fencing::enrol_host,
+    *,
+};
 use crate::{
     raft::{self, Backend, Payload},
     records::Rows,
     replication::maintenance::{activate, apply, unresolved_loss, ActivationRequest, OfferRequest},
 };
+use canaveral_domain::testing::ProtectedSequence;
 use canaveral_domain::{
     persistence::{Record, RecordKey, Transaction},
     Actor, Applied, Collection, CommandV2, ErrorCode, Mutation, NodeActor, NodeState, Object,
@@ -16,6 +21,23 @@ async fn fixture() -> (
     LeaderCommandAuthority,
     MaintenanceProposal,
     Vec<Uuid>,
+) {
+    let (group, authority, proposal, [first, second]) = protected_fixture().await;
+    (
+        group,
+        authority,
+        proposal,
+        vec![first.execution_generation(), second.execution_generation()],
+    )
+}
+
+/// The renewed fixture with both protected executions on the first host,
+/// which is also the classified loss subject.
+async fn protected_fixture() -> (
+    Group,
+    LeaderCommandAuthority,
+    MaintenanceProposal,
+    [ProtectedSequence; 2],
 ) {
     let (group, authority, first, second, _) = placed_group().await;
     let leader = group.node(0);
@@ -47,7 +69,7 @@ async fn fixture() -> (
             ],
             duration_ns: 2 * LEASE_DURATION_NS,
         },
-        vec![first.execution_generation(), second.execution_generation()],
+        [first, second],
     )
 }
 
@@ -683,6 +705,52 @@ async fn activation_apply_rejects_stale_authority_offer_hosts_and_unresolved_los
             }
             rows.put(key, Record::Resource(Resource::Node(host)))?;
 
+            // A committed loss that closed a named incarnation precedes it.
+            // An inert loss record leaves that authority, and activation, open.
+            let named = offer.proposal.hosts[1].host;
+            let loss = |close_authority| {
+                let mutation = Mutation::DeclareProtectedHostLost {
+                    node: named,
+                    execution: Uuid::from_u128(61995),
+                    expected: canaveral_domain::ProtectedHostLiveness {
+                        renewal_revision: 0,
+                        silent_intervals: 3,
+                    },
+                    profile_version: 1,
+                    close_authority,
+                };
+                let command = Command::V2(CommandV2 {
+                    actor: Actor::Internal,
+                    at: 0,
+                    if_match: None,
+                    operation: Some(canaveral_domain::loss_detector_operation(&mutation)),
+                    mutation,
+                });
+                let confirmation = canaveral_domain::LeasePosition {
+                    term: authority.term,
+                    index: last.index,
+                    leader: authority.leader.node_id,
+                };
+                let loss: canaveral_domain::ProtectedHostLoss =
+                    serde_json::from_value(serde_json::json!({
+                        "command": command,
+                        "confirmation": confirmation,
+                        "provenance": "measured-lab",
+                        "evidence": "fixture",
+                    }))
+                    .unwrap();
+                Record::ProtectedHostLoss(Box::new(loss))
+            };
+            let loss_key = RecordKey::ProtectedHostLoss(named);
+            rows.put(loss_key.clone(), loss(true))?;
+            refuse(next, valid.clone(), false)?;
+            rows.put(loss_key.clone(), loss(false))?;
+            assert_eq!(attempt(next, valid.clone(), false)?, Applied::Empty.into());
+            let mut undone = control_state(&tx)?;
+            undone.maintenance_activations.clear();
+            save_control_state(&tx, &undone)?;
+            rows.put(loss_key, Record::Pruned)?;
+
             // The roster may not change between offer and activation.
             let state = control_state(&tx)?;
             let mut moved = state.clone();
@@ -1010,5 +1078,167 @@ async fn activation_survives_replacement_restart_and_snapshot() {
     );
     assert_eq!(grants(&receiver, &generations).await, before);
     receiver.shutdown().await.unwrap();
+    group.close().await;
+}
+
+/// The uninterrupted maintenance hold of the fixture's offer under `arm`.
+const HOLD: u64 = 2 * LEASE_DURATION_NS + 3;
+
+/// Both protected executions drain two ticks after their latest cut-off.
+/// Maintenance limits are qualified up to the cap, with a three-tick stop.
+fn arm(gate: &TestGate, runs: &[ProtectedSequence; 2]) {
+    *gate.protected_bounds.lock().unwrap() =
+        runs.iter().map(|run| (run.admission, timing(2))).collect();
+    *gate.maintenance_bound.lock().unwrap() = Some((MAX_MAINTENANCE_DURATION_NS, timing(3)));
+}
+
+async fn admitted(store: &SqliteStore, authority: LeaderCommandAuthority) {
+    let receipt = store
+        .propose_leader_command(authority, leader_test_command())
+        .await
+        .unwrap();
+    assert!(matches!(receipt.outcome, Outcome::V1(Applied::Session(_))));
+}
+
+#[tokio::test(start_paused = true)]
+async fn loss_waits_through_the_activated_hold_despite_renewals_and_a_successor() {
+    let (group, authority, proposal, runs) = protected_fixture().await;
+    let leader = group.node(0);
+    let gate = &group.gates[0];
+    arm(gate, &runs);
+    // Install the loss anchor before the activation applies.
+    refused(leader, authority).await;
+    assert!(leader.enable_vm_dispatch().await.unwrap());
+    let offer = leader
+        .commit_maintenance_offer(authority, proposal.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    // The inert offer alone holds nothing beyond the ordinary drain.
+    assert!(leader
+        .applied_maintenance_activations()
+        .await
+        .unwrap()
+        .is_empty());
+    let activated = 1_000;
+    loss_clock(gate, 100, activated);
+    leader
+        .commit_maintenance_activation(authority, &collected(&offer))
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Short renewals and a successor offer leave the longer hold in force.
+    loss_clock(gate, 100, activated + 10);
+    for (mut run, number) in [(runs[0], 61101), (runs[1], 61102)] {
+        run.renewal.challenge += 1;
+        run.renewal.sent_nanos += 1;
+        let grant = leader
+            .propose_leader_command(authority, run.renew(10, Uuid::from_u128(number)))
+            .await
+            .unwrap();
+        assert_eq!(grant.outcome, Applied::Empty.into());
+    }
+    let successor = leader
+        .commit_maintenance_offer(authority, proposal)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(successor.position.index > offer.position.index);
+    loss_clock(gate, 100, activated + 10 + LEASE_DURATION_NS + 2);
+    refused(leader, authority).await;
+    loss_clock(gate, 100, activated + HOLD - 1);
+    refused(leader, authority).await;
+
+    // Without limits qualified over the whole interval, the hold never ends.
+    loss_clock(gate, 100, activated + HOLD);
+    *gate.maintenance_bound.lock().unwrap() = None;
+    refused(leader, authority).await;
+    *gate.maintenance_bound.lock().unwrap() = Some((LEASE_DURATION_NS, timing(3)));
+    refused(leader, authority).await;
+    *gate.maintenance_bound.lock().unwrap() = Some((MAX_MAINTENANCE_DURATION_NS, timing(0)));
+    refused(leader, authority).await;
+    arm(gate, &runs);
+    admitted(leader, authority).await;
+    group.close().await;
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Interruption {
+    MissingSample,
+    ClockBreak,
+    Restart,
+    LeaderChange,
+}
+
+#[tokio::test(start_paused = true)]
+async fn maintenance_hold_starts_again_without_a_sample_or_after_a_break_restart_or_new_leader() {
+    for interruption in [
+        Interruption::MissingSample,
+        Interruption::ClockBreak,
+        Interruption::Restart,
+        Interruption::LeaderChange,
+    ] {
+        hold_after(interruption).await;
+    }
+}
+
+async fn hold_after(interruption: Interruption) {
+    let (mut group, authority, proposal, runs) = protected_fixture().await;
+    for gate in &group.gates {
+        arm(gate, &runs);
+    }
+    let leader = group.node(0);
+    refused(leader, authority).await;
+    assert!(leader.enable_vm_dispatch().await.unwrap());
+    let offer = leader
+        .commit_maintenance_offer(authority, proposal)
+        .await
+        .unwrap()
+        .unwrap();
+    loss_clock(&group.gates[0], 100, 1_000);
+    if matches!(interruption, Interruption::MissingSample) {
+        // The activation applies without a local sample to start its hold.
+        *group.gates[0].renewal_instant.lock().unwrap() = None;
+    }
+    let activation = leader
+        .commit_maintenance_activation(authority, &collected(&offer))
+        .await
+        .unwrap()
+        .unwrap();
+    for peer in 1..3 {
+        group.applied(peer, activation.position.index).await;
+    }
+    // This reading would end the uninterrupted hold.
+    let resumed = 1_000 + HOLD;
+    let (node, origin) = match interruption {
+        Interruption::MissingSample => (0, 100),
+        Interruption::ClockBreak => (0, 104),
+        Interruption::Restart => {
+            group.stop(0).await;
+            group.restart(0).await;
+            assert_eq!(group.leader(1).await, 0);
+            (0, 100)
+        }
+        Interruption::LeaderChange => {
+            group.stop(0).await;
+            group.gates[1]
+                .postpone_campaign
+                .store(false, Ordering::Release);
+            assert_eq!(group.leader(0).await, 1);
+            (1, 101)
+        }
+    };
+    let gate = &group.gates[node];
+    let store = group.node(node);
+    let authority = store.leader_command_authority().await.unwrap();
+    loss_clock(gate, origin, resumed);
+    // The first attempt installs. The whole hold runs again from there.
+    refused(store, authority).await;
+    loss_clock(gate, origin, resumed + HOLD - 1);
+    refused(store, authority).await;
+    loss_clock(gate, origin, resumed + HOLD);
+    admitted(store, authority).await;
+    eprintln!("{interruption:?}: hold restarted at {resumed}");
     group.close().await;
 }

@@ -806,6 +806,9 @@ Open implementation obligations:
   supervisor's `maintenance_deadline` subtracts `lost_host_ns`, certified at
   250 ms over the supported 90-second lease hold. Maintenance needs a separate
   bound or certification over `MAX_MAINTENANCE_DURATION_NS` (one hour).
+- Before enabling loss after maintenance, qualify a controller-side bound for
+  `maintenance_loss_timing` over the offered interval. The store refuses fresh
+  loss of an activated node until one is supplied.
 - Before daemon wiring, pass the offer's challenge set for the local host to
   `VerifiedMaintenanceOffer::from_verified` so the supervisor can check that
   the offer names its request.
@@ -884,8 +887,28 @@ install. Snapshot validation ties each activation to its retained offer
 before any successor. Activation changes no ordinary grant or cut-off,
 and recovery still treats every retained offer as a hold. The log entry
 uses the same capability gate as offers and needs no format increment.
-The loss gate does not yet retain the activated hold. No supervisor
-installs an activation yet.
+No supervisor receives an activation from the store yet.
+
+The loss gate retains each activated hold separately from ordinary
+cut-offs and offers. A fresh loss of any incarnation of a named node waits
+the offer's full duration through the stop and clock allowances, from the
+later of the leader's installation and the activation's local apply. A
+short renewal, a successor offer, restart, leader change or clock break
+cannot shorten it; each of the last three restarts the whole hold from a
+new installation. The bound must be qualified over the offered interval.
+Without one, or with a zero stop bound, fresh loss of that node is refused
+without expiry. Canaveral ships no such bound. Loss appends only after its
+exact applied predecessor, so it sees every earlier activation, and a
+staged intent refuses a later one. Activation also refuses a named
+incarnation whose authority a committed loss already closed.
+
+Recovery keeps its hold on every retained offer, activated or not. Holding
+only activated offers would need the replayed image to report activations,
+a store format that a build without activations cannot open and silently
+strip, and a host path that installs only a committed, applied activation.
+A zero maintenance stop allowance makes every retained offer count as
+beyond the certified bound, which refuses unless D121's power-off approval
+covers each holder.
 See the [runtime evidence map](../../../../../docs/testing.md#maintenance-lease-evidence)
 for the covered crash windows and the remaining installation steps.
 

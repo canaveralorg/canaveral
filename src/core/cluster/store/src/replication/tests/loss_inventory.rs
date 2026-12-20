@@ -8,7 +8,7 @@ mod promises;
 mod replacement;
 mod replay;
 
-fn timing(stop_host_ns: u64) -> LossTiming {
+pub(super) fn timing(stop_host_ns: u64) -> LossTiming {
     LossTiming {
         slow_host_ppm: 1_000_000,
         fast_controller_ppm: 1_000_000,
@@ -57,7 +57,7 @@ fn loss_wait_rounds_once_and_rejects_unqualified_limits() {
     }
 }
 
-async fn refused(store: &SqliteStore, authority: LeaderCommandAuthority) {
+pub(super) async fn refused(store: &SqliteStore, authority: LeaderCommandAuthority) {
     let before = store.health().await.unwrap().last_applied;
     assert!(store
         .propose_leader_command(authority, leader_test_command())

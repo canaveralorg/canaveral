@@ -1269,14 +1269,18 @@ impl RaftStateMachine<Types> for Backend {
                                 pending.as_ref(),
                                 database.gate().map(|(_, gate)| gate.as_ref()),
                             );
-                            Some(crate::replication::maintenance::activate(
+                            let outcome = crate::replication::maintenance::activate(
                                 &tx,
                                 Rows::new(&tx, #[cfg(test)] handle.fault.as_ref()),
                                 marker,
                                 entry.log_id,
                                 *request,
                                 unresolved_loss,
-                            )?)
+                            )?;
+                            if outcome == Applied::Empty.into() {
+                                crate::replication::maintenance::record_applied(&tx, &database, entry.log_id)?;
+                            }
+                            Some(outcome)
                         }
                         Payload::Normal(Prepared::MembershipAbort {
                             operation_id,

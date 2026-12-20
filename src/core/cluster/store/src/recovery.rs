@@ -170,7 +170,9 @@ pub struct RecoveryTiming {
     pub certified_hold_ns: u64,
     pub slow_host_ppm: u32,
     pub fast_controller_ppm: u32,
-    /// Certified stop allowance measured on the recovery clock.
+    /// Certified stop allowance measured on the recovery clock. Zero means
+    /// none is certified: every retained offer then counts as beyond the
+    /// certified bound.
     pub maintenance_stop_tail_ns: u64,
 }
 
@@ -224,15 +226,21 @@ fn plan_wait(
     let (slow, fast) = clock_rates(timing.slow_host_ppm, timing.fast_controller_ppm)
         .ok_or(SurrenderError::InvalidClockRates)?;
     let mut wait_ns = timing.ordinary_wait_ns;
+    // Without a certified stop allowance no hold can be shown to have ended.
+    let uncertified = timing.maintenance_stop_tail_ns == 0;
     for offer in offers {
-        // TODO(proof 10 activation): restrict the hold to durably activated
-        // hosts when the frozen image can establish which hosts installed it.
+        // TODO(proof 10 activation): hold only activated offers once the
+        // frozen image provably carries every activation a host could have
+        // installed. Activations are committed state, but the replayed image
+        // reports offers only, a same-format build without activations drops
+        // them while keeping the offers, and no host path yet limits
+        // installation to a committed, applied activation.
         let hold = (u128::from(offer.proposal.duration_ns) * fast).div_ceil(slow);
         let through_tail = hold + u128::from(timing.maintenance_stop_tail_ns);
-        if through_tail <= u128::from(conservative_age_ns) {
+        if !uncertified && through_tail <= u128::from(conservative_age_ns) {
             continue;
         }
-        if hold > u128::from(timing.certified_hold_ns) {
+        if uncertified || hold > u128::from(timing.certified_hold_ns) {
             if offer.proposal.hosts.iter().all(|requests| {
                 let host = &requests.host.node_id;
                 selected.intent.fenced.contains(host) || selected.intent.fenced_hosts.contains(host)

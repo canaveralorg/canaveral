@@ -64,7 +64,11 @@ pub(super) fn install(tx: &Connection) -> StorageResult<()> {
          CREATE TEMP TABLE IF NOT EXISTS loss_reconfirm (
             position INTEGER PRIMARY KEY, sample BLOB NOT NULL
          );
-         DELETE FROM temp.loss_reconfirm;",
+         DELETE FROM temp.loss_reconfirm;
+         CREATE TEMP TABLE IF NOT EXISTS loss_maintenance (
+            position INTEGER PRIMARY KEY, sample BLOB NOT NULL
+         );
+         DELETE FROM temp.loss_maintenance;",
     )
     .map_err(sql_error)
 }
@@ -137,6 +141,111 @@ pub(super) fn record(
     )
     .map_err(sql_error)?;
     Ok(())
+}
+
+/// Sample the local clock when a maintenance activation applies after this
+/// leadership's anchor. Without a sample unbroken since that installation,
+/// drop the anchor: the next fresh loss installs again and waits the whole
+/// hold from there.
+pub(super) fn record_activation(
+    tx: &Connection,
+    db: &crate::Database,
+    position: LogPosition,
+) -> StorageResult<()> {
+    if super::loss_history::anchor(tx)?.is_none() {
+        return Ok(());
+    }
+    let observation = db
+        .gate()
+        .map(|(_, gate)| db.renewal_clock().sample(gate.as_ref()));
+    let Some(at) =
+        observation.and_then(|observation| observation.now.filter(|_| observation.installed))
+    else {
+        return super::loss_history::save_anchor(tx, None);
+    };
+    tx.execute(
+        "INSERT INTO temp.loss_maintenance VALUES (?1, ?2)
+         ON CONFLICT(position) DO UPDATE SET sample = excluded.sample",
+        rusqlite::params![
+            crate::database::sql_index(position.index)?,
+            encode(&RenewalCutoff {
+                through: position,
+                at
+            })?
+        ],
+    )
+    .map_err(sql_error)?;
+    Ok(())
+}
+
+fn activation_sample(
+    tx: &Connection,
+    position: LogPosition,
+) -> StorageResult<Option<RenewalCutoff>> {
+    let bytes: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT sample FROM temp.loss_maintenance WHERE position = ?1",
+            [crate::database::sql_index(position.index)?],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql_error)?;
+    bytes.as_deref().map(decode).transpose()
+}
+
+/// Every committed activation that names any incarnation of the target holds
+/// fresh loss through its whole maintenance hold, from the later of this
+/// installation and the activation's local apply. Grants, successor offers
+/// and the loss's own cut-offs never shorten it. A host's deadline runs from
+/// its original request, which precedes the offer and so the activation.
+pub(super) fn maintenance_drained(
+    tx: &Connection,
+    rows: &crate::records::Rows<'_>,
+    gate: &dyn ConsensusGate,
+    loss: &LossAdmission<'_>,
+    command: &Command,
+) -> StorageResult<bool> {
+    let state = super::control_state(tx)?;
+    for activation in &state.maintenance_activations {
+        let mut named = activation
+            .acknowledgements
+            .iter()
+            .map(|ack| ack.host)
+            .filter(|host| host.node_id == loss.subject.node_id)
+            .peekable();
+        if named.peek().is_none() {
+            continue;
+        }
+        // Snapshot validation retains the offer. Its absence fails closed.
+        let Some(offer) = state
+            .prior_maintenance_offers
+            .iter()
+            .chain(&state.maintenance_offer)
+            .find(|offer| offer.position == activation.offer)
+        else {
+            return Ok(false);
+        };
+        let duration = offer.proposal.duration_ns;
+        let mut start = loss.installation.elapsed_nanos;
+        if let Some(sample) = activation_sample(tx, activation.position)? {
+            if sample.through != activation.position || sample.at.origin != loss.sampled_at.origin {
+                return Ok(false);
+            }
+            start = start.max(sample.at.elapsed_nanos);
+        }
+        let Some(elapsed) = loss.sampled_at.elapsed_nanos.checked_sub(start) else {
+            return Ok(false);
+        };
+        for host in named {
+            let hold = gate
+                .maintenance_loss_timing(command, host, duration, rows)?
+                .and_then(|timing| timing.hold_ns(duration));
+            if hold.is_none_or(|bound| elapsed < bound) {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 fn cutoff(tx: &Connection, execution: Uuid) -> StorageResult<Option<RenewalCutoff>> {

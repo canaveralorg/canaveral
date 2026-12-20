@@ -357,6 +357,21 @@ pub trait ConsensusGate: Send + Sync {
         Ok(None)
     }
 
+    /// Supply limits qualified over a maintenance interval of `duration_nanos`
+    /// for `host`, which a committed activation names. Its `lost_host_ns` must
+    /// come from a recorded qualification over that whole interval, never from
+    /// the ordinary lease bound. None refuses fresh loss of every incarnation
+    /// of that node, without expiry. Called in the timed check's transaction.
+    fn maintenance_loss_timing(
+        &self,
+        _command: &Command,
+        _host: canaveral_domain::NodeActor,
+        _duration_nanos: u64,
+        _rows: &dyn canaveral_domain::persistence::Reader,
+    ) -> StorageResult<Option<LossTiming>> {
+        Ok(None)
+    }
+
     /// Apply additional policy after the store checks the protected inventory
     /// and elapsed bounds at the originating leader. Called again at flush.
     fn authorize_timed_loss(

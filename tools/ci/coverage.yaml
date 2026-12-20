@@ -4414,6 +4414,16 @@ coverage:
           - canaveral_store::replication::tests::maintenance::uncommitted_activation_disappears_and_a_new_leader_retries_it
           - canaveral_store::replication::tests::maintenance::activation_survives_replacement_restart_and_snapshot
   - capabilities:
+      - trait:ConsensusGate.maintenance_loss_timing
+      - feature:lease-maintenance-loss-hold
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::replication::tests::maintenance::loss_waits_through_the_activated_hold_despite_renewals_and_a_successor
+          - canaveral_store::replication::tests::maintenance::maintenance_hold_starts_again_without_a_sample_or_after_a_break_restart_or_new_leader
+          - canaveral_store::replication::tests::maintenance::activation_apply_rejects_stale_authority_offer_hosts_and_unresolved_loss
+          - canaveral_store::recovery::tests::maintenance_holds_extend_or_refuse_recovery
+  - capabilities:
       - feature:lease-maintenance-supervisor-preparation
     checks:
       - job: core/host-supervisor

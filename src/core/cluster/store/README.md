@@ -445,7 +445,7 @@ and the union of the voter sets for eligibility.
 | `read_project_endpoints` | Single-voter leader | Checks the membership revision, caller and consumer before returning endpoints | `project_endpoint_read_checks_applied_single_voter_and_refuses_a_learner` |
 | `ingress_limits` | Local admission | Reads the committed refresh limits in one snapshot | `sqlite_store_ingress_conforms` |
 | `commit_maintenance_offer` | Raft leader with committed protected VM support | Commits an inert offer for exact active host incarnations under the current leadership and voter roster. Changes no grant | `committed_offer_survives_restart_and_snapshot_without_changing_grants` |
-| `commit_maintenance_activation` | Raft leader holding a complete set of authenticated host acknowledgements | Commits once for the current offer and its voter roster, the exact acknowledgement set and active host incarnations, and no staged loss intent. Changes no grant | `activation_counts_only_exact_authenticated_acknowledgements`, `activation_apply_rejects_stale_authority_offer_hosts_and_unresolved_loss` |
+| `commit_maintenance_activation` | Raft leader holding a complete set of authenticated host acknowledgements | Commits once for the current offer and its voter roster, the exact acknowledgement set and active host incarnations, no committed loss that closed a named incarnation's authority, and no staged loss intent. Changes no grant | `activation_counts_only_exact_authenticated_acknowledgements`, `activation_apply_rejects_stale_authority_offer_hosts_and_unresolved_loss` |
 | `applied_maintenance_offer`, `applied_maintenance_activations` | Local process | Reads the applied offer and every applied activation. Grants no authority | `activation_survives_replacement_restart_and_snapshot` |
 | `ingress_fence_maintenance_issue` | Local diagnostics | Reports a refused fence release without granting authority | `committed_clock_releases_fenced_ingress_claims_only_after_each_grant` |
 | `ephemeral_clock_available` | Local clock driver, including learners | Requires stable single-voter membership and a current applied revision on a replica, or the sole voter on a standalone store (see [command time](#command-time)) | `replicated_clock_ticks_stay_closed_until_term_evidence_exists`, `clock_proposals_are_local_to_standalone_until_term_provenance_exists` |
@@ -1151,6 +1151,27 @@ the clock lock through invocation and must never reenter the store.
 
 The next fresh loss proposal needs a new barrier and a full wait after
 a discontinuity. The clock must remain continuous across that barrier.
+
+#### Maintenance hold
+
+Each committed maintenance activation holds fresh loss of every incarnation
+of each node it names. The hold runs for the offer's full duration plus the
+stop and clock allowances, from the later of the leader's installation and
+the activation's local apply. Grants, a successor offer and other cut-offs
+never shorten it. Supply `maintenance_loss_timing` with limits qualified over
+the whole offered interval. The default refuses without expiry, as does an
+interval the limits do not cover or a zero stop bound. Canaveral ships no
+qualified value, so no production loss can follow an activation yet.
+
+The writer samples an activation applied after installation in the same
+temporary table set as grant samples. Without a sample from the installed
+interval it drops the anchor, so the next proposal installs again. A new
+leader, restart, snapshot installation or clock break also waits the whole
+hold from its new installation. Loss appends only after the exact applied
+predecessor, so every activation earlier in the log has applied and counts.
+A staged loss intent refuses a later activation. A committed conflict frees
+the slot for one; a valid earlier activation is never revoked. Recovery
+still holds every retained offer, activated or not.
 The store keeps the last good reading through missing or lower readings
 from the same origin, so catching up earns no elapsed time.
 A valid read advances the clock watermark without moving
