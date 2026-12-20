@@ -1634,17 +1634,18 @@ The test starts two child processes: the supervisor, and a relay that
 carries every frame between it and Control. After the renewal, the
 supervisor durably prepares the deadline of an offer that Control commits
 in its replicated store. The offer names this host and a second enrolled
-host, so this host's acknowledgement is not the last one. The store refuses
-to activate the offer. Control then kills the relay with `SIGKILL`. The
+host. With that host's acknowledgement missing, the store client declines
+to propose activation. Control then kills the relay with `SIGKILL`. The
 supervisor must see its channel close, keep the renewed deadline in its
 durable record and its arm, and let the QEMU watchdog halt the run within
 the same window as the renewal test, long before the prepared deadline. It
 confirms the expiry and an empty scope. Control keeps the reservation
 until it commits that report and sees no activation.
 
-The output keeps the renewal test's four observation lines and adds one
-line with the prepared and armed deadlines. The test uses a test-only
-maintenance bound, not a qualified one, and calls the supervisor binding's
+The native output includes the QEMU observations and the prepared and
+armed deadlines. A portable test runs the same relay crash with the
+in-memory driver. The supervisor and control processes stay alive in both
+tests. Each uses a synthetic bound and calls the supervisor binding's
 maintenance operations directly, without the session worker, its socket
 or its gate. No supervisor runs for the second host. The relay only
 copies bytes. The supervisor writes its stop report to a private file,

@@ -5313,6 +5313,7 @@ coverage:
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::coordinator::concurrent_rounds_and_a_session_lost_midway_yield_no_acknowledgement
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::coordinator::a_pin_derived_from_the_applied_snapshot_names_exactly_the_committed_execution
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::coordinator::hosts::two_hosts_activate_only_after_both_acknowledge_and_clear_only_when_both_confirm
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::pre_ack::separate_supervisor_keeps_its_ordinary_lease_when_the_relay_dies_before_the_last_acknowledgement
           - canaverald-bin::node_enrolment::supervisor::sessions::coordinator::tests::a_pin_names_distinct_executions_of_one_host_incarnation
           - canaverald-bin::node_enrolment::supervisor::sessions::coordinator::tests::a_derived_pin_maps_every_committed_execution_of_the_host_exactly
           - canaverald-bin::node_enrolment::supervisor::sessions::coordinator::tests::a_vm_pin_requires_the_admitted_permit_and_a_vm_binding
@@ -10790,6 +10791,7 @@ coverage:
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::handoff::move_rejects_crossed_roles_and_stale_runs_before_placement
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::handoff::separate_supervisors_move_only_after_a_committed_halt
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::separate_supervisor_confirms_renewed_vm_halt_after_transport_closes
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::pre_ack::separate_supervisor_keeps_its_ordinary_lease_when_the_relay_dies_before_the_last_acknowledgement
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::vm_stop_acknowledgment_binds_the_host_request_and_controller
           # A host-only node's running report reaches a multi-voter roster.
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::running::four_voters_record_the_running_report_of_the_exact_protected_vm
@@ -12916,6 +12918,7 @@ coverage:
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::handoff::move_rejects_crossed_roles_and_stale_runs_before_placement
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::handoff::separate_supervisors_move_only_after_a_committed_halt
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::separate_supervisor_confirms_renewed_vm_halt_after_transport_closes
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::pre_ack::separate_supervisor_keeps_its_ordinary_lease_when_the_relay_dies_before_the_last_acknowledgement
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::vm_stop_acknowledgment_binds_the_host_request_and_controller
       - job: core/foundation-store
         tests:

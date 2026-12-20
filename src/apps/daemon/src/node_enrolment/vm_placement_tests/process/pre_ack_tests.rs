@@ -7,8 +7,8 @@
 //! in for the host daemon's channel to the controller. The supervisor renews
 //! once, then durably prepares the deadline of a real committed offer that
 //! also names a second enrolled host. Control counts this host's
-//! acknowledgement, finds that the store refuses to activate the offer
-//! without the second one, and kills the relay with `SIGKILL`. The offer
+//! acknowledgement. With the second one missing the client declines to
+//! propose activation. Control kills the relay with `SIGKILL`. The offer
 //! never activates. The supervisor must keep the ordinary deadline in its
 //! durable record and its watchdog arm, the driver's own watchdog must halt
 //! the run at that deadline, and the supervisor must confirm the expiry and
@@ -22,10 +22,6 @@
 //! runs for the second host: its challenge is a fresh UUID. The confirmed
 //! stop report reaches Control through a private file after the supervisor
 //! exits, because the relay that would carry it is gone.
-#![cfg_attr(
-    not(all(target_os = "linux", feature = "native-host-fixture")),
-    allow(dead_code)
-)]
 
 use super::*;
 use crate::node_enrolment::supervisor::sessions::maintenance::{log_id, Offer};
@@ -51,6 +47,15 @@ const BOUND: MaintenanceClockBound =
     MaintenanceClockBound::qualified(SECOND, canaveral_domain::MAX_MAINTENANCE_DURATION_NS);
 /// Far beyond the ordinary lease, so the prepared deadline would extend it.
 const DURATION: u64 = 600 * SECOND;
+
+#[test]
+fn separate_supervisor_keeps_its_ordinary_lease_when_the_relay_dies_before_the_last_acknowledgement(
+) {
+    exercise::<Portable>(
+        "separate_supervisor_keeps_its_ordinary_lease_when_the_relay_dies_before_the_last_acknowledgement",
+        false,
+    );
+}
 
 #[cfg(all(target_os = "linux", feature = "native-host-fixture"))]
 #[test]
