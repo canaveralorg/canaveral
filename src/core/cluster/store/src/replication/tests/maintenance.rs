@@ -16,7 +16,7 @@ use canaveral_domain::{
 };
 use MaintenanceAcknowledgementError as AckError;
 
-async fn fixture() -> (
+pub(super) async fn fixture() -> (
     Group,
     LeaderCommandAuthority,
     MaintenanceProposal,
@@ -399,7 +399,7 @@ fn from_host(ack: MaintenanceAcknowledgement) -> AuthenticatedMaintenanceAcknowl
     AuthenticatedMaintenanceAcknowledgement::from_authenticated(ack.host, ack)
 }
 
-fn collected(offer: &CommittedMaintenanceOffer) -> MaintenanceAcknowledgements {
+pub(super) fn collected(offer: &CommittedMaintenanceOffer) -> MaintenanceAcknowledgements {
     let mut acks = MaintenanceAcknowledgements::new(offer.clone());
     for at in 0..offer.proposal.hosts.len() {
         assert_eq!(acks.record(from_host(acknowledgement(offer, at))), Ok(true));

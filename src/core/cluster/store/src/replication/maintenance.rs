@@ -88,7 +88,10 @@ impl CommittedMaintenanceOffer {
 }
 
 /// Every named host is still the active host incarnation the offer names.
-fn hosts_eligible(rows: &Rows<'_>, proposal: &MaintenanceProposal) -> StorageResult<bool> {
+pub(super) fn hosts_eligible(
+    rows: &Rows<'_>,
+    proposal: &MaintenanceProposal,
+) -> StorageResult<bool> {
     for requests in &proposal.hosts {
         let host = requests.host;
         if !rows.node(host.node_id)?.is_some_and(|node| {
@@ -380,7 +383,10 @@ pub(crate) fn activate(
 
 /// A committed loss that closed a named incarnation's authority came first in
 /// the prefix. Activating after it would extend the host past its replacement.
-fn authority_closed(rows: &Rows<'_>, proposal: &MaintenanceProposal) -> StorageResult<bool> {
+pub(super) fn authority_closed(
+    rows: &Rows<'_>,
+    proposal: &MaintenanceProposal,
+) -> StorageResult<bool> {
     for requests in &proposal.hosts {
         if canaveral_domain::persistence::protected_host_authority_closed(rows, requests.host)? {
             return Ok(true);

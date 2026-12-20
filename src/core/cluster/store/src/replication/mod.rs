@@ -73,6 +73,7 @@ pub use maintenance::{
     MaintenanceAcknowledgements, MaintenanceHostRequests, MaintenanceProposal,
 };
 pub(crate) mod loss_retention;
+mod planned_shutdown;
 pub(crate) use leader_command::{
     confirmed, pending, pending_survives, rejected as rejected_leader_command, save_pending, stage,
     LeaderCommand, PendingLeaderCommand,
@@ -85,6 +86,12 @@ pub use loss_history::{
     LossCommitEvidence, LossSubject,
 };
 pub use loss_retention::{LossRetentionHealth, LossRetentionLimits};
+pub use planned_shutdown::{
+    AppliedMaintenance, AuthenticatedMaintenanceConfirmation, ConfirmedExecution, HostDeadline,
+    InstalledMaintenanceConfirmation, MaintenanceConfirmationError, PlannedShutdownBlock,
+    PlannedShutdownClearance, PlannedShutdownConfirmations, PlannedShutdownTiming,
+    SupervisorOrigin,
+};
 mod membership;
 pub(crate) mod membership_seal;
 pub(crate) mod mesh_fencing;

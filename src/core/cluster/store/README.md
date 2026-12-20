@@ -447,6 +447,7 @@ and the union of the voter sets for eligibility.
 | `commit_maintenance_offer` | Raft leader with committed protected VM support | Commits an inert offer for exact active host incarnations under the current leadership and voter roster. Changes no grant | `committed_offer_survives_restart_and_snapshot_without_changing_grants` |
 | `commit_maintenance_activation` | Raft leader holding a complete set of authenticated host acknowledgements | Commits once for the current offer and its voter roster, the exact acknowledgement set and active host incarnations, no committed loss that closed a named incarnation's authority, and no staged loss intent. Changes no grant | `activation_counts_only_exact_authenticated_acknowledgements`, `activation_apply_rejects_stale_authority_offer_hosts_and_unresolved_loss` |
 | `applied_maintenance_offer`, `applied_maintenance_activations` | Local process | Reads the applied offer and every applied activation. Grants no authority | `activation_survives_replacement_restart_and_snapshot` |
+| `applied_maintenance` | Local process | Reads the applied offer, the latest applied activation, the applied position and roster and whether every named host is still its active incarnation, in one transaction. Grants no authority; feeds the [planned shutdown gate](#planned-shutdown-gate) | `planned_shutdown_reads_the_applied_activation_and_recollects_under_a_new_leader` |
 | `ingress_fence_maintenance_issue` | Local diagnostics | Reports a refused fence release without granting authority | `committed_clock_releases_fenced_ingress_claims_only_after_each_grant` |
 | `ephemeral_clock_available` | Local clock driver, including learners | Requires stable single-voter membership and a current applied revision on a replica, or the sole voter on a standalone store (see [command time](#command-time)) | `replicated_clock_ticks_stay_closed_until_term_evidence_exists`, `clock_proposals_are_local_to_standalone_until_term_provenance_exists` |
 | `protected_vm_dispatch_available` | Local API placement classifier | Requires failover-enabled replication and a leader read barrier before reading the committed dispatch gate | `create_selects_cluster_placement_only_for_eligible_vms_after_activation`, `all_voters_must_upgrade_before_a_new_entry_can_be_emitted` |
@@ -1291,6 +1292,48 @@ rows to carry them through snapshots.
 The required foundation job covers these loss mutations:
 `probe-acks-loss`, `stale-retry`, `serialize-probe`, `ignore-grant-cutoff`,
 `reuse-clock-origin`, `ignore-cutoff-revision`, and `follower-sign`.
+
+#### Planned shutdown gate
+
+`PlannedShutdownConfirmations` is the controller side of
+[D118](../../../../docs/architecture.md#decision-log) for phase 1 item 10:
+a control node may stop for planned maintenance only while every protected
+execution the latest applied activation names has confirmed its installed
+deadline, and every confirmation still covers the whole outage. It is a
+library gate. Nothing calls it, nothing is persisted and Canaveral ships no
+qualified timing, so no planned shutdown is cleared yet.
+
+`new` takes the leadership from `leader_command_authority` and the state from
+`applied_maintenance`. It refuses unless the leader has applied an entry of
+its own term, which commits and applies an inherited activation, the applied
+roster and the offer's and activation's rosters are the leadership's, and the
+latest applied activation is for the applied offer.
+
+`record` counts one `InstalledMaintenanceConfirmation`, a field-for-field
+copy of the supervisor's `MaintenanceConfirmation`, from the host incarnation
+the caller authenticated, with the controller sample taken at receipt. It
+counts only the exact offer and activation positions, a request in that
+host's challenge list, the supervisor's digest of the whole list, the local
+installation and epoch, a well-formed deadline anchored at the original
+request for the offered duration, and a sample before its due time. A
+fresher sample of the same installation replaces the counted one. A
+different installation, clock origin, execution or deadline for the same
+request, one execution for two requests, or two host boots for one host
+leaves those requests ambiguous for the rest of the collection.
+
+`decide` clears an outage only under the same leadership, applied roster,
+offer and activation, with every named host still active and every request
+confirmed. `PlannedShutdownTiming` must be qualified; without it the gate
+refuses. For each confirmation the usable real time is
+`floor((due - sampled) / fast_host)`, less the delivery bound,
+`ceil(age / slow_controller)` for the controller time since receipt, the stop
+tail and the outage; it must stay positive. The arithmetic is widened to
+`u128`. A changed or reversed controller clock origin blocks.
+
+A new leader, a restarted controller or a successor offer or activation
+starts a new collection, which needs every confirmation again. The
+maintenance hold above is unchanged: a lost confirmation leaves the loss
+gate holding through the deadline and stop tail.
 
 ### Durable promise reservations
 
