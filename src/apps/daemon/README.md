@@ -71,6 +71,33 @@ per minute. After 50 failed verifications across prefixes, the daemon
 paces subsequent verifications for that account at one every 1.2 seconds.
 Setup checks the credential before using its separate password hashing pool.
 
+### Diagnostic logging
+
+The daemon writes JSON lines to stderr: INFO and above, with `openraft`
+from WARN up, because Raft's INFO lines narrate every heartbeat. For a
+rehearsal, `CANAVERAL_CORE_DIAGNOSTIC_LOG=service-names` adds DEBUG lines
+from the modules that explain service names after an outage:
+
+| Module under `canaverald::node_enrolment` | DEBUG lines |
+| --- | --- |
+| `placement` | Held execution reports with the refused field and error code; committed service probes |
+| `executor::endpoints` | Endpoint evidence withdrawn or waiting, with page clock and read time |
+| `executor::probes` | Local service probe results and failed TCP probes |
+| `executor::worker`, except `ingress` and `driver` | Project DNS and network authority, attachment deadlines, lease renewal and network cleanup |
+
+The setting is read once at start, from the environment only. It is not a
+configuration file field and nothing persists it, so removing it and
+restarting restores the production filter. An empty value is the same as
+unset. Any other value is ignored, and the daemon logs
+`daemon_diagnostic_log_unrecognised` at WARN. While it is on, the daemon
+logs `daemon_diagnostic_log_enabled` at start. Raft, the API, identity,
+ingress and container output keep their production levels. The enabled
+lines carry permit, container and sequence numbers, clocks, deadlines and
+error codes; none names a request header or body, a token, a key or
+container output, and a unit test checks their call sites for such
+fields. The [cluster recipe](../../../tools/lab/cluster.md#diagnostic-logging-for-service-names)
+shows how to switch it on for one guest and back.
+
 ## Removed web dashboard
 
 The daemon serves no dashboard files. The desktop client is the

@@ -13991,6 +13991,16 @@ coverage:
         tests:
           - canaverald-bin::tests::raft_logs_from_warn_and_the_daemon_from_info
   - capabilities:
+      - feature:daemon-service-names-diagnostic-log
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::tests::raft_logs_from_warn_and_the_daemon_from_info
+          - canaverald-bin::tests::the_diagnostic_switch_accepts_only_service_names
+          - canaverald-bin::tests::service_names_adds_debug_for_its_modules_only
+          - canaverald-bin::tests::the_daemon_logger_writes_service_names_debug_only_when_switched_on
+          - canaverald-bin::tests::diagnostic_debug_lines_name_no_secret
+  - capabilities:
       - feature:raft-store-names-startup-timeout-and-tasks-outliving-shutdown
     checks:
       - job: core/foundation

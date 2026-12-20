@@ -2130,6 +2130,101 @@ tasks with PIDs and the workload cgroups with process count and `frozen`.
   Start the control unit again with the same arguments and environment.
   The gate must reopen and every replica must come back.
 
+## Diagnostic logging for service names
+
+The daemon logs at INFO, so a held placement report or withdrawn endpoint
+evidence leaves no line. For a service-names outage rehearsal, switch on
+the daemon's [diagnostic log](../../src/apps/daemon/README.md#diagnostic-logging)
+on a disposable guest only. It adds DEBUG lines from the placement,
+endpoint, probe and worker modules and nothing else; Raft stays at WARN.
+It needs the daemon at or after the commit that added
+`CANAVERAL_CORE_DIAGNOSTIC_LOG`; an older daemon ignores the variable.
+
+The switch is an environment variable read at start. Setting it means a
+daemon restart, which reopens the mesh gate and verifies the direct paths
+again (see [restart, delete and recreate](#restart-delete-and-recreate)).
+Switch it on before the rehearsal, wait for the gate and both names, and
+only then cut. Turn it on for the host whose names you are cutting, for
+example c3; add c2 when you also need the remote side.
+
+For the installer-owned unit, put the setting in a runtime drop-in. It
+lives under `/run`, so a reboot removes it, and nothing in the state
+directory, configuration file or installer stamp changes:
+
+```bash
+SLOT=cnv-lab-c3
+tools/lab/lab run "$SLOT" --root -- bash -c '
+  set -eu
+  dir=/run/systemd/system/canaveral-core.service.d
+  mkdir -p "$dir"
+  printf "[Service]\nEnvironment=CANAVERAL_CORE_DIAGNOSTIC_LOG=service-names\n" \
+    > "$dir/90-diagnostic-log.conf"
+  systemctl daemon-reload
+  systemctl restart canaveral-core.service'
+```
+
+For a transient `serve` unit started with `systemd-run`, add
+`--setenv=CANAVERAL_CORE_DIAGNOSTIC_LOG=service-names` to the command that
+starts it, keeping its other arguments and environment. Use that unit's
+name in place of `canaveral-core.service` in the checks below.
+
+Check that it took effect. The first command must show the variable. The
+second reads only the current run of the unit; expect one
+`daemon_diagnostic_log_enabled` line and, once a service is placed, DEBUG
+lines whose targets all start with `canaverald::node_enrolment::placement`
+or `canaverald::node_enrolment::executor::{endpoints,probes,worker}`:
+
+```bash
+tools/lab/lab run "$SLOT" --root -- systemctl show -p Environment canaveral-core.service
+tools/lab/lab run "$SLOT" --root -- bash -c '
+  run=$(systemctl show -p InvocationID --value canaveral-core.service)
+  journalctl -o cat "_SYSTEMD_INVOCATION_ID=$run" > /root/diagnostic-log.json
+  grep -c daemon_diagnostic_log_enabled /root/diagnostic-log.json
+  grep "\"level\":\"DEBUG\"" /root/diagnostic-log.json |
+    grep -o "\"target\":\"[^\"]*\"" | sort | uniq -c
+  grep -c "\"target\":\"openraft" /root/diagnostic-log.json || true'
+```
+
+The last count only includes Raft warnings and errors. A
+`daemon_diagnostic_log_unrecognised` warning means the value was not
+`service-names` and the daemon kept the production filter. DEBUG lines add
+journal volume; check `journalctl --disk-usage` during a long session (see
+[guest journal size](cluster-results.md#guest-journal-size)).
+
+Copy the DEBUG lines you need out of `/root/diagnostic-log.json` before
+restoring; the restore check below removes it. They carry permit,
+container and sequence numbers, clocks, deadlines and error codes, and no
+request header or body, token, key or container output, but treat them as
+private lab evidence all the same.
+
+Restore normal logging after the rehearsal, and before any `lab deploy` or
+`lab reset`. Remove the drop-in and restart:
+
+```bash
+tools/lab/lab run "$SLOT" --root -- bash -c '
+  set -eu
+  rm -f /run/systemd/system/canaveral-core.service.d/90-diagnostic-log.conf
+  rmdir --ignore-fail-on-non-empty /run/systemd/system/canaveral-core.service.d
+  systemctl daemon-reload
+  systemctl restart canaveral-core.service'
+```
+
+For a transient `serve` unit, stop it and start it again with the same
+arguments and environment, without the `--setenv` for the diagnostic log.
+
+Then verify. `Environment` must no longer name the variable, and the
+current run must have no enabled line and no DEBUG line; both counts print
+0:
+
+```bash
+tools/lab/lab run "$SLOT" --root -- systemctl show -p Environment canaveral-core.service
+tools/lab/lab run "$SLOT" --root -- bash -c '
+  run=$(systemctl show -p InvocationID --value canaveral-core.service)
+  journalctl -o cat "_SYSTEMD_INVOCATION_ID=$run" > /root/normal-log.json
+  grep -c daemon_diagnostic_log_enabled /root/normal-log.json
+  grep -c "\"level\":\"DEBUG\"" /root/normal-log.json
+  rm -f /root/diagnostic-log.json /root/normal-log.json'
+```
 
 ## Recorded results
 
