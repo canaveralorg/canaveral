@@ -1996,7 +1996,212 @@ cleaned up its task and mounts. The eventual service uses the same
 digest. An alternate image is `docker.io/library/httpd:2.4-alpine` on TCP/80.
 Resolve and verify its ARM64 manifest before using it.
 
+## Container names across hosts
+
+Choose the enrolment before forming the cluster. The VM recipe under
+[Form durable membership](#form-durable-membership) does not set up this
+rehearsal. Start new guests for it; do not convert retained ones.
+
+| | VM enrolment recipe | Container names across hosts |
+| --- | --- | --- |
+| Guests | three | three disposable guests in a new, dedicated `CANAVERAL_LAB_HOME` |
+| Daemons run as | the guest user | root |
+| c1 | `{"control":true,"host":["vm"]}` | sole voter, `{"control":true,"host":[]}` |
+| c2 and c3 | `{"control":false,"host":["vm"]}` | `{"control":false,"host":["container"]}` |
+| Containers | only after [c2 is re-enrolled](#prepare-the-enrolled-executor) | two service replicas, expected one on c2 and one on c3 |
+
+Keep to these limits:
+
+- Never add a learner or voter. Service names need exactly one control voter.
+- Do not set `CANAVERAL_HOST_EXECUTOR_QUEUE` on c1 or start an executor
+  there. Skip [Make c1 a container host](#make-c1-the-first-control-node-a-container-host)
+  and [Check the first node as a host](#check-the-first-node-as-a-host).
+- Enrol all members and settle their mesh endpoints before enabling ordinary
+  renewal. A membership or endpoint change after that stops lease renewal.
+- Set `routedNetwork` only on c2 and c3 while they have no project networks.
+- Keep the guests on the Lima network. Add no port forwards or public
+  listeners.
+
+First [provision and build](#provision-and-build), check the
+[prerequisites](#verify-guest-and-network-prerequisites) and install the
+container runtime. Operator commands come from the `canaveral` CLI, not
+`canaverald`. Build it on c1:
+
+```sh
+lab=tools/lab/lab
+"$lab" run cnv-lab-c1 -- cargo build --locked -p canaveral-cli
+"$lab" run cnv-lab-c1 -- install -m 0755 \
+  /opt/canaveral-lab/target/debug/canaveral /opt/canaveral-lab/bin/canaveral
+```
+
+### Enrol c2 and c3 as root container hosts
+
+These commands replace the VM formation block. They keep each offer on a
+pipe. Keep shell tracing off.
+
+```sh
+set -euo pipefail
+lab=tools/lab/lab
+binary=/opt/canaveral-lab/bin/canaverald
+cli=/opt/canaveral-lab/bin/canaveral
+base=/var/lib/canaveral-names
+"$lab" run cnv-lab-c1 --root -- bash -s -- "$binary" "$cli" "$base" <<'GUEST'
+set -euo pipefail
+umask 077
+binary=$1 cli=$2 base=$3
+mkdir -m 700 "$base"
+mkdir -m 700 "$base/state" "$base/runtime"
+address=$(ip -4 -o addr show dev eth0 scope global | awk 'NR == 1 {sub(/\/.*/, "", $4); print $4}')
+test -n "$address"
+systemd-run --unit=canaveral-names-serve --setenv=HOME=/root \
+  "$binary" --output json serve --state-dir "$base/state" --runtime-dir "$base/runtime" \
+  --node-name cnv-lab-c1 --bind 127.0.0.1:18080 --replication-bind 127.0.0.1:18444 \
+  --enrolment-bind "$address:18443" --mesh-advertise "$address:51820"
+deadline=$((SECONDS + 30))
+until test -f "$base/state/operator-setup.token" &&
+  journalctl -o cat -u canaveral-names-serve | grep -F '"message":"control role listening"' >/dev/null &&
+  journalctl -o cat -u canaveral-names-serve | grep -F '"message":"node enrolment listening"' >/dev/null; do
+  (( SECONDS < deadline ))
+  sleep 1
+done
+c() { "$cli" --output json --api http://127.0.0.1:18080 --session-file "$base/session.json" "$@"; }
+openssl rand -base64 36 >"$base/password"
+c setup --credential-file "$base/state/operator-setup.token" --password-file "$base/password" \
+  --display-name "Container names operator" >"$base/account.json"
+c login "$(jq -er .id "$base/account.json")" --password-file "$base/password" >/dev/null
+printf '%s\n' '{"control":false,"host":["container"]}' >"$base/host-roles.json"
+printf '%s\n' '{"control":true,"host":[]}' >"$base/control-roles.json"
+GUEST
+
+for guest in cnv-lab-c2 cnv-lab-c3; do
+  "$lab" run cnv-lab-c1 --root -- bash -ec '
+    set -o pipefail
+    "$1" --output json --api http://127.0.0.1:18080 --session-file "$2/session.json" \
+      join-token create --name "$3" --roles-file "$2/host-roles.json" | jq -er .joinString
+  ' bash "$cli" "$base" "$guest" |
+    "$lab" run "$guest" --root -- bash -ec '
+      umask 077
+      mkdir -m 700 "$2"
+      mkdir -m 700 "$2/state" "$2/runtime"
+      "$1" --output json join --name "$3" --state-dir "$2/state" >"$2/join.json" 2>"$2/join.stderr"
+      jq -e "has(\"nodeId\") and has(\"installationId\")" "$2/join.json" >/dev/null
+    ' bash "$binary" "$base" "$guest"
+  "$lab" run "$guest" --root -- bash -s -- "$binary" "$base" <<'GUEST'
+set -euo pipefail
+address=$(ip -4 -o addr show dev eth0 scope global | awk 'NR == 1 {sub(/\/.*/, "", $4); print $4}')
+test -n "$address"
+install -d -m 0700 /var/lib/canaveral-host /var/lib/canaveral-host/queue
+systemd-run --unit=canaveral-names-serve --setenv=HOME=/root \
+  --setenv=CANAVERAL_HOST_EXECUTOR_QUEUE=/var/lib/canaveral-host/queue \
+  "$1" --output json serve --control false --host true \
+  --state-dir "$2/state" --runtime-dir "$2/runtime" --mesh-advertise "$address:51820"
+deadline=$((SECONDS + 30))
+until "$1" --output json status --local --state-dir "$2/state" --runtime-dir "$2/runtime" |
+  jq -e .daemonRunning >/dev/null; do
+  (( SECONDS < deadline ))
+  sleep 1
+done
+GUEST
+done
+
+"$lab" run cnv-lab-c1 --root -- bash -s -- "$cli" "$base" <<'GUEST'
+set -euo pipefail
+cli=$1 base=$2
+c() { "$cli" --output json --api http://127.0.0.1:18080 --session-file "$base/session.json" "$@"; }
+node=$(c node list | jq -er '[.items[] | select(.cluster.roles.control)] |
+  if length == 1 then .[0].id else error("expected one control node") end')
+version=$(c node show "$node" | jq -er .version)
+c node update "$node" --version "$version" --roles-file "$base/control-roles.json" >/dev/null
+c node list | jq -e '.items |
+  length == 3 and all(.[]; .cluster.state == "active") and
+  ([.[] | select(.cluster.roles.control and .cluster.roles.host == [])] | length == 1) and
+  ([.[] | select((.cluster.roles.control | not) and .cluster.roles.host == ["container"])] | length == 2)'
+GUEST
+```
+
+### Give the mesh worker a project guard
+
+Follow [Qualify the managed mesh](#qualify-the-managed-mesh) with
+`base=/var/lib/canaveral-names`. Start c1's worker as written there. On c2
+and c3, use this worker instead, in a root shell. Without
+`--project-guard` the worker drops project routes, so names answer local
+replicas only.
+
+```sh
+set -eu
+base=/var/lib/canaveral-names
+binary=/opt/canaveral-lab/bin/canaverald
+state=$base/state
+runtime=$base/runtime
+guard=$runtime/mesh-project/ready.json
+install -d -m 0700 "$state/mesh-adapter" "$runtime/mesh-bpffs" "$(dirname "$guard")"
+mountpoint -q "$runtime/mesh-bpffs" ||
+  mount -t bpf -o mode=0700 bpf "$runtime/mesh-bpffs"
+systemd-run --unit=canaveral-lab-mesh-worker \
+  -p NetworkNamespacePath=/run/netns/cnv-mesh \
+  -p 'AmbientCapabilities=CAP_NET_ADMIN CAP_BPF' \
+  -p 'CapabilityBoundingSet=CAP_NET_ADMIN CAP_BPF' \
+  "$binary" --output json mesh-worker --socket "$runtime/mesh.sock" \
+  --bpffs "$runtime/mesh-bpffs" --adapter-runtime "$state/mesh-adapter" \
+  --project-guard "$guard" \
+  --inside g-in --outside g-out --underlay mesh-lan
+ip netns exec cnv-mesh sh -eu -c '
+  sysctl -w net.ipv4.ip_forward=1
+  if [ -e /proc/sys/net/bridge/bridge-nf-call-iptables ]; then
+    sysctl -w net.bridge.bridge-nf-call-iptables=0
+  fi
+'
+```
+
+To restart a `canaveral-names-serve` unit with the routed endpoint, stop it
+and repeat its `systemd-run` command with only `--mesh-advertise` changed to
+`198.18.124.N:51820`. Keep the queue variable on c2 and c3.
+
+### Start the executors and submit the service
+
+1. In c1, create the organisation and project as in
+   [Submit the digest-pinned service](#submit-the-digest-pinned-service).
+   Give c2 and c3 dedicated tenancy and a permanent budget with the
+   `node update` commands in the
+   [three-node runbook](../../src/core/compute/backends/container/guide.md#run-a-server-and-client-on-an-enrolled-three-node-cluster).
+2. On c2 and c3, follow that runbook's containerd, cgroup and executor
+   configuration block with `STATE=/var/lib/canaveral-names/state`. Its
+   `/var/lib/canaveral-host` root puts containerd's socket where both probes
+   look. Use the tools under `/opt/canaveral-container-runtime/bin`, and give
+   each host its own `range`. Stop before the block starts the executor.
+3. Add the routed settings, then start the executor. The guard path must be
+   the worker's `--project-guard` path:
+
+   ```sh
+   set -eu
+   base=/var/lib/canaveral-names
+   config=/var/lib/canaveral-host/executor.json
+   umask 077
+   jq --arg runtime "$base/runtime" '.routedNetwork = {
+     namespace: "/run/netns/cnv-mesh", interface: "cnvwg0",
+     meshRuntime: $runtime, projectGuard: ($runtime + "/mesh-project/ready.json")
+   }' "$config" >"$config.next"
+   mv -T -- "$config.next" "$config"
+   systemd-run --unit=canaveral-host-executor --property=Restart=on-failure \
+     --setenv=HOME=/root /opt/canaveral-lab/bin/canaverald host-executor \
+     --state-dir "$base/state" --queue /var/lib/canaveral-host/queue --config "$config"
+   ```
+
+4. Switch on [diagnostic logging](#diagnostic-logging-for-service-names) now
+   if you need it. Restart c1 with its `serve` arguments plus
+   `--ordinary-renewal true --registry-imports PATH`, with the catalogue from
+   [the submit step](#submit-the-digest-pinned-service) at mode 0600 and
+   owned by root.
+5. Submit a two-replica service and probe it with the
+   [service probe](service-probe.md).
+
 ## Form durable membership
+
+This is the VM enrolment. For container names across hosts, use
+[the layout above](#container-names-across-hosts) instead. The blocks below
+call `setup`, `join-token` and `node` through `canaverald`. This checkout's
+daemon has no such commands; build the `canaveral` CLI as shown above and
+use it for those calls. Keep `join`, `serve` and `status` on `canaverald`.
 
 Use the copied binary and a fresh private directory inside each guest.
 Start the durable single-voter control daemon in c1. Its tenant API and
@@ -2347,14 +2552,30 @@ namespace times out by design.
 tools/lab/project-probe.sh cnv-lab-c2 "org-${ORG//-/}" "$SERVER" 100 1
 ```
 
+Both this probe and the [service probe](service-probe.md) talk to
+`/var/lib/canaveral-host/run/containerd.sock` with
+`/opt/canaveral-container-runtime/bin/ctr` by default. The private containerd
+from [Start the direct runtime](#start-the-direct-runtime-and-verify-the-image)
+has a different socket and does not hold the executor's tasks. If your
+executor's `containerdSocket` differs, set
+`CANAVERAL_LAB_CONTAINERD_SOCKET` (and `CANAVERAL_LAB_CTR`) for this probe,
+or pass `--socket` (and `--ctr`) to the service probe.
+
+This probe expects one address, that of a task on the same guest. With
+replicas on two hosts, use the service probe instead.
+
 Run at least 90 one-second queries. One answer is not enough. INTERVAL
 takes fractions down to 0.1 seconds, and several probes may run at once,
 one per service name; each accepts only the address of a task listening
 on 8080. If the probe fails, keep its per-query lines. Also sample the service's
 observed sequence and the c2 queue files `<permit>-probe-acks.json` and
-`<permit>-probes.json` every half second. The probe reports `SERVFAIL`
-when the supervisor's endpoint evidence has expired. It reports
-`NXDOMAIN` when control has no ready endpoint for the name.
+`<permit>-probes.json` every half second. On an enrolled host, a valid
+service or replica name with no ready endpoint answers `SERVFAIL`, whether
+no replica is Ready or the supervisor's evidence has expired. `NXDOMAIN` is
+for a name that can never exist, such as `svc-<ID>-01.cnv`; see
+[client resolution](../../src/core/networking/workloads/guide.md#client-resolution).
+Older entries in the [results log](cluster-results.md) record `NXDOMAIN` for
+a `not_ready` service. That is what those builds did, not what to expect now.
 
 ## Create the client under capture
 
@@ -2473,91 +2694,115 @@ endpoint, probe and worker modules and nothing else; Raft stays at WARN.
 It needs the daemon at or after the commit that added
 `CANAVERAL_CORE_DIAGNOSTIC_LOG`; an older daemon ignores the variable.
 
-The switch is an environment variable read at start. Setting it means a
-daemon restart, which reopens the mesh gate and verifies the direct paths
-again (see [restart, delete and recreate](#restart-delete-and-recreate)).
-Switch it on before the rehearsal, wait for the gate and both names, and
-only then cut. Turn it on for the host whose names you are cutting, for
-example c3; add c2 when you also need the remote side.
+The switch is an environment variable each process reads at start. The host
+executor is a separate process from the daemon, and the endpoint, probe and
+worker lines come from it, so set the variable on both units. Do it before
+you submit workloads: restarting the executor later replaces running
+replicas, and restarting the daemon reopens the mesh gate and verifies the
+direct paths again (see
+[restart, delete and recreate](#restart-delete-and-recreate)). Wait for the
+gate and both names, and only then cut. Turn it on for the host whose names
+you are cutting, for example c3; add c2 when you also need the remote side.
 
-For the installer-owned unit, put the setting in a runtime drop-in. It
+For an installer-owned unit, put the setting in a runtime drop-in. It
 lives under `/run`, so a reboot removes it, and nothing in the state
-directory, configuration file or installer stamp changes:
+directory, configuration file or installer stamp changes. Run the blocks in
+this section once with each unit on the host:
+`canaveral-core.service`, then `canaveral-host-executor.service`.
 
 ```bash
 SLOT=cnv-lab-c3
+UNIT=canaveral-core.service
 tools/lab/lab run "$SLOT" --root -- bash -c '
   set -eu
-  dir=/run/systemd/system/canaveral-core.service.d
+  dir=/run/systemd/system/$1.d
   mkdir -p "$dir"
   printf "[Service]\nEnvironment=CANAVERAL_CORE_DIAGNOSTIC_LOG=service-names\n" \
     > "$dir/90-diagnostic-log.conf"
   systemctl daemon-reload
-  systemctl restart canaveral-core.service'
+  systemctl restart "$1"' bash "$UNIT"
 ```
 
-For a transient `serve` unit started with `systemd-run`, add
+For a transient unit started with `systemd-run`, such as
+`canaveral-names-serve.service` and `canaveral-host-executor.service` in
+[container names across hosts](#container-names-across-hosts), add
 `--setenv=CANAVERAL_CORE_DIAGNOSTIC_LOG=service-names` to the command that
-starts it, keeping its other arguments and environment. Use that unit's
-name in place of `canaveral-core.service` in the checks below.
+starts each one, keeping its other arguments and environment. Set `UNIT` to
+that unit in the checks below.
 
 Check that it took effect. The first command must show the variable. The
 second reads only the current run of the unit; expect one
 `daemon_diagnostic_log_enabled` line and, once a service is placed, DEBUG
 lines whose targets all start with `canaverald::node_enrolment::placement`
-or `canaverald::node_enrolment::executor::{endpoints,probes,worker}`:
+(the daemon) or
+`canaverald::node_enrolment::executor::{endpoints,probes,worker}` (the
+executor):
 
 ```bash
-tools/lab/lab run "$SLOT" --root -- systemctl show -p Environment canaveral-core.service
+tools/lab/lab run "$SLOT" --root -- systemctl show -p Environment "$UNIT"
 tools/lab/lab run "$SLOT" --root -- bash -c '
-  run=$(systemctl show -p InvocationID --value canaveral-core.service)
-  journalctl -o cat "_SYSTEMD_INVOCATION_ID=$run" > /root/diagnostic-log.json
-  grep -c daemon_diagnostic_log_enabled /root/diagnostic-log.json
-  grep "\"level\":\"DEBUG\"" /root/diagnostic-log.json |
+  run=$(systemctl show -p InvocationID --value "$1")
+  journalctl -o cat "_SYSTEMD_INVOCATION_ID=$run" > "/root/diagnostic-log.$1.json"
+  grep -c daemon_diagnostic_log_enabled "/root/diagnostic-log.$1.json"
+  grep "\"level\":\"DEBUG\"" "/root/diagnostic-log.$1.json" |
     grep -o "\"target\":\"[^\"]*\"" | sort | uniq -c
-  grep -c "\"target\":\"openraft" /root/diagnostic-log.json || true'
+  grep -c "\"target\":\"openraft" "/root/diagnostic-log.$1.json" || true' bash "$UNIT"
 ```
 
 The last count only includes Raft warnings and errors. A
 `daemon_diagnostic_log_unrecognised` warning means the value was not
-`service-names` and the daemon kept the production filter. DEBUG lines add
+`service-names` and the process kept the production filter. DEBUG lines add
 journal volume; check `journalctl --disk-usage` during a long session (see
 [guest journal size](cluster-results.md#guest-journal-size)).
 
-Copy the DEBUG lines you need out of `/root/diagnostic-log.json` before
-restoring; the restore check below removes it. They carry permit,
+Copy the DEBUG lines you need out of `/root/diagnostic-log.*.json` before
+restoring; the restore check below removes them. They carry permit,
 container and sequence numbers, clocks, deadlines and error codes, and no
 request header or body, token, key or container output, but treat them as
 private lab evidence all the same.
 
 Restore normal logging after the rehearsal, and before any `lab deploy` or
-`lab reset`. Remove the drop-in and restart:
+`lab reset`. For an installer-owned unit, remove the drop-in and restart:
 
 ```bash
 tools/lab/lab run "$SLOT" --root -- bash -c '
   set -eu
-  rm -f /run/systemd/system/canaveral-core.service.d/90-diagnostic-log.conf
-  rmdir --ignore-fail-on-non-empty /run/systemd/system/canaveral-core.service.d
+  rm -f "/run/systemd/system/$1.d/90-diagnostic-log.conf"
+  if [ -d "/run/systemd/system/$1.d" ]; then
+    rmdir --ignore-fail-on-non-empty "/run/systemd/system/$1.d"
+  fi
   systemctl daemon-reload
-  systemctl restart canaveral-core.service'
+  systemctl restart "$1"' bash "$UNIT"
 ```
 
-For a transient `serve` unit, stop it and start it again with the same
-arguments and environment, without the `--setenv` for the diagnostic log.
+For a transient unit, stop it and start it again with the same arguments and
+environment, without the `--setenv` for the diagnostic log.
 
-Then verify. `Environment` must no longer name the variable, and the
-current run must have no enabled line and no DEBUG line; both counts print
-0:
+Then verify each unit. `Environment` must no longer name the variable, and
+the current run must have no enabled line and no DEBUG line. `grep -c` exits
+1 when it counts zero, so the check captures each count before testing it:
 
 ```bash
-tools/lab/lab run "$SLOT" --root -- systemctl show -p Environment canaveral-core.service
 tools/lab/lab run "$SLOT" --root -- bash -c '
-  run=$(systemctl show -p InvocationID --value canaveral-core.service)
-  journalctl -o cat "_SYSTEMD_INVOCATION_ID=$run" > /root/normal-log.json
-  grep -c daemon_diagnostic_log_enabled /root/normal-log.json
-  grep -c "\"level\":\"DEBUG\"" /root/normal-log.json
-  rm -f /root/diagnostic-log.json /root/normal-log.json'
+  set -eu
+  systemctl is-active --quiet "$1"
+  environment=$(systemctl show -p Environment --value "$1")
+  case $environment in *CANAVERAL_CORE_DIAGNOSTIC_LOG*) exit 1 ;; esac
+  run=$(systemctl show -p InvocationID --value "$1")
+  test -n "$run"
+  log=/root/normal-log.$1.json
+  journalctl -o cat "_SYSTEMD_INVOCATION_ID=$run" > "$log"
+  test -s "$log"
+  enabled=$(grep -c daemon_diagnostic_log_enabled "$log" || true)
+  debug=$(grep -c "\"level\":\"DEBUG\"" "$log" || true)
+  printf "enabled %s debug %s\n" "$enabled" "$debug"
+  test "$enabled" = 0
+  test "$debug" = 0
+  rm -f "/root/diagnostic-log.$1.json" "$log"' bash "$UNIT"
 ```
+
+It prints `enabled 0 debug 0` and exits 0. Any other result leaves the logs
+in place.
 
 ## Recorded results
 
