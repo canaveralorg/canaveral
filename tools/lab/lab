@@ -73,7 +73,7 @@ Usage: tools/lab/lab create NAME [--no-nested]
        tools/lab/lab networks-native NAME WORKTREE REF
        tools/lab/lab mesh-native NAME WORKTREE REF
        tools/lab/lab executor-native NAME WORKTREE REF
-       tools/lab/lab fault NAME PEER MODE EVIDENCE_DIR [SECONDS]
+       tools/lab/lab fault NAME PEER MODE EVIDENCE_DIR [SECONDS [SELECTOR]]
        tools/lab/lab fault-group FROM_CSV TO_CSV MODE TOPOLOGY EVIDENCE_DIR SECONDS
        tools/lab/lab fault-heal ID
        tools/lab/lab cluster
@@ -127,6 +127,9 @@ Fault targets two distinct ready, running lab guests. Modes are partition,
 partition-one-way (NAME to PEER), daemon-pause, daemon-kill, guest-power-off,
 and vm-pause (a dedicated nested QEMU fixture). Partition and pause require
 SECONDS (1–300). Use a new directory for the evidence from both guests.
+vm-pause-managed pauses the protected VM of one supervised execution on a
+phase1 host slot. It needs CANAVERAL_LAB_PROFILE=phase1 and the SELECTOR
+that tools/lab/pause-expiry.mjs binds; see docs/lab.md.
 CANAVERAL_LAB_FAULT_DAEMON_UNIT and CANAVERAL_LAB_FAULT_DAEMON_BINARY
 override the daemon service name and absolute executable path.
 HELP
@@ -278,7 +281,7 @@ case "$verb" in
   networks-native|mesh-native|executor-native) [[ $# == 4 && -n $4 ]] || bad_usage "$verb requires NAME WORKTREE REF" ;;
   run) [[ $# -ge 4 ]] || bad_usage 'run requires NAME [--root] -- COMMAND [ARG...]' ;;
   forward) [[ $# == 4 ]] || bad_usage 'forward requires NAME HOST_PORT GUEST_PORT' ;;
-  fault) [[ $# == 5 || $# == 6 ]] || bad_usage 'fault requires NAME PEER MODE EVIDENCE_DIR [SECONDS]' ;;
+  fault) [[ $# -ge 5 && $# -le 7 ]] || bad_usage 'fault requires NAME PEER MODE EVIDENCE_DIR [SECONDS [SELECTOR]]' ;;
   fault-group)
     [[ $# == 7 && $2 =~ ^cnv-lab-[ch][1-4](,cnv-lab-[ch][1-4])*$ &&
        $3 =~ ^cnv-lab-[ch][1-4](,cnv-lab-[ch][1-4])*$ && $6 != -* && -n $6 &&
@@ -325,6 +328,15 @@ if [[ $verb == fault ]]; then
     partition|partition-one-way|daemon-pause|vm-pause)
       [[ $# == 4 && $4 =~ ^[1-9][0-9]{0,2}$ ]] || bad_usage 'duration must be 1–300 seconds'
       (( $4 <= 300 )) || bad_usage 'duration must be 1–300 seconds' ;;
+    vm-pause-managed)
+      [[ $# == 5 && $4 =~ ^[1-9][0-9]{0,2}$ ]] || bad_usage 'duration must be 1–300 seconds'
+      (( $4 <= 300 )) || bad_usage 'duration must be 1–300 seconds'
+      managed_uuid='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+      [[ $5 =~ ^execution=$managed_uuid,boot=$managed_uuid,pid=[1-9][0-9]{0,9},start=[0-9]{1,20},socket=[0-9]{1,20}:[0-9]{1,20},qmp=/var/lib/canaveral-supervisor/vm/[A-Za-z0-9_-]{22}/$managed_uuid/qmp\.sock,not_after=[1-9][0-9]{0,19},build=[0-9a-f]{64}$ ]] ||
+        bad_usage 'vm-pause-managed requires the selector that pause-expiry binds'
+      [[ ${CANAVERAL_LAB_PROFILE:-} == phase1 && $name =~ ^cnv-lab-h[12]$ ]] ||
+        bad_usage 'vm-pause-managed requires the phase1 profile and a host slot'
+      ;;
     daemon-kill|guest-power-off) [[ $# == 3 ]] || bad_usage "$2 takes no duration" ;;
     *) bad_usage 'unknown fault mode' ;;
   esac

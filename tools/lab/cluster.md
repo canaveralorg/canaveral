@@ -1064,13 +1064,14 @@ node tools/lab/pause-expiry.mjs --receipt="$RECEIPT" --workload="$WORKLOAD_ID" \
 
 `--pause-s` is 120 to 240 seconds (default 180). `--cut-s` must outlast the
 pause by at least 45 seconds, up to 300 (default pause plus 60). The runner
-starts `lab fault TARGET PEER vm-pause` and `lab fault-group TARGET
-c1,…,cN paths` together. The cut covers the direct and WireGuard paths to
+starts `lab fault TARGET PEER vm-pause-managed EVIDENCE SECONDS SELECTOR`
+and `lab fault-group TARGET c1,…,cN paths` together. The cut covers the direct and WireGuard paths to
 every voter, so neither renewal nor mesh renewal gets through. The other host
 (`PEER`) keeps its paths. Each fault keeps its own deadline in the guest. The
 pause's transient unit makes the guarded QMP resume when it ends, and the
 runner never resumes, stops or starts a VM. It heals the cut after the
-post-resume checks, and also on SIGINT or SIGTERM.
+post-resume checks, and also on SIGINT or SIGTERM. The existing `vm-pause`
+mode is unchanged and still addresses only the standalone fixture.
 
 Preflight refuses before any fault unless all of these hold:
 
@@ -1083,19 +1084,57 @@ Preflight refuses before any fault unless all of these hold:
   succeed to the peer and every voter;
 - the pause outlasts both deadlines by 30 seconds.
 
-Preflight also refuses unless the fixture socket that `vm-pause` addresses
-(`/run/canaveral-lab-qemu/qmp.sock`) has exactly one listener, and that
-listener is in the execution's `canaveral-vm-<execution>.scope`. The current
-runtime gives the protected VM's QEMU a QMP socket in its instance directory
-and no fixture name, so this rehearsal refuses there until the fault can
-address the protected VM.
+Preflight also binds the protected VM through the read-only `managed-vm`
+guest verb and refuses unless all of these hold on the target's current boot:
+
+- the execution's `canaveral-vm-<execution>.scope` is populated and holds
+  exactly one QEMU, `/usr/bin/qemu-system-aarch64`, alive and not a zombie;
+- that QEMU has exactly one QMP monitor,
+  `-qmp unix:/var/lib/canaveral-supervisor/vm/<instance>/<uuid>/qmp.sock,server=on,wait=off`.
+  The directory is the runtime's instance ID; it is never compared with the
+  execution ID;
+- every directory from `/var/lib/canaveral-supervisor` down to the socket is
+  real, owned by root or the QEMU's user and not writable by group or others,
+  and the socket is owned by the QEMU's user and private to it;
+- that QEMU is the only listener on the socket;
+- the supervisor deadline is at least 10 seconds ahead.
+
+The selector it passes to the fault pins the execution, the boot ID, the
+QEMU's PID and start time, the socket's device and inode, its path, the
+deployed build and a lease bound: the supervisor deadline read in preflight.
+
+`vm-pause-managed` runs only with `CANAVERAL_LAB_PROFILE=phase1` on a host
+slot. Before it creates its transient unit, and again inside it, the guest
+checks the selector against fresh reads: the disposable-guest marker and the
+deployment owner for this build and slot, the boot, the scope, the single
+QEMU and its cgroup, start time and QMP argument, the path's ownership and
+modes, the socket's identity and the only listener. It then connects, waits
+for the QMP greeting and checks that the server end of the connection
+belongs to the recorded PID before it sends anything. It sends `stop` only
+if the VM is running and the lease bound is more than 2 seconds away, and it
+repeats every check after the stop. Any difference refuses before the stop,
+or reports `identity_changed` after it.
+
+The guarded resume runs when the pause's guest timer ends, also after a kill
+of its worker. It never starts a process, and it sends `cont` only to the
+same QEMU, from the paused state, more than 2 seconds before the lease
+bound, after the same checks. It reports one outcome in the fault log:
+
+| Outcome | Meaning | State directory |
+| --- | --- | --- |
+| `vm_gone` | The recorded QEMU exited, and nothing is in its scope or on its socket path. | Removed |
+| `never_paused` | No `stop` was sent. | Removed |
+| `resumed` | The same QEMU was continued inside its lease. | Removed |
+| `refused_expired` | The QEMU was still there at the lease bound. It stays paused. | Kept |
+| `replaced` | The QEMU exited, but a process is in the scope or listens on the path. Nothing was touched. | Kept |
+| `identity_changed`, `not_paused`, `busy`, `unknown` | A check failed, the VM was not paused, QMP stayed busy, or the outcome of `cont` is unconfirmed. Nothing more was sent. | Kept |
 
 `pause-expiry.json` records the following:
 
 - clock calibrations of both hosts and the voters;
 - exact boot and unit identities;
-- the fixture listener and socket identity before the pause, after the
-  resume and after the heal;
+- the bound selector and the managed VM reads (QEMU, QMP socket and its
+  listeners) before the pause, after the resume and after the heal;
 - each mesh read-back, every ping and its stage;
 - the fault IDs and logs, the scope rounds, the voters' receipts and the
   supervisor records.
@@ -1105,8 +1144,9 @@ or through the calibration:
 
 - the pause applied before the supervisor deadline;
 - the halt at that deadline, within 2.2 s and before the earliest resume;
-- the resume found no VM;
-- no process in the scope after the resume or the heal;
+- the guarded resume found no VM (`vm_gone`);
+- no QEMU or process in the scope and no listener on the socket path after
+  the resume or the heal;
 - no renewal and no moved mesh deadline during the cut;
 - failed mesh pings in both directions after the mesh deadline and again
   after the resume, inside the cut;
@@ -1114,17 +1154,24 @@ or through the calibration:
   voter, also inside the cut;
 - unchanged boots and units, and a confirmed heal.
 
-A resume that continues a live VM, a populated scope after the halt, a
-process in the scope after the resume, or a placed mesh ping that succeeds
-after expiry is `failed` (exit 1). Missing or unplaced evidence is
-`inconclusive` (exit 3). A refusal exits 1.
+A resume that continues a live VM, a VM still present at its lease bound
+(`refused_expired`), a replacement, a populated scope after the halt, a
+process in the scope or on the socket after the resume, or a placed mesh ping
+that succeeds after expiry is `failed` (exit 1). Any other resume outcome,
+and missing or unplaced evidence, is `inconclusive` (exit 3). A refusal
+exits 1.
 
-When the halt removed the VM, the fault's resume fails its socket check
-and the fault keeps its private `/run/canaveral-lab-fault.*` directory. The
-runner reports that directory as `retained_after_halt`, which leaves the
-cleanup confirmed. A later `restore` from it cannot start anything. Remove
-it in the guest after checking that no process listens on the fixture
-socket. Any other pause outcome, or an unconfirmed heal, exits 1.
+The runner reports the pause cleanup as `halted_no_resume` when the guarded
+resume found the VM gone and both later reads confirm it, and as `resumed` or
+`never_paused` when nothing was left behind. Those leave the cleanup
+confirmed. `left_paused_after_lease` and every other outcome are
+unconfirmed and exit 1. The fault then keeps its private
+`/run/canaveral-lab-fault.*` directory, which the runner reports and never
+removes. A later `restore` from it repeats every check and still refuses
+past the lease bound, so it cannot continue an expired VM or touch a
+replacement. A VM left paused needs the operator: stop it through the
+deployment, or reset the disposable lab, then remove the directory once no
+QEMU remains in the scope and nothing listens on the socket.
 
 ## Phase 1 proof 9 ingress expiry and catch-up
 

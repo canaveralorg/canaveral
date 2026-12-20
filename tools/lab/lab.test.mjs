@@ -354,6 +354,55 @@ test('faults accept phase1 control and host slots and refuse a mismatched slot s
   assert.deepEqual(labLocks(lab.home), []);
 });
 
+test('fault vm-pause-managed needs phase1, a host slot and a bound selector and passes it to the guest', t => {
+  const lab = fixture(t);
+  writeFileSync(lab.path('.canaveral-lab-home'), 'phase1\n', { mode: 0o600 });
+  chmodSync(lab.path('.canaveral-lab-home'), 0o600);
+  for (const guest of ['cnv-lab-h1', 'cnv-lab-h2']) {
+    const dir = lab.instance(guest, 'owned', { profile: 'phase1' });
+    const owner = join(dir, '.canaveral-lab-owner');
+    chmodSync(owner, 0o600);
+    writeFileSync(owner, read(owner) + 'role host\n');
+    writeFileSync(join(dir, '.test-shape'), JSON.stringify({ cpus: 2, memory: 4 * GiB, disk: 16 * GiB, nested: true }));
+  }
+  const uuid = n => `${n}0000000-0000-0000-0000-000000000001`;
+  const qmp = `/var/lib/canaveral-supervisor/vm/AbCdEfGhIjKlMnOpQrSt-_/${uuid(6)}/qmp.sock`;
+  const fields = { execution: uuid(4), boot: uuid(2), pid: '321', start: '99', socket: '64768:77', qmp,
+    not_after: '1300000000000', build: 'a'.repeat(64) };
+  const selector = (overrides = {}) => Object.entries({ ...fields, ...overrides }).map(([key, value]) => `${key}=${value}`).join(',');
+  const env = { ...running, CANAVERAL_LAB_PROFILE: 'phase1' };
+  const evidence = join(lab.root, 'managed');
+  for (const [args, extra] of [
+    [['cnv-lab-h1', 'cnv-lab-h2', 'vm-pause-managed', evidence, '120']],
+    [['cnv-lab-h1', 'cnv-lab-h2', 'vm-pause-managed', evidence, '301', selector()]],
+    [['cnv-lab-h1', 'cnv-lab-h2', 'vm-pause-managed', evidence, '120', selector({ qmp: '/run/canaveral-lab-qemu/qmp.sock' })]],
+    [['cnv-lab-h1', 'cnv-lab-h2', 'vm-pause-managed', evidence, '120', selector({ pid: '0' })]],
+    [['cnv-lab-h1', 'cnv-lab-h2', 'vm-pause-managed', evidence, '120', selector({ build: 'A'.repeat(64) })]],
+    [['cnv-lab-h1', 'cnv-lab-h2', 'vm-pause-managed', evidence, '120', selector() + ',extra=1']],
+    [['cnv-lab-h1', 'cnv-lab-h2', 'vm-pause-managed', evidence, '120', selector().replace(/,not_after=[0-9]+/, '')]],
+    // The standalone fixture mode takes no selector.
+    [['cnv-lab-h1', 'cnv-lab-h2', 'vm-pause', evidence, '120', selector()]],
+    // Only a phase1 host slot.
+    [['cnv-lab-c1', 'cnv-lab-h2', 'vm-pause-managed', evidence, '120', selector()]],
+    [['cnv-lab-h1', 'cnv-lab-h2', 'vm-pause-managed', evidence, '120', selector()], { CANAVERAL_LAB_PROFILE: 'cluster' }],
+  ]) {
+    const result = lab.run(['fault', ...args], { ...env, ...extra });
+    assert.equal(result.status, 2, `${args.join(' ')}: ${result.stderr}`);
+  }
+  assert.ok(!lab.calls().includes('shell'));
+  assert.ok(!existsSync(evidence));
+
+  const result = lab.run(['fault', 'cnv-lab-h1', 'cnv-lab-h2', 'vm-pause-managed', evidence, '120', selector()], env);
+  assert.equal(result.status, 0, result.stderr);
+  const manifest = read(join(evidence, 'run.log'));
+  assert.match(manifest, /^mode=vm-pause-managed$/m);
+  assert.match(manifest, new RegExp(`^selector=${selector().replaceAll('.', '\\.')}$`, 'm'));
+  const calls = lab.calls();
+  const apply = calls.indexOf('apply');
+  assert.deepEqual(calls.slice(apply + 2, apply + 11), ['vm-pause-managed', '120', '', '', '', '', '', selector(), 'cnv-lab-h1']);
+  assert.deepEqual(labLocks(lab.home), []);
+});
+
 test('overlapping cuts share guests with a probe and exclude lifecycle changes', async t => {
   const lab = fixture(t);
   for (const guest of [actor, 'cnv-lab-c1', 'cnv-lab-c2']) lab.instance(guest);

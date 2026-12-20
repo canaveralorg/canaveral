@@ -1,9 +1,10 @@
 #!/bin/bash
 # Streamed to an owned phase1 guest by tools/lab/pause-expiry.mjs. It only
-# reads: the lab QMP fixture socket and its listener, the lab fault unit and
-# its journal, and the mesh worker's status report. `ping` sends ICMP echo
-# requests. It never connects to QMP, never stops, resumes or starts a VM and
-# changes no rule, unit or file. See tools/lab/cluster.md.
+# reads: the supervised execution's scope, its QEMU process and QMP socket
+# and that socket's listeners, the lab fault unit and its journal, and the
+# mesh worker's status report. `ping` sends ICMP echo requests. It never
+# connects to QMP, never stops, resumes or starts a VM and changes no rule,
+# unit or file. See tools/lab/cluster.md.
 # shellcheck disable=SC2016 # jq expands its own variables.
 set -euo pipefail
 export LC_ALL=C
@@ -11,8 +12,7 @@ umask 077
 
 die() { printf 'lab pause-expiry: %s\n' "$1" >&2; exit 1; }
 base=/opt/canaveral-lab-managed
-fixture_dir=/run/canaveral-lab-qemu
-fixture_socket="$fixture_dir/qmp.sock"
+qmp_path='^/var/lib/canaveral-supervisor/vm/[A-Za-z0-9_-]{22}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/qmp\.sock$'
 mesh_report=/run/canaveral-core/mesh-status.json
 fault_state=/run/canaveral-lab-fault.
 namespace=cnv-mesh
@@ -60,46 +60,114 @@ boottime_ns() {
   uptime_ns "$up"
 }
 
-# The fixture that lab fault vm-pause addresses, and every process that
-# listens on it. The runner compares each listener's cgroup with the
-# supervised execution's scope; this verb only reports.
-fixture() {
-  local execution=$1 scope events populated=false private=false present=false dev=null ino=null owner=null
-  local listeners='[]' pid cgroup comm exe start stat
-  host_only fixture
+start_ticks() {
+  local stat state start
+  stat=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
+  read -r state _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ start _ <<< "${stat##*) }"
+  [[ $start =~ ^[0-9]{1,20}$ && $state =~ ^[A-Za-z]$ ]] || die 'unexpected process start time'
+  printf '%s %s\n' "$start" "$state"
+}
+
+# The supervised execution's scope, every QEMU in it with its QMP monitor
+# arguments, the QMP socket and every process that listens on it. The runner
+# binds these to one VM and lab fault vm-pause-managed checks them again.
+# After the VM is gone the recorded QMP path is passed back in.
+managed_vm() {
+  local execution=$1 path=${2:-} scope dir events procs populated=false present=false qemus='[]' listeners='[]'
+  local pid exe start state cgroup euid arg next qmp socket=false dev=null ino=null owner=null mode=null
+  local ticks members=0 owner_uid dir_mode parent directories='[]'
+  host_only managed-vm
   [[ $execution =~ $uuid ]] || die 'invalid execution'
+  [[ -z $path || $path =~ $qmp_path ]] || die 'invalid QMP path'
   scope="/canaveral.slice/canaveral-vm.slice/canaveral-vm-$execution.scope"
-  events="/sys/fs/cgroup$scope/cgroup.events"
-  if [[ -f $events ]] && grep -Fxq 'populated 1' "$events"; then populated=true; fi
-  if [[ -d $fixture_dir && ! -L $fixture_dir && $(stat -c '%u %a' "$fixture_dir") == '0 700' ]]; then private=true; fi
-  if [[ -S $fixture_socket && ! -L $fixture_socket ]]; then
+  dir="/sys/fs/cgroup$scope"
+  events="$dir/cgroup.events"
+  procs="$dir/cgroup.procs"
+  if [[ -d $dir && ! -L $dir ]]; then
     present=true
-    read -r dev ino owner < <(stat -c '%d %i %u' "$fixture_socket")
-    [[ $dev =~ ^[0-9]{1,20}$ && $ino =~ ^[0-9]{1,20}$ && $owner =~ ^[0-9]{1,10}$ ]] || die 'unexpected fixture socket identity'
+    if [[ -f $events ]] && grep -Fxq 'populated 1' "$events"; then populated=true; fi
+  fi
+  if [[ $present == true && -f $procs ]]; then
+    while read -r pid; do
+      [[ $pid =~ ^[1-9][0-9]{0,9}$ ]] || die 'unexpected scope member'
+      members=$((members + 1))
+      exe=$(readlink "/proc/$pid/exe" 2>/dev/null) || continue
+      [[ ${exe##*/} == qemu-system-* ]] || continue
+      ticks=$(start_ticks "$pid") || continue
+      read -r start state <<< "$ticks"
+      cgroup=$(sed -n 's/^0:://p' "/proc/$pid/cgroup" 2>/dev/null) || continue
+      [[ $cgroup =~ ^/[A-Za-z0-9_.@:/-]{0,255}$ ]] || cgroup=unknown
+      euid=$(awk '$1 == "Uid:" { print $3 }' "/proc/$pid/status" 2>/dev/null) || continue
+      [[ $euid =~ ^[0-9]{1,10}$ ]] || die 'unexpected QEMU user'
+      qmp='[]' next=false
+      while IFS= read -r -d '' arg; do
+        if $next; then
+          [[ ${#arg} -le 512 ]] || arg=oversized
+          qmp=$(jq -c --arg value "$arg" '. + [$value]' <<< "$qmp")
+          next=false
+        elif [[ $arg =~ ^--?qmp ]]; then
+          [[ $arg == -qmp ]] && next=true || qmp=$(jq -c --arg value "$arg" '. + [$value]' <<< "$qmp")
+        fi
+      done < "/proc/$pid/cmdline"
+      [[ ${exe} =~ ^/[A-Za-z0-9_./+-]{1,255}$ ]] || exe=unknown
+      qemus=$(jq -c --argjson pid "$pid" --arg exe "$exe" --arg start "$start" --arg state "$state" --arg cgroup "$cgroup" \
+        --argjson euid "$euid" --argjson qmp "$qmp" \
+        '. + [{pid:$pid, exe:$exe, start_ticks:$start, state:$state, cgroup:$cgroup, euid:$euid, qmp:$qmp}]' <<< "$qemus")
+    done < "$procs"
+  fi
+  # Without a recorded path, the single QEMU's single QMP monitor names it.
+  if [[ -z $path ]] && (( $(jq length <<< "$qemus") == 1 )); then
+    qmp=$(jq -r 'if (.[0].qmp | length) == 1 then .[0].qmp[0] else "" end' <<< "$qemus")
+    if [[ $qmp =~ ^unix:(/[^,]+),server=on,wait=off$ ]]; then
+      qmp=${BASH_REMATCH[1]}
+      [[ $qmp =~ $qmp_path ]] && path=$qmp
+    fi
+  fi
+  if [[ -n $path ]]; then
+    # Each directory down to the socket: a real directory, its owner and
+    # whether group or others can write it. The runner compares the owners.
+    for parent in /var/lib/canaveral-supervisor /var/lib/canaveral-supervisor/vm "${path%/*/*}" "${path%/*}"; do
+      owner_uid=null dir_mode=null
+      if [[ -d $parent && ! -L $parent ]]; then
+        read -r owner_uid dir_mode < <(stat -c '%u %a' "$parent")
+        [[ $owner_uid =~ ^[0-9]{1,10}$ && $dir_mode =~ ^[0-7]{3,4}$ ]] || die 'unexpected QMP directory identity'
+        dir_mode=$((8#$dir_mode))
+      fi
+      directories=$(jq -c --arg path "$parent" --arg uid "$owner_uid" --arg mode "$dir_mode" \
+        '. + [{path:$path, uid:($uid | fromjson), mode:($mode | fromjson)}]' <<< "$directories")
+    done
+    if [[ -S $path && ! -L $path ]]; then
+      socket=true
+      read -r dev ino owner mode < <(stat -c '%d %i %u %a' "$path")
+      [[ $dev =~ ^[0-9]{1,20}$ && $ino =~ ^[0-9]{1,20}$ && $owner =~ ^[0-9]{1,10}$ && $mode =~ ^[0-7]{3,4}$ ]] ||
+        die 'unexpected QMP socket identity'
+      mode=$((8#$mode))
+    fi
     while read -r pid; do
       [[ $pid =~ ^[1-9][0-9]{0,9}$ && -d /proc/$pid ]] || continue
       # A listener that exits during the read is not reported.
       cgroup=$(sed -n 's/^0:://p' "/proc/$pid/cgroup" 2>/dev/null) || continue
       [[ $cgroup =~ ^/[A-Za-z0-9_.@:/-]{0,255}$ ]] || cgroup=unknown
-      comm=$(tr -cd 'A-Za-z0-9_.:-' < "/proc/$pid/comm" 2>/dev/null | head -c 16) || continue
       exe=$(readlink "/proc/$pid/exe" || true)
-      exe=${exe##*/}
-      [[ $exe =~ ^[A-Za-z0-9_.+-]{1,64}$ ]] || exe=unknown
-      stat=$(cat "/proc/$pid/stat" 2>/dev/null) || continue
-      read -r _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ start _ <<< "${stat##*) }"
-      [[ $start =~ ^[0-9]{1,20}$ ]] || die 'unexpected listener start time'
-      listeners=$(jq -c --argjson pid "$pid" --arg cgroup "$cgroup" --arg comm "$comm" --arg exe "$exe" --arg start "$start" \
-        '. + [{pid:$pid, cgroup:$cgroup, comm:$comm, exe:$exe, start_ticks:$start}]' <<< "$listeners")
-    done < <(ss -H -x -l -p | awk -v path="$fixture_socket" '{ for (i = 1; i <= NF; i++) if ($i == path) { print; next } }' |
+      [[ $exe =~ ^/[A-Za-z0-9_./+-]{1,255}$ ]] || exe=unknown
+      ticks=$(start_ticks "$pid") || continue
+      read -r start state <<< "$ticks"
+      listeners=$(jq -c --argjson pid "$pid" --arg cgroup "$cgroup" --arg exe "$exe" --arg start "$start" \
+        '. + [{pid:$pid, cgroup:$cgroup, exe:$exe, start_ticks:$start}]' <<< "$listeners")
+    done < <(ss -H -x -l -p | awk -v path="$path" '{ for (i = 1; i <= NF; i++) if ($i == path) { print; next } }' |
       grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -un)
   fi
-  jq -nc --arg boot "$(boot_id)" --arg now "$(boottime_ns)" --arg scope "$scope" --argjson populated "$populated" \
-    --argjson private "$private" --argjson present "$present" --arg dev "$dev" --arg ino "$ino" --arg owner "$owner" \
-    --arg path "$fixture_socket" --argjson listeners "$listeners" '
-    {boot:$boot, sampled_boottime_ns:$now, scope:{path:$scope, populated:$populated},
-     socket:{path:$path, present:$present, directory_private:$private,
-       identity:(if $present then $dev + ":" + $ino else null end),
-       uid:(if $present then ($owner | tonumber) else null end)},
+  jq -nc --arg boot "$(boot_id)" --arg now "$(boottime_ns)" --arg scope "$scope" --argjson present "$present" \
+    --argjson populated "$populated" --argjson members "$members" --argjson qemus "$qemus" --arg path "$path" \
+    --argjson socket "$socket" --argjson directories "$directories" --arg dev "$dev" --arg ino "$ino" --arg owner "$owner" \
+    --arg mode "$mode" --argjson listeners "$listeners" '
+    {boot:$boot, sampled_boottime_ns:$now,
+     scope:{path:$scope, present:$present, populated:$populated, members:$members},
+     qemu:$qemus,
+     socket:{path:(if $path == "" then null else $path end), present:$socket, directories:$directories,
+       identity:(if $socket then $dev + ":" + $ino else null end),
+       uid:(if $socket then ($owner | tonumber) else null end),
+       mode:(if $socket then ($mode | tonumber) else null end)},
      listeners:$listeners}'
 }
 
@@ -108,6 +176,7 @@ fixture() {
 # directory's recorded fixture identity is reported, never changed.
 pause_unit() {
   local id=$1 unit load active sub log line at event path applied=null cleanup=null cleanup_at=null retained=null identity=null
+  local managed_pause=null managed_resume=null outcome
   host_only pause-unit
   [[ $id =~ ^[0-9a-f]{32}$ ]] || die 'invalid fault ID'
   unit="canaveral-lab-fault-$id.service"
@@ -117,6 +186,11 @@ pause_unit() {
   [[ $load =~ ^[a-z-]{1,32}$ && $active =~ ^[a-z-]{1,32}$ && $sub =~ ^[a-z-]{0,32}$ ]] || die 'unexpected fault unit state'
   log=$(journalctl -b --no-pager -o cat -u "$unit")
   while IFS= read -r line; do
+    if [[ $line =~ ^[0-9T:.Z-]+\ uptime=[0-9]{1,10}\.[0-9]{2}\ id=$id\ managed_(pause|resume)\ outcome=([a-z_]{1,32})(\ check=[a-z]{0,16})?$ ]]; then
+      outcome=${BASH_REMATCH[2]}
+      if [[ ${BASH_REMATCH[1]} == pause ]]; then managed_pause=$outcome; else managed_resume=$outcome; fi
+      continue
+    fi
     [[ $line =~ ^[0-9T:.Z-]+\ uptime=([0-9]{1,10}\.[0-9]{2})\ id=$id\ (applied|cleanup_finished|cleanup_failed\ state=([^ ]+))$ ]] ||
       continue
     at=${BASH_REMATCH[1]} event=${BASH_REMATCH[2]} path=${BASH_REMATCH[3]:-}
@@ -132,14 +206,18 @@ pause_unit() {
   if [[ $retained != null && -d $retained && ! -L $retained && -f $retained/qmp-id && ! -L $retained/qmp-id ]]; then
     identity=$(head -c 64 "$retained/qmp-id")
     [[ $identity =~ ^[0-9]{1,20}:[0-9]{1,20}$ ]] || identity=invalid
+  elif [[ $retained != null && -d $retained && ! -L $retained && -f $retained/qmp-managed && ! -L $retained/qmp-managed ]]; then
+    identity=$(head -c 512 "$retained/qmp-managed")
+    [[ $identity =~ ,socket=([0-9]{1,20}:[0-9]{1,20}), ]] && identity=${BASH_REMATCH[1]} || identity=invalid
   fi
   jq -nc --arg boot "$(boot_id)" --arg now "$(boottime_ns)" --arg id "$id" --arg load "$load" --arg active "$active" \
     --arg sub "$sub" --arg applied "$applied" --arg cleanup "$cleanup" --arg at "$cleanup_at" --arg retained "$retained" \
-    --arg identity "$identity" '
+    --arg identity "$identity" --arg managed_pause "$managed_pause" --arg managed_resume "$managed_resume" '
     def opt: if . == "null" then null else . end;
     {boot:$boot, sampled_boottime_ns:$now, id:$id, unit:{load:$load, active:$active, sub:$sub},
      applied_boottime_ns:($applied | opt), cleanup:($cleanup | opt), cleanup_boottime_ns:($at | opt),
-     retained_state:($retained | opt), retained_identity:($identity | opt)}'
+     retained_state:($retained | opt), retained_identity:($identity | opt),
+     managed:{pause:($managed_pause | opt), resume:($managed_resume | opt)}}'
 }
 
 # The mesh worker's own report: gate, condition and the kernel deadline it
@@ -210,7 +288,7 @@ probe() {
 }
 
 case $operation in
-  fixture) [[ $# == 1 ]] || die 'fixture takes one execution ID'; fixture "$1" ;;
+  managed-vm) [[ $# == 1 || $# == 2 ]] || die 'managed-vm takes an execution ID and an optional QMP path'; managed_vm "$@" ;;
   pause-unit) [[ $# == 1 ]] || die 'pause-unit takes one fault ID'; pause_unit "$1" ;;
   mesh) [[ $# == 0 ]] || die 'mesh takes no arguments'; mesh ;;
   ping) [[ $# == 3 ]] || die 'ping takes a kind, an address and a count'; probe "$@" ;;

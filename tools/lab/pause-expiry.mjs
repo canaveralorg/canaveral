@@ -1,6 +1,6 @@
 // Non-disruptive pause-past-expiry rehearsal on the managed phase1 Linux VM
-// lab (D106). Inside one host guest, lab fault vm-pause stops the protected
-// VM's vCPUs through QMP while lab fault-group cuts that host's direct and
+// lab (D106). Inside one host guest, lab fault vm-pause-managed stops the
+// protected VM's vCPUs through its own QMP monitor while lab fault-group cuts that host's direct and
 // WireGuard paths to every voter, so neither renewal nor mesh renewal gets
 // through. The path to the other host stays open for mesh and underlay pings.
 // It never sleeps or pauses a whole machine and never touches the Mac's own
@@ -20,6 +20,7 @@ export const pauseExpiryLimits = Object.freeze({
   pause_min_s: 120, pause_max_s: 240, pause_default_s: 180, cut_after_pause_min_s: 45, cut_after_pause_default_s: 60,
   cut_max_s: 300, deadline_margin_s: 30, round_s: 3, settle_s: 6, ready_s: 60, after_resume_rounds: 3,
   cut_end_margin_s: 10, heal_wait_s: 90, child_margin_s: 30, ping_count: 5, halt_bound_ns: '2200000000',
+  lease_ahead_s: 10,
 });
 export const pauseExpiryExitCodes = Object.freeze({ passed: 0, failed: 1, inconclusive: 3, refused: 1 });
 const label = 'linux-arm64-vm-pause';
@@ -29,7 +30,7 @@ const scope = 'D106 Linux VM rehearsal on one Mac: the protected VM is paused th
 export const pauseExpiryClaim = Object.freeze({
   proves: [
     'The host supervisor halted the protected VM at its deadline while its vCPUs were paused through QMP and the host had no path to any voter.',
-    'The QMP resume that followed the deadline found no VM to continue and started nothing.',
+    'The guarded QMP resume that followed the deadline found no VM to continue and started nothing.',
     'After the lease ran out, the host\'s mesh carried no traffic in either direction with the other host while their direct path stayed available.',
   ],
   does_not_prove: [
@@ -131,18 +132,53 @@ export function pauseExpiryPlan(receipt, { target, workload, pauseS, cutS, recei
   };
 }
 
-// The fixture lab fault vm-pause will address must be served by exactly one
-// process, inside the execution's own scope, so the pause hits the protected
-// VM. The fault itself still checks the fixture's QMP name and KVM.
-export function fixtureBinding(fixture, execution, boot) {
-  const listeners = Array.isArray(fixture?.listeners) ? fixture.listeners : [];
-  const scoped = listeners.filter(row => row.cgroup === executionScope(execution));
-  const bound = fixture?.boot === boot && fixture.scope?.path === executionScope(execution) && fixture.scope.populated === true &&
-    fixture.socket?.present === true && fixture.socket.directory_private === true && fixture.socket.uid === 0 &&
-    /^[0-9]+:[0-9]+$/.test(fixture.socket.identity ?? '') && listeners.length === 1 && scoped.length === 1 &&
-    Number.isSafeInteger(scoped[0].pid) && ns.test(scoped[0].start_ticks ?? '');
-  return { bound, identity: fixture?.socket?.identity ?? null, listener: bound ? scoped[0] : null,
-    scoped_listeners: scoped.length };
+export const managedQemu = '/usr/bin/qemu-system-aarch64';
+const qmpPath = /^\/var\/lib\/canaveral-supervisor\/vm\/[A-Za-z0-9_-]{22}\/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\/qmp\.sock$/;
+const parentOf = path => path.slice(0, path.lastIndexOf('/'));
+
+// lab fault vm-pause-managed may only address the protected VM: exactly one
+// QEMU in the execution's scope, alive on this boot, with one QMP monitor on
+// a private path under the supervisor's VM root, and that QEMU the only
+// listener on it. The directory under vm/ is the runtime's instance ID, not
+// the execution ID, so it is never compared with the execution. The fault
+// checks all of this again in the guest, around its stop and its cont.
+export function managedBinding(read, execution, boot) {
+  const scope = executionScope(execution);
+  const qemus = Array.isArray(read?.qemu) ? read.qemu : [];
+  const listeners = Array.isArray(read?.listeners) ? read.listeners : [];
+  const vm = qemus.length === 1 ? qemus[0] : null;
+  const path = read?.socket?.path;
+  const monitor = Array.isArray(vm?.qmp) && vm.qmp.length === 1 ? vm.qmp[0] : null;
+  const directories = Array.isArray(read?.socket?.directories) ? read.socket.directories : [];
+  const private_ = (row, mask) => Number.isSafeInteger(row?.mode) && (row.mode & mask) === 0;
+  const owner = uid => Number.isSafeInteger(uid) && (uid === 0 || uid === vm?.euid);
+  const checks = {
+    boot: read?.boot === boot,
+    scope: read?.scope?.path === scope && read.scope.populated === true,
+    qemu: vm !== null && vm.exe === managedQemu && vm.cgroup === scope && Number.isSafeInteger(vm.pid) && vm.pid > 0 &&
+      ns.test(vm.start_ticks ?? '') && !['Z', 'X'].includes(vm.state) && Number.isSafeInteger(vm.euid),
+    qmp: typeof path === 'string' && qmpPath.test(path) && monitor === `unix:${path},server=on,wait=off`,
+    path: typeof path === 'string' && directories.length === 4 &&
+      ['/var/lib/canaveral-supervisor', '/var/lib/canaveral-supervisor/vm', parentOf(parentOf(path)), parentOf(path)]
+        .every((dir, i) => directories[i]?.path === dir && owner(directories[i].uid) && private_(directories[i], 0o022)),
+    socket: read?.socket?.present === true && /^[0-9]+:[0-9]+$/.test(read.socket.identity ?? '') &&
+      read.socket.uid === vm?.euid && private_(read.socket, 0o077),
+    listener: listeners.length === 1 && listeners[0].pid === vm?.pid && listeners[0].start_ticks === vm?.start_ticks &&
+      listeners[0].cgroup === scope,
+  };
+  const failed = Object.keys(checks).filter(key => !checks[key]);
+  const bound = failed.length === 0;
+  return { bound, failed, identity: read?.socket?.identity ?? null, path: bound ? path : null,
+    pid: bound ? vm.pid : null, start_ticks: bound ? vm.start_ticks : null };
+}
+
+// The exact VM the fault may stop, and the lease bound at or after which it
+// neither pauses nor resumes it.
+export function managedSelector({ execution, boot, binding, notAfter, build }) {
+  requirePause(binding?.bound === true && uuid.test(execution ?? '') && uuid.test(boot ?? '') && ns.test(String(notAfter)) &&
+    /^[0-9a-f]{64}$/.test(build ?? ''), 'Expected a bound managed VM and its lease bound.');
+  return `execution=${execution},boot=${boot},pid=${binding.pid},start=${binding.start_ticks},socket=${binding.identity},` +
+    `qmp=${binding.path},not_after=${notAfter},build=${build}`;
 }
 
 export function defaultIo(receipt) {
@@ -208,7 +244,7 @@ export async function runPauseExpiry(plan, io, output) {
     pause_s: plan.pauseS, cut_s: plan.cutS, halt_bound_ns: pauseExpiryLimits.halt_bound_ns,
     guests: guests.map(({ guest, role, node_id, boot_id, management_ipv4, endpoint }) =>
       ({ guest, role, node_id, boot_id, management_ipv4, endpoint })),
-    identities: { before: {}, after: {} }, fixture: {}, mesh: [], pings: [], pause_unit: [], faults: {}, rounds: [],
+    identities: { before: {}, after: {} }, vm: {}, mesh: [], pings: [], pause_unit: [], faults: {}, rounds: [],
     receipts: {}, supervisor: {}, clocks: {}, errors: [],
   };
   const onSignal = signal => {
@@ -277,11 +313,12 @@ export async function runPauseExpiry(plan, io, output) {
     evidence.mesh.push(row);
     return row;
   };
-  const readFixture = async stage => {
-    const result = await timed(() => io.guest(target, 'fixture', evidence.execution));
-    evidence.fixture[stage] = { mac_sent_ns: result.mac_sent_ns, mac_received_ns: result.mac_received_ns,
+  const readVm = async stage => {
+    const path = evidence.binding?.path;
+    const result = await timed(() => io.guest(target, 'managed-vm', evidence.execution, ...(path ? [path] : [])));
+    evidence.vm[stage] = { mac_sent_ns: result.mac_sent_ns, mac_received_ns: result.mac_received_ns,
       ...(result.error ? { error_call: result.error } : result.value) };
-    return evidence.fixture[stage];
+    return evidence.vm[stage];
   };
   const readPauseUnit = async id => {
     const result = await timed(() => io.guest(target, 'pause-unit', id));
@@ -343,10 +380,15 @@ export async function runPauseExpiry(plan, io, output) {
       (await io.deploy(target, 'proof4-scope', grant.executionId)).populated === true &&
       (await io.deploy(peer, 'proof4-scope', grant.executionId)).populated === false,
     'The protected execution has no live supervisor deadline and populated scope on the target alone.');
-    const binding = fixtureBinding(await readFixture('before'), grant.executionId, target.boot_id);
+    const binding = managedBinding(await readVm('before'), grant.executionId, target.boot_id);
     evidence.binding = binding;
-    requirePause(binding.bound, 'The vm-pause fixture socket is not served by one QEMU in this execution\'s scope, ' +
-      'so lab fault vm-pause would not pause the protected VM.');
+    requirePause(binding.bound, `The protected execution's QEMU and QMP socket are not bound (${binding.failed.join(', ')}), ` +
+      'so lab fault vm-pause-managed would not pause exactly that VM.');
+    const notAfter = supervisorDeadline(supervisor, grant.executionId, target.boot_id);
+    requirePause(notAfter - BigInt(evidence.vm.before.sampled_boottime_ns) >= seconds(pauseExpiryLimits.lease_ahead_s),
+      'The supervisor deadline is too close to pause the VM before it.');
+    evidence.selector = managedSelector({ execution: grant.executionId, boot: target.boot_id, binding,
+      notAfter: String(notAfter), build: plan.receipt.build_sha256 });
 
     // Mesh read-back and pre-test data in both directions over the overlay.
     const mesh = await readMesh('before');
@@ -378,7 +420,8 @@ export async function runPauseExpiry(plan, io, output) {
     evidence.started_utc = io.utc();
     cut = startFault('cut', ['fault-group', target.guest, voters.map(slot => slot.guest).join(','), 'paths',
       plan.receiptPath, dir('cut'), String(plan.cutS)]);
-    pause = startFault('pause', ['fault', target.guest, peer.guest, 'vm-pause', dir('pause'), String(plan.pauseS)]);
+    pause = startFault('pause', ['fault', target.guest, peer.guest, 'vm-pause-managed', dir('pause'), String(plan.pauseS),
+      evidence.selector]);
     pause.record.seconds = plan.pauseS;
     await waitFor(() => {
       const log = parseRunLog(io.readText(join(dir('cut'), 'run.log')));
@@ -436,7 +479,7 @@ export async function runPauseExpiry(plan, io, output) {
         pinged.add('resume-read');
         pause.record.run_log = parseRunLog(io.readText(join(dir('pause'), 'run.log')));
         await readPauseUnit(pause.record.id);
-        await readFixture('resumed');
+        await readVm('resumed');
       }
       if (expired && !pinged.has(stage)) {
         pinged.add(stage);
@@ -477,7 +520,7 @@ export async function runPauseExpiry(plan, io, output) {
           await Promise.race([pause.done, io.sleep((plan.pauseS + pauseExpiryLimits.child_margin_s) * 1000)]);
         }
         if (pause?.record.id) await readPauseUnit(pause.record.id);
-        if (evidence.execution) await readFixture('healed');
+        if (evidence.execution && evidence.binding?.bound) await readVm('healed');
         for (const slot of guests) {
           const unit = await collect(() => io.deploy(slot, 'host-loss-units'));
           evidence.identities.after[slot.guest] = unit.error ? unit : { boot_id: unit.boot_id, core: unit.core, supervisor: unit.supervisor };
@@ -515,34 +558,38 @@ export async function runPauseExpiry(plan, io, output) {
   return evidence;
 }
 
-// The cut is cleaned up when lab confirms recovery. A pause either resumed
-// a live VM (cleanup finished) or found the fixture gone after the halt: the
-// fault then keeps its private state directory, which is reported, not
-// removed. Anything else is unconfirmed.
+// The cut is cleaned up when lab confirms recovery. The managed pause's
+// guarded resume reports one outcome. Only two leave nothing behind: the VM
+// was gone after the halt (and the reads confirm no QEMU, scope or listener
+// remains), or the pause never stopped the VM. A resume of a live VM is
+// confirmed cleanup but a failed rehearsal. Every other outcome, including a
+// VM left paused past its lease bound, keeps the fault's private state
+// directory, which is reported, never removed, and is unconfirmed.
 export function pauseExpiryCleanup(evidence) {
   const { cut, pause } = evidence.faults ?? {};
   const result = { cut: 'none', pause: 'none', retained_state: null };
   if (cut) result.cut = cut.exit_code === 0 && cut.run_log?.status === '0' ? 'confirmed' : 'unconfirmed';
   if (pause) {
     const last = (evidence.pause_unit ?? []).findLast(row => row.id === pause.id && !row.error_call);
-    if (pause.exit_code === 0 && pause.run_log?.status === '0' && last?.cleanup === 'finished') result.pause = 'resumed';
-    else if (last?.cleanup === 'failed' && last.retained_state && fixtureGone(evidence, last.retained_identity)) {
-      result.pause = 'retained_after_halt';
-      result.retained_state = last.retained_state;
-    } else {
-      result.pause = 'unconfirmed';
-    }
+    const outcome = last?.managed?.resume ?? null;
+    const finished = last?.cleanup === 'finished';
+    if (finished && outcome === 'vm_gone' && vmGone(evidence)) result.pause = 'halted_no_resume';
+    else if (finished && outcome === 'resumed' && pause.exit_code === 0 && pause.run_log?.status === '0') result.pause = 'resumed';
+    else if (finished && outcome === 'never_paused' && last.managed.pause !== 'paused') result.pause = 'never_paused';
+    else result.pause = outcome === 'refused_expired' ? 'left_paused_after_lease' : 'unconfirmed';
+    if (last?.cleanup === 'failed' && last.retained_state) result.retained_state = last.retained_state;
   }
-  result.status = [result.cut, result.pause].includes('unconfirmed') ? 'unconfirmed' : 'confirmed';
+  result.status = ['halted_no_resume', 'resumed', 'never_paused', 'none'].includes(result.pause) && result.cut !== 'unconfirmed'
+    ? 'confirmed' : 'unconfirmed';
   return result;
 }
 
-// No process listens on the fixture socket for this execution, and the
-// socket is absent or no longer the one the pause recorded.
-function fixtureGone(evidence, recorded) {
-  const reads = ['resumed', 'healed'].map(stage => evidence.fixture?.[stage]).filter(read => read && !read.error_call);
-  return reads.length > 0 && reads.every(read => !(read.listeners ?? []).some(row => row.cgroup === read.scope?.path) &&
-    (read.socket?.present !== true || (read.listeners ?? []).length === 0 || read.socket.identity !== recorded));
+// After the resume attempt and after the heal: no QEMU in the execution's
+// scope, the scope empty and nothing listening on the recorded QMP path.
+function vmGone(evidence) {
+  const reads = ['resumed', 'healed'].map(stage => evidence.vm?.[stage]).filter(read => read && !read.error_call);
+  return reads.length === 2 && reads.every(read => Array.isArray(read.qemu) && read.qemu.length === 0 &&
+    read.scope?.populated !== true && Array.isArray(read.listeners) && read.listeners.length === 0);
 }
 
 const sameUnit = (a, b) => a?.invocation && a.invocation === b?.invocation;
@@ -589,19 +636,27 @@ export function assessPauseExpiry(plan, evidence) {
   const applied = units.map(row => big(row.applied_boottime_ns)).find(value => value !== null) ?? null;
   const ended = units.findLast(row => row.cleanup && big(row.cleanup_boottime_ns) !== null);
   const pauseRun = faults.pause?.run_log;
-  if (applied === null || pauseRun?.mode !== 'vm-pause' || pauseRun.actor !== target.guest ||
-      String(pauseRun.seconds) !== String(plan.pauseS)) {
+  const managed = units.findLast(row => row.managed)?.managed ?? {};
+  if (applied === null || managed.pause !== 'paused' || pauseRun?.mode !== 'vm-pause-managed' ||
+      pauseRun.actor !== target.guest || String(pauseRun.seconds) !== String(plan.pauseS) ||
+      !evidence.selector || pauseRun.selector !== evidence.selector) {
     missing.push('The QMP pause of the protected VM was not observed applied.');
   }
   const resume = applied !== null && ended ? { lo: applied + seconds(plan.pauseS), hi: BigInt(ended.cleanup_boottime_ns) + quantum } : null;
   if (applied !== null && !ended) missing.push('The pause\'s resume attempt was not observed.');
-  if (evidence.binding?.bound !== true) missing.push('The paused fixture was not shown to be the protected VM.');
-  if (ended?.cleanup === 'finished') {
-    failures.push('The QMP resume found the protected VM still present and continued it.');
-  } else if (ended?.cleanup === 'failed') {
-    if (ended.retained_identity !== evidence.binding?.identity) {
-      missing.push('The pause\'s recorded fixture identity differs from the bound VM.');
-    }
+  if (evidence.binding?.bound !== true) missing.push('The paused VM was not shown to be the protected execution\'s QEMU.');
+  const outcome = ended ? managed.resume ?? null : null;
+  if (outcome === 'resumed') {
+    failures.push('The guarded QMP resume found the protected VM still present and continued it.');
+  } else if (outcome === 'refused_expired') {
+    failures.push('The protected VM was still present at its lease bound; the guarded resume left it paused.');
+  } else if (outcome === 'replaced') {
+    failures.push('A process appeared in the protected execution\'s scope or on its QMP path after the halt.');
+  } else if (ended && outcome !== 'vm_gone') {
+    missing.push(`The guarded resume ended as ${outcome ?? 'unreported'}, so the VM's state after it is not shown.`);
+  }
+  if (ended?.cleanup === 'failed' && ended.retained_identity !== evidence.binding?.identity) {
+    missing.push('The pause\'s recorded socket identity differs from the bound VM.');
   }
 
   // Supervisor deadline and confirmed halt, all on the target's boot clock.
@@ -633,10 +688,16 @@ export function assessPauseExpiry(plan, evidence) {
     failures.push('The protected execution ran after the resume attempt.');
   }
   for (const stage of ['resumed', 'healed']) {
-    const read = evidence.fixture?.[stage];
-    if (!read || read.error_call) { missing.push(`No fixture read ${stage === 'resumed' ? 'after the resume attempt' : 'after the heal'}.`); continue; }
-    if ((read.listeners ?? []).some(row => row.cgroup === executionScope(execution)) || read.scope?.populated === true) {
-      failures.push(`A process ran in the protected execution's scope ${stage === 'resumed' ? 'after the resume attempt' : 'after the heal'}.`);
+    const read = evidence.vm?.[stage];
+    const when = stage === 'resumed' ? 'after the resume attempt' : 'after the heal';
+    if (!read || read.error_call || !Array.isArray(read.qemu) || !Array.isArray(read.listeners)) {
+      missing.push(`No VM read ${when}.`);
+      continue;
+    }
+    if (read.qemu.length || read.scope?.populated === true) {
+      failures.push(`A process ran in the protected execution's scope ${when}.`);
+    } else if (read.listeners.length) {
+      failures.push(`A process listened on the protected VM's QMP path ${when}.`);
     }
   }
 
@@ -739,7 +800,8 @@ export function assessPauseExpiry(plan, evidence) {
   const raw = value => (value === null ? null : String(value));
   return {
     verdict, failures, missing: [...new Set(missing)], notes,
-    pause_outcome: ended?.cleanup === 'finished' ? 'resumed_live_vm' : ended?.cleanup === 'failed' ? 'resume_found_no_vm' : 'unknown',
+    pause_outcome: { resumed: 'resumed_live_vm', vm_gone: 'resume_found_no_vm', refused_expired: 'left_paused_after_lease' }[outcome] ??
+      (outcome ? `resume_${outcome}` : 'unknown'),
     target_boot_clock_ns: { pause_applied: raw(applied), supervisor_deadline: raw(deadline), halt: raw(stop),
       resume_not_before: raw(resume?.lo ?? null), resume_by: raw(resume?.hi ?? null), mesh_deadline: raw(meshAt),
       halt_after_deadline: stop !== null && deadline !== null ? String(stop - deadline) : null },
@@ -767,9 +829,13 @@ async function main(argv) {
   const { verdict, failures, missing, pause_outcome: outcome, target_boot_clock_ns: timeline } = evidence.result;
   console.log(JSON.stringify({ label, target: plan.target.guest, status: evidence.status, cleanup: evidence.cleanup,
     pause_outcome: outcome, failures, missing, timeline, evidence: join(options.output, 'pause-expiry.json') }));
+  if (evidence.cleanup.pause === 'left_paused_after_lease') {
+    console.error(`lab pause-expiry: the protected VM outlived its lease bound and stays paused in ${plan.target.guest}; ` +
+      'the guarded resume will not continue it. See tools/lab/cluster.md.');
+  }
   if (evidence.cleanup.retained_state) {
-    console.error(`lab pause-expiry: the halted VM's pause state stays at ${evidence.cleanup.retained_state} in ` +
-      `${plan.target.guest}; a resume from it cannot start anything. See tools/lab/cluster.md.`);
+    console.error(`lab pause-expiry: the pause state stays at ${evidence.cleanup.retained_state} in ` +
+      `${plan.target.guest}. See tools/lab/cluster.md before removing it.`);
   }
   if (evidence.cleanup.status === 'unconfirmed') {
     console.error('lab pause-expiry: the lab did not confirm fault cleanup; check the fault evidence logs and guest units.');

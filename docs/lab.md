@@ -782,7 +782,7 @@ run writes evidence and no receipts.
 
 ## Inject faults in two Linux guests
 
-Run `tools/lab/lab fault NAME PEER MODE EVIDENCE_DIR [SECONDS]` for two
+Run `tools/lab/lab fault NAME PEER MODE EVIDENCE_DIR [SECONDS [SELECTOR]]` for two
 distinct disposable guests that the lab owns, has provisioned, and reports
 as ready and running. `NAME` receives the fault and `PEER` records observer
 timestamps. Use a new evidence directory, with an existing parent outside
@@ -803,6 +803,7 @@ tools/lab/lab fault cnv-lab-a cnv-lab-b partition-one-way "$TMPDIR/fault-a-to-b"
 | `daemon-kill` | Send `SIGKILL` to the configured unit's main daemon. The unit's restart policy still applies. |
 | `guest-power-off` | Schedule `systemctl poweroff --force --force --no-wall` inside `NAME` after a short delay to record the request. This skips process termination and filesystem unmounts. The command succeeds when Lima reports `Stopped`. Use `lab start NAME` to boot it again. |
 | `vm-pause` | Pause and resume a dedicated nested KVM/QEMU fixture through its private QMP monitor. |
+| `vm-pause-managed` | Pause the protected VM of one supervised execution on a phase1 host slot through its own QMP monitor, and resume it only inside its lease. Needs the `SELECTOR` argument that `tools/lab/pause-expiry.mjs` binds. |
 
 Partitions require `nftables` in `NAME`. The command discovers both addresses
 and checks direct routes. If management SSH shares the user-v2 link, the
@@ -866,6 +867,22 @@ The command checks the fixture name, KVM and run state, and resumes only
 through the same socket. The fixture runs independently of the Canaveral
 supervisor's workload VM. Proofs of supervisor fencing, Linux node suspend
 and macOS sleep need their own workload and timing evidence.
+
+`vm-pause-managed` is an explicit opt-in for the
+[VM pause past expiry rehearsal](../tools/lab/cluster.md#rehearse-a-vm-pause-past-expiry)
+only. It needs `CANAVERAL_LAB_PROFILE=phase1`, a host slot as `NAME`, and
+a sixth argument, the selector the rehearsal binds:
+
+```text
+execution=UUID,boot=UUID,pid=PID,start=TICKS,socket=DEV:INO,qmp=/var/lib/canaveral-supervisor/vm/INSTANCE/UUID/qmp.sock,not_after=BOOTTIME_NS,build=SHA256
+```
+
+The guest stops only the single QEMU in that execution's scope that matches
+every field, after checking the owned deployment, the socket's path, owner,
+mode and only listener, and the connection's peer. It never pauses or
+resumes at or within 2 seconds of `not_after`, and its resume never starts
+anything. It leaves the supervisor, daemon and their units untouched. The
+rehearsal guide lists its cleanup outcomes.
 
 The directory holds `run.log` with the run ID, host timestamps and final
 status, `actor.log` with the affected guest's events, and `peer.log` with
