@@ -958,6 +958,71 @@ coverage:
           - "lab::phase1 pause expiry guest removes only the request its nonce wrote, idempotently and after an interrupted create"
           - "lab::phase1 pause expiry guest reads the mesh kernel deadline and classifies pings without their text"
           - "lab::phase1 pause expiry entry point refuses without the phase1 lab profile or owned slots before any guest call"
+  # The service upgrade rehearsal runs tools/lab/service-upgrade-guest.sh against
+  # a fake guest and grades its evidence. It proves the helper and the grader,
+  # not a guest, containerd, the registry or either release.
+  - capabilities:
+      - feature:lab_linux_service_upgrade_guest_guard
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::service upgrade guest refuses before any change without the marker, a VM, the guest hostname or ARM64 Linux"
+          - "lab::service upgrade preflight refuses unmanaged state and missing runtime prerequisites"
+          - "lab::service upgrade stage claims the guest, verifies both binaries and refuses a second claim"
+          - "lab::service upgrade stage refuses a digest, build or version that differs from the inputs"
+          - "lab::service upgrade guest refuses an upgrade step that would start from the wrong state"
+      - job: core/lab-macos
+        tests:
+          - "lab::service upgrade guest refuses before any change without the marker, a VM, the guest hostname or ARM64 Linux"
+          - "lab::service upgrade preflight refuses unmanaged state and missing runtime prerequisites"
+          - "lab::service upgrade stage claims the guest, verifies both binaries and refuses a second claim"
+          - "lab::service upgrade stage refuses a digest, build or version that differs from the inputs"
+          - "lab::service upgrade guest refuses an upgrade step that would start from the wrong state"
+  - capabilities:
+      - feature:lab_linux_service_upgrade_rehearsal
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::service upgrade guest runs the RC1 sole voter, mesh worker and executor with the documented flags"
+          - "lab::service upgrade guest snapshots identity, PID, cgroup, DNS and the journal without credentials"
+          - "lab::service upgrade daemon step replaces serve only and samples the task and executor throughout"
+          - "lab::service upgrade executor step fences the cnv- replica and waits for a Ready cvl- replacement"
+      - job: core/lab-macos
+        tests:
+          - "lab::service upgrade guest runs the RC1 sole voter, mesh worker and executor with the documented flags"
+          - "lab::service upgrade guest snapshots identity, PID, cgroup, DNS and the journal without credentials"
+          - "lab::service upgrade daemon step replaces serve only and samples the task and executor throughout"
+          - "lab::service upgrade executor step fences the cnv- replica and waits for a Ready cvl- replacement"
+  - capabilities:
+      - feature:lab_linux_service_upgrade_cleanup
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::service upgrade cleanup keeps its root and fails while a mount or workload cgroup stays"
+          - "lab::service upgrade cleanup after a reboot still runs while every other step refuses"
+          - "lab::service upgrade cleanup removes only what the helper owns and reports other Canaveral objects"
+      - job: core/lab-macos
+        tests:
+          - "lab::service upgrade cleanup keeps its root and fails while a mount or workload cgroup stays"
+          - "lab::service upgrade cleanup after a reboot still runs while every other step refuses"
+          - "lab::service upgrade cleanup removes only what the helper owns and reports other Canaveral objects"
+  - capabilities:
+      - feature:lab_linux_service_upgrade_grading
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::service upgrade grading passes the expected upgrade and claims no PID continuity through the executor restart"
+          - "lab::service upgrade grading fails a changed task PID, a restarted executor or an exit at the daemon upgrade"
+          - "lab::service upgrade grading fails leftover cnv- objects, an unanswered zone or an unchanged journal after the executor restart"
+          - "lab::service upgrade grading is inconclusive on missing evidence or an unseen fence"
+          - "lab::service upgrade grading fails evidence that carries credentials"
+      - job: core/lab-macos
+        tests:
+          - "lab::service upgrade grading passes the expected upgrade and claims no PID continuity through the executor restart"
+          - "lab::service upgrade grading fails a changed task PID, a restarted executor or an exit at the daemon upgrade"
+          - "lab::service upgrade grading fails leftover cnv- objects, an unanswered zone or an unchanged journal after the executor restart"
+          - "lab::service upgrade grading is inconclusive on missing evidence or an unseen fence"
+          - "lab::service upgrade grading fails evidence that carries credentials"
   - capabilities:
       - feature:lab_linux_phase1_two_voter_split_rehearsal
     checks:
