@@ -36,18 +36,23 @@ async fn propose(
 /// Observe the applied state at the beginning of each interval. Replicas
 /// compare the expected revision at apply, so a renewal within the interval
 /// cancels that interval's silence even if the detector has already queued it.
+///
+/// A lab control unit that may read a profile observes the committed profile
+/// even when its own file is absent, so whichever replica leads reports it.
 pub(crate) async fn run(
     store: &SqliteStore,
     profile: Option<&LossTimingProfile>,
     loss_enabled: bool,
+    observe_profiles: bool,
 ) {
     let clock = BootClock::open();
     let mut reports = BTreeMap::new();
+    let mut committed = CommittedProfile::default();
     let mut replacements = BTreeMap::new();
     loop {
         // A replica can start before it has applied the installation bootstrap.
         let failover = store.protected_host_failover().await.unwrap_or(false);
-        if !loss_enabled && !failover && profile.is_none() {
+        if !loss_enabled && !failover && profile.is_none() && !observe_profiles {
             tokio::time::sleep(HEARTBEAT_INTERVAL).await;
             continue;
         }
@@ -58,6 +63,7 @@ pub(crate) async fn run(
             loss_enabled || failover,
             failover,
             &mut reports,
+            &mut committed,
         )
         .await;
         if failover {
@@ -100,6 +106,49 @@ async fn advance_replacements(
     }
 }
 
+/// A SHA-256 digest of the profile's canonical JSON. It identifies the
+/// committed bytes without logging the evidence text.
+pub(crate) fn digest(profile: &LossTimingProfile) -> String {
+    let bytes = serde_json::to_vec(profile).unwrap_or_default();
+    let digest = ring::digest::digest(&ring::digest::SHA256, &bytes);
+    let hex: String = digest
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("sha256:{hex}")
+}
+
+pub(super) struct ProfileReport {
+    version: u64,
+    digest: String,
+    provenance: LossTimingProvenance,
+}
+
+/// The committed profile the leader last reported, so it reports only changes.
+#[derive(Default)]
+pub(super) struct CommittedProfile(Option<(u64, String)>);
+
+impl CommittedProfile {
+    pub(super) fn change(
+        &mut self,
+        committed: Option<&LossTimingProfile>,
+    ) -> Option<ProfileReport> {
+        let profile = committed?;
+        let current = (profile.version, digest(profile));
+        if self.0.as_ref() == Some(&current) {
+            return None;
+        }
+        let (version, digest) = current.clone();
+        self.0 = Some(current);
+        Some(ProfileReport {
+            version,
+            digest,
+            provenance: profile.provenance,
+        })
+    }
+}
+
 async fn observe_interval(
     store: &SqliteStore,
     clock: Option<&BootClock>,
@@ -107,9 +156,21 @@ async fn observe_interval(
     loss_enabled: bool,
     failover: bool,
     reports: &mut BTreeMap<NodeActor, LossAttempt>,
+    reported: &mut CommittedProfile,
 ) {
     let observation = match observe(store, configured).await {
         Some((authority, hosts, committed, lab)) => {
+            if let Some(profile) = reported.change(committed.as_ref()) {
+                // The version and digest only: the evidence text stays in the store.
+                tracing::info!(
+                    condition = "loss_timing_profile_committed",
+                    version = profile.version,
+                    digest = %profile.digest,
+                    provenance = ?profile.provenance,
+                    term = authority.term,
+                    "the leader observed a newly committed loss timing profile",
+                );
+            }
             // A slow loss proposal delays the next full silence sample. It cannot age hosts early.
             if loss_enabled {
                 report_suspects(
@@ -131,7 +192,13 @@ async fn observe_interval(
                     start,
                 })
         }
-        None => None,
+        None => {
+            // A later elected term reports the committed profile again.
+            if store.leader_command_authority().await.is_err() {
+                *reported = CommittedProfile::default();
+            }
+            None
+        }
     };
     tokio::time::sleep(HEARTBEAT_INTERVAL).await;
     if let Some((observation, now)) =

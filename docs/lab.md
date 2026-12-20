@@ -711,10 +711,14 @@ WireGuard carry the permitted traffic under their usual rules.
 
 Use a phase1 build that includes `lab-raft-faults` for the message cut.
 Set `CANAVERAL_LAB_RAFT_CUTS=1` in the control daemon units before starting
-them. The guest checks the running executable and the opt-in. The marker
-for each target expires against guest uptime, including when a worker
-cannot remove it. For packet cuts the kernel expires the set entries.
-The transient units remove only their own rules or markers.
+them. For a managed unit, install the seed and each control join with
+`"lab_raft_cuts": true` in the network settings, as described in
+[the lab-only settings](../src/apps/daemon/install/INTEGRATION.md#install-a-member-into-an-existing-cluster).
+The installer then writes that line into the unit it owns. The guest
+checks the running executable and the opt-in. The marker for each target
+expires against guest uptime, including when a worker cannot remove it.
+For packet cuts the kernel expires the set entries. The transient units
+remove only their own rules or markers.
 
 Use the cut ID printed by the command to request early recovery from a
 second terminal with the same lab profile and home. The command waits for

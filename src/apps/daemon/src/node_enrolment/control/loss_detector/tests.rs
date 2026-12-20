@@ -148,3 +148,36 @@ async fn protected_suspicion_survives_election_and_committed_renewal_clears_it()
             .unwrap();
     }
 }
+
+#[test]
+fn the_leader_reports_a_committed_profile_version_and_digest_only_on_change() {
+    let mut profile = LossTimingProfile {
+        mesh_drain: None,
+        version: 1,
+        provenance: LossTimingProvenance::MeasuredLab,
+        evidence: "private lab evidence".into(),
+        executions: Default::default(),
+    };
+    let mut reported = CommittedProfile::default();
+    assert!(reported.change(None).is_none());
+    let first = reported.change(Some(&profile)).unwrap();
+    assert_eq!(
+        (first.version, first.provenance),
+        (1, LossTimingProvenance::MeasuredLab)
+    );
+    assert!(first.digest.starts_with("sha256:") && first.digest.len() == 71);
+    assert_eq!(first.digest, digest(&profile));
+    // The same committed profile, or none, is not reported again.
+    assert!(reported.change(Some(&profile)).is_none());
+    assert!(reported.change(None).is_none());
+    // A conflicting profile at the same version has another digest.
+    profile.evidence = "other lab evidence".into();
+    let conflict = reported.change(Some(&profile)).unwrap();
+    assert_eq!(conflict.version, 1);
+    assert_ne!(conflict.digest, first.digest);
+    profile.version = 2;
+    assert_eq!(reported.change(Some(&profile)).unwrap().version, 2);
+    // After leadership moves, the next elected term reports it again.
+    reported = CommittedProfile::default();
+    assert_eq!(reported.change(Some(&profile)).unwrap().version, 2);
+}

@@ -1704,6 +1704,160 @@ fn managed_bootstrap_validates_and_writes_renewal_and_loss_policy() {
 }
 
 #[test]
+fn lab_settings_validate_only_on_replicated_control() {
+    let seed = || Network {
+        replication_bind: Some("192.0.2.10:8081".parse().unwrap()),
+        enrolment_bind: Some("192.0.2.10:8082".parse().unwrap()),
+        ..Network::default()
+    };
+    for network in [
+        Network {
+            lab_raft_cuts: Some(true),
+            ..seed()
+        },
+        Network {
+            lab_loss_timing_profile: Some(true),
+            ..seed()
+        },
+    ] {
+        for mode in [InstallMode::Bootstrap, InstallMode::ControlJoin] {
+            Deployment {
+                mode,
+                network: network.clone(),
+            }
+            .validate()
+            .unwrap();
+        }
+        for (mode, network, reason) in [
+            (
+                InstallMode::Bootstrap,
+                Network {
+                    replication_bind: None,
+                    enrolment_bind: None,
+                    ..network.clone()
+                },
+                "lab settings require replicated control",
+            ),
+            (
+                InstallMode::HostJoin,
+                Network {
+                    lab_raft_cuts: network.lab_raft_cuts,
+                    lab_loss_timing_profile: network.lab_loss_timing_profile,
+                    ..Network::default()
+                },
+                "lab settings require replicated control",
+            ),
+            (
+                InstallMode::Bootstrap,
+                Network {
+                    lab_raft_cuts: network.lab_raft_cuts.map(|_| false),
+                    lab_loss_timing_profile: network.lab_loss_timing_profile.map(|_| false),
+                    ..network.clone()
+                },
+                "lab settings accept only true",
+            ),
+        ] {
+            let deployment = Deployment { mode, network };
+            assert!(
+                matches!(deployment.validate(), Err(Error::Invalid(found)) if found == reason),
+                "{deployment:?}"
+            );
+        }
+    }
+    // The lab profile never implies the bootstrap's cluster lab timing mode.
+    let deployment = Deployment {
+        mode: InstallMode::Bootstrap,
+        network: Network {
+            lab_loss_timing_profile: Some(true),
+            ..seed()
+        },
+    };
+    let config: serde_json::Value = serde_json::from_slice(&deployment.config().unwrap()).unwrap();
+    assert_eq!(config["lab_loss_timing_profile"], true);
+    assert!(config.get("loss_timing_lab").is_none() && config.get("lab_raft_cuts").is_none());
+}
+
+#[test]
+fn only_a_linux_lab_build_installs_lab_settings_into_the_exact_unit() {
+    let lab = Deployment {
+        mode: InstallMode::Bootstrap,
+        network: Network {
+            replication_bind: Some("192.0.2.10:8081".parse().unwrap()),
+            enrolment_bind: Some("192.0.2.10:8082".parse().unwrap()),
+            lab_raft_cuts: Some(true),
+            lab_loss_timing_profile: Some(true),
+            ..Network::default()
+        },
+    };
+    let options = |lab_hooks| InstallOptions {
+        deployment: Some(lab.clone()),
+        lab_hooks,
+        ..InstallOptions::default()
+    };
+    let refused = |result: Result<InstallReport>| matches!(result, Err(Error::Invalid(reason)) if reason == "lab settings require a Linux lab build");
+    // A production build and macOS refuse before claiming anything.
+    for (platform, lab_hooks) in [
+        (Platform::Linux, false),
+        (Platform::MacOs, true),
+        (Platform::MacOs, false),
+    ] {
+        let host = Fake::new(platform);
+        assert!(refused(
+            host.installer()
+                .install_with_options("1.0.0", options(lab_hooks))
+        ));
+        assert!(host.entry(host.layout.manifest).unwrap().is_none());
+    }
+
+    let host = Fake::new(Platform::Linux);
+    let installer = host.installer();
+    installer
+        .install_with_options("1.0.0", options(true))
+        .unwrap();
+    let unit = fs::read_to_string(host.path(host.layout.definition)).unwrap();
+    let ordinary = host.layout.definition_with(false, false);
+    assert_eq!(
+        unit,
+        ordinary.replacen(
+            "\nExecStart=",
+            "\nEnvironment=CANAVERAL_LAB_RAFT_CUTS=1\nExecStart=",
+            1
+        )
+    );
+    assert_eq!(unit.matches("Environment=").count(), 1);
+    assert_eq!(
+        host.read(host.layout.config, DOCUMENT_LIMIT).unwrap(),
+        br#"{"control":true,"enrolment_bind":"192.0.2.10:8082","host":false,"installed_join":false,"lab_loss_timing_profile":true,"lab_raft_cuts":true,"replication_bind":"192.0.2.10:8081"}"#,
+    );
+
+    // A journaled lab deployment upgrades only with another lab build, to
+    // the same unit bytes.
+    host.offer(NEW, Some(format(1)));
+    assert!(refused(
+        installer.install_with_options("1.1.0", InstallOptions::default())
+    ));
+    assert_eq!(
+        installer
+            .install_with_options(
+                "1.1.0",
+                InstallOptions {
+                    lab_hooks: true,
+                    ..InstallOptions::default()
+                }
+            )
+            .unwrap()
+            .change,
+        InstallChange::Upgraded
+    );
+    assert_eq!(
+        fs::read_to_string(host.path(host.layout.definition)).unwrap(),
+        unit
+    );
+    // Removal needs no lab build.
+    installer.uninstall(Removal::KeepState).unwrap();
+}
+
+#[test]
 fn distributed_bootstrap_writes_config_and_waits_for_network() {
     let host = Fake::new(Platform::Linux);
     host.installer()

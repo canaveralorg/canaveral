@@ -27,6 +27,13 @@ pub struct Network {
     pub protected_host_failover: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub loss_timing_lab: Option<bool>,
+    /// Lab only: the managed control unit sets `CANAVERAL_LAB_RAFT_CUTS=1`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lab_raft_cuts: Option<bool>,
+    /// Lab only: the control daemon reads a measured-lab timing profile from
+    /// its fixed guest path when that file is present at startup.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lab_loss_timing_profile: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -45,6 +52,16 @@ impl Deployment {
         self.mode != InstallMode::Bootstrap
     }
 
+    /// Whether the deployment opts into a lab capability. Only a Linux build
+    /// with the lab Raft fault hook may install or upgrade such a service.
+    pub(crate) fn lab_hooks(&self) -> bool {
+        self.network.lab_raft_cuts.is_some() || self.network.lab_loss_timing_profile.is_some()
+    }
+
+    pub(crate) fn lab_raft_cuts(&self) -> bool {
+        self.network.lab_raft_cuts == Some(true)
+    }
+
     pub(crate) fn validate(&self) -> Result<()> {
         let Network {
             bind,
@@ -57,6 +74,8 @@ impl Deployment {
             ordinary_renewal,
             protected_host_failover,
             loss_timing_lab,
+            lab_raft_cuts,
+            lab_loss_timing_profile,
         } = &self.network;
         if self.mode == InstallMode::HostJoin
             && (bind.is_some()
@@ -86,6 +105,15 @@ impl Deployment {
             return Err(Error::Invalid(
                 "protected host failover requires ordinary renewal",
             ));
+        }
+        if self.lab_hooks() {
+            if *lab_raft_cuts == Some(false) || *lab_loss_timing_profile == Some(false) {
+                return Err(Error::Invalid("lab settings accept only true"));
+            }
+            // The seed and control learners only: never a host or a standalone node.
+            if self.mode == InstallMode::HostJoin || replication_bind.is_none() {
+                return Err(Error::Invalid("lab settings require replicated control"));
+            }
         }
         if self.mode == InstallMode::ControlJoin && replication_bind.is_none() {
             return Err(Error::Invalid("control-join requires replication_bind"));

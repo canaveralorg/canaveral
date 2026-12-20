@@ -530,6 +530,11 @@ impl BootstrapReplica {
             .collect())
     }
 
+    /// The installation this replica was provisioned for.
+    pub(crate) fn installation_id(&self) -> Uuid {
+        self.provision.marker.installation_id
+    }
+
     pub(crate) fn reopened_identity(&self) -> Option<canaverald::NodeIdentity> {
         (self.provision.ready || self.provision.admission.is_some())
             .then(|| canaverald::NodeIdentity::from_local_replica(self.authority.node))

@@ -790,6 +790,29 @@ loss. Production uses `measured-native` profiles. A missing, unqualified or inco
 leaves the host suspect and reports a refusal in the control log. The
 loss record carries its original provenance and evidence. See [the loss timing contract](../../core/cluster/models/lease/refinement.md#loss-declaration-and-revocation).
 
+When the leader sees a committed profile it has not yet reported, it logs
+`loss_timing_profile_committed` at info level. The event carries the
+version, provenance, Raft term and a `sha256:` digest of the profile's
+canonical JSON. It never includes the evidence. A leader reports again only
+when the committed version or digest changes, or after it has lost and
+regained leadership.
+
+A managed lab control unit installed with `lab_loss_timing_profile` reads
+a measured-lab profile at startup from `/run/canaveral-lab/loss-timing.json`.
+There is no flag or environment variable for this setting. It requires a
+Linux `lab-raft-faults` build, a replicated control role, the
+`/etc/canaveral-lab-guest` marker and no `loss_timing_profile`. The file is
+an object with the installation's `installationId` and the `profile`. Root
+must own the file and its directory, neither may be writable by group or
+other, and the file must not be a link. Only `measured-lab` profiles are
+accepted. A missing directory or file means no profile. If the file names
+another installation, the daemon logs `lab_loss_timing_profile_stale` and
+ignores it. Any other fault stops startup. `/run` is cleared at reboot, and
+the installation check prevents a file left over from a reset on the same
+boot from reaching a new cluster. The setting never turns on lab timing
+mode. A `measured-lab` profile authorizes loss only in an installation
+bootstrapped with `loss_timing_lab`.
+
 Loss proposals are serialized before the next silence sample. A slow
 proposal can delay suspect detection. Only full intervals after a sample
 can count toward suspicion.

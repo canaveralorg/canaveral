@@ -5392,6 +5392,17 @@ coverage:
           - canaveral_install::tests::managed_bootstrap_validates_and_writes_renewal_and_loss_policy
           - canaveral_install::tests::verifies_release_with_literal_0_10_0_manifest
   - capabilities:
+      - feature:installer-lab-control-capabilities
+    checks:
+      - job: core/installer
+        tests:
+          - canaveral_install::tests::lab_settings_validate_only_on_replicated_control
+          - canaveral_install::tests::only_a_linux_lab_build_installs_lab_settings_into_the_exact_unit
+          - canaverald-bin::install_cli::tests::install_dispatches_the_staged_role_and_network
+      - job: core/foundation
+        tests:
+          - canaverald-bin::config::compose::tests::lab_settings_come_only_from_the_file_of_a_linux_lab_control_replica
+  - capabilities:
       - installer-error:Io
       - installer-phase:Prepare
       - installer-phase:Start
@@ -12001,6 +12012,14 @@ coverage:
       - job: core/foundation
         tests:
           - canaverald-bin::node_enrolment::control::loss_detector::tests::protected_suspicion_survives_election_and_committed_renewal_clears_it
+  - capabilities:
+      - feature:lab-loss-timing-profile-guest-file
+      - feature:lease-loss-timing-profile-committed-event
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::config::lab_profile::tests::reads_only_a_trusted_measured_lab_profile_for_this_installation
+          - canaverald-bin::node_enrolment::control::loss_detector::tests::the_leader_reports_a_committed_profile_version_and_digest_only_on_change
   - capabilities:
       - command:DeclareProtectedHostLost
       - feature:lease-declare-loss

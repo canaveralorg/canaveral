@@ -275,6 +275,9 @@ pub struct InstallOptions {
     pub deployment: Option<Deployment>,
     /// Prepare a joining service account and executable without enabling boot.
     pub stage: bool,
+    /// The running build contains the lab Raft fault hook. Only such a build
+    /// may install or upgrade a deployment with lab settings.
+    pub lab_hooks: bool,
 }
 
 pub fn install_current_with_options(
@@ -402,6 +405,10 @@ impl<'a, H: Host> Installer<'a, H> {
             .cloned()
             .unwrap_or_default();
         deployment.validate()?;
+        if deployment.lab_hooks() && (self.layout.platform != Platform::Linux || !options.lab_hooks)
+        {
+            return Err(Error::Invalid("lab settings require a Linux lab build"));
+        }
         if options.stage && !deployment.joins() {
             return Err(Error::Invalid(
                 "staging requires a joining installation mode",
@@ -414,7 +421,9 @@ impl<'a, H: Host> Installer<'a, H> {
         } else {
             self.check_unclaimed()?;
         }
-        let definition = self.layout.definition(deployment.is_default());
+        let definition = self
+            .layout
+            .definition_with(deployment.is_default(), deployment.lab_raft_cuts());
         let supervisor_definition = (self.layout.platform == Platform::Linux
             && deployment.mode == InstallMode::HostJoin)
             .then(|| self.layout.supervisor().supervisor_definition());

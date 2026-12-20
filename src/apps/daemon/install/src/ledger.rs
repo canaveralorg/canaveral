@@ -32,6 +32,9 @@ impl<H: Host> Installer<'_, H> {
             serde_json::from_slice(&self.host.read(self.layout.manifest, DOCUMENT_LIMIT)?)
                 .map_err(|_| foreign())?;
         manifest.deployment.validate().map_err(|_| foreign())?;
+        if manifest.deployment.lab_hooks() && self.layout.platform != Platform::Linux {
+            return Err(foreign());
+        }
         if manifest.schema != SCHEMA
             || manifest.paths != self.layout.into()
             || manifest.config_sha256 != hash(&manifest.deployment.config().map_err(|_| foreign())?)
