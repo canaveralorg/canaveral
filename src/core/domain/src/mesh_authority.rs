@@ -31,6 +31,8 @@ fn decode_revocations<'de, D: Deserializer<'de>>(
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct MeshRevocation {
     pub target: NodeActor,
+    /// A founder demoted before it published a mesh key has no key to
+    /// revoke. Its incarnation still needs fencing and verified cleanup.
     pub public_key: String,
     pub cleaned: Option<NodeActor>,
     /// Successor admitted through recovery, distinct from token enrolment.
@@ -56,7 +58,6 @@ impl MeshFences {
                 index != 0
                     && !fence.target.node_id.is_nil()
                     && fence.target.incarnation != 0
-                    && !fence.public_key.is_empty()
                     && fence
                         .recovery_incarnation
                         .is_none_or(|next| fence.target.incarnation.checked_add(1) == Some(next))
@@ -73,7 +74,7 @@ impl MeshFences {
 
     pub fn allows(&self, actor: NodeActor, public_key: &str) -> bool {
         self.revocations.values().all(|fence| {
-            public_key != fence.public_key
+            (fence.public_key.is_empty() || public_key != fence.public_key)
                 && (actor.node_id != fence.target.node_id
                     || fence
                         .cleaned

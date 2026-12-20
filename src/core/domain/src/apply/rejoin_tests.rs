@@ -160,6 +160,24 @@ fn a_returning_survivor_rejoins_quarantined_and_keeps_stale_copies() {
 }
 
 #[test]
+fn a_keyless_survivor_is_fenced_by_identity_until_cleanup() {
+    let mut r = Rejoin::new();
+    let mut host = fixture_node(&r.f.tx, HOST);
+    host.cluster.identity.mesh_public_key.clear();
+    put_node(&mut r.f.tx, host);
+    assert_eq!(r.join(&r.request()), Ok(NEXT));
+    let fences = mesh_fences(&r.f.tx).unwrap();
+    assert!(fences.revocations[&REVOCATION].public_key.is_empty());
+    assert!(!fences.allows(HOST, ""));
+    assert!(!fences.allows(NEXT, FRESH));
+    assert!(fences.allows(SECOND, ""));
+    assert_eq!(r.promote(&r.cleanup(), &certificate()), Ok(NEXT));
+    let fences = mesh_fences(&r.f.tx).unwrap();
+    assert!(fences.allows(NEXT, FRESH));
+    assert!(!fences.allows(HOST, FRESH));
+}
+
+#[test]
 fn rejoin_marks_an_existing_revocation_and_binds_its_exact_successor() {
     let mut r = Rejoin::new();
     let mut fences = mesh_fences(&r.f.tx).unwrap();

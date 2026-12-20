@@ -1073,6 +1073,78 @@ async fn a_trusted_roster_starts_a_trust_chain_of_its_own_epoch() {
 }
 
 #[tokio::test]
+async fn a_demoted_founder_without_a_mesh_key_can_be_revoked_and_acknowledged() {
+    // The founder never ran a mesh worker. The new sole voter has its
+    // own key, so revoking the founder cannot fence a voter by key.
+    let (candidate, source, _) = trusted_pair_with(|node| {
+        node.cluster.identity.mesh_public_key = "current-voter-key".into();
+    })
+    .await;
+    let previous = nodes(&source.path).remove(&source.local.node_id).unwrap();
+    assert!(previous.cluster.roles.control);
+    assert!(previous.cluster.identity.mesh_public_key.is_empty());
+    let path = target(&candidate);
+    let receipt = publish_to(&candidate).await.unwrap();
+    let (_network, store) = start(&path, receipt.marker).await;
+    let control = store.read_control_snapshot().await.unwrap().unwrap();
+    assert!(
+        !control
+            .nodes
+            .iter()
+            .find(|row| row.id == previous.id)
+            .unwrap()
+            .cluster
+            .roles
+            .control
+    );
+    let target = canaveral_domain::NodeActor {
+        node_id: previous.id,
+        incarnation: previous.cluster.incarnation,
+    };
+    let survivor = canaveral_domain::NodeActor {
+        node_id: candidate.local.node_id,
+        incarnation: 1,
+    };
+    assert_eq!(
+        store.revoke_mesh(target).await.unwrap(),
+        canaveral_domain::Applied::Empty.into()
+    );
+    let fences = store
+        .read_control_snapshot()
+        .await
+        .unwrap()
+        .unwrap()
+        .mesh_fences;
+    let (&revision, fence) = fences
+        .revocations
+        .iter()
+        .find(|(_, fence)| fence.target == target)
+        .unwrap();
+    assert!(fence.public_key.is_empty());
+    assert!(!fences.allows(target, ""));
+    assert!(!fences.allows(target, "unexpected-key"));
+    assert!(fences.allows(survivor, ""));
+    canaveral_domain::persistence::check_snapshot_row(
+        &RecordKey::MeshFences,
+        &Record::MeshFences(fences),
+        candidate.local.installation_id,
+    )
+    .unwrap();
+    assert_eq!(
+        store.acknowledge_mesh(survivor, revision).await.unwrap(),
+        canaveral_domain::Applied::Empty.into()
+    );
+    let fences = store
+        .read_control_snapshot()
+        .await
+        .unwrap()
+        .unwrap()
+        .mesh_fences;
+    assert!(fences.acknowledged(survivor, revision));
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn publication_takes_control_authority_from_every_old_issuer() {
     let (candidate, source, cas) = trusted_pair().await;
     let installation = candidate.local.installation_id;

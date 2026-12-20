@@ -1876,6 +1876,7 @@ coverage:
           - canaveral_store::recovery::tests::publish::publish_refuses_each_missing_premise_and_leaves_no_store
           - canaveral_store::recovery::tests::publish::a_trusted_roster_starts_a_trust_chain_of_its_own_epoch
           - canaveral_store::recovery::tests::publish::publication_takes_control_authority_from_every_old_issuer
+          - canaveral_store::recovery::tests::publish::a_demoted_founder_without_a_mesh_key_can_be_revoked_and_acknowledged
           - canaveral_store::recovery::tests::publish::publication_refuses_when_an_old_issuer_would_keep_authority
           - canaveral_store::recovery::tests::publish::publication_runs_the_domain_effect_version_the_old_epoch_recorded
           - canaveral_store::recovery::tests::publish::the_rebase_keeps_old_membership_receipts_only_under_a_trusted_roster
@@ -1897,6 +1898,7 @@ coverage:
           - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::a_returning_survivor_rejoins_quarantined_and_keeps_stale_copies
           - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::rejoin_marks_an_existing_revocation_and_binds_its_exact_successor
           - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::rejoin_refuses_a_rotated_or_cleaned_fence_without_aborting_apply
+          - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::a_keyless_survivor_is_fenced_by_identity_until_cleanup
           - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::commands_for_the_earlier_incarnation_or_before_cleanup_are_refused
           - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::promotion_needs_exact_cleanup_at_the_current_revision
           - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::a_cleanup_report_goes_stale_when_the_copies_change
