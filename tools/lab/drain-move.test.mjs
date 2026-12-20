@@ -8,7 +8,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { drainPlan, moveLimits, runDrainMove, undrainDecision } from './drain-move.mjs';
+import { assessDrainMove, drainPlan, moveLimits, runDrainMove, undrainDecision } from './drain-move.mjs';
 import { vmWorkloadId } from './phase1-workload-id.mjs';
 
 const guestScript = fileURLToPath(new URL('./drain-move-guest.sh', import.meta.url));
@@ -103,6 +103,7 @@ function harness(scenario = {}) {
   const hold = { [node(5)]: { draining: Boolean(scenario.alreadyDrained), fenced: false }, [node(6)]: { draining: false, fenced: false } };
   let move = null;
   let attempts = 0;
+  let conflicts = 0;
   const at = key => move && clock >= move[key];
   const nodeRow = i => ({
     id: node(i), name: names[i - 1], version: versions[node(i)] ?? 3, state: 'active',
@@ -162,7 +163,13 @@ function harness(scenario = {}) {
         case 'vm': return vm();
         case 'host': {
           const sourceSide = slot.guest === 'cnv-lab-h1';
-          const scopes = sourceSide ? [{ execution: oldExecution, populated: !at('stop') }]
+          // A slow source read lands after the destination read of the same round.
+          if (sourceSide && scenario.slowSource && at('auth')) {
+            await new Promise(resolve => setImmediate(resolve));
+            clock += 1_000_000_000n;
+          }
+          const lingering = move && scenario.lingering ? clock < move.auth + BigInt(scenario.lingering) : false;
+          const scopes = sourceSide ? [{ execution: oldExecution, populated: !at('stop') || lingering }]
             : scenario.busyDestination ? [{ execution: '40000000-0000-0000-0000-000000000009', populated: true }]
               : at('auth') ? [{ execution: newExecution, populated: true }] : [];
           return { scopes, placement: { host: { nodeId: slot.node_id, incarnation: 1 }, roster_loaded: true },
@@ -171,9 +178,22 @@ function harness(scenario = {}) {
         }
         case 'drain': case 'undrain': {
           const [id, version, operationId] = args;
+          // The CLI's own shapes: an API refusal names its code in code, an
+          // unknown outcome in apiCode, as cli_problem reduces them.
           if (operation === 'drain' && scenario.refuse) {
-            return { ok: false, exit: 5, error: { exit: 5, code: 'conflict', apiCode: 'version_conflict', status: 409,
-              operationId, etag: '"10"', title: 'Version conflict' } };
+            return { ok: false, exit: 5, error: { exit: 5, code: 'version_conflict', apiCode: null, status: 412,
+              operationId: null, etag: '"10"', title: 'Version conflict' } };
+          }
+          if (operation === 'drain' && scenario.unavailable) {
+            return { ok: false, exit: 8, error: { exit: 8, code: 'outcome_unknown', apiCode: 'unavailable', status: 503,
+              operationId, etag: null, title: 'Canaveral answered unavailable before it confirmed the change' } };
+          }
+          if (operation === 'undrain' && conflicts < (scenario.undrainConflicts ?? 0)) {
+            conflicts++;
+            versions[id]++;
+            if (scenario.conflictRename) hold.renamed = true;
+            return { ok: false, exit: 5, error: { exit: 5, code: 'version_conflict', apiCode: null, status: 412,
+              operationId: null, etag: `"${versions[id]}"`, title: 'Version conflict' } };
           }
           if (operation === 'drain' && scenario.unknownOnce && attempts++ === 0) {
             return { ok: false, exit: 8, error: { exit: 8, code: 'outcome_unknown', apiCode: null, status: 503, operationId } };
@@ -212,7 +232,12 @@ function harness(scenario = {}) {
               monotonic_us: String((scenario.earlyDestination ? move.stop - 500_000_000n : move.deadline) / 1000n) }] : [];
           }
           const rows = [{ execution: oldExecution, boot: boot(5), deadline_ns: String(scenario.lateStop && move ? BigInt(rounded(move.stop)) - 1n : clock + 60_000_000_000n) }];
-          if (move) rows.push({ execution: oldExecution, boot: boot(5), stopped_ns: rounded(move.stop) });
+          const cause = 'cause' in scenario ? scenario.cause : 'cooperative';
+          if (move) rows.push({ execution: oldExecution, boot: boot(5), stopped_ns: rounded(move.stop), cause });
+          // A cooperative stop of another execution on the same host.
+          if (move && scenario.foreignCause) {
+            rows.push({ execution: '40000000-0000-0000-0000-000000000003', boot: boot(5), stopped_ns: rounded(move.stop), cause: 'cooperative' });
+          }
           return rows;
         }
         case 'conditions':
@@ -222,7 +247,7 @@ function harness(scenario = {}) {
       }
     },
   };
-  if (scenario.adminChange) {
+  if (scenario.adminChange || scenario.conflictRename) {
     const original = io.guest;
     io.guest = async (slot, operation, ...args) => {
       const value = await original(slot, operation, ...args);
@@ -263,6 +288,9 @@ test('phase1 drain move drains once from c1, records both clocks and undoes its 
   assert.ok(evidence.rounds.length >= moveLimits.settle_s);
   const round = evidence.rounds[0];
   assert.ok(round.vm.mac_sent_ns && round.source.before.boottime_ns && round.destination.mac_received_ns);
+  // The received stamp follows the 20 ms guest call.
+  assert.ok(BigInt(round.source.mac_received_ns) - BigInt(round.source.mac_sent_ns) >= 20_000_000n);
+  assert.deepEqual(evidence.result.timeline.double_populated_rounds, []);
   assert.deepEqual(Object.keys(evidence.clocks).sort(), ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-c4', 'cnv-lab-h1', 'cnv-lab-h2']);
   assert.equal(evidence.instrumentation_needed.length, 4);
   assert.deepEqual(evidenceOf(io).result, JSON.parse(JSON.stringify(evidence.result)));
@@ -316,8 +344,8 @@ test('phase1 drain move keeps a refused drain error and retries an unknown outco
   const evidence = await run(refused);
   assert.equal(evidence.status, 'failed');
   assert.match(evidence.result.drain[0], /version_conflict/);
-  assert.deepEqual(evidence.drain.attempts[0].error, { exit: 5, code: 'conflict', apiCode: 'version_conflict', status: 409,
-    operationId: evidence.drain.operation_id, etag: '"10"', title: 'Version conflict' });
+  assert.deepEqual(evidence.drain.attempts[0].error, { exit: 5, code: 'version_conflict', apiCode: null, status: 412,
+    operationId: null, etag: '"10"', title: 'Version conflict' });
   assert.equal(evidence.undrain.status, 'not-owned');
   assert.deepEqual(mutations(refused).map(call => call[2]), ['drain']);
 
@@ -345,6 +373,99 @@ test('phase1 drain move keeps the hold after another change and undoes it when i
   assert.equal(evidence.undrain.status, 'undrained');
 });
 
+test('phase1 drain move fails a definite scope overlap and is inconclusive on an uncertain double-populated round', async () => {
+  // The source read lands a second after the destination read: the
+  // destination ran while the old execution was still populated.
+  const definite = await run(harness({ permit: true, lingering: 5_000_000_000, slowSource: true }));
+  assert.equal(definite.status, 'failed');
+  assert.match(definite.result.overlap.join('\n'), /destination scope was populated before the source scope was last seen populated/);
+  const overlapping = definite.result.timeline.double_populated_rounds.filter(round => round.status === 'overlap');
+  assert.ok(overlapping.length);
+  for (const round of overlapping) {
+    assert.ok(BigInt(round.destination.latest_ns) < BigInt(round.source.earliest_ns));
+  }
+
+  // Reads 20 ms apart cannot be ordered within the clock bounds.
+  const uncertain = await run(harness({ permit: true, lingering: 5_000_000_000 }));
+  assert.equal(uncertain.status, 'inconclusive');
+  assert.deepEqual(uncertain.result.overlap, []);
+  assert.ok(uncertain.result.timeline.double_populated_rounds.length);
+  assert.ok(uncertain.result.timeline.double_populated_rounds.every(round => round.status === 'inconclusive'));
+  assert.ok(uncertain.result.missing.length && uncertain.result.missing.every(item => /cannot exclude an overlap/.test(item)),
+    JSON.stringify(uncertain.result.missing));
+
+  // A round whose reads cannot be mapped onto the Mac clock stays inconclusive.
+  const plan = drainPlan(receipt(), 'cnv-lab-h1', descriptor, vmId);
+  const unmapped = JSON.parse(JSON.stringify(uncertain));
+  for (const round of unmapped.rounds) round.source.before.boot = boot(9);
+  const reassessed = assessDrainMove(plan, unmapped);
+  assert.equal(reassessed.verdict, 'inconclusive');
+  assert.ok(reassessed.timeline.double_populated_rounds.every(round => round.source === null && round.status === 'inconclusive'));
+});
+
+test('phase1 drain move requires an explicit cooperative stop cause on the old execution', async () => {
+  for (const cause of ['deadline', 'revoked']) {
+    const evidence = await run(harness({ permit: true, cause }));
+    assert.equal(evidence.status, 'failed', cause);
+    assert.equal(evidence.result.cooperative_stop, 'failed');
+    assert.match(evidence.result.not_cooperative.join('\n'), new RegExp(`stop cause ${cause} for the old execution`));
+  }
+  for (const scenario of [{ cause: null }, { cause: 'unknown' }, { cause: null, foreignCause: true }]) {
+    const evidence = await run(harness({ permit: true, ...scenario }));
+    assert.equal(evidence.status, 'inconclusive', JSON.stringify(scenario));
+    assert.equal(evidence.result.cooperative_stop, 'inconclusive');
+    assert.deepEqual(evidence.result.missing, [
+      `The source stop record for the old execution carries no cooperative cause (${scenario.cause ?? 'none'}).`]);
+  }
+});
+
+test('phase1 drain move treats an unavailable VM dispatch gate as unsupported, not a refused drain', async () => {
+  const io = harness({ unavailable: true });
+  const evidence = await run(io);
+  assert.equal(evidence.status, 'unsupported');
+  assert.match(evidence.error, /VM dispatch is not active/);
+  // The unknown outcome is retried once under the same operation ID, and
+  // nothing else changes or is collected.
+  const drains = mutations(io);
+  assert.deepEqual(drains.map(call => call[2]), ['drain', 'drain']);
+  assert.equal(drains[0][5], drains[1][5]);
+  assert.equal(evidence.undrain.status, 'not-owned');
+  assert.equal(evidence.result, undefined);
+  assert.ok(!io.calls.some(call => call[2] === 'receipts' && io.calls.indexOf(call) > io.calls.indexOf(drains[0])));
+  assert.equal(evidenceOf(io).status, 'unsupported');
+  const assessed = assessDrainMove(drainPlan(receipt(), 'cnv-lab-h1', descriptor, vmId), evidence);
+  assert.deepEqual(assessed.drain, []);
+  assert.equal(assessed.verdict, 'inconclusive');
+  assert.ok(assessed.missing.includes('Control answered the drain with unavailable: VM dispatch is not active on this installation.'));
+});
+
+test('phase1 drain move rereads and retries the undrain once after a version conflict', async () => {
+  const io = harness({ permit: true, undrainConflicts: 1 });
+  const evidence = await run(io);
+  assert.equal(evidence.status, 'passed', JSON.stringify(evidence.result.missing));
+  assert.equal(evidence.undrain.status, 'undrained');
+  const undrains = mutations(io).filter(call => call[2] === 'undrain');
+  assert.deepEqual(undrains.map(call => call[4]), ['10', '11']);
+  assert.notEqual(undrains[0][5], undrains[1][5]);
+  assert.equal(evidence.undrain.attempts[0].error.code, 'version_conflict');
+  assert.deepEqual(evidence.undrain.retry.decision, { undrain: true, version: 11 });
+  assert.equal(evidence.undrain.retry.ok, true);
+
+  // Another administrative change since the drain: keep the hold.
+  const renamed = harness({ permit: true, undrainConflicts: 1, conflictRename: true });
+  const kept = await run(renamed);
+  assert.equal(kept.undrain.status, 'kept');
+  assert.match(kept.undrain.retry.decision.reason, /administrative change since the drain: name/);
+  assert.equal(kept.undrain.retry.attempts, undefined);
+  assert.deepEqual(mutations(renamed).map(call => call[2]), ['drain', 'undrain']);
+
+  // A second conflict is not retried again.
+  const twice = harness({ permit: true, undrainConflicts: 2 });
+  const failed = await run(twice);
+  assert.equal(failed.undrain.status, 'failed');
+  assert.deepEqual(mutations(twice).map(call => call[2]), ['drain', 'undrain', 'undrain']);
+});
+
 // Source the guest script with stubbed system tools and a fake managed CLI.
 function guest(t, body, { env = {}, owner = {}, identity = {} } = {}) {
   const directory = mkdtempSync('/tmp/cnv-drain-guest.');
@@ -368,8 +489,10 @@ function guest(t, body, { env = {}, owner = {}, identity = {} } = {}) {
       'node drain --help') [[ \${NO_DRAIN:-} != 1 ]] || { echo "error: unrecognized subcommand 'drain'" >&2; exit 2; } ;;
       'node undrain --help') ;;
       node\\ drain\\ *) if [[ \${REFUSE:-} == 1 ]]; then echo 'warning: noise' >&2
-          echo '{"code":"conflict","apiCode":"version_conflict","status":409,"title":"Version conflict","etag":"\\"10\\"","detail":"secret path"}' >&2; exit 5; fi
-        echo '{"id":"${node(5)}","version":10}' ;;
+          echo '{"type":"urn:canaveral:problem:version_conflict","title":"Version conflict","status":412,"code":"version_conflict","etag":"\\"10\\"","detail":"secret path"}' >&2; exit 5; fi
+        if [[ \${UNAVAILABLE:-} == 1 ]]; then
+          echo '{"code":"outcome_unknown","title":"Canaveral answered unavailable","operationId":"${oldExecution}","status":503,"apiCode":"unavailable"}' >&2; exit 8; fi
+        echo '{"id":"${node(5)}","version":10,"cluster":{"placement":{"fenced":false,"draining":true}}}' ;;
       'node list --limit 100') echo '{"items":[{"id":"${node(5)}","name":"h1","version":9,"cluster":{"state":"active","incarnation":1,"roles":{"control":false,"host":["vm"]},"budgets":{},"tenancy":{"kind":"shared"},"placement":{"draining":false,"fenced":false},"ledgerRevision":2}}],"nextCursor":null}' ;;
       'node usage ${node(5)}') echo '{"ledgerRevision":2,"permanent":{"reserved":{"cpuMillicores":500}}}' ;;
       *) echo '{"code":"not_found","apiCode":"not_found","status":404}' >&2; exit 4 ;;
@@ -445,6 +568,7 @@ test('phase1 drain move guest detects drain support and keeps typed CLI errors w
   const ok = JSON.parse(applied.stdout);
   assert.equal(ok.ok, true);
   assert.equal(ok.result.version, 10);
+  assert.deepEqual(ok.result.cluster.placement, { fenced: false, draining: true });
   assert.equal(ok.before.boot, boot(1));
   assert.match(applied.log, new RegExp(`--operation-id ${oldExecution} node drain ${node(5)} --version 9`));
   assert.match(applied.log, /--api http:\/\/127\.0\.0\.1:7401/);
@@ -452,9 +576,14 @@ test('phase1 drain move guest detects drain support and keeps typed CLI errors w
   const refused = guest(t, `drain_main ${c1} drain ${node(5)} 9 ${oldExecution}`, { env: { REFUSE: '1' } });
   assert.equal(refused.status, 0, refused.stderr);
   const error = JSON.parse(refused.stdout);
-  assert.deepEqual(error.error, { exit: 5, code: 'conflict', apiCode: 'version_conflict', status: 409,
+  assert.deepEqual(error.error, { exit: 5, code: 'version_conflict', apiCode: null, status: 412,
     operationId: null, etag: '"10"', title: 'Version conflict' });
   assert.doesNotMatch(refused.stdout, /secret path|warning/);
+
+  const unavailable = guest(t, `drain_main ${c1} drain ${node(5)} 9 ${oldExecution}`, { env: { UNAVAILABLE: '1' } });
+  assert.equal(unavailable.status, 0, unavailable.stderr);
+  assert.deepEqual(JSON.parse(unavailable.stdout).error, { exit: 8, code: 'outcome_unknown', apiCode: 'unavailable',
+    status: 503, operationId: oldExecution, etag: null, title: 'Canaveral answered unavailable' });
 
   const read = guest(t, `drain_main ${c1} vm ${org} ${project} ${vmId}`);
   assert.notEqual(read.status, 0);

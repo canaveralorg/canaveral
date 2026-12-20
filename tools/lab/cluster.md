@@ -786,32 +786,42 @@ anything the driver refuses unless:
 A CLI without `node drain` ends the run as `unsupported` (exit 4) before
 any change. The driver then drains the source once at its current node
 version with a fresh operation ID, retrying an unknown outcome once under the
-same ID, and keeps any typed CLI refusal in the evidence. It polls the VM
-resource and both hosts' scopes every second, for at most 300 seconds, until
-the destination runs a new execution under a newer permit, then for 20 more
-seconds. It calibrates both hosts and all voters on both sides. It collects
-supervisor records, heartbeat receipts, permit records and daemon conditions,
-and records every observation on the Mac and the guest clock.
+same ID, and keeps any typed CLI refusal in the evidence. A drain that
+control answers with `unavailable`, because the committed VM dispatch gate is
+not active yet, also ends the run as `unsupported` once the source is read
+back undrained. It polls the VM resource and both hosts' scopes every
+second, for at most 300 seconds, until the destination runs a new execution
+under a newer permit, then for 20 more seconds. It calibrates both hosts
+and all voters on both sides. It collects supervisor records, heartbeat
+receipts, permit records and daemon conditions, and records every
+observation on the Mac and the guest clock.
 
 It undrains the source only when this run applied the drain to the same
 host incarnation, the hold is still in place and no name, state, role, budget
-or tenancy change happened since. It never removes a hold it did not apply.
+or tenancy change happened since. An undrain refused with `version_conflict`
+is decided again on a fresh read and retried once at the new version with a
+new operation ID. It never removes a hold it did not apply.
 A hold it applied but could not remove makes the command fail and names the
 reason.
 
 The run fails on a refused drain, no move, an overlapping destination
-deadline or scope, a stop at or after the source's authority deadline, a
-changed specification or placement generation, a reused execution or
-another sender, loss, replacement or revocation conditions, or a changed boot
-or incarnation. It passes only with a cooperative stop: the supervisor's own
-empty-scope proof before its deadline, the API's `exit_confirmed` report for
-the old permit and the stop ordered before the destination's first authority
-request and before the destination permit commit. Any gap makes it
-inconclusive (exit 3).
+deadline or scope, a stop at or after the source's authority deadline or with
+a `deadline` or `revoked` cause, a changed specification or placement
+generation, a reused execution or another sender, loss, replacement or
+revocation conditions, or a changed boot or incarnation. A poll round that
+sees both scopes populated maps each host's own before and after stamps onto
+the Mac clock: a destination read that ends before the source read begins is
+an overlap, and any other such round is inconclusive. It passes only with a
+cooperative stop: the supervisor's own empty-scope proof before its deadline
+with an explicit `cooperative` cause on the old execution's stop record, the
+API's `exit_confirmed` report for the old permit and the stop ordered before
+the destination's first authority request and before the destination permit
+commit. Any gap makes it inconclusive (exit 3).
 
 The current daemon cannot show every step, so a run on it is at best
-inconclusive. No record says when the destination permit was committed. The
-evidence file lists the instrumentation that closes the gaps:
+inconclusive. No record says when the destination permit was committed, and
+no stop record carries its cause. The evidence file lists the
+instrumentation that closes the gaps:
 
 - a control record `canaveral::vm_permit_evidence` on permit apply, with
   workload, permit, node, incarnation, generation, boot and `boot_ns`. The

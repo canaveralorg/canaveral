@@ -31,7 +31,7 @@ export const instrumentationNeeded = Object.freeze([
     '(reservation holder), generation (placement generation), boot (applying replica boot ID) and boot_ns ' +
     '(CLOCK_BOOTTIME at apply). Without it no record orders the new permit after the source stop.',
   'Supervisor: add cause (cooperative, deadline or revoked) and permit to the canaveral::vm_placement_evidence ' +
-    'stop record, so a cooperative stop is shown directly instead of inferred from its deadline.',
+    'stop record. Without an explicit cooperative cause on the old execution\'s stop no run passes.',
   'Supervisor: log the first launch of an execution (execution, boot, launched_ns on CLOCK_BOOTTIME), so the ' +
     'destination start is bounded by its own record rather than by its first authority request.',
   'Host daemon: log when it observes its committed drain hold and requests the stop (node, incarnation, ' +
@@ -46,6 +46,14 @@ const zero = amounts => resourceKeys.every(key => amounts?.[key] === 0);
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const big = value => BigInt(value);
 const atLeast = (value, floor) => ns.test(value ?? '') && ns.test(floor ?? '') && big(value) >= big(floor);
+// The typed code of a CLI problem: an API refusal carries it in code, an
+// unknown outcome in apiCode (see the CLI's Failure::json).
+const problemCode = error => error?.apiCode ?? error?.code ?? null;
+// Before the committed VM dispatch gate is active, a replicated installation
+// answers a drain with unavailable. That is missing support, not a refusal.
+export const dispatchUnavailable = attempt => attempt?.ok === false && problemCode(attempt.error) === 'unavailable';
+const versionConflict = attempt => attempt?.ok === false && problemCode(attempt.error) === 'version_conflict';
+const failedCauses = new Set(['deadline', 'revoked']);
 
 // Validate the receipt, the chosen source and the descriptor, and derive the
 // reservation the heartbeat and supervisor evidence call the workload.
@@ -131,6 +139,28 @@ function mapper(clocks, missing) {
 
 const journalNs = us => /^[1-9][0-9]*$/.test(String(us ?? '')) ? String(us) + '000' : null;
 
+// Compare the source and destination scope reads of one poll round on the
+// Mac clock. Each read happened between its guest's own before and after
+// stamps. The old execution was populated from before the drain until it
+// stopped, so a destination execution seen populated before the source was
+// still seen populated means both ran at once. Brackets that cannot be
+// ordered that way leave a double-populated round unexplained.
+export function roundOverlap(round, oldExecution, { source, destination }, map) {
+  const src = round.source?.scopes?.some(row => row.execution === oldExecution && row.populated);
+  const dst = round.destination?.scopes?.some(row => row.execution !== oldExecution && row.populated);
+  if (!src || !dst) return null;
+  const bracket = (slot, sample) => {
+    if (sample.before?.boot !== slot.boot_id || sample.after?.boot !== slot.boot_id) return null;
+    const from = map(slot.guest, slot.boot_id, sample.before.boottime_ns);
+    const to = map(slot.guest, slot.boot_id, sample.after.boottime_ns);
+    return from && to ? { earliest_ns: from.earliest_ns, latest_ns: to.latest_ns } : null;
+  };
+  const seen = { index: round.index, source: bracket(source, round.source), destination: bracket(destination, round.destination) };
+  if (!seen.source || !seen.destination) return { ...seen, status: 'inconclusive' };
+  const definite = big(seen.destination.latest_ns) < big(seen.source.earliest_ns);
+  return { ...seen, status: definite ? 'overlap' : 'inconclusive' };
+}
+
 // Definite failures first. Any gap otherwise makes the run inconclusive.
 export function assessDrainMove(plan, evidence) {
   const { source, destination, controls, guests } = plan;
@@ -144,8 +174,12 @@ export function assessDrainMove(plan, evidence) {
   const drain = evidence.drain ?? {};
   if (evidence.interrupted) missing.push('The drain move was interrupted.');
   if (drain.applied !== true) {
-    if (drain.attempts?.length && drain.attempts.every(attempt => !attempt.ok) && drain.observed?.placement?.draining === false) {
-      failures.drain.push(`The drain was refused: ${drain.attempts.at(-1).error?.apiCode ?? drain.attempts.at(-1).error?.code}.`);
+    const refused = drain.attempts?.length && drain.attempts.every(attempt => !attempt.ok) &&
+      drain.observed?.placement?.draining === false;
+    if (refused && dispatchUnavailable(drain.attempts.at(-1))) {
+      missing.push('Control answered the drain with unavailable: VM dispatch is not active on this installation.');
+    } else if (refused) {
+      failures.drain.push(`The drain was refused: ${problemCode(drain.attempts.at(-1).error)}.`);
     } else {
       missing.push('This run could not confirm that it applied the drain.');
     }
@@ -201,7 +235,8 @@ export function assessDrainMove(plan, evidence) {
   const destinationRows = Array.isArray(evidence.supervisor?.[destination.guest]) ? evidence.supervisor[destination.guest] : null;
   if (!sourceRows) missing.push(`${source.guest}: no supervisor records.`);
   if (!destinationRows) missing.push(`${destination.guest}: no supervisor records.`);
-  const stop = sourceRows?.find(row => row.execution === oldExecution && row.boot === source.boot_id && ns.test(row.stopped_ns ?? ''));
+  const stops = sourceRows?.filter(row => row.execution === oldExecution && row.boot === source.boot_id && ns.test(row.stopped_ns ?? '')) ?? [];
+  const stop = stops[0];
   const appliedDeadline = sourceRows?.filter(row => row.execution === oldExecution && row.boot === source.boot_id &&
     ns.test(row.deadline_ns ?? '')).map(row => row.deadline_ns).reduce((a, b) => (a && big(a) > big(b) ? a : b), null);
   const authorityUntil = [appliedDeadline, lastOldDeadline].filter(Boolean).reduce((a, b) => (a && big(a) > big(b) ? a : b), null);
@@ -215,15 +250,24 @@ export function assessDrainMove(plan, evidence) {
     else if (big(stop.stopped_ns) >= big(authorityUntil)) {
       failures.not_cooperative.push('The source stopped at or after its authority deadline, not cooperatively.');
       cooperative = 'failed';
-    } else if (stop.cause && stop.cause !== 'cooperative') {
-      failures.not_cooperative.push(`The supervisor recorded stop cause ${stop.cause}.`);
+    }
+    // Only the old execution's own stop record counts. Its cause must say
+    // cooperative; a deadline or revocation stop fails, and a missing or
+    // unknown cause cannot pass.
+    const causes = [...new Set(stops.map(row => row.cause ?? null))];
+    const forced = causes.filter(cause => failedCauses.has(cause));
+    if (forced.length) {
+      failures.not_cooperative.push(`The supervisor recorded stop cause ${forced.join(', ')} for the old execution.`);
       cooperative = 'failed';
+    } else if (causes.length !== 1 || causes[0] !== 'cooperative') {
+      missing.push(`The source stop record for the old execution carries no cooperative cause (${causes.map(cause => cause ?? 'none').join(', ')}).`);
     }
   }
   const apiStop = (evidence.rounds ?? []).find(round => round.vm?.observed?.some(report => report.replica === 0 &&
     report.permitId === pre.permit && report.stopEvidence === 'exit_confirmed'));
   if (cooperative !== 'failed') {
-    if (stop && authorityUntil && apiStop && drain.applied === true) cooperative = 'pass';
+    if (stop?.cause === 'cooperative' && stops.every(row => row.cause === 'cooperative') && authorityUntil &&
+      big(stop.stopped_ns) < big(authorityUntil) && apiStop && drain.applied === true) cooperative = 'pass';
     else if (stop && !apiStop) missing.push('No API report confirmed the source exit for the old permit.');
   }
 
@@ -242,11 +286,12 @@ export function assessDrainMove(plan, evidence) {
   if (sourceStop && destDeadline && big(destDeadline.latest_ns) < big(sourceStop.earliest_ns)) {
     failures.overlap.push('The destination applied an execution deadline before the source scope was empty.');
   }
-  for (const round of evidence.rounds ?? []) {
-    const src = round.source?.scopes?.some(row => row.execution === oldExecution && row.populated);
-    const dst = round.destination?.scopes?.some(row => row.execution !== oldExecution && row.populated);
-    if (src && dst && big(round.destination.mac_received_ns) < big(round.source.mac_sent_ns)) {
-      failures.overlap.push(`Round ${round.index}: the destination scope was populated before the source scope was seen populated.`);
+  const doubled = (evidence.rounds ?? []).map(round => roundOverlap(round, oldExecution, plan, map)).filter(Boolean);
+  for (const round of doubled) {
+    if (round.status === 'overlap') {
+      failures.overlap.push(`Round ${round.index}: the destination scope was populated before the source scope was last seen populated.`);
+    } else {
+      missing.push(`Round ${round.index}: both scopes were seen populated and their observation brackets cannot exclude an overlap.`);
     }
   }
 
@@ -310,6 +355,7 @@ export function assessDrainMove(plan, evidence) {
         boottime_ns: firstNew.row.received.boot_ns, mac: firstNew.at } : null,
       destination_first_deadline: destFirst ? { deadline_ns: destFirst.deadline_ns, applied_mac: destDeadline } : null,
       ordering,
+      double_populated_rounds: doubled,
     },
   };
 }
@@ -360,7 +406,8 @@ export async function runDrainMove({ receipt, hostName, descriptor, vmId, output
     const mac_sent_ns = String(io.hrtime());
     const utc = io.utc();
     try {
-      return { mac_sent_ns, mac_received_ns: String(io.hrtime()), utc, value: await fn() };
+      const value = await fn();
+      return { mac_sent_ns, mac_received_ns: String(io.hrtime()), utc, value };
     } catch (error) {
       return { mac_sent_ns, mac_received_ns: String(io.hrtime()), utc, error: error.message };
     }
@@ -501,7 +548,14 @@ export async function runDrainMove({ receipt, hostName, descriptor, vmId, output
     evidence.drain.node = source.node_id;
     evidence.drain.incarnation = source.incarnation;
     evidence.drain.snapshot = after ? pick(after) : null;
-    if (!evidence.drain.ok && after?.placement?.draining === false) throw new Error('The drain command was refused.');
+    if (!evidence.drain.ok && after?.placement?.draining === false) {
+      if (dispatchUnavailable(evidence.drain.attempts.at(-1))) {
+        phase = 'unsupported';
+        throw new Error('Control answered the drain with unavailable: VM dispatch is not active on this installation, ' +
+          'so it cannot drain a host yet. Nothing changed.');
+      }
+      throw new Error('The drain command was refused.');
+    }
 
     phase = 'move';
     const began = io.now();
@@ -533,16 +587,31 @@ export async function runDrainMove({ receipt, hostName, descriptor, vmId, output
   } finally {
     // Undo only this run's drain, after the move has been observed.
     if (evidence.drain) {
-      const current = await timed(readNodes);
-      const now = current.value && node(current.value, source.node_id);
-      const decision = undrainDecision(evidence.drain, now && pick(now));
-      evidence.undrain = { decision, current: now ? pick(now) : { error: current.error } };
-      if (decision.undrain) {
-        Object.assign(evidence.undrain, await hold('undrain', source.node_id, decision.version));
-        const check = await timed(readNodes);
-        const back = check.value && node(check.value, source.node_id);
-        evidence.undrain.observed = back ? pick(back) : { error: check.error };
-        evidence.undrain.status = evidence.undrain.ok && back?.placement?.draining === false ? 'undrained' : 'failed';
+      const decide = async () => {
+        const current = await timed(readNodes);
+        const now = current.value && node(current.value, source.node_id);
+        return { decision: undrainDecision(evidence.drain, now && pick(now)), current: now ? pick(now) : { error: current.error } };
+      };
+      evidence.undrain = await decide();
+      if (evidence.undrain.decision.undrain) {
+        Object.assign(evidence.undrain, await hold('undrain', source.node_id, evidence.undrain.decision.version));
+        // The node version moved under the undrain. Read it again, decide
+        // again on the same terms, and retry once with a new operation ID,
+        // since the old one belongs to the refused version.
+        if (versionConflict(evidence.undrain.attempts.at(-1))) {
+          const retry = await decide();
+          if (retry.decision.undrain) Object.assign(retry, await hold('undrain', source.node_id, retry.decision.version));
+          evidence.undrain.retry = retry;
+        }
+        const final = evidence.undrain.retry ?? evidence.undrain;
+        if (final.decision.undrain) {
+          const check = await timed(readNodes);
+          const back = check.value && node(check.value, source.node_id);
+          evidence.undrain.observed = back ? pick(back) : { error: check.error };
+          evidence.undrain.status = final.ok && back?.placement?.draining === false ? 'undrained' : 'failed';
+        } else {
+          evidence.undrain.status = 'kept';
+        }
       } else {
         evidence.undrain.status = evidence.drain.applied ? 'kept' : 'not-owned';
       }
@@ -599,7 +668,8 @@ async function main([receiptPath, hostName, descriptorPath, vmId, output]) {
   console.log(JSON.stringify({ label, status: evidence.status, undrain: evidence.undrain?.status ?? 'not-drained',
     ...failures, missing: missing.length, cooperative_stop, stop_before_permit, execution, grants, evidence: path }));
   if (evidence.undrain?.status === 'failed' || evidence.undrain?.status === 'kept') {
-    console.error(`lab drain-move: ${evidence.source.guest} remains drained: ${evidence.undrain.decision?.reason ?? 'the undrain was not confirmed'}`);
+    const reason = (evidence.undrain.retry ?? evidence.undrain).decision?.reason;
+    console.error(`lab drain-move: ${evidence.source.guest} remains drained: ${reason ?? 'the undrain was not confirmed'}`);
     return 1;
   }
   return exitCodes[verdict];
