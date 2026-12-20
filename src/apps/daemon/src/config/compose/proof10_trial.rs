@@ -7,7 +7,7 @@
 //!
 //! After the VM is ready the operator writes the request file. This entry
 //! then listens on one private mutual-TLS port for the enrolled `h1`
-//! companion (see [`crate::node_enrolment::lab_proof10`]), commits the offer,
+//! companion, commits the offer,
 //! counts the acknowledgement and the installed confirmation, refuses no
 //! timing and an excessive outage, clears the bounded outage under the
 //! TEST-ONLY timing and writes the clearance marker. It then keeps serving
@@ -19,7 +19,10 @@
 use super::{compose, run, Composition, Launch, ResolvedServe, Settings, Signals};
 use crate::{
     local_cli::Output,
-    node_enrolment::lab_proof10::{self as lab, CLEARED_FILE, RELAY_PORT, STOPPED_FILE, STOP_TAIL},
+    node_enrolment::{
+        daemon_user_guard, lab_guest, planned_trial_controller, C1_HOST, C1_VALUE, CLEARED_FILE,
+        RELAY_PORT, STOPPED_FILE, STOP_TAIL, TRIGGER_WAIT,
+    },
     private_file,
 };
 use canaveral_supervisor::BootClock;
@@ -33,8 +36,8 @@ use std::time::{Duration, Instant};
 /// Use the same settings, identity and installation paths as the system
 /// service. The relay binds only on the sole voter's lab enrolment address.
 fn lab_settings() -> (ResolvedServe, SocketAddr) {
-    lab::lab_guest(lab::C1_HOST, lab::C1_VALUE);
-    lab::daemon_user_guard();
+    lab_guest(C1_HOST, C1_VALUE);
+    daemon_user_guard();
     let paths = super::super::paths(true).unwrap();
     let meta = fs::symlink_metadata(&paths.config).unwrap();
     assert!(meta.is_file() && meta.uid() == 0 && meta.mode() & 0o022 == 0);
@@ -90,8 +93,8 @@ async fn c1_sole_voter_clears_a_planned_outage_for_a_running_h1_vm() {
     let cleared = tokio::select! {
         _ = &mut serve => panic!("control exited before the planned outage was cleared"),
         result = tokio::time::timeout(
-            lab::TRIGGER_WAIT + Duration::from_secs(900),
-            lab::controller(store, base, &state, relay),
+            TRIGGER_WAIT + Duration::from_secs(900),
+            planned_trial_controller(store, base, &state, relay),
         ) => result.expect("the rehearsal timed out"),
     };
     serve.await.unwrap();
