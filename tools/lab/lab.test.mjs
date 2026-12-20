@@ -2955,6 +2955,11 @@ test('phase1 deploy never restarts an unpinned leader or a settled two-voter set
     settledRenewalModel(model);
     model.nodes[nodeOf(2)].pin = null;
     save(model);
+    const skipped = lab.run([...args, '--ordinary-renewal'], env);
+    assert.equal(skipped.status, 1);
+    assert.match(skipped.stderr, /Restarting a voter would interrupt quorum/);
+    assert.match(skipped.stderr, /run cnv-lab-c2 --root -- systemctl restart canaveral-core\.service/);
+    assert.doesNotMatch(skipped.stderr, /Rerun the same deploy|--prepare-renewal-pins/);
     assertDeployRefused(lab, [...args, '--ordinary-renewal', '--prepare-renewal-pins'], env,
       /Restarting cnv-lab-c2 would leave the 2-voter control set without quorum, and that set was settled before this deploy\. Deploy restarted nothing/);
     assert.doesNotMatch(read(mock + '.json.ops'), /^renewal-restart /m);

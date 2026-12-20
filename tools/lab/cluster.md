@@ -277,9 +277,11 @@ Deploy first checks that every voter is active with a healthy mesh and
 agrees on one leader, and that the roster is unchanged. It then restarts
 one unpinned voter at a time and waits for it to come back active and
 report the settled revision before the next one. It never restarts the
-current leader. It restarts no voter when a restart would leave the voter
-set without quorum, unless this deploy formed that voter set; a settled
-two-voter installation is refused. The guest also refuses unless the
+current leader. With two voters, pass the flag on the **first** deploy.
+Restarting either voter interrupts quorum, so the automatic restart is
+only available while forming a new pair. After formation, restart a
+missing voter's service manually when no protected work depends on
+renewal, then repeat the readiness check. The guest also refuses unless the
 voter still has no pin, follows a known leader other than itself, and
 runs no supervisor or host executor and no populated `canaveral.slice`.
 If membership changes during preparation, deploy stops before the next
@@ -411,9 +413,9 @@ release trials.
 
 ## Check renewal and watchdog expiry on both hosts
 
-For a fixed-roster rehearsal, finish control promotion with renewal disabled.
-Settle membership and remove learners before enabling `--ordinary-renewal true`
-on every voter. Leave membership unchanged after enabling. Before starting
+For a managed rehearsal, deploy with `--ordinary-renewal` and follow
+[renewal roster pins](#renewal-roster-pins). Keep membership fixed after
+the pins match. Before starting
 protected workloads, run `canaverald status --local` on each voter. Record the
 matching `renewalRosterPin.revision` on all voters with `membershipChanged`
 false. Use a single agreed `renewal_freshness_seconds` value throughout the

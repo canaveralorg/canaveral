@@ -609,12 +609,16 @@ async function deploy(pin, manifestPath, previousPin, after, { vmMedia, voters, 
       const names = missing.map(slot => slot.guest).join(', ');
       const leading = missing.find(({ local }) => local.identity.node_id === live.elected.nodeId);
       if (!prepareRenewalPins) {
+        const advice = voters - 1 <= voters / 2
+          ? 'Restarting a voter would interrupt quorum. Automatic preparation is only available when forming ' +
+            'a new voter set. Once no protected work depends on renewal, restart each unpinned service in turn: '
+          : 'Rerun the same deploy with --prepare-renewal-pins to restart them one at a ' +
+            'time while the other voters keep quorum' +
+            (leading ? `, except ${leading.guest}, which leads the control set` : '') +
+            ', or restart each yourself once it holds no protected work: ';
         throw new Error(`Renewal pins are missing on ${names} for the settled roster revision (${at}). ` +
           'A voter pins the roster only when its service starts as a voter, and these started as learners. ' +
-          'Deploy restarted nothing. Rerun the same deploy with --prepare-renewal-pins to restart them one at a ' +
-          'time while the other voters keep quorum' +
-          (leading ? `, except ${leading.guest}, which leads the control set` : '') +
-          ', or restart each yourself once it holds no protected work: ' +
+          'Deploy restarted nothing. ' + advice +
           missing.map(slot => `tools/lab/lab run ${slot.guest} --root -- systemctl restart canaveral-core.service`)
             .join('; ') + '.');
       }
@@ -635,7 +639,10 @@ async function deploy(pin, manifestPath, previousPin, after, { vmMedia, voters, 
         // guest checks again that the voter has no pin and follows another
         // leader, then restarts only its own service.
         await unchangedRoster();
-        const result = await rpc(slot, 'renewal-restart');
+        const result = await rpc(slot, 'renewal-restart').catch(error => {
+          throw new Error(`${slot.guest}: renewal preparation stopped. Confirmed restarts: ` +
+            `${prepared.join(', ') || 'none'}. ${error.message}`, { cause: error });
+        });
         if (typeof result.restarted !== 'boolean') throw new Error(`${slot.guest}: invalid renewal restart receipt`);
         if (result.restarted) prepared.push(slot.guest);
         // Wait for quorum, every service and mesh path, and this voter's pin.
