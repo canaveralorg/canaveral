@@ -767,7 +767,8 @@ long enough. This bound is a harness limit, not a measurement.
 The 60 seconds of recovery start before the placement, after any wait. In
 that time the restarted daemon must load the profile, both voters must be
 ready under one leader for three polls, and every live execution must receive
-a new ordinary grant, read as growth in the voters' granted heartbeat receipts. Only a leader with a
+a new ordinary grant, read as growth in the voters' granted heartbeat
+receipts. Only a leader with a
 committing quorum grants, so the growth shows that the pair is back. A
 restarted leader comes back as a follower, so the leader's step needs a
 higher term. A follower's restart may also raise the term, because the
