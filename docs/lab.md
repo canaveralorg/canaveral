@@ -451,8 +451,9 @@ as soon as the node becomes suspect, while the required wait is still
 running. That refusal alone does not affect the verdict. Missing, incomplete
 or ineligible timing evidence makes the run inconclusive unless a definite
 failure was observed.
-See the [first five-minute run](../tools/lab/cluster-results.md#first-five-minute-impairment)
-for an example of a VM stopping without a recorded loss.
+In the [first run](../tools/lab/cluster-results.md#first-five-minute-impairment)
+and the [repeat after the heartbeat fix](../tools/lab/cluster-results.md#second-five-minute-impairment)
+the VM stopped without a recorded loss. Neither run had a qualified profile.
 
 ### Lab loss timing profile
 

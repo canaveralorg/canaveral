@@ -1092,3 +1092,27 @@ c4a6cf516e538ba646f72c6256ff692553bfba4bdccfa62cfa7bfdf317cc6fea  prepare-h2
 197f193653d4c9d1710a1d62a0528f6587259aef37613d74cc85742694d77b24  workload-status
 55f730de94dcf3581accb52f9333d40de3bf86acae0b607da2fd09968e4ec7d0  proof4.json
 ```
+
+### Second five-minute impairment
+
+The [six-guest soak](../../docs/lab.md#netem-soak) **failed** again on a
+fresh deployment of the same `a76fe94e0` runtime. Harness `7a4cd89b9`
+ran `home-jitter-v1` for 300 seconds with default timings, from
+00:35:24.867 to 00:40:25.150 UTC on 20 December. Each guest delayed
+peer traffic by 30 ms with normal jitter of 20 ms and random loss of 2%.
+
+| Observation | Result |
+| --- | --- |
+| Traffic | The six queues counted 140,141 sent packets and 2,883 drops. |
+| Renewal | All voters received requests from h1. They refused 113 renewals, 111 with `trust_unavailable` and two with `not_leader`. Five exchanges were cancelled. No renewal grant arrived during impairment. |
+| Leader | c1's 29 refusals took 300.58–306.25 ms each on its boot clock. Its journal recorded 340 Raft heartbeat failure warnings. All voters reported term 1 after the test. |
+| VM | The supervisor confirmed the scope empty at 665,166,269,123 ns against the last applied deadline of 665,371,621,125 ns on h1, 205.352 ms early. Repeated empty-scope samples refer to that one halt. |
+| Failover | No loss or replacement was recorded. No qualified timing profile was active, so this run could not establish whether an eligible replacement would have been suppressed. |
+| Cleanup | The runner confirmed removal. A separate read found the original `fq_codel` root with handle `0:` on all six links. |
+
+SHA-256 digests of the private receipts follow.
+
+```text
+6e5ff6b66db680d35f918cc270bc0ab02adc56ce9c7a7c6ebd0a8dc5df2beded  deployment
+675f52c02791ca042fb0657ab9a295edf2f221c08cb8fb81d764a2919d6f32f5  soak.json
+```
