@@ -1931,7 +1931,8 @@ fn recovery_bases(db: &Connection) -> Vec<LogPosition> {
 /// Plant, at five new tail positions of the frozen source log, the holds
 /// the old epoch's leadership left: a renewal confirmation, an offer, its
 /// activation and a successor offer, with the dispatch capability they
-/// need. `edit` may then alter the planted JSON.
+/// need and the failover setting dispatch requires at creation. `edit` may
+/// then alter the planted JSON.
 fn plant_holds(
     source: &Survivor,
     intent: &Intent,
@@ -2009,6 +2010,12 @@ fn plant_holds(
     let state: ControlState = serde_json::from_value(control).unwrap();
     save_control_state(&db, &state).unwrap();
     save_raft_state(&db, "renewal_history", &renewals).unwrap();
+    crate::records::Rows::new(&db, None)
+        .put(
+            RecordKey::ProtectedHostFailover,
+            Record::ProtectedHostFailover,
+        )
+        .unwrap();
     inherited(&db)
 }
 
@@ -3119,7 +3126,12 @@ async fn an_empty_learner_takes_the_recovery_epoch_only_from_its_snapshot() {
         .await
         .is_err());
     assert!(!learner.ephemeral_clock_available().await.unwrap());
-    assert!(!learner.protected_vm_dispatch_available().await.unwrap());
+    // The image records failover, so the learner looks for a leader it
+    // does not have and serves no protected dispatch either way.
+    assert!(!matches!(
+        learner.protected_vm_dispatch_available().await,
+        Ok(true)
+    ));
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     assert_ne!(learner.local_raft_role_term().unwrap().0, "leader");
     assert_ne!(learner.local_raft_role_term().unwrap().0, "candidate");
@@ -3155,7 +3167,9 @@ async fn an_empty_learner_takes_the_recovery_epoch_only_from_its_snapshot() {
 /// campaigns.
 #[tokio::test]
 async fn an_empty_learner_joins_the_recovery_epoch_through_raft_and_restarts() {
-    let (candidate, _source, _) = seeded_pair().await;
+    // The image carries the old epoch's holds and its dispatch capability,
+    // which names only an identity of that epoch.
+    let (candidate, _source, planted) = seeded_with_holds(|_, _| {}).await;
     let receipt = publish_to(&candidate).await.unwrap();
     let marker = receipt.marker;
     let path = target(&candidate);
@@ -3213,10 +3227,19 @@ async fn an_empty_learner_joins_the_recovery_epoch_through_raft_and_restarts() {
     learner.shutdown().await.unwrap();
     assert_eq!(recovery_learner_key(&learner_path), None);
     assert_eq!(committed_epoch(&learner_path), marker.epoch);
+    // The learner holds every inherited hold exactly as the old epoch
+    // wrote it, beside the support the epoch committed for its own voter
+    // before adding it.
+    let joined = Connection::open(&learner_path).unwrap();
+    assert_eq!(recovery_bases(&joined), vec![receipt.membership]);
+    assert_eq!(inherited(&joined), planted);
+    let own = &serde_json::to_value(control_state(&joined).unwrap()).unwrap()["recovery_dispatch"];
     assert_eq!(
-        recovery_bases(&Connection::open(&learner_path).unwrap()),
-        vec![receipt.membership]
+        own[marker.epoch.to_string()]["peers"],
+        serde_json::json!({ leader_identity.node_id.to_string(): leader_identity })
     );
+    assert_eq!(own.as_object().unwrap().len(), 1);
+    drop(joined);
 
     let mut options = reattach(&network, learner_identity).await;
     options.seed_peers = vec![leader_peer.clone()];
@@ -3240,6 +3263,113 @@ async fn an_empty_learner_joins_the_recovery_epoch_through_raft_and_restarts() {
         .await
         .is_err());
     learner.shutdown().await.unwrap();
+}
+
+/// Promotion in a recovery epoch certifies the learner itself, on a fresh
+/// channel and under the epoch's own leadership, beside the support the
+/// epoch already committed for its sole voter. The inherited capability
+/// and every other inherited hold stay exactly as the old epoch wrote them.
+#[tokio::test]
+async fn a_recovery_epoch_certifies_a_learner_again_before_promoting_it() {
+    let (candidate, _source, planted) = seeded_with_holds(|_, _| {}).await;
+    let receipt = publish_to(&candidate).await.unwrap();
+    let marker = receipt.marker;
+    let network = MemoryNetwork::new(10, Arc::new(TokioClock));
+    let leader_identity = PeerIdentity::from_marker(marker, 1);
+    let leader = SqliteStore::open_replicated(
+        target(&candidate),
+        marker,
+        ReplicationOptions::new(network.attach(leader_identity).unwrap()),
+    )
+    .await
+    .unwrap();
+    leader
+        .propose(crate::tests::initialise(leader.identity()))
+        .await
+        .unwrap();
+    let learner_marker = StoreMarker {
+        node_id: Uuid::from_u128(JOINER),
+        ..marker
+    };
+    let learner_identity = PeerIdentity::from_marker(learner_marker, 1);
+    let directory = tempfile::tempdir().unwrap();
+    let mut options = ReplicationOptions::new(network.attach(learner_identity).unwrap());
+    options.seed_peers = vec![crate::replication::Peer {
+        identity: leader_identity,
+        addresses: Vec::new(),
+    }];
+    let learner = crate::recovery::create_learner(
+        RecoveryEntry::Enabled,
+        directory.path().join("store.db"),
+        learner_marker,
+        options,
+    )
+    .await
+    .unwrap();
+    let learner_peer = crate::replication::Peer {
+        identity: learner_identity,
+        addresses: Vec::new(),
+    };
+    let revision = leader.view().await.unwrap().committed.revision.unwrap();
+    leader.add_learner(learner_peer, revision).await.unwrap();
+    leader.propose(crate::tests::edit(1)).await.unwrap();
+    let through = leader.health().await.unwrap().last_applied.unwrap();
+    wait_applied(&learner, through).await;
+    let own = |store: &SqliteStore| {
+        let database = store.database.clone();
+        async move {
+            database
+                .run(|handle| {
+                    let state = control_state(&handle.connection)?;
+                    Ok((
+                        inherited(&handle.connection),
+                        serde_json::to_value(state).unwrap()["recovery_dispatch"].clone(),
+                    ))
+                })
+                .await
+                .unwrap()
+        }
+    };
+    let epoch = marker.epoch.to_string();
+    let (holds, before) = own(&leader).await;
+    assert_eq!(holds, planted);
+    assert_eq!(
+        before[&epoch]["peers"],
+        serde_json::json!({ leader_identity.node_id.to_string(): leader_identity })
+    );
+
+    // A learner that cannot carry dispatch on a fresh channel is never
+    // promoted, and nothing commits.
+    let revision = leader.view().await.unwrap().committed.revision.unwrap();
+    let voters = vec![BTreeSet::from([marker.node_id, learner_marker.node_id])];
+    network.set_legacy_vm_peer(learner_marker.node_id, true);
+    assert_eq!(
+        leader.transition(voters.clone(), revision).await,
+        Err(crate::replication::MembershipError::PolicyRefused)
+    );
+    assert_eq!(
+        leader.view().await.unwrap().committed.revision,
+        Some(revision)
+    );
+    assert_eq!(own(&leader).await, (planted.clone(), before.clone()));
+
+    // Certified, it becomes a voter of the epoch's own capability.
+    network.set_legacy_vm_peer(learner_marker.node_id, false);
+    let promoted = leader.transition(voters, revision).await.unwrap();
+    wait_applied(&learner, promoted.index).await;
+    let (holds, after) = own(&learner).await;
+    assert_eq!(holds, planted);
+    assert_eq!(
+        after[&epoch]["peers"],
+        serde_json::json!({
+            leader_identity.node_id.to_string(): leader_identity,
+            learner_identity.node_id.to_string(): learner_identity,
+        })
+    );
+    assert_eq!(after[&epoch]["first"], before[&epoch]["first"]);
+    assert!(learner.vm_dispatch_enabled().await.unwrap());
+    learner.shutdown().await.unwrap();
+    leader.shutdown().await.unwrap();
 }
 
 #[path = "rejoin_tests.rs"]

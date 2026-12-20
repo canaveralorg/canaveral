@@ -816,6 +816,17 @@ fn rewrite(
         ],
     )
     .map_err(sql_error)?;
+    // The replayed log is the old epoch's, like its snapshot below. A new
+    // member takes the epoch only from a snapshot of it and stores no log
+    // before one, so every replayed position counts as compacted and Raft
+    // starts each new member from a snapshot. The replayed state, and every
+    // hold that names an old position, stays.
+    tx.execute(
+        "DELETE FROM raft_log WHERE position <= ?1",
+        [sql_index(last.index)?],
+    )
+    .map_err(sql_error)?;
+    save_raft_state(&tx, raft::PURGED, &last)?;
     save_raft_state(&tx, raft::VOTE, &vote)?;
     save_raft_state(&tx, raft::APPLIED, &id)?;
     save_raft_state(&tx, raft::MEMBERSHIP, &membership)?;

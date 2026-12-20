@@ -278,6 +278,27 @@ from the log like any learner, holds the old epoch's renewal confirmations,
 offers and activations exactly as their leaders wrote them, and is no voter
 and never campaigns until it is promoted.
 
+Publication compacts the replayed log through its last entry, as it drops
+the old snapshot: those positions are the old epoch's. Raft therefore starts
+every new member of the recovery epoch from a snapshot, also when a lone
+survivor publishes its own log, instead of sending old entries the learner
+refuses.
+
+VM dispatch support is per epoch. `vm_dispatch` in the control state is the
+initial epoch's capability; a recovery epoch keeps it exactly as inherited
+and never counts it, because it names identities of the old epoch only.
+Each recovery epoch records its own capability under `recovery_dispatch`,
+keyed by epoch, from fresh negotiation under its own leadership: before its
+first membership entry the leader certifies each current voter the epoch has
+not certified, and promotion certifies each new voter while it is a learner,
+as in the initial epoch. An offer or activation applies only under its own
+epoch's capability. Snapshot validation places each capability at the epoch
+that wrote it: an inherited capability relabelled to the new epoch, one filed
+as a recovery epoch's own, one before its epoch's base, or one for the
+initial epoch or an epoch not yet entered is refused. A store of the initial
+epoch never writes `recovery_dispatch`, so its format and behaviour are
+unchanged.
+
 ## Survivor rejoin
 
 `SqliteStore::rejoin_survivor` and `SqliteStore::advance_rejoin_promotion`

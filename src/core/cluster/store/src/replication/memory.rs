@@ -86,7 +86,7 @@ impl MemoryNetwork {
     }
 
     #[cfg(test)]
-    pub(super) fn set_legacy_vm_peer(&self, node: Uuid, legacy: bool) {
+    pub(crate) fn set_legacy_vm_peer(&self, node: Uuid, legacy: bool) {
         let mut network = self.0.network.lock().unwrap();
         if legacy {
             network.legacy.insert(node);

@@ -403,12 +403,19 @@ These gates remain before recovery by approval can be enabled:
    holds no installation or epoch record, stores and applies no log before
    its first snapshot, takes the epoch only from a snapshot of exactly its
    installation and epoch, and then catches up, restarts and holds the same
-   obligations as a learner that cannot vote or campaign. The tests install
-   the hold-carrying image at the store boundary and run a Raft join without
-   inherited VM dispatch history, because the recovery epoch's sole voter
-   cannot yet add a learner while the replayed dispatch capability certifies
-   only old-epoch voter identities. The daemon still has to create such a
-   member (gate 4). Pruning inherited holds once they can no longer be used
+   obligations as a learner that cannot vote or campaign. Publication
+   compacts the replayed log, so Raft starts every new member from a
+   snapshot. VM dispatch support is per epoch: the inherited capability
+   stays exactly as the old leader wrote it and certifies only old-epoch
+   identities, so before its first membership entry the recovery epoch's
+   leader negotiates support afresh and commits a capability of its own,
+   and promotion certifies each new voter again. The
+   [dispatch tests](../../store/src/recovery/dispatch_tests.rs) add a
+   genuinely empty, gated learner through Raft to an epoch published from a
+   store with a real keyed protected grant and a real dispatch activation,
+   and the [publication tests](../../store/src/recovery/publish_tests.rs)
+   join and promote a learner on the hold-carrying image. The daemon still
+   has to create such a member (gate 4). Pruning inherited holds once they can no longer be used
    stays with the activation-record work.
 3. **Holds bound to the old epoch (met).** The published store keeps the
    source's renewal floor, promise reservations and loss anchor, but

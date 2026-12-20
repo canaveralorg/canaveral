@@ -4,7 +4,7 @@
 //! entry. Separately, a leader commits its observations about the exact
 //! voters before the application can emit the new commands.
 use super::{
-    control::{control_state, save_control_state},
+    control::{control_state, save_control_state, Epochs},
     refused,
     transport::deadline,
     unavailable, LeaderCommandAuthority, LogPosition, MembershipError, PeerIdentity, Replication,
@@ -37,16 +37,39 @@ pub(super) struct Supported {
 }
 
 impl Supported {
-    pub(super) fn valid_snapshot(&self, marker: StoreMarker, applied: LogId) -> bool {
+    /// A capability of `epoch` was first committed at a position that
+    /// epoch wrote and certifies only identities of that epoch.
+    pub(super) fn valid_snapshot(
+        &self,
+        marker: StoreMarker,
+        epochs: Epochs<'_>,
+        epoch: u64,
+        applied: LogId,
+    ) -> bool {
         !self.peers.is_empty()
             && self.peers.len() <= MAX_PEERS
             && self.first.index <= applied.index
+            && epoch <= marker.epoch
+            && epochs.wrote(epoch, self.first)
             && self.peers.iter().all(|(id, peer)| {
                 *id == peer.node_id
                     && peer.valid()
                     && peer.installation_id == marker.installation_id
-                    && peer.epoch <= marker.epoch
+                    && peer.epoch == epoch
             })
+    }
+
+    /// Whether this capability names the exact identity of every voter.
+    fn certifies(&self, local: PeerIdentity, membership: &Membership) -> bool {
+        membership
+            .voter_ids()
+            .all(|id| self.certifies_member(local, membership, id))
+    }
+
+    fn certifies_member(&self, local: PeerIdentity, membership: &Membership, id: Uuid) -> bool {
+        membership
+            .get_node(&id)
+            .is_some_and(|member| self.peers.get(&id) == Some(&member.peer(local).identity))
     }
 }
 
@@ -110,7 +133,10 @@ pub(crate) fn apply(
         return Ok(rejected());
     };
     let leader = request.authority.leader;
+    // The certification is of the store's own epoch, which its recovery
+    // bases must place.
     if !leader.same_group(PeerIdentity::from_marker(marker, 1))
+        || state.epochs().current() != marker.epoch
         || !super::raft_voter(leader, &membership)
         || position.committed_leader_id().node_id != leader.node_id
         || position.committed_leader_id().term != request.authority.term
@@ -137,7 +163,11 @@ pub(crate) fn apply(
             return Ok(rejected());
         }
     }
-    if let Some(prior) = &state.vm_dispatch {
+    // Only this epoch's own capability can carry proofs forward. One
+    // inherited from an earlier epoch names identities of that epoch, never
+    // a member of this one, and stays exactly as that epoch left it.
+    let prior = state.dispatch_support(marker.epoch).cloned();
+    if let Some(prior) = &prior {
         // Retain only proofs that still name an exact member of this epoch.
         for (&id, &peer) in &prior.peers {
             if membership
@@ -152,11 +182,13 @@ pub(crate) fn apply(
     if membership.voter_ids().any(|id| !peers.contains_key(&id)) {
         return Ok(rejected());
     }
-    let first = state
-        .vm_dispatch
-        .as_ref()
-        .map_or_else(|| LogPosition::from_log_id(&position), |prior| prior.first);
-    state.vm_dispatch = Some(Supported { first, peers });
+    let first = prior.map_or_else(|| LogPosition::from_log_id(&position), |prior| prior.first);
+    let support = Supported { first, peers };
+    if marker.epoch == canaveral_domain::INITIAL_EPOCH {
+        state.vm_dispatch = Some(support);
+    } else {
+        state.recovery_dispatch.insert(marker.epoch, support);
+    }
     save_control_state(tx, &state)?;
     Ok(Applied::Empty.into())
 }
@@ -201,7 +233,7 @@ impl SqliteStore {
 impl Replication {
     pub(super) async fn vm_dispatch_history(&self) -> io::Result<bool> {
         self.database
-            .snapshot(|rows| Ok(rows.control_state()?.vm_dispatch.is_some()))
+            .snapshot(|rows| Ok(rows.control_state()?.dispatch_history()))
             .await
             .map_err(raft::io_error)
     }
@@ -216,13 +248,9 @@ impl Replication {
                 else {
                     return Ok(false);
                 };
-                Ok(state.vm_dispatch.as_ref().is_some_and(|version| {
-                    membership.voter_ids().all(|id| {
-                        membership.get_node(&id).is_some_and(|member| {
-                            version.peers.get(&id) == Some(&member.peer(local).identity)
-                        })
-                    })
-                }))
+                Ok(state
+                    .dispatch_support(local.epoch)
+                    .is_some_and(|support| support.certifies(local, &membership)))
             })
             .await
     }
@@ -279,26 +307,52 @@ impl Replication {
 
     /// The caller owns the membership operation lock. Certify the prospective
     /// voters while they are still learners of the current committed roster.
+    ///
+    /// A recovery epoch inherits the installation's activation but no voter
+    /// of its own: an inherited capability certifies only identities of the
+    /// epoch that wrote it. Before its first membership entry, each current
+    /// voter it has not certified negotiates support afresh, under this
+    /// leadership and roster, and the epoch commits its own capability.
     pub(super) async fn certify_dispatch_promotions(
         self: &Arc<Self>,
         old: &Membership,
         proposed: &Voters,
     ) -> Result<(), MembershipError> {
-        if !self
-            .vm_dispatch_history()
+        let local = self.local;
+        let (history, support) = self
+            .database
+            .snapshot(move |rows| {
+                let state = rows.control_state()?;
+                Ok((
+                    state.dispatch_history(),
+                    state.dispatch_support(local.epoch).cloned(),
+                ))
+            })
             .await
-            .map_err(|_| MembershipError::Unavailable)?
-        {
+            .map_err(|_| MembershipError::Unavailable)?;
+        if !history {
             return Ok(());
         }
-        let promoted: Vec<_> = proposed
-            .voter_ids()
-            .filter(|id| !old.voter_ids().any(|voter| voter == *id))
-            .collect();
-        if promoted.is_empty() {
+        let mut nodes: Vec<_> = if local.epoch == canaveral_domain::INITIAL_EPOCH {
+            Vec::new()
+        } else {
+            old.voter_ids()
+                .filter(|&id| {
+                    support
+                        .as_ref()
+                        .is_none_or(|support| !support.certifies_member(local, old, id))
+                })
+                .collect()
+        };
+        nodes.extend(
+            proposed
+                .voter_ids()
+                .filter(|id| !old.voter_ids().any(|voter| voter == *id)),
+        );
+        if nodes.is_empty() {
             return Ok(());
         }
-        self.certify_dispatch_peers(old, &promoted)
+        self.certify_dispatch_peers(old, &nodes)
             .await
             .map_err(|_| MembershipError::Unavailable)?
             .then_some(())
@@ -314,8 +368,13 @@ impl Replication {
         let local = self.local;
         let supported = self.database.run(move |handle| {
             let db = &handle.connection;
-            if let Some(version) = control_state(db)?.vm_dispatch {
-                return Ok(voters_certified(local, &proposed, &version));
+            let state = control_state(db)?;
+            if let Some(support) = state.dispatch_support(local.epoch) {
+                return Ok(voters_certified(local, &proposed, support));
+            }
+            // An inherited capability certifies no voter of this epoch.
+            if state.dispatch_history() {
+                return Ok(false);
             }
             let after = raft::last_applied(db)?.map_or(Ok(-1), |id| sql_index(id.index))?;
             let mut query = db.prepare("SELECT entry FROM raft_log WHERE position > ?1 AND instr(entry, '\"vm_dispatch_support\":') > 0").map_err(sql_error)?;

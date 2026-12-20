@@ -357,8 +357,16 @@ pub(crate) struct ControlState {
     pub(super) voter_activations: Vec<Revision>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub(super) seal_required: bool,
+    /// The initial epoch's VM dispatch capability. A recovery epoch keeps
+    /// it exactly as inherited: its identities are of an older epoch, so it
+    /// certifies no voter of the recovery epoch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) vm_dispatch: Option<super::vm_dispatch::Supported>,
+    /// The capability each recovery epoch committed for its own voters, by
+    /// epoch, from fresh negotiation under its own leadership. A store of
+    /// the initial epoch has none, so its format is unchanged.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) recovery_dispatch: BTreeMap<u64, super::vm_dispatch::Supported>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) maintenance_offer: Option<super::CommittedMaintenanceOffer>,
     // TODO(proof 10 activation): use durable activation records to narrow
@@ -431,6 +439,40 @@ impl ControlState {
         }
     }
 
+    /// The VM dispatch capability committed in `epoch` itself, never one
+    /// inherited from an earlier epoch.
+    pub(super) fn dispatch_support(&self, epoch: u64) -> Option<&super::vm_dispatch::Supported> {
+        if epoch == canaveral_domain::INITIAL_EPOCH {
+            self.vm_dispatch.as_ref()
+        } else {
+            self.recovery_dispatch.get(&epoch)
+        }
+    }
+
+    /// Whether any epoch of the installation activated VM dispatch. New
+    /// entries and snapshots then need the new protocol on every channel.
+    pub(super) fn dispatch_history(&self) -> bool {
+        self.vm_dispatch.is_some() || !self.recovery_dispatch.is_empty()
+    }
+
+    /// The initial epoch's capability and each recovery epoch's own are
+    /// valid for the epoch that wrote them, and only for a recovery epoch
+    /// the store has entered.
+    fn dispatch_valid(&self, identity: StoreMarker, applied: LogId) -> bool {
+        self.vm_dispatch.as_ref().is_none_or(|gate| {
+            gate.valid_snapshot(
+                identity,
+                self.epochs(),
+                canaveral_domain::INITIAL_EPOCH,
+                applied,
+            )
+        }) && self.recovery_dispatch.iter().all(|(&epoch, gate)| {
+            epoch > canaveral_domain::INITIAL_EPOCH
+                && epoch <= identity.epoch
+                && gate.valid_snapshot(identity, self.epochs(), epoch, applied)
+        })
+    }
+
     /// One base per recovery epoch the store has entered, in strictly
     /// increasing positions and terms, none past the applied roster. The
     /// initial epoch carries none, so ordinary snapshots are unchanged.
@@ -462,10 +504,12 @@ impl ControlState {
             .iter()
             .chain(&self.maintenance_offer)
             .collect();
-        (self.maintenance_activations.is_empty() || self.vm_dispatch.is_some())
-            && offers
-                .windows(2)
-                .all(|pair| pair[0].position.index < pair[1].position.index)
+        self.maintenance_activations.iter().all(|activation| {
+            self.dispatch_support(activation.authority.leader.epoch)
+                .is_some()
+        }) && offers
+            .windows(2)
+            .all(|pair| pair[0].position.index < pair[1].position.index)
             && self
                 .maintenance_activations
                 .windows(2)
@@ -492,10 +536,7 @@ impl ControlState {
         if self.evidence.len() > RETAINED_EVIDENCE
             || self.receipts.len() > RETAINED_RECEIPTS
             || !self.recovery_bases_valid(identity, applied, membership)
-            || self
-                .vm_dispatch
-                .as_ref()
-                .is_some_and(|gate| !gate.valid_snapshot(identity, applied))
+            || !self.dispatch_valid(identity, applied)
             || self.prior_maintenance_offers.iter().any(|offer| {
                 self.maintenance_offer.as_ref().is_none_or(|latest| {
                     offer.position.index >= latest.position.index
@@ -507,7 +548,8 @@ impl ControlState {
                 })
             })
             || self.maintenance_offer.as_ref().is_some_and(|offer| {
-                self.vm_dispatch.is_none()
+                self.dispatch_support(offer.authority.leader.epoch)
+                    .is_none()
                     || !offer.valid_snapshot(
                         identity,
                         self.epochs(),

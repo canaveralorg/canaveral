@@ -31,6 +31,10 @@ voter identities under its current leadership and membership revision. Older
 peers can negotiate the legacy protocol before activation. Feature entries
 require the new protocol even while activation is pending. After activation,
 the new protocol is also required to transfer snapshots.
+Support is per epoch. A recovery epoch keeps the capability it inherits
+exactly as written but never counts it, because it names identities of the
+old epoch; its leader negotiates support afresh and commits a capability of
+the recovery epoch before that epoch's first membership entry.
 
 A later voter is certified while it is a learner, before promotion can enter
 the Raft log. A membership change or leader transition cannot authorize older

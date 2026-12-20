@@ -141,7 +141,8 @@ pub(crate) fn apply(
     if !hosts_eligible(&rows, &offer.proposal)? {
         return rejected();
     }
-    if state.vm_dispatch.is_none() {
+    // An offer of this epoch needs this epoch's own capability.
+    if state.dispatch_support(marker.epoch).is_none() {
         return rejected();
     }
     if let Some(prior) = state.maintenance_offer.replace(offer) {
@@ -379,7 +380,7 @@ pub(crate) fn activate(
         return rejected();
     };
     if unresolved_loss
-        || state.vm_dispatch.is_none()
+        || state.dispatch_support(marker.epoch).is_none()
         || !activation.valid_snapshot(marker, state.epochs(), position, offer)
         || !admission::voter(activation.authority.leader, &membership)
         || membership.log_id().map(Revision::from_log_id) != Some(activation.authority.membership)

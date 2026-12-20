@@ -107,6 +107,14 @@ struct Survivor {
 
 impl Survivor {
     async fn renewed() -> (Self, ProtectedSequence) {
+        Self::renewed_with(false).await
+    }
+
+    /// With `dispatch`, the installation is created with protected host
+    /// failover and its leader then activates VM dispatch through the
+    /// ordinary path, so the store also carries the initial epoch's real
+    /// dispatch capability for its exact voter.
+    async fn renewed_with(dispatch: bool) -> (Self, ProtectedSequence) {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("store.db");
         let local = StoreMarker {
@@ -125,7 +133,7 @@ impl Survivor {
         )
         .await
         .unwrap();
-        crate::tests::bootstrap(&store).await;
+        crate::tests::bootstrap_with_failover(&store, dispatch).await;
         let vm = crate::tests::placed_vm(&store, 31).await;
         let authority = store.leader_command_authority().await.unwrap();
         store
@@ -154,6 +162,9 @@ impl Survivor {
             .await
             .unwrap();
         assert_eq!(receipt.outcome, Applied::Empty.into());
+        if dispatch {
+            assert!(store.enable_vm_dispatch().await.unwrap());
+        }
         store.shutdown().await.unwrap();
         Connection::open(&path)
             .unwrap()
@@ -458,6 +469,9 @@ async fn publication_refuses_a_keyed_protected_grant_no_new_member_could_restore
         assert_eq!(candidate.bytes(), frozen, "{case}");
     }
 }
+
+#[path = "dispatch_tests.rs"]
+mod dispatch;
 
 fn save_grant(db: &Connection, key: Uuid, grant: &serde_json::Value) {
     db.execute(

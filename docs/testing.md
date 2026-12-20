@@ -466,9 +466,23 @@ campaigns and cannot bootstrap or publish an epoch.
 `an_empty_learner_joins_the_recovery_epoch_through_raft_and_restarts` adds
 such a learner to a running recovery epoch, which sends it the snapshot and
 log through Raft; it restarts, catches up again and does not campaign once
-the leader stops. That join uses a publication without VM dispatch history,
-because the sole voter of a recovery epoch cannot yet add a learner while
-the replayed dispatch capability certifies only old-epoch voters.
+the leader stops. That join uses the hold-carrying image, whose inherited
+dispatch capability names only an old-epoch identity: the sole voter
+negotiates and commits support of its own epoch before adding the learner,
+which then holds every inherited hold exactly.
+`a_recovery_epoch_certifies_a_learner_again_before_promoting_it` refuses to
+promote a learner that cannot carry dispatch on a fresh channel and then
+promotes it into the epoch's own capability.
+The [dispatch tests](../src/core/cluster/store/src/recovery/dispatch_tests.rs)
+publish a lone survivor's own log carrying a real keyed protected grant and
+a real dispatch activation. Publication compacts that log, so the gated
+sole voter, which cannot use the inherited capability and is refused while
+its own transport cannot carry dispatch, commits support for its own
+identity and adds a genuinely empty, gated learner through Raft. The learner
+restores the keyed grant, keeps the renewal history and the inherited
+capability exactly, and restarts. Images that relabel the grant or either
+capability, file one under the wrong epoch or place the epoch's own before
+its base are refused.
 
 The [keyed grant tests](../src/core/cluster/store/src/recovery/grant_tests.rs)
 confirm a real protected renewal through the leader-command path, publish
