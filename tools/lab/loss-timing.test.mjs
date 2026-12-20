@@ -8,8 +8,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
-  application, boundRules, labHome, lossTimingDeployment, main, measurementKind, measurementSetReference,
-  parseLossTimingProfile, parseMeasurement, planLossTiming,
+  application, boundRules, buildLossTimingProfile, labHome, lossTimingDeployment, main, measurementKind,
+  measurementSetReference, parseLossTimingProfile, parseMeasurement, planLossTiming, timingSummary,
 } from './loss-timing.mjs';
 import { digest } from './phase1-transfer.mjs';
 
@@ -104,7 +104,8 @@ function io(scenario = {}) {
           ...(scenario.extra ? [{ execution: scenario.extra, node: node(6), host_boot: boot(6), workload, grants: 1 }] : []),
         ],
         conditions: host ? null : scenario.logged && slot.guest === 'cnv-lab-c1'
-          ? [{ condition: 'loss_timing_profile_conflict', version: scenario.logged, count: 1 }] : [],
+          ? [{ condition: scenario.loggedCondition ?? 'loss_timing_profile_conflict', version: scenario.logged,
+            digest: scenario.loggedDigest ?? null, count: 1 }] : [],
         executions: !host ? null : slot.guest === 'cnv-lab-h1'
           ? [{ execution: e1, deadline: true, stopped: false }, { execution: '40000000-0000-0000-0000-000000000009', deadline: true, stopped: !scenario.orphan }]
           : [{ execution: e2, deadline: true, stopped: scenario.e2Stopped ?? false },
@@ -267,6 +268,16 @@ test('phase1 loss timing plan refuses unknown executions, tighter bounds, stale 
   await assert.rejects(plan({ measurementBytes: [...measurements(), duplicate] }), /Two measurements of stopHostNs/);
   await assert.rejects(plan({}, { logged: 2 }), /only newer versions; voters have logged version 2/);
   assert.equal((await plan({}, { logged: 1 })).logged_profile_version, 1);
+  // Only an apply retry may accept a committed line for exactly this version and digest.
+  const own = `sha256:${timingSummary(parseLossTimingProfile(profile())).sha256}`;
+  const committed = { logged: 2, loggedCondition: 'loss_timing_profile_committed', loggedDigest: own };
+  await assert.rejects(plan({}, committed), /only newer versions/);
+  const retry = await planLossTiming({ receipt: receipt(), profileBytes: profile(), version: 2,
+    measurementBytes: measurements() }, io(committed), { allowCommitted: true });
+  assert.equal(retry.status, 'qualified');
+  await assert.rejects(planLossTiming({ receipt: receipt(), profileBytes: profile(), version: 2,
+    measurementBytes: measurements() }, io({ ...committed, loggedDigest: `sha256:${pin}` }), { allowCommitted: true }),
+  /only newer versions/);
   await assert.rejects(plan({}, { rebooted: 'cnv-lab-h2' }), /cnv-lab-h2: the guest boot or daemon changed/);
   await assert.rejects(plan({}, { split: 'cnv-lab-c3' }), /agree on one known leader/);
   await assert.rejects(plan({}, { dropIn: 'cnv-lab-c2' }), /not the managed unit/);
@@ -354,6 +365,7 @@ test('phase1 loss timing guest reports identity, unit, renewals and conditions w
     heartbeat({ ...grant, executionId: e2, sender: { nodeId: node(6) }, hostBootId: boot(6) }), 'noise canaveral::heartbeat_receipt'].join('\n');
   const line = fields => JSON.stringify({ MESSAGE: JSON.stringify({ fields }) });
   const conditions = [line({ condition: 'loss_timing_profile_conflict', version: 3 }),
+    line({ condition: 'loss_timing_profile_committed', version: 2, digest: `sha256:${pin}`, term: 4 }),
     line({ condition: 'protected_host_loss_recorded', node: node(5), profile_version: 2 }),
     line({ condition: 'protected_host_loss_recorded', node: node(6), profile_version: 2 }),
     line({ condition: 'protected_host_suspect', node: node(5) }), line({ message: 'other' })].join('\n');
@@ -369,8 +381,9 @@ test('phase1 loss timing guest reports identity, unit, renewals and conditions w
     { execution: e2, node: node(6), host_boot: boot(6), workload, grants: 1 },
   ]);
   assert.deepEqual(seen.conditions, [
-    { condition: 'loss_timing_profile_conflict', version: 3, count: 1 },
-    { condition: 'protected_host_loss_recorded', version: 2, count: 2 },
+    { condition: 'loss_timing_profile_committed', version: 2, digest: `sha256:${pin}`, count: 1 },
+    { condition: 'loss_timing_profile_conflict', version: 3, digest: null, count: 1 },
+    { condition: 'protected_host_loss_recorded', version: 2, digest: null, count: 2 },
   ]);
   assert.equal(seen.executions, null);
   // Reads only: no systemctl verb other than show and show-environment.
@@ -424,5 +437,62 @@ test('phase1 loss timing guest reads supervisor records on hosts and refuses uno
     assert.notEqual(result.status, 0, body);
     assert.match(result.stderr, message, body);
     assert.doesNotMatch(result.log, /systemctl (start|stop|restart|set-environment|daemon-reload)/, body);
+  }
+});
+
+test('phase1 loss timing profile command writes each bound exactly from the receipts and refuses gaps', async t => {
+  const list = measurements({ withMesh: true });
+  const bytes = buildLossTimingProfile({ receipt: receipt(), version: 3, evidence: 'lab run 9', meshDrain: true,
+    executions: { [e1]: 'cnv-lab-h1', [e2]: 'cnv-lab-h2' }, measurementBytes: list });
+  const built = parseLossTimingProfile(bytes, 3);
+  assert.equal(built.evidence, `lab run 9 ${reference(list)}`);
+  assert.deepEqual(built.executions[e1], { slowHostPpm: 999_500, fastControllerPpm: 1_000_500, stopHostNs: 1_500_000_000,
+    lostHostNs: 50_000_000, initiationRealNs: 400_000_000, controllerErrorNs: 80_000_000 });
+  assert.deepEqual(built.meshDrain, { slowSurvivorPpm: 999_500, fastObserverPpm: 1_000_500,
+    survivorClockLossNs: 50_000_000, observerErrorNs: 80_000_000 });
+  // The slowest rate and the largest error win across subjects.
+  const varied = measurements().map(item => {
+    const parsed = JSON.parse(item);
+    if (parsed.subject.node_id === node(3) && parsed.bound === 'fastControllerPpm') return measurement('fastControllerPpm', 3, { conservative_value: '1000900' });
+    if (parsed.subject.node_id === node(2) && parsed.bound === 'controllerErrorNs') return measurement('controllerErrorNs', 2, { conservative_value: '90000000' });
+    return item;
+  });
+  const wide = parseLossTimingProfile(buildLossTimingProfile({ receipt: receipt(), version: 3, evidence: 'run',
+    executions: { [e1]: 'cnv-lab-h1', [e2]: 'cnv-lab-h2' }, measurementBytes: varied }), 3);
+  assert.equal(wide.executions[e2].fastControllerPpm, 1_000_900);
+  assert.equal(wide.executions[e2].controllerErrorNs, 90_000_000);
+  // The built profile qualifies under the plan with the same receipts.
+  const result = await planLossTiming({ receipt: receipt(), profileBytes: bytes, version: 3, measurementBytes: list }, io());
+  assert.equal(result.status, 'qualified', JSON.stringify(result.missing));
+
+  const build = fields => () => buildLossTimingProfile({ receipt: receipt(), version: 3, evidence: 'run',
+    executions: { [e1]: 'cnv-lab-h1', [e2]: 'cnv-lab-h2' }, measurementBytes: measurements(), ...fields });
+  assert.throws(build({ measurementBytes: measurements({ skip: ['lostHostNs 6'] }) }),
+    new RegExp(`Missing measurements: lostHostNs for cnv-lab-h2 \\(execution ${e2}\\)`));
+  assert.throws(build({ meshDrain: true }), /Missing measurements: slowSurvivorPpm/);
+  assert.throws(build({ measurementBytes: list }), /Measurements no bound uses/);
+  assert.throws(build({ executions: { [e1]: 'cnv-lab-h1' } }), /Measurements no bound uses/);
+  assert.throws(build({ executions: { [e1]: 'cnv-lab-c1' } }), /must name a host/);
+  assert.throws(build({ executions: {} }), /EXECUTION=HOST/);
+  assert.throws(build({ evidence: 'a\nb' }), /EVIDENCE/);
+  assert.throws(build({ measurementBytes: measurements().map(item => JSON.parse(item).bound === 'slowHostPpm'
+    ? Buffer.from(JSON.stringify({ ...JSON.parse(item), conservative_value: '1000200' })) : item) }),
+  /slowHostPpm must be from 1 to 1000000/);
+  assert.throws(build({ measurementBytes: [...measurements(), measurements()[0]] }), /given twice/);
+  assert.throws(build({ receipt: receipt({ labLossTiming: false }) }), /--lab-loss-timing/);
+
+  const directory = mkdtempSync(join(tmpdir(), 'cnv-loss-profile.'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const receiptPath = join(directory, 'receipt.json');
+  writeFileSync(receiptPath, JSON.stringify(receipt()));
+  const paths = list.map((item, i) => { const path = join(directory, `m${i}.json`); writeFileSync(path, item); return path; });
+  let output;
+  assert.equal(await main(['profile', receiptPath, '3', 'lab run 9', '--mesh-drain', `${e1}=cnv-lab-h1`,
+    `${e2}=cnv-lab-h2`, '--', ...paths], { log: text => { output = text; } }), 0);
+  assert.deepEqual(JSON.parse(output), built);
+  for (const args of [[receiptPath, '3', 'run', `${e1}=cnv-lab-h1`, ...paths], [receiptPath, '3', 'run', '--', ...paths],
+    [receiptPath, '0', 'run', `${e1}=cnv-lab-h1`, '--', ...paths], [receiptPath, '3', 'run', `${e1}=cnv-lab-c1`, '--', ...paths],
+    [receiptPath, '3', 'run', `${e1}=cnv-lab-h1`, `${e1}=cnv-lab-h2`, '--', ...paths]]) {
+    await assert.rejects(main(['profile', ...args], { log: () => {} }), /usage|named twice/);
   }
 });

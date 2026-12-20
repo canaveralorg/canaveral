@@ -4,6 +4,7 @@ import './loss-clock.test.mjs';
 import './phase1-evidence.test.mjs';
 import './soak.test.mjs';
 import './loss-timing.test.mjs';
+import './loss-apply.test.mjs';
 import './host-loss.test.mjs';
 import './loss-stop.test.mjs';
 import './drain-move.test.mjs';

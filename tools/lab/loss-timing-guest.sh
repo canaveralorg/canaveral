@@ -77,14 +77,16 @@ renewals() {
       group_by([.execution, .node, .host_boot, .workload]) | map(.[0] + {grants:length})'
 }
 
-# Loss timing conditions the leader's detector logged on this boot.
+# Loss timing conditions the leader's detector logged on this boot, with the
+# committed profile digest where the line carries one.
 conditions() {
   journalctl -b -u "$unit" -o json --no-pager |
     jq -sc '[.[] | (.MESSAGE | strings | fromjson? | objects) as $line |
       ($line.fields.condition | strings) as $condition |
       select($condition | test("^(loss_timing_profile_|no_qualified_timing_profile$|protected_host_loss_recorded$)")) |
-      {condition:$condition, version:($line.fields.version // $line.fields.profile_version // null)}] |
-      group_by([.condition, .version]) | map(.[0] + {count:length})'
+      {condition:$condition, version:($line.fields.version // $line.fields.profile_version // null),
+       digest:($line.fields.digest // null)}] |
+      group_by([.condition, .version, .digest]) | map(.[0] + {count:length})'
 }
 
 # Supervisor placement records on this host's current boot, per execution.

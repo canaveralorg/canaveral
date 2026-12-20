@@ -459,15 +459,10 @@ the VM stopped without a recorded loss. Neither run had a qualified profile.
 
 The loss timing plan checks whether a `measured-lab`
 [loss timing profile](../src/apps/daemon/README.md) qualifies for the
-running managed deployment. It is read-only and does not apply the profile.
-The daemon reads `loss_timing_profile` only when it starts. The installer
-records the digest of the managed `config.json` and treats any
-`canaveral-core.service` drop-in as foreign. Its network settings also
-reject the field. The service manager environment would reach every unit
-and outlive `lab reset`. Applying a profile therefore needs an
-owner-approved installer or deploy option first. Local status does not
-report the committed profile, so the plan always records the commitment as
-unverified.
+running managed deployment. It is read-only and does not apply the profile;
+[apply a qualified profile](#apply-a-lab-loss-timing-profile) separately.
+The plan does not read the committed profile, so it always records the
+commitment as unverified.
 
 Deploy with `--lab-loss-timing` and start the protected executions. Then
 run the plan with the deploy receipt, the profile, its version and one
@@ -524,6 +519,89 @@ measurement's own uncertainty. Each bound needs these receipts:
 
 A guest reboot invalidates its measurements. Never take a value from an
 example or a test.
+
+To write a profile from the receipts alone, name each execution's host:
+
+```sh
+node tools/lab/loss-timing.mjs profile DEPLOY_RECEIPT VERSION EVIDENCE \
+  [--mesh-drain] EXECUTION=cnv-lab-hN... -- MEASUREMENT_RECEIPT... > PROFILE_JSON
+```
+
+It reads only local files. Each bound is exactly the conservative value of
+its receipts: the slowest for `slowHostPpm` and `slowSurvivorPpm`, the
+largest for every other bound. It exits 1 and writes nothing when a
+receipt is missing, when a receipt is not used by any bound, or when a
+value is outside the daemon's range, such as a host clock faster than
+nominal for `slowHostPpm`. It never clamps or rounds. It appends the
+`measurement_set` reference to EVIDENCE. The plan still checks that each
+execution is actual on the named host.
+
+### Apply a lab loss timing profile
+
+The apply command places a qualified `measured-lab` profile where each
+voter's daemon reads it at startup, restarts the voters one at a time and
+confirms that every voter reports the profile as committed. Deploy a build
+that reports `lossTiming` in `status --local`, with at least three
+voters, ordinary renewal, protected host failover, `--lab-loss-timing`
+and the lab loss timing profile control. The receipt then records
+`lab_controls.lossTimingProfile` as `true`, and each voter is installed
+with [`lab_loss_timing_profile`](../src/apps/daemon/install/INTEGRATION.md#install-a-member-into-an-existing-cluster).
+Start the protected executions the profile covers, then run:
+
+```sh
+tools/lab/lab apply-timing DEPLOY_RECEIPT PROFILE_JSON VERSION MEASUREMENT_RECEIPT...
+```
+
+It holds the lifecycle lock. It runs the [plan](#lab-loss-timing-profile)
+first and exits 3 with the plan's `missing` list, changing nothing, unless
+the profile qualifies. It also refuses, exits 1 and changes nothing when
+any of these is true:
+
+- The receipt lacks the control, has fewer than three voters or no
+  failover, or the profile has no `meshDrain` bounds.
+- No execution the profile covers is live, or a voter granted renewal to a
+  node that is not one of the receipt's hosts.
+- A voter has a profile from its configuration or environment.
+- A guest is not ready, or the voters do not hold one leader for three
+  polls in a row.
+- A voter's status does not report `lossTiming`, or reports a newer
+  version or a different profile with the same version.
+- A voter's guest is not the receipt's slot, boot and replica, its active
+  managed installation is not opted in, or `/run/canaveral-lab` or
+  `loss-timing.json` is foreign. The directory must be root's own, mode
+  0755 and not a link. An existing file must be root's own, mode 0644, a
+  single link and an envelope for this installation with an older version,
+  or one for another installation, which the daemon ignores. Anything else
+  is never replaced.
+
+The guest writes the canonical envelope,
+`{"installationId":…,"profile":…}` in the daemon's field order, to a
+temporary file in the same directory and renames it over
+`/run/canaveral-lab/loss-timing.json`, root-owned with mode 0644. It
+creates the directory when it is absent. The followers go first and the
+leader last. Each restart applies only to the daemon instance the Mac
+inspected, and waits until the new instance logs
+`lab_loss_timing_profile_loaded` with this version and digest. Between
+restarts every guest must be ready again, with an active daemon, a running
+Raft store, its renewal pin, an open mesh gate and verified paths. The
+voters must hold the same leader and term for three polls. After the
+leader restarts, a new term must hold the same way. The leader commits the
+profile it loaded, so the command then waits until every voter reports the
+profile's exact `lossTiming` summary: `status` `applied`, the decimal
+`version`, `provenance` `measured-lab`, the `sha256` of the canonical
+profile and `meshDrain` `true`. It prints that summary from each voter
+and exits 0.
+
+A reboot, a changed renewal pin, a leader change between follower
+restarts, a failed restart or a guest that is not ready within 180 seconds
+stops the command. It exits 2 with status `aborted`, the steps it
+completed and the error. It exits 2 with status `unconfirmed` when the
+voters do not report the committed profile within 120 seconds. Placed
+files and restarted voters stay as they are, and `/run` is cleared at the
+next reboot. Rerun the same command to continue. It skips a voter whose
+file is in place and whose daemon already loaded the profile, and exits 0
+without any change when every voter already reports it. The output holds
+versions and digests only, never the profile's evidence.
 
 ### Recovery states
 

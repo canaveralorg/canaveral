@@ -631,6 +631,7 @@ coverage:
           - "lab::phase1 loss timing command validates its arguments and the lab home before any guest call"
           - "lab::phase1 loss timing guest reports identity, unit, renewals and conditions without changing anything"
           - "lab::phase1 loss timing guest reads supervisor records on hosts and refuses unowned slots"
+          - "lab::phase1 loss timing profile command writes each bound exactly from the receipts and refuses gaps"
       - job: core/lab-macos
         tests:
           - "lab::phase1 loss timing deployment requires lab loss timing, renewal and the managed slots"
@@ -642,6 +643,30 @@ coverage:
           - "lab::phase1 loss timing command validates its arguments and the lab home before any guest call"
           - "lab::phase1 loss timing guest reports identity, unit, renewals and conditions without changing anything"
           - "lab::phase1 loss timing guest reads supervisor records on hosts and refuses unowned slots"
+          - "lab::phase1 loss timing profile command writes each bound exactly from the receipts and refuses gaps"
+  - capabilities:
+      - feature:lab_linux_phase1_loss_timing_apply
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 loss timing apply restarts followers before the leader and confirms every voter"
+          - "lab::phase1 loss timing apply is idempotent and continues a partial application"
+          - "lab::phase1 loss timing apply refuses before any change"
+          - "lab::phase1 loss timing apply aborts at the first change and reports partial work"
+          - "lab::phase1 loss timing apply classifies the status summary exactly"
+          - "lab::phase1 loss timing apply command validates its arguments and the lab home before any guest call"
+          - "lab::phase1 loss timing apply guest places the canonical envelope atomically in a trusted directory"
+          - "lab::phase1 loss timing apply guest refuses foreign files, unmanaged installs and unexpected restarts"
+      - job: core/lab-macos
+        tests:
+          - "lab::phase1 loss timing apply restarts followers before the leader and confirms every voter"
+          - "lab::phase1 loss timing apply is idempotent and continues a partial application"
+          - "lab::phase1 loss timing apply refuses before any change"
+          - "lab::phase1 loss timing apply aborts at the first change and reports partial work"
+          - "lab::phase1 loss timing apply classifies the status summary exactly"
+          - "lab::phase1 loss timing apply command validates its arguments and the lab home before any guest call"
+          - "lab::phase1 loss timing apply guest places the canonical envelope atomically in a trusted directory"
+          - "lab::phase1 loss timing apply guest refuses foreign files, unmanaged installs and unexpected restarts"
   - capabilities:
       - feature:lab_linux_phase1_host_loss_proofs
     checks:

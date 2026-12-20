@@ -2,10 +2,11 @@
 // deployment it is meant for. See docs/lab.md#lab-loss-timing-profile.
 //
 // It is read-only. It changes no guest, unit, daemon setting or local file.
-// It does not apply the profile, because the managed lab has no supported
-// route to the daemon's loss_timing_profile setting (see `application`
-// below). It never derives, defaults or rounds a bound: every value comes
-// from the operator's profile and is checked against measurement receipts.
+// tools/lab/loss-apply.mjs applies a qualified profile. The plan never
+// derives, defaults or rounds a bound: every value comes from the operator's
+// profile and is checked against measurement receipts. The `profile` verb
+// writes a profile whose every bound is exactly the conservative edge of the
+// given receipts, and refuses rather than choose a value of its own.
 import { lstatSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -134,9 +135,9 @@ export function parseLossTimingProfile(bytes, expectedVersion) {
 // The daemon hashes serde_json::to_vec on the applied LossTimingProfile.
 // Match struct field order and BTreeMap<Uuid, _> order, independent of how
 // the original JSON was formatted. The parser bounds values to exact integers.
-export function timingSummary(profile) {
+export function canonicalProfile(profile) {
   const fields = (keys, item) => Object.fromEntries(keys.map(k => [k, item[k]]));
-  const ordered = {
+  return {
     version: profile.version,
     provenance: profile.provenance,
     evidence: profile.evidence,
@@ -144,8 +145,11 @@ export function timingSummary(profile) {
       .map(id => [id, fields(executionFields, profile.executions[id])])),
     ...(profile.meshDrain && { meshDrain: fields(meshFields, profile.meshDrain) }),
   };
+}
+
+export function timingSummary(profile) {
   return { status: 'applied', version: String(profile.version), provenance: profile.provenance,
-    sha256: digest(Buffer.from(JSON.stringify(ordered))), meshDrain: Boolean(profile.meshDrain) };
+    sha256: digest(Buffer.from(JSON.stringify(canonicalProfile(profile)))), meshDrain: Boolean(profile.meshDrain) };
 }
 
 export function matchesProfile(actual, expected) {
@@ -264,23 +268,20 @@ export function measurementSetReference(measurements) {
   return `lab-measurements:sha256:${digest(Buffer.from(lines))}`;
 }
 
-// The daemon reads loss_timing_profile only at startup, and the managed lab
-// offers no supported way to set it. These facts are fixed by the installer
-// and the daemon, not by this deployment.
+// The plan applies nothing. A deployment whose voters were installed with
+// lab_loss_timing_profile reads the profile from a guest file at startup;
+// tools/lab/loss-apply.mjs places it and restarts the voters.
 export const application = Object.freeze({
   status: 'not-performed',
-  reason: 'The managed lab has no supported route to the daemon loss_timing_profile setting. The installer ' +
-    'records the digest of /etc/canaveral-core/config.json and treats any canaveral-core.service drop-in as ' +
-    'foreign, and its network settings reject the field. The service manager environment would reach every ' +
-    'unit and outlive lab reset.',
-  requires: 'An owner-approved installer or lab deploy option that writes loss_timing_profile into the managed ' +
-    'configuration of each voter.',
+  reason: 'The plan is read-only. A deployment installed with the lab_loss_timing_profile setting on every ' +
+    'voter reads a measured-lab profile from /run/canaveral-lab/loss-timing.json when each daemon starts.',
+  requires: 'tools/lab/loss-apply.mjs apply with the same receipt, profile, version and measurements, on a ' +
+    'deployment with lab_controls.lossTimingProfile, three or more voters and protected host failover.',
 });
 export const commitment = Object.freeze({
   status: 'unverified',
-  reason: 'Local status reports no committed profile. The leader logs loss_timing_profile_conflict only for an ' +
-    'equal version with different content and logs unavailability at debug level, so a commit leaves no ' +
-    'positive signal.',
+  reason: 'The plan does not read the committed profile. The apply command confirms it from the lossTiming ' +
+    'summary in status --local on every voter.',
 });
 
 // The safe rolling order for a future application: followers one at a
@@ -295,7 +296,9 @@ function rollingOrder(deployment, leader) {
   };
 }
 
-export async function planLossTiming({ receipt, profileBytes, version, measurementBytes }, io) {
+// With allowCommitted, a committed log line for this exact version and digest
+// is a retry of the same profile rather than a stale version.
+export async function planLossTiming({ receipt, profileBytes, version, measurementBytes }, io, { allowCommitted = false } = {}) {
   const deployment = lossTimingDeployment(receipt);
   const profile = parseLossTimingProfile(profileBytes, version);
   const measurements = measurementBytes.map(bytes => parseMeasurement(bytes, deployment));
@@ -330,7 +333,10 @@ export async function planLossTiming({ receipt, profileBytes, version, measureme
   for (const execution of Object.keys(profile.executions)) {
     need(actual.has(execution), `Execution ${execution} is not an execution of this deployment's hosts.`);
   }
+  const own = `sha256:${timingSummary(profile).sha256}`;
   const versions = deployment.controls.flatMap(slot => observations[slot.guest].conditions)
+    .filter(row => !(allowCommitted && row.condition === 'loss_timing_profile_committed' &&
+      row.version === profile.version && row.digest === own))
     .map(row => row.version).filter(Number.isSafeInteger);
   const seenVersion = versions.length ? Math.max(...versions) : null;
   need(seenVersion === null || profile.version > seenVersion,
@@ -374,6 +380,63 @@ export async function planLossTiming({ receipt, profileBytes, version, measureme
   };
 }
 
+// Write a profile from receipts alone: each bound is exactly the
+// conservative edge of its subjects' measurements (the smallest for a slow
+// rate, otherwise the largest). It refuses a missing measurement and any
+// value the daemon would refuse, and never clamps or rounds. The plan and
+// apply still check that every execution is actual on its host.
+export function buildLossTimingProfile({ receipt, version, evidence, executions, meshDrain, measurementBytes }) {
+  const deployment = lossTimingDeployment(receipt);
+  need(Number.isSafeInteger(version) && version > 0, 'The profile version must be a positive integer.');
+  need(object(executions) && Object.keys(executions).length > 0, 'Name at least one EXECUTION=HOST.');
+  const measurements = measurementBytes.map(bytes => parseMeasurement(bytes, deployment));
+  need(new Set(measurements.map(m => m.sha256)).size === measurements.length, 'A measurement is given twice.');
+  const index = new Map();
+  for (const m of measurements) {
+    const key = `${m.bound} ${m.node_id}`;
+    need(!index.has(key), `Two measurements of ${m.bound} for ${m.guest}.`);
+    index.set(key, m);
+  }
+  const missing = [];
+  const edge = (bound, subjects, owner) => {
+    const values = subjects.map(slot => {
+      const m = index.get(`${bound} ${slot.node_id}`);
+      if (!m) missing.push(`${bound} for ${slot.guest} (${owner}).`);
+      return m?.value;
+    }).filter(value => value !== undefined);
+    if (values.length !== subjects.length) return undefined;
+    const chosen = values.reduce((a, b) => (boundRules[bound].atMost ? compare(a, b) <= 0 : compare(a, b) >= 0) ? a : b);
+    need(BigInt(chosen) <= BigInt(Number.MAX_SAFE_INTEGER), `${owner}: ${bound} ${chosen} is not below 2^53.`);
+    return Number(chosen);
+  };
+  const bounds = {};
+  for (const [execution, hostName] of Object.entries(executions)) {
+    const host = deployment.hosts.find(slot => slot.guest === hostName);
+    need(host, `Execution ${execution} must name a host of this deployment, not ${hostName}.`);
+    bounds[execution] = Object.fromEntries(executionFields.map(bound => [bound,
+      edge(bound, boundRules[bound].subjects === 'host' ? [host] : deployment.controls, `execution ${execution}`)]));
+  }
+  const mesh = meshDrain ? Object.fromEntries(meshFields.map(bound => [bound,
+    edge(bound, boundRules[bound].subjects === 'guests' ? deployment.guests : deployment.controls, 'meshDrain')])) : undefined;
+  need(!missing.length, `Missing measurements: ${missing.join(' ')}`);
+  const used = new Set();
+  for (const m of measurements) {
+    const relevant = (boundRules[m.bound].mesh ? Boolean(meshDrain) : true) &&
+      (boundRules[m.bound].subjects !== 'host' || Object.values(executions).includes(m.guest));
+    if (relevant) used.add(m.sha256);
+  }
+  const unused = measurements.filter(m => !used.has(m.sha256));
+  need(!unused.length, `Measurements no bound uses: ${unused.map(m => `sha256:${m.sha256}`).join(', ')}.`);
+  need(cleanText(evidence, 1024), 'EVIDENCE must be a 1 to 1024 byte reference without control characters.');
+  const profile = { version, provenance: 'measured-lab',
+    evidence: `${evidence} ${measurementSetReference(measurements)}`, executions: bounds,
+    ...(mesh && { meshDrain: mesh }) };
+  // The daemon's own ranges, such as slowHostPpm at most 1000000.
+  const bytes = Buffer.from(`${JSON.stringify(profile, null, 2)}\n`);
+  parseLossTimingProfile(bytes, version);
+  return bytes;
+}
+
 // Run only against the lab's own Lima home, the same check tools/lab/lab makes.
 export function labHome(env = process.env) {
   const home = env.CANAVERAL_LAB_HOME ?? join(homedir(), '.lima-canaveral');
@@ -396,7 +459,35 @@ export function defaultIo(receipt) {
   };
 }
 
+const profileUsage = 'usage: loss-timing.mjs profile DEPLOY_RECEIPT VERSION EVIDENCE [--mesh-drain] EXECUTION=HOST... ' +
+  '-- MEASUREMENT_RECEIPT...';
+
+// Offline: reads local files and prints the profile JSON, nothing else.
+export function profileMain(args, { log = console.log } = {}) {
+  const [receiptPath, version, evidence, ...rest] = args;
+  const split = rest.indexOf('--');
+  need(receiptPath && /^[1-9][0-9]{0,14}$/.test(version ?? '') && evidence !== undefined && split > 0 &&
+    split < rest.length - 1, profileUsage);
+  const flags = rest.slice(0, split);
+  const meshDrain = flags.includes('--mesh-drain');
+  const pairs = flags.filter(flag => flag !== '--mesh-drain');
+  need(pairs.length && pairs.every(pair => /^[0-9a-f-]{36}=cnv-lab-h[12]$/.test(pair)), profileUsage);
+  const executions = {};
+  for (const pair of pairs) {
+    const [execution, host] = pair.split('=');
+    need(!Object.hasOwn(executions, execution), `Execution ${execution} is named twice.`);
+    executions[execution] = host;
+  }
+  const bytes = buildLossTimingProfile({
+    receipt: JSON.parse(read(receiptPath, 262144)), version: Number(version), evidence, executions, meshDrain,
+    measurementBytes: rest.slice(split + 1).map(path => read(path, 65536)),
+  });
+  log(bytes.toString('utf8').trimEnd());
+  return 0;
+}
+
 export async function main(args, { env = process.env, io, log = console.log } = {}) {
+  if (args[0] === 'profile') return profileMain(args.slice(1), { log });
   const [verb, receiptPath, profilePath, version, ...measurementPaths] = args;
   need(verb === 'plan' && receiptPath && profilePath && /^[1-9][0-9]{0,14}$/.test(version ?? ''),
     'usage: loss-timing.mjs plan DEPLOY_RECEIPT PROFILE_JSON VERSION [MEASUREMENT_RECEIPT...]');
