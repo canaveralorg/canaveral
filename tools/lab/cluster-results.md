@@ -2548,3 +2548,51 @@ listed the loaded file after unlink. Reload removed its routes and
 repeating the original prepare restored them. These checks used one
 disposable guest and the extracted deployment functions. They do not
 establish behaviour across a package upgrade or a reboot.
+
+## Competing survivors and a lost reply on 20 December 2026
+
+At 15:20–15:21 UTC two survivors of a fresh four-voter deployment
+converged on one candidate even after the process that converted its
+pledge died. This extends the [sequential rehearsal](#isolated-first-start-on-20-december-2026).
+The exercise used private copies and the store test entry. Live recovery
+remained disabled.
+
+The six Linux guests shared one Mac. Runtime `c4870aa2e` committed a
+four-voter roster in term 1 at index 100. We stopped the daemons, powered
+off two voters and copied the other two stores and their public identity
+markers. Both logs were applied through the tail. Each had a pinned
+renewal roster, no active holds and no copied renewal clock samples.
+There was no workload. The CLI signed two three-minute approvals against
+manifests derived from these stores.
+
+Linux ARM64 test driver `aae9fab53` passed 14 focused tests. We ran each
+[offline stage](../../docs/testing.md) on fresh working copies as an
+unprivileged user in isolation, using the same two approvals.
+
+| Stage | Observation |
+| --- | --- |
+| Intake | A repeated intake returned the same receipt. Both ordinary opens refused the surrendered epoch. |
+| Compete | Two tasks met before pledging to themselves. Both incomplete sets refused publication. The lower-ID candidate refused the higher claim, then collected both receipts after conversion. The other survivor could not publish. |
+| Crash | On another pair of copies the converting child was killed after replying and before the candidate recorded the receipt. The conversion was already durable. Neither survivor could publish at that point. Replay returned the identical receipt and only the lower-ID candidate could publish. |
+
+Both winning images passed readback, first start and a second start as
+the sole voter in the next epoch. Each carried two lost-voter mesh
+revocations, the old dispatch record and no new-epoch dispatch or claim.
+The starts used separate in-memory networks. Both original file hashes
+per survivor matched after the runs. We removed the private copies,
+approvals, manifests and test binary, then reset all six guests.
+
+The two self-pledges ran in one process. No measurement shows overlapping
+SQLite transactions. Peer authentication, the renewal gate and recovery
+timing were test substitutes. This tests reply loss after a committed
+conversion. A mid-transaction failure, power loss, real daemon exchange,
+rejoin and duplicate-free restart of a workload remain untested.
+
+SHA-256 digests of the private stage logs follow.
+
+```text
+882b8f58dfc9e2367c269eccebbd21996a5933662de8cf68210d10b9f29a1dfa  derive
+770a1bfe1d370020f66cdbec0ff4884dcb16c21e050079f67d09a9b1e9ef6286  intake
+738891b9631017219ddccc489ce397e4e73c75c1e34af934b176c9f37b71080b  compete
+84e00e8ef15f1144b70fd844e9748c931e9c5082c10b95358b69d0b0af1eb0de  crash
+```
