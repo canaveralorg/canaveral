@@ -1930,3 +1930,30 @@ The log's SHA-256 was
 `0a1a651a37199e31c7c6901f9b5ceec416b0b650864de5779be55587d1071629`.
 The two observers shared a guest kernel. This run covers neither a
 cross-host control cut nor a running container's upgrade from RC1.
+
+## Promotion followed by a first election on 20 December 2026
+
+**Inconclusive.** The Linux ARM64 guests ran `931809d18` with
+measured-lab profile 10. Harness `e3173ceb7` recorded the proof 6
+window from 05:32:10 to 05:34:26 UTC. Earlier, while applying the
+profile, two guests had lost their mesh peer routes on a networkd
+restart. A dry run and rerun of the owned provisioner with the saved
+topology restored four missing routes on each. All three voters then
+reported the measured profile. Deploy and another independent round
+each verified all 20 directed mesh paths before the trial.
+
+| Observation | Result |
+| --- | --- |
+| Promotion | The learner caught up. Its first report as a voter showed an unknown leader. The second poll showed all four voters with c1 still leading in term 2, before the pause. |
+| Election | During the 20 s pause c4 won term 3. Promotion and election together spanned at most 9.535 s of one 90 s lease. |
+| Continuity | The original execution received 37 grants from the successor after both events. All 35 observation rounds completed. The pause healed, and an independent read showed all four voters naming the same leader, with permit 1 still Ready and no restart. |
+| Missing evidence | The profile measured controller clocks on c1, c2 and c3. It could not establish loss eligibility for c4 as leader. Also c3's clock frequency adjustment changed between the two calibration reads. |
+
+The unchanged receipt graded inconclusive again with both gaps and no
+failed checks. The VM was withdrawn, both hosts were empty and all
+six managed installations were reset.
+
+```text
+01e58108e821a2b1388bd7504a50e5e39c32d00a299e6c453a322136f72384f4  proof6.json
+d79f4af015aa4e4ae2bce8cd8d4d113733c6ba14d41d50c8acb613dc2446001e  assessment
+```
