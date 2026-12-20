@@ -355,6 +355,44 @@ after clock uncertainty. The [move recipe](../tools/lab/cluster.md#move-the-stat
 describes the clock bounds and inconclusive runs. Independent voter guests
 and host-loss failover still require separate runs.
 
+### Lab maintenance probe
+
+On a supervised build that also contains the two ignored maintenance
+process tests, `lab maintenance-probe` runs one of them on an owned host
+slot, the same way `lab renewal-probe` runs its own test:
+
+```sh
+CANAVERAL_LAB_PROFILE=phase1 tools/lab/lab maintenance-probe cnv-lab-h1 \
+  BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256 PHASE1_JSON CASE
+```
+
+`CASE` is `pre-ack` for the
+[crash before the last acknowledgement](#crash-before-the-last-maintenance-acknowledgement)
+or `extension` for the installed extension that outlives the ordinary
+deadline. Each name selects one fixed test. No other test name, filter or
+option reaches the guest. The probe takes the same build pin, media
+digests, probe lock and private, unprivileged transient unit as the
+renewal probe. The unit can run for up to 420 seconds for `pre-ack` and
+480 seconds for `extension`.
+
+The guest requires three libtest start lines in the shared output, from
+Control, the supervisor and the relay. Exactly two runs must pass, the
+supervisor child and then Control; the relay is killed before it can
+finish. The Mac then matches the four raw observations of the case. They
+must name one run generation. The renewal must fall inside the first
+lease, and the stop must come at the deadline that the case arms and by
+its 2.2-second completion bound. For `pre-ack` that is the renewed
+deadline, with the prepared deadline later and never armed. For
+`extension` it is the installed deadline: the run reports `Running` past
+the ordinary completion bound first.
+
+The receipt has `kind: "lab-maintenance-probe"`, the case and its times
+under `maintenance_boot_clock_ns`. The loss stop measurement and other
+renewal-probe readers refuse it. A passing receipt shows only the
+fixture: it uses a test clock bound, direct binding calls and, for
+`extension`, a fixture solicitation. It does not show a planned shutdown,
+qualified maintenance timing or permission to run with maintenance open.
+
 ### Lab loss stop measurement
 
 The loss stop measurement turns repeated renewal probe expiries on one

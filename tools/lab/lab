@@ -59,6 +59,7 @@ Usage: tools/lab/lab create NAME [--no-nested]
        tools/lab/lab reset --confirm [--voters=N]
        tools/lab/lab boot-probe NAME BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256
        tools/lab/lab renewal-probe NAME BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256 PHASE1_JSON
+       tools/lab/lab maintenance-probe NAME BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256 PHASE1_JSON CASE
        tools/lab/lab move-probe CONTROL BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256 PHASE1_JSON EVIDENCE_DIR
        tools/lab/lab drain-move HOST DEPLOY_RECEIPT DESCRIPTOR VM_UUID EVIDENCE_DIR
        tools/lab/lab proof4 HOST DEPLOY_RECEIPT WORKLOAD_ID EVIDENCE_DIR
@@ -112,6 +113,10 @@ cnv-lab-c1 of the deployment that DEPLOY_RECEIPT records. With
 permanent budget on that host if the host has none. Workload-status reads
 the VM, the live host roles and their permanent usage. Neither claims that
 the VM runs.
+Maintenance-probe runs one of two ignored maintenance process tests on a
+phase1 host as renewal-probe runs its test: CASE pre-ack loses the relay
+before the last acknowledgement, CASE extension after an installed
+extension. Its receipt is not a renewal-probe measurement.
 Run streams guest output and returns the command's status.
 List shows lab guests, their recovery state and interrupted creates.
 Clean removes an interrupted create, or a lab guest that never became
@@ -160,7 +165,7 @@ fi
 case "$verb" in
   create|start|stop|destroy|list|clean|sync|run|forward|container-runtime|networks-native|mesh-native|executor-native|fault|fault-group|fault-heal)
     if [[ $# == 2 && $2 == --help ]]; then usage; exit 0; fi ;;
-  stage|boot-probe|renewal-probe|move-probe|proof4|soak|drain-move|deploy|reset|workload|workload-status|apply-timing|apply-pair-timing) if [[ $# == 2 && $2 == --help ]]; then usage; exit 0; fi ;;
+  stage|boot-probe|renewal-probe|maintenance-probe|move-probe|proof4|soak|drain-move|deploy|reset|workload|workload-status|apply-timing|apply-pair-timing) if [[ $# == 2 && $2 == --help ]]; then usage; exit 0; fi ;;
   *) bad_usage "unknown verb: $verb" ;;
 esac
 create_options=(--nested-virt=true)
@@ -273,8 +278,11 @@ case "$verb" in
       bad_usage "$verb requires DEPLOY_RECEIPT DESCRIPTOR VM_UUID"
     [[ ${CANAVERAL_LAB_PROFILE:-} == phase1 ]] || bad_usage "$verb requires the phase1 profile"
     ;;
-  boot-probe|renewal-probe)
-    if [[ $verb == renewal-probe ]]; then
+  boot-probe|renewal-probe|maintenance-probe)
+    if [[ $verb == maintenance-probe ]]; then
+      [[ $# == 9 && -f $8 ]] || bad_usage 'maintenance-probe requires the pinned phase1.json and CASE after the media arguments'
+      [[ $9 == pre-ack || $9 == extension ]] || bad_usage 'maintenance-probe CASE must be pre-ack or extension'
+    elif [[ $verb == renewal-probe ]]; then
       [[ $# == 8 && -f $8 ]] || bad_usage 'renewal-probe requires the pinned phase1.json after the media arguments'
     else
       [[ $# == 7 ]] || bad_usage 'boot-probe requires NAME BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256'
@@ -714,7 +722,7 @@ validate_effective() {
     description=$(jq -ce -s --arg name "$name" --arg dir "$instance" '
       select(length == 1) | .[0] | select(.name == $name and .dir == $dir)
     ' <<< "$description") || die "cannot verify the effective Lima configuration of $name"
-    if [[ $verb == stage || $verb == boot-probe || $verb == renewal-probe || $verb == move-probe || $verb == deploy || $verb == reset || $verb == proof4 || $verb == soak || $verb == drain-move ||
+    if [[ $verb == stage || $verb == boot-probe || $verb == renewal-probe || $verb == maintenance-probe || $verb == move-probe || $verb == deploy || $verb == reset || $verb == proof4 || $verb == soak || $verb == drain-move ||
       $verb == workload || $verb == workload-status || $verb == apply-timing || $verb == apply-pair-timing ]]; then
       jq -e '.status == "Running" and .sshAddress == "127.0.0.1"' <<< "$description" >/dev/null ||
         die "$verb requires a running guest with loopback SSH: $name"
@@ -725,7 +733,7 @@ validate_effective() {
   violations=$(effective_violations "$expected" <<< "$description") ||
     die "cannot read the effective Lima configuration of $name"
   if [[ -n $violations ]]; then
-    if [[ $verb == stage || $verb == boot-probe || $verb == renewal-probe || $verb == move-probe || $verb == deploy || $verb == reset || $verb == proof4 || $verb == soak || $verb == drain-move ||
+    if [[ $verb == stage || $verb == boot-probe || $verb == renewal-probe || $verb == maintenance-probe || $verb == move-probe || $verb == deploy || $verb == reset || $verb == proof4 || $verb == soak || $verb == drain-move ||
       $verb == workload || $verb == workload-status || $verb == apply-timing || $verb == apply-pair-timing ]]; then die "$verb refuses an altered guest configuration: $name"; fi
     write_state config-refused
     die "refusing to boot $name: its effective Lima configuration differs from the lab template in: ${violations//$'\n'/, }"
@@ -1165,8 +1173,14 @@ case "$verb" in
       supervise node "$script_dir/move-phase1.mjs" "$control" "$@"
     fi
     ;;
-  stage|boot-probe|renewal-probe)
-    lock_lifecycle
+  stage|boot-probe|renewal-probe|maintenance-probe)
+    if [[ $verb == maintenance-probe ]]; then
+      # The same probe reservation that lock_lifecycle takes for the other
+      # probes: no lifecycle change or other probe, operator faults allowed.
+      lock_lab_operation probe
+    else
+      lock_lifecycle
+    fi
     check_owner
     [[ $(state_of "$instance") == ready && -f $instance/$provisioned_name && ! -L $instance/$provisioned_name ]] ||
       die "$verb requires a provisioned, ready guest: $name"

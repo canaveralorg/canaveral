@@ -834,6 +834,33 @@ coverage:
           - "lab::phase1 loss stop refuses failed runs, gaps, other boots, builds, media and inconsistent times"
           - "lab::phase1 loss stop series brackets every probe with the deployed boot and stops at the first failure"
           - "lab::phase1 loss stop command validates arguments and the lab home before any guest call"
+  # The maintenance probe runs one of two fixed ignored maintenance process
+  # tests on an owned host slot. These tests check its arguments, the guest's
+  # libtest and observation checks and a receipt no renewal-probe reader
+  # accepts, with stubbed guests: not Lima, KVM or a maintenance run.
+  - capabilities:
+      - feature:lab_linux_phase1_maintenance_probe
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 maintenance probe accepts only its two fixed ignored tests"
+          - "lab::phase1 maintenance probe pre-ack receipt keeps the ordinary deadline and never arms the prepared one"
+          - "lab::phase1 maintenance probe extension receipt runs past the ordinary bound to the installed deadline"
+          - "lab::phase1 maintenance probe requires a passing supervisor child and Control in one output"
+          - "lab::phase1 maintenance probe refuses a reply for another case, test or binary pin"
+          - "lab::phase1 maintenance probe receipts are never read as renewal probe measurements"
+          - "lab::phase1 maintenance probe takes only a fixed case on an owned host slot before any guest call"
+          - "lab::phase1 guest boot verifies streams and executables and requires one passing lifecycle"
+      - job: core/lab-macos
+        tests:
+          - "lab::phase1 maintenance probe accepts only its two fixed ignored tests"
+          - "lab::phase1 maintenance probe pre-ack receipt keeps the ordinary deadline and never arms the prepared one"
+          - "lab::phase1 maintenance probe extension receipt runs past the ordinary bound to the installed deadline"
+          - "lab::phase1 maintenance probe requires a passing supervisor child and Control in one output"
+          - "lab::phase1 maintenance probe refuses a reply for another case, test or binary pin"
+          - "lab::phase1 maintenance probe receipts are never read as renewal probe measurements"
+          - "lab::phase1 maintenance probe takes only a fixed case on an owned host slot before any guest call"
+          - "lab::phase1 guest boot verifies streams and executables and requires one passing lifecycle"
   - capabilities:
       - feature:lab_linux_phase1_drain_move
     checks:

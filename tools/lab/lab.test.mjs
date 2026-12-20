@@ -20,6 +20,8 @@ import './proof10-outage.test.mjs';
 import './service-upgrade.test.mjs';
 import './service-probe.test.mjs';
 import './service-probe-analyze.test.mjs';
+import { maintenanceGeneration, maintenanceObservations } from './maintenance-probe.test.mjs';
+import { maintenanceCases, maintenanceEvidence } from './maintenance-probe.mjs';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, createPrivateKey, createPublicKey, randomBytes } from 'node:crypto';
@@ -4005,6 +4007,31 @@ test('phase1 renewal probe binds the generation, times and test binaries to each
   assert.equal(stateOf(lab.path(args[1])), 'state ready');
 });
 
+test('phase1 maintenance probe takes only a fixed case on an owned host slot before any guest call', t => {
+  const { lab, args, env } = probeFixture(t);
+  const record = stageJson(phase1Build(supervisedNames.map(phase1Elf)));
+  const manifest = join(lab.root, 'phase1.json');
+  writeFileSync(manifest, record);
+  const media = args.slice(3);
+  const command = (host, ...rest) => ['maintenance-probe', host, stageHash(record), ...media, manifest, ...rest];
+  const before = lab.calls().filter(c => c === 'shell').length;
+  for (const rest of [[], ['renewal'], ['pre_ack'], ['Extension'], ['--ignored'], ['pre-ack', 'extension'],
+    ['pre-ack', '--nocapture'], ['extension', '--exact']]) {
+    const result = lab.run(command(args[1], ...rest), env);
+    assert.equal(result.status, 2, rest.join(' '));
+    assert.match(result.stderr, /maintenance-probe (requires the pinned phase1.json and CASE|CASE must be pre-ack or extension)/);
+  }
+  assert.match(lab.run(['maintenance-probe', args[1], stageHash(record), ...media, 'pre-ack'], env).stderr,
+    /requires the pinned phase1.json/);
+  assert.match(lab.run(command('cnv-lab-c1', 'pre-ack'), env).stderr, /phase1 host slot/);
+  assert.match(lab.run(command(args[1], 'pre-ack'), { ...env, CANAVERAL_LAB_PROFILE: 'default' }).stderr, /phase1 host slot/);
+  assert.match(lab.run(command(args[1], 'extension'), phase1Env).stderr, /running guest/);
+  assert.match(lab.run(['maintenance-probe', args[1], '0'.repeat(64), ...media, manifest, 'extension'], env).stderr,
+    /builder pin/);
+  assert.equal(lab.calls().filter(c => c === 'shell').length, before);
+  assert.deepEqual(labLocks(lab.home), []);
+});
+
 test('phase1 guest boot verifies streams and executables and requires one passing lifecycle', t => {
   const lab = fixture(t);
   linuxStageTools(lab);
@@ -4030,7 +4057,11 @@ limit=90s
 if [[ " $* " == *'/vm-supervisor '* ]]; then
   mode=renewal
   limit=420s
-  [[ " $* " == *'BindPaths='*'/.renewal-'*':/tmp '* ]] || exit 5
+  case " $* " in
+    *'::process::pre_ack::'*) mode=maintenance ;;
+    *'::process::extension::'*) mode=maintenance; limit=480s ;;
+  esac
+  [[ " $* " == *"BindPaths="*"/.$mode-"*":/tmp "* ]] || exit 5
   if [[ $BOOT_RESULT == retained ]]; then
     for arg; do
       if [[ \$arg == BindPaths=* ]]; then dir=\${arg#BindPaths=}; touch "\${dir%:/tmp}/state"; fi
@@ -4045,11 +4076,15 @@ done
 while [[ $1 != /usr/bin/env ]]; do shift; done
 [[ $2 == -i ]] || exit 4
 echo called >> calls
+name=\${*: -4:1}
 case $BOOT_RESULT in
   fail) exit 2 ;;
   empty) echo 'test result: ok. 0 passed; 0 failed; 0 ignored;'; exit ;;
   other) echo 'test another ... ok'; echo 'test result: ok. 1 passed; 0 failed; 0 ignored;'; exit ;;
   child) echo 'test ${supervisorTest} ... ok'; echo 'test result: ok. 1 passed; 0 failed; 0 ignored;'; exit ;;
+  # A maintenance run whose relay child never started its test.
+  maintenance-two) printf '%s\\n' "test $name ... " "test $name ... ok" 'test result: ok. 1 passed; 0 failed; 0 ignored;' \
+    ok 'test result: ok. 1 passed; 0 failed; 0 ignored;'; exit ;;
 esac
 exec "$@"
 `);
@@ -4146,6 +4181,58 @@ ${observations.map(s => "echo '" + s + "' >&2").join('\n')}
   assert.ok(existsSync(join(lab.root, retained, 'state')));
   writeFileSync(join(dir, 'vm-supervisor'), 'changed');
   assert.match(run(stream, 'pass', params).stderr, /digest mismatch/);
+
+  // The maintenance cases run the staged supervisor binary with only their
+  // fixed test names. Control and both children share the output; the
+  // relay never finishes.
+  const preAck = maintenanceCases['pre-ack'].test;
+  const extension = maintenanceCases.extension.test;
+  const maintenance = [...files.slice(0, 4), Buffer.from(`#!/bin/bash
+set -eu
+case $3 in
+  ${preAck}) observations=pre-ack ;;
+  ${extension}) observations=extension ;;
+  *) exit 9 ;;
+esac
+[[ $* == "--ignored --exact $3 --test-threads=1 --color never" ]]
+[[ -x $CNV_QEMU_HELPER && -f $CNV_QEMU_BASE && -s $CNV_QEMU_KERNEL && -s $CNV_QEMU_INITRD ]]
+for _ in control supervisor relay; do printf '\\nrunning 1 test\\n%s' "test $3 ... "; done
+printf 'ok\\n\\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 190.02s\\n\\n'
+printf 'ok\\n\\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 190.30s\\n'
+echo 'private supervisor fixture at /tmp/cvl-vm-0' >&2
+if [[ $observations == pre-ack ]]; then
+${maintenanceObservations['pre-ack'].map(s => "  echo '" + s + "' >&2").join('\n')}
+else
+${maintenanceObservations.extension.map(s => "  echo '" + s + "' >&2").join('\n')}
+fi
+`)];
+  const staged = stageJson(phase1Build(maintenance));
+  const stagedHash = stageHash(staged);
+  const stagedDir = join(lab.root, 'runtimes', stagedHash);
+  mkdirSync(stagedDir, { mode: 0o700 });
+  writeFileSync(join(stagedDir, 'phase1.json'), staged);
+  maintenance.forEach((bytes, i) => writeFileSync(join(stagedDir, supervisedNames[i]), bytes, { mode: 0o700 }));
+  const tail = [args[0], stagedHash, ...args.slice(2)];
+  for (const kase of ['pre-ack', 'extension']) {
+    const passed = run(stream, 'pass', ['maintenance', kase, stageCommit, ...tail]);
+    assert.equal(passed.status, 0, passed.stderr);
+    const reply = JSON.parse(passed.stdout);
+    assert.equal(reply.case, kase);
+    assert.equal(reply.result, maintenanceCases[kase].test + ' passed');
+    assert.deepEqual(reply.observations, maintenanceObservations[kase]);
+    assert.equal(reply.supervisor_sha256, stageHash(maintenance[4]));
+    assert.equal(maintenanceEvidence(kase, reply).generation, maintenanceGeneration);
+    for (const result of ['maintenance-two', 'child', 'empty', 'other']) {
+      const failed = run(stream, result, ['maintenance', kase, stageCommit, ...tail]);
+      assert.match(failed.stderr, /expected passing supervisor child and Control tests/, result);
+      assert.equal(failed.stdout, '');
+    }
+    assert.match(run(stream, 'pass', ['maintenance', kase, 'b'.repeat(40), ...tail]).stderr, /commit/);
+  }
+  for (const kase of ['renewal', 'pre_ack', '--ignored', '']) {
+    assert.match(run(stream, 'pass', ['maintenance', kase, stageCommit, ...tail]).stderr, /unknown case/);
+  }
+  assert.equal(readdirSync(lab.root).some(name => name.startsWith('.maintenance-')), false);
 });
 
 const hostAgent = (pid, dir) => `${pid} /opt/homebrew/bin/limactl hostagent --pidfile ${dir}/ha.pid`;

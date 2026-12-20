@@ -2,6 +2,7 @@
 import { randomBytes } from 'node:crypto';
 import { digest, transfer } from './phase1-transfer.mjs';
 import { supervisedBuild, verifiedMedia } from './phase1-inputs.mjs';
+import { maintenanceCase, maintenanceEvidence, maintenanceReceipt } from './maintenance-probe.mjs';
 
 const supervisorTest = 'node_enrolment::control::renewal_tests::vm_placement_tests::process::separate_supervisor_confirms_real_kvm_watchdog_halt';
 
@@ -34,37 +35,46 @@ function renewalEvidence({ observations, helper_sha256, supervisor_sha256 }) {
   return { generation: boot[1], boot_clock_ns: times, helper_sha256, supervisor_sha256 };
 }
 
-async function boot(verb, guest, pin, image, kernelPin, busybox, busyboxPin, manifest) {
+async function boot(verb, guest, pin, image, kernelPin, busybox, busyboxPin, manifest, kase, ...rest) {
+  const maintenance = verb === 'maintenance-probe';
   const renewal = verb === 'renewal-probe';
-  if (!renewal && verb !== 'boot-probe') throw new Error('Invalid probe arguments.');
+  if ((!renewal && !maintenance && verb !== 'boot-probe') || rest.length ||
+      (maintenance ? kase === undefined : kase !== undefined)) throw new Error('Invalid probe arguments.');
+  // Only a fixed case name selects one of the two ignored tests.
+  const chosen = maintenance ? maintenanceCase(kase) : undefined;
+  const supervised = renewal || maintenance;
   const { kernel, initrd, marker } = verifiedMedia(image, kernelPin, busybox, busyboxPin);
   const id = randomBytes(16).toString('hex');
   const expected = {
     run_id: id, build_sha256: pin, kernel_sha256: kernelPin, initrd_sha256: digest(initrd),
     base_sha256: digest(Buffer.alloc(1024 * 1024)), marker,
-    ...(renewal ? supervisedBuild(manifest, pin) : {}),
+    ...(supervised ? supervisedBuild(manifest, pin) : {}),
   };
   const sent = new Date().toISOString();
   const args = [id, pin, kernelPin, expected.initrd_sha256, expected.base_sha256, marker];
   if (renewal) args.unshift('renewal', expected.commit);
-  const reply = await transfer(guest, 'boot-guest', args, [kernel, initrd], renewal ? 510_000 : undefined);
+  if (maintenance) args.unshift('maintenance', kase, expected.commit);
+  const reply = await transfer(guest, 'boot-guest', args, [kernel, initrd],
+    maintenance ? chosen.timeoutMs : renewal ? 510_000 : undefined, maintenance ? 8192 : undefined);
   const received = new Date().toISOString();
   if (Object.entries(expected).some(([key, value]) => reply[key] !== value) ||
       typeof reply.commit !== 'string' || !/^[0-9a-f]{40}$/.test(reply.commit) ||
-      reply.result !== (renewal ? supervisorTest + ' passed' : 'real_qemu_kvm_boot passed') ||
+      reply.result !== (maintenance ? chosen.test : renewal ? supervisorTest : 'real_qemu_kvm_boot') + ' passed' ||
       ![reply.kernel_release, reply.qemu_package].every(s => typeof s === 'string' && /^[\w.:+~-]{1,128}$/.test(s)) ||
       !Number.isSafeInteger(reply.uid) || reply.uid <= 0 ||
       !Number.isSafeInteger(reply.started) || !Number.isSafeInteger(reply.finished) ||
       reply.started <= 0 || reply.finished < reply.started) {
     throw new Error(`Guest did not confirm the requested ${verb}.`);
   }
-  console.log(JSON.stringify({
+  const receipt = {
     guest, ...expected, busybox_sha256: busyboxPin, commit: reply.commit, uid: reply.uid,
     guest_kernel: reply.kernel_release, qemu_system_arm_package: reply.qemu_package,
     host_sent: sent, host_received: received, guest_start_unix: reply.started,
     guest_finish_unix: reply.finished, result: reply.result,
-    ...(renewal ? renewalEvidence(reply) : {}),
-  }));
+  };
+  // A maintenance receipt never carries the renewal fields or kind.
+  console.log(JSON.stringify(maintenance ? maintenanceReceipt(kase, receipt, maintenanceEvidence(kase, reply)) :
+    { ...receipt, ...(renewal ? renewalEvidence(reply) : {}) }));
 }
 
 try {
