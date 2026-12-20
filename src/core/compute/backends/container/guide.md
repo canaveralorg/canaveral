@@ -859,6 +859,15 @@ from control, such as `unavailable` or a rate limit, still waits the full
 pause. Each step sends one request, which stays within the placement
 allowance.
 
+This fast retry is bounded. A refused or reset connection and a broken
+handshake fail at once, so after 56 lost requests, which then span the 14 s
+a running sample leaves a consumer, the loop returns to the 2 s pause for
+both retries and the next scan. A scan that runs without a loss restores the
+fast retry. A path that loses only some requests takes longer to reach the
+bound. After a longer cut, the first request reaches control up to 2 s after
+the path returns and the replicas not yet reported follow one more pause
+later.
+
 On a path that drops packets, a request made during a cut waits for its
 4 s connect bound. When the path returns, the request under way completes
 at its next SYN retransmission, up to 2 s later, and each executing replica

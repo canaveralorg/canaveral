@@ -14172,6 +14172,7 @@ coverage:
       - job: core/foundation
         tests:
           - canaverald-bin::node_enrolment::placement::tests::after_a_ten_second_cut_each_replica_reports_within_a_retransmission_and_three_steps
+          - canaverald-bin::node_enrolment::placement::tests::sustained_immediate_refusals_return_the_member_to_its_ordinary_pace
           - canaverald-bin::node_enrolment::executor::project_endpoints::tests::after_a_cut_the_own_name_lasts_fourteen_seconds_from_the_last_report
   - capabilities:
       - feature:host-member-resynchronises-an-out-of-sequence-report-without-a-mesh-grant

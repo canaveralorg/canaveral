@@ -836,8 +836,10 @@ member loop reproduces the gaps. Requests during the cut hang at the 4 s
 connect bound. A failed poll then waited the full 2 s pause, and the scan
 resumed where it had stopped, so work before that point waited a further
 pause. The model's replicas went up to 14.75 s without an accepted report.
-The loop now catches up at the 250 ms step (see [the container
+The loop now catches up at the 250 ms step, for up to 56 lost requests
+before it returns to the 2 s pause (see [the container
 guide](../../src/core/compute/backends/container/guide.md#service-readiness-timing)).
+A 10 s cut stays within that bound.
 In the model the worst gap fell to 14.25 s. The remainder is the wait for
 the next SYN retransmission, so a 10 s cut can still withdraw a name
 briefly.
