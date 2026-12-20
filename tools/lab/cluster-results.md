@@ -2660,3 +2660,66 @@ SHA-256 digests of the repeat's private probe records follow.
 89c1b21aab02e1b12a15fce93b95fa51e1a41d4e51e1f0dae6de15e5a84823d5  c2
 cbc630e13de7f1da52ce36c5d4d869fe9c9c80733b5a87c35d1c1fd68ac297e8  c3
 ```
+
+## Local ingress readiness and cleanup on 20 December 2026
+
+Both Linux ingress tests passed at `19d66fa14`, using one ARM64 guest
+on kernel 6.8.0-147-generic. They ran the release test binary with
+`native-host-fixture` in isolated network namespaces. The [earlier
+TCP trial](#tcp-ingress-across-linux-guests-on-20-december-2026)
+had shown only the remote backend in the kernel gate. The host executor
+supplies a separate readiness observation and leaves the attachment
+`Attached`. The old fixture had also marked it `Ready`.
+
+| Run (UTC) | What the probes showed |
+| --- | --- |
+| 15:38:40–15:39:22, 42.36 s | With an `Attached` endpoint, the exact local publication admitted a connection. Withdrawing evidence, changing the port owner or losing the handle excluded it. Moving the admission cutoff earlier during a skipped refresh let a new connection through before that cutoff and refused another afterwards. The existing stream stayed open and the remote backend still accepted connections. |
+| 15:39:33–15:40:02, 28.74 s | When refreshes stopped, the packet and proxy checks refused traffic after expiry. Only the retained backend reopened after catch-up. All three new probes started inside the admission window, with over 1.15 s left on the last one. |
+
+The first run also exercised failures before and after the firewall
+update, a failed read-back and a failed detach. The second fixture had
+previously spent three successive 300 ms intervals checking idle listeners.
+One attempt then started 6.65 ms after the admission cutoff. The checks
+now run together for 300 ms each and the next probe requires a fresh
+window. The production deadlines stayed the same.
+
+These tests supply the publication and control observations. They cover
+the [local gate](../../docs/testing.md#local-ingress-backend-evidence)
+and the reactor inside one guest. They leave the source of the
+observation, deployed forwarding and a separate relay to other trials.
+
+The SHA-256 digests below identify the test logs in table order.
+
+```text
+bdd64b017d562b5dea7cb854d152fd871a2b9909798409e25923dc5f90c758ac
+efe6d52355c41ccd533becc1a2b06baef49d61ebd18959827c8933ccf68fac5a
+```
+
+## Linux mesh wire checks on 20 December 2026
+
+The ARM64 builder guest ran the Linux network library and mesh wire
+fixtures from `bb1382993` on kernel 6.8.0-147-generic. The network library
+passed 76 tests as an unprivileged user. The [mesh
+fixture](mesh/test-linux.sh) used new namespaces inside the guest.
+
+During ten renewals five seconds apart, each direction delivered all
+251 packets. The shortest observed renewal took 433 µs and the longest
+2,170 µs. The checks included peer removal and rotation, repair of
+missing host and project routes, packet handling across expiry, a stopped
+daemon, a killed process, restart and interrupted cleanup.
+
+The first command's 450 s time limit expired after the complete
+baseline and ten of the fourteen mutations. After checking that no test
+process or namespace remained, we ran the remaining cases individually
+with the same binary and the suite's mutation selector. A case counted
+only if it failed at its own wire assertion. The remaining cases were
+`relay-deadline`, `killed`, `restart` and `missing-pin`. Each of the
+fourteen mutations failed where expected.
+
+The SHA-256 digests cover the baseline with its first ten mutations,
+then the four remaining checks.
+
+```text
+6e2eb8447afdd476f5d293a48fa12168633bb69d7323d7b3a370d144d53fd12f
+dc78080cebae35dbd26cc92be72d2d960ad7995604ebebd8308b12841a1eb28a
+```
