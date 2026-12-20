@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -211,7 +214,8 @@ test('failure footer identifies the assertion command status and stderr', () => 
   ].join('\n'));
 });
 
-function provisioning({ mode = 'prepare', probe = 'ready', dryRun = true, args = [] } = {}) {
+function provisioning({ mode = 'prepare', probe = 'ready', dryRun = true, args = [],
+  script = '' } = {}) {
   const values = [
     '--namespace', 'cvl-fixture-ns', '--host-link', 'cvl-fixt-host',
     '--installation', '00000000-0000-0000-0000-000000000001',
@@ -262,13 +266,33 @@ function provisioning({ mode = 'prepare', probe = 'ready', dryRun = true, args =
       printf '%s\n' '*filter' ':FORWARD ACCEPT [0:0]' 'COMMIT'
     }
     export -f ip ss sysctl nft iptables-legacy-save
+    if [[ -n $SCRIPT ]]; then exec bash "$SCRIPT" "$@"; fi
     exec bash tools/lab/mesh/provision-linux.sh "$@"
   `, 'fixture', mode, ...(dryRun ? ['--dry-run'] : []), ...values], {
     cwd: fileURLToPath(new URL('../..', import.meta.url)),
     encoding: 'utf8',
-    env: { ...process.env, PROBE: probe },
+    env: { ...process.env, PROBE: probe, SCRIPT: script },
     timeout: 5000,
   });
+}
+
+// The real prepare refuses a non-root caller before it reads forwarding, so
+// this runs a copy without that check, with its state beneath the copy.
+function preparePastRootCheck(probe) {
+  const directory = mkdtempSync(join(tmpdir(), 'cnv-mesh-prepare-'));
+  try {
+    let text = readFileSync(new URL('../lab/mesh/provision-linux.sh', import.meta.url), 'utf8');
+    for (const [from, to] of [['$EUID != 0', '0 != 0'], ['state_dir=/run/canaveral-mesh', `state_dir='${directory}/state'`]]) {
+      assert.equal(text.split(from).length, 2, from);
+      text = text.replace(from, () => to);
+    }
+    const script = join(directory, 'provision-linux.sh');
+    writeFileSync(script, text);
+    copyFileSync(new URL('../lab/mesh/linux-links.sh', import.meta.url), join(directory, 'linux-links.sh'));
+    return provisioning({ probe, dryRun: false, args: ['--acknowledge-host-forwarding'], script });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 }
 
 function linkWait(required, probe) {
@@ -334,6 +358,14 @@ test('mesh provisioning dry run plans only owned links and exact routes', () => 
   assert.doesNotMatch(noCarrier.stderr, routeFailure);
   assert.match(provisioning({mode: 'teardown'}).stdout, /mesh topology is already absent/);
   assert.match(dryRun.stdout, /Host IPv4 forwarding setting: 1/);
+  assert.doesNotMatch(dryRun.stdout, /Unmet prerequisite/);
+  const disabled = provisioning({ probe: 'disabled' });
+  assert.ifError(disabled.error);
+  assert.equal(disabled.status, 0, disabled.stderr);
+  assert.match(disabled.stdout, /Host IPv4 forwarding setting: 0/);
+  assert.match(disabled.stdout, /Unmet prerequisite: host IPv4 forwarding must already be enabled\. prepare refuses until it is\./);
+  assert.match(disabled.stdout, /route add 198\.18\.124\.2\/32 via 192\.0\.2\.2 proto 99/);
+  assert.doesNotMatch(disabled.stdout, /sysctl/);
   assert.match(dryRun.stdout, /"family":"inet","table":"host","chain":"transit","priority":0,"policy":"drop"/);
   assert.match(dryRun.stdout, /Legacy iptables IPv4 FORWARD policies: filter ACCEPT/);
   assert.doesNotMatch(dryRun.stdout, /"family":"ip6"|"chain":"inputs"/);
@@ -363,7 +395,6 @@ test('mesh provisioning refuses to replace management routes or foreign devices'
     ['endpoint', /overlaps the existing host route/],
     ['connected', /overlaps the existing host route/],
     ['socket', /is in use by a host socket/],
-    ['disabled', /forwarding must already be enabled/],
     ['indirect', /is not directly reachable/],
     ['namespace', /namespace exists without an ownership marker/],
     ['link', /host link already exists without an ownership marker/],
@@ -379,6 +410,11 @@ test('mesh provisioning refuses to replace management routes or foreign devices'
   assert.equal(missingAcknowledgement.status, 1, missingAcknowledgement.stderr);
   assert.match(missingAcknowledgement.stderr, /--acknowledge-host-forwarding/);
   assert.equal(missingAcknowledgement.stdout, '');
+  const disabledPrepare = preparePastRootCheck('disabled');
+  assert.ifError(disabledPrepare.error);
+  assert.equal(disabledPrepare.status, 1, disabledPrepare.stdout);
+  assert.match(disabledPrepare.stderr, /host IPv4 forwarding must already be enabled/);
+  assert.equal(disabledPrepare.stdout, '');
   const teardown = provisioning({ mode: 'teardown', probe: 'namespace' });
   assert.equal(teardown.status, 1);
   assert.match(teardown.stderr, /namespace exists without an ownership marker/);

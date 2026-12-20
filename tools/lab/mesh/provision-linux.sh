@@ -16,6 +16,7 @@ Endpoint and gateway addresses must be reserved for this mesh. Each peer
 address needs an on-link next hop in the current host namespace. The script
 adds exact IPv4 host routes and creates its own veth, bridges and namespace.
 Review the host firewall before acknowledging host forwarding for prepare.
+prepare needs IPv4 forwarding already enabled; its dry run only reports that.
 Run teardown with the same topology arguments after stopping the mesh worker.
 HELP
 }
@@ -122,7 +123,12 @@ describe_forwarding() {
 if [[ $mode == prepare || $dry_run == true ]]; then
   forwarding=$(sysctl -n net.ipv4.ip_forward) || fail 'cannot inspect host IPv4 forwarding'
   if [[ $dry_run == true ]]; then describe_forwarding "$forwarding"; fi
-  if [[ $mode == prepare && $forwarding != 1 ]]; then fail 'host IPv4 forwarding must already be enabled'; fi
+  # A dry run changes nothing, so it prints the plan for review and names the
+  # prerequisite that prepare itself still refuses on.
+  if [[ $mode == prepare && $forwarding != 1 ]]; then
+    [[ $dry_run == true ]] || fail 'host IPv4 forwarding must already be enabled'
+    printf 'Unmet prerequisite: host IPv4 forwarding must already be enabled. prepare refuses until it is.\n'
+  fi
 fi
 
 owner="canaveral/$installation/$node"

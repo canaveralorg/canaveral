@@ -363,7 +363,8 @@ inspect_guest() {
   listing=$(systemctl list-unit-files --no-legend 'canaveral*' 2>/dev/null || true)
   if [[ -n $listing ]]; then refuse 'a canaveral unit file is installed'; fi
   for tool in canaverald canaveral containerd containerd-shim-runc-v2 runc; do
-    if pgrep -x "$tool" >/dev/null 2>&1; then refuse "a $tool process is running"; fi
+    # Linux keeps only 15 characters of a process name, which pgrep -x matches.
+    if pgrep -x "${tool:0:15}" >/dev/null 2>&1; then refuse "a $tool process is running"; fi
   done
   for path in "$netns_dir/$netns" "$netns_dir/cnv-mesh" "$mesh_state/$netns" "$cgroup"; do
     if [[ -e $path || -L $path ]]; then refuse "$path already exists"; fi

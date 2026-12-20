@@ -121,7 +121,8 @@ done
 ${name === 'rm' ? 'for arg; do shift; [ "$arg" = --one-file-system ] || set -- "$@" "$arg"; done\n' : ''}exec '${path}' "$@"
 `;
 
-// The fake mesh provisioner: forwarding must already be on for a prepare.
+// The fake mesh provisioner: forwarding must already be on for a prepare,
+// while its dry run only reports the setting.
 const provisioner = bash => `#!${bash}
 mode=$1
 shift
@@ -356,6 +357,7 @@ test('service upgrade preflight refuses unmanaged state and missing runtime prer
     [fixture => fixture.setWorld({ unitFiles: 'canaveral-core.service enabled\n' }), /unit file is installed/],
     [fixture => fixture.setWorld({ processes: ['containerd'] }), /a containerd process is running/],
     [fixture => fixture.setWorld({ processes: ['canaverald'] }), /a canaverald process is running/],
+    [fixture => fixture.setWorld({ processes: ['containerd-shim-runc-v2'] }), /a containerd-shim-runc-v2 process is running/],
     [fixture => writeFileSync(join(fixture.G, 'run/netns/cnvupg'), ''), /netns\/cnvupg already exists/],
     [fixture => mkdirSync(join(fixture.G, 'sys/fs/cgroup/canaveral-upgrade-lab')), /canaveral-upgrade-lab already exists/],
     [fixture => fixture.setWorld({ links: ['cnvupg-host'] }), /link cnvupg-host already exists/],

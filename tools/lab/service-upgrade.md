@@ -67,8 +67,8 @@ runs in it at the same time.
 
 `preflight` and `stage` refuse a guest with an installed `canaveral-core`, any
 `canaveral*` unit or unit file, a running `canaverald`, `canaveral`,
-`containerd`, shim or `runc`, an existing helper root, cgroup, namespace or
-link, any namespace the mesh provisioner already holds in
+`containerd`, shim (matched by its 15-character process name) or `runc`, an
+existing helper root, cgroup, namespace or link, any namespace the mesh provisioner already holds in
 `/run/canaveral-mesh`, an unreadable forwarding sysctl, an address or
 route in `198.18.124.0/24` or `10.84.0.0/24`, a Canaveral nftables table, or
 a listener on ports 18080, 18443, 18444 or 51820. `cleanup` stops only the
@@ -174,9 +174,10 @@ logs in with the old `canaveral`, keeping both files in the guest.
 
 `mesh-up --dry-run` prints the provisioner's dry run, with the guest's
 forwarding setting and forward policies, and then each sysctl the helper
-would change, from what to what. Review both. The provisioner refuses to
-prepare until IPv4 forwarding is on, so the acknowledged `mesh-up` sets the
-planned sysctls first and then prepares. It refuses without a dry run, when
+would change, from what to what. Review both. With forwarding off the dry run
+still prints the plan and names it as an unmet prerequisite. The provisioner
+refuses to prepare until IPv4 forwarding is on, so the acknowledged `mesh-up`
+sets the planned sysctls first and then prepares. It refuses without a dry run, when
 the provisioner, its arguments or the recorded sysctls changed since that dry
 run, or when a sysctl moved since `stage`. The provisioner needs one peer, so
 the helper names the unused `198.18.124.2` through the guest's default

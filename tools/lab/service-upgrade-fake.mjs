@@ -372,7 +372,8 @@ const handlers = {
   nsenter,
   ip,
   sha256sum,
-  pgrep: () => done((world.processes ?? []).includes(args[args.length - 1]) ? 0 : 1),
+  // world.processes names executables; pgrep -x sees Linux's 15-character comm.
+  pgrep: () => done((world.processes ?? []).some(process => process.slice(0, 15) === args[args.length - 1]) ? 0 : 1),
   ss: () => { out(world.listeners ?? ''); return done(0); },
   nft: () => { out(world.nft ?? ''); return done(0); },
   busybox: () => {

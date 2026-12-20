@@ -586,6 +586,12 @@
       ],
       "reason": "Runs, through sudo env and unshare --net sh -ec, the canaverald test binary that its literal Cargo command builds, with the fixture path in the environment. It starts no other Cargo command."
     },
+    "tools/ci/linux-mesh-fixture.test.mjs": {
+      "areas": [
+        "linux-mesh-wire"
+      ],
+      "reason": "Runs, by a path chosen at run time, a temporary copy of tools/lab/mesh/provision-linux.sh without its root check, to prove prepare still refuses with IPv4 forwarding off. It starts no Cargo command."
+    },
     "tools/ci/githooks.test.mjs": {
       "areas": [
         "tooling"

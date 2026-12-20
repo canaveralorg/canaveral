@@ -631,7 +631,9 @@ The mesh gate fences overlay traffic. The host firewall controls transit
 in the host namespace.
 
 The dry run reports the forwarding setting and visible nftables and
-legacy iptables forward-chain policies. Review the complete rules with
+legacy iptables forward-chain policies. With forwarding off, the `prepare`
+dry run still prints its plan and names the unmet prerequisite; `prepare`
+itself refuses. Review the complete rules with
 `sudo nft list ruleset` and `sudo iptables-legacy-save` where available. Pass
 `--acknowledge-host-forwarding` after reviewing the policy.
 The provisioner creates the named network namespace and its links. It
