@@ -127,6 +127,7 @@ pub(in super::super) async fn rehearse(
     cut: &Cut,
     expected: &Expected<'_>,
     watch: Option<&super::super::held_return::Watch<'_>>,
+    commands: ReturnCommands,
     report: &mut Report,
 ) -> Result<(), Refusal> {
     let lost = match lost_voter(published, cut, expected)? {
@@ -138,7 +139,8 @@ pub(in super::super) async fn rehearse(
     };
     let mut session = Session::open(published, cut, expected).await?;
     let limit = crate::STARTUP_TIMEOUT * 4;
-    let checked = tokio::time::timeout(limit, session.returned(&lost, watch, report)).await;
+    let checked =
+        tokio::time::timeout(limit, session.returned(&lost, watch, commands, report)).await;
     // Shut down even if a check refused or timed out.
     session.close().await?;
     checked.or_else(|_| refuse("the return-lost rehearsal timed out"))?
@@ -196,6 +198,23 @@ async fn roster(store: &SqliteStore) -> Result<crate::replication::Revision, Ref
         .ok_or_else(|| Refusal("the committed roster could not be read".into()))
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Probe {
+    Inventory,
+    Placement,
+    Configuration,
+}
+
+impl ReturnCommands {
+    fn probes(self) -> &'static [Probe] {
+        use Probe::*;
+        match self {
+            Self::Nodes => &[Inventory, Placement],
+            Self::WithFixtureOperator => &[Inventory, Placement, Configuration],
+        }
+    }
+}
+
 impl Session {
     /// Every record but the returning node's own rows and the revocation
     /// journal: what the return must leave exactly as it found it,
@@ -214,26 +233,36 @@ impl Session {
         rows
     }
 
-    /// The three commands that can name a node's incarnation: its own
-    /// report, the scheduler's placement hold and an operator's
-    /// reconfiguration, for `node` at `seq`.
-    fn commands(&self, node: NodeActor, at: &Node, seq: u64) -> Result<[Command; 3], Refusal> {
-        let leader = actor(&self.row(self.marker.node_id)?);
-        let mut inventory = at.inventory.clone();
-        inventory.reported_at += 1;
-        Ok([
-            crate::tests::command(
-                Actor::Node(node),
-                seq,
-                None,
-                Mutation::ReportInventory {
-                    node_id: node.node_id,
-                    incarnation: node.incarnation,
-                    inventory,
-                },
-            ),
-            crate::tests::command(
-                Actor::Node(leader),
+    /// The node's own report and the scheduler's placement hold can run
+    /// on any copy. Only a synthetic fixture supplies an operator.
+    fn command(
+        &self,
+        node: NodeActor,
+        at: &Node,
+        seq: u64,
+        probe: Probe,
+    ) -> Result<Command, Refusal> {
+        use crate::tests::command;
+        Ok(match probe {
+            Probe::Inventory => {
+                let mut inventory = at.inventory.clone();
+                inventory.reported_at = inventory
+                    .reported_at
+                    .checked_add(1)
+                    .ok_or_else(|| Refusal("inventory timestamp overflow".into()))?;
+                command(
+                    Actor::Node(node),
+                    seq,
+                    None,
+                    Mutation::ReportInventory {
+                        node_id: node.node_id,
+                        incarnation: node.incarnation,
+                        inventory,
+                    },
+                )
+            }
+            Probe::Placement => command(
+                Actor::Node(actor(&self.row(self.marker.node_id)?)),
                 seq + 1,
                 None,
                 Mutation::SetPlacementHold {
@@ -245,7 +274,7 @@ impl Session {
                     },
                 },
             ),
-            crate::tests::command(
+            Probe::Configuration => command(
                 crate::tests::operator(),
                 seq + 2,
                 Some(at.version),
@@ -257,26 +286,37 @@ impl Session {
                     tenancy: None,
                 },
             ),
-        ])
+        })
     }
 
     /// Commands for the returning node's earlier incarnation are refused as
     /// stale, whoever sends them, and leave every record and the roster as
     /// they were. `seq` keeps each round's operations distinct.
-    async fn earlier_incarnation_refused(&self, node: &Returning, seq: u64) -> Result<(), Refusal> {
+    async fn earlier_incarnation_refused(
+        &self,
+        node: &Returning,
+        seq: u64,
+        commands: ReturnCommands,
+    ) -> Result<(), Refusal> {
         let store = self.store()?;
         let current = self.row(node.previous.node_id)?;
         if actor(&current) != node.next || current.cluster.state != NodeState::Active {
             return refuse("the promoted node is not at its new incarnation");
         }
         let (records, revision) = (self.records(), roster(store).await?);
-        for command in self.commands(node.previous, &current, seq)? {
+        for &probe in commands.probes() {
+            let command = self.command(node.previous, &current, seq, probe)?;
             let outcome = store
                 .propose(command)
                 .await
                 .or_else(|_| refuse("a command for the earlier incarnation was not decided"))?;
             if outcome != rejected(ErrorCode::StaleIncarnation) {
-                return refuse("a command for the earlier incarnation was not refused as stale");
+                return match outcome {
+                    Outcome::V1(Applied::Rejected(code)) => refuse(format!(
+                        "earlier incarnation {probe:?} returned {code:?} instead of StaleIncarnation"
+                    )),
+                    _ => refuse(format!("earlier incarnation {probe:?} was not refused")),
+                };
             }
         }
         if self.records() != records || roster(store).await? != revision {
@@ -285,23 +325,30 @@ impl Session {
         Ok(())
     }
 
-    /// The same three commands for the current incarnation apply: the
+    /// The same commands for the current incarnation apply: the
     /// refusals are the incarnation's, not the cluster state's or the
     /// sender's. They grant the node nothing.
-    async fn new_incarnation_applies(&self, node: &Returning, seq: u64) -> Result<(), Refusal> {
+    async fn new_incarnation_applies(
+        &self,
+        node: &Returning,
+        seq: u64,
+        commands: ReturnCommands,
+    ) -> Result<(), Refusal> {
         let store = self.store()?;
         let revision = roster(store).await?;
-        for index in 0..3 {
+        for &probe in commands.probes() {
             let at = self.row(node.next.node_id)?;
-            let Some(command) = self.commands(node.next, &at, seq)?.into_iter().nth(index) else {
-                return refuse("a command for the new incarnation could not be built");
-            };
+            let command = self.command(node.next, &at, seq, probe)?;
             let outcome = store
                 .propose(command)
                 .await
                 .or_else(|_| refuse("a command for the new incarnation was not decided"))?;
-            if !matches!(outcome, Outcome::V1(Applied::Resource(_))) {
-                return refuse("a command for the new incarnation was refused");
+            match outcome {
+                Outcome::V1(Applied::Resource(_)) => {}
+                Outcome::V1(Applied::Rejected(code)) => {
+                    return refuse(format!("new incarnation {probe:?} returned {code:?}"))
+                }
+                _ => return refuse("a command for the new incarnation did not apply"),
             }
         }
         let after = self.row(node.next.node_id)?;
@@ -337,6 +384,7 @@ impl Session {
         &mut self,
         lost: &Lost,
         watch: Option<&super::super::held_return::Watch<'_>>,
+        commands: ReturnCommands,
         report: &mut Report,
     ) -> Result<(), Refusal> {
         let mut checks = 0;
@@ -528,11 +576,13 @@ impl Session {
         // the new one apply, before and after a further restart. The
         // refusals write nothing; the controls write only the node's own
         // rows and the bookkeeping of the commands themselves.
-        self.earlier_incarnation_refused(node, 0x7e_1000).await?;
+        self.earlier_incarnation_refused(node, 0x7e_1000, commands)
+            .await?;
         if self.unrelated(id) != unrelated {
             return refuse("a refused command changed an unrelated record");
         }
-        self.new_incarnation_applies(node, 0x7e_1010).await?;
+        self.new_incarnation_applies(node, 0x7e_1010, commands)
+            .await?;
         let applied = self.unrelated(id);
         self.close().await?;
         self.start().await?;
@@ -544,17 +594,32 @@ impl Session {
             return refuse("the promotion did not survive a restart");
         }
         self.checkpoint(watch, &mut checks, "restarted")?;
-        self.earlier_incarnation_refused(node, 0x7e_2000).await?;
+        self.earlier_incarnation_refused(node, 0x7e_2000, commands)
+            .await?;
         if self.unrelated(id) != applied {
             return refuse("a refused command changed an unrelated record");
         }
-        self.new_incarnation_applies(node, 0x7e_2010).await?;
+        self.new_incarnation_applies(node, 0x7e_2010, commands)
+            .await?;
         self.checkpoint(watch, &mut checks, "returned")?;
         if watch.is_some() {
             report.put("held_return_checkpoints", checks);
         }
-        report.put("return_lost_earlier_incarnation_refusals", 6);
-        report.put("return_lost_new_incarnation_controls", 6);
+        report.put(
+            "return_lost_commands",
+            match commands {
+                ReturnCommands::Nodes => "inventory,placement",
+                ReturnCommands::WithFixtureOperator => "inventory,placement,configuration",
+            },
+        );
+        report.put(
+            "return_lost_earlier_incarnation_refusals",
+            2 * commands.probes().len(),
+        );
+        report.put(
+            "return_lost_new_incarnation_controls",
+            2 * commands.probes().len(),
+        );
         if fences(&self.path) != closed
             || self.others(id) != others
             || !bookkeeping_only(&unrelated, &self.unrelated(id), watch.is_some())
@@ -676,6 +741,10 @@ const RETURNED: [(&str, &str); 22] = [
 ];
 
 fn assert_returned(result: &Report, lost: Uuid, candidate: Uuid) {
+    assert_eq!(
+        result.get("return_lost_commands"),
+        Some("inventory,placement,configuration")
+    );
     for (key, value) in RETURNED {
         assert_eq!(result.get(key), Some(value), "{key}");
     }
@@ -712,6 +781,47 @@ async fn the_driver_returns_the_lost_voter_of_one_of_two_through_the_actual_stor
     }
     assert_eq!(result.get("rejoin"), None);
     assert_eq!(frozen_bytes(&lone), original);
+}
+
+#[tokio::test]
+async fn a_detached_return_needs_no_fixture_operator_session() {
+    let lone = enrolled_lone(Frozen::default()).await;
+    let Actor::Session(session) = crate::tests::operator() else {
+        unreachable!()
+    };
+    assert_eq!(
+        lone.db()
+            .execute(
+                "DELETE FROM records WHERE key = ?1",
+                [encode(&RecordKey::Session(session)).unwrap()],
+            )
+            .unwrap(),
+        1
+    );
+    let root = Root::new(&[&lone]);
+    let (_, digest) = root.derive_and_sign(1).await;
+    let before = root.snapshot();
+    let result = run(root.path(), Stage::ReturnLost, &digest, NOW)
+        .await
+        .unwrap();
+    root.assert_clean();
+    assert_eq!(root.snapshot(), before);
+    assert_eq!(
+        result.get("return_lost"),
+        Some("returned:control-role-not-restored")
+    );
+    assert_eq!(
+        result.get("return_lost_earlier_incarnation_refusals"),
+        Some("4")
+    );
+    assert_eq!(
+        result.get("return_lost_new_incarnation_controls"),
+        Some("4")
+    );
+    assert_eq!(
+        result.get("return_lost_commands"),
+        Some("inventory,placement")
+    );
 }
 
 #[tokio::test]

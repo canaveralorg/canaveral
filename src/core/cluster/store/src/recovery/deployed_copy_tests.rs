@@ -196,8 +196,26 @@ async fn offline_rehearsal_on_detached_copies() {
     }
 }
 
+/// Only a synthetic store has the test suite's signed-in operator. A real
+/// copy must never supply an operator session to the rehearsal.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReturnCommands {
+    Nodes,
+    WithFixtureOperator,
+}
+
 /// One invocation under `root`, which stands for the OS temporary directory.
 async fn run(root: &Path, stage: Stage, digest: &str, now: u64) -> Result<Report, Refusal> {
+    run_with_commands(root, stage, digest, now, ReturnCommands::Nodes).await
+}
+
+async fn run_with_commands(
+    root: &Path,
+    stage: Stage,
+    digest: &str,
+    now: u64,
+    commands: ReturnCommands,
+) -> Result<Report, Refusal> {
     let root =
         fs::canonicalize(root).or_else(|_| refuse("the temporary directory is unreadable"))?;
     for name in ["identity.json", STORE, "store"] {
@@ -210,7 +228,7 @@ async fn run(root: &Path, stage: Stage, digest: &str, now: u64) -> Result<Report
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(&root)
         .or_else(|_| refuse("could not create the private work directory"))?;
-    let result = run_in(&root, work.path(), stage, digest, now).await;
+    let result = run_in(&root, work.path(), stage, digest, now, commands).await;
     // The copies may hold credentials: they never outlive the invocation.
     work.close()
         .or_else(|_| refuse("could not remove the private work directory"))?;
@@ -223,6 +241,7 @@ async fn run_in(
     stage: Stage,
     digest: &str,
     now: u64,
+    commands: ReturnCommands,
 ) -> Result<Report, Refusal> {
     let own = private_directory(work, None)?;
     let inputs = Inputs::open(root, own, digest)?;
@@ -314,6 +333,7 @@ async fn run_in(
                                 &cut,
                                 &expected,
                                 None,
+                                commands,
                                 &mut report,
                             )
                             .await?;
@@ -324,6 +344,7 @@ async fn run_in(
                                 &cut,
                                 &expected,
                                 executions,
+                                commands,
                                 &mut report,
                             )
                             .await?;
@@ -2706,7 +2727,14 @@ impl Root {
 
     async fn run(&self, stage: Stage, digest: &str) -> Result<Report, Refusal> {
         let before = self.snapshot();
-        let result = run(self.path(), stage, digest, NOW).await;
+        let result = run_with_commands(
+            self.path(),
+            stage,
+            digest,
+            NOW,
+            ReturnCommands::WithFixtureOperator,
+        )
+        .await;
         assert_eq!(self.snapshot(), before, "an invocation changed an input");
         self.assert_clean();
         result

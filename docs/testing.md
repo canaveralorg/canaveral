@@ -880,10 +880,15 @@ The driver checks old-epoch vote and append refusals, rejects a current
 or future epoch offer, the wrong enrolment key and the revoked mesh key,
 then verifies quarantine across a restart. Four invalid cleanup reports
 must fail before the exact empty report and the drain can promote the
-new incarnation. On both sides of another restart, it checks that report,
-placement and configuration commands for the earlier incarnation return
-`StaleIncarnation` and that the corresponding current commands apply.
-The six refusals and six positive controls are counted separately.
+new incarnation. On both sides of another restart the driver sends an
+inventory report from the returning node and a placement hold from the
+leader. Each command must return `StaleIncarnation` for the earlier
+incarnation and apply for the current one. Require
+`return_lost_commands=inventory,placement`, four refusals and four
+successful controls on deployed copies. The synthetic tests also have
+an operator session and exercise `ConfigureNode`, giving six of each.
+The offline entry uses no operator session. An authentication failure
+cannot count as a stale-incarnation refusal.
 The end marker is `return_lost=returned:control-role-not-restored`.
 The original survivor remains the sole voter. This checks store decisions.
 It cannot establish that a returning daemon authenticates, cleans up real

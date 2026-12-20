@@ -292,6 +292,7 @@ pub(super) async fn rehearse(
     cut: &Cut,
     expected: &Expected<'_>,
     executions: &Executions,
+    commands: ReturnCommands,
     report: &mut Report,
 ) -> Result<(), Refusal> {
     let Some(held) = published.held.as_ref() else {
@@ -302,7 +303,8 @@ pub(super) async fn rehearse(
         executions,
         old_epoch: expected.epoch,
     };
-    rejoin_stage::return_lost::rehearse(published, cut, expected, Some(&watch), report).await?;
+    rejoin_stage::return_lost::rehearse(published, cut, expected, Some(&watch), commands, report)
+        .await?;
     match report.get("return_lost") {
         Some(returned) if returned.starts_with("returned:") => {
             report.put("held_return_executions_unchanged", true);
@@ -547,9 +549,16 @@ async fn the_held_executions_after_the_return_equal_the_sources_by_independent_c
         .unwrap()
         .holding(published.held.as_ref());
     let mut report = Report::default();
-    rehearse(&published, &cut, &expected, &executions, &mut report)
-        .await
-        .unwrap();
+    rehearse(
+        &published,
+        &cut,
+        &expected,
+        &executions,
+        ReturnCommands::Nodes,
+        &mut report,
+    )
+    .await
+    .unwrap();
     assert_eq!(report.get("held_return"), Some("verified"));
     assert_eq!(report.get("held_return_checkpoints"), Some("5"));
 
@@ -785,9 +794,16 @@ async fn the_return_refuses_when_the_executions_it_must_keep_differ_at_its_first
         .insert(Uuid::from_u128(0xE7), b"extra".to_vec());
     let mut report = Report::default();
     assert_eq!(
-        rehearse(&published, &cut, &expected, &claimed, &mut report)
-            .await
-            .err(),
+        rehearse(
+            &published,
+            &cut,
+            &expected,
+            &claimed,
+            ReturnCommands::Nodes,
+            &mut report
+        )
+        .await
+        .err(),
         Some(Refusal(
             "a durable execution of the selected source is missing from the returning store".into()
         ))
@@ -797,9 +813,16 @@ async fn the_return_refuses_when_the_executions_it_must_keep_differ_at_its_first
     let mut fewer = executions.clone();
     fewer.admissions.clear();
     assert_eq!(
-        rehearse(&published, &cut, &expected, &fewer, &mut report)
-            .await
-            .err(),
+        rehearse(
+            &published,
+            &cut,
+            &expected,
+            &fewer,
+            ReturnCommands::Nodes,
+            &mut report
+        )
+        .await
+        .err(),
         Some(Refusal(
             "the returning store admitted an execution the selected source did not".into()
         ))
