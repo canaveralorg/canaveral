@@ -1973,17 +1973,23 @@ cargo test --locked -p canaverald --features native-host-fixture --bin canaveral
 
 Before stopping the voter, the test sends the maintenance exchange over
 a dedicated mutual TLS connection. The relay uses the enrolled host's
-certificate and checks the exact voter against the checkpoint. The voter
-identifies the sender from the connection. A client without a certificate
-cannot participate. A second enrolled host cannot submit the first host's
-acknowledgement or answer its solicitation. Only the intended host's
-confirmation counts, once.
+certificate and checks the exact voter against the checkpoint. A test
+listener uses the cluster's client verifier and adds a certificate
+requirement for this exchange. It passes the authenticated identity to
+the test's acknowledgement collector and shutdown gate. A second enrolled
+host cannot submit the first host's acknowledgement or answer its
+solicitation. Only the intended host's confirmation counts, once. This
+leaves the shipping maintenance protocol and delivery path untested.
 
 The test uses a 160 s offer. The shutdown gate refuses missing timing and
 a 200 s outage. To exercise the positive path, the test supplies clock
 rate bounds of 10% in each direction and a 10 s stop allowance. It checks
 that the gate clears 110 s, measures both the stop and outage against
 those limits, and requires the new term to refuse the old clearance.
+The portable run advances a simulated supervisor clock. Only the native
+run waits out the lease in real time and checks that the listener returns
+before the installed deadline. Both processes there share a boot clock.
+The rate bounds exercise the gate's arithmetic without inducing clock skew.
 
 The controller process and test channel stay alive. The voter store and
 ordinary renewal listener close and reopen. The relay carries the

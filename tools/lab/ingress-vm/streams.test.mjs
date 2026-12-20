@@ -48,7 +48,9 @@ test('ingress stream probes reject incomplete or mismatched replies and retain t
   const witness = await request(open(), 0);
   assert.deepEqual(witness, {nonce: '7b', ns: '1000000000000', requests: 50, connections: 4, last: 27,
     last_ns: '999999999999'});
-  await assert.rejects(request(open(), 1), /wrong echo/);
+  const mismatched = open();
+  await assert.rejects(request(mismatched, 1), /wrong echo/);
+  assert(mismatched.destroyed);
   await assert.rejects(request(open(), 2), /closed/);
   await assert.rejects(request(open(), 3, 100), /timeout/);
 });

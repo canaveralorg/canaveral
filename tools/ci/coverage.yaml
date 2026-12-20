@@ -1132,7 +1132,7 @@ coverage:
           - "lab::service upgrade grading fails evidence that carries credentials"
   # Loopback and fragmented frames. The KVM and Linux packet paths need the lab.
   - capabilities:
-      - feature:lab_linux_ingress_stream_witness
+      - feature:lab_linux_ingress_stream_frames
     checks:
       - job: core/lab-linux
         tests:

@@ -67,6 +67,7 @@ export function request(stream, tag, timeout = 500) {
         const [echo, nonce, ns, requests, connections, last, at] =
           Array.from({ length: 7 }, (_, i) => frame.readBigUInt64BE(i * 8));
         if (echo !== BigInt(tag) || (tag && (!requests || !connections || echo !== last || at !== ns))) {
+          stream.destroy();
           reject(new Error('wrong echo or counters'));
           return;
         }
