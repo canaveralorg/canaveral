@@ -1234,3 +1234,65 @@ e9f32942de14b98cadb6b2c707ed4f34f2165b20c127e1c2b432f161af20bc9a  move 1
 d7274d20ed9e25e43a51db4f7b155a879e15b7d747d21747d9988f4e1b8d6736  move 3
 53ca0c75627dbdf7631b305dc7f884489c50f56a9a8261fee61bbf5b84d1520e  proof 4
 ```
+
+## Measured host loss at e1a55cac6
+
+On 20 December 2026 three voters and two Linux ARM64 hosts ran the
+supervised build `e1a55cac6` in Lima on one Mac. The two hosts used nested
+KVM. The deployment enabled ordinary renewal, protected host failover,
+lab loss timing and both managed lab controls. All 20 directed mesh paths
+passed. Each voter reported the same settled renewal revision, 90.
+
+### Timing measurements
+
+The clock sampler ran for 300 seconds, starting at 01:26:01 UTC, and
+collected 301 samples on each guest. The first watchdog preflight refused
+because guest status omitted the identity. The corrected probe at
+`6ada9009e` checked each host's installation, node, boot and daemon
+before and after each run. Each row gives two upper bounds in host
+nanoseconds from expiry to observing the helper's halt record and the
+larger bound converted for initiation using that host's clock receipts.
+
+| Host | First stop | Second stop | Initiation upper bound (real ns) |
+| --- | ---: | ---: | ---: |
+| h1 | 69,900,691 | 67,223,473 | 91,682,285 |
+| h2 | 99,493,884 | 98,761,546 | 120,163,813 |
+
+These measurements cover four fixture runs on these boots. They give no
+guarantee about the tail beyond them or the clocks on physical hosts.
+The profile composer observed renewal grants increasing on h2 and used
+26 receipts for that execution and the mesh drain, excluding h1's four
+execution bounds. The harness at `8dda8b1f1` restarted c2, c3 and c1 in
+order. At 01:34:40 UTC all voters reported the same applied version 1 and
+digest, term 2 and the original roster pin. The API showed the VM ready
+at generation 1 on permit 1.
+
+### Proof 2 with the daemon running
+
+The trial ran from 01:35:01 to 01:37:31 UTC with harness `8dda8b1f1`.
+The guest cut isolated h2 from the other four guests over the direct
+and mesh paths. The original VM's scope was confirmed empty at
+755,238,724,276 ns on h2's boot clock. The leader recorded loss, revoked
+the old key, waited for mesh exclusion and placed the VM on h1. The
+latest possible empty-scope time preceded the earliest possible new
+authority request by **50.451 seconds** or more. The running observation
+fell between 140.277 and 145.560 seconds after the last heartbeat,
+including clock uncertainty.
+
+This variant passed. The driver confirmed cleanup and a separate check
+found no fault tables on any guest. The API showed permit 2 ready at
+generation 1, with one active scope on h1 and no scope on h2. The operator
+deleted the test VM, verified both hosts empty and reset the installation.
+The separate power-off trial has a predeclared limit of 120 seconds.
+
+SHA-256 digests of the private receipts follow.
+
+```text
+f4fb5249778878bb0c2afa24f9ec46c0648e6b8847a0297e10fcfd12ca1b3bf6  deployment
+ae4c80447cd26ab77b3833e867efce274d55396f0610781bb9fd4737cab1101b  clock samples
+82496b0e9dc846be07771d95363b527cdb8186423e6e10aaace6a3ee224f135b  h1 watchdog
+2b9a0178b75db0f5d9d24add1f90380efcd5db053139938f3eec69c274fee30b  h2 watchdog
+628a7b561c9a69d92b1a4e305277a83a0462d09fae6ea40253910895d8d2359f  measured profile
+ab61bf7ade0d0dff9f80e7169a4639886141309d56e3f03f18ac72450ad05c44  applied profile
+b8cefe10cd4a2b1fd6c07fca5dc3649993b8ae2950101beccf3af2f645d3324b  proof 2, daemon running
+```
