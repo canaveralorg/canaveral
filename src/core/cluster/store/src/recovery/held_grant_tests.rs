@@ -422,8 +422,8 @@ async fn the_held_read_back_requires_each_keyed_confirmation_exactly_as_the_sour
     let (candidate, source) = held_pair().await;
     let (work, cut, winner, published, report) = held_publication(&[&candidate, &source]).await;
     assert_eq!(report.get("readback"), Some("verified"));
-    // Independently of the driver: the published store holds the selected
-    // original's confirmations byte for byte as JSON, and only those.
+    // Compare the published keys and parsed grant values directly with
+    // the selected original, independently of the driver's readback.
     let selected = [&candidate, &source][cut.selected];
     let original = keyed_grants(&selected.db());
     assert_eq!(original.len(), 1);

@@ -3137,3 +3137,40 @@ The scope samples cannot rule out events between reads.
 The SHA-256 of the private manifest covering the 135 inputs and
 observations was
 `eb135e86534340bd563cfd15b62e6de6e9afc732449cd09c08845a91c4c6abe0`.
+
+## Carrying a renewal confirmation on detached stores on 20 December 2026
+
+At 18:41–18:42 UTC we revisited the [loss of two voters](#losing-two-voters-with-a-running-vm-on-20-december-2026)
+rehearsal from the same stopped c1 and c2 stores. We checked both database
+and identity files against their original hashes. The VM had stopped on
+h1, and both stores still had one keyed renewal confirmation. Both logs
+were fully applied. Neither survivor had an outstanding maintenance offer,
+activation, loss pin or promise reservation.
+
+The [test driver](../../src/core/cluster/store/src/recovery/held_grant_tests.rs)
+at `fa65211b3` ran on c1 as an unprivileged user in a separate network
+namespace. It operated on fresh private copies for each invocation.
+Both candidates pledged. The higher candidate converted its pledge and
+replied before its process was killed. Neither incomplete set could
+publish. Replaying the conversion returned the same receipt.
+
+| Check on the same inputs | Result |
+| --- | --- |
+| Ordinary `crash` stage | Skipped the seed, publication and restart because the holds were present. |
+| Opt-in `held-grant` stage | Checked the confirmations on both survivors. Only the selected image supplied the published confirmation. |
+| Read-only inspection | One voter in the next epoch. The confirmation retained its execution key, filed position, old epoch and grant content. There was no new-epoch confirmation, dispatch capability or claim. |
+| First start and restart | Both isolated starts kept the confirmation unchanged and preserved the renewal floor. One copied clock sample was cleared. The other survivor's original store open, vote and append were refused on each start. |
+
+We verified the original file hashes again and removed the private
+copies, approvals and driver. The test used a stand-in clock and renewal
+gate, caller-asserted peer identities and in-memory transport. It exercised
+store publication and restart. It did not change the live epoch, qualify
+a deadline, grant new execution authority or demonstrate duplicate-free
+rejoin.
+
+The private run logs have these SHA-256 digests.
+
+```text
+7ab3bc9fd86b0c8d1383c4777ea6eb2c059e729be0902a60ef70ba8e45764d60  held-grant
+79fa6c83850c4729235693e487ac11b11d649d43e6902962ac7d20a4480aa89b  crash
+```
