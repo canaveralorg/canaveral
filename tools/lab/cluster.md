@@ -746,8 +746,12 @@ empty-scope record mapped onto the Mac's timeline. The replacement cannot
 start before the earliest receipt of its initial authority request. The run
 passes only if the stop's latest bound is before that start's earliest bound.
 For proof 1, the time from the last heartbeat receipt to the replacement
-observed running must also be within the bound. A daemon restart outside the kill variant,
-a kill with no new invocation, a pause never observed frozen, a stop after
+observed running must also be within the bound. During an intentional kill,
+the guest status command can report only `activating`. In that round the
+independent systemd probe must show an automatic restart, the deployed boot
+and the same supervisor invocation. A conflicting boot always makes the
+result inconclusive. A daemon restart outside the kill variant, a kill with
+no new invocation, a pause never observed frozen, a stop after
 the cut or pause ended, a refused loss or any missing record makes the run
 `inconclusive` (exit 3). Overlap, a second replacement, a replacement on
 another host or a loss of another node is `failed` (exit 1). A refusal writes

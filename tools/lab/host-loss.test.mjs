@@ -438,6 +438,39 @@ test('phase1 host loss pause and kill variants pass only with the daemon fault o
   assert.match(survivor.evidence.result.missing.join(' '), /cnv-lab-h2: daemon restarted/);
 });
 
+test('phase1 host loss checks the guest boot independently during daemon auto-restart', async () => {
+  const { planned, evidence } = await run({ variant: 'kill' });
+  assert.equal(evidence.status, 'passed');
+  const guest = planned.target.guest;
+  const round = evidence.rounds[0];
+  const unit = round.units[guest];
+  // The guest status command intentionally returns only service_state while
+  // systemd restarts the killed daemon. The unit reader still samples the boot.
+  round.status[guest] = { service_state: 'activating', leader: null };
+  unit.core = { ...unit.core, active: 'activating', sub: 'auto-restart' };
+  const assess = () => assessHostLoss(planned, evidence);
+  assert.equal(assess().verdict, 'passed');
+  const exact = structuredClone(unit);
+  for (const change of [
+    { boot_id: undefined },
+    { boot_id: boot(9) },
+    { supervisor: { ...exact.supervisor, invocation: '9'.repeat(32) } },
+    { core: { ...exact.core, sub: 'running' } },
+    { error: 'guest unavailable' },
+  ]) {
+    round.units[guest] = { ...exact, ...change };
+    assert.equal(assess().verdict, 'inconclusive');
+  }
+  round.units[guest] = exact;
+  round.status[guest].service_state = 'active';
+  assert.equal(assess().verdict, 'inconclusive');
+  round.status[guest] = { service_state: 'activating', boot_id: boot(9) };
+  assert.equal(assess().verdict, 'inconclusive');
+  round.status[guest].boot_id = planned.target.boot_id;
+  round.units[guest].boot_id = boot(9);
+  assert.equal(assess().verdict, 'inconclusive');
+});
+
 test('phase1 host loss fails a second or misplaced replacement or a false loss and never passes on missing evidence', async () => {
   for (const [scenario, pattern] of [
     [{ secondReplacement: true }, /More than one replacement execution/],

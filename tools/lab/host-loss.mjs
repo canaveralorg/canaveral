@@ -613,7 +613,18 @@ export function assessHostLoss(plan, evidence) {
   for (const round of rounds) {
     for (const [guest, state] of Object.entries(round.status ?? {})) {
       const slot = guests.find(other => other.guest === guest);
-      if (!state.error && state.boot_id !== slot?.boot_id) missing.push(`Round ${round.index}: ${guest} boot changed.`);
+      const unit = round.units?.[guest];
+      // During the requested kill, status reports only the service state
+      // while systemd restarts it. The independent unit probe still reads
+      // the guest boot and the same live supervisor. Never mask a mismatch.
+      const restarting = proof === 2 && variant === 'kill' && slot === target &&
+        state.boot_id === undefined && state.service_state === 'activating' &&
+        !unit?.error && unit?.core?.active === 'activating' && unit.core.sub === 'auto-restart' &&
+        unit.boot_id === target.boot_id && sameUnit(before[guest]?.supervisor, unit.supervisor);
+      if (!slot || (unit?.boot_id !== undefined && unit.boot_id !== slot.boot_id) ||
+          (!state.error && state.boot_id !== slot.boot_id && !restarting)) {
+        missing.push(`Round ${round.index}: ${guest} boot changed or could not be verified.`);
+      }
     }
   }
 
