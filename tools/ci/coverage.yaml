@@ -13061,6 +13061,9 @@ coverage:
           - canaverald::compute::protected::tests::a_host_admits_and_issues_only_in_its_own_epoch
           - canaverald::compute::protected::tests::renewal::attaching_older_trust_preserves_the_active_pin_and_mailbox
           - canaverald-bin::node_enrolment::control::renewal_tests::a_lane_serves_only_the_exact_epoch_of_its_store
+          - canaverald-bin::node_enrolment::first_placement::tests::first_placement_verifies_the_epoch_of_the_local_checkpoint
+          - canaverald-bin::node_enrolment::first_placement::tests::claim_validation_takes_the_epoch_from_its_caller_after_the_shape
+          - canaverald-bin::node_enrolment::control::vm_stop::tests::terminal_reports_carry_the_trusted_local_epoch
   - capabilities:
       - feature:lease-control-bounded-concurrent-renewal
       - feature:lease-control-store-queue-overflow-not-submitted

@@ -2,7 +2,10 @@
 //! one exchange. A receipt belongs to the exact run and report, including
 //! across a lost reply, a fresh connection or a later replacement permit.
 use super::*;
+use canaverald::control_renewal::AuthorityEpoch;
 
+/// The run's own shape. Its epoch is checked separately against the trusted
+/// local epoch, after this, so a malformed report is refused first.
 fn exact_work(subject: SubjectId, work: PermanentWork, execution: ProtectedExecution) -> bool {
     matches!(
         work.object.collection,
@@ -16,7 +19,6 @@ fn exact_work(subject: SubjectId, work: PermanentWork, execution: ProtectedExecu
         && work.node() == subject.actor()
         && execution.installation_id == subject.installation_id
         && execution.node == subject.actor()
-        && execution.epoch == EPOCH
         && !execution.execution_generation.is_nil()
         && !execution.boot_origin.is_nil()
         && execution.supervisor_origin != 0
@@ -24,7 +26,18 @@ fn exact_work(subject: SubjectId, work: PermanentWork, execution: ProtectedExecu
         && execution.generation == work.generation()
 }
 
-fn command(subject: SubjectId, stop: &placement::VmStop) -> Result<CommandV2, Failure> {
+/// The epoch of the store this process opened: never one a report names.
+fn marker_epoch(store: &SqliteStore) -> Result<AuthorityEpoch, Failure> {
+    AuthorityEpoch::from_marker(store.marker()).ok_or(Failure::Api(ErrorCode::Unavailable))
+}
+
+/// `local_epoch` is the caller's trusted pin for the decision. It is asked
+/// only once the report is well formed.
+fn command(
+    subject: SubjectId,
+    stop: &placement::VmStop,
+    local_epoch: impl FnOnce() -> Result<AuthorityEpoch, Failure>,
+) -> Result<CommandV2, Failure> {
     let placement::VmStop {
         work,
         execution,
@@ -39,6 +52,9 @@ fn command(subject: SubjectId, stop: &placement::VmStop) -> Result<CommandV2, Fa
             || (work.permit.protection == PermanentProtection::FailoverProtected
                 && report.stop_evidence == Some(StopEvidence::AbsenceConfirmed)))
     {
+        return Err(Failure::Api(ErrorCode::PermanentReportAuthority));
+    }
+    if !local_epoch()?.admits(execution.epoch) {
         return Err(Failure::Api(ErrorCode::PermanentReportAuthority));
     }
     let bytes = serde_json::to_vec(&("canaveral-vm-stop-v1", stop)).map_err(|_| crypto_error())?;
@@ -149,14 +165,23 @@ pub(super) async fn accept(
     subject: SubjectId,
     stop: &placement::VmStop,
 ) -> Result<(), Failure> {
-    let command = command(subject, stop)?;
     let store = services.store.as_ref();
     let unavailable = || Failure::Api(ErrorCode::Unavailable);
+    // The lane's pin, which its store marker must still match.
+    let command = command(subject, stop, || {
+        services
+            .renewal_lane
+            .authority_epoch(store)
+            .map_err(|_| unavailable())
+    })?;
     let epoch = services
         .renewal_lane
         .check_membership(store)
         .await
         .map_err(|_| unavailable())?;
+    if !epoch.admits(stop.execution.epoch) {
+        return Err(unavailable());
+    }
     let authority = store
         .leader_command_authority()
         .await
@@ -215,7 +240,7 @@ pub(super) async fn withdrawn(
     subject: SubjectId,
     stop: &placement::VmStop,
 ) -> Result<bool, Failure> {
-    command(subject, stop)?;
+    command(subject, stop, || marker_epoch(store))?;
     if stop.report.stop_evidence != Some(StopEvidence::AbsenceConfirmed) {
         return Ok(false);
     }
@@ -246,8 +271,11 @@ pub(super) async fn running(
     };
     if !exact_work(subject, work, execution)
         || work.permit.protection != PermanentProtection::FailoverProtected
-        || !current(store, work, execution, false).await?
     {
+        return Err(Failure::Api(ErrorCode::PermanentReportAuthority));
+    }
+    let epoch = marker_epoch(store)?;
+    if !epoch.admits(execution.epoch) || !current(store, work, execution, false).await? {
         return Err(Failure::Api(ErrorCode::PermanentReportAuthority));
     }
     let bytes = serde_json::to_vec(&("canaveral-vm-running-v1", work, execution, &report))
@@ -291,6 +319,7 @@ mod tests {
             node_id: execution.node.node_id,
             incarnation: execution.node.incarnation,
         };
+        let bootstrap = || Ok(AuthorityEpoch::BOOTSTRAP);
         let mut stop = placement::VmStop {
             work,
             execution,
@@ -305,17 +334,77 @@ mod tests {
                 stop_evidence: None,
             },
         };
-        assert!(command(subject, &stop).is_err());
+        assert!(command(subject, &stop, bootstrap).is_err());
         stop.report.stop_evidence = Some(StopEvidence::AbsenceConfirmed);
-        assert!(matches!(command(subject, &stop).unwrap().mutation,
+        assert!(
+            matches!(command(subject, &stop, bootstrap).unwrap().mutation,
             Mutation::UpdatePermanentRun { work: reported, update: PermanentRunUpdate::AbandonVmStart { execution: source, .. } }
-            if reported == work && source == execution));
+            if reported == work && source == execution)
+        );
         stop.report.stop_evidence = Some(StopEvidence::ExitConfirmed);
         assert!(
-            matches!(command(subject, &stop).unwrap().mutation, Mutation::ReportPermanent { object, report }
+            matches!(command(subject, &stop, bootstrap).unwrap().mutation, Mutation::ReportPermanent { object, report }
             if object == work.object && report == stop.report)
         );
         stop.execution.generation += 1;
-        assert!(command(subject, &stop).is_err());
+        assert!(command(subject, &stop, bootstrap).is_err());
+    }
+
+    /// A VM stop report is accepted only for a run of the epoch its caller
+    /// trusts, and that epoch is asked for only once the report is sound.
+    #[test]
+    fn terminal_reports_carry_the_trusted_local_epoch() {
+        let session = fixture(1, Uuid::new_v4(), State::Prepared);
+        let work = session.exact.key.work;
+        let base = session.exact.execution;
+        let subject = SubjectId {
+            installation_id: base.installation_id,
+            node_id: base.node.node_id,
+            incarnation: base.node.incarnation,
+        };
+        let stop = |claimed: u64| placement::VmStop {
+            work,
+            execution: ProtectedExecution {
+                epoch: claimed,
+                ..base
+            },
+            report: ReplicaReport {
+                permit_id: work.permit.id,
+                replica: work.replica,
+                generation: work.generation(),
+                sequence: 2,
+                state: ReplicaState::Stopped,
+                exits: 0,
+                restarts: 0,
+                stop_evidence: Some(StopEvidence::ExitConfirmed),
+            },
+        };
+        let at = |epoch| move || Ok(AuthorityEpoch::new(epoch).unwrap());
+        for epoch in [1, 2, 3] {
+            assert!(command(subject, &stop(epoch), at(epoch)).is_ok());
+            assert!(exact_work(subject, work, stop(epoch).execution));
+        }
+        for (local, claimed) in [(1, 2), (2, 1), (2, 3), (3, 2)] {
+            assert!(matches!(
+                command(subject, &stop(claimed), at(local)),
+                Err(Failure::Api(ErrorCode::PermanentReportAuthority))
+            ));
+        }
+        let unavailable = || Err(Failure::Api(ErrorCode::Unavailable));
+        assert!(matches!(
+            command(subject, &stop(1), unavailable),
+            Err(Failure::Api(ErrorCode::Unavailable))
+        ));
+        let mut malformed = stop(1);
+        malformed.report.state = ReplicaState::Ready;
+        let asked = std::cell::Cell::new(false);
+        assert!(matches!(
+            command(subject, &malformed, || {
+                asked.set(true);
+                Err(Failure::Api(ErrorCode::Unavailable))
+            }),
+            Err(Failure::Api(ErrorCode::PermanentReportAuthority))
+        ));
+        assert!(!asked.get());
     }
 }

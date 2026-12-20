@@ -498,6 +498,16 @@ evidence:
   epoch. Renewal, first placement and VM stop project the roster only at
   the lane's epoch. A lane whose store marker no longer matches its pin
   refuses everything.
+- First placement and VM stop also require the execution to carry the
+  trusted local epoch of the decision, never one a claim, report or reply
+  names: control's issue and stop acceptance take the lane's pin, a
+  member verifying a grant takes its own verified checkpoint, and a host's
+  running and withdrawal checks take the marker of the store it opened.
+  Each checks the claim's own shape first, so a malformed claim is still
+  refused as such before an unavailable lane. The
+  [first placement](../../../../apps/daemon/src/node_enrolment/first_placement.rs)
+  and [VM stop](../../../../apps/daemon/src/node_enrolment/control/vm_stop.rs)
+  tests cover matching and crossed epochs.
 - A joining member saves the offer's epoch before contacting a voter.
   Older enrolment files and offers without an epoch mean epoch 1 (D122).
   A retry, the first unsigned checkpoint and each subsequent checkpoint
@@ -517,9 +527,8 @@ These fixed epochs remain, and each still refuses everything outside epoch
 
 - `EPOCH` in the daemon's `node_enrolment.rs`. It gives the enrolment
   subject's replication identity its epoch and fixes the epoch in control
-  request defaults and enrolment (`control.rs`), first placement and
-  placement requests (`first_placement.rs`, `placement.rs`), VM stop
-  (`control/vm_stop.rs`), the container executor, mesh scopes, ingress
+  request defaults and enrolment (`control.rs`), placement requests
+  (`placement.rs`), the container executor, mesh scopes, ingress
   control, member VM sessions and replica provisioning (`replica.rs`).
 - The daemon's store open in `config.rs`, which refuses any marker outside
   epoch 1.
