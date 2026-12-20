@@ -1967,7 +1967,7 @@ function privilegedDeployFixture(t, slot = 'c1') {
   const accountId = 'f904b397-9ac1-86e0-87d1-2f71482b8c6f';
   // The lab's public recovery key. The mock CLI's fingerprint is the hash of
   // the registered key's text.
-  const labPublic = 'p'.repeat(43);
+  const labPublic = '-' + 'p'.repeat(41) + 'A';
   const labKey = 'sha256:' + stageHash(labPublic);
   const daemon = '#!/bin/sh\ncase "$*" in *join*) echo \'{"installationId":"installation","nodeId":"node"}\' ;; *) exit 2 ;; esac\n';
   const cli = `#!/bin/bash
@@ -1975,14 +1975,14 @@ shift 6
 if [[ $1 == --operation-id ]]; then shift 2; fi
 case "$1 $2" in
   'setup --credential-file')
-    [[ -s $3 && -s $5 && $8 == --recovery-public-key && $9 == "$LAB_PUBLIC" && $# == 9 ]] || exit 2
+    [[ -s $3 && -s $5 && $8 == "--recovery-public-key=$LAB_PUBLIC" && $# == 8 ]] || exit 2
     test "$(cat "$3")" = cnv_setup_fixture || exit 2
     rm "$3"
     touch "$LAB_GUEST/redeemed"
     if [[ \${LAB_FAIL_RECOVERY_KEY:-} == 1 ]]; then
       echo 'Setup succeeded, but the installation recovery key was not registered.' >&2
     else
-      printf %s "$9" > "$LAB_GUEST/registered"
+      printf %s "\${8#*=}" > "$LAB_GUEST/registered"
     fi
     echo 'Setup status is uncertain.' >&2
     exit 1
@@ -1992,9 +1992,9 @@ case "$1 $2" in
     printf '{"fingerprint":"sha256:%s"}\\n' "$(sha256sum < "$LAB_GUEST/registered" | cut -c1-64)"
     ;;
   'recovery-key create')
-    [[ $3 == --public-key && $# == 4 && ! -f $LAB_GUEST/registered &&
+    [[ $3 == "--public-key=$LAB_PUBLIC" && $# == 3 && ! -f $LAB_GUEST/registered &&
       \${LAB_FAIL_CREATE:-} != 1 ]] || exit 2
-    printf %s "$4" > "$LAB_GUEST/registered"
+    printf %s "\${3#*=}" > "$LAB_GUEST/registered"
     ;;
   'login ${accountId}')
     [[ -f $LAB_GUEST/redeemed && -s $4 && \${LAB_FAIL_LOGIN:-} != 1 ]] || exit 2
@@ -2566,7 +2566,7 @@ test('phase1 guest script recovers operator sign-in and keeps credential warning
   assert.deepEqual(readdirSync(operator).sort(), ['account-id', 'password', 'session.json']);
 });
 
-test('phase1 guest registers only the lab recovery public key and reports the registered one', t => {
+test('phase1 guest accepts a leading dash in the lab public key and reports the registered one', t => {
   const { run, claim, state, path, labKey, labPublic } = privilegedDeployFixture(t);
   const key = JSON.stringify({ publicKey: labPublic });
   claim();

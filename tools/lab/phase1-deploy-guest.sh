@@ -487,8 +487,10 @@ operator_setup() (
   if [[ -f $setup ]]; then
     # Even a failed command may have committed the redemption. Test sign-in.
     # Setup registers the public key; its warnings stay visible.
+    # A base64url public key can begin with a dash. Keep it attached to
+    # the option on both registration paths so clap never parses it as a flag.
     cli setup --credential-file "$setup" --password-file "$password" \
-      --display-name "Phase 1 lab operator" --recovery-public-key "$1" >/dev/null || true
+      --display-name "Phase 1 lab operator" --recovery-public-key="$1" >/dev/null || true
   fi
   cli login "$id" --password-file "$password" >/dev/null 2>&1 ||
     die 'could not sign in as the lab operator'
@@ -500,7 +502,7 @@ operator_setup() (
 operator_recovery_key() {
   local registered
   if ! registered=$(cli recovery-key show 2>/dev/null | jq -er .fingerprint); then
-    cli recovery-key create --public-key "$1" >/dev/null ||
+    cli recovery-key create --public-key="$1" >/dev/null ||
       die 'could not register the installation recovery key'
     registered=$(cli recovery-key show | jq -er .fingerprint) ||
       die 'the installation recovery key is not registered'
