@@ -677,10 +677,12 @@ conversion. That runs in a child of the test executable, the one the
 conversion crash test uses, on the driver's own work copy. The child is
 authorized by a fresh token in that private copy's directory and receives the
 approval, the candidate's receipt and the invocation's time over a pipe. The
-driver waits at most ten seconds for the reply, kills that one child through
-its `Child` handle and reaps it, before the candidate records anything. It
-reads the converted survivor's journal and requires the receipt to be durable
-already, then requires collection and publication to refuse on both copies.
+driver allows ten seconds in total to send the request and receive the
+reply. The envelope allows for both copies of the signed lists. Either end
+refuses an oversized request. Even on a timeout the driver kills and
+reaps that one child through its `Child` handle before the candidate records
+the reply. It checks that the converted survivor's journal already holds
+the receipt and that both copies refuse collection and publication.
 Only then does it replay the same claim against the reopened copy, which must
 return the identical receipt. The reply read before the kill is used for
 these comparisons and is never recorded.

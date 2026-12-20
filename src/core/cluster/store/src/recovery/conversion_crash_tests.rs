@@ -24,19 +24,24 @@
 
 use super::*;
 use std::fs;
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::io::{Read as _, Write as _};
 use std::os::unix::{
     fs::{MetadataExt as _, OpenOptionsExt as _},
     process::ExitStatusExt as _,
 };
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::process::Stdio;
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt as _, AsyncWrite, AsyncWriteExt as _, BufReader, Lines,
+};
+use tokio::process::Command;
 
 const CHILD_TEST: &str = "recovery::tests::publish::conversion_crash::conversion_crash_child";
 const TOKEN: &str = "CANAVERAL_TEST_CONVERSION_TOKEN";
 const TOKEN_FILE: &str = "conversion-child.token";
 const REPLY: &str = "CONVERSION_CHILD ACK ";
-const REQUEST_LIMIT: u64 = 64 * 1024;
+// The receipt repeats the approval's voter and fence lists. Leave room for
+// both copies, the fixed markers and log positions.
+const REQUEST_LIMIT: usize = 2 * canaveral_domain::MAX_RECOVERY_APPROVAL_BYTES + 4096;
 
 /// The only stores a child opens, each by a fixed name in its own directory.
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
@@ -56,16 +61,6 @@ pub(super) struct Request {
     pub(super) candidate: StoreMarker,
     pub(super) proof: Receipt,
     pub(super) now: u64,
-}
-
-/// The one child this test spawned. Dropping it kills and reaps only it.
-struct Spawned(Child);
-
-impl Drop for Spawned {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
 }
 
 /// The child's working directory, if it is a temporary directory holding
@@ -118,21 +113,25 @@ fn child_store(directory: &Path, store: ChildStore) -> PathBuf {
     path
 }
 
+fn read_request(input: impl std::io::Read) -> Result<Request, &'static str> {
+    let mut bytes = Vec::new();
+    input
+        .take(REQUEST_LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "the request is unreadable")?;
+    if bytes.len() > REQUEST_LIMIT {
+        return Err("the request is too large");
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "the request is malformed")
+}
+
 #[tokio::test]
 async fn conversion_crash_child() {
     let Ok(token) = std::env::var(TOKEN) else {
         return;
     };
     let directory = authorized_directory(&token);
-    let mut request = Vec::new();
-    std::io::stdin()
-        .lock()
-        .take(REQUEST_LIMIT)
-        .read_to_end(&mut request)
-        .expect("the request is unreadable");
-    let Ok(request) = serde_json::from_slice::<Request>(&request) else {
-        panic!("the request is malformed");
-    };
+    let request = read_request(std::io::stdin().lock()).expect("the child refused its request");
     let path = child_store(&directory, request.store);
     // The ordinary survivor path: persist the conversion, then reply.
     let receipt = intake(
@@ -153,13 +152,60 @@ async fn conversion_crash_child() {
     tokio::time::sleep(crate::STARTUP_TIMEOUT * 3).await;
 }
 
+/// Writing the request can itself block on a full pipe. The child reads
+/// until EOF, so close stdin before waiting for its one durable reply.
+async fn exchange(
+    mut input: impl AsyncWrite + Unpin,
+    lines: &mut Lines<impl AsyncBufRead + Unpin>,
+    request: &[u8],
+) -> Result<String, &'static str> {
+    tokio::time::timeout(crate::STARTUP_TIMEOUT, async {
+        input
+            .write_all(request)
+            .await
+            .map_err(|_| "the child did not take its request")?;
+        drop(input);
+        while let Some(line) = lines
+            .next_line()
+            .await
+            .map_err(|_| "the reply is unreadable")?
+        {
+            if let Some((_, reply)) = line.split_once(REPLY) {
+                return Ok(reply.to_owned());
+            }
+        }
+        Err("the child did not reply with its durable receipt")
+    })
+    .await
+    .map_err(|_| "the child exchange timed out")?
+}
+
+#[tokio::test(start_paused = true)]
+async fn conversion_deadline_covers_a_full_request_pipe_and_an_unanswered_request() {
+    for capacity in [1, 16] {
+        let (input, _unread) = tokio::io::duplex(capacity);
+        let (_silent, output) = tokio::io::duplex(16);
+        let mut lines = BufReader::new(output).lines();
+        let start = tokio::time::Instant::now();
+        assert_eq!(
+            exchange(input, &mut lines, b"request").await.err(),
+            Some("the child exchange timed out")
+        );
+        assert_eq!(start.elapsed(), crate::STARTUP_TIMEOUT);
+    }
+}
+
 /// Run a survivor's conversion in a child, read its durable reply and kill
 /// exactly that child before anyone records the reply. Only the `Child`
 /// handle spawned here is signalled and reaped, also on every failure.
-pub(super) fn convert_in_child_and_kill(
+pub(super) async fn convert_in_child_and_kill(
     directory: &Path,
     request: &Request,
 ) -> Result<Receipt, &'static str> {
+    let request = serde_json::to_vec(request).map_err(|_| "the request could not be encoded")?;
+    if request.len() > REQUEST_LIMIT {
+        return Err("the request is too large");
+    }
     let token = Uuid::new_v4().to_string();
     let token_file = directory.join(TOKEN_FILE);
     fs::OpenOptions::new()
@@ -169,64 +215,42 @@ pub(super) fn convert_in_child_and_kill(
         .open(&token_file)
         .and_then(|mut file| file.write_all(token.as_bytes()))
         .map_err(|_| "the child could not be authorized")?;
-    let request = serde_json::to_vec(request).map_err(|_| "the request could not be encoded")?;
     let executable = std::env::current_exe().map_err(|_| "the test executable is unknown")?;
-    let mut child = Spawned(
-        Command::new(executable)
-            .args(["--exact", CHILD_TEST, "--nocapture"])
-            .current_dir(directory)
-            .env(TOKEN, &token)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| "the child could not be spawned")?,
-    );
-    // Dropping the pipe after the write ends the child's request.
-    child
-        .0
-        .stdin
-        .take()
-        .ok_or("the child has no input pipe")?
-        .write_all(&request)
-        .map_err(|_| "the child did not take its request")?;
-    let stdout = child
-        .0
-        .stdout
-        .take()
-        .ok_or("the child has no output pipe")?;
-    let (sender, replies) = mpsc::channel();
-    let reader = std::thread::spawn(move || {
-        for line in BufReader::new(stdout).lines() {
-            let Ok(line) = line else { break };
-            if let Some((_, reply)) = line.split_once(REPLY) {
-                let _ = sender.send(reply.to_owned());
-            }
-        }
-    });
-    let reply = replies
-        .recv_timeout(crate::STARTUP_TIMEOUT)
-        .map_err(|_| "the child did not reply with its durable receipt")?;
-    // The child is still running when its reply has been read.
-    if !matches!(child.0.try_wait(), Ok(None)) {
-        return Err("the child ended before it was killed");
-    }
-    child
-        .0
-        .kill()
-        .map_err(|_| "the child could not be killed")?;
+    let mut child = Command::new(executable)
+        .args(["--exact", CHILD_TEST, "--nocapture"])
+        .current_dir(directory)
+        .env(TOKEN, &token)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|_| "the child could not be spawned")?;
+    let stdin = child.stdin.take().ok_or("the child has no input pipe")?;
+    let stdout = child.stdout.take().ok_or("the child has no output pipe")?;
+    let mut lines = BufReader::new(stdout).lines();
+    let reply = exchange(stdin, &mut lines, &request).await;
+    // Do this on timeout and broken pipes too. A successful exchange only
+    // counts when the child is still alive and this kill ends it.
+    let killed = child.start_kill();
     let status = child
-        .0
         .wait()
+        .await
         .map_err(|_| "the child could not be reaped")?;
-    if status.signal() != Some(9) {
+    fs::remove_file(&token_file).map_err(|_| "the child's token could not be removed")?;
+    let reply = reply?;
+    if killed.is_err() || status.signal() != Some(9) {
         return Err("the child did not die of the kill");
     }
-    reader.join().map_err(|_| "the reply reader failed")?;
-    if replies.try_recv().is_ok() {
-        return Err("the child replied more than once");
+    while let Some(line) = lines
+        .next_line()
+        .await
+        .map_err(|_| "the reply is unreadable")?
+    {
+        if line.contains(REPLY) {
+            return Err("the child replied more than once");
+        }
     }
-    fs::remove_file(token_file).map_err(|_| "the child's token could not be removed")?;
     serde_json::from_str(&reply).map_err(|_| "the child's reply is not a receipt")
 }
 
@@ -256,6 +280,51 @@ async fn assert_old_epoch_refused(survivor: &Survivor) {
         Some(OpenError::RecoverySurrendered)
     );
     assert_eq!(dump(&survivor.path), before);
+}
+
+#[tokio::test]
+async fn conversion_request_fits_both_signed_lists_and_refuses_a_truncated_envelope() {
+    let (lower, higher, mut intent) = pair().await;
+    intent.fenced_hosts = (10_000..11_200).map(Uuid::from_u128).collect();
+    let mut request = Request {
+        store: ChildStore::Fixture,
+        local: higher.local,
+        approval: sign(approval(&intent)),
+        candidate: lower.local,
+        proof: Receipt {
+            local: lower.local,
+            last_log: intent.activation,
+            snapshot_base: None,
+            intent,
+        },
+        now: NOW,
+    };
+    let signed = serde_json::to_vec(&request.approval).unwrap();
+    assert!(canaveral_domain::SignedRecoveryApproval::from_json(&signed).is_ok());
+    let mut bytes = serde_json::to_vec(&request).unwrap();
+    assert!(bytes.len() > canaveral_domain::MAX_RECOVERY_APPROVAL_BYTES);
+    let decoded = read_request(bytes.as_slice()).unwrap();
+    assert!(decoded.approval == request.approval && decoded.proof == request.proof);
+    // A valid request followed by enough padding to cross the boundary must
+    // also be refused, even though its prefix alone parses as valid JSON.
+    bytes.resize(REQUEST_LIMIT, b' ');
+    assert!(read_request(bytes.as_slice()).is_ok());
+    bytes.push(b' ');
+    assert_eq!(
+        read_request(bytes.as_slice()).err(),
+        Some("the request is too large")
+    );
+    request
+        .proof
+        .intent
+        .fenced_hosts
+        .extend((12_000..14_000).map(Uuid::from_u128));
+    let directory = higher.path.parent().unwrap();
+    assert_eq!(
+        convert_in_child_and_kill(directory, &request).await.err(),
+        Some("the request is too large")
+    );
+    assert!(!directory.join(TOKEN_FILE).exists());
 }
 
 #[tokio::test]
@@ -302,7 +371,9 @@ async fn a_converted_survivor_killed_after_its_durable_reply_never_rejoins_the_o
         proof: lower_pledge.clone(),
         now: NOW,
     };
-    let converted = convert_in_child_and_kill(higher.path.parent().unwrap(), &request).unwrap();
+    let converted = convert_in_child_and_kill(higher.path.parent().unwrap(), &request)
+        .await
+        .unwrap();
     assert_eq!(
         converted,
         Receipt {

@@ -1301,6 +1301,7 @@ async fn crash_before_receipt(
         now,
     };
     let lost = convert_in_child_and_kill(directory, &request)
+        .await
         .map_err(|reason| Refusal(format!("the conversion crash failed: {reason}")))?;
     report.put("crash_child_deaths", 1);
 
