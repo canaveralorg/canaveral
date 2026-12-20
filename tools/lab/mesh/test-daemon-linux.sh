@@ -336,10 +336,26 @@ echo 'ASSERT ACTUAL_DAEMON_MESH_REVOCATION'
 for pid in "${pids[@]}"; do kill -KILL "$pid" 2>/dev/null || true; done
 for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null || true; done
 pids=()
+# A network manager can remove a peer route. A different route in its
+# place must block teardown before it touches the owned endpoint.
+mesh_run ip -n "$host_a" -4 route del 198.18.124.2/32 via 192.0.2.2 proto 99
+mesh_run ip -n "$host_a" -4 route add 198.18.124.2/32 via 192.0.2.2 proto 98
+if prepare_topology teardown "$host_a" "$a" "$control_node" 1 2 192.0.2.2 2>"$scratch/conflict.log"; then
+  echo 'Teardown accepted a conflicting peer route' >&2
+  exit 1
+fi
+grep -Fq 'peer route differs for 198.18.124.2' "$scratch/conflict.log"
+[[ -n $(ip -n "$host_a" -4 route show exact 198.18.124.1/32 proto 99) ]]
+mesh_run ip -n "$host_a" -4 route del 198.18.124.2/32 via 192.0.2.2 proto 98
+# Resume with a missing peer route on one host and a missing endpoint on
+# the other, as after an interrupted teardown.
+mesh_run ip -n "$host_b" -4 route del 198.18.124.2/32 dev cvlhost0 proto 99
 prepare_topology teardown "$host_a" "$a" "$control_node" 1 2 192.0.2.2
 topology_a=false
 prepare_topology teardown "$host_b" "$b" "$member_node" 2 1 192.0.2.6
 topology_b=false
+[[ -z $(ip -n "$host_b" -4 route show exact 198.18.124.1/32) ]]
+echo 'ASSERT ACTUAL_DAEMON_MESH_PARTIAL_ROUTE_TEARDOWN'
 prepare_topology teardown "$host_a" "$a" "$control_node" 1 2 192.0.2.2
 assert_management_route "$host_a" 192.0.2.2 "$old_a"
 assert_management_route "$host_b" 192.0.2.6 "$old_b"

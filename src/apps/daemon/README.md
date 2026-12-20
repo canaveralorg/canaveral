@@ -765,6 +765,10 @@ sudo bash tools/lab/mesh/provision-linux.sh teardown "${provision[@]}"
 sudo umount "$RUNTIME/mesh-bpffs"
 ~~~
 
+With the ownership marker and links intact, teardown accepts missing
+endpoint or peer routes. It checks every remaining route before removing
+any. A conflicting route stops teardown.
+
 Keep the node's state and mesh journal across a topology teardown or a
 reboot. Provision the same topology again before restarting the worker.
 This provisioning is an operator step. The daemon configures WireGuard

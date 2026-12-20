@@ -13377,6 +13377,7 @@ coverage:
           - mesh_linux_wire::enrolled_daemons_enforce_mesh_on_the_wire
   - capabilities:
       - feature:linux-mesh-routed-host-provisioning
+      - feature:linux-mesh-partial-route-teardown
     checks:
       - job: core/linux-mesh-wire
         tests:
