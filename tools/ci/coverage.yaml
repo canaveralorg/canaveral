@@ -736,6 +736,27 @@ coverage:
         tests:
           - "lab::macOS restore rehearsal is refused off macOS before host operations"
   - capabilities:
+      - feature:lab_linux_phase1_loss_clock_measurement
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 loss clock bounds derive a coupled rate and allowance from brackets"
+          - "lab::phase1 loss clock bounds refuse reboots, suspend, Mac sleep, overlapping brackets and short windows"
+          - "lab::phase1 loss clock run emits matching receipts per role with auditable evidence"
+          - "lab::phase1 loss clock run withholds receipts for refused, rebooted or interrupted windows"
+          - "lab::phase1 loss clock command validates its arguments, output and lab home before any guest call"
+          - "lab::phase1 loss clock session frames replies, stamps arrival and times out a silent guest"
+          - "lab::phase1 loss clock guest checks its slot and answers read-only clock samples as nobody"
+      - job: core/lab-macos
+        tests:
+          - "lab::phase1 loss clock bounds derive a coupled rate and allowance from brackets"
+          - "lab::phase1 loss clock bounds refuse reboots, suspend, Mac sleep, overlapping brackets and short windows"
+          - "lab::phase1 loss clock run emits matching receipts per role with auditable evidence"
+          - "lab::phase1 loss clock run withholds receipts for refused, rebooted or interrupted windows"
+          - "lab::phase1 loss clock command validates its arguments, output and lab home before any guest call"
+          - "lab::phase1 loss clock session frames replies, stamps arrival and times out a silent guest"
+          - "lab::phase1 loss clock guest checks its slot and answers read-only clock samples as nobody"
+  - capabilities:
       - mcp-tool:environment_request
       - mcp-tool:environment_status
       - mcp-tool:environment_wait

@@ -1,5 +1,6 @@
 import { bootMedia } from './phase1-media.mjs';
 import { vmWorkloadId } from './phase1-workload-id.mjs';
+import './loss-clock.test.mjs';
 import './phase1-evidence.test.mjs';
 import './soak.test.mjs';
 import './loss-timing.test.mjs';

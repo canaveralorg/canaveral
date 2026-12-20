@@ -581,6 +581,61 @@ the harness against a stubbed `limactl` with
 `node --test tools/lab/lab.test.mjs`, which the required `core/lab-linux`
 and `core/lab-macos` jobs also run.
 
+### Lab loss clock measurement
+
+The clock measurement records the guest clock bounds of a `measured-lab`
+loss timing profile on the managed deployment. It changes no guest. Each
+guest runs a read-only sampler as `nobody`, and the Mac stamps every request
+just before sending it and when its reply arrives. These are VM values on one
+Mac. The guests share its counter, CPU and power. They never certify native
+hardware, and production profiles still need `measured-native` trials.
+
+Deploy with `--lab-loss-timing`. Then give the deployment receipt, a new
+output directory and, optionally, a duration from 300 to 14400 seconds
+(default 1800), a sample interval from 250 to 10000 ms (default 1000) and a
+short condition label such as `idle` or `loaded`. The tool neither loads nor
+pauses a guest. It only records the label.
+
+```sh
+CANAVERAL_LAB_HOME=~/.lima-canaveral node tools/lab/loss-clock-measure.mjs measure \
+  DEPLOY_RECEIPT OUTPUT_DIR [SECONDS [INTERVAL_MS [CONDITION]]]
+```
+
+It writes three things to `OUTPUT_DIR`:
+
+- `evidence.json` holds every raw sample and the derivation for each guest,
+  with the stated assumptions.
+- `receipts/GUEST.BOUND.json` holds one measurement receipt for each bound
+  and guest whose window passed every check. Each receipt's `method` names
+  the evidence digest.
+- `index.json` lists every digest and a `missing` entry for each bound
+  without a receipt. The same index is printed to stdout.
+
+Hosts get `slowHostPpm`, `lostHostNs`, `slowSurvivorPpm` and
+`survivorClockLossNs`. Voters get `fastControllerPpm`, `controllerErrorNs`,
+`fastObserverPpm`, `observerErrorNs` and both survivor bounds.
+`stopHostNs` and `initiationRealNs` are not clock bounds, so this tool
+leaves them to the stop latency observation. Pass the receipts to the loss
+timing plan as they are.
+
+The slow rate is the whole window's lower bound, capped at 1000000 ppm.
+The missing time is the largest shortfall against that rate over any pair
+of samples, with both brackets counted. The fast rate is the upper bound,
+at least 1000000 ppm. The observer error is the largest gain over that rate,
+plus any boot offset growth the centisecond `/proc/uptime` readings cannot
+rule out. The controller error adds the largest deviation of a five-second
+userspace timer. That timer stands in for the daemon's own timers, which
+the tool does not instrument. Each rate and its allowance are a pair. A
+profile may use a looser rate with the same allowance.
+
+A window gets no receipts if any of these happens: the guest boot changes,
+its boot clock moves against its monotonic clock, the Mac sleeps or steps
+its clock, brackets overlap, a reply is late or out of sequence, or the
+window is shorter than 270 seconds. A dropped timer event withholds only
+`controllerErrorNs`. The tool exits 0 when every receipt was written, 3
+with a partial set, and 1 when it refuses or is interrupted. An interrupted
+run writes evidence and no receipts.
+
 ## Inject faults in two Linux guests
 
 Run `tools/lab/lab fault NAME PEER MODE EVIDENCE_DIR [SECONDS]` for two
