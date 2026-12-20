@@ -2252,6 +2252,8 @@ coverage:
           - canaveral_store::recovery::tests::publish::peer_exchange_race::the_authenticated_identity_carries_no_incarnation_into_the_store
           - canaveral_store::recovery::tests::publish::peer_exchange_lab::lab_address_policy
           - canaveral_store::recovery::tests::publish::peer_exchange_lab::local_loopback_rehearsal_of_proof_eight
+          - canaveral_store::recovery::tests::publish::peer_exchange_lab::local_loopback_return_of_the_converted_survivor
+          - canaveral_store::recovery::tests::publish::peer_exchange_lab::lab_return_materials_bind_the_committed_enrolment
   - capabilities:
       - feature:lease-recovery-approval-and-receipts
     checks:

@@ -642,6 +642,18 @@ loopback. The two ignored entries run them across guests. Both use a
 test roster, a test clock for seeding and an in-memory Raft transport
 for the final start. Neither drives a running cluster through recovery.
 
+The [return phase](../src/core/cluster/store/src/recovery/peer_exchange_return_tests.rs)
+reopens the published image on the winner. It pins the other worker's
+public key from the committed node row. It refuses the old epoch, an
+unenrolled key and an early attempt to use the next incarnation. The
+returning worker joins, then supplies a cleanup report. The store rejects
+mismatched evidence and requires a drain on the test clock. Quarantine
+and promotion must each survive a restart. The worker must report under
+its new incarnation while the earlier identity is refused. The winner
+also checks stale commands against the store directly. The returning
+worker's original image stays surrendered. The cleanup report is a
+fixture and the returned node gains no control role or vote.
+
 The [offline rehearsal driver](../src/core/cluster/store/src/recovery/deployed_copy_tests.rs)
 is the ignored test `offline_rehearsal_on_detached_copies`. It serves a
 disposable Linux rehearsal on detached copies of one survivor of two or two

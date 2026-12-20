@@ -1694,6 +1694,11 @@ runner kills only a's worker after it reports a durable conversion and
 a lost reply. A cold export of that store travels over the lab management
 channel. Fresh workers replay the claim twice. Require a zero exit,
 `higher-cannot-publish` on a and `lower-published-verified` on b.
+The runner then starts a new pair of workers on the same stores. Require
+`own-store-unchanged` and `returned` on a and `return-verified` on b.
+The higher candidate presents its enrolled identity again. Only the
+new incarnation can report after promotion. The old store on a stays
+surrendered. Use fresh fixtures for each repetition.
 Compare the boot times only within each guest. The runner groups the
 logs by guest within each phase and cleans up the private directories.
 

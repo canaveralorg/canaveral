@@ -108,3 +108,7 @@ higher cat "$right/pair/higher/export.db" |
 both restart
 grep -q '^LAB lower lower-published-verified ' "$log/lower"
 grep -q '^LAB higher higher-cannot-publish ' "$log/higher"
+both return
+grep -q '^LAB lower return-verified ' "$log/lower"
+grep -q '^LAB higher own-store-unchanged ' "$log/higher"
+grep -q '^LAB higher returned ' "$log/higher"
