@@ -1151,6 +1151,26 @@ aaa313a2c6264f81fa2141c6fa0837ff729e50c76cd64ab5541e2572e446cdb4  guest trial sc
 8f102b10d5ebdb21938cd05698b1e60ac0aaa0e8e191d21aec71b195ac459f91  removal
 ```
 
+### Repeat from RC1 to schema 56 at e1a55cac6
+
+The same empty-guest trial ran again on 20 December 2026 from 01:22:52
+to 01:23:15 UTC. The RC1 archive, installer and guest trial script had the
+same digests as above. Without the migration flag the refusal left the
+service PID, binary, journal and organisation unchanged. With the opt-in,
+the service upgraded directly from schema 50 and `CNVSNP42` to schema 56
+and `CNVSNP44`, still on Raft format 47. Both CLI installs and both
+`cvl --help` checks passed. After a different guest boot the original
+session could still read the organisation with the same account, group
+and database ownership. CLI removal and service purge both succeeded.
+The same limits on rolling upgrades, containers and rollback apply.
+
+```text
+3fef0528c470dd0509598d05b0c1623fd863d31926f811677c0d1b4553351fde  phase1.json
+a003590b21065da77a2e5c4269561d2438c4d746cb29b2e4c1cb6aef2932c0d5  install and upgrade
+e60cca50f622aab45a8539d1b6dbb53533464f1a0f73c9a2bcf6d6efd3348435  after reboot
+3deea45e82d3ada4911751e06ddcbf95c2f183e626e3a8f6011e340f361f0579  removal
+```
+
 ## Deployed VM moves and isolation at 0f8659b33
 
 On 20 December 2026 four independent voters and two Linux ARM64 VM hosts
