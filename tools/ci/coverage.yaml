@@ -14910,6 +14910,7 @@ coverage:
           - canaveral_network::ingress_deadline::tests::ingress_cutoff_remains_live_after_a_readback_crosses_the_second_boundary
   - capabilities:
       - feature:ingress-local-backend-observed-readiness
+      - feature:ingress-admission-timer-and-closure-retry
     checks:
       - job: core/project-network
         tests:

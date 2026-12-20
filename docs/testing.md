@@ -424,10 +424,14 @@ renewing anything. If the same attachment's observation now ends before the
 installed admission, that refresh replaces the backend's admission member
 with one that expires at the new cutoff and leaves its flow member alone.
 
-New connections need a member of a separate admission set whose kernel
-timeout runs beside the wall clock cutoff, so a wall clock step back cannot
-reopen admission. A timeout starts when its change commits, so it can end
-that short preparation after the requested cutoff.
+New connections also require a live member of an admission set. The
+kernel timeout bounds admission if the wall clock moves backwards. It
+starts when the change commits, so its expiry can lag the requested boot
+deadline by the time taken to apply the change. The reactor uses the
+earlier of the boot deadline and the rounded wall deadline. Withdrawal
+checks the requested timer even if that reactor window has already ended.
+The native test probes both sides of a narrowed deadline and keeps an
+established stream open across it.
 
 A gate update that fails before it changes anything keeps the cached gate,
 which still describes the kernel. A failure from the change onwards may
@@ -435,7 +439,10 @@ follow a commit. The daemon then drops every cached tuple, remote ones
 included, and its dial targets, and the network layer replaces the gate with
 one that admits nothing, or empties its sets, and reads it back. Until a read
 back confirms the closure, the attachment stays marked, nothing is installed
-in it, and each pass tries again. The unconfirmed gate admits at most what
+in it, and each pass tries again. The fixture also denies access to the
+network controller during revocation and detach. A pinned namespace must
+remain tracked through that failure and be closed after access returns.
+The unconfirmed gate admits at most what
 its earlier installations allowed, up to their own cutoffs. A foreign table
 of the same name is never touched.
 

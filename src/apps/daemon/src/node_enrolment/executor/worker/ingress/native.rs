@@ -546,6 +546,7 @@ async fn routed_ingress_admits_exact_ports_and_withdraws_before_address_reuse() 
     };
     let state = crate::node_enrolment::executor::tests::private_scratch();
     let host = Arc::new(FixtureHost {
+        networks_offline: Default::default(),
         queue: Queue::test_queue(state.path().join("queue"), subject),
         networks: Mutex::new(Networks {
             controller: local,
@@ -818,6 +819,24 @@ async fn routed_ingress_admits_exact_ports_and_withdraws_before_address_reuse() 
     copy_response(&mut held, &mut held_backend).await;
     let mut skipped = horizon();
     let until = skipped.sent_nanos + 1_000_000_000;
+    // Model a wall-clamped reactor deadline that is already earlier
+    // than the observation. The kernel's boot timer is still later.
+    {
+        let mut state = platform.state.lock().unwrap();
+        let installed = state
+            .live
+            .get_mut(&key(retirement))
+            .unwrap()
+            .gate
+            .as_mut()
+            .unwrap()
+            .backends
+            .iter_mut()
+            .find(|entry| entry.backend.permit == local_backend.permit)
+            .unwrap();
+        assert!(installed.timer_until > until);
+        installed.accept_until = until - 100_000_000;
+    }
     // Under a second of admission is left, so no batch runs.
     skipped.sent_nanos -= 2_500_000_000;
     *host.local.lock().unwrap() = vec![LocalReplica {
@@ -840,18 +859,61 @@ async fn routed_ingress_admits_exact_ports_and_withdraws_before_address_reuse() 
         .iter()
         .find(|entry| entry.backend.permit == local_backend.permit)
         .unwrap()
-        .accept_until;
+        .timer_until;
     assert!(
         cached <= until,
         "the cached local admission was not narrowed"
     );
     // These probes bypass the reactor, which alone would already refuse.
+    connects(local_target(&namespace()), &local_listen).await;
     sleep_until(&clock, until).await;
     refused(local_target(&namespace())).await;
     connects(remote_target(&namespace()), &remote_listen).await;
     copy_response(&mut held, &mut held_backend).await;
     drop((held, held_backend));
     *host.local.lock().unwrap() = vec![healthy];
+
+    // A stale gate must be revoked even if the cached flow window
+    // appears elapsed. Fail both revocation and detach. A pinned
+    // namespace must stay tracked until closure can be confirmed.
+    let prepared = platform
+        .prepare_blocking(&projection, horizon(), &[])
+        .unwrap();
+    assert!(prepared.gates.contains_key(&(route, local_backend.permit)));
+    let pinned = namespace();
+    {
+        let mut state = platform.state.lock().unwrap();
+        let row = *state
+            .journal
+            .rows
+            .iter()
+            .find(|row| row.retirement == retirement)
+            .unwrap();
+        let live = state.live.get_mut(&key(retirement)).unwrap();
+        live.gate.as_mut().unwrap().flow_until = 1;
+        host.networks_offline
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        platform.withdraw_obsolete(&mut state, row, &[], horizon().boot);
+        let live = &state.live[&key(retirement)];
+        assert!(live.closing && live.gate.is_none());
+        assert!(Arc::ptr_eq(&live.namespace, &pinned));
+    }
+    let prepared = platform
+        .prepare_blocking(&projection, horizon(), &[])
+        .unwrap();
+    assert!(prepared.gates.is_empty());
+    host.networks_offline
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let mut skipped = horizon();
+    skipped.sent_nanos -= 2_500_000_000;
+    let prepared = platform
+        .prepare_blocking(&projection, skipped, &[])
+        .unwrap();
+    assert!(prepared.gates.is_empty());
+    assert!(!platform.state.lock().unwrap().live[&key(retirement)].closing);
+    refused(remote_target(&pinned)).await;
+    refused(local_target(&pinned)).await;
+    drop(pinned);
 
     // A replacement that may have committed leaves the gate's contents
     // unknown. The gate is closed and read back closed, so no backend is
@@ -1199,6 +1261,7 @@ async fn routed_ingress_admits_exact_ports_and_withdraws_before_address_reuse() 
 }
 
 struct FixtureHost {
+    networks_offline: std::sync::atomic::AtomicBool,
     queue: Queue,
     networks: Mutex<Networks>,
     remote: routed::Installed,
@@ -1225,6 +1288,12 @@ impl IngressHost for FixtureHost {
     }
 
     fn networks(&self) -> io::Result<std::sync::MutexGuard<'_, Networks>> {
+        if self
+            .networks_offline
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(unavailable());
+        }
         self.networks.lock().map_err(|_| unavailable())
     }
 
@@ -1762,6 +1831,7 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
 
     let state = crate::node_enrolment::executor::tests::private_scratch();
     let host = Arc::new(FixtureHost {
+        networks_offline: Default::default(),
         queue: Queue::test_queue(state.path().join("queue"), subject),
         networks: Mutex::new(Networks {
             controller: local,

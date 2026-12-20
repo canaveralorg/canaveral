@@ -212,6 +212,9 @@ struct InstalledBackend {
     backend: IngressBackend,
     /// The attachment a local backend was verified on.
     attachment: Option<network::AttachmentHandle>,
+    /// Boot deadline requested for the admission set. The reactor's
+    /// wall-clamped deadline can precede this by almost a second.
+    timer_until: u64,
     accept_until: u64,
 }
 
@@ -622,7 +625,7 @@ impl LinuxPlatform {
             current.retain(|(_, observed)| {
                 sample.is_some_and(|(_, now)| observed.is_none_or(|observed| now < observed.until))
             });
-            self.withdraw_obsolete(&mut state, row, &current);
+            self.withdraw_obsolete(&mut state, row, &current, horizon.boot);
             let Some((_, now)) = sample else {
                 continue;
             };
@@ -777,6 +780,9 @@ impl LinuxPlatform {
         let started = std::time::Instant::now();
         state.remember(row)?;
         let row_key = key(row.retirement);
+        if state.live.get(&row_key).is_some_and(|live| live.closing) {
+            return Err(unavailable());
+        }
         {
             let mut network = self.host.networks()?;
             let Networks { controller, floors } = &mut *network;
@@ -807,7 +813,6 @@ impl LinuxPlatform {
                     return Err(unavailable());
                 }
             } else {
-                state.live.remove(&row_key);
                 if endpoint.is_some()
                     && !controller
                         .detach_ingress(row.network, row.subnet, row.assignment, row.source, floors)
@@ -815,6 +820,7 @@ impl LinuxPlatform {
                 {
                     return Err(unavailable());
                 }
+                state.live.remove(&row_key);
                 controller
                     .ensure_ingress(row.network, row.subnet, floors)
                     .map_err(network_error)?;
@@ -898,10 +904,7 @@ impl LinuxPlatform {
     /// that comes before the installed one. Its established flows keep their
     /// cutoff. This runs on every pass, whether or not a gate update runs,
     /// and renews nothing. If the change fails, the whole attachment goes.
-    fn withdraw_obsolete(&self, state: &mut State, row: Row, current: &[Current]) {
-        let Some((boot, now)) = self.host.queue().sample().map(|(boot, now)| (boot, now.0)) else {
-            return;
-        };
+    fn withdraw_obsolete(&self, state: &mut State, row: Row, current: &[Current], boot: Uuid) {
         let Some(live) = state.live.get_mut(&key(row.retirement)) else {
             return;
         };
@@ -920,11 +923,11 @@ impl LinuxPlatform {
                 obsolete.push(entry);
                 continue;
             };
-            let supported = observed.map_or(entry.accept_until, |observed| {
-                entry.accept_until.min(observed.until.0)
+            let supported = observed.map_or(entry.timer_until, |observed| {
+                entry.timer_until.min(observed.until.0)
             });
             let (installed, held) = admission.entry(address(&entry)).or_default();
-            *installed = (*installed).max(entry.accept_until);
+            *installed = (*installed).max(entry.timer_until);
             *held = (*held).max(supported);
             kept.push(entry);
         }
@@ -935,19 +938,21 @@ impl LinuxPlatform {
             .collect();
         let narrowed: BTreeMap<_, _> = admission
             .into_iter()
-            .filter(|(_, (installed, held))| held < installed && now < *installed)
+            .filter(|(_, (installed, held))| held < installed)
             .map(|(destination, (_, held))| (destination, held))
             .collect();
         // Record the narrower admission first. If the kernel change fails,
         // the attachment goes anyway.
         for entry in &mut kept {
-            if let Some(held) = narrowed.get(&address(&*entry)) {
+            if let Some(held) = narrowed.get(&address(entry)) {
+                entry.timer_until = entry.timer_until.min(*held);
                 entry.accept_until = entry.accept_until.min(*held);
             }
         }
         gate.backends = kept;
-        // Past the flow cutoff the kernel rules already refuse everything.
-        if (stale.is_empty() && narrowed.is_empty()) || now >= gate.flow_until {
+        // A wall-clock step can make even an apparently elapsed rule
+        // effective again until the corresponding kernel member expires.
+        if stale.is_empty() && narrowed.is_empty() {
             return;
         }
         // Round down. The kernel timer starts when the change commits, so it
@@ -1045,9 +1050,12 @@ impl LinuxPlatform {
                 .into_iter()
                 .filter_map(|(backend, attachment, destination)| {
                     let accept = installed.get(&destination)?;
+                    let timer = destinations[&destination]
+                        .map_or(fresh.millis, |own| own.millis.min(fresh.millis));
                     Some(InstalledBackend {
                         backend,
                         attachment,
+                        timer_until: timer.get().saturating_mul(1_000_000),
                         accept_until: accept.millis.get().saturating_mul(1_000_000),
                     })
                 })
@@ -1078,10 +1086,21 @@ impl LinuxPlatform {
             .lock()
             .map_err(|_| unavailable())?
             .retain(|(candidate, _), _| *candidate != row_key);
-        state.live.remove(&row_key);
+        // Keep this namespace reachable until detach succeeds. If both
+        // closure and detach fail, a later pass must retry closure before
+        // it can install anything or publish another dial target.
+        if let Some(live) = state.live.get_mut(&row_key) {
+            live.gate = None;
+            live.closing = true;
+        }
         {
             let mut network = self.host.networks()?;
             let Networks { controller, floors } = &mut *network;
+            if let Some(live) = state.live.get(&row_key) {
+                // A confirmed detach isolates the namespace even if its
+                // packet filter cannot be read back.
+                let _ = controller.close_ingress(&live.namespace);
+            }
             if !controller
                 .detach_ingress(row.network, row.subnet, row.assignment, row.source, floors)
                 .map_err(network_error)?
@@ -1089,6 +1108,7 @@ impl LinuxPlatform {
                 return Err(unavailable());
             }
         }
+        state.live.remove(&row_key);
         state.remove(row)
     }
 }
