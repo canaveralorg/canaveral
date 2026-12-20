@@ -356,7 +356,8 @@ impl Replication {
         Ok(())
     }
 
-    /// The installation half of a loss admission, with no command. It takes
+    /// An intact installation needs only a local clock sample. Installing
+    /// a missing or invalid anchor, like the first half of a loss, takes
     /// the same authority check, membership lock and store budget as
     /// `execute_leader_command`, and a failure invalidates the anchor just
     /// as a failed admission does. Contention on the membership lock returns
@@ -369,6 +370,30 @@ impl Replication {
             || super::timeout(self, self.command_authority()).await? != authority
         {
             return Err(StoreError::Unavailable);
+        }
+        // Probing the wait grants no authority. A healthy repeat does not
+        // take the membership lane or run another quorum round. Even if the
+        // term or clock changes after this read, a real loss must still pass
+        // its own barrier and validate the anchor under the membership lock.
+        let db = self.database.clone();
+        let installed = self
+            .database
+            .run(move |handle| {
+                let Some(prior) =
+                    anchor(&handle.connection)?.filter(|prior| prior.authority == authority)
+                else {
+                    return Ok(false);
+                };
+                let gate = db.gate().ok_or(StoreError::Unavailable)?.1.as_ref();
+                let observation = db.renewal_clock().sample(gate);
+                Ok(observation.installed
+                    && observation
+                        .now
+                        .is_some_and(|now| continuous(prior.observed, now)))
+            })
+            .await?;
+        if installed {
+            return Ok(());
         }
         let _membership = self
             .membership_operation

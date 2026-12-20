@@ -59,6 +59,7 @@ enum Event {
 
 struct World {
     heartbeat: Due,
+    prepare_delay: Duration,
     leader: bool,
     liveness: ProtectedHostLiveness,
     loss: bool,
@@ -77,6 +78,7 @@ impl Script {
     fn new(mesh_readable: Duration, vms: u32) -> Self {
         Self(Mutex::new(World {
             heartbeat: Due::now(),
+            prepare_delay: Duration::ZERO,
             leader: true,
             liveness: ProtectedHostLiveness::default(),
             loss: false,
@@ -139,10 +141,14 @@ impl Control for Script {
 
     async fn prepare_wait(&self, expected: LeaderCommandAuthority) {
         assert_eq!(expected, authority());
-        self.with(|world| {
+        let delay = self.with(|world| {
             assert!(world.leader);
             world.record(Event::Prepare);
+            world.prepare_delay
         });
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
     }
 
     async fn state(&self) -> Option<DetectorState> {
@@ -429,6 +435,16 @@ async fn a_run_of_committed_steps_stops_at_the_budget() {
         replacement.due,
         Some(start + COMMIT * (PROGRESS_BUDGET as u32 + 1) + MESH_READBACK)
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_installation_counts_inside_the_silence_interval() {
+    let script = Script::new(Duration::ZERO, 1);
+    script.with(|world| world.prepare_delay = Duration::from_secs(3));
+    run_for(&script, Duration::from_secs(16)).await;
+    let third = script.times(Event::Silence(3));
+    assert_eq!(third.len(), 1);
+    assert!(third[0] >= 3 * HEARTBEAT_INTERVAL && third[0] < 3 * HEARTBEAT_INTERVAL + SLACK);
 }
 
 #[tokio::test(start_paused = true)]

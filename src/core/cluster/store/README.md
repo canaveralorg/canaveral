@@ -1279,11 +1279,12 @@ the same authority check, the membership lock taken without waiting, a fresh
 own-term ReadIndex in the pinned roster applied locally, and one store RPC
 budget. It records the installation sample and keeps sampling grants applied
 after it. A repeat under the same authority with an unbroken clock keeps the
-original installation time, so calling it often does not move the wait. A new
+original installation time. This check uses the local clock and durable
+anchor without taking the membership lock or repeating ReadIndex. A new
 term or membership revision, restart, snapshot installation or clock break
 still starts a full wait, and a failed barrier or refused clock drops the
-anchor. A held membership lock returns `Unavailable` and leaves the anchor
-untouched. The call appends nothing and admits nothing. Each loss still
+anchor. Contention on the membership lock during installation returns
+`Unavailable` and leaves the anchor untouched. The call appends nothing and admits nothing. Each loss still
 passes the full timed admission, the inventory and maintenance checks and the
 gate. It cannot shorten a wait, so the earliest fresh loss stays the later of
 installation and the last applied grant plus the conservative wait.

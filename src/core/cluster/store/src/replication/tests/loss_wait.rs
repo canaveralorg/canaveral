@@ -80,6 +80,15 @@ async fn early_loss_wait_admits_at_the_last_applied_grant_plus_the_wait() {
     let lane = leader.replication.as_ref().unwrap();
 
     loss_clock(gate, 100, 1_000 * SECOND);
+    // A real installation still serializes with membership changes.
+    {
+        let _busy = lane.membership_operation.try_lock().unwrap();
+        assert_eq!(
+            leader.prepare_loss_wait(authority).await,
+            Err(StoreError::Unavailable)
+        );
+        assert_eq!(installation(leader).await, None);
+    }
     leader.prepare_loss_wait(authority).await.unwrap();
     assert_eq!(installation(leader).await, Some(at(100, 1_000 * SECOND)));
 
@@ -123,13 +132,11 @@ async fn early_loss_wait_admits_at_the_last_applied_grant_plus_the_wait() {
     let cutoff = leader.renewal_cutoff().await.unwrap().unwrap();
     assert_eq!(cutoff.at, at(100, 1_150 * SECOND));
 
-    // A busy membership lane refuses without touching the anchor.
+    // A healthy repeat does not contend with membership or need another
+    // quorum read. The existing installation remains the only evidence.
     {
         let _busy = lane.membership_operation.try_lock().unwrap();
-        assert_eq!(
-            leader.prepare_loss_wait(authority).await,
-            Err(StoreError::Unavailable)
-        );
+        leader.prepare_loss_wait(authority).await.unwrap();
     }
     assert_eq!(installation(leader).await, Some(at(100, 1_000 * SECOND)));
 

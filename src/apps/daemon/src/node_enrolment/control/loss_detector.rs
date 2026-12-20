@@ -261,20 +261,6 @@ impl Detector {
             self.next_loss = None;
             return;
         };
-        // Install the leader's own clock anchor before suspicion. A healthy
-        // repeat keeps the original installation, a clock break or election
-        // needs a new one. Retry only on the ordinary interval. This never
-        // substitutes for the store's barrier and wait on the actual loss.
-        if failover
-            && hosts.iter().any(|host| {
-                host.host_only
-                    && !host.authority_closed
-                    && !host.loss_recorded
-                    && !host.liveness.suspect()
-            })
-        {
-            store.prepare_wait(authority).await;
-        }
         if let Some(profile) = self.committed.change(committed.as_ref()) {
             // The version and digest only: the evidence text stays in the store.
             tracing::info!(
@@ -303,6 +289,22 @@ impl Detector {
             )
             .await;
             self.next_loss = retry.map(|delay| Due::now() + delay);
+        }
+        // Install the leader's own clock anchor before suspicion. A healthy
+        // repeat keeps the original installation, a clock break or election
+        // needs a new one. Retry only on the ordinary interval. This never
+        // substitutes for the store's barrier and wait on the actual loss.
+        // Charge preparation to the open interval and give already due
+        // loss proposals priority over starting a new wait.
+        if failover
+            && hosts.iter().any(|host| {
+                host.host_only
+                    && !host.authority_closed
+                    && !host.loss_recorded
+                    && !host.liveness.suspect()
+            })
+        {
+            store.prepare_wait(authority).await;
         }
         self.open = start.map(|start| SilenceInterval {
             authority,
