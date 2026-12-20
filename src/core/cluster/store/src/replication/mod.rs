@@ -17,12 +17,12 @@
 //!   its exact incarnation, a Raft voter of its own committed or effective
 //!   configuration, or one that such a voter vouched for, from its own
 //!   committed configuration only, while that configuration is unchanged
-//!   (see `vouch`). An empty learner admits only
-//!   its explicit seeds. A learner whose transport reports the verified
-//!   admission it pinned them from (`Transport::seed_revision`) keeps
-//!   admitting them until its committed configuration reaches that
-//!   admission: replayed configurations are older and can list none of the
-//!   voters that now lead it. A learner therefore cannot campaign, lead or vouch,
+//!   and newer than this member's committed one (see `vouch`). An empty
+//!   learner admits only its explicit seeds. A learner whose transport
+//!   reports the verified admission it pinned them from
+//!   (`Transport::seed_revision`) keeps admitting them until its committed
+//!   configuration reaches that admission: replayed configurations are older
+//!   and can list none of the voters that now lead it. A learner therefore cannot campaign, lead or vouch,
 //!   and cannot write the log. Like any authenticated member, it can open a
 //!   channel, ask a voter for the voter list every member holds, forward its
 //!   own node's commands and grant its vote.
@@ -819,7 +819,7 @@ impl Replication {
             .saturating_duration_since(*self.last_contact.lock().unwrap())
             >= election_age;
         let seed = self.options.transport.seed_revision();
-        let (campaign, leader, basis, is_leader, behind) = node
+        let (campaign, leader, basis, committed_id, is_leader, behind) = node
             .with_raft_state(move |state| {
                 let (committed, effective) = memberships(state);
                 let local_voter = consensus_voter(local, state);
@@ -840,6 +840,7 @@ impl Replication {
                     campaign,
                     leader,
                     *effective.log_id(),
+                    *committed.log_id(),
                     is_leader && local_voter,
                     behind_seed(seed, committed),
                 )
@@ -860,7 +861,13 @@ impl Replication {
                         .cloned()
                         .ok_or(id)
                 })
-                .or_else(|id| self.vouched.lock().unwrap().peer(basis, id).ok_or(()))
+                .or_else(|id| {
+                    self.vouched
+                        .lock()
+                        .unwrap()
+                        .peer(basis, committed_id, id)
+                        .ok_or(())
+                })
                 .ok()
         });
 
@@ -909,7 +916,7 @@ impl Replication {
             .iter()
             .any(|seed| seed.identity == peer);
         let seed = self.options.transport.seed_revision();
-        let (allowed, basis) = self
+        let (allowed, basis, committed) = self
             .node()?
             .with_raft_state(move |state| {
                 let (committed, effective) = memberships(state);
@@ -931,7 +938,7 @@ impl Replication {
                     }
                     PeerRole::Control => voter_authority(peer, state),
                 };
-                (allowed, *effective.log_id())
+                (allowed, *effective.log_id(), *committed.log_id())
             })
             .await
             .map_err(|_| unavailable())?;
@@ -942,7 +949,7 @@ impl Replication {
         // trusts vouched for the peer while this node's configuration is
         // behind. See `Vouched`.
         if matches!(role, PeerRole::Connection | PeerRole::Consensus) && basis.is_some() {
-            if self.vouched.lock().unwrap().admits(basis, peer) {
+            if self.vouched.lock().unwrap().admits(basis, committed, peer) {
                 return Ok(());
             }
             self.refused_peer.store(true, Ordering::Release);

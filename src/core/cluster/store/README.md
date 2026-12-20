@@ -592,7 +592,7 @@ for domain operations and has no replicated membership API.
 | `SnapshotBegin` | Raft voter the receiver lists, a voter vouched for, or configured seed before enrollment or before its committed configuration reaches the verified admission | `request_policy`, authenticated leader vote, history or learner bootstrap, limits and gate admission | `learner_transport_admits_only_its_own_proposals`, `durable_hold_defers_already_covered_snapshot_at_finish` |
 | `SnapshotChunk` | Same peer as the snapshot begin, still admitted for Raft | `request_policy`, active per-session transfer, exact offset and size | `learner_transport_admits_only_its_own_proposals`, `lagging_member_restarts_cut_snapshot_stream` |
 | `SnapshotFinish` | Same peer as the snapshot begin, still admitted for Raft | `request_policy`, snapshot validation, membership recheck, vote, committed position and gate before install | `learner_transport_admits_only_its_own_proposals`, `slow_snapshot_install_keeps_channel_live_and_rechecks_removed_peer` |
-| `Voters` | Current member, or a voter vouched for | `request_policy`. The responder reports only the Raft voters of its committed configuration and that configuration's log ID, never an uncommitted proposal. The asker believes the answer only from a Raft voter it lists or already vouched for. | `only_a_listed_voter_vouches_and_only_for_voters`, `a_replaced_voter_that_returns_admits_the_new_leader_through_a_voter_it_lists`, `an_abandoned_promotion_never_vouches_for_its_voter` |
+| `Voters` | Current member, or a voter vouched for | `request_policy`. The responder reports only the Raft voters of its committed configuration and that configuration's log ID, never an uncommitted proposal. The asker believes the answer only from a Raft voter it lists or already vouched for. | `only_a_listed_voter_vouches_and_only_for_voters`, `a_replaced_voter_that_returns_admits_the_new_leader_through_a_voter_it_lists`, `an_abandoned_promotion_never_vouches_for_its_voter`, `an_older_committed_roster_never_vouches_for_a_removed_voter` |
 | `Progress` | Control voter | `request_policy` checks committed and effective voter authority. The receiver reports only its own applied position. | `learner_transport_admits_only_its_own_proposals`, `rejects_lagging_promotion_and_serializes_leader_removal` |
 | `ActiveLeafPin` | Control voter | `request_policy` checks committed and effective voter authority. The receiver reports only the SPKI of the leaf its own transport serves. | `leaf_rotation_waits_for_offline_learner_to_apply_overlap` |
 | `Barrier` | Control voter | `request_policy` and post-ReadIndex recheck for the sender. The leader checks its own voter authority before and after the barrier. | `learner_transport_admits_only_its_own_proposals`, `joint_leader_in_only_one_set_cannot_serve_clients` |
@@ -797,10 +797,11 @@ configuration follows only its committed joint configuration.
 - It admits votes, appends and snapshots only from a sender that is, with
   its exact incarnation, a Raft voter of its committed or effective
   configuration, or that such a voter vouched for while that configuration
-  is unchanged. An empty learner admits only its explicit seeds. A learner
-  whose transport pinned them from a verified admission checkpoint keeps
-  admitting them, and dials them as its leader, until its committed
-  configuration reaches that checkpoint.
+  is unchanged and older than the voucher's committed one. An empty
+  learner admits only its explicit seeds. A learner whose transport pinned
+  them from a verified admission checkpoint keeps admitting them, and dials
+  them as its leader, until its committed configuration reaches that
+  checkpoint.
 - A learner cannot campaign, lead or vouch, so it cannot write the log.
   Like any authenticated member it can open a channel, ask a voter for the
   voter list that every member holds, forward its own node's commands and
@@ -833,6 +834,15 @@ admits sends that configuration first. A voter it lists could already lead
 it and write any entry, so believing that voter's list widens nothing such
 a voter could not do. Vouched voters are admitted for Raft traffic and
 channels only (`only_a_listed_voter_vouches_and_only_for_voters`).
+
+An answer counts only while it is newer than the asker's own committed
+configuration. An asker that has committed the same or a later
+configuration is not behind the responder, and an older roster can name a
+voter that the newer one removed. Such an answer is dropped when it
+arrives, and a list learned while the asker was behind stops counting once
+the asker's committed configuration catches up, even if its effective
+configuration stays the same, as when a final configuration it already
+stored commits (`an_older_committed_roster_never_vouches_for_a_removed_voter`).
 
 Only committed authority crosses members. A responder never reports its
 effective configuration while that is an uncommitted proposal: a later

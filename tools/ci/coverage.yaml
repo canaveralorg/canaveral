@@ -2828,6 +2828,7 @@ coverage:
         tests:
           - canaveral_store::replication::tests::an_abandoned_promotion_never_vouches_for_its_voter
           - canaveral_store::replication::tests::only_a_listed_voter_vouches_and_only_for_voters
+          - canaveral_store::replication::tests::an_older_committed_roster_never_vouches_for_a_removed_voter
   - capabilities:
       - feature:replication-membership-liveness
     checks:

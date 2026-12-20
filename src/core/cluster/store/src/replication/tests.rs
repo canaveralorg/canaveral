@@ -2846,6 +2846,8 @@ async fn only_a_listed_voter_vouches_and_only_for_voters() {
         .leader_id()
         .to_committed();
     let config = |index: u64| Some(crate::raft::LogId::new(leader, index));
+    // The asker's own committed configuration, older than every answer.
+    let held = config(3);
     let outsider = PeerIdentity {
         node_id: Uuid::from_u128(999),
         ..group.identities[3]
@@ -2854,30 +2856,32 @@ async fn only_a_listed_voter_vouches_and_only_for_voters() {
     vouched.merge(
         local,
         config(5),
+        held,
         config(9),
         vec![Peer {
             identity: outsider,
             addresses: Vec::new(),
         }],
     );
-    assert!(vouched.admits(config(5), outsider));
-    assert!(!vouched.admits(config(6), outsider));
+    assert!(vouched.admits(config(5), held, outsider));
+    assert!(!vouched.admits(config(6), held, outsider));
     assert!(!vouched.admits(
         config(5),
+        held,
         PeerIdentity {
             incarnation: 2,
             ..outsider
         }
     ));
-    vouched.merge(local, config(5), config(7), vec![group.peer(3)]);
+    vouched.merge(local, config(5), held, config(7), vec![group.peer(3)]);
     assert!(
-        !vouched.admits(config(5), group.identities[3]),
+        !vouched.admits(config(5), held, group.identities[3]),
         "an older answer"
     );
-    vouched.merge(local, config(5), config(10), vec![group.peer(3)]);
-    assert!(vouched.admits(config(5), group.identities[3]));
+    vouched.merge(local, config(5), held, config(10), vec![group.peer(3)]);
+    assert!(vouched.admits(config(5), held, group.identities[3]));
     assert!(
-        !vouched.admits(config(5), outsider),
+        !vouched.admits(config(5), held, outsider),
         "a later answer replaces"
     );
     let foreign = Peer {
@@ -2887,14 +2891,20 @@ async fn only_a_listed_voter_vouches_and_only_for_voters() {
         },
         addresses: Vec::new(),
     };
-    vouched.merge(local, config(5), config(11), vec![group.peer(1), foreign]);
+    vouched.merge(
+        local,
+        config(5),
+        held,
+        config(11),
+        vec![group.peer(1), foreign],
+    );
     assert!(
-        vouched.admits(config(5), group.identities[3]),
+        vouched.admits(config(5), held, group.identities[3]),
         "a malformed answer"
     );
-    vouched.merge(local, config(6), config(11), vec![group.peer(1)]);
-    assert!(!vouched.admits(config(6), group.identities[3]));
-    assert!(vouched.admits(config(6), group.identities[1]));
+    vouched.merge(local, config(6), held, config(11), vec![group.peer(1)]);
+    assert!(!vouched.admits(config(6), held, group.identities[3]));
+    assert!(vouched.admits(config(6), held, group.identities[1]));
     group.close().await;
 }
 
@@ -2981,6 +2991,84 @@ async fn an_abandoned_promotion_never_vouches_for_its_voter() {
     assert!(refuses(lane.clone()).await, "seed {seed}: after rollback");
     drop(lane);
     group.serves_clients(&[0, 1, 2]).await;
+    group.close().await;
+}
+
+/// An older committed roster never vouches for a voter it removed. Voters 0
+/// to 3 move to nodes 0 to 2; learner node 4 asks node 1 for its voters while
+/// the joint configuration is node 1's committed one, so the answer still
+/// names node 3. The final configuration then commits and reaches node 4.
+/// That late answer, from a voter node 4 still lists, is older than node 4's
+/// own committed configuration: node 4 keeps refusing node 3 as a Raft
+/// sender. While node 4 is genuinely behind, the same answer still counts.
+#[tokio::test(start_paused = true)]
+async fn an_older_committed_roster_never_vouches_for_a_removed_voter() {
+    let seed = 333;
+    let group = Group::start_members(seed, 5, 4, GateMode::Test).await;
+    // Only the answers below reach node 4's vouched list.
+    group.vouch_disabled[4].store(true, Ordering::Release);
+    group.converge(0).await;
+    let removed = group.identities[3];
+    let target = group.ids(&[0, 1, 2]);
+    let (initial, _) = configurations(group.node(4)).await;
+    let joint = interrupt(&group, &target).await;
+    let lane = group.node(4).replication.as_ref().unwrap().clone();
+    let local = group.identities[4];
+    let Ok(Response::Voters {
+        basis: source,
+        voters,
+    }) = lane.rpc(&group.peer(1), Request::Voters, RPC_TIMEOUT).await
+    else {
+        panic!("seed {seed}: node 1 answers");
+    };
+    assert_eq!(source.map(membership::Revision::from_log_id), Some(joint));
+    assert!(
+        voters.iter().any(|peer| peer.identity == removed),
+        "seed {seed}: the joint roster still names node 3"
+    );
+
+    group.gates[0]
+        .postpone_uniform
+        .store(false, Ordering::Release);
+    group.resume(&target, joint).await;
+    group.await_configuration(4, &target).await;
+    let (committed, effective) = configurations(group.node(4)).await;
+    assert_eq!(committed, effective, "seed {seed}");
+    assert!(source < committed, "seed {seed}: node 4 is ahead of node 1");
+    assert!(
+        lane.authorize_role(removed, PeerRole::Consensus)
+            .await
+            .is_err(),
+        "seed {seed}: node 4's own roster refuses node 3"
+    );
+    lane.vouched
+        .lock()
+        .unwrap()
+        .merge(local, effective, committed, source, voters.clone());
+    assert!(
+        lane.authorize_role(removed, PeerRole::Consensus)
+            .await
+            .is_err(),
+        "seed {seed}: an older roster cannot vouch for a removed voter"
+    );
+
+    // A member genuinely behind, whose committed configuration precedes the
+    // joint one, still learns from the same answer, but only until its own
+    // committed configuration catches up, even under the same effective one.
+    assert!(initial < source, "seed {seed}");
+    let mut behind = Vouched::default();
+    behind.merge(local, effective, initial, source, voters.clone());
+    assert!(behind.admits(effective, initial, removed), "seed {seed}");
+    assert!(
+        !behind.admits(effective, committed, removed),
+        "seed {seed}: the final configuration committed under the same basis"
+    );
+    assert!(behind.peer(effective, committed, removed.node_id).is_none());
+    // An answer at the asker's own committed configuration adds nothing.
+    let mut level = Vouched::default();
+    level.merge(local, effective, source, source, voters);
+    assert!(!level.admits(effective, initial, removed), "seed {seed}");
+    drop(lane);
     group.close().await;
 }
 
