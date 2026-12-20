@@ -190,6 +190,7 @@ enum Endpoint {
     JoinMaterial,
     RemoveNode,
     NodeIdentity,
+    NodePlacement,
     NodeDefaults,
     RecoveryKey,
     JoinTokens,
@@ -719,7 +720,7 @@ async fn dispatch<S: Store + 'static>(
     }
     let if_match = if matches!(
         endpoint,
-        Endpoint::PermanentManagement(_) | Endpoint::HostnameVerification
+        Endpoint::PermanentManagement(_) | Endpoint::HostnameVerification | Endpoint::NodePlacement
     ) || expected == Method::PATCH
         || (expected == Method::DELETE && !matches!(endpoint, Endpoint::Logout))
     {
@@ -797,6 +798,7 @@ async fn dispatch<S: Store + 'static>(
         Applied::Resource(resource) => {
             let status = if expected == Method::PUT
                 && !(environment::replies_ok(endpoint)
+                    || cluster::replies_ok(endpoint)
                     || matches!(endpoint, Endpoint::PermanentManagement(_)))
             {
                 StatusCode::CREATED

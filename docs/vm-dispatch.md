@@ -56,6 +56,17 @@ wait for confirmed stop, exact pre-dispatch abandonment or qualified loss.
 Control refuses a bare retirement request or a `FencePermanentExecution`
 assertion for a protected permit that still requires exact release.
 
+A planned move starts with an operator drain: `PUT /nodes/{nodeId}/placement`
+with `{"draining": true}`, the node's version as `If-Match` and an
+Operation-Id, or `canaveral node drain NODE_ID --version VERSION`. The
+`SetNodeDraining` command sets only the draining flag of the committed
+placement hold, keeps the fence and records the drain watermark exactly as
+an internal `SetPlacementHold` drain does, so the placement reconciler moves
+the node's cluster VMs without a separate path. Phase 1 drains only an
+active, unfenced host whose single role is the VM role. Like the other
+post-rc.1 VM commands, it waits for the committed VM dispatch gate on a
+replicated installation and is refused with `unavailable` before it.
+
 Node removal without force requires an empty reservation and volume ledger.
 Forced removal changes standing and keeps the reservations. Draining and
 mesh revocation close authority and preserve capacity charges until exact

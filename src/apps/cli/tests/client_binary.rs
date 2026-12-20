@@ -99,6 +99,113 @@ async fn openapi_prints_the_served_contract() {
     assert_eq!(problem["code"], "unauthenticated");
 }
 
+/// `node drain` and `node undrain` send the versioned placement PUT with
+/// the given Operation-Id, and print the current node the API returns.
+#[tokio::test(flavor = "multi_thread")]
+async fn node_drain_and_undrain_send_the_versioned_placement_put() {
+    use axum::{body::Bytes, extract::Path as Segment, routing::put};
+    use std::sync::{Arc, Mutex};
+
+    let token = generate_credential(CredentialKind::Session).unwrap();
+    let seen: Arc<Mutex<Vec<(String, Value, Value)>>> = Arc::default();
+    let record = seen.clone();
+    let routes = Router::new().route(
+        "/api/v1/nodes/{node}/placement",
+        put(
+            move |Segment(node): Segment<String>, headers: HeaderMap, body: Bytes| async move {
+                let header = |name: &str| {
+                    headers
+                        .get(name)
+                        .and_then(|value| value.to_str().ok())
+                        .map(str::to_owned)
+                };
+                let request: Value = serde_json::from_slice(&body).unwrap();
+                record.lock().unwrap().push((
+                    node.clone(),
+                    serde_json::json!({
+                        "if-match": header("if-match"),
+                        "operation-id": header("operation-id"),
+                    }),
+                    request.clone(),
+                ));
+                let node = serde_json::json!({
+                    "id": node,
+                    "version": 8,
+                    "cluster": {"placement": {"fenced": false, "draining": request["draining"]}},
+                });
+                (
+                    [
+                        (header::CONTENT_TYPE, "application/json"),
+                        (header::ETAG, "\"8\""),
+                    ],
+                    node.to_string(),
+                )
+                    .into_response()
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    let directory = tempfile::tempdir().unwrap();
+    let signed_in = directory.path().join("session.json");
+    SessionStore::new(signed_in.clone())
+        .save(
+            &ApiOrigin::new(api.parse().unwrap()).unwrap(),
+            token.expose(),
+        )
+        .unwrap();
+
+    let node = "00000000-0000-0000-0000-000000000926";
+    let operation = "00000000-0000-0000-0000-0000000000d1";
+    let output = canaveral(
+        &signed_in,
+        &[
+            "--api",
+            &api,
+            "--operation-id",
+            operation,
+            "node",
+            "drain",
+            node,
+            "--version",
+            "7",
+        ],
+    )
+    .await;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let printed: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(printed["cluster"]["placement"]["draining"], true);
+    assert_eq!(printed["version"], 8);
+    let output = canaveral(
+        &signed_in,
+        &["--api", &api, "node", "undrain", node, "--version", "8"],
+    )
+    .await;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let seen = seen.lock().unwrap().clone();
+    let [(drained, drain_headers, drain), (undrained, undrain_headers, undrain)] =
+        <[_; 2]>::try_from(seen).unwrap();
+    assert_eq!((drained.as_str(), undrained.as_str()), (node, node));
+    assert_eq!(
+        drain_headers,
+        serde_json::json!({"if-match": "\"7\"", "operation-id": operation})
+    );
+    assert_eq!(drain, serde_json::json!({"draining": true}));
+    assert_eq!(undrain_headers["if-match"], "\"8\"");
+    let generated = undrain_headers["operation-id"].as_str().unwrap();
+    assert!(generated.parse::<uuid::Uuid>().is_ok() && generated != operation);
+    assert_eq!(undrain, serde_json::json!({"draining": false}));
+}
+
 /// `recovery-key approve` signs on an offline machine: with no profile, no
 /// session, no home directory and no reachable installation.
 #[cfg(unix)]

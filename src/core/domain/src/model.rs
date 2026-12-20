@@ -409,6 +409,16 @@ pub enum Mutation {
         expected_revision: Version,
         hold: PlacementHold,
     },
+    /// An operator drains or undrains a node for planned moves. It sets only
+    /// the draining flag of the committed placement hold, through the same
+    /// transition as `SetPlacementHold`, at the ledger revision current when
+    /// it applies. The command's `if_match` is the node's version. It never
+    /// changes the fence, and phase 1 refuses any node that is not an active,
+    /// unfenced node whose only role is the VM host role.
+    SetNodeDraining {
+        node: NodeActor,
+        draining: bool,
+    },
     WithdrawUnadmittedVm {
         work: crate::PermanentWork,
     },

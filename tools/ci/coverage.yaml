@@ -3574,6 +3574,31 @@ coverage:
           - http::openapi_conformance
           - http::tenant_matrix
   - capabilities:
+      - command:SetNodeDraining
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::apply::cluster_tests::operator_drain_sets_only_the_draining_flag_of_a_vm_host
+          - canaveral_domain::apply::cluster_tests::operator_drain_refuses_fenced_removed_and_other_role_nodes
+          - canaveral_domain::apply::cluster_tests::cluster_authority_matrix_and_indistinguishable_node_errors
+          - canaveral_store::replication::tests::vm_dispatch::the_operator_drain_is_a_gated_vm_dispatch_entry
+          - command_roundtrip::command_roundtrip
+  - capabilities:
+      - api:setNodePlacement
+    checks:
+      - job: core/foundation
+        tests:
+          - http::openapi_conformance
+          - http::tenant_matrix
+          - http::node_placement_drains_a_vm_host_through_the_committed_hold
+  - capabilities:
+      - cli:node drain
+      - cli:node undrain
+    checks:
+      - job: core/foundation
+        tests:
+          - client_binary::node_drain_and_undrain_send_the_versioned_placement_put
+  - capabilities:
       - command:ReplaceNodeEnrolmentKey
     checks:
       - job: core/foundation-store

@@ -125,6 +125,12 @@ crate::operations::operations! {
     rotate_node_identity: ROTATE_NODE_IDENTITY
         (node_id) if_match [version] json [body: crate::types::NodeIdentityPatch]
         -> crate::types::Node;
+    /// Drain or undrain a node for planned moves.
+    ///
+    /// `setNodePlacement`: `PUT /nodes/{nodeId}/placement`
+    set_node_placement: SET_NODE_PLACEMENT
+        (node_id) if_match [version] json [body: crate::types::NodePlacementPut]
+        -> crate::types::Node;
     /// Read aggregate node budget usage.
     ///
     /// `getNodeUsage`: `GET /nodes/{nodeId}/usage`

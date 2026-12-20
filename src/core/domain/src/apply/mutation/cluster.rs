@@ -288,7 +288,8 @@ pub(in crate::apply) fn cluster_guard(
         }
         Mutation::ConfigureNode { node, .. }
         | Mutation::RemoveNode { node, .. }
-        | Mutation::RotateNodeIdentity { node, .. } => {
+        | Mutation::RotateNodeIdentity { node, .. }
+        | Mutation::SetNodeDraining { node, .. } => {
             if identity.is_operator() {
                 view::node_at(reader, *node)?;
             }
@@ -1198,6 +1199,34 @@ pub(in crate::apply) fn expect_ledger_revision(
     expected: Version,
 ) -> Decision<()> {
     super::expect_version(node_ledger(reader, node_id)?.revision, Some(expected))
+}
+
+/// The node an operator drains or undrains, with its current ledger
+/// revision. `version` must be the node's version. Phase 1 accepts only an
+/// active, unfenced node whose only role is the VM host role: an operator
+/// command never acts on a removed or fenced node and never clears a fence.
+pub(in crate::apply) fn drain_target(
+    reader: &impl Reader,
+    node: NodeActor,
+    version: Option<Version>,
+) -> Decision<(Node, Version)> {
+    let value = view::node_at(reader, node)?;
+    expect_version(value.version, version)?;
+    if value.cluster.state != NodeState::Active {
+        return Err(ErrorCode::NodeNotActive.into());
+    }
+    if value.cluster.placement.fenced {
+        return Err(ErrorCode::NodeFenced.into());
+    }
+    let roles = &value.cluster.roles;
+    if roles.control || roles.host.len() != 1 || !roles.host.contains(&HostRole::Vm) {
+        return Err(ErrorCode::NoRole.into());
+    }
+    let revision = node_ledger(reader, node.node_id)?.revision;
+    if revision != value.cluster.ledger_revision {
+        return Err(StoreError::Corrupt.into());
+    }
+    Ok((value, revision))
 }
 
 /// Whether `hold` newly fences `node`: a terminal fact, admitted whatever

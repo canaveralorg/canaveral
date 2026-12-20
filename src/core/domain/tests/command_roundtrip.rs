@@ -876,6 +876,13 @@ fn samples() -> Golden {
             },
         ),
         (
+            Actor::Session(verifier),
+            Mutation::SetNodeDraining {
+                node,
+                draining: true,
+            },
+        ),
+        (
             Actor::Node(node),
             Mutation::Unassign {
                 node,

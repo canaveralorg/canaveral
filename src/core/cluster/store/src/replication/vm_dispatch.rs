@@ -54,7 +54,10 @@ pub(super) fn new_command(command: &Command) -> bool {
     let Command::V2(body) = command;
     matches!(
         body.mutation,
-        Mutation::CreateClusterVm { .. } | Mutation::WithdrawUnadmittedVm { .. }
+        Mutation::CreateClusterVm { .. }
+            | Mutation::WithdrawUnadmittedVm { .. }
+            // The operator drain for planned VM moves postdates rc.1 too.
+            | Mutation::SetNodeDraining { .. }
     )
 }
 

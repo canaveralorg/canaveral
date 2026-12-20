@@ -1760,6 +1760,10 @@ fn route_case(template: &str, operation: &str, actor: &str, f: &Fixture) -> Case
             "roles": NodeDefaults::default().roles, "budgets": NodeBudgets::default(),
         })),
         "rotateNodeIdentity" => Some(json!({"meshPublicKey": "fixture-key", "endpoints": []})),
+        "setNodePlacement" => {
+            ids.insert("nodeId", vm_host_id(actor));
+            Some(json!({"draining": true}))
+        }
         "createJoinToken" => Some(json!({"token": credential(CredentialKind::Join)})),
         "removeNode" => {
             ids.insert(
@@ -2400,6 +2404,11 @@ async fn tenant_matrix() {
                 remove_volume_host(&f, host).await;
             }
         }
+        if name == "setNodePlacement" {
+            for actor in ["operator", "operator_member"] {
+                seed_vm_host(&f, vm_host_id(actor)).await;
+            }
+        }
         if matches!(name, "removeNode" | "revokeJoinToken") {
             let View::Resource(Resource::Node(local)) =
                 f.s.read(Query {
@@ -2521,12 +2530,16 @@ async fn tenant_matrix() {
                         case.version = current.json()["generation"].as_u64();
                     }
                 }
-                if matches!(method, Method::PATCH | Method::DELETE) && name != "signOut" {
+                if (matches!(method, Method::PATCH | Method::DELETE) && name != "signOut")
+                    || name == "setNodePlacement"
+                {
                     // Confirm the current version independently using the correct
                     // actor to avoid baking state changes into the matrix.
                     let reader = match name {
                         "editInstallation" | "editNode" | "editOrganisation" | "removeNode"
-                        | "rotateNodeIdentity" | "setNodeDefaults" => f.auth("operator"),
+                        | "rotateNodeIdentity" | "setNodePlacement" | "setNodeDefaults" => {
+                            f.auth("operator")
+                        }
                         "editProjectMember" | "deleteProjectMember" | "deleteProjectKey" => {
                             f.auth("project_owner")
                         }
@@ -2537,8 +2550,11 @@ async fn tenant_matrix() {
                     if name == "revokeJoinToken" {
                         case.version = Some(1);
                     } else if is_allowed(actor) {
-                        let current_path =
-                            case.path.strip_suffix("/identity").unwrap_or(&case.path);
+                        let current_path = case
+                            .path
+                            .strip_suffix("/identity")
+                            .or_else(|| case.path.strip_suffix("/placement"))
+                            .unwrap_or(&case.path);
                         let current = server
                             .send(Method::GET, current_path, reader, None, None)
                             .await;
@@ -2617,6 +2633,7 @@ async fn tenant_matrix() {
                         | "listGrantCandidates"
                         | "removeNode"
                         | "rotateNodeIdentity"
+                        | "setNodePlacement"
                         | "getNodeDefaults"
                         | "setNodeDefaults"
                         | "listJoinTokens"
@@ -2658,6 +2675,7 @@ async fn tenant_matrix() {
                             | "editNode"
                             | "removeNode"
                             | "rotateNodeIdentity"
+                            | "setNodePlacement"
                             | "setNodeDefaults"
                             | "createJoinToken"
                             | "revokeJoinToken"
@@ -2668,6 +2686,7 @@ async fn tenant_matrix() {
                         "rotateNodeIdentity" | "setNodeDefaults" => {
                             format!("/nodes/{}/identity", id(9999))
                         }
+                        "setNodePlacement" => format!("/nodes/{}/placement", id(9999)),
                         "listNodes" | "getNode" | "editNode" | "removeNode" => {
                             format!("/nodes/{}", id(9999))
                         }
@@ -6299,6 +6318,219 @@ async fn volume_matrix_node(f: &Fixture, node_id: Uuid) -> Node {
         panic!("missing volume fixture node");
     };
     node
+}
+
+/// The VM host that `actor` drains in the tenant matrix: one each, so both
+/// operator sessions drain a node at its current version.
+fn vm_host_id(actor: &str) -> Uuid {
+    id(if actor == "operator_member" { 924 } else { 925 })
+}
+
+/// Enrols and activates a host whose only role is the VM host role, through
+/// real commands, as the phase 1 drain target.
+async fn seed_vm_host(f: &Fixture, node_id: Uuid) -> Node {
+    let local = volume_matrix_node(f, f.node).await;
+    let control = NodeActor {
+        node_id: f.node,
+        incarnation: local.cluster.incarnation,
+    };
+    let ca = local.cluster.control_ca.expect("fixture control CA");
+    let issuer = ControlCaIssuer {
+        node_id: f.node,
+        ca_fingerprint: ca.fingerprint().to_owned(),
+    };
+    let token = verifier(CredentialKind::Join, &credential(CredentialKind::Join));
+    proposal(
+        &f.s,
+        f.operator,
+        Mutation::CreateJoinToken {
+            id: Uuid::from_u128(node_id.as_u128() + 1_000),
+            verifier: token,
+            ttl_seconds: None,
+            name: None,
+            roles: Some(NodeRoles {
+                control: false,
+                host: [HostRole::Vm].into_iter().collect(),
+            }),
+        },
+        None,
+        time(),
+    )
+    .await;
+    let host = NodeActor {
+        node_id,
+        incarnation: 1,
+    };
+    proposal(
+        &f.s,
+        Actor::Join(token),
+        Mutation::EnrolNode {
+            node_id,
+            previous_incarnation: None,
+            name: "Fixture VM host".into(),
+            inventory: local.inventory.clone(),
+            mesh_public_key: format!("vm-host-{node_id}"),
+            enrolment_public_key: None,
+            endpoints: vec![],
+        },
+        None,
+        time(),
+    )
+    .await;
+    let Applied::Resource(Resource::Node(active)) = proposal(
+        &f.s,
+        Actor::Node(control),
+        Mutation::ActivateNode {
+            node: host,
+            certificate_fingerprint: format!("vm-host-cert-{node_id}"),
+            certificate_issuer: issuer,
+            control_ca: None,
+        },
+        None,
+        time(),
+    )
+    .await
+    else {
+        panic!("VM host did not activate")
+    };
+    active
+}
+
+/// `PUT /nodes/{nodeId}/placement` drains and undrains a VM host through the
+/// committed placement hold: the If-Match version and Operation-Id are
+/// required, a retry replays, the fence and other roles are refused, and the
+/// reply is the current node.
+#[tokio::test]
+async fn node_placement_drains_a_vm_host_through_the_committed_hold() {
+    let f = Fixture::build().await;
+    let host = seed_vm_host(&f, id(926)).await;
+    let server = f.serve().await;
+    let path = format!("/nodes/{}/placement", host.id);
+    let operator = f.auth("operator");
+    let drain = Some(json!({"draining": true}));
+
+    server
+        .send(Method::PUT, &path, operator, drain.clone(), None)
+        .await
+        .code(ErrorCode::PreconditionRequired);
+    server
+        .send(
+            Method::PUT,
+            &path,
+            operator,
+            drain.clone(),
+            Some(host.version + 1),
+        )
+        .await
+        .code(ErrorCode::VersionConflict);
+    let missing_operation = server
+        .request(Method::PUT, &path, operator)
+        .header("If-Match", format!("\"{}\"", host.version))
+        .json(&json!({"draining": true}));
+    let missing_operation = server.checked(missing_operation, Method::PUT, &path).await;
+    missing_operation.code(ErrorCode::InvalidRequest);
+    for body in [json!({}), json!({"draining": true, "fenced": false})] {
+        server
+            .send(Method::PUT, &path, operator, Some(body), Some(host.version))
+            .await
+            .code(ErrorCode::InvalidRequest);
+    }
+    for actor in ["organisation_owner", "unauthenticated", "project_key"] {
+        server
+            .send(
+                Method::PUT,
+                &path,
+                f.auth(actor),
+                drain.clone(),
+                Some(host.version),
+            )
+            .await
+            .code(ErrorCode::NotFound);
+    }
+    server
+        .send(
+            Method::PUT,
+            &format!("/nodes/{}/placement", f.node),
+            operator,
+            drain.clone(),
+            Some(volume_matrix_node(&f, f.node).await.version),
+        )
+        .await
+        .code(ErrorCode::NoRole);
+
+    let operation = Uuid::new_v4();
+    let accepted = server
+        .send_id(
+            Method::PUT,
+            &path,
+            operator,
+            drain.clone(),
+            Some(host.version),
+            operation,
+        )
+        .await;
+    accepted.assert_status(200);
+    let node = accepted.json();
+    assert_eq!(node["id"], json!(host.id));
+    assert_eq!(
+        node["cluster"]["placement"],
+        json!({"fenced": false, "draining": true})
+    );
+    assert_eq!(node["version"], json!(host.version + 1));
+    assert_eq!(
+        accepted.headers["etag"],
+        format!("\"{}\"", host.version + 1).as_str()
+    );
+    let shown = server
+        .send(
+            Method::GET,
+            &format!("/nodes/{}", host.id),
+            operator,
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(shown.json(), node);
+    let replayed = server
+        .send_id(
+            Method::PUT,
+            &path,
+            operator,
+            drain.clone(),
+            Some(host.version),
+            operation,
+        )
+        .await;
+    assert_eq!(replayed.status, 200);
+    assert_eq!(replayed.bytes, accepted.bytes);
+    server
+        .send_id(
+            Method::PUT,
+            &path,
+            operator,
+            Some(json!({"draining": false})),
+            Some(host.version),
+            operation,
+        )
+        .await
+        .code(ErrorCode::OperationConflict);
+
+    let undrained = server
+        .send(
+            Method::PUT,
+            &path,
+            operator,
+            Some(json!({"draining": false})),
+            Some(host.version + 1),
+        )
+        .await;
+    undrained.assert_status(200);
+    assert_eq!(
+        undrained.json()["cluster"]["placement"],
+        json!({"fenced": false, "draining": false})
+    );
+    assert_eq!(undrained.json()["version"], json!(host.version + 2));
+    server.stop().await;
 }
 
 async fn seed_volume_recovery(f: &Fixture, volumes: &[u128]) -> NodeActor {
