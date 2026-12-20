@@ -229,7 +229,8 @@ function world(planned, scenario = {}) {
     if (scenario.sleepActed === 'during' && state.frozenFrom !== null && clock > state.frozenFrom + 10n * second) {
       records.push(sleepRow('paused', state.frozenFrom + 10n * second, { deadline_ns: String(dueOf(lastGrant())) }));
     }
-    return { boot: target.boot_id, records, rejected: 0, truncated: false };
+    const rejected = scenario.rejected === 'before' || (scenario.rejected === 'during' && state.frozenFrom !== null);
+    return { boot: target.boot_id, records, rejected: rejected ? 1 : 0, truncated: false };
   };
   const invocation = guest => {
     let base = { 'cnv-lab-c1': '1', 'cnv-lab-h1': '4', 'cnv-lab-h2': '5' }[guest];
@@ -403,6 +404,7 @@ test('phase1 proof 10 outage refuses before any fault on a deviating voter, an a
     [{ otherScope: true }, /target alone/],
     [{ notOnTarget: true }, /target alone/],
     [{ noArmed: true }, /announced no armed deadline/],
+    [{ rejected: 'before' }, /announced no armed deadline/],
     [{ sleepActed: 'before' }, /lab sleep rehearsal already acted/],
     [{ labProfileInstalled: true }, /cnv-lab-c1: the installed configuration names lab Raft cuts or a lab loss timing profile/],
   ]) {
@@ -491,6 +493,7 @@ test('phase1 proof 10 outage is inconclusive without a restart, a deadline halt,
     // A stale armed record names the arm before the last: no late halt is
     // inferred from it, and the run proves nothing.
     [{ staleArmed: true }, {}, /older arm than the last grant deadline/],
+    [{ rejected: 'during' }, {}, /No complete lab sleep records/],
     [{ sleepActed: 'during' }, {}, /lab sleep rehearsal acted on the original \(paused\)/],
     [{ profileCommitted: true }, {}, /loss timing profile was committed during the run \(cnv-lab-c1\)/],
   ]) {

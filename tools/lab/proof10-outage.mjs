@@ -273,15 +273,16 @@ const populatedScopes = read => (Array.isArray(read?.scopes) ? read.scopes : [])
 
 // One execution's lab sleep records on a host's boot: its `armed` records in
 // announcement order and any record of a rehearsal acting on it. Null when the
-// read failed, came from another boot or was truncated.
+// read failed, came from another boot, dropped malformed records or was truncated.
 export function sleepRecords(read, slot, execution) {
-  if (!read || read.error || read.boot !== slot.boot_id || !Array.isArray(read.records) || read.truncated !== false) {
+  if (!read || read.error || read.boot !== slot.boot_id || !Array.isArray(read.records) ||
+      read.rejected !== 0 || read.truncated !== false) {
     return null;
   }
   const own = read.records.filter(row => row.execution === execution && row.boot === slot.boot_id);
   const armed = own.filter(row => row.event === 'armed' && ns.test(row.deadline_ns ?? '') && ns.test(row.boot_ns ?? ''))
     .sort((a, b) => (BigInt(a.boot_ns) < BigInt(b.boot_ns) ? -1 : BigInt(a.boot_ns) > BigInt(b.boot_ns) ? 1 : 0));
-  return { armed, acted: own.filter(row => row.event !== 'armed'), rejected: read.rejected ?? null };
+  return { armed, acted: own.filter(row => row.event !== 'armed') };
 }
 
 // The installed configuration of every managed guest names no lab control.
