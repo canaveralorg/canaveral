@@ -392,3 +392,55 @@ and refusals from authority checks bypass this budget.
 A missing client certificate, an undecodable leaf certificate, or a
 request-frame read failure produces no receipt. EOF or unexpected input
 after a heartbeat frame cancels the waiter and records the cancellation.
+
+## Planned move evidence
+
+Four structured records let a lab run order a cooperative planned move. Each is
+one JSON line in its service journal. Every identifier and nanosecond value is
+a decimal string, and every nanosecond value is CLOCK_BOOTTIME on the record's
+`boot`. A record is written only when the daemon saw the event itself. A
+missing record means unknown, not absent.
+
+**Permit commit** (`canaveral::vm_permit_evidence`, control service, event
+`permit_committed`). The leader's placement reconciler writes it when its own
+`PermitPermanentReport` proposal returns `Applied::PermanentPermit` for a
+failover-protected replica zero. The fields are `workload` (the replica-zero
+reservation UUID), `permit`, `node`, `incarnation`, `generation`, `boot`,
+`boot_ns`, `committed_by_ns` and `index` (the entry's log index). `boot_ns` is
+sampled just before the proposal. The entry that made the permit was appended
+after that, so the commit is no earlier: `boot_ns` is the earliest-safe bound.
+`committed_by_ns` is sampled after the outcome arrives, so the commit is no
+later. To show a stop came before the new permit, require the stop's latest
+time to precede `boot_ns`. A later bound alone is not proof. A timed-out,
+retried or rejected proposal writes nothing. So does a permit that another
+leader's proposal made, or a permit that a follower only applies. No other
+path that creates a permit writes it.
+
+**Launch** (`canaveral::vm_placement_evidence`, supervisor, event `launch`).
+Written once per execution when its reserved start is dispatched. Fields:
+`execution`, `boot`, `permit`, `dispatched_ns`, `returned_ns` and `state`. The
+guest cannot start before `dispatched_ns`. `state` is the driver inventory at
+`returned_ns` (for example `running` or `launch_unknown`).
+
+**Stop** (same target, event `stop`, message `protected VM scope confirmed
+empty`). Fields: `execution`, `boot`, `permit`, `stopped_ns`, `cause`, and
+when known `requested_ns` and `deadline_ns`. `cause` names what the supervisor
+was asked before it confirmed the stop. It does not say why the guest exited.
+`requested` means an exact `Stop` operation arrived at `requested_ns`.
+`released` means the session dropped the run at `requested_ns`.
+`unrequested` means neither happened: the VM stopped by itself or under the
+supervisor's own deadline. `deadline_ns` is the last deadline the supervisor
+applied. A cooperative stop needs `cause=requested` and
+`requested_ns < stopped_ns < deadline_ns`. The `deadline` record (event
+`deadline`) is unchanged apart from `event`.
+
+**Host withdrawal** (`canaveral::vm_withdrawal_evidence`, daemon service on
+the VM host, event `withdrawal`). Written the first time the host daemon
+withdraws an exact execution. Control refused the permit's specification read
+with `refusal` (`permanent_report_authority` or `not_found`). A drain causes
+this, and so do other withdrawals. The host withdrew renewal, then asked the
+supervisor to stop. Fields: `node`, `incarnation`, `execution`, `permit`,
+`boot`, `asked_ns` (before the read), `boot_ns` (just before `Stop`) and
+`state` (`running`, `prepared` or `uncertain`). The refusal reflects control
+state between `asked_ns` and `boot_ns`. A daemon restart can write it again
+for the same execution.

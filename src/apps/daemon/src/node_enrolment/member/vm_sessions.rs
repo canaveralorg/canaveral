@@ -424,6 +424,7 @@ impl Host<'_> {
                 let _ = self.report_terminal(updated).await;
             }
             State::Running | State::Prepared | State::Uncertain => {
+                let asked = self.clock.and_then(BootClock::sample_non_decreasing);
                 match self
                     .control(placement::Request::VmSpec {
                         nonce: Uuid::new_v4(),
@@ -432,12 +433,20 @@ impl Host<'_> {
                     .await
                 {
                     Err(Failure::Api(
-                        ErrorCode::PermanentReportAuthority | ErrorCode::NotFound,
+                        refusal @ (ErrorCode::PermanentReportAuthority | ErrorCode::NotFound),
                     )) => {
                         // Withdraw renewal before asking for the stop. This
                         // waits for a renewal exchange already under way.
-                        if !self.withdrawn.contains(exact).await {
+                        let first = !self.withdrawn.contains(exact).await;
+                        if first {
                             self.withdrawn.insert(exact).await;
+                        }
+                        if first {
+                            if let (Some(asked), Some(requested)) =
+                                (asked, self.clock.and_then(BootClock::sample_non_decreasing))
+                            {
+                                record_withdrawal(exact, updated.state, refusal, asked, requested);
+                            }
                         }
                         let _ = self.supervisor.call(SessionOperation::Stop { exact }).await;
                     }
@@ -840,6 +849,48 @@ impl Host<'_> {
         tracing::debug!(permit = key.work.permit.id, ?response, "VM start reply");
         Ok(())
     }
+}
+
+/// The first time this daemon withdraws an exact execution: control
+/// refused the permit's specification read (asked at `asked_ns`), renewal
+/// was withdrawn, and the supervisor `Stop` is sent right after `boot_ns`.
+/// Both samples are this host's CLOCK_BOOTTIME on `boot`; a refusal that
+/// crosses a boot records nothing.
+fn record_withdrawal(
+    exact: Exact,
+    state: State,
+    refusal: ErrorCode,
+    (asked_boot, asked): (Uuid, BootInstant),
+    (boot, requested): (Uuid, BootInstant),
+) {
+    if asked_boot != boot {
+        return;
+    }
+    let refusal = match refusal {
+        ErrorCode::PermanentReportAuthority => "permanent_report_authority",
+        ErrorCode::NotFound => "not_found",
+        _ => return,
+    };
+    let state = match state {
+        State::Running => "running",
+        State::Prepared => "prepared",
+        State::Uncertain => "uncertain",
+        _ => return,
+    };
+    tracing::info!(
+        target: "canaveral::vm_withdrawal_evidence",
+        event = "withdrawal",
+        node = %exact.execution.node.node_id,
+        incarnation = %exact.execution.node.incarnation,
+        execution = %exact.execution.execution_generation,
+        permit = %exact.key.work.permit.id,
+        boot = %boot,
+        asked_ns = %asked.0,
+        boot_ns = %requested.0,
+        refusal,
+        state,
+        "protected VM execution withdrawn; stop requested"
+    );
 }
 
 async fn refresh_attestations(
@@ -1354,5 +1405,88 @@ mod tests {
             assert!(read_back(exact, challenge, stale, 19).is_none());
         }
         assert!(read_back(exact, challenge, sample, 0).is_none());
+    }
+
+    #[test]
+    fn a_withdrawal_records_the_exact_execution_and_its_refusal_bracket() {
+        use tracing_subscriber::{filter::filter_fn, prelude::*};
+
+        #[derive(Clone, Default)]
+        struct Buffer(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Buffer {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let buffer = Buffer::default();
+        let writer = buffer.clone();
+        let layer = tracing_subscriber::fmt::layer()
+            .json()
+            .with_writer(move || writer.clone())
+            .with_filter(filter_fn(|metadata| {
+                metadata.target() == "canaveral::vm_withdrawal_evidence"
+            }));
+        let boot = Uuid::new_v4();
+        let exact = fixture(4, boot, State::Running).exact;
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+            let at = |ns| (boot, BootInstant(ns));
+            record_withdrawal(
+                exact,
+                State::Running,
+                ErrorCode::PermanentReportAuthority,
+                at(10),
+                at(20),
+            );
+            record_withdrawal(exact, State::Uncertain, ErrorCode::NotFound, at(30), at(40));
+            // A refusal across a boot, another code or a terminal session
+            // claims nothing.
+            record_withdrawal(
+                exact,
+                State::Running,
+                ErrorCode::NotFound,
+                (Uuid::new_v4(), BootInstant(5)),
+                at(50),
+            );
+            record_withdrawal(
+                exact,
+                State::Running,
+                ErrorCode::Unavailable,
+                at(60),
+                at(70),
+            );
+            record_withdrawal(exact, State::Stopped, ErrorCode::NotFound, at(80), at(90));
+        });
+        let text = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+        let records: Vec<serde_json::Value> = text
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()["fields"].clone())
+            .collect();
+        assert_eq!(records.len(), 2, "{records:?}");
+        for (record, (refusal, state, asked, requested)) in records.iter().zip([
+            ("permanent_report_authority", "running", "10", "20"),
+            ("not_found", "uncertain", "30", "40"),
+        ]) {
+            assert_eq!(record["event"], "withdrawal");
+            assert_eq!(record["node"], exact.execution.node.node_id.to_string());
+            assert_eq!(
+                record["incarnation"],
+                exact.execution.node.incarnation.to_string()
+            );
+            assert_eq!(
+                record["execution"],
+                exact.execution.execution_generation.to_string()
+            );
+            assert_eq!(record["permit"], exact.key.work.permit.id.to_string());
+            assert_eq!(record["boot"], boot.to_string());
+            assert_eq!(record["refusal"], refusal);
+            assert_eq!(record["state"], state);
+            assert_eq!(record["asked_ns"], asked);
+            assert_eq!(record["boot_ns"], requested);
+        }
     }
 }

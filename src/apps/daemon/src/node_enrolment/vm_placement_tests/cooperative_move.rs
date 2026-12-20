@@ -709,6 +709,83 @@ async fn cooperative_drain_moves_a_cluster_vm_through_the_leader_reconciler() {
         .unwrap();
 }
 
+/// Permit evidence this thread logs while the guard lives. Only the
+/// `canaveral::vm_permit_evidence` target reaches the JSON writer, and the
+/// subscriber is this test thread's default, not a global one.
+fn capture_permit_evidence() -> (PermitEvidence, tracing::subscriber::DefaultGuard) {
+    use tracing_subscriber::{filter::filter_fn, prelude::*};
+    let evidence = PermitEvidence::default();
+    let writer = evidence.clone();
+    let layer = tracing_subscriber::fmt::layer()
+        .json()
+        .with_writer(move || writer.clone())
+        .with_filter(filter_fn(|metadata| {
+            metadata.target() == "canaveral::vm_permit_evidence"
+        }));
+    let guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
+    (evidence, guard)
+}
+
+#[derive(Clone, Default)]
+struct PermitEvidence(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for PermitEvidence {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl PermitEvidence {
+    fn records(&self) -> Vec<serde_json::Value> {
+        String::from_utf8(self.0.lock().unwrap().clone())
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .inspect(|event| assert_eq!(event["target"], "canaveral::vm_permit_evidence"))
+            .map(|event| event["fields"].clone())
+            .collect()
+    }
+}
+
+/// A strictly increasing CLOCK_BOOTTIME stand-in on one boot.
+fn evidence_clock(boot: Uuid) -> impl Fn() -> Option<PlacementTime> + Send + Sync + 'static {
+    let next = Arc::new(std::sync::atomic::AtomicU64::new(1_000));
+    move || {
+        Some(PlacementTime {
+            boot,
+            elapsed_nanos: next.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+        })
+    }
+}
+
+/// The permit record names exactly the permit the leader's proposal made,
+/// with the proposal bracket on that leader's boot.
+fn assert_permit_record(
+    record: &serde_json::Value,
+    object: Object,
+    permit: ReportPermit,
+    boot: Uuid,
+) -> u64 {
+    let number = |key: &str| record[key].as_str().unwrap().parse::<u64>().unwrap();
+    assert_eq!(record["event"], "permit_committed");
+    assert_eq!(
+        record["workload"],
+        permanent_assignment(object, 0).to_string()
+    );
+    assert_eq!(number("permit"), permit.id);
+    assert_eq!(record["node"], permit.node.node_id.to_string());
+    assert_eq!(number("incarnation"), permit.node.incarnation);
+    assert_eq!(number("generation"), permit.generation);
+    assert_eq!(record["boot"], boot.to_string());
+    assert!(number("boot_ns") < number("committed_by_ns"), "{record}");
+    record["index"].as_u64().unwrap()
+}
+
 /// Cuts every Raft link between voters inside `isolated` and the rest.
 fn split(
     network: &canaveral_store::replication::MemoryNetwork,
@@ -784,13 +861,19 @@ async fn cooperative_vm_move_survives_a_leader_change_between_its_steps() {
     let object = host_vm(h1, 9);
     create_cluster_vm(store, operator, controller, h1, object, &inventory).await;
 
-    let mut first_leader = PlacementReconciler::new(controller);
+    let (evidence, _evidence) = capture_permit_evidence();
+    let (old_boot, new_boot) = (Uuid::new_v4(), Uuid::new_v4());
+    let mut first_leader =
+        PlacementReconciler::new(controller).with_evidence_clock(evidence_clock(old_boot));
     reconcile(&mut first_leader, store).await;
     reconcile(&mut first_leader, store).await;
     let view = execution(store, controller, object).await;
     let generation = view.resource.generation;
     let first_permit = view.permit.expect("no permit for h1");
     assert_eq!(first_permit.node, h1.actor());
+    let records = evidence.records();
+    assert_eq!(records.len(), 1, "{records:?}");
+    let first_index = assert_permit_record(&records[0], object, first_permit, old_boot);
     let first = PermanentWork {
         object,
         replica: 0,
@@ -842,8 +925,10 @@ async fn cooperative_vm_move_survives_a_leader_change_between_its_steps() {
 
     // The successor's fresh reconciler finishes the move at the same spec
     // generation.
+    assert_eq!(evidence.records().len(), 1);
     let successor_controller = voters[new].subject.actor();
-    let mut second_leader = PlacementReconciler::new(successor_controller);
+    let mut second_leader = PlacementReconciler::new(successor_controller)
+        .with_evidence_clock(evidence_clock(new_boot));
     for _ in 0..2 {
         reconcile(&mut second_leader, successor).await;
     }
@@ -853,6 +938,11 @@ async fn cooperative_vm_move_survives_a_leader_change_between_its_steps() {
     assert_eq!(second_permit.node, h2.actor());
     assert_eq!(second_permit.generation, generation);
     assert_ne!(second_permit.id, first_permit.id);
+    // Only the successor's own proposal is claimed for the new permit.
+    let records = evidence.records();
+    assert_eq!(records.len(), 2, "{records:?}");
+    let second_index = assert_permit_record(&records[1], object, second_permit, new_boot);
+    assert!(first_index < second_index);
     let second = PermanentWork {
         object,
         replica: 0,
@@ -940,6 +1030,8 @@ async fn cooperative_vm_move_survives_a_leader_change_between_its_steps() {
     let view = execution(&stores[current], voters[current].subject.actor(), object).await;
     assert_eq!(view.permit, Some(second_permit));
     assert_eq!(view.reservation.unwrap().node, h2.actor());
+    // Later passes and the healed former leader claim no further commit.
+    assert_eq!(evidence.records().len(), 2);
     for store in stores {
         Arc::try_unwrap(store)
             .ok()

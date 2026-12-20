@@ -619,6 +619,7 @@ fn spawn_run<D: Driver + Send + Sync + 'static>(
                 exact,
                 heartbeat,
                 stopping: false,
+                stop_request: None,
             };
             tracing::dispatcher::with_default(&dispatch, || {
                 actor.drive(&mut binding, applied, || stop(&instance));
@@ -646,9 +647,40 @@ struct RunLoop {
     exact: Exact,
     heartbeat: Heartbeat,
     stopping: bool,
+    /// The first request to end a launched run, with its boot-clock sample.
+    stop_request: Option<(StopCause, Option<u64>)>,
+}
+
+/// What the supervisor was asked before it confirmed a launched run's stop.
+/// It names the request, not why the guest exited.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StopCause {
+    /// An exact `Stop` operation from the host daemon.
+    Requested,
+    /// The session dropped the run without a `Stop` operation.
+    Released,
+    /// Nothing asked: the VM stopped by itself or under the supervisor's
+    /// own deadline enforcement.
+    Unrequested,
+}
+
+impl StopCause {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Requested => "requested",
+            Self::Released => "released",
+            Self::Unrequested => "unrequested",
+        }
+    }
 }
 
 impl RunLoop {
+    fn note_stop_request(&mut self, cause: StopCause) {
+        if self.stop_request.is_none() {
+            self.stop_request = Some((cause, (self.clock)().map(|(_, now)| now.0)));
+        }
+    }
+
     fn drive<D: Driver + Send + Sync + 'static>(
         &mut self,
         binding: &mut Binding<'_, D>,
@@ -691,7 +723,18 @@ impl RunLoop {
             }
             if state == State::Stopped {
                 if let Some((boot, now)) = (self.clock)() {
-                    record_stop(self.exact.execution.execution_generation, boot, now.0);
+                    let (cause, requested_ns) =
+                        self.stop_request.unwrap_or((StopCause::Unrequested, None));
+                    record_stop(StopRecord {
+                        execution: self.exact.execution.execution_generation,
+                        boot,
+                        permit: self.exact.key.work.permit.id,
+                        stopped_ns: now.0,
+                        cause,
+                        requested_ns,
+                        deadline_ns: last_deadline
+                            .map(|deadline| deadline.sent.0.saturating_add(deadline.duration_ns)),
+                    });
                 }
             }
             *self
@@ -708,6 +751,7 @@ impl RunLoop {
                     if !launched {
                         return;
                     }
+                    self.note_stop_request(StopCause::Released);
                     self.stopping = true;
                     driver_halted |= stop();
                     std::thread::sleep(POLL);
@@ -721,6 +765,7 @@ impl RunLoop {
                             mesh.current(self.exact, self.heartbeat.request, now, required)
                         }) {
                             launched = true;
+                            let from = (self.clock)();
                             let dispatch = binding.start_reserved(
                                 run,
                                 *grant,
@@ -739,6 +784,20 @@ impl RunLoop {
                                 state = ?dispatch.report.inventory.state(),
                                 "VM launch dispatch finished"
                             );
+                            if let (Some((boot, from)), Some((after, returned))) =
+                                (from, (self.clock)())
+                            {
+                                if boot == after {
+                                    record_launch(LaunchRecord {
+                                        execution: self.exact.execution.execution_generation,
+                                        boot,
+                                        permit: self.exact.key.work.permit.id,
+                                        dispatched_ns: from.0,
+                                        returned_ns: returned.0,
+                                        state: dispatch.report.inventory.state(),
+                                    });
+                                }
+                            }
                         } else {
                             self.stopping = true;
                         }
@@ -749,6 +808,7 @@ impl RunLoop {
                     self.stopping = true;
                     self.reserved = None;
                     if launched {
+                        self.note_stop_request(StopCause::Requested);
                         driver_halted |= stop();
                     }
                     Reply::Uncertain
@@ -857,20 +917,75 @@ fn anchored_successors(
     Some(chain.into_iter().skip(pinned + 1).collect())
 }
 
+// Placement evidence: one JSON record per event on the supervisor's
+// CLOCK_BOOTTIME, as documented in docs/vm-dispatch.md. `event` names the
+// record; every nanosecond field is a decimal string on `boot`.
 fn record_deadline(execution: Uuid, boot: Uuid, deadline_ns: u64) {
     tracing::info!(
         target: "canaveral::vm_placement_evidence",
-        execution = %execution, boot = %boot, deadline_ns = %deadline_ns,
+        event = "deadline", execution = %execution, boot = %boot, deadline_ns = %deadline_ns,
         "protected VM deadline applied"
     );
 }
 
-fn record_stop(execution: Uuid, boot: Uuid, stopped_ns: u64) {
+struct StopRecord {
+    execution: Uuid,
+    boot: Uuid,
+    permit: u64,
+    stopped_ns: u64,
+    cause: StopCause,
+    requested_ns: Option<u64>,
+    deadline_ns: Option<u64>,
+}
+
+fn record_stop(record: StopRecord) {
     tracing::info!(
         target: "canaveral::vm_placement_evidence",
-        execution = %execution, boot = %boot, stopped_ns = %stopped_ns,
+        event = "stop", execution = %record.execution, boot = %record.boot,
+        permit = %record.permit, stopped_ns = %record.stopped_ns, cause = record.cause.as_str(),
+        requested_ns = record.requested_ns.map(tracing::field::display),
+        deadline_ns = record.deadline_ns.map(tracing::field::display),
         "protected VM scope confirmed empty"
     );
+}
+
+struct LaunchRecord {
+    execution: Uuid,
+    boot: Uuid,
+    permit: u64,
+    dispatched_ns: u64,
+    returned_ns: u64,
+    state: VmState,
+}
+
+/// The launch cannot precede `dispatched_ns`; `state` is the driver's
+/// inventory when the dispatch returned at `returned_ns`.
+fn record_launch(record: LaunchRecord) {
+    tracing::info!(
+        target: "canaveral::vm_placement_evidence",
+        event = "launch", execution = %record.execution, boot = %record.boot,
+        permit = %record.permit, dispatched_ns = %record.dispatched_ns,
+        returned_ns = %record.returned_ns, state = vm_state_name(record.state),
+        "protected VM launch dispatched"
+    );
+}
+
+fn vm_state_name(state: VmState) -> &'static str {
+    match state {
+        VmState::Stopped => "stopped",
+        VmState::Running => "running",
+        VmState::Paused => "paused",
+        VmState::Installing => "installing",
+        VmState::Installed => "installed",
+        VmState::InstallFailed => "install_failed",
+        VmState::InstallCancelled => "install_cancelled",
+        VmState::Suspended => "suspended",
+        VmState::LaunchUnknown => "launch_unknown",
+        VmState::ExitedUnverified => "exited_unverified",
+        VmState::NotOwned => "not_owned",
+        // A state this build cannot name is not guessed at.
+        _ => "unknown",
+    }
 }
 
 fn terminal_state(

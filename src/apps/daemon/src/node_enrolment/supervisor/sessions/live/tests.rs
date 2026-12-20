@@ -749,44 +749,145 @@ fn live_session_applies_only_a_verified_promise_for_an_outstanding_heartbeat() {
     ));
 }
 
-#[test]
-fn placement_evidence_uses_the_supervisor_json_log_contract() {
+/// The placement evidence records `run` writes, read back as the JSON the
+/// supervisor journal carries. The subscriber is this thread's scoped
+/// default; each run thread inherits it from `spawn_run`.
+fn placement_evidence<T>(run: impl FnOnce() -> T) -> (T, Vec<serde_json::Value>) {
     let log = tempfile::NamedTempFile::new().unwrap();
     let writer = log.reopen().unwrap();
-    let (execution, boot, deadline) =
-        tracing::subscriber::with_default(crate::supervisor_logger(writer), || {
-            use std::sync::atomic::Ordering;
+    let value = tracing::subscriber::with_default(crate::supervisor_logger(writer), run);
+    (value, placement_records(log.path()))
+}
 
-            let mut trial = Lifecycle::new();
-            let (exact, heartbeat) = trial.prepare(None);
-            let start = trial.start(exact, heartbeat, 5, 1_000);
-            trial.live.apply(start).unwrap();
-            trial.observe_until(exact, State::Running);
-            assert!(matches!(
-                trial.live.apply(Operation::Stop { exact }),
-                Ok(Reply::Uncertain)
-            ));
-            trial.scope.store(2, Ordering::Release);
-            trial.observe_until(exact, State::Stopped);
-            (
-                exact.execution.execution_generation,
-                heartbeat.request.origin.boot,
-                heartbeat.request.sent.0 + heartbeat.policy.duration.0,
-            )
-        });
-    let content = fs::read_to_string(log.path()).unwrap();
-    let events: Vec<serde_json::Value> = content
+fn placement_records(path: &std::path::Path) -> Vec<serde_json::Value> {
+    fs::read_to_string(path)
+        .unwrap()
         .lines()
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
         .filter(|event| event["target"] == "canaveral::vm_placement_evidence")
-        .collect();
-    assert_eq!(events.len(), 2);
+        .map(|event| event["fields"].clone())
+        .collect()
+}
+
+fn evidence_event<'a>(records: &'a [serde_json::Value], event: &str) -> &'a serde_json::Value {
+    let mut matching = records.iter().filter(|record| record["event"] == event);
+    let record = matching
+        .next()
+        .unwrap_or_else(|| panic!("no {event} record: {records:?}"));
+    assert!(matching.next().is_none(), "more than one {event} record");
+    record
+}
+
+fn ns(record: &serde_json::Value, key: &str) -> u64 {
+    record[key].as_str().unwrap().parse().unwrap()
+}
+
+#[test]
+fn placement_evidence_uses_the_supervisor_json_log_contract() {
+    let ((exact, boot, deadline), events) = placement_evidence(|| {
+        use std::sync::atomic::Ordering;
+
+        let mut trial = Lifecycle::new();
+        let (exact, heartbeat) = trial.prepare(None);
+        let start = trial.start(exact, heartbeat, 5, 1_000);
+        trial.live.apply(start).unwrap();
+        trial.observe_until(exact, State::Running);
+        assert!(matches!(
+            trial.live.apply(Operation::Stop { exact }),
+            Ok(Reply::Uncertain)
+        ));
+        trial.scope.store(2, Ordering::Release);
+        trial.observe_until(exact, State::Stopped);
+        (
+            exact,
+            heartbeat.request.origin.boot,
+            heartbeat.request.sent.0 + heartbeat.policy.duration.0,
+        )
+    });
+    assert_eq!(events.len(), 3, "{events:?}");
     for event in &events {
-        assert_eq!(event["target"], "canaveral::vm_placement_evidence");
-        assert_eq!(event["fields"]["execution"], execution.to_string());
-        assert_eq!(event["fields"]["boot"], boot.to_string());
+        assert_eq!(
+            event["execution"],
+            exact.execution.execution_generation.to_string()
+        );
+        assert_eq!(event["boot"], boot.to_string());
     }
-    assert_eq!(events[0]["fields"]["deadline_ns"], deadline.to_string());
-    let stopped = events[1]["fields"]["stopped_ns"].as_str().unwrap();
-    assert!(stopped.parse::<u64>().unwrap() <= deadline);
+    let permit = exact.key.work.permit.id.to_string();
+    let launch = evidence_event(&events, "launch");
+    assert_eq!(launch["permit"], permit);
+    assert_eq!(launch["state"], "running");
+    assert!(ns(launch, "dispatched_ns") < ns(launch, "returned_ns"));
+    let applied = evidence_event(&events, "deadline");
+    assert_eq!(ns(applied, "deadline_ns"), deadline);
+    let stop = evidence_event(&events, "stop");
+    assert_eq!(stop["permit"], permit);
+    assert_eq!(stop["cause"], "requested");
+    assert_eq!(ns(stop, "deadline_ns"), deadline);
+    let (requested, stopped) = (ns(stop, "requested_ns"), ns(stop, "stopped_ns"));
+    assert!(ns(launch, "returned_ns") < requested && requested < stopped);
+    assert!(stopped <= deadline);
+}
+
+#[test]
+fn a_stop_nobody_asked_for_is_recorded_as_unrequested() {
+    use canaverald::compute::protected::session_device::MemoryDriver;
+    use std::sync::atomic::Ordering;
+
+    let ((exact, deadline), events) = placement_evidence(|| {
+        let driver = MemoryDriver::new(Uuid::nil());
+        let mut trial = Lifecycle::with_peer(None, Some(driver.clone()));
+        let (exact, heartbeat) = trial.prepare(None);
+        let start = trial.start(exact, heartbeat, 5, 1_000);
+        trial.live.apply(start).unwrap();
+        trial.observe_until(exact, State::Running);
+        // The supervisor's own deadline ends the run without a Stop.
+        driver.advance(Duration::from_nanos(heartbeat.policy.duration.0 + 1));
+        trial.scope.store(2, Ordering::Release);
+        trial.observe_until(exact, State::Stopped);
+        (
+            exact,
+            heartbeat.request.sent.0 + heartbeat.policy.duration.0,
+        )
+    });
+    let stop = evidence_event(&events, "stop");
+    assert_eq!(stop["permit"], exact.key.work.permit.id.to_string());
+    assert_eq!(stop["cause"], "unrequested");
+    assert!(stop.get("requested_ns").is_none(), "{stop}");
+    assert_eq!(ns(stop, "deadline_ns"), deadline);
+}
+
+#[test]
+fn a_run_its_session_drops_records_its_stop_as_released() {
+    use std::sync::atomic::Ordering;
+
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let writer = log.reopen().unwrap();
+    let (exact, stop) = tracing::subscriber::with_default(crate::supervisor_logger(writer), || {
+        let mut trial = Lifecycle::new();
+        let (exact, heartbeat) = trial.prepare(None);
+        let start = trial.start(exact, heartbeat, 5, 1_000);
+        trial.live.apply(start).unwrap();
+        trial.observe_until(exact, State::Running);
+        trial.scope.store(2, Ordering::Release);
+        // Dropping the session's runs disconnects the run loop's inbox.
+        trial.live.runs.clear();
+        let until = std::time::Instant::now() + Duration::from_secs(4);
+        loop {
+            let records = placement_records(log.path());
+            if let Some(stop) = records.iter().find(|record| record["event"] == "stop") {
+                break (exact, stop.clone());
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "no stop record: {records:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    });
+    assert_eq!(
+        stop["execution"],
+        exact.execution.execution_generation.to_string()
+    );
+    assert_eq!(stop["cause"], "released");
+    assert!(ns(&stop, "requested_ns") < ns(&stop, "stopped_ns"));
 }

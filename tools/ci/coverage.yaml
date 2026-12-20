@@ -5382,6 +5382,29 @@ coverage:
       - job: core/foundation
         tests:
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::placement_evidence_uses_the_supervisor_json_log_contract
+  # Planned move evidence (docs/vm-dispatch.md): the supervisor's launch
+  # bracket and stop cause, the host's withdrawal, and the leader's bracket
+  # around the proposal that committed the exact destination permit.
+  - capabilities:
+      - feature:supervisor-launch-and-stop-cause-evidence
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::placement_evidence_uses_the_supervisor_json_log_contract
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::a_stop_nobody_asked_for_is_recorded_as_unrequested
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::a_run_its_session_drops_records_its_stop_as_released
+  - capabilities:
+      - feature:host-vm-withdrawal-evidence
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::member::vm_sessions::tests::a_withdrawal_records_the_exact_execution_and_its_refusal_bracket
+  - capabilities:
+      - feature:vm-permit-commit-evidence
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::cooperative_move::cooperative_vm_move_survives_a_leader_change_between_its_steps
   - capabilities:
       - feature:installer-isolated-vm-supervisor
     checks:
