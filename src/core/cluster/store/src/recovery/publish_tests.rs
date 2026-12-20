@@ -3405,3 +3405,7 @@ mod deployed_copy;
 #[cfg(unix)]
 #[path = "peer_exchange_tests.rs"]
 mod peer_exchange_race;
+
+#[cfg(unix)]
+#[path = "peer_exchange_lab_tests.rs"]
+mod peer_exchange_lab;

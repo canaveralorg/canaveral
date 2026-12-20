@@ -1,0 +1,970 @@
+//! Proof 8 across two processes and two machines (D119, D120, D123, D124).
+//!
+//! This is a test-only, opt-in rehearsal. Two independently launched test
+//! processes, one per disposable guest, each own one survivor's store file
+//! and run the `peer_exchange` protocol over enrolled mutual TLS against
+//! the one peer they are told to dial. Recovery is entered only through the
+//! test-only [`RecoveryEntry::Enabled`] gate; [`RECOVERY_ENTRY`] stays
+//! disabled and no production code, protocol or trust rule changes.
+//!
+//! Three ignored entries and one local regression:
+//!
+//! - `lab_prepare` writes two private fixture directories, `lower` and
+//!   `higher`, below a new directory named by `CANAVERAL_LAB_PREPARE_DIR`.
+//!   Each holds only its own survivor's store file, its own leaf key and
+//!   certificate, the other survivor's leaf certificate as the enrolled
+//!   pin, the fixture CA certificate (never its key) and its own signed
+//!   approval. Everything is generated here, ephemeral, and written
+//!   owner-only (directories 0700, files 0600).
+//! - `lab_worker` runs one side from one fixture directory. The phase is
+//!   `claim` (both sides self-pledge, the claims race, the higher side
+//!   converts durably with its reply lost, prints a fixed marker and
+//!   parks), `export` (higher side only, no network: a cold process that
+//!   writes a consistent copy of its converted store as `export.db`, which
+//!   the operator carries to the lower side as `selected.db`, as the
+//!   frozen image recovery selects) or `restart` (a cold process: the old
+//!   epoch is refused, the higher side serves a fresh authenticated replay
+//!   twice, and only the lower side collects the receipts, seeds from
+//!   `selected.db` and publishes a verified image).
+//! - `lab_address_policy` and `local_loopback_rehearsal_of_proof_eight`
+//!   check the address policy and run the same two phases over loopback
+//!   with the exact higher process killed at the marker.
+//!
+//! Environment of `lab_worker` (the command line is the test binary with
+//! `--ignored --exact <path> --nocapture`):
+//!
+//! - `CANAVERAL_LAB_DIR`: the side's fixture directory
+//! - `CANAVERAL_LAB_BIND`: the exact IPv4 `address:port` to listen on
+//!   (not for `export`)
+//! - `CANAVERAL_LAB_PEER`: the exact IPv4 `address:port` of the only peer
+//!   (not for `export`)
+//! - `CANAVERAL_LAB_PHASE`: `claim` or `restart`
+//! - `CANAVERAL_LAB_DEADLINE_SECS`: overall bound, default 120, at most 600
+//! - `CANAVERAL_LAB_PARK_SECS`: how long the higher side parks after the
+//!   marker, default 300, at most 900
+//!
+//! Both addresses must be loopback or in the Lima private lab networks
+//! (192.168.104.0/24 and 192.168.105.0/24), with a port of 1024 or more.
+//! Every wait is bounded and every failure ends the process with a fixed
+//! code. Lines name the role, a fixed event, the boot clock and UTC time,
+//! never an identity, path, key, receipt or approval.
+
+use super::intake::{approval, sign, NOW};
+use super::*;
+use crate::recovery::peer_exchange::{
+    enrolled_transport, leaf_key, marker, Endpoint, ExchangeError, Reply, ReplyFate, Served,
+};
+use crate::replication::{Peer, PeerIdentity};
+use canaveral_domain::SignedRecoveryApproval;
+use rcgen::{
+    BasicConstraints, CertificateParams, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa, KeyPair,
+    SanType,
+};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use serde::{Deserialize, Serialize};
+use std::io::Write as _;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::time::Instant;
+
+const WORKER_TEST: &str = "recovery::tests::publish::peer_exchange_lab::lab_worker";
+const MARKER: &str = "LAB-MARKER higher-converted-durable";
+const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(15);
+const LOWER_INCARNATION: u64 = 3;
+const HIGHER_INCARNATION: u64 = 5;
+const REFUSAL: &str = "already-surrendered";
+
+const MANIFEST: &str = "manifest.json";
+const STORE: &str = "store.db";
+const SELECTED: &str = "selected.db";
+const EXPORT: &str = "export.db";
+const LEAF_KEY: &str = "leaf.key";
+const LEAF: &str = "leaf.der";
+const PEER_LEAF: &str = "peer-leaf.der";
+const AUTHORITY: &str = "ca.der";
+const APPROVAL: &str = "approval.json";
+const FILES: [&str; 9] = [
+    MANIFEST, STORE, SELECTED, EXPORT, LEAF_KEY, LEAF, PEER_LEAF, AUTHORITY, APPROVAL,
+];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Role {
+    Lower,
+    Higher,
+}
+
+impl Role {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Lower => "lower",
+            Self::Higher => "higher",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    role: Role,
+    local: StoreMarker,
+    own: PeerIdentity,
+    peer: PeerIdentity,
+}
+
+/// Fail with a fixed code and nothing else, so no value reaches a log.
+fn check(ok: bool, code: &str) {
+    if !ok {
+        panic!("lab check failed: {code}");
+    }
+}
+
+fn must<T, E>(result: Result<T, E>, code: &str) -> T {
+    match result {
+        Ok(value) => value,
+        Err(_) => panic!("lab check failed: {code}"),
+    }
+}
+
+/// One line, with the boot clock where the platform has one and UTC.
+fn log(role: Role, event: &str) {
+    let boot = std::fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|text| text.split_whitespace().next().map(str::to_owned))
+        .unwrap_or_else(|| "na".to_owned());
+    let utc = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|time| format!("{}.{:03}", time.as_secs(), time.subsec_millis()))
+        .unwrap_or_else(|_| "na".to_owned());
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "LAB {} {event} boot={boot} utc={utc}", role.name());
+    let _ = out.flush();
+}
+
+/// The only addresses a lab endpoint may bind or dial: IPv4 loopback or a
+/// Lima private lab network, on an unprivileged fixed port.
+fn lab_address(text: &str) -> Result<SocketAddr, &'static str> {
+    let address: SocketAddr = text.parse().map_err(|_| "address-malformed")?;
+    let SocketAddr::V4(v4) = address else {
+        return Err("address-not-ipv4");
+    };
+    let [a, b, c, _] = v4.ip().octets();
+    let lab = a == 192 && b == 168 && (c == 104 || c == 105);
+    if !(v4.ip().is_loopback() || lab) {
+        return Err("address-not-lab");
+    }
+    if v4.port() < 1024 {
+        return Err("port-not-fixed");
+    }
+    Ok(address)
+}
+
+fn environment(name: &str) -> String {
+    match std::env::var(name) {
+        Ok(value) => value,
+        Err(_) => panic!("lab check failed: {name} is not set"),
+    }
+}
+
+fn seconds(name: &str, default: u64, most: u64) -> Duration {
+    let value = std::env::var(name)
+        .ok()
+        .map(|text| text.parse::<u64>().unwrap_or(0))
+        .unwrap_or(default);
+    check(value > 0 && value <= most, "duration-out-of-range");
+    Duration::from_secs(value)
+}
+
+// ---------------------------------------------------------------- files
+
+fn private_directory(path: &Path) {
+    must(
+        std::fs::DirBuilder::new().mode(0o700).create(path),
+        "directory-create",
+    );
+}
+
+fn private_file(path: &Path, bytes: &[u8]) {
+    let mut file = must(
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path),
+        "file-create",
+    );
+    must(file.write_all(bytes), "file-write");
+    must(file.sync_all(), "file-sync");
+}
+
+/// A regular, owner-only file of a fixture directory.
+fn private_read(directory: &Path, name: &str) -> Vec<u8> {
+    let path = directory.join(name);
+    let meta = must(std::fs::symlink_metadata(&path), "file-missing");
+    check(
+        meta.file_type().is_file() && meta.mode() & 0o177 == 0,
+        "file-not-private",
+    );
+    must(std::fs::read(path), "file-read")
+}
+
+// ----------------------------------------------------------- certificates
+
+fn issuer() -> CertifiedIssuer<'static, KeyPair> {
+    let mut parameters = CertificateParams::default();
+    parameters.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    parameters
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, "Canaveral recovery lab CA");
+    CertifiedIssuer::self_signed(parameters, KeyPair::generate().unwrap()).unwrap()
+}
+
+fn certificate(
+    authority: &CertifiedIssuer<'_, KeyPair>,
+    identity: PeerIdentity,
+    key: &KeyPair,
+) -> CertificateDer<'static> {
+    let mut parameters = CertificateParams::new(vec![identity.certificate_dns_name()]).unwrap();
+    parameters
+        .subject_alt_names
+        .push(SanType::URI(identity.certificate_uri().try_into().unwrap()));
+    parameters.extended_key_usages = vec![
+        ExtendedKeyUsagePurpose::ClientAuth,
+        ExtendedKeyUsagePurpose::ServerAuth,
+    ];
+    parameters.signed_by(key, authority).unwrap().der().clone()
+}
+
+// ---------------------------------------------------------------- prepare
+
+/// Write the two per-side fixture directories below the new `root`.
+async fn prepare(root: &Path) {
+    let (lower, higher, intent) = pair().await;
+    let mut competing = intent.clone();
+    competing.candidate = higher.local.node_id;
+    competing.approval_id = Uuid::from_u128(78);
+    let chosen = sign(approval(&intent));
+    let competing = sign(approval(&competing));
+
+    let authority = issuer();
+    let identities = [
+        PeerIdentity::from_marker(lower.local, LOWER_INCARNATION),
+        PeerIdentity::from_marker(higher.local, HIGHER_INCARNATION),
+    ];
+    let keys = [KeyPair::generate().unwrap(), KeyPair::generate().unwrap()];
+    let leaves = [
+        certificate(&authority, identities[0], &keys[0]),
+        certificate(&authority, identities[1], &keys[1]),
+    ];
+
+    private_directory(root);
+    for (index, role, survivor, signed) in [
+        (0, Role::Lower, &lower, &chosen),
+        (1, Role::Higher, &higher, &competing),
+    ] {
+        let directory = root.join(role.name());
+        private_directory(&directory);
+        let manifest = Manifest {
+            role,
+            local: survivor.local,
+            own: identities[index],
+            peer: identities[1 - index],
+        };
+        let write = |name: &str, bytes: &[u8]| private_file(&directory.join(name), bytes);
+        write(MANIFEST, &serde_json::to_vec(&manifest).unwrap());
+        write(STORE, &frozen_bytes(survivor));
+        write(LEAF_KEY, &keys[index].serialize_der());
+        write(LEAF, leaves[index].as_ref());
+        write(PEER_LEAF, leaves[1 - index].as_ref());
+        // The CA certificate only. Its key is dropped with this function.
+        write(AUTHORITY, authority.der().as_ref());
+        write(APPROVAL, &serde_json::to_vec(signed).unwrap());
+    }
+}
+
+#[tokio::test]
+#[ignore = "opt-in lab rehearsal: set CANAVERAL_LAB_PREPARE_DIR"]
+async fn lab_prepare() {
+    let root = PathBuf::from(environment("CANAVERAL_LAB_PREPARE_DIR"));
+    check(root.is_absolute(), "prepare-dir-not-absolute");
+    check(
+        root.parent().is_some_and(Path::is_dir) && root.symlink_metadata().is_err(),
+        "prepare-dir-not-new",
+    );
+    prepare(&root).await;
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "LAB prepared fixtures=2");
+    let _ = out.flush();
+}
+
+// ----------------------------------------------------------------- worker
+
+struct Fixture {
+    directory: PathBuf,
+    manifest: Manifest,
+    approval: SignedRecoveryApproval,
+}
+
+impl Fixture {
+    fn load(directory: &Path) -> Self {
+        let meta = must(std::fs::symlink_metadata(directory), "fixture-missing");
+        check(
+            meta.file_type().is_dir() && meta.mode() & 0o077 == 0,
+            "fixture-not-private",
+        );
+        for entry in must(std::fs::read_dir(directory), "fixture-list") {
+            let name = must(entry, "fixture-list").file_name();
+            check(
+                // The store's own sidecars and publication directory appear
+                // once the store has run; no other file may.
+                name.to_str().is_some_and(|name| {
+                    FILES.contains(&name) || name.starts_with(STORE) || name == TARGET_DIRECTORY
+                }),
+                "fixture-unexpected-file",
+            );
+        }
+        let manifest: Manifest = must(
+            serde_json::from_slice(&private_read(directory, MANIFEST)),
+            "manifest",
+        );
+        let approval = must(
+            serde_json::from_slice(&private_read(directory, APPROVAL)),
+            "approval",
+        );
+        check(
+            manifest.own == PeerIdentity::from_marker(manifest.local, manifest.own.incarnation)
+                && manifest.own.incarnation != 0,
+            "manifest-identity",
+        );
+        Self {
+            directory: directory.to_owned(),
+            manifest,
+            approval,
+        }
+    }
+
+    fn role(&self) -> Role {
+        self.manifest.role
+    }
+
+    fn store(&self) -> PathBuf {
+        self.directory.join(STORE)
+    }
+
+    fn local(&self) -> StoreMarker {
+        self.manifest.local
+    }
+
+    fn peer(&self) -> StoreMarker {
+        marker(self.manifest.peer)
+    }
+
+    fn endpoint(&self, listener: TcpListener, peer: SocketAddr) -> Endpoint {
+        let der = |name: &str| CertificateDer::from(private_read(&self.directory, name));
+        let key: PrivateKeyDer<'static> =
+            PrivatePkcs8KeyDer::from(private_read(&self.directory, LEAF_KEY)).into();
+        let pin = must(leaf_key(&der(PEER_LEAF)), "peer-pin");
+        let transport = must(
+            enrolled_transport(
+                listener,
+                der(AUTHORITY),
+                der(LEAF),
+                key,
+                self.manifest.peer,
+                pin,
+            ),
+            "transport",
+        );
+        must(
+            Endpoint::new(
+                transport,
+                self.store(),
+                self.local(),
+                Peer {
+                    identity: self.manifest.peer,
+                    addresses: vec![peer],
+                },
+                EXCHANGE_TIMEOUT,
+                NOW,
+            ),
+            "endpoint",
+        )
+    }
+}
+
+/// Wait, bounded, until the peer's port accepts a connection. The probe
+/// carries no handshake; the serving side discards it and keeps listening.
+async fn wait_for_peer(peer: SocketAddr, deadline: Instant) {
+    loop {
+        let probe = tokio::time::timeout(Duration::from_secs(1), TcpStream::connect(peer)).await;
+        if matches!(probe, Ok(Ok(_))) {
+            return;
+        }
+        check(Instant::now() < deadline, "peer-unreachable");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// Serve one authenticated claim. Handshakes that fail, such as a probe or
+/// a stranger, never reach the store; the wait stays inside the deadline.
+async fn serve(endpoint: &Endpoint, fate: ReplyFate, deadline: Instant) -> Served {
+    loop {
+        match endpoint.serve_one(fate.clone()).await {
+            Ok(served) => return served,
+            Err(ExchangeError::Transport(_) | ExchangeError::Timeout)
+                if Instant::now() < deadline => {}
+            Err(_) => panic!("lab check failed: serve"),
+        }
+    }
+}
+
+/// The old voter's ordinary entry refuses it and changes nothing.
+async fn assert_old_epoch_refused(fixture: &Fixture) {
+    let before = dump(&fixture.store());
+    let network = MemoryNetwork::new(1, Arc::new(TokioClock));
+    let options = ReplicationOptions::new(
+        network
+            .attach(PeerIdentity::from_marker(fixture.local(), 1))
+            .unwrap(),
+    );
+    let opened = SqliteStore::open_replicated(fixture.store(), fixture.local(), options).await;
+    check(
+        opened.err() == Some(OpenError::RecoverySurrendered),
+        "old-epoch-open-not-refused",
+    );
+    check(dump(&fixture.store()) == before, "old-epoch-open-wrote");
+}
+
+fn surrendered(fixture: &Fixture) -> bool {
+    has_surrendered(&Connection::open(fixture.store()).unwrap()).unwrap()
+}
+
+fn bound(fixture_role: Role) -> (SocketAddr, SocketAddr) {
+    let bind = must(
+        lab_address(&environment("CANAVERAL_LAB_BIND")),
+        "bind-address",
+    );
+    let peer = must(
+        lab_address(&environment("CANAVERAL_LAB_PEER")),
+        "peer-address",
+    );
+    check(bind != peer, "bind-equals-peer");
+    log(fixture_role, &format!("endpoints bind={bind} peer={peer}"));
+    (bind, peer)
+}
+
+async fn claim_phase(fixture: Fixture, bind: SocketAddr, peer: SocketAddr, deadline: Instant) {
+    let role = fixture.role();
+    let listener = must(TcpListener::bind(bind).await, "bind");
+    let endpoint = fixture.endpoint(listener, peer);
+    log(role, "listening");
+
+    // Both sides pledge to themselves, durably, before any claim leaves or
+    // is served.
+    let pledge = must(endpoint.pledge(fixture.approval.clone()).await, "pledge");
+    check(
+        pledge.local == fixture.local() && pledge.intent.candidate == fixture.local().node_id,
+        "pledge-shape",
+    );
+    log(role, "pledged");
+
+    let claim = async {
+        wait_for_peer(peer, deadline).await;
+        log(role, "claiming");
+        let result = endpoint.claim().await;
+        log(role, "claim-answered");
+        result
+    };
+    match role {
+        Role::Lower => {
+            let (claim, served) = tokio::join!(claim, serve(&endpoint, ReplyFate::Send, deadline));
+            // The higher survivor converted and its reply never arrived.
+            check(
+                matches!(claim, Err(ExchangeError::Transport(_))),
+                "lower-claim-not-unanswered",
+            );
+            check(
+                served.peer == fixture.peer()
+                    && served.reply == Reply::Refused(REFUSAL.to_owned())
+                    && served.delivered,
+                "higher-claim-not-refused",
+            );
+            log(role, "higher-claim-refused");
+            check(
+                collected_receipts(fixture.store(), fixture.local())
+                    .await
+                    .err()
+                    == Some(SurrenderError::IncompleteSurrenders),
+                "lower-has-receipts-early",
+            );
+            log(role, "claim-unanswered-nothing-collected");
+        }
+        Role::Higher => {
+            let (claim, served) = tokio::join!(claim, serve(&endpoint, ReplyFate::Lose, deadline));
+            check(
+                claim.err() == Some(ExchangeError::Refused(REFUSAL.to_owned())),
+                "higher-claim-not-refused",
+            );
+            log(role, "own-claim-refused");
+            check(
+                served.peer == fixture.peer()
+                    && !served.delivered
+                    && matches!(&served.reply, Reply::Converted(receipt)
+                        if receipt.local == fixture.local()
+                            && receipt.intent.candidate == fixture.peer().node_id),
+                "higher-did-not-convert",
+            );
+            check(surrendered(&fixture), "higher-not-durable");
+            // Commit is durable. The harness ends this worker here, before
+            // the winner records any receipt.
+            log(role, "converted");
+            let mut out = std::io::stdout().lock();
+            let _ = writeln!(out, "{MARKER}");
+            let _ = out.flush();
+            drop(out);
+            tokio::time::sleep(seconds("CANAVERAL_LAB_PARK_SECS", 300, 900)).await;
+            panic!("lab check failed: park-expired");
+        }
+    }
+}
+
+async fn restart_phase(fixture: Fixture, bind: SocketAddr, peer: SocketAddr, deadline: Instant) {
+    let role = fixture.role();
+    // A cold start: only the files of the fixture directory survived.
+    assert_old_epoch_refused(&fixture).await;
+    log(role, "old-epoch-refused");
+    let listener = must(TcpListener::bind(bind).await, "bind");
+    let endpoint = fixture.endpoint(listener, peer);
+    log(role, "listening");
+
+    match role {
+        Role::Higher => {
+            check(surrendered(&fixture), "higher-not-durable");
+            let first = serve(&endpoint, ReplyFate::Send, deadline).await;
+            log(role, "replay-served");
+            let second = serve(&endpoint, ReplyFate::Send, deadline).await;
+            log(role, "replay-served");
+            check(
+                first == second
+                    && first.delivered
+                    && first.peer == fixture.peer()
+                    && matches!(&first.reply, Reply::Converted(receipt)
+                        if receipt.local == fixture.local()
+                            && receipt.intent.candidate == fixture.peer().node_id),
+                "replay-not-identical",
+            );
+            log(role, "replay-identical");
+
+            check(
+                collected_receipts(fixture.store(), fixture.local())
+                    .await
+                    .err()
+                    == Some(SurrenderError::ReceiptMismatch),
+                "higher-collected",
+            );
+            check(
+                publish(
+                    RecoveryEntry::Enabled,
+                    fixture.store(),
+                    fixture.local(),
+                    effect(),
+                )
+                .await
+                .err()
+                    == Some(SurrenderError::ReceiptMismatch),
+                "higher-published",
+            );
+            check(
+                fixture
+                    .directory
+                    .join(TARGET_DIRECTORY)
+                    .symlink_metadata()
+                    .is_err(),
+                "higher-has-target",
+            );
+            check(
+                intake(
+                    RecoveryEntry::Enabled,
+                    fixture.store(),
+                    fixture.local(),
+                    fixture.approval.clone(),
+                    None,
+                    NOW,
+                )
+                .await
+                .err()
+                    == Some(SurrenderError::ApprovalReplayed),
+                "higher-own-approval-live",
+            );
+            assert_old_epoch_refused(&fixture).await;
+            log(role, "higher-cannot-publish");
+        }
+        Role::Lower => {
+            let pledge = must(endpoint.pledge(fixture.approval.clone()).await, "pledge");
+            log(role, "pledged");
+            wait_for_peer(peer, deadline).await;
+            let first = must(endpoint.claim().await, "replay-claim");
+            let second = must(endpoint.claim().await, "replay-claim");
+            check(
+                first == second && first[0] == pledge,
+                "replay-not-identical",
+            );
+            log(role, "replay-collected");
+            check(
+                collected_receipts(fixture.store(), fixture.local())
+                    .await
+                    .ok()
+                    == Some(first.to_vec())
+                    && first[1].local == fixture.peer()
+                    && first[1].intent == pledge.intent,
+                "receipts-not-durable",
+            );
+
+            // Seed from the other survivor's frozen log, publish once and
+            // confirm the published image starts as the sole voter.
+            let selected_directory = must(tempfile::tempdir(), "scratch");
+            let selected = selected_directory.path().join(STORE);
+            must(
+                std::fs::write(&selected, private_read(&fixture.directory, SELECTED)),
+                "scratch-write",
+            );
+            let mut prepared = must(
+                prepare_seed(
+                    fixture.store(),
+                    fixture.local(),
+                    &selected,
+                    ReplayGate {
+                        selected: PeerIdentity::from_marker(fixture.peer(), 1),
+                        policy: Arc::new(ReplayPolicy),
+                    },
+                    RecoveryTiming {
+                        ordinary_wait_ns: 10,
+                        certified_hold_ns: 20,
+                        slow_host_ppm: 1_000_000,
+                        fast_controller_ppm: 1_000_000,
+                        maintenance_stop_tail_ns: 2,
+                    },
+                    0,
+                )
+                .await,
+                "seed-prepare",
+            );
+            check(
+                must(prepared.journal(clock_sample(1, 0)).await, "seed-journal").is_none(),
+                "seed-early",
+            );
+            let seeded = must(prepared.journal(clock_sample(1, 10)).await, "seed-journal");
+            check(seeded.is_some(), "seed-not-ready");
+            log(role, "seeded");
+            let published = must(
+                publish(
+                    RecoveryEntry::Enabled,
+                    fixture.store(),
+                    fixture.local(),
+                    effect(),
+                )
+                .await,
+                "publish",
+            );
+            check(
+                published.marker.epoch == fixture.local().epoch + 1,
+                "publish-epoch",
+            );
+            let again = must(
+                publish(
+                    RecoveryEntry::Enabled,
+                    fixture.store(),
+                    fixture.local(),
+                    effect(),
+                )
+                .await,
+                "publish-again",
+            );
+            check(again == published, "publish-not-idempotent");
+            let target = must(publication_target(fixture.store()), "target");
+            check(
+                committed_epoch(&target) == published.marker.epoch,
+                "published-epoch",
+            );
+            let (_network, store) = start(&target, published.marker).await;
+            check(
+                must(store.is_sole_voter().await, "sole-voter"),
+                "not-sole-voter",
+            );
+            must(store.shutdown().await, "shutdown");
+            log(role, "lower-published-verified");
+        }
+    }
+}
+
+/// The higher side's converted store as one consistent file, for the
+/// operator to carry to the candidate as the selected frozen image.
+fn export_phase(fixture: Fixture) {
+    let role = fixture.role();
+    check(role == Role::Higher, "export-not-higher");
+    check(surrendered(&fixture), "higher-not-durable");
+    let target = fixture.directory.join(EXPORT);
+    check(target.symlink_metadata().is_err(), "export-exists");
+    must(
+        Connection::open(fixture.store())
+            .unwrap()
+            .execute("VACUUM INTO ?1", [target.to_str().unwrap()]),
+        "export",
+    );
+    must(
+        std::fs::set_permissions(&target, std::os::unix::fs::PermissionsExt::from_mode(0o600)),
+        "export-mode",
+    );
+    log(role, "exported");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "opt-in lab rehearsal: set CANAVERAL_LAB_DIR, _BIND, _PEER and _PHASE"]
+async fn lab_worker() {
+    let phase = environment("CANAVERAL_LAB_PHASE");
+    let deadline = Instant::now() + seconds("CANAVERAL_LAB_DEADLINE_SECS", 120, 600);
+    let fixture = Fixture::load(Path::new(&environment("CANAVERAL_LAB_DIR")));
+    if phase == "export" {
+        export_phase(fixture);
+        return;
+    }
+    let (bind, peer) = bound(fixture.role());
+    log(fixture.role(), &format!("start phase={phase}"));
+    match phase.as_str() {
+        "claim" => claim_phase(fixture, bind, peer, deadline).await,
+        "restart" => restart_phase(fixture, bind, peer, deadline).await,
+        _ => panic!("lab check failed: phase"),
+    }
+}
+
+// ------------------------------------------------------------ regression
+
+#[test]
+fn lab_address_policy() {
+    for good in [
+        "127.0.0.1:4000",
+        "127.0.0.2:65535",
+        "192.168.105.2:1024",
+        "192.168.104.9:5000",
+    ] {
+        assert!(lab_address(good).is_ok(), "{good}");
+    }
+    for bad in [
+        "0.0.0.0:4000",
+        "10.0.0.1:4000",
+        "8.8.8.8:4000",
+        "192.168.106.1:4000",
+        "192.168.1.1:4000",
+        "192.169.105.1:4000",
+        "[::1]:4000",
+        "127.0.0.1:0",
+        "127.0.0.1:80",
+        "127.0.0.1",
+        "localhost:4000",
+        "",
+    ] {
+        assert!(lab_address(bad).is_err(), "{bad}");
+    }
+    assert_eq!(Ipv4Addr::LOCALHOST.octets(), [127, 0, 0, 1]);
+}
+
+fn free_ports() -> (u16, u16) {
+    let first = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let second = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    (
+        first.local_addr().unwrap().port(),
+        second.local_addr().unwrap().port(),
+    )
+}
+
+fn worker(directory: &Path, phase: &str, bind: u16, peer: u16) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--ignored", "--exact", WORKER_TEST, "--nocapture"])
+        .env("CANAVERAL_LAB_DIR", directory)
+        .env("CANAVERAL_LAB_BIND", format!("127.0.0.1:{bind}"))
+        .env("CANAVERAL_LAB_PEER", format!("127.0.0.1:{peer}"))
+        .env("CANAVERAL_LAB_PHASE", phase)
+        .env("CANAVERAL_LAB_DEADLINE_SECS", "90")
+        .env("CANAVERAL_LAB_PARK_SECS", "120")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::inherit())
+        .kill_on_drop(true);
+    command
+}
+
+/// Every `LAB` line a worker printed, in order.
+fn lab_lines(output: &str) -> Vec<&str> {
+    output
+        .lines()
+        .filter(|line| line.starts_with("LAB"))
+        .collect()
+}
+
+fn events<'a>(lines: &[&'a str]) -> Vec<&'a str> {
+    lines
+        .iter()
+        .filter_map(|line| line.split_whitespace().nth(2))
+        .collect()
+}
+
+/// Reads a worker's lines until `stop` or its end, within a bound.
+async fn read_until(child: &mut tokio::process::Child, stop: Option<&str>) -> (String, bool) {
+    use tokio::io::{AsyncBufReadExt as _, BufReader};
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut text = String::new();
+    let mut stopped = false;
+    let bounded = tokio::time::timeout(Duration::from_secs(180), async {
+        while let Some(line) = lines.next_line().await.unwrap() {
+            text.push_str(&line);
+            text.push('\n');
+            if stop == Some(line.as_str()) {
+                stopped = true;
+                return;
+            }
+        }
+    })
+    .await;
+    assert!(bounded.is_ok(), "a worker did not finish in time");
+    (text, stopped)
+}
+
+async fn finish(mut child: tokio::process::Child) -> (String, bool) {
+    let (text, _) = read_until(&mut child, None).await;
+    let status = tokio::time::timeout(Duration::from_secs(30), child.wait())
+        .await
+        .expect("a worker did not exit")
+        .unwrap();
+    (text, status.success())
+}
+
+/// Each line is the role, one fixed event and the two clocks, and none
+/// carries a path, key or identifier.
+fn assert_clean_lines(text: &str, root: &Path) {
+    assert!(!text.contains(root.to_str().unwrap()));
+    for line in lab_lines(text) {
+        if line == MARKER {
+            continue;
+        }
+        assert!(line.contains(" boot=") && line.contains(" utc="), "{line}");
+        assert!(!line.contains("node-") && !line.contains("urn:"), "{line}");
+    }
+}
+
+#[tokio::test]
+async fn local_loopback_rehearsal_of_proof_eight() {
+    let work = tempfile::tempdir().unwrap();
+    let root = work.path().join("fixtures");
+    prepare(&root).await;
+    let (lower, higher) = (root.join("lower"), root.join("higher"));
+
+    // Each side holds only its own material.
+    for directory in [&lower, &higher] {
+        assert_eq!(std::fs::metadata(directory).unwrap().mode() & 0o777, 0o700);
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let entry = entry.unwrap();
+            assert_eq!(entry.metadata().unwrap().mode() & 0o777, 0o600);
+            assert!(FILES.contains(&entry.file_name().to_str().unwrap()));
+        }
+    }
+    assert!(!lower.join(SELECTED).exists() && !higher.join(SELECTED).exists());
+    assert_ne!(
+        std::fs::read(lower.join(LEAF_KEY)).unwrap(),
+        std::fs::read(higher.join(LEAF_KEY)).unwrap()
+    );
+    assert_eq!(
+        std::fs::read(lower.join(PEER_LEAF)).unwrap(),
+        std::fs::read(higher.join(LEAF)).unwrap()
+    );
+    assert_eq!(
+        std::fs::read(lower.join(AUTHORITY)).unwrap(),
+        std::fs::read(higher.join(AUTHORITY)).unwrap()
+    );
+
+    // Phase 1: both pledge, the claims race, the higher process converts
+    // durably with its reply lost and is killed at its marker.
+    let (lower_port, higher_port) = free_ports();
+    let lower_child = worker(&lower, "claim", lower_port, higher_port)
+        .spawn()
+        .unwrap();
+    let mut higher_child = worker(&higher, "claim", higher_port, lower_port)
+        .spawn()
+        .unwrap();
+    let (higher_text, marked) = read_until(&mut higher_child, Some(MARKER)).await;
+    assert!(marked, "the higher worker never reached its marker");
+    higher_child.kill().await.unwrap();
+    assert!(!higher_child.wait().await.unwrap().success());
+    let (lower_text, lower_ok) = finish(lower_child).await;
+    assert!(lower_ok, "the lower worker failed");
+    assert_clean_lines(&lower_text, work.path());
+    assert_clean_lines(&higher_text, work.path());
+    assert_eq!(
+        events(&lab_lines(&lower_text)),
+        [
+            "endpoints",
+            "start",
+            "listening",
+            "pledged",
+            "claiming",
+            "claim-answered",
+            "higher-claim-refused",
+            "claim-unanswered-nothing-collected",
+        ]
+    );
+    let higher_events = events(&lab_lines(&higher_text));
+    for event in ["pledged", "claiming", "own-claim-refused", "converted"] {
+        assert!(higher_events.contains(&event), "{event}");
+    }
+    assert_eq!(higher_text.lines().last(), Some(MARKER));
+
+    // The operator carries the converted store, exported by a cold higher
+    // process, to the candidate as the selected frozen image.
+    let mut export = worker(&higher, "export", 0, 0).spawn().unwrap();
+    let (text, _) = read_until(&mut export, None).await;
+    assert!(export.wait().await.unwrap().success());
+    assert_clean_lines(&text, work.path());
+    assert_eq!(events(&lab_lines(&text)), ["exported"]);
+    let image = std::fs::read(higher.join(EXPORT)).unwrap();
+    assert_eq!(
+        std::fs::metadata(higher.join(EXPORT)).unwrap().mode() & 0o777,
+        0o600
+    );
+    private_file(&lower.join(SELECTED), &image);
+
+    // Phase 2: cold processes. The higher side proves the old epoch open is
+    // refused and replays identically; only the lower side publishes.
+    let (lower_port, higher_port) = free_ports();
+    let lower_child = worker(&lower, "restart", lower_port, higher_port)
+        .spawn()
+        .unwrap();
+    let higher_child = worker(&higher, "restart", higher_port, lower_port)
+        .spawn()
+        .unwrap();
+    let ((lower_text, lower_ok), (higher_text, higher_ok)) =
+        tokio::join!(finish(lower_child), finish(higher_child));
+    assert!(lower_ok && higher_ok, "a restarted worker failed");
+    assert_clean_lines(&lower_text, work.path());
+    assert_clean_lines(&higher_text, work.path());
+    let lower_events = events(&lab_lines(&lower_text));
+    let higher_events = events(&lab_lines(&higher_text));
+    for event in [
+        "old-epoch-refused",
+        "replay-collected",
+        "seeded",
+        "lower-published-verified",
+    ] {
+        assert!(lower_events.contains(&event), "{event}");
+    }
+    for event in [
+        "old-epoch-refused",
+        "replay-identical",
+        "higher-cannot-publish",
+    ] {
+        assert!(higher_events.contains(&event), "{event}");
+    }
+    assert!(higher.join("store.db").is_file() && !higher.join(TARGET_DIRECTORY).exists());
+    assert!(lower.join(TARGET_DIRECTORY).exists());
+}
