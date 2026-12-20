@@ -598,8 +598,10 @@ function spareCluster(scenario = {}, { inspection = spareInspection(), learner }
   const peers = Array.from({ length: 4 }, () => ({ directPathVerified: true }));
   const io = cluster({ expected: spareExpected, ...scenario, onStatus(sim, slot, state) {
     state.mesh = { gate: 'open', peers };
+    state.lastApplied = 815;
     if (slot.guest === 'cnv-lab-c4') {
-      Object.assign(state, { identity: { installation_id: installation, node_id: node(4) }, controlJoinRole: 'learner' });
+      Object.assign(state, { identity: { installation_id: installation, node_id: node(4) }, controlJoinRole: 'learner',
+        raftLeader: { status: 'unknown', reason: 'quorum_unavailable' } });
       learner?.(sim, state);
     }
     scenario.onStatus?.(sim, slot, state);
@@ -664,6 +666,12 @@ test('phase1 loss timing apply with a candidate learner confirms it before and a
   }
   // Without opt-in the spare's receipts are refused as before.
   await assert.rejects(applyLossTiming(spareInput({ candidate: undefined }), spareCluster(), limits), /outside this deployment/);
+
+  // A profile report alone is insufficient if the learner has fallen behind.
+  const stalePosition = await applyLossTiming(spareInput(), spareCluster({}, { learner(sim, state) {
+    if (sim.committed.status === 'applied') state.lastApplied = 814;
+  } }), limits);
+  assert.equal(stalePosition.status, 'unconfirmed');
 
   // A learner promoted or rebooted while confirming aborts after the change.
   for (const [learner, error] of [

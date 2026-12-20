@@ -815,8 +815,14 @@ opt-in, every voter bound needs c4's receipt as well, and a profile value
 below c4's measurement is refused.
 
 The plan, composition and apply also need c4's `status --local` to show
-the same boot, node and installation, `controlJoinRole` `learner`, lab loss
-timing, the voters' leader and term, and no newer or conflicting profile.
+the same boot, node and installation, a running replicated store,
+`controlJoinRole` `learner`, lab loss timing and no newer or conflicting
+profile. The three voters must agree on one leader and term. Only voters
+can establish a quorum read, so c4 must report `raftLeader` unknown with
+reason `quorum_unavailable`. Its learner role requires a matching applied
+membership and leader contact within five seconds. The plan reads c4
+after the voters and checks that it has applied at least the position
+sampled on the leader. Apply repeats that check when confirming the profile.
 Apply places no file on c4 and never restarts it. It reads c4 again before
 any change and refuses a different build, boot, node or address. It then
 waits until c4 reports the committed summary too. A c4 that reboots,

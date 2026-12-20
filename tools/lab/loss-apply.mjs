@@ -18,9 +18,9 @@
 // With --spare=cnv-lab-c4 (or the candidate option) the profile's voter
 // bounds must also cover the staged learner cnv-lab-c4. Before anything
 // changes, apply reads c4 again and requires the same build, boot, node and
-// replicated store as the candidate, and a learner that follows the voters'
-// leader. It never places a file on c4, restarts it or counts it towards the
-// order or quorum; it finally requires c4 to report the same summary, still
+// replicated store as the candidate, and a learner caught up through the
+// leader's sampled applied position. It never counts c4 towards the
+// order or quorum, places a file on it or restarts it. It requires the same summary, still
 // as the same learner on the same boot.
 import { performance } from 'node:perf_hooks';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -272,7 +272,7 @@ export async function applyLossTiming({ receipt, profileBytes, version, measurem
         need(!spare?.identity || (spare.identity.installation_id === deployment.installation_id &&
           spare.identity.node_id === slot.node_id), `While confirming: ${slot.guest} reports another identity.`);
         need(spare?.controlJoinRole !== 'voter', `While confirming: ${slot.guest} became a voter.`);
-        try { checkCandidateStatus(deployment, spare); }
+        try { checkCandidateStatus(deployment, spare, seen.leader, states); }
         catch (error) { seen.problems.push(error.message); }
         reported[slot.guest] = spare?.lossTiming ?? null;
       }

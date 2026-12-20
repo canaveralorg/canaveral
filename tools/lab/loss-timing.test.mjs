@@ -736,8 +736,11 @@ function spareIo(scenario = {}, spare = {}) {
   const deploy = base.deploy;
   base.deploy = async (slot, operation) => {
     const state = await deploy(slot, operation);
+    state.lastApplied = 815;
     if (slot.guest !== 'cnv-lab-c4') return state;
-    return { ...state, identity: { installation_id: installation, node_id: node(4) }, controlJoinRole: 'learner', ...spare };
+    return { ...state, identity: { installation_id: installation, node_id: node(4) }, controlJoinRole: 'learner',
+      daemonRunning: true, storePresent: true, raftRunning: true,
+      raftLeader: { status: 'unknown', reason: 'quorum_unavailable' }, ...spare };
   };
   return base;
 }
@@ -778,7 +781,15 @@ test('phase1 loss timing plan with a candidate confirms the same learner and kee
     [{ boot_id: boot(9) }, /candidate's boot or daemon changed/],
     [{ service_state: 'inactive' }, /candidate's boot or daemon changed/],
     [{ identity: { installation_id: installation, node_id: node(7) } }, /candidate's identity differs/],
-    [{ raftLeader: { status: 'known', nodeId: node(1), term: 5 } }, /follow the voters' leader and term/],
+    [{ raftLeader: { status: 'known', nodeId: node(1), term: 5 } }, /learner read barrier/],
+    [{ raftLeader: { status: 'unknown', reason: 'raft_unavailable' } }, /learner read barrier/],
+    [{ raftLeader: null }, /learner read barrier/],
+    [{ raftRunning: false }, /running Raft store/],
+    [{ daemonRunning: false }, /running Raft store/],
+    [{ storePresent: false }, /running Raft store/],
+    [{ lastApplied: 814 }, /sampled applied position/],
+    [{ lastApplied: null }, /sampled applied position/],
+    [{ lastApplied: '815' }, /sampled applied position/],
     [{ bootstrapOptions: { labLossTiming: false } }, /does not report lab loss timing/],
     [{ lossTiming: newer }, /cnv-lab-c4: a newer profile version is committed/],
   ]) {

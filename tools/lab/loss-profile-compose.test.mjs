@@ -331,9 +331,11 @@ function spareGuests(scenario = {}) {
   const deploy = io.deploy;
   io.deploy = async (slot, operation) => {
     const state = await deploy(slot, operation);
+    state.lastApplied = 815;
     if (slot.guest !== 'cnv-lab-c4') return state;
     return { ...state, identity: { installation_id: installation, node_id: node(4) }, controlJoinRole: 'learner',
-      ...scenario.spare };
+      daemonRunning: true, storePresent: true, raftRunning: true,
+      raftLeader: { status: 'unknown', reason: 'quorum_unavailable' }, ...scenario.spare };
   };
   io.inspectSpare = async () => { io.calls.push(['inspectSpare']); return scenario.inspection ?? spareInspection; };
   return io;

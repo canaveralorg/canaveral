@@ -166,11 +166,10 @@ export function proof6Candidate(receipt, inspection) {
   return candidate;
 }
 
-// The candidate's live local status: the same boot, node and installation, a
-// running service, lab loss timing, the voters' leader and term, and a
-// learner role. A promoted candidate reports voter and is refused: the
-// candidate never changes the voter count.
-export function checkCandidateStatus(deployment, state, leader) {
+// Only voters can establish a read barrier. A live learner reports recent
+// leader contact through controlJoinRole. Read it after the voters and
+// require it to have reached the leader's sampled applied position.
+export function checkCandidateStatus(deployment, state, leader, voterStates) {
   const slot = deployment.candidate;
   need(state?.boot_id === slot.boot_id && state.service_state === 'active',
     `${slot.guest}: the candidate's boot or daemon changed since its inspection.`);
@@ -179,10 +178,14 @@ export function checkCandidateStatus(deployment, state, leader) {
   need(state.controlJoinRole === 'learner', `${slot.guest}: the candidate reports controlJoinRole ` +
     `${JSON.stringify(state.controlJoinRole ?? null)}, not learner.`);
   need(state.bootstrapOptions?.labLossTiming === true, `${slot.guest}: the candidate does not report lab loss timing.`);
-  if (leader) {
-    need(state.raftLeader?.status === 'known' && state.raftLeader.nodeId === leader.nodeId &&
-      state.raftLeader.term === leader.term, `${slot.guest}: the candidate does not follow the voters' leader and term.`);
-  }
+  need(state.daemonRunning === true && state.storePresent === true && state.raftRunning === true,
+    `${slot.guest}: the learner must have a running Raft store.`);
+  need(state.raftLeader?.status === 'unknown' && state.raftLeader.reason === 'quorum_unavailable',
+    `${slot.guest}: unexpected learner read barrier status.`);
+  const index = deployment.controls.findIndex(voter => voter.node_id === leader?.nodeId);
+  const position = voterStates[index]?.lastApplied;
+  need(Number.isSafeInteger(position) && position > 0 && Number.isSafeInteger(state.lastApplied) &&
+    state.lastApplied >= position, `${slot.guest}: the learner has not reached the leader's sampled applied position.`);
   return state;
 }
 
@@ -467,7 +470,7 @@ export async function planLossTiming({ receipt, profileBytes, version, measureme
   const reporting = [...deployment.controls];
   const reports = [...voterStates];
   if (deployment.candidate) {
-    reports.push(checkCandidateStatus(deployment, await io.deploy(deployment.candidate, 'status'), leader));
+    reports.push(checkCandidateStatus(deployment, await io.deploy(deployment.candidate, 'status'), leader, voterStates));
     reporting.push(deployment.candidate);
   }
   const committed = committedProfiles(reporting, reports, timingSummary(profile), allowCommitted);
