@@ -384,6 +384,10 @@ test('service upgrade preflight refuses unmanaged state and missing runtime prer
     [fixture => fixture.setWorld({ extraAddresses: '5: br0    inet 10.84.0.1/28 scope global br0\n' }), /an address in/],
     [fixture => fixture.setWorld({ extraRoutes: '198.18.124.2 via 192.168.104.2 dev eth0 proto 99\n' }), /a route in/],
     [fixture => fixture.setWorld({ nft: 'table inet cnv_project_boundary\n' }), /nftables table exists/],
+    [fixture => fixture.setWorld({ nft: 'table bridge cb0123456789ab\n' }), /nftables table exists/],
+    [fixture => fixture.setWorld({ nft: 'table inet cb0123456789ab\n' }), /nftables table exists/],
+    [fixture => fixture.setWorld({ links: ['cb0123456789ab'] }), /project network link exists/],
+    [fixture => fixture.setWorld({ links: ['cv0123456789ab@if3'] }), /project network link exists/],
     [fixture => fixture.setWorld({ listeners: 'tcp LISTEN 0 128 127.0.0.1:18080 0.0.0.0:*\n' }), /a listener already uses port/],
     [fixture => fixture.setWorld({ busyboxApplets: ['httpd', 'wget'] }), /busybox lacks nslookup/],
     [fixture => rmSync(join(fixture.G, 'opt/canaveral-container-runtime/bin/runc')), /missing .*runc from lab container-runtime/],
@@ -1069,17 +1073,21 @@ test('service upgrade grading fails evidence that carries credentials', t => {
   assert.deepEqual(credentialFindings(JSON.stringify(records)), []);
 });
 
-test('service upgrade cleanup removes only what the helper owns and reports other Canaveral objects', t => {
+test('service upgrade cleanup reports project links and tables and removes only what the helper owns', t => {
   // The rehearsal's own guest, after every phase, so this test runs last.
   const { fixture, evidence } = rehearsal(t);
   writeFileSync(join(fixture.G, 'sys/fs/cgroup/canaveral-upgrade-lab/cgroup.events'), 'populated 0\nfrozen 0\n');
   fixture.setWorld({ mounts: [...fixture.world().mounts, join(fixture.root, 'host/network/netns-a'), '/var/lib/other'],
-    links: ['cnv-br-1a2b'], nft: 'table inet cnv_project_boundary\n' });
+    links: ['cnv-br-1a2b', 'cb0123456789ab', 'cv9876543210ab@if3', 'cbshort', 'cv9876543210abcd'],
+    nft: 'table inet cnv_project_boundary\ntable bridge cb0123456789ab\ntable inet cb0123456789ab\n' +
+      'table ip cb0123456789ab\ntable bridge cb0123456789abc\ntable inet cb0123\n' });
   const before = fixture.calls().length;
   const result = fixture.ok('cleanup').json();
   assert.equal(result.ok, true);
   assert.deepEqual(result.failures, []);
-  assert.deepEqual(result.not_owned_leftovers, ['link cnv-br-1a2b', 'nft table inet cnv_project_boundary']);
+  assert.deepEqual(result.not_owned_leftovers, ['link cnv-br-1a2b', 'link cb0123456789ab',
+    'link cv9876543210ab@if3', 'nft table inet cnv_project_boundary',
+    'nft table bridge cb0123456789ab', 'nft table inet cb0123456789ab']);
   const world = fixture.world();
   for (const unit of ['containerd', 'mesh', 'serve', 'executor']) {
     assert.equal(world.units[`canaveral-upgrade-lab-${unit}`].active, false, unit);

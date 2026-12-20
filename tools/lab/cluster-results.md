@@ -2236,3 +2236,47 @@ c87be185cb8c999a9b673b01c0666627363ec3169a7d74108df38cd6d259f960  two of four, i
 28c1bc24e80f4e5c693be94cd152015133cda86792e76cbd06bd5c04445853f8  one of two, intake
 8da04f43ac5cc436f2af04221b368c21bccda3c946ef22955fd6ad3339aa939d  one of two, publication
 ```
+
+## Live container Service upgrade on 20 December 2026
+
+**All 25 checks passed on the second run.** The [upgrade
+rehearsal](service-upgrade.md) used the signed Linux ARM64 release
+`0.10.0-rc.1` (`620fd775c`) and a local build at `c4870aa2e`. Each
+run used a fresh disposable guest with one voter and one container
+host on the same Mac. Lima had no port forwards to the Mac. A guest
+forward chain dropped transit traffic before the mesh was prepared.
+
+The first run at 13:30 UTC passed 24 checks. The old permit vanished
+between polls, so the stop remained inconclusive. A separate restart
+showed two committed stop observations at resource versions 12 and 13
+before version 14 cleared the old permit. That observation came from a
+different restart and gives the first run no credit.
+
+The second run used harness `608c7cfc` with a Service watch checkpoint
+before the executor stopped. Times are UTC.
+
+| Phase | Observed |
+| --- | --- |
+| RC1 at 13:51:20 | Permit 1 was Ready. Its task used the `cnv-` prefix and `search cnv`. The old name answered and HTTP worked. The journal was `CNVREPL4`. |
+| Daemon upgrade, 13:51:38–40 | Three samples and the new snapshot showed the same task, executor, containerd and mesh worker. The task kept its PID, start time, cgroup and address. HTTP and the old name worked in the snapshot. |
+| Executor replacement, 13:52:00–21 | One of 11 polls and two committed watch observations showed permit 1 stopped with `absence_confirmed` and zero exits. The watch reached its checkpoint. Permit 2 reached Ready at the same generation. |
+| Replacement at 13:52:22 | The new task used `cvl-` and `search cvl`. Both zones answered with its address and HTTP worked. The journal was `CNVREPL5`. |
+
+Regrading the five files gave the identical result. In memory, removing
+the old permit from the polls still passed on the watch alone. An
+incomplete watch then gave an inconclusive result, and changing the
+watched exit count failed. Neither check altered the saved evidence.
+
+Cleanup stopped the units and removed the namespace. A separate check
+found two project tables (bridge and inet) that the original cleanup
+listing missed, alongside the trial's own transit filter. The lab
+destroyed both guests. The grade covers the upgrade, with no claim of
+an empty firewall, continuous reachability between samples, a mesh
+worker upgrade, a second host or an installed service upgrade.
+
+SHA-256 digests of the private grades follow.
+
+```text
+87e41b63f339907894497587eca2ddfcf7bfbcaf1391e42ebbcbfd543ff883cb  first run, inconclusive
+6d9c89726317da3c6192d1be4eae5b7a258476a4177ce1424e8cd48f64b1a51e  second run, passed
+```

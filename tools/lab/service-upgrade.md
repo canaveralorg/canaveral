@@ -75,8 +75,12 @@ a listener on ports 18080, 18443, 18444 or 51820. `cleanup` stops only the
 helper's units, sending `SIGKILL` only to a helper unit that does not stop,
 kills only the helper's cgroup, unmounts only beneath the helper's root, and
 lists any other `cnv`/`cvl` link, namespace or nftables table it sees as
-`not_owned_leftovers` without touching it. Destroy the
-guest when anything remains.
+`not_owned_leftovers` without touching it. Preflight and cleanup also
+recognise project bridges and bridge or inet tables named `cb` plus 12 hex
+digits, and host veths named `cv` plus 12 hex digits. A matching name gives
+the helper no authority to remove the object. `ok` reports cleanup of the
+helper's own resources. Check the leftover list and destroy the guest
+when anything remains.
 
 Every command that could block runs under a timeout: unit starts and stops
 (each unit also has `TimeoutStopSec=30`), CLI and API calls, local status,
@@ -284,6 +288,9 @@ reboot has already reset the sysctls and controllers, so only the boot that
 changed them restores them. It exits nonzero and keeps the helper root when
 a unit, mount, workload cgroup, controller or sysctl could not be removed or
 restored. Destroy the guest afterwards with `tools/lab/lab destroy "$GUEST"`.
+
+See the [live Linux result](cluster-results.md#live-container-service-upgrade-on-20-december-2026)
+for the two attempts, their grades and the project tables left at cleanup.
 
 ## Limits
 

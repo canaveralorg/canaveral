@@ -60,6 +60,10 @@ schema=canaveral-lab-service-upgrade/v1
 image_ref=registry-1.docker.io/library/busybox@sha256:f6a95d611e0a8780fabdb2aec43e31275b2720dfefa3e41b16835bfc42454478
 uuid_re='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 phases='rc1-ready daemon-upgraded executor-restarted'
+# The executor names a project bridge and its tables cb + 12 hex digits,
+# and its host veth cv + 12 hex digits. A matching name is never ownership.
+project_link_re='^c[bv][0-9a-f]{12}(@[^ ]+)?$'
+table_re='cnv|cvl|canaveral|^table (bridge|inet) cb[0-9a-f]{12}$'
 # The only sysctls the helper may change. The first three must exist.
 sysctl_keys='net.ipv4.ip_forward net.ipv4.conf.all.rp_filter net.ipv4.conf.default.rp_filter net.bridge.bridge-nf-call-iptables'
 # Bounded waits, in attempts one second apart (two for service readiness).
@@ -380,8 +384,10 @@ inspect_guest() {
   if grep -Eq ' (198\.18\.124|10\.84\.0)\.' <<<"$listing"; then refuse 'an address in 198.18.124.0/24 or 10.84.0.0/24 exists'; fi
   listing=$(ip -4 route show table all 2>/dev/null || true)
   if grep -Eq '(^| )(198\.18\.124|10\.84\.0)\.' <<<"$listing"; then refuse 'a route in 198.18.124.0/24 or 10.84.0.0/24 exists'; fi
+  listing=$(ip -o link show 2>/dev/null | awk -F': ' '{print $2}' || true)
+  if grep -Eq "$project_link_re" <<<"$listing"; then refuse 'a project network link exists'; fi
   listing=$(nft list tables 2>/dev/null || true)
-  if grep -Eiq 'cnv|cvl|canaveral' <<<"$listing"; then refuse 'a Canaveral nftables table exists'; fi
+  if grep -Eiq "$table_re" <<<"$listing"; then refuse 'a Canaveral nftables table exists'; fi
   listing=$(ss -Hltnu 2>/dev/null | awk '{print $5}' || true)
   if grep -Eq ":($api_port|$replication_port|$enrolment_port|$mesh_port)\$" <<<"$listing"; then
     refuse "a listener already uses port $api_port, $replication_port, $enrolment_port or $mesh_port"
@@ -1158,9 +1164,10 @@ step_cleanup() {
     rm -rf --one-file-system -- "$root" || failures+=("could not remove $root")
   fi
   leftovers=$( {
-    ip -o link show 2>/dev/null | awk -F': ' '{print "link " $2}' | grep -E ' (cnv|cvl)' || true
+    ip -o link show 2>/dev/null | awk -F': ' '{print $2}' |
+      grep -E "^(cnv|cvl)|$project_link_re" | sed 's/^/link /' || true
     ip netns list 2>/dev/null | awk '{print "netns " $1}' | grep -E ' (cnv|cvl)' || true
-    nft list tables 2>/dev/null | grep -Ei 'cnv|cvl|canaveral' | sed 's/^/nft /' || true
+    nft list tables 2>/dev/null | grep -Ei "$table_re" | sed 's/^/nft /' || true
   } | lines_json)
   local failed='[]' reason
   if [[ ${#failures[@]} -gt 0 ]]; then

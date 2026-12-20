@@ -1091,12 +1091,12 @@ coverage:
         tests:
           - "lab::service upgrade cleanup keeps its root and fails while a mount or workload cgroup stays"
           - "lab::service upgrade cleanup after a reboot still runs while every other step refuses"
-          - "lab::service upgrade cleanup removes only what the helper owns and reports other Canaveral objects"
+          - "lab::service upgrade cleanup reports project links and tables and removes only what the helper owns"
       - job: core/lab-macos
         tests:
           - "lab::service upgrade cleanup keeps its root and fails while a mount or workload cgroup stays"
           - "lab::service upgrade cleanup after a reboot still runs while every other step refuses"
-          - "lab::service upgrade cleanup removes only what the helper owns and reports other Canaveral objects"
+          - "lab::service upgrade cleanup reports project links and tables and removes only what the helper owns"
   - capabilities:
       - feature:lab_linux_service_upgrade_grading
     checks:
