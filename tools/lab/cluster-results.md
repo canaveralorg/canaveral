@@ -1404,3 +1404,40 @@ f8467acc042962f78d5240a6b185ac142fbcb922b818fca545f6db0767ea5e16  profile
 759142478d07d6b3dab46cb76fb63f35193003e2119ceef4cb6919d91b374024  application
 be72c4e2aed1fd6531acc59239c345ab111cfdf545ca029ef39531dd1ac27cce  soak.json
 ```
+
+## One-way Raft cut through three leader changes on 20 December 2026
+
+Proof 5 passed between 02:37:01 and 02:38:20 UTC on four Linux ARM64
+voters and two hosts on one Mac. Runtime `e1a55cac6` used the measured
+version 5 profile for the h1 execution. Harness `91fbf05c` blocked requests
+from c1 to c2 while allowing replies. It blocked the deposed leader's
+remaining heartbeats until the successor reported its own higher-term
+quorum, then lifted that temporary cut before checking agreement.
+
+| Leader | Observations in the 35 rounds |
+| --- | --- |
+| c1, term 9 | After the write c2 remained at index 1845 while c1, c3 and c4 reached 1857. The trace counted 54 dropped Append requests after the write. |
+| c3, term 10 | All four confirmed c3. The previously lagging c2 applied through 1878. |
+| c2, term 11 | c2, c3 and c4 confirmed c2. While the split held, c1 applied through 1894 and c2 accepted nine suffix replies from c1. All four confirmed term 11 in round 23 after healing and before the next election. |
+| c1, term 12 | All four confirmed c1. The second write reached c2. The trace recorded 19 accepted suffix replies from c2 after healing. |
+
+Each successor renewed the original h1 execution. No replacement ran.
+All ten fault groups reported successful healing. A separate read found
+all four voters in term 12 at index 2107. No operator write was attempted
+under c2 during the split. Its own entries established reverse delivery.
+
+Three prior fault runs were inconclusive and healed. At `15a073052` the
+grader required a lagging voter's leader check across the split.
+At `b3c39f01c` steering blocked followers' barrier requests to the new
+leader. At `500c0622` a remaining heartbeat path prevented an election.
+
+SHA-256 digests of the private receipts follow.
+
+```text
+eca602431e9d799f98bc0e354becda9dcba2bd044e425eab70cb66027a936ac2  deployment
+1308842dc454ac2dc61277cf7d471f861a4795b70463c436d0ab30d88cf495f4  profile
+c1c5a07b062c1770d2b16b30fcad119526e028f9c98328de45d82aed8ba57d70  inconclusive split
+760fa752b29b16ae92b518b381c15a24d3fb2fb6074e2d09bef24090ea1068d6  inconclusive barrier
+419fda9e051366d1f7c1775dd3fe4101569f792291d40d1b5d589bb34d52147a  inconclusive handoff
+c7018a3074cb2ee8c92466837869c1a974877505c8b1ab8e2cfb43b5e7850ead  proof5.json
+```
