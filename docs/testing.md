@@ -514,12 +514,12 @@ single-link regular files with the same owner and no group or other access.
   the stored marker.
 - `approval-0.json` and, for two survivors, `approval-1.json`, the output of
   `canaveral recovery-key approve` for the manifest with the same number, for
-  the intake, publish and restart stages;
+  the intake, publish, restart and compete stages;
 - `SHA256SUMS`, in `sha256sum` text format, for every other file.
 
 Any other file, link or SQLite sidecar is refused. Run one stage per
 invocation. Set `CANAVERAL_OFFLINE_REHEARSAL_STAGE` to `derive`, `intake`,
-`publish` or `restart`:
+`publish`, `restart` or `compete`:
 
 ```sh
 CANAVERAL_OFFLINE_REHEARSAL=disposable-copies-only \
@@ -646,6 +646,29 @@ The driver uses the store grant tests' renewal gate for durable admission.
 That gate cannot sign for a host. Preserving an old pin does not qualify it
 for granting leases in the new epoch.
 
+The opt-in `compete` stage requires two survivors of four and uses the two
+existing CLI-signed approvals, one naming each survivor. Two tasks in the
+same test process wait at a bounded rendezvous and then independently take in
+their own approvals on separate private copies. Both durable self-pledges
+must finish before either claim is delivered. The rendezvous makes both
+intakes eligible to run concurrently, with no requirement that their SQLite
+transactions overlap or commit in any particular order. Collection and
+publication on both copies must first refuse because each has only its own
+receipt. The driver then supplies the higher candidate's approval and
+self-pledge to the lower survivor, which must refuse it. It delivers the
+lower candidate's approval and self-pledge to the higher survivor, which must
+convert. Those deliveries run in that order. The driver asserts the sending
+peer's identity from the copy that returned each durable receipt.
+
+`competing_self_pledges=2` and `competing_incomplete_sets=2` record the
+self-pledges and their collection and publication refusals. The driver
+reports `competing_higher_claim=refused`, requires the lower candidate to
+collect both receipts, and verifies `competing_loser_publish=refused` after
+the converted survivor fails both collection and publication and leaves no
+published store. The lower candidate then follows the same eligibility
+checks, readback and two isolated starts as `restart`. Fresh approvals are
+checked against the invocation's real wall clock, as in `intake`.
+
 The rehearsal uses the test-only `Enabled` entry, the default replay policy,
 the seed timing and two test clock samples, caller-asserted survivor
 authentication and a domain effect that applies the domain's own
@@ -654,7 +677,11 @@ placeholder when no retained entry records one). The restart evidence is
 local store startup only. Production recovery, daemon startup, real
 transports and TLS, replication or rejoin, signing or dispatch authority,
 host fencing, replaying a tail, draining holds, and wait timing on a
-qualified clock remain untested here. Eight regular tests use fixture stores.
+qualified clock remain untested here. Nine regular tests use fixture stores.
+The competition fixture puts the higher-ID survivor first and gives it the
+selected log. The lower candidate still publishes and starts twice. With
+an unapplied tail on the selected log, the same competition converges and
+skips seeding, publication and both starts.
 One gives the selected survivor a fully applied log
 with two offers and an activation. Intake succeeds and the driver reports
 `seed=skipped:holds-present` and `publish=skipped`. The restart stage

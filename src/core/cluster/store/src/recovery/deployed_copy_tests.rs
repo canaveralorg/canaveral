@@ -24,6 +24,10 @@
 //! - `restart` repeats `publish`, then starts and shuts down the verified
 //!   publication twice with a fresh, single-node memory transport each time.
 //!   If publication was skipped, no store is started.
+//! - `compete` starts two independent intake tasks on two of four survivor
+//!   copies. Both self-pledge before the driver delivers either claim. Only
+//!   the lower-ID candidate can collect both receipts and proceed through
+//!   the same publication, readback and starts as `restart`.
 //!
 //! Each invocation copies the inputs again into a fresh private work
 //! directory, works only on those copies and removes them before it
@@ -36,7 +40,9 @@
 use super::*;
 use crate::replication::renewal::origin_bound_cutoff;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use canaveral_domain::{persistence::recovery_key, RecoveryApproval, RecoveryLogPosition};
+use canaveral_domain::{
+    persistence::recovery_key, RecoveryApproval, RecoveryLogPosition, SignedRecoveryApproval,
+};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -82,6 +88,7 @@ enum Stage {
     Intake,
     Publish,
     Restart,
+    Compete,
 }
 
 /// The sanitised result of one invocation, in order.
@@ -125,7 +132,10 @@ async fn offline_rehearsal_on_detached_copies() {
         Ok("intake") => Stage::Intake,
         Ok("publish") => Stage::Publish,
         Ok("restart") => Stage::Restart,
-        _ => panic!("REHEARSAL refused: {STAGE} must be derive, intake, publish or restart"),
+        Ok("compete") => Stage::Compete,
+        _ => {
+            panic!("REHEARSAL refused: {STAGE} must be derive, intake, publish, restart or compete")
+        }
     };
     let digest = std::env::var(SUMS_DIGEST)
         .unwrap_or_else(|_| panic!("REHEARSAL refused: {SUMS_DIGEST} is required"));
@@ -181,17 +191,21 @@ async fn run_in(
             write_manifests(&root.join(OUTPUT), &cut)?;
             report.put("manifests_written", cut.survivors.len());
         }
-        Stage::Intake | Stage::Publish | Stage::Restart => {
+        Stage::Intake | Stage::Publish | Stage::Restart | Stage::Compete => {
+            if stage == Stage::Compete && cut.survivors.len() != 2 {
+                return refuse("compete requires two survivors of four");
+            }
             let approvals = inputs.approvals(&cut)?;
-            let receipts = take_in(&cut, approvals, now, &mut report).await?;
+            let receipts =
+                take_in(&cut, approvals, now, stage == Stage::Compete, &mut report).await?;
             if stage != Stage::Intake {
                 let published = seed_and_publish(&cut, &receipts, &mut report).await?;
                 match (stage, published) {
-                    (Stage::Restart, Some(published)) => {
+                    (Stage::Restart | Stage::Compete, Some(published)) => {
                         let expected = Expected::of(&cut, receipts.candidate, &published.receipt)?;
                         restart_published(&published, &expected, &mut report).await?;
                     }
-                    (Stage::Restart, None) => {
+                    (Stage::Restart | Stage::Compete, None) => {
                         report.put("restart", "skipped:publication-skipped");
                     }
                     _ => {}
@@ -1141,32 +1155,107 @@ struct Taken {
     receipts: Vec<Receipt>,
 }
 
+async fn take_approval(
+    copy: &CopiedStore,
+    signed: SignedRecoveryApproval,
+    proof: Option<CandidateProof>,
+    now: u64,
+) -> Result<Receipt, SurrenderError> {
+    intake(
+        RecoveryEntry::Enabled,
+        &copy.path,
+        copy.marker,
+        signed,
+        proof,
+        now,
+    )
+    .await
+}
+
+/// Only the self-pledges run concurrently. Wait for both tasks to finish
+/// before any peer claim is delivered or either work directory is removed.
+async fn competing_pledges(
+    cut: &Cut,
+    approvals: &[SignedRecoveryApproval],
+    now: u64,
+) -> Result<[Receipt; 2], Refusal> {
+    use tokio::{sync::Barrier, time::timeout};
+
+    let ready = Arc::new(Barrier::new(2));
+    let spawn = |index: usize| {
+        let copy = cut.survivors[index].copy.clone();
+        let signed = approvals[index].clone();
+        let ready = Arc::clone(&ready);
+        tokio::spawn(async move {
+            timeout(std::time::Duration::from_secs(10), ready.wait())
+                .await
+                .or_else(|_| refuse("the competing intake rendezvous timed out"))?;
+            let intent = approval_intent(&signed.approval);
+            let receipt = take_approval(&copy, signed, None, now)
+                .await
+                .map_err(|error| {
+                    Refusal(format!(
+                        "competing self-intake was refused ({})",
+                        refusal_reason(error)
+                    ))
+                })?;
+            if receipt.local != copy.marker || receipt.intent != intent {
+                return refuse("a competing self-pledge did not name its own approved intent");
+            }
+            Ok(receipt)
+        })
+    };
+    let (first, second) = tokio::join!(spawn(0), spawn(1));
+    let finished = |result: Result<Result<Receipt, Refusal>, tokio::task::JoinError>| {
+        result.or_else(|_| refuse("a competing intake task failed"))?
+    };
+    Ok([finished(first)?, finished(second)?])
+}
+
+async fn check_blocked_candidate(
+    cut: &Cut,
+    copy: &CopiedStore,
+    expected: SurrenderError,
+) -> Result<(), Refusal> {
+    // Collection is also the first gate of seed preparation.
+    if collected_receipts(&copy.path, copy.marker).await.err() != Some(expected) {
+        return refuse("a competing candidate did not have the expected receipt refusal");
+    }
+    if publish(
+        RecoveryEntry::Enabled,
+        &copy.path,
+        copy.marker,
+        publication_effect(cut),
+    )
+    .await
+    .err()
+        != Some(expected)
+    {
+        return refuse("a competing candidate did not have the expected publication refusal");
+    }
+    let target = publication_target(&copy.path)
+        .or_else(|_| refuse("the competing publication target could not be derived"))?;
+    if !matches!(
+        target.symlink_metadata(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    ) {
+        return refuse("absence of a competing publication could not be verified");
+    }
+    Ok(())
+}
+
 /// Take in each survivor's own approval, and with two survivors convert
 /// the higher to the lower candidate (D120); then collect the candidate's
 /// complete set and show that every survivor refuses the old epoch.
 async fn take_in(
     cut: &Cut,
-    approvals: Vec<canaveral_domain::SignedRecoveryApproval>,
+    approvals: Vec<SignedRecoveryApproval>,
     now: u64,
+    compete: bool,
     report: &mut Report,
 ) -> Result<Taken, Refusal> {
     let survivor = |index: usize| &cut.survivors[index].copy;
-    let take = |index: usize,
-                signed: canaveral_domain::SignedRecoveryApproval,
-                proof: Option<CandidateProof>| {
-        let copy = survivor(index).clone();
-        async move {
-            intake(
-                RecoveryEntry::Enabled,
-                &copy.path,
-                copy.marker,
-                signed,
-                proof,
-                now,
-            )
-            .await
-        }
-    };
+    let take = |index, signed, proof| take_approval(survivor(index), signed, proof, now);
     let refused = |what: &str, error: SurrenderError| {
         Refusal(format!("{what} was refused ({})", refusal_reason(error)))
     };
@@ -1174,9 +1263,39 @@ async fn take_in(
     let candidate = (0..cut.survivors.len())
         .min_by_key(|index| survivor(*index).marker.node_id)
         .unwrap_or_default();
-    let own = take(candidate, approvals[candidate].clone(), None)
-        .await
-        .map_err(|error| refused("the candidate's intake", error))?;
+    let pledges = if compete {
+        let pledges = competing_pledges(cut, &approvals, now).await?;
+        for survivor in &cut.survivors {
+            check_blocked_candidate(cut, &survivor.copy, SurrenderError::IncompleteSurrenders)
+                .await?;
+        }
+        let other = 1 - candidate;
+        // As with the conversion below, the driver asserts peer identity
+        // from the detached copy that durably issued the receipt.
+        let higher_claim = CandidateProof {
+            authenticated_candidate: survivor(other).marker,
+            receipt: pledges[other].clone(),
+        };
+        if take(candidate, approvals[other].clone(), Some(higher_claim))
+            .await
+            .err()
+            != Some(SurrenderError::AlreadySurrendered)
+        {
+            return refuse("the lower candidate did not refuse the higher survivor's claim");
+        }
+        report.put("competing_self_pledges", pledges.len());
+        report.put("competing_incomplete_sets", pledges.len());
+        report.put("competing_higher_claim", "refused");
+        Some(pledges)
+    } else {
+        None
+    };
+    let own = match &pledges {
+        Some(pledges) => pledges[candidate].clone(),
+        None => take(candidate, approvals[candidate].clone(), None)
+            .await
+            .map_err(|error| refused("the candidate's intake", error))?,
+    };
     let again = take(candidate, approvals[candidate].clone(), None)
         .await
         .map_err(|error| refused("the candidate's repeated intake", error))?;
@@ -1188,9 +1307,12 @@ async fn take_in(
     let mut receipts = vec![own.clone()];
     if cut.survivors.len() == 2 {
         let other = 1 - candidate;
-        let self_pledge = take(other, approvals[other].clone(), None)
-            .await
-            .map_err(|error| refused("the other survivor's own intake", error))?;
+        let self_pledge = match pledges {
+            Some(pledges) => pledges[other].clone(),
+            None => take(other, approvals[other].clone(), None)
+                .await
+                .map_err(|error| refused("the other survivor's own intake", error))?,
+        };
         let proof = || CandidateProof {
             authenticated_candidate: survivor(candidate).marker,
             receipt: own.clone(),
@@ -1228,6 +1350,10 @@ async fn take_in(
             .map_err(|error| refused("recording the receipt again", error))?;
         if set != set_again {
             return refuse("recording the same receipt again returned another set");
+        }
+        if compete {
+            check_blocked_candidate(cut, survivor(other), SurrenderError::ReceiptMismatch).await?;
+            report.put("competing_loser_publish", "refused");
         }
         let refusals = approval_refusals(&survivor(other).path, peer)
             .await
@@ -1313,6 +1439,15 @@ impl crate::replication::MembershipDomainEffect for StandInEffect {
 
 /// The version publication uses when no retained entry records one.
 const STAND_IN_EFFECT: &str = "offline-rehearsal-stand-in";
+
+fn publication_effect(cut: &Cut) -> Arc<dyn crate::replication::MembershipDomainEffect> {
+    let version = cut.survivors[cut.selected]
+        .inspection
+        .domain_effect
+        .clone()
+        .unwrap_or_else(|| STAND_IN_EFFECT.to_owned());
+    Arc::new(StandInEffect(version))
+}
 
 /// A target in the private work directory, after independent read-back.
 struct VerifiedPublication {
@@ -1401,19 +1536,11 @@ async fn seed_and_publish(
     }
     report.put("seed", "journaled");
     report.put("seed_chunks", seed.chunks);
-    let version = selected
-        .inspection
-        .domain_effect
-        .clone()
-        .unwrap_or_else(|| STAND_IN_EFFECT.to_owned());
-    let effect = || -> Arc<dyn crate::replication::MembershipDomainEffect> {
-        Arc::new(StandInEffect(version.clone()))
-    };
     let published = publish(
         RecoveryEntry::Enabled,
         &candidate.path,
         candidate.marker,
-        effect(),
+        publication_effect(cut),
     )
     .await
     .map_err(|error| refused("publication", error))?;
@@ -1421,7 +1548,7 @@ async fn seed_and_publish(
         RecoveryEntry::Enabled,
         &candidate.path,
         candidate.marker,
-        effect(),
+        publication_effect(cut),
     )
     .await
     .map_err(|error| refused("the confirming publication", error))?;
@@ -2292,6 +2419,54 @@ async fn the_driver_takes_two_of_four_through_conversion_and_publication_on_copi
 }
 
 #[tokio::test]
+async fn the_driver_converges_competing_approvals_and_only_starts_the_winner() {
+    let candidate = Survivor::with_snapshot(CANDIDATE, false).await;
+    let source = Survivor::with_snapshot(SOURCE, true).await;
+    let activation = candidate.membership().log_id().unwrap();
+    plant_roster(&[&candidate, &source], 4, activation);
+    let originals = [frozen_bytes(&candidate), frozen_bytes(&source)];
+    // The higher-ID survivor appears first and supplies the selected log.
+    let root = Root::new(&[&source, &candidate]);
+    let (_, digest) = root.derive_and_sign(2).await;
+
+    let competed = root.run(Stage::Compete, &digest).await.unwrap();
+    assert_eq!(competed.get("stage"), Some("compete"));
+    assert_eq!(competed.get("competing_self_pledges"), Some("2"));
+    assert_eq!(competed.get("competing_incomplete_sets"), Some("2"));
+    assert_eq!(competed.get("competing_higher_claim"), Some("refused"));
+    assert_eq!(competed.get("competing_loser_publish"), Some("refused"));
+    assert_eq!(competed.get("conversion"), Some("converted"));
+    assert_eq!(
+        competed.get("own_approval_after_conversion"),
+        Some("replayed")
+    );
+    assert_eq!(competed.get("intake_candidate"), Some("1"));
+    assert_eq!(competed.get("intake_selected_source"), Some("0"));
+    assert_eq!(competed.get("receipts_collected"), Some("2"));
+    assert_eq!(competed.get("old_epoch_refusals"), Some("2"));
+    assert_eq!(competed.get("publish"), Some("published"));
+    assert_eq!(competed.get("sole_voter"), Some("1"));
+    assert_eq!(competed.get("readback"), Some("verified"));
+    assert_eq!(competed.get("first_start"), Some("verified"));
+    assert_eq!(competed.get("restart"), Some("verified"));
+    assert_eq!(competed.get("inputs_unchanged"), Some("true"));
+    assert_eq!([frozen_bytes(&candidate), frozen_bytes(&source)], originals);
+
+    // Competition still runs when the selected log has a replay tail.
+    source.extend(source.applied().committed_leader_id().term + 1);
+    let root = Root::new(&[&source, &candidate]);
+    let (_, digest) = root.derive_and_sign(2).await;
+    let stopped = root.run(Stage::Compete, &digest).await.unwrap();
+    assert_eq!(stopped.get("competing_loser_publish"), Some("refused"));
+    assert_eq!(stopped.get("receipts_collected"), Some("2"));
+    assert_eq!(stopped.get("seed"), Some("skipped:replay-tail-not-empty"));
+    assert_eq!(stopped.get("publish"), Some("skipped"));
+    assert_eq!(stopped.get("readback"), None);
+    assert_eq!(stopped.get("first_start"), None);
+    assert_eq!(stopped.get("restart"), Some("skipped:publication-skipped"));
+}
+
+#[tokio::test]
 async fn the_driver_takes_one_of_two_to_publication_and_stops_before_a_replay_tail() {
     let lone = Survivor::with_snapshot(CANDIDATE, false).await;
     plant_roster(&[&lone], 2, lone.membership().log_id().unwrap());
@@ -2299,6 +2474,10 @@ async fn the_driver_takes_one_of_two_to_publication_and_stops_before_a_replay_ta
     let (derived, digest) = root.derive_and_sign(1).await;
     assert_eq!(derived.get("lost_voters"), Some("1"));
     assert_eq!(derived.get("survivor_0_tail_applied"), Some("true"));
+    assert_eq!(
+        root.run(Stage::Compete, &digest).await.err(),
+        Some(Refusal("compete requires two survivors of four".into()))
+    );
     let published = root.run(Stage::Publish, &digest).await.unwrap();
     assert_eq!(published.get("conversion"), None);
     assert_eq!(published.get("receipts_collected"), Some("1"));
@@ -2548,7 +2727,9 @@ async fn published_copy(survivor: &Survivor) -> (tempfile::TempDir, Cut, Publish
     let manifest = work.path().join("manifest.json");
     fs::write(&manifest, serde_json::to_vec(&cut.manifest(0)).unwrap()).unwrap();
     let signed = serde_json::from_slice(&sign_manifest(&manifest)).unwrap();
-    let taken = take_in(&cut, vec![signed], NOW, &mut report).await.unwrap();
+    let taken = take_in(&cut, vec![signed], NOW, false, &mut report)
+        .await
+        .unwrap();
     let published = seed_and_publish(&cut, &taken, &mut report)
         .await
         .unwrap()
