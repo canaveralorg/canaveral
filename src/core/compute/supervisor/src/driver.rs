@@ -1021,6 +1021,66 @@ impl<'a, D: Driver + 'static, S: Store> DriverBinding<'a, D, S> {
 }
 
 impl<D: Driver + 'static> DriverBinding<'_, D, crate::FileStore> {
+    /// Begin a maintenance request for this live execution on the
+    /// supervisor's own origin and continuous clock, after observing the run.
+    /// `None` means the execution is not live with its ordinary authority
+    /// and confirmed arm, or that a durable preparation for this execution
+    /// can still extend that authority. Nothing here moves the record's
+    /// deadline or the arm.
+    pub fn begin_maintenance(
+        &mut self,
+    ) -> Result<Option<crate::MaintenanceRequest>, crate::MaintenanceRefusal> {
+        let (origin, now) = self.maintenance_sample()?;
+        Ok(self.store.begin_maintenance(origin, now)?)
+    }
+
+    /// Durably prepare the deadline of a verified offer for this live
+    /// execution, on the supervisor's own clock and timing. Without a
+    /// qualified bound nothing is observed or written. `None` means the offer
+    /// does not match the pending request and live execution, or its
+    /// deadline would not extend ordinary authority. Preparation never moves
+    /// the record's deadline or the arm.
+    pub fn prepare_maintenance(
+        &mut self,
+        offer: crate::VerifiedMaintenanceOffer,
+        bound: Option<crate::MaintenanceClockBound>,
+    ) -> Result<Option<crate::PreparedMaintenance>, crate::MaintenanceRefusal> {
+        if bound.is_none() {
+            return Err(crate::MaintenanceRefusal::NoQualifiedBound);
+        }
+        let (origin, now) = self.maintenance_sample()?;
+        let timing = self.machine.timing();
+        Ok(self
+            .store
+            .prepare_maintenance(offer, origin, now, timing, bound)?)
+    }
+
+    /// Observe the run before trusting the saved report, then sample the
+    /// supervisor's own origin and continuous clock.
+    fn maintenance_sample(
+        &mut self,
+    ) -> Result<(crate::ClockOrigin, Instant), crate::MaintenanceRefusal> {
+        use crate::MaintenanceRefusal as Refusal;
+        let refused = |dispatch: Dispatch| {
+            Refusal::Supervisor(dispatch.outcome.unwrap_or(Outcome::StartRefused))
+        };
+        if let Some(outcome) = self.offline {
+            return Err(Refusal::Supervisor(outcome));
+        }
+        if !self.machine.managed() {
+            return Err(Refusal::Supervisor(Outcome::Unmanaged));
+        }
+        let observed = self.dispatch(Event::Tick);
+        if observed.outcome.is_some() {
+            return Err(refused(observed));
+        }
+        let origin = self.machine.report().origin;
+        let now = self
+            .clock()
+            .map_err(|outcome| refused(self.disable(outcome)))?;
+        Ok((origin, now))
+    }
+
     /// Install an authenticated maintenance activation on this live
     /// execution, then return the second confirmation read back from the
     /// durable record and its confirmed arm.
@@ -1041,21 +1101,7 @@ impl<D: Driver + 'static> DriverBinding<'_, D, crate::FileStore> {
         let refused = |dispatch: Dispatch| {
             Refusal::Supervisor(dispatch.outcome.unwrap_or(Outcome::StartRefused))
         };
-        if let Some(outcome) = self.offline {
-            return Err(Refusal::Supervisor(outcome));
-        }
-        if !self.machine.managed() {
-            return Err(Refusal::Supervisor(Outcome::Unmanaged));
-        }
-        // Observe the run before trusting the saved report.
-        let observed = self.dispatch(Event::Tick);
-        if observed.outcome.is_some() {
-            return Err(refused(observed));
-        }
-        let origin = self.machine.report().origin;
-        let now = self
-            .clock()
-            .map_err(|outcome| refused(self.disable(outcome)))?;
+        let (origin, now) = self.maintenance_sample()?;
         let installation = self.store.maintenance_installation(
             activation,
             origin,

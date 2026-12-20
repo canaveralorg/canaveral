@@ -1,5 +1,7 @@
 use super::*;
 
+mod maintenance;
+
 #[test]
 fn an_exited_qemu_with_a_process_in_the_scope_remains_uncertain() {
     assert_eq!(terminal_state(true, false, true, || true), None);

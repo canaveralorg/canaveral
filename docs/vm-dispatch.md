@@ -304,6 +304,42 @@ supervisor restart, which fences all running protected VMs on the host. A
 missing or malformed manifest leaves inventory available and disables new
 prepares. Prepare uses the latest verified roster, persisted on activation.
 
+## Maintenance bridge
+
+[D118](architecture.md#decision-log) activates a maintenance offer only after
+every named host has durably prepared the new deadline and acknowledged it. The
+session worker carries the host side for one exact live execution through three
+internal operations. The supervisor's binding samples its own origin and
+continuous clock and observes the run before each one.
+
+| Operation | What it does |
+| --- | --- |
+| Request | Journals a fresh supervisor challenge for the live execution and returns it. It carries no authority. While a durable preparation can still extend authority, no new challenge replaces it. |
+| Prepare | Takes an offer that the caller has authenticated at its committed position, with this host's entry, incarnation and sorted challenge list. Durably prepares the deadline charged with the qualified bound and returns the acknowledgement evidence. The ordinary deadline and the armed watchdog stay as they were. |
+| Install | Takes a committed activation that follows its offer and carries every named host's acknowledgement. It must name the exact prepared offer, challenge list and deadline under the same bound. The record and its activation are written in one write before the arm moves. The confirmation is read back from the durable record and the confirmed arm, with the supervisor's sample time. |
+
+Each operation needs a run that this worker holds for the exact execution,
+which both the journal and the run loop see as running. It also needs a request
+that names the execution's host, incarnation, generations and supervisor
+origin. Stop, an uncertain or terminal state, another execution in the slot,
+another incarnation or a worker restart refuses. So do a missing preparation,
+an activation at or before its offer, an offer with another challenge list and
+a missing or different bound. None of these refusals changes the deadline or
+the arm. An ordinary grant renews as usual between preparation and
+activation, and cannot shorten an installed maintenance deadline. Install is
+idempotent: a lost reply is uncertain, and a retry of the same activation
+confirms again without moving the arm.
+
+The bridge has no socket operation and stays closed in every build. The host
+daemon has no authenticated source yet for committed offers and activations,
+for the check that an offer's list names exactly the requests of the host's
+protected executions, or for a qualified maintenance clock bound. Canaveral
+ships no qualified bound. Until those exist, the gate refuses before anything
+is journaled. Once open, an installed deadline reaches the native watchdog
+through the ordinary arm. A supervisor restart still fences every running
+execution, so a crash before the activation leaves the ordinary lease in
+force.
+
 ## Stop, restart and retirement
 
 Confirmed stopped means the supervisor proved **this execution's own scope**

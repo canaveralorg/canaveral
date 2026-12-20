@@ -4743,6 +4743,7 @@ coverage:
           - supervision::maintenance_preparation_is_durable_and_leaves_the_watchdog_unchanged
           - supervision::maintenance_preparation_refuses_replaced_requests_and_replayed_offers
           - supervision::maintenance::maintenance_activation_refuses_another_host_incarnation_or_generation
+          - supervision::maintenance::binding_begins_and_prepares_on_its_own_clock_without_moving_the_arm
   - capabilities:
       - supervisor-event:Maintenance
       - feature:lease-maintenance-supervisor-activation
@@ -4764,6 +4765,16 @@ coverage:
         tests:
           - supervision::maintenance_preparation_is_durable_and_leaves_the_watchdog_unchanged
           - supervision::maintenance::maintenance_activation_requires_a_qualified_bound_covering_the_offer
+  # The session worker's maintenance bridge (docs/vm-dispatch.md), closed by default.
+  - capabilities:
+      - feature:lease-maintenance-session-bridge
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::a_closed_gate_collects_prepares_and_installs_nothing
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::the_bridge_installs_a_prepared_activation_and_confirms_it_through_the_watchdog
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::refusals_partial_offers_and_stop_leave_the_ordinary_arm
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::a_crash_after_preparation_leaves_the_ordinary_lease
   - capabilities:
       - feature:lease-model-mutation-ordinary-renewal-deadline
     checks:

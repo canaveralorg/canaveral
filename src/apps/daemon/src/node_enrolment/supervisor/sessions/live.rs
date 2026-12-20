@@ -1,6 +1,7 @@
 //! The installed QEMU adapter. Socket cancellation never cancels a driver call.
 use super::*;
 mod directories;
+mod maintenance;
 #[cfg(target_os = "linux")]
 use crate::node_enrolment::supervisor::linux::generation_scope_empty;
 use crate::node_enrolment::supervisor::SignedRenewal;
@@ -144,6 +145,8 @@ struct Live {
     new_run: Box<RunFactory>,
     trust: Option<HostRenewalTrust>,
     roster_file: PathBuf,
+    /// Closed in production: no qualified maintenance clock bound exists.
+    maintenance: maintenance::Gate,
 }
 
 impl Live {
@@ -194,6 +197,7 @@ impl Live {
             trust,
             roster_file,
             runs: BTreeMap::new(),
+            maintenance: maintenance::Gate::default(),
             scope_empty: Arc::new(generation_scope_empty),
             new_run: Box::new(|key, generation, spec, trust, root, probe| {
                 let clock = Arc::new(BootClock::open().ok_or(io::ErrorKind::Unsupported)?);
@@ -517,6 +521,9 @@ enum Action {
     Continue(Box<ContinuationEvidence>),
     Activate(Box<RosterHandoff>),
     Stop,
+    /// Answered on its own channel before the ordinary reply.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Maintenance(maintenance::Step, maintenance::Reply),
 }
 
 struct LaunchRuntime {
@@ -865,6 +872,10 @@ impl RunLoop {
                     } else {
                         Reply::Refused(Refusal::InvalidGrant)
                     }
+                }
+                Action::Maintenance(step, answer) => {
+                    let _ = answer.try_send(step.apply(binding, state));
+                    Reply::Uncertain
                 }
                 _ => Reply::Uncertain,
             };

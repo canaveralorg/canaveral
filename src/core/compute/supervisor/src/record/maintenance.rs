@@ -63,6 +63,11 @@ impl VerifiedMaintenanceOffer {
         })
     }
 
+    /// The supervisor request this offer answers.
+    pub fn request(self) -> MaintenanceRequest {
+        self.request
+    }
+
     fn names(self, execution: Execution) -> bool {
         self.request.execution == execution
             && self.host == execution.target.host
@@ -107,6 +112,11 @@ pub struct VerifiedMaintenanceActivation {
 impl VerifiedMaintenanceActivation {
     pub fn from_verified(position: LogId, offer: VerifiedMaintenanceOffer) -> Self {
         Self { position, offer }
+    }
+
+    /// The offer this activation names.
+    pub fn offer(self) -> VerifiedMaintenanceOffer {
+        self.offer
     }
 
     fn follows_offer(self) -> bool {

@@ -1029,3 +1029,73 @@ fn installed_maintenance_survives_watermarks_and_fences_on_a_shorter_placement()
         Some(Outcome::StartRefused)
     );
 }
+
+#[test]
+fn binding_begins_and_prepares_on_its_own_clock_without_moving_the_arm() {
+    let Host {
+        vm,
+        path,
+        mut store,
+        _directory,
+    } = host();
+    let mut supervisor = running(&vm, &mut store, limits());
+    let origin = supervisor.report().origin;
+    vm.advance(SECOND);
+    let before = authority(&path, &supervisor);
+    let request = supervisor.begin_maintenance().unwrap().unwrap();
+    assert_eq!(request.origin, origin);
+    assert_eq!(request.sent, vm.now());
+    assert_eq!(request.execution.target, TARGET);
+    let offer = offer(OFFER, request, DURATION);
+    assert_eq!(offer.request(), request);
+    assert_eq!(activate(offer).offer(), offer);
+
+    // Without a qualified bound nothing is observed or written.
+    assert_eq!(
+        supervisor.prepare_maintenance(offer, None),
+        Err(MaintenanceRefusal::NoQualifiedBound)
+    );
+    assert_eq!(
+        supervisor.install_maintenance(activate(offer), Some(BOUND)),
+        Err(MaintenanceRefusal::NotPrepared)
+    );
+    // An offer for another execution prepares nothing.
+    let other = offer_listing(
+        OFFER,
+        MaintenanceRequest {
+            execution: renewal::Execution {
+                generation: Uuid::from_u128(0x99),
+                ..request.execution
+            },
+            ..request
+        },
+        DURATION,
+        &[request.id],
+    );
+    assert_eq!(supervisor.prepare_maintenance(other, Some(BOUND)), Ok(None));
+    assert_unchanged(&path, &supervisor, &before);
+
+    vm.advance(SECOND);
+    let prepared = supervisor
+        .prepare_maintenance(offer, Some(BOUND))
+        .unwrap()
+        .unwrap();
+    assert_eq!(prepared.request, request);
+    assert_eq!(
+        Some(prepared.deadline),
+        Timing::new(limits())
+            .unwrap()
+            .maintenance_deadline(request.sent, DURATION, BOUND)
+    );
+    assert_unchanged(&path, &supervisor, &before);
+    // A durable preparation that can still extend authority keeps its request.
+    assert_eq!(supervisor.begin_maintenance(), Ok(None));
+    assert_eq!(
+        supervisor
+            .install_maintenance(activate(offer), Some(BOUND))
+            .unwrap()
+            .installed
+            .deadline,
+        prepared.deadline
+    );
+}
