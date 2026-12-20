@@ -5113,7 +5113,9 @@ function workloadFixture(t, { voters = 2 } = {}) {
   chmodSync(operator, 0o700);
   writeFileSync(at('usr/lib/canaveral-core/canaverald'), daemon, { mode: 0o755 });
   symlinkSync(at('usr/lib/canaveral-core/canaverald'), at('proc/4242/exe'));
-  writeFileSync(join(base, 'canaveral'), cli, { mode: 0o755 });
+  writeFileSync(join(base, 'canaveral'), cli);
+  // Match the installer even when the test runner has a private umask.
+  chmodSync(join(base, 'canaveral'), 0o755);
   const stamp = (build = pin, address = workloadAddress('cnv-lab-c1')) =>
     writeFileSync(join(base, 'owner'), JSON.stringify({ build_sha256: build, guest: 'cnv-lab-c1', address }) + '\n');
   stamp();
