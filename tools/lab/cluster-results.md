@@ -1668,3 +1668,50 @@ the behavior of an actual Mac entering or leaving sleep.
 186ed3beb464fc6ba3edb68adde81f193a1898dd8d4a38a273157d7afbc6cb80  pause and wake, SHA-256
 478dedf7420b143bc78594f915a622b701e55ff6c74840f33a6aa319c70e820f  reassessment, SHA-256
 ```
+
+## Apple restore preflight on 20 December 2026
+
+The [Apple helper run](#apple-helper-on-20-december-2026) booted Linux.
+For the separate macOS restore, the framework selected a 25,967,679,363-byte
+image for macOS 27.3.0 build 26C62. The download and metadata check finished
+at 03:33:46 UTC. With all test guests stopped, the installer plan for four
+virtual CPUs and 8 GiB passed the CPU, memory and disk checks at 03:40 UTC.
+
+The [slot preflight](../../docs/lab.md#macos-restore-guests) at `2bcf0abf`
+refused the existing pair of legacy records. They agreed and listed no
+reservations, but lacked the journal and boot identifiers required to
+verify ownership. The helper cannot initialize over an existing journal.
+The records were preserved and the temporary restore image removed.
+Installation, first boot and the macOS guest lifecycle remain untested.
+
+```text
+4a7db30fe135832b8955753c21722894324640f6cf772a5cb7522cda31d9cb87  restore image, SHA-256
+ff90b5ef631bc0686a0ee767c604e7e08682f2dcdecda70206ef1cc8e8097959  installer plan, SHA-256
+```
+
+## Linux project DNS and ingress on 20 December 2026
+
+The ARM64 Linux guest ran the native fixtures from `538bcf759` in
+isolated network namespaces. The two sides of the routed path shared
+one kernel. A virtual Ethernet link stood in for the mesh. The ingress
+fixture used a local control driver. Neither trial crossed a real
+WireGuard link between machines.
+
+| Trial | Observation |
+| --- | --- |
+| Project network, 03:35:58 to 03:36:33 UTC | Passed all 30 packet checks. The local resolver answered unknown internal names with NXDOMAIN. Only public queries reached the test upstream. Clients outside the project got no answer. Fresh answers after cleanup used no hosts-file override. |
+| Routed DNS in the same fixture | Members saw local replicas first under both `.cvl` and `.cnv`. The resolver served members on its own slice. This build predates the enrolled host's classification of impossible names. |
+| Ingress expiry, two attempts | Both failed to read payload on an established stream at the positive probe 1.5 seconds before the mesh deadline. The runs ended after 23.96 and 23.54 seconds. Neither reached the expiry or recovery assertions. |
+
+The ingress packet gate and the project bridge enforce separate limits.
+The bridge reserves two seconds for dispatch and rounds down to seconds,
+so its ports can expire before that probe. Neither log recorded the live
+bridge port sets. The next fixture records those sets and probes four
+seconds before expiry, outside that reserve. The post-expiry checks remain
+at the original mesh deadline.
+
+```text
+a41670e436526f3d096f24e7a2c0e518b3510b0cf3db4ba4e1108e2c7d3f9942  project network, SHA-256
+7fa9dbbf7f0bd9e06a65c53c33dcd466c147c7e028bf3207cb4da61959ef6b44  first ingress log, SHA-256
+d58273ad5f84e453af1692883d52d2acae299f7f2dd45414a8110faa6394f635  second ingress log, SHA-256
+```

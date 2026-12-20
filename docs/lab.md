@@ -1644,9 +1644,10 @@ the exact workload and timing requirements.
 | 2. Browser sessions | Partly | `canaveral-domain` ephemeral apply, `canaveral-capability`; browser driver pending | A Linux guest can run an isolated browser process. The browser driver, leased target and capability integration are needed to rehearse the agent-facing proof. | [`capability`](evidence.md#matrix) |
 
 The native Apple rehearsal ran the driver and helper on the Mac and
-booted Linux via Virtualization.framework. A [macOS restore](#macos-restore-guests)
-needs a compatible restore image and an independent installation and
-lifecycle check. Running the installer, mesh tunnel and route operations
+booted Linux via Virtualization.framework. The [macOS restore preflight](../tools/lab/cluster-results.md#apple-restore-preflight-on-20-december-2026)
+verified the image and the resource plan, then refused the legacy slot
+records. The [installer and lifecycle](#macos-restore-guests) still need
+a verified slot journal. Running the installer, mesh tunnel and route operations
 inside that guest, or hosting Simulator there, needs a provisioned OS.
 
 ### Recorded rehearsals
