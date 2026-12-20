@@ -4938,6 +4938,34 @@ coverage:
           - lease-model::witnesses/MaintenanceWire/none/NoLossAfterMaintenance/NoLossAfterMaintenance
           - lease-model::witnesses/MaintenanceWire/none/NoRestartedHoldLoss/NoRestartedHoldLoss
   - capabilities:
+      - feature:lease-model-proof-maintenance-admission-freeze
+    checks:
+      - job: core/lease-proofs
+        tests:
+          - lease-model::proofs/MaintenanceFreeze/none/pass
+  - capabilities:
+      - feature:lease-model-mutation-maintenance-admission-freeze
+    checks:
+      - job: core/lease-mutations
+        tests:
+          - lease-model::mutations/MaintenanceFreezeSafety/no-freeze/SafePlannedShutdown/SafePlannedShutdown
+          - lease-model::mutations/MaintenanceFreezeSafety/uncommitted-freeze/SafePlannedShutdown/SafePlannedShutdown
+          - lease-model::mutations/MaintenanceFreezeSafety/volatile-freeze/SafePlannedShutdown/SafePlannedShutdown
+          - lease-model::mutations/MaintenanceFreezeSafety/append-time-only/SafePlannedShutdown/SafePlannedShutdown
+          - lease-model::mutations/MaintenanceFreezeSafety/ignore-pending-release/SafePlannedShutdown/SafePlannedShutdown
+          - lease-model::mutations/MaintenanceFreezeSafety/release-while-cleared/SafePlannedShutdown/SafePlannedShutdown
+  - capabilities:
+      - feature:lease-model-witness-maintenance-admission-freeze
+    checks:
+      - job: core/lease-witnesses
+        tests:
+          - lease-model::witnesses/MaintenanceFreeze/none/NoPlannedShutdown/NoPlannedShutdown
+          - lease-model::witnesses/MaintenanceFreeze/none/NoShutdownAfterHandover/NoShutdownAfterHandover
+          - lease-model::witnesses/MaintenanceFreeze/none/NoShutdownAfterRestart/NoShutdownAfterRestart
+          - lease-model::witnesses/MaintenanceFreeze/none/NoRefusedRace/NoRefusedRace
+          - lease-model::witnesses/MaintenanceFreeze/none/NoAdmissionAheadOfFreeze/NoAdmissionAheadOfFreeze
+          - lease-model::witnesses/MaintenanceFreeze/none/NoAdmissionAfterRelease/NoAdmissionAfterRelease
+  - capabilities:
       - feature:lease-model-proof-repeated-loss-drain
     checks:
       - job: core/lease-proofs

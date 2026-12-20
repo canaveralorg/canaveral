@@ -135,6 +135,8 @@ LossReplaySafety inv:ExactCommit inv:Guarantee spec:ReplaySpec
 LossTurnover inv:Assigned inv:ExactCommit inv:ExactCredits inv:FreshRequiresContact inv:GrantRequestExact inv:Guarantee inv:InstallationWait inv:LocalCutoffWait inv:OriginalDeadline inv:PinsExact inv:PrefixAgreement inv:RecordsExact spec:TurnoverSpec
 LossSample inv:Bound inv:Eligible inv:Stopped spec:Spec
 LossSampleStop inv:Stopped spec:Spec
+MaintenanceFreeze inv:ClearanceStable inv:SafePlannedShutdown spec:Spec
+MaintenanceFreezeSafety spec:Spec
 MaintenanceInstall inv:Guarantee inv:LeaseUnchanged inv:SafePlannedShutdown spec:Spec
 MaintenanceRaftTiming inv:ExactInstallation inv:Guarantee inv:SafePlannedShutdown spec:Spec
 MaintenanceWire inv:ActivationAcknowledged inv:ExactInstallation inv:Guarantee inv:LeaseUnchanged inv:SafePlannedShutdown spec:Spec
@@ -502,6 +504,21 @@ MUTATIONS
     for target in NoInheritedActivation NoReplacedActivation NoSplitInstall NoPlannedShutdown \
             NoPlannedAfterHandover NoLossAfterMaintenance NoRestartedHoldLoss; do
         check MaintenanceWire MaintenanceWire none "$target" "$target"
+    done
+    check MaintenanceFreeze MaintenanceFreeze none pass
+    while read -r mutation; do
+        check MaintenanceFreezeSafety MaintenanceFreeze "$mutation" SafePlannedShutdown SafePlannedShutdown
+    done <<'MUTATIONS'
+no-freeze
+uncommitted-freeze
+volatile-freeze
+append-time-only
+ignore-pending-release
+release-while-cleared
+MUTATIONS
+    for target in NoPlannedShutdown NoShutdownAfterHandover NoShutdownAfterRestart NoRefusedRace \
+            NoAdmissionAheadOfFreeze NoAdmissionAfterRelease; do
+        check MaintenanceFreeze MaintenanceFreeze none "$target" "$target"
     done
     check LossDrain LossDrain none pass
     check LossDrainTurnover LossDrain none pass

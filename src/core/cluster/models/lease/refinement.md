@@ -1128,6 +1128,24 @@ Open implementation obligations:
   controller. A qualified host and controller rate,
   a positive stop tail and a native outage remain open, and nothing calls
   the gate.
+- The gate's clearance holds only at its decision. The stop comes later,
+  and nothing at HEAD prevents the leader from appending, committing and
+  binding a new protected permit before it. That execution has only
+  ordinary authority, which lapses during the outage. Before the gate
+  can authorize a stop, something must hold the cleared set until the
+  stop. `MaintenanceFreeze` checks one proposal, which nothing
+  implements and which is not part of this contract until the owner
+  settles the decisions below. The leader commits a freeze before the
+  clearance, and a permit that applies after the freeze in the log is
+  refused at apply. The clearance requires the freeze applied and no
+  release in the leader's log. The freeze survives a restart and a
+  handover and ends only with a committed release, never on a timeout.
+  A release is appended only while no clearance is outstanding. Open
+  decisions: who may release, and how a pre-stop cancellation revokes
+  an issued clearance; whether a frozen placement is refused or queued;
+  whether a failover replacement may bypass the freeze; and whether the
+  freeze is cluster-wide or limited to the offer's hosts. See
+  [the admission freeze](README.md#admission-freeze-for-a-planned-shutdown-proposed-guard).
 
 What the models check of this, within their bounds:
 
@@ -1167,6 +1185,12 @@ What the models check of this, within their bounds:
   `unaged-confirmation`, `uncharged-delay`). Each of these mutations
   fails its invariant. The confirmation delivery bound is assumed;
   `unbounded-delay` shows the shutdown rule depends on it.
+- `MaintenanceFreeze` (three executions, one covered, one restart, one
+  handover, one outage, no clocks) checks the proposed admission freeze
+  above: `SafePlannedShutdown` and `ClearanceStable`. `no-freeze`, the
+  gate at HEAD, fails `SafePlannedShutdown`, as do `uncommitted-freeze`,
+  `volatile-freeze`, `append-time-only`, `ignore-pending-release` and
+  `release-while-cleared`.
 
 Drifting clocks on the composed wire, a measured bound on confirmation
 delivery delay, multi-round activation across more than one handover

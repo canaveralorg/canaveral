@@ -574,7 +574,7 @@ joint cut violated `Guarantee` in the checked layers.
 | 3. Old, joint and removed voter lists | The kernel inducts over all three phases. Removing the seal, list tags, or one scoped majority reaches `Guarantee` in the unrestricted kernel. Raft membership refinement is pending. |
 | 4. Delayed or replayed renewal | `DelayedGrant` delivers an old grant after replacement. Using receipt time fails `Guarantee`. `InheritedGrant` covers the cutoff of a grant inherited under a barrier, which the successor applies but never signs (`sign-inherited` violates `OwnTermGrant`). `StaleGrant` checks that a leader whose acknowledgements predate its current clock reading sends no grant; `stale-sign` sends one. `SameTickGrant` witnesses that a cut within the reading of the acknowledgements is not distinguished and checks `Guarantee` through delivery of that isolated grant. These checks are scheduled, not unrestricted. Cross-incarnation renewal and message replay in the executable Raft layer remain pending. |
 | 5. Deposed leader still receives heartbeats | `DeposedHeartbeat` elects a successor through a third voter. The former leader opens a renewal using a heartbeat it still receives. Accepting its stale-term append fails `Guarantee`. |
-| 6. Maintenance request, installation and stop | **Open.** `MaintenanceInstall` and `MaintenanceRaftTiming` check the crash windows, exact-offer arming and the stop bound within their bounds, under the all-host acknowledgement boundary of D118 (P10a). `MaintenanceWire` composes them with delayed, reordered and replaced wire messages, durable activation, one handover and the planned-shutdown refusal at unit clock rates; drift on that wire and the delivery bound remain open. |
+| 6. Maintenance request, installation and stop | **Open.** `MaintenanceInstall` and `MaintenanceRaftTiming` check the crash windows, exact-offer arming and the stop bound within their bounds, under the all-host acknowledgement boundary of D118 (P10a). `MaintenanceWire` composes them with delayed, reordered and replaced wire messages, durable activation, one handover and the planned-shutdown refusal at unit clock rates; drift on that wire and the delivery bound remain open. `MaintenanceFreeze` shows that a protected admission between the gate's clearance and the stop breaks the planned outage, and checks a proposed committed admission freeze that nothing implements. |
 | 7. Expiry, missed revocation and readmission | `ReturnVoter` witnesses clean admission in a new recovery epoch. Ordinary renewal after expiry with a missed revocation remains pending. |
 
 ## Safe to build now
@@ -777,6 +777,7 @@ applied, within the same bounds.
 | `MaintenanceInstall` | One controller, two hosts, one offer, unit clocks, nine ticks. Ordinary deadline at tick 3, maintenance duration 5, stop tail 2, planned outage 2. | `LeaseUnchanged`: until both preparation acknowledgements are held, both hosts keep the ordinary deadline. `Guarantee`: a loss is declared only after every host's deadline plus the tail. `SafePlannedShutdown`: a planned shutdown needs both installation confirmations and deadlines beyond the outage. `commit-arms` and `partial-ack` fail `LeaseUnchanged`; `ignore-tail` fails `Guarantee`; `missing-shutdown-ack` and `expired-shutdown-ack` fail `SafePlannedShutdown`. | After both preparation acknowledgements the model permits activation, one host installing while the other has not, and a crash before either installation confirmation; only `Guarantee` and `SafePlannedShutdown` constrain those states. Commitment is atomic. No Raft, promises or drifting clocks. |
 | `MaintenanceRaftTiming` | Two hosts, host and controller rates of 1 or 2 per tick, one forward wake error of 2 per installation interval, at most two offers and one activation. `D=3`, `M=5`, `S=1`, `L=1`, outage 1. Offer and activation commit and apply are atomic actions. | `ExactInstallation`: whenever a host has armed the maintenance deadline, every host has prepared the current offer. `Guarantee`: after loss no host has a deadline or tail. `SafePlannedShutdown`. `forget-inherited-hold` and `unscaled-maintenance` fail `Guarantee`; `replay-ack`, which lets a preparation of a replaced offer count as an acknowledgement of its successor, fails `ExactInstallation`; the two shutdown mutations fail `SafePlannedShutdown`. | `ExactInstallation` constrains only states after arming. The stale pool holds preparations of replaced offers; no delivered acknowledgement message is replayed. No acknowledgement transport, repeated activation across real Raft terms, or native outage. |
 | `MaintenanceWire`: `MaintenanceWire`, `MaintenanceWireSafety` | Two hosts, two offers, two controllers with one leader handover and one follower restart, unit clocks shared by every participant, six ticks. Ordinary deadline 2, `M=4`, stop tail 1, outage 1, confirmation delivery bound 1. Acknowledgements, committed offers and activations and the latest confirmation per host are delayed, reordered, duplicated or never delivered. | `ActivationAcknowledged` (D118), `ExactInstallation`, `LeaseUnchanged`, `Guarantee` and `SafePlannedShutdown`; see [the maintenance wire composition](#maintenance-wire-composition). Twelve mutations each fail their own invariant in `MaintenanceWireSafety`, which checks nothing else. | No drift, wake error or scaled waits; those are in `MaintenanceRaftTiming`, and the two are not composed. The delivery bound is assumed. Raft commit is atomic except one activation pending at handover. One request per host, sampled before every offer; no ordinary renewal, promise, joint membership or recovery. |
+| `MaintenanceFreeze`: `MaintenanceFreeze`, `MaintenanceFreezeSafety` (proposed guard) | Three executions, one covered by the activated offer, two placeable once each. At most three uncommitted log entries, two freezes, one controller restart, one handover that keeps any prefix of the uncommitted suffix, one planned outage. No clocks. | `SafePlannedShutdown` and `ClearanceStable` for a committed admission freeze between clearance and stop; see [the admission freeze](#admission-freeze-for-a-planned-shutdown-proposed-guard). Six mutations, including `no-freeze` for the gate at HEAD, each fail `SafePlannedShutdown` in `MaintenanceFreezeSafety`. | Nothing implements the freeze. No offers, acknowledgements, confirmations or timing; outage coverage of a covered execution is assumed from `MaintenanceWire` and the gate. Who releases a freeze, and whether a failover replacement may bypass it, are open. |
 | `RepeatedCarry`: `RepeatedCarry` (required), `RepeatedCarrySoak` (scheduled) | Two voters, both needed for the loss, one target, one loss slot, repeated challenges. `D=3`, promise 4, `S=1`, `L=1`, one forward correction of 2 per clock. `RepeatedCarry` fixes the host at rate 1 and the leader and both voters at rate 2; the soak chooses each rate from 1–2 per tick. | `Guarantee`: a committed loss implies the target is not live. `unscaled`, `pin-on-commit`, `commit-unmatched` and `volatile-reservation` fail `Guarantee`. | The fixed-rate reduction in the required run is an argument; only the soak searches independent rates. No probe freshness, progress, three-voter or joint composition. |
 | `MixedAuthority` (`RepeatedCarry` with maintenance) | As `RepeatedCarry` at the fixed rates, with ordinary duration 2, promise 3, maintenance 4. | `Guarantee` with a maintenance hold, an ordinary cut-off and both voter reservations in one execution. `renew-clears-maintenance`, `omit-maintenance-check` and `activation-crosses-loss` fail `Guarantee`. | Activation is a single action at the exact prefix; the host takes the full maintenance duration from activation, an upper bound argued from `MaintenanceRaftTiming`'s earlier preparation stamp. No joint membership, real activation interface or native timings. |
 | `FreshContact`: `FreshContactSafety`, `FreshContactProgress` | One fixed two-voter group, one follower probing, two suffix identities, ages up to 12, refresh at 6, hold 8. | `FreshContactSafety`: `FreshBound` (recorded contact never exceeds the age that a delivered round proof justifies from the original request) and `ExactMatch` (a stored suffix and any match name the current pending suffix); `receipt-clock`, `replay-contact`, `reuse-round` fail `FreshBound`, `probe-acks-loss` and `stale-retry` fail `ExactMatch`. `FreshContactProgress`: `Progress` (stable delivery leads to commit) from the states defined by `StableInit`, which vary in receive phase, timers and pending suffix identity and all start with no stored suffix and no match, under weak fairness of tick, probe work, retry, acknowledgement and commit; `serialize-probe` and `ignore-fresh` fail it. | Progress from stabilization states outside `StableInit`, including states with an already stored or matched suffix, before stabilization, or under unbounded delay. Real nonces, signatures and the follower-solicited proof API. |
@@ -1214,6 +1215,107 @@ anchors the host deadline at installation instead of the request
 sample. `missing-confirmation`, `unaged-confirmation` and
 `uncharged-delay` weaken the shutdown check.
 
+### Admission freeze for a planned shutdown (proposed guard)
+
+`MaintenanceFreeze` models a guard that nothing implements. It is
+evidence for a proposal, not for installed behaviour.
+
+The store gate's `decide()` checks the exact applied set of live
+protected executions against the activated offer and refuses while a
+committed permit is still in flight
+([refinement](refinement.md#maintenance-installation)). That check holds
+at one controller sample. The stop is a later, outside act by whoever
+received the clearance, and nothing at HEAD stops the leader from
+appending, committing and binding a new protected permit in between. Such
+an execution has only an ordinary deadline, which cannot be renewed while
+the control role is down, so its supervisor stops it during the outage
+and item 10 fails. `no-freeze` keeps the HEAD checks and fails
+`SafePlannedShutdown` in five steps: clear, append a permit, commit it,
+bind it, stop.
+
+The proposed guard:
+
+- The leader appends a freeze entry before clearance. A permit entry
+  that applies after a committed freeze in the log is refused at apply,
+  whatever the leader's append-time check saw.
+- Clearance requires the freeze committed and applied, with no release
+  entry anywhere in the leader's log, and keeps the exact-set and
+  in-flight checks.
+- The freeze is replicated state. A controller restart and a leader
+  handover keep it. Only a committed release entry ends it; there is no
+  timeout.
+- A release is appended only while no clearance is outstanding: its
+  holder gave the clearance up, or the stop consumed it and the control
+  role returned.
+
+Invariants: `SafePlannedShutdown` (while the control role is down for
+the planned outage, every live protected execution is one the offer
+covers) and `ClearanceStable` (an outstanding clearance stays exact,
+with no permit in flight, until it is used or given up).
+
+Each mutation removes one part of the guard and fails
+`SafePlannedShutdown` in `MaintenanceFreezeSafety`, which checks nothing
+else:
+
+| Mutation | What it removes | Counterexample |
+| --- | --- | --- |
+| `no-freeze` | The freeze (the gate at HEAD) | A permit appended after the clearance binds before the stop. |
+| `uncommitted-freeze` | Commitment before clearance | A permit appended ahead of a pending freeze commits after the clearance. A handover could equally truncate the freeze. |
+| `volatile-freeze` | Replication: the freeze lives in leader memory | A controller restart after the clearance forgets it and admits. |
+| `append-time-only` | The apply-time refusal | A permit appended behind a pending freeze passes the leader's applied-state check, the clearance cannot see it, and it applies after the freeze. |
+| `ignore-pending-release` | The pending-release check at clearance | A release appended before the clearance commits after it. |
+| `release-while-cleared` | Ordering of the release after the clearance | A release committed before the stop reopens admission. |
+
+The witnesses reach a planned stop (`NoPlannedShutdown`), a stop after a
+handover (`NoShutdownAfterHandover`) or a controller restart
+(`NoShutdownAfterRestart`) between clearance and stop, and a stop after a
+permit that raced the clearance was refused at apply (`NoRefusedRace`).
+`NoAdmissionAheadOfFreeze` reaches a permit appended ahead of the freeze
+that binds under it. The clearance then refuses, an availability cost,
+until a release and a new offer that covers the execution.
+`NoAdmissionAfterRelease` reaches admission again after the outage and a
+deliberate release.
+
+Bounds and abstractions. Three executions, one covered by the offer;
+each other one can be placed at most once. A log of at most three
+uncommitted entries, two freezes, one controller restart, one handover
+that keeps any prefix of the uncommitted suffix, and one outage. "a" and
+"b" are successive leaderships of the control role, and the stop takes
+the whole control role down, as for the single control node of item 10.
+Commit applies the head entry, and binding a committed permit needs the
+control role. The model has no clocks, hosts, offers, acknowledgements
+or confirmations. It assumes that a covered execution's confirmed
+deadline covers the stop tail and the outage for a stop within the
+clearance margin, which `MaintenanceWire` and the gate's usable interval
+check, and that an uncovered execution's ordinary deadline is shorter
+than the outage. It does not tell a fresh placement from a failover
+replacement: the freeze refuses every protected permit. Permits for
+unprotected work are outside the model.
+
+Open product decisions this leaves to the owner: who may issue a
+release, and whether a pre-stop cancellation must revoke an issued
+clearance before a release; whether a protected placement under a freeze
+is refused or queued; whether a failover replacement may bypass the
+freeze, which the model does not allow; and whether the freeze is
+cluster-wide, as modelled, or limited to the offer's hosts. Measured with
+the pinned TLC, Java 21, one worker and a 2 GiB heap:
+
+| Suite | Configuration | Mutation or target | Distinct states | TLC time | Trace states |
+| --- | --- | --- | --- | --- | --- |
+| `proofs` | `MaintenanceFreeze` | `pass` | 5,646 | 00s | — |
+| `mutations` | `MaintenanceFreezeSafety` | `no-freeze → SafePlannedShutdown` | 233 | 00s | 6 |
+| `mutations` | `MaintenanceFreezeSafety` | `uncommitted-freeze → SafePlannedShutdown` | 1,132 | 00s | 7 |
+| `mutations` | `MaintenanceFreezeSafety` | `volatile-freeze → SafePlannedShutdown` | 1,055 | 00s | 8 |
+| `mutations` | `MaintenanceFreezeSafety` | `append-time-only → SafePlannedShutdown` | 728 | 00s | 8 |
+| `mutations` | `MaintenanceFreezeSafety` | `ignore-pending-release → SafePlannedShutdown` | 2,082 | 00s | 10 |
+| `mutations` | `MaintenanceFreezeSafety` | `release-while-cleared → SafePlannedShutdown` | 2,108 | 00s | 10 |
+| `witnesses` | `MaintenanceFreeze` | `NoPlannedShutdown` | 79 | 00s | 5 |
+| `witnesses` | `MaintenanceFreeze` | `NoShutdownAfterHandover` | 183 | 00s | 6 |
+| `witnesses` | `MaintenanceFreeze` | `NoShutdownAfterRestart` | 180 | 00s | 6 |
+| `witnesses` | `MaintenanceFreeze` | `NoRefusedRace` | 460 | 00s | 7 |
+| `witnesses` | `MaintenanceFreeze` | `NoAdmissionAheadOfFreeze` | 317 | 00s | 6 |
+| `witnesses` | `MaintenanceFreeze` | `NoAdmissionAfterRelease` | 2,110 | 00s | 11 |
+
 ### Mixed authority and conditional retry progress
 
 `MixedAuthority` keeps a separate maintenance hold, an ordinary
@@ -1591,7 +1693,7 @@ distinct TLC states unless the entry is marked native or contract-only.
 | P7. Two-voter split, pin isolation, recovery and return | RecoveryFrontier / RecoveryFrontierPair; RecoveryEpoch / TwoSplit, ReturnVoter; RaftLease / TargetPin | The pair frontier preserves an acknowledged write and reaches a seed despite lagging commit knowledge after a one-way split. **Open** for composed admission and native trials. | failover, recovery, return |
 | P8. Two survivors compete, restart and old incarnation | RecoveryContest; RecoveryLogOrder; RecoveryFrontier / RecoveryFrontierMembership; RecoveryProof / RecoveryProofInduction and RecoveryWeakCut; EpochAdmission | The contest checks `SingleRecovery` under the assumed stable four-voter cut and reaches one boot after competing approvals, loss and restart. Frontier checks cover log ranking and joint evidence. **Open** for composed new-group voting, durable re-enrolment and native return. | recovery, return |
 | P9. Relay or ingress expires, then applies missed revocation | EpochAdmission / EpochAdmission; two-host receiver | Workload replay 49 distinct / 00s. **Open** for actual mesh forwarding and revocation enforcement. | return, failover |
-| P10a. Planned maintenance and crashes before commit or installation | MaintenanceInstall; one controller, two hosts, unit clocks. MaintenanceRaftTiming; two hosts, rates 1–2 | **Open.** Under D118, activation follows every named host's preparation acknowledgement. `LeaseUnchanged` holds through a crash before commit and a crash after one of two acknowledgements, and `commit-arms` and `partial-ack` fail it. A planned shutdown needs every installation confirmation and enough outage coverage; `missing-shutdown-ack` and `expired-shutdown-ack` fail `SafePlannedShutdown`. `MaintenanceWire` adds delayed, duplicated and replaced acknowledgements, an inherited activation and a restarted follower: `any-offer-ack` and `partial-ack` fail `ActivationAcknowledged`, and `skip-barrier`, `forget-follower-hold` and `restart-forgets-hold` fail `Guarantee`. The store gate charges confirmation age from its own solicitation, so it does not rely on the delivery bound the model assumes, and it requires the offer to cover exactly the applied protected executions ([refinement](refinement.md#maintenance-installation)). The supervisor samples after each solicitation and binds its ID, and a [daemon test](../../../../apps/daemon/src/node_enrolment/supervisor/sessions/live/tests/maintenance/planned_shutdown.rs) carries a live confirmation into the store gate, also over the private session socket. An honest, authenticated relay between the host daemon and the controller, drifting clocks on the wire and a native planned outage remain open. | maintenance (e), failover (g) |
+| P10a. Planned maintenance and crashes before commit or installation | MaintenanceInstall; one controller, two hosts, unit clocks. MaintenanceRaftTiming; two hosts, rates 1–2 | **Open.** Under D118, activation follows every named host's preparation acknowledgement. `LeaseUnchanged` holds through a crash before commit and a crash after one of two acknowledgements, and `commit-arms` and `partial-ack` fail it. A planned shutdown needs every installation confirmation and enough outage coverage; `missing-shutdown-ack` and `expired-shutdown-ack` fail `SafePlannedShutdown`. `MaintenanceWire` adds delayed, duplicated and replaced acknowledgements, an inherited activation and a restarted follower: `any-offer-ack` and `partial-ack` fail `ActivationAcknowledged`, and `skip-barrier`, `forget-follower-hold` and `restart-forgets-hold` fail `Guarantee`. The store gate charges confirmation age from its own solicitation, so it does not rely on the delivery bound the model assumes, and it requires the offer to cover exactly the applied protected executions ([refinement](refinement.md#maintenance-installation)). The supervisor samples after each solicitation and binds its ID, and a [daemon test](../../../../apps/daemon/src/node_enrolment/supervisor/sessions/live/tests/maintenance/planned_shutdown.rs) carries a live confirmation into the store gate, also over the private session socket. An honest, authenticated relay between the host daemon and the controller, drifting clocks on the wire and a native planned outage remain open. Nothing holds the applied set between the gate's decision and the stop: `MaintenanceFreeze`'s `no-freeze` admits a protected execution in that gap, and its proposed committed freeze, which nothing implements, closes it ([admission freeze](#admission-freeze-for-a-planned-shutdown-proposed-guard)). | maintenance (e), failover (g) |
 | P10b. Single controller stopped without warning longer than the lease, then restarted | HostTiming / TimingWide4; one grant; RaftLease / RaftSmallFree; one voter, four actions | **Open.** Stop timing has evidence 95,040 distinct / 03s. Restart, current-term reauthorization, and safe start of the expired workload are uncomposed and need the native run. | automatic restart and return (g, h) |
 | P11. Native network soak with no false failover | — | **Open.** Mac and Linux trials and real defaults required. | failover |
 | Phase 4 writer exclusion | — | **Open.** Model assumes an independent durable storage fence. | failover |
