@@ -57,6 +57,10 @@ pub(crate) struct Join {
 #[serde(deny_unknown_fields)]
 pub(crate) struct MemberState {
     installation_id: Uuid,
+    // Pin the epoch before contacting any voter. D122 assigns legacy
+    // enrolments to the initial epoch, whose file stays byte-identical.
+    #[serde(default = "initial_epoch", skip_serializing_if = "is_initial_epoch")]
+    epoch: u64,
     node_id: Uuid,
     endpoints: Vec<SocketAddr>,
     authorities: Vec<PublicControlCa>,
@@ -87,7 +91,23 @@ enum Phase {
     },
 }
 
+fn initial_epoch() -> u64 {
+    AuthorityEpoch::BOOTSTRAP.get()
+}
+
+fn is_initial_epoch(epoch: &u64) -> bool {
+    *epoch == initial_epoch()
+}
+
 impl MemberState {
+    fn accepts_epoch(&self, epoch: Option<u64>) -> bool {
+        AuthorityEpoch::new(self.epoch).is_some_and(|pin| pin.admits_offer(epoch))
+    }
+
+    fn accepts_checkpoint(&self, checkpoint: &Checkpoint) -> bool {
+        self.accepts_epoch(Some(checkpoint.epoch))
+    }
+
     #[cfg(test)]
     pub(super) fn placement_fixture(
         endpoint: SocketAddr,
@@ -99,6 +119,7 @@ impl MemberState {
             node_id: certificate.subject.node_id,
             endpoints: vec![endpoint],
             authorities: vec![ca],
+            epoch: initial_epoch(),
             _bundle_revision: 0,
             checkpoint: None,
             renewal_handoff: None,
@@ -143,7 +164,19 @@ impl MemberState {
     }
 
     pub fn read(directory: &Path) -> Result<Option<Self>, Failure> {
-        load(&directory.join(FILE))
+        let state: Option<Self> = load(&directory.join(FILE))?;
+        if state.as_ref().is_some_and(|state| {
+            state.epoch == 0
+                || state
+                    .checkpoint
+                    .as_ref()
+                    .is_some_and(|pin| !state.accepts_checkpoint(pin))
+        }) {
+            return Err(local(
+                "member checkpoint does not match the enrolment epoch",
+            ));
+        }
+        Ok(state)
     }
 
     pub(crate) fn vm_placement(directory: &Path) -> Result<serde_json::Value, Failure> {
@@ -173,6 +206,13 @@ impl MemberState {
         trust: Trust,
         replace: bool,
     ) -> Result<(), Failure> {
+        if trust
+            .checkpoint
+            .as_ref()
+            .is_some_and(|pin| !self.accepts_checkpoint(pin))
+        {
+            return Err(local("initial checkpoint differs from the enrolment epoch"));
+        }
         self.update_trust(trust, Some(&certificate))?;
         mesh::IdentityFile::open_or_create(directory, subject, self.pending_mesh_key.take())?;
         self.phase = Phase::Active { certificate };
@@ -188,7 +228,10 @@ impl MemberState {
         let key = key_from_base64(private_key)?;
         if let Some(state) = Self::read(directory)? {
             let (enrolled, saved_key) = state.local_identity()?;
-            if enrolled != subject || public_key(&saved_key) != public_key(&key) {
+            if enrolled != subject
+                || public_key(&saved_key) != public_key(&key)
+                || !state.accepts_checkpoint(&checkpoint)
+            {
                 return Err(local("member enrolment does not match the first voter").into());
             }
             return Ok(state);
@@ -221,6 +264,7 @@ impl MemberState {
             node_id: subject.node_id,
             endpoints,
             authorities,
+            epoch: checkpoint.epoch,
             _bundle_revision: 0,
             checkpoint: None,
             renewal_handoff: None,
@@ -330,6 +374,7 @@ pub(crate) async fn join(args: Join) -> Result<serde_json::Value, Failure> {
     let mut state = match MemberState::read(&directory)? {
         Some(state) => {
             if state.installation_id != offer.installation_id
+                || !state.accepts_epoch(offer.epoch)
                 || args.node_id.is_some_and(|node_id| state.node_id != node_id)
                 || matches!(state.phase, Phase::Active { .. })
             {
@@ -345,6 +390,7 @@ pub(crate) async fn join(args: Join) -> Result<serde_json::Value, Failure> {
                 node_id: args.node_id.unwrap_or_else(Uuid::new_v4),
                 endpoints: offer.endpoints.clone(),
                 authorities: offer.authorities.clone(),
+                epoch: offer.epoch.unwrap_or_else(initial_epoch),
                 _bundle_revision: 0,
                 checkpoint: None,
                 renewal_handoff: None,
@@ -467,8 +513,9 @@ impl MemberState {
                 && (trust.endpoints.is_empty() || same_members(&trust.endpoints, &self.endpoints))
                 && trust.checkpoint.as_ref().is_none_or(|checkpoint| {
                     // The initial anchor has no signed predecessor. It may only
-                    // describe the existing stable voter pins and addresses.
-                    checkpoint.voter_sets.len() == 1
+                    // describe the pinned epoch, stable voters and addresses.
+                    self.accepts_checkpoint(checkpoint)
+                        && checkpoint.voter_sets.len() == 1
                         && checkpoint.validates_pins(self.installation_id, &self.authorities)
                         && same_members(&checkpoint.enrolment_material().0, &self.endpoints)
                         && checkpoint
@@ -505,6 +552,9 @@ impl MemberState {
         checkpoint: Checkpoint,
         issued: Option<&Issued>,
     ) -> Result<bool, Failure> {
+        if !self.accepts_checkpoint(&checkpoint) {
+            return Err(local("control checkpoint differs from the enrolment epoch"));
+        }
         let (endpoints, authorities) = checkpoint.enrolment_material();
         if endpoints.is_empty() {
             return Err(Failure::Api(ErrorCode::EnrolmentUnavailable));
@@ -2296,6 +2346,7 @@ pub(super) async fn recover_fixture(
         node_id: subject.node_id,
         endpoints: vec![endpoint],
         authorities,
+        epoch: initial_epoch(),
         _bundle_revision: 0,
         checkpoint: None,
         renewal_handoff: None,
@@ -2577,6 +2628,7 @@ mod tests {
             node_id: old.node_id,
             endpoints: vec![],
             authorities: vec![],
+            epoch: initial_epoch(),
             _bundle_revision: 0,
             checkpoint: Some(checkpoint.clone()),
             renewal_handoff: None,
@@ -2711,6 +2763,7 @@ mod tests {
                 endpoint,
             ],
             authorities: checkpoint.authorities.values().cloned().collect(),
+            epoch: initial_epoch(),
             _bundle_revision: 0,
             checkpoint: Some(checkpoint),
             renewal_handoff: None,
@@ -2844,6 +2897,7 @@ mod tests {
             node_id: subject.node_id,
             endpoints: vec![listener.local_addr().unwrap()],
             authorities: checkpoint.authorities.values().cloned().collect(),
+            epoch: initial_epoch(),
             _bundle_revision: 0,
             checkpoint: Some(checkpoint),
             renewal_handoff: None,
@@ -3016,6 +3070,7 @@ mod tests {
             node_id: Uuid::nil(),
             endpoints,
             authorities,
+            epoch: initial_epoch(),
             _bundle_revision: 0,
             checkpoint: None,
             renewal_handoff: None,
@@ -3107,6 +3162,63 @@ mod tests {
         assert!(state.checkpoint.is_none());
         checkpoint.endpoints.insert(voter, vec![endpoint]);
         assert!(state.update_trust(proposal(checkpoint), None).unwrap());
+    }
+
+    #[tokio::test]
+    async fn first_checkpoint_must_match_the_persisted_offer_epoch_in_both_directions() {
+        let ca = authority();
+        let endpoint = "127.0.0.1:10100".parse().unwrap();
+        let voter = Uuid::from_u128(1);
+        for offer_epoch in [None, Some(1), Some(2)] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut state = pinned_member(vec![ca.clone()], vec![endpoint]).await;
+            state.epoch = offer_epoch.unwrap_or_else(initial_epoch);
+            let epoch = state.epoch;
+            state.write(directory.path(), false).unwrap();
+            // The first reply can arrive after a crash. Only noninitial
+            // epochs add a field to the existing private state file.
+            let mut state = MemberState::read(directory.path()).unwrap().unwrap();
+            assert_eq!(
+                serde_json::to_value(&state).unwrap().get("epoch").is_some(),
+                epoch != 1
+            );
+            assert!(state.accepts_epoch(offer_epoch));
+            assert_eq!(state.accepts_epoch(None), epoch == 1);
+            let proposal = |epoch| Trust {
+                revision: 1,
+                authorities: vec![ca.clone()],
+                endpoints: vec![endpoint],
+                checkpoint: Some(Checkpoint {
+                    installation_id: Uuid::nil(),
+                    epoch,
+                    position: canaverald::control_proof::Position {
+                        index: 1,
+                        term: 1,
+                        leader: voter,
+                    },
+                    predecessor: None,
+                    voter_sets: vec![[voter].into()],
+                    authorities: [(voter, ca.clone())].into(),
+                    endpoints: [(voter, vec![endpoint])].into(),
+                    api_endpoints: Default::default(),
+                    peers: Default::default(),
+                    leaf_pins: Default::default(),
+                    alternate_leaf_pins: Default::default(),
+                    final_disposition: None,
+                }),
+            };
+            let other = if epoch == 1 { 2 } else { 1 };
+            assert!(!state.accepts_epoch(Some(other)));
+            assert!(!state.update_trust(proposal(other), None).unwrap());
+            assert!(state.checkpoint.is_none());
+            assert!(state.update_trust(proposal(epoch), None).unwrap());
+            state.write(directory.path(), true).unwrap();
+            let mut state = MemberState::read(directory.path()).unwrap().unwrap();
+            assert_eq!(state.checkpoint.as_ref().unwrap().epoch, epoch);
+            state.checkpoint.as_mut().unwrap().epoch = other;
+            state.write(directory.path(), true).unwrap();
+            assert!(MemberState::read(directory.path()).is_err());
+        }
     }
 
     #[tokio::test]

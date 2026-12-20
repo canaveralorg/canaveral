@@ -414,10 +414,13 @@ evidence:
   epoch. Renewal, first placement and VM stop project the roster only at
   the lane's epoch. A lane whose store marker no longer matches its pin
   refuses everything.
-- A member and a host take it from their own verified checkpoint chain.
-  A roster handoff must carry the verifier's epoch in its anchor and every
-  step. The protected VM host is built with its epoch and refuses
-  admissions, rosters, records and handoffs of any other.
+- A joining member saves the offer's epoch before contacting a voter.
+  Older enrolment files and offers without an epoch mean epoch 1 (D122).
+  A retry, the first unsigned checkpoint and each subsequent checkpoint
+  must match the saved epoch. A first voter hosting workloads pins the
+  epoch of its own committed checkpoint. A roster handoff must carry the
+  verifier's epoch in its anchor and every step. The protected VM host
+  refuses admissions, rosters, records and handoffs of any other epoch.
 
 Epoch 1 stays the bootstrap epoch. Under D122 an epochless offer belongs
 to epoch 1 (`AuthorityEpoch::admits_offer`). A process never moves to

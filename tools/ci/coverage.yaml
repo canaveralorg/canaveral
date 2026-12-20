@@ -3987,6 +3987,7 @@ coverage:
         tests:
           - canaverald-bin::node_enrolment::member::tests::member_refuses_a_removed_control_trust_proposal
           - canaverald-bin::node_enrolment::member::tests::member_accepts_the_committed_view_that_matches_its_pins
+          - canaverald-bin::node_enrolment::member::tests::first_checkpoint_must_match_the_persisted_offer_epoch_in_both_directions
           - canaverald-bin::node_enrolment::control::tests::tls_enrolment_recovers_lost_reply_and_rejects_other_claims
   - capabilities:
       - feature:enrolment-expired-token-recovery
