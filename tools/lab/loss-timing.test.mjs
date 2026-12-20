@@ -25,7 +25,7 @@ const pin = 'a'.repeat(64);
 const commit = 'b'.repeat(40);
 
 function receipt({ voters = 4, ...options } = {}) {
-  const names = [...Array.from({ length: voters }, (_, i) => `cnv-lab-c${i + 1}`), 'cnv-lab-h1', 'cnv-lab-h2'];
+  const names = [...Array.from({ length: voters }, (_, i) => `cvl-lab-c${i + 1}`), 'cvl-lab-h1', 'cvl-lab-h2'];
   const endpoints = [...Array.from({ length: voters }, (_, i) => i + 1), 5, 6];
   return {
     status: 'deployed', build_sha256: pin, commit, installation_id: installation, voters,
@@ -106,10 +106,10 @@ function io(scenario = {}) {
           { execution: '40000000-0000-0000-0000-000000000009', node: node(5), host_boot: boot(8), workload, grants: 1 },
           ...(scenario.extra ? [{ execution: scenario.extra, node: node(6), host_boot: boot(6), workload, grants: 1 }] : []),
         ],
-        conditions: host ? null : scenario.logged && slot.guest === 'cnv-lab-c1'
+        conditions: host ? null : scenario.logged && slot.guest === 'cvl-lab-c1'
           ? [{ condition: scenario.loggedCondition ?? 'loss_timing_profile_conflict', version: scenario.logged,
             digest: scenario.loggedDigest ?? null, count: 1 }] : [],
-        executions: !host ? null : slot.guest === 'cnv-lab-h1'
+        executions: !host ? null : slot.guest === 'cvl-lab-h1'
           ? [{ execution: e1, deadline: true, stopped: false }, { execution: '40000000-0000-0000-0000-000000000009', deadline: true, stopped: !scenario.orphan }]
           : [{ execution: e2, deadline: true, stopped: scenario.e2Stopped ?? false },
             ...(scenario.extra ? [{ execution: scenario.extra, deadline: true, stopped: false }] : [])],
@@ -124,14 +124,14 @@ const plan = (input, scenario) => planLossTiming({
 
 test('phase1 loss timing deployment requires lab loss timing, renewal and the managed slots', () => {
   const deployment = lossTimingDeployment(receipt());
-  assert.deepEqual(deployment.controls.map(slot => slot.guest), ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-c4']);
+  assert.deepEqual(deployment.controls.map(slot => slot.guest), ['cvl-lab-c1', 'cvl-lab-c2', 'cvl-lab-c3', 'cvl-lab-c4']);
   assert.deepEqual(deployment.hosts.map(slot => slot.node_id), [node(5), node(6)]);
   assert.equal(lossTimingDeployment(receipt({ voters: 2 })).guests.length, 4);
   assert.throws(() => lossTimingDeployment(receipt({ labLossTiming: false })), /--lab-loss-timing/);
   assert.throws(() => lossTimingDeployment(receipt({ labLossTiming: undefined })), /--lab-loss-timing/);
   assert.throws(() => lossTimingDeployment(receipt({ ordinaryRenewal: false })), /ordinary renewal/);
   const shifted = receipt();
-  shifted.guests[4].guest = 'cnv-lab-h2';
+  shifted.guests[4].guest = 'cvl-lab-h2';
   assert.throws(() => lossTimingDeployment(shifted), /managed phase1 slots/);
   const endpoint = receipt();
   endpoint.guests[1].mesh.endpoint = '198.18.124.3';
@@ -173,7 +173,7 @@ test('phase1 loss timing profile refuses missing bounds, native or unqualified p
 test('phase1 loss timing measurements refuse fixtures, other builds and ineligible subjects', () => {
   const deployment = lossTimingDeployment(receipt());
   const parsed = parseMeasurement(measurement('stopHostNs', 5), deployment);
-  assert.deepEqual([parsed.bound, parsed.guest, parsed.value], ['stopHostNs', 'cnv-lab-h1', '1500000000']);
+  assert.deepEqual([parsed.bound, parsed.guest, parsed.value], ['stopHostNs', 'cvl-lab-h1', '1500000000']);
   const cases = [
     [measurement('stopHostNs', 5, { fixture: true }), /fixture data/],
     [measurement('stopHostNs', 5, { test_data: {} }), /fixture data/],
@@ -204,12 +204,12 @@ test('phase1 loss timing plan qualifies only actual executions with every bound 
   assert.deepEqual(result.unused_measurements, []);
   assert.equal(result.measurement_set, reference(list));
   assert.deepEqual(result.profile.executions, [
-    { execution: e1, host: 'cnv-lab-h1', workload, live: true },
-    { execution: e2, host: 'cnv-lab-h2', workload, live: true },
+    { execution: e1, host: 'cvl-lab-h1', workload, live: true },
+    { execution: e2, host: 'cvl-lab-h2', workload, live: true },
   ]);
   assert.equal(result.application.status, 'not-performed');
   assert.equal(result.application.reason, application.reason);
-  assert.deepEqual(result.application.order, ['cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-c4', 'cnv-lab-c1']);
+  assert.deepEqual(result.application.order, ['cvl-lab-c2', 'cvl-lab-c3', 'cvl-lab-c4', 'cvl-lab-c1']);
   assert.match(result.application.quorum, /^kept/);
   assert.equal(result.commitment.status, 'unverified');
   assert.equal(result.logged_profile_version, null);
@@ -228,25 +228,25 @@ test('phase1 loss timing plan reports missing measurements and uncovered live ex
   const none = await plan({ measurementBytes: [] });
   assert.equal(none.status, 'missing_evidence');
   assert.equal(none.missing.length, 2 * (4 + 2 * 4));
-  assert.ok(none.missing.includes(`stopHostNs for cnv-lab-h1 (execution ${e1}).`));
-  assert.ok(none.missing.includes(`fastControllerPpm for cnv-lab-c3 (execution ${e2}).`));
+  assert.ok(none.missing.includes(`stopHostNs for cvl-lab-h1 (execution ${e1}).`));
+  assert.ok(none.missing.includes(`fastControllerPpm for cvl-lab-c3 (execution ${e2}).`));
 
   const list = measurements({ skip: ['lostHostNs 6'] });
   const partial = await plan({ measurementBytes: list, profileBytes: profile({ list }) });
-  assert.deepEqual(partial.missing, [`lostHostNs for cnv-lab-h2 (execution ${e2}).`]);
+  assert.deepEqual(partial.missing, [`lostHostNs for cvl-lab-h2 (execution ${e2}).`]);
 
   const third = '40000000-0000-0000-0000-000000000003';
   const uncovered = await plan({}, { extra: third });
   assert.equal(uncovered.status, 'missing_evidence');
-  assert.match(uncovered.missing[0], new RegExp(`live execution ${third} on cnv-lab-h2.*loss_timing_profile_incomplete`));
+  assert.match(uncovered.missing[0], new RegExp(`live execution ${third} on cvl-lab-h2.*loss_timing_profile_incomplete`));
 
   const orphan = await plan({}, { orphan: true });
   assert.deepEqual(orphan.missing, ['A granted renewal on a voter for live execution 40000000-0000-0000-0000-000000000009 ' +
-    'on cnv-lab-h1; without one its identity and coverage are unconfirmed.']);
+    'on cvl-lab-h1; without one its identity and coverage are unconfirmed.']);
 
   const meshList = measurements({ withMesh: true, skip: ['survivorClockLossNs 4'] });
   const meshMissing = await plan({ measurementBytes: meshList, profileBytes: profile({ list: meshList, meshDrain: mesh }) });
-  assert.deepEqual(meshMissing.missing, ['survivorClockLossNs for cnv-lab-c4 (meshDrain).']);
+  assert.deepEqual(meshMissing.missing, ['survivorClockLossNs for cvl-lab-c4 (meshDrain).']);
 
   const host1 = measurements().filter(bytes => JSON.parse(bytes).subject.node_id !== node(6));
   const stopped = await plan({ measurementBytes: host1, profileBytes: profile({ list: host1, executions: { [e1]: bounds } }) },
@@ -260,11 +260,11 @@ test('phase1 loss timing plan refuses unknown executions, tighter bounds, stale 
   await assert.rejects(plan({ profileBytes: profile({ executions: { [e1]: bounds, [unknown]: bounds } }) }),
     /not an execution of this deployment/);
   await assert.rejects(plan({ profileBytes: profile({ executions: { [e1]: { ...bounds, stopHostNs: 1_000_000_000 } } }) }),
-    /stopHostNs 1000000000 is tighter than the 1500000000 measured on cnv-lab-h1/);
+    /stopHostNs 1000000000 is tighter than the 1500000000 measured on cvl-lab-h1/);
   await assert.rejects(plan({ profileBytes: profile({ executions: { [e1]: { ...bounds, slowHostPpm: 999_900 } } }) }),
     /slowHostPpm 999900 is tighter/);
   await assert.rejects(plan({ profileBytes: profile({ executions: { [e1]: { ...bounds, fastControllerPpm: 1_000_000 } } }) }),
-    /fastControllerPpm 1000000 is tighter than the 1000500 measured on cnv-lab-c1/);
+    /fastControllerPpm 1000000 is tighter than the 1000500 measured on cvl-lab-c1/);
   await assert.rejects(plan({ profileBytes: profile({ evidence: 'lab run 7' }) }), /evidence must contain lab-measurements:sha256:/);
   await assert.rejects(plan({ measurementBytes: [...measurements(), measurements()[0]] }), /given twice/);
   const duplicate = measurement('stopHostNs', 5, { samples: 41 });
@@ -281,35 +281,35 @@ test('phase1 loss timing plan refuses unknown executions, tighter bounds, stale 
   await assert.rejects(planLossTiming({ receipt: receipt(), profileBytes: profile(), version: 2,
     measurementBytes: measurements() }, io({ ...committed, loggedDigest: `sha256:${pin}` }), { allowCommitted: true }),
   /only newer versions/);
-  await assert.rejects(plan({}, { rebooted: 'cnv-lab-h2' }), /cnv-lab-h2: the guest boot or daemon changed/);
-  await assert.rejects(plan({}, { split: 'cnv-lab-c3' }), /agree on one known leader/);
-  await assert.rejects(plan({}, { dropIn: 'cnv-lab-c2' }), /not the managed unit/);
+  await assert.rejects(plan({}, { rebooted: 'cvl-lab-h2' }), /cvl-lab-h2: the guest boot or daemon changed/);
+  await assert.rejects(plan({}, { split: 'cvl-lab-c3' }), /agree on one known leader/);
+  await assert.rejects(plan({}, { dropIn: 'cvl-lab-c2' }), /not the managed unit/);
   await assert.rejects(plan({ receipt: receipt({ labLossTiming: false }) }), /--lab-loss-timing/);
 });
 
 test('phase1 loss timing plan takes committed versions from every voter and never from another installation', async () => {
   const applied = (version, sha256 = 'c'.repeat(64)) =>
     ({ status: 'applied', version: String(version), provenance: 'measured-lab', sha256, meshDrain: false });
-  const all = value => Object.fromEntries([1, 2, 3, 4].map(n => [`cnv-lab-c${n}`, value]));
+  const all = value => Object.fromEntries([1, 2, 3, 4].map(n => [`cvl-lab-c${n}`, value]));
   const first = () => plan({ version: 1, profileBytes: profile({ version: 1 }) });
 
   // A new installation on the same boots: no voter holds a profile, so version 1 is current again.
   const fresh = await first();
   assert.equal(fresh.status, 'qualified', JSON.stringify(fresh.missing));
   assert.deepEqual(fresh.committed_profiles, all({ status: 'absent' }));
-  const lagging = await plan({}, { committed: { 'cnv-lab-c2': applied(1) } });
+  const lagging = await plan({}, { committed: { 'cvl-lab-c2': applied(1) } });
   assert.equal(lagging.status, 'qualified');
-  assert.deepEqual(lagging.committed_profiles['cnv-lab-c2'], applied(1));
+  assert.deepEqual(lagging.committed_profiles['cvl-lab-c2'], applied(1));
 
   const own = applied(2, timingSummary(parseLossTimingProfile(profile())).sha256);
   const refusals = [
-    [all(applied(3)), /cnv-lab-c1: a newer profile version is committed \(3\)/],
-    [{ 'cnv-lab-c4': applied(3) }, /cnv-lab-c4: a newer profile version/],
-    [{ 'cnv-lab-c3': applied(2) }, /cnv-lab-c3: a different profile with version 2/],
-    [{ 'cnv-lab-c3': own }, /version 2 is already committed; the leader commits only newer versions/],
-    [{ 'cnv-lab-c1': applied(1), 'cnv-lab-c2': applied(1, 'd'.repeat(64)) }, /different committed profiles with version 1/],
-    [{ 'cnv-lab-c2': undefined }, /cnv-lab-c2: status --local does not report lossTiming/],
-    [{ 'cnv-lab-c2': { status: 'applied', version: '1' } }, /cnv-lab-c2: status --local reports an invalid lossTiming/],
+    [all(applied(3)), /cvl-lab-c1: a newer profile version is committed \(3\)/],
+    [{ 'cvl-lab-c4': applied(3) }, /cvl-lab-c4: a newer profile version/],
+    [{ 'cvl-lab-c3': applied(2) }, /cvl-lab-c3: a different profile with version 2/],
+    [{ 'cvl-lab-c3': own }, /version 2 is already committed; the leader commits only newer versions/],
+    [{ 'cvl-lab-c1': applied(1), 'cvl-lab-c2': applied(1, 'd'.repeat(64)) }, /different committed profiles with version 1/],
+    [{ 'cvl-lab-c2': undefined }, /cvl-lab-c2: status --local does not report lossTiming/],
+    [{ 'cvl-lab-c2': { status: 'applied', version: '1' } }, /cvl-lab-c2: status --local reports an invalid lossTiming/],
   ];
   for (const [committed, message] of refusals) await assert.rejects(plan({}, { committed }), message);
 
@@ -320,7 +320,7 @@ test('phase1 loss timing plan takes committed versions from every voter and neve
 });
 
 test('phase1 loss timing command validates its arguments and the lab home before any guest call', async t => {
-  const directory = mkdtempSync(join(tmpdir(), 'cnv-loss-timing.'));
+  const directory = mkdtempSync(join(tmpdir(), 'cvl-loss-timing.'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const files = { receipt: join(directory, 'receipt.json'), profile: join(directory, 'profile.json') };
   writeFileSync(files.receipt, JSON.stringify(receipt()));
@@ -345,6 +345,18 @@ test('phase1 loss timing command validates its arguments and the lab home before
   assert.throws(() => labHome({ CANAVERAL_LAB_HOME: home }), /Not a phase1 lab home/);
   writeFileSync(join(home, '.canaveral-lab-home'), 'phase1\n');
   assert.equal(labHome({ CANAVERAL_LAB_HOME: home }), home);
+  // D125: a guest or pending create of the previous prefix belongs to the older checkout.
+  mkdirSync(join(home, 'cvl-lab-c1'));
+  assert.equal(labHome({ CANAVERAL_LAB_HOME: home }), home);
+  mkdirSync(join(home, '.canaveral-lab-pending'), { mode: 0o700 });
+  writeFileSync(join(home, '.canaveral-lab-pending', 'cnv-lab-h2'), 'token x\n', { mode: 0o600 });
+  assert.throws(() => labHome({ CANAVERAL_LAB_HOME: home }),
+    /previous cnv-lab- guest prefix: \.canaveral-lab-pending\/cnv-lab-h2\. Finish[\s\S]*separate empty CANAVERAL_LAB_HOME/);
+  mkdirSync(join(home, 'cnv-lab-c1'));
+  assert.throws(() => labHome({ CANAVERAL_LAB_HOME: home }), /cnv-lab-h2 cnv-lab-c1\. Finish/);
+  rmSync(join(home, 'cnv-lab-c1'), { recursive: true });
+  rmSync(join(home, '.canaveral-lab-pending'), { recursive: true });
+  assert.equal(labHome({ CANAVERAL_LAB_HOME: home }), home);
   const env = { CANAVERAL_LAB_HOME: join(directory, 'missing'), LIMA_INSTANCE: 'x' };
   await assert.rejects(main(['plan', files.receipt, files.profile, '2'], { env, log: () => {} }), /Not a phase1 lab home/);
 });
@@ -353,14 +365,14 @@ test('phase1 loss timing command validates its arguments and the lab home before
 // systemctl, journalctl, runuser, readlink and stat. The journal returns the
 // STALE_ lines of an earlier installation unless a read excludes them.
 function guest(t, body, { DAEMON_ENV, CONFIG, SLOT_BOOT, ...env } = {}) {
-  const directory = mkdtempSync(join(tmpdir(), 'cnv-loss-timing-guest.'));
+  const directory = mkdtempSync(join(tmpdir(), 'cvl-loss-timing-guest.'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   mkdirSync(join(directory, 'proc/sys/kernel/random'), { recursive: true });
   mkdirSync(join(directory, 'proc/77'), { recursive: true });
   writeFileSync(join(directory, 'proc/sys/kernel/random/boot_id'), `${boot(SLOT_BOOT ?? 1)}\n`);
   writeFileSync(join(directory, 'proc/77/environ'), DAEMON_ENV ?? 'PATH=/usr/bin\0HOME=/var/lib/canaveral-core\0');
   writeFileSync(join(directory, 'marker'), '');
-  writeFileSync(join(directory, 'owner'), JSON.stringify({ build_sha256: pin, guest: 'cnv-lab-c1', address: '192.168.104.2' }));
+  writeFileSync(join(directory, 'owner'), JSON.stringify({ build_sha256: pin, guest: 'cvl-lab-c1', address: '192.168.104.2' }));
   writeFileSync(join(directory, 'config.json'), CONFIG ?? '{"control":true}');
   writeFileSync(join(directory, 'identity.json'), JSON.stringify({ installationId: installation, nodeId: node(1), epoch: 1 }));
   const result = spawnSync('bash', ['-c', `
@@ -416,7 +428,7 @@ test('phase1 loss timing guest reports identity, unit, renewals and conditions w
     line({ condition: 'protected_host_loss_recorded', node: node(5), profile_version: 2 }),
     line({ condition: 'protected_host_loss_recorded', node: node(6), profile_version: 2 }),
     line({ condition: 'protected_host_suspect', node: node(5) }), line({ message: 'other' })].join('\n');
-  const result = guest(t, `observe ${pin} cnv-lab-c1 192.168.104.2`, { RECEIPTS: receipts, CONDITIONS: conditions });
+  const result = guest(t, `observe ${pin} cvl-lab-c1 192.168.104.2`, { RECEIPTS: receipts, CONDITIONS: conditions });
   assert.equal(result.status, 0, result.stderr);
   const seen = JSON.parse(result.stdout);
   assert.deepEqual(seen.identity, { installation_id: installation, node_id: node(1) });
@@ -437,7 +449,7 @@ test('phase1 loss timing guest reports identity, unit, renewals and conditions w
   assert.deepEqual([...new Set(result.log.trim().split('\n').map(entry => entry.split(' ').slice(0, 2).join(' ')))].sort(),
     ['journalctl -b', 'journalctl -q', 'systemctl show', 'systemctl show-environment']);
 
-  const configured = guest(t, `observe ${pin} cnv-lab-c1 192.168.104.2`, {
+  const configured = guest(t, `observe ${pin} cvl-lab-c1 192.168.104.2`, {
     DAEMON_ENV: 'PATH=/usr/bin\0CANAVERAL_CORE_LOSS_TIMING_PROFILE=/secret/path\0',
     MANAGER_ENV: 'CANAVERAL_CORE_LOSS_TIMING_PROFILE=/x\n', CONFIG: '{"loss_timing_profile":"/y"}', DROP_IN: '/etc/x.d/a.conf',
   });
@@ -457,9 +469,9 @@ test('phase1 loss timing guest reads supervisor records on hosts and refuses uno
     'noise',
   ].join('\n');
   const host = guest(t, `
-    echo '{"build_sha256":"${pin}","guest":"cnv-lab-h1","address":"192.168.104.6"}' > "$owner"
+    echo '{"build_sha256":"${pin}","guest":"cvl-lab-h1","address":"192.168.104.6"}' > "$owner"
     echo '{"installation_id":"${installation}","node_id":"${node(5)}","phase":{"state":"enrolled"}}' > "$dir/node-enrolment.json"
-    observe ${pin} cnv-lab-h1 192.168.104.6`, { SUPERVISOR: supervisor, SLOT_BOOT: 5 });
+    observe ${pin} cvl-lab-h1 192.168.104.6`, { SUPERVISOR: supervisor, SLOT_BOOT: 5 });
   assert.equal(host.status, 0, host.stderr);
   const seen = JSON.parse(host.stdout);
   assert.equal(seen.role, 'host');
@@ -471,13 +483,13 @@ test('phase1 loss timing guest reads supervisor records on hosts and refuses uno
   assert.equal(seen.renewals, null);
 
   const cases = [
-    [`observe ${pin} cnv-lab-c2 192.168.104.2`, /not the deployed slot/],
-    [`observe ${'f'.repeat(64)} cnv-lab-c1 192.168.104.2`, /not the deployed slot/],
-    [`observe ${pin} cnv-lab-c1 192.168.104.9`, /not the deployed slot/],
-    [`rm "$marker"; observe ${pin} cnv-lab-c1 192.168.104.2`, /managed, provisioned/],
-    [`loss_timing_main ${pin} cnv-lab-c1 apply 192.168.104.2`, /unknown loss-timing operation/],
-    [`loss_timing_main ${pin} cnv-lab-c1 observe 10.0.0.1`, /management address/],
-    [`loss_timing_main ${pin} cnv-lab-x1 observe 192.168.104.2`, /phase1 slot/],
+    [`observe ${pin} cvl-lab-c2 192.168.104.2`, /not the deployed slot/],
+    [`observe ${'f'.repeat(64)} cvl-lab-c1 192.168.104.2`, /not the deployed slot/],
+    [`observe ${pin} cvl-lab-c1 192.168.104.9`, /not the deployed slot/],
+    [`rm "$marker"; observe ${pin} cvl-lab-c1 192.168.104.2`, /managed, provisioned/],
+    [`loss_timing_main ${pin} cvl-lab-c1 apply 192.168.104.2`, /unknown loss-timing operation/],
+    [`loss_timing_main ${pin} cvl-lab-c1 observe 10.0.0.1`, /management address/],
+    [`loss_timing_main ${pin} cvl-lab-x1 observe 192.168.104.2`, /phase1 slot/],
   ];
   for (const [body, message] of cases) {
     const result = guest(t, body);
@@ -492,14 +504,14 @@ test('phase1 loss timing guest reads only what the current installation logged o
     { executionId: execution, sender: { nodeId: node(5) }, hostBootId: boot(5), workloadId: workload, outcome: 'granted' }) } });
   const committed = version => JSON.stringify({ MESSAGE: JSON.stringify(
     { fields: { condition: 'loss_timing_profile_committed', version } }) });
-  const voter = guest(t, `observe ${pin} cnv-lab-c1 192.168.104.2`, {
+  const voter = guest(t, `observe ${pin} cvl-lab-c1 192.168.104.2`, {
     STALE_RECEIPTS: receipt(e2), RECEIPTS: receipt(e1), STALE_CONDITIONS: committed(7), CONDITIONS: committed(1),
   });
   assert.equal(voter.status, 0, voter.stderr);
   const seen = JSON.parse(voter.stdout);
   assert.deepEqual(seen.renewals.map(row => row.execution), [e1]);
   assert.deepEqual(seen.conditions.map(row => row.version), [1]);
-  const none = guest(t, `observe ${pin} cnv-lab-c1 192.168.104.2`,
+  const none = guest(t, `observe ${pin} cvl-lab-c1 192.168.104.2`,
     { STALE_RECEIPTS: receipt(e2), STALE_CONDITIONS: committed(1) });
   assert.equal(none.status, 0, none.stderr);
   assert.deepEqual([JSON.parse(none.stdout).renewals, JSON.parse(none.stdout).conditions], [[], []]);
@@ -507,15 +519,15 @@ test('phase1 loss timing guest reads only what the current installation logged o
   const record = execution => JSON.stringify({ target: 'canaveral::vm_placement_evidence',
     fields: { execution, boot: boot(5), deadline_ns: '9' } });
   const host = guest(t, `
-    echo '{"build_sha256":"${pin}","guest":"cnv-lab-h1","address":"192.168.104.6"}' > "$owner"
+    echo '{"build_sha256":"${pin}","guest":"cvl-lab-h1","address":"192.168.104.6"}' > "$owner"
     echo '{"installation_id":"${installation}","node_id":"${node(5)}"}' > "$dir/node-enrolment.json"
-    observe ${pin} cnv-lab-h1 192.168.104.6`, { STALE_SUPERVISOR: record(e2), SUPERVISOR: record(e1), SLOT_BOOT: 5 });
+    observe ${pin} cvl-lab-h1 192.168.104.6`, { STALE_SUPERVISOR: record(e2), SUPERVISOR: record(e1), SLOT_BOOT: 5 });
   assert.equal(host.status, 0, host.stderr);
   assert.deepEqual(JSON.parse(host.stdout).executions.map(row => row.execution), [e1]);
 
   // Without a certain boundary the guest reports nothing rather than the whole boot.
   for (const env of [{ BORN: '0' }, { BORN: '-' }, { BORN: '' }, { INVOCATION: '' }]) {
-    const refused = guest(t, `observe ${pin} cnv-lab-c1 192.168.104.2`, env);
+    const refused = guest(t, `observe ${pin} cvl-lab-c1 192.168.104.2`, env);
     assert.notEqual(refused.status, 0, JSON.stringify(env));
     assert.equal(refused.stdout, '');
     assert.match(refused.stderr, /installation began|invocation ID/);
@@ -525,7 +537,7 @@ test('phase1 loss timing guest reads only what the current installation logged o
 test('phase1 loss timing profile command writes each bound exactly from the receipts and refuses gaps', async t => {
   const list = measurements({ withMesh: true });
   const bytes = buildLossTimingProfile({ receipt: receipt(), version: 3, evidence: 'lab run 9', meshDrain: true,
-    executions: { [e1]: 'cnv-lab-h1', [e2]: 'cnv-lab-h2' }, measurementBytes: list });
+    executions: { [e1]: 'cvl-lab-h1', [e2]: 'cvl-lab-h2' }, measurementBytes: list });
   const built = parseLossTimingProfile(bytes, 3);
   assert.equal(built.evidence, `lab run 9 ${reference(list)}`);
   assert.deepEqual(built.executions[e1], { slowHostPpm: 999_500, fastControllerPpm: 1_000_500, stopHostNs: 1_500_000_000,
@@ -540,7 +552,7 @@ test('phase1 loss timing profile command writes each bound exactly from the rece
     return item;
   });
   const wide = parseLossTimingProfile(buildLossTimingProfile({ receipt: receipt(), version: 3, evidence: 'run',
-    executions: { [e1]: 'cnv-lab-h1', [e2]: 'cnv-lab-h2' }, measurementBytes: varied }), 3);
+    executions: { [e1]: 'cvl-lab-h1', [e2]: 'cvl-lab-h2' }, measurementBytes: varied }), 3);
   assert.equal(wide.executions[e2].fastControllerPpm, 1_000_900);
   assert.equal(wide.executions[e2].controllerErrorNs, 90_000_000);
   // The built profile qualifies under the plan with the same receipts.
@@ -548,13 +560,13 @@ test('phase1 loss timing profile command writes each bound exactly from the rece
   assert.equal(result.status, 'qualified', JSON.stringify(result.missing));
 
   const build = fields => () => buildLossTimingProfile({ receipt: receipt(), version: 3, evidence: 'run',
-    executions: { [e1]: 'cnv-lab-h1', [e2]: 'cnv-lab-h2' }, measurementBytes: measurements(), ...fields });
+    executions: { [e1]: 'cvl-lab-h1', [e2]: 'cvl-lab-h2' }, measurementBytes: measurements(), ...fields });
   assert.throws(build({ measurementBytes: measurements({ skip: ['lostHostNs 6'] }) }),
-    new RegExp(`Missing measurements: lostHostNs for cnv-lab-h2 \\(execution ${e2}\\)`));
+    new RegExp(`Missing measurements: lostHostNs for cvl-lab-h2 \\(execution ${e2}\\)`));
   assert.throws(build({ meshDrain: true }), /Missing measurements: slowSurvivorPpm/);
   assert.throws(build({ measurementBytes: list }), /Measurements no bound uses/);
-  assert.throws(build({ executions: { [e1]: 'cnv-lab-h1' } }), /Measurements no bound uses/);
-  assert.throws(build({ executions: { [e1]: 'cnv-lab-c1' } }), /must name a host/);
+  assert.throws(build({ executions: { [e1]: 'cvl-lab-h1' } }), /Measurements no bound uses/);
+  assert.throws(build({ executions: { [e1]: 'cvl-lab-c1' } }), /must name a host/);
   assert.throws(build({ executions: {} }), /EXECUTION=HOST/);
   assert.throws(build({ evidence: 'a\nb' }), /EVIDENCE/);
   assert.throws(build({ measurementBytes: measurements().map(item => JSON.parse(item).bound === 'slowHostPpm'
@@ -563,23 +575,23 @@ test('phase1 loss timing profile command writes each bound exactly from the rece
   assert.throws(build({ measurementBytes: [...measurements(), measurements()[0]] }), /given twice/);
   assert.throws(build({ receipt: receipt({ labLossTiming: false }) }), /--lab-loss-timing/);
 
-  const directory = mkdtempSync(join(tmpdir(), 'cnv-loss-profile.'));
+  const directory = mkdtempSync(join(tmpdir(), 'cvl-loss-profile.'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const receiptPath = join(directory, 'receipt.json');
   writeFileSync(receiptPath, JSON.stringify(receipt()));
   const paths = list.map((item, i) => { const path = join(directory, `m${i}.json`); writeFileSync(path, item); return path; });
   let output;
-  assert.equal(await main(['profile', receiptPath, '3', 'lab run 9', '--mesh-drain', `${e1}=cnv-lab-h1`,
-    `${e2}=cnv-lab-h2`, '--', ...paths], { log: text => { output = text; } }), 0);
+  assert.equal(await main(['profile', receiptPath, '3', 'lab run 9', '--mesh-drain', `${e1}=cvl-lab-h1`,
+    `${e2}=cvl-lab-h2`, '--', ...paths], { log: text => { output = text; } }), 0);
   assert.deepEqual(JSON.parse(output), built);
-  for (const args of [[receiptPath, '3', 'run', `${e1}=cnv-lab-h1`, ...paths], [receiptPath, '3', 'run', '--', ...paths],
-    [receiptPath, '0', 'run', `${e1}=cnv-lab-h1`, '--', ...paths], [receiptPath, '3', 'run', `${e1}=cnv-lab-c1`, '--', ...paths],
-    [receiptPath, '3', 'run', `${e1}=cnv-lab-h1`, `${e1}=cnv-lab-h2`, '--', ...paths]]) {
+  for (const args of [[receiptPath, '3', 'run', `${e1}=cvl-lab-h1`, ...paths], [receiptPath, '3', 'run', '--', ...paths],
+    [receiptPath, '0', 'run', `${e1}=cvl-lab-h1`, '--', ...paths], [receiptPath, '3', 'run', `${e1}=cvl-lab-c1`, '--', ...paths],
+    [receiptPath, '3', 'run', `${e1}=cvl-lab-h1`, `${e1}=cvl-lab-h2`, '--', ...paths]]) {
     await assert.rejects(main(['profile', ...args], { log: () => {} }), /usage|named twice/);
   }
 });
 
-// The three-voter deployment proof 6 runs on, and its spare cnv-lab-c4 as a
+// The three-voter deployment proof 6 runs on, and its spare cvl-lab-c4 as a
 // staged learner: node(4) on boot(4), at the address its slot would take.
 function receipt3(options = {}) {
   return { ...receipt({ voters: 3, ...options }), lab_controls: { raftCuts: false, lossTimingProfile: true },
@@ -591,7 +603,7 @@ const spareInspection = (fields = {}) => ({
   pending: false, replacing_build: false, mesh_endpoints: null,
   lab_settings: { lab_raft_cuts: false, lab_loss_timing_profile: true }, lab_guest: true, ...fields,
 });
-const candidate = Object.freeze({ guest: 'cnv-lab-c4', role: 'control', node_id: node(4), boot_id: boot(4),
+const candidate = Object.freeze({ guest: 'cvl-lab-c4', role: 'control', node_id: node(4), boot_id: boot(4),
   management_ipv4: '192.168.104.5' });
 
 test('phase1 loss timing candidate is the spare learner from a matching live inspection, by opt-in only', () => {
@@ -639,20 +651,20 @@ test('phase1 loss timing candidate is the spare learner from a matching live ins
   assert.deepEqual(opted.guests, plain.guests);
   assert.deepEqual(opted.controls, plain.controls);
   assert.equal(opted.voters, 3);
-  assert.deepEqual(opted.voterSubjects.map(slot => slot.guest), ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-c4']);
+  assert.deepEqual(opted.voterSubjects.map(slot => slot.guest), ['cvl-lab-c1', 'cvl-lab-c2', 'cvl-lab-c3', 'cvl-lab-c4']);
   assert.deepEqual(opted.candidate, { ...candidate, endpoint: '198.18.124.4', candidate: true });
   assert.throws(() => lossTimingDeployment(receipt(), { candidate }), /three-voter deployment, not of 4/);
-  for (const bad of [{ ...candidate, extra: true }, { ...candidate, role: 'host' }, { ...candidate, guest: 'cnv-lab-c3' },
+  for (const bad of [{ ...candidate, extra: true }, { ...candidate, role: 'host' }, { ...candidate, guest: 'cvl-lab-c3' },
     { ...candidate, node_id: 'x' }, null]) {
     assert.throws(() => lossTimingDeployment(receipt3(), { candidate: bad }), /candidate must be exactly/);
   }
   assert.throws(() => lossTimingDeployment(receipt3(), { candidate: { ...candidate, node_id: node(5) } }), /shares/);
 
   assert.deepEqual(spareOption(['plan', 'a']), { spare: false, rest: ['plan', 'a'] });
-  assert.deepEqual(spareOption(['plan', '--spare=cnv-lab-c4', 'a']), { spare: true, rest: ['plan', 'a'] });
-  assert.throws(() => spareOption(['--spare=cnv-lab-c3']), /takes only cnv-lab-c4/);
-  assert.throws(() => spareOption(['--spare']), /takes only cnv-lab-c4/);
-  assert.throws(() => spareOption(['--spare=cnv-lab-c4', '--spare=cnv-lab-c4']), /more than once/);
+  assert.deepEqual(spareOption(['plan', '--spare=cvl-lab-c4', 'a']), { spare: true, rest: ['plan', 'a'] });
+  assert.throws(() => spareOption(['--spare=cvl-lab-c3']), /takes only cvl-lab-c4/);
+  assert.throws(() => spareOption(['--spare']), /takes only cvl-lab-c4/);
+  assert.throws(() => spareOption(['--spare=cvl-lab-c4', '--spare=cvl-lab-c4']), /more than once/);
 });
 
 // Receipts for the three-voter deployment plus the candidate: c4 measures
@@ -676,7 +688,7 @@ test('phase1 loss timing candidate receipts count only by opt-in and in every vo
   const opted = lossTimingDeployment(receipt3(), { candidate });
   // Without opt-in a spare receipt is refused exactly as before.
   assert.throws(() => parseMeasurement(measurement('fastControllerPpm', 4), plain), /outside this deployment/);
-  assert.equal(parseMeasurement(measurement('fastControllerPpm', 4), opted).guest, 'cnv-lab-c4');
+  assert.equal(parseMeasurement(measurement('fastControllerPpm', 4), opted).guest, 'cvl-lab-c4');
   assert.throws(() => parseMeasurement(measurement('slowSurvivorPpm', 4), opted), /supplies only voter bounds/);
   assert.throws(() => parseMeasurement(measurement('slowHostPpm', 4), opted), /supplies only voter bounds/);
   assert.throws(() => parseMeasurement(measurement('controllerErrorNs', 4, { subject: { node_id: node(4), boot_id: boot(9) } }),
@@ -685,7 +697,7 @@ test('phase1 loss timing candidate receipts count only by opt-in and in every vo
   // The candidate's faster clock sets the voter bounds it takes part in.
   const values = { 'fastControllerPpm 4': '1000900', 'controllerErrorNs 4': '95000000', 'observerErrorNs 4': '97000000' };
   const build = (fields = {}) => buildLossTimingProfile({ receipt: receipt3(), version: 3, evidence: 'lab run 9',
-    executions: { [e1]: 'cnv-lab-h1' }, meshDrain: true, measurementBytes: spareMeasurements({ values, hosts: [5] }),
+    executions: { [e1]: 'cvl-lab-h1' }, meshDrain: true, measurementBytes: spareMeasurements({ values, hosts: [5] }),
     candidate, ...fields });
   const built = parseLossTimingProfile(build(), 3);
   assert.equal(built.executions[e1].fastControllerPpm, 1_000_900);
@@ -694,18 +706,18 @@ test('phase1 loss timing candidate receipts count only by opt-in and in every vo
   assert.equal(built.meshDrain.fastObserverPpm, 1_000_500);
   assert.throws(() => build({ candidate: undefined }), /outside this deployment/);
   assert.throws(() => build({ measurementBytes: spareMeasurements({ hosts: [5], skip: ['controllerErrorNs 4'] }) }),
-    error => error.missing?.join(' ') === `controllerErrorNs for cnv-lab-c4 (execution ${e1}).`);
+    error => error.missing?.join(' ') === `controllerErrorNs for cvl-lab-c4 (execution ${e1}).`);
 
   // Offline coverage: which voters a profile's voter bounds cover.
   const list = spareMeasurements({ values });
   const wide = { ...bounds, fastControllerPpm: 1_000_900, controllerErrorNs: 95_000_000 };
-  const executions = { [e1]: 'cnv-lab-h1', [e2]: 'cnv-lab-h2' };
+  const executions = { [e1]: 'cvl-lab-h1', [e2]: 'cvl-lab-h2' };
   const coverageInput = (fields = {}) => ({ receipt: receipt3(), version: 2, measurementBytes: list,
     profileBytes: profile({ list, executions: { [e1]: wide, [e2]: wide }, meshDrain: { ...mesh, observerErrorNs: 97_000_000 } }),
     executions, candidate, ...fields });
   const covered = profileCoverage(coverageInput());
   assert.equal(covered.status, 'covered');
-  assert.deepEqual(covered.measured_voters, ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-c4']);
+  assert.deepEqual(covered.measured_voters, ['cvl-lab-c1', 'cvl-lab-c2', 'cvl-lab-c3', 'cvl-lab-c4']);
   assert.deepEqual(covered.candidate, { ...candidate, role: 'learner' });
   assert.deepEqual(covered.missing, []);
   assert.deepEqual(covered.unused_measurements, []);
@@ -717,27 +729,27 @@ test('phase1 loss timing candidate receipts count only by opt-in and in every vo
   const old = profileCoverage(threeInput());
   assert.equal(old.status, 'missing_evidence');
   assert.equal(old.measured_voters, null);
-  assert.ok(old.missing.includes(`controllerErrorNs for cnv-lab-c4 (execution ${e1}).`));
-  assert.ok(old.missing.includes('observerErrorNs for cnv-lab-c4 (meshDrain).'));
-  assert.ok(old.missing.every(line => line.includes('cnv-lab-c4')));
+  assert.ok(old.missing.includes(`controllerErrorNs for cvl-lab-c4 (execution ${e1}).`));
+  assert.ok(old.missing.includes('observerErrorNs for cvl-lab-c4 (meshDrain).'));
+  assert.ok(old.missing.every(line => line.includes('cvl-lab-c4')));
   assert.deepEqual(profileCoverage(threeInput({ candidate: undefined })).measured_voters,
-    ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-c3']);
+    ['cvl-lab-c1', 'cvl-lab-c2', 'cvl-lab-c3']);
   assert.throws(() => profileCoverage(coverageInput({ profileBytes: profile({ list, meshDrain: mesh }) })),
-    /meshDrain: observerErrorNs 90000000 is tighter than the 97000000 measured on cnv-lab-c4/);
+    /meshDrain: observerErrorNs 90000000 is tighter than the 97000000 measured on cvl-lab-c4/);
   const tight = { ...wide, fastControllerPpm: 1_000_800 };
   assert.throws(() => profileCoverage(coverageInput({ profileBytes: profile({ list, executions: { [e1]: tight, [e2]: wide },
-    meshDrain: { ...mesh, observerErrorNs: 97_000_000 } }) })), /fastControllerPpm 1000800 is tighter than the 1000900 measured on cnv-lab-c4/);
-  assert.throws(() => profileCoverage(coverageInput({ executions: { [e1]: 'cnv-lab-h1' } })), /must name a host/);
+    meshDrain: { ...mesh, observerErrorNs: 97_000_000 } }) })), /fastControllerPpm 1000800 is tighter than the 1000900 measured on cvl-lab-c4/);
+  assert.throws(() => profileCoverage(coverageInput({ executions: { [e1]: 'cvl-lab-h1' } })), /must name a host/);
 });
 
-// The plan's io with cnv-lab-c4 answering status as a learner of c1.
+// The plan's io with cvl-lab-c4 answering status as a learner of c1.
 function spareIo(scenario = {}, spare = {}) {
   const base = io(scenario);
   const deploy = base.deploy;
   base.deploy = async (slot, operation) => {
     const state = await deploy(slot, operation);
     state.lastApplied = 815;
-    if (slot.guest !== 'cnv-lab-c4') return state;
+    if (slot.guest !== 'cvl-lab-c4') return state;
     return { ...state, identity: { installation_id: installation, node_id: node(4) }, controlJoinRole: 'learner',
       daemonRunning: true, storePresent: true, raftRunning: true,
       raftLeader: { status: 'unknown', reason: 'quorum_unavailable' }, ...spare };
@@ -755,24 +767,24 @@ test('phase1 loss timing plan with a candidate confirms the same learner and kee
   assert.equal(result.applied, false);
   assert.equal(result.deployment.voters, 3);
   assert.deepEqual(result.candidate, { ...candidate, role: 'learner' });
-  assert.deepEqual(result.measured_voters, ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-c4']);
-  assert.deepEqual(result.application.order, ['cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-c1']);
+  assert.deepEqual(result.measured_voters, ['cvl-lab-c1', 'cvl-lab-c2', 'cvl-lab-c3', 'cvl-lab-c4']);
+  assert.deepEqual(result.application.order, ['cvl-lab-c2', 'cvl-lab-c3', 'cvl-lab-c1']);
   assert.match(result.application.quorum, /^kept/);
-  assert.deepEqual(result.committed_profiles['cnv-lab-c4'], { status: 'absent' });
-  assert.ok(opened.calls.some(call => call.join(' ') === 'deploy cnv-lab-c4 status'));
-  assert.ok(!opened.calls.some(call => call[0] === 'observe' && call[1] === 'cnv-lab-c4'));
+  assert.deepEqual(result.committed_profiles['cvl-lab-c4'], { status: 'absent' });
+  assert.ok(opened.calls.some(call => call.join(' ') === 'deploy cvl-lab-c4 status'));
+  assert.ok(!opened.calls.some(call => call[0] === 'observe' && call[1] === 'cvl-lab-c4'));
   // Without opt-in the same receipts are refused, as before.
   await assert.rejects(planLossTiming(input(), spareIo()), /outside this deployment/);
   const plain = await planLossTiming(input(withoutC4(measurements())), spareIo());
   assert.equal(plain.status, 'qualified');
-  assert.deepEqual(plain.measured_voters, ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-c3']);
+  assert.deepEqual(plain.measured_voters, ['cvl-lab-c1', 'cvl-lab-c2', 'cvl-lab-c3']);
   assert.equal(plain.candidate, undefined);
 
   const gap = await planLossTiming(input(measurements({ skip: ['controllerErrorNs 4'] })), spareIo(), { candidate });
   assert.equal(gap.status, 'missing_evidence');
   assert.equal(gap.measured_voters, null);
-  assert.deepEqual(gap.missing, [`controllerErrorNs for cnv-lab-c4 (execution ${e1}).`,
-    `controllerErrorNs for cnv-lab-c4 (execution ${e2}).`]);
+  assert.deepEqual(gap.missing, [`controllerErrorNs for cvl-lab-c4 (execution ${e1}).`,
+    `controllerErrorNs for cvl-lab-c4 (execution ${e2}).`]);
 
   const newer = { status: 'applied', version: '3', provenance: 'measured-lab', sha256: 'c'.repeat(64), meshDrain: false };
   for (const [spare, error] of [
@@ -791,7 +803,7 @@ test('phase1 loss timing plan with a candidate confirms the same learner and kee
     [{ lastApplied: null }, /sampled applied position/],
     [{ lastApplied: '815' }, /sampled applied position/],
     [{ bootstrapOptions: { labLossTiming: false } }, /does not report lab loss timing/],
-    [{ lossTiming: newer }, /cnv-lab-c4: a newer profile version is committed/],
+    [{ lossTiming: newer }, /cvl-lab-c4: a newer profile version is committed/],
   ]) {
     await assert.rejects(planLossTiming(input(), spareIo({}, spare), { candidate }), error, JSON.stringify(spare));
   }

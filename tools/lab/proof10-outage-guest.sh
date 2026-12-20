@@ -20,13 +20,13 @@ uuid_re='^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
 
 endpoint_of() {
   case $1 in
-    cnv-lab-h1) echo 198.18.124.5 ;;
-    cnv-lab-h2) echo 198.18.124.6 ;;
+    cvl-lab-h1) echo 198.18.124.5 ;;
+    cvl-lab-h2) echo 198.18.124.6 ;;
     *) return 1 ;;
   esac
 }
 
-[[ $# -ge 4 && $1 =~ ^[0-9a-f]{64}$ && $2 =~ ^cnv-lab-h[12]$ && $3 == "$(endpoint_of "$2")" ]] ||
+[[ $# -ge 4 && $1 =~ ^[0-9a-f]{64}$ && $2 =~ ^cvl-lab-h[12]$ && $3 == "$(endpoint_of "$2")" ]] ||
   die 'expected a build digest and a VM host slot with its mesh endpoint'
 [[ $(uname -s) == Linux && $(uname -m) == aarch64 ]] || die 'requires a Linux ARM64 guest'
 if [[ $EUID != 0 ]]; then

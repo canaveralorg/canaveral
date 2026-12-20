@@ -28,7 +28,7 @@ const NAMESPACE = `org-${'a'.repeat(32)}`;
 const BOOT = '11111111-2222-4333-8444-555555555555';
 const LOCAL = '10.81.0.10';
 const REMOTE = '10.81.0.70';
-const base = ['cnv-lab-c2', NAMESPACE, TASK, SERVICE, LOCAL, REMOTE, '0'];
+const base = ['cvl-lab-c2', NAMESPACE, TASK, SERVICE, LOCAL, REMOTE, '0'];
 
 const u16 = value => { const b = Buffer.alloc(2); b.writeUInt16BE(value); return b; };
 const u32 = value => { const b = Buffer.alloc(4); b.writeUInt32BE(value); return b; };
@@ -115,6 +115,8 @@ test('service probe arguments accept the documented forms and refuse every malfo
   const replace = (index, value) => base.map((arg, i) => (i === index ? value : arg));
   for (const args of [
     base.slice(0, 6), [...base, 'extra'], replace(0, 'lima-c2'), replace(1, 'org-ABC'), replace(2, 'nginx'),
+    // D125: a guest of the previous prefix, or a hostname rather than a guest name.
+    replace(0, 'cnv-lab-c2'), replace(0, 'lima-cvl-lab-c2'),
     replace(3, SERVICE.toUpperCase()), replace(4, '8.8.8.8'), replace(5, '192.168.1.255'), replace(5, LOCAL),
     replace(4, '10.081.0.1'), replace(6, '2'), [...base, '--bogus', '1'], [...base, '--samples', '2', '--samples', '3'],
     [...base, '--samples'], [...base, '--samples', '0'], [...base, '--samples', '14401'], [...base, '--interval-ms', '99'],
@@ -479,6 +481,9 @@ test('service probe guest script guards the guest before reading the task and ru
   for (const token of ['$EUID == 0', 'aarch64', "'%u %a'", "'0 600'", 'systemd-detect-virt --vm', '"lima-$guest"']) {
     assert.ok(guard.includes(token), token);
   }
+  // D125: the guard admits only cvl-lab- guests, first, like the client.
+  assert.ok(guard.trimStart().startsWith('guard() {\n  local virt hostname\n  [[ $guest =~ ^cvl-lab-[a-z0-9]([a-z0-9-]{0,22}[a-z0-9])?$ ]] ||'));
+  assert.doesNotMatch(shell, /\^cnv-lab-/);
   assert.match(mainBody, /exec nsenter --target "\$pid" --net -- \\\n\s+setpriv --reuid="\$uid" --regid="\$uid" --clear-groups --inh-caps=-all --bounding-set=-all --no-new-privs -- \\\n\s+env -i LC_ALL=C "\$node" -e "\$client" "\$run_mode"/);
   assert.match(mainBody, /setpriv --reuid="\$parse_uid" --regid="\$parse_uid" --clear-groups --no-new-privs/);
   assert.ok(script.trimEnd().endsWith('main "$@" </dev/null'));

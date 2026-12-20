@@ -292,6 +292,8 @@ coverage:
         tests:
           - "lab::help and invalid arguments never invoke Lima"
           - "lab::instance operations reject unsafe names and unowned or edited guests"
+          - "lab::previous cnv-lab- names, guests, locks and pending creates are refused before Lima or any change"
+          - "lab::phase1 commands refuse a receipt or a phase1 home with previous cnv-lab- slots before any guest command"
           - "lab::lab home is created private and refused when Lima would merge other configuration"
           - "lab::lab home ancestry is refused when another account could replace it"
           - "lab::the user-v2 network is pinned to the verified Lima layout before Lima runs"
@@ -424,6 +426,8 @@ coverage:
         tests:
           - "lab::help and invalid arguments never invoke Lima"
           - "lab::instance operations reject unsafe names and unowned or edited guests"
+          - "lab::previous cnv-lab- names, guests, locks and pending creates are refused before Lima or any change"
+          - "lab::phase1 commands refuse a receipt or a phase1 home with previous cnv-lab- slots before any guest command"
           - "lab::lab home is created private and refused when Lima would merge other configuration"
           - "lab::lab home ancestry is refused when another account could replace it"
           - "lab::the user-v2 network is pinned to the verified Lima layout before Lima runs"
@@ -583,6 +587,7 @@ coverage:
           - "lab::faults accept phase1 control and host slots and refuse a mismatched slot shape"
           - "lab::overlapping cuts share guests with a probe and exclude lifecycle changes"
           - "lab::group cuts reserve every cross pair and heal only the selected cut"
+          - "lab::group cuts refuse an embedded cnv-lab- topology name and never heal an unlabelled cut"
           - "lab::group cut interruption stops submitted guest workers and releases every reservation"
           - "lab::group interruption times out a hung start and still releases the reservation"
           - "lab::group firewall covers the Raft listener and routed WireGuard endpoints with timed sets"
@@ -600,6 +605,7 @@ coverage:
           - "lab::faults accept phase1 control and host slots and refuse a mismatched slot shape"
           - "lab::overlapping cuts share guests with a probe and exclude lifecycle changes"
           - "lab::group cuts reserve every cross pair and heal only the selected cut"
+          - "lab::group cuts refuse an embedded cnv-lab- topology name and never heal an unlabelled cut"
           - "lab::group cut interruption stops submitted guest workers and releases every reservation"
           - "lab::group interruption times out a hung start and still releases the reservation"
           - "lab::group firewall covers the Raft listener and routed WireGuard endpoints with timed sets"
@@ -764,6 +770,7 @@ coverage:
           - "lab::phase1 loss profile with a spare learner covers it in every voter bound through the apply preflight"
           - "lab::phase1 loss timing apply with a candidate learner confirms it before and after and never restarts it"
           - "lab::phase1 apply-timing with --spare reads the candidate from the live spare"
+          - "lab::phase1 spare commands reject an old deployment before inspecting the new guest"
       - job: core/lab-macos
         tests:
           - "lab::phase1 loss timing candidate is the spare learner from a matching live inspection, by opt-in only"
@@ -773,6 +780,7 @@ coverage:
           - "lab::phase1 loss profile with a spare learner covers it in every voter bound through the apply preflight"
           - "lab::phase1 loss timing apply with a candidate learner confirms it before and after and never restarts it"
           - "lab::phase1 apply-timing with --spare reads the candidate from the live spare"
+          - "lab::phase1 spare commands reject an old deployment before inspecting the new guest"
   - capabilities:
       - feature:lab_linux_phase1_host_loss_proofs
     checks:

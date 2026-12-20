@@ -20,7 +20,7 @@ unit=canaveral-core.service
 daemon=/usr/lib/canaveral-core/canaverald
 event_limit=50000
 
-[[ $# -ge 4 && $1 =~ ^[0-9a-f]{64}$ && $2 =~ ^cnv-lab-c[1-4]$ && $3 == "198.18.124.${2#cnv-lab-c}" ]] ||
+[[ $# -ge 4 && $1 =~ ^[0-9a-f]{64}$ && $2 =~ ^cvl-lab-c[1-4]$ && $3 == "198.18.124.${2#cvl-lab-c}" ]] ||
   die 'expected a build digest and a phase1 control slot'
 [[ $(uname -s) == Linux && $(uname -m) == aarch64 ]] || die 'requires a Linux ARM64 guest'
 if [[ $EUID != 0 ]]; then
@@ -81,7 +81,7 @@ api_code() {
 
 marker_write() (
   local id=$1 scratch code
-  [[ $name == cnv-lab-c1 ]] || die 'the operator session is on cnv-lab-c1 only'
+  [[ $name == cvl-lab-c1 ]] || die 'the operator session is on cvl-lab-c1 only'
   [[ $id =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || die 'invalid marker organisation ID'
   [[ -f $operator/session.json && ! -L $operator/session.json ]] || die 'operator session missing'
   [[ -f $base/canaveral && -x $base/canaveral && ! -L $base/canaveral ]] || die 'managed CLI binary missing'

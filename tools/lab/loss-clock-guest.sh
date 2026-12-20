@@ -36,7 +36,7 @@ verify_owner() {
 # Control slots hold the replica identity; host-only slots hold enrolment.
 identity() {
   local name=$1
-  if [[ $name == cnv-lab-c* ]]; then
+  if [[ $name == cvl-lab-c* ]]; then
     runuser -u "$account" -- jq -ce '{installation_id:.installationId, node_id:.nodeId}' "$state/identity.json"
   else
     runuser -u "$account" -- jq -ce '{installation_id, node_id}' "$state/node-enrolment.json"
@@ -123,7 +123,7 @@ sample() {
 
 loss_clock_main() {
   local pin=$1 name=$2 address=$3 seconds=$4
-  [[ $pin =~ ^[0-9a-f]{64}$ && $name =~ ^cnv-lab-(c[1-4]|h[12])$ ]] || die 'expected a build digest and phase1 slot'
+  [[ $pin =~ ^[0-9a-f]{64}$ && $name =~ ^cvl-lab-(c[1-4]|h[12])$ ]] || die 'expected a build digest and phase1 slot'
   [[ $address =~ ^192\.168\.104\.[0-9]{1,3}$ ]] || die 'expected the management address'
   [[ $seconds =~ ^[1-9][0-9]{0,4}$ && $seconds -le $max_seconds ]] || die 'expected a bounded duration'
   sample "$pin" "$name" "$address" "$seconds"

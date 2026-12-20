@@ -1,7 +1,7 @@
 // Called only by `lab workload` and `lab workload-status`, after lab has
-// checked cnv-lab-c1..cN and both hosts under the lifecycle lock. Declares
+// checked cvl-lab-c1..cN and both hosts under the lifecycle lock. Declares
 // or reads the lab's protected Linux VM through the operator session that
-// stays on cnv-lab-c1. See tools/lab/cluster.md#declare-the-lab-vm.
+// stays on cvl-lab-c1. See tools/lab/cluster.md#declare-the-lab-vm.
 //
 // Declaring the VM only records its desired state. Nothing here claims that
 // it was placed, runs or is ready: workload-status reports what the cluster
@@ -39,8 +39,8 @@ export function parseArgs(argv) {
   ensure([receiptPath, descriptorPath].every(path => typeof path === 'string' && path !== ''),
     'Expected a deployment receipt and a VM media descriptor.');
   ensure(isId(vmId), 'Expected a lower-case, non-nil VM UUID.');
-  ensure(prepareHost === '' || (mode === 'create' && /^cnv-lab-h[12]$/.test(prepareHost ?? '')),
-    'Only workload accepts --prepare-host, with cnv-lab-h1 or cnv-lab-h2.');
+  ensure(prepareHost === '' || (mode === 'create' && /^cvl-lab-h[12]$/.test(prepareHost ?? '')),
+    'Only workload accepts --prepare-host, with cvl-lab-h1 or cvl-lab-h2.');
   const checked = guests.map(entry => entry.split(':'));
   ensure(checked.every(pair => pair.length === 2) &&
     new Set(checked.map(([guest]) => guest)).size === checked.length, 'Duplicate or invalid checked slot.');
@@ -56,15 +56,15 @@ export function workloadPlan(receipt, descriptor, { vmId, prepareHost, checked }
     /^[0-9a-f]{40}$/.test(receipt.commit ?? '') && isId(receipt.installation_id) &&
     Number.isSafeInteger(voters) && voters >= 1 && voters <= 4,
   'Expected a successful deployment receipt that records 1 to 4 voters.');
-  const expected = [...Array.from({ length: voters }, (_, i) => [`cnv-lab-c${i + 1}`, 'control']),
-    ['cnv-lab-h1', 'host'], ['cnv-lab-h2', 'host']];
+  const expected = [...Array.from({ length: voters }, (_, i) => [`cvl-lab-c${i + 1}`, 'control']),
+    ['cvl-lab-h1', 'host'], ['cvl-lab-h2', 'host']];
   const guests = receipt.guests;
   ensure(Array.isArray(guests) && guests.length === expected.length &&
     guests.every((slot, i) => slot?.guest === expected[i][0] && slot.expected_role === expected[i][1] &&
       isId(slot.node_id) && isId(slot.boot_id) && /^192\.168\.104\.\d{1,3}$/.test(slot.management_ipv4 ?? '')) &&
     new Set(guests.map(slot => slot.node_id)).size === guests.length &&
     new Set(guests.map(slot => slot.management_ipv4)).size === guests.length,
-  `Expected a ${voters}-voter deployment receipt for cnv-lab-c1..c${voters} and both hosts.`);
+  `Expected a ${voters}-voter deployment receipt for cvl-lab-c1..c${voters} and both hosts.`);
   ensure(checked.length === expected.length &&
     checked.every(([guest, role], i) => guest === expected[i][0] && role === expected[i][1]),
   `The checked slots do not match the receipt's ${voters}-voter topology.`);
@@ -126,7 +126,7 @@ export function checkCreate(plan, hosts) {
   }
   ensure(hosts.some(host => host.healthy &&
     covers(host === prepared ? initialBudget : host.permanentBudget, vmResources)),
-  'No healthy VM host has a permanent budget for the VM. Pass --prepare-host=cnv-lab-h1 to set the initial one.');
+  'No healthy VM host has a permanent budget for the VM. Pass --prepare-host=cvl-lab-h1 to set the initial one.');
   return prepared;
 }
 

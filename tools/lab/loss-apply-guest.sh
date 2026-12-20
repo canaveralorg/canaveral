@@ -234,7 +234,7 @@ loss_apply_main() {
   pin=$1 name=$2 address=$3 operation=$4 installation=$5 node=$6 expected_boot=$7 version=$8
   envelope_sha=$9 profile_sha=${10}
   shift 10
-  [[ $pin =~ ^[0-9a-f]{64}$ && $name =~ ^cnv-lab-c[1-4]$ && $address =~ ^192\.168\.104\.[0-9]{1,3}$ ]] ||
+  [[ $pin =~ ^[0-9a-f]{64}$ && $name =~ ^cvl-lab-c[1-4]$ && $address =~ ^192\.168\.104\.[0-9]{1,3}$ ]] ||
     die 'expected a build digest, control slot and management address'
   local id='^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
   [[ $installation =~ $id && $node =~ $id && $expected_boot =~ $id && $version =~ ^[1-9][0-9]{0,14}$ &&

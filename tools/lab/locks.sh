@@ -1,5 +1,12 @@
 # Sourced by lab after Lima home validation.
 # shellcheck shell=bash disable=SC2154
+#
+# D125: checkouts from before the cvl-lab- prefix use the same names for the
+# lifecycle lock, the probe reservation, the partition guard and group cut
+# reservations, whose pair list drops the guest prefix. These locks name no
+# guest, so their origin cannot be told; they keep excluding each other's
+# operations in a shared home. This checkout labels its cuts cvl, and
+# fault-heal signals only those. Pair and fault locks name their guests.
 
 lifecycle_lock="$LIMA_HOME/.canaveral-lab-lock"
 active_lab_lock="$LIMA_HOME/.canaveral-lab-active"
@@ -39,7 +46,7 @@ lock_partition_guard() {
 }
 
 check_partition_pair() {
-  local from=$1 to=$2 lock phase_pair="-${1#cnv-lab-}.${2#cnv-lab-}-"
+  local from=$1 to=$2 lock phase_pair="-${1#cvl-lab-}.${2#cvl-lab-}-"
   for lock in "$active_lab_lock-partition-$from.$to" "$active_lab_lock-cut-"*.*"$phase_pair"*; do
     if [[ -e $lock || -L $lock ]]; then
       die "another partition-$from.$to operation is active"

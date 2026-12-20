@@ -14,7 +14,7 @@ import {
   proof10OutagePlan, runProof10Outage, scopeState, sleepRecords,
 } from './proof10-outage.mjs';
 
-const names = ['c1', 'h1', 'h2'].map(slot => 'cnv-lab-' + slot);
+const names = ['c1', 'h1', 'h2'].map(slot => 'cvl-lab-' + slot);
 const node = n => `10000000-0000-0000-0000-00000000000${n}`;
 const boot = n => `20000000-0000-0000-0000-00000000000${n}`;
 const original = '40000000-0000-0000-0000-000000000001';
@@ -40,7 +40,7 @@ function receipt(options = {}, extra = {}) {
     guests: names.map((guest, i) => ({
       guest, expected_role: i < 1 ? 'control' : 'host', node_id: node(i + 1), boot_id: boot(i + 1),
       management_ipv4: `192.168.104.${i + 2}`, raft_port: i < 1 ? 7101 : null,
-      mesh: { namespace: 'cnv-mesh', host_link: 'cnv-mesh-host', interface: 'cnvwg0',
+      mesh: { namespace: 'cvl-mesh', host_link: 'cvl-mesh-host', interface: 'cnvwg0',
         endpoint: ['198.18.124.1', '198.18.124.5', '198.18.124.6'][i], port: 51820 },
       ...(i >= 1 && { placement: { roster_loaded: true } }),
     })),
@@ -49,18 +49,18 @@ function receipt(options = {}, extra = {}) {
 }
 
 function plan(overrides = {}, deployed = receipt()) {
-  return proof10OutagePlan(deployed, { workload, target: 'cnv-lab-h1', witness: 'cnv-lab-h2',
+  return proof10OutagePlan(deployed, { workload, target: 'cvl-lab-h1', witness: 'cvl-lab-h2',
     receiptPath: '/lab/receipt.json', ...overrides });
 }
 
 test('phase1 proof 10 outage arguments name the receipt, workload, target, witness and a new evidence directory', () => {
-  const base = ['--receipt=r.json', `--workload=${workload}`, '--target=cnv-lab-h1', '--witness=cnv-lab-h2'];
+  const base = ['--receipt=r.json', `--workload=${workload}`, '--target=cvl-lab-h1', '--witness=cvl-lab-h2'];
   const parsed = parseProof10OutageArgs([...base, '--pause-s=200', '/tmp/run']);
-  assert.deepEqual(parsed, { receiptPath: 'r.json', workload, target: 'cnv-lab-h1', witness: 'cnv-lab-h2',
+  assert.deepEqual(parsed, { receiptPath: 'r.json', workload, target: 'cvl-lab-h1', witness: 'cvl-lab-h2',
     pauseS: 200, resumeS: undefined, output: '/tmp/run' });
   assert.throws(() => parseProof10OutageArgs(base), /one new evidence directory/);
   assert.throws(() => parseProof10OutageArgs([...base, 'a', 'b']), /one new evidence directory/);
-  assert.throws(() => parseProof10OutageArgs([...base, '--target=cnv-lab-h2', '/tmp/run']), /repeated/);
+  assert.throws(() => parseProof10OutageArgs([...base, '--target=cvl-lab-h2', '/tmp/run']), /repeated/);
   assert.throws(() => parseProof10OutageArgs([...base, '--timing-profile=p.json', '/tmp/run']), /Unknown/);
   assert.throws(() => parseProof10OutageArgs([...base.slice(0, 3), '/tmp/run']), /--witness is required/);
   assert.throws(() => parseProof10OutageArgs([...base, '--resume-s=5m', '/tmp/run']), /whole seconds/);
@@ -68,14 +68,14 @@ test('phase1 proof 10 outage arguments name the receipt, workload, target, witne
 
 test('phase1 proof 10 outage plan requires the one-voter deployment with ordinary renewal, failover and production timing', () => {
   const planned = plan();
-  assert.equal(planned.control.guest, 'cnv-lab-c1');
-  assert.equal(planned.target.guest, 'cnv-lab-h1');
-  assert.equal(planned.other.guest, 'cnv-lab-h2');
+  assert.equal(planned.control.guest, 'cvl-lab-c1');
+  assert.equal(planned.target.guest, 'cvl-lab-h1');
+  assert.equal(planned.other.guest, 'cvl-lab-h2');
   assert.equal(planned.pauseS, proof10OutageLimits.pause_default_s);
   assert.equal(planned.resumeS, proof10OutageLimits.resume_default_s);
   assert.ok(planned.pauseS > proof10OutageLimits.lease_s + 20);
   assert.deepEqual(planned.rosterRevision, revision);
-  assert.equal(plan({ target: 'cnv-lab-h2', witness: 'cnv-lab-h2' }).other.guest, 'cnv-lab-h1');
+  assert.equal(plan({ target: 'cvl-lab-h2', witness: 'cvl-lab-h2' }).other.guest, 'cvl-lab-h1');
   assert.throws(() => plan({}, receipt({}, { voters: 3 })), /one voter/);
   assert.throws(() => plan({}, receipt({ labLossTiming: true })), /without --lab-loss-timing/);
   assert.throws(() => plan({}, receipt({ protectedHostFailover: false })), /--protected-host-failover/);
@@ -88,15 +88,15 @@ test('phase1 proof 10 outage plan requires the one-voter deployment with ordinar
   latched.renewal_pins.voters[0].membership_changed = true;
   assert.throws(() => plan({}, latched), /renewal roster pin/);
   const extra = receipt();
-  extra.guests.splice(1, 0, { ...extra.guests[0], guest: 'cnv-lab-c2', node_id: node(7), management_ipv4: '192.168.104.20' });
-  assert.throws(() => plan({}, extra), /exactly cnv-lab-c1, h1 and h2/);
+  extra.guests.splice(1, 0, { ...extra.guests[0], guest: 'cvl-lab-c2', node_id: node(7), management_ipv4: '192.168.104.20' });
+  assert.throws(() => plan({}, extra), /exactly cvl-lab-c1, h1 and h2/);
   const unplaced = receipt();
   delete unplaced.guests[2].placement;
   assert.throws(() => plan({}, unplaced), /Both hosts/);
-  assert.throws(() => plan({ target: 'cnv-lab-c1' }), /target must be/);
+  assert.throws(() => plan({ target: 'cvl-lab-c1' }), /target must be/);
   assert.throws(() => plan({ target: 'h1' }), /target must be/);
-  assert.throws(() => plan({ witness: 'cnv-lab-c1' }), /witness/);
-  assert.throws(() => plan({ witness: 'cnv-lab-c2' }), /witness/);
+  assert.throws(() => plan({ witness: 'cvl-lab-c1' }), /witness/);
+  assert.throws(() => plan({ witness: 'cvl-lab-c2' }), /witness/);
   assert.throws(() => plan({ workload: 'vm' }), /UUID/);
   assert.throws(() => plan({ pauseS: 100 }), /--pause-s/);
   assert.throws(() => plan({ pauseS: 301 }), /--pause-s/);
@@ -233,8 +233,8 @@ function world(planned, scenario = {}) {
     return { boot: target.boot_id, records, rejected: rejected ? 1 : 0, truncated: false };
   };
   const invocation = guest => {
-    let base = { 'cnv-lab-c1': '1', 'cnv-lab-h1': '4', 'cnv-lab-h2': '5' }[guest];
-    if (guest === 'cnv-lab-c1' && scenario.controlRestarts && state.frozenFrom !== null && clock > state.frozenFrom) base = '6';
+    let base = { 'cvl-lab-c1': '1', 'cvl-lab-h1': '4', 'cvl-lab-h2': '5' }[guest];
+    if (guest === 'cvl-lab-c1' && scenario.controlRestarts && state.frozenFrom !== null && clock > state.frozenFrom) base = '6';
     return base.repeat(32);
   };
   const io = {
@@ -406,7 +406,7 @@ test('phase1 proof 10 outage refuses before any fault on a deviating voter, an a
     [{ noArmed: true }, /announced no armed deadline/],
     [{ rejected: 'before' }, /announced no armed deadline/],
     [{ sleepActed: 'before' }, /lab sleep rehearsal already acted/],
-    [{ labProfileInstalled: true }, /cnv-lab-c1: the installed configuration names lab Raft cuts or a lab loss timing profile/],
+    [{ labProfileInstalled: true }, /cvl-lab-c1: the installed configuration names lab Raft cuts or a lab loss timing profile/],
   ]) {
     const { io, evidence, error } = await run({}, scenario);
     assert.match(error?.message ?? '', pattern, JSON.stringify(scenario));
@@ -416,7 +416,7 @@ test('phase1 proof 10 outage refuses before any fault on a deviating voter, an a
   }
   // The operator names the other host: the grants are not from that target.
   const io = world(plan());
-  await assert.rejects(runProof10Outage(plan({ target: 'cnv-lab-h2', witness: 'cnv-lab-h1' }), io, '/evidence/run'),
+  await assert.rejects(runProof10Outage(plan({ target: 'cvl-lab-h2', witness: 'cvl-lab-h1' }), io, '/evidence/run'),
     /no renewal grant/);
   assert.deepEqual(labCalls(io), []);
 });
@@ -427,11 +427,11 @@ test('phase1 proof 10 outage passes only with the deadline halt while control is
     assert.equal(error, undefined);
     assert.equal(evidence.status, 'passed', JSON.stringify(evidence.result.missing.concat(evidence.result.failures)));
     assert.equal(evidence.cleanup, 'confirmed');
-    assert.deepEqual(labCalls(io), [['fault', 'cnv-lab-c1', 'cnv-lab-h2', 'daemon-pause', '/evidence/run/pause',
+    assert.deepEqual(labCalls(io), [['fault', 'cvl-lab-c1', 'cvl-lab-h2', 'daemon-pause', '/evidence/run/pause',
       String(planned.pauseS)]]);
     const { result } = evidence;
     assert.equal(result.restart.execution, restarted);
-    assert.equal(result.restart.host, restartOn === 'other' ? 'cnv-lab-h2' : 'cnv-lab-h1');
+    assert.equal(result.restart.host, restartOn === 'other' ? 'cvl-lab-h2' : 'cvl-lab-h1');
     assert.equal(result.separation.status, 'pass');
     assert.ok(BigInt(result.separation.minimum_gap_ns) > 0n);
     assert.ok(result.restart.permit && result.restart.launch);
@@ -452,11 +452,11 @@ test('phase1 proof 10 outage passes only with the deadline halt while control is
     // The frozen voter is read only through systemd while it is frozen.
     assert.ok(evidence.outage_rounds.length > 10);
     assert.ok(evidence.outage_rounds.every(round => !round.status));
-    assert.ok(evidence.resume_rounds.every(round => !round.status['cnv-lab-c1'].error));
+    assert.ok(evidence.resume_rounds.every(round => !round.status['cvl-lab-c1'].error));
     // Calibrations close after the journal reads.
     const order = io.calls.map(call => call.slice(1, 3).join(' '));
-    assert.ok(order.lastIndexOf('cnv-lab-c1 proof4-clock') > order.lastIndexOf('cnv-lab-c1 conditions'));
-    assert.ok(order.lastIndexOf('cnv-lab-h1 proof4-clock') > order.lastIndexOf('cnv-lab-h1 supervisor'));
+    assert.ok(order.lastIndexOf('cvl-lab-c1 proof4-clock') > order.lastIndexOf('cvl-lab-c1 conditions'));
+    assert.ok(order.lastIndexOf('cvl-lab-h1 proof4-clock') > order.lastIndexOf('cvl-lab-h1 supervisor'));
     assert.ok(io.written['/evidence/run/proof10-outage.json']);
   }
 });
@@ -464,7 +464,7 @@ test('phase1 proof 10 outage passes only with the deadline halt while control is
 test('phase1 proof 10 outage fails a late halt, a start while frozen, overlap, a second restart or a recorded loss', async () => {
   for (const [scenario, pattern] of [
     [{ stopDelayMs: 10_000 }, /after its deadline and halt bound/],
-    [{ strayDuringOutage: true }, /ran on cnv-lab-h2 while the voter was frozen/],
+    [{ strayDuringOutage: true }, /ran on cvl-lab-h2 while the voter was frozen/],
     [{ neverStops: true, restartOn: 'other' }, /observed running together/],
     [{ secondRestart: true }, /More than one new execution/],
     [{ lossRecorded: true }, /loss was recorded without a qualified timing profile/],
@@ -495,7 +495,7 @@ test('phase1 proof 10 outage is inconclusive without a restart, a deadline halt,
     [{ staleArmed: true }, {}, /older arm than the last grant deadline/],
     [{ rejected: 'during' }, {}, /No complete lab sleep records/],
     [{ sleepActed: 'during' }, {}, /lab sleep rehearsal acted on the original \(paused\)/],
-    [{ profileCommitted: true }, {}, /loss timing profile was committed during the run \(cnv-lab-c1\)/],
+    [{ profileCommitted: true }, {}, /loss timing profile was committed during the run \(cvl-lab-c1\)/],
   ]) {
     const { evidence } = await run(overrides, scenario);
     if (!pattern) {
@@ -517,21 +517,21 @@ test('phase1 proof 10 outage never credits missing evidence in the assessment', 
   };
   for (const [mutate, pattern] of [
     [copy => { copy.receipts = { error: 'timeout' }; }, /No heartbeat receipts/],
-    [copy => { copy.supervisor['cnv-lab-h1'] = { error: 'timeout' }; }, /No supervisor records from the target/],
-    [copy => { delete copy.clocks['cnv-lab-h1'].after; }, /cnv-lab-h1: clock calibration/],
-    [copy => { copy.conditions['cnv-lab-c1'] = { error: 'timeout' }; }, /No daemon conditions from the voter/],
-    [copy => { copy.resume_rounds.forEach(round => { round.status['cnv-lab-c1'] = { error: 'x' }; }); }, /status was not read after it returned/],
-    [copy => { copy.outage_rounds.forEach(round => { round.hosts['cnv-lab-h1'] = { error: 'x' }; }); }, /never observed empty while control was absent/],
+    [copy => { copy.supervisor['cvl-lab-h1'] = { error: 'timeout' }; }, /No supervisor records from the target/],
+    [copy => { delete copy.clocks['cvl-lab-h1'].after; }, /cvl-lab-h1: clock calibration/],
+    [copy => { copy.conditions['cvl-lab-c1'] = { error: 'timeout' }; }, /No daemon conditions from the voter/],
+    [copy => { copy.resume_rounds.forEach(round => { round.status['cvl-lab-c1'] = { error: 'x' }; }); }, /status was not read after it returned/],
+    [copy => { copy.outage_rounds.forEach(round => { round.hosts['cvl-lab-h1'] = { error: 'x' }; }); }, /never observed empty while control was absent/],
     [copy => { copy.faults.pause.run_log.seconds = '120'; }, /freeze of the sole voter's daemon was not observed/],
-    [copy => { copy.identities.after['cnv-lab-h2'] = { error: 'x' }; }, /cnv-lab-h2: no unit identity/],
-    [copy => { copy.resume_rounds.forEach(round => { delete round.hosts['cnv-lab-h1']; }); }, /never observed running in a host scope/],
+    [copy => { copy.identities.after['cvl-lab-h2'] = { error: 'x' }; }, /cvl-lab-h2: no unit identity/],
+    [copy => { copy.resume_rounds.forEach(round => { delete round.hosts['cvl-lab-h1']; }); }, /never observed running in a host scope/],
     [copy => { copy.sleep = { error: 'timeout' }; }, /armed deadline is unknown/],
     [copy => { copy.sleep.truncated = true; }, /armed deadline is unknown/],
     [copy => { copy.sleep.boot = boot(9); }, /armed deadline is unknown/],
     [copy => { copy.sleep.records = copy.sleep.records.filter(row => row.event !== 'armed'); }, /announced no armed deadline/],
-    [copy => { copy.supervisor['cnv-lab-h1'].find(row => row.event === 'stop').permit = '8'; }, /another permit than the stop/],
-    [copy => { const row = copy.supervisor['cnv-lab-h1'].find(row => row.event === 'stop');
-      copy.supervisor['cnv-lab-h1'].push({ ...row }); }, /more than one stop/],
+    [copy => { copy.supervisor['cvl-lab-h1'].find(row => row.event === 'stop').permit = '8'; }, /another permit than the stop/],
+    [copy => { const row = copy.supervisor['cvl-lab-h1'].find(row => row.event === 'stop');
+      copy.supervisor['cvl-lab-h1'].push({ ...row }); }, /more than one stop/],
     [copy => { copy.sleep.records.at(-1).deadline_ns = String(BigInt(copy.result.original.stop.grant_deadline_host_boot_ns) + 1n); },
       /armed deadline lies past/],
     // A stop between the fault's spawn and the observed freeze is not shown
@@ -556,7 +556,7 @@ test('phase1 proof 10 outage times the halt from the armed deadline, not the lat
     const copy = structuredClone(evidence);
     const stamp = { boot: boot(2), boottime_ns: String(boottime), realtime_ns: String(real0 + boottime) };
     copy.outage_rounds.splice(1, 0, { ...structuredClone(last), index: 99, hosts: { ...last.hosts,
-      'cnv-lab-h1': { scopes: [{ execution: original, populated }], before: stamp, after: stamp,
+      'cvl-lab-h1': { scopes: [{ execution: original, populated }], before: stamp, after: stamp,
         mac_sent_ns: last.mac_sent_ns, mac_received_ns: last.mac_received_ns } } });
     return assessProof10Outage(planned, copy);
   };
@@ -626,8 +626,8 @@ test('phase1 proof 10 outage guest reads only validated lab sleep records of thi
     .replaceAll(/\/(?:opt|etc|proc)\//g, match => '$LAB_GUEST' + match);
   const endpoint = { c1: '198.18.124.1', h1: '198.18.124.5', h2: '198.18.124.6' };
   const call = (slot, operation, args = [], env = {}) => {
-    writeFileSync(join(guest, 'opt/canaveral-lab-managed/owner'), JSON.stringify({ build_sha256: pin, guest: 'cnv-lab-' + (env.OWNER ?? slot) }));
-    return spawnSync('/bin/bash', ['-c', script, 'proof10-outage-guest', pin, 'cnv-lab-' + slot, env.ENDPOINT ?? endpoint[slot],
+    writeFileSync(join(guest, 'opt/canaveral-lab-managed/owner'), JSON.stringify({ build_sha256: pin, guest: 'cvl-lab-' + (env.OWNER ?? slot) }));
+    return spawnSync('/bin/bash', ['-c', script, 'proof10-outage-guest', pin, 'cvl-lab-' + slot, env.ENDPOINT ?? endpoint[slot],
       operation, ...args], { cwd: guest, encoding: 'utf8', env: { ...process.env, PATH: bin + ':' + process.env.PATH, LAB_GUEST: guest } });
   };
   const read = call('h1', 'sleep-records', [original, '1766000000']);
@@ -654,7 +654,7 @@ test('phase1 proof 10 outage waits for the self-healing thaw on interruption and
   assert.equal(interrupted.evidence.status, 'inconclusive');
   assert.match(interrupted.evidence.result.missing.join(' '), /Interrupted by SIGTERM/);
   assert.equal(interrupted.evidence.cleanup, 'confirmed');
-  assert.equal(interrupted.evidence.identities.after['cnv-lab-c1'].core.freezer, 'running');
+  assert.equal(interrupted.evidence.identities.after['cvl-lab-c1'].core.freezer, 'running');
   // Interrupted while frozen: the runner heals nothing itself and waits for
   // the fault to thaw the voter before reading it again.
   const frozen = await run({}, { interruptAtOutageRead: 3 });
@@ -662,7 +662,7 @@ test('phase1 proof 10 outage waits for the self-healing thaw on interruption and
   assert.match(frozen.evidence.result.missing.join(' '), /Interrupted by SIGINT/);
   assert.equal(frozen.evidence.cleanup, 'confirmed');
   assert.equal(labCalls(frozen.io).length, 1);
-  assert.equal(frozen.evidence.identities.after['cnv-lab-c1'].core.freezer, 'running');
+  assert.equal(frozen.evidence.identities.after['cvl-lab-c1'].core.freezer, 'running');
   assert.equal(frozen.evidence.resume_rounds.length, 0);
   for (const scenario of [{ pauseFails: true }, { stuckFrozen: true }]) {
     const { evidence } = await run({}, scenario);
@@ -678,7 +678,7 @@ test('phase1 proof 10 outage entry point refuses without the phase1 lab profile 
   mkdirSync(bin);
   writeFileSync(join(bin, 'limactl'), `#!/bin/sh\ntouch "${join(root, 'lima-called')}"\nexit 1\n`, { mode: 0o755 });
   const script = fileURLToPath(new URL('./proof10-outage.mjs', import.meta.url));
-  const args = ['--receipt=r.json', `--workload=${workload}`, '--target=cnv-lab-h1', '--witness=cnv-lab-h2', join(root, 'run')];
+  const args = ['--receipt=r.json', `--workload=${workload}`, '--target=cvl-lab-h1', '--witness=cvl-lab-h2', join(root, 'run')];
   const env = { ...process.env, PATH: bin + ':' + process.env.PATH };
   delete env.CANAVERAL_LAB_PROFILE;
   const unprofiled = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env });

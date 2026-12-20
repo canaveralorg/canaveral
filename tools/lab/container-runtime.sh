@@ -40,7 +40,7 @@ sudo -n bash -euc '
     printf "%s\n" "Runtime is already installed. Use a fresh cluster guest for another pin." >&2
     exit 1
   }
-  stage=$(mktemp -d /opt/.cnv-runtime.XXXXXXXX)
+  stage=$(mktemp -d /opt/.cvl-runtime.XXXXXXXX)
   trap '\''rm -rf -- "$stage"'\'' EXIT
   install -d -m 0755 "$stage/bin"
   install -m 0755 "$source"/bin/* "$stage/bin/"

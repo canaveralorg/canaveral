@@ -19,7 +19,7 @@ the [cluster recipe](cluster.md):
 
 ```sh
 set -euo pipefail
-GUEST=cnv-lab-c2
+GUEST=cvl-lab-c2
 probe() {
   tools/lab/lab run "$GUEST" --root -- bash -s -- \
     "$GUEST" "org-${ORG//-/}" "$CLIENT_TASK" "$SERVICE" "$ADDRESS0" "$ADDRESS1" "$LOCAL" "$@" \
@@ -34,7 +34,7 @@ probe --set rapid --samples 400 --interval-ms 250 --timeout-ms 200 --http remote
 
 | Argument | Meaning |
 | --- | --- |
-| `GUEST` | The `cnv-lab-*` guest the command runs in. It must match the guest's `lima-GUEST` hostname. |
+| `GUEST` | The `cvl-lab-*` guest the command runs in. It must match the guest's `lima-GUEST` hostname. A `cnv-lab-*` guest from before D125 is refused; probe it with the checkout that created it. |
 | `NAMESPACE` | The organisation's containerd namespace, `org-` and the organisation UUID without hyphens. |
 | `TASK` | The client's running containerd task ID from `ctr --namespace NAMESPACE tasks list` on the private socket. Keep the prefix (`cvl-` or `cnv-`) and all 64 lower-case hex digits. A replica task or a separate client task both work. |
 | `SERVICE` | The service UUID. |

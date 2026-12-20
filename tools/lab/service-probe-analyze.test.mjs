@@ -61,7 +61,7 @@ const identity = probe.parseIdentity(['4242', '987654', '4026532999', `/canavera
 // `oversleep` delays a sample past its slot.
 async function record({ args = [], dns = (check, at) => healthy(check, at), http = ok200, cost = () => s(0.01),
   oversleep = () => 0n, inspection = () => 0n, alive = () => ({ alive: true }), stopAfter = Infinity } = {}) {
-  const plan = probe.parsePlan(['cnv-lab-c2', NAMESPACE, TASK, SERVICE, LOCAL, REMOTE, '0', ...args]);
+  const plan = probe.parsePlan(['cvl-lab-c2', NAMESPACE, TASK, SERVICE, LOCAL, REMOTE, '0', ...args]);
   let now = 0n;
   let at = 0n;
   let seq = 0;
@@ -276,7 +276,7 @@ test('service probe analysis refuses a changed boot or guest and accepts a guest
     /client identity names another boot/);
   assert.throws(() => run(edit(text, -1, entry => { entry.boot_id = OTHER_BOOT; }), outage(10, 20, '10s')),
     /summary names another boot/);
-  assert.throws(() => run(text, outage(10, 20, '10s', { guest: 'cnv-lab-c3' })), /another guest/);
+  assert.throws(() => run(text, outage(10, 20, '10s', { guest: 'cvl-lab-c3' })), /another guest/);
   const renamed = edit(text, 0, entry => { entry.guest = 'lab-c2'; });
   assert.equal(run(renamed, outage(10, 20, '10s', { guest: 'lab-c2' })).probe.guest, 'lab-c2');
   const away = run(edit(text, 0, entry => { entry.locality_matches = false; }), outage(10, 20, '10s'));

@@ -257,9 +257,9 @@ if [[ -n $restore || -n $external ]]; then check_macos_host "$evidence/preflight
 check_capacity
 
 if [[ -n $external ]]; then
-  work=$(mktemp -d "$runtime_dir/cnv-apple-build.XXXXXXXX")
+  work=$(mktemp -d "$runtime_dir/cvl-apple-build.XXXXXXXX")
 else
-  work=$(mktemp -d "${TMPDIR:-/tmp}/cnv-apple-build.XXXXXXXX")
+  work=$(mktemp -d "${TMPDIR:-/tmp}/cvl-apple-build.XXXXXXXX")
 fi
 build_work=''
 state=''
@@ -296,7 +296,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 work=$(cd "$work" && pwd -P)
 build_work=$work
-if [[ -n $external_build ]]; then build_work=$(mktemp -d "$external_build/cnv-apple-build.XXXXXXXX"); fi
+if [[ -n $external_build ]]; then build_work=$(mktemp -d "$external_build/cvl-apple-build.XXXXXXXX"); fi
 export CLANG_MODULE_CACHE_PATH="$build_work/clang-cache" SWIFTPM_MODULECACHE_OVERRIDE="$build_work/clang-cache"
 
 sign_development() {
@@ -349,7 +349,7 @@ if $fetch_restore; then
   if [[ -n $external ]]; then
     destination="$external/restore.ipsw"
     [[ ! -e $destination && ! -L $destination ]] || fail 'external restore destination already exists'
-    transfer=$(mktemp -d "$external/.cnv-fetch.XXXXXXXX")
+    transfer=$(mktemp -d "$external/.cvl-fetch.XXXXXXXX")
     guard=(watch-pair "$external")
   fi
   partial="${transfer:-$evidence}/restore.partial.ipsw"
@@ -611,7 +611,7 @@ for mode in "${modes[@]}"; do
   preflight > "$case_evidence/launch-preflight.log"
   if [[ $mode == macos ]]; then check_macos_host "$case_evidence/launch-preflight.log"; fi
   check_capacity
-  state=$(mktemp -d /tmp/cnv-apple.XXXXXXXX)
+  state=$(mktemp -d /tmp/cvl-apple.XXXXXXXX)
   state=$(cd "$state" && pwd -P)
   if $provision_slots; then
     slot_roots "$roots_file" "$state" > "$work/slot-roots.json" || fail 'invalid account driver-root inventory'

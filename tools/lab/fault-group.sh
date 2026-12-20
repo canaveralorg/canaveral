@@ -30,9 +30,9 @@ group_topology() {
     select((.guests | map(.guest) | unique_values) and (.guests | map(.node_id) | unique_values) and
       (.guests | map(.management_ipv4, .mesh.endpoint) | unique_values)) |
     select(all(.guests[];
-      (.guest | type == "string" and test("^cnv-lab-(c[1-4]|h[12])$")) and
+      (.guest | type == "string" and test("^cvl-lab-(c[1-4]|h[12])$")) and
       (.node_id | uuid) and (.management_ipv4 | ipv4 and startswith("192.168.104.")) and
-      (if (.guest | startswith("cnv-lab-c")) then .expected_role == "control" and (.raft_port | port)
+      (if (.guest | startswith("cvl-lab-c")) then .expected_role == "control" and (.raft_port | port)
        else .expected_role == "host" and .raft_port == null end) and
       (.mesh.namespace | type == "string" and test("^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$")) and
       (.mesh.host_link | link) and (.mesh.interface | link) and
@@ -120,16 +120,19 @@ run_group_fault() {
   for actor in "${actors[@]}"; do
     for peer in "${peers[@]}"; do
       check_partition_pair "$actor" "$peer"
-      pairs+="${actor#cnv-lab-}.${peer#cnv-lab-}-"
+      pairs+="${actor#cvl-lab-}.${peer#cvl-lab-}-"
       if [[ $mode == paths ]]; then
         check_partition_pair "$peer" "$actor"
-        pairs+="${peer#cnv-lab-}.${actor#cnv-lab-}-"
+        pairs+="${peer#cvl-lab-}.${actor#cvl-lab-}-"
       fi
     done
   done
   # Publish every reservation together. The guard covers the overlap check
-  # and publication for both the group and the original pair command.
-  lock_lab_operation "cut-$group_id.$pairs"
+  # and publication for both the group and the original pair command. The
+  # pair list drops the guest prefix, so cuts of the older cnv-lab- checkout
+  # look the same and still exclude these pairs; the cvl label marks this
+  # checkout's cut, the only kind fault-heal signals (D125).
+  lock_lab_operation "cut-$group_id.cvl$pairs"
   unlock_partition_guard
 
   command -v node >/dev/null || die 'fault timestamps require Node.js'
@@ -232,6 +235,11 @@ heal_group_fault() {
   local id=$1 lock evidence deadline
   lock_partition_guard
   for lock in "$active_lab_lock-cut-$id".*; do
+    [[ -e $lock || -L $lock ]] || die "no active group cut with ID $id"
+    # A cut without the cvl label may belong to the older cnv-lab- checkout,
+    # which uses the same reservation names. Never write into it.
+    [[ $lock == "$active_lab_lock-cut-$id.cvl-"* ]] ||
+      die "cut $id has no cvl label of this checkout and was not signalled: heal it with the checkout that started it."
     [[ -d $lock && ! -L $lock && -f $lock/evidence ]] || die "no active group cut with ID $id"
     IFS= read -r evidence < "$lock/evidence" || die "cannot locate evidence for $id"
     : > "$lock/heal"

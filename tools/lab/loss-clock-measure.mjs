@@ -14,7 +14,8 @@ import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { guestClockBounds, macSleepCheck, timerPeriodMs } from './loss-clock-bounds.mjs';
-import { candidateSlot, inspectSpare, proof6Candidate, spareOption } from './loss-timing.mjs';
+import { candidateSlot, inspectCandidate, inspectSpare, spareOption } from './loss-timing.mjs';
+import { legacyHomeMessage, legacyLabEntries } from './legacy-slots.mjs';
 import { digest, read } from './phase1-transfer.mjs';
 
 const label = 'linux-arm64-vm-lab-loss-clock';
@@ -92,7 +93,7 @@ const cleanText = (value, limit) => typeof value === 'string' && value.trim() !=
 
 // The managed phase1 topology bootstrapped for lab loss timing: c1..cN
 // then both hosts, the shape the loss timing plan accepts. A candidate, by
-// explicit opt-in only, is the spare cnv-lab-c4 learner of a three-voter
+// explicit opt-in only, is the spare cvl-lab-c4 learner of a three-voter
 // deployment (see proof6Candidate in loss-timing.mjs). It is sampled as a
 // separate subject after the guests.
 export function lossClockDeployment(receipt, { candidate } = {}) {
@@ -101,7 +102,7 @@ export function lossClockDeployment(receipt, { candidate } = {}) {
     /^[0-9a-f]{40}$/.test(receipt.commit ?? '') && uuid.test(receipt.installation_id ?? '') &&
     Number.isSafeInteger(voters) && voters >= 1 && voters <= 4 && Array.isArray(receipt.guests) &&
     receipt.guests.length === voters + 2, 'Expected a managed phase1 deployment receipt.');
-  const names = [...Array.from({ length: voters }, (_, i) => `cnv-lab-c${i + 1}`), 'cnv-lab-h1', 'cnv-lab-h2'];
+  const names = [...Array.from({ length: voters }, (_, i) => `cvl-lab-c${i + 1}`), 'cvl-lab-h1', 'cvl-lab-h2'];
   const endpoints = [...Array.from({ length: voters }, (_, i) => i + 1), 5, 6];
   need(receipt.guests.every((slot, i) => slot?.guest === names[i] &&
     slot.expected_role === (i < voters ? 'control' : 'host') && uuid.test(slot.boot_id ?? '') &&
@@ -279,7 +280,7 @@ const candidateRecord = ({ guest, node_id, boot_id, management_ipv4 }) => ({ gue
 
 // Run only against the lab's own Lima home, the same check tools/lab/lab makes.
 export function labHome(env = process.env) {
-  const home = env.CANAVERAL_LAB_HOME ?? join(homedir(), '.lima-canaveral');
+  const home = env.CANAVERAL_LAB_HOME ?? join(homedir(), '.lima-cvl');
   need(home.startsWith('/'), 'CANAVERAL_LAB_HOME must be absolute.');
   const stat = lstatSync(home, { throwIfNoEntry: false });
   const marker = join(home, '.canaveral-lab-home');
@@ -287,6 +288,8 @@ export function labHome(env = process.env) {
   need(stat?.isDirectory() && stat.uid === process.getuid() && (stat.mode & 0o777) === 0o700 &&
     markerStat?.isFile() && readFileSync(marker, 'utf8').trim() === 'phase1',
   `Not a phase1 lab home: ${home}`);
+  const legacy = legacyLabEntries(home);
+  need(legacy.length === 0, legacyHomeMessage(home, legacy));
   return home;
 }
 
@@ -369,7 +372,7 @@ export function defaultIo(deployment) {
   };
 }
 
-const usage = 'usage: loss-clock-measure.mjs measure [--spare=cnv-lab-c4] DEPLOY_RECEIPT OUTPUT_DIR ' +
+const usage = 'usage: loss-clock-measure.mjs measure [--spare=cvl-lab-c4] DEPLOY_RECEIPT OUTPUT_DIR ' +
   '[SECONDS [INTERVAL_MS [CONDITION]]]';
 
 export async function main(argv, { env = process.env, io, log = console.log } = {}) {
@@ -400,7 +403,7 @@ export async function main(argv, { env = process.env, io, log = console.log } = 
   }
   // The candidate is read live from the spare before any sample. Its
   // sampler then refuses another slot, address, boot or identity.
-  if (spare) deployment = lossClockDeployment(receipt, { candidate: proof6Candidate(receipt, await runIo.inspectSpare()) });
+  if (spare) deployment = lossClockDeployment(receipt, { candidate: await inspectCandidate(receipt, runIo) });
   mkdirSync(output, { mode: 0o700 });
   const parameters = { seconds, intervalMs, condition };
   const run = await measureLossClocks({ deployment, ...parameters }, runIo);

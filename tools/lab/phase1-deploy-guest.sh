@@ -14,7 +14,7 @@ daemon=/usr/lib/canaveral-core/canaverald
 unit=canaveral-core.service
 worker=canaveral-lab-mesh.service
 account=canaveral-core
-namespace=cnv-mesh
+namespace=cvl-mesh
 pins=/run/canaveral-lab-mesh-bpf
 mesh_marker="/run/canaveral-mesh/$namespace"
 config=/etc/canaveral-core/config.json
@@ -40,7 +40,7 @@ provision_mesh() {
   node=$(jq -er .node "$topology") || die 'invalid mesh node'
   mesh_endpoint=$(jq -er .endpoint "$topology") || die 'invalid mesh endpoint'
   peers=$(jq -er '.peers[]' "$topology") || die 'invalid mesh peers'
-  route=(--namespace "$namespace" --host-link cnv-mesh-host --gateway 169.254.241.1
+  route=(--namespace "$namespace" --host-link cvl-mesh-host --gateway 169.254.241.1
     --installation "$installation" --node "$node" --endpoint "$mesh_endpoint")
   while IFS= read -r peer; do route+=(--peer "$peer"); done <<< "$peers"
   if [[ $mode == prepare ]]; then route+=(--acknowledge-host-forwarding); fi
@@ -95,7 +95,7 @@ publish_peer_routes() (
   fi
   content=$(render_peer_routes) || die 'invalid mesh peer route topology'
   # The same lines the provisioner records in its ownership marker.
-  expected=$(jq -er '"canaveral/\(.installation)/\(.node)", "cnv-mesh-host", .endpoint,
+  expected=$(jq -er '"canaveral/\(.installation)/\(.node)", "cvl-mesh-host", .endpoint,
     "169.254.241.1", (.peers | sort[])' "$base/mesh.json") || die 'invalid mesh peer route topology'
   [[ -f $mesh_marker && ! -L $mesh_marker && $(stat -c '%u:%a' -- "$mesh_marker") == 0:600 &&
     $(cat "$mesh_marker") == "$expected" ]] || die 'peer routes require the owned mesh marker'
@@ -166,7 +166,7 @@ mesh_worker() {
 if [[ $# == 1 && $1 == mesh-worker && $EUID == 0 ]]; then mesh_worker; fi
 privileged=false
 if [[ ${1:-} == --privileged && $EUID == 0 ]]; then privileged=true; shift; fi
-[[ $# -ge 4 && $1 =~ ^[0-9a-f]{64}$ && $2 =~ ^cnv-lab-(c[1-4]|h[12])$ &&
+[[ $# -ge 4 && $1 =~ ^[0-9a-f]{64}$ && $2 =~ ^cvl-lab-(c[1-4]|h[12])$ &&
   $3 =~ ^198\.18\.124\.[1-6]$ ]] || die 'expected a build digest and phase1 slot'
 [[ $(uname -s) == Linux && $(uname -m) == aarch64 ]] || die 'requires a Linux ARM64 guest'
 pin=$1 name=$2 endpoint=$3 operation=$4
@@ -174,9 +174,9 @@ shift 4
 # Each slot keeps its mesh endpoint in every topology: c1..c4 use .1 to .4,
 # h1 uses .5 and h2 uses .6.
 case $name in
-  cnv-lab-c?) slot_endpoint=198.18.124.${name#cnv-lab-c} ;;
-  cnv-lab-h1) slot_endpoint=198.18.124.5 ;;
-  cnv-lab-h2) slot_endpoint=198.18.124.6 ;;
+  cvl-lab-c?) slot_endpoint=198.18.124.${name#cvl-lab-c} ;;
+  cvl-lab-h1) slot_endpoint=198.18.124.5 ;;
+  cvl-lab-h2) slot_endpoint=198.18.124.6 ;;
 esac
 [[ $endpoint == "$slot_endpoint" ]] || die 'the mesh endpoint differs from the slot'
 runtime="$PWD/runtimes/$pin"
@@ -230,12 +230,12 @@ lab_raft_cuts=false
 lab_loss_timing_profile=false
 while [[ ${1:-} == --* ]]; do
   case "$1" in
-    --ordinary-renewal) [[ $name == cnv-lab-c[1-4] ]] || die 'renewal requires control'; ordinary_renewal=true ;;
-    --protected-host-failover) [[ $name == cnv-lab-c1 ]] || die 'failover requires the seed'; protected_host_failover=true ;;
-    --lab-loss-timing) [[ $name == cnv-lab-c1 ]] || die 'lab loss timing requires the seed'; loss_timing_lab=true ;;
-    --lab-raft-cuts) [[ $name == cnv-lab-c[1-4] ]] || die 'lab Raft cuts require control'; lab_raft_cuts=true ;;
+    --ordinary-renewal) [[ $name == cvl-lab-c[1-4] ]] || die 'renewal requires control'; ordinary_renewal=true ;;
+    --protected-host-failover) [[ $name == cvl-lab-c1 ]] || die 'failover requires the seed'; protected_host_failover=true ;;
+    --lab-loss-timing) [[ $name == cvl-lab-c1 ]] || die 'lab loss timing requires the seed'; loss_timing_lab=true ;;
+    --lab-raft-cuts) [[ $name == cvl-lab-c[1-4] ]] || die 'lab Raft cuts require control'; lab_raft_cuts=true ;;
     --lab-loss-profile)
-      [[ $name == cnv-lab-c[1-4] ]] || die 'the lab loss timing profile requires control'
+      [[ $name == cvl-lab-c[1-4] ]] || die 'the lab loss timing profile requires control'
       lab_loss_timing_profile=true
       ;;
     *) die 'unknown deployment option' ;;
@@ -246,7 +246,7 @@ done
 # that lets a measured-lab profile authorize loss.
 if $lab_loss_timing_profile; then
   $ordinary_renewal || die 'the lab loss timing profile requires ordinary renewal'
-  if [[ $name == cnv-lab-c1 ]] && ! { $loss_timing_lab && $protected_host_failover; }; then
+  if [[ $name == cvl-lab-c1 ]] && ! { $loss_timing_lab && $protected_host_failover; }; then
     die 'the lab loss timing profile requires lab loss timing and protected host failover'
   fi
 fi
@@ -400,7 +400,7 @@ fi
 # A spare control slot outside the requested topology. Report whether it
 # holds anything a deployment or an installer would have left.
 if [[ $operation == vacant ]]; then
-  [[ $# == 0 && $name == cnv-lab-c[2-4] ]] || die 'vacancy applies only to a spare control slot'
+  [[ $# == 0 && $name == cvl-lab-c[2-4] ]] || die 'vacancy applies only to a spare control slot'
   vacant=true
   for path in "$base" "$mesh_marker" "$state" "$daemon" /etc/canaveral-core /var/lib/.canaveral-core-install.json \
     "/etc/systemd/system/$unit" "/etc/systemd/system/$worker"; do
@@ -414,8 +414,8 @@ api="127.0.0.1:740${endpoint##*.}"
 raft="$address:7101"
 enrolment="$address:7444"
 mode=host-join
-if [[ $name == cnv-lab-c1 ]]; then mode=bootstrap
-elif [[ $name == cnv-lab-c* ]]; then mode=control-join
+if [[ $name == cvl-lab-c1 ]]; then mode=bootstrap
+elif [[ $name == cvl-lab-c* ]]; then mode=control-join
 fi
 owner_stamp() {
   jq_object --arg pin "$1" --arg name "$name" --arg address "$address" \
@@ -522,7 +522,7 @@ claim() {
 install_daemon() (
   check_lab_settings
   swap_cli=false
-  if $replacing_build && [[ $name == cnv-lab-c1 ]] && exists "$base/canaveral"; then
+  if $replacing_build && [[ $name == cvl-lab-c1 ]] && exists "$base/canaveral"; then
     [[ $(sha256sum -- "$manifest") == "$pin "* ]] || die 'staged manifest digest differs'
     verify_installed_cli "$base/canaveral" "$previous_manifest" "$manifest"
     swap_cli=true
@@ -638,7 +638,7 @@ cli_error() {
 provision_vm_placement() (
   local supervisor=canaveral-supervisor directory=/var/lib/canaveral-supervisor
   local service=canaveral-supervisor.service kernel initrd media file group changed=false
-  [[ $name == cnv-lab-h[12] && $(installed) == active ]] ||
+  [[ $name == cvl-lab-h[12] && $(installed) == active ]] ||
     die 'VM placement requires an active VM host'
   [[ -d $directory && ! -L $directory && $(stat -c '%U:%a' "$directory") == "$supervisor:700" ]] ||
     die 'expected the private supervisor state directory'
@@ -700,7 +700,7 @@ provision_vm_placement() (
 # that is not itself, and nothing here could hold a workload.
 renewal_restart() {
   local status node decision service
-  if [[ $name != cnv-lab-c[1-4] ]] || ! $ordinary_renewal; then
+  if [[ $name != cvl-lab-c[1-4] ]] || ! $ordinary_renewal; then
     die 'renewal pin preparation requires a control voter with ordinary renewal'
   fi
   [[ $(installed) == active ]] || die 'renewal pin preparation requires the active managed service'
@@ -792,8 +792,8 @@ proof4_cut() (
   shift 2
   [[ $id =~ ^[0-9a-f]{32}$ ]] || die 'invalid proof 4 fault ID'
   case $mode in
-    host) [[ $name == cnv-lab-h[12] && $# == 1 ]] || die 'expected one retained host control endpoint' ;;
-    raft) [[ $name == cnv-lab-c[1-4] && $# == 3 ]] || die 'expected three Raft peers' ;;
+    host) [[ $name == cvl-lab-h[12] && $# == 1 ]] || die 'expected one retained host control endpoint' ;;
+    raft) [[ $name == cvl-lab-c[1-4] && $# == 3 ]] || die 'expected three Raft peers' ;;
     *) die 'unknown proof 4 cut' ;;
   esac
   for peer in "$@"; do
@@ -852,7 +852,7 @@ case "$operation" in
     [[ $# == 0 ]] || die 'host-loss-units takes no arguments'
     core=$(host_loss_unit "$unit") || die 'unexpected daemon unit properties'
     supervisor=null
-    if [[ $name == cnv-lab-h[12] ]]; then
+    if [[ $name == cvl-lab-h[12] ]]; then
       supervisor=$(host_loss_unit canaveral-supervisor.service) || die 'unexpected supervisor unit properties'
     fi
     realtime=$(date -u +%s%N)
@@ -936,7 +936,7 @@ case "$operation" in
         .fields | select(.execution == $execution) | {execution, boot, deadline_ns, stopped_ns}]'
     ;;
   proof4-scope)
-    [[ $name == cnv-lab-h[12] && $1 =~ ^[0-9a-f-]{36}$ ]] || die 'invalid execution scope'
+    [[ $name == cvl-lab-h[12] && $1 =~ ^[0-9a-f-]{36}$ ]] || die 'invalid execution scope'
     scope="/sys/fs/cgroup/canaveral.slice/canaveral-vm.slice/canaveral-vm-$1.scope"
     if [[ -f $scope/cgroup.events ]] && grep -Fxq 'populated 1' "$scope/cgroup.events"; then
       echo '{"populated":true}'
@@ -950,7 +950,7 @@ case "$operation" in
     operator_setup "$recovery_public_key"
     ;;
   offer)
-    jq_object --arg guest "$1" '{control:false,host:(if $guest | startswith("cnv-lab-h") then ["vm"] else [] end)}' |
+    jq_object --arg guest "$1" '{control:false,host:(if $guest | startswith("cvl-lab-h") then ["vm"] else [] end)}' |
       with_request join-token create --name "$1" --roles-file 2>/dev/null | jq -ce '{joinString}' ||
       die 'could not issue an enrolment offer'
     ;;

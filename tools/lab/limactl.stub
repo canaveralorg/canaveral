@@ -101,9 +101,9 @@ case $verb in
       case $1 in
         address)
           case $guest in
-            cnv-lab-a) echo 192.168.104.10 ;;
-            cnv-lab-c[1-4]) echo "192.168.104.2${guest##*c}" ;;
-            cnv-lab-h[1-2]) echo "192.168.104.3${guest##*h}" ;;
+            cvl-lab-a) echo 192.168.104.10 ;;
+            cvl-lab-c[1-4]) echo "192.168.104.2${guest##*c}" ;;
+            cvl-lab-h[1-2]) echo "192.168.104.3${guest##*h}" ;;
             *) echo "${LAB_TEST_FAULT_PEER_IP:-192.168.104.11}" ;;
           esac
           ;;
@@ -173,7 +173,7 @@ case $verb in
       fi
       if [[ $6 == /usr/bin/node ]]; then
         [[ $# == 10 && $7 == --input-type=module && $8 == -e && -f $LAB_TEST_MOVE ]] || exit 2
-        if [[ ${LAB_TEST_MOVE_CASE:-} == old && $5 == cnv-lab-h2 ]]; then exit 127; fi
+        if [[ ${LAB_TEST_MOVE_CASE:-} == old && $5 == cvl-lab-h2 ]]; then exit 127; fi
         fail move-probe
         cd "$LIMA_HOME/$5"
         # Exercise the streamed guest code with local files, simulated Linux
@@ -184,7 +184,7 @@ case $verb in
         probe=boot-probe
         evidence='{}'
         if [[ ${10} == renewal ]]; then
-          [[ $# == 19 && ${11} =~ ^[0-9a-f]{40}$ && $5 == cnv-lab-h[12] && $6 == /bin/bash && $7 == -c ]] || exit 2
+          [[ $# == 19 && ${11} =~ ^[0-9a-f]{40}$ && $5 == cvl-lab-h[12] && $6 == /bin/bash && $7 == -c ]] || exit 2
           probe=renewal-probe
           evidence=$LAB_TEST_RENEWAL_JSON
           set -- "${@:1:9}" "${@:12}"
@@ -196,7 +196,7 @@ case $verb in
           jq -e --arg expected "${11}" '.case == $expected' <<< "$evidence" >/dev/null || exit 2
           set -- "${@:1:9}" "${@:13}"
         fi
-        [[ $6 == /bin/bash && $7 == -c && $# == 17 && $5 == cnv-lab-h[12] ]] || exit 2
+        [[ $6 == /bin/bash && $7 == -c && $# == 17 && $5 == cvl-lab-h[12] ]] || exit 2
         cat > "$LAB_TEST_ARCHIVE"
         hang "$probe"
         fail "$probe"
@@ -210,7 +210,7 @@ case $verb in
       if [[ $9 == phase1-workload-guest ]]; then
         # Run the streamed receiver in c1's instance directory. Its sudo step
         # reaches the test's confined privileged runner, never real sudo.
-        [[ $# -ge 16 && $5 == cnv-lab-c1 && $6 == /bin/bash && $7 == -c ]] || exit 2
+        [[ $# -ge 16 && $5 == cvl-lab-c1 && $6 == /bin/bash && $7 == -c ]] || exit 2
         hang workload
         fail "workload-${16}"
         cd "$LIMA_HOME/$5"

@@ -33,7 +33,7 @@ sleep_lead_ns=35000000000
 # The armed due is the grant deadline less the supervisor's loss charge,
 # rounded down to its timer quantum: 250 to 275 ms earlier today.
 arm_lead_max_ns=1000000000
-namespace=cnv-mesh
+namespace=cvl-mesh
 wireguard=cnvwg0
 uuid='^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
 uuid_v4='^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
@@ -41,13 +41,13 @@ decimal='^(0|[1-9][0-9]{0,19})$'
 
 slot_endpoint() {
   case $1 in
-    cnv-lab-c[1-4]) printf '198.18.124.%s\n' "${1#cnv-lab-c}" ;;
-    cnv-lab-h1) printf '198.18.124.5\n' ;;
-    cnv-lab-h2) printf '198.18.124.6\n' ;;
+    cvl-lab-c[1-4]) printf '198.18.124.%s\n' "${1#cvl-lab-c}" ;;
+    cvl-lab-h1) printf '198.18.124.5\n' ;;
+    cvl-lab-h2) printf '198.18.124.6\n' ;;
   esac
 }
 
-[[ $# -ge 4 && $1 =~ ^[0-9a-f]{64}$ && $2 =~ ^cnv-lab-(c[1-4]|h[12])$ && $3 == "$(slot_endpoint "$2")" ]] ||
+[[ $# -ge 4 && $1 =~ ^[0-9a-f]{64}$ && $2 =~ ^cvl-lab-(c[1-4]|h[12])$ && $3 == "$(slot_endpoint "$2")" ]] ||
   die 'expected a build digest and a phase1 slot'
 [[ $(uname -s) == Linux && $(uname -m) == aarch64 ]] || die 'requires a Linux ARM64 guest'
 if [[ $EUID != 0 ]]; then
@@ -61,7 +61,7 @@ shift 4
 jq -e --arg pin "$pin" --arg name "$name" '.build_sha256 == $pin and .guest == $name' "$base/owner" >/dev/null ||
   die 'the deployment owner differs from this build and slot'
 
-host_only() { [[ $name == cnv-lab-h[12] ]] || die "$1 runs on a host slot only"; }
+host_only() { [[ $name == cvl-lab-h[12] ]] || die "$1 runs on a host slot only"; }
 boot_id() {
   local boot
   boot=$(cat /proc/sys/kernel/random/boot_id)

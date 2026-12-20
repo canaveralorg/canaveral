@@ -19,7 +19,7 @@ const label = 'linux-arm64-vm-rehearsal';
 const scope = 'Single-Mac VM rehearsal of a jittery, lossy network. Not phase 1 proof 11, which needs real machines on a home network.';
 const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const ns = /^(0|[1-9][0-9]{0,19})$/;
-const names = ['c1', 'c2', 'c3', 'c4', 'h1', 'h2'].map(slot => 'cnv-lab-' + slot);
+const names = ['c1', 'c2', 'c3', 'c4', 'h1', 'h2'].map(slot => 'cvl-lab-' + slot);
 const exitCodes = { passed: 0, failed: 1, inconclusive: 3 };
 // A user-v2 guest address without leading zeros. Lima's gateway takes .1
 // when SSH has its own link and .2 when SSH shares the user-v2 link, so a

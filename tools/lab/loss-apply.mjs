@@ -1,7 +1,7 @@
 // Applies a qualified measured-lab loss timing profile to the managed phase1
 // deployment. See docs/lab.md#apply-a-lab-loss-timing-profile.
 //
-// Usage: node loss-apply.mjs apply [--spare=cnv-lab-c4] DEPLOY_RECEIPT PROFILE_JSON VERSION MEASUREMENT_RECEIPT...
+// Usage: node loss-apply.mjs apply [--spare=cvl-lab-c4] DEPLOY_RECEIPT PROFILE_JSON VERSION MEASUREMENT_RECEIPT...
 //
 // It first runs the read-only loss timing plan and requires status
 // qualified, mesh drain bounds and a live execution. It changes nothing until
@@ -15,8 +15,8 @@
 // requires every voter's status --local to report exactly the profile's
 // lossTiming summary.
 //
-// With --spare=cnv-lab-c4 (or the candidate option) the profile's voter
-// bounds must also cover the staged learner cnv-lab-c4. Before anything
+// With --spare=cvl-lab-c4 (or the candidate option) the profile's voter
+// bounds must also cover the staged learner cvl-lab-c4. Before anything
 // changes, apply reads c4 again and requires the same build, boot, node and
 // replicated store as the candidate, and a learner caught up through the
 // leader's sampled applied position. It never counts c4 towards the
@@ -27,7 +27,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import {
   canonicalProfile, candidateSummary, checkCandidateStatus, classifyTiming, defaultIo as planIo, labHome,
-  lossTimingDeployment, parseLossTimingProfile, planLossTiming, proof6Candidate, spareOption, timingSummary,
+  inspectCandidate, lossTimingDeployment, parseLossTimingProfile, planLossTiming, spareOption, timingSummary,
 } from './loss-timing.mjs';
 import { digest, read, transfer } from './phase1-transfer.mjs';
 
@@ -152,7 +152,7 @@ export function inspected(slot, seen) {
 
 // The live candidate must still be the one the profile was composed for.
 async function confirmCandidate(io, receipt, deployment) {
-  const fresh = proof6Candidate(receipt, await io.inspectSpare());
+  const fresh = await inspectCandidate(receipt, io);
   const { guest, role, node_id, boot_id, management_ipv4 } = deployment.candidate;
   need(same(fresh, { guest, role, node_id, boot_id, management_ipv4 }),
     `${guest}: the live spare is not the candidate (build, boot, node or address changed).`);
@@ -309,7 +309,7 @@ export function defaultIo(receipt) {
   };
 }
 
-const usage = 'usage: loss-apply.mjs apply [--spare=cnv-lab-c4] DEPLOY_RECEIPT PROFILE_JSON VERSION MEASUREMENT_RECEIPT...';
+const usage = 'usage: loss-apply.mjs apply [--spare=cvl-lab-c4] DEPLOY_RECEIPT PROFILE_JSON VERSION MEASUREMENT_RECEIPT...';
 
 export async function main(argv, { env = process.env, io, log = console.log, limits } = {}) {
   const { spare, rest: args } = spareOption(argv);
@@ -325,7 +325,7 @@ export async function main(argv, { env = process.env, io, log = console.log, lim
     for (const key of Object.keys(env)) if (key.startsWith('LIMA_') && key !== 'LIMA_HOME') delete env[key];
     runIo = defaultIo(receipt);
   }
-  const candidate = spare ? proof6Candidate(receipt, await runIo.inspectSpare()) : undefined;
+  const candidate = spare ? await inspectCandidate(receipt, runIo) : undefined;
   const result = await applyLossTiming({ receipt, profileBytes, version: Number(version), measurementBytes, candidate },
     runIo, limits);
   log(JSON.stringify(result, null, 2));

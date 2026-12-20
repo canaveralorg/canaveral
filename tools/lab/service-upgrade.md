@@ -32,7 +32,7 @@ as root, streamed through `tools/lab/lab run GUEST --root`. It never runs on
 the Mac and never changes the Mac's network. Each step first proves the guest
 is disposable: Linux ARM64 in a VM, the root-owned `0600`
 `/etc/canaveral-lab-guest` marker that lab provisioning writes, the hostname
-`lima-GUEST` for exactly the named `cnv-lab-*` guest and the synced lab
+`lima-GUEST` for exactly the named `cvl-lab-*` guest and the synced lab
 source. After `stage`, every step also requires the helper's claim for the
 same guest and boot.
 
@@ -68,7 +68,9 @@ runs in it at the same time.
 `preflight` and `stage` refuse a guest with an installed `canaveral-core`, any
 `canaveral*` unit or unit file, a running `canaverald`, `canaveral`,
 `containerd`, shim (matched by its 15-character process name) or `runc`, an
-existing helper root, cgroup, namespace or link, any namespace the mesh provisioner already holds in
+existing helper root, cgroup, namespace or link, a `cnv-mesh` or `cvl-mesh`
+namespace, a `cnv-mesh-host` or `cvl-mesh-host` link, any namespace the mesh
+provisioner already holds in
 `/run/canaveral-mesh`, an unreadable forwarding sysctl, an address or
 route in `198.18.124.0/24` or `10.84.0.0/24`, a Canaveral nftables table, or
 a listener on ports 18080, 18443, 18444 or 51820. `cleanup` stops only the
@@ -131,7 +133,7 @@ The lead provides these. The helper checks what it can and refuses otherwise.
 ```sh
 set -euo pipefail
 lab=tools/lab/lab
-GUEST=cnv-lab-upgrade
+GUEST=cvl-lab-upgrade
 "$lab" create "$GUEST"
 "$lab" sync "$GUEST" "$SOURCE" "$NEW_REF"
 "$lab" container-runtime "$GUEST"

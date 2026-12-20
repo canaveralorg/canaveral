@@ -23,7 +23,7 @@ const scope = 'D106 VM rehearsal on one Mac: Linux voters and hosts in nested-KV
 const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const ns = /^(0|[1-9][0-9]{0,19})$/;
 const invocation = /^[0-9a-f]{32}$/;
-const slots = ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-h1', 'cnv-lab-h2'];
+const slots = ['cvl-lab-c1', 'cvl-lab-c2', 'cvl-lab-c3', 'cvl-lab-h1', 'cvl-lab-h2'];
 const endpoints = ['198.18.124.1', '198.18.124.2', '198.18.124.3', '198.18.124.5', '198.18.124.6'];
 const variants = { 1: ['power-off'], 2: ['cut', 'pause', 'kill'] };
 const lossRefusals = new Set(['no_qualified_timing_profile', 'loss_timing_profile_lab_only',
@@ -92,7 +92,7 @@ export function hostLossPlan(receipt, { proof, variant, target, witness, workloa
     new Set(receipt.guests.map(slot => slot.management_ipv4)).size === slots.length &&
     !['192.168.104.1', '192.168.104.2'].every(gateway => receipt.guests.some(slot => slot.management_ipv4 === gateway)) &&
     new Set(receipt.guests.map(slot => slot.node_id)).size === slots.length,
-  'Expected a deployed three-voter receipt with exactly cnv-lab-c1 to c3, h1 and h2.');
+  'Expected a deployed three-voter receipt with exactly cvl-lab-c1 to c3, h1 and h2.');
   const guests = receipt.guests.map((slot, i) => ({
     guest: slot.guest, role: slot.expected_role, node_id: slot.node_id, boot_id: slot.boot_id,
     management_ipv4: slot.management_ipv4, endpoint: endpoints[i], placement: slot.placement,
@@ -109,7 +109,7 @@ export function hostLossPlan(receipt, { proof, variant, target, witness, workloa
   const host = guests.find(slot => slot.guest === target && slot.role === 'host');
   const survivor = guests.find(slot => slot.role === 'host' && slot !== host);
   requireHostLoss(host?.placement?.roster_loaded === true && survivor?.placement?.roster_loaded === true,
-    'The target must be cnv-lab-h1 or h2, and both hosts must have loaded VM placement.');
+    'The target must be cvl-lab-h1 or h2, and both hosts must have loaded VM placement.');
   const observer = guests.find(slot => slot.guest === witness && slot !== host);
   requireHostLoss(observer, 'The witness must be another guest of this deployment.');
   requireHostLoss(typeof workload === 'string' && uuid.test(workload), 'Expected the replica reservation UUID from workloadId.');

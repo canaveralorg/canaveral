@@ -21,7 +21,7 @@ import { CGROUP_PARENT, EXIT, FILES, credentialFindings, grade, gradeDirectory }
 const guestScript = fileURLToPath(new URL('./service-upgrade-guest.sh', import.meta.url));
 const fake = fileURLToPath(new URL('./service-upgrade-fake.mjs', import.meta.url));
 const grader = fileURLToPath(new URL('./service-upgrade.mjs', import.meta.url));
-const GUEST = 'cnv-lab-u1';
+const GUEST = 'cvl-lab-u1';
 const TOKEN = 'SESSION-TOKEN-must-never-leave-the-guest';
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const OLD_BUILD = '620fd775c';
@@ -68,7 +68,7 @@ function platformTool(name, top) {
   const path = platformCache.get(name);
   if (path === null) return null;
   for (const candidate of [path, realpathSync(path)]) {
-    assert.ok(!candidate.startsWith(top + '/') && !candidate.includes('/cnv-upgrade-'), `${name} resolves into a fixture`);
+    assert.ok(!candidate.startsWith(top + '/') && !/\/c(?:nv|vl)-upgrade-/.test(candidate), `${name} resolves into a fixture`);
   }
   return path;
 }
@@ -153,7 +153,7 @@ const absolutePaths = text => [...new Set([...text.matchAll(
 // provisioner, the lab container runtime and both releases' staged inputs.
 function guestWorld(t, overrides = {}) {
   const prefix = process.env.CANAVERAL_LAB_TEST_TMPDIR;
-  const top = mkdtempSync(prefix ? `${prefix}/cnv-upgrade-${GUEST}.` : `/tmp/cnv-upgrade-${GUEST}.`);
+  const top = mkdtempSync(prefix ? `${prefix}/cvl-upgrade-${GUEST}.` : `/tmp/cvl-upgrade-${GUEST}.`);
   t.after(() => rmSync(top, { recursive: true, force: true }));
   const G = join(top, 'g');
   const bin = join(top, 'bin');
@@ -337,7 +337,7 @@ test('service upgrade guest refuses before any change without the marker, a VM, 
     [fixture => rmSync(join(fixture.G, 'etc/canaveral-lab-guest')), /disposable guest marker/],
     [fixture => chmodSync(join(fixture.G, 'etc/canaveral-lab-guest'), 0o644), /disposable guest marker/],
     [{ virt: 'none' }, /no virtual machine/],
-    [fixture => fixture.write('proc/sys/kernel/hostname', 'lima-cnv-lab-other\n'), /hostname is not lima-cnv-lab-u1/],
+    [fixture => fixture.write('proc/sys/kernel/hostname', 'lima-cvl-lab-other\n'), /hostname is not lima-cvl-lab-u1/],
     [{ machine: 'x86_64' }, /Linux ARM64/],
     [fixture => rmSync(join(fixture.G, 'opt/canaveral-lab/source'), { recursive: true }), /synced lab source/],
   ];
@@ -361,7 +361,7 @@ test('service upgrade guest refuses before any change without the marker, a VM, 
   const named = spawnSync(fixture.bash, [guestScript, 'preflight', 'not-a-lab-guest'],
     { encoding: 'utf8', env: { PATH: empty, LC_ALL: 'C' }, cwd: empty });
   assert.notEqual(named.status, 0);
-  assert.match(named.stderr, /cnv-lab-\* lab guest name/);
+  assert.match(named.stderr, /cvl-lab-\* lab guest name/);
   assert.equal(fixture.run('preflight').status, 0);
 });
 
@@ -379,8 +379,12 @@ test('service upgrade preflight refuses unmanaged state and missing runtime prer
     [fixture => fixture.setWorld({ processes: ['canaverald'] }), /a canaverald process is running/],
     [fixture => fixture.setWorld({ processes: ['containerd-shim-runc-v2'] }), /a containerd-shim-runc-v2 process is running/],
     [fixture => writeFileSync(join(fixture.G, 'run/netns/cnvupg'), ''), /netns\/cnvupg already exists/],
+    [fixture => writeFileSync(join(fixture.G, 'run/netns/cnv-mesh'), ''), /netns\/cnv-mesh already exists/],
+    [fixture => writeFileSync(join(fixture.G, 'run/netns/cvl-mesh'), ''), /netns\/cvl-mesh already exists/],
     [fixture => mkdirSync(join(fixture.G, 'sys/fs/cgroup/canaveral-upgrade-lab')), /canaveral-upgrade-lab already exists/],
     [fixture => fixture.setWorld({ links: ['cnvupg-host'] }), /link cnvupg-host already exists/],
+    [fixture => fixture.setWorld({ links: ['cnv-mesh-host'] }), /link cnv-mesh-host already exists/],
+    [fixture => fixture.setWorld({ links: ['cvl-mesh-host'] }), /link cvl-mesh-host already exists/],
     [fixture => fixture.setWorld({ extraAddresses: '5: br0    inet 10.84.0.1/28 scope global br0\n' }), /an address in/],
     [fixture => fixture.setWorld({ extraRoutes: '198.18.124.2 via 192.168.104.2 dev eth0 proto 99\n' }), /a route in/],
     [fixture => fixture.setWorld({ nft: 'table inet cnv_project_boundary\n' }), /nftables table exists/],
@@ -858,7 +862,7 @@ test('service upgrade cleanup after a reboot still runs while every other step r
   const other = guestWorld(t);
   other.stage();
   const claim = JSON.parse(readFileSync(join(other.root, 'claim.json'), 'utf8'));
-  writeFileSync(join(other.root, 'claim.json'), JSON.stringify({ ...claim, guest: 'cnv-lab-u2' }));
+  writeFileSync(join(other.root, 'claim.json'), JSON.stringify({ ...claim, guest: 'cvl-lab-u2' }));
   assert.match(other.run('cleanup').stderr, /belongs to another guest/);
   assert.ok(existsSync(other.root));
 });

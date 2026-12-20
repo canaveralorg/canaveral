@@ -27,7 +27,7 @@ const receiptKeys = ['kind', 'schema', 'provenance', 'installation_id', 'build_s
   'conservative_value', 'samples', 'method'];
 
 function receipt({ voters = 4, ...options } = {}) {
-  const names = [...Array.from({ length: voters }, (_, i) => `cnv-lab-c${i + 1}`), 'cnv-lab-h1', 'cnv-lab-h2'];
+  const names = [...Array.from({ length: voters }, (_, i) => `cvl-lab-c${i + 1}`), 'cvl-lab-h1', 'cvl-lab-h2'];
   const endpoints = [...Array.from({ length: voters }, (_, i) => i + 1), 5, 6];
   return {
     status: 'deployed', build_sha256: pin, commit, installation_id: installation, voters,
@@ -252,20 +252,20 @@ function fakeIo(deployment, guests = {}, { hello = {}, interruptAt } = {}) {
 }
 
 function workspace(t) {
-  const directory = mkdtempSync(join(tmpdir(), 'cnv-loss-clock.'));
+  const directory = mkdtempSync(join(tmpdir(), 'cvl-loss-clock.'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const receiptPath = join(directory, 'receipt.json');
   writeFileSync(receiptPath, JSON.stringify(receipt()));
   return { directory, receiptPath, deployment: lossClockDeployment(receipt()) };
 }
 
-const slowHosts = { 'cnv-lab-h1': { ratePpm: 999_950n }, 'cnv-lab-h2': { ratePpm: 999_980n,
+const slowHosts = { 'cvl-lab-h1': { ratePpm: 999_950n }, 'cvl-lab-h2': { ratePpm: 999_980n,
   pauses: [{ at: 100n * second, ns: 120n * ms }] } };
 
 test('phase1 loss clock run emits matching receipts per role with auditable evidence', async t => {
   const { directory, receiptPath, deployment } = workspace(t);
   const output = join(directory, 'run');
-  const io = fakeIo(deployment, { ...slowHosts, 'cnv-lab-c2': { ratePpm: 1_000_040n } });
+  const io = fakeIo(deployment, { ...slowHosts, 'cvl-lab-c2': { ratePpm: 1_000_040n } });
   let printed;
   const code = await main(['measure', receiptPath, output, '300', '1000', 'idle'], { io, log: text => { printed = text; } });
   assert.equal(code, 0);
@@ -306,38 +306,38 @@ test('phase1 loss clock run emits matching receipts per role with auditable evid
     assert.equal(parsed.samples, again.samples);
   }
   const value = (guest, bound) => BigInt(index.receipts.find(r => r.guest === guest && r.bound === bound).conservative_value);
-  assert.ok(value('cnv-lab-h2', 'lostHostNs') >= 119n * ms);
-  assert.equal(value('cnv-lab-h2', 'lostHostNs'), value('cnv-lab-h2', 'survivorClockLossNs'));
-  assert.ok(value('cnv-lab-h1', 'slowHostPpm') <= 999_950n);
-  assert.ok(value('cnv-lab-c2', 'fastControllerPpm') >= 1_000_040n);
-  assert.ok(value('cnv-lab-c1', 'controllerErrorNs') > value('cnv-lab-c1', 'observerErrorNs'));
+  assert.ok(value('cvl-lab-h2', 'lostHostNs') >= 119n * ms);
+  assert.equal(value('cvl-lab-h2', 'lostHostNs'), value('cvl-lab-h2', 'survivorClockLossNs'));
+  assert.ok(value('cvl-lab-h1', 'slowHostPpm') <= 999_950n);
+  assert.ok(value('cvl-lab-c2', 'fastControllerPpm') >= 1_000_040n);
+  assert.ok(value('cvl-lab-c1', 'controllerErrorNs') > value('cvl-lab-c1', 'observerErrorNs'));
   // Sampling is bounded and every session is closed.
-  assert.equal(io.calls.filter(call => call[0] === 'request' && call[1] === 'cnv-lab-c1' && call[2] !== 'd').length, 301);
+  assert.equal(io.calls.filter(call => call[0] === 'request' && call[1] === 'cvl-lab-c1' && call[2] !== 'd').length, 301);
   assert.equal(io.calls.filter(call => call[0] === 'close').length, 6);
   assert.ok(io.calls.filter(call => call[0] === 'open').every(call => call[2] === 300));
 });
 
 test('phase1 loss clock run withholds receipts for refused, rebooted or interrupted windows', async t => {
   const { directory, receiptPath, deployment } = workspace(t);
-  const io = fakeIo(deployment, { ...slowHosts, 'cnv-lab-c3': { bootAt: n => (n > 50 ? boot(9) : undefined) },
-    'cnv-lab-c2': { dropAt: 5 }, 'cnv-lab-c4': { suspends: [{ at: 60n * second, ns: 1n * second }] } },
-  { hello: { 'cnv-lab-h2': { boot_id: boot(8) } } });
+  const io = fakeIo(deployment, { ...slowHosts, 'cvl-lab-c3': { bootAt: n => (n > 50 ? boot(9) : undefined) },
+    'cvl-lab-c2': { dropAt: 5 }, 'cvl-lab-c4': { suspends: [{ at: 60n * second, ns: 1n * second }] } },
+  { hello: { 'cvl-lab-h2': { boot_id: boot(8) } } });
   const output = join(directory, 'partial');
   assert.equal(await main(['measure', receiptPath, output, '300'], { io, log: () => {} }), 3);
   const index = JSON.parse(readFileSync(join(output, 'index.json'), 'utf8'));
   assert.equal(index.status, 'partial');
   const guests = new Set(index.receipts.map(r => r.guest));
-  for (const refused of ['cnv-lab-h2', 'cnv-lab-c3', 'cnv-lab-c4']) assert.ok(!guests.has(refused), refused);
-  assert.deepEqual(index.receipts.filter(r => r.guest === 'cnv-lab-c2').map(r => r.bound).sort(),
+  for (const refused of ['cvl-lab-h2', 'cvl-lab-c3', 'cvl-lab-c4']) assert.ok(!guests.has(refused), refused);
+  assert.deepEqual(index.receipts.filter(r => r.guest === 'cvl-lab-c2').map(r => r.bound).sort(),
     ['fastControllerPpm', 'fastObserverPpm', 'observerErrorNs', 'slowSurvivorPpm', 'survivorClockLossNs']);
   const text = index.missing.join('\n');
-  assert.match(text, /slowHostPpm for cnv-lab-h2: hello: the guest boot differs/);
-  assert.match(text, /fastControllerPpm for cnv-lab-c3: sample 51: the guest rebooted/);
-  assert.match(text, /controllerErrorNs for cnv-lab-c2: the guest dropped timer events/);
-  assert.match(text, /observerErrorNs for cnv-lab-c4: guest boot clock moved/);
-  assert.ok(!io.calls.some(call => call[0] === 'request' && call[1] === 'cnv-lab-h2'));
+  assert.match(text, /slowHostPpm for cvl-lab-h2: hello: the guest boot differs/);
+  assert.match(text, /fastControllerPpm for cvl-lab-c3: sample 51: the guest rebooted/);
+  assert.match(text, /controllerErrorNs for cvl-lab-c2: the guest dropped timer events/);
+  assert.match(text, /observerErrorNs for cvl-lab-c4: guest boot clock moved/);
+  assert.ok(!io.calls.some(call => call[0] === 'request' && call[1] === 'cvl-lab-h2'));
   const evidence = JSON.parse(readFileSync(join(output, 'evidence.json'), 'utf8'));
-  assert.equal(evidence.guests.find(g => g.guest === 'cnv-lab-c3').samples.at(-1).reply.boot, boot(9));
+  assert.equal(evidence.guests.find(g => g.guest === 'cvl-lab-c3').samples.at(-1).reply.boot, boot(9));
 
   const stopped = fakeIo(deployment, slowHosts, { interruptAt: 30 });
   const interrupted = join(directory, 'interrupted');
@@ -363,7 +363,7 @@ test('phase1 loss clock command validates its arguments, output and lab home bef
   writeFileSync(ordinary, JSON.stringify(receipt({ labLossTiming: false })));
   await assert.rejects(main(['measure', ordinary, out], { io, log: () => {} }), /--lab-loss-timing/);
   const shifted = receipt();
-  shifted.guests[4].guest = 'cnv-lab-h2';
+  shifted.guests[4].guest = 'cvl-lab-h2';
   writeFileSync(ordinary, JSON.stringify(shifted));
   await assert.rejects(main(['measure', ordinary, out], { io, log: () => {} }), /slots in order/);
   mkdirSync(join(directory, 'exists'));
@@ -379,6 +379,12 @@ test('phase1 loss clock command validates its arguments, output and lab home bef
   assert.throws(() => labHome({ CANAVERAL_LAB_HOME: home }), /Not a phase1 lab home/);
   writeFileSync(join(home, '.canaveral-lab-home'), 'phase1\n');
   assert.equal(labHome({ CANAVERAL_LAB_HOME: home }), home);
+  // D125: a guest of the previous prefix belongs to the older checkout.
+  mkdirSync(join(home, 'cnv-lab-c2'));
+  assert.throws(() => labHome({ CANAVERAL_LAB_HOME: home }),
+    /previous cnv-lab- guest prefix: cnv-lab-c2\. Finish[\s\S]*separate empty CANAVERAL_LAB_HOME/);
+  rmSync(join(home, 'cnv-lab-c2'), { recursive: true });
+  assert.equal(labHome({ CANAVERAL_LAB_HOME: home }), home);
   const env = { CANAVERAL_LAB_HOME: join(directory, 'missing'), LIMA_INSTANCE: 'x' };
   await assert.rejects(main(['measure', receiptPath, out], { env, log: () => {} }), /Not a phase1 lab home/);
   assert.ok(!existsSync(out));
@@ -387,7 +393,7 @@ test('phase1 loss clock command validates its arguments, output and lab home bef
 // Run a stub limactl that answers like the sampler, to check the session's
 // arguments, line framing, arrival stamps, timeout and process group kill.
 test('phase1 loss clock session frames replies, stamps arrival and times out a silent guest', async t => {
-  const directory = mkdtempSync(join(tmpdir(), 'cnv-loss-clock-session.'));
+  const directory = mkdtempSync(join(tmpdir(), 'cvl-loss-clock-session.'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const stub = join(directory, 'limactl');
   writeFileSync(stub, `#!/usr/bin/env node
@@ -401,24 +407,24 @@ setInterval(() => {}, 1000);
   chmodSync(stub, 0o755);
   let stamp = 0n;
   const clock = { hrtime: () => (stamp += 10n), wallMs: () => 42 };
-  const session = openSession('cnv-lab-c1', [pin, 'cnv-lab-c1', '192.168.104.2', '300'], clock, { command: stub });
+  const session = openSession('cvl-lab-c1', [pin, 'cvl-lab-c1', '192.168.104.2', '300'], clock, { command: stub });
   t.after(() => session.close());
   assert.deepEqual((await session.next(10_000)).value, { kind: 'hello' });
   const reply = await session.request('s 7', 10_000);
   assert.deepEqual(reply, { value: { seq: 7 }, received_ns: 20n, wall_ms: 42 });
   const args = JSON.parse(readFileSync(join(directory, 'args.json'), 'utf8'));
   assert.deepEqual(args.slice(0, 9), ['--tty=false', 'shell', '--start=false', '--reconnect=false', '--workdir',
-    '/opt/canaveral-lab', 'cnv-lab-c1', '/bin/bash', '-c']);
+    '/opt/canaveral-lab', 'cvl-lab-c1', '/bin/bash', '-c']);
   assert.equal(args[9], readFileSync(guestScript, 'utf8'));
-  assert.deepEqual(args.slice(10), ['loss-clock-guest', pin, 'cnv-lab-c1', '192.168.104.2', '300']);
+  assert.deepEqual(args.slice(10), ['loss-clock-guest', pin, 'cvl-lab-c1', '192.168.104.2', '300']);
   await assert.rejects(session.request('x', 200), /did not reply in time/);
   await assert.rejects(session.request('s 8', 200), /did not reply in time|session ended/);
 });
 
 // Source the guest script with stub executables for runuser, adjtimex and
 // ps, a fake /proc and /sys, and the real node sampler.
-async function guest(t, args, lines = [], { owner = { build_sha256: pin, guest: 'cnv-lab-c1', address: '192.168.104.2' } } = {}) {
-  const directory = mkdtempSync(join(tmpdir(), 'cnv-loss-clock-guest.'));
+async function guest(t, args, lines = [], { owner = { build_sha256: pin, guest: 'cvl-lab-c1', address: '192.168.104.2' } } = {}) {
+  const directory = mkdtempSync(join(tmpdir(), 'cvl-loss-clock-guest.'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const bin = join(directory, 'bin');
   mkdirSync(bin);
@@ -468,10 +474,10 @@ async function guest(t, args, lines = [], { owner = { build_sha256: pin, guest: 
 }
 
 test('phase1 loss clock guest checks its slot and answers read-only clock samples as nobody', async t => {
-  const result = await guest(t, [pin, 'cnv-lab-c1', '192.168.104.2', '300'], ['s 1', 'd', 's 2', 'q']);
+  const result = await guest(t, [pin, 'cvl-lab-c1', '192.168.104.2', '300'], ['s 1', 'd', 's 2', 'q']);
   assert.equal(result.status, 0, result.stderr);
   const [hello, first, discipline, second] = result.lines;
-  assert.deepEqual(hello, { kind: 'hello', guest: 'cnv-lab-c1', identity: { installation_id: installation, node_id: node(1) },
+  assert.deepEqual(hello, { kind: 'hello', guest: 'cvl-lab-c1', identity: { installation_id: installation, node_id: node(1) },
     boot_id: boot(1), timer_ms: 20, clocksource: 'arch_sys_counter',
     discipline: { tick_us: 10000, frequency_scaled_ppm: -1234, status: 8193, time_daemons: ['systemd-timesyncd'] } });
   assert.equal(first.seq, 1);
@@ -486,14 +492,14 @@ test('phase1 loss clock guest checks its slot and answers read-only clock sample
   assert.ok(BigInt(second.monotonic_ns) > BigInt(first.monotonic_after_ns));
   assert.equal(result.log, 'runuser canaveral-core\nrunuser nobody\n');
 
-  const unknown = await guest(t, [pin, 'cnv-lab-c1', '192.168.104.2', '300'], ['s 1', 'rm -rf /']);
+  const unknown = await guest(t, [pin, 'cvl-lab-c1', '192.168.104.2', '300'], ['s 1', 'rm -rf /']);
   assert.equal(unknown.status, 2);
   for (const [args, owner, message] of [
-    [['f'.repeat(64), 'cnv-lab-c1', '192.168.104.2', '300'], undefined, /not the deployed slot/],
-    [[pin, 'cnv-lab-c1', '192.168.104.9', '300'], undefined, /not the deployed slot/],
-    [[pin, 'cnv-lab-c9', '192.168.104.2', '300'], undefined, /phase1 slot/],
-    [[pin, 'cnv-lab-c1', '192.168.104.2', '14401'], undefined, /bounded duration/],
-    [[pin, 'cnv-lab-h1', '192.168.104.2', '300'], undefined, /not the deployed slot/],
+    [['f'.repeat(64), 'cvl-lab-c1', '192.168.104.2', '300'], undefined, /not the deployed slot/],
+    [[pin, 'cvl-lab-c1', '192.168.104.9', '300'], undefined, /not the deployed slot/],
+    [[pin, 'cvl-lab-c9', '192.168.104.2', '300'], undefined, /phase1 slot/],
+    [[pin, 'cvl-lab-c1', '192.168.104.2', '14401'], undefined, /bounded duration/],
+    [[pin, 'cvl-lab-h1', '192.168.104.2', '300'], undefined, /not the deployed slot/],
   ]) {
     const refused = await guest(t, args, [], owner ? { owner } : undefined);
     assert.equal(refused.status, 1);
@@ -503,7 +509,7 @@ test('phase1 loss clock guest checks its slot and answers read-only clock sample
   }
 });
 
-// Proof 6's three-voter deployment with its spare cnv-lab-c4 staged as a
+// Proof 6's three-voter deployment with its spare cvl-lab-c4 staged as a
 // learner (node 4, boot 4). The candidate is read from c4's inspect reply.
 const receipt3 = () => ({ ...receipt({ voters: 3 }), lab_controls: { raftCuts: false, lossTimingProfile: true },
   roster: { membership: { voterSets: [[node(1), node(2), node(3)]] } } });
@@ -516,11 +522,11 @@ const spareInspection = (fields = {}) => ({
 const voterBounds = ['controllerErrorNs', 'fastControllerPpm', 'fastObserverPpm', 'observerErrorNs'];
 
 test('phase1 loss clock run samples an opted-in spare learner for the voter bounds only', async t => {
-  const directory = mkdtempSync(join(tmpdir(), 'cnv-loss-clock-spare.'));
+  const directory = mkdtempSync(join(tmpdir(), 'cvl-loss-clock-spare.'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const receiptPath = join(directory, 'receipt.json');
   writeFileSync(receiptPath, JSON.stringify(receipt3()));
-  const candidate = { guest: 'cnv-lab-c4', role: 'control', node_id: node(4), boot_id: boot(4),
+  const candidate = { guest: 'cvl-lab-c4', role: 'control', node_id: node(4), boot_id: boot(4),
     management_ipv4: '192.168.104.5' };
   const spareIo = (inspection = spareInspection(), guests = {}) => {
     const io = fakeIo(lossClockDeployment(receipt3(), { candidate }), { ...slowHosts, ...guests });
@@ -528,24 +534,24 @@ test('phase1 loss clock run samples an opted-in spare learner for the voter boun
     return io;
   };
 
-  const io = spareIo(undefined, { 'cnv-lab-c4': { ratePpm: 1_000_070n } });
+  const io = spareIo(undefined, { 'cvl-lab-c4': { ratePpm: 1_000_070n } });
   const output = join(directory, 'spare');
-  assert.equal(await main(['measure', '--spare=cnv-lab-c4', receiptPath, output, '300'], { io, log: () => {} }), 0);
+  assert.equal(await main(['measure', '--spare=cvl-lab-c4', receiptPath, output, '300'], { io, log: () => {} }), 0);
   // The spare is read before any guest session opens.
   assert.deepEqual(io.calls[0], ['inspectSpare']);
   assert.deepEqual(io.calls.filter(call => call[0] === 'open').map(call => call[1]),
-    ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-h1', 'cnv-lab-h2', 'cnv-lab-c4']);
+    ['cvl-lab-c1', 'cvl-lab-c2', 'cvl-lab-c3', 'cvl-lab-h1', 'cvl-lab-h2', 'cvl-lab-c4']);
   const index = JSON.parse(readFileSync(join(output, 'index.json'), 'utf8'));
   assert.equal(index.status, 'measured');
-  assert.equal(index.candidate.guest, 'cnv-lab-c4');
+  assert.equal(index.candidate.guest, 'cvl-lab-c4');
   assert.equal(index.candidate.role, 'learner');
   assert.deepEqual(index.candidate.supplies, Object.keys(boundSources.candidate));
   assert.equal(index.receipts.length, 3 * 6 + 2 * 4 + 4);
-  const spare = index.receipts.filter(entry => entry.guest === 'cnv-lab-c4');
+  const spare = index.receipts.filter(entry => entry.guest === 'cvl-lab-c4');
   assert.deepEqual(spare.map(entry => entry.bound).sort(), voterBounds);
   const evidenceBytes = readFileSync(join(output, 'evidence.json'));
   const evidence = JSON.parse(evidenceBytes);
-  assert.equal(evidence.guests.at(-1).guest, 'cnv-lab-c4');
+  assert.equal(evidence.guests.at(-1).guest, 'cvl-lab-c4');
   assert.equal(evidence.guests.at(-1).candidate, true);
   assert.equal(evidence.guests.filter(guest => guest.candidate).length, 1);
   const opted = timingDeployment(receipt3(), { candidate });
@@ -555,7 +561,7 @@ test('phase1 loss clock run samples an opted-in spare learner for the voter boun
     assert.deepEqual(parsed.subject, { node_id: node(4), boot_id: boot(4) });
     assert.ok(parsed.method.includes(digest(evidenceBytes)));
     // The plan reads it only for an opted-in candidate.
-    assert.equal(parseMeasurement(bytes, opted).guest, 'cnv-lab-c4');
+    assert.equal(parseMeasurement(bytes, opted).guest, 'cvl-lab-c4');
     assert.throws(() => parseMeasurement(bytes, timingDeployment(receipt3())), /outside this deployment/);
   }
   assert.ok(BigInt(spare.find(entry => entry.bound === 'fastControllerPpm').conservative_value) >= 1_000_070n);
@@ -564,17 +570,17 @@ test('phase1 loss clock run samples an opted-in spare learner for the voter boun
   const plain = spareIo();
   const ordinary = join(directory, 'ordinary');
   assert.equal(await main(['measure', receiptPath, ordinary, '300'], { io: plain, log: () => {} }), 0);
-  assert.ok(!plain.calls.some(call => call[0] === 'inspectSpare' || call[1] === 'cnv-lab-c4'));
+  assert.ok(!plain.calls.some(call => call[0] === 'inspectSpare' || call[1] === 'cvl-lab-c4'));
   const plainIndex = JSON.parse(readFileSync(join(ordinary, 'index.json'), 'utf8'));
   assert.equal(plainIndex.candidate, undefined);
   assert.equal(plainIndex.receipts.length, 3 * 6 + 2 * 4);
 
   // A refused flag or spare changes nothing and opens no session.
   for (const [args, inspection, error] of [
-    [['--spare=cnv-lab-c3'], undefined, /takes only cnv-lab-c4/],
-    [['--spare=cnv-lab-c4', '--spare=cnv-lab-c4'], undefined, /more than once/],
-    [['--spare=cnv-lab-c4'], spareInspection({ build_sha256: 'c'.repeat(64) }), /staged build/],
-    [['--spare=cnv-lab-c4'], spareInspection({ replicated: false }), /replicated control store/],
+    [['--spare=cvl-lab-c3'], undefined, /takes only cvl-lab-c4/],
+    [['--spare=cvl-lab-c4', '--spare=cvl-lab-c4'], undefined, /more than once/],
+    [['--spare=cvl-lab-c4'], spareInspection({ build_sha256: 'c'.repeat(64) }), /staged build/],
+    [['--spare=cvl-lab-c4'], spareInspection({ replicated: false }), /replicated control store/],
   ]) {
     const refused = spareIo(inspection);
     const out = join(directory, `refused-${refused.calls.length}-${Math.random()}`);
@@ -584,6 +590,6 @@ test('phase1 loss clock run samples an opted-in spare learner for the voter boun
   }
   const four = join(directory, 'four.json');
   writeFileSync(four, JSON.stringify({ ...receipt(), roster: receipt3().roster }));
-  await assert.rejects(main(['measure', '--spare=cnv-lab-c4', four, join(directory, 'none'), '300'],
+  await assert.rejects(main(['measure', '--spare=cvl-lab-c4', four, join(directory, 'none'), '300'],
     { io: spareIo(), log: () => {} }), /three-voter receipt/);
 });

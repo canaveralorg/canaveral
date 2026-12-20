@@ -349,7 +349,7 @@ conditions() {
       {condition:$condition, node:$line.fields.node, incarnation:$line.fields.incarnation,
        step:$line.fields.step, boot:$entry._BOOT_ID, realtime_us:$entry.__REALTIME_TIMESTAMP,
        monotonic_us:$entry.__MONOTONIC_TIMESTAMP}]')
-  if [[ $name == cnv-lab-h[12] ]]; then
+  if [[ $name == cvl-lab-h[12] ]]; then
     supervisor=$(journalctl -b -u canaveral-supervisor.service --since="@$since" -o cat --no-pager |
       jq -Rsc '[split("\n")[] | fromjson? | objects | select(.target == "canaveral::vm_placement_evidence") |
         .fields | {execution, boot, deadline_ns, stopped_ns}]')
@@ -360,7 +360,7 @@ conditions() {
 soak_main() {
   local pin=$1 name=$2 operation=$3
   shift 3
-  [[ $pin =~ ^[0-9a-f]{64}$ && $name =~ ^cnv-lab-(c[1-4]|h[12])$ ]] || die 'expected a build digest and phase1 slot'
+  [[ $pin =~ ^[0-9a-f]{64}$ && $name =~ ^cvl-lab-(c[1-4]|h[12])$ ]] || die 'expected a build digest and phase1 slot'
   case $operation in
     check) [[ $# == 1 ]] || die 'check takes the management address'; check "$pin" "$name" "$1" ;;
     start) [[ $# -ge 4 ]] || die 'start takes an address, ID, duration and peers'; start "$pin" "$name" "$@" ;;

@@ -14,7 +14,7 @@ import {
   runPauseExpiry, sleepRequestPath, vmBinding,
 } from './pause-expiry.mjs';
 
-const names = ['c1', 'c2', 'c3', 'h1', 'h2'].map(slot => 'cnv-lab-' + slot);
+const names = ['c1', 'c2', 'c3', 'h1', 'h2'].map(slot => 'cvl-lab-' + slot);
 const node = n => `10000000-0000-0000-0000-00000000000${n}`;
 const boot = n => `20000000-0000-0000-0000-00000000000${n}`;
 const execution = '40000000-0000-0000-0000-000000000001';
@@ -29,7 +29,7 @@ const build = 'a'.repeat(64);
 const permit = '7';
 
 function receipt(options = {}, voters = 3) {
-  const slots = [...Array.from({ length: voters }, (_, i) => `cnv-lab-c${i + 1}`), 'cnv-lab-h1', 'cnv-lab-h2'];
+  const slots = [...Array.from({ length: voters }, (_, i) => `cvl-lab-c${i + 1}`), 'cvl-lab-h1', 'cvl-lab-h2'];
   return {
     status: 'deployed', voters, build_sha256: build, commit: 'b'.repeat(40), installation_id: installation,
     roster: { membership: { voterSets: [slots.slice(0, voters).map((_, i) => node(i + 1))] } },
@@ -37,7 +37,7 @@ function receipt(options = {}, voters = 3) {
     guests: slots.map((guest, i) => ({
       guest, expected_role: i < voters ? 'control' : 'host', node_id: node(i + 1), boot_id: boot(i + 1),
       management_ipv4: `192.168.104.${i + 3}`, raft_port: i < voters ? 7101 : null,
-      mesh: { namespace: 'cnv-mesh', host_link: 'cnv-mesh-host', interface: 'cnvwg0',
+      mesh: { namespace: 'cvl-mesh', host_link: 'cvl-mesh-host', interface: 'cnvwg0',
         endpoint: `198.18.124.${i < voters ? i + 1 : i - voters + 5}`, port: 51820 },
       ...(i >= voters && { placement: { roster_loaded: true } }),
     })),
@@ -45,26 +45,26 @@ function receipt(options = {}, voters = 3) {
 }
 
 const plan = (overrides = {}, deployed = receipt()) =>
-  pauseExpiryPlan(deployed, { target: 'cnv-lab-h1', workload, receiptPath: '/lab/receipt.json', ...overrides });
+  pauseExpiryPlan(deployed, { target: 'cvl-lab-h1', workload, receiptPath: '/lab/receipt.json', ...overrides });
 
 test('phase1 pause expiry arguments name the receipt, workload reservation, target host and a new evidence directory', () => {
-  const base = ['--receipt=r.json', `--workload=${workload}`, '--target=cnv-lab-h1'];
+  const base = ['--receipt=r.json', `--workload=${workload}`, '--target=cvl-lab-h1'];
   assert.deepEqual(parsePauseExpiryArgs([...base, '--cut-s=210', '/tmp/run']),
-    { receiptPath: 'r.json', workload, target: 'cnv-lab-h1', cutS: 210, output: '/tmp/run' });
+    { receiptPath: 'r.json', workload, target: 'cvl-lab-h1', cutS: 210, output: '/tmp/run' });
   assert.equal(parsePauseExpiryArgs([...base, '/tmp/run']).cutS, undefined);
   assert.throws(() => parsePauseExpiryArgs(base), /one new evidence directory/);
   assert.throws(() => parsePauseExpiryArgs([...base, 'a', 'b']), /one new evidence directory/);
-  assert.throws(() => parsePauseExpiryArgs([...base, '--target=cnv-lab-h2', '/tmp/run']), /repeated/);
+  assert.throws(() => parsePauseExpiryArgs([...base, '--target=cvl-lab-h2', '/tmp/run']), /repeated/);
   // The managed QMP pause is gone: no pause length is taken.
   assert.throws(() => parsePauseExpiryArgs([...base, '--pause-s=180', '/tmp/run']), /Unknown/);
   assert.throws(() => parsePauseExpiryArgs([...base, '--cut-s=3m', '/tmp/run']), /whole seconds/);
   assert.throws(() => parsePauseExpiryArgs(['--receipt=r.json', `--workload=${workload}`, '/tmp/run']), /--target is required/);
-  assert.throws(() => parsePauseExpiryArgs(['--receipt=r.json', '--target=cnv-lab-h1', '/tmp/run']), /--workload is required/);
+  assert.throws(() => parsePauseExpiryArgs(['--receipt=r.json', '--target=cvl-lab-h1', '/tmp/run']), /--workload is required/);
   // A left-behind request is removed by its execution and nonce only.
-  assert.deepEqual(parsePauseExpiryArgs(['--receipt=r.json', '--target=cnv-lab-h1', `--clear-request=${execution},${nonce}`]),
-    { receiptPath: 'r.json', target: 'cnv-lab-h1', clear: { execution, nonce } });
+  assert.deepEqual(parsePauseExpiryArgs(['--receipt=r.json', '--target=cvl-lab-h1', `--clear-request=${execution},${nonce}`]),
+    { receiptPath: 'r.json', target: 'cvl-lab-h1', clear: { execution, nonce } });
   for (const value of [execution, `${execution},${execution}`, `${execution},${nonce},x`, `x,${nonce}`]) {
-    assert.throws(() => parsePauseExpiryArgs(['--receipt=r.json', '--target=cnv-lab-h1', `--clear-request=${value}`]),
+    assert.throws(() => parsePauseExpiryArgs(['--receipt=r.json', '--target=cvl-lab-h1', `--clear-request=${value}`]),
       /EXECUTION,NONCE/, value);
   }
   assert.throws(() => parsePauseExpiryArgs([...base, `--clear-request=${execution},${nonce}`]), /only --receipt and --target/);
@@ -72,18 +72,18 @@ test('phase1 pause expiry arguments name the receipt, workload reservation, targ
 
 test('phase1 pause expiry plan cuts every voter, keeps the other host as data peer and bounds the cut', () => {
   const planned = plan();
-  assert.equal(planned.target.guest, 'cnv-lab-h1');
-  assert.equal(planned.peer.guest, 'cnv-lab-h2');
-  assert.deepEqual(planned.voters.map(slot => slot.guest), ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-c3']);
+  assert.equal(planned.target.guest, 'cvl-lab-h1');
+  assert.equal(planned.peer.guest, 'cvl-lab-h2');
+  assert.deepEqual(planned.voters.map(slot => slot.guest), ['cvl-lab-c1', 'cvl-lab-c2', 'cvl-lab-c3']);
   assert.equal(planned.cutS, 240);
   assert.deepEqual([plan({ cutS: 180 }).cutS, plan({ cutS: 300 }).cutS], [180, 300]);
-  assert.equal(plan({ target: 'cnv-lab-h2' }).peer.guest, 'cnv-lab-h1');
-  assert.deepEqual(plan({}, receipt({}, 1)).voters.map(slot => slot.guest), ['cnv-lab-c1']);
+  assert.equal(plan({ target: 'cvl-lab-h2' }).peer.guest, 'cvl-lab-h1');
+  assert.deepEqual(plan({}, receipt({}, 1)).voters.map(slot => slot.guest), ['cvl-lab-c1']);
   assert.deepEqual(plan({}, receipt({}, 4)).voters.map(slot => slot.endpoint),
     ['198.18.124.1', '198.18.124.2', '198.18.124.3', '198.18.124.4']);
   assert.throws(() => plan({ cutS: 179 }), /--cut-s/);
   assert.throws(() => plan({ cutS: 301 }), /--cut-s/);
-  assert.throws(() => plan({ target: 'cnv-lab-c1' }), /target must be/);
+  assert.throws(() => plan({ target: 'cvl-lab-c1' }), /target must be/);
   assert.throws(() => plan({ workload: 'lab-vm' }), /reservation UUID/);
   assert.throws(() => plan({ receiptPath: 'receipt.json' }), /absolute/);
   assert.throws(() => plan({}, receipt({ ordinaryRenewal: false })), /ordinary renewal/);
@@ -92,10 +92,10 @@ test('phase1 pause expiry plan cuts every voter, keeps the other host as data pe
   assert.throws(() => plan({}, five), /1 to 4 voters/);
   const missing = receipt();
   missing.guests.splice(1, 1);
-  assert.throws(() => plan({}, missing), /exactly cnv-lab-c1/);
+  assert.throws(() => plan({}, missing), /exactly cvl-lab-c1/);
   const endpoint = receipt();
   endpoint.guests[3].mesh.endpoint = '198.18.124.4';
-  assert.throws(() => plan({}, endpoint), /exactly cnv-lab-c1/);
+  assert.throws(() => plan({}, endpoint), /exactly cvl-lab-c1/);
   const roster = receipt();
   roster.roster.membership.voterSets = [[node(1), node(2)]];
   assert.throws(() => plan({}, roster), /roster/);
@@ -320,7 +320,7 @@ function world(planned, scenario = {}) {
             monotonic_after_ns: String(clock + 1n), realtime_ns: String(real0 + clock),
             discipline: { tick_us: 10_000, frequency_scaled_ppm: 0, time_daemons: ['systemd-timesyncd'] } };
         case 'proof4-receipts': {
-          if (slot.guest !== 'cnv-lab-c1' || scenario.noGrant) return [];
+          if (slot.guest !== 'cvl-lab-c1' || scenario.noGrant) return [];
           const rows = [];
           for (let at = t0 - 60n * second; at <= lastRenewal(); at += 5n * second) {
             rows.push({ workloadId: workload, executionId: execution, sender: { nodeId: target.node_id },
@@ -483,7 +483,7 @@ test('phase1 pause expiry passes on the supervisor\'s paused, empty and woke rec
   assert.equal(error, undefined);
   assert.equal(evidence.status, 'passed', JSON.stringify(evidence.result, null, 1));
   assert.deepEqual(labCalls(io), [
-    ['fault-group', 'cnv-lab-h1', 'cnv-lab-c1,cnv-lab-c2,cnv-lab-c3', 'paths', '/lab/receipt.json', '/evidence/run/cut', '240'],
+    ['fault-group', 'cvl-lab-h1', 'cvl-lab-c1,cvl-lab-c2,cvl-lab-c3', 'paths', '/lab/receipt.json', '/evidence/run/cut', '240'],
     ['fault-heal', cutId],
   ]);
   // The request follows the confirmed cut and names the stable armed due,
@@ -522,10 +522,10 @@ test('phase1 pause expiry passes on the supervisor\'s paused, empty and woke rec
   for (const stage of ['before', 'expired', 'woke']) {
     const set = evidence.pings.filter(row => row.stage === stage);
     const overlay = set.filter(row => row.kind === 'overlay');
-    assert.deepEqual(overlay.map(row => `${row.from}>${row.to}`), ['cnv-lab-h1>cnv-lab-h2', 'cnv-lab-h2>cnv-lab-h1']);
+    assert.deepEqual(overlay.map(row => `${row.from}>${row.to}`), ['cvl-lab-h1>cvl-lab-h2', 'cvl-lab-h2>cvl-lab-h1']);
     assert.ok(overlay.every(row => (row.received > 0) === (stage === 'before')), stage);
-    assert.ok(set.find(row => row.kind === 'underlay' && row.to === 'cnv-lab-h2').received > 0);
-    assert.equal(set.filter(row => row.kind === 'underlay' && row.to.startsWith('cnv-lab-c') && row.received > 0).length,
+    assert.ok(set.find(row => row.kind === 'underlay' && row.to === 'cvl-lab-h2').received > 0);
+    assert.equal(set.filter(row => row.kind === 'underlay' && row.to.startsWith('cvl-lab-c') && row.received > 0).length,
       stage === 'before' ? 3 : 0);
   }
   // The heal follows every post-wake observation, and the clear follows the heal.
@@ -541,7 +541,7 @@ test('phase1 pause expiry fails a QEMU in the scope after the deadline or wake, 
     [{ noHalt: true }, /observed QEMU was still in the execution scope after the wake/],
     [{ relaunch: true }, /QEMU other than the observed one \(PID 400\) was in the execution scope after the wake/],
     [{ pidChanged: true }, /QEMU other than the observed one \(PID 322\) was in the execution scope before the deadline/],
-    [{ meshLeak: true }, /mesh ping cnv-lab-h1 to cnv-lab-h2 succeeded after expiry/],
+    [{ meshLeak: true }, /mesh ping cvl-lab-h1 to cvl-lab-h2 succeeded after expiry/],
   ]) {
     const { evidence } = await run({}, scenario);
     assert.equal(evidence.status, 'failed', JSON.stringify(scenario));
@@ -570,12 +570,12 @@ test('phase1 pause expiry is inconclusive on a refusal, failure, helper-only sco
     [{ stopAt: '16000' }, /stop was recorded later than 5 s after the wake/],
     [{ linked: true }, /request: The sleep request was not confirmed written/],
     [{ otherPath: true }, /request: The sleep request was not confirmed written/],
-    [{ cutLeak: true }, /control path to cnv-lab-c1 is not shown cut/],
-    [{ dataDown: true }, /direct data path to cnv-lab-h2 is not shown available/],
+    [{ cutLeak: true }, /control path to cvl-lab-c1 is not shown cut/],
+    [{ dataDown: true }, /direct data path to cvl-lab-h2 is not shown available/],
     [{ meshRenewalLeak: true }, /mesh deadline moved during the cut/],
     [{ renewalLeak: true }, /renewal got through|granted the original execution during the cut|not stable under the cut/],
-    [{ restart: 'cnv-lab-c2' }, /cnv-lab-c2: daemon restarted/],
-    [{ cutTo: 'cnv-lab-c1,cnv-lab-c2' }, /cut from the target to every voter was not confirmed/],
+    [{ restart: 'cvl-lab-c2' }, /cvl-lab-c2: daemon restarted/],
+    [{ cutTo: 'cvl-lab-c1,cvl-lab-c2' }, /cut from the target to every voter was not confirmed/],
     [{ requestFails: true }, /request: The sleep request was not confirmed written/],
     [{ leaseS: 45 }, /armed deadline is too close for a sleep request; no request was sent/],
     [{ clearForeign: true }, /sleep request was not confirmed removed/],
@@ -613,7 +613,7 @@ test('phase1 pause expiry grades missing evidence as inconclusive and never pass
   };
   const sleepEdit = fn => copy => { copy.records.after.sleep = fn(copy.records.after.sleep); delete copy.records.latest; };
   for (const [edit, pattern] of [
-    [copy => { delete copy.clocks['cnv-lab-h2'].after; }, /cnv-lab-h2: clock calibration missing calibration/],
+    [copy => { delete copy.clocks['cvl-lab-h2'].after; }, /cvl-lab-h2: clock calibration missing calibration/],
     [copy => { delete copy.request.created; }, /sleep request was not confirmed written/],
     [copy => { copy.request.mac_sent_ns = '1'; }, /not sent after the cut was confirmed/],
     [copy => { copy.request.body.permit = '8'; }, /not the execution's only launch permit/],
@@ -635,9 +635,9 @@ test('phase1 pause expiry grades missing evidence as inconclusive and never pass
     [copy => { copy.vm = copy.vm.filter(row => row.stage !== 'round'); }, /same QEMU was not shown in the scope while paused/],
     [copy => { copy.binding = { bound: false }; }, /QEMU was not bound before the request/],
     [copy => { copy.mesh = []; }, /No mesh kernel deadline/],
-    [copy => { copy.pings = copy.pings.filter(row => row.stage !== 'woke'); }, /No placed mesh ping cnv-lab-h1 to cnv-lab-h2 after the wake/],
+    [copy => { copy.pings = copy.pings.filter(row => row.stage !== 'woke'); }, /No placed mesh ping cvl-lab-h1 to cvl-lab-h2 after the wake/],
     [copy => { copy.pings = copy.pings.map(row => ({ ...row, boot: boot(9) })); }, /No placed mesh ping/],
-    [copy => { copy.receipts = {}; }, /cnv-lab-c1: no heartbeat receipts/],
+    [copy => { copy.receipts = {}; }, /cvl-lab-c1: no heartbeat receipts/],
     [copy => { copy.identities.after = {}; }, /no unit identity after the rehearsal/],
     [copy => { delete copy.request.clear; }, /sleep request was not confirmed removed/],
     [copy => { copy.errors = ['observe: lost']; }, /observe: lost/],
@@ -648,8 +648,8 @@ test('phase1 pause expiry grades missing evidence as inconclusive and never pass
   }
   // A successful mesh ping the clocks cannot place is never counted as a pass.
   const unplaced = strip(copy => {
-    for (const row of copy.pings) if (row.stage === 'woke' && row.from === 'cnv-lab-h2' && row.kind === 'overlay') row.received = 5;
-    delete copy.clocks['cnv-lab-h2'].after;
+    for (const row of copy.pings) if (row.stage === 'woke' && row.from === 'cvl-lab-h2' && row.kind === 'overlay') row.received = 5;
+    delete copy.clocks['cvl-lab-h2'].after;
   });
   assert.equal(unplaced.verdict, 'inconclusive');
   assert.ok(unplaced.missing.some(line => /succeeded at a time the clocks cannot place/.test(line)));
@@ -731,7 +731,7 @@ test('phase1 pause expiry heals the cut and removes its request on interruption 
 // and ping. Absolute guest paths in the script are rewritten beneath it. The
 // mv stub has GNU mv -n -T semantics: it never replaces an existing name.
 function helperFixture(t) {
-  const root = mkdtempSync('/tmp/cnv-pause-guest.');
+  const root = mkdtempSync('/tmp/cvl-pause-guest.');
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const guest = join(root, 'g');
   const bin = join(root, 'bin');
@@ -830,16 +830,16 @@ case $LAB_PING in
   weird) echo "surprise"; exit 2 ;;
 esac
 `);
-  stub('ip', `#!/bin/bash\n[[ $1 == netns && $2 == exec && $3 == cnv-mesh ]] || exit 9\nshift 3\nprintf 'netns ' >> "${join(root, 'ping-args')}"\nexec "$@"\n`);
+  stub('ip', `#!/bin/bash\n[[ $1 == netns && $2 == exec && $3 == cvl-mesh ]] || exit 9\nshift 3\nprintf 'netns ' >> "${join(root, 'ping-args')}"\nexec "$@"\n`);
   const script = readFileSync(fileURLToPath(new URL('./pause-expiry-guest.sh', import.meta.url)), 'utf8')
     .replaceAll('$EUID != 0', '1 == 0')
     .replaceAll(/\/(?:opt|var|run|usr|etc|proc|sys)\//g, match => '$LAB_GUEST' + match);
   const owner = slot => writeFileSync(join(guest, 'opt/canaveral-lab-managed/owner'),
-    JSON.stringify({ build_sha256: build, guest: 'cnv-lab-' + slot, address: '192.168.104.6' }));
+    JSON.stringify({ build_sha256: build, guest: 'cvl-lab-' + slot, address: '192.168.104.6' }));
   const endpoint = slot => (slot === 'h1' ? '198.18.124.5' : slot === 'h2' ? '198.18.124.6' : `198.18.124.${slot.slice(1)}`);
   const call = (slot, operation, args = [], env = {}) => {
     owner(env.OWNER ?? slot);
-    return spawnSync('/bin/bash', ['-c', script, 'pause-expiry-guest', build, 'cnv-lab-' + slot, endpoint(slot), operation, ...args],
+    return spawnSync('/bin/bash', ['-c', script, 'pause-expiry-guest', build, 'cvl-lab-' + slot, endpoint(slot), operation, ...args],
       { cwd: guest, encoding: 'utf8', env: { ...process.env, PATH: bin + ':' + process.env.PATH, LAB_GUEST: guest, ...env } });
   };
   const sleepDir = join(guest, 'run/canaveral-lab-sleep');
@@ -1060,8 +1060,8 @@ test('phase1 pause expiry entry point refuses without the phase1 lab profile or 
   const script = fileURLToPath(new URL('./pause-expiry.mjs', import.meta.url));
   const env = { ...process.env, PATH: bin + ':' + process.env.PATH };
   delete env.CANAVERAL_LAB_PROFILE;
-  for (const args of [['--receipt=r.json', `--workload=${workload}`, '--target=cnv-lab-h1', join(root, 'run')],
-    ['--receipt=r.json', '--target=cnv-lab-h1', `--clear-request=${execution},${nonce}`]]) {
+  for (const args of [['--receipt=r.json', `--workload=${workload}`, '--target=cvl-lab-h1', join(root, 'run')],
+    ['--receipt=r.json', '--target=cvl-lab-h1', `--clear-request=${execution},${nonce}`]]) {
     const unprofiled = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env });
     assert.equal(unprofiled.status, 1);
     assert.match(unprofiled.stderr, /Set CANAVERAL_LAB_PROFILE=phase1/);

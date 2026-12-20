@@ -129,13 +129,13 @@ async function run(file, args) {
   const directory = value('CNV_TEST_MOVE_DIRECTORY');
   const media = [...Buffer.from(value('CNV_TEST_MOVE_MEDIA_SHA256'), 'hex')];
   const control = role === 'control';
-  assert.equal(control, guest.startsWith('cnv-lab-c'));
+  assert.equal(control, guest.startsWith('cvl-lab-c'));
   assert.equal(args.includes('SupplementaryGroups=kvm'), !control);
   if (!control) {
     for (const key of ['CNV_QEMU_KERNEL', 'CNV_QEMU_INITRD', 'CNV_QEMU_BASE']) {
       assert.equal(stat(value(key)).mode & 0o777, 0o400);
     }
-    assert.equal(guest, role === 'source' ? 'cnv-lab-h1' : 'cnv-lab-h2');
+    assert.equal(guest, role === 'source' ? 'cvl-lab-h1' : 'cvl-lab-h2');
   }
   if (scenario === 'interrupt') {
     fs.writeFileSync(process.env.LAB_TEST_HANG_MARKER, '');
