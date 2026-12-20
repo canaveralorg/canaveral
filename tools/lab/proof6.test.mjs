@@ -614,6 +614,25 @@ test('phase1 proof 6 is inconclusive with the loss path unshown when the unmeasu
     assert.equal(result.loss_path.status, 'unshown', where);
     assert.ok(result.loss_path.unmeasured_leadership.some(other => other.where === where), where);
   }
+  // A brief c4 term can fit between polls. Its own grant still proves it
+  // led, even when the term sampled after the decision names a later term.
+  const grant = reassess(copy => {
+    copy.receipts['cnv-lab-c4'].push({ ...copy.receipts['cnv-lab-c2'].at(-1),
+      raftTermSampledAfterDecision: 6 });
+  });
+  assert.equal(grant.verdict, 'inconclusive');
+  assert.equal(grant.loss_path.coverage, 'unmeasured_leader');
+  assert.equal(grant.loss_path.unmeasured_leadership[0].where, 'grant receipt');
+  for (const change of [
+    copy => { copy.rounds.at(-1).status['cnv-lab-c3'].leader = { ...leader4, nodeId: node(2), term: 6 }; },
+    copy => { copy.receipts['cnv-lab-c2'].at(-1).raftTermSampledAfterDecision = 5; },
+  ]) {
+    const gap = reassess(change);
+    assert.equal(gap.verdict, 'inconclusive');
+    assert.equal(gap.loss_path.status, 'unshown');
+    assert.equal(gap.loss_path.coverage, 'unobserved_term');
+    assert.equal(gap.loss_path.first_unobserved_term, 5);
+  }
   // A measured voter elected is not an unmeasured leader.
   assert.equal(reassess(copy => { copy.election.polls[0].leaders['cnv-lab-c3'] = { ...leader4, nodeId: node(3) }; })
     .loss_path.coverage, 'measured_leaders');

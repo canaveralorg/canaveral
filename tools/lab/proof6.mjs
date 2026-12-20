@@ -931,7 +931,9 @@ export function assessProof6(plan, evidence) {
   const unmeasured = controls.filter(slot => !measuredVoters.includes(slot.guest));
   const unmeasuredIds = new Map(unmeasured.map(slot => [slot.node_id, slot.guest]));
   const unmeasuredLeadership = [];
+  const observedTerms = new Set();
   const sight = (where, reportedBy, leader) => {
+    if (known(leader) && controls.some(slot => slot.node_id === leader.nodeId)) observedTerms.add(leader.term);
     if (!unmeasuredIds.has(leader?.nodeId)) return;
     unmeasuredLeadership.push({ guest: unmeasuredIds.get(leader.nodeId), where, reported_by: reportedBy,
       term: leader.term ?? null });
@@ -944,6 +946,31 @@ export function assessProof6(plan, evidence) {
   sight('elected', 'the electorate in agreement', el.successor);
   for (const round of rounds) {
     for (const [guest, state] of Object.entries(round.status ?? {})) sight(`round ${round.index}`, guest, state?.leader);
+  }
+  // A grant can expose a leader whose entire term fell between status
+  // polls. Its sampled term is post-decision and cannot identify the
+  // leader of that term. Use it only to bound how far to check for gaps.
+  const baseline = evidence.leader_before?.term;
+  let highestTerm = baseline;
+  for (const slot of controls) {
+    const rows = evidence.receipts?.[slot.guest];
+    if (!Array.isArray(rows)) continue;
+    for (const row of rows) {
+      const term = row.raftTermSampledAfterDecision;
+      if (Number.isSafeInteger(term) && term > highestTerm) highestTerm = term;
+      if (row.outcome === 'granted' && unmeasuredIds.has(slot.node_id)) {
+        unmeasuredLeadership.push({ guest: slot.guest, where: 'grant receipt', reported_by: slot.guest, term: null });
+      }
+    }
+  }
+  let coveredThrough = baseline;
+  for (const term of [...observedTerms].sort((a, b) => a - b)) {
+    if (term > highestTerm) highestTerm = term;
+    if (term === coveredThrough + 1) coveredThrough = term;
+  }
+  const firstGap = coveredThrough < highestTerm ? coveredThrough + 1 : null;
+  if (firstGap !== null) {
+    missing.push(`No leader was identified for term ${firstGap}. Controller timing coverage is unshown.`);
   }
   const unmeasuredElected = unmeasuredIds.has(el.successor?.nodeId);
   if (unmeasuredLeadership.length) {
@@ -988,13 +1015,14 @@ export function assessProof6(plan, evidence) {
   const reference = plan.lossReference;
   if (reference) notes.push(`Loss reference: proof ${reference.proof} run ${reference.run_id} recorded a loss on this installation.`);
   const lossPath = {
-    status: refusals.length ? 'disabled' : ineligible.length || unmeasuredLeadership.length ? 'unshown' : 'enabled',
+    status: refusals.length ? 'disabled' : ineligible.length || unmeasuredLeadership.length || firstGap !== null ? 'unshown' : 'enabled',
     failover_committed: plan.receipt.bootstrap_options?.protectedHostFailover === true,
     profile: { version: plan.profile.version, provenance: plan.profile.provenance, sha256: plan.profile.sha256,
       covers_execution: plan.profile.executions.includes(execution), applied: expected },
     commitment: ineligible.length ? 'unconfirmed' : 'applied',
     measured_voters: measuredVoters, unmeasured_voters: plan.unmeasuredVoters ?? [staged.guest],
-    coverage: unmeasuredLeadership.length ? 'unmeasured_leader' : 'measured_leaders',
+    coverage: unmeasuredLeadership.length ? 'unmeasured_leader' : firstGap !== null ? 'unobserved_term' : 'measured_leaders',
+    first_unobserved_term: firstGap,
     unmeasured_leadership: unmeasuredLeadership,
     eligibility, reference, refusals, blocked,
   };
