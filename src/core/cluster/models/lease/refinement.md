@@ -500,9 +500,9 @@ evidence:
   refuses everything.
 - First placement and VM stop also require the execution to carry the
   trusted local epoch of the decision, never one a claim, report or reply
-  names: control's issue and stop acceptance take the lane's pin, a
-  member verifying a grant takes its own verified checkpoint, and a host's
-  running and withdrawal checks take the marker of the store it opened.
+  names. Control takes the lane's pin when issuing a grant or accepting a
+  stop and its own store marker when checking running and withdrawn work.
+  A member verifying a grant takes its own verified checkpoint.
   Each checks the claim's own shape first, so a malformed claim is still
   refused as such before an unavailable lane. The
   [first placement](../../../../apps/daemon/src/node_enrolment/first_placement.rs)
