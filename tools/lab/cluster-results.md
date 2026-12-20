@@ -1374,3 +1374,33 @@ a1d17fd4693bff1786281c3df7f013d46f33f4e615da7332ac744e660cb105ab  applied profil
 316294c713cb5b3c0115e58466fd21b8f82ee769e366ece4df157190550f50a8  original, daemon killed
 f7cfbfa93c948d5cc9afbd646d5c684c59175a435e36fd573c6faff60d390558  independent regrade
 ```
+
+### Third five-minute impairment with measured loss timing
+
+The [six-guest soak](../../docs/lab.md#netem-soak) **failed** from
+02:11:51.670 to 02:16:51.947 UTC on 20 December. Runtime `e1a55cac6`
+included the 200 ms Raft heartbeat and append deadline. The harness
+used the current installation's logs (`a3c3ccb63`). All four voters
+confirmed the same version 4 timing profile for the original h1 execution
+before the run. The profile used 32 measurements from this deployment.
+All six links ran `home-jitter-v1` for 300 seconds.
+
+| Observation | Result |
+| --- | --- |
+| Traffic | The queues counted 123,123 sent packets and 2,555 drops. |
+| Renewal | The original execution received 7 grants and 103 refusals. Six grants came from c4 in term 2 and one from c3 in term 3. |
+| Leader | The first seven rounds agreed on c4 and the remaining thirteen on c3. For the original execution, c4 recorded 37 cancellations as leader and c3 recorded 23. Grant decisions took 418–527 ms on the leaders' boot clocks. |
+| VM | h1 reported a stop at 3,051,939,922,816 ns against the applied deadline of 3,052,131,479,312 ns, 191.556 ms early. A second execution received initial authority on h1. The service returned to ready on permit 2, generation 1. |
+| Loss | Suspicion and refused admission appeared, with no committed loss observed. The new execution had no bounds in profile 4. The runner correctly reported missing timing coverage as well as a failed continuity check. |
+| Cleanup | The runner removed the impairment. Independent inspection found the original `fq_codel` root on each link, all units active and unfrozen and one populated VM scope on h1. |
+
+SHA-256 digests of the private receipts follow.
+
+```text
+942166b5ea365ba91c75e8501f8929a810bd1f64b3b2f2adab4d34b15bd5fa1f  deployment
+3f13c197c15d4c4e45f7dfadd91260accbf402fc6800bf2699b26a5cbb4ef14d  clocks
+f150731405de8ddb79a510ff65c1dec84f34c7bde15b3fe9a18074df62107558  watchdog
+f8467acc042962f78d5240a6b185ac142fbcb922b818fca545f6db0767ea5e16  profile
+759142478d07d6b3dab46cb76fb63f35193003e2119ceef4cb6919d91b374024  application
+be72c4e2aed1fd6531acc59239c345ab111cfdf545ca029ef39531dd1ac27cce  soak.json
+```
