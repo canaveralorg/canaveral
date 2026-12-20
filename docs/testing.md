@@ -471,6 +471,16 @@ A portable [reactor test](../src/apps/daemon/src/ingress/tests.rs) checks
 that one backend's earlier admission cutoff closes neither its flows nor its
 sibling's admission.
 
+## Route removal evidence
+
+The control scan confirms the removal of a deleted route. Two
+`remote_placement::routes` tests drive the scan itself: one on a local store,
+and one on a one-voter replicated store with ordinary renewal enabled and no
+host role. The second exists because the confirmation is an ordinary
+replicated write; sent down the leader-proof path it was refused on every pass
+and the route stayed `removal_unconfirmed`. Neither test publishes the route
+or withdraws claims first, and neither is a lab result.
+
 ## Mesh read-back timing evidence
 
 A daemon sends its enforced mesh position with its next plan fetch, normally

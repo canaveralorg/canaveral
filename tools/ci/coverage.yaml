@@ -13831,6 +13831,7 @@ coverage:
       - job: core/foundation
         tests:
           - canaverald-bin::remote_placement::routes::tests::deleted_route_is_removed_by_the_control_scan
+          - canaverald-bin::remote_placement::routes::tests::deleted_route_is_removed_by_the_replicated_control_scan
           - canaverald-bin::remote_placement::routes::tests::only_busy_and_pending_withdrawal_refusals_wait_for_a_later_pass
           - canaverald-bin::remote_placement::routes::tests::the_confirmation_is_one_deterministic_operation_per_route
   - capabilities:

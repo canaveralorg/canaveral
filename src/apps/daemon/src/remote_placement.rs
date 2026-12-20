@@ -489,7 +489,7 @@ impl PlacementReconciler {
                     }
                 )
             }) {
-                self.confirm_route_removal(store, replicated, signal, item.object)
+                self.confirm_route_removal(store, signal, item.object)
                     .await?;
             }
             if let Some(item) = items.first().filter(|item| {
