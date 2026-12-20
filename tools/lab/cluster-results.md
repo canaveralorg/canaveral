@@ -3080,3 +3080,51 @@ The private receipt SHA-256 digests, in table order, are
 be7d7c6328e7628336738da19bc3c394a4ebbb7bbf9aaf62aa52753522d8fd09
 6ae3a399a88ff7be9afdc8b5f6b43b953ef9c283a35f872d58a5dd80bfcedb3b
 ```
+
+## Losing two voters with a running VM on 20 December 2026
+
+At 18:12 UTC we shut down the c3 and c4 Linux guests in succession
+while a protected stateless VM ran on h1. The two remaining voters,
+c1 and c2, lost quorum. The h1 supervisor confirmed an unrequested stop
+124.309 ms after its armed deadline and 146.718 ms before the grant
+deadline. Both deadlines and the stop came from the same host boot.
+The supervisor and grant records agreed on the last execution.
+
+We used six fresh ARM64 Linux guests on one Mac. The managed lab at
+`9c543b540` staged build `add2c0292` and deployed four control voters
+and two hosts with ordinary renewal and protected failover. Lab timing
+was enabled, with no measured profile installed. This was the first
+six-slot run here under the new `cvl-lab-` names.
+
+| Observation | Result |
+| --- | --- |
+| Mesh after deployment | All six guests used `cvl-mesh` and `cvl-mesh-host` with `cnvwg0`. All 30 directed overlay pings returned. |
+| Four restarts of systemd-networkd on c2 before losing quorum | At each check two seconds after restart, all five routes matched the recorded next hops, all five direct paths were verified and all five overlay pings returned. The gateway route, daemon and mesh worker stayed the same. The VM reported Ready and zero restarts before and after the series. |
+| Supervisor on h1 | The journal had one launch, 65 deadline records matching the grants, 65 arms and one stop. Permit 1 was committed at index 130. |
+| Hosts after both voters were off | Over 115.234 s we took 54 paired samples. The original scope was populated on h1 in the first 38. The remaining 16 found no populated scope. No sample found one on h2. Its supervisor logged no placement event. |
+
+We stopped the remaining daemons cleanly after checking the scopes
+were empty. Both survivor logs were fully applied. Both had the roster
+pin, renewal floor and one keyed renewal confirmation. Neither had a
+maintenance offer, activation, loss pin or promise reservation.
+
+The [detached driver](../../src/core/cluster/store/src/recovery/deployed_copy_tests.rs) at
+`d1957ea5c` ran as an unprivileged user in a separate network namespace.
+The two short-lived CLI approvals named different candidates. The
+`compete` and `crash` stages each recorded both initial pledges, refused
+the higher claim, collected both receipts for the lower candidate and
+refused both old-epoch opens. In the crash case the child died after
+returning its durable conversion. Both incomplete publications were
+blocked, and replay returned the identical receipt.
+
+In both runs the driver reported `seed=skipped:holds-present` and
+skipped publication and restart. An old renewal confirmation remains
+on disk even after the host has stopped. This is the driver's conservative
+rule. It does not show that the store would refuse publication. We
+rechecked the input hashes and removed the temporary copies, approvals
+and driver. There was no live change of epoch or automatic rejoin.
+The scope samples cannot rule out events between reads.
+
+The SHA-256 of the private manifest covering the 135 inputs and
+observations was
+`eb135e86534340bd563cfd15b62e6de6e9afc732449cd09c08845a91c4c6abe0`.
