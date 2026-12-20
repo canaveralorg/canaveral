@@ -910,8 +910,8 @@ c4 as `unmeasured_voters`. Even with the exact applied digest, c4's
 controller error was never measured, so the loss path is `unshown`, with
 coverage `unmeasured_leader`, if c4 is elected or any voter or host reports
 it as leader after the promotion, in any election poll or in any
-observation round. Any grant issued by c4 also shows that it led, even
-between polls. Every election poll is kept and reports and grants are
+observation round. A grant issued by c4 or a receipt sampling its role as
+leader also shows that it led, even between polls. Every election poll is kept and reports and grants are
 listed under `unmeasured_leadership`. A term seen after a heartbeat can
 reveal a gap but cannot identify its leader. The first term without an
 observed leader after promotion makes coverage `unobserved_term` and the

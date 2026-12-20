@@ -623,6 +623,12 @@ test('phase1 proof 6 is inconclusive with the loss path unshown when the unmeasu
   assert.equal(grant.verdict, 'inconclusive');
   assert.equal(grant.loss_path.coverage, 'unmeasured_leader');
   assert.equal(grant.loss_path.unmeasured_leadership[0].where, 'grant receipt');
+  const sampled = reassess(copy => {
+    copy.receipts['cnv-lab-c4'].push({ ...copy.receipts['cnv-lab-c2'].at(-1),
+      outcome: 'refused', raftRoleSampledAfterDecision: 'leader', raftTermSampledAfterDecision: 4 });
+  });
+  assert.equal(sampled.verdict, 'inconclusive');
+  assert.equal(sampled.loss_path.unmeasured_leadership[0].where, 'sampled leader');
   for (const change of [
     copy => { copy.rounds.at(-1).status['cnv-lab-c3'].leader = { ...leader4, nodeId: node(2), term: 6 }; },
     copy => { copy.receipts['cnv-lab-c2'].at(-1).raftTermSampledAfterDecision = 5; },

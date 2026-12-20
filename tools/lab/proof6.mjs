@@ -958,8 +958,11 @@ export function assessProof6(plan, evidence) {
     for (const row of rows) {
       const term = row.raftTermSampledAfterDecision;
       if (Number.isSafeInteger(term) && term > highestTerm) highestTerm = term;
-      if (row.outcome === 'granted' && unmeasuredIds.has(slot.node_id)) {
+      if (!unmeasuredIds.has(slot.node_id)) continue;
+      if (row.outcome === 'granted') {
         unmeasuredLeadership.push({ guest: slot.guest, where: 'grant receipt', reported_by: slot.guest, term: null });
+      } else if (row.raftRoleSampledAfterDecision === 'leader') {
+        unmeasuredLeadership.push({ guest: slot.guest, where: 'sampled leader', reported_by: slot.guest, term: term ?? null });
       }
     }
   }
