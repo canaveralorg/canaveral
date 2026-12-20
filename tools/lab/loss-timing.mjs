@@ -517,7 +517,7 @@ export async function planLossTiming({ receipt, profileBytes, version, measureme
       commit: deployment.commit, voters: deployment.voters, failover: deployment.failover },
     leader: { node_id: leader.nodeId, term: leader.term },
     ...(deployment.candidate && { candidate: candidateSummary(deployment.candidate, 'learner') }),
-    measured_voters: deployment.voterSubjects.map(slot => slot.guest),
+    measured_voters: missing.length ? null : deployment.voterSubjects.map(slot => slot.guest),
     profile: {
       version: profile.version, sha256: digest(profileBytes), provenance: profile.provenance,
       executions: Object.keys(profile.executions).map(execution => {

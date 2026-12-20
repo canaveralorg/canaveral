@@ -283,6 +283,7 @@ test('phase1 loss timing apply refuses before any change', async () => {
   const list = measurements({ skip: ['lostHostNs 6'] });
   const result = await applyLossTiming(input({ measurementBytes: list, profileBytes: profile({ list }) }), missing, limits);
   assert.equal(result.status, 'missing_evidence');
+  assert.equal(result.measured_voters, null);
   assert.deepEqual(result.missing, [`lostHostNs for cnv-lab-h2 (execution ${e2}).`]);
   assert.deepEqual(missing.calls.filter(([verb]) => verb === 'inspect' || verb === 'place' || verb === 'restart'), []);
 });

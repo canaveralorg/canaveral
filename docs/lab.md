@@ -785,7 +785,8 @@ cover c4 while it is a staged, caught-up learner of the same deployment.
 The voters, hosts, deployment receipt, boots, lab controls, quorum and
 rolling order stay as they are, and so does every production policy.
 
-Stage c4 as a learner first (proof 6 owns that). Then give
+Stage c4 with [proof 6](../tools/lab/cluster.md#prove-a-leader-and-membership-change-proof-6)
+using `--stage-only`. Then give
 `--spare=cnv-lab-c4` to each step, with the same three-voter receipt:
 
 ```sh
@@ -813,7 +814,10 @@ Apply places no file on c4 and never restarts it. It reads c4 again before
 any change and refuses a different build, boot, node or address. It then
 waits until c4 reports the committed summary too. A c4 that reboots,
 changes identity or reports `voter` while apply confirms stops it with
-status `aborted`. Outputs name the `candidate` and the `measured_voters`.
+status `aborted`. The plan and apply report `measured_voters` as null
+when evidence is missing. To resume proof 6, pass the new profile and
+one `--measurement=PATH` per file in `apply_receipts`. Keep those files
+for reassessment.
 
 Without `--spare`, a receipt measured on c4 is outside the deployment and
 refused, as before. The pure functions take the same opt-in as a
@@ -1793,7 +1797,7 @@ the exact workload and timing requirements.
 | 1.2 Live partition, then paused and killed daemon | Yes | `canaveral-mesh`, `canaverald` heartbeats, `canaveral-vm` | [Three voters and two hosts](../tools/lab/cluster-results.md#measured-host-loss-at-e1a55cac6) showed the supervisor stopped the original VM before replacement authority in all three cases. The kill case used a corrected assessment of the same receipt. | [`lease`](evidence.md#matrix), [`mesh`](evidence.md#matrix) |
 | 1.3 Sleep past deadline and wake | Partly | `canaveral-supervisor`, `canaveral-vm`, `canaveral-mesh` | The [native Apple helper](../tools/lab/cluster-results.md#apple-helper-on-20-december-2026) fenced after launcher death with the Mac awake. The [Linux VM pause](../tools/lab/cluster-results.md#linux-vm-pause-past-expiry-on-20-december-2026) ended with an empty scope at expiry and no mesh access at wake. Physical sleep and clock behavior across suspend need separate observations. | [`lease`](evidence.md#matrix) |
 | 1.4 Deposed leader still receives heartbeats | Yes | `canaveral-store`, `canaverald` heartbeats, `canaveral-supervisor` | The [four-voter run](../tools/lab/cluster-results.md#proof-4-at-a76fe94e) recorded 22 refusals strictly after the election and confirmed the VM stopped 154.129 ms before expiry. | [`cluster`](evidence.md#matrix), [`lease`](evidence.md#matrix) |
-| 1.5 Sequential leader losses and one-way split | Yes | `canaverald`, `canaveral-store`, `src/core/cluster/models/lease`, `canaveral-mesh` | The [new run](../tools/lab/cluster-results.md#four-raw-preflight-reads-and-three-elections-on-20-december-2026) recorded all four preflight reads. Three elections completed within 6.2 seconds each. The same execution renewed under each successor and no replacement ran. The saved polls passed a separate assessment. | [`cluster`](evidence.md#matrix) |
+| 1.5 Sequential leader losses and one-way split | Yes | `canaverald`, `canaveral-store`, `src/core/cluster/models/lease`, `canaveral-mesh` | The [new single-Mac Linux VM run](../tools/lab/cluster-results.md#four-raw-preflight-reads-and-three-elections-on-20-december-2026) recorded all four preflight reads. Three elections completed within 6.2 seconds each. The same execution renewed under each successor and no replacement ran. The saved polls passed a separate assessment. | [`cluster`](evidence.md#matrix) |
 | 1.6 Leader and membership change within one lease | Partly | `canaveral-store` replication and membership, `canaverald` heartbeats | [Promotion of c4](../tools/lab/cluster-results.md#adding-the-fourth-voter-on-20-december-2026) succeeded, but its first report lacked a confirmed leader. On the [next run](../tools/lab/cluster-results.md#promotion-followed-by-a-first-election-on-20-december-2026), all four confirmed c1 before the pause. The election and promotion took under ten seconds, but c4 won without a controller clock measurement and c3's clock adjustment changed. A [repeat with stable clocks](../tools/lab/cluster-results.md#promotion-with-stable-clock-adjustments-on-20-december-2026) isolated the unmeasured election as the remaining gap. | [`cluster`](evidence.md#matrix) |
 | 1.7 Two-node recovery with approval | Partly | `src/core/cluster/models/lease`, `canaveral-store`, `canaveral-supervisor` | The [measured split](../tools/lab/cluster-results.md#split-with-no-pending-loss-pin) kept both VMs running. In the [pinned split](../tools/lab/cluster-results.md#split-with-a-pending-loss-pin) only the target stopped. The other VM stayed up on 29 verified continuations. Recovery by approval, automatic rejoin and a duplicate-free restart still need a live run. | [`cluster`](evidence.md#matrix) |
 | 1.8 Two of four voters lost; concurrent recovery | Partly | `src/core/cluster/models/lease`, `canaveral-store` replication and membership | Two voter processes per guest. Kill one per guest, exercise concurrent recovery in the survivors and crash an acknowledger. Old epoch, cleanup acknowledgement and incarnation checks can be rehearsed in the model. The lab cannot independently power off four machines, and the full recovery path needs integration. | [`cluster`](evidence.md#matrix) |

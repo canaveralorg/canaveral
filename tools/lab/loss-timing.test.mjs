@@ -767,6 +767,7 @@ test('phase1 loss timing plan with a candidate confirms the same learner and kee
 
   const gap = await planLossTiming(input(measurements({ skip: ['controllerErrorNs 4'] })), spareIo(), { candidate });
   assert.equal(gap.status, 'missing_evidence');
+  assert.equal(gap.measured_voters, null);
   assert.deepEqual(gap.missing, [`controllerErrorNs for cnv-lab-c4 (execution ${e1}).`,
     `controllerErrorNs for cnv-lab-c4 (execution ${e2}).`]);
 

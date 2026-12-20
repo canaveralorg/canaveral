@@ -315,6 +315,8 @@ function spareInspection(row) {
 // cannot establish that the learner contributed its own four voter bounds.
 function measuredSpare(plan, evidence, before) {
   const { receipt, profileBytes, measurementBytes } = plan.measurements;
+  requireProof6(plan.profile.executions.length === 1,
+    'Measuring a spare for proof 6 requires a profile for exactly one execution.');
   const candidate = proof6Candidate(receipt, before);
   const covered = profileCoverage({ receipt, profileBytes, version: plan.profile.version, measurementBytes,
     executions: { [evidence.execution]: evidence.target }, candidate });

@@ -845,15 +845,23 @@ test('phase1 proof 6 credits a measured learner elected on its original boot onl
     assert.equal(grade.verdict, 'inconclusive');
     assert.equal(grade.loss_path.coverage, 'unmeasured_leader');
   }
+  // Opting in binds the whole run even if an original voter wins.
+  const second = await run(measured(), { learner: true, successor: node(2) });
+  assert.equal(second.evidence.status, 'passed');
+  assert.equal(second.evidence.result.election.successor_guest, 'cnv-lab-c2');
+  assert.equal(assessProof6(unbound, second.evidence).verdict, 'inconclusive');
   input.measurementBytes.pop();
   assert.equal(assessProof6(plan(input), saved).verdict, 'inconclusive');
 });
 
 test('phase1 proof 6 refuses incomplete or mismatched learner measurements before a promotion or a pause', async () => {
+  const multiple = measured();
+  multiple.profile.executions[node(9)] = bounds;
   const changed = measured();
   changed.measurementBytes[0] = Buffer.concat([changed.measurementBytes[0], Buffer.from(' ')]);
   for (const [input, learner, reason] of [
     [measured(), false, /inspection/],
+    [multiple, true, /exactly one execution/],
     [changed, true, /profile evidence/],
     [measured({ subject: { boot_id: boot(9) } }), true, /outside this deployment/],
     [measured({ subject: { node_id: node(9) } }), true, /outside this deployment/],
