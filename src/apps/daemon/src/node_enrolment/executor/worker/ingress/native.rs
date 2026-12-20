@@ -1,6 +1,12 @@
 use super::*;
+use crate::node_enrolment::ingress::{drive, Reply as ControlReply, Request as ControlRequest};
+use crate::node_enrolment::mesh::{
+    tests::{routed_peer_plan, Machine},
+    Refusal,
+};
 use canaverald::ingress::Engine;
 use serde_json::Value;
+use std::cell::{Cell, RefCell, RefMut};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command as Process;
@@ -925,4 +931,719 @@ async fn copy_response(client: &mut tokio::net::TcpStream, backend: &mut tokio::
     .await
     .unwrap();
     assert_eq!(received, payload);
+}
+
+const REVOKED: Uuid = Uuid::from_u128(2);
+const SETTLE: Duration = Duration::from_secs(5);
+
+type Gated = BTreeSet<(Object, Version)>;
+
+/// Hands the driver the real Linux adapter and reports each preparation's
+/// revision with the packet gates it returned, or `None` on an error.
+struct Recorded {
+    platform: LinuxPlatform,
+    prepared: mpsc::UnboundedSender<(Version, Option<Gated>)>,
+}
+
+impl Platform for Recorded {
+    fn connector(&self) -> Arc<dyn Connector> {
+        self.platform.connector()
+    }
+
+    fn prepare<'a>(
+        &'a self,
+        projection: &'a IngressProjection,
+        horizon: Horizon,
+        already_bound: &'a [BoundAddress],
+    ) -> Pin<Box<dyn Future<Output = io::Result<PreparedPorts>> + Send + 'a>> {
+        Box::pin(async move {
+            let prepared = self
+                .platform
+                .prepare(projection, horizon, already_bound)
+                .await;
+            let gates = prepared
+                .as_ref()
+                .ok()
+                .map(|prepared| prepared.gates.keys().copied().collect());
+            let _ = self.prepared.send((projection.revision, gates));
+            prepared
+        })
+    }
+
+    fn withdrawn(
+        &self,
+        retirement: IngressRetirement,
+    ) -> Pin<Box<dyn Future<Output = io::Result<()>> + Send + '_>> {
+        self.platform.withdrawn(retirement)
+    }
+}
+
+/// The mesh worker's revision state machine and in-memory data plane, on
+/// the host's boot clock. Each use first moves its clock to the live
+/// boot-clock reading, so its grant deadline is a real kernel-clock time.
+struct LiveMesh<'a> {
+    machine: RefCell<Machine<'a>>,
+    time: &'a Cell<Duration>,
+    clock: &'a BootClock,
+    subject: SubjectId,
+}
+
+impl<'a> LiveMesh<'a> {
+    fn now(&self) -> RefMut<'_, Machine<'a>> {
+        let (_, now) = self.clock.sample_non_decreasing().unwrap();
+        self.time.set(Duration::from_nanos(now.0));
+        self.machine.borrow_mut()
+    }
+
+    /// Answer a fresh challenge with the plan committed at `revision`, then
+    /// publish that plan's project prefixes where the refresh thread reads
+    /// them. Nothing else changes the published prefixes.
+    fn deliver(
+        &self,
+        revision: u64,
+        routes: &[(Uuid, canaveral_mesh::ProjectPrefix)],
+        published: &Mutex<routed::Prefixes>,
+    ) -> crate::node_enrolment::mesh::Grant {
+        let mut machine = self.now();
+        let nonce = machine.challenge();
+        machine
+            .receive(routed_peer_plan(self.subject, revision, nonce, routes))
+            .unwrap();
+        *published.lock().unwrap() = machine.project_prefixes();
+        machine
+            .grant()
+            .expect("a delivered plan opens the mesh grant")
+    }
+}
+
+async fn step<T>(events: &mut mpsc::UnboundedReceiver<T>, name: &str) -> T {
+    tokio::time::timeout(Duration::from_secs(30), events.recv())
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {name}"))
+        .unwrap_or_else(|| panic!("driver closed the channel before {name}"))
+}
+
+fn observed(request: &ControlRequest) -> BTreeMap<IngressRuntimeState, Vec<Version>> {
+    let ControlRequest::Snapshot {
+        observations: IngressObservations(states),
+        ..
+    } = request
+    else {
+        panic!("expected a snapshot request");
+    };
+    states.clone()
+}
+
+fn listening(generations: &[Version]) -> BTreeMap<IngressRuntimeState, Vec<Version>> {
+    BTreeMap::from([(IngressRuntimeState::Listening, generations.to_vec())])
+}
+
+/// Connect through `address` and return the client, the backend end it
+/// reached and that backend's index, after the tag crossed both ways.
+async fn admit(
+    address: SocketAddr,
+    backends: [&tokio::net::TcpListener; 3],
+    tag: &[u8],
+) -> (tokio::net::TcpStream, tokio::net::TcpStream, usize) {
+    let mut client = tokio::time::timeout(WAIT, tokio::net::TcpStream::connect(address))
+        .await
+        .unwrap()
+        .unwrap();
+    client.write_all(tag).await.unwrap();
+    let (mut server, index) = tokio::time::timeout(WAIT, async {
+        tokio::select! {
+            accepted = backends[0].accept() => (accepted.unwrap().0, 0),
+            accepted = backends[1].accept() => (accepted.unwrap().0, 1),
+            accepted = backends[2].accept() => (accepted.unwrap().0, 2),
+        }
+    })
+    .await
+    .expect("no backend received the admitted connection");
+    let mut received = vec![0; tag.len()];
+    tokio::time::timeout(WAIT, server.read_exact(&mut received))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(received, tag);
+    server.write_all(tag).await.unwrap();
+    tokio::time::timeout(WAIT, client.read_exact(&mut received))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(received, tag);
+    (client, server, index)
+}
+
+async fn relays(client: &mut tokio::net::TcpStream, server: &mut tokio::net::TcpStream) {
+    let tag = b"before the deadline";
+    let mut received = vec![0; tag.len()];
+    client.write_all(tag).await.unwrap();
+    tokio::time::timeout(WAIT, server.read_exact(&mut received))
+        .await
+        .expect("an established stream stopped before the mesh deadline")
+        .unwrap();
+    server.write_all(tag).await.unwrap();
+    tokio::time::timeout(WAIT, client.read_exact(&mut received))
+        .await
+        .expect("an established stream stopped before the mesh deadline")
+        .unwrap();
+    assert_eq!(&received, tag);
+}
+
+async fn closed(stream: &mut tokio::net::TcpStream) {
+    let result = tokio::time::timeout(SETTLE, stream.read(&mut [0]))
+        .await
+        .expect("a stream kept forwarding past the mesh deadline");
+    assert!(matches!(result, Ok(0) | Err(_)), "stream kept forwarding");
+}
+
+/// The reactor closes a listener within one watch interval of its window.
+async fn public_closed(address: SocketAddr) {
+    tokio::time::timeout(SETTLE, async {
+        while tokio::net::TcpStream::connect(address).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("a public listener stayed open");
+}
+
+async fn until(within: Duration, condition: impl Fn() -> bool, what: &str) {
+    tokio::time::timeout(within, async {
+        while !condition() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out: {what}"));
+}
+
+async fn silent(backend: &tokio::net::TcpListener) {
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), backend.accept())
+            .await
+            .is_err(),
+        "a closed route reached a backend"
+    );
+}
+
+/// Proof 9 on the Linux adapter. The production ingress driver runs on the
+/// host boot clock against `LinuxPlatform`, which installs real nftables
+/// gates in isolated namespaces and dials backends across a veth "mesh"
+/// link. The mesh grant comes from the worker's revision state machine. The
+/// test holds back, fails or delivers control and mesh replies. Waiting out
+/// the 20 second mesh lease takes about half a minute of real time.
+#[tokio::test]
+#[ignore = "requires isolated Linux network namespaces, nftables and conntrack"]
+async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_backends() {
+    assert_eq!(std::env::var("CNV_INGRESS_FIXTURE").as_deref(), Ok("1"));
+    let defaults = IngressLimits::default();
+    assert!(
+        canaverald::ingress::descriptor_budget_allows(
+            rustix::process::getrlimit(rustix::process::Resource::Nofile).current,
+            defaults.node_listeners,
+            defaults.node_connections,
+        ),
+        "the driver refuses the default ingress limits under this open file limit"
+    );
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_test_writer()
+        .try_init();
+    let first = network::NetNamespace::ingress().unwrap();
+    let second = network::NetNamespace::ingress().unwrap();
+    connect_mesh(&first, &second);
+    let mut journal = tempfile::Builder::new();
+    journal.permissions(fs::Permissions::from_mode(0o700));
+    let local_state = journal.tempdir().unwrap();
+    let remote_state = journal.tempdir().unwrap();
+    let mut local = controller(&first, &local_state.path().canonicalize().unwrap());
+    let mut remote = controller(&second, &remote_state.path().canonicalize().unwrap());
+    let floors = network_floors();
+    let project = make_network(1);
+    let first_slice = subnet([10, 128, 0, 0]);
+    let second_slice = subnet([10, 128, 0, 64]);
+    local.ensure_ingress(project, first_slice, &floors).unwrap();
+    remote
+        .ensure_ingress(project, second_slice, &floors)
+        .unwrap();
+    let local_address = Ipv4Addr::new(10, 128, 0, 3);
+    let remote_address = Ipv4Addr::new(10, 128, 0, 66);
+    let (local_guest, local_handle) = attach(&mut local, project, local_address, 11);
+    let (remote_guest, _) = attach(&mut remote, project, remote_address, 13);
+    // Route `retained` has a backend on this host and one on the remote host.
+    // Route `revoked` has its only backend on the remote host, whose mesh key
+    // control revokes while this host is cut off.
+    let local_listen = listener(&local_guest, local_address);
+    let shared_listen = listener(&remote_guest, remote_address);
+    let remote_only_listen = listener(&remote_guest, remote_address);
+    let backends = [&local_listen, &shared_listen, &remote_only_listen];
+    run(
+        "/usr/sbin/ip",
+        &["addr", "add", "192.0.2.27/32", "dev", "lo"],
+    );
+    let reserved = [(); 2].map(|()| bind_public("192.0.2.27:0".parse().unwrap()).unwrap());
+    let [retained_public, revoked_public] = reserved
+        .each_ref()
+        .map(|listener| listener.local_addr().unwrap());
+    drop(reserved);
+    let node = NodeActor {
+        node_id: Uuid::from_u128(1),
+        incarnation: 1,
+    };
+    let revoked_host = NodeActor {
+        node_id: REVOKED,
+        incarnation: 1,
+    };
+    let subject = SubjectId {
+        installation_id: Uuid::from_u128(1),
+        node_id: node.node_id,
+        incarnation: node.incarnation,
+    };
+    let route = |id| Object {
+        collection: Collection::Permanent {
+            project: ProjectScope {
+                organisation_id: Uuid::from_u128(1),
+                project_id: Uuid::from(project.project),
+            },
+            resource_kind: PermanentKind::Route,
+        },
+        id: Uuid::from_u128(id),
+    };
+    let (retained, revoked) = (route(15), route(16));
+    let (retained_source, revoked_source) =
+        (Ipv4Addr::new(10, 128, 0, 2), Ipv4Addr::new(10, 128, 0, 5));
+    let backend =
+        |permit, node, listen: &tokio::net::TcpListener, slice: network::Subnet, valid_until| {
+            let SocketAddr::V4(address) = listen.local_addr().unwrap() else {
+                unreachable!()
+            };
+            IngressBackend {
+                permit,
+                node,
+                slice_generation: 1,
+                slice_base: slice.base,
+                address: *address.ip(),
+                port: address.port(),
+                valid_until,
+            }
+        };
+    let local_backend = backend(1, node, &local_listen, first_slice, 1);
+    let shared_backend = backend(2, revoked_host, &shared_listen, second_slice, 1);
+    let remote_only_backend = backend(3, revoked_host, &remote_only_listen, second_slice, 1);
+    let publication =
+        |route, generation, address: SocketAddr, source, backends| IngressPublication {
+            route,
+            generation,
+            port: address.port(),
+            addresses: vec![address.ip()],
+            assignment_id: Uuid::from_u128(20 + u128::from(generation)),
+            source,
+            source_slice_generation: 1,
+            project_connections: 4,
+            backends,
+        };
+    // Every snapshot below still lists the revoked host's permits, the worst
+    // case for a control projection that has not dropped them.
+    let projection = |revision, clock: u64| {
+        let valid = |backend: IngressBackend| IngressBackend {
+            valid_until: clock + 35,
+            ..backend
+        };
+        IngressProjection {
+            version: INGRESS_PROJECTION_VERSION,
+            node,
+            revision,
+            clock,
+            grant_deadline: clock + 35,
+            limits: IngressLimits::default(),
+            preparations: Vec::new(),
+            withdrawals: Vec::new(),
+            hostname_challenges: Vec::new(),
+            hostname_http: Vec::new(),
+            hostname_https: Vec::new(),
+            publications: vec![
+                publication(
+                    retained,
+                    1,
+                    retained_public,
+                    retained_source,
+                    vec![valid(local_backend), valid(shared_backend)],
+                ),
+                publication(
+                    revoked,
+                    2,
+                    revoked_public,
+                    revoked_source,
+                    vec![valid(remote_only_backend)],
+                ),
+            ],
+        }
+    };
+    let snapshot = |nonce, mesh_revision, projection| {
+        Ok(ControlReply {
+            nonce,
+            recipient: subject,
+            controller: node,
+            projection: Some(Box::new(projection)),
+            mesh_revision: Some(mesh_revision),
+            certificate: None,
+        })
+    };
+
+    let state = tempfile::tempdir().unwrap();
+    let host = Arc::new(FixtureHost {
+        queue: Queue::test_queue(state.path().join("queue"), subject),
+        networks: Mutex::new(Networks {
+            controller: local,
+            floors: floors.clone(),
+        }),
+        remote: Arc::new(threads::Fresh::new(threads::MESH_PREFIX_FRESHNESS)),
+        local: BTreeMap::from([((project, local_backend.permit), local_handle)]),
+    });
+    let platform = LinuxPlatform::open(host.clone()).unwrap();
+    let namespace = |listener: IngressRetirement| {
+        platform.state.lock().unwrap().live[&key(listener)]
+            .namespace
+            .clone()
+    };
+    let clock = BootClock::open().unwrap();
+    let (boot, now) = clock.sample_non_decreasing().unwrap();
+    let mesh_state = tempfile::tempdir().unwrap();
+    let time = Cell::new(Duration::from_nanos(now.0));
+    let mesh = LiveMesh {
+        machine: RefCell::new(Machine::fresh_on_boot(
+            mesh_state.path(),
+            subject,
+            &time,
+            boot,
+        )),
+        time: &time,
+        clock: &clock,
+        subject,
+    };
+
+    // Mesh revision 10 gives this host a path and a project route to the
+    // remote host. The refresh thread reads the delivered plan's prefixes
+    // as it reads the mesh report on a routed host.
+    let prefix = canaveral_mesh::ProjectPrefix::try_from(second_slice.base).unwrap();
+    let routes = [(REVOKED, prefix)];
+    let published = Arc::new(Mutex::new(routed::Prefixes::new()));
+    mesh.deliver(10, &routes, &published);
+    let refresh = || {
+        let published = published.clone();
+        threads::refreshing(&threads::MESH_PREFIXES, host.remote.clone(), move || {
+            published.lock().unwrap().clone()
+        })
+        .unwrap()
+    };
+    let reachable = || host.remote_prefixes().contains(&(revoked_host, prefix));
+    // A stalled refresh stops remote reachability within one second.
+    let stalled = refresh();
+    until(
+        WAIT,
+        &reachable,
+        "the refresh thread never published the remote prefix",
+    )
+    .await;
+    drop(stalled);
+    assert!(reachable(), "the last refresh expired early");
+    tokio::time::sleep(threads::MESH_PREFIX_FRESHNESS).await;
+    assert!(host.remote_prefixes().is_empty());
+    let _refresh = refresh();
+    until(
+        WAIT,
+        &reachable,
+        "the refresh thread never published the remote prefix",
+    )
+    .await;
+
+    let (prepared_tx, mut prepared) = mpsc::unbounded_channel();
+    let (requests_tx, mut requests) = mpsc::unbounded_channel::<(
+        ControlRequest,
+        oneshot::Sender<Result<ControlReply, Failure>>,
+    )>();
+    let (probes_tx, mut probes) = mpsc::unbounded_channel();
+    let driving = drive(
+        &host.queue.root,
+        subject,
+        Some(Arc::new(Recorded {
+            platform: platform.clone(),
+            prepared: prepared_tx,
+        })),
+        |controller| {
+            assert_eq!(controller, node.node_id);
+            let grant = mesh.now().grant();
+            probes_tx.send(grant).unwrap();
+            std::future::ready(grant)
+        },
+        |request| {
+            let requests_tx = &requests_tx;
+            async move {
+                let (respond, reply) = oneshot::channel();
+                requests_tx.send((request, respond)).unwrap();
+                reply.await.unwrap()
+            }
+        },
+    );
+
+    let verify = async {
+        // Positive control. The mesh worker renews before each snapshot, as
+        // its own loop does, until both listeners and all three gates hold.
+        let all = Gated::from([(retained, 1), (retained, 2), (revoked, 3)]);
+        let started = std::time::Instant::now();
+        let (mut request, mut respond) = step(&mut requests, "the first snapshot request").await;
+        let mut answered;
+        let deadline = loop {
+            mesh.deliver(10, &routes, &published);
+            answered = clock.sample_non_decreasing().unwrap().1 .0;
+            assert!(respond
+                .send(snapshot(request.nonce(), 10, projection(1, 10)))
+                .is_ok());
+            let grant = step(&mut probes, "a probe")
+                .await
+                .expect("the renewed mesh grant");
+            assert_eq!(grant.revision, Some(10));
+            let (revision, gates) = step(&mut prepared, "a preparation").await;
+            assert_eq!(revision, 1);
+            (request, respond) = step(&mut requests, "the next snapshot request").await;
+            if gates.as_ref() == Some(&all) && observed(&request) == listening(&[1, 2]) {
+                break grant.deadline;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "ingress never admitted both routes: {gates:?}, {:?}",
+                observed(&request)
+            );
+        };
+        let deadline: u64 = deadline.as_nanos().try_into().unwrap();
+        // This request is held: control is cut off from here on, while it
+        // commits the revocation at index 12. No mesh renewal is answered.
+        let mut streams = Vec::new();
+        for (address, tag) in [
+            (retained_public, b"retained seq 1"),
+            (retained_public, b"retained seq 2"),
+            (revoked_public, b"revoked  seq 1"),
+        ] {
+            streams.push(admit(address, backends, tag).await);
+        }
+        let mut reached: Vec<_> = streams.iter().map(|(_, _, index)| *index).collect();
+        reached.sort_unstable();
+        assert_eq!(reached, [0, 1, 2]);
+        // Kernel flows that bypass the reactor and pass the packet gate.
+        let retained_listener = IngressRetirement {
+            route: retained,
+            generation: 1,
+        };
+        let revoked_listener = IngressRetirement {
+            route: revoked,
+            generation: 2,
+        };
+        let probe = |listener, source, listen: &tokio::net::TcpListener, backend| {
+            target(
+                namespace(listener),
+                source,
+                listen.local_addr().unwrap(),
+                backend,
+            )
+        };
+        let mut kernel = Vec::new();
+        for (listener, source, listen, backend) in [
+            (
+                retained_listener,
+                retained_source,
+                &local_listen,
+                local_backend,
+            ),
+            (
+                revoked_listener,
+                revoked_source,
+                &remote_only_listen,
+                remote_only_backend,
+            ),
+        ] {
+            let client = direct(probe(listener, source, listen, backend));
+            let (server, _) = tokio::time::timeout(WAIT, listen.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            kernel.push((client, server));
+        }
+        for (client, server) in &mut kernel {
+            copy_response(client, server).await;
+        }
+
+        // New admission ends at the snapshot age, in the reactor and in the
+        // kernel gate, without any message.
+        // The snapshot was sent before it was answered, so its admission has
+        // ended by then. Probing earlier would hand the reactor live flows.
+        sleep_until(
+            &clock,
+            answered + u64::try_from(MAX_SNAPSHOT_AGE.as_nanos()).unwrap(),
+        )
+        .await;
+        public_closed(retained_public).await;
+        public_closed(revoked_public).await;
+        for (listener, source, listen, backend) in [
+            (
+                retained_listener,
+                retained_source,
+                &local_listen,
+                local_backend,
+            ),
+            (
+                retained_listener,
+                retained_source,
+                &shared_listen,
+                shared_backend,
+            ),
+            (
+                revoked_listener,
+                revoked_source,
+                &remote_only_listen,
+                remote_only_backend,
+            ),
+        ] {
+            refused(probe(listener, source, listen, backend)).await;
+        }
+
+        // Established streams still relay. The kernel cutoff rounds down by
+        // under a second, so check 1.5 seconds before the mesh deadline.
+        sleep_until(&clock, deadline - 1_500_000_000).await;
+        for (client, server, _) in &mut streams {
+            relays(client, server).await;
+        }
+        for (client, server) in &mut kernel {
+            copy_response(client, server).await;
+        }
+        assert!(mesh.now().admits(REVOKED));
+        let renewal = mesh.now().challenge();
+
+        // The local deadline closes every stream without any message. The
+        // gate expires with the reactor's window and can drop its FIN to a
+        // backend, so a backend end must only stop receiving.
+        sleep_until(&clock, deadline).await;
+        for (client, server, _) in &mut streams {
+            closed(client).await;
+            assert!(
+                !matches!(
+                    tokio::time::timeout(Duration::from_millis(350), server.read(&mut [0])).await,
+                    Ok(Ok(bytes)) if bytes > 0
+                ),
+                "a backend received payload after the mesh deadline"
+            );
+        }
+        for (client, server) in &mut kernel {
+            let _ = server.write_all(b"past cutoff").await;
+            assert!(
+                !matches!(
+                    tokio::time::timeout(Duration::from_millis(350), client.read(&mut [0])).await,
+                    Ok(Ok(bytes)) if bytes > 0
+                ),
+                "kernel forwarded payload after the mesh deadline"
+            );
+        }
+        assert!(mesh.now().grant().is_none());
+        assert!(!mesh.now().admits(REVOKED));
+        assert!(matches!(
+            mesh.now()
+                .receive(routed_peer_plan(subject, 11, renewal, &routes)),
+            Err(Refusal::RenewalAfterExpiry)
+        ));
+        // No plan has arrived, so the published prefixes still name the
+        // revoked host. A real mesh report would drop them with its gate.
+        assert!(reachable());
+
+        // The link returns. A fresh mesh challenge is answered with the
+        // committed plan, which drops the revoked host and its route.
+        let caught_up = mesh.deliver(12, &[], &published);
+        assert_eq!(caught_up.revision, Some(12));
+        assert!(!mesh.now().admits(REVOKED));
+        until(
+            threads::MESH_PREFIX_FRESHNESS,
+            || !reachable(),
+            "the delivered plan did not withdraw the remote prefix",
+        )
+        .await;
+
+        // The ingress snapshot committed at index 11 was held back. It
+        // arrives after the mesh grant and must not reopen forwarding.
+        assert!(respond.send(Err(Failure::Network)).is_ok());
+        let (request, respond) = step(&mut requests, "the request for the held snapshot").await;
+        assert!(respond
+            .send(snapshot(request.nonce(), 11, projection(2, 11)))
+            .is_ok());
+        let current = step(&mut probes, "the probe for the held snapshot")
+            .await
+            .unwrap();
+        assert_eq!(current.revision, Some(12));
+        let (mut request, mut respond) =
+            step(&mut requests, "the barrier after the held snapshot").await;
+        assert!(matches!(
+            prepared.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        assert!(observed(&request).is_empty());
+        assert!(tokio::net::TcpStream::connect(retained_public)
+            .await
+            .is_err());
+        assert!(tokio::net::TcpStream::connect(revoked_public)
+            .await
+            .is_err());
+        for backend in backends {
+            silent(backend).await;
+        }
+
+        // Complete catch-up reopens only what current access allows.
+        let only = Gated::from([(retained, 1)]);
+        let started = std::time::Instant::now();
+        loop {
+            mesh.deliver(12, &[], &published);
+            assert!(respond
+                .send(snapshot(request.nonce(), 12, projection(3, 12)))
+                .is_ok());
+            assert_eq!(
+                step(&mut probes, "a probe after catch-up")
+                    .await
+                    .unwrap()
+                    .revision,
+                Some(12)
+            );
+            let (revision, gates) = step(&mut prepared, "a preparation after catch-up").await;
+            assert_eq!(revision, 3);
+            assert!(
+                gates.as_ref().is_none_or(|gates| gates.is_subset(&only)),
+                "catch-up gated a revoked backend: {gates:?}"
+            );
+            (request, respond) = step(&mut requests, "a barrier after catch-up").await;
+            if gates.as_ref() == Some(&only) && observed(&request) == listening(&[1]) {
+                break;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(8),
+                "catch-up never reopened the retained route: {gates:?}, {:?}",
+                observed(&request)
+            );
+        }
+        for tag in [b"caught up seq 1", b"caught up seq 2", b"caught up seq 3"] {
+            let (_, _, index) = admit(retained_public, backends, tag).await;
+            assert_eq!(index, 0, "a new connection reached the revoked host");
+        }
+        assert!(tokio::net::TcpStream::connect(revoked_public)
+            .await
+            .is_err());
+        refused(probe(
+            retained_listener,
+            retained_source,
+            &shared_listen,
+            shared_backend,
+        ))
+        .await;
+        silent(&shared_listen).await;
+        silent(&remote_only_listen).await;
+    };
+    tokio::select! {
+        _ = driving => panic!("ingress driver exited"),
+        _ = verify => {}
+    }
 }

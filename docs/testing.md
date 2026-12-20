@@ -375,6 +375,22 @@ runs only in the Linux executor fixture job. The fixture does not replace
 the live trial. It has no real packet gate, WireGuard peer, partition or
 second machine.
 
+The [Linux executor fixture](../src/apps/daemon/src/node_enrolment/executor/worker/ingress/native.rs)
+repeats the sequence on the real adapter, in real time. The
+production driver runs on the host boot clock against `LinuxPlatform`,
+which installs nftables gates in isolated namespaces and dials a remote
+backend across a veth link standing in for the mesh. The same mesh state
+machine supplies the grant. The refresh thread reads the delivered plan's
+prefixes, which change only when a plan arrives. A stalled refresh clears
+them within one second. With control cut, new admissions stop at the
+snapshot age in the reactor and the kernel. Reactor and kernel-only streams
+relay 1.5 seconds before the mesh deadline, because the kernel cutoff can
+round down by under a second. All of them stop at the deadline. The
+snapshot at index 11 prepares no gate after the mesh catches up. At index 12
+only the local retained backend is gated. The host keys are fixtures,
+not enrolment. The revocation is a plan the test delivers. There is no
+WireGuard, VM network or second machine.
+
 
 ## Time, seeds and flakes
 

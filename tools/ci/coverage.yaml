@@ -14094,6 +14094,12 @@ coverage:
         tests:
           - canaverald-bin::node_enrolment::executor::worker::ingress::native::routed_ingress_admits_exact_ports_and_withdraws_before_address_reuse
   - capabilities:
+      - feature:ingress-native-revocation-expiry-and-catch-up
+    checks:
+      - job: core/host-executor-native
+        tests:
+          - canaverald-bin::node_enrolment::executor::worker::ingress::native::routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_backends
+  - capabilities:
       - feature:ingress-kernel-cutoff-rounding
     checks:
       - job: core/project-network

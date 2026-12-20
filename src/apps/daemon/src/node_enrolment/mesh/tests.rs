@@ -6,8 +6,15 @@ use canaveral_mesh::{
 };
 use std::{cell::Cell, io, os::unix::fs::MetadataExt, rc::Rc};
 
+/// A clock the test moves by hand, on boot `.1`.
 #[derive(Clone, Copy)]
-struct Clock<'a>(&'a Cell<Duration>);
+struct Clock<'a>(&'a Cell<Duration>, Uuid);
+
+impl<'a> Clock<'a> {
+    fn manual(time: &'a Cell<Duration>) -> Self {
+        Self(time, Uuid::from_u128(77))
+    }
+}
 
 impl ContinuousClock for Clock<'_> {
     fn now(&self) -> Duration {
@@ -15,7 +22,7 @@ impl ContinuousClock for Clock<'_> {
     }
 
     fn boot_id(&self) -> Uuid {
-        Uuid::from_u128(77)
+        self.1
     }
 }
 
@@ -65,14 +72,28 @@ impl<'a> Machine<'a> {
         subject: SubjectId,
         time: &'a Cell<Duration>,
     ) -> Self {
-        let (adapter, data) = MemoryAdapter::new(Clock(time));
-        Self::open(directory, subject, time, data, adapter, true, None)
+        let clock = Clock::manual(time);
+        let (adapter, data) = MemoryAdapter::new(clock);
+        Self::open(directory, subject, clock, data, adapter, true, None)
+    }
+
+    /// A fresh worker on `boot`, for a fixture that keeps `time` on that
+    /// boot's clock before each call.
+    pub(in crate::node_enrolment) fn fresh_on_boot(
+        directory: &Path,
+        subject: SubjectId,
+        time: &'a Cell<Duration>,
+        boot: Uuid,
+    ) -> Self {
+        let clock = Clock(time, boot);
+        let (adapter, data) = MemoryAdapter::new(clock);
+        Self::open(directory, subject, clock, data, adapter, true, None)
     }
 
     fn open(
         directory: &Path,
         subject: SubjectId,
-        time: &'a Cell<Duration>,
+        clock: Clock<'a>,
         data: MemoryHandle<Clock<'a>>,
         adapter: MemoryAdapter<Clock<'a>>,
         first: bool,
@@ -90,7 +111,6 @@ impl<'a> Machine<'a> {
         }
         .unwrap();
         let state = disk.load().unwrap();
-        let clock = Clock(time);
         let mesh = Mesh::new(
             adapter,
             clock,
@@ -154,6 +174,26 @@ impl<'a> Machine<'a> {
 
     pub(in crate::node_enrolment) fn peers(&self) -> BTreeSet<Uuid> {
         self.running.peers()
+    }
+
+    /// The project prefixes of the last plan this worker installed, with
+    /// each host's incarnation. They change only when a plan is delivered.
+    pub(in crate::node_enrolment) fn project_prefixes(
+        &self,
+    ) -> BTreeSet<(NodeActor, canaveral_mesh::ProjectPrefix)> {
+        let Some(plan) = self.running.verified.as_ref() else {
+            return BTreeSet::new();
+        };
+        plan.project_prefixes
+            .iter()
+            .flat_map(|(node, prefixes)| {
+                let node = NodeActor {
+                    node_id: *node,
+                    incarnation: plan.peers[node].identity.incarnation,
+                };
+                prefixes.iter().map(move |prefix| (node, *prefix))
+            })
+            .collect()
     }
 
     /// Send a fresh plan challenge at the current time.
@@ -275,6 +315,29 @@ pub(in crate::node_enrolment) fn peer_plan(
             .collect(),
         ..plan(subject, revision, nonce)
     }
+}
+
+/// `peer_plan` naming each host in `routes` with a route to its project
+/// prefix.
+pub(in crate::node_enrolment) fn routed_peer_plan(
+    subject: SubjectId,
+    revision: u64,
+    nonce: Uuid,
+    routes: &[(Uuid, canaveral_mesh::ProjectPrefix)],
+) -> Plan {
+    let hosts: Vec<_> = routes.iter().map(|(node, _)| *node).collect();
+    let mut plan = peer_plan(subject, revision, nonce, &hosts);
+    plan.project_networks.routes = routes
+        .iter()
+        .map(|&(node_id, prefix)| ProjectNetworkRoute {
+            node: NodeActor {
+                node_id,
+                incarnation: 1,
+            },
+            prefix,
+        })
+        .collect();
+    plan
 }
 
 #[test]
@@ -711,11 +774,11 @@ fn journal_cuts_require_a_new_revision_before_reopening() {
         let temp = tempfile::tempdir().unwrap();
         let time = Cell::new(Duration::from_secs(3));
         let local = subject();
-        let (adapter, data) = MemoryAdapter::new(Clock(&time));
+        let (adapter, data) = MemoryAdapter::new(Clock::manual(&time));
         let mut first = Machine::open(
             temp.path(),
             local,
-            &time,
+            Clock::manual(&time),
             data.clone(),
             adapter,
             true,
@@ -733,7 +796,7 @@ fn journal_cuts_require_a_new_revision_before_reopening() {
         let mut recovered = Machine::open(
             temp.path(),
             local,
-            &time,
+            Clock::manual(&time),
             data.clone(),
             data.reconnect(),
             false,
@@ -1095,7 +1158,7 @@ fn installed_prefixes_need_a_fresh_report_with_an_open_gate() {
     let runtime = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let time = Cell::new(Duration::from_secs(100));
-    let clock = Clock(&time);
+    let clock = Clock::manual(&time);
     let boot = clock.boot_id();
     let prefix = canaveral_mesh::ProjectPrefix::try_from(
         "10.128.0.64".parse::<std::net::Ipv4Addr>().unwrap(),
