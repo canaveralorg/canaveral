@@ -137,7 +137,9 @@ cli() {
   ip netns exec "$host_a" "$client" --output json --api "http://$api" --session-file "$scratch/session.json" "$@"
 }
 cli setup --credential-file "$control_dir/operator-setup.token" --password-file "$scratch/password" \
-  --display-name "Fixture operator" >"$scratch/account"
+  --recovery-key-file "$scratch/recovery-key.txt" --display-name "Fixture operator" >"$scratch/account"
+jq -e --arg file "$scratch/recovery-key.txt" '.recoveryKey.file == $file' "$scratch/account" >/dev/null
+[[ -f $scratch/recovery-key.txt && ! -L $scratch/recovery-key.txt && $(stat -c %a "$scratch/recovery-key.txt") == 600 ]]
 account=$(jq -er .id "$scratch/account")
 cli login "$account" --password-file "$scratch/password" >/dev/null
 cli node list >"$scratch/nodes"

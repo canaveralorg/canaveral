@@ -376,6 +376,9 @@ test('mesh provisioning dry run plans only owned links and exact routes', () => 
   for (const [script, product] of [['test-linux.sh', []], ['test-daemon-linux.sh', ['cnvwg0']]]) {
     const text = readFileSync(new URL(`../lab/mesh/${script}`, import.meta.url), 'utf8');
     assert.deepEqual([...new Set(text.match(/cnv[\w-]*/gi))], product, script);
+    if (script === 'test-daemon-linux.sh') {
+      assert.match(text, /cli setup [^\n]*\\\n\s+--recovery-key-file "\$scratch\/recovery-key\.txt"/);
+    }
   }
 });
 
