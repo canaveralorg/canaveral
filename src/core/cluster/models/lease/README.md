@@ -1239,8 +1239,9 @@ The proposed guard:
   that applies after a committed freeze in the log is refused at apply,
   whatever the leader's append-time check saw.
 - Clearance requires the freeze committed and applied, with no release
-  entry anywhere in the leader's log, and keeps the exact-set and
-  in-flight checks.
+  entry anywhere in the leader's log. Keep the exact-set and in-flight
+  checks and the store's requirement that a leader has committed and
+  applied an entry of its own term.
 - The freeze is replicated state. A controller restart and a leader
   handover keep it. Only a committed release entry ends it; there is no
   timeout.
@@ -1280,8 +1281,10 @@ Bounds and abstractions. Three executions, one covered by the offer;
 each other one can be placed at most once. A log of at most three
 uncommitted entries, two freezes, one controller restart, one handover
 that keeps any prefix of the uncommitted suffix, and one outage. "a" and
-"b" are successive leaderships of the control role, and the stop takes
-the whole control role down, as for the single control node of item 10.
+"b" are successive leaderships of the control role. The old leader never
+returns in this model. A discarded log suffix cannot reappear, so the
+model assumes the effect of the store's current-term barrier. The stop
+takes the whole control role down, as for the single control node of item 10.
 Commit applies the head entry, and binding a committed permit needs the
 control role. The model has no clocks, hosts, offers, acknowledgements
 or confirmations. It assumes that a covered execution's confirmed

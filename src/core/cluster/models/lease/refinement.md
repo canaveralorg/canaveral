@@ -1137,9 +1137,12 @@ Open implementation obligations:
   implements and which is not part of this contract until the owner
   settles the decisions below. The leader commits a freeze before the
   clearance, and a permit that applies after the freeze in the log is
-  refused at apply. The clearance requires the freeze applied and no
-  release in the leader's log. The freeze survives a restart and a
-  handover and ends only with a committed release, never on a timeout.
+  refused at apply. Clearance requires the freeze applied and no
+  release in the leader's log. Keep the existing store barrier as well.
+  The leader must have committed and applied an entry in its own term
+  before relying on its log, so a former leader's discarded release
+  cannot later commit. The freeze survives a restart and a handover
+  and ends only with a committed release, never on a timeout.
   A release is appended only while no clearance is outstanding. Open
   decisions: who may release, and how a pre-stop cancellation revokes
   an issued clearance; whether a frozen placement is refused or queued;
