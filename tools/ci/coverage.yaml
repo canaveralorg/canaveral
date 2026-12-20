@@ -905,6 +905,31 @@ coverage:
           - "lab::phase1 pause expiry guest reads the mesh kernel deadline and classifies pings without their text"
           - "lab::phase1 pause expiry entry point refuses without the phase1 lab profile or owned slots before any guest call"
   - capabilities:
+      - feature:lab_linux_phase1_two_voter_split_rehearsal
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 proof 7 split arguments name the receipt, workload reservation and a new evidence directory"
+          - "lab::phase1 proof 7 split plan requires the two-voter deployment with ordinary renewal, protected failover and renewal pins"
+          - "lab::phase1 proof 7 split refuses before any cut without an agreed leader, settled pins, a live execution or open paths"
+          - "lab::phase1 proof 7 split passes only with signed continuation past the lease, both controls running and renewed grants after the heal"
+          - "lab::phase1 proof 7 split fails a stopped execution, a replacement, a loss, a changed authority or a grant during the split"
+          - "lab::phase1 proof 7 split is inconclusive without continuation evidence, a held cut, both hosts' paths or renewal after the heal"
+          - "lab::phase1 proof 7 split reports the missing-pin premise as indirect at best and never as shown"
+          - "lab::phase1 proof 7 split heals the cut on interruption and reports unconfirmed cleanup"
+          - "lab::phase1 proof 7 split entry point refuses without the phase1 lab profile or owned slots before any guest call"
+      - job: core/lab-macos
+        tests:
+          - "lab::phase1 proof 7 split arguments name the receipt, workload reservation and a new evidence directory"
+          - "lab::phase1 proof 7 split plan requires the two-voter deployment with ordinary renewal, protected failover and renewal pins"
+          - "lab::phase1 proof 7 split refuses before any cut without an agreed leader, settled pins, a live execution or open paths"
+          - "lab::phase1 proof 7 split passes only with signed continuation past the lease, both controls running and renewed grants after the heal"
+          - "lab::phase1 proof 7 split fails a stopped execution, a replacement, a loss, a changed authority or a grant during the split"
+          - "lab::phase1 proof 7 split is inconclusive without continuation evidence, a held cut, both hosts' paths or renewal after the heal"
+          - "lab::phase1 proof 7 split reports the missing-pin premise as indirect at best and never as shown"
+          - "lab::phase1 proof 7 split heals the cut on interruption and reports unconfirmed cleanup"
+          - "lab::phase1 proof 7 split entry point refuses without the phase1 lab profile or owned slots before any guest call"
+  - capabilities:
       - feature:lab_macos_restore_clone
     checks:
       - job: core/lab-macos

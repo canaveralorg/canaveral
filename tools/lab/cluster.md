@@ -1173,6 +1173,68 @@ replacement. A VM left paused needs the operator: stop it through the
 deployment, or reset the disposable lab, then remove the directory once no
 QEMU remains in the scope and nothing listens on the socket.
 
+## Rehearse a two-voter split (proof 7)
+
+`tools/lab/proof7-split.mjs` rehearses the first part of
+[phase 1 item 7](../../docs/architecture.md#what-phase-1-must-prove): two
+control nodes split from each other with no pending loss pin. It does not
+cover the repeat with a pin, the power-off, recovery or the rejoin. Deploy
+with `--voters=2 --ordinary-renewal --protected-host-failover` and
+`--prepare-renewal-pins` on the first deploy, as
+[renewal roster pins](#renewal-roster-pins) describes. The protected VM
+must already run and renew on one host. Pass its `workloadId`.
+
+```bash
+node tools/lab/proof7-split.mjs --receipt="$RECEIPT" --workload="$WORKLOAD_ID" \
+  "$evidence/proof7-split"
+```
+
+`--cut-s` is 150 to 300 seconds (default 240). Preflight refuses before any
+fault unless all of these hold: c1, c2, h1 and h2 match the receipt; both
+voters agree on a leader; each voter's status shows ordinary renewal,
+protected host failover and the receipt's renewal roster pin; one host holds
+the leader's grant, a supervisor deadline and the only populated scope; and
+every ping succeeds. The runner then runs `lab fault-group cnv-lab-c1
+cnv-lab-c2 paths`, which cuts the pair's user-v2 and WireGuard paths in both
+directions. Both hosts keep their paths to both voters, and the Mac keeps
+its management access. It observes every three seconds until 10 seconds
+before the cut's deadline. Once 105 seconds have passed it pings the pair
+and every host-to-voter path. Finally it heals the cut by ID and waits up to
+90 seconds for a renewed grant. Guest reads use the existing read-only verbs
+of `phase1-deploy-guest`, `drain-move-guest` and `pause-expiry-guest`.
+
+A pass needs every one of the following:
+
+- the pair cut both ways on both paths and every host reaching both voters
+  directly, inside the cut;
+- a supervisor deadline for the original execution, applied inside the cut,
+  that no journalled grant explains and that is later than the last grant;
+- the execution running on the host's own clock past that last grant deadline
+  plus the 15 second loss margin;
+- both voters running with the deployed pin in every round;
+- after the heal, an agreed leader granting the same execution a renewal;
+- unchanged boots and units, and a confirmed heal.
+
+The run is `failed` (exit 1) when any of these happens:
+
+- the execution stops;
+- another execution of the workload is authorized or runs;
+- a voter records a loss or advances a replacement;
+- a voter reports another renewal roster pin or a latched membership change;
+- a voter grants the execution while the cut is shown to hold.
+
+Missing evidence is `inconclusive` (exit 3).
+
+No status or journal reports a voter's loss pins, so the no-pin premise is
+never shown directly. `result.premise` is `indirect` when neither voter
+journalled a suspect host, a loss attempt or a recorded loss on this boot
+since two minutes before preflight. It is `doubtful` when one did, and
+`unshown` when the conditions could not be read. The last two make the run
+inconclusive. The supervisor journal names no promise issuer either, so
+continuation is inferred from a deadline that no grant explains.
+`proof7-split.json` lists, under `instrumentation_needed`, the records that
+would show the premise and the continuation directly.
+
 ## Phase 1 proof 9 ingress expiry and catch-up
 
 This live trial remains open. Use the existing single-voter ingress issuer,
