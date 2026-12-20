@@ -302,7 +302,8 @@ export async function runProof6(plan, io, output) {
     harness: io.harness ? io.harness() : { revision: null, error: 'not read' },
     loss_coverage: { measured_voters: plan.measuredVoters, unmeasured_voters: plan.unmeasuredVoters,
       basis: 'The measured-lab profile bounds controller error only on the voters of the deployment it was composed on.' },
-    pause_s: plan.pauseS, voters_before: voters.map(slot => slot.guest), staged_voter: staged.guest,
+    stage_only: plan.stageOnly, pause_s: plan.stageOnly ? null : plan.pauseS,
+    voters_before: voters.map(slot => slot.guest), staged_voter: staged.guest,
     timing_profile: plan.profile, lab_loss_timing: plan.labLossTiming, loss_reference: plan.lossReference,
     lab_controls: { planned: plan.labControls, recorded: plan.receipt.lab_controls !== null, installed: {} },
     applied_profiles: { before: {} },
@@ -738,7 +739,7 @@ export async function runProof6(plan, io, output) {
   }
 
   try {
-    if (evidence.status !== 'refused' && evidence.status !== 'staged' && !evidence.interrupted) {
+    if (evidence.status !== 'refused' && !plan.stageOnly && !evidence.interrupted) {
       phase = 'collect';
       const collect = async fn => {
         const result = await timed(fn);
@@ -782,7 +783,9 @@ export async function runProof6(plan, io, output) {
     }
     io.signals.off('SIGINT', onInt);
     io.signals.off('SIGTERM', onTerm);
-    if (evidence.status !== 'refused' && evidence.status !== 'staged') {
+    if (plan.stageOnly && evidence.status !== 'refused') {
+      if (evidence.status !== 'staged' || evidence.interrupted) evidence.status = 'staging_failed';
+    } else if (evidence.status !== 'refused') {
       evidence.result = assessProof6(plan, evidence);
       evidence.status = evidence.result.verdict;
     }
@@ -1179,12 +1182,13 @@ async function main(argv) {
     receiptPath: realpathSync(parsed.receiptPath), lossEvidence: lossBytes ? JSON.parse(lossBytes) : undefined,
     lossEvidenceSha256: lossBytes ? digest(lossBytes) : undefined });
   const evidence = await runProof6(plan, defaultIo(receipt, plan.labControls), parsed.output);
-  if (evidence.status === 'staged') {
+  if (plan.stageOnly) {
     console.log(JSON.stringify({ label, proof: 6, status: evidence.status, cleanup: evidence.cleanup,
-      learner: evidence.staged.guest, role: evidence.staged.status.controlJoinRole,
+      learner: evidence.staged?.guest, role: evidence.staged?.status?.controlJoinRole,
+      errors: evidence.errors, interrupted: evidence.interrupted,
       promotion_requested: false, harness: evidence.harness, restore: evidence.restore ?? null,
       evidence: join(parsed.output, 'proof6.json') }));
-    return 0;
+    return evidence.status === 'staged' ? 0 : 1;
   }
   const { verdict, failures, missing, activation, election, window, loss_path: lossPath } = evidence.result;
   console.log(JSON.stringify({ label, proof: 6, status: evidence.status, cleanup: evidence.cleanup, failures, missing,

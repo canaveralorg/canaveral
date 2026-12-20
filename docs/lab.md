@@ -1644,8 +1644,8 @@ until it commits that report and sees no activation.
 
 The native output includes the QEMU observations and the prepared and
 armed deadlines. A portable test runs the same relay crash with the
-in-memory driver. The supervisor and control processes stay alive in both
-tests. Each uses a synthetic bound and calls the supervisor binding's
+in-memory driver. In both tests the supervisor and control processes
+outlive the relay. Each uses a synthetic bound and calls the supervisor binding's
 maintenance operations directly, without the session worker, its socket
 or its gate. No supervisor runs for the second host. The relay only
 copies bytes. The supervisor writes its stop report to a private file,

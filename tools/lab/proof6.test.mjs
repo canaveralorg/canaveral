@@ -443,6 +443,16 @@ test('phase1 proof 6 can stop at a verified learner without promoting or pausing
     assert.ok(io.written['/evidence/run/restore.json']);
     assert.equal(io.signals.listenerCount('SIGTERM'), 0);
   }
+  const drift = await run({ stageOnly: true }, { c4Running: {} });
+  assert.equal(drift.evidence.status, 'staging_failed');
+  assert.equal(drift.evidence.stage_only, true);
+  assert.equal(drift.evidence.pause_s, null);
+  assert.equal(drift.evidence.result, undefined);
+  assert.match(drift.evidence.errors.join(' '), /stage: .*running service's lab control settings differ/);
+  assert.equal(drift.evidence.cleanup, 'none');
+  assert.ok(!drift.io.membership.kinds.includes('transition_voters'));
+  assert.ok(drift.io.written['/evidence/run/restore.json']);
+  assert.deepEqual(labCalls(drift.io), []);
   const rejected = await run({ stageOnly: true }, { c4Build: 'f'.repeat(64) });
   assert.equal(rejected.evidence.status, 'refused');
   assert.deepEqual(rejected.io.membership.kinds, []);
