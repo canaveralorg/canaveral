@@ -153,7 +153,7 @@ enum Command {
     /// Install the committed activation as the answer to one solicitation.
     Install {
         activation: CommittedMaintenanceActivation,
-        solicitation: WireSolicitation,
+        solicitation: Box<WireSolicitation>,
     },
     /// Nothing more follows.
     Done,
@@ -697,7 +697,7 @@ pub(crate) async fn controller(
         &mut wire,
         &Command::Install {
             activation: activation.clone(),
-            solicitation: WireSolicitation::from_store(asked),
+            solicitation: Box::new(WireSolicitation::from_store(asked)),
         },
     )
     .await;
