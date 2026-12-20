@@ -833,7 +833,9 @@ are in its [results log](../tools/lab/cluster-results.md).
 Its project checks use `tools/lab/project-probe.sh` for DNS and HTTP
 from inside a task's network namespace. They use
 `tools/lab/capture-http.sh` for a DNS and HTTP capture on the project
-bridge. Both accept `--help`.
+bridge. Both accept `--help`. The read-only
+[service probe](../tools/lab/service-probe.md) checks a two-replica service
+across hosts from a client task, streamed through `run`.
 
 Guests share Lima's unprivileged `user-v2` network. Use
 `ip -br -4 addr show` in each guest to confirm its address before a

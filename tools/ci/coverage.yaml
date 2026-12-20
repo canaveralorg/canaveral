@@ -1048,6 +1048,68 @@ coverage:
           - "lab::service upgrade grading fails leftover cnv- objects, an unanswered zone or an unchanged journal after the executor restart"
           - "lab::service upgrade grading is inconclusive on missing evidence or an unseen fence"
           - "lab::service upgrade grading fails evidence that carries credentials"
+  # The cross-host service probe loads the client embedded in
+  # tools/lab/service-probe-guest.sh into the test process and drives it with a
+  # virtual clock and fake transports. It proves the guards, checks, records and
+  # summary, not a guest, containerd, the resolver or the mesh.
+  - capabilities:
+      - feature:lab_linux_service_probe_guard
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::service probe guest script guards the guest before reading the task and runs the client unprivileged in the task namespace"
+          - "lab::service probe guest script stays read-only: no writes, signals, units, rules, sysctls or child processes in the client"
+          - "lab::service probe identity fields are validated before the client runs"
+      - job: core/lab-macos
+        tests:
+          - "lab::service probe guest script guards the guest before reading the task and runs the client unprivileged in the task namespace"
+          - "lab::service probe guest script stays read-only: no writes, signals, units, rules, sysctls or child processes in the client"
+          - "lab::service probe identity fields are validated before the client runs"
+  - capabilities:
+      - feature:lab_linux_service_probe_arguments
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::service probe arguments accept the documented forms and refuse every malformed one"
+          - "lab::service probe arguments keep the resolver below its query meter and bound the run"
+          - "lab::service probe asks only project-zone names: service, both ordinals, both zones, AAAA, a bad label and an unknown name"
+      - job: core/lab-macos
+        tests:
+          - "lab::service probe arguments accept the documented forms and refuse every malformed one"
+          - "lab::service probe arguments keep the resolver below its query meter and bound the run"
+          - "lab::service probe asks only project-zone names: service, both ordinals, both zones, AAAA, a bad label and an unknown name"
+  - capabilities:
+      - feature:lab_linux_service_probe_dns
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::service probe encodes a standard query and refuses malformed, looping or overlong replies"
+          - "lab::service probe matches replies by ID and question and ignores strays"
+          - "lab::service probe classifies local-first answers with TTL 0 and fails order, missing, extra and nonzero TTL"
+          - "lab::service probe tells NXDOMAIN of a bad label, SERVFAIL, an empty AAAA, an unknown rcode and transport failures apart"
+      - job: core/lab-macos
+        tests:
+          - "lab::service probe encodes a standard query and refuses malformed, looping or overlong replies"
+          - "lab::service probe matches replies by ID and question and ignores strays"
+          - "lab::service probe classifies local-first answers with TTL 0 and fails order, missing, extra and nonzero TTL"
+          - "lab::service probe tells NXDOMAIN of a bad label, SERVFAIL, an empty AAAA, an unknown rcode and transport failures apart"
+  - capabilities:
+      - feature:lab_linux_service_probe_sampling
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::service probe HTTP records keep the status code and byte count and never a body or header"
+          - "lab::service probe reads the start time from /proc stat text with spaces and parentheses in the name"
+          - "lab::service probe samples on a fixed schedule, skips overrun slots and summarises the longest failed run"
+          - "lab::service probe passes a single healthy iteration with every full check and exits 0"
+          - "lab::service probe records a gone or replaced client and an interruption, and still writes the summary"
+      - job: core/lab-macos
+        tests:
+          - "lab::service probe HTTP records keep the status code and byte count and never a body or header"
+          - "lab::service probe reads the start time from /proc stat text with spaces and parentheses in the name"
+          - "lab::service probe samples on a fixed schedule, skips overrun slots and summarises the longest failed run"
+          - "lab::service probe passes a single healthy iteration with every full check and exits 0"
+          - "lab::service probe records a gone or replaced client and an interruption, and still writes the summary"
   - capabilities:
       - feature:lab_linux_phase1_two_voter_split_rehearsal
     checks:

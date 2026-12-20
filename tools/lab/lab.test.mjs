@@ -18,6 +18,7 @@ import './proof7-split.test.mjs';
 import './proof7-pin.test.mjs';
 import './proof10-outage.test.mjs';
 import './service-upgrade.test.mjs';
+import './service-probe.test.mjs';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, createPrivateKey, createPublicKey, randomBytes } from 'node:crypto';

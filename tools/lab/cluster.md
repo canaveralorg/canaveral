@@ -2373,6 +2373,12 @@ task on each host and fetch every answer. A host resolves only its own
 replicas; cross-host resolution isn't built. Delete the service at the
 end.
 
+On a ref with cross-host names, probe a two-replica service from a task on
+either host with the read-only [service probe](service-probe.md). It
+checks both names, both replica names and both zones, the local-first
+order, TTL 0, the NXDOMAIN, SERVFAIL and empty AAAA cases and HTTP to both
+replicas, once or through an interruption.
+
 ## Check placement status
 
 From 1b42a89b, `service show` reports each replica's placement under

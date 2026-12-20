@@ -1,0 +1,162 @@
+# Probe a service across hosts
+
+[`service-probe-guest.sh`](service-probe-guest.sh) probes one two-replica
+Canaveral service from inside a client task's network namespace on one
+cluster guest, while replica 0 runs on one host and replica 1 on another.
+It asks the client's own project resolver for the service and replica
+names and fetches both replicas over HTTP. It prints one bounded JSON
+record per sample with guest boot-time and wall-clock stamps. It takes one
+sample, or keeps sampling on a fixed schedule through a 10 s or 40 s
+interruption. It is lab-only and read-only. The narrower
+[`project-probe.sh`](project-probe.sh) asks one `.cnv` name for one fixed
+address.
+
+## Run it
+
+Run it as root in the guest that runs the client, through the lab harness
+with the same `CANAVERAL_LAB_HOME` and `CANAVERAL_LAB_PROFILE=cluster` as
+the [cluster recipe](cluster.md):
+
+```sh
+set -euo pipefail
+GUEST=cnv-lab-c2
+probe() {
+  tools/lab/lab run "$GUEST" --root -- bash -s -- \
+    "$GUEST" "org-${ORG//-/}" "$CLIENT_TASK" "$SERVICE" "$ADDRESS0" "$ADDRESS1" "$LOCAL" "$@" \
+    < tools/lab/service-probe-guest.sh
+}
+EVIDENCE=$(mktemp -d "$PWD/service-probe.XXXXXX")
+set -o noclobber
+probe --label once > "$EVIDENCE/once.jsonl"
+probe --set rapid --samples 400 --interval-ms 250 --timeout-ms 200 --http remote \
+  --label cut-40s > "$EVIDENCE/cut-40s.jsonl"
+```
+
+| Argument | Meaning |
+| --- | --- |
+| `GUEST` | The `cnv-lab-*` guest the command runs in. It must match the guest's `lima-GUEST` hostname. |
+| `NAMESPACE` | The organisation's containerd namespace, `org-` and the organisation UUID without hyphens. |
+| `TASK` | The client's running containerd task ID, `cvl-…` or `cnv-…`, from `ctr --namespace NAMESPACE tasks list` on the private socket. A replica task or a separate client task both work. |
+| `SERVICE` | The service UUID. |
+| `ADDRESS0`, `ADDRESS1` | The project addresses of replicas 0 and 1, private IPv4 only. Map each replica's permit to its host by the `<permit>-intent.json` file in that host's executor queue. |
+| `LOCAL` | `0` or `1`, the replica on `GUEST`. |
+
+| Option | Default | Limit |
+| --- | --- | --- |
+| `--samples N` | 1 | 1–14400, at most one hour in all |
+| `--interval-ms N` | 1000 | 100–60000 |
+| `--set full\|rapid` | `full` | 9 or 4 queries a sample, at most 24 queries a second |
+| `--timeout-ms N` | 1000 | 100–5000, and at most the interval when sampling more than once |
+| `--http both\|remote\|none` | `both` | |
+| `--http-path PATH` | `/` | a plain absolute path |
+| `--uid N` | 65534 | 1–65534; never root |
+| `--label TEXT` | `probe` | 1–32 of `[a-z0-9-]` |
+| `--socket PATH`, `--ctr PATH` | the guest's private containerd socket and `ctr` | absolute |
+
+The resolver drops a source's UDP queries above 32 a second, so the probe
+refuses a set and interval above 24 a second: the full set needs at least
+375 ms, the rapid set 167 ms. The client task shares that budget, so run
+one probe per client at a time and keep the client's own DNS traffic low.
+
+For an interruption, start sampling at least 10 seconds before the cut and
+keep going at least 30 seconds after it heals: about 60 seconds for a
+10 s cut and 100 seconds for a 40 s cut. At 250 ms that is 240 or 400
+samples.
+
+## What it checks
+
+| Check | Question | Pass |
+| --- | --- | --- |
+| `service.cvl`, `service.cnv` | A `svc-SERVICE` | NOERROR with exactly the local then the remote address, every TTL 0 |
+| `ordinal0.cvl`, `ordinal1.cvl`, `ordinal0.cnv`, `ordinal1.cnv` | A `svc-SERVICE-0`, `-1` | NOERROR with that replica's address only, TTL 0 |
+| `aaaa.cvl` | AAAA `svc-SERVICE.cvl` | NOERROR with no records |
+| `bad-label.cvl` | A `svc-SERVICE-01.cvl` | NXDOMAIN: outside the name grammar |
+| `unknown.cvl` | A `svc-SERVICE-31.cvl` | SERVFAIL: well formed, with no replica |
+| `http.local`, `http.remote` | `GET PATH` on TCP 8080 of each address | status 200 |
+
+The rapid set keeps `service.cvl`, `service.cnv`, `ordinal0.cvl` and
+`ordinal1.cvl`. The expectations follow
+[client resolution](../../src/core/networking/workloads/guide.md#client-resolution).
+Each DNS record keeps the response code by name (`RCODE<n>` for a code
+without one), or `timeout`, `unreachable`, `error` or `malformed`, the
+flags, up to eight answers with their TTLs, the answer count and the
+reasons a check failed, such as `missing_remote`, `remote_first`,
+`ttl_nonzero` or `status`. Each HTTP record keeps the outcome
+(`response`, `timeout`, `timeout_after_connect`, `refused`, `unreachable`,
+`reset`, `error` or `malformed`), the status code, the byte count up to
+64 KiB and the timings. A query gets one attempt and no retry. A reply to
+another ID is counted as a stray and ignored.
+
+The server should serve a harmless public page, such as the BusyBox
+`httpd -f -p 8080` of the [upgrade rehearsal](service-upgrade.md) with a
+path of your choice.
+
+## Records
+
+Standard output is one JSON object per line, schema
+`canaveral-lab-service-probe/v1`:
+
+- `start`: the plan, the checks, the HTTP targets, the client identity
+  (namespace, task, PID, start ticks, network namespace inode, cgroup,
+  address, resolver, search list), whether each replica address belongs to
+  a task on this guest (`locality_matches`), Node's version and the
+  client's UID.
+- `sample`, one per sample: `seq`, the schedule `slot`, `boot_id`,
+  `boottime_ns` (CLOCK_BOOTTIME in the 10 ms steps of `/proc/uptime`),
+  `realtime_ns`, `monotonic_ns`, whether the client task still runs with the
+  same start time, the verdict, the failed check IDs, and the DNS and HTTP
+  records.
+- `summary`: planned slots, samples taken, slots skipped by an overrun,
+  failed samples, samples with the client gone, whether a signal stopped the
+  run, the longest failed run with its boot-time and wall-clock bounds, and
+  for each check its pass and fail counts, its status histogram and its own
+  longest failed run.
+- `refused`: the stage (`usage`, `guard`, `identity` or `namespace`) and
+  the reason, with the same stamps, when the probe refuses before sampling.
+
+Exit 0 when every planned sample passed, 1 when a check failed, 2 on a
+usage error, 3 when the run was incomplete (interrupted or slots skipped,
+with no failure) and 4 when refused. Keep the file whatever the exit code.
+
+## Safety
+
+The guest script refuses before reading anything else unless it runs as
+root in a Linux ARM64 VM with the root-owned 0600 `/etc/canaveral-lab-guest`
+marker and the `lima-GUEST` hostname. It identifies the client only as a
+running task in `NAMESPACE` on the private Canaveral containerd, and
+refuses a task whose network namespace is the init process's, the shell's,
+a named namespace or one of a `canaverald` or `containerd` process's. The
+namespace must hold exactly one link besides `lo`, no WireGuard link, one
+global IPv4 address, and a resolver that is its default gateway. The task's
+start time is checked again just before the client starts.
+
+The client parses every argument first as UID 65534 outside any workload
+namespace. It then runs in the task's network namespace only, through
+`nsenter --net` and `setpriv`, as `--uid` with no capabilities, no
+supplementary groups and `no_new_privs`. Before sampling it checks that its
+own network namespace is the task's and that it is not root. It opens only
+UDP to the resolver on port 53 and TCP to the two replica addresses on port
+8080. Every name it asks is in `cvl` or `cnv`, which the resolver never
+forwards upstream, and both addresses must be private. It never prints a
+reply body, a header or a name the network sent.
+
+Neither part writes a file, changes a unit, address, route, rule, sysctl or
+process, or signals anything; all of their standard input is `/dev/null`.
+A run ends after the planned slots, one timeout, or a hard stop 30 seconds
+later.
+
+## Limits
+
+- It does not set up the service, the client, the cut or the heal. The
+  operator records those, and their times, beside the probe output.
+- Boot time has 10 ms steps. Each record's `monotonic_ns` orders samples
+  more finely within one run.
+- Exactly two replicas, one local. More replicas or a client on a third host
+  need another plan.
+- A hard stop or a lost `lab run` connection can end the run without its
+  summary; the sample lines written before it remain.
+- [`service-probe.test.mjs`](service-probe.test.mjs) loads the embedded
+  client into the test process and drives it with a virtual clock and fake
+  transports. It checks the guest script's guards and read-only rules by
+  reading its text. It proves the parsing, the expectations, the records and
+  the summary, not a guest, containerd, the resolver, the mesh or `setpriv`.
