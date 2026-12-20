@@ -146,46 +146,111 @@ pub(in super::super) async fn rehearse(
     checked.or_else(|_| refuse("the return-lost rehearsal timed out"))?
 }
 
-/// Whether `now` keeps every record of `before` but the maintenance clock
-/// and adds only what applying a command records: its receipt, the queues
-/// that expire receipts and the node's own placement drain. With
-/// `rewritten`, a receipt queue or budget row that `before` already held may
-/// also have grown: a store that had already applied commands of the same
-/// sender (the `held-return` fixture's operator) appends to its queue
-/// instead of creating it.
+/// Only a command sender's own receipt queue may grow in place. The
+/// published image can already contain receipts for the leader or, in
+/// synthetic stores, for the fixture operator. Both rounds must append at
+/// the old tail, with the original head and the same listing preserved.
+fn queue_appended(
+    old: &[rusqlite::types::Value],
+    now: &[Vec<rusqlite::types::Value>],
+    returned: NodeActor,
+    leader: NodeActor,
+    commands: ReturnCommands,
+) -> bool {
+    use canaveral_domain::persistence::{ReceiptBudget, ReceiptPrincipal};
+    use rusqlite::types::Value::Blob;
+    let [Blob(key), Blob(value), ..] = old else {
+        return false;
+    };
+    let Ok(RecordKey::ReceiptQueue(budget)) = crate::database::decode(key) else {
+        return false;
+    };
+    let ReceiptBudget::Ordinary(principal) = budget else {
+        return false;
+    };
+    let offset = match principal {
+        ReceiptPrincipal::Node(node) if node == returned => 0,
+        ReceiptPrincipal::Node(node) if node == leader => 1,
+        ReceiptPrincipal::Account(_) if commands == ReturnCommands::WithFixtureOperator => 2,
+        _ => return false,
+    };
+    let Ok(Record::ReceiptQueue(mut queue)) = crate::database::decode(value) else {
+        return false;
+    };
+    let read = |key| {
+        let encoded = Blob(encode(&key).ok()?);
+        let row = now.iter().find(|row| row.first() == Some(&encoded))?;
+        let Blob(data) = row.get(1)? else { return None };
+        crate::database::decode::<Record>(data).ok()
+    };
+    for base in [FIRST_CONTROL, SECOND_CONTROL] {
+        let Some(Record::BudgetReceipt { key, .. }) =
+            read(RecordKey::BudgetReceipt(budget, queue.tail))
+        else {
+            return false;
+        };
+        if key.principal != principal
+            || key.operation_id != Uuid::from_u128((base + offset).into())
+            || !matches!(
+                read(RecordKey::Receipt(key)),
+                Some(Record::Receipt {
+                    outcome: Outcome::V1(Applied::Resource(_)),
+                    ..
+                })
+            )
+        {
+            return false;
+        }
+        let Some(tail) = queue.tail.checked_add(1) else {
+            return false;
+        };
+        queue.tail = tail;
+    }
+    queue.listed && read(RecordKey::ReceiptQueue(budget)) == Some(Record::ReceiptQueue(queue))
+}
+
+const FIRST_CONTROL: u64 = 0x7e_1010;
+const SECOND_CONTROL: u64 = 0x7e_2010;
+
+/// Preserve existing rows, including earlier receipts and queue entries.
+/// A placement hold may add the returned node's drain.
 fn bookkeeping_only(
     before: &[Vec<rusqlite::types::Value>],
     now: &[Vec<rusqlite::types::Value>],
-    rewritten: bool,
-) -> bool {
-    const KINDS: [&str; 6] = [
-        "maintenance",
-        "permanent_drain",
-        "prune_queue",
-        "receipt",
-        "receipt_queue",
-        "budget_receipt",
-    ];
-    let kind = |row: &[rusqlite::types::Value]| match row.first() {
-        Some(rusqlite::types::Value::Blob(key)) => serde_json::from_slice::<serde_json::Value>(key)
-            .ok()
-            .and_then(|key| key["kind"].as_str().map(str::to_owned)),
+    returned: NodeActor,
+    leader: NodeActor,
+    commands: ReturnCommands,
+) -> Result<(), Refusal> {
+    use rusqlite::types::Value;
+    let key = |row: &[Value]| match row.first() {
+        Some(Value::Blob(key)) => crate::database::decode::<RecordKey>(key).ok(),
         _ => None,
     };
-    let known =
-        |row: &Vec<rusqlite::types::Value>| kind(row).is_some_and(|k| KINDS.contains(&k.as_str()));
-    let grown = |row: &Vec<rusqlite::types::Value>| {
-        rewritten
-            && matches!(
-                kind(row).as_deref(),
-                Some("receipt_queue" | "budget_receipt" | "prune_queue")
-            )
-            && now.iter().any(|later| later.first() == row.first())
-    };
-    before
-        .iter()
-        .all(|row| now.contains(row) || kind(row).as_deref() == Some("maintenance") || grown(row))
-        && now.iter().all(|row| before.contains(row) || known(row))
+    for row in before.iter().filter(|row| !now.contains(row)) {
+        match key(row) {
+            Some(RecordKey::Maintenance) if now.iter().any(|new| new.first() == row.first()) => {}
+            Some(RecordKey::ReceiptQueue(_)) => {
+                if !queue_appended(row, now, returned, leader, commands) {
+                    return refuse("a receipt queue changed beyond the two control commands");
+                }
+            }
+            _ => return refuse("a control changed or deleted an unrelated existing record"),
+        }
+    }
+    for row in now.iter().filter(|row| !before.contains(row)) {
+        match key(row) {
+            Some(
+                RecordKey::Maintenance
+                | RecordKey::PruneQueue(_)
+                | RecordKey::Receipt(_)
+                | RecordKey::ReceiptQueue(_)
+                | RecordKey::BudgetReceipt(_, _),
+            ) => {}
+            Some(RecordKey::PermanentDrain(node)) if node == returned => {}
+            _ => return refuse("a control added an unrelated record"),
+        }
+    }
+    Ok(())
 }
 
 /// The committed roster revision, which no refusal and no return may move.
@@ -581,7 +646,7 @@ impl Session {
         if self.unrelated(id) != unrelated {
             return refuse("a refused command changed an unrelated record");
         }
-        self.new_incarnation_applies(node, 0x7e_1010, commands)
+        self.new_incarnation_applies(node, FIRST_CONTROL, commands)
             .await?;
         let applied = self.unrelated(id);
         self.close().await?;
@@ -599,7 +664,7 @@ impl Session {
         if self.unrelated(id) != applied {
             return refuse("a refused command changed an unrelated record");
         }
-        self.new_incarnation_applies(node, 0x7e_2010, commands)
+        self.new_incarnation_applies(node, SECOND_CONTROL, commands)
             .await?;
         self.checkpoint(watch, &mut checks, "returned")?;
         if watch.is_some() {
@@ -622,11 +687,17 @@ impl Session {
         );
         if fences(&self.path) != closed
             || self.others(id) != others
-            || !bookkeeping_only(&unrelated, &self.unrelated(id), watch.is_some())
             || roster(self.store()?).await? != revision
         {
             return refuse("a command changed more than the returned node's own rows");
         }
+        bookkeeping_only(
+            &unrelated,
+            &self.unrelated(id),
+            node.next,
+            actor(&self.row(self.marker.node_id)?),
+            commands,
+        )?;
         report.put("return_lost", "returned:control-role-not-restored");
         Ok(())
     }
@@ -781,6 +852,74 @@ async fn the_driver_returns_the_lost_voter_of_one_of_two_through_the_actual_stor
     }
     assert_eq!(result.get("rejoin"), None);
     assert_eq!(frozen_bytes(&lone), original);
+}
+
+#[tokio::test]
+async fn a_leaders_existing_queue_accepts_only_the_two_matching_control_receipts() {
+    use canaveral_domain::persistence::{ReceiptBudget, ReceiptKey, ReceiptPrincipal};
+    use canaveral_domain::{Fingerprint, ReceiptQueue};
+    use rusqlite::types::Value::Blob;
+    let lone = enrolled_lone(Frozen::default()).await;
+    let mut roster = nodes(&lone.path);
+    let node = roster.remove(&Uuid::from_u128(LOST)).unwrap();
+    let returned = actor(&node);
+    let leader = actor(&roster[&Uuid::from_u128(CANDIDATE)]);
+    let principal = ReceiptPrincipal::Node(leader);
+    let budget = ReceiptBudget::Ordinary(principal);
+    let row = |key: RecordKey, value: Record| {
+        vec![Blob(encode(&key).unwrap()), Blob(encode(&value).unwrap())]
+    };
+    let queue = |head, tail| {
+        row(
+            RecordKey::ReceiptQueue(budget),
+            Record::ReceiptQueue(ReceiptQueue {
+                head,
+                tail,
+                listed: true,
+            }),
+        )
+    };
+    let before = vec![queue(0, 5)];
+    let mut after = vec![queue(0, 7)];
+    for (position, base) in [(5, FIRST_CONTROL), (6, SECOND_CONTROL)] {
+        let key = ReceiptKey {
+            principal,
+            method: "INTERNAL".into(),
+            path: "/test".into(),
+            operation_id: Uuid::from_u128((base + 1).into()),
+        };
+        after.push(row(
+            RecordKey::BudgetReceipt(budget, position),
+            Record::BudgetReceipt {
+                at: 10,
+                key: key.clone(),
+            },
+        ));
+        after.push(row(
+            RecordKey::Receipt(key),
+            Record::Receipt {
+                at: 10,
+                fingerprint: Fingerprint::of(b"test"),
+                outcome: Applied::Resource(Resource::Node(node.clone())).into(),
+            },
+        ));
+    }
+    let check =
+        |rows: &[_]| bookkeeping_only(&before, rows, returned, leader, ReturnCommands::Nodes);
+    check(&after).unwrap();
+    for index in 0..after.len() {
+        let mut missing = after.clone();
+        missing.remove(index);
+        assert!(check(&missing).is_err());
+    }
+    for wrong in [queue(1, 7), queue(0, 8), queue(0, 6)] {
+        let mut changed = after.clone();
+        changed[0] = wrong;
+        assert!(check(&changed).is_err());
+    }
+    // A receipt in a different position is not the expected append.
+    after[1][0] = Blob(encode(&RecordKey::BudgetReceipt(budget, 3)).unwrap());
+    assert!(check(&after).is_err());
 }
 
 #[tokio::test]

@@ -889,6 +889,11 @@ successful controls on deployed copies. The synthetic tests also have
 an operator session and exercise `ConfigureNode`, giving six of each.
 The offline entry uses no operator session. An authentication failure
 cannot count as a stale-incarnation refusal.
+
+A sender can already have a receipt queue. A changed queue must retain
+its head, stay listed and advance its tail by two. Each appended entry
+must point to the matching successful command receipt for that sender.
+Removing or overwriting an earlier receipt or prune entry fails the check.
 The end marker is `return_lost=returned:control-role-not-restored`.
 The original survivor remains the sole voter. This checks store decisions.
 It cannot establish that a returning daemon authenticates, cleans up real
@@ -909,10 +914,8 @@ keys, positions and content must agree with the source. Admission and
 permit rows must match byte for byte, with no extras. Require all five
 checkpoints, `held_return_new_executions=0`, `held_return=verified` and
 `return_lost=returned:control-role-not-restored`. A skipped return also
-skips the combined result. The positive controls can update existing
-`receipt_queue`, `budget_receipt` and `prune_queue` entries at the same
-keys in this stage. That allowance never applies to grants, admissions
-or permits. These checks cover assignment records in a private store.
+skips the combined result. The same receipt checks as in `return-lost`
+apply. These checks cover assignment records in a private store.
 They cannot count running VMs on either host.
 
 The opt-in `compete` stage requires two survivors of four and uses the two

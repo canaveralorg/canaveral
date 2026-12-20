@@ -2276,6 +2276,7 @@ coverage:
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::the_driver_skips_a_rejoin_it_cannot_rehearse_from_committed_state
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::the_driver_returns_the_lost_voter_of_one_of_two_through_the_actual_store
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::a_detached_return_needs_no_fixture_operator_session
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::a_leaders_existing_queue_accepts_only_the_two_matching_control_receipts
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::the_driver_returns_a_lost_voter_whose_key_was_already_revoked
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::the_driver_skips_a_return_it_cannot_rehearse_from_the_cut_and_frozen_row
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::the_driver_refuses_return_lost_unless_one_of_two_survived
