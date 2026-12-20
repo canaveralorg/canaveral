@@ -10,16 +10,18 @@
 // 2. Near +70 s, before A's loss wait can complete, cut A from the follower B
 //    until B signs a real reserved promise for the target and the target's
 //    supervisor installs the continuation. B now holds a live reservation.
-// 3. Heal A to B first where the lab Raft cut hook is deployed, then B to A,
-//    and require A to stay leader in the same term.
+// 3. Heal A to B first where the lab Raft cut hook is deployed and hold B to A
+//    cut for 10 s more, then heal it and require A to stay leader in the same
+//    term. B cannot report A during the hold: its status confirms a leader
+//    through a read barrier, which needs its own request to A.
 // 4. A's completed loss wait appends and pins its confirmation; B defers it
 //    behind its reservation. The runner polls every two seconds until A shows
 //    exactly that pin, B none, and neither has applied the confirmation.
 // 5. At once: split A from B, disconnect both hosts from B, and only then
 //    restore the target to A. Only A is reachable from either host. The
-//    target must stop at its last applied deadline plus the halt bound and
-//    stay stopped; the bystander must continue on A's promises past its last
-//    ordinary grant plus the loss margin.
+//    target must stop within the halt bound after the installed due of its
+//    last applied deadline and stay stopped; the bystander must continue on
+//    A's promises past its last ordinary grant plus the loss margin.
 //
 // Faults go only through lab fault-group and fault-heal; guests are read only
 // through read-only verbs. Every fault is healed on error or signal. See
@@ -38,7 +40,8 @@ import {
 export const proof7PinLimits = Object.freeze({
   lease_s: 90, loss_margin_s: 15, loss_due_s: 105, halt_bound_ns: '2200000000',
   split_at_min_s: 45, split_at_max_s: 80, split_at_default_s: 70, heal_by_s: 100,
-  silence_guest_s: 300, silence_spare_s: 30, voter_guest_s: 45, accept_s: 10, leader_s: 20, stable_reads: 2,
+  silence_guest_s: 300, silence_spare_s: 30, voter_guest_s: 45, voter_reverse_guest_s: 60, hold_s: 10,
+  leader_s: 20, stable_reads: 2,
   pin_by_s: 150, reservation_guard_s: 25, pin_poll_s: 2,
   final_min_s: 130, final_max_s: 280, final_default_s: 160, final_guest_margin_s: 15, cut_end_margin_s: 10,
   round_s: 2, settle_s: 6, ready_s: 60, heal_wait_s: 90, child_margin_s: 30, ping_count: 5,
@@ -55,8 +58,8 @@ export const proof7PinClaim = Object.freeze({
       'pin and neither voter had applied the confirmation; A stayed leader in the same term across that heal.',
     'With A split from B, both hosts cut from B and the target restored to A, A kept exactly that pin and B none ' +
       'in every fresh report, and no loss was committed and nothing replaced either execution before the heal.',
-    'The target host\'s own supervisor stopped the target execution at its last applied deadline within the halt ' +
-      'bound, and it stayed stopped.',
+    'The target host\'s own supervisor stopped the target execution within the halt bound after the installed due ' +
+      'of its last applied deadline, and it stayed stopped.',
     'The bystander host kept its execution running past its last ordinary grant plus the loss margin on ' +
       'continuations its supervisor verified and installed from A\'s reserved promises alone.',
   ],
@@ -551,7 +554,7 @@ export async function runProof7Pin(plan, io, output) {
       const forward = startFault('voter-a', ['fault-group', a.guest, b.guest, 'raft-requests-one-way', plan.receiptPath,
         dir('voter-a'), String(limits.voter_guest_s)]);
       const reverse = startFault('voter-b', ['fault-group', b.guest, a.guest, 'raft-requests-one-way', plan.receiptPath,
-        dir('voter-b'), String(limits.voter_guest_s)]);
+        dir('voter-b'), String(limits.voter_reverse_guest_s)]);
       t1 = maxOf(await Promise.all([confirm(forward, [a]), confirm(reverse, [b])]));
     } else {
       const cut = startFault('voter', ['fault-group', a.guest, b.guest, 'paths', plan.receiptPath, dir('voter'),
@@ -584,24 +587,47 @@ export async function runProof7Pin(plan, io, output) {
       await pace(row, limits.round_s);
     }
 
+    const incarnation = evidence.sequence.reservation.promise.incarnation;
+    // What no sample from here to the pin may show. Returns A's exact pin once
+    // A reports it.
+    const gate = (row, when) => {
+      const other = otherLeader(row.status, voters, leader);
+      need(!other, `${other} ${when}.`);
+      for (const slot of voters) {
+        need(countOf(row.conditions[slot.guest], 'protected_host_loss_recorded', target.node_id) === 0,
+          `${slot.guest} recorded ${target.guest} lost before A's pin was observed.`);
+      }
+      const [seenA, seenB] = [row.status[a.guest], row.status[b.guest]];
+      need(!(proof7SplitStatusFresh(seenB, b) && proof7SplitLossPins(seenB.lossPins) === 'pinned'),
+        `${b.guest}, which holds the reservation, reported a loss pin.`);
+      if (!(proof7SplitStatusFresh(seenA, a) && proof7SplitLossPins(seenA.lossPins) === 'pinned')) return null;
+      const pin = proof7PinExact(seenA.lossPins, target.node_id, incarnation);
+      need(pin, `${a.guest} reported a pin that is not exactly one for ${target.guest} incarnation ${incarnation}.`);
+      return pin;
+    };
+
     // 3. Heal the voters, A to B first where the Raft cut allows it.
     phase = 'voter-heal';
     if (plan.voterCut === 'raft-requests-one-way') {
       await heal('voter-a');
-      const end = now() + seconds(limits.accept_s);
-      evidence.sequence.accepted = false;
-      while (!abort.signal.aborted && now() < end) {
-        const status = await readStatuses();
-        evidence.rounds.push({ phase: 'accept', index: evidence.rounds.filter(r => r.phase === 'accept').length,
-          mac_sent_ns: String(now()), status, mac_received_ns: String(now()) });
-        const seen = status[b.guest];
-        if (proof7SplitStatusFresh(seen, b) && seen.raftLeader?.status === 'known' && seen.raftLeader.nodeId === a.node_id &&
-            seen.raftLeader.term === leader.term) {
-          evidence.sequence.accepted = true;
-          break;
-        }
-        await io.sleep(500, abort.signal);
+      need(faults['voter-a'].settled() && faults['voter-a'].record.exit_code === 0,
+        'The lab did not confirm that A to B was open.');
+      // Only A's requests pass now, so B takes A's appends but cannot confirm
+      // A as its leader. Hold that for a fixed time instead of waiting for B.
+      phase = 'hold';
+      const reverse = faults['voter-b'];
+      const reverseEnd = BigInt(reverse.record.mac_confirmed_ns) + seconds(limits.voter_reverse_guest_s);
+      const holdEnd = now() + seconds(limits.hold_s);
+      for (;;) {
+        interrupted();
+        const row = await round('hold', { conditions: () => readConditions(voters) });
+        gate(row, 'during the one-way hold');
+        need(!reverse.settled() && now() < reverseEnd, 'The B to A cut ended before the one-way hold did.');
+        const rest = (holdEnd - now() + 999_999n) / 1_000_000n;
+        if (rest <= 0n) break;
+        await io.sleep(Math.min(Number(rest), limits.round_s * 1000), abort.signal);
       }
+      phase = 'voter-heal';
       await heal('voter-b');
     } else {
       await heal('voter');
@@ -623,23 +649,13 @@ export async function runProof7Pin(plan, io, output) {
     // 4. A's exact pin, B none, neither applied, polled every two seconds,
     // and bounded before B's reservation can drain.
     phase = 'pin';
-    const incarnation = evidence.sequence.reservation.promise.incarnation;
     const pinEnd = minOf([t0 + seconds(limits.pin_by_s), t1 + seconds(limits.lease_s - limits.reservation_guard_s)]);
     for (;;) {
       interrupted();
       const row = await round('pin', { conditions: () => readConditions(voters) });
-      const other = otherLeader(row.status, voters, leader);
-      need(!other, `${other} while waiting for the pin.`);
-      for (const slot of voters) {
-        need(countOf(row.conditions[slot.guest], 'protected_host_loss_recorded', target.node_id) === 0,
-          `${slot.guest} recorded ${target.guest} lost before A's pin was observed.`);
-      }
-      const [seenA, seenB] = [row.status[a.guest], row.status[b.guest]];
-      need(!(proof7SplitStatusFresh(seenB, b) && proof7SplitLossPins(seenB.lossPins) === 'pinned'),
-        `${b.guest}, which holds the reservation, reported a loss pin.`);
-      if (proof7SplitStatusFresh(seenA, a) && proof7SplitLossPins(seenA.lossPins) === 'pinned') {
-        const pin = proof7PinExact(seenA.lossPins, target.node_id, incarnation);
-        need(pin, `${a.guest} reported a pin that is not exactly one for ${target.guest} incarnation ${incarnation}.`);
+      const pin = gate(row, 'while waiting for the pin');
+      if (pin) {
+        const [seenA, seenB] = [row.status[a.guest], row.status[b.guest]];
         if (proof7SplitStatusFresh(seenB, b) && proof7SplitLossPins(seenB.lossPins) === 'none' &&
             Number.isSafeInteger(seenA.lastApplied) && Number.isSafeInteger(seenB.lastApplied) &&
             seenA.lastApplied < pin.index && seenB.lastApplied < pin.index &&
@@ -832,6 +848,13 @@ export function assessProof7Pin(plan, evidence) {
     const forward = proof7PinWindow(evidence, 'voter-a', { mode: 'raft-requests-one-way', from: a.guest, to: b.guest });
     const reverse = proof7PinWindow(evidence, 'voter-b', { mode: 'raft-requests-one-way', from: b.guest, to: a.guest });
     if (forward && reverse) voter = { from: maxOf([forward.from, reverse.from]), end: minOf([forward.end, reverse.end]) };
+    // From the lab confirming A to B open to the heal request for a B to A cut
+    // that was still in place.
+    const opened = evidence.faults?.['voter-a']?.exit_code === 0 ? big(evidence.faults['voter-a'].mac_exited_ns) : null;
+    const closing = big(evidence.faults?.['voter-b']?.mac_heal_requested_ns);
+    if (!(reverse && opened !== null && closing === reverse.end && closing >= opened + seconds(limits.hold_s))) {
+      missing.push(`A to B alone is not shown open for ${limits.hold_s} s before B to A healed.`);
+    }
   } else {
     voter = proof7PinWindow(evidence, 'voter', { from: a.guest, to: b.guest });
   }
@@ -1052,8 +1075,8 @@ export function assessProof7Pin(plan, evidence) {
   // A stayed leader in its term across the voter heal and until the final
   // split; any other known leader makes the pin unshown.
   if (plan.voterCut === 'raft-requests-one-way') {
-    notes.push(evidence.sequence?.accepted ? `${b.guest} reported ${a.guest} as leader in its term while only A's requests ` +
-      'passed, before the reverse heal.' : `${b.guest} was not seen accepting ${a.guest}'s term before the reverse heal.`);
+    notes.push(`${b.guest} cannot confirm ${a.guest} as leader while its own requests are cut; the term is reconfirmed ` +
+      'only after both directions healed.');
   }
   const heals = phaseRounds('heal');
   const steady = heals.slice(-limits.stable_reads);
@@ -1061,7 +1084,8 @@ export function assessProof7Pin(plan, evidence) {
       same(agreedLeader(row.status, voters), leader))) {
     missing.push('Both voters are not shown agreeing on A as leader in its original term after the voter heal.');
   }
-  for (const row of [...phaseRounds('silence'), ...phaseRounds('voter'), ...heals, ...phaseRounds('pin'), ...phaseRounds('final')]) {
+  for (const row of [...phaseRounds('silence'), ...phaseRounds('voter'), ...phaseRounds('hold'), ...heals,
+    ...phaseRounds('pin'), ...phaseRounds('final')]) {
     const other = otherLeader(row.status, voters, leader);
     if (other) missing.push(`${other} in ${row.phase} round ${row.index}; the leader or term changed while the pin had to persist.`);
   }
@@ -1149,8 +1173,11 @@ export function assessProof7Pin(plan, evidence) {
     }
   }
 
-  // The target: its supervisor's own deadline halt at the last applied
-  // deadline, inside the final split, and never running again.
+  // The target: its supervisor's own deadline halt, inside the final split,
+  // and never running again. The stop record names the last applied deadline
+  // as send time plus duration, but the timer fires at the installed due,
+  // earlier by the loss and quantum charges. The halt is graded against the
+  // due of B's verified continuation, which must name that same deadline.
   const stopRow = targetRows.find(row => row.event === 'stop' && ns.test(row.stopped_ns ?? '')) ?? null;
   const halt = BigInt(limits.halt_bound_ns);
   let stop = null;
@@ -1162,6 +1189,7 @@ export function assessProof7Pin(plan, evidence) {
     // the latest deadline it armed.
     const armed = big(stopRow.deadline_ns ?? '') ?? (arms.length ? maxOf(arms) : null);
     const applied = arms.length ? maxOf(arms) : null;
+    let due = null;
     if (stopRow.cause !== 'unrequested') missing.push(`The target stop was ${stopRow.cause ?? 'of unknown cause'}, not the ` +
       'supervisor\'s own deadline halt.');
     if (armed === null) missing.push('No supervisor deadline for the target execution.');
@@ -1169,24 +1197,29 @@ export function assessProof7Pin(plan, evidence) {
       if (applied !== null && armed !== applied) missing.push('The target stop names a deadline other than its last applied one.');
       if (!reservation || armed !== BigInt(reservation.deadline_ns)) {
         missing.push('The target\'s last applied deadline is not the deadline of B\'s reservation continuation.');
-      }
-      if (stopped < armed) missing.push('The target stopped before its applied deadline, so the halt is not shown.');
-      else if (stopped - armed > halt) failures.push('The target stopped later than the halt bound after its applied deadline.');
+      } else due = BigInt(reservation.due_ns);
+      if (due === null) missing.push('No verified installed due for the target\'s last applied deadline; the halt is not graded.');
+      else if (stopped < due) missing.push('The target stopped before its installed due, so the halt is not shown.');
+      // A due is never later than its deadline, so past the deadline's bound is
+      // late even without one.
+      if (stopped - (due ?? armed) > halt) failures.push('The target stopped later than the halt bound after its installed due.');
     }
     const at = map(target, stopRow.stopped_ns);
     if (!at) missing.push('The target stop lies outside the target clock calibration.');
     else if (!inside(final, at)) missing.push('The target stop is not placed while only A was reachable.');
-    stop = { stopped_ns: stopRow.stopped_ns, deadline_ns: armed === null ? null : String(armed), mac: at };
+    stop = { stopped_ns: stopRow.stopped_ns, deadline_ns: armed === null ? null : String(armed),
+      due_ns: due === null ? null : String(due), mac: at };
   }
   const late = stop?.deadline_ns ? BigInt(stop.deadline_ns) + halt : null;
+  const overdue = stop?.deadline_ns ? BigInt(stop.due_ns ?? stop.deadline_ns) + halt : null;
   let emptied = null;
   for (const row of [...phaseRounds('final'), { phase: 'after', index: 0, scopes: evidence.scopes?.after }]) {
     const readValue = row.scopes?.[target.guest];
     if (!readValue || readValue.error) { if (row.phase === 'final') missing.push(`Final round ${row.index}: no target scope read.`); continue; }
     const running = readValue.scopes.some(scopeRow => scopeRow.execution === execution && scopeRow.populated === true);
     const hostNow = readValue.before?.boot === target.boot_id ? big(readValue.before.boottime_ns) : null;
-    if (running && late !== null && hostNow !== null && hostNow > late) {
-      failures.push(`The target ran after its applied deadline and halt bound (${row.phase} round ${row.index}).`);
+    if (running && overdue !== null && hostNow !== null && hostNow > overdue) {
+      failures.push(`The target ran after its installed due and halt bound (${row.phase} round ${row.index}).`);
     }
     if (running && emptied) failures.push(`The target ran again after its scope emptied (${row.phase} round ${row.index}).`);
     if (!running && row.phase === 'final' && roundIn(final, row)) {

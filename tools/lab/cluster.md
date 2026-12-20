@@ -1480,17 +1480,24 @@ The run, all through `lab fault-group` and `lab fault-heal`:
 2. **Voter cut.** Read the baseline of B's `reserved_promise_signed` records
    and the target's continuation records, then cut A from B (guest deadline
    45 s). With `--lab-raft-cuts` this is two `raft-requests-one-way` groups,
-   A to B and B to A, started together; otherwise one `paths` group, whose
-   pair and target-to-B paths are pinged. Every two seconds read B's promises
+   A to B (45 s) and B to A (60 s, so that it outlasts the hold below),
+   started together; otherwise one `paths` group, whose pair and target-to-B
+   paths are pinged. Every two seconds read B's promises
    and the target's continuations until a new promise from B for the target
    execution matches an installed continuation naming B. None by 100 s after
    the silence cut aborts: A's loss wait runs 105 s from the target's last
    grant.
-3. **Heal.** With Raft cuts, heal A to B first, wait up to 10 s for B to
-   report A as leader in its original term, then heal B to A. Otherwise heal
-   the pair together. Both voters must then report A in the same term in two
-   consecutive fresh reads within 20 s; another leader or term aborts, since
-   A's loss installation survives only an uninterrupted term.
+3. **Heal.** With Raft cuts, heal A to B first and, once the lab confirms
+   it, hold the B to A cut for 10 s more before healing it. A's requests
+   reach B during the hold, but B cannot report A as leader: `status --local`
+   confirms a leader through a read barrier, which needs B's own request to
+   A. Every two seconds read both voters' status and loss conditions; a fresh
+   report of another leader or term, a recorded loss, a pin on B or any other
+   pin on A aborts, and so does a B to A cut that ends before the hold does.
+   Without Raft cuts, heal the pair together. Both voters must then report A
+   in the same term in two consecutive fresh reads within 20 s; another
+   leader or term aborts, since A's loss installation survives only an
+   uninterrupted term.
 4. **Pin.** Poll both voters' status and loss conditions every two seconds
    until one round shows A fresh with exactly one pin for the target's node
    and incarnation, B fresh with `lossPins` none, and both `lastApplied`
@@ -1524,17 +1531,21 @@ A pass needs every one of the following, on calibrated clocks:
 - a verified target continuation naming B whose B promise was signed inside
   the voter cut and which was installed inside it, cross-checked field by
   field as in the no-pin split;
+- with Raft cuts, the lab's confirmation of A to B open at least 10 s before
+  the heal request for a B to A cut that was still in place;
 - A agreed as leader in its original term after the heal, and no fresh report
   of any other leader or term until the end of the final split;
 - the pin round: A's exact pin, B none, neither applied, after the voter heal
   and before the final split; no other pin anywhere; in every final round
   both voters fresh, A with exactly that pin and B none; the same profile in
   every fresh report;
-- the target supervisor's `stop` with cause `unrequested` at the deadline it
-  armed (the stop record's own deadline, which must be its last applied
-  deadline and that of B's reservation continuation), at most 2.2 s later,
-  placed while only A was reachable; the scope then observed empty for at
-  least 10 s past the deadline and halt bound and never populated again;
+- the target supervisor's `stop` with cause `unrequested`, naming its last
+  applied deadline, which must be that of B's reservation continuation. That
+  deadline is the send time plus the duration; the timer fires earlier, at
+  the continuation's installed `due_ns`. The stop must come no earlier than
+  that due and at most 2.2 s after it, placed while only A was reachable; the
+  scope then observed empty for at least 10 s past the deadline and halt
+  bound and never populated again;
 - the bystander running past its last ordinary grant plus the 15 s loss margin
   while only A was reachable, covered by a verified continuation installed
   then whose only issuer is A;
@@ -1544,7 +1555,7 @@ The run is `failed` (exit 1) when, before the final heal, a loss is committed
 during B's reservation or the final split, a replacement is authorized or a
 new execution runs; a voter grants the target or the bystander during the
 final split; the target installs a continuation from the pinned A; the target
-runs past its deadline and halt bound or again after stopping; the bystander
+runs past its installed due and halt bound or again after stopping; the bystander
 stops; or a voter reports another renewal roster pin or a latched membership
 change. A loss committed after the final heal, once B's reservation drained,
 is the deferred confirmation and only noted.

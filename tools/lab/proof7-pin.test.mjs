@@ -114,6 +114,8 @@ function world(planned, scenario = {}) {
   const [h1, h2] = planned.hosts;
   const start = clock - 60n * second;
   const round10 = value => value - value % 10_000_000n;
+  // The loss and quantum charges between a deadline and the due the timer holds.
+  const charges = 260_000_000n;
   const active = (key, t) => at[key] !== undefined && t >= at[key] && (healed[key] === undefined || t < healed[key]);
   const voterKey = planned.voterCut === 'paths' ? 'voter' : 'voter-a';
   // Under the Raft cut only A's suppressed requests cost the quorum.
@@ -129,6 +131,10 @@ function world(planned, scenario = {}) {
     if (scenario.followerTerm && slot === c2 && voterHeal() !== undefined && t >= voterHeal()) {
       return { status: 'known', nodeId: node(1), term: 5 };
     }
+    // B confirms a leader through a read barrier: its own request to A.
+    if (slot === c2 && planned.voterCut !== 'paths' && active('voter-b', t)) {
+      return { status: 'unknown', reason: 'quorum_unavailable' };
+    }
     return quorum(t) ? { status: 'known', nodeId: node(1), term: 3 } : { status: 'unknown', reason: 'quorum_unavailable' };
   };
   // The target's heartbeats in order, with what answered each, until its
@@ -136,6 +142,7 @@ function world(planned, scenario = {}) {
   const targetLine = () => {
     const rows = [];
     let armed = null;
+    let due = null;
     let stopped = null;
     for (let hb = start; hb <= clock; hb += 5n * second) {
       if (armed !== null && hb > armed) { stopped = armed; break; }
@@ -145,10 +152,14 @@ function world(planned, scenario = {}) {
       else if (finalOn(hb) && !silenceOn(hb) && scenario.pinnedPromise && lapsed(hb)) kind = 'promise-a';
       const row = { hb, kind, applied: hb + (kind === 'grant' ? 20_000_000n : 50_000_000n), deadline: hb + 90n * second };
       rows.push(row);
-      if (kind !== 'refused' && row.applied <= clock) armed = armed === null || row.deadline > armed ? row.deadline : armed;
+      if (kind !== 'refused' && row.applied <= clock && (armed === null || row.deadline > armed)) {
+        armed = row.deadline;
+        due = row.deadline - charges;
+      }
     }
-    if (stopped === null && armed !== null && clock > armed + 100_000_000n) stopped = armed;
-    const haltAt = stopped === null ? null : stopped + (scenario.lateStop ? 3n * second : 100_000_000n);
+    const haltAfterDue = scenario.haltAfterDue ?? (scenario.lateStop ? 3n * second : 80_000_000n);
+    if (stopped === null && armed !== null && clock >= due + haltAfterDue) stopped = armed;
+    const haltAt = stopped === null ? null : due + haltAfterDue;
     return { rows: rows.filter(row => row.applied <= clock), armed, stopped, haltAt: haltAt !== null && haltAt <= clock ? haltAt : null };
   };
   const bystanderLine = () => {
@@ -206,6 +217,9 @@ function world(planned, scenario = {}) {
     if (slot === c2 && scenario.followerPinned && pinnedAt(clock)) {
       lossPins = { status: 'pinned', count: 1, oldest: [{ index: 120, nodeId: h1.node_id, incarnation: 1 }] };
     }
+    if (scenario.pinInHold && slot === c2 && healed['voter-a'] !== undefined && healed['voter-b'] === undefined) {
+      lossPins = { status: 'pinned', count: 1, oldest: [{ index: 120, nodeId: h1.node_id, incarnation: 1 }] };
+    }
     const pinned = pinAt();
     const applied = slot === c1 ? (pinnedAt(clock) ? 119 : 100) : (pinned !== null && clock >= pinned ? 119 : 100);
     const peers = planned.guests.filter(other => other !== slot).map(other => ({ nodeId: other.node_id, overlayAddress: overlayOf(other) }));
@@ -225,7 +239,7 @@ function world(planned, scenario = {}) {
     list: 0, activation_index: '41', activation_term: '2', activation_leader: node(1), boot: voter.boot_id,
     boot_ns: String(round10(hb + 30_000_000n)), ...journalled(voter, hb + 30_000_000n) });
   const continuationRecord = (host, own, wl, hb, issuers) => ({ ...heartbeat(host, own, wl, hb), boot: host.boot_id, permit: '9',
-    due_ns: String(hb + 89n * second), issuers: issuers.map(slot => slot.node_id).sort().join(','),
+    due_ns: String(hb + 90n * second - charges), issuers: issuers.map(slot => slot.node_id).sort().join(','),
     installed_ns: String(hb + 50_000_000n), ...journalled(host, hb + 50_000_000n) });
   const issuersOf = kind => (kind === 'reserve' ? [c2] : kind === 'promise-a' ? [c1] : [c1, c2]);
   const lines = () => ({ [h1.guest]: { line: targetLine(), own: executionT, wl: workload },
@@ -463,7 +477,10 @@ test('phase1 proof 7 pin passes only with A\'s exact pin, B unpinned, the target
   assert.deepEqual(pin, { index: 120, nodeId: node(3), incarnation: 1 });
   assert.deepEqual(reservation.issuers, ['cnv-lab-c2']);
   assert.equal(stop.deadline_ns, reservation.deadline_ns);
-  assert.ok(BigInt(stop.stopped_ns) - BigInt(stop.deadline_ns) <= BigInt(proof7PinLimits.halt_bound_ns));
+  assert.equal(stop.due_ns, reservation.due_ns);
+  // On time against the due, though before the grant deadline.
+  assert.equal(BigInt(stop.stopped_ns) - BigInt(stop.due_ns), 80_000_000n);
+  assert.equal(BigInt(stop.stopped_ns) - BigInt(stop.deadline_ns), -180_000_000n);
   assert.equal(kept.status, 'shown');
   assert.ok(kept.verified.length > 5 && kept.verified.every(row => row.issuers.join() === 'cnv-lab-c1'));
   // The sequence ran in order on the Mac's timeline: silence, suspect, voter
@@ -485,7 +502,7 @@ test('phase1 proof 7 pin passes only with A\'s exact pin, B unpinned, the target
   assert.ok(evidence.result.claim.length === 4);
 });
 
-test('phase1 proof 7 pin heals A to B first under the lab Raft cut and waits for B to accept A\'s term', async () => {
+test('phase1 proof 7 pin heals A to B first under the lab Raft cut and holds B to A cut for 10 s before healing it', async () => {
   const deployed = receipt({ lab_controls: { raftCuts: true, lossTimingProfile: true } });
   const { io, evidence } = await run({}, {}, deployed);
   assert.equal(evidence.status, 'passed', JSON.stringify(evidence.result, null, 1));
@@ -499,10 +516,46 @@ test('phase1 proof 7 pin heals A to B first under the lab Raft cut and waits for
     ['fault-heal', id(1), undefined, undefined],
     ['fault-heal', id(4), undefined, undefined],
   ]);
-  assert.equal(evidence.sequence.accepted, true);
-  assert.ok(evidence.rounds.some(row => row.phase === 'accept'));
+  const { faults } = evidence;
+  assert.equal(faults['voter-b'].run_log.seconds, '60');
+  assert.ok(BigInt(faults['voter-b'].mac_heal_requested_ns) - BigInt(faults['voter-a'].mac_exited_ns) >= 10n * second);
+  const holds = evidence.rounds.filter(row => row.phase === 'hold');
+  assert.ok(holds.length >= 5);
+  assert.ok(holds.every(row => row.status['cnv-lab-c2'].raftLeader.status === 'unknown' &&
+    row.status['cnv-lab-c1'].raftLeader.term === 3));
+  const after = evidence.rounds.filter(row => row.phase === 'heal').at(-1);
+  assert.deepEqual(after.status['cnv-lab-c2'].raftLeader, { status: 'known', nodeId: node(1), term: 3 });
   assert.ok(!evidence.pings.some(row => row.stage === 'voter'));
-  assert.ok(evidence.result.notes.some(line => /reported cnv-lab-c1 as leader in its term while only A's requests passed/.test(line)));
+  assert.ok(evidence.result.notes.some(line => /reconfirmed only after both directions healed/.test(line)));
+  const planned = plan({}, deployed);
+  for (const edit of [
+    copy => { copy.faults['voter-b'].mac_heal_requested_ns = copy.faults['voter-a'].mac_exited_ns; },
+    copy => { copy.faults['voter-b'].run_log.seconds = '9'; },
+    copy => { copy.faults['voter-a'].exit_code = 1; },
+    copy => { delete copy.faults['voter-b'].mac_heal_requested_ns; },
+  ]) {
+    const copy = structuredClone(evidence);
+    edit(copy);
+    const assessed = assessProof7Pin(planned, copy);
+    assert.notEqual(assessed.verdict, 'passed');
+    assert.ok(assessed.missing.some(line => /not shown open for 10 s/.test(line)), String(edit));
+  }
+});
+
+test('phase1 proof 7 pin aborts the one-way hold on another term, a pin on B or an unconfirmed A to B heal', async () => {
+  const deployed = receipt({ lab_controls: { raftCuts: true, lossTimingProfile: true } });
+  for (const [scenario, pattern] of [
+    [{ leaderChange: true }, /hold: cnv-lab-c1 reported leader 1.*2 in term 4 during the one-way hold/],
+    [{ pinInHold: true }, /hold: cnv-lab-c2, which holds the reservation, reported a loss pin/],
+    [{ healFails: 'voter-a' }, /did not confirm that A to B was open/],
+  ]) {
+    const { evidence, io } = await run({}, scenario, deployed);
+    assert.notEqual(evidence.status, 'passed');
+    assert.ok(evidence.errors.some(line => pattern.test(line)), `${JSON.stringify(scenario)}: ${evidence.errors}`);
+    assert.ok(!evidence.rounds.some(row => row.phase === 'pin' || row.phase === 'final'));
+    // Silence and both voter cuts are each asked to heal once.
+    assert.equal(labCalls(io).filter(call => call[0] === 'fault-heal').length, 3);
+  }
 });
 
 test('phase1 proof 7 pin fails a committed loss, a pinned promise, a late halt, a stopped bystander or a new execution', async () => {
@@ -519,6 +572,53 @@ test('phase1 proof 7 pin fails a committed loss, a pinned promise, a late halt, 
     assert.equal(evidence.result.claim.length, 0);
     assert.equal(evidence.cleanup.status, 'confirmed');
   }
+});
+
+test('phase1 proof 7 pin grades the target halt against the installed due, not the grant deadline', async () => {
+  const halt = BigInt(proof7PinLimits.halt_bound_ns);
+  // 2.25 s after the due is under 2 s after the grant deadline, and still late.
+  const { planned, evidence: lateRun } = await run({}, { haltAfterDue: 2_250_000_000n });
+  assert.equal(lateRun.status, 'failed');
+  assert.ok(BigInt(lateRun.result.stop.stopped_ns) - BigInt(lateRun.result.stop.deadline_ns) < halt);
+  assert.ok(lateRun.result.failures.some(line => /later than the halt bound after its installed due/.test(line)));
+  const { evidence: earlyRun } = await run({}, { haltAfterDue: -50_000_000n });
+  assert.equal(earlyRun.status, 'inconclusive', String(earlyRun.result.failures));
+  assert.ok(earlyRun.result.missing.some(line => /before its installed due/.test(line)));
+
+  const { evidence } = await run();
+  assert.equal(evidence.status, 'passed');
+  const due = BigInt(evidence.result.stop.due_ns);
+  const assess = edit => {
+    const copy = structuredClone(evidence);
+    edit(copy);
+    return assessProof7Pin(planned, copy);
+  };
+  const stopAt = (copy, at) => { copy.supervisor['cnv-lab-h1'].find(row => row.event === 'stop').stopped_ns = String(at); };
+  assert.equal(assess(copy => stopAt(copy, due)).verdict, 'passed');
+  assert.equal(assess(copy => stopAt(copy, due + halt)).verdict, 'passed');
+  assert.equal(assess(copy => stopAt(copy, due + halt + 1n)).verdict, 'failed');
+  assert.equal(assess(copy => stopAt(copy, due - 1n)).verdict, 'inconclusive');
+  // A scope still populated past the due's bound, before the deadline's.
+  const overrun = assess(copy => {
+    const row = copy.rounds.find(r => r.phase === 'final' && r.scopes['cnv-lab-h1'].scopes.some(s => s.populated));
+    row.scopes['cnv-lab-h1'].before.boottime_ns = String(due + halt + 1n);
+  });
+  assert.ok(overrun.failures.some(line => /ran after its installed due and halt bound/.test(line)), String(overrun.failures));
+  const records = copy => copy.continuations['cnv-lab-h1'].records;
+  for (const bad of [undefined, 'soon', row => row.sent_ns, row => String(BigInt(row.deadline_ns) + 1n)]) {
+    const assessed = assess(copy => {
+      for (const row of records(copy)) row.due_ns = typeof bad === 'function' ? bad(row) : bad;
+    });
+    assert.equal(assessed.verdict, 'inconclusive', String(bad));
+    assert.equal(assessed.stop.due_ns, null);
+    assert.ok(assessed.missing.some(line => /the halt is not graded/.test(line)), String(assessed.missing));
+  }
+  const other = assess(copy => {
+    const row = copy.supervisor['cnv-lab-h1'].find(r => r.event === 'stop');
+    row.deadline_ns = String(BigInt(row.deadline_ns) + 1n);
+  });
+  assert.equal(other.verdict, 'inconclusive');
+  assert.equal(other.stop.due_ns, null);
 });
 
 test('phase1 proof 7 pin is inconclusive without a reservation, a pin, a stable leader or a held final topology', async () => {

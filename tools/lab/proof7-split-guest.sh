@@ -1,8 +1,9 @@
 #!/bin/bash
 # Streamed to an owned phase1 guest by tools/lab/proof7-split.mjs. Every
 # operation only reads. `status` reads a voter's local control status, with
-# lossPins, after sampling the guest realtime, so the Mac can tell a report
-# made after an earlier sample. `promises` reads this boot's
+# lossPins, between two samples of the guest realtime. It refuses a clock that
+# went backwards and reports the later sample, so the Mac measures a report's
+# age at the end of the read. `promises` reads this boot's
 # reserved_promise_signed records on a voter, and `continuations` this boot's
 # supervisor continuation records on a host, for one workload. A record with
 # a missing or malformed field is counted, never returned. See
