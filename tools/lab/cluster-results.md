@@ -1,4 +1,4 @@
-# Three-guest Linux cluster rehearsal results
+# Linux cluster rehearsal results
 
 This log records prior runs of the [cluster recipe](cluster.md). Each
 section names the ref it ran on. None was rerun since, so none is evidence
@@ -875,3 +875,123 @@ inactive `/opt/canaveral-lab/target` directory when no `cargo` or
 `rustc` process is running; removing only `debug/incremental` left too
 little space to link the mesh wire test and the daemon in one target.
 Move a kept binary out of the target with `mv` rather than copying it.
+
+## Fault and placement rehearsal at 18541b1b
+
+On 19–20 December 2026 UTC, six Linux ARM64 guests on a single Apple
+silicon Mac exercised fault injection, KVM watchdogs and placement.
+The evidence class is `linux-arm64-vm`. The control and host guests shared
+the Mac's CPU, clocks, power and physical network.
+
+| Input | Value |
+| --- | --- |
+| Supervised daemon and probes | `18541b1b44e590ebf21abfc5b38069e89e3663ae` |
+| Build manifest SHA-256 | `e7534eb3a58c0879c1dbceafae890ef57f9313777bf0a1f7d80bbf28ddad6a77` |
+| Platform | Lima 2.3.1, Linux `6.8.0-147-generic`, QEMU `1:8.2.2+ds-0ubuntu1.20` |
+| Boot kernel SHA-256 | `84b9c190bb4589c4a9527e3191fec051f9f115e88f0a3e8afae96ba0dfb4dfef` |
+| Static BusyBox SHA-256 | `61781806ad3650b0b9d2b3fc6971e2bffdca967af1a95375abd0578bafff14fb` |
+
+### Single-command faults
+
+The [phase 1 harness](../../docs/lab.md) included the provisioned Node
+path for QMP and the shared-link gateway check. A first partition attempt
+refused the single-interface layout before applying any rule. On these
+guests SSH used the same interface as guest traffic. The corrected harness
+validated the management gateway and excluded it from fault targets.
+
+Run `tools/lab/lab fault ACTOR PEER MODE NEW_DIR [SECONDS]` in the
+phase1 profile. Prefix the two slot names with `cnv-lab-`. Each actor used
+the other host as its peer. Omit the seconds argument where marked with a
+dash. Both sides recorded UTC independently. Times below are truncated
+to milliseconds on 19 December. The actor endpoints are application and
+cleanup, except for power-off, where they are scheduling and the host's
+observation of the stopped guest. The peer endpoints are ready and finished.
+
+| Mode | Actor | Duration | Actor UTC | Peer UTC | Observed result |
+| --- | --- | --- | --- | --- | --- |
+| `vm-pause` | h1 | 12 s | 23:29:10.600–23:29:22.677 | 23:29:10.424–23:29:22.899 | QMP reported running, paused and running again. |
+| `partition` | h1 | 10 s | 23:31:52.006–23:32:02.039 | 23:31:51.876–23:32:02.151 | Neither receiver got a datagram during the interior eight seconds. |
+| `partition-one-way` | h1 | 10 s | 23:32:16.380–23:32:26.402 | 23:32:16.154–23:32:26.520 | h1 received 76 datagrams in the sample interval and h2 received none. |
+| `guest-power-off` | h2 | — | 23:32:43.779–23:32:48.536 | 23:32:43.665–23:32:48.622 | Lima saw h2 stopped. It had a different boot ID after startup. |
+| `daemon-pause` | h1 | 12 s | 23:41:49.329–23:42:01.353 | 23:41:49.165–23:42:01.497 | The same service invocation froze and thawed. |
+| `daemon-kill` | h1 | — | 23:42:09.892–23:42:09.903 | 23:42:09.755–23:42:10.023 | systemd restarted the daemon under a new invocation at 23:42:12.295. |
+
+The pause targeted a standalone, headless KVM fixture called
+`canaveral-lab-fault`. Both network tests sent UDP in both directions
+at 100 ms intervals. Traffic arrived at both receivers before and after each
+cut. The daemon faults used the installed service before workload creation.
+These runs verify fault injection and recovery of the test harness. They
+do not establish workload fencing or failover.
+
+Two additional cuts ran with a protected VM. The first applied at
+23:59:06.099 UTC on 19 December, counted drops on the direct and
+WireGuard paths and cleaned up at 23:59:16.121. The second applied at
+00:00:55.056 on 20 December and cleaned up at 00:00:59.657 after an
+early heal. Both controllers reported cleanup and exit status zero.
+
+```bash
+tools/lab/lab fault-group cnv-lab-h1 cnv-lab-c2 paths "$RECEIPT" "$RUN/cut" 10
+tools/lab/lab fault-group cnv-lab-h1 cnv-lab-c2 paths-one-way "$RECEIPT" "$RUN/early" 45
+# In another terminal while the second cut is active
+tools/lab/lab fault-heal "$CUT_ID"
+```
+
+### Placement and watchdog observations
+
+Both hosts passed `boot-probe` and `renewal-probe` from 23:33:05 to
+23:36:52 UTC on 19 December. The renewed VM stopped 90.366 ms (h1) and
+109.182 ms (h2) after the renewed due time, leaving 2109.634 ms and
+2090.818 ms before the respective completion bounds. These are individual
+samples. They provide no certified worst-case bound.
+
+The [move probe](cluster.md#move-the-stateless-vm-between-workers) ran
+from 23:37:05.004 to 23:40:39.512. The latest possible source execution
+preceded the earliest possible destination start by 306,759,298 ns after
+clock uncertainty. The probe's four SQLite voters shared c1. A planned
+move on deployed voters requires separate evidence.
+
+```bash
+lab=tools/lab/lab
+for host in cnv-lab-h1 cnv-lab-h2; do
+  "$lab" boot-probe "$host" "$PIN" "$KERNEL" "$KERNEL_SHA" "$BUSYBOX" "$BUSYBOX_SHA"
+done
+for host in cnv-lab-h1 cnv-lab-h2; do
+  "$lab" renewal-probe "$host" "$PIN" "$KERNEL" "$KERNEL_SHA" "$BUSYBOX" "$BUSYBOX_SHA" "$MANIFEST"
+done
+"$lab" move-probe cnv-lab-c1 "$PIN" "$KERNEL" "$KERNEL_SHA" "$BUSYBOX" "$BUSYBOX_SHA" "$MANIFEST" "$RUN/move"
+"$lab" deploy "$PIN" "$MANIFEST" --ordinary-renewal --protected-host-failover --vm-media="$MEDIA"
+```
+
+The deployed cluster had four voters and two hosts. All 30 peer pings
+succeeded. An immediate leader restart check initially found the old
+term. Rechecking after election and refreshing the voters' renewal pins
+produced a consistent roster. The guest CLI created a protected VM on h1.
+Between 23:52:36.208 and 00:02:24.155 UTC the leader recorded 211 grants
+for one execution. The final process sample showed one QEMU on h1 and
+none on h2. The CLI still reported `observation_pending`. This is evidence
+of placement and renewal, with workload readiness still unverified.
+
+### Evidence digests
+
+The raw logs stay private. Each fault digest hashes `run.log`, `actor.log`
+and `peer.log` concatenated in that order. The group cuts use `run.log`,
+`cnv-lab-h1.log` and `cnv-lab-c2.log`. Other entries hash a single
+receipt or the filtered JSON Lines sample of heartbeat decisions.
+
+```text
+877dbf05946c02bb56c6dc0dade9164781c134085aeee1955f09ed8df30d32c6  vm-pause
+51dc8fff7250c99493143937c0e2186dcc6c52a2a62e286fe8ce547ccfd41703  partition
+b0cef0fec264f3189f2bfb413c227c6cf2b733b86a64fb97cf0999414142243d  partition-one-way
+a5c9132e08b3bbb11941844fb9f944f090de2f51e22531bca601d266dddff23c  guest-power-off
+50873226a16c4b2ffa33e0d1cc82391c386ab23942c88a9000b5b962a61f79e7  daemon-pause
+bc77ad6cf9541b571dbf9b05bbad13fd9740b2ac7faf9d6344de04828cbc6833  daemon-kill
+7dc2b92a0ddfb74e8149940e9c28cbf0d15d0d456d0c8c24ca5b151639976442  paths
+a76e4a307e894797c1a712e90d321af1d092f6295e17a958f041fc02303c4294  paths-one-way
+ef1dbf951a1e17fbffaa7d279e767e1048ec2278b3607a7909b7bd61bd489a40  boot-h1
+8dadd2013401b1546dcf2c312d00dd707cbac53802a82fc31233f77564fd2dd7  boot-h2
+49dc51d4e5f8a7f8c00f5a85e6d3ee416d227fa2cef8298f5398e6b9cc6d8eb7  renewal-h1
+8b19d2f4a3cb3ded29145f3373b65f7d5ee34e050e5da16f1c921d843fd785e6  renewal-h2
+aade1719a9f6331d16211151d132efa699348babb562e0e3d320da0f6560f48c  move-probe
+22820488c09516e38ab16a495b497e36f72b856bf565707701b359b578b043d6  deployment
+1bb79e8f9fb01c853f18d345b35477998be0b489ade5b2124ef95b3f550dea11  leader-sample
+```

@@ -180,8 +180,10 @@ use their homes. Every slot requires nested virtualisation.
 | `cnv-lab-c1` through `cnv-lab-c4` | Control voter | 1 | 2 GiB | 16 GiB |
 | `cnv-lab-h1`, `cnv-lab-h2` | Host only | 2 | 4 GiB | 16 GiB |
 
-These shapes are unmeasured. Provisioning includes QEMU and network
-tools and skips the Node and Rust downloads. Use prebuilt Linux ARM64 binaries and keep
+The [six-guest rehearsal](../tools/lab/cluster-results.md#fault-and-placement-rehearsal-at-18541b1b)
+used these shapes. Sustained capacity remains unmeasured. Provisioning
+installs QEMU, the distribution's Node package and network tools. Use
+prebuilt Linux ARM64 binaries and keep
 builds outside these guests. Role metadata identifies each slot for the
 harness. Runtime setup must enrol each guest in its intended role.
 

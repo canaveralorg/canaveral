@@ -36,6 +36,12 @@ separated Mac-timeline intervals for the source stop and the earliest
 possible destination launch. An `inconclusive` report supplies the intervals
 and gap for review and cannot substantiate the ordering.
 
+The [19–20 December fault and placement rehearsal](../tools/lab/cluster-results.md#fault-and-placement-rehearsal-at-18541b1b)
+records both guests' timestamps for each fault, the KVM watchdog results,
+the move probe's clock bounds and a separate four-voter deployment. The
+deployed VM received grants while its CLI observation remained pending.
+Independent-machine failover and release support remain unverified.
+
 A [mandatory proof](#mandatory-proof) row whose cell has neither a
 `trial record` nor the alternative the row names is a release blocker: the
 checker lists it, also in the job summary, and passes. With
