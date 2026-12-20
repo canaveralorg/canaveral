@@ -160,8 +160,10 @@ pub(in crate::apply) fn rejoin(
         .values_mut()
         .find(|fence| fence.target == previous)
     {
+        // A still-active host may rotate its mesh key after revocation.
+        // Never reuse a record for a different key or reopen a closed one.
         if fence.public_key != identity.mesh_public_key || fence.cleaned.is_some() {
-            return Err(StoreError::Corrupt.into());
+            return Err(ErrorCode::Forbidden.into());
         }
         fence.recovery_incarnation = Some(next);
     } else {

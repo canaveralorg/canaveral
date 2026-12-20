@@ -105,7 +105,9 @@ pub fn node_row(reader: &dyn Reader, id: Uuid) -> StorageResult<Option<Node>> {
 
 pub fn mesh_fences(reader: &dyn Reader) -> StorageResult<MeshFences> {
     match reader.get(&RecordKey::MeshFences)? {
-        Some(Record::MeshFences(fences)) => Ok(fences),
+        // Gate live reads with the same checks as snapshot installation.
+        // A malformed successor must never disable recovery quarantine.
+        Some(Record::MeshFences(fences)) if fences.valid() => Ok(fences),
         None => Ok(MeshFences::default()),
         _ => Err(StoreError::Corrupt),
     }

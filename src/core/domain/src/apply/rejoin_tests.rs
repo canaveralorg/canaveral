@@ -205,6 +205,47 @@ fn rejoin_marks_an_existing_revocation_and_binds_its_exact_successor() {
 }
 
 #[test]
+fn rejoin_refuses_a_rotated_or_cleaned_fence_without_aborting_apply() {
+    for cleaned in [None, Some(NEXT)] {
+        let mut r = Rejoin::new();
+        let mut fences = mesh_fences(&r.f.tx).unwrap();
+        fences.revocations.insert(
+            REVOCATION - 1,
+            MeshRevocation {
+                target: HOST,
+                public_key: r.old_key.clone(),
+                cleaned,
+                recovery_incarnation: None,
+            },
+        );
+        r.f.tx
+            .put(RecordKey::MeshFences, Record::MeshFences(fences))
+            .unwrap();
+        if cleaned.is_none() {
+            // The original actor can still rotate its key after revocation.
+            let node = fixture_node(&r.f.tx, HOST);
+            let mut identity = node.cluster.identity;
+            identity.mesh_public_key = "rotated-mesh-key".into();
+            assert!(matches!(
+                r.f.send(
+                    Actor::Node(HOST),
+                    Some(node.version),
+                    Mutation::RotateNodeIdentity {
+                        node: HOST,
+                        identity,
+                    },
+                ),
+                Applied::Resource(Resource::Node(_))
+            ));
+        }
+        let request = r.request();
+        r.refused(ErrorCode::Forbidden, |tx| {
+            rejoin_node(tx, &request, REVOCATION).unwrap()
+        });
+    }
+}
+
+#[test]
 fn commands_for_the_earlier_incarnation_or_before_cleanup_are_refused() {
     let mut r = Rejoin::new();
     let late =
@@ -678,7 +719,17 @@ fn quarantine_survives_a_copy_of_the_records_and_corrupt_fences_fail_closed() {
         Ok(NEXT)
     );
 
-    for corrupt in [Record::Tombstone, Record::InstallationEpoch(2)] {
+    let mut skipped = mesh_fences(&r.f.tx).unwrap();
+    skipped
+        .revocations
+        .get_mut(&REVOCATION)
+        .unwrap()
+        .recovery_incarnation = Some(NEXT.incarnation + 1);
+    for corrupt in [
+        Record::Tombstone,
+        Record::InstallationEpoch(2),
+        Record::MeshFences(skipped),
+    ] {
         let mut broken = r.f.tx.clone();
         broken.put(RecordKey::MeshFences, corrupt).unwrap();
         assert_eq!(

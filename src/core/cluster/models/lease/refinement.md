@@ -264,31 +264,41 @@ mesh key, marks the copies that incarnation held stale while keeping their
 bytes charged, and drops its cleanup-run tracking. Commands for the earlier
 incarnation are refused as stale. `Join` marks the exact returning
 incarnation on the previous key's revocation, including one committed
-before the return. Only that successor is quarantined. Ordinary token
-enrolment after a loss still activates before confirming mesh cleanup.
+before the return. If the key has since rotated or that revocation is
+already cleaned, the request is refused without changing the journal.
+Only the marked successor is quarantined. Ordinary token enrolment after a
+loss still activates before confirming mesh cleanup. An operator can
+remove the quarantined incarnation, discard its copies and enrol a later
+incarnation with a new token. The mesh gate still requires cleanup.
 `Promote` checks the cleanup report against the current state in the same
-write that activates the node: the exact incarnation and keys, the current
+write that activates the node. It checks the incarnation and keys, the current
 ledger revision, a revocation journal at least as new as the committed one,
 no execution outside its assignments, no ephemeral leftover, no attached
 volume, exactly the charged copies kept stale, a new unique certificate
 fingerprint and an issuer that is an active control node's current CA. It
 then closes every open revocation of that node's earlier incarnations.
 The report covers the entire journal and stale-copy inventory. Leaving
-one open would still exclude the new key. The revoked keys stay barred. Both steps are idempotent, change nothing when
-refused and read only committed records, so a restart or snapshot keeps
-the quarantine. The [tests](../../../domain/src/apply/rejoin_tests.rs)
+one open would still exclude the new key. The revoked keys stay barred.
+Both steps are idempotent, change nothing when refused and read only
+committed records, so a restart or snapshot keeps the quarantine.
+ The [tests](../../../domain/src/apply/rejoin_tests.rs)
 cover each refusal, stale commands, a copy discarded after the report,
 replay from the same records and corrupt fences.
 
-The runtime still has to commit both steps through Raft at a log position,
-authenticate the returning node's enrolment key over the join path and the
-cleanup report as the new incarnation, confirm the earlier key's mesh
-exclusion with the gate, issue the certificate from the candidate's CA, move
-or release the earlier incarnation's assignments and network slices first,
-make the node discard its old store and persist the new epoch and
-incarnation before it takes commands, and readmit a former control node to
-the control role through membership. Former control nodes without a
-recorded enrolment key need another identity proof.
+The runtime must meet these requirements before enabling rejoin.
+
+- Commit both steps through Raft. Release or move the earlier incarnation's
+  assignments and network slices before accepting its return.
+- Authenticate the enrolment key on the join path and the cleanup report
+  as the new incarnation. Former control nodes without a recorded
+  enrolment key need another identity proof.
+- Use the mesh gate to confirm exclusion of every key whose revocation
+  promotion will close. Issue the certificate from the candidate's CA.
+- Have the returning node discard its old store and persist its new
+  epoch and incarnation before taking commands. Restore any control role
+  through membership.
+- Exclude any interim reader or peer that would discard the quarantine
+  marker.
 
 These gates remain before recovery by approval can be enabled:
 
