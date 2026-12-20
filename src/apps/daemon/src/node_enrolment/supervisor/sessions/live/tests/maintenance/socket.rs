@@ -14,10 +14,9 @@ use crate::node_enrolment::supervisor::sessions::{
     Client,
 };
 use canaveral_store::replication::{
-    AppliedMaintenance, AuthenticatedMaintenanceAcknowledgement,
-    AuthenticatedMaintenanceConfirmation, CommittedMaintenanceActivation,
-    CommittedMaintenanceOffer, ConfirmationSolicitation, LeaderCommandAuthority, LogPosition,
-    MaintenanceAcknowledgement, MaintenanceAcknowledgements, MaintenanceHostRequests,
+    AuthenticatedMaintenanceAcknowledgement, AuthenticatedMaintenanceConfirmation,
+    CommittedMaintenanceActivation, CommittedMaintenanceOffer, ConfirmationSolicitation,
+    LogPosition, MaintenanceAcknowledgement, MaintenanceAcknowledgements, MaintenanceHostRequests,
     MaintenanceProposal, PlannedShutdownBlock, PlannedShutdownConfirmations, RenewalInstant,
 };
 use canaveral_store::SqliteStore;
@@ -208,15 +207,19 @@ impl Served {
         }
     }
 
-    /// Record the outstanding heartbeat over the socket and sign an ordinary
-    /// grant for it with the fixture key.
-    fn grant(&self, runtime: &Runtime, exact: Exact, renewal: u64) -> (Heartbeat, SignedRenewal) {
+    /// Record is serviced on the same run loop as Deliver. Its sampled
+    /// time proves that loop has seen the latest clock advance.
+    fn record(&self, runtime: &Runtime, exact: Exact) -> Heartbeat {
         let Reply::Heartbeat(heartbeat) =
             self.call(runtime, Operation::Record { exact, retry: None })
         else {
             panic!("expected an outstanding heartbeat");
         };
-        let heartbeat = *heartbeat;
+        *heartbeat
+    }
+
+    fn grant(&self, runtime: &Runtime, exact: Exact, renewal: u64) -> (Heartbeat, SignedRenewal) {
+        let heartbeat = self.record(runtime, exact);
         (heartbeat, signed_grant(&self.signer, heartbeat, renewal))
     }
 
@@ -318,8 +321,6 @@ struct Extension {
     round: Round,
     offer: CommittedMaintenanceOffer,
     activation: CommittedMaintenanceActivation,
-    applied: AppliedMaintenance,
-    authority: LeaderCommandAuthority,
     gate: PlannedShutdownConfirmations,
     host: canaveral_domain::NodeActor,
     request: MaintenanceRequest,
@@ -351,16 +352,14 @@ impl Extension {
         answered.map(|_| ())
     }
 
-    /// The store's gate never clears: no qualified shutdown timing exists.
-    fn assert_no_qualified_timing(&mut self, sample: u64) {
+    /// Check the original collection against a fresh authority and applied
+    /// inventory, just as a caller must do before deciding to stop.
+    fn assert_no_qualified_timing(&self, runtime: &Runtime, store: &SqliteStore, sample: u64) {
+        let authority = runtime.block_on(store.leader_command_authority()).unwrap();
+        let applied = runtime.block_on(store.applied_maintenance()).unwrap();
         assert_eq!(
-            self.gate.decide(
-                self.authority,
-                &self.applied,
-                None,
-                SECOND,
-                controller(sample)
-            ),
+            self.gate
+                .decide(authority, &applied, None, SECOND, controller(sample)),
             Err(PlannedShutdownBlock::NoQualifiedTiming)
         );
     }
@@ -454,8 +453,6 @@ fn extend(
         round,
         offer,
         activation,
-        applied,
-        authority,
         gate,
         host,
         request,
@@ -824,33 +821,41 @@ fn ordinary_grants_resume_on_the_same_generation_after_an_installed_maintenance_
     let mut extension = extend(&runtime, &store, &served, exact, DURATION);
     let installed = extension.deadline;
     assert!(installed.due > ordinary.complete_by);
-    extension.assert_no_qualified_timing(30);
+    extension.assert_no_qualified_timing(&runtime, &store, 30);
 
     // An ordinary grant during the extension cannot shorten the arm, in the
     // live session or on disk. A grant recorded now stays unused for later.
     served.elapse_to(&driver, 30 * SECOND);
-    let (_, early) = served.grant(&runtime, exact, 3);
-    let (_, stale) = served.grant(&runtime, exact, 4);
+    let (early_request, early) = served.grant(&runtime, exact, 3);
+    assert_eq!(early_request.request.sent.0, 30 * SECOND);
+    assert!(early_request.request.sent.0 + LEASE_DURATION_NS < installed.due.0);
     assert!(matches!(
         served.deliver(&runtime, exact, &early),
         Reply::Delivered
     ));
-    std::thread::sleep(Duration::from_millis(120));
+    let (stale_request, stale) = served.grant(&runtime, exact, 4);
+    assert_ne!(
+        early_request.request.challenge,
+        stale_request.request.challenge
+    );
     assert_eq!(served.deadline(&runtime, exact), installed);
     assert_eq!(served.durable(), Some(installed));
 
     // Past the ordinary completion bound the same generation still runs.
     served.elapse_to(&driver, ordinary.complete_by.0 + SECOND);
-    std::thread::sleep(Duration::from_millis(120));
+    assert_eq!(
+        served.record(&runtime, exact).request.sent.0,
+        ordinary.complete_by.0 + SECOND
+    );
     assert_eq!(served.state(&runtime, exact), State::Running);
     assert_eq!(served.deadline(&runtime, exact), installed);
     served.elapse_to(&driver, installed.due.0 - 40 * SECOND);
-    std::thread::sleep(Duration::from_millis(120));
     assert_eq!(served.state(&runtime, exact), State::Running);
 
     // Control returns: a fresh ordinary grant sent after the return, valid
     // beyond the maintenance deadline, replaces the installed arm.
     let (heartbeat, fresh) = served.grant(&runtime, exact, 5);
+    assert_eq!(heartbeat.request.sent.0, installed.due.0 - 40 * SECOND);
     assert!(heartbeat.request.sent > installed.sent);
     assert!(matches!(
         served.deliver(&runtime, exact, &fresh),
@@ -890,16 +895,18 @@ fn ordinary_grants_resume_on_the_same_generation_after_an_installed_maintenance_
             CallError::Declined(Decline::Supervisor)
         ))
     );
-    std::thread::sleep(Duration::from_millis(120));
     assert_eq!(served.deadline(&runtime, exact), returned);
     assert_eq!(served.durable(), Some(returned));
 
     // Past the old maintenance cutoff and its stop tail the run continues.
     served.elapse_to(&driver, installed.complete_by.0 + SECOND);
-    std::thread::sleep(Duration::from_millis(120));
+    assert_eq!(
+        served.record(&runtime, exact).request.sent.0,
+        installed.complete_by.0 + SECOND
+    );
     assert_eq!(served.state(&runtime, exact), State::Running);
     assert_eq!(served.deadline(&runtime, exact), returned);
-    extension.assert_no_qualified_timing(60);
+    extension.assert_no_qualified_timing(&runtime, &store, 60);
 
     // A confirmed stop of the same generation, then cleanup.
     assert!(matches!(

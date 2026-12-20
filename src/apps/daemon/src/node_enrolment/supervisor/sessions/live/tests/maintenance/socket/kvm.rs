@@ -455,17 +455,21 @@ fn a_native_session_resumes_ordinary_grants_after_an_installed_maintenance_exten
     let mut extension = extend(&runtime, &store, &served, exact, EXTENSION);
     let installed = extension.deadline;
     assert!(installed.due > ordinary.complete_by);
-    extension.assert_no_qualified_timing(30);
+    extension.assert_no_qualified_timing(&runtime, &store, 30);
 
     // An ordinary grant during the extension cannot shorten the arm. A grant
     // recorded now stays unused for the replay below.
-    let (_, early) = served.grant(&runtime, exact, 3);
-    let (_, stale) = served.grant(&runtime, exact, 4);
+    let (early_request, early) = served.grant(&runtime, exact, 3);
+    assert!(early_request.request.sent.0 + LEASE_DURATION_NS < installed.due.0);
     assert!(matches!(
         served.deliver(&runtime, exact, &early),
         Reply::Delivered
     ));
-    std::thread::sleep(Duration::from_millis(500));
+    let (stale_request, stale) = served.grant(&runtime, exact, 4);
+    assert_ne!(
+        early_request.request.challenge,
+        stale_request.request.challenge
+    );
     assert_eq!(served.deadline(&runtime, exact), installed);
     assert_eq!(served.durable(), Some(installed));
 
@@ -540,7 +544,7 @@ fn a_native_session_resumes_ordinary_grants_after_an_installed_maintenance_exten
     assert_eq!((session.exact, session.state), (exact, State::Running));
     assert_eq!(deadline, Some(returned));
     assert!(outlived > installed.complete_by && outlived < returned.due);
-    extension.assert_no_qualified_timing(60);
+    extension.assert_no_qualified_timing(&runtime, &store, 60);
 
     // A controlled stop of the same generation, confirmed by the session and
     // by the driver, before the cleanup.
@@ -553,13 +557,14 @@ fn a_native_session_resumes_ordinary_grants_after_an_installed_maintenance_exten
         let (session, _) = session_state(served.call(&runtime, Operation::Observe { exact }));
         let at = now();
         assert_eq!(session.exact, exact);
-        if session.state == State::Stopped {
-            break at;
-        }
         assert!(
             std::time::Instant::now() < limit,
             "the session confirmed no stop in time"
         );
+        if session.state == State::Stopped {
+            assert!(at >= outlived && at < returned.due);
+            break at;
+        }
         pause(at, Instant(at.0 + POLL.as_nanos() as u64));
     };
     assert_eq!(

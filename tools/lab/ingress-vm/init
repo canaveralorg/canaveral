@@ -1,0 +1,17 @@
+#!/bin/busybox sh
+# PID 1 on the nested guest. There is no default route and no mounted disk.
+set -eu
+b=/bin/busybox
+$b mount -t proc proc /proc
+mac=
+for option in $($b cat /proc/cmdline); do
+  case $option in cvl_mac=*) mac=${option#cvl_mac=} ;; esac
+done
+test -n "$mac"
+$b ip link set dev lo up
+$b ip link set dev eth0 address "$mac"
+$b ip addr add 10.128.0.67/26 dev eth0
+$b ip link set dev eth0 up
+$b ip route add 10.128.0.0/26 via 10.128.0.65 dev eth0
+$b cat /marker
+exec /bin/guest-probe

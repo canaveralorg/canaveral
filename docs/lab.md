@@ -1914,6 +1914,38 @@ the check accepts the driver's `Stopped` report for that generation. This
 does not enable maintenance in a shipping build. It shows no planned
 shutdown, qualified timing, daemon crash or return of Control.
 
+### Ordinary renewal after an installed extension
+
+Run the portable test with loopback available. The second command needs
+the same unprivileged Linux KVM worker and `CNV_QEMU_*` media as the
+live session test above.
+
+```sh
+socket=node_enrolment::supervisor::sessions::live::tests::maintenance::socket
+cargo test --locked -p canaverald --bin canaverald \
+  "${socket}::ordinary_grants_resume_on_the_same_generation_after_an_installed_maintenance_extension" \
+  -- --exact --test-threads=1
+cargo test --locked -p canaverald --features native-host-fixture --bin canaverald \
+  "${socket}::kvm::a_native_session_resumes_ordinary_grants_after_an_installed_maintenance_extension" \
+  -- --ignored --exact --nocapture --test-threads=1
+```
+
+The host coordinator collects a request, prepares the offer and answers
+the store's solicitation over the session socket. A shorter ordinary grant
+leaves the installed deadline intact. After the first ordinary completion
+bound, a fresh ordinary grant extends the live arm and the durable record
+beyond the maintenance window. Replaying a signed message can return
+`Delivered`. The tests check the actual deadlines and the running
+generation after replay and past the old maintenance completion bound.
+They then request a controlled stop. The sibling expiry test withholds
+that fresh grant and checks that the VM stops.
+
+The signer, clock bound, controller samples and relay are fixtures. The
+control process never shuts down. The live session and QEMU observations
+establish the generation's state at those samples. They do not measure
+progress inside the guest. The store still refuses shutdown without
+qualified timing.
+
 ## Move between separate VM supervisors
 
 Run the portable test on a development machine with loopback available.

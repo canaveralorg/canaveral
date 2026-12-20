@@ -16,12 +16,14 @@ use std::{
 const SERIAL_LIMIT: u64 = 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-pub(super) struct Kvm {
+pub(super) type Kvm = NativeGuest<false>;
+
+pub(super) struct NativeGuest<const ROUTED: bool> {
     clock: BootClock,
     marker: String,
 }
 
-impl Guest for Kvm {
+impl<const ROUTED: bool> Guest for NativeGuest<ROUTED> {
     type Backend = QemuDriver;
 
     fn move_media() -> Option<[u8; 32]> {
@@ -97,7 +99,11 @@ impl Guest for Kvm {
                 initrd: Some(required_path("CNV_QEMU_INITRD")),
                 command_line: env::var("CNV_QEMU_CMDLINE").expect("set CNV_QEMU_CMDLINE"),
             },
-            network: Network::None,
+            network: if ROUTED {
+                Network::NamedAttachment("cvl-probe".to_owned())
+            } else {
+                Network::None
+            },
             serial_log: true,
             agent_channel: true,
             additional_devices: Vec::new(),
@@ -280,7 +286,7 @@ impl Guest for Kvm {
     }
 }
 
-impl Kvm {
+impl<const ROUTED: bool> NativeGuest<ROUTED> {
     /// Wait for the watchdog's halt record of `run` between `armed.due` and
     /// `armed.complete_by`, then observe `Stopped`. Returns both boot-clock
     /// observation times.

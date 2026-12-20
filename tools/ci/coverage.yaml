@@ -2228,6 +2228,17 @@ coverage:
           - canaveral_store::recovery::tests::recovery_selects_the_complete_frozen_source_by_full_log_id
           - canaveral_store::recovery::tests::recovery_refuses_mismatched_or_incomplete_surrenders
   - capabilities:
+      - feature:lease-recovery-enrolled-receipt-exchange
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::recovery::tests::publish::peer_exchange_race::competing_claims_race_over_enrolled_tls_and_only_the_lower_candidate_publishes
+          - canaveral_store::recovery::tests::publish::peer_exchange_race::a_lost_acknowledgement_is_recovered_by_a_fresh_authenticated_replay
+          - canaveral_store::recovery::tests::publish::peer_exchange_race::a_body_that_disagrees_with_the_authenticated_peer_is_refused_and_changes_nothing
+          - canaveral_store::recovery::tests::publish::peer_exchange_race::only_the_pinned_issuer_key_and_exact_identity_reach_the_store
+          - canaveral_store::recovery::tests::publish::peer_exchange_race::an_endpoint_refuses_an_identity_that_does_not_fit_its_survivor
+          - canaveral_store::recovery::tests::publish::peer_exchange_race::the_authenticated_identity_carries_no_incarnation_into_the_store
+  - capabilities:
       - feature:lease-recovery-approval-and-receipts
     checks:
       - job: core/foundation-store
@@ -5392,6 +5403,7 @@ coverage:
         tests:
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::socket::a_closed_gate_answers_every_socket_phase_with_closed
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::socket::the_socket_carries_each_phase_through_lost_replies_into_the_store_gate
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::socket::ordinary_grants_resume_on_the_same_generation_after_an_installed_maintenance_extension
           - canaverald-bin::node_enrolment::supervisor::sessions::maintenance::tests::existing_session_operations_keep_their_encoding
           - canaverald-bin::node_enrolment::supervisor::sessions::maintenance::tests::maintenance_operations_have_strict_tagged_encodings
           - canaverald-bin::node_enrolment::supervisor::sessions::maintenance::tests::an_offer_must_be_bounded_and_name_the_exact_execution
@@ -15335,12 +15347,14 @@ unhosted:
     reason: The real_kvm_move_between_supervisors test requires two approved KVM workers, private management relays and pinned stateless guest media
   - capability: vm-native-kvm-supervised-renewal
     reason: The separate_supervisor_confirms_real_kvm_watchdog_halt test requires an approved KVM worker and pinned stateless guest media
+  - capability: vm-native-kvm-ingress-revocation
+    reason: The routed_ingress_cuts_a_live_kvm_stream_before_reopening_other_backends test and its separate_supervisor_hosts_the_routed_ingress_probe child require a disposable Linux KVM worker, an isolated TAP and a stateless guest
   - capability: vm-native-kvm-maintenance-pre-acknowledgement-crash
     reason: The real_kvm_keeps_the_ordinary_lease_when_the_relay_dies_before_the_last_acknowledgement test requires an approved KVM worker and pinned stateless guest media
   - capability: vm-native-kvm-maintenance-installed-extension
     reason: The real_kvm_outlives_the_ordinary_deadline_on_an_installed_extension_without_control test requires an approved KVM worker and pinned stateless guest media
   - capability: vm-native-kvm-maintenance-live-session-gate
-    reason: The a_native_session_installs_a_store_activation_and_outlives_its_ordinary_lease_without_control test requires an approved KVM worker and pinned stateless guest media
+    reason: The a_native_session_installs_a_store_activation_and_outlives_its_ordinary_lease_without_control and a_native_session_resumes_ordinary_grants_after_an_installed_maintenance_extension tests require an approved KVM worker and pinned stateless guest media
   - capability: vm-native-firmware-tap-cgroup
     reason: Requires native firmware, networking and delegated cgroup trials on approved hosts
   - capability: linux-mesh-physical-suspend

@@ -408,6 +408,19 @@ only the local retained backend is gated. The host keys are fixtures,
 not enrolment. The revocation is a plan the test delivers. There is no
 WireGuard, VM network or second machine.
 
+The [nested KVM variant](../tools/lab/cluster.md#a-protected-vm-behind-the-linux-ingress-gate)
+adds a third listener whose only backend is a supervised stateless guest
+on the revoked host's project slice. The guest owns the address and MAC
+behind a TAP. A second connection on the backend host's own slice reads
+the guest's counters before, during and after exclusion. Checks require
+the same boot, an advancing guest clock, exactly one ingress connection
+and no additional deliveries. Three successful connections to the
+retained backend show that forwarding resumed. The separate VM supervisor
+also checks that the original generation outlives its first execution
+deadline and stops on its renewed watchdog. The harness supplies both
+the ingress publication and the mesh plans. The live partition trial
+still needs an enrolled ingress node and a revocation committed on control.
+
 
 ## Local ingress backend evidence
 
@@ -589,6 +602,19 @@ approval signatures. Run it with
 `CANAVERAL_TEST_CLI="$PWD/target/debug/canaveral" cargo test --locked -p canaveral-store --lib two_store_approval -- --ignored`.
 `recovery_records_authenticated_receipts_idempotently` verifies that the
 candidate retains one immutable receipt per peer.
+
+The [peer exchange tests](../src/core/cluster/store/src/recovery/peer_exchange_tests.rs)
+run competing claims over two loopback TLS listeners. Each endpoint trusts
+one test issuer and enrols the other survivor's exact identity and public
+key. The channel identifies the candidate when it presents a claim and
+the survivor when it returns a receipt. Both sides pledge before sending.
+Only the lower candidate collects both receipts and publishes. A second
+test drops the reply after conversion and checks identical replay on a
+fresh connection. The suite also tries a different issuer, key, incarnation,
+epoch or installation in both directions and checks mismatched claims and
+receipts. The fixture supplies the keys, approvals, clock and stores.
+This exchange runs only in the store test binary. The daemon still refuses
+recovery entry.
 
 The [offline rehearsal driver](../src/core/cluster/store/src/recovery/deployed_copy_tests.rs)
 is the ignored test `offline_rehearsal_on_detached_copies`. It serves a

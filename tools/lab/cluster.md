@@ -1790,6 +1790,45 @@ captures, first and last delivery, and fault receipts in the
 [results log](cluster-results.md). A transport outage alone is insufficient
 evidence. The data path must remain available for the cut to test fencing.
 
+### A protected VM behind the Linux ingress gate
+
+This message-ordering trial uses one disposable ARM64 build guest
+with nested KVM. Use the default lab profile in a dedicated lab home.
+Set `SOURCE` to the checkout and `REF` to the commit to test. Create
+`cvl-lab-a` there once with `tools/lab/lab create cvl-lab-a`. Run the
+following from that checkout while the guest is running.
+
+```sh
+set -euo pipefail
+lab=tools/lab/lab
+worker=cvl-lab-a
+"$lab" sync "$worker" "$SOURCE" "$REF"
+"$lab" run "$worker" --root -- env DEBIAN_FRONTEND=noninteractive \
+  apt-get install -y --no-install-recommends conntrack ipxe-qemu
+test_bin=$("$lab" run "$worker" -- bash -ec '
+  set -o pipefail
+  export CARGO_BUILD_JOBS=1 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+  cargo build --locked -p canaveral-vm --example qemu-helper
+  cargo test --locked -p canaverald --features native-host-fixture --bin canaverald \
+    --no-run --message-format=json-render-diagnostics |
+    jq -ser "[.[] | select(.reason == \"compiler-artifact\" and
+      .target.name == \"canaverald\" and .profile.test and .executable != null)
+      | .executable] | select(length == 1) | first"
+')
+"$lab" run "$worker" --root -- bash tools/lab/ingress-vm/run.sh "$test_bin" \
+  /opt/canaveral-lab/target/debug/examples/qemu-helper
+```
+
+The [guest runner](ingress-vm/run.sh) uses the build guest's kernel,
+BusyBox and a static [probe](ingress-vm/echo.c). It records input hashes,
+runs the isolated network fixture in a bounded systemd unit and checks
+three test summaries. The protected VM runs under an unprivileged
+supervisor. Its only interface is a TAP bridged to a project attachment.
+The host leases, mesh plans and projections come from the respective
+test harnesses. The [checks](../../docs/testing.md#ingress-revocation-catch-up-evidence)
+cover a stale snapshot and the first current one. The trial leaves a
+deployed cut and a committed revocation to the procedure above.
+
 ## Provision and build
 
 Set `CANAVERAL_LAB_PROFILE=cluster` and set `CANAVERAL_LAB_HOME` to a

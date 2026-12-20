@@ -44,6 +44,16 @@ fn separate_supervisor_confirms_real_kvm_watchdog_halt() {
     exercise::<kvm::Kvm>("separate_supervisor_confirms_real_kvm_watchdog_halt", true);
 }
 
+/// Child of the Linux ingress rehearsal. Only this test uses its TAP. All
+/// other KVM cases, including the renewal probe, keep an isolated guest.
+#[cfg(all(target_os = "linux", feature = "native-host-fixture"))]
+#[test]
+#[ignore = "launched by the routed ingress rehearsal inside its private attachment"]
+fn separate_supervisor_hosts_the_routed_ingress_probe() {
+    assert_eq!(std::env::var("CVL_ROUTED_PROBE").as_deref(), Ok("1"));
+    exercise::<kvm::NativeGuest<true>>("separate_supervisor_hosts_the_routed_ingress_probe", true);
+}
+
 #[derive(Serialize)]
 struct NativeHalt {
     running_ns: u64,

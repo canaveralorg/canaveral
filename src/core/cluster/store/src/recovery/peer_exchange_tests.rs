@@ -519,14 +519,22 @@ async fn a_body_that_disagrees_with_the_authenticated_peer_is_refused_and_change
     as_receiver.local = rig.higher.local;
     let mut other_candidate = lower_pledge.clone();
     other_candidate.intent.candidate = rig.higher.local.node_id;
-    for body in [
+    let claims = [
         other_node,
         other_epoch,
         other_installation,
         as_receiver,
         other_candidate,
-    ] {
-        let request = Request::Claim(rig.claim(&body));
+    ]
+    .map(|body| rig.claim(&body));
+    // Keep the genuine lower pledge, but substitute a genuine signed
+    // approval naming the other candidate.
+    let other_approval = Claim {
+        approval: rig.competing.clone(),
+        receipt: lower_pledge.clone(),
+    };
+    for body in claims.into_iter().chain([other_approval]) {
+        let request = Request::Claim(body);
         let (sent, served) =
             tokio::join!(lower.exchange(&request), higher.serve_one(ReplyFate::Send));
         let refusal = Reply::Refused("receipt-mismatch".to_owned());
@@ -630,8 +638,8 @@ async fn only_the_pinned_issuer_key_and_exact_identity_reach_the_store() {
     let rig = Rig::new().await;
     let request = claim_frame(&rig);
 
-    // Control: the same helpers with the genuine credentials do reach the
-    // store, so the refusals below are the pins' doing.
+    // Check genuine credentials in both directions. An altered identity
+    // may fail the name or enrolment check before any key comparison.
     {
         let (higher_listener, higher_address) = listener().await;
         let (intruder_listener, _) = listener().await;
@@ -655,6 +663,7 @@ async fn only_the_pinned_issuer_key_and_exact_identity_reach_the_store() {
     }
 
     for fault in [
+        Fault::None,
         Fault::OtherAuthority,
         Fault::OtherKey,
         Fault::Incarnation,
@@ -664,8 +673,8 @@ async fn only_the_pinned_issuer_key_and_exact_identity_reach_the_store() {
         let lower_before = dump(&rig.lower.path);
         let higher_before = dump(&rig.higher.path);
 
-        // An intruder as the lower survivor dials the genuine higher one.
-        {
+        // The successful inbound control ran above, before the state sample.
+        if fault != Fault::None {
             let (higher_listener, higher_address) = listener().await;
             let (intruder_listener, _) = listener().await;
             let higher = rig.endpoint(Side::Higher, higher_listener, higher_address);
@@ -683,7 +692,8 @@ async fn only_the_pinned_issuer_key_and_exact_identity_reach_the_store() {
             assert!(reply.is_err(), "{fault:?}: the intruder got a reply");
         }
 
-        // The genuine lower survivor dials an intruder as the higher one.
+        // Always answer if the lower survivor sends a claim. Merely
+        // dropping an accepted channel would fabricate a transport error.
         {
             let (lower_listener, _) = listener().await;
             let (intruder_listener, intruder_address) = listener().await;
@@ -694,10 +704,33 @@ async fn only_the_pinned_issuer_key_and_exact_identity_reach_the_store() {
                 intruder_listener,
                 rig.identity(Side::Lower),
             );
-            let (sent, _) = tokio::join!(lower.exchange(&request), async {
-                let _ = tokio::time::timeout(TIMEOUT, intruder.accept()).await;
-            });
-            assert!(is_transport(&sent), "{fault:?}: the claimant trusted it");
+            let reply = Reply::Refused("test-response".into());
+            let answer = async {
+                let Ok(mut channel) = intruder.accept().await else {
+                    return false;
+                };
+                let Ok(frame) = channel.receive.receive().await else {
+                    return false;
+                };
+                assert_eq!(channel.peer, rig.identity(Side::Lower));
+                assert_eq!(serde_json::from_slice::<Request>(&frame).unwrap(), request);
+                channel
+                    .send
+                    .send(serde_json::to_vec(&reply).unwrap())
+                    .await
+                    .unwrap();
+                true
+            };
+            let (sent, received) = tokio::join!(
+                lower.exchange(&request),
+                tokio::time::timeout(TIMEOUT, answer)
+            );
+            assert_eq!(received.unwrap(), fault == Fault::None, "{fault:?}");
+            if fault == Fault::None {
+                assert_eq!(sent.unwrap(), (rig.higher.local, reply));
+            } else {
+                assert!(is_transport(&sent), "{fault:?}: the claimant trusted it");
+            }
         }
 
         assert_eq!(dump(&rig.lower.path), lower_before, "{fault:?}");

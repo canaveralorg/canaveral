@@ -303,6 +303,12 @@ impl Endpoint {
     /// Take the claimant's approval in with its pledge as the candidate
     /// proof. The proof's identity is the channel's.
     async fn convert(&self, authenticated: StoreMarker, claim: Claim) -> Reply {
+        // Intake intentionally returns the existing receipt for an exact
+        // retry of a local approval. Do not let a caller pair that approval
+        // with a different pledge and receive a supposed conversion.
+        if claim.receipt.intent != super::approval_intent(&claim.approval.approval) {
+            return Reply::Refused(refusal_reason(SurrenderError::ReceiptMismatch).to_owned());
+        }
         match intake(
             RecoveryEntry::Enabled,
             &self.store,
