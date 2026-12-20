@@ -31,7 +31,7 @@ export CFLAGS="-ffile-prefix-map=$cargo_home=/cargo -ffile-prefix-map=$PWD=/cana
 # request; see docs/vm-dispatch.md. No other build turns it on.
 cargo build --locked --release -p canaverald -p canaveral-cli --features lab-raft-faults,lab-sleep-rehearsal
 cargo build --locked --release -p canaveral-vm --example qemu-helper
-cargo test --locked --release -p canaveral-vm --test native --no-run --message-format=json > "$build/artifacts.jsonl"
+cargo test --locked --release -p canaveral-vm --test native --no-run --message-format=json,json-render-diagnostics > "$build/artifacts.jsonl"
 native=$(jq -ser '
   [.[] | select(.reason == "compiler-artifact" and .target.name == "native" and
                  .target.kind == ["test"] and .executable != null) | .executable]
@@ -41,7 +41,7 @@ cp "$native" "$out/qemu-native"
 lab_binaries=("$out/qemu-helper" "$out/qemu-native")
 if [[ ${2:-} == --supervised ]]; then
   cargo test --locked --release -p canaverald --bin canaverald --features native-host-fixture \
-    --no-run --message-format=json > "$build/supervisor-artifacts.jsonl"
+    --no-run --message-format=json,json-render-diagnostics > "$build/supervisor-artifacts.jsonl"
   supervisor=$(jq -ser '
     [.[] | select(.reason == "compiler-artifact" and .target.name == "canaverald" and
                    .target.kind == ["bin"] and .profile.test == true and

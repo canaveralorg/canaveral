@@ -780,7 +780,10 @@ async fn enrolled_container_stops_when_its_control_grants_end() {
         assert!(matches!(current.unwrap().as_slice(), [Tail::TailGone]));
         assert!(futures_util::poll!(other.as_mut()).is_pending());
     }
-    let roster = roster_from_verified_checkpoint(state.verified_checkpoint().unwrap()).unwrap();
+    let epoch = canaverald::control_renewal::AuthorityEpoch::new(fixture.store.marker().epoch)
+        .expect("fixture control epoch");
+    let roster =
+        roster_from_verified_checkpoint(state.verified_checkpoint().unwrap(), epoch).unwrap();
     let premature = crate::node_enrolment::first_placement::Claim {
         nonce: Uuid::new_v4(),
         work: dispatch.work,

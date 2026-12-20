@@ -3530,7 +3530,7 @@ case "$1" in
     cp canaverald canaveral "$out"
     cp qemu-helper "$out/examples" ;;
   test)
-    [[ " $* " == *' --no-run '* ]] || exit 2
+    [[ " $* " == *' --no-run '* && " $* " == *' --message-format=json,json-render-diagnostics '* ]] || exit 2
     if [[ " $* " == *' -p canaverald '* ]]; then
       [[ " $* " == *' --features native-host-fixture '* && " $* " == *' --bin canaverald '* ]] || exit 2
       jq -cn --arg exe "$out/canaverald" '{reason:"compiler-artifact",target:{name:"canaverald",kind:["bin"]},profile:{test:false},executable:$exe}'
