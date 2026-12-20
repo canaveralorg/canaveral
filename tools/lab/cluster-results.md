@@ -2804,3 +2804,103 @@ The Linux test log digests are recorded below.
 | Competing intakes | `f5d1559a0e3fc05765852576da6a4ca727426a8419e97edb5106cfa974b7c483` |
 | Process death and replay | `5be7645dcc51d41e81b6c1eb9f49fef7f26ea85381c13cf5bdf7954051938efb` |
 | Return through cleanup | `aa300666acc5f33db1f8d864b5773173b061983c307c8975d8c48fa472d8ee23` |
+
+## Two ingress backends and selective withdrawal on 20 December 2026
+
+**The local replica served traffic again.** Three fresh Linux ARM64 guests
+on one Mac used runtime `a14c69cae` and lab harness `6863710f9`. The control
+voter c1 had no host role. Each worker hosted one ready nginx replica and
+one separate client container. This time c2 was the ingress node and ran
+replica 1 (permit 2), and c3 ran replica 0 (permit 1). The listener on c2
+was reachable only from those two guests.
+
+### Matching the local publication
+
+Before the fault, both client containers passed 12 full project probe
+samples apiece. Five subsequent observations on c2 matched both ready
+permits on control with the executor's network journal and its two packet
+sets, while a separate 24-sample project probe passed. As in the
+[earlier run](#tcp-ingress-across-linux-guests-on-20-december-2026), the
+local attachment was `Attached`. Now both permit addresses were present
+for admission and established traffic on port 8080.
+
+In another check an unprivileged client on c2 opened 88 successive TCP
+connections over 18.23 s. It kept each HTTP HEAD connection open after
+receiving status 200 until the observer checked the single established
+frontend socket and the backend socket in the ingress namespace. No other
+client used the listener. All 88 requests succeeded. The peer alternated
+every time, 44 local and 44 remote. Both packet sets had two entries on all
+88 reads. The SHA-256 of that trace is
+`693d69111ace8b9baa38d58720598f3d8754389eeec3f98b79d30b87aaaa01fc`.
+
+### Missing a withdrawal
+
+From 17:21 UTC each trial dropped only TCP between the ingress worker
+and c1's control port 18443 in both directions. The two clients ran on
+the worker hosts. Each made 450 new connections at 200 ms intervals and
+sent requests on a separate persistent connection. In both single-listener
+withdrawal trials, a read on control showed the pending withdrawal within
+0.49 s of the cut. In each trial c2's mesh revision stayed unchanged
+through the 39 s sample. At 24 and 30 s the mesh grant had expired and
+the listener was gone.
+
+| Port 9000 on c2 | Dropped packets | Last new HTTP 200 | First new refusal | Last HTTP 200 on held stream | Mesh deadline | After reconnection |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Claim 1 retained | 356 | 2.49 s | 2.69 s | 13.49 s | 15.68 s | First HTTP 200 at +9.42 s |
+| Claim 1 withdrawn | 335 | 2.71 s | 2.90 s | 11.90 s | 15.01 s | No HTTP 200 through +37.63 s |
+| Claim 2 withdrawn | 322 | 2.21 s | 2.40 s | 12.20 s | 19.48 s | No HTTP 200 through +37.73 s |
+
+Times are relative to the start of the cut on c2's boot clock, except in
+the final column. Each cut lasted 40.07 s. Client samples are observations
+at a 200 ms cadence, with boot times truncated to 10 ms. The two clients
+saw the same sequence of new connection refusals each time. The held streams
+ended in resets. The reported state on control for both withdrawals was
+`withdrawing` at 30 s and `inert` at 43 s. The mesh reported a newer
+replicated revision by the 43 s sample in all three runs.
+
+### Keeping one of two Routes
+
+A fourth run published two Routes to the same Service on c2. Both
+listeners had both backends. During a 40.06 s cut (324 packets dropped)
+the operator withdrew claim 4 on port 9000. A read on control showed the
+withdrawal within 0.51 s. Claim 3 on port 9001 stayed published. Each of
+the two clients tested both ports.
+
+| Port | New connections before refusal per client | Requests on each held connection | Failed new connections per client | Successful new connections after the gap per client |
+| --- | ---: | ---: | ---: | ---: |
+| 9000, withdrawn | 72 | 120 | 378 | 0 |
+| 9001, retained | 72 | 120 | 239 | 139 |
+
+On c2 both held connections delivered their last HTTP 200 at +11.67 s
+and ended by +14.22 s. The mesh deadline was +19.38 s. At 24 and 30 s
+both listeners were down and both packet sets were empty in each
+namespace. The replicated mesh revision stayed at 4343 through the
+39 s sample and reached 4563 by 43 s. Port 9001 served HTTP again
+10.02 s after reconnection. Port 9000 did not serve again in the
+remaining observation window, 37.61 s from reconnection. At 68 s
+only port 9001 was listening and both backends were present there.
+
+### Deletion on the replicated control node
+
+A Route that was never published disappeared within 1.04 s of requesting
+deletion. An attempt while claim 1 was serving returned
+`ingress_withdrawal_pending` and left the Route at version 1. After the
+paired trial and withdrawal of the retained claim, both Routes were
+inert. From the first poll after each delete request, the two checks
+took 1.83 s and 0.52 s respectively to see `not_found` and absence from
+the Route list. Neither listener remained. The final list was empty,
+the address and port delegations were empty, and the executor had not
+restarted.
+
+These are TCP Service observations. They distinguish claims on two
+listeners. They do not show selective removal of one replica from a
+retained listener or prove message ordering during catch-up. The
+deadlines overlapped, so these runs cannot isolate the effect of the
+mesh timeout. A protected VM on the workload network and a functioning
+relay are still outside this evidence.
+
+The SHA-256 of the private checksum list for the four cuts is
+`1a211ee1053b41843d025aeab40179d23f0dec05062893991e8b610c324dbbb4`.
+It covers 121 files, sorted by name within each trial in the order
+above, including the cut receipt, streams, gate snapshots, state
+reads and clock bounds.
