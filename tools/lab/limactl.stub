@@ -188,6 +188,13 @@ case $verb in
           probe=renewal-probe
           evidence=$LAB_TEST_RENEWAL_JSON
           set -- "${@:1:9}" "${@:12}"
+        elif [[ ${10} == maintenance ]]; then
+          [[ $# == 20 && ${11} =~ ^(pre-ack|extension)$ && ${12} =~ ^[0-9a-f]{40}$ ]] || exit 2
+          [[ -d $LIMA_HOME/.canaveral-lab-active-probe && ! -e $LIMA_HOME/.canaveral-lab-lock ]] || exit 2
+          probe=maintenance-probe
+          evidence=$LAB_TEST_MAINTENANCE_JSON
+          jq -e --arg expected "${11}" '.case == $expected' <<< "$evidence" >/dev/null || exit 2
+          set -- "${@:1:9}" "${@:13}"
         fi
         [[ $6 == /bin/bash && $7 == -c && $# == 17 && $5 == cnv-lab-h[12] ]] || exit 2
         cat > "$LAB_TEST_ARCHIVE"

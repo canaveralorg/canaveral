@@ -20,7 +20,7 @@ import './proof10-outage.test.mjs';
 import './service-upgrade.test.mjs';
 import './service-probe.test.mjs';
 import './service-probe-analyze.test.mjs';
-import { maintenanceGeneration, maintenanceObservations } from './maintenance-probe.test.mjs';
+import { maintenanceGeneration, maintenanceLibtest, maintenanceObservations } from './maintenance-probe.test.mjs';
 import { maintenanceCases, maintenanceEvidence } from './maintenance-probe.mjs';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -4030,6 +4030,43 @@ test('phase1 maintenance probe takes only a fixed case on an owned host slot bef
     /builder pin/);
   assert.equal(lab.calls().filter(c => c === 'shell').length, before);
   assert.deepEqual(labLocks(lab.home), []);
+});
+
+test('phase1 maintenance probe verifies both receipts under the shared probe lock', t => {
+  const { lab, args, env } = probeFixture(t);
+  const record = phase1Build(supervisedNames.map(phase1Elf));
+  const manifest = join(lab.root, 'phase1.json');
+  writeFileSync(manifest, stageJson(record));
+  const second = lab.run(['create', 'cnv-lab-h2'], phase1Env);
+  assert.equal(second.status, 0, second.stderr);
+  for (const [host, name] of [['cnv-lab-h1', 'pre-ack'], ['cnv-lab-h2', 'extension']]) {
+    const command = ['maintenance-probe', host, stageHash(stageJson(record)), ...args.slice(3), manifest, name];
+    const reply = {
+      case: name, result: maintenanceCases[name].test + ' passed', observations: maintenanceObservations[name],
+      helper_sha256: record.binaries[2].sha256, supervisor_sha256: record.binaries[4].sha256,
+      libtest: maintenanceLibtest(name),
+    };
+    const settings = { ...env, LAB_TEST_MAINTENANCE_JSON: JSON.stringify(reply) };
+    const result = lab.run(command, settings);
+    assert.equal(result.status, 0, result.stderr);
+    const receipt = JSON.parse(result.stdout);
+    assert.equal(receipt.kind, 'lab-maintenance-probe');
+    assert.equal(receipt.case, name);
+    assert.equal(receipt.guest, host);
+    assert.equal(receipt.generation, maintenanceGeneration);
+    assert.equal(receipt.supervisor_sha256, reply.supervisor_sha256);
+    assert.equal(receipt.helper_sha256, reply.helper_sha256);
+    assert.deepEqual(receipt.maintenance_boot_clock_ns, maintenanceEvidence(name, reply).maintenance_boot_clock_ns);
+    assert.equal(Object.hasOwn(receipt, 'boot_clock_ns'), false);
+    assert.deepEqual(labLocks(lab.home), []);
+    for (const patch of [{ case: name === 'pre-ack' ? 'extension' : 'pre-ack' },
+      { supervisor_sha256: '0'.repeat(64) }, { libtest: reply.libtest.slice(1) }]) {
+      const bad = lab.run(command, { ...settings, LAB_TEST_BOOT_PATCH: JSON.stringify(patch) });
+      assert.notEqual(bad.status, 0);
+      assert.equal(bad.stdout, '');
+      assert.deepEqual(labLocks(lab.home), []);
+    }
+  }
 });
 
 test('phase1 guest boot verifies streams and executables and requires one passing lifecycle', t => {

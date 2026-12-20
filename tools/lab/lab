@@ -1174,13 +1174,7 @@ case "$verb" in
     fi
     ;;
   stage|boot-probe|renewal-probe|maintenance-probe)
-    if [[ $verb == maintenance-probe ]]; then
-      # The same probe reservation that lock_lifecycle takes for the other
-      # probes: no lifecycle change or other probe, operator faults allowed.
-      lock_lab_operation probe
-    else
-      lock_lifecycle
-    fi
+    lock_lifecycle
     check_owner
     [[ $(state_of "$instance") == ready && -f $instance/$provisioned_name && ! -L $instance/$provisioned_name ]] ||
       die "$verb requires a provisioned, ready guest: $name"

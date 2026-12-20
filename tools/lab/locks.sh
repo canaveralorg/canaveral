@@ -69,7 +69,7 @@ lock_lab_operation() {
 lock_lifecycle() {
   local active
   case $verb in
-    boot-probe|renewal-probe|move-probe)
+    boot-probe|renewal-probe|maintenance-probe|move-probe)
       # Probes reserve the lab against lifecycle mutations and other probes
       # while allowing operator-injected faults on their guests.
       lock_lab_operation probe
