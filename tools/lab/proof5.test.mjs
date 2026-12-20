@@ -63,6 +63,19 @@ test('phase1 proof 5 arguments name the receipt, workload reservation and a new 
   assert.throws(() => parseProof5Args([...base, '--cut-s=4m', '/tmp/run']), /whole seconds/);
 });
 
+test('phase1 proof 5 accepts either Lima gateway layout but never both gateway addresses as guests', () => {
+  const deployed = receipt();
+  assert.doesNotThrow(() => plan({}, deployed)); // .1 gateway
+  deployed.guests[4].management_ipv4 = '192.168.104.1';
+  assert.throws(() => plan({}, deployed), /four-voter receipt/); // c1 still holds .2
+  deployed.guests[0].management_ipv4 = '192.168.104.6';
+  assert.doesNotThrow(() => plan({}, deployed)); // .2 gateway
+  for (const address of ['192.168.104.0', '192.168.104.255', '192.168.105.1', '192.168.104.6']) {
+    deployed.guests[4].management_ipv4 = address;
+    assert.throws(() => plan({}, deployed), /four-voter receipt/);
+  }
+});
+
 test('phase1 proof 5 plan requires the four-voter deployment, placed hosts and a reservation workload', () => {
   const planned = plan();
   assert.deepEqual([planned.actor, planned.target, planned.interim, planned.quiet].map(slot => slot.guest),

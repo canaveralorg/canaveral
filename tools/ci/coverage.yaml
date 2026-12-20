@@ -851,6 +851,7 @@ coverage:
       - job: core/lab-linux
         tests:
           - "lab::phase1 proof 5 arguments name the receipt, workload reservation and a new evidence directory"
+          - "lab::phase1 proof 5 accepts either Lima gateway layout but never both gateway addresses as guests"
           - "lab::phase1 proof 5 plan requires the four-voter deployment, placed hosts and a reservation workload"
           - "lab::phase1 proof 5 refuses before any fault without an owned live deployment led by c1 and a placed workload"
           - "lab::phase1 proof 5 steers leaders in turn under a one-way split and passes only with positive Raft evidence"
@@ -869,6 +870,7 @@ coverage:
       - job: core/lab-macos
         tests:
           - "lab::phase1 proof 5 arguments name the receipt, workload reservation and a new evidence directory"
+          - "lab::phase1 proof 5 accepts either Lima gateway layout but never both gateway addresses as guests"
           - "lab::phase1 proof 5 plan requires the four-voter deployment, placed hosts and a reservation workload"
           - "lab::phase1 proof 5 refuses before any fault without an owned live deployment led by c1 and a placed workload"
           - "lab::phase1 proof 5 steers leaders in turn under a one-way split and passes only with positive Raft evidence"

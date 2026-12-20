@@ -104,10 +104,12 @@ export function proof5Plan(receipt, { workload, peer = 'cnv-lab-c2', cutS, recei
     Array.isArray(receipt.guests) && receipt.guests.length === slots.length &&
     receipt.guests.every((slot, i) => slot.guest === slots[i] && slot.expected_role === (i < 4 ? 'control' : 'host') &&
       uuid.test(slot.boot_id ?? '') && uuid.test(slot.node_id ?? '') &&
-      /^192\.168\.104\.([2-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-4])$/.test(slot.management_ipv4 ?? '') &&
+      /^192\.168\.104\.([1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-4])$/.test(slot.management_ipv4 ?? '') &&
       slot.mesh?.endpoint === endpoints[i] && meshRecord(slot.mesh) &&
       (i < 4 ? Number.isSafeInteger(slot.raft_port) && slot.raft_port > 0 && slot.raft_port <= 65535 : slot.raft_port === null)) &&
     new Set(receipt.guests.map(slot => slot.management_ipv4)).size === slots.length &&
+    // Lima's shared link gives .1 to a guest when the gateway holds .2.
+    !['192.168.104.1', '192.168.104.2'].every(gateway => receipt.guests.some(slot => slot.management_ipv4 === gateway)) &&
     new Set(receipt.guests.map(slot => slot.node_id)).size === slots.length,
   'Expected a deployed four-voter receipt with exactly cnv-lab-c1 to c4, h1 and h2.');
   const guests = receipt.guests.map((slot, i) => ({
