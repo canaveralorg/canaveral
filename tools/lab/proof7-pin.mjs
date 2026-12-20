@@ -678,6 +678,8 @@ export async function runProof7Pin(plan, io, output) {
     const final = startFault('final', ['fault-group', [a, target, bystander].map(slot => slot.guest).join(','), b.guest,
       'paths', plan.receiptPath, dir('final'), String(plan.finalS + limits.final_guest_margin_s)]);
     const t2 = await confirm(final, [a, target, bystander]);
+    need(!silence.settled() && t2 < BigInt(silence.record.mac_spawned_ns) + seconds(limits.silence_guest_s),
+      'The silence cut was not shown active when the final split was confirmed.');
     await heal('silence');
     need(silence.settled() && silence.record.exit_code === 0, 'The lab did not confirm that the target was restored to A.');
     await pingSet('final');
@@ -865,8 +867,10 @@ export function assessProof7Pin(plan, evidence) {
   if (!finalCut) missing.push('The final split was not confirmed active.');
   // Only A is reachable once the final split holds and the target is restored.
   const restored = big(evidence.faults?.silence?.mac_exited_ns);
-  const final = finalCut && restored !== null && evidence.faults.silence.exit_code === 0 &&
-    big(evidence.faults.silence.mac_heal_requested_ns) > finalCut.from && restored < finalCut.end
+  const healRequested = big(evidence.faults?.silence?.mac_heal_requested_ns);
+  const final = finalCut && silence && silence.end > finalCut.from && healRequested !== null &&
+    healRequested > finalCut.from && restored !== null && restored >= healRequested && restored < finalCut.end &&
+    evidence.faults.silence.exit_code === 0
     ? { from: restored, end: finalCut.end } : null;
   if (finalCut && !final) missing.push('The target was not shown restored to A only after the final split held.');
   const inside = (window, at) => window && at && BigInt(at.earliest_ns) > window.from && BigInt(at.latest_ns) < window.end;
@@ -903,8 +907,7 @@ export function assessProof7Pin(plan, evidence) {
   topology('final', final);
   topology('final-late', final);
   topology('healed', null);
-  if (finalCut && big(evidence.faults.silence?.mac_heal_requested_ns) !== null &&
-      BigInt(evidence.faults.silence.mac_heal_requested_ns) < finalCut.from) {
+  if (finalCut && healRequested !== null && healRequested < finalCut.from) {
     missing.push('The target was restored to A before the final split held.');
   }
 

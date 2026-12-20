@@ -697,6 +697,16 @@ test('phase1 proof 7 pin never credits missing evidence in the assessment', asyn
     [copy => { copy.rounds = copy.rounds.filter(row => row.phase !== 'heal'); }, /agreeing on A as leader/],
     [copy => { copy.pings = copy.pings.filter(row => row.stage !== 'final'); }, /not shown cut during the final stage/],
     [copy => { delete copy.faults.final.mac_confirmed_ns; }, /final split was not confirmed active/],
+    // The target's own timeout can end the silence cut while the final
+    // group is coming up, even though its heal was requested later.
+    [copy => {
+      const silence = copy.faults.silence;
+      silence.mac_spawned_ns = String(BigInt(copy.faults.final.mac_confirmed_ns) - BigInt(silence.run_log.seconds) * second);
+    }, /not shown restored to A only after/],
+    [copy => {
+      const silence = copy.faults.silence;
+      silence.mac_exited_ns = String(BigInt(silence.mac_heal_requested_ns) - 1n);
+    }, /not shown restored to A only after/],
     [copy => { copy.faults.silence.mac_heal_requested_ns = '1'; }, /restored to A only after the final split held|restored to A before/],
     [copy => { copy.rounds.find(row => row.phase === 'pin' && row.index === copy.sequence.pin.round).status['cnv-lab-c2'].lastApplied = 120; },
       /had applied the pinned index 120/],
