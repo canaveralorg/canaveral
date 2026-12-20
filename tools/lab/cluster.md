@@ -791,29 +791,51 @@ network fault or native hardware.
 on the same three-voter deployment with ordinary renewal and protected host
 failover. The membership change is an addition, never a removal: the spare
 `cnv-lab-c4` becomes a fourth voter. Stage the runtime on `cnv-lab-c4` too, as
-for the four-voter case, but deploy with `--voters=3`. Start the protected VM
-and let it renew. Pass a passed proof 1 or 2 run on this installation and build
-as `--loss-evidence`, so the run can show that the loss path records losses.
+for the four-voter case, but deploy with `--voters=3` and
+`--lab-loss-timing`. Start the protected VM and let it renew. Apply a
+measured-lab profile that covers this execution and has mesh drain bounds.
+Set `WORKLOAD_ID` to the replica reservation UUID (`workloadId`) from the
+workload receipt. `--loss-evidence` optionally names a passed proof 1 or 2
+on this installation and build; it is recorded as a reference only.
 
 ```bash
-node tools/lab/proof6.mjs --receipt="$RECEIPT" --workload="$VM_UUID" \
-  --timing-profile="$PROFILE" --witness=cnv-lab-c3 \
-  --loss-evidence="$evidence/loss-1/host-loss.json" "$evidence/proof6"
+node tools/lab/proof6.mjs --receipt="$RECEIPT" --workload="$WORKLOAD_ID" \
+  --timing-profile="$PROFILE" --witness=cnv-lab-c3 "$evidence/proof6"
 ```
 
 `--pause-s` sets the leader pause from 10 to 45 seconds; the default is 20.
 Before any change, the runner refuses unless `lab list` shows c1 to c4, h1
 and h2 owned, ready and running; the five deployed guests match the receipt;
 c4 holds the staged build, no mesh and no other installation; the three
-voters agree that c1 leads; the live roster is exactly the three voters; and
-the profile covers the running execution. Only c1 holds the lab operator
+voters agree that c1 leads; each voter's `status --local` reports ordinary
+renewal, protected host failover and lab loss timing in `bootstrapOptions`,
+and a `lossTiming` with the profile file's exact version, provenance,
+digest and mesh drain flag; the live roster is exactly the three voters;
+and the profile covers the running execution. A missing `lossTiming`,
+`{"status":"absent"}` or any other profile refuses the run.
+
+The runner honours the receipt's `lab_controls`, the booleans `raftCuts`
+and `lossTimingProfile` that lab deploy records; a receipt without it means
+neither setting. Before any change it reads c4's descriptor from
+`inspect`: its `lab_settings` must be absent only before enrolment and
+otherwise equal `lab_controls`, and `lab_guest` must be true when either
+setting is on. Every voter's installed and running settings must match too.
+An interrupted run is resumed only from c4's own pending `add_learner` or
+`update_endpoints`; any other pending change, or c4 already a voter,
+refuses. c4's guest calls carry `--ordinary-renewal` and, from
+`lab_controls`, `--lab-raft-cuts` and `--lab-loss-profile`, so its
+installer writes the same unit as the other control slots. A guest may hold
+`192.168.104.1` on Lima's shared user-v2 network while the gateway takes
+`.2`; no guest, c4 included, may then hold `.2`. Only c1 holds the lab operator
 session, and only the leader accepts membership, so c1 must lead. After a
 fresh deploy the seed usually does. Otherwise restart the leader's daemon unit
 and record the election with `deploy --after` until c1 leads.
 
 The runner then enrols c4 as a learner through the existing guest verbs, as
-deploy enrols c2 to c4, and waits for it to catch up. A caught-up c4 learner
-from an interrupted run is resumed, not enrolled again. Inside the window it
+deploy enrols c2 to c4, and waits for it to catch up. It then reads back
+c4's running lab settings and waits for c4's own status to report
+`controlJoinRole` `learner` with the same applied profile. A caught-up c4
+learner from an interrupted run is resumed, not enrolled again. Inside the window it
 commits the joint transition to four voters through c1 and confirms that c1
 still leads in the same term. It then freezes c1's daemon with
 `lab fault cnv-lab-c1 WITNESS daemon-pause`, so c2, c3 and c4 elect a
@@ -824,17 +846,27 @@ status and units, the leader's receipts and the execution's scope.
 transition request to the first roster read showing four settled voters. The
 election runs from the last read before agreement, at the earliest once the
 pause is confirmed, to the read where c2, c3 and c4 agree on a higher term.
-The loss path is `enabled` only with a matching loss reference and no
-refusal from a voter; it is `disabled` when a voter logs that no qualified
-profile covers a host, and `unshown` without a reference. Local status
-exposes no committed profile, so its commitment stays `unverified`.
+The loss path is `enabled`, with commitment `applied`, only when every
+voter confirmed eligibility across the window: the bootstrap options and
+the exact applied profile before it, c4 as a learner, all four after the
+promotion, c2 to c4 at the election and every voter in each observation
+round it answered. A frozen c1 is not asked, but it must answer once after
+the pause. An unreadable status or a different profile at any of these
+points makes it `unshown`. It is `disabled` when a voter logs that no
+qualified profile covers a host. Raft refuses loss admission
+(`loss_raft_admission_refused`) while the loss wait is still running;
+that normal answer during suspicion is listed under `blocked` and does not
+affect the verdict. Each clock calibration must stay on the guest's
+receipt boot with one discipline, and the calibrated guests must be the
+voters, c4 and the execution host.
 
 The run passes only if the activation and the election fit in one 90-second
 lease, observation reaches 105 seconds after the later of them, the
 successor granted the execution a renewal after both, no daemon, supervisor
-or guest restarted, and the loss path is `enabled`. A recorded loss of any
-node, a stopped execution or another execution of the workload is `failed`
-(exit 1). Anything missing, a disabled or unshown loss path, or an election
+or guest restarted, c4 reported `controlJoinRole` `voter`, and the loss
+path is `enabled`. A recorded loss of any node, a stopped execution,
+another execution of the workload or an original voter missing from the
+final control set is `failed` (exit 1). Anything missing, a disabled or unshown loss path, or an election
 not distinct from the membership change is `inconclusive` (exit 3).
 
 Afterwards c4 is a voter outside the three-voter topology and has no mesh,

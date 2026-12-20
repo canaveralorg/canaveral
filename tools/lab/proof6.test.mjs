@@ -8,7 +8,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { assessProof6, endpointOperation, parseProof6Args, proof6Plan, runProof6 } from './proof6.mjs';
+import { timingSummary } from './loss-timing.mjs';
+import { assessProof6, eligibilityGap, endpointOperation, parseProof6Args, proof6LabControls, proof6Plan, runProof6,
+  stagedOptions } from './proof6.mjs';
 
 const names = ['c1', 'c2', 'c3', 'h1', 'h2'].map(slot => 'cnv-lab-' + slot);
 const node = n => `10000000-0000-0000-0000-00000000000${n}`;
@@ -26,6 +28,7 @@ function receipt(options = {}) {
     raft_leader: { status: 'known', nodeId: node(1), term: 3 },
     roster: { membership: { voterSets: [[node(1), node(2), node(3)]] } },
     bootstrap_options: { ordinaryRenewal: true, protectedHostFailover: true, labLossTiming: true, ...options },
+    lab_controls: { raftCuts: false, lossTimingProfile: true },
     guests: names.map((guest, i) => ({
       guest, expected_role: i < 3 ? 'control' : 'host', node_id: node(i + 1), boot_id: boot(i + 1),
       management_ipv4: `192.168.104.${i + 2}`, raft_port: i < 3 ? 7101 : null,
@@ -38,6 +41,8 @@ function receipt(options = {}) {
 const bounds = { slowHostPpm: 999_000, fastControllerPpm: 1_001_000, stopHostNs: 2_000_000_000,
   lostHostNs: 1_000_000_000, initiationRealNs: 1_000_000_000, controllerErrorNs: 1_000_000_000 };
 const profile = (extra = {}) => ({ version: 2, provenance: 'measured-lab', evidence: 'lab timing run 8',
+  meshDrain: { slowSurvivorPpm: 998_000, fastObserverPpm: 1_002_000, survivorClockLossNs: 500_000_000,
+    observerErrorNs: 100_000_000 },
   executions: { [execution]: { ...bounds } }, ...extra });
 const lossRun = (extra = {}) => ({ label: 'linux-arm64-vm', proof: 1, variant: 'power-off', run_id: 'f'.repeat(32),
   status: 'passed', installation_id: installation, build_sha256: 'a'.repeat(64), finished_utc: '2026-12-19T23:00:00Z',
@@ -89,9 +94,31 @@ test('phase1 proof 6 plan requires the three-voter deployment with failover, a s
   assert.throws(() => plan({ witness: 'cnv-lab-c4' }), /witness/);
   assert.throws(() => plan({ pauseS: 5 }), /--pause-s/);
   assert.throws(() => plan({ pauseS: 60 }), /--pause-s/);
-  assert.throws(() => plan({ workload: 'vm' }), /UUID/);
+  assert.throws(() => plan({ workload: 'vm' }), /reservation UUID from workloadId/);
   assert.throws(() => plan({ receiptPath: 'receipt.json' }), /absolute/);
-  assert.throws(() => plan({ profile: profile({ provenance: 'measured-native' }) }), /measured-lab/);
+  assert.throws(() => plan({ profile: profile({ provenance: 'measured-native' }) }), /cannot claim measured-native/);
+  assert.throws(() => plan({ profile: profile({ meshDrain: undefined }) }), /mesh drain bounds/);
+  assert.throws(() => plan({}, receipt({ labLossTiming: false })), /--lab-loss-timing/);
+  assert.deepEqual(planned.profile.applied, timingSummary(profile()));
+  // user-v2 shares eth0: a guest may hold .1 while the gateway takes .2.
+  const shared = receipt();
+  shared.guests[0].management_ipv4 = '192.168.104.1';
+  assert.equal(plan({}, shared).guests[0].management_ipv4, '192.168.104.1');
+  shared.guests[1].management_ipv4 = '192.168.104.2';
+  assert.throws(() => plan({}, shared), /three-voter/);
+  // lab_controls as lab deploy records them; an older receipt installed neither.
+  assert.deepEqual(planned.labControls, { raftCuts: false, lossTimingProfile: true });
+  const legacy = receipt();
+  delete legacy.lab_controls;
+  assert.deepEqual(plan({}, legacy).labControls, { raftCuts: false, lossTimingProfile: false });
+  for (const invalid of [null, [], { raftCuts: true }, { raftCuts: 1, lossTimingProfile: false },
+    { raftCuts: true, lossTimingProfile: false, extra: true }]) {
+    assert.throws(() => proof6LabControls(invalid), /lab_controls/);
+    assert.throws(() => plan({}, { ...receipt(), lab_controls: invalid }), /lab_controls/);
+  }
+  assert.deepEqual(stagedOptions({ raftCuts: false, lossTimingProfile: false }), ['--ordinary-renewal']);
+  assert.deepEqual(stagedOptions({ raftCuts: true, lossTimingProfile: true }),
+    ['--ordinary-renewal', '--lab-raft-cuts', '--lab-loss-profile']);
   for (const reference of [lossRun({ installation_id: node(9) }), lossRun({ build_sha256: 'f'.repeat(64) }),
     lossRun({ status: 'inconclusive' }), lossRun({ proof: 4 }), lossRun({ result: { verdict: 'passed', loss: { recorded: [] } } }),
     lossRun({ timing_profile: { version: 3, provenance: 'measured-lab' } }),
@@ -112,10 +139,27 @@ function world(planned, scenario = {}) {
   const timers = [];
   let clock = 200n * second;
   const t0 = clock;
-  const c4 = { identity: null, active: false, replicated: false, learner: false, endpoints: false,
+  const c4 = { identity: null, active: false, replicated: false, learner: false, endpoints: false, staged: false,
     ...(scenario.learner && { identity: { installation_id: installation, node_id: n4 }, active: true, replicated: true,
-      learner: true, endpoints: true }) };
+      learner: true, endpoints: true, staged: true }) };
+  const plannedLab = scenario.labSettings ?? { lab_raft_cuts: false, lab_loss_timing_profile: true };
+  const noLab = { lab_raft_cuts: false, lab_loss_timing_profile: false };
+  // Each control reports its applied profile; a scenario can change one
+  // guest's report from a given point.
+  const lossTiming = guest => {
+    const changed = scenario.timing?.guest === guest && (scenario.timing.from ?? (() => true))(state);
+    return changed ? scenario.timing.value : planned.profile.applied;
+  };
+  const roleOf = guest => guest === 'cnv-lab-c4'
+    ? (membership.voterSets[0].includes(n4) ? 'voter' : c4.learner ? 'learner' : 'unverified')
+    : guest === 'cnv-lab-c1' ? undefined : 'voter';
   const membership = { voterSets: [[node(1), node(2), node(3)]], index: 40, pending: null, kinds: [] };
+  if (scenario.pending) {
+    Object.assign(c4, { identity: { installation_id: installation, node_id: n4 }, staged: true });
+    membership.pending = { operationId: '70000000-0000-0000-0000-000000000001', kind: scenario.pending,
+      nodes: scenario.pendingNodes ?? [n4], change: scenario.pending === 'add_learner' ? { AddLearner: { node: n4 } }
+        : { Transition: { voters: [node(1), node(2), node(3), n4], departing: {} } } };
+  }
   const state = { pauseFrom: null, pauseUntil: null, electedAt: null, rounds: 0 };
   const advance = ns => {
     clock += ns;
@@ -173,12 +217,18 @@ function world(planned, scenario = {}) {
       switch (operation) {
         case 'inspect':
           if (slot.guest === 'cnv-lab-c4') {
-            return { build_sha256: scenario.c4Build ?? 'a'.repeat(64), address: '192.168.104.20', boot_id: boot(7),
-              active: c4.active, pending: false, replacing_build: false, identity: c4.identity, replicated: c4.replicated,
-              mesh_endpoints: scenario.c4Mesh ?? null };
+            return { build_sha256: scenario.c4Build ?? 'a'.repeat(64), address: scenario.c4Address ?? '192.168.104.20',
+              boot_id: boot(7), active: c4.active, pending: false, replacing_build: false, identity: c4.identity,
+              replicated: c4.replicated, mesh_endpoints: scenario.c4Mesh ?? null,
+              lab_settings: scenario.c4Settings !== undefined ? scenario.c4Settings : c4.staged ? plannedLab : null,
+              lab_guest: scenario.c4Guest ?? true };
           }
           return { build_sha256: 'a'.repeat(64), address: slot.management_ipv4, active: true, pending: false,
-            replacing_build: false, boot_id: slot.boot_id, identity: { installation_id: installation, node_id: slot.node_id } };
+            replacing_build: false, boot_id: slot.boot_id, identity: { installation_id: installation, node_id: slot.node_id },
+            lab_settings: control ? plannedLab : noLab, lab_guest: true };
+        case 'lab-controls':
+          assert.ok(control && (slot.guest !== 'cnv-lab-c4' || c4.active), 'lab-controls needs an active control service');
+          return slot.guest === 'cnv-lab-c4' && scenario.c4Running ? scenario.c4Running : plannedLab;
         case 'status':
           if (slot.guest === 'cnv-lab-c1' && paused()) throw new Error('Guest transfer or verification failed.');
           if (slot.guest === 'cnv-lab-c2' && state.electedAt !== null) {
@@ -186,8 +236,9 @@ function world(planned, scenario = {}) {
             if (state.rounds === scenario.interruptAtRound) signals.emit('SIGTERM');
           }
           return { boot_id: slot.guest === 'cnv-lab-c4' ? boot(7) : slot.boot_id, service_state: 'active', mesh: { gate: 'open' },
-            ...(control && { raftLeader: leaderAt(clock),
-              bootstrapOptions: { ordinaryRenewal: true, protectedHostFailover: true, labLossTiming: true } }) };
+            ...(control && { raftLeader: leaderAt(clock), controlJoinRole: roleOf(slot.guest),
+              bootstrapOptions: { ordinaryRenewal: true, protectedHostFailover: true, labLossTiming: true },
+              ...(lossTiming(slot.guest) !== undefined && { lossTiming: lossTiming(slot.guest) }) }) };
         case 'host-loss-units': {
           const unit = id => ({ active: 'active', sub: 'running', invocation: id, main_pid: 100, restarts: 0,
             freezer: slot.guest === 'cnv-lab-c1' && paused() ? 'frozen' : 'running', started_monotonic_us: '1000' });
@@ -200,7 +251,7 @@ function world(planned, scenario = {}) {
             pending: membership.pending, progress: c4.learner ? [{ nodeId: n4, promotionBlocker: null }] : [] },
           nodes: [...planned.guests.map(row => ({ id: row.node_id, state: 'active' })),
             ...(c4.identity ? [{ id: n4, state: 'active' }] : [])] };
-        case 'stage': return {};
+        case 'stage': c4.staged = true; return {};
         case 'offer': return { joinString: 'cnv1.offer' };
         case 'join': assert.equal(input.joinString, 'cnv1.offer'); c4.identity = { installation_id: installation, node_id: n4 }; return {};
         case 'grant-control': return {};
@@ -244,6 +295,7 @@ function world(planned, scenario = {}) {
       if (slot.guest === 'cnv-lab-c2' && scenario.lossRecorded) core.push({ condition: 'protected_host_loss_recorded', node: target.node_id, realtime_us: at });
       if (slot.guest === 'cnv-lab-c2' && scenario.disabled) core.push({ condition: 'no_qualified_timing_profile', node: target.node_id, realtime_us: at });
       if (slot.guest === 'cnv-lab-c2' && scenario.suspect) core.push({ condition: 'protected_host_suspect', node: target.node_id, realtime_us: at });
+      if (slot.guest === 'cnv-lab-c2' && scenario.admission) core.push({ condition: 'loss_raft_admission_refused', node: target.node_id, realtime_us: at });
       return { core, supervisor: null };
     },
     lab(args, base) {
@@ -294,8 +346,67 @@ test('phase1 proof 6 refuses before any membership change or fault without c1 le
   assert.match(error.message, /no bounds for the running execution/);
 });
 
+test('phase1 proof 6 refuses before any change unless every voter shows the exact applied profile and loss settings', async () => {
+  const expected = timingSummary(profile());
+  assert.equal(eligibilityGap({ bootstrapOptions: { ordinaryRenewal: true, protectedHostFailover: true, labLossTiming: true },
+    lossTiming: expected }, expected), null);
+  assert.match(eligibilityGap({ lossTiming: expected }, expected), /no bootstrapOptions/);
+  assert.match(eligibilityGap(undefined, expected), /no local status/);
+  for (const [value, pattern] of [
+    [undefined, /no lossTiming in local status/], [{ status: 'absent' }, /no applied loss timing profile/],
+    [{ ...expected, version: '1' }, /different applied/], [{ ...expected, sha256: 'f'.repeat(64) }, /different applied/],
+    [{ ...expected, meshDrain: false }, /different applied/], [{ ...expected, provenance: 'unqualified' }, /different applied/],
+  ]) {
+    const { io, evidence, error } = await run({}, { timing: { guest: 'cnv-lab-c2', value } });
+    assert.match(error.message, /cnv-lab-c2: the loss path is not eligible for --timing-profile/);
+    assert.match(error.message, pattern);
+    assert.equal(evidence.status, 'refused');
+    assert.deepEqual(labCalls(io), []);
+    assert.deepEqual(changing(io), []);
+  }
+});
+
+test('phase1 proof 6 checks the c4 descriptor and lab controls before any change, also after an interruption', async () => {
+  const other = { lab_raft_cuts: true, lab_loss_timing_profile: true };
+  for (const [overrides, scenario, pattern] of [
+    [{}, { c4Settings: other }, /cnv-lab-c4 must report an installed configuration with the receipt's lab_controls/],
+    [{}, { c4Settings: null, learner: true }, /cnv-lab-c4 must report an installed configuration/],
+    [{}, { c4Settings: undefined, c4Guest: false }, /lab guest marker/],
+    [{}, { learner: true, c4Running: other }, /cnv-lab-c4: the running service's lab control settings differ/],
+    [{}, { labSettings: other }, /cnv-lab-c1: the installed lab control settings differ/],
+    [{}, { c4Address: '192.168.104.2' }, /cnv-lab-c4 must hold the staged build/],
+    [{}, { pending: 'transition_voters' }, /nothing pending but c4's own staging/],
+    [{}, { pending: 'add_learner', pendingNodes: [node(9)] }, /nothing pending but c4's own staging/],
+  ]) {
+    const { io, evidence, error } = await run(overrides, scenario);
+    assert.match(error?.message ?? '', pattern, JSON.stringify(scenario));
+    assert.equal(evidence.status, 'refused');
+    assert.deepEqual(changing(io), []);
+    assert.deepEqual(labCalls(io), []);
+  }
+  // .1 is a guest only while .2 is the gateway; c4 may not take .2 then.
+  const shared = receipt();
+  shared.guests[0].management_ipv4 = '192.168.104.1';
+  const planned = plan({}, shared);
+  const refused = world(planned, { c4Address: '192.168.104.2' });
+  await assert.rejects(runProof6(planned, refused, '/evidence/run'), /cnv-lab-c4 must hold the staged build/);
+  // An interrupted add_learner for c4 resumes; nothing is enrolled twice.
+  const resumed = await run({}, { pending: 'add_learner' });
+  assert.equal(resumed.evidence.status, 'passed', JSON.stringify(resumed.evidence.result?.missing ?? resumed.error));
+  assert.deepEqual(resumed.evidence.staging.steps.map(step => step.step),
+    ['resume add_learner', 'install', 'update_endpoints', 'caught_up']);
+  assert.ok(!resumed.io.calls.some(call => call[0] === 'deploy' && ['stage', 'offer', 'join'].includes(call[2])));
+  assert.deepEqual(resumed.io.membership.kinds, ['add_learner', 'update_endpoints', 'transition_voters']);
+  // An installed c4 that does not run with the receipt's settings stops staging before the window.
+  const drifted = await run({}, { c4Running: other });
+  assert.equal(drifted.evidence.status, 'inconclusive');
+  assert.match(drifted.evidence.result.missing.join(' '), /stage: cnv-lab-c4: the running service's lab control settings differ/);
+  assert.deepEqual(labCalls(drifted.io), []);
+  assert.ok(!drifted.io.membership.kinds.includes('transition_voters'));
+});
+
 test('phase1 proof 6 stages c4 as a learner, promotes it and pauses the leader inside one lease', async () => {
-  const { io, evidence, error } = await run();
+  const { io, evidence, error, planned } = await run();
   assert.equal(error, undefined);
   assert.equal(evidence.status, 'passed', JSON.stringify(evidence.result, null, 2));
   assert.deepEqual(io.membership.kinds, ['add_learner', 'update_endpoints', 'transition_voters']);
@@ -309,7 +420,14 @@ test('phase1 proof 6 stages c4 as a learner, promotes it and pauses the leader i
   assert.equal(window.within_one_lease, true);
   assert.ok(BigInt(window.observed_until_ns) >= BigInt(window.required_until_ns));
   assert.equal(lossPath.status, 'enabled');
-  assert.equal(lossPath.commitment, 'unverified');
+  assert.equal(lossPath.commitment, 'applied');
+  assert.deepEqual(lossPath.profile.applied, planned.profile.applied);
+  assert.equal(evidence.lab_controls.recorded, true);
+  assert.deepEqual(evidence.lab_controls.installed['cnv-lab-c4'], { lab_raft_cuts: false, lab_loss_timing_profile: true });
+  assert.equal(evidence.staged_descriptor.lab_settings, null);
+  assert.equal(evidence.staged.status.controlJoinRole, 'learner');
+  assert.equal(evidence.activation.statuses['cnv-lab-c4'].controlJoinRole, 'voter');
+  assert.deepEqual(evidence.applied_profiles.before['cnv-lab-c2'].lossTiming, planned.profile.applied);
   assert.ok(renewals.after_both_from_successor > 0);
   assert.equal(evidence.cleanup, 'confirmed');
   assert.match(evidence.restore, /lab reset --confirm/);
@@ -328,17 +446,49 @@ test('phase1 proof 6 resumes from a caught-up c4 learner without enrolling it ag
 });
 
 test('phase1 proof 6 is never positive when the loss path is disabled or unshown', async () => {
-  const unshown = await run({ lossEvidence: undefined });
-  assert.equal(unshown.evidence.status, 'inconclusive');
-  assert.equal(unshown.evidence.result.loss_path.status, 'unshown');
-  assert.match(unshown.evidence.result.missing.join(' '), /loss path is not shown enabled/);
+  // Eligibility comes from the voters' applied status over the window; an
+  // earlier destructive proof 1 is an optional reference, not a requirement.
+  const unreferenced = await run({ lossEvidence: undefined });
+  assert.equal(unreferenced.evidence.status, 'passed', JSON.stringify(unreferenced.evidence.result.missing));
+  assert.equal(unreferenced.evidence.result.loss_path.status, 'enabled');
+  assert.equal(unreferenced.evidence.result.loss_path.reference, null);
+  const changed = { ...timingSummary(profile()), version: '3' };
+  for (const [value, pattern] of [[changed, /round [0-9]+: a different applied loss timing profile/],
+    [undefined, /no lossTiming in local status/], [{ status: 'absent' }, /no applied loss timing profile/]]) {
+    const unshown = await run({}, { timing: { guest: 'cnv-lab-c3', value, from: state => state.electedAt !== null && state.rounds > 2 } });
+    assert.equal(unshown.evidence.status, 'inconclusive');
+    assert.equal(unshown.evidence.result.loss_path.status, 'unshown');
+    assert.equal(unshown.evidence.result.loss_path.commitment, 'unconfirmed');
+    assert.match(unshown.evidence.result.missing.join(' '), /not shown eligible throughout.*cnv-lab-c3/);
+    assert.match(unshown.evidence.result.missing.join(' '), pattern);
+  }
+  // A frozen c1 is not asked; an unreadable status from an asked voter is a gap.
+  const { planned, evidence } = unreferenced;
+  const gap = structuredClone(evidence);
+  gap.rounds[2].status['cnv-lab-c4'] = { error: 'Guest transfer or verification failed.' };
+  assert.match(assessProof6(planned, gap).missing.join(' '), /cnv-lab-c4 \(round 2: an unreadable local status/);
+  const silent = structuredClone(evidence);
+  for (const round of silent.rounds) delete round.status['cnv-lab-c1'];
+  assert.match(assessProof6(planned, silent).missing.join(' '), /cnv-lab-c1 \(after the pause: never answered/);
+  const learnerGap = structuredClone(evidence);
+  learnerGap.staged.status.lossTiming = null;
+  assert.match(assessProof6(planned, learnerGap).missing.join(' '), /cnv-lab-c4 \(as a learner: no lossTiming/);
+  const flags = structuredClone(evidence);
+  flags.election.statuses['cnv-lab-c2'].bootstrapOptions = { ordinaryRenewal: true, protectedHostFailover: false, labLossTiming: true };
+  assert.match(assessProof6(planned, flags).missing.join(' '), /cnv-lab-c2 \(at the election: bootstrap options/);
   const disabled = await run({}, { disabled: true });
   assert.equal(disabled.evidence.status, 'inconclusive');
   assert.equal(disabled.evidence.result.loss_path.status, 'disabled');
   assert.match(disabled.evidence.result.missing.join(' '), /Losses are disabled.*no_qualified_timing_profile/);
   const suspect = await run({}, { suspect: true });
   assert.equal(suspect.evidence.status, 'passed');
-  assert.match(suspect.evidence.result.notes.join(' '), /protected_host_suspect/);
+  assert.match(suspect.evidence.result.notes.join(' '), /Suspicion without a record: .*protected_host_suspect/);
+  // Raft refuses admission while the loss wait runs: normal during suspicion.
+  const admission = await run({}, { admission: true });
+  assert.equal(admission.evidence.status, 'passed', JSON.stringify(admission.evidence.result.missing));
+  assert.equal(admission.evidence.result.loss_path.status, 'enabled');
+  assert.match(admission.evidence.result.loss_path.blocked.join(' '), /cnv-lab-c2: loss_raft_admission_refused/);
+  assert.match(admission.evidence.result.notes.join(' '), /Raft refused loss admission while the wait was still running/);
 });
 
 test('phase1 proof 6 fails an early loss, a stopped execution or a second execution', async () => {
@@ -385,6 +535,24 @@ test('phase1 proof 6 is inconclusive without a distinct election, activation, re
   assert.equal(reassess(copy => { copy.activation.leader_after = { ...copy.activation.leader_after, term: 4 }; }).verdict, 'inconclusive');
   assert.equal(reassess(copy => { copy.rounds = copy.rounds.slice(0, 5); }).verdict, 'inconclusive');
   assert.equal(reassess(copy => { delete copy.conditions['cnv-lab-c3']; }).verdict, 'inconclusive');
+  const discipline = reassess(copy => { copy.clocks['cnv-lab-c4'].after.discipline = { ...copy.clocks['cnv-lab-c4'].after.discipline, tick_us: 9_999 }; });
+  assert.match(discipline.missing.join(' '), /cnv-lab-c4: clock calibration discipline changed/);
+  const otherBoot = reassess(copy => { copy.clocks['cnv-lab-c3'].before.boot = boot(9); });
+  assert.match(otherBoot.missing.join(' '), /cnv-lab-c3: clock calibration on another boot/);
+  const partial = reassess(copy => { copy.calibrated = copy.calibrated.filter(name => name !== 'cnv-lab-c4'); });
+  assert.match(partial.missing.join(' '), /calibrated guests are not the voters/);
+  const removed = reassess(copy => { copy.membership_after.current.voterSets = [[node(1), node(2), n4]]; });
+  assert.equal(removed.verdict, 'failed');
+  assert.match(removed.failures.join(' '), /original voter is missing/);
+  const unread = reassess(copy => { copy.membership_after = { error: 'unavailable' }; });
+  assert.match(unread.missing.join(' '), /control set after the run was not read/);
+  const role = reassess(copy => {
+    copy.activation.statuses['cnv-lab-c4'].controlJoinRole = 'learner';
+    for (const round of copy.rounds) if (round.status['cnv-lab-c4']) round.status['cnv-lab-c4'].controlJoinRole = null;
+  });
+  assert.match(role.missing.join(' '), /never reported controlJoinRole voter/);
+  const undated = reassess(copy => { delete copy.identities.before['cnv-lab-c3'].realtime_ns; });
+  assert.match(undated.missing.join(' '), /cnv-lab-c3: no start time bounds its loss conditions/);
   const early = reassess(copy => { copy.election.not_before_mac_ns = String(BigInt(copy.activation.confirmed_mac_ns) - second); });
   assert.match(early.missing.join(' '), /not shown after the membership change/);
 });
