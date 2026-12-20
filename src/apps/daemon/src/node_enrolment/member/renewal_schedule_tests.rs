@@ -21,6 +21,32 @@ const GRANT: Duration = Duration::from_millis(180 + 616 + 200);
 /// A fresh connection and the slowest grant the trial measured, 527 ms.
 const MEASURED_GRANT: Duration = Duration::from_millis(180 + 527);
 
+// Each measured delay already includes one TCP and TLS connection.
+// Count the real handshake and request read toward that part only. A
+// slow loopback connection must still pay the full control work and
+// any modelled retransmission after the request arrives.
+fn scripted_wait(delay: Duration, elapsed: Duration) -> Duration {
+    delay.saturating_sub(elapsed.min(CONNECTION))
+}
+
+#[test]
+fn the_connection_is_counted_once_without_shortening_control_work() {
+    let ms = Duration::from_millis;
+    for (delay, work) in [
+        (CONNECTION, ms(0)),
+        (READY, ms(154)),
+        (MEASURED_GRANT, ms(527)),
+        (GRANT, ms(616 + 200)),
+    ] {
+        for elapsed in [ms(0), ms(55), CONNECTION, ms(220), ms(1_500)] {
+            let remaining = scripted_wait(delay, elapsed);
+            assert_eq!(remaining, CONNECTION.saturating_sub(elapsed) + work);
+            assert_eq!(elapsed + remaining, elapsed.max(CONNECTION) + work);
+        }
+    }
+    assert_eq!(scripted_wait(Duration::ZERO, ms(55)), Duration::ZERO);
+}
+
 enum Answer {
     Reply(Box<Reply>),
     Grant(u64),
@@ -134,6 +160,7 @@ impl Controls {
                 let mut first = true;
                 loop {
                     let (stream, _) = listener.accept().await.unwrap();
+                    let accepted = tokio::time::Instant::now();
                     if stall == Some(endpoint) && !first {
                         // Hold TCP open without ever answering the TLS handshake.
                         std::future::pending::<()>().await;
@@ -171,7 +198,7 @@ impl Controls {
                                 renewal::Refused::Unavailable.reply()
                             }
                             _ => {
-                                tokio::time::sleep(delay).await;
+                                tokio::time::sleep(scripted_wait(delay, accepted.elapsed())).await;
                                 match answer {
                                     Answer::Reply(reply) => *reply,
                                     Answer::Grant(term) => grant(term),
@@ -295,8 +322,9 @@ async fn four_voter_round_grants_when_the_leader_path_outlasts_an_equal_share() 
     let submissions = controls.submissions();
     assert!(
         granted(&result, controls.term),
-        "result {:?}, submissions {submissions:?}",
-        result.as_ref().err()
+        "result {:?} after {elapsed:?}, contacts {:?}",
+        result.as_ref().err(),
+        controls.seen()
     );
     assert!(
         elapsed <= renewal::contact_budget(),
@@ -721,6 +749,8 @@ fn only_a_higher_term_successor_takes_the_fallback_share() {
     let fallback = end - share;
     let next = schedule.window(fallback, 1, lease).unwrap();
     assert_eq!(next.submission, next.discovery);
+    assert_eq!(next.discovery, fallback + share / 3);
+    assert!(fallback + READY < next.discovery);
     let ready = fallback + READY;
     assert_eq!(next.submission_deadline(ready, term + 1, Some(term)), end);
     assert_eq!(
