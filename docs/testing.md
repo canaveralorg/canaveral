@@ -579,17 +579,74 @@ finds a pending hold or an unapplied tail it reports
 `seed=skipped:<reason>` and stops after intake. A second publication must
 confirm the same receipt.
 
+After a confirmed publication the driver reads the published store back
+read-only, without starting it, and refuses unless every check below holds.
+It compares the store with the derived cut, the confirmed receipt and the
+selected survivor's frozen state, never with the store itself:
+
+- the candidate's identity, installation record and committed epoch on the
+  next epoch, with no surrender, approval, refusal, seed or old snapshot
+  left and the confirmed receipt recorded;
+- exactly one log entry, the sole-voter membership, applied and durable,
+  one index past the selected log in a fresh term the candidate leads, with
+  the selected log purged;
+- the candidate as the only voter and member, with no learner. Its roster
+  member is the frozen one, including its CA. The trust is that CA alone,
+  and the candidate's node row carries the control role, that CA and
+  incarnation. No other row keeps the role or a CA;
+- the frozen recovery key, applied and mirrored;
+- one revocation per lost voter row at the publication entry, in node ID
+  order, under the key and incarnation the frozen row records. Every frozen
+  revocation and read-back stays as it was, and every other node keeps its
+  mesh authority;
+- the epoch's one recovery base and no change in flight. No offer,
+  activation, active renewal confirmation, loss pin or promise reservation.
+  The initial dispatch capability is unchanged and certifies only old-epoch
+  identities. No dispatch capability of the new epoch exists. The control
+  state passes the store's own snapshot validity check;
+- the retained renewal history and local renewal floor unchanged. Every
+  grant names the old epoch, and the history passes the store's own validity
+  and restore checks for the new epoch.
+
+It then reports `readback=verified` and counters: `readback_voters`,
+`readback_learners`, `readback_epoch_step`, lost voter revocations that are
+new, already present or without a row, retained renewals, whether the floor
+and the dispatch capability were carried, and `readback_new_epoch_dispatch`,
+`readback_new_epoch_claims` and `readback_active_holds`, which are always 0
+because any other value refuses.
+
+The counters fall into three groups. The publish gate permits seeding only
+when `unapplied_entries` and every hold counter are zero. Retained renewals,
+the renewal floor and the dispatch capability do not block, but they permit
+no claim on their own: the readback grants only what it verifies, that
+they were carried unchanged and pass the store's own checks for the new
+epoch. The rest are information only. `snapshot_base` does not permit
+anything, because publication drops the old snapshot and the readback
+requires it gone. The readback never builds or installs a snapshot of the
+new epoch. Its control state and history check is the one a joining
+member's snapshot validation uses, run on the published state.
+
 Stand-ins remain: the test-only `Enabled` entry, the default replay policy,
 the seed timing and two test clock samples, caller-asserted survivor
 authentication and a domain effect that applies the domain's own
 `remove_control_authority` under the version the frozen log records (or a
 placeholder when no retained entry records one). No daemon, network,
-transport or TLS is involved. The published store is never started. Host
+transport or TLS is involved. The published store is never started, so the
+readback cannot show that its copied renewal cutoff is forgotten at first
+start, that it serves or replicates, or that a member joins it. Host
 fences, replaying a tail, seeding with active holds, the daemon's replay gate and
-the real signing machine remain outside this check. Four regular tests
+the real signing machine remain outside this check. Six regular tests
 use fixture stores. One gives the selected survivor a fully applied log
 with two offers and an activation. Intake succeeds and the driver reports
-`seed=skipped:holds-present` and `publish=skipped`.
+`seed=skipped:holds-present` and `publish=skipped`. Another gives it a
+retained renewal grant with no active confirmation, the initial dispatch
+capability and a renewal floor, but no hold. The driver publishes, and the
+readback reports them carried. A further test runs the same pipeline on a
+private copy. It then alters copies of the published store: an extra log
+entry, an extra voter, a lost voter's control role, the recovery key, a
+missing revocation, dispatch of the new epoch, a dropped dispatch capability,
+an active renewal confirmation, a retagged renewal and a dropped floor. The
+readback refuses each with its own reason.
 
 The
 [signed intake tests](../src/core/cluster/store/src/recovery/intake_tests.rs)

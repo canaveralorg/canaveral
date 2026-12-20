@@ -16,8 +16,11 @@
 //!   input directory; with two survivors it also converts the higher
 //!   survivor to the lower candidate (D120) and collects both receipts.
 //! - `publish` does what `intake` does and then, only when the selected log
-//!   has no unapplied tail and no survivor carries a hold, seeds and
-//!   publishes under a test clock and a stand-in domain effect.
+//!   has no unapplied tail and no survivor carries an active hold, seeds and
+//!   publishes under a test clock and a stand-in domain effect. It then
+//!   reads the published store back read-only, without starting it, and
+//!   refuses unless it shows exactly the approved recovery (see
+//!   [`read_back`]).
 //!
 //! Each invocation copies the inputs again into a fresh private work
 //! directory, works only on those copies and removes them before it
@@ -600,12 +603,30 @@ struct Inspection {
     retained_renewals: usize,
     renewal_floor: bool,
     dispatch_recorded: bool,
+    /// The frozen state the read-back of a publication compares against.
+    /// Never reported: it holds identifiers and keys.
+    frozen: Frozen,
     trusted_voters: usize,
     mismatched_roster_rows: usize,
     learners: usize,
     nodes: usize,
     host_only_nodes: usize,
     domain_effect: Option<String>,
+}
+
+/// The parts of a survivor's applied state a publication must carry
+/// unchanged, read before intake.
+#[derive(Clone, Debug)]
+struct Frozen {
+    /// The retained renewal history, as JSON (null when absent).
+    renewal_history: serde_json::Value,
+    /// The local renewal floor, as JSON (null when absent).
+    renewal_floor: serde_json::Value,
+    /// The initial epoch's dispatch capability, as JSON (null when absent).
+    vm_dispatch: serde_json::Value,
+    mesh_fences: canaveral_domain::MeshFences,
+    /// Each node row's incarnation and mesh key.
+    node_keys: BTreeMap<Uuid, (u64, String)>,
 }
 
 #[derive(Clone, Debug)]
@@ -978,8 +999,9 @@ fn read_inspection(
     // from a hold that prevents this driver from attempting publication.
     let retained_renewals = raft_state::<Vec<serde_json::Value>>(db, "renewal_history")?
         .map_or(0, |history| history.len());
-    let renewal_floor = raft_state::<serde_json::Value>(db, "renewal")?
-        .is_some_and(|state| !state["floor"].is_null());
+    let floor = raft_state::<serde_json::Value>(db, "renewal")?
+        .map_or(serde_json::Value::Null, |state| state["floor"].clone());
+    let renewal_floor = !floor.is_null();
     let dispatch_recorded = !control["vm_dispatch"].is_null();
     let holds = Holds {
         maintenance_offers: committed.prior_maintenance_offers.len() as u64
@@ -991,6 +1013,7 @@ fn read_inspection(
     };
     let mut nodes = 0;
     let mut host_only_nodes = 0;
+    let mut node_keys = BTreeMap::new();
     let mut after = None;
     loop {
         let page = rows.objects(canaveral_domain::Collection::Nodes, after, 128)?;
@@ -1004,6 +1027,13 @@ fn read_inspection(
                 if !node.cluster.roles.control && !voters.contains(&node.id) {
                     host_only_nodes += 1;
                 }
+                node_keys.insert(
+                    node.id,
+                    (
+                        node.cluster.incarnation,
+                        node.cluster.identity.mesh_public_key.clone(),
+                    ),
+                );
             }
         }
     }
@@ -1022,6 +1052,14 @@ fn read_inspection(
         retained_renewals,
         renewal_floor,
         dispatch_recorded,
+        frozen: Frozen {
+            renewal_history: raft_state::<serde_json::Value>(db, "renewal_history")?
+                .unwrap_or_default(),
+            renewal_floor: floor,
+            vm_dispatch: control["vm_dispatch"].clone(),
+            mesh_fences: canaveral_domain::persistence::mesh_fences(&rows)?,
+            node_keys,
+        },
         membership,
         applied,
         tail,
@@ -1253,9 +1291,15 @@ impl crate::replication::MembershipDomainEffect for StandInEffect {
 /// The version publication uses when no retained entry records one.
 const STAND_IN_EFFECT: &str = "offline-rehearsal-stand-in";
 
-/// Seed and publish only from an empty replay tail with no holds, under a
-/// test clock and the stand-in domain effect; otherwise stop after intake.
-async fn seed_and_publish(cut: &Cut, taken: &Taken, report: &mut Report) -> Result<(), Refusal> {
+/// Seed and publish only from an empty replay tail with no active holds,
+/// under a test clock and the stand-in domain effect, then read the
+/// published store back; otherwise stop after intake. Returns the receipt
+/// of a publication.
+async fn seed_and_publish(
+    cut: &Cut,
+    taken: &Taken,
+    report: &mut Report,
+) -> Result<Option<PublishReceipt>, Refusal> {
     let selected = &cut.survivors[cut.selected];
     let skip = if selected.inspection.tail != selected.inspection.applied {
         Some("replay-tail-not-empty")
@@ -1271,7 +1315,7 @@ async fn seed_and_publish(cut: &Cut, taken: &Taken, report: &mut Report) -> Resu
     if let Some(reason) = skip {
         report.put("seed", format!("skipped:{reason}"));
         report.put("publish", "skipped");
-        return Ok(());
+        return Ok(None);
     }
     let candidate = &cut.survivors[taken.candidate].copy;
     let source = &selected.copy;
@@ -1365,7 +1409,444 @@ async fn seed_and_publish(cut: &Cut, taken: &Taken, report: &mut Report) -> Resu
     report.put("publish_confirmed_identical", 1);
     report.put("published_epoch_step", published.marker.epoch - cut.epoch);
     report.put("sole_voter", candidate.index);
-    Ok(())
+    let target = publication_target(&candidate.path)
+        .or_else(|_| refuse("the publication target could not be derived"))?;
+    let shown = read_back(&target, &Expected::of(cut, taken.candidate, &published)?)?;
+    shown.describe(report);
+    Ok(Some(published))
+}
+
+/// What the published store must show, from the derived cut and the
+/// confirmed receipt rather than from the store itself.
+struct Expected<'a> {
+    /// The candidate's marker in the next epoch.
+    marker: StoreMarker,
+    /// The old epoch.
+    epoch: u64,
+    receipt: &'a PublishReceipt,
+    /// The candidate's member of the frozen roster, as JSON.
+    member: serde_json::Value,
+    /// The control CA that member carries.
+    ca: canaveral_domain::PublicControlCa,
+    lost: &'a BTreeSet<Uuid>,
+    /// The selected source's checked state.
+    source: &'a Inspection,
+}
+
+impl<'a> Expected<'a> {
+    fn of(cut: &'a Cut, candidate: usize, receipt: &'a PublishReceipt) -> Result<Self, Refusal> {
+        let source = &cut.survivors[cut.selected].inspection;
+        let local = cut.survivors[candidate].copy.marker;
+        let marker = StoreMarker {
+            epoch: cut.epoch + 1,
+            ..local
+        };
+        if receipt.marker != marker {
+            return refuse("the publication receipt names another marker");
+        }
+        let Some(member) = source.membership.get_node(&local.node_id) else {
+            return refuse("the frozen roster does not name the candidate");
+        };
+        let Some(ca) = member.ca.clone() else {
+            return refuse("the frozen roster carries no control CA for the candidate");
+        };
+        Ok(Self {
+            marker,
+            epoch: cut.epoch,
+            receipt,
+            member: serde_json::to_value(member).unwrap(),
+            ca,
+            lost: &cut.lost,
+            source,
+        })
+    }
+}
+
+/// The read-back's sanitised counters. Every other property it checks is
+/// a refusal when it does not hold, so a reported read-back is a pass.
+#[derive(Debug, Default)]
+struct Shown {
+    voters: usize,
+    learners: usize,
+    epoch_step: u64,
+    lost_revocations: usize,
+    lost_already_revoked: usize,
+    lost_without_row: usize,
+    retained_renewals: usize,
+    renewal_floor: bool,
+    dispatch_inherited: bool,
+}
+
+impl Shown {
+    fn describe(&self, report: &mut Report) {
+        report.put("readback", "verified");
+        report.put("readback_voters", self.voters);
+        report.put("readback_learners", self.learners);
+        report.put("readback_epoch_step", self.epoch_step);
+        report.put("readback_candidate_ca_carried", true);
+        report.put("readback_recovery_key_carried", true);
+        report.put("readback_lost_revocations", self.lost_revocations);
+        report.put("readback_lost_already_revoked", self.lost_already_revoked);
+        report.put("readback_lost_without_row", self.lost_without_row);
+        report.put("readback_retained_renewals", self.retained_renewals);
+        report.put(
+            "readback_renewal_floor",
+            if self.renewal_floor {
+                "carried"
+            } else {
+                "absent"
+            },
+        );
+        report.put(
+            "readback_dispatch",
+            if self.dispatch_inherited {
+                "inherited"
+            } else {
+                "absent"
+            },
+        );
+        // Each of these is a refusal when it is not zero.
+        report.put("readback_new_epoch_dispatch", 0);
+        report.put("readback_new_epoch_claims", 0);
+        report.put("readback_active_holds", 0);
+    }
+}
+
+/// Read the published store back, read-only and without starting it, and
+/// refuse unless it is exactly the approved recovery: the candidate alone
+/// on the next epoch, its marker, CA and the carried recovery key, the
+/// lost voters' mesh keys revoked at the publication entry, no hold and
+/// no dispatch authority of the new epoch, and the retained renewal
+/// history, renewal floor and initial dispatch capability carried
+/// unchanged and still valid there.
+fn read_back(target: &Path, expected: &Expected<'_>) -> Result<Shown, Refusal> {
+    use std::fmt::Write as _;
+    let mut uri = String::from("file:");
+    for byte in target.as_os_str().as_encoded_bytes() {
+        write!(uri, "%{byte:02X}").unwrap();
+    }
+    uri.push_str("?immutable=1");
+    let db = Connection::open_with_flags(
+        uri,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+    )
+    .or_else(|_| refuse("the published store could not be opened read-only"))?;
+    read_published(&db, expected).or_else(|_| refuse("the published store could not be read"))?
+}
+
+fn read_published(db: &Connection, e: &Expected<'_>) -> StorageResult<Result<Shown, Refusal>> {
+    let refused = |reason: &str| Ok(Err(Refusal(reason.into())));
+    let marker = e.marker;
+    let source = e.source;
+    let at = e.receipt.membership;
+
+    // Identity, formats and installation: the candidate on the next epoch.
+    let version: u32 = db
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(sql_error)?;
+    let (installation, node, epoch, raft_format, replicated, pending): (
+        Vec<u8>,
+        Vec<u8>,
+        i64,
+        u32,
+        bool,
+        bool,
+    ) = db
+        .query_row(
+            "SELECT installation_id, node_id, epoch, raft_format, replicated, bootstrap_pending
+             FROM identity WHERE singleton = 1",
+            [],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            },
+        )
+        .map_err(sql_error)?;
+    let rows = crate::records::Rows::new(db, None);
+    if version != crate::format::SCHEMA_VERSION
+        || raft_format != crate::format::RAFT_FORMAT
+        || installation != marker.installation_id.as_bytes()
+        || node != marker.node_id.as_bytes()
+        || u64::try_from(epoch).ok() != Some(marker.epoch)
+        || marker.epoch != e.epoch + 1
+        || !replicated
+        || pending
+        || canaveral_domain::persistence::installation_epoch(&rows)? != marker.epoch
+        || canaveral_domain::persistence::installation_row(&rows)?
+            .is_none_or(|row| row.id != marker.installation_id)
+    {
+        return refused("the published store is not the candidate's store of the next epoch");
+    }
+
+    // No recovery state or old snapshot survives into the new epoch.
+    if has_surrendered(db)?
+        || [
+            "recovery_approval",
+            "recovery_approval_refusal",
+            "recovery_seed_chunks",
+        ]
+        .into_iter()
+        .chain(["snapshot_chunks"])
+        .map(|table| count(db, &format!("SELECT count(*) FROM {table}")))
+        .sum::<StorageResult<u64>>()?
+            != 0
+        || raft_state::<serde_json::Value>(db, crate::recovery::seed::SEED)?.is_some()
+        || raft_state::<serde_json::Value>(db, snapshot::SNAPSHOT_META)?.is_some()
+    {
+        return refused("the published store still holds recovery state or the old snapshot");
+    }
+    if raft_state::<PublishReceipt>(db, crate::recovery::publish::PUBLICATION)?.as_ref()
+        != Some(e.receipt)
+    {
+        return refused("the published store records another publication");
+    }
+
+    // Never started: one log entry, the sole-voter membership, applied, in
+    // a fresh term the candidate leads.
+    let applied = raft::last_applied(db)?;
+    let tail = raft::durable_tail(db)?;
+    let vote: Option<raft::Vote> = raft_state(db, raft::VOTE)?;
+    let Some(applied) = applied.filter(|id| {
+        LogPosition::from_log_id(id) == at
+            && tail.as_ref() == Some(id)
+            && id.committed_leader_id().term > source.tail.committed_leader_id().term
+            && id.index == source.tail.index + 1
+    }) else {
+        return refused("the published store is not exactly the publication entry");
+    };
+    if vote != Some(raft::Vote::new_committed(at.term, marker.node_id))
+        || count(db, "SELECT count(*) FROM raft_log")? != 1
+        || raft_state::<LogId>(db, raft::PURGED)? != Some(source.tail)
+    {
+        return refused("the published store is not exactly the publication entry");
+    }
+
+    // The candidate alone, carrying its frozen member and CA.
+    let Some(membership) = raft_state::<Membership>(db, raft::MEMBERSHIP)? else {
+        return refused("the published store has no roster");
+    };
+    let sole = BTreeSet::from([marker.node_id]);
+    let learners = membership.membership().non_write_voter_ids().count();
+    if membership.log_id().as_ref() != Some(&applied)
+        || membership.get_joint_config().as_slice() != std::slice::from_ref(&sole)
+        || learners != 0
+        || membership.nodes().count() != 1
+        || membership
+            .get_node(&marker.node_id)
+            .map(|member| serde_json::to_value(member).unwrap())
+            != Some(e.member.clone())
+    {
+        return refused("the published roster is not the candidate alone at the publication entry");
+    }
+    let trust = crate::replication::applied_trust(db, marker)?;
+    let identity = match trust.issuers.get(&marker.node_id) {
+        Some((identity, ca)) if trust.issuers.len() == 1 && *ca == e.ca => *identity,
+        _ => return refused("the published trust is not the candidate's carried CA alone"),
+    };
+    if trust.pending_learner.is_some()
+        || identity.installation_id != marker.installation_id
+        || identity.epoch != marker.epoch
+    {
+        return refused("the published trust is not the candidate's carried CA alone");
+    }
+    let mut published_keys = BTreeMap::new();
+    let mut after = None;
+    loop {
+        let page = rows.objects(canaveral_domain::Collection::Nodes, after, 128)?;
+        let Some((last, _)) = page.last() else {
+            break;
+        };
+        after = Some(last.id);
+        for (_, record) in page {
+            if let Record::Resource(canaveral_domain::Resource::Node(node)) = record {
+                let grants = node.cluster.roles.control || node.cluster.control_ca.is_some();
+                if node.id == marker.node_id {
+                    if !node.cluster.roles.control
+                        || node.cluster.control_ca.as_ref() != Some(&e.ca)
+                        || node.cluster.incarnation != identity.incarnation
+                    {
+                        return refused(
+                            "the candidate's published node row does not carry its control role and CA",
+                        );
+                    }
+                } else if grants {
+                    return refused(
+                        "a node other than the candidate keeps control authority in the published store",
+                    );
+                }
+                published_keys.insert(
+                    node.id,
+                    (
+                        node.cluster.incarnation,
+                        node.cluster.identity.mesh_public_key.clone(),
+                    ),
+                );
+            }
+        }
+    }
+
+    // The carried recovery key, applied and mirrored.
+    let key = &source.key;
+    if recovery_key(&rows)?
+        .is_none_or(|record| record.public_key != key.public_key || record.revision != key.revision)
+        || local_public_key(db)?.as_ref() != Some(key)
+    {
+        return refused("the published store does not carry the frozen recovery key");
+    }
+
+    // Each lost voter's mesh key revoked at the publication entry, in node
+    // ID order; every frozen revocation and read-back kept as it was, and
+    // every other node's mesh authority unchanged.
+    let before = &source.frozen.mesh_fences;
+    let fences = canaveral_domain::persistence::mesh_fences(&rows)?;
+    let mut expected_new = Vec::new();
+    let (mut already, mut without_row) = (0, 0);
+    for id in e.lost {
+        let Some((incarnation, public_key)) = source.frozen.node_keys.get(id) else {
+            without_row += 1;
+            continue;
+        };
+        if published_keys.get(id) != Some(&(*incarnation, public_key.clone())) {
+            return refused("a lost voter's published node row changed its mesh identity");
+        }
+        let target = canaveral_domain::NodeActor {
+            node_id: *id,
+            incarnation: *incarnation,
+        };
+        match before
+            .revocations
+            .values()
+            .find(|fence| fence.target == target)
+        {
+            Some(fence) if fence.public_key == *public_key => already += 1,
+            Some(_) => return refused("a lost voter's frozen revocation names another key"),
+            None => expected_new.push(canaveral_domain::MeshRevocation {
+                target,
+                public_key: public_key.clone(),
+                cleaned: None,
+                recovery_incarnation: None,
+            }),
+        }
+    }
+    let (new, kept): (BTreeMap<_, _>, BTreeMap<_, _>) = fences
+        .revocations
+        .clone()
+        .into_iter()
+        .partition(|(revision, _)| revision.index == at.index);
+    let slots: Vec<_> = new.keys().map(|revision| revision.slot).collect();
+    if !fences.valid()
+        || kept != before.revocations
+        || fences.read_back != before.read_back
+        || new.into_values().collect::<Vec<_>>() != expected_new
+        || slots != (0..expected_new.len() as u32).collect::<Vec<_>>()
+    {
+        return refused(
+            "the published store does not revoke exactly the lost voters' mesh keys at the publication entry",
+        );
+    }
+    if published_keys
+        .iter()
+        .filter(|(id, _)| !e.lost.contains(id))
+        .any(|(id, (incarnation, key))| {
+            let actor = canaveral_domain::NodeActor {
+                node_id: *id,
+                incarnation: *incarnation,
+            };
+            before.allows(actor, key) != fences.allows(actor, key)
+        })
+    {
+        return refused("the published store changed an unlisted node's mesh authority");
+    }
+
+    // The control state: no change in flight, the epoch's one recovery
+    // base, no hold, the initial dispatch capability exactly as inherited
+    // and none issued for the new epoch, and valid in a snapshot there.
+    let control = crate::replication::control_state(db)?;
+    let state = serde_json::to_value(&control).map_err(|_| StoreError::Corrupt)?;
+    if !state["pending"].is_null()
+        || state["seal_required"].as_bool().unwrap_or(false)
+        || crate::replication::pending(db)?.is_some()
+        || control.recovery_bases != [at]
+    {
+        return refused("the published control state is not the new epoch's alone");
+    }
+    if !state["recovery_dispatch"].is_null() {
+        return refused("the published store issued dispatch authority of the new epoch");
+    }
+    let dispatch = &state["vm_dispatch"];
+    if *dispatch != source.frozen.vm_dispatch
+        || dispatch["peers"].as_object().is_some_and(|peers| {
+            peers
+                .values()
+                .any(|peer| peer["epoch"].as_u64() != Some(e.epoch))
+        })
+    {
+        return refused(
+            "the published store does not carry the inherited dispatch capability unchanged",
+        );
+    }
+    let active_holds = u64::from(control.maintenance_offer.is_some())
+        + control.prior_maintenance_offers.len() as u64
+        + control.maintenance_activations.len() as u64
+        + count(db, "SELECT count(*) FROM renewal_confirmations")?
+        + count(db, "SELECT count(*) FROM loss_pins")?
+        + raft_state::<serde_json::Value>(db, "promise_reservations")?.map_or(0, |journal| {
+            journal["reservations"]
+                .as_array()
+                .map_or(1, |reservations| reservations.len() as u64)
+        });
+    if active_holds != 0 {
+        return refused("the published store holds an active hold");
+    }
+    if !control.valid_snapshot(marker, applied, &membership) {
+        return refused("the published control state would not be valid in a snapshot");
+    }
+
+    // The retained renewal history and floor, carried unchanged, every
+    // grant still a claim of the old epoch only, and valid and restorable
+    // in the new epoch.
+    let history = raft_state::<serde_json::Value>(db, "renewal_history")?.unwrap_or_default();
+    if history != source.frozen.renewal_history {
+        return refused(
+            "the published store does not carry the retained renewal history unchanged",
+        );
+    }
+    let grants = history.as_array().map_or(&[][..], Vec::as_slice);
+    if grants
+        .iter()
+        .any(|grant| grant["authority"]["leader"]["epoch"].as_u64() != Some(e.epoch))
+    {
+        return refused("a retained renewal claims an epoch other than the old one");
+    }
+    let renewals = crate::replication::renewal::history(db)?;
+    if !renewals.valid(marker, control.epochs(), applied)
+        || !crate::replication::renewal::restorable(db, &renewals)?
+    {
+        return refused("the retained renewal history is not valid in the new epoch");
+    }
+    let floor = raft_state::<serde_json::Value>(db, "renewal")?
+        .map_or(serde_json::Value::Null, |state| state["floor"].clone());
+    if floor != source.frozen.renewal_floor {
+        return refused("the published store does not carry the renewal floor unchanged");
+    }
+
+    Ok(Ok(Shown {
+        voters: sole.len(),
+        learners,
+        epoch_step: marker.epoch - e.epoch,
+        lost_revocations: expected_new.len(),
+        lost_already_revoked: already,
+        lost_without_row: without_row,
+        retained_renewals: grants.len(),
+        renewal_floor: !floor.is_null(),
+        dispatch_inherited: !dispatch.is_null(),
+    }))
 }
 
 // ---------------------------------------------------------------------------
@@ -1639,6 +2120,12 @@ async fn the_driver_takes_two_of_four_through_conversion_and_publication_on_copi
     assert_eq!(published.get("publish"), Some("published"));
     assert_eq!(published.get("published_epoch_step"), Some("1"));
     assert_eq!(published.get("sole_voter"), Some("0"));
+    assert_eq!(published.get("readback"), Some("verified"));
+    assert_eq!(published.get("readback_voters"), Some("1"));
+    assert_eq!(published.get("readback_lost_revocations"), Some("2"));
+    assert_eq!(published.get("readback_retained_renewals"), Some("0"));
+    assert_eq!(published.get("readback_renewal_floor"), Some("absent"));
+    assert_eq!(published.get("readback_dispatch"), Some("absent"));
     assert_eq!(published.get("inputs_unchanged"), Some("true"));
 
     // The fixture stores the inputs were copied from are untouched too.
@@ -1667,6 +2154,9 @@ async fn the_driver_takes_one_of_two_to_publication_and_stops_before_a_replay_ta
     assert_eq!(published.get("receipts_collected"), Some("1"));
     assert_eq!(published.get("old_epoch_refusals"), Some("1"));
     assert_eq!(published.get("publish"), Some("published"));
+    assert_eq!(published.get("readback"), Some("verified"));
+    assert_eq!(published.get("readback_lost_revocations"), Some("1"));
+    assert_eq!(published.get("readback_dispatch"), Some("absent"));
 
     // An unapplied entry in the selected log: intake runs, seeding does not.
     let tailed = Survivor::with_snapshot(CANDIDATE, false).await;
@@ -1679,6 +2169,7 @@ async fn the_driver_takes_one_of_two_to_publication_and_stops_before_a_replay_ta
     assert_eq!(stopped.get("receipts_collected"), Some("1"));
     assert_eq!(stopped.get("seed"), Some("skipped:replay-tail-not-empty"));
     assert_eq!(stopped.get("publish"), Some("skipped"));
+    assert_eq!(stopped.get("readback"), None);
 }
 
 #[tokio::test]
@@ -1707,7 +2198,285 @@ async fn the_driver_stops_after_intake_when_the_applied_image_has_maintenance_ho
     assert_eq!(stopped.get("old_epoch_refusals"), Some("1"));
     assert_eq!(stopped.get("seed"), Some("skipped:holds-present"));
     assert_eq!(stopped.get("publish"), Some("skipped"));
+    assert_eq!(stopped.get("readback"), None);
     root.assert_clean();
+}
+
+/// A lone survivor of two whose fully applied image keeps a retained
+/// renewal grant, the initial dispatch capability and a local renewal
+/// floor, but no active hold: the grant has no active confirmation, and no
+/// offer or activation remains.
+async fn lone_with_retained_history() -> Survivor {
+    let lone = Survivor::with_snapshot(CANDIDATE, false).await;
+    let activation = lone.membership().log_id().unwrap();
+    plant_roster(&[&lone], 2, activation);
+    plant_holds(&lone, &intent(2, [2], activation), |control, _| {
+        let control = control.as_object_mut().unwrap();
+        for hold in [
+            "maintenance_offer",
+            "prior_maintenance_offers",
+            "maintenance_activations",
+        ] {
+            control.remove(hold);
+        }
+    });
+    let db = lone.db();
+    let tail = raft::durable_tail(&db).unwrap().unwrap();
+    save_raft_state(&db, raft::APPLIED, &tail).unwrap();
+    crate::replication::renewal::save_origin_bound_cutoff(
+        &db,
+        LogPosition::from_log_id(&tail),
+        None,
+        None,
+    )
+    .unwrap();
+    drop(db);
+    lone
+}
+
+#[tokio::test]
+async fn the_driver_reads_back_a_publication_that_carries_retained_renewals_and_dispatch() {
+    let lone = lone_with_retained_history().await;
+    let root = Root::new(&[&lone]);
+    let (derived, digest) = root.derive_and_sign(1).await;
+    // Retained history, the floor and the dispatch capability are
+    // reported beside the holds; none of them is a hold.
+    for (field, value) in [
+        ("tail_applied", "true"),
+        ("retained_renewals", "1"),
+        ("renewal_floor", "true"),
+        ("dispatch_recorded", "true"),
+        ("renewal_confirmations", "0"),
+        ("maintenance_offers", "0"),
+        ("maintenance_activations", "0"),
+        ("loss_pins", "0"),
+        ("promise_reservations", "0"),
+    ] {
+        let key = format!("survivor_0_{field}");
+        assert_eq!(derived.get(&key), Some(value), "{field}");
+    }
+    let published = root.run(Stage::Publish, &digest).await.unwrap();
+    assert_eq!(published.get("seed"), Some("journaled"));
+    assert_eq!(published.get("publish"), Some("published"));
+    for (field, value) in [
+        ("readback", "verified"),
+        ("readback_voters", "1"),
+        ("readback_learners", "0"),
+        ("readback_epoch_step", "1"),
+        ("readback_candidate_ca_carried", "true"),
+        ("readback_recovery_key_carried", "true"),
+        ("readback_lost_revocations", "1"),
+        ("readback_lost_already_revoked", "0"),
+        ("readback_lost_without_row", "0"),
+        ("readback_retained_renewals", "1"),
+        ("readback_renewal_floor", "carried"),
+        ("readback_dispatch", "inherited"),
+        ("readback_new_epoch_dispatch", "0"),
+        ("readback_new_epoch_claims", "0"),
+        ("readback_active_holds", "0"),
+    ] {
+        assert_eq!(published.get(field), Some(value), "{field}");
+    }
+    assert_eq!(published.get("inputs_unchanged"), Some("true"));
+    root.assert_clean();
+    // Nothing printed identifies a node or carries key material.
+    let printed = format!("{:?}", published.0);
+    for id in [
+        lone.local.node_id,
+        Uuid::from_u128(2),
+        lone.local.installation_id,
+    ] {
+        assert!(!printed.contains(&id.to_string()));
+    }
+    assert!(!printed.contains("mesh-key"));
+}
+
+/// Run the driver's derive, intake, publish and read-back on a private
+/// copy of `survivor`, and keep the published store for inspection.
+async fn published_copy(survivor: &Survivor) -> (tempfile::TempDir, Cut, PublishReceipt) {
+    let work = tempfile::tempdir().unwrap();
+    let directory = work.path().join("survivor-0");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&directory)
+        .unwrap();
+    let path = directory.join(STORE);
+    fs::write(&path, frozen_bytes(survivor)).unwrap();
+    let copies = [CopiedStore {
+        index: 0,
+        path,
+        marker: survivor.local,
+    }];
+    let mut report = Report::default();
+    let cut = Cut::check(&copies, &mut report).await.unwrap();
+    let manifest = work.path().join("manifest.json");
+    fs::write(&manifest, serde_json::to_vec(&cut.manifest(0)).unwrap()).unwrap();
+    let signed = serde_json::from_slice(&sign_manifest(&manifest)).unwrap();
+    let taken = take_in(&cut, vec![signed], NOW, &mut report).await.unwrap();
+    let receipt = seed_and_publish(&cut, &taken, &mut report)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(report.get("readback"), Some("verified"));
+    (work, cut, receipt)
+}
+
+#[tokio::test]
+async fn the_read_back_refuses_a_published_store_that_departs_from_the_approved_cut() {
+    let lone = lone_with_retained_history().await;
+    let (work, cut, receipt) = published_copy(&lone).await;
+    let target = publication_target(&cut.survivors[0].copy.path).unwrap();
+    let expected = Expected::of(&cut, 0, &receipt).unwrap();
+    let lost = Uuid::from_u128(2);
+    let edit_control = |path: &Path, edit: &dyn Fn(&mut serde_json::Value)| {
+        let db = Connection::open(path).unwrap();
+        let mut state = serde_json::to_value(control_state(&db).unwrap()).unwrap();
+        edit(&mut state);
+        save_control_state(&db, &serde_json::from_value(state).unwrap()).unwrap();
+    };
+    type Tamper<'a> = Box<dyn Fn(&Path) + 'a>;
+    let cases: Vec<(Tamper, &str)> = vec![
+        (
+            Box::new(|path| {
+                let db = Connection::open(path).unwrap();
+                let tail = raft::durable_tail(&db).unwrap().unwrap();
+                let id = position(tail.committed_leader_id().term, CANDIDATE, tail.index + 1);
+                db.execute(
+                    "INSERT INTO raft_log (position, entry) VALUES (?1, ?2)",
+                    params![
+                        sql_index(id.index).unwrap(),
+                        encode(&Entry {
+                            log_id: id,
+                            payload: Payload::Blank,
+                        })
+                        .unwrap()
+                    ],
+                )
+                .unwrap();
+            }),
+            "the published store is not exactly the publication entry",
+        ),
+        (
+            Box::new(|path| {
+                let db = Connection::open(path).unwrap();
+                let membership: Membership = raft_state(&db, raft::MEMBERSHIP).unwrap().unwrap();
+                let mut members: BTreeMap<_, _> = membership
+                    .nodes()
+                    .map(|(id, member)| (*id, member.clone()))
+                    .collect();
+                let other = expected.source.membership.get_node(&lost).unwrap().clone();
+                members.insert(lost, other);
+                let voters = members.keys().copied().collect();
+                let forged = Membership::new(
+                    *membership.log_id(),
+                    raft::Voters::new(vec![voters], members).unwrap(),
+                );
+                save_raft_state(&db, raft::MEMBERSHIP, &forged).unwrap();
+            }),
+            "the published roster is not the candidate alone at the publication entry",
+        ),
+        (
+            Box::new(|path| {
+                let mut node = nodes(path).remove(&lost).unwrap();
+                node.cluster.roles.control = true;
+                let db = Connection::open(path).unwrap();
+                crate::records::Rows::new(&db, None)
+                    .put(node_key(lost), Record::Resource(Resource::Node(node)))
+                    .unwrap();
+            }),
+            "a node other than the candidate keeps control authority in the published store",
+        ),
+        (
+            Box::new(|path| {
+                let db = Connection::open(path).unwrap();
+                crate::records::Rows::new(&db, None)
+                    .put(
+                        RecordKey::RecoveryKey,
+                        Record::RecoveryKey(Box::new(canaveral_domain::RecoveryKey {
+                            public_key: operator_key().verifying_key().to_bytes(),
+                            revision: 2,
+                            registered_at: 1_000,
+                            used_nonces: BTreeSet::new(),
+                        })),
+                    )
+                    .unwrap();
+            }),
+            "the published store does not carry the frozen recovery key",
+        ),
+        (
+            Box::new(|path| {
+                let db = Connection::open(path).unwrap();
+                let mut rows = crate::records::Rows::new(&db, None);
+                put_fences(&mut rows, expected.source.frozen.mesh_fences.clone());
+            }),
+            "the published store does not revoke exactly the lost voters' mesh keys at the publication entry",
+        ),
+        (
+            Box::new(|path| {
+                edit_control(path, &|state| {
+                    let mut dispatch = state["vm_dispatch"].clone();
+                    for peer in dispatch["peers"].as_object_mut().unwrap().values_mut() {
+                        peer["epoch"] = 2.into();
+                    }
+                    state["recovery_dispatch"] = serde_json::json!({ "2": dispatch });
+                });
+            }),
+            "the published store issued dispatch authority of the new epoch",
+        ),
+        (
+            Box::new(|path| edit_control(path, &|state| state["vm_dispatch"] = serde_json::Value::Null)),
+            "the published store does not carry the inherited dispatch capability unchanged",
+        ),
+        (
+            Box::new(|path| {
+                Connection::open(path)
+                    .unwrap()
+                    .execute(
+                        "INSERT INTO renewal_confirmations (execution_id, position, grant)
+                         VALUES (?1, 1, x'00')",
+                        [Uuid::from_u128(40).as_bytes().as_slice()],
+                    )
+                    .unwrap();
+            }),
+            "the published store holds an active hold",
+        ),
+        (
+            Box::new(|path| {
+                let db = Connection::open(path).unwrap();
+                let mut history: serde_json::Value =
+                    raft_state(&db, "renewal_history").unwrap().unwrap();
+                history[0]["authority"]["leader"]["epoch"] = 2.into();
+                save_raft_state(&db, "renewal_history", &history).unwrap();
+            }),
+            "the published store does not carry the retained renewal history unchanged",
+        ),
+        (
+            Box::new(|path| {
+                let db = Connection::open(path).unwrap();
+                let mut state: serde_json::Value = raft_state(&db, "renewal").unwrap().unwrap();
+                state["floor"] = serde_json::Value::Null;
+                save_raft_state(&db, "renewal", &state).unwrap();
+            }),
+            "the published store does not carry the renewal floor unchanged",
+        ),
+    ];
+    // The untouched publication reads back; each departure from the cut is
+    // refused on its own copy.
+    let copy = |name: &str| {
+        let path = work.path().join(name);
+        fs::copy(&target, &path).unwrap();
+        path
+    };
+    assert!(read_back(&copy("untouched.db"), &expected).is_ok());
+    for (index, (tamper, reason)) in cases.into_iter().enumerate() {
+        let path = copy(&format!("case-{index}.db"));
+        tamper(&path);
+        assert_eq!(
+            read_back(&path, &expected).err(),
+            Some(Refusal(reason.into())),
+            "{reason}"
+        );
+    }
 }
 
 #[tokio::test]
