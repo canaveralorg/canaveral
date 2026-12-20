@@ -50,6 +50,111 @@ pub(super) fn tcp_dns(gateway: &str, name: &str) {
     assert_eq!(&response[6..8], &[0, 32]);
 }
 
+/// Runs the UDP DNS client in `guest` for `name` while `resolver` polls with
+/// a committed projection that holds only the `routed` service: the local
+/// replica `local` and the remote addresses `remote`. Other names have no
+/// evidence. Returns what the client printed.
+fn routed_udp_query(
+    resolver: &DnsServer,
+    guest: &Guest,
+    gateway: Ipv4Addr,
+    name: &str,
+    local: AttachmentHandle,
+    remote: &[Ipv4Addr],
+) -> String {
+    let mut client = guest
+        .command(&std::env::current_exe().unwrap())
+        .args(["--dns", &gateway.to_string(), name])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        resolver
+            .poll_project(|_, service, _| {
+                (service.as_str() == "routed").then(|| (vec![local], remote.to_vec()))
+            })
+            .unwrap();
+        if client.try_wait().unwrap().is_some() {
+            break;
+        }
+        if Instant::now() >= deadline {
+            let _ = client.kill();
+            let _ = client.wait();
+            panic!("routed DNS client timed out for {name}");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(client.wait().unwrap().success());
+    let mut output = String::new();
+    client
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut output)
+        .unwrap();
+    output.trim().into()
+}
+
+/// A routed workload resolves its project's service through its own host's
+/// gateway: the local replica first, then the remote replicas in rotation,
+/// in either zone spelling. A name of the zone's wrong shape is NXDOMAIN, a
+/// name without committed evidence is SERVFAIL, and a public name is
+/// refused without an upstream. A same-project member on the other host,
+/// routed to this host's gateway over the mesh, gets no answer from it.
+fn routed_udp_dns(
+    resolver: &DnsServer,
+    client: &Guest,
+    remote_member: &Guest,
+    gateway: Ipv4Addr,
+    local: AttachmentHandle,
+    local_address: Ipv4Addr,
+    remote_address: Ipv4Addr,
+) {
+    let extra = Ipv4Addr::new(10, 128, 0, 67);
+    let remote = [remote_address, extra];
+    let query = |name: &str| routed_udp_query(resolver, client, gateway, name, local, &remote);
+    assert_eq!(
+        query("routed.cvl"),
+        format!("{local_address} {remote_address} {extra}")
+    );
+    assert_eq!(
+        query("routed.cnv"),
+        format!("{local_address} {extra} {remote_address}")
+    );
+    assert_eq!(query("a.routed.cvl"), "rcode 3");
+    assert_eq!(query("cnv"), "rcode 3");
+    assert_eq!(query("missing.cvl"), "rcode 2");
+    assert_eq!(query("missing.cnv"), "rcode 2");
+    assert_eq!(query("external.invalid"), "rcode 5");
+    println!(
+        "native packet proof: routed project DNS answers local replicas first in both zones and never guesses NXDOMAIN"
+    );
+    let attempt = remote_member
+        .command(&std::env::current_exe().unwrap())
+        .args([
+            "--dns-from",
+            &gateway.to_string(),
+            "routed.cvl",
+            &remote_address.to_string(),
+        ])
+        .status()
+        .unwrap();
+    assert!(attempt.success());
+    let until = Instant::now() + Duration::from_millis(150);
+    while Instant::now() < until {
+        assert_eq!(
+            resolver
+                .poll_project(|_, _, _| Some((vec![local], remote.to_vec())))
+                .unwrap(),
+            0,
+            "a host's resolver answered a member on another host"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    println!("native packet proof: a host's resolver answers only members on its own slice");
+}
+
 /// Runs the mesh worker's own route check in this process's namespace.
 pub(super) fn mesh_route_check(underlay: &str) {
     if let Err(error) = canaveral_mesh::linux::check_namespace_routes(underlay, None) {
@@ -574,6 +679,15 @@ pub(super) fn run() {
     verify_mesh_ingress(&second, &server, b_address);
 
     let resolver = a.driver.dns_server();
+    routed_udp_dns(
+        &resolver,
+        &client,
+        &server,
+        a_slice.gateway(),
+        a_handle,
+        a_address,
+        b_address,
+    );
     let name = "routed.cvl";
     let mut query = client
         .command(&executable)

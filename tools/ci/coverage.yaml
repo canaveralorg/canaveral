@@ -11935,6 +11935,18 @@ coverage:
           - canaveral_domain_network::hostname::tests::canonical_hostname_accepts_exact_names_and_refuses_non_dns_inputs
           - canaveral_domain::network::route::tests::route_validation_table
   - capabilities:
+      - feature:project-network-client-dns-by-querier-zone-and-name
+      - feature:project-network-unknown-internal-names-never-forwarded
+      - feature:project-network-dns-refuses-sources-outside-the-network
+      - feature:project-network-dns-answers-afresh-after-cleanup
+    checks:
+      - job: core/project-network
+        tests: [canaveral_network::tests::project_dns_answers_by_querier_zone_and_name]
+      - job: core/project-network-native
+        tests:
+          - project_network_native::single_node_project_packets
+          - project_network_native::two_host_project_packets
+  - capabilities:
       - feature:hostnames-reserved-after-commit-replay-unchanged-and-stay-inert
     checks:
       - job: core/foundation-store

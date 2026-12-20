@@ -282,6 +282,109 @@ only `cnv`. Use short names or `.cnv` until every host runs this release. The
 release after this one stops answering `cnv` and the container runtime stops
 accepting `search cnv`; both labels stay reserved for ingress hostnames.
 
+## Client resolution
+
+What a project member's resolver answers depends on who asks and what the
+question names. These rules apply to both supported client networks, a
+local project bridge and a routed project slice, because both use the same
+resolver on the member's own gateway.
+
+### Zones and names
+
+The resolver is authoritative for `cvl` and, for one release, `cnv`. A name
+in either zone is an endpoint only in the form `<name>.<zone>`, where
+`<name>` is a service name or a replica name. On an enrolled host these
+names are `svc-<service ID>` for the service and `svc-<service ID>-<ordinal>`
+for one replica, for example `svc-01234567-0123-4567-89ab-0123456789ab-2`.
+Labels compare without regard to case.
+
+### Where the records come from
+
+| Resolver | Source of records | `<name>.<zone>` with no current record |
+| --- | --- | --- |
+| `poll_dns` (local operation and the native fixture) | The controller's published view. Members of that network generation that are Ready under that service or replica name, in attachment order. | NXDOMAIN |
+| `poll_project` (the enrolled host executor) | The committed project endpoint snapshot. Local replicas need their exact live attachment, and remote replicas need a verified mesh path. Local replicas come first, in replica order. | SERVFAIL, because missing evidence is not proof that the name is absent |
+
+Both resolvers rotate each group of replicas, per querier and name. Every
+record has TTL zero. Neither resolver reads `/etc/hosts`, and Canaveral
+writes no hosts entries.
+
+### Answers
+
+| Question | Outbound member, upstream configured | Any other member |
+| --- | --- | --- |
+| A for a project name with records | The ready addresses | The ready addresses |
+| AAAA or another type for a project name with records | NOERROR with no records | NOERROR with no records |
+| A project name with no records | See the table above | See the table above |
+| The zone apex, or a deeper name such as `a.web.cvl` | NXDOMAIN | NXDOMAIN |
+| A or AAAA for a public name | Sent to the upstream, and its reply relayed unchanged while the member keeps outbound authority | REFUSED |
+| Any other type for a public name | REFUSED | REFUSED |
+
+A name in either zone is never sent upstream. A query gets no reply at all
+when its source is not a live member of that exact network generation. That
+covers a member of another project, an address on the uplink, a same-project
+member on another host, and a detached, fenced or expired member. Ask the
+resolver on your own host's gateway.
+
+Replies echo the question and its RD bit. They set neither AA nor RA, so
+`dig` reports that recursion is not available. Stub resolvers accept the
+reply.
+
+### Client setup
+
+The container runtime writes each replica's resolver file with
+`nameserver <gateway>` and `search cvl`. A replica started by the previous
+release keeps `search cnv`. A workload can ask for `web.cvl`, or for `web`
+through the search list. A client that skips the system resolver must send
+its queries to the gateway, and a client with its own cache must honour the
+zero TTL, or it keeps an address after the replica has left.
+
+### Limitations
+
+- There is one configured upstream and no fallback. A lost or late upstream
+  reply (64 requests in flight, 300 ms each) leaves the client to retry.
+- Project names have IPv4 records only.
+- UDP replies stop at 512 bytes and set TC beyond that. TCP carries up to
+  32 addresses.
+- Each host answers only for its own members. During a rolling upgrade a
+  host on the previous release answers only `cnv`.
+- An enrolled host answers SERVFAIL, not NXDOMAIN, for an unknown name in
+  the zone, so a client retries it instead of treating it as final.
+
+### Native evidence
+
+The packet fixture checks these rules against real kernels. Run it on a
+disposable Linux machine or VM with passwordless `sudo`, the iproute2,
+nftables, conntrack and iputils packages, and the
+[pinned Rust toolchain](../../../../rust-toolchain.toml):
+
+```sh
+CNV_NETWORK_FIXTURE=1 CARGO_BUILD_JOBS=1 \
+  cargo test -p canaveral-network --features native-fixture \
+  --test project_network_native --locked
+```
+
+The fixture re-runs itself under `sudo -n unshare --mount --net` and
+creates namespaces, bridges and nftables tables only inside that private
+network namespace. Its clients write DNS packets directly to the
+gateway, so no hosts file or system resolver can supply an answer, and the
+fixture upstream is a process on a synthetic uplink. It needs no external
+network. Each check prints a `native packet proof:` line. For DNS it checks
+that:
+
+- names resolve in both zones to the expected member addresses, including
+  two rotating replicas and a replica name, and local replicas come before
+  remote ones on a routed slice;
+- unknown names, deeper names and the apex return NXDOMAIN, and names
+  without committed evidence return SERVFAIL, while the fixture upstream
+  receives only the public question and its answer reaches the client;
+- no reply goes to an uplink source, to a member of another project, or to
+  a same-project member on the other host;
+- the network can be removed and recreated twice with no stale names.
+
+The unit test `project_dns_answers_by_querier_zone_and_name` runs the same
+rules on every platform without the kernel.
+
 ## Integration seams
 
 - The container integration needs to supply an owned, empty Linux network

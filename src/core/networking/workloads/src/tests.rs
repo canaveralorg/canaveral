@@ -2081,6 +2081,308 @@ fn the_filtered_view_is_cached_until_a_publish_or_fence_change() {
     assert!(snapshot.fenced().is_empty());
 }
 
+/// What one resolver poll does with a query.
+#[derive(Debug, PartialEq)]
+enum Answered {
+    /// A reply: its response code and A records, in order.
+    Reply(u8, Vec<Ipv4Addr>),
+    /// Sent to the configured upstream for this querier's attachment.
+    Forwarded(AttachmentHandle),
+    /// No reply at all.
+    Dropped,
+}
+
+/// The whole project zone policy as a member sees it, on the resolver path
+/// `poll_dns` uses: the querier's network, address and egress select the
+/// answer, the name and type select its records. Project names answer from
+/// that project only, in `cvl` and the one-release `cnv` alike. Every other
+/// name inside either zone is NXDOMAIN and is never forwarded. Only a public
+/// A or AAAA question from an outbound member reaches the upstream. A source
+/// that is not a live member of that exact network generation gets nothing,
+/// and after cleanup a new generation answers afresh with no stale name.
+#[test]
+fn project_dns_answers_by_querier_zone_and_name() {
+    let dir = directory();
+    let engine = Fake::default();
+    let mut driver = ProjectNetworks::open(
+        &dir.path().canonicalize().unwrap(),
+        Range {
+            project_prefix: 28,
+            ..RANGE
+        },
+        &AuthorityFloors::empty(),
+        engine.clone(),
+    )
+    .unwrap();
+    const A: u16 = 1;
+    const TXT: u16 = 16;
+    const AAAA: u16 = 28;
+    let member = |network, number, service: &str, egress| AttachmentSpec {
+        service: service.to_owned().try_into().unwrap(),
+        replica: format!("{service}-01").try_into().unwrap(),
+        egress,
+        ..spec(network, number)
+    };
+    let ask = |driver: &ProjectNetworks<Fake>,
+               network: Network,
+               source: Ipv4Addr,
+               name: &str,
+               kind: u16,
+               upstream: bool| {
+        let mut query = dns_query(&name.split('.').collect::<Vec<_>>());
+        let end = query.len();
+        query[end - 4..end - 2].copy_from_slice(&kind.to_be_bytes());
+        match driver.dns().view().serve(
+            network,
+            source,
+            &query,
+            now(1),
+            upstream,
+            |view, network, name, now| Some(view.ready(network, name, now)),
+        ) {
+            DnsServe::Reply(reply, _) => {
+                assert_eq!(reply[..2], query[..2], "{name}: reply id");
+                // A response to a standard query that echoes RD; AA and RA stay clear.
+                assert_eq!(reply[2] & 0xfe, 0x80, "{name}: response flags");
+                assert_eq!(reply[3] & 0xf0, 0, "{name}: RA and Z clear");
+                assert_eq!(reply[12..end], query[12..], "{name}: echoed question");
+                let records = u16::from_be_bytes([reply[6], reply[7]]);
+                let addresses: Vec<_> = reply[end..]
+                    .as_chunks::<16>()
+                    .0
+                    .iter()
+                    .map(|record| {
+                        assert_eq!(record[..12], [0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 0, 0, 4]);
+                        Ipv4Addr::from(<[u8; 4]>::try_from(&record[12..]).unwrap())
+                    })
+                    .collect();
+                assert_eq!(usize::from(records), addresses.len(), "{name}");
+                Answered::Reply(reply[3] & 15, addresses)
+            }
+            DnsServe::Forward(handle) => Answered::Forwarded(handle),
+            DnsServe::Drop => Answered::Dropped,
+        }
+    };
+    let (a, b) = (network(1), network(2));
+    let Outcome::Ensured(a_subnet) = run(&mut driver, 1, Command::Ensure(a)) else {
+        panic!("ensure a");
+    };
+    let Outcome::Ensured(b_subnet) = run(&mut driver, 2, Command::Ensure(b)) else {
+        panic!("ensure b");
+    };
+    assert_ne!(a_subnet, b_subnet);
+    let (client, client_address) =
+        attach(&mut driver, 3, member(a, 11, "client", Egress::Outbound));
+    let (worker, worker_address) = attach(&mut driver, 4, member(a, 12, "worker", Egress::None));
+    let (web, web_address) = attach(&mut driver, 5, member(a, 13, "web", Egress::None));
+    let (b_web, b_web_address) = attach(&mut driver, 6, member(b, 21, "web", Egress::None));
+    let (billing, billing_address) = attach(&mut driver, 7, member(b, 22, "billing", Egress::None));
+    for (index, handle) in [(8, web), (9, b_web), (10, billing)] {
+        assert_eq!(
+            run(&mut driver, index, Command::Ready(handle, true)),
+            Outcome::Updated
+        );
+    }
+    let reply = |code, addresses: &[Ipv4Addr]| Answered::Reply(code, addresses.to_vec());
+    let nxdomain = reply(3, &[]);
+    let refused = reply(5, &[]);
+
+    // Each project's own records, in either zone spelling and any case.
+    for name in ["web.cvl", "web.cnv", "WeB.CvL", "web.CNV"] {
+        for (source, upstream) in [(client_address, true), (worker_address, false)] {
+            assert_eq!(
+                ask(&driver, a, source, name, A, upstream),
+                reply(0, &[web_address]),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            ask(&driver, b, b_web_address, name, A, true),
+            reply(0, &[b_web_address]),
+            "{name}"
+        );
+    }
+    assert_ne!(web_address, b_web_address);
+    assert_eq!(
+        ask(&driver, b, b_web_address, "billing.cvl", A, true),
+        reply(0, &[billing_address])
+    );
+    // AAAA in the zone: the name exists and has no IPv6 record.
+    assert_eq!(
+        ask(&driver, a, client_address, "web.cvl", AAAA, true),
+        reply(0, &[])
+    );
+
+    // Unknown internal names, including another project's service, the zone
+    // apex and deeper names, are NXDOMAIN for an outbound member and are
+    // never forwarded.
+    for name in [
+        "billing.cvl",
+        "billing.cnv",
+        "missing.cvl",
+        "missing.cnv",
+        "a.web.cvl",
+        "a.web.cnv",
+        "cvl",
+        "cnv",
+    ] {
+        for kind in [A, AAAA, TXT] {
+            assert_eq!(
+                ask(&driver, a, client_address, name, kind, true),
+                nxdomain,
+                "{name} type {kind}"
+            );
+        }
+    }
+
+    // A public A or AAAA question goes upstream only for an outbound member
+    // with an upstream configured; any other public question is refused.
+    for kind in [A, AAAA] {
+        assert_eq!(
+            ask(&driver, a, client_address, "example.com", kind, true),
+            Answered::Forwarded(client)
+        );
+        assert_eq!(
+            ask(&driver, a, client_address, "example.com", kind, false),
+            refused
+        );
+        assert_eq!(
+            ask(&driver, a, worker_address, "example.com", kind, true),
+            refused
+        );
+        assert_eq!(
+            ask(
+                &driver,
+                a,
+                worker_address,
+                "web.cvl.example.com",
+                kind,
+                true
+            ),
+            refused
+        );
+    }
+    assert_eq!(
+        ask(&driver, a, client_address, "example.com", TXT, true),
+        refused
+    );
+
+    // Sources that are not live members of this exact network generation.
+    let unassigned = Ipv4Addr::from(u32::from(a_subnet.base) + 14);
+    assert!(![client_address, worker_address, web_address].contains(&unassigned));
+    for (network, source) in [
+        (a, b_web_address),
+        (b, client_address),
+        (a, a_subnet.gateway()),
+        (a, unassigned),
+        (
+            Network {
+                generation: n(2),
+                ..a
+            },
+            client_address,
+        ),
+    ] {
+        for name in ["web.cvl", "example.com"] {
+            assert_eq!(
+                ask(&driver, network, source, name, A, true),
+                Answered::Dropped,
+                "{source} on {network:?} for {name}"
+            );
+        }
+    }
+
+    // A withdrawn replica leaves the zone; a detached member gets nothing.
+    assert_eq!(
+        run(&mut driver, 11, Command::Ready(web, false)),
+        Outcome::Updated
+    );
+    assert_eq!(
+        ask(&driver, a, client_address, "web.cvl", A, true),
+        nxdomain
+    );
+    assert_eq!(detach(&mut driver, 12, client), Outcome::Detached);
+    for name in ["web.cvl", "example.com"] {
+        assert_eq!(
+            ask(&driver, a, client_address, name, A, true),
+            Answered::Dropped
+        );
+    }
+
+    // Clean up the whole network twice over; each new generation answers
+    // only its own members, and the old generation answers nobody.
+    let mut index = 12;
+    let mut old = a;
+    let mut members = vec![worker, web];
+    for (round, generation) in [(0, 2), (1, 3)] {
+        for handle in members.drain(..) {
+            index += 1;
+            assert_eq!(detach(&mut driver, index, handle), Outcome::Detached);
+        }
+        index += 1;
+        assert_eq!(
+            run(&mut driver, index, Command::Remove(old)),
+            Outcome::Removed
+        );
+        let next = Network {
+            generation: n(generation),
+            ..a
+        };
+        index += 1;
+        assert!(matches!(
+            run(&mut driver, index, Command::Ensure(next)),
+            Outcome::Ensured(_)
+        ));
+        index += 1;
+        let (client, client_address) = attach(
+            &mut driver,
+            index,
+            member(next, 30 + round * 2, "client", Egress::Outbound),
+        );
+        index += 1;
+        let (web, web_address) = attach(
+            &mut driver,
+            index,
+            member(next, 31 + round * 2, "web", Egress::None),
+        );
+        index += 1;
+        assert_eq!(
+            run(&mut driver, index, Command::Ready(web, true)),
+            Outcome::Updated
+        );
+        assert_eq!(
+            ask(&driver, next, client_address, "web.cvl", A, true),
+            reply(0, &[web_address])
+        );
+        assert_eq!(
+            ask(&driver, next, client_address, "web.cnv", A, true),
+            reply(0, &[web_address])
+        );
+        for name in ["worker.cvl", "billing.cvl", "missing.cvl"] {
+            assert_eq!(
+                ask(&driver, next, client_address, name, A, true),
+                nxdomain,
+                "{name}"
+            );
+        }
+        assert_eq!(
+            ask(&driver, next, client_address, "example.com", A, true),
+            Answered::Forwarded(client)
+        );
+        assert_eq!(
+            ask(&driver, old, client_address, "web.cvl", A, true),
+            Answered::Dropped
+        );
+        // The other project kept answering throughout.
+        assert_eq!(
+            ask(&driver, b, b_web_address, "web.cvl", A, true),
+            reply(0, &[b_web_address])
+        );
+        old = next;
+        members = vec![client, web];
+    }
+}
+
 /// Switching a host between local and routed project networks is safe only
 /// once it is drained: a journal holding networks of the other mode is
 /// refused before recovery, naming them, in both directions.
