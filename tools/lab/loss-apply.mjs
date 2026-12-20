@@ -46,7 +46,8 @@ export function applyDeployment(receipt) {
   'The deployment receipt must record lab_controls with lossTimingProfile true; redeploy with the lab ' +
     'loss timing profile control.');
   need(deployment.voters >= 3, `Applying a profile restarts each voter; ${deployment.voters} voters lose quorum ` +
-    'during a restart, so it needs at least three.');
+    'during a restart, so it needs at least three.' +
+    (deployment.voters === 2 ? ' The disposable lab pair has its own apply-pair-timing.' : ''));
   need(deployment.failover, 'Applying a profile requires a deployment with protected host failover.');
   return deployment;
 }
@@ -100,7 +101,7 @@ export function readiness(deployment, states, pins) {
 }
 
 // A guest whose daemon is restarting may not answer; that is a state to wait out.
-const poll = (io, deployment) => Promise.all(deployment.guests.map(slot => io.deploy(slot, 'status').catch(() => null)));
+export const poll = (io, deployment) => Promise.all(deployment.guests.map(slot => io.deploy(slot, 'status').catch(() => null)));
 
 // Poll until every guest is ready and one acceptable leader holds for
 // stable_polls consecutive polls. A fatal change throws at once.
@@ -134,7 +135,7 @@ async function steady(io, deployment, pins, accept, limits, what) {
 }
 
 // The guest refuses a foreign directory or file itself; this checks its receipt.
-function inspected(slot, seen) {
+export function inspected(slot, seen) {
   need(seen?.guest === slot.guest && /^[0-9a-f]{32}$/.test(seen.invocation ?? '') &&
     ['absent', 'trusted'].includes(seen.directory) && ['absent', 'current', 'stale', 'older'].includes(seen.file) &&
     ['loaded', 'absent', 'stale', 'unknown'].includes(seen.loaded?.state), `${slot.guest}: invalid inspection receipt.`);

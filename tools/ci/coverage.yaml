@@ -696,6 +696,29 @@ coverage:
           - "lab::phase1 loss timing apply guest places the canonical envelope atomically in a trusted directory"
           - "lab::phase1 loss timing apply guest refuses foreign files, unmanaged installs and unexpected restarts"
   - capabilities:
+      - feature:lab_linux_phase1_loss_timing_pair_apply
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 pair apply restarts the follower then the leader inside the live lease and confirms both voters"
+          - "lab::phase1 pair apply accepts a higher term after a follower restart only with its recorded justification"
+          - "lab::phase1 pair apply refuses before any change"
+          - "lab::phase1 pair apply aborts when recovery outlasts its bound, a pin appears, grants stop or the executions change"
+          - "lab::phase1 pair apply is idempotent and continues a partial application"
+          - "lab::phase1 pair apply checks the pair receipt exactly"
+          - "lab::phase1 pair apply command validates its arguments and the lab home before any guest call"
+          - "lab::phase1 apply-pair-timing checks inputs and locks exactly the two-voter pair"
+      - job: core/lab-macos
+        tests:
+          - "lab::phase1 pair apply restarts the follower then the leader inside the live lease and confirms both voters"
+          - "lab::phase1 pair apply accepts a higher term after a follower restart only with its recorded justification"
+          - "lab::phase1 pair apply refuses before any change"
+          - "lab::phase1 pair apply aborts when recovery outlasts its bound, a pin appears, grants stop or the executions change"
+          - "lab::phase1 pair apply is idempotent and continues a partial application"
+          - "lab::phase1 pair apply checks the pair receipt exactly"
+          - "lab::phase1 pair apply command validates its arguments and the lab home before any guest call"
+          - "lab::phase1 apply-pair-timing checks inputs and locks exactly the two-voter pair"
+  - capabilities:
       - feature:lab_linux_phase1_loss_profile_composition
     checks:
       - job: core/lab-linux

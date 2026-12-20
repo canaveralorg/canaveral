@@ -64,6 +64,7 @@ Usage: tools/lab/lab create NAME [--no-nested]
        tools/lab/lab proof4 HOST DEPLOY_RECEIPT WORKLOAD_ID EVIDENCE_DIR
        tools/lab/lab soak HOST DEPLOY_RECEIPT WORKLOAD_ID EVIDENCE_DIR [SECONDS [LOSS_PROFILE]]
        tools/lab/lab apply-timing DEPLOY_RECEIPT PROFILE_JSON VERSION MEASUREMENT_RECEIPT...
+       tools/lab/lab apply-pair-timing DEPLOY_RECEIPT PROFILE_JSON VERSION MEASUREMENT_RECEIPT...
        tools/lab/lab workload DEPLOY_RECEIPT DESCRIPTOR VM_UUID [--prepare-host=HOST]
        tools/lab/lab workload-status DEPLOY_RECEIPT DESCRIPTOR VM_UUID
        tools/lab/lab sync NAME WORKTREE [REF]
@@ -100,6 +101,10 @@ all six phase1 guests for SECONDS (300–3600, default 1800) while it watches
 the protected VM on HOST, then removes it. A guest timer also removes it.
 Apply-timing checks the measured profile against its receipts, restarts
 the three or four voters one at a time and verifies the applied digest.
+Apply-pair-timing does the same on the disposable two-voter pair, whose
+quorum each restart loses, only while both hosts run a covered protected
+execution, neither voter holds a loss pin and every lease outlasts the
+bounded recovery.
 Workload declares the lab's protected Linux VM in the project and image
 of the deploy's VM media DESCRIPTOR, through the operator session on
 cnv-lab-c1 of the deployment that DEPLOY_RECEIPT records. With
@@ -155,7 +160,7 @@ fi
 case "$verb" in
   create|start|stop|destroy|list|clean|sync|run|forward|container-runtime|networks-native|mesh-native|executor-native|fault|fault-group|fault-heal)
     if [[ $# == 2 && $2 == --help ]]; then usage; exit 0; fi ;;
-  stage|boot-probe|renewal-probe|move-probe|proof4|soak|drain-move|deploy|reset|workload|workload-status|apply-timing) if [[ $# == 2 && $2 == --help ]]; then usage; exit 0; fi ;;
+  stage|boot-probe|renewal-probe|move-probe|proof4|soak|drain-move|deploy|reset|workload|workload-status|apply-timing|apply-pair-timing) if [[ $# == 2 && $2 == --help ]]; then usage; exit 0; fi ;;
   *) bad_usage "unknown verb: $verb" ;;
 esac
 create_options=(--nested-virt=true)
@@ -239,12 +244,12 @@ case "$verb" in
       bad_usage 'soak requires HOST DEPLOY_RECEIPT WORKLOAD_ID EVIDENCE_DIR [SECONDS [LOSS_PROFILE]], with SECONDS from 300 to 3600'
     [[ ${CANAVERAL_LAB_PROFILE:-} == phase1 ]] || bad_usage 'soak requires the phase1 profile'
     ;;
-  apply-timing)
+  apply-timing|apply-pair-timing)
     [[ $# -ge 5 && -f $2 && -f $3 && $4 =~ ^[1-9][0-9]{0,14}$ ]] ||
-      bad_usage 'apply-timing requires DEPLOY_RECEIPT PROFILE_JSON VERSION MEASUREMENT_RECEIPT...'
-    [[ ${CANAVERAL_LAB_PROFILE:-} == phase1 ]] || bad_usage 'apply-timing requires the phase1 profile'
+      bad_usage "$verb requires DEPLOY_RECEIPT PROFILE_JSON VERSION MEASUREMENT_RECEIPT..."
+    [[ ${CANAVERAL_LAB_PROFILE:-} == phase1 ]] || bad_usage "$verb requires the phase1 profile"
     for measurement in "${@:5}"; do
-      [[ -f $measurement ]] || bad_usage 'apply-timing requires a file for each measurement receipt'
+      [[ -f $measurement ]] || bad_usage "$verb requires a file for each measurement receipt"
     done
     ;;
   workload|workload-status)
@@ -288,7 +293,7 @@ case "$verb" in
   fault-heal) [[ $# == 2 && $2 =~ ^[0-9a-f]{32}$ ]] || bad_usage 'fault-heal requires a cut ID' ;;
 esac
 name=${2:-}
-if [[ $verb == deploy || $verb == reset || $verb == workload || $verb == workload-status || $verb == apply-timing ]]; then
+if [[ $verb == deploy || $verb == reset || $verb == workload || $verb == workload-status || $verb == apply-timing || $verb == apply-pair-timing ]]; then
   name=
   shift
 else
@@ -299,7 +304,7 @@ valid_name() {
   [[ $1 =~ ^cnv-lab-[a-z0-9]([a-z0-9-]{0,22}[a-z0-9])?$ ]]
 }
 if [[ $verb != list && $verb != deploy && $verb != reset && $verb != fault-group && $verb != fault-heal &&
-  $verb != workload && $verb != workload-status && $verb != apply-timing ]] && ! valid_name "$name"; then
+  $verb != workload && $verb != workload-status && $verb != apply-timing && $verb != apply-pair-timing ]] && ! valid_name "$name"; then
   bad_usage 'invalid instance name'
 fi
 
@@ -367,7 +372,7 @@ case "$profile" in
       networks-native|mesh-native|executor-native) die 'the phase1 profile uses prebuilt binaries; its guests are not build workers' ;;
     esac
     if [[ $verb != list && $verb != deploy && $verb != reset && $verb != fault-group && $verb != fault-heal &&
-      $verb != workload && $verb != workload-status && $verb != apply-timing ]]; then
+      $verb != workload && $verb != workload-status && $verb != apply-timing && $verb != apply-pair-timing ]]; then
       role=$(phase1_role "$name") || bad_usage 'phase1 uses only cnv-lab-c1..4 and cnv-lab-h1..2'
     fi
     ;;
@@ -544,7 +549,7 @@ write_state() {
 }
 
 case $verb in
-  create|list|deploy|reset|fault-group|fault-heal|workload|workload-status|apply-timing) ;;
+  create|list|deploy|reset|fault-group|fault-heal|workload|workload-status|apply-timing|apply-pair-timing) ;;
   clean) [[ -e $pending || -L $pending ]] || check_owner ;;
   *) check_owner ;;
 esac
@@ -700,7 +705,7 @@ validate_effective() {
       select(length == 1) | .[0] | select(.name == $name and .dir == $dir)
     ' <<< "$description") || die "cannot verify the effective Lima configuration of $name"
     if [[ $verb == stage || $verb == boot-probe || $verb == renewal-probe || $verb == move-probe || $verb == deploy || $verb == reset || $verb == proof4 || $verb == soak || $verb == drain-move ||
-      $verb == workload || $verb == workload-status || $verb == apply-timing ]]; then
+      $verb == workload || $verb == workload-status || $verb == apply-timing || $verb == apply-pair-timing ]]; then
       jq -e '.status == "Running" and .sshAddress == "127.0.0.1"' <<< "$description" >/dev/null ||
         die "$verb requires a running guest with loopback SSH: $name"
     fi
@@ -711,7 +716,7 @@ validate_effective() {
     die "cannot read the effective Lima configuration of $name"
   if [[ -n $violations ]]; then
     if [[ $verb == stage || $verb == boot-probe || $verb == renewal-probe || $verb == move-probe || $verb == deploy || $verb == reset || $verb == proof4 || $verb == soak || $verb == drain-move ||
-      $verb == workload || $verb == workload-status || $verb == apply-timing ]]; then die "$verb refuses an altered guest configuration: $name"; fi
+      $verb == workload || $verb == workload-status || $verb == apply-timing || $verb == apply-pair-timing ]]; then die "$verb refuses an altered guest configuration: $name"; fi
     write_state config-refused
     die "refusing to boot $name: its effective Lima configuration differs from the lab template in: ${violations//$'\n'/, }"
   fi
@@ -1077,7 +1082,7 @@ case "$verb" in
       printf '%s\tpending\t%s\tclean with lab clean %s\n' "$other_name" "$(field state "$record")" "$other_name"
     done
     ;;
-  move-probe|deploy|reset|proof4|soak|drain-move|workload|workload-status|apply-timing)
+  move-probe|deploy|reset|proof4|soak|drain-move|workload|workload-status|apply-timing|apply-pair-timing)
     lock_lifecycle
     proof_host=$name
     deploy_guests=()
@@ -1096,12 +1101,15 @@ case "$verb" in
       slots+=(cnv-lab-h1 cnv-lab-h2)
     elif [[ $verb == proof4 || $verb == soak || $verb == drain-move ]]; then
       slots=("${phase1_slots[@]}")
-    elif [[ $verb == workload || $verb == workload-status || $verb == apply-timing ]]; then
+    elif [[ $verb == workload || $verb == workload-status || $verb == apply-timing || $verb == apply-pair-timing ]]; then
       # Exactly the slots of the receipt's topology: c1..cN and both hosts.
       voters=$(jq -er '.voters | select(. == 1 or . == 2 or . == 3 or . == 4)' "$1" 2>/dev/null) ||
         die "$verb requires a deployment receipt that records 1 to 4 voters"
       if [[ $verb == apply-timing && $voters != 3 && $voters != 4 ]]; then
         die 'apply-timing needs three or four voters to keep quorum during restarts'
+      fi
+      if [[ $verb == apply-pair-timing && $voters != 2 ]]; then
+        die 'apply-pair-timing applies only to the disposable two-voter pair; use apply-timing for three or four voters'
       fi
       slots=()
       for ((slot = 1; slot <= voters; slot++)); do slots+=("cnv-lab-c$slot"); done
@@ -1127,6 +1135,8 @@ case "$verb" in
       supervise node "$script_dir/phase1-deploy.mjs" reset "--voters=$voters" "${deploy_guests[@]}"
     elif [[ $verb == apply-timing ]]; then
       supervise node "$script_dir/loss-apply.mjs" apply "$@"
+    elif [[ $verb == apply-pair-timing ]]; then
+      supervise node "$script_dir/loss-apply-pair.mjs" apply-pair "$@"
     elif [[ $verb == drain-move ]]; then
       supervise node "$script_dir/drain-move.mjs" "$1" "$proof_host" "$2" "$3" "$4"
     elif [[ $verb == proof4 ]]; then

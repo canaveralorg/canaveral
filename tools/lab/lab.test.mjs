@@ -5,6 +5,7 @@ import './phase1-evidence.test.mjs';
 import './soak.test.mjs';
 import './loss-timing.test.mjs';
 import './loss-apply.test.mjs';
+import './loss-apply-pair.test.mjs';
 import './host-loss.test.mjs';
 import './phase1-transfer.test.mjs';
 import './loss-stop.test.mjs';
@@ -1838,6 +1839,43 @@ test('phase1 apply-timing checks inputs and locks the exact managed voter topolo
   assert.ok(!existsSync(lock));
   unlinkSync(lab.path('cnv-lab-h2', '.canaveral-lab-owner'));
   assert.match(lab.run(args, env).stderr, /not owned.*h2/);
+  assert.ok(lab.calls().slice(calls).every(call => !call.includes('shell')));
+});
+
+test('phase1 apply-pair-timing checks inputs and locks exactly the two-voter pair', t => {
+  const { lab, env } = deployFixture(t, true, { voters: 2 });
+  const receipt = lab.path('deployment.json');
+  const profile = lab.path('timing profile.json');
+  const measurement = lab.path('host timing.json');
+  const args = ['apply-pair-timing', receipt, profile, '12', measurement];
+  for (const file of [receipt, profile, measurement]) writeFileSync(file, '{}');
+  const calls = lab.calls().length;
+  for (const invalid of [args.slice(0, -1), [...args, lab.path('missing')], args.with(1, lab.path('absent')),
+    ...['', '00', '0', '-1', '1.2', '1e9', '1234567890123456'].map(version => args.with(3, version))]) {
+    const result = lab.run(invalid, env);
+    assert.equal(result.status, 2, invalid.join(' '));
+    assert.match(result.stderr, /apply-pair-timing requires/);
+  }
+  assert.match(lab.run(args, { ...env, CANAVERAL_LAB_PROFILE: 'default' }).stderr, /requires the phase1 profile/);
+  assert.equal(lab.calls().length, calls);
+  const lock = lab.path('.canaveral-lab-lock');
+  mkdirSync(lock);
+  assert.match(lab.run(args, env).stderr, /another lab lifecycle command is active/);
+  rmSync(lock, { recursive: true });
+  // The pair verb takes only two voters, and apply-timing still refuses them.
+  for (const voters of [1, 3, 4]) {
+    writeFileSync(receipt, JSON.stringify({ voters }));
+    assert.match(lab.run(args, env).stderr, /only to the disposable two-voter pair/, String(voters));
+  }
+  writeFileSync(receipt, '{"voters":2}');
+  assert.match(lab.run(args.with(0, 'apply-timing'), env).stderr, /three or four voters/);
+  const result = lab.run(args, env);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /lab apply-pair-timing: Expected a managed phase1 deployment receipt/);
+  assert.equal(JSON.parse(result.stdout).changed, false);
+  assert.ok(!existsSync(lock));
+  unlinkSync(lab.path('cnv-lab-c2', '.canaveral-lab-owner'));
+  assert.match(lab.run(args, env).stderr, /not owned.*c2/);
   assert.ok(lab.calls().slice(calls).every(call => !call.includes('shell')));
 });
 

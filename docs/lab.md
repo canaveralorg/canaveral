@@ -502,6 +502,8 @@ subject, or when a live execution is uncovered or lacks a granted renewal.
 It exits 0 with status `qualified` when nothing is missing. Its stdout also
 records the safe rolling order for a later application: followers first,
 the leader last. The order keeps a majority only with three or more voters.
+The two-voter pair has its own
+[apply command](#apply-a-profile-to-the-two-voter-pair).
 
 #### Evidence after a reset
 
@@ -610,7 +612,8 @@ The apply command places a qualified `measured-lab` profile where each
 voter's daemon reads it at startup, restarts the voters one at a time and
 confirms that every voter reports the profile as committed. Deploy a build
 that reports `lossTiming` in `status --local`, with at least three
-voters, ordinary renewal, protected host failover, `--lab-loss-timing`
+voters (the two-voter pair has
+[its own command](#apply-a-profile-to-the-two-voter-pair)), ordinary renewal, protected host failover, `--lab-loss-timing`
 and `--lab-loss-profile`. The receipt then records
 `lab_controls.lossTimingProfile` as `true`, and each voter is installed
 with [`lab_loss_timing_profile`](../src/apps/daemon/install/INTEGRATION.md#install-a-member-into-an-existing-cluster).
@@ -694,6 +697,102 @@ cannot start, the lab file is not the cause. Save the journal, then
 and deploy and measure again. A daemon that stays active but logs
 `lab_loss_timing_profile_stale` ignored the file because it names another
 installation. Check that the receipt is the current deployment's.
+
+### Apply a profile to the two-voter pair
+
+`apply-timing` refuses two voters and always will, because restarting
+either voter leaves the other without a majority. The pin repeat of
+[proof 7](../tools/lab/cluster.md#rehearse-a-two-voter-split-proof-7) needs
+the disposable two-voter pair to hold a committed profile, so a separate,
+explicit verb applies one there and nowhere else:
+
+```sh
+tools/lab/lab apply-pair-timing DEPLOY_RECEIPT PROFILE_JSON VERSION MEASUREMENT_RECEIPT...
+```
+
+Deploy the pair with `--voters=2 --ordinary-renewal
+--protected-host-failover --lab-loss-timing --lab-loss-profile` and
+`--prepare-renewal-pins`. Start a protected execution on each host, measure
+both hosts and both voters, and compose the profile from the running
+executions. The wrapper refuses any receipt that does not record two
+voters, and `apply-timing` still refuses one that does.
+
+While one voter restarts, the other cannot commit, so ordinary grants pause
+and each host runs on the lease it already holds. The command therefore
+restarts a voter only when nothing can be lost in that gap. It changes
+nothing and exits 1 unless all of these hold, and exits 3 with the plan's
+`missing` list when the evidence is incomplete:
+
+- The receipt is the pair: exactly `cnv-lab-c1` and `cnv-lab-c2` in one
+  voter set, both settled renewal roster pins, ordinary renewal, protected
+  host failover, lab loss timing and `lab_controls.lossTimingProfile`.
+- Every guest runs the receipt's build: `phase1-deploy-guest inspect`
+  reports the same build with no build change in progress, the receipt's
+  boot, slot, installation and node, and the receipt's lab control settings.
+  That script also checks the installed daemon's digest against the build.
+- The [plan](#lab-loss-timing-profile) qualifies the profile from
+  `measured-lab` receipts of this build, and both hosts run at least one live
+  protected execution that the profile covers.
+- Both voters are ready under the plan's leader for three polls, report
+  the receipt's renewal roster pin, and report `lossPins` as
+  `{"status":"none"}`. A voter that does not report `lossPins` is never
+  restarted.
+- Each host's `drain-move-guest host` shows exactly its live executions
+  populated and its VM supervisor active, and its supervisor records show
+  no stop of them.
+
+It then takes the follower first and the leader last, as `apply-timing`
+does, and uses the same guest script to place the same envelope and restart
+the same daemon instance it inspected. Immediately before each placement and
+restart it checks again that both voters are ready under the same leader and
+term with no pin, that every guest still runs the receipt's build, and that
+the hosts run the same executions under the same supervisors. It reads each
+execution's latest lease deadline from the host's supervisor records and
+compares it with the host's boot clock. Every lease must outlast 60 seconds
+of recovery plus the 15-second loss margin, or the command stops and asks
+you to wait for ordinary grants.
+
+The 60 seconds start before the placement. In that time the restarted daemon
+must load the profile, both voters must be ready under one leader for three
+polls, and every live execution must receive a new ordinary grant, read as
+growth in the voters' granted heartbeat receipts. Only a leader with a
+committing quorum grants, so the growth shows that the pair is back. A
+restarted leader comes back as a follower, so the leader's step needs a
+higher term. A follower's restart may also raise the term, because the
+restarted voter can start an election before the leader reaches it. The
+command accepts that higher term only within that voter's own recovery and
+records it in the step as `term_change` with its `justification`. A lower
+term, another leader in the same term, or any term change outside a
+restart's recovery stops the command. After the grants it checks once more
+that the leader and term hold, that neither voter has a pin and that the
+hosts run the same executions.
+
+Finally it waits up to 60 seconds for both voters to report the profile's
+exact `lossTiming` summary with no pin under the same leader, checks the
+builds and executions again and requires that no voter granted renewal to
+an execution that held none before. It prints each voter's `lossTiming` and
+`lossPins` and exits 0.
+
+A recovery that misses its bound, a pin, a stopped, missing or new
+execution, a restarted supervisor, a changed renewal roster pin or an
+unjustified leader change stops the command. It exits 2 with status
+`aborted`, the steps it completed and the error, or with `unconfirmed` when
+the profile is not committed in time. Placed files and restarted voters stay
+as they are. Check that both protected executions still run and that no
+voter holds a pin, then rerun the same command: it skips a voter that
+already loaded the profile. The [recovery steps](#apply-a-lab-loss-timing-profile)
+for a voter whose daemon does not stay active apply unchanged.
+
+The command does not inject faults, write to any store or ask a voter to
+lead. Three things it cannot show or do:
+
+- Ordinary renewal cannot continue while one of two voters restarts. Only
+  the held lease, read from the hosts, covers the gap.
+- The term cannot be held across a two-voter restart, so a recorded
+  higher term is expected, not a fault.
+- `lossPins` is a two-second sample. A pin stored and released between
+  two samples is not seen, although without a committing quorum a stored
+  pin cannot be released.
 
 ### Recovery states
 
