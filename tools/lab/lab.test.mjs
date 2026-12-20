@@ -15,6 +15,7 @@ import './proof6.test.mjs';
 import './proof5.test.mjs';
 import './pause-expiry.test.mjs';
 import './proof7-split.test.mjs';
+import './proof10-outage.test.mjs';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, createPrivateKey, createPublicKey, randomBytes } from 'node:crypto';

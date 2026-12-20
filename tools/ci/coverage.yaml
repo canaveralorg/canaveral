@@ -986,6 +986,33 @@ coverage:
           - "lab::phase1 proof 7 split entry point refuses without the phase1 lab profile or owned slots before any guest call"
           - "lab::phase1 proof 7 split guest reads voter status with lossPins and only validated promise and continuation records of this boot"
   - capabilities:
+      - feature:lab_linux_phase1_one_voter_outage_rehearsal
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 proof 10 outage arguments name the receipt, workload, target, witness and a new evidence directory"
+          - "lab::phase1 proof 10 outage plan requires the one-voter deployment with ordinary renewal, failover and production timing"
+          - "lab::phase1 proof 10 outage reads the voter status and host scopes in their real field shapes"
+          - "lab::phase1 proof 10 outage refuses before any fault on a deviating voter, an ambiguous target or no live execution"
+          - "lab::phase1 proof 10 outage passes only with the deadline halt while control is absent and one restart after its return"
+          - "lab::phase1 proof 10 outage fails a late halt, a start while frozen, overlap, a second restart or a recorded loss"
+          - "lab::phase1 proof 10 outage is inconclusive without a restart, a deadline halt, the outage or an unchanged voter"
+          - "lab::phase1 proof 10 outage never credits missing evidence in the assessment"
+          - "lab::phase1 proof 10 outage waits for the self-healing thaw on interruption and reports unconfirmed cleanup"
+          - "lab::phase1 proof 10 outage entry point refuses without the phase1 lab profile or owned slots before any guest call"
+      - job: core/lab-macos
+        tests:
+          - "lab::phase1 proof 10 outage arguments name the receipt, workload, target, witness and a new evidence directory"
+          - "lab::phase1 proof 10 outage plan requires the one-voter deployment with ordinary renewal, failover and production timing"
+          - "lab::phase1 proof 10 outage reads the voter status and host scopes in their real field shapes"
+          - "lab::phase1 proof 10 outage refuses before any fault on a deviating voter, an ambiguous target or no live execution"
+          - "lab::phase1 proof 10 outage passes only with the deadline halt while control is absent and one restart after its return"
+          - "lab::phase1 proof 10 outage fails a late halt, a start while frozen, overlap, a second restart or a recorded loss"
+          - "lab::phase1 proof 10 outage is inconclusive without a restart, a deadline halt, the outage or an unchanged voter"
+          - "lab::phase1 proof 10 outage never credits missing evidence in the assessment"
+          - "lab::phase1 proof 10 outage waits for the self-healing thaw on interruption and reports unconfirmed cleanup"
+          - "lab::phase1 proof 10 outage entry point refuses without the phase1 lab profile or owned slots before any guest call"
+  - capabilities:
       - feature:lab_macos_restore_clone
     checks:
       - job: core/lab-macos

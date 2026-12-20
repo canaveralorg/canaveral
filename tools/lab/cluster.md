@@ -1354,6 +1354,71 @@ ungranted heartbeat receipt at every issuer. `lossPins` is a two-second
 sample: a pin stored and released between two samples is not seen,
 although without a committing quorum a stored pin cannot be released.
 
+## Prove an unplanned control outage (proof 10)
+
+`tools/lab/proof10-outage.mjs` rehearses the last sentence of
+[phase 1 item 10](../../docs/architecture.md#what-phase-1-must-prove): the
+only control node stops without warning for longer than the lease, its
+protected workloads stop, and they start again on its return. The planned
+maintenance arm and the crash before the maintenance lease is committed or
+acknowledged are separate runs.
+
+Deploy with `--voters=1 --ordinary-renewal --protected-host-failover` and
+production timing: no `--lab-loss-timing`, `--lab-loss-profile` or
+`--lab-raft-cuts`, and no submitted profile. One voter is eligible: failover
+bootstrap requires only replicated ordinary renewal, the seed pins its
+roster at bootstrap, the VM lane accepts any stable voter set, and the VM
+dispatch gate needs the support of every voter, here one. Without a
+qualified profile the voter refuses a loss with `no_qualified_timing_profile`,
+so nothing fails over. A confirmed VM exit asks for a restart after the
+back-off, and only a stable single voter advances the replicated clock that
+ends it. This path is read from the code. No run has shown it yet. Declare
+the VM with a budget on both hosts, start it on one host and let it renew.
+Pass its `workloadId` and the host that runs it.
+
+```bash
+node tools/lab/proof10-outage.mjs --receipt="$RECEIPT" --workload="$WORKLOAD_ID" \
+  --target=cnv-lab-h1 --witness=cnv-lab-h2 "$evidence/proof10-outage"
+```
+
+`--pause-s` is 120 to 300 seconds (default 180), beyond the 90-second lease.
+`--resume-s` is 60 to 900 seconds (default 300). Preflight refuses before any
+fault unless c1, h1 and h2 match the receipt, and c1 leads with the
+deployed renewal pin, the bootstrap options above, `lossTiming` `absent` and
+`lossPins` `none`. The named target must hold the only recent grant for the
+workload, a live supervisor deadline and the only populated scope; another
+execution or host makes the target ambiguous. The runner then calibrates all
+three clocks and runs `lab fault cnv-lab-c1 WITNESS daemon-pause` with the
+deployed unit and binary. While c1 is frozen it reads only systemd identities
+and host scopes. After the fault thaws c1 on its own, it reads status,
+receipts and scopes every three seconds until one new execution of the
+workload runs and renews. It collects receipts, permits, supervisor records
+and conditions, then closes the calibrations. It never thaws, heals or
+restarts anything itself. Guest reads use the read-only verbs of
+`phase1-deploy-guest` and `drain-move-guest`.
+
+A pass needs every one of the following:
+
+- c1 observed frozen, the same daemon invocation thawed after the requested
+  time, and no decision on c1 while it was frozen;
+- the target supervisor's `stop` record for the original with cause
+  `unrequested`, at or up to 2.2 seconds after its deadline, that deadline no
+  later than the last ordinary grant's, and the stop mapped inside the outage;
+- the original's scope observed empty before the thaw, and never populated
+  after the deadline plus 2.2 seconds on the target's clock;
+- one new execution on a deployment host with an initial authority grant, a
+  renewal, a supervisor deadline and a populated scope, whose first request
+  comes after the original's stop, and, where recorded, its permit commit
+  and launch too;
+- c1 unchanged after its return, and unchanged boots and host units.
+
+The run is `failed` (exit 1) when the original runs past its halt bound or
+runs again, anything starts while c1 is frozen, the two executions overlap,
+more than one new execution or another host appears, or a loss is recorded.
+Missing evidence is `inconclusive` (exit 3). A refusal and an unconfirmed
+thaw also exit 1. `proof10-outage.json` keeps every round, record,
+calibration and the claim, with what the run does not prove.
+
 ## Phase 1 proof 9 ingress expiry and catch-up
 
 This live trial remains open. Use the existing single-voter ingress issuer,
