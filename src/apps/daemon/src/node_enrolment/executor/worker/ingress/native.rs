@@ -1023,6 +1023,64 @@ async fn step<T>(events: &mut mpsc::UnboundedReceiver<T>, name: &str) -> T {
         .unwrap_or_else(|| panic!("driver closed the channel before {name}"))
 }
 
+type Requests = mpsc::UnboundedReceiver<(
+    ControlRequest,
+    oneshot::Sender<Result<ControlReply, Failure>>,
+)>;
+
+fn describe(request: &ControlRequest) -> String {
+    match request {
+        ControlRequest::Snapshot {
+            observations: IngressObservations(states),
+            ..
+        } => format!("a snapshot request observing {states:?}"),
+        ControlRequest::Withdrawn { withdrawal, .. } => {
+            format!("a withdrawal acknowledgement for {withdrawal:?}")
+        }
+        ControlRequest::Certificate { listener, .. } => {
+            format!("a certificate request for {listener:?}")
+        }
+    }
+}
+
+/// Like `step`, but the driver's next control request arriving first fails
+/// at once with `skipped`, the reason the driver dropped the reply early.
+/// The driver only retries silently, so a bare timeout names no cause.
+async fn after_reply<T>(
+    events: &mut mpsc::UnboundedReceiver<T>,
+    requests: &mut Requests,
+    name: &str,
+    skipped: &str,
+) -> T {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::select! {
+            biased;
+            event = events.recv() => event
+                .unwrap_or_else(|| panic!("driver closed the channel before {name}")),
+            request = requests.recv() => {
+                let (request, _) = request
+                    .unwrap_or_else(|| panic!("driver closed the requests before {name}"));
+                panic!(
+                    "the driver sent {} before {name}: {skipped}",
+                    describe(&request)
+                )
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for {name} with no further control request"))
+}
+
+/// The driver probes the mesh only after the reactor accepted the reply's
+/// restriction, which refuses a revision it has seen and a malformed policy,
+/// and only while the descriptor limit admits the projected capacity.
+const NOT_RESTRICTED: &str = "the reactor refused to restrict the reply \
+    (a repeated or older projection revision, or a policy it rejects), \
+    or the descriptor limit refused its capacity";
+/// The driver prepares gates only for a lease horizon that covers the grant.
+const NO_HORIZON: &str = "the reply's mesh revision, boot or send time \
+    did not cover the probed mesh grant";
+
 fn observed(request: &ControlRequest) -> BTreeMap<IngressRuntimeState, Vec<Version>> {
     let ControlRequest::Snapshot {
         observations: IngressObservations(states),
@@ -1280,6 +1338,19 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
             ],
         }
     };
+    // Control issues every snapshot at a new revision on its own clock,
+    // and the reactor refuses a revision it has restricted or applied. Its
+    // control clock must also advance within the snapshot age, so this one
+    // ticks with real seconds from 10.
+    let issued_revision = Cell::new(0);
+    let control_started = std::time::Instant::now();
+    let issue = || {
+        issued_revision.set(issued_revision.get() + 1);
+        projection(
+            issued_revision.get(),
+            10 + control_started.elapsed().as_secs(),
+        )
+    };
     let snapshot = |nonce, mesh_revision, projection| {
         Ok(ControlReply {
             nonce,
@@ -1390,22 +1461,27 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
     let verify = async {
         // Positive control. The mesh worker renews before each snapshot, as
         // its own loop does, until both listeners and all three gates hold.
+        // The first preparation builds both source attachments, about a
+        // second each, which can leave the second gate less than the one
+        // second of admission the kernel gate requires. It then installs on
+        // the next snapshot, which reuses both attachments.
         let all = Gated::from([(retained, 1), (retained, 2), (revoked, 3)]);
         let started = std::time::Instant::now();
         let (mut request, mut respond) = step(&mut requests, "the first snapshot request").await;
         let mut answered;
         let deadline = loop {
             mesh.deliver(10, &routes, &published);
+            let issued = issue();
+            let expected = issued.revision;
             answered = clock.sample_non_decreasing().unwrap().1 .0;
-            assert!(respond
-                .send(snapshot(request.nonce(), 10, projection(1, 10)))
-                .is_ok());
-            let grant = step(&mut probes, "a probe")
+            assert!(respond.send(snapshot(request.nonce(), 10, issued)).is_ok());
+            let grant = after_reply(&mut probes, &mut requests, "a probe", NOT_RESTRICTED)
                 .await
                 .expect("the renewed mesh grant");
             assert_eq!(grant.revision, Some(10));
-            let (revision, gates) = step(&mut prepared, "a preparation").await;
-            assert_eq!(revision, 1);
+            let (revision, gates) =
+                after_reply(&mut prepared, &mut requests, "a preparation", NO_HORIZON).await;
+            assert_eq!(revision, expected);
             (request, respond) = step(&mut requests, "the next snapshot request").await;
             if gates.as_ref() == Some(&all) && observed(&request) == listening(&[1, 2]) {
                 break grant.deadline;
@@ -1419,6 +1495,9 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
         let deadline: u64 = deadline.as_nanos().try_into().unwrap();
         // This request is held: control is cut off from here on, while it
         // commits the revocation at index 12. No mesh renewal is answered.
+        // The snapshot control issued for it, committed at index 11, takes
+        // the next revision and the control clock of this moment.
+        let held = issue();
         let mut streams = Vec::new();
         for (address, tag) in [
             (retained_public, b"retained seq 1"),
@@ -1570,12 +1649,15 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
         // arrives after the mesh grant and must not reopen forwarding.
         assert!(respond.send(Err(Failure::Network)).is_ok());
         let (request, respond) = step(&mut requests, "the request for the held snapshot").await;
-        assert!(respond
-            .send(snapshot(request.nonce(), 11, projection(2, 11)))
-            .is_ok());
-        let current = step(&mut probes, "the probe for the held snapshot")
-            .await
-            .unwrap();
+        assert!(respond.send(snapshot(request.nonce(), 11, held)).is_ok());
+        let current = after_reply(
+            &mut probes,
+            &mut requests,
+            "the probe for the held snapshot",
+            NOT_RESTRICTED,
+        )
+        .await
+        .unwrap();
         assert_eq!(current.revision, Some(12));
         let (mut request, mut respond) =
             step(&mut requests, "the barrier after the held snapshot").await;
@@ -1599,18 +1681,29 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
         let started = std::time::Instant::now();
         loop {
             mesh.deliver(12, &[], &published);
-            assert!(respond
-                .send(snapshot(request.nonce(), 12, projection(3, 12)))
-                .is_ok());
+            let issued = issue();
+            let expected = issued.revision;
+            assert!(respond.send(snapshot(request.nonce(), 12, issued)).is_ok());
             assert_eq!(
-                step(&mut probes, "a probe after catch-up")
-                    .await
-                    .unwrap()
-                    .revision,
+                after_reply(
+                    &mut probes,
+                    &mut requests,
+                    "a probe after catch-up",
+                    NOT_RESTRICTED,
+                )
+                .await
+                .unwrap()
+                .revision,
                 Some(12)
             );
-            let (revision, gates) = step(&mut prepared, "a preparation after catch-up").await;
-            assert_eq!(revision, 3);
+            let (revision, gates) = after_reply(
+                &mut prepared,
+                &mut requests,
+                "a preparation after catch-up",
+                NO_HORIZON,
+            )
+            .await;
+            assert_eq!(revision, expected);
             assert!(
                 gates.as_ref().is_none_or(|gates| gates.is_subset(&only)),
                 "catch-up gated a revoked backend: {gates:?}"
