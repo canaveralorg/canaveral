@@ -2220,6 +2220,9 @@ coverage:
       - loss-history-op:loss_pin_summary
       - feature:bounded-local-loss-pin-summary
     checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::loss_pin::follower_reservation_defers_a_real_confirmation_and_pins_only_the_leader
       - job: core/foundation-store
         tests:
           - canaveral_store::replication::tests::loss_history_retires_only_committed_slot_and_rolls_back_on_apply_error
@@ -2372,6 +2375,7 @@ coverage:
       - job: core/foundation
         tests:
           - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::authenticated_pair_promises_cross_a_voter_restart_heal_and_second_cut
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::loss_pin::follower_reservation_defers_a_real_confirmation_and_pins_only_the_leader
           - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::promise_wire_is_versioned_and_never_uses_ordinary_renewal
       - job: core/host-supervisor
         tests:

@@ -5,6 +5,8 @@ mod driver;
 #[cfg(feature = "native-host-fixture")]
 #[path = "promise/installed.rs"]
 mod installed;
+#[path = "promise/loss_pin.rs"]
+mod loss_pin;
 use canaveral_domain::{ExecutionLossBounds, LossTimingProfile, LossTimingProvenance};
 use canaveral_store::replication::{ReplacementObservation, ReplacementStep};
 use canaveral_supervisor::{
