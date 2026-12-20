@@ -597,6 +597,9 @@ struct Inspection {
     snapshot_base: bool,
     key: LocalRecoveryKey,
     holds: Holds,
+    retained_renewals: usize,
+    renewal_floor: bool,
+    dispatch_recorded: bool,
     trusted_voters: usize,
     mismatched_roster_rows: usize,
     learners: usize,
@@ -752,6 +755,9 @@ impl Cut {
                 at("domain_effect_recorded"),
                 inspection.domain_effect.is_some(),
             );
+            report.put(at("retained_renewals"), inspection.retained_renewals);
+            report.put(at("renewal_floor"), inspection.renewal_floor);
+            report.put(at("dispatch_recorded"), inspection.dispatch_recorded);
             let holds = inspection.holds;
             report.put(at("maintenance_offers"), holds.maintenance_offers);
             report.put(at("maintenance_activations"), holds.maintenance_activations);
@@ -967,6 +973,14 @@ fn read_inspection(
             .ok_or(StoreError::Corrupt)?
             .len() as u64,
     };
+    // A grant can still be in the replicated history after its active
+    // confirmation is gone. Distinguish that history and the local floor
+    // from a hold that prevents this driver from attempting publication.
+    let retained_renewals = raft_state::<Vec<serde_json::Value>>(db, "renewal_history")?
+        .map_or(0, |history| history.len());
+    let renewal_floor = raft_state::<serde_json::Value>(db, "renewal")?
+        .is_some_and(|state| !state["floor"].is_null());
+    let dispatch_recorded = !control["vm_dispatch"].is_null();
     let holds = Holds {
         maintenance_offers: committed.prior_maintenance_offers.len() as u64
             + u64::from(committed.maintenance_offer.is_some()),
@@ -1005,6 +1019,9 @@ fn read_inspection(
             .and_then(|meta| meta.last_log_id)
             .is_some(),
         domain_effect: recorded_domain_effect(db)?,
+        retained_renewals,
+        renewal_floor,
+        dispatch_recorded,
         membership,
         applied,
         tail,
@@ -1680,6 +1697,9 @@ async fn the_driver_stops_after_intake_when_the_applied_image_has_maintenance_ho
     let root = Root::new(&[&lone]);
     let (derived, digest) = root.derive_and_sign(1).await;
     assert_eq!(derived.get("survivor_0_tail_applied"), Some("true"));
+    assert_eq!(derived.get("survivor_0_retained_renewals"), Some("1"));
+    assert_eq!(derived.get("survivor_0_renewal_confirmations"), Some("0"));
+    assert_eq!(derived.get("survivor_0_dispatch_recorded"), Some("true"));
     assert_eq!(derived.get("survivor_0_maintenance_offers"), Some("2"));
     assert_eq!(derived.get("survivor_0_maintenance_activations"), Some("1"));
     let stopped = root.run(Stage::Publish, &digest).await.unwrap();

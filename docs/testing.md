@@ -570,7 +570,12 @@ complete set and selects the predicted source. Every copy's ordinary open
 must refuse with `RecoverySurrendered`. Intake checks the approval window
 against this machine's wall clock. `publish` runs `intake` and then seeds
 and publishes only when the selected log has no unapplied entry and no
-survivor holds any of the holds listed above. Otherwise it reports
+survivor has an outstanding offer, activation, active renewal confirmation,
+loss pin or promise reservation. It reports retained renewal history, the
+local renewal floor and the initial dispatch capability separately. These
+can outlive an active grant. Their presence alone does not block the
+attempt. Publication still checks the inherited history. If the driver
+finds a pending hold or an unapplied tail it reports
 `seed=skipped:<reason>` and stops after intake. A second publication must
 confirm the same receipt.
 
@@ -580,7 +585,7 @@ authentication and a domain effect that applies the domain's own
 `remove_control_authority` under the version the frozen log records (or a
 placeholder when no retained entry records one). No daemon, network,
 transport or TLS is involved. The published store is never started. Host
-fences, replaying a tail, seeding with holds, the daemon's replay gate and
+fences, replaying a tail, seeding with active holds, the daemon's replay gate and
 the real signing machine remain outside this check. Four regular tests
 use fixture stores. One gives the selected survivor a fully applied log
 with two offers and an activation. Intake succeeds and the driver reports
