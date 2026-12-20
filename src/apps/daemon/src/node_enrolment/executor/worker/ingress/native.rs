@@ -918,6 +918,23 @@ async fn sleep_until(clock: &BootClock, nanos: u64) {
     .await;
 }
 
+// The project bridge lives in the host namespace, outside each listener's
+// packet gate. Inspect only the port sets in this fixture's namespace.
+fn bridge_live_sets(host: &network::NetNamespace) -> Vec<serde_json::Value> {
+    enter(host, || {
+        let bytes = run("/usr/sbin/nft", &["-j", "list", "ruleset"]);
+        let rules: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        rules["nftables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| row.get("set"))
+            .filter(|set| set["family"] == "bridge" && set["name"] == "live")
+            .cloned()
+            .collect()
+    })
+}
+
 async fn copy_response(client: &mut tokio::net::TcpStream, backend: &mut tokio::net::TcpStream) {
     let payload: Vec<_> = (0..=u8::MAX).cycle().take(16384).collect();
     let mut received = vec![0; payload.len()];
@@ -1612,15 +1629,21 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
             refused(probe(listener, source, listen, backend)).await;
         }
 
-        // Established streams still relay. The kernel cutoff rounds down by
-        // under a second, so check 1.5 seconds before the mesh deadline.
-        sleep_until(&clock, deadline - 1_500_000_000).await;
+        // The attachment's host bridge reserves 2 s for tool dispatch and
+        // floors the remaining timeout to seconds (network::linux::policy).
+        // Probe after admission closes, before even that earlier cutoff.
+        // Leave 10 ms for conversion to milliseconds, as for the gate above.
+        let bridge_bound = deadline - 3_010_000_000;
+        sleep_until(&clock, deadline - 4_000_000_000).await;
+        let ports = bridge_live_sets(&first);
+        assert!(!ports.is_empty(), "missing project bridge port set");
+        eprintln!("bridge ports before the established stream probes: {ports:?}");
         let check_window = |what: &str, index| {
             let now = clock.sample_non_decreasing().unwrap().1 .0;
             eprintln!("{what} backend {index}: boot {now}, first packet gate {earliest_gate}, mesh deadline {deadline}");
             assert!(
-                now < earliest_gate,
-                "the positive probe missed an installed gate"
+                now < earliest_gate && now < bridge_bound,
+                "positive probe missed the gate or the bridge reserve at {bridge_bound}"
             );
         };
         for (index, (client, server)) in kernel.iter_mut().enumerate() {
@@ -1641,6 +1664,12 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
             };
             relays(client, server, &namespace(listener), address).await;
         }
+        check_window("completed", streams.len());
+        // Diagnostic only. Whether the bridge timeout has already fired
+        // depends on the dispatch delay. No expiry claim relies on this read.
+        sleep_until(&clock, deadline - 1_500_000_000).await;
+        let ports = bridge_live_sets(&first);
+        eprintln!("bridge ports inside the dispatch reserve: {ports:?}");
         assert!(mesh.now().admits(REVOKED));
         let renewal = mesh.now().challenge();
 

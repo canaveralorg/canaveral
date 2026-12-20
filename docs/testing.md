@@ -384,9 +384,15 @@ backend across a veth link standing in for the mesh. The same mesh state
 machine supplies the grant. The refresh thread reads the delivered plan's
 prefixes, which change only when a plan arrives. A stalled refresh clears
 them within one second. With control cut, new admissions stop at the
-snapshot age in the reactor and the kernel. Reactor and kernel-only streams
-relay 1.5 seconds before the mesh deadline, because the kernel cutoff can
-round down by under a second. All of them stop at the deadline. The
+snapshot age in the reactor and the kernel. The fixture checks established
+reactor and kernel-only streams four seconds before the mesh deadline.
+The project bridge reserves two seconds for dispatch and rounds its
+remaining timeout down to whole seconds. A port can therefore close up to
+three seconds early, even while the listener's own gate is still open.
+The fixture samples the bridge port sets before the probe and again inside
+that reserve. It checks that all streams have stopped by the deadline.
+This checks the combined path and cannot isolate which filter stopped a
+packet. The
 snapshot at index 11 prepares no gate after the mesh catches up. At index 12
 only the local retained backend is gated. The host keys are fixtures,
 not enrolment. The revocation is a plan the test delivers. There is no
