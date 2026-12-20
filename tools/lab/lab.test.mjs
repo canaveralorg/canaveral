@@ -3212,6 +3212,13 @@ test('phase1 guest keeps slot endpoints, reports spare vacancy and checks mesh t
   result = mesh(single);
   assert.equal(result.status, 0, result.stderr);
   assert.match(read(path('systemctl.log')), /^enable canaveral-lab-mesh.service$/m);
+  const worker = read(path('etc/systemd/system/canaveral-lab-mesh.service'));
+  // The core unit owns /run/canaveral-core/mesh.sock. A failed core
+  // process must take the old listener down as well as an explicit stop.
+  assert.match(worker, /^After=network-online\.target canaveral-core\.service$/m);
+  assert.match(worker, /^BindsTo=canaveral-core\.service$/m);
+  assert.match(worker, /^PartOf=canaveral-core\.service$/m);
+  assert.match(worker, /^WantedBy=canaveral-core\.service$/m);
   result = run('inspect');
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout).mesh_endpoints, ['198.18.124.5', '198.18.124.6']);

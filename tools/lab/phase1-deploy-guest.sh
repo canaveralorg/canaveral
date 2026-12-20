@@ -1032,10 +1032,14 @@ case "$operation" in
       done
       printf '%s\n' "$BASH_EXECUTION_STRING" > "$base/deploy.sh"
       [[ ! -L /etc/systemd/system/$worker ]] || die 'unexpected mesh worker unit'
+      # The core unit owns the runtime directory containing mesh.sock.
+      # PartOf propagates explicit restarts. On a crash, BindsTo with After
+      # also stops a worker whose listening socket has been unlinked.
       cat > "/etc/systemd/system/$worker" <<EOF
 [Unit]
 After=network-online.target $unit
 Wants=network-online.target
+BindsTo=$unit
 PartOf=$unit
 
 [Service]

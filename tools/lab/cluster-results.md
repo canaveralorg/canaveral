@@ -3593,7 +3593,7 @@ before replacing the voter and the installed watchdog on h1.
 
 ### One execution across the stop
 
-The supervisor on h1 recorded one execution, boot and permit. Its
+The supervisor on h1 recorded one execution on one boot. Its
 last ordinary deadline before maintenance was 618.203736614 s since
 host boot. The test companion sent the maintenance exchange over a
 separate mutual TLS connection. The voter authenticated h1, matched
@@ -3614,14 +3614,15 @@ of 50.541122305 s under the test timing.
 | First ordinary grant decision after restart | c1 | 671.996368610 |
 | Decision matching the first new deadline applied by h1 | c1 | 676.048422828 |
 | Installed maintenance due time | h1 | 729.1 |
-| First new ordinary deadline logged by the supervisor | h1 | 730.201331068 |
+| Deadline on the first ordinary extension after restart | h1 | 730.201331068 |
 | Maintenance completion bound | h1 | 737.6005 |
 | Final sample of the same QEMU process | h1 | 834.81 |
 
 The unit exit and listener bounds include one 10 ms tick for the
 resolution of the guest's uptime reading. The upper bound from clearance
-to confirmed process exit was 63.651 ms. From the return of serving to
-the new listener it was 104.135 s. Control was inactive on either side
+to confirmed process exit was 63.651 ms. The operator left c1 down for
+104 s. The listener was back 104.135 s after serving ended. Control
+was inactive on either side
 of the separate h1 observation at 630.25 s. The restored voter reported
 term 3. It granted 72 ordinary requests in the post-restart capture.
 The first two carried deadlines shorter than the extension. The

@@ -167,8 +167,9 @@ impl Worker {
     }
 
     /// The installed worker with its maintenance gate opened to a TEST-ONLY
-    /// bound. Only the ignored lab entry of `linux::lab_proof10` calls it,
-    /// on a marked disposable lab guest; no other build compiles it.
+    /// bound. Only the ignored lab entry of `linux::lab_proof10` calls it
+    /// on a marked disposable lab guest. The installed watchdog helper is
+    /// available to Linux builds with `native-host-fixture`.
     #[cfg(all(test, target_os = "linux", feature = "native-host-fixture"))]
     pub(in super::super) fn spawn_lab(
         directory: &Path,

@@ -1769,6 +1769,36 @@ unsuitable for reuse. Discard these guests afterwards.
    Report sample gaps and the assumed timing bounds with the results.
    Keep the test channel, credential files and raw receipts private.
 
+### Crash the voter before acknowledgement
+
+On a **fresh** set of disposable guests, repeat steps 1 to 5. Add
+`CVL_TEST_PHASE1_PROOF10_CASE=pre-ack-negative-control` to the c1 and h1
+test units and the h1 companion. Use the same one-shot request as in
+step 6. This is a separate crash test. Never use a crash to start the
+planned outage above.
+
+1. Require the companion to report preparation, withholding of the
+   acknowledgement and successful completion. Match its confirmation ID
+   to the one in c1's new, private `proof10-preack.json`. Check the
+   schema `proof10-preack/1`, the case, the execution generation, the
+   200-second offer and `no_activation=true`. No marker means no result.
+   There must be no clearance or clean-stop marker.
+2. Verify the c1 unit still has the exact test override, `Restart=no`
+   and the test executable at its main PID. Send SIGKILL to that process
+   only, with `systemctl kill --kill-whom=main --signal=KILL canaveral-core.service`.
+   Require a signal exit with status 9, no main PID and the original
+   process gone. A graceful stop, a panic or the ten-minute test timeout
+   fails the trial. There is no successful c1 libtest summary in this case.
+3. Keep sampling both hosts. Ordinary renewals may advance the deadline
+   until the crash. Check that the execution stops on its last ordinary
+   deadline and both scopes empty before the proposed extension would
+   end. Compare against the host request time on that same boot.
+4. Remove only the test override after verifying its contents. Reload
+   systemd and verify the original command. After 104 seconds down, start
+   the original service on the same state. Require a higher term, a single
+   Ready execution and fresh renewals for it. Record the scope sampling
+   gaps. Discard these guests.
+
 ## Prove an unplanned control outage (proof 10)
 
 `tools/lab/proof10-outage.mjs` rehearses the last sentence of

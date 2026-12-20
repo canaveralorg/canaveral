@@ -19,9 +19,9 @@
 //! With `CVL_TEST_PHASE1_PROOF10_CASE=pre-ack-negative-control` set on both
 //! guests, this same entry runs the opt-in pre-acknowledgement negative
 //! control instead (see `node_enrolment::lab_proof10`): it writes the
-//! `proof10-preack.json` marker and parks, serving, for the operator's abrupt
-//! stop. It writes no clearance or stop marker and decides nothing. The
-//! controller refuses to start if that marker is already there.
+//! `proof10-preack.json` marker and parks, serving, until the operator sends
+//! SIGKILL. A graceful exit fails this case. It writes no clearance or stop
+//! marker and decides nothing. A pre-existing marker fails either case.
 
 use super::{compose, run, Composition, Launch, ResolvedServe, Settings, Signals};
 use crate::{
