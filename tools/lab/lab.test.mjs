@@ -1726,6 +1726,31 @@ test('phase1 proof 4 wrapper validates the host and dispatches the deployment re
   assert.match(lab.run(args, env).stderr, /Expected a six-guest deployment receipt/);
 });
 
+test('phase1 drain move wrapper checks the source, media, VM and profile before dispatch', t => {
+  const { lab, env } = deployFixture(t);
+  const receipt = lab.path('drain-receipt.json');
+  const media = lab.path('media.json');
+  const output = lab.path('drain-evidence');
+  const vm = '10000000-0000-0000-0000-000000000001';
+  writeFileSync(receipt, '{}');
+  writeFileSync(media, '{}');
+  const args = ['drain-move', 'cnv-lab-h1', receipt, media, vm, output];
+  const before = lab.calls().length;
+  for (const [index, bad] of [[1, 'cnv-lab-c1'], [2, output], [3, output], [4, '0'.repeat(36)], [5, '-o']]) {
+    const result = lab.run(args.with(index, bad), env);
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /drain-move requires HOST/);
+  }
+  assert.equal(lab.run([...args, 'extra'], env).status, 2);
+  assert.match(lab.run(args, { ...env, CANAVERAL_LAB_PROFILE: 'default' }).stderr, /requires the phase1 profile/);
+  assert.equal(lab.calls().length, before);
+  const result = lab.run(args, env);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Expected a six-guest deployment receipt/);
+  assert.ok(lab.calls().slice(before).every(call => !call.includes('shell')));
+  assert.ok(!existsSync(output));
+});
+
 test('phase1 soak wrapper validates the host, duration and profile before dispatch', t => {
   const { lab, env } = deployFixture(t);
   const receipt = lab.path('soak-receipt.json');

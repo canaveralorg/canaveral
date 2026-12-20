@@ -9,14 +9,14 @@
 // when any run failed, because the probe aborts a stop slower than its own
 // completion bound and that failure would otherwise drop the worst case.
 import { spawn } from 'node:child_process';
-import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { labHome, measurementKind } from './loss-timing.mjs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { digest, read, transfer } from './phase1-transfer.mjs';
 
 const label = 'linux-arm64-vm-lab-loss-stop';
-export const measurementKind = 'canaveral-lab-loss-timing-measurement';
+export { labHome, measurementKind };
 export const runKind = 'canaveral-lab-loss-stop-run';
 const supervisorTest = 'node_enrolment::control::renewal_tests::vm_placement_tests::process::' +
   'separate_supervisor_confirms_real_kvm_watchdog_halt';
@@ -275,19 +275,6 @@ export async function runSeries({ deployment, runs, dir, probeArgs }, io) {
     if (record.failed) break;
   }
   return readRuns(dir, deployment);
-}
-
-// Run only against the lab's own Lima home, the same check tools/lab/lab makes.
-export function labHome(env = process.env) {
-  const home = env.CANAVERAL_LAB_HOME ?? join(homedir(), '.lima-canaveral');
-  need(home.startsWith('/'), 'CANAVERAL_LAB_HOME must be absolute.');
-  const stat = lstatSync(home, { throwIfNoEntry: false });
-  const marker = join(home, '.canaveral-lab-home');
-  const markerStat = lstatSync(marker, { throwIfNoEntry: false });
-  need(stat?.isDirectory() && stat.uid === process.getuid() && (stat.mode & 0o777) === 0o700 &&
-    markerStat?.isFile() && readFileSync(marker, 'utf8').trim() === 'phase1',
-  `Not a phase1 lab home: ${home}`);
-  return home;
 }
 
 const lab = fileURLToPath(new URL('./lab', import.meta.url));

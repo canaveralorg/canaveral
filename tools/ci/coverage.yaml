@@ -674,6 +674,7 @@ coverage:
     checks:
       - job: core/lab-linux
         tests:
+          - "lab::phase1 drain move wrapper checks the source, media, VM and profile before dispatch"
           - "lab::phase1 drain move plan requires default timings, both placed hosts and the descriptor"
           - "lab::phase1 drain move undoes only its own drain on the same incarnation without other changes"
           - "lab::phase1 drain move drains once from c1, records both clocks and undoes its own drain"
@@ -687,6 +688,7 @@ coverage:
           - "lab::phase1 drain move guest reads host scopes, supervisor records and workload receipts"
       - job: core/lab-macos
         tests:
+          - "lab::phase1 drain move wrapper checks the source, media, VM and profile before dispatch"
           - "lab::phase1 drain move plan requires default timings, both placed hosts and the descriptor"
           - "lab::phase1 drain move undoes only its own drain on the same incarnation without other changes"
           - "lab::phase1 drain move drains once from c1, records both clocks and undoes its own drain"

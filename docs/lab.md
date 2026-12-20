@@ -313,6 +313,17 @@ seconds, so dropping a failed run could hide the slowest stop. Receipts
 are written to `OUT_DIR/<bound>-<host>.json` and never replaced with
 different contents.
 
+### Cooperative drain
+
+The [drain move](../tools/lab/cluster.md#planned-drain-move) uses the same
+six managed guests. It takes the VM resource UUID and derives its
+reservation from the media descriptor. If the installed CLI lacks the
+drain operations, the command exits with status 4 before making a change.
+
+```sh
+tools/lab/lab drain-move cnv-lab-h1 DEPLOY_RECEIPT DESCRIPTOR VM_UUID EVIDENCE_DIR
+```
+
 ### Netem soak
 
 The soak checks that a jittery, lossy network on its own does not make the
@@ -485,7 +496,7 @@ It exits 0 with status `qualified` when nothing is missing. Its stdout also
 records the safe rolling order for a later application: followers first,
 the leader last. The order keeps a majority only with three or more voters.
 
-No lab tool measures these bounds yet. A measurement receipt is JSON with
+A measurement receipt is JSON with
 `kind` `canaveral-lab-loss-timing-measurement`, `schema` 1, `provenance`
 `measured-lab`, the deployment's `installation_id`, `build_sha256` and
 `commit`, one `bound`, a `subject` with the guest's `node_id` and `boot_id`,
