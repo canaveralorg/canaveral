@@ -1890,3 +1890,34 @@ separate evidence.
 | Exact ports and withdrawal | `ce977ecee4a23957f2b2e7d4c0220bf1ed40f573f7cef9c1b71580ef1c97af41` |
 | Startup and cleanup | `11471cde9ff7d82f590f10452ecf6ea349c6e3f214d305955263bc41edc31f8e` |
 | Project network | `6d9f3ec6d0b37cb9b464e0df36c41fd5cb0cc24067627ce49073c583686fea1e` |
+
+The repeat at 05:17:04 UTC passed the expiry case in 29.27 s and the
+port case in 17.90 s. Both startup and cleanup checks passed again.
+Live bridge ports were again present at the payload check and absent
+at the later probe. The repeated expiry and port logs had SHA-256
+`40089d9366bfebc71d1a32e2a2546c5b4334b1516bdb3ee7d98dbcf3f9678407`
+and `a19bcd2b583ecb5c46e21f6be3970c75cc45e15fe8824519929dbeea6d005172`
+respectively.
+
+## Enrolled container and watchdog on 20 December 2026
+
+**Passed in the native fixture.** On the same Linux ARM64 build
+`931809d18`, the guest ran the host executor against a private
+containerd and a separate loop-mounted cache. The test executable was
+the checked `native-host-fixture` binary from the lab build. Running
+the setup as root stopped at the isolation baseline with exit 20,
+before starting the test. The next invocation ran the setup under the
+guest account, using the fixture's own privileged steps. The test took
+246.81 s and ended at 05:16:54 UTC.
+
+| Observation | Result |
+| --- | --- |
+| Client on `.cvl` | 190 consecutive address answers. The client received HTTP 200 and verified the body. The last nine observer samples were silent during client teardown. |
+| Server on `.cnv` | All 238 samples got replies, including through client cleanup. There were 225 answers with the same address and 13 SERVFAIL answers at startup or while the server was deliberately unready. |
+| Containment | The server remained attached past its first certified horizon. When control grants ended, the watchdog froze and emptied the live cgroup while the executor was parked. The executor subsequently confirmed absence and removed the namespace pin. |
+| Cleanup | The fixture reported no remaining tasks, containers or managed snapshots. A separate check found no fixture directory, runtime processes or named network namespaces. |
+
+The log's SHA-256 was
+`0a1a651a37199e31c7c6901f9b5ceec416b0b650864de5779be55587d1071629`.
+The two observers shared a guest kernel. This run covers neither a
+cross-host control cut nor a running container's upgrade from RC1.
