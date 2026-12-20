@@ -210,6 +210,37 @@ const leaderOf = (states, voters) => {
   return first?.status === 'known' && seen.every(leader => leader?.status === 'known' &&
     leader.nodeId === first.nodeId && leader.term === first.term) ? first : null;
 };
+// The one voter each phase's cuts may leave without a quorum path: the
+// target under the split, then the actor once leadership reverses.
+const blockedIn = (plan, phase) => (phase === 'split' ? plan.target : phase === 'reverse' ? plan.actor : null);
+// The leader a round's status reads agree on, and who agreed. Only `blocked`
+// may sit out, and only with a fresh quorum_unavailable.
+function agreement(status, voters, blocked) {
+  const peer = blocked && status[blocked.guest];
+  const isolated = proof5StatusFresh(peer) &&
+    peer.leader?.status === 'unknown' && peer.leader.reason === 'quorum_unavailable';
+  const witnesses = isolated ? voters.filter(slot => slot !== blocked) : voters;
+  const leader = leaderOf(status, witnesses);
+  return { leader, leader_witnesses: leader ? witnesses.map(slot => slot.guest) : [] };
+}
+const ledBy = (round, slot, term) => round.leader?.nodeId === slot.node_id && round.leader.term === term;
+// A voter's applied index in `round`, read after the `reference` round's.
+const appliedSince = (rounds, round, slot, reference) => proof5AppliedAfter(round.status?.[slot.guest],
+  reference.status?.[slot.guest] ?? {}, rounds.slice(reference.index + 1, round.index).map(prior => prior.status?.[slot.guest]));
+// Checks successive rounds for applied progress under one leader and term.
+// Both the leader's baseline and each follower's index must come from a
+// loop that started after the reference round sampled its guest.
+function progressCheck(rounds, leader, term, followers, reference, extra = () => true) {
+  let baseline = null;
+  return round => {
+    if (!ledBy(round, leader, term)) return false;
+    baseline ??= appliedSince(rounds, round, leader, reference);
+    const applied = Object.fromEntries(followers.map(slot =>
+      [slot.guest, appliedSince(rounds, round, slot, reference)]));
+    return baseline !== null && followers.every(slot => applied[slot.guest] !== null && applied[slot.guest] >= baseline) &&
+      extra(round, baseline) && { round: round.index, reference_round: reference.index, leader_applied: baseline, applied };
+  };
+}
 const eligible = (state, plan) => state?.bootstrap_options?.ordinaryRenewal === true &&
   state.bootstrap_options.protectedHostFailover === true && state.bootstrap_options.labLossTiming === true &&
   matchesProfile(state.loss_timing, plan.profile.applied);
@@ -343,14 +374,9 @@ export async function runProof5(plan, io, output) {
     // actor to the target once leadership reverses. Only that one voter
     // may report quorum_unavailable. Reconfirm the term on all four after
     // healing the split, before allowing the next election.
-    const blocked = phase === 'split' ? target : phase === 'reverse' ? actor : null;
-    const peer = blocked && round.status[blocked.guest];
-    const isolated = proof5StatusFresh(peer) &&
-      peer.leader?.status === 'unknown' && peer.leader.reason === 'quorum_unavailable';
-    const witnesses = isolated ? voters.filter(slot => slot !== blocked) : voters;
-    const agreed = leaderOf(round.status, witnesses);
+    const { leader: agreed, leader_witnesses } = agreement(round.status, voters, blockedIn(plan, phase));
     round.leader = agreed;
-    round.leader_witnesses = agreed ? witnesses.map(slot => slot.guest) : [];
+    round.leader_witnesses = leader_witnesses;
     if (agreed && (lastLeader()?.nodeId !== agreed.nodeId || lastLeader()?.term !== agreed.term)) {
       const slot = voters.find(other => other.node_id === agreed.nodeId);
       evidence.leaders.push({ nodeId: agreed.nodeId, term: agreed.term, guest: slot?.guest ?? null,
@@ -457,7 +483,6 @@ export async function runProof5(plan, io, output) {
     requireProof5(healed.every(Boolean), `Unable to confirm healing for ${keys.join(', ')}.`);
   };
   const statusOf = (round, slot) => round.status[slot.guest];
-  const ledBy = (round, slot, term) => round.leader?.nodeId === slot.node_id && round.leader.term === term;
   // Even an isolated leader sends heartbeats. Cut its requests to the
   // intended successor until that voter reports its own higher-term
   // ReadIndex. This only triggers healing: it never proves the transition.
@@ -488,21 +513,9 @@ export async function runProof5(plan, io, output) {
     requireProof5(entry.status === 'created', `The ${phase} write through ${actor.guest} was not confirmed created.`);
     return entry;
   };
-  const appliedSince = (round, slot, reference) => proof5AppliedAfter(statusOf(round, slot),
-    statusOf(reference, slot), evidence.rounds.slice(reference.index + 1, round.index).map(prior => statusOf(prior, slot)));
-  // Both the leader's baseline and each follower's index must come from
-  // a loop that started after this guest sampled the action boundary.
-  const caughtUp = (leader, term, followers, reference, message, why, extra = () => true) => {
-    let baseline = null;
-    return waitFor(round => {
-      if (!ledBy(round, leader, term)) return false;
-      baseline ??= appliedSince(round, leader, reference);
-      const applied = Object.fromEntries(followers.map(slot =>
-        [slot.guest, appliedSince(round, slot, reference)]));
-      return baseline !== null && followers.every(slot => applied[slot.guest] !== null && applied[slot.guest] >= baseline) &&
-        extra(round, baseline) && { round: round.index, reference_round: reference.index, leader_applied: baseline, applied };
-    }, proof5Limits.catchup_s * 1000, message, why);
-  };
+  const caughtUp = (leader, term, followers, reference, message, why, extra) =>
+    waitFor(progressCheck(evidence.rounds, leader, term, followers, reference, extra),
+      proof5Limits.catchup_s * 1000, message, why);
   const awaitEvent = async (slot, predicate, message, why) => {
     const end = io.hrtime() + seconds(proof5Limits.evidence_s);
     while (live() && io.hrtime() < end) {
@@ -619,11 +632,11 @@ export async function runProof5(plan, io, output) {
     const progress = await caughtUp(actor, before.leader.term, [interim, quiet], written,
       `The fresh write did not reach ${interim.guest} and ${quiet.guest} while ${target.guest} lagged.`, 'split: progress',
       (round, lead) => {
-        const lagging = appliedSince(round, target, written);
+        const lagging = appliedSince(evidence.rounds, round, target, written);
         return lead > pre[actor.guest] && lagging !== null && lagging < lead;
       });
     progress.before = pre;
-    progress.target_applied = appliedSince(evidence.rounds[progress.round], target, written);
+    progress.target_applied = appliedSince(evidence.rounds, evidence.rounds[progress.round], target, written);
     evidence.phases.split = { cut: split.id, write: first.id, progress };
     await awaitEvent(actor, event => event.message === proof5Messages.dropped && event.cut === split.id &&
       event.peer === target.node_id && event.frame_type === 'Append', 'No dropped Append was logged.', 'split');
@@ -660,7 +673,7 @@ export async function runProof5(plan, io, output) {
     await release('split', 'reverse-actor');
     const healedReference = await observe('confirm: split healed');
     const confirmed = await waitFor(round => ledBy(round, target, t2) &&
-      voters.every(slot => appliedSince(round, slot, healedReference) !== null) && round,
+      voters.every(slot => appliedSince(evidence.rounds, round, slot, healedReference) !== null) && round,
       proof5Limits.elect_s * 1000, 'The four voters did not confirm the reverse term after healing.', 'confirm: reverse');
     evidence.phases.reverse.healed_round = healedReference.index;
     evidence.phases.reverse.confirmed_round = confirmed.index;
@@ -793,6 +806,101 @@ function window(record) {
 
 const sameUnit = (a, b) => a?.invocation && a.invocation === b?.invocation;
 
+const sentAfter = (round, ns) => ns !== null && big(round?.mac_sent_ns) !== null && BigInt(round.mac_sent_ns) >= ns;
+const receivedBy = (round, ns) => ns !== null && big(round?.mac_received_ns) !== null && BigInt(round.mac_received_ns) <= ns;
+// The first truthy result of `check`, over rounds in order.
+function firstOf(rounds, check) {
+  for (const round of rounds) {
+    const result = check(round);
+    if (result) return result;
+  }
+  return null;
+}
+
+// Rederives every phase from the voters' status reads in each round and the
+// group and write timestamps. The leaders, witnesses, successor barriers and
+// phase summaries the runner recorded are never evidence. A round's `why`
+// only names the poll it was; timestamps must place it where that poll ran.
+function derivePhases(plan, evidence, cut) {
+  const { voters, actor, target, interim, quiet } = plan;
+  const groups = evidence.groups ?? {};
+  const rounds = (evidence.rounds ?? []).map((round, index) => {
+    const held = cut && sentAfter(round, cut.from) && receivedBy(round, cut.to);
+    const blocked = held ? blockedIn(plan, String(round.why).split(':')[0]) : null;
+    return { ...round, index, ...agreement(round.status ?? {}, voters, blocked) };
+  });
+  const polls = why => rounds.filter(round => round.why === why);
+  const write = phase => (evidence.writes ?? []).find(entry => entry.phase === phase && entry.status === 'created');
+  const leaders = [];
+  for (const { leader, status, index } of rounds) {
+    const last = leaders.at(-1);
+    if (!leader || (last?.nodeId === leader.nodeId && last.term === leader.term)) continue;
+    // Known once the last voter's read arrived.
+    const read = voters.map(slot => big(status?.[slot.guest]?.mac_received_ns)).filter(value => value !== null);
+    leaders.push({ nodeId: leader.nodeId, term: leader.term, round: index,
+      guest: voters.find(slot => slot.node_id === leader.nodeId)?.guest ?? null,
+      first_observed_mac_ns: read.length ? String(read.reduce((a, b) => (a > b ? a : b))) : null });
+  }
+
+  // The successor's own quorum read at a higher term comes first, while its
+  // deposition group still holds. The agreeing poll starts only after that
+  // group finished, and agrees on the successor at exactly that term.
+  const election = (key, slot, phase, after) => {
+    const group = groups[key];
+    if (after === null || group?.exit_code !== 0) return null;
+    const barrier = polls(phase + ': successor barrier').find(round => {
+      const self = round.status?.[slot.guest];
+      return proof5StatusFresh(self) && self.leader?.status === 'known' && self.leader.nodeId === slot.node_id &&
+        self.leader.term > after;
+    });
+    if (!barrier || !sentAfter(barrier, big(group.mac_confirmed_ns)) ||
+        !receivedBy(barrier, big(group.mac_heal_requested_ns))) return null;
+    const term = barrier.status[slot.guest].leader.term;
+    const agreed = polls(phase + ': election').find(round => ledBy(round, slot, term));
+    return agreed && sentAfter(agreed, big(group.mac_exited_ns)) ? { barrier, agreed, term } : null;
+  };
+
+  const before = polls('split: before write')[0];
+  const t0 = before?.leader?.nodeId === actor.node_id ? before.leader.term : null;
+  const written = polls('split: after write')[0];
+  let progress = null;
+  if (t0 !== null && written && receivedBy(before, big(write('split')?.mac_sent_ns)) &&
+      sentAfter(written, big(write('split')?.mac_received_ns))) {
+    const pre = Object.fromEntries(voters.map(slot => [slot.guest, proof5AppliedAfter(before.status?.[slot.guest])]));
+    if (voters.every(slot => pre[slot.guest] !== null)) {
+      progress = firstOf(polls('split: progress'), progressCheck(rounds, actor, t0, [interim, quiet], written, (round, lead) => {
+        const lagging = appliedSince(rounds, round, target, written);
+        return lead > pre[actor.guest] && lagging !== null && lagging < lead;
+      }));
+    }
+  }
+
+  const lose = election('depose-actor', interim, 'lose', t0);
+  const caught = lose && firstOf(polls('lose: catch-up'), progressCheck(rounds, interim, lose.term, [target], lose.agreed));
+  const reverse = election('depose-interim', target, 'reverse', lose?.term ?? null);
+  const accepted = reverse &&
+    firstOf(polls('reverse: accepted'), progressCheck(rounds, target, reverse.term, [actor], reverse.agreed));
+
+  // All four agree on the reverse term, each with progress read after the
+  // split healed, before any regain group starts.
+  const healed = polls('confirm: split healed')[0];
+  const regainStarts = ['regain-quiet', 'regain-interim', 'depose-target'].map(key => big(groups[key]?.mac_spawned_ns));
+  let confirmed = null;
+  if (reverse && healed && sentAfter(healed, big(groups.split?.mac_exited_ns)) && regainStarts.every(start => start !== null)) {
+    const agreed = polls('confirm: reverse').find(round => ledBy(round, target, reverse.term) &&
+      voters.every(slot => appliedSince(rounds, round, slot, healed) !== null));
+    if (receivedBy(agreed, min(regainStarts))) confirmed = agreed;
+  }
+
+  const regain = election('depose-target', actor, 'regain', reverse?.term ?? null);
+  const rewritten = regain && polls('regain: after write')
+    .find(round => round.index > regain.agreed.index && sentAfter(round, big(write('regain')?.mac_received_ns)));
+  const replicated = rewritten &&
+    firstOf(polls('regain: replication'), progressCheck(rounds, actor, regain.term, [target], rewritten));
+
+  return { leaders, progress, lose, caught, reverse, accepted, confirmed, regain, replicated };
+}
+
 // Definite failures first; any missing or unproven evidence makes the run
 // inconclusive. A pass needs every check. Times are Mac monotonic ns.
 export function assessProof5(plan, evidence) {
@@ -869,7 +977,9 @@ export function assessProof5(plan, evidence) {
   const wrongWay = (events[target.guest] ?? []).filter(event => event.message === proof5Messages.dropped &&
     event.peer === actor.node_id && event.cut === split?.id);
   if (wrongWay.length) failures.push(`${target.guest} dropped ${wrongWay.length} requests to ${actor.guest} under the split: the cut ran in the wrong direction.`);
+  const derived = derivePhases(plan, evidence, cut);
   if (!phases.split) missing.push('Phase split: the fresh write and its progress were not recorded.');
+  else if (!derived.progress) missing.push(`Phase split: the status reads do not show the fresh write's progress under ${actor.guest}.`);
   if (!first || first.status !== 'created') missing.push(`No fresh write through ${actor.guest} was confirmed while it led.`);
   if (cut && first?.status === 'created' && !droppedAppend.length) {
     missing.push(`${actor.guest} logged no dropped Append to ${target.guest} after the fresh write while the split was active.`);
@@ -877,21 +987,25 @@ export function assessProof5(plan, evidence) {
 
   // Phase 2: the actor loses the lead to the interim voter, which brings the
   // target up to date.
-  if (!phases.lose) missing.push(`Phase lose: no agreed transition from ${actor.guest} to ${interim.guest} was observed.`);
+  if (!phases.lose || !derived.lose) missing.push(`Phase lose: no agreed transition from ${actor.guest} to ${interim.guest} was observed.`);
+  if (derived.lose && !derived.caught) missing.push(`Phase lose: the status reads do not show ${target.guest} catching up from ${interim.guest}.`);
 
   // Phase 3: the target leads while the split holds and the actor accepts
   // its entries. Only a leader sends AppendEntries.
-  const reverse = phases.reverse;
-  const reverseInCut = reverse && cut && rounds[reverse.actor_accepted_round] &&
-    BigInt(rounds[reverse.actor_accepted_round].mac_received_ns) < cut.to;
+  const reverse = derived.reverse;
   const suffix = cut ? (events[target.guest] ?? []).filter(event => event.message === proof5Messages.suffix &&
     event.local === target.node_id && event.peer === actor.node_id && inside(event.at, cut.from, cut.to)) : [];
   const permitted = cut ? (events[actor.guest] ?? []).filter(event => event.message === proof5Messages.permitted &&
     event.local === actor.node_id && event.peer === target.node_id && event.cut === split.id && inside(event.at, cut.from, cut.to)) : [];
-  if (!reverse) missing.push(`Phase reverse: no agreed transition to ${target.guest} with ${actor.guest} running was observed.`);
-  else {
-    if (!reverseInCut) missing.push(`${actor.guest} is not shown applying the entries of ${target.guest} while the split held.`);
-    if (cut && rounds[reverse.round] && BigInt(rounds[reverse.round].mac_received_ns) >= cut.to) {
+  if (!phases.reverse || !reverse) {
+    missing.push(`Phase reverse: no agreed transition to ${target.guest} with ${actor.guest} running was observed.`);
+  }
+  if (reverse) {
+    const applied = derived.accepted && rounds[derived.accepted.round];
+    if (!applied || !cut || !receivedBy(applied, cut.to - 1n)) {
+      missing.push(`${actor.guest} is not shown applying the entries of ${target.guest} while the split held.`);
+    }
+    if (cut && !receivedBy(reverse.agreed, cut.to - 1n)) {
       missing.push(`${target.guest} was observed leading only after the split ended.`);
     }
   }
@@ -906,30 +1020,25 @@ export function assessProof5(plan, evidence) {
 
   // Phase 4: the split heals and the actor regains the lead and replicates
   // to the target again.
-  const regain = phases.regain;
   const second = writes.find(entry => entry.phase === 'regain');
   const healedAt = big(split?.mac_exited_ns);
-  const confirmed = rounds[reverse?.confirmed_round];
-  const confirmedLeader = confirmed?.status && leaderOf(confirmed.status, voters);
-  const reference = rounds[reverse?.healed_round];
-  const fresh = reference?.status && confirmed?.status && voters.every(slot =>
-    proof5AppliedAfter(confirmed.status[slot.guest], reference.status[slot.guest],
-      rounds.slice(reference.index + 1, confirmed.index).map(round => round.status?.[slot.guest])) !== null);
-  if (!fresh || !confirmedLeader || confirmedLeader.nodeId !== target.node_id || confirmedLeader.term !== reverse?.leader?.term ||
-      healedAt === null || big(reference.mac_sent_ns) === null || BigInt(reference.mac_sent_ns) < healedAt ||
-      big(groups['depose-target']?.mac_spawned_ns) === null || big(confirmed.mac_received_ns) === null ||
-      BigInt(confirmed.mac_received_ns) > BigInt(groups['depose-target'].mac_spawned_ns)) {
-    missing.push('All four voters must confirm the reverse term between healing the split and deposing the target.');
+  if (!phases.reverse?.confirmed_round || !derived.confirmed) {
+    missing.push('All four voters must confirm the reverse term between healing the split and starting any regain group.');
   }
   const resumed = healedAt !== null ? (events[actor.guest] ?? []).filter(event => event.message === proof5Messages.suffix &&
     event.local === actor.node_id && event.peer === target.node_id && event.at && BigInt(event.at.earliest_ns) > healedAt) : [];
-  if (!regain) missing.push(`Phase regain: no agreed transition back to ${actor.guest} after the split healed was observed.`);
+  if (!phases.regain || !derived.regain) {
+    missing.push(`Phase regain: no agreed transition back to ${actor.guest} after the split healed was observed.`);
+  }
+  if (derived.regain && !derived.replicated) {
+    missing.push(`Phase regain: the status reads do not show ${target.guest} applying the write after the split healed.`);
+  }
   if (split?.run_log?.status !== '0' || !split?.heal || split.heal.exit_code !== 0) missing.push('The split was not healed by its ID.');
   if (!second || second.status !== 'created') missing.push(`No fresh write through ${actor.guest} was confirmed after it regained the lead.`);
   if (healedAt !== null && !resumed.length) missing.push(`${actor.guest} logged no accepted AppendEntries suffix reply from ${target.guest} after the split healed.`);
 
   // Leaders in turn: actor, interim, target, actor, with rising terms.
-  const leaders = evidence.leaders ?? [];
+  const { leaders } = derived;
   const sequence = [actor, interim, target, actor].map(slot => slot.node_id);
   let at = 0;
   for (const entry of leaders) if (at < sequence.length && entry.nodeId === sequence[at]) at++;
@@ -1137,16 +1246,16 @@ export function assessProof5(plan, evidence) {
   // host and boot. After a replacement was noted, only it counts.
   const renewed = {};
   for (const [key, slot] of [['lose', interim], ['reverse', target], ['regain', actor]]) {
-    const leader = phases[key]?.leader;
-    if (!leader || leader.nodeId !== slot.node_id) continue;
-    const observed = leaders.find(entry => entry.nodeId === leader.nodeId && entry.term === leader.term);
+    const term = derived[key]?.term;
+    if (term === undefined) continue;
+    const observed = big(leaders.find(entry => entry.nodeId === slot.node_id && entry.term === term)?.first_observed_mac_ns);
     const allowed = order.filter(id => id !== originalId || !replacementId ||
-      !(observed && BigInt(executions[replacementId].first_noted_mac_ns) < BigInt(observed.first_observed_mac_ns)));
+      !(observed !== null && BigInt(executions[replacementId].first_noted_mac_ns) < observed));
     const rows = Array.isArray(evidence.receipts?.[slot.guest]) ? evidence.receipts[slot.guest] : [];
     const grant = rows.find(row => allowed.includes(row.executionId) &&
-      renewalBy(row, evidence.workload, slot, leader.term, executions, hosts));
-    renewed[key] = grant ? { leader: slot.guest, term: leader.term, execution: grant.executionId } : null;
-    if (!grant) missing.push(`${slot.guest} decided no live renewal grant for the current execution at term ${leader.term}.`);
+      renewalBy(row, evidence.workload, slot, term, executions, hosts));
+    renewed[key] = grant ? { leader: slot.guest, term, execution: grant.executionId } : null;
+    if (!grant) missing.push(`${slot.guest} decided no live renewal grant for the current execution at term ${term}.`);
   }
 
   const verdict = failures.length ? 'failed' : missing.length ? 'inconclusive' : 'passed';

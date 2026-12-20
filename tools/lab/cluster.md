@@ -1017,10 +1017,32 @@ status and applied index. The other three must agree. Each round in
 `proof5.json` lists its witnesses. The runner requires all four voters
 to confirm each new term before it steers another election.
 
-The runner then heals every remaining group. A transition waits up to 60
-seconds and catch-up up to 45. Each check polls every two seconds. Each
+Each election has one 60-second budget. It starts once the deposition
+group is confirmed ready, and covers the successor's own quorum read, the
+heal of that group and the four-voter agreement. A slow heal gets no extra
+time: if it uses up the budget, the agreement is not polled and the run
+cannot pass. A poll that starts inside the budget may finish after it.
+
+The runner then heals every remaining group. Catch-up and the confirmation
+wait up to 45 and 60 seconds. Each check polls every two seconds. Each
 group must report ready within 60 seconds, and each heal within 90.
 A group's guest deadline of at most 300 seconds also removes its markers.
+
+The verdict does not take the runner's word for a transition. It rederives
+the leaders, witnesses, catch-up and confirmation from each round's status
+reads, and ignores the leaders, witnesses, barriers and applied indexes that
+`proof5.json` summarizes. A phase the runner did not record still cannot
+pass. It requires:
+
+- The successor's own quorum read, started after its deposition group was
+  ready and received before that group's heal was requested.
+- An agreeing poll that started after the deposition group finished, on the
+  successor at exactly the term of that read.
+- All four voters for c1's loss and return. Only c1 may report
+  `quorum_unavailable` in the reverse phase, and only the target in the split
+  phase, while the split holds.
+- The four-voter confirmation of the reverse term received before any of the
+  three regain groups started.
 
 Before the next cut, the runner gives each new leader up to 45 seconds to
 renew the workload. A wait inside the split also ends 30 seconds before the

@@ -518,7 +518,8 @@ test('phase1 proof 5 fails a reversed cut or a forbidden frame and never passes 
     [copy => { copy.groups.split.run_log.peer_to_actor_passing_requests = 'Vote'; }, /exact peer_to_actor_passing_requests/],
     [copy => { copy.groups.split.run_log.from = 'cnv-lab-c3'; }, /requested one-way Raft cut/],
     [copy => { delete copy.groups.split.heal; }, /not healed by its ID/],
-    [copy => { copy.leaders.splice(2, 1); }, /leader sequence/],
+    [copy => { for (const round of copy.rounds) if (round.leader?.nodeId === node(3)) round.status['cnv-lab-c4'].raft_running = null; },
+      /leader sequence/],
     [copy => { delete copy.phases.reverse; }, /Phase reverse/],
     [copy => { copy.identities.after['cnv-lab-h2'].supervisor.invocation = '7'.repeat(32); }, /cnv-lab-h2: supervisor restarted/],
     [copy => { delete copy.supervisor['cnv-lab-h1'][original]; }, /No supervisor records for execution/],
@@ -537,8 +538,97 @@ test('phase1 proof 5 fails a reversed cut or a forbidden frame and never passes 
   });
   assert.equal(renewal.verdict, 'passed');
   assert.match(renewal.notes.join(' '), /also dropped RenewalRound, which the run.log request list does not name/);
-  const backwards = reassess(copy => { copy.leaders[2].term = 2; });
+  const backwards = reassess(copy => {
+    for (const state of Object.values(copy.rounds[copy.phases.regain.round].status)) state.leader.term = 2;
+  });
   assert.equal(backwards.verdict, 'failed');
+  assert.match(backwards.failures.join(' '), /term went backwards/);
+});
+
+test('phase1 proof 5 rederives elections, confirmation and catch-up from the voters\' own status reads', async () => {
+  const { planned, evidence } = await run();
+  // As proof5.json stores it. Every recorded summary stays as the runner
+  // wrote it unless a case says otherwise.
+  const saved = JSON.stringify(evidence);
+  const reassess = change => { const copy = JSON.parse(saved); change(copy); return assessProof5(planned, copy); };
+  assert.equal(reassess(() => {}).verdict, 'passed');
+  // Recorded leaders, witnesses and barriers are not read.
+  const undecorated = reassess(copy => {
+    copy.leaders = [];
+    for (const round of copy.rounds) Object.assign(round, { leader: null, leader_witnesses: [] });
+    for (const record of Object.values(copy.groups)) delete record.successor_barrier;
+  });
+  assert.equal(undecorated.verdict, 'passed', JSON.stringify(undecorated.missing));
+  assert.deepEqual(undecorated.leaders, evidence.result.leaders);
+
+  const all = (copy, why) => copy.rounds.filter(round => round.why === why);
+  const last = (copy, why) => all(copy, why).at(-1);
+  const read = (copy, why, slot) => last(copy, why).status['cnv-lab-c' + slot];
+  const unavailable = { status: 'unknown', reason: 'quorum_unavailable' };
+  const stale = state => { state.observed_at -= 20; };
+  const lose = /Phase lose: no agreed transition/;
+  const reverse = /Phase reverse: no agreed transition/;
+  const regain = /Phase regain: no agreed transition/;
+  const confirm = /confirm the reverse term/;
+  const cases = [
+    // Loss and regain need all four, fresh, at the successor's term.
+    [copy => { read(copy, 'lose: election', 4).leader = unavailable; }, lose],
+    [copy => { read(copy, 'lose: election', 1).leader = unavailable; }, lose],
+    [copy => { stale(read(copy, 'lose: election', 2)); }, lose],
+    [copy => { read(copy, 'regain: election', 2).leader = unavailable; }, regain],
+    [copy => { read(copy, 'regain: election', 3).leader.term -= 1; }, regain],
+    [copy => { stale(read(copy, 'regain: election', 4)); }, regain],
+    // Only c1 may sit out the reverse election, and only the target the split.
+    [copy => { read(copy, 'reverse: election', 4).leader = unavailable; }, reverse],
+    [copy => { stale(read(copy, 'reverse: election', 1)); }, reverse],
+    [copy => { read(copy, 'reverse: election', 1).leader = { status: 'unknown', reason: 'stopped' }; }, reverse],
+    [copy => { for (const round of all(copy, 'split: progress')) round.status['cnv-lab-c3'].leader = unavailable; },
+      /do not show the fresh write's progress/],
+    [copy => { read(copy, 'split: before write', 4).leader = unavailable; }, /do not show the fresh write's progress/],
+    // The term moves between the successor's barrier and the agreement.
+    [copy => { read(copy, 'lose: successor barrier', 3).leader.term += 1; }, lose],
+    [copy => { for (const state of Object.values(last(copy, 'reverse: election').status)) {
+      if (state.leader.status === 'known') state.leader.term += 1;
+    } }, reverse],
+    [copy => { read(copy, 'regain: successor barrier', 1).leader.term += 1; }, regain],
+    // The successor's own barrier is missing, stale, early or late.
+    [copy => { read(copy, 'lose: successor barrier', 3).leader = unavailable; }, lose],
+    [copy => { stale(read(copy, 'reverse: successor barrier', 2)); }, reverse],
+    [copy => { last(copy, 'lose: successor barrier').mac_sent_ns =
+      String(BigInt(copy.groups['depose-actor'].mac_confirmed_ns) - 1n); }, lose],
+    [copy => { last(copy, 'reverse: successor barrier').mac_received_ns =
+      String(BigInt(copy.groups['depose-interim'].mac_heal_requested_ns) + 1n); }, reverse],
+    // The agreeing poll starts before the deposition finished.
+    ...[['lose', 'depose-actor', lose], ['reverse', 'depose-interim', reverse], ['regain', 'depose-target', regain]]
+      .map(([phase, key, pattern]) => [copy => { last(copy, phase + ': election').mac_sent_ns =
+        String(BigInt(copy.groups[key].mac_exited_ns) - 1n); }, pattern]),
+    [copy => { copy.groups['depose-actor'].exit_code = 1; }, lose],
+    // All four confirm at t2, after the split healed, before any regain group.
+    [copy => { read(copy, 'confirm: reverse', 1).leader = unavailable; }, confirm],
+    [copy => { read(copy, 'confirm: reverse', 4).leader.term -= 1; }, confirm],
+    [copy => { stale(read(copy, 'confirm: reverse', 3)); }, confirm],
+    [copy => { last(copy, 'confirm: split healed').mac_sent_ns = String(BigInt(copy.groups.split.mac_exited_ns) - 1n); }, confirm],
+    ...['regain-quiet', 'regain-interim', 'depose-target'].map(key => [copy => {
+      copy.groups[key].mac_spawned_ns = String(BigInt(last(copy, 'confirm: reverse').mac_received_ns) - 1n);
+    }, confirm]),
+    // Applied progress comes from the reads too, not from the phase summary.
+    [copy => { for (const round of all(copy, 'lose: catch-up')) round.status['cnv-lab-c2'].last_applied = 0; },
+      /do not show cnv-lab-c2 catching up/],
+    [copy => { for (const round of all(copy, 'reverse: accepted')) round.status['cnv-lab-c1'].last_applied = 0; },
+      /not shown applying the entries/],
+    [copy => { for (const round of all(copy, 'regain: replication')) round.status['cnv-lab-c2'].last_applied = 0; },
+      /do not show cnv-lab-c2 applying the write/],
+    // A write receipt later than the reads that are meant to follow it.
+    [copy => { copy.writes[0].mac_received_ns = String(BigInt(last(copy, 'split: after write').mac_sent_ns) + 1n); },
+      /do not show the fresh write's progress/],
+    [copy => { copy.writes[1].mac_received_ns = String(BigInt(last(copy, 'regain: after write').mac_sent_ns) + 1n); },
+      /do not show cnv-lab-c2 applying the write/],
+  ];
+  cases.forEach(([change, pattern], i) => {
+    const result = reassess(change);
+    assert.notEqual(result.verdict, 'passed', `case ${i}: ${pattern}`);
+    assert.match(result.missing.join(' '), pattern, `case ${i}`);
+  });
 });
 
 test('phase1 proof 5 checks hosts keep no replaced workload with exact supervisor and receipt records', async () => {
