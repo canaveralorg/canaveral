@@ -1035,3 +1035,60 @@ aade1719a9f6331d16211151d132efa699348babb562e0e3d320da0f6560f48c  move-probe
 1bb79e8f9fb01c853f18d345b35477998be0b489ade5b2124ef95b3f550dea11  leader-sample
 6fce115fb54f9edacad1624a62c6471562d04caa055cd6b9703d626520980cca  soak.json
 ```
+
+## Proof 4 at a76fe94e
+
+The [deposed-leader test](../../docs/lab.md#proof-4) **passed** on
+20 December 2026 UTC in six Linux ARM64 guests on one Mac. The evidence
+class is `linux-arm64-vm`. The machines and boot media were the same as
+in the [first rehearsal](#fault-and-placement-rehearsal-at-18541b1b).
+The earlier run at `d3f98017e` stopped the VM in time but recorded no
+heartbeat at the isolated leader. This build lets the host send ordinary
+heartbeats while a placement read is unavailable.
+
+| Input | Revision or SHA-256 |
+| --- | --- |
+| Supervised daemon and probes | `a76fe94e02d35c40736ce9c571a2a06a66eddba0` |
+| Build manifest | `38a7e3752a7e29468b57393eeedcb52dea8f7fe5a9c23cb6b5d14e4d6919254b` |
+| Deployment and leader restart harness | `0f50e5130` |
+| Workload helper | `f51243a24` |
+| Fault runner | `44cac67d689d0c97b1b4c58f73c085d6cd5d7173` |
+
+The four-voter deployment used ordinary renewal, protected host failover,
+default timings and `--prepare-renewal-pins`. It restarted unpinned
+followers c2, c3 and c4 one at a time. After a separate c1 daemon restart,
+`deploy --after` confirmed c4 in term 2, roster index 116 on all voters
+and 30 of 30 directed mesh pings. The workload helper set h1's budget,
+declared the VM and then prepared h2 using the same VM declaration.
+`proof4` selected the granted execution on h1 by its replica reservation ID.
+
+| UTC | Observation |
+| --- | --- |
+| 00:31:23.414 | h1 could reach only c4 for control traffic. |
+| 00:31:23.650 | The Raft cut isolated c4 from c1, c2 and c3. |
+| 00:31:25.255 | All three other voters reported c1 in term 3 by this time. |
+| 00:31:28.836–00:32:51.688 | c4 refused 22 heartbeats for the same execution strictly after the election observation, allowing for clock uncertainty. The reason was `trust_unavailable` each time. |
+
+All 23 heartbeats received by c4 during the cut were refused. The last
+grant applied on h1 expired at 424,504,961,524 ns on its boot clock.
+The supervisor confirmed the scope empty at 424,350,832,446 ns,
+**154.129078 ms early**. The calibrated stop interval fell wholly after
+the election. The host and voter fault rules counted 465 and 4,363
+packets respectively. Both cleanup calls succeeded. A separate read
+found neither fault table, and all four voters reported term 3, applied
+index 215, unchanged roster pins and open mesh gates.
+
+This run establishes refusal and halt only. The runtime predates the
+multi-voter running and stop report fix. The API still showed no running
+observation. No reassignment or host loss was required for this test.
+
+The private receipts have the following SHA-256 digests.
+
+```text
+49cb0abbd41eb53f9e334a8159d8f20d786329430d210d5a695045790f5e0576  deploy
+1321f0fad58682b77cb088ebf383fcab0bbb86c895ef5e74e50c8f5ac5610e27  deploy-after
+fecadec9f5bc8f798e84301598b397075065885056f1b4474226b47b5c691213  prepare-h1
+c4a6cf516e538ba646f72c6256ff692553bfba4bdccfa62cfa7bfdf317cc6fea  prepare-h2
+197f193653d4c9d1710a1d62a0528f6587259aef37613d74cc85742694d77b24  workload-status
+55f730de94dcf3581accb52f9333d40de3bf86acae0b607da2fd09968e4ec7d0  proof4.json
+```
