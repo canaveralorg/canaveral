@@ -402,6 +402,27 @@ not enrolment. The revocation is a plan the test delivers. There is no
 WireGuard, VM network or second machine.
 
 
+## Local ingress backend evidence
+
+The host executor never issues `Command::Ready`, so a local replica's
+attachment stays `Attached`. Ingress admits it only when control lists it
+as a backend, this host's own probes pass for that exact network generation
+and permit, and the network layer finds the live routed attachment at that
+address with its port up.
+
+Portable [network tests](../src/core/networking/workloads/src/tests.rs) check
+the attachment half. An `Attached` routed attachment qualifies. A wrong
+handle, address holder or network generation, an expired deadline, a fence or
+a local bridge does not. They use a fake engine, so they inspect no port.
+
+The [Linux executor fixture](../src/apps/daemon/src/node_enrolment/executor/worker/ingress/native.rs)
+never marks an attachment ready. With control still listing the local
+backend, it removes the host's observation, or replaces it with one that is
+expired, refused or for another permit, generation or attachment. Each time
+the remote backend keeps its gate and the local backend accepts no
+connection. The fixture supplies the observations. It runs no executor loop
+or probes.
+
 ## Mesh read-back timing evidence
 
 A daemon sends its enforced mesh position with its next plan fetch, normally

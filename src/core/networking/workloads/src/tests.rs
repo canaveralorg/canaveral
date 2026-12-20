@@ -50,6 +50,8 @@ struct Fixture {
     stall: Option<(std::time::Duration, std::sync::mpsc::Sender<()>)>,
     /// A routed engine: slices are routed over the mesh namespace.
     routed: bool,
+    /// The boot clock reading, when a test moves it past the first tick.
+    tick: Option<u64>,
     /// Addresses whose tracked flows were drained.
     drained: Vec<Ipv4Addr>,
 }
@@ -66,8 +68,9 @@ impl Engine for Fake {
         })
     }
     fn now(&self) -> Result<Deadline, Error> {
-        let mut clock = now(1);
-        if let Some(boot) = self.0.lock().unwrap().boot {
+        let engine = self.0.lock().unwrap();
+        let mut clock = now(engine.tick.unwrap_or(1));
+        if let Some(boot) = engine.boot {
             clock.clock = boot;
         }
         Ok(clock)
@@ -2796,4 +2799,97 @@ fn a_local_removal_is_acknowledged_after_a_switch_to_routed() {
     assert!(driver
         .cleanup_slice(generation(1, 4), retired, None, &floors)
         .unwrap());
+}
+
+#[test]
+fn routed_attachments_are_reachable_without_a_ready_mark() {
+    let dir = directory();
+    let engine = Fake::default();
+    engine.0.lock().unwrap().routed = true;
+    let mut driver = opened(&dir, &engine, &AuthorityFloors::empty());
+    let a = network(1);
+    let slice = Subnet {
+        base: Ipv4Addr::new(10, 128, 0, 0),
+        prefix: 26,
+    };
+    run(&mut driver, 1, Command::EnsureRouted(a, slice));
+    let mut attach_routed = |index: u64, number: u128, address: Ipv4Addr| {
+        let mut spec = spec(a, number);
+        spec.deadline = Some(now(8));
+        let floors = AuthorityFloors::empty();
+        let command = Command::AttachRouted(spec, address);
+        let outcome = driver.execute(n(index), command, Some(&index), &floors);
+        let Outcome::Attached(handle, _) = outcome.unwrap() else {
+            panic!("attachment was not created")
+        };
+        handle
+    };
+    let address = Ipv4Addr::new(10, 128, 0, 3);
+    let sibling_address = Ipv4Addr::new(10, 128, 0, 4);
+    let handle = attach_routed(2, 11, address);
+    let sibling = attach_routed(3, 12, sibling_address);
+
+    let floors = AuthorityFloors::empty();
+    let reachable = |driver: &mut ProjectNetworks<Fake>,
+                     network: Network,
+                     handle: AttachmentHandle,
+                     floors: &AuthorityFloors| {
+        driver
+            .routed_attachment(network, handle, address, floors)
+            .unwrap()
+            .map(|endpoint| endpoint.state)
+    };
+    assert_eq!(
+        reachable(&mut driver, a, handle, &floors),
+        Some(EndpointState::Attached)
+    );
+    // Reachable is not ready: the resolver still has no member to name.
+    let name = "web".to_owned().try_into().unwrap();
+    assert!(driver.lookup(a, &name, now(2)).is_empty());
+
+    let forged = AttachmentHandle {
+        token: Uuid::new_v4(),
+        ..handle
+    };
+    assert_eq!(reachable(&mut driver, a, forged, &floors), None);
+    assert_eq!(reachable(&mut driver, a, sibling, &floors), None);
+    assert_eq!(reachable(&mut driver, network(2), handle, &floors), None);
+    let next_generation = Network {
+        generation: n(2),
+        ..a
+    };
+    assert_eq!(
+        reachable(&mut driver, next_generation, handle, &floors),
+        None
+    );
+
+    engine.0.lock().unwrap().tick = Some(8);
+    assert_eq!(reachable(&mut driver, a, handle, &floors), None);
+    engine.0.lock().unwrap().tick = None;
+
+    let mut fenced = AuthorityFloors::empty();
+    fenced.fenced_assignments.insert(handle.assignment);
+    assert_eq!(reachable(&mut driver, a, handle, &fenced), None);
+    assert!(reachable(&mut driver, a, handle, &floors).is_some());
+
+    run(&mut driver, 4, Command::Fence(a, handle.assignment));
+    assert_eq!(reachable(&mut driver, a, handle, &floors), None);
+}
+
+#[test]
+fn local_bridge_attachments_are_not_routed_backends() {
+    let dir = directory();
+    let engine = Fake::default();
+    let mut driver = opened(&dir, &engine, &AuthorityFloors::empty());
+    let a = network(1);
+    run(&mut driver, 1, Command::Ensure(a));
+    let mut first = spec(a, 11);
+    first.deadline = Some(now(8));
+    let (handle, address) = attach(&mut driver, 2, first);
+    assert_eq!(
+        driver
+            .routed_attachment(a, handle, address, &AuthorityFloors::empty())
+            .unwrap(),
+        None
+    );
 }

@@ -860,6 +860,43 @@ impl<E: Engine> ProjectNetworks<E> {
             .map(|project| project.subnet))
     }
 
+    /// The attachment `handle` names, if it is live, on a routed slice and
+    /// still holds `address`.
+    ///
+    /// This proves an address, not that anything behind it is ready. An
+    /// attachment stays [`EndpointState::Attached`] unless its owner issues
+    /// [`Command::Ready`], and the host executor judges readiness from its
+    /// own probes instead. A caller that sends traffic here must hold a
+    /// fresh passing observation of the replica.
+    #[cfg(any(target_os = "linux", test))]
+    fn routed_attachment(
+        &mut self,
+        network: Network,
+        handle: AttachmentHandle,
+        address: Ipv4Addr,
+        floors: &AuthorityFloors,
+    ) -> Result<Option<Endpoint>, Error> {
+        self.refresh(floors)?;
+        let now = self.engine.now()?;
+        Ok(self
+            .active_project(network, now)
+            .filter(|project| project.subnet.routed())
+            .and_then(|project| project.endpoints.get(&handle.attachment()))
+            .filter(|endpoint| {
+                endpoint.handle == handle
+                    && endpoint.address == address
+                    && matches!(
+                        endpoint.state,
+                        EndpointState::Attached | EndpointState::Ready
+                    )
+                    && endpoint
+                        .spec
+                        .deadline
+                        .is_some_and(|deadline| deadline.valid_at(now))
+            })
+            .cloned())
+    }
+
     /// Replace the cutoff of one exact, still-live attachment. The trusted
     /// caller supplies a new certified deadline. The prior cutoff is the CAS
     /// token and no old renewal can revive the attachment on a replay.

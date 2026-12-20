@@ -14904,6 +14904,16 @@ coverage:
         tests:
           - canaveral_network::ingress_deadline::tests::ingress_cutoff_remains_live_after_a_readback_crosses_the_second_boundary
   - capabilities:
+      - feature:ingress-local-backend-observed-readiness
+    checks:
+      - job: core/project-network
+        tests:
+          - canaveral_network::tests::routed_attachments_are_reachable_without_a_ready_mark
+          - canaveral_network::tests::local_bridge_attachments_are_not_routed_backends
+      - job: core/host-executor-native
+        tests:
+          - canaverald-bin::node_enrolment::executor::worker::ingress::native::routed_ingress_admits_exact_ports_and_withdraws_before_address_reuse
+  - capabilities:
       - feature:ingress-executor-retry-and-fair-cleanup
     checks:
       - job: core/host-executor-native

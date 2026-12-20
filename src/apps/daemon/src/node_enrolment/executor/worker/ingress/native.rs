@@ -201,17 +201,7 @@ fn attach(
         panic!("expected attachment: {attachment:?}");
     };
     assert_eq!(address, endpoint);
-    assert_eq!(
-        controller
-            .execute(
-                NonZeroU64::new(id + 100).unwrap(),
-                network::Command::Ready(handle, true),
-                None,
-                &network_floors(),
-            )
-            .unwrap(),
-        network::Outcome::Updated,
-    );
+    // The host executor never marks an attachment Ready, so neither does this.
     (guest, handle)
 }
 
@@ -386,7 +376,7 @@ async fn routed_ingress_admits_exact_ports_and_withdraws_before_address_reuse() 
     let remote_address = Ipv4Addr::new(10, 128, 0, 66);
     let foreign_address = Ipv4Addr::new(10, 128, 16, 2);
     let (local_guest, local_handle) = attach(&mut local, project, local_address, 11);
-    let (sibling, _) = attach(&mut local, project, sibling_address, 12);
+    let (sibling, sibling_handle) = attach(&mut local, project, sibling_address, 12);
     let (remote_guest, _) = attach(&mut remote, project, remote_address, 13);
     let (foreign_guest, _) = attach(&mut local, foreign, foreign_address, 14);
     let gateway = first_slice.gateway();
@@ -466,7 +456,7 @@ async fn routed_ingress_admits_exact_ports_and_withdraws_before_address_reuse() 
             floors: floors.clone(),
         }),
         remote: Arc::new(threads::Fresh::new(threads::MESH_PREFIX_FRESHNESS)),
-        local: BTreeMap::from([((project, backends[0].permit), local_handle)]),
+        local: Mutex::new(vec![passing(project, backends[0].permit, local_handle)]),
     });
     let platform = LinuxPlatform::open(host.clone()).unwrap();
     let retirement = IngressRetirement {
@@ -554,6 +544,79 @@ async fn routed_ingress_admits_exact_ports_and_withdraws_before_address_reuse() 
     })
     .await
     .unwrap();
+
+    // Control lists the local backend throughout. Only this host's passing
+    // observation of that exact replica, over its own attachment, admits it.
+    // The remote backend shows that each gate was installed again.
+    let healthy = passing(project, local_backend.permit, local_handle);
+    let mut next_generation = project;
+    next_generation.generation = NonZeroU64::new(2).unwrap();
+    for (fault, replica) in [
+        ("missing", None),
+        (
+            "another permit",
+            Some(LocalReplica {
+                permit: local_backend.permit + 100,
+                ..healthy
+            }),
+        ),
+        (
+            "another network generation",
+            Some(LocalReplica {
+                network: next_generation,
+                ..healthy
+            }),
+        ),
+        (
+            "another attachment",
+            Some(LocalReplica {
+                handle: sibling_handle,
+                ..healthy
+            }),
+        ),
+        (
+            "never observed",
+            Some(LocalReplica {
+                local_until: None,
+                ..healthy
+            }),
+        ),
+        (
+            "expired",
+            Some(LocalReplica {
+                local_until: Some(Instant(1)),
+                ..healthy
+            }),
+        ),
+        (
+            "consumer refused",
+            Some(LocalReplica {
+                consumer_refused: true,
+                ..healthy
+            }),
+        ),
+    ] {
+        *host.local.lock().unwrap() = replica.into_iter().collect();
+        let prepared = platform
+            .prepare_blocking(&projection, horizon(), &[])
+            .unwrap();
+        assert!(
+            prepared.gates.contains_key(&(route, remote_backend.permit)),
+            "{fault}: the remote backend lost its gate"
+        );
+        assert!(
+            !prepared.gates.contains_key(&(route, local_backend.permit)),
+            "{fault}: the local backend was admitted"
+        );
+        refused(target(
+            ingress.clone(),
+            source,
+            local_listen.local_addr().unwrap(),
+            local_backend,
+        ))
+        .await;
+    }
+    *host.local.lock().unwrap() = vec![healthy];
 
     drop(occupied);
     let current = horizon();
@@ -846,7 +909,21 @@ struct FixtureHost {
     queue: Queue,
     networks: Mutex<Networks>,
     remote: routed::Installed,
-    local: LocalBackends,
+    local: Mutex<Vec<LocalReplica>>,
+}
+
+fn passing(
+    network: network::Network,
+    permit: Version,
+    handle: network::AttachmentHandle,
+) -> LocalReplica {
+    LocalReplica {
+        network,
+        permit,
+        handle,
+        consumer_refused: false,
+        local_until: Some(Instant(u64::MAX)),
+    }
 }
 
 impl IngressHost for FixtureHost {
@@ -862,8 +939,9 @@ impl IngressHost for FixtureHost {
         &self.remote
     }
 
-    fn local_backends(&self, _: Instant) -> io::Result<LocalBackends> {
-        Ok(self.local.clone())
+    fn local_backends(&self, observed_at: Instant) -> io::Result<LocalBackends> {
+        let replicas = self.local.lock().map_err(|_| unavailable())?;
+        Ok(observed_backends(replicas.iter().copied(), observed_at))
     }
 
     fn activate_ingress(&self, row: Row) -> io::Result<()> {
@@ -1397,7 +1475,7 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
             floors: floors.clone(),
         }),
         remote: Arc::new(threads::Fresh::new(threads::MESH_PREFIX_FRESHNESS)),
-        local: BTreeMap::from([((project, local_backend.permit), local_handle)]),
+        local: Mutex::new(vec![passing(project, local_backend.permit, local_handle)]),
     });
     let platform = LinuxPlatform::open(host.clone()).unwrap();
     let namespace = |listener: IngressRetirement| {

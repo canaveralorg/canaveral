@@ -255,6 +255,34 @@ impl State {
 
 type LocalBackends = BTreeMap<(network::Network, Version), network::AttachmentHandle>;
 
+/// A replica this host runs, as its execution loop last published it.
+#[derive(Clone, Copy)]
+struct LocalReplica {
+    network: network::Network,
+    permit: Version,
+    handle: network::AttachmentHandle,
+    consumer_refused: bool,
+    /// Until when the last passing observation of its task and probes holds.
+    local_until: Option<Instant>,
+}
+
+/// The replicas whose own observation still passes at `observed_at`, by exact
+/// network generation and permit. This is this host's half of a local
+/// backend's readiness. Control's projection is the other, and the network
+/// layer separately checks the attachment behind the handle.
+fn observed_backends(
+    replicas: impl Iterator<Item = LocalReplica>,
+    observed_at: Instant,
+) -> LocalBackends {
+    replicas
+        .filter(|replica| {
+            !replica.consumer_refused
+                && replica.local_until.is_some_and(|until| observed_at < until)
+        })
+        .map(|replica| ((replica.network, replica.permit), replica.handle))
+        .collect()
+}
+
 trait IngressHost: Send + Sync {
     fn queue(&self) -> &Queue;
     fn networks(&self) -> io::Result<std::sync::MutexGuard<'_, Networks>>;
@@ -285,16 +313,15 @@ impl IngressHost for Host {
     }
 
     fn local_backends(&self, observed_at: Instant) -> io::Result<LocalBackends> {
-        Ok(self
-            .publications()
-            .map_err(|_| unavailable())?
-            .values()
-            .filter(|entry| {
-                !entry.consumer_refused
-                    && entry.local_until.is_some_and(|until| observed_at < until)
-            })
-            .map(|entry| ((entry.network, entry.work.permit.id), entry.handle))
-            .collect())
+        let publications = self.publications().map_err(|_| unavailable())?;
+        let replicas = publications.values().map(|entry| LocalReplica {
+            network: entry.network,
+            permit: entry.work.permit.id,
+            handle: entry.handle,
+            consumer_refused: entry.consumer_refused,
+            local_until: entry.local_until,
+        });
+        Ok(observed_backends(replicas, observed_at))
     }
 
     fn activate_ingress(&self, row: Row) -> io::Result<()> {
@@ -759,7 +786,7 @@ impl LinuxPlatform {
         for backend in eligible {
             if backend.node == self.host.queue().subject.actor()
                 && !controller
-                    .ingress_local_backend(
+                    .ingress_local_attachment(
                         row.network,
                         local[&(row.network, backend.permit)],
                         backend.address,

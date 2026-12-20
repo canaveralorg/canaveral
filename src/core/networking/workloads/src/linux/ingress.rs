@@ -358,35 +358,31 @@ impl ProjectNetworks<Linux> {
         )
     }
 
-    pub fn ingress_local_backend(
+    /// Whether ingress can reach `address` through this exact attachment of
+    /// a replica on this host: live, routed, and behind its own port, which
+    /// is up. It does not say the replica is ready. The caller must hold a
+    /// fresh passing observation of it, and control must list it as a
+    /// backend.
+    pub fn ingress_local_attachment(
         &mut self,
         network: Network,
         handle: AttachmentHandle,
         address: Ipv4Addr,
         floors: &AuthorityFloors,
     ) -> Result<bool, Error> {
-        self.refresh(floors)?;
-        let now = self.engine.now()?;
-        let Some(project) = self.active_project(network, now) else {
+        let Some(endpoint) = self.routed_attachment(network, handle, address, floors)? else {
             return Ok(false);
         };
-        let Some(endpoint) = project.endpoints.get(&handle.attachment()) else {
-            return Ok(false);
-        };
-        if endpoint.handle != handle
-            || endpoint.address != address
-            || endpoint.state != EndpointState::Ready
-            || is_ingress(endpoint)
-            || endpoint
-                .spec
-                .deadline
-                .is_none_or(|deadline| !deadline.valid_at(now))
-        {
+        if is_ingress(&endpoint) {
             return Ok(false);
         }
         let names = Names::new(self.state.root, network);
-        self.engine
-            .port(&names, &names.port(endpoint), &self.engine.links()?)
+        let port = names.port(&endpoint);
+        let links = self.engine.links()?;
+        Ok(self.engine.port(&names, &port, &links)?
+            && links
+                .iter()
+                .any(|link| link.ifname == port.name && link.is_up()))
     }
 
     pub fn detach_ingress(
