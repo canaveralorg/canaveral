@@ -40,6 +40,11 @@
 //!   lost listed voter back as its next incarnation on the published work
 //!   image, naming it from the approved cut and the survivor's frozen row
 //!   (see the `return_lost` module). With two of four it refuses.
+//! - `held-return` runs `return-lost` on one survivor of two whose only holds
+//!   are keyed protected renewal confirmations, and requires each held
+//!   execution and confirmation unchanged, and no further execution, across
+//!   publication, read-back, both starts and the return (see the
+//!   `held_return` module). It skips as `held-grant` does.
 //! - `held-grant` runs `crash` on two of four survivors whose only holds are
 //!   keyed protected renewal confirmations, and carries the selected
 //!   source's confirmations through publication, read-back and both starts
@@ -111,6 +116,7 @@ enum Stage {
     Rejoin,
     ReturnLost,
     HeldGrant,
+    HeldReturn,
 }
 
 impl Stage {
@@ -118,6 +124,7 @@ impl Stage {
         match self {
             Self::HeldGrant => "held-grant".to_owned(),
             Self::ReturnLost => "return-lost".to_owned(),
+            Self::HeldReturn => "held-return".to_owned(),
             other => format!("{other:?}").to_lowercase(),
         }
     }
@@ -169,9 +176,10 @@ async fn offline_rehearsal_on_detached_copies() {
         Ok("rejoin") => Stage::Rejoin,
         Ok("return-lost") => Stage::ReturnLost,
         Ok("held-grant") => Stage::HeldGrant,
+        Ok("held-return") => Stage::HeldReturn,
         _ => panic!(
             "REHEARSAL refused: {STAGE} must be derive, intake, publish, restart, compete, crash, \
-             rejoin, return-lost or held-grant"
+             rejoin, return-lost, held-grant or held-return"
         ),
     };
     let digest = std::env::var(SUMS_DIGEST)
@@ -235,7 +243,8 @@ async fn run_in(
         | Stage::Crash
         | Stage::Rejoin
         | Stage::ReturnLost
-        | Stage::HeldGrant => {
+        | Stage::HeldGrant
+        | Stage::HeldReturn => {
             let flow = match stage {
                 Stage::Compete => Flow::Compete,
                 Stage::Crash | Stage::HeldGrant => Flow::Crash,
@@ -248,20 +257,34 @@ async fn run_in(
             if stage == Stage::ReturnLost && cut.survivors.len() != 1 {
                 return refuse("return-lost requires one survivor of two");
             }
+            if stage == Stage::HeldReturn && cut.survivors.len() != 1 {
+                return refuse("held-return requires one survivor of two");
+            }
             // Validate both frozen copies before intake and keep the selected grants.
-            let held = if stage == Stage::HeldGrant {
+            let held = if matches!(stage, Stage::HeldGrant | Stage::HeldReturn) {
                 Some(held_grant::source(&cut, &mut report).await?)
             } else {
                 None
             };
+            // Bind them to the durable executions they renew, also before intake.
+            let bound = match (&held, stage) {
+                (Some(held), Stage::HeldReturn) => {
+                    Some(held_return::bind(&cut, held, &mut report).await?)
+                }
+                _ => None,
+            };
             let approvals = inputs.approvals(&cut)?;
             let receipts = take_in(&cut, approvals, now, flow, &mut report).await?;
             if stage != Stage::Intake {
-                let published = match &held {
-                    Some(held) => {
+                let published = match (&held, &bound) {
+                    (Some(held), Some(bound)) => {
+                        held_return::seed_and_publish(&cut, &receipts, held, bound, &mut report)
+                            .await?
+                    }
+                    (Some(held), None) => {
                         held_grant::seed_and_publish(&cut, &receipts, held, &mut report).await?
                     }
-                    None => seed_and_publish(&cut, &receipts, &mut report).await?,
+                    _ => seed_and_publish(&cut, &receipts, &mut report).await?,
                 };
                 match (stage, published) {
                     (
@@ -270,7 +293,8 @@ async fn run_in(
                         | Stage::Crash
                         | Stage::Rejoin
                         | Stage::ReturnLost
-                        | Stage::HeldGrant,
+                        | Stage::HeldGrant
+                        | Stage::HeldReturn,
                         Some(published),
                     ) => {
                         let expected = Expected::of(&cut, receipts.candidate, &published.receipt)?
@@ -289,6 +313,17 @@ async fn run_in(
                                 &published,
                                 &cut,
                                 &expected,
+                                None,
+                                &mut report,
+                            )
+                            .await?;
+                        }
+                        if let (Stage::HeldReturn, Some(Ok(executions))) = (stage, &bound) {
+                            held_return::rehearse(
+                                &published,
+                                &cut,
+                                &expected,
+                                executions,
                                 &mut report,
                             )
                             .await?;
@@ -315,14 +350,15 @@ async fn run_in(
                         | Stage::Crash
                         | Stage::Rejoin
                         | Stage::ReturnLost
-                        | Stage::HeldGrant,
+                        | Stage::HeldGrant
+                        | Stage::HeldReturn,
                         None,
                     ) => {
                         report.put("restart", "skipped:publication-skipped");
                         if stage == Stage::Rejoin {
                             report.put("rejoin", "skipped:publication-skipped");
                         }
-                        if stage == Stage::ReturnLost {
+                        if matches!(stage, Stage::ReturnLost | Stage::HeldReturn) {
                             report.put("return_lost", "skipped:publication-skipped");
                         }
                     }
@@ -3520,3 +3556,6 @@ mod rejoin_stage;
 
 #[path = "held_grant_tests.rs"]
 mod held_grant;
+
+#[path = "held_return_tests.rs"]
+mod held_return;

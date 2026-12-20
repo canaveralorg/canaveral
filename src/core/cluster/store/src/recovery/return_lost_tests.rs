@@ -126,6 +126,7 @@ pub(in super::super) async fn rehearse(
     published: &VerifiedPublication,
     cut: &Cut,
     expected: &Expected<'_>,
+    watch: Option<&super::super::held_return::Watch<'_>>,
     report: &mut Report,
 ) -> Result<(), Refusal> {
     let lost = match lost_voter(published, cut, expected)? {
@@ -137,7 +138,7 @@ pub(in super::super) async fn rehearse(
     };
     let mut session = Session::open(published, cut, expected).await?;
     let limit = crate::STARTUP_TIMEOUT * 4;
-    let checked = tokio::time::timeout(limit, session.returned(&lost, report)).await;
+    let checked = tokio::time::timeout(limit, session.returned(&lost, watch, report)).await;
     // Shut down even if a check refused or timed out.
     session.close().await?;
     checked.or_else(|_| refuse("the return-lost rehearsal timed out"))?
@@ -145,10 +146,15 @@ pub(in super::super) async fn rehearse(
 
 /// Whether `now` keeps every record of `before` but the maintenance clock
 /// and adds only what applying a command records: its receipt, the queues
-/// that expire receipts and the node's own placement drain.
+/// that expire receipts and the node's own placement drain. With
+/// `rewritten`, a receipt queue or budget row that `before` already held may
+/// also have grown: a store that had already applied commands of the same
+/// sender (the `held-return` fixture's operator) appends to its queue
+/// instead of creating it.
 fn bookkeeping_only(
     before: &[Vec<rusqlite::types::Value>],
     now: &[Vec<rusqlite::types::Value>],
+    rewritten: bool,
 ) -> bool {
     const KINDS: [&str; 6] = [
         "maintenance",
@@ -166,9 +172,17 @@ fn bookkeeping_only(
     };
     let known =
         |row: &Vec<rusqlite::types::Value>| kind(row).is_some_and(|k| KINDS.contains(&k.as_str()));
+    let grown = |row: &Vec<rusqlite::types::Value>| {
+        rewritten
+            && matches!(
+                kind(row).as_deref(),
+                Some("receipt_queue" | "budget_receipt" | "prune_queue")
+            )
+            && now.iter().any(|later| later.first() == row.first())
+    };
     before
         .iter()
-        .all(|row| now.contains(row) || kind(row).as_deref() == Some("maintenance"))
+        .all(|row| now.contains(row) || kind(row).as_deref() == Some("maintenance") || grown(row))
         && now.iter().all(|row| before.contains(row) || known(row))
 }
 
@@ -303,7 +317,29 @@ impl Session {
 
     /// The whole return of the lost voter, from the old epoch's refusals to
     /// the old incarnation's refused commands after a further restart.
-    async fn returned(&mut self, lost: &Lost, report: &mut Report) -> Result<(), Refusal> {
+    /// In the `held-return` stage only: the held executions and
+    /// confirmations the selected source had, read again from the running
+    /// store's database file, independently of this stage's own records.
+    fn checkpoint(
+        &self,
+        watch: Option<&super::super::held_return::Watch<'_>>,
+        checks: &mut usize,
+        place: &str,
+    ) -> Result<(), Refusal> {
+        if let Some(watch) = watch {
+            watch.unchanged(&self.path, self.marker, place)?;
+            *checks += 1;
+        }
+        Ok(())
+    }
+
+    async fn returned(
+        &mut self,
+        lost: &Lost,
+        watch: Option<&super::super::held_return::Watch<'_>>,
+        report: &mut Report,
+    ) -> Result<(), Refusal> {
+        let mut checks = 0;
         let node = &lost.node;
         let id = node.previous.node_id;
         if !self.commit_profile().await? {
@@ -316,6 +352,7 @@ impl Session {
         let journal = fences(&self.path);
         let revision = roster(self.store()?).await?;
         let before = self.records();
+        self.checkpoint(watch, &mut checks, "returning")?;
 
         // The old epoch's identity is refused outright, and so is any offer
         // that is not from an earlier epoch.
@@ -389,6 +426,7 @@ impl Session {
             return refuse("the quarantine did not survive a restart");
         }
         report.put("return_lost_quarantine_restart", "verified");
+        self.checkpoint(watch, &mut checks, "quarantined")?;
         self.refused_admission(node, 2).await?;
         report.put("return_lost_quarantine_admission", "refused");
 
@@ -459,6 +497,7 @@ impl Session {
             return refuse("the promotion changed more than the returning node's quarantine");
         }
         report.put("return_lost_promotion", "promoted");
+        self.checkpoint(watch, &mut checks, "promoted")?;
         report.put("return_lost_other_revocations", "unchanged");
         report.put("return_lost_unrelated_records", "unchanged");
 
@@ -504,16 +543,21 @@ impl Session {
         {
             return refuse("the promotion did not survive a restart");
         }
+        self.checkpoint(watch, &mut checks, "restarted")?;
         self.earlier_incarnation_refused(node, 0x7e_2000).await?;
         if self.unrelated(id) != applied {
             return refuse("a refused command changed an unrelated record");
         }
         self.new_incarnation_applies(node, 0x7e_2010).await?;
+        self.checkpoint(watch, &mut checks, "returned")?;
+        if watch.is_some() {
+            report.put("held_return_checkpoints", checks);
+        }
         report.put("return_lost_earlier_incarnation_refusals", 6);
         report.put("return_lost_new_incarnation_controls", 6);
         if fences(&self.path) != closed
             || self.others(id) != others
-            || !bookkeeping_only(&unrelated, &self.unrelated(id))
+            || !bookkeeping_only(&unrelated, &self.unrelated(id), watch.is_some())
             || roster(self.store()?).await? != revision
         {
             return refuse("a command changed more than the returned node's own rows");
@@ -533,23 +577,30 @@ const RETIRED: u128 = 20;
 
 /// How the frozen survivor differs from the plain one-of-two fixture.
 #[derive(Clone, Copy, Default)]
-struct Frozen {
+pub(in super::super) struct Frozen {
     /// The lost voter's frozen row records no enrolment key.
-    no_enrolment: bool,
+    pub(in super::super) no_enrolment: bool,
     /// The lost voter holds a volume copy.
-    lost_copy: bool,
+    pub(in super::super) lost_copy: bool,
     /// The lost voter's current key was already revoked as an ordinary
     /// loss, before the recovery.
-    already_revoked: bool,
+    pub(in super::super) already_revoked: bool,
 }
 
 /// One survivor of two, frozen on a roster whose lost voter's row records an
 /// enrolment key, beside unrelated state a return must leave alone: the
 /// survivor's own volume copy, a revoked host and a retired node's revocation.
-async fn enrolled_lone(frozen: Frozen) -> Survivor {
+pub(in super::super) async fn enrolled_lone(frozen: Frozen) -> Survivor {
     let lone = Survivor::with_snapshot(CANDIDATE, false).await;
     pin_solo_roster(&lone).await;
     plant_roster(&[&lone], 2, lone.membership().log_id().unwrap());
+    enroll(&lone, frozen);
+    lone
+}
+
+/// Give the planted roster's lost voter the enrolment key, volume copy and
+/// revocation journal `frozen` asks for, beside the unrelated state.
+pub(in super::super) fn enroll(lone: &Survivor, frozen: Frozen) {
     let lost = Uuid::from_u128(LOST);
     let db = lone.db();
     let mut rows = crate::records::Rows::new(&db, None);
@@ -590,7 +641,6 @@ async fn enrolled_lone(frozen: Frozen) -> Survivor {
     }
     rows.put(RecordKey::MeshFences, Record::MeshFences(journal))
         .unwrap();
-    lone
 }
 
 async fn return_lost_run(survivors: &[&Survivor]) -> Result<Report, Refusal> {
