@@ -645,6 +645,29 @@ file is in place and whose daemon already loaded the profile, and exits 0
 without any change when every voter already reports it. The output holds
 versions and digests only, never the profile's evidence.
 
+If a restarted voter's daemon does not stay active or never reports the
+profile, a rerun refuses because the unit is not active. Leave the other
+voters running, and do not reboot the guest: a new boot no longer matches
+the deployment receipt. With the deployment's `CANAVERAL_LAB_HOME` and
+`CANAVERAL_LAB_PROFILE=phase1`, read why it stopped, then remove the lab
+file and start the installer-managed unit without it:
+
+```sh
+tools/lab/lab run cnv-lab-cN --root -- journalctl -b -u canaveral-core.service -o cat -n 50
+tools/lab/lab run cnv-lab-cN --root -- rm -f /run/canaveral-lab/loss-timing.json
+tools/lab/lab run cnv-lab-cN --root -- systemctl reset-failed canaveral-core.service
+tools/lab/lab run cnv-lab-cN --root -- systemctl restart canaveral-core.service
+tools/lab/lab run cnv-lab-cN --root -- systemctl is-active canaveral-core.service
+```
+
+When the unit stays active, fix what the journal named and rerun the same
+apply, which places the file and restarts that voter again. When it still
+cannot start, the lab file is not the cause. Save the journal, then
+[reset the managed deployment](../tools/lab/cluster.md#reset-the-managed-deployment)
+and deploy and measure again. A daemon that stays active but logs
+`lab_loss_timing_profile_stale` ignored the file because it names another
+installation. Check that the receipt is the current deployment's.
+
 ### Recovery states
 
 The harness records each lab guest's state in the instance directory.

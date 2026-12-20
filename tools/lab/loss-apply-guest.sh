@@ -120,14 +120,18 @@ file_state() {
   esac
 }
 
-# What the daemon logged at the start of one invocation.
+# What the daemon logged at the start of one invocation. A daemon that ignores
+# the file as stale logs that before it logs the profile as absent, so stale
+# wins over the absent line.
 loaded() {
   journalctl -b -u "$unit" "_SYSTEMD_INVOCATION_ID=$1" -o cat --no-pager |
     jq -Rsc '[split("\n")[] | fromjson? | objects | .fields | objects |
-      select(.condition == "lab_loss_timing_profile_loaded" or .condition == "lab_loss_timing_profile_absent")] |
+      select(.condition == "lab_loss_timing_profile_loaded" or .condition == "lab_loss_timing_profile_absent" or
+        .condition == "lab_loss_timing_profile_stale")] |
+      if any(.condition == "lab_loss_timing_profile_stale") then {state:"stale"} else
       last | if . == null then {state:"unknown"}
       elif .condition == "lab_loss_timing_profile_absent" then {state:"absent"}
-      else {state:"loaded", version:(.version | tostring), digest:(.digest // null)} end'
+      else {state:"loaded", version:(.version | tostring), digest:(.digest // null)} end end'
 }
 
 ours() {
@@ -210,6 +214,8 @@ restart() {
     if [[ $unit_state == active && $next =~ ^[0-9a-f]{32}$ && $next != "$expected" ]]; then
       report=$(loaded "$next") || exit 1
       if ours "$report"; then break; fi
+      jq -e '.state != "stale"' <<< "$report" >/dev/null ||
+        die 'the restarted daemon ignored the profile as stale: it names another installation'
       jq -e '.state == "unknown"' <<< "$report" >/dev/null ||
         die 'the restarted daemon did not load this profile'
     elif [[ $unit_state != activating && $unit_state != active ]]; then

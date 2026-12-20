@@ -672,6 +672,7 @@ coverage:
           - "lab::phase1 loss timing apply refuses before any change"
           - "lab::phase1 loss timing apply aborts at the first change and reports partial work"
           - "lab::phase1 loss timing apply classifies the status summary exactly"
+          - "lab::phase1 loss timing apply serializes and digests a profile as the daemon does"
           - "lab::phase1 loss timing apply command validates its arguments and the lab home before any guest call"
           - "lab::phase1 apply-timing checks inputs and locks the exact managed voter topology"
           - "lab::phase1 loss timing apply guest places the canonical envelope atomically in a trusted directory"
@@ -683,6 +684,7 @@ coverage:
           - "lab::phase1 loss timing apply refuses before any change"
           - "lab::phase1 loss timing apply aborts at the first change and reports partial work"
           - "lab::phase1 loss timing apply classifies the status summary exactly"
+          - "lab::phase1 loss timing apply serializes and digests a profile as the daemon does"
           - "lab::phase1 loss timing apply command validates its arguments and the lab home before any guest call"
           - "lab::phase1 apply-timing checks inputs and locks the exact managed voter topology"
           - "lab::phase1 loss timing apply guest places the canonical envelope atomically in a trusted directory"
@@ -12365,6 +12367,7 @@ coverage:
       - job: core/foundation
         tests:
           - canaverald-bin::config::lab_profile::tests::reads_only_a_trusted_measured_lab_profile_for_this_installation
+          - canaverald-bin::config::lab_profile::tests::startup_events_keep_the_json_fields_the_lab_guest_reads
           - canaverald-bin::node_enrolment::control::loss_detector::tests::the_leader_reports_a_committed_profile_version_and_digest_only_on_change
   - capabilities:
       - command:DeclareProtectedHostLost

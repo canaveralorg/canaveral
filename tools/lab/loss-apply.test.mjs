@@ -11,9 +11,12 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { applyDeployment, applyLossTiming, classifyTiming, exitCodes, lossTimingEnvelope, main } from './loss-apply.mjs';
-import { boundRules, measurementKind, measurementSetReference, parseLossTimingProfile, timingSummary } from './loss-timing.mjs';
+import {
+  boundRules, canonicalProfile, measurementKind, measurementSetReference, parseLossTimingProfile, timingSummary,
+} from './loss-timing.mjs';
 
 const guestScript = fileURLToPath(new URL('./loss-apply-guest.sh', import.meta.url));
+const statusSource = new URL('../../src/apps/daemon/src/local_status.rs', import.meta.url);
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const node = n => `10000000-0000-0000-0000-00000000000${n}`;
 const boot = n => `20000000-0000-0000-0000-00000000000${n}`;
@@ -226,6 +229,11 @@ test('phase1 loss timing apply is idempotent and continues a partial application
     ['place', 'cnv-lab-c1'], ['restart', 'cnv-lab-c1']]);
   assert.deepEqual(continued.steps[0], { guest: 'cnv-lab-c2', leader: false, placed: false, restarted: false, ready: true });
 
+  const ignored = cluster({ files: { 'cnv-lab-c2': 'stale' }, loaded: { 'cnv-lab-c2': { state: 'stale' } } });
+  const reapplied = await applyLossTiming(input(), ignored, limits);
+  assert.equal(reapplied.status, 'applied', reapplied.error);
+  assert.deepEqual(changes(ignored).slice(0, 2), [['place', 'cnv-lab-c2'], ['restart', 'cnv-lab-c2']]);
+
   // Every voter loaded it and the leader's proposal is in flight: nothing restarts and the term stays.
   const pending = cluster({ files: Object.fromEntries(voterNames.map(guest => [guest, 'current'])),
     loaded: Object.fromEntries(voterNames.map(guest => [guest, loaded])),
@@ -329,6 +337,32 @@ test('phase1 loss timing apply classifies the status summary exactly', () => {
   assert.equal(applyDeployment(receipt({ voters: 3 })).voters, 3);
 });
 
+// Reads the sample and its digest from the Rust test, so the two cannot drift.
+// Its version is u64::MAX, which JSON numbers here cannot hold: the canonical
+// order is checked with version 1, and the digest over the exact Rust bytes.
+test('phase1 loss timing apply serializes and digests a profile as the daemon does', () => {
+  const source = readFileSync(statusSource, 'utf8');
+  const literal = source.match(/const LAB_PROFILE_JSON: &str = concat!\(([\s\S]*?)\n\s*\);/);
+  const pinned = source.match(/const LAB_PROFILE_SHA256: &str =\s*"([0-9a-f]{64})";/);
+  assert.ok(literal && pinned, 'the Rust sample and digest must be found');
+  const rust = [...literal[1].matchAll(/r#"(.*?)"#/g)].map(part => part[1]).join('');
+  assert.equal(sha(Buffer.from(rust)), pinned[1]);
+
+  const largest = '"version":18446744073709551615,';
+  assert.ok(rust.includes(largest));
+  assert.throws(() => parseLossTimingProfile(Buffer.from(rust)), /positive integer/);
+  const small = rust.replace(largest, '"version":1,');
+  const reversed = value => value !== null && typeof value === 'object'
+    ? Object.fromEntries(Object.entries(value).reverse().map(([key, item]) => [key, reversed(item)])) : value;
+  const profile = parseLossTimingProfile(Buffer.from(JSON.stringify(reversed(JSON.parse(small)))));
+  const canonical = JSON.stringify(canonicalProfile(profile));
+  assert.equal(canonical, small);
+  assert.equal(sha(Buffer.from(canonical.replace('"version":1,', largest))), pinned[1]);
+  assert.equal(timingSummary(profile).sha256, sha(Buffer.from(small)));
+  assert.equal(lossTimingEnvelope(installation, profile).toString(),
+    `{"installationId":"${installation}","profile":${small}}`);
+});
+
 test('phase1 loss timing apply command validates its arguments and the lab home before any guest call', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'cnv-loss-apply.'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -406,7 +440,7 @@ function guest(t, body, env = {}) {
       case "$1" in
         show)
           if [[ $* == *'--value'* && $* == *InvocationID* ]]; then echo "$invocation"
-          elif [[ $* == *'--value'* ]]; then echo active
+          elif [[ $* == *'--value'* ]]; then echo "\${UNIT_STATE:-active}"
           else printf 'ActiveState=active\\nFragmentPath=/etc/systemd/system/canaveral-core.service\\nDropInPaths=%s\\nMainPID=77\\nInvocationID=%s\\n' "\${DROP_IN:-}" "$invocation"
           fi ;;
         show-environment) printf 'LANG=C.UTF-8\\n%s' "\${MANAGER_ENV:-}" ;;
@@ -429,6 +463,12 @@ function guest(t, body, env = {}) {
 
 const loadedLine = (fields = {}) => JSON.stringify({ fields: { condition: 'lab_loss_timing_profile_loaded', version: 2,
   digest: `sha256:${expected.sha256}`, ...fields } });
+// The daemon logs a stale file and then, having ignored it, an absent profile.
+const staleLines = [
+  { level: 'WARN', fields: { message: 'the lab timing profile names another installation and is ignored',
+    condition: 'lab_loss_timing_profile_stale', version: 2 } },
+  { level: 'INFO', fields: { condition: 'lab_loss_timing_profile_absent' } },
+].map(line => JSON.stringify(line)).join('\n');
 
 test('phase1 loss timing apply guest places the canonical envelope atomically in a trusted directory', t => {
   const placed = guest(t, `
@@ -460,6 +500,10 @@ test('phase1 loss timing apply guest places the canonical envelope atomically in
     assert.equal(replaced.status, 0, replaced.stderr);
     assert.deepEqual(JSON.parse(replaced.stdout), { placed: true, previous });
   }
+
+  const ignored = guest(t, 'inspect', { INVOCATION: 'b'.repeat(32), LOADED: staleLines });
+  assert.equal(ignored.status, 0, ignored.stderr);
+  assert.deepEqual(JSON.parse(ignored.stdout).loaded, { state: 'stale' });
 
   // Restart only the inspected invocation, and only once the new one loaded this profile.
   const restarted = guest(t, `
@@ -504,6 +548,12 @@ test('phase1 loss timing apply guest refuses foreign files, unmanaged installs a
       /did not load this profile/],
     [`place ${size} < "$dir/envelope.json" > /dev/null; LOADED='${loadedLine({ version: 1 })}'; restart ${'a'.repeat(32)}`,
       /did not load this profile/],
+    [`place ${size} < "$dir/envelope.json" > /dev/null; LOADED='${staleLines}'; restart ${'a'.repeat(32)}`,
+      /ignored the profile as stale/],
+    [`place ${size} < "$dir/envelope.json" > /dev/null; UNIT_STATE=failed; restart ${'a'.repeat(32)}`,
+      /did not stay active/],
+    [`place ${size} < "$dir/envelope.json" > /dev/null; UNIT_STATE=inactive; restart ${'a'.repeat(32)}`,
+      /did not stay active/],
     [`place ${size} < "$dir/envelope.json" > /dev/null; load_wait=2; restart ${'a'.repeat(32)}`, /did not report loading/],
     [`loss_apply_main ${pin} cnv-lab-h1 192.168.104.6 inspect ${installation} ${node(5)} ${boot(5)} 2 ${'a'.repeat(64)} ${'a'.repeat(64)}`,
       /control slot/],

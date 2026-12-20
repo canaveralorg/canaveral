@@ -146,6 +146,92 @@ mod tests {
         result.expect_err("the profile was accepted").to_string()
     }
 
+    /// The lab guest script picks these events out of the daemon's JSON log
+    /// by their `fields`.
+    #[test]
+    fn startup_events_keep_the_json_fields_the_lab_guest_reads() {
+        let root = tempfile::tempdir().unwrap();
+        let marker = root.path().join("guest");
+        let directory = root.path().join("lab");
+        fs::write(&marker, b"").unwrap();
+        fs::create_dir(&directory).unwrap();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)).unwrap();
+        let installation = Uuid::from_u128(40);
+        let path = directory.join(FILE);
+        let envelope = serde_json::json!({
+            "installationId": installation,
+            "profile": profile("measured-lab"),
+        });
+        fs::write(&path, serde_json::to_vec(&envelope).unwrap()).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        let source = Source {
+            marker: &marker,
+            directory: &directory,
+            owner: fs::metadata(root.path()).unwrap().uid(),
+        };
+        let profile = read(&source, installation).unwrap().unwrap();
+
+        // Only the daemon's startup, which reads the fixed guest paths, logs
+        // the loaded event, so it is repeated here and held to that source.
+        let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(words(include_str!("compose/serve.rs")).contains(&words(
+            r#"tracing::info!(
+                condition = "lab_loss_timing_profile_loaded",
+                version = profile.version,
+                digest = %node_enrolment::loss_detector::digest(profile),
+            )"#
+        )));
+        let emit = || {
+            assert!(read(&source, Uuid::from_u128(41)).unwrap().is_none());
+            tracing::info!(
+                condition = "lab_loss_timing_profile_loaded",
+                version = profile.version,
+                digest = %crate::node_enrolment::loss_detector::digest(&profile),
+            );
+        };
+        let log = root.path().join("log");
+        let writer = File::create(&log).unwrap();
+        tracing::subscriber::with_default(crate::supervisor_logger(writer), || {
+            // Another test may have registered the stale event with no
+            // subscriber; this makes this thread's subscriber see it.
+            assert!(read(&source, Uuid::from_u128(41)).unwrap().is_none());
+            tracing::callsite::rebuild_interest_cache();
+            emit();
+        });
+        let events: Vec<serde_json::Value> = fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let [.., stale, loaded] = events.as_slice() else {
+            panic!("expected both events: {events:?}");
+        };
+        assert_eq!(stale["level"], "WARN");
+        assert_eq!(
+            stale["fields"],
+            serde_json::json!({
+                "message": "the lab timing profile names another installation and is ignored",
+                "condition": "lab_loss_timing_profile_stale",
+                "version": 3,
+            })
+        );
+        let bytes = serde_json::to_vec(&profile).unwrap();
+        let digest: String = ring::digest::digest(&ring::digest::SHA256, &bytes)
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(loaded["level"], "INFO");
+        assert_eq!(
+            loaded["fields"],
+            serde_json::json!({
+                "condition": "lab_loss_timing_profile_loaded",
+                "version": 3,
+                "digest": format!("sha256:{digest}"),
+            })
+        );
+    }
+
     #[test]
     fn reads_only_a_trusted_measured_lab_profile_for_this_installation() {
         let root = tempfile::tempdir().unwrap();

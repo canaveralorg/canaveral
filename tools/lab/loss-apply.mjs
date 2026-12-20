@@ -156,7 +156,7 @@ async function steady(io, deployment, pins, accept, limits, what) {
 function inspected(slot, seen) {
   need(seen?.guest === slot.guest && /^[0-9a-f]{32}$/.test(seen.invocation ?? '') &&
     ['absent', 'trusted'].includes(seen.directory) && ['absent', 'current', 'stale', 'older'].includes(seen.file) &&
-    ['loaded', 'absent', 'unknown'].includes(seen.loaded?.state), `${slot.guest}: invalid inspection receipt.`);
+    ['loaded', 'absent', 'stale', 'unknown'].includes(seen.loaded?.state), `${slot.guest}: invalid inspection receipt.`);
   return seen;
 }
 
