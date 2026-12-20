@@ -1327,7 +1327,6 @@ async fn learner_keeps_admitted_issuers_until_replay_reaches_its_admission() {
 struct TlsMember {
     transport: Arc<TlsTransport>,
     gate: Arc<TestGate>,
-    vouch_disabled: Arc<AtomicBool>,
     store: Option<SqliteStore>,
 }
 
@@ -1357,7 +1356,6 @@ impl TlsMember {
         options.advertised_addresses = vec![self.transport.local_addr().unwrap()];
         options.seed_peers = seeds;
         options.gate = self.gate.clone();
-        options.vouch_disabled = self.vouch_disabled.clone();
         let compaction = CompactionOptions {
             entries: None,
             bytes: None,
@@ -1507,7 +1505,6 @@ async fn tls_learner_catches_up_through_its_pinned_admission() {
         members.push(TlsMember {
             transport: Arc::new(transport.unwrap()),
             gate: Arc::new(TestGate::default()),
-            vouch_disabled: Arc::default(),
             store: None,
         });
     }
@@ -1762,12 +1759,9 @@ async fn tls_learner_catches_up_through_its_pinned_admission() {
     .unwrap_or_else(|_| panic!("seed {SEED}: no leader applied the edit"));
     applied_through(members[3].store(), edit_index).await;
 
-    // A vouch round racing the final entry can learn the removed seed from
-    // a voter still at the joint configuration, admitting it for Raft
-    // traffic until the next change. That is vouching, not the seed floor,
-    // so the learner stops vouching here to check the floor alone.
-    members[3].vouch_disabled.store(true, Ordering::Release);
-    // The cluster promotes the learner and removes the other seed.
+    // Leave vouching enabled through the transition. A delayed answer from
+    // a voter still in the joint configuration cannot restore the removed
+    // seed once the final configuration has committed here.
     let leader = tls_leader(&members, [1, 2]).await;
     let other = 3 - leader;
     let revision = members[leader]
