@@ -10624,10 +10624,22 @@ coverage:
           - canaveral_container::runtime::tests::an_object_under_either_prefix_refuses_create_without_effect
           - canaveral_container::runtime::tests::an_unknown_recorded_prefix_refuses_to_open
           - canaveral_container::runtime::tests::containment_exit_cutoff_matches_the_replica_prefix
+          - canaveral_container::runtime::tests::alternate_collisions_name_the_conflicting_object
       - job: core/container-native
         tests:
           - canaveral_container::native::cgroup::containment_requests_kill_even_when_freeze_fails
           - containerd_native::pinned_containerd_replica_lifecycle
+  - capabilities:
+      - feature:container-journal-cnvrepl5-upgrade-and-previous-release-fence
+    checks:
+      - job: core/container
+        tests:
+          - canaveral_container::journal::tests::cnvrepl4_golden
+          - canaveral_container::journal::tests::cnvrepl5_golden
+          - canaveral_container::runtime::tests::a_previous_journal_upgrades_each_entry_and_keeps_a_recorded_prefix
+          - canaveral_container::runtime::tests::a_current_entry_without_a_recorded_prefix_refuses_to_open
+          - canaveral_container::runtime::tests::an_upgraded_journal_is_closed_to_the_previous_release
+          - canaveral_container::runtime::tests::replicas_journaled_before_cvl_keep_their_cnv_objects_after_upgrade
   - capabilities:
       - container-outcome:Refused
       - container-refusal:InvalidSpec

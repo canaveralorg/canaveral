@@ -52,7 +52,7 @@ Ports are declarations with no host listener or publication.
 
 ## Ownership and recovery
 
-One exclusive owner holds the root's journal lock. Each CNVREPL4 journal
+One exclusive owner holds the root's journal lock. Each CNVREPL5 journal
 checkpoint carries a payload checksum. Its independent directory attribute pins
 the successor digest and the journal lock identity. Publication flushes the
 staged file and its directory entry, durably pins the successor, renames it and
@@ -60,8 +60,26 @@ flushes the directory again before dispatch. Recovery can publish the exact
 pinned stage. It refuses an older checkpoint or a missing journal in an
 initialized root. A privileged restore can replay the marker and journal
 together. The committed floors prevent sealed operations and destroyed
-executions from being replayed in that case. An old journal format refuses to
-open. Reprovisioning requires confirmed exclusion of its workloads.
+executions from being replayed in that case. Reprovisioning requires
+confirmed exclusion of its workloads.
+
+The journal opens two envelopes. CNVREPL5 is the one this release writes.
+CNVREPL4, the envelope 0.10.0-rc.1 wrote, opens for one release through an
+upgrade that records the `cnv` prefix on each replica entry; opening alone
+writes nothing. Every checkpoint is written as CNVREPL5, so the journal
+becomes CNVREPL5 at the first store after an upgrade, before any effect
+that store precedes. Any other envelope, including CNVREPL3 and a newer
+one, refuses to open with `Journal`, as does a CNVREPL5 entry without a
+recorded prefix.
+
+A failed start after an upgrade restores the previous binary and the
+control state but not the container journal. A 0.10.0-rc.1 binary reads
+only CNVREPL4, so it refuses a journal this release has stored with
+`Journal` and adopts, reaps or recreates nothing: it never ignores the
+recorded prefixes and creates `cnv-` objects for a replica that owns `cvl-`
+ones. Its containers stay unmanaged until this release is installed again
+and opens the journal unchanged. A journal this release only opened stays
+CNVREPL4 and still opens under the previous binary.
 
 The private root is initialized for one organisation and checks that binding
 on open and on requests. The organisation namespace records the journal UUID
@@ -76,11 +94,14 @@ journal entry records the prefix when the entry is created. New replicas use
 `cvl-`. An entry the previous release journaled has no recorded prefix and
 keeps the `cnv-` names it already issued, so an upgraded host keeps managing
 its running replicas and never creates a second set of objects for them. The
-entry records `cnv` at its next checkpoint. A member whose digest also names
-an object or member cgroup under the other prefix is ambiguous: the replica
-is held, create refuses with `Ownership`, and neither set is changed until an
-operator removes the stray one. An unknown recorded prefix refuses to open
-the journal. Containment cutoffs count member cgroups under both prefixes.
+upgrade records `cnv` on the entry, and the next checkpoint stores it. A
+member whose digest also names an object, a committed snapshot or a member
+cgroup under the other prefix is ambiguous: the replica is held, create
+refuses with `Ownership`, and neither set is changed until an operator
+removes the stray one. The observation's foreign inventory names that
+alternate object, also when it is a committed snapshot or a member cgroup
+that the engine listing does not show. An unknown recorded prefix refuses
+to open the journal. Containment cutoffs count member cgroups under both prefixes.
 The `cnv-` names are accepted for one release; a replica that still has them
 must be replaced by a new execution before the release that drops them.
 

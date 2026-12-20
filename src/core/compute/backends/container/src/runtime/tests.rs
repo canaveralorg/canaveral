@@ -2083,15 +2083,18 @@ fn an_emptied_namespace_is_retired_only_after_the_last_destroy() {
 
 /// Rewrites the journal and engine as the release before `cvl` left them:
 /// entries without a recorded prefix, and member objects named `cnv-`.
+/// Rewrites the journal as 0.10.0-rc.1 left it: a `CNVREPL4` envelope whose
+/// entries record no prefix, with the engine objects under `cnv-` names.
 fn journal_before_cvl(dir: &tempfile::TempDir, fake: &Fake) {
     let mut journal = Journal::open(&dir.path().canonicalize().unwrap()).unwrap();
-    let mut state: serde_json::Value = journal.load(serde_json::Value::Null).unwrap();
+    let mut state = journal.load(serde_json::Value::Null, Ok).unwrap();
     for entry in state["replicas"].as_array_mut().unwrap() {
         let recorded = entry.as_object_mut().unwrap().remove("prefix");
         assert_eq!(recorded, Some(serde_json::json!("cvl")));
     }
-    journal.store(&state).unwrap();
+    journal.store_previous(&state).unwrap();
     drop(journal);
+    assert_eq!(journal_magic(dir), *b"CNVREPL4");
     let legacy = |name: String| match name.strip_prefix("cvl-") {
         Some(digest) => format!("cnv-{digest}"),
         None => name,
@@ -2118,6 +2121,11 @@ fn member_objects(execution: Execution, prefix: ObjectPrefix) -> Vec<String> {
 fn journal_text(dir: &tempfile::TempDir) -> String {
     let bytes = std::fs::read(dir.path().join(crate::journal::NAME)).unwrap();
     String::from_utf8(bytes[8 + 32..].to_vec()).unwrap()
+}
+
+fn journal_magic(dir: &tempfile::TempDir) -> [u8; 8] {
+    let bytes = std::fs::read(dir.path().join(crate::journal::NAME)).unwrap();
+    bytes[..8].try_into().unwrap()
 }
 
 #[test]
@@ -2191,12 +2199,16 @@ fn replicas_journaled_before_cvl_keep_their_cnv_objects_after_upgrade() {
     // names: no hold, no foreign inventory and no second set of objects.
     let mut driver = reopen(&dir, &fake);
     assert_eq!(driver.state.replicas[0].prefix, ObjectPrefix::Cnv);
+    // Opening alone writes nothing: the previous release could still open it.
+    assert_eq!(journal_magic(&dir), *b"CNVREPL4");
     let observed = observe(&mut driver, 10, Readiness::Ready);
     assert_eq!(observed.replica, Lifecycle::Running);
     assert!(!observed.held);
     assert!(observed.foreign.is_empty());
-    // Its next checkpoint records the prefix it already used.
+    // Its next checkpoint records the prefix it already used, in the
+    // envelope the previous release refuses to open.
     assert!(journal_text(&dir).contains(r#""prefix":"cnv""#));
+    assert_eq!(journal_magic(&dir), *b"CNVREPL5");
     drop(driver);
     let mut driver = reopen(&dir, &fake);
     assert_eq!(driver.state.replicas[0].prefix, ObjectPrefix::Cnv);
@@ -2335,23 +2347,196 @@ fn an_object_under_either_prefix_refuses_create_without_effect() {
 
 #[test]
 fn an_unknown_recorded_prefix_refuses_to_open() {
+    for previous in [false, true] {
+        let (dir, _fake, mut driver) = fixture();
+        advance(&mut driver, 1);
+        drop(driver);
+        rewrite_entry(&dir, previous, |entry| {
+            entry.insert("prefix".into(), serde_json::json!("cvx"));
+        });
+        assert!(
+            matches!(build(&dir), Err(Error::Journal)),
+            "previous={previous}"
+        );
+    }
+}
+
+#[test]
+fn a_current_entry_without_a_recorded_prefix_refuses_to_open() {
     let (dir, _fake, mut driver) = fixture();
     advance(&mut driver, 1);
     drop(driver);
-    let path = dir.path().canonicalize().unwrap();
-    let mut journal = Journal::open(&path).unwrap();
-    let mut state: serde_json::Value = journal.load(serde_json::Value::Null).unwrap();
-    state["replicas"][0]["prefix"] = serde_json::json!("cvx");
-    journal.store(&state).unwrap();
-    drop(journal);
+    rewrite_entry(&dir, false, |entry| {
+        entry.remove("prefix");
+    });
+    assert_eq!(journal_magic(&dir), *b"CNVREPL5");
+    assert!(matches!(build(&dir), Err(Error::Journal)));
+}
+
+#[test]
+fn a_previous_journal_upgrades_each_entry_and_keeps_a_recorded_prefix() {
+    let entry = |prefix: Option<&str>| {
+        let mut entry = serde_json::json!({"phase": "Started"});
+        if let Some(prefix) = prefix {
+            entry["prefix"] = serde_json::json!(prefix);
+        }
+        entry
+    };
+    let state = serde_json::json!({
+        "organisation": "x",
+        "replicas": [entry(None), entry(Some("cvl")), entry(Some("cnv"))],
+    });
+    let upgraded = upgrade_previous(state.clone()).unwrap();
+    let prefixes: Vec<_> = upgraded["replicas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["prefix"].as_str().unwrap())
+        .collect();
+    assert_eq!(prefixes, ["cnv", "cvl", "cnv"]);
+    assert_eq!(upgraded["organisation"], state["organisation"]);
+    assert_eq!(
+        upgrade_previous(serde_json::json!({"replicas": []})).unwrap(),
+        serde_json::json!({"replicas": []})
+    );
+    for malformed in [
+        serde_json::Value::Null,
+        serde_json::json!({}),
+        serde_json::json!({"replicas": {}}),
+        serde_json::json!({"replicas": [1]}),
+    ] {
+        assert!(
+            matches!(upgrade_previous(malformed.clone()), Err(Error::Journal)),
+            "{malformed}"
+        );
+    }
+}
+
+/// Upgrade, a failed start and the installer's restore of the previous
+/// binary: the container journal is not rolled back with it.
+#[test]
+fn an_upgraded_journal_is_closed_to_the_previous_release() {
+    let (dir, fake, mut driver) = fixture();
+    advance(&mut driver, 2);
+    drop(driver);
+    journal_before_cvl(&dir, &fake);
+    let previous = std::fs::read(dir.path().join(crate::journal::NAME)).unwrap();
+
+    // The upgraded runtime creates a `cvl-` replica in another slot next to
+    // the running `cnv-` one.
+    let mut driver = reopen(&dir, &fake);
+    let mut next = req(13);
+    next.execution.slot = 1;
+    assert_eq!(
+        run(&mut driver, Effect::Create, next).unwrap(),
+        Outcome::Applied(Effect::Create)
+    );
+    drop(driver);
+    let upgraded = std::fs::read(dir.path().join(crate::journal::NAME)).unwrap();
+    assert!(upgraded.starts_with(b"CNVREPL5"));
+    assert!(previous.starts_with(b"CNVREPL4"));
+    // The previous release reads only `CNVREPL4` and refuses the journal
+    // rather than ignoring the recorded prefixes and creating `cnv-`
+    // objects for a replica that owns `cvl-` ones.
+    assert!(upgraded.strip_prefix(b"CNVREPL4".as_slice()).is_none());
+    assert!(journal_text(&dir).contains(r#""prefix":"cvl""#));
+    // Reinstalling this release opens it again with both prefixes.
+    let driver = reopen(&dir, &fake);
+    let prefixes: Vec<_> = driver
+        .state
+        .replicas
+        .iter()
+        .map(|entry| entry.prefix)
+        .collect();
+    assert_eq!(prefixes, [ObjectPrefix::Cnv, ObjectPrefix::Cvl]);
+}
+
+#[test]
+fn alternate_collisions_name_the_conflicting_object() {
+    let spec = replica();
+    let execution = req(1).execution;
+    let target = Target {
+        root: Uuid::from_u128(1),
+        execution,
+        namespace_owner: None,
+        spec: &spec,
+        network: None,
+        stamp: Uuid::nil(),
+        images: None,
+        #[cfg(target_os = "linux")]
+        watchdog: None,
+        prefix: ObjectPrefix::Cvl,
+    };
+    let [web, sidecar] = [&spec.containers[0], &spec.containers[1]]
+        .map(|member| execution.object(ObjectPrefix::Cnv, &member.name));
+    let hold = |other: &mut Vec<String>, committed: &BTreeSet<String>, groups: &[&String]| {
+        let mut states = vec![EngineMember::Running; 2];
+        target
+            .hold_alternates(&mut states, other, committed, |member| {
+                Ok(groups.contains(&&execution.object(ObjectPrefix::Cnv, &member.name)))
+            })
+            .unwrap();
+        states
+    };
+    use EngineMember::{Foreign, Running};
+
+    // No alternate: nothing changes.
+    let mut other = vec!["unrelated".to_owned()];
+    assert_eq!(hold(&mut other, &BTreeSet::new(), &[]), [Running, Running]);
+    assert_eq!(other, ["unrelated"]);
+
+    // A listed alternate is held and not listed twice.
+    let mut other = vec![web.clone()];
+    assert_eq!(hold(&mut other, &BTreeSet::new(), &[]), [Foreign, Running]);
+    assert_eq!(other, [web.as_str()]);
+
+    // A committed snapshot is absent from the listing; the probe names it.
+    let mut other = Vec::new();
+    let committed = BTreeSet::from([sidecar.clone()]);
+    assert_eq!(hold(&mut other, &committed, &[]), [Running, Foreign]);
+    assert_eq!(other, [sidecar.as_str()]);
+
+    // So is a member cgroup under the other prefix.
+    let mut other = Vec::new();
+    assert_eq!(
+        hold(&mut other, &BTreeSet::new(), &[&web]),
+        [Foreign, Running]
+    );
+    assert_eq!(other, [web.as_str()]);
+
+    // A failed cgroup read fails the probe.
+    let mut states = vec![Running; 2];
     assert!(matches!(
-        Runtime::build(
-            &path,
-            req(1).execution.organisation,
-            &AuthorityFloors::empty(),
-            Box::new(Fake::default()),
-            None,
-        ),
-        Err(Error::Journal)
+        target.hold_alternates(&mut states, &mut Vec::new(), &BTreeSet::new(), |_| {
+            Err(Error::EngineUnavailable)
+        }),
+        Err(Error::EngineUnavailable)
     ));
+}
+
+fn build(dir: &tempfile::TempDir) -> Result<Runtime, Error> {
+    Runtime::build(
+        &dir.path().canonicalize().unwrap(),
+        req(1).execution.organisation,
+        &AuthorityFloors::empty(),
+        Box::new(Fake::default()),
+        None,
+    )
+}
+
+/// Edits the first replica entry and stores the state again, in the
+/// previous envelope or the current one.
+fn rewrite_entry(
+    dir: &tempfile::TempDir,
+    previous: bool,
+    edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>),
+) {
+    let mut journal = Journal::open(&dir.path().canonicalize().unwrap()).unwrap();
+    let mut state = journal.load(serde_json::Value::Null, Ok).unwrap();
+    edit(state["replicas"][0].as_object_mut().unwrap());
+    if previous {
+        journal.store_previous(&state).unwrap();
+    } else {
+        journal.store(&state).unwrap();
+    }
 }

@@ -103,6 +103,31 @@ impl Target<'_> {
     pub(crate) fn other_object(&self, member: &MemberName) -> String {
         self.execution.object(self.prefix.other(), member)
     }
+
+    /// Holds each member whose digest also names an engine object, a
+    /// committed snapshot or a member cgroup under the other prefix, and
+    /// names that alternate in `other` so the observation reports the
+    /// actual conflicting object. `other` lists the engine names the caller
+    /// already found; `group_present` reads the other prefix's member cgroup.
+    pub(crate) fn hold_alternates(
+        &self,
+        states: &mut [EngineMember],
+        other: &mut Vec<String>,
+        committed: &BTreeSet<String>,
+        mut group_present: impl FnMut(&ContainerSpec) -> Result<bool, Error>,
+    ) -> Result<(), Error> {
+        for (state, member) in states.iter_mut().zip(&self.spec.containers) {
+            let alternate = self.other_object(&member.name);
+            let listed = other.contains(&alternate);
+            if listed || committed.contains(&alternate) || group_present(member)? {
+                *state = EngineMember::Foreign;
+                if !listed {
+                    other.push(alternate);
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The engine side of [`ImagePreparer`].
@@ -220,10 +245,30 @@ struct Entry {
     evidence: Vec<Lifecycle>,
     replica_evidence: Lifecycle,
     exclusion: Option<ExclusionProof>,
-    /// Absent in entries the previous release journaled: they keep the
-    /// `cnv-` objects they already issued.
-    #[serde(default = "ObjectPrefix::journaled_before_cvl")]
+    /// Recorded by every `CNVREPL5` entry. [`upgrade_previous`] records
+    /// `cnv` for the `CNVREPL4` entries 0.10.0-rc.1 journaled, which keep the
+    /// objects they already issued.
     prefix: ObjectPrefix,
+}
+
+/// Upgrades a `CNVREPL4` state, the format 0.10.0-rc.1 wrote: its replica
+/// entries record no prefix and used `cnv-` names. A recorded prefix is kept
+/// and an unknown one refuses at decoding. Anything other than an object
+/// with a list of entry objects refuses the open.
+fn upgrade_previous(mut state: serde_json::Value) -> Result<serde_json::Value, Error> {
+    let entries = state
+        .get_mut("replicas")
+        .and_then(serde_json::Value::as_array_mut)
+        .ok_or(Error::Journal)?;
+    for entry in entries {
+        let entry = entry.as_object_mut().ok_or(Error::Journal)?;
+        if !entry.contains_key("prefix") {
+            let prefix = serde_json::to_value(ObjectPrefix::journaled_before_cvl())
+                .map_err(|_| Error::Journal)?;
+            entry.insert("prefix".into(), prefix);
+        }
+    }
+    Ok(state)
 }
 
 #[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
@@ -310,15 +355,18 @@ impl Runtime {
         supervisor_key: Option<[u8; 32]>,
     ) -> Result<Self, Error> {
         let mut journal = Journal::open(path)?;
-        let state = journal.load(State {
-            organisation,
-            namespace_owner: None,
-            replicas: Vec::new(),
-            receipts: BTreeMap::new(),
-            floor: None,
-            cache_prunes: BTreeMap::new(),
-            sequence: 0,
-        })?;
+        let state = journal.load(
+            State {
+                organisation,
+                namespace_owner: None,
+                replicas: Vec::new(),
+                receipts: BTreeMap::new(),
+                floor: None,
+                cache_prunes: BTreeMap::new(),
+                sequence: 0,
+            },
+            upgrade_previous,
+        )?;
         if state.organisation != organisation {
             return Err(Error::PrivateDirectory);
         }

@@ -794,17 +794,23 @@ impl Native {
         if namespace.is_none() {
             let mut states = Vec::new();
             for member in &target.spec.containers {
-                states.push(if self.other_group_present(target, member)? {
-                    Foreign
-                } else if self.cgroup_empty(target, &target.object(&member.name))? {
-                    Missing
-                } else {
-                    Unknown
-                });
+                states.push(
+                    if self.cgroup_empty(target, &target.object(&member.name))? {
+                        Missing
+                    } else {
+                        Unknown
+                    },
+                );
             }
+            // Without a namespace only a member cgroup can name the other
+            // prefix; the probe reports that group's name.
+            let mut other = Vec::new();
+            target.hold_alternates(&mut states, &mut other, &BTreeSet::new(), |member| {
+                self.other_group_present(target, member)
+            })?;
             return Ok(Probe {
                 states,
-                other: Vec::new(),
+                other,
                 owned_artifacts: false,
             });
         }
@@ -925,16 +931,12 @@ impl Native {
             }
         }
         // A member whose digest also names an object under the other prefix
-        // is ambiguous: neither set is adopted, reaped or recreated.
-        for (state, member) in states.iter_mut().zip(&target.spec.containers) {
-            let alternate = target.other_object(&member.name);
-            if other.contains(&alternate)
-                || committed.contains(&alternate)
-                || self.other_group_present(target, member)?
-            {
-                *state = Foreign;
-            }
-        }
+        // is ambiguous: neither set is adopted, reaped or recreated. A
+        // committed snapshot or member cgroup under that name is not in the
+        // listing, so the probe names it as the conflicting object.
+        target.hold_alternates(&mut states, &mut other, &committed, |member| {
+            self.other_group_present(target, member)
+        })?;
         Ok(Probe {
             states,
             other,
