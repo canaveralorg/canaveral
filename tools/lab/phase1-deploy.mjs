@@ -226,12 +226,31 @@ async function checkSpares(spares, voters) {
   return results;
 }
 
-async function deploy(pin, manifestPath, previousPin, after, { vmMedia, voters, prepareRenewalPins, ...options }, guests) {
+// A plan's lab control settings in the form the guest reports for an
+// installed configuration and for a running service.
+const labSettings = ({ raftCuts, lossTimingProfile }) =>
+  ({ lab_raft_cuts: raftCuts, lab_loss_timing_profile: lossTimingProfile });
+const validLabSettings = value => value !== null && typeof value === 'object' &&
+  Object.keys(value).length === 2 && typeof value.lab_raft_cuts === 'boolean' &&
+  typeof value.lab_loss_timing_profile === 'boolean';
+const sameLabSettings = (left, right) => left.lab_raft_cuts === right.lab_raft_cuts &&
+  left.lab_loss_timing_profile === right.lab_loss_timing_profile;
+
+async function deploy(pin, manifestPath, previousPin, after,
+  { vmMedia, voters, prepareRenewalPins, labRaftCuts, labLossProfile, ...options }, guests) {
   const started = performance.now();
   const { active, spares } = topology(voters, guests);
   if (prepareRenewalPins && !options.ordinaryRenewal) {
     throw new Error('Renewal pin preparation requires ordinary renewal.');
   }
+  if (labLossProfile && !(options.labLossTiming && options.ordinaryRenewal && options.protectedHostFailover)) {
+    throw new Error('The lab loss timing profile requires lab loss timing, ordinary renewal and protected host failover.');
+  }
+  // Lab control settings are not bootstrap options: the seed and each control
+  // join carry them in their own installed unit and configuration.
+  const labControls = { raftCuts: labRaftCuts, lossTimingProfile: labLossProfile };
+  const plannedLab = labSettings(labControls);
+  const noLab = labSettings({ raftCuts: false, lossTimingProfile: false });
   const { commit, target, versions, binaries, openapi_sha256 } = buildRecord(pin, manifestPath);
   const media = vmMedia && placementMedia(vmMedia);
   if (media && !binaries.some(file => file.name === 'vm-supervisor')) {
@@ -259,7 +278,9 @@ async function deploy(pin, manifestPath, previousPin, after, { vmMedia, voters, 
         [pin, slot.guest, slot.endpoint, operation, ...(previousPin ? [`--from=${previousPin}`] : []),
           ...(slot.expected_role === 'control' && ordinaryRenewal ? ['--ordinary-renewal'] : []),
           ...(slot === seed && protectedHostFailover ? ['--protected-host-failover'] : []),
-          ...(slot === seed && labLossTiming ? ['--lab-loss-timing'] : []), ...args],
+          ...(slot === seed && labLossTiming ? ['--lab-loss-timing'] : []),
+          ...(slot.expected_role === 'control' && labRaftCuts ? ['--lab-raft-cuts'] : []),
+          ...(slot.expected_role === 'control' && labLossProfile ? ['--lab-loss-profile'] : []), ...args],
         input === undefined ? [] : [Buffer.from(JSON.stringify(input))], 45_000, 65536);
     } catch (error) {
       throw new Error(`${slot.guest}: ${operation}: ${error.message}`, { cause: error });
@@ -272,7 +293,9 @@ async function deploy(pin, manifestPath, previousPin, after, { vmMedia, voters, 
         (receipt.identity && (!uuid.test(receipt.identity.node_id) ||
           !uuid.test(receipt.identity.installation_id))) ||
         (receipt.mesh_endpoints != null && (!Array.isArray(receipt.mesh_endpoints) ||
-          !receipt.mesh_endpoints.every(endpoint => typeof endpoint === 'string')))) {
+          !receipt.mesh_endpoints.every(endpoint => typeof endpoint === 'string'))) ||
+        (receipt.lab_settings !== null && !validLabSettings(receipt.lab_settings)) ||
+        typeof receipt.lab_guest !== 'boolean') {
       throw new Error(`${slot.guest}: invalid deployment identity or build receipt`);
     }
     return receipt;
@@ -302,6 +325,20 @@ async function deploy(pin, manifestPath, previousPin, after, { vmMedia, voters, 
     throw new Error(`${reshaped.map(slot => slot.guest).join(', ')}: deployed with a different topology than ` +
       `${voters} voters; reset with the voter count it was deployed with first.`);
   }
+  // The installer fixes the lab control settings of a service, so a deployment
+  // that requests others is refused here, before anything changes. A host
+  // never carries them, and the settings need the guest's lab marker.
+  const labMismatch = slots.filter(({ expected_role, local }) => local.lab_settings !== null &&
+    !sameLabSettings(local.lab_settings, expected_role === 'control' ? plannedLab : noLab));
+  if (labMismatch.length) {
+    throw new Error(`${labMismatch.map(slot => slot.guest).join(', ')}: installed with different lab control ` +
+      'settings than this deployment requests; deploy with the settings it was installed with, or reset first.');
+  }
+  const unmarked = (labRaftCuts || labLossProfile) ? controls.filter(({ local }) => !local.lab_guest) : [];
+  if (unmarked.length) {
+    throw new Error(`${unmarked.map(slot => slot.guest).join(', ')}: lab control settings require the lab ` +
+      'guest marker that the phase1 provisioner installs.');
+  }
   await checkSpares(spares, voters);
   const startingCluster = seed.local.identity?.installation_id;
   if (baseline && (startingCluster !== baseline.installation_id ||
@@ -309,6 +346,8 @@ async function deploy(pin, manifestPath, previousPin, after, { vmMedia, voters, 
       !slots.every(({ guest, local }) => local.identity && baseline.guests.some(
         entry => entry?.guest === guest && entry.node_id === local.identity.node_id)) ||
       (baseline.voters !== undefined && baseline.voters !== voters) ||
+      (baseline.lab_controls !== undefined && (baseline.lab_controls?.raftCuts !== labRaftCuts ||
+        baseline.lab_controls.lossTimingProfile !== labLossProfile)) ||
       !controls.some(({ local }) => local.identity.node_id === previousLeader.nodeId))) {
     throw new Error('Previous deployment receipt does not match the live installation and slots.');
   }
@@ -665,6 +704,16 @@ async function deploy(pin, manifestPath, previousPin, after, { vmMedia, voters, 
     };
   }
   const renewalPins = options.ordinaryRenewal ? await settleRenewalPins() : undefined;
+  // Read back what each running service actually carries before the receipt
+  // claims the lab controls: the plan on every voter, nothing on a host.
+  for (const slot of slots) {
+    const reported = await rpc(slot, 'lab-controls');
+    if (!validLabSettings(reported)) throw new Error(`${slot.guest}: invalid lab control receipt`);
+    if (!sameLabSettings(reported, slot.expected_role === 'control' ? plannedLab : noLab)) {
+      throw new Error(`${slot.guest}: the running service carries different lab control settings than this ` +
+        'deployment requests.');
+    }
+  }
   const pings = [];
   for (const [i, slot] of slots.entries()) {
     const seen = live.observations[i];
@@ -687,6 +736,7 @@ async function deploy(pin, manifestPath, previousPin, after, { vmMedia, voters, 
     versions: { canaverald: versions.canaverald, canaveral: versions.canaveral }, build_sha256: pin,
     openapi_sha256, binaries: binaries.map(({ name, size, sha256 }) => ({ name, size, sha256 })),
     raft_leader: live.elected, roster, bootstrap_options: live.observations[0].bootstrapOptions,
+    lab_controls: labControls,
     ...(renewalPins && { renewal_pins: renewalPins }),
     ...(baseline && { leader_change: {
       previous: previousLeader, current: live.elected, changed: previousLeader.nodeId !== live.elected.nodeId,
@@ -767,6 +817,8 @@ try {
       ordinaryRenewal: flags.includes('--ordinary-renewal'),
       protectedHostFailover: flags.includes('--protected-host-failover'),
       labLossTiming: flags.includes('--lab-loss-timing'),
+      labRaftCuts: flags.includes('--lab-raft-cuts'),
+      labLossProfile: flags.includes('--lab-loss-profile'),
       prepareRenewalPins: flags.includes('--prepare-renewal-pins'),
       vmMedia: flags.find(flag => flag.startsWith('--vm-media='))?.slice('--vm-media='.length),
       voters: parseVoters(flags),

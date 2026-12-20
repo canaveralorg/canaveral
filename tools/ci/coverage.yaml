@@ -536,6 +536,24 @@ coverage:
           - "lab::phase1 workload maps only an API 404 to not found and never prints CLI error text"
           - "lab::phase1 workload-status reports host roles, actual usage and replica observations without claiming readiness"
   - capabilities:
+      - feature:lab-phase1-managed-lab-control-switches
+      - feature:lab-phase1-reset-owned-lab-timing-profile
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 deploy installs lab Raft cuts on every voter and verifies them apart from bootstrap options"
+          - "lab::phase1 deploy installs the lab loss timing profile only with its prerequisites and the lab marker"
+          - "lab::phase1 guest installs lab control settings only on control and keeps ordinary network bytes"
+          - "lab::phase1 guest reports lab controls only when the unit, its environment and the configuration agree"
+          - "lab::phase1 guest reset removes only the lab timing profile of the installation it purges"
+      - job: core/lab-macos
+        tests:
+          - "lab::phase1 deploy installs lab Raft cuts on every voter and verifies them apart from bootstrap options"
+          - "lab::phase1 deploy installs the lab loss timing profile only with its prerequisites and the lab marker"
+          - "lab::phase1 guest installs lab control settings only on control and keeps ordinary network bytes"
+          - "lab::phase1 guest reports lab controls only when the unit, its environment and the configuration agree"
+          - "lab::phase1 guest reset removes only the lab timing profile of the installation it purges"
+  - capabilities:
       - feature:lab_fault_stubbed_dispatch_and_evidence
       - feature:lab_fault_guest_partition_scope_and_expiry
       - feature:lab_fault_daemon_cleanup_and_nested_qmp

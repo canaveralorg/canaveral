@@ -165,7 +165,7 @@ case $verb in
     fi
     if [[ $1 == --start=false && $2 == --reconnect=false && $3 == --workdir && $4 == /opt/canaveral-lab ]]; then
       if [[ $9 == phase1-deploy-guest ]]; then
-        [[ $# -ge 13 && $# -le 18 && $6 == /bin/bash && $7 == -c ]] || exit 2
+        [[ $# -ge 13 && $# -le 20 && $6 == /bin/bash && $7 == -c ]] || exit 2
         hang deploy
         fail "deploy-$5"
         cd "$LIMA_HOME/$5"

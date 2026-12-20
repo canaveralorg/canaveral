@@ -147,6 +147,36 @@ receipt. Submit the qualified timing profile separately as described in the
 Before it claims readiness, deploy also checks every voter's renewal
 roster pin, as [renewal roster pins](#renewal-roster-pins) describes.
 
+### Lab control settings
+
+Two further options install lab-only capabilities on every control
+service, the seed and each control join, never on a host. Both are off by
+default, and without them the installer receives the same network settings
+as before.
+
+| Option | Installed setting | Effect |
+| --- | --- | --- |
+| `--lab-raft-cuts` | `"lab_raft_cuts": true` | The installer adds `Environment=CANAVERAL_LAB_RAFT_CUTS=1` to the unit it owns, which the Raft message cut requires. |
+| `--lab-loss-profile` | `"lab_loss_timing_profile": true` | Each control daemon reads a measured-lab timing profile from `/run/canaveral-lab/loss-timing.json` at startup. It requires `--lab-loss-timing`, `--ordinary-renewal` and `--protected-host-failover`. |
+
+The settings are described in
+[the installer's lab-only settings](../../src/apps/daemon/install/INTEGRATION.md#install-a-member-into-an-existing-cluster).
+They are not bootstrap options: the receipt records them separately as
+`lab_controls`, with the booleans `raftCuts` and `lossTimingProfile`,
+and `bootstrap_options` keeps only the committed control options. Deploy
+writes no profile file; apply a profile separately.
+
+The installer fixes the settings at the first install, so pass the same
+options on every later deploy. Deploy refuses before it changes anything
+when a guest's installed configuration records other settings, when a
+control slot lacks the `/etc/canaveral-lab-guest` marker the settings
+need, or when an `--after` receipt records other `lab_controls`. Reset
+first to change them. Before it claims readiness, deploy reads back each
+running service: the configuration, the unit file, the loaded unit and the
+running daemon's environment must all carry the requested Raft cut
+setting, and the configuration the requested profile setting. A host must
+carry neither. Only the two booleans leave the guest.
+
 The command holds the lab lifecycle lock. It checks every active slot
 and existing spare for ownership, role, readiness and effective Lima configuration before
 opening guest shells. It verifies the pinned manifest and every staged
@@ -297,8 +327,8 @@ with fewer than four voters. Every active slot must be owned and running,
 with the same spare rule as deploy. Reset first asks each existing spare
 whether it holds a deployment. If one does, reset changes nothing, keeps
 the recovery key, reports `reset_failed` and exits nonzero. Reset
-takes the lifecycle lock, runs the installer purge for each managed
-installation, removes the lab-owned deployment directory and mesh unit
+takes the lifecycle lock, removes the installation's own lab timing
+profile, runs the installer purge for each managed installation, removes the lab-owned deployment directory and mesh unit
 (including its enablement link), then reloads systemd. The staged build,
 guests and their OS disks stay in place. The receipt lists the purge
 result and removed lab paths per guest. Once every guest is reset, reset
@@ -307,6 +337,14 @@ removes the lab recovery key from the lab home and reports
 file: a regular file of yours with mode 0600 and the lab's header, never
 a symlink. Anything else at that path stays and fails the reset. A guest
 failure yields `reset_failed`, keeps the key and exits nonzero.
+
+Reset removes `/run/canaveral-lab/loss-timing.json` only when it belongs
+to the installation being purged: a root-owned regular file, not a link,
+in a root-owned directory, neither writable by group or other, whose
+`installationId` names the replicated installation in that guest's
+control store. It does so before the purge, so a retry cannot leave the
+file behind, and lists the path among the removed paths. Any other file
+there, and the directory itself, stay in place.
 
 ## Record the fault topology
 

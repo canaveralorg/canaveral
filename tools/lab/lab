@@ -55,7 +55,7 @@ Usage: tools/lab/lab create NAME [--no-nested]
        tools/lab/lab list
        tools/lab/lab clean NAME
        tools/lab/lab stage NAME BUILD_DIR COMMIT SHA256
-       tools/lab/lab deploy BUILD_SHA256 PHASE1_JSON [PREVIOUS_BUILD_SHA256] [--voters=N] [--ordinary-renewal] [--protected-host-failover] [--lab-loss-timing] [--prepare-renewal-pins] [--vm-media=FILE] [--after RECEIPT]
+       tools/lab/lab deploy BUILD_SHA256 PHASE1_JSON [PREVIOUS_BUILD_SHA256] [--voters=N] [--ordinary-renewal] [--protected-host-failover] [--lab-loss-timing] [--prepare-renewal-pins] [--lab-raft-cuts] [--lab-loss-profile] [--vm-media=FILE] [--after RECEIPT]
        tools/lab/lab reset --confirm [--voters=N]
        tools/lab/lab boot-probe NAME BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256
        tools/lab/lab renewal-probe NAME BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256 PHASE1_JSON
@@ -89,6 +89,9 @@ and both hosts, forms the managed cluster with N voters (1–4, default 4),
 and reports the live services, Raft roster and mesh paths. With ordinary
 renewal it also requires every voter to report the settled renewal roster
 pin; --prepare-renewal-pins restarts unpinned follower voters one at a time.
+--lab-raft-cuts and --lab-loss-profile install every control service with
+the lab Raft cut hook or the lab timing profile reader; the profile needs
+--lab-loss-timing, --ordinary-renewal and --protected-host-failover.
 Reset takes
 the same N. Both refuse a spare control slot that holds a deployment.
 Soak applies one fixed netem jitter and loss profile to the cluster paths of
@@ -181,7 +184,7 @@ case "$verb" in
     fi
     [[ $# -ge 3 && $2 =~ ^[0-9a-f]{64}$ && -f $3 ]] ||
       bad_usage 'deploy requires BUILD_SHA256 PHASE1_JSON [PREVIOUS_BUILD_SHA256] [OPTIONS]'
-    ordinary=false failover=false prepare=false voters=
+    ordinary=false failover=false prepare=false loss_timing=false loss_profile=false voters=
     deploy_options=("${@:4}")
     if [[ ${deploy_options[0]:-} =~ ^[0-9a-f]{64}$ && ${deploy_options[0]} != "$2" ]]; then
       deploy_options=("${deploy_options[@]:1}")
@@ -190,8 +193,10 @@ case "$verb" in
       case "$option" in
         --ordinary-renewal) ordinary=true ;;
         --protected-host-failover) failover=true ;;
-        --lab-loss-timing) ;;
+        --lab-loss-timing) loss_timing=true ;;
         --prepare-renewal-pins) prepare=true ;;
+        --lab-raft-cuts) ;;
+        --lab-loss-profile) loss_profile=true ;;
         --voters=*)
           [[ -z $voters ]] || bad_usage 'deploy accepts one --voters option'
           [[ $option =~ ^--voters=[1-4]$ ]] || bad_usage 'voters must be 1 to 4'
@@ -204,6 +209,9 @@ case "$verb" in
     voters=${voters:-4}
     if $failover && ! $ordinary; then bad_usage 'protected host failover requires ordinary renewal'; fi
     if $prepare && ! $ordinary; then bad_usage 'renewal pin preparation requires ordinary renewal'; fi
+    if $loss_profile && ! { $loss_timing && $ordinary && $failover; }; then
+      bad_usage 'the lab loss timing profile requires --lab-loss-timing, --ordinary-renewal and --protected-host-failover'
+    fi
     [[ ${CANAVERAL_LAB_PROFILE:-} == phase1 ]] || bad_usage 'deploy requires the phase1 profile'
     ;;
   move-probe)

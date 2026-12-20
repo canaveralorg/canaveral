@@ -17,6 +17,12 @@ account=canaveral-core
 namespace=cnv-mesh
 pins=/run/canaveral-lab-mesh-bpf
 mesh_marker="/run/canaveral-mesh/$namespace"
+config=/etc/canaveral-core/config.json
+lab_marker=/etc/canaveral-lab-guest
+# The daemon reads a lab timing profile from this fixed path. The lab never
+# writes it here; reset removes only a profile for the installation it purges.
+lab_profile_dir=/run/canaveral-lab
+lab_profile="$lab_profile_dir/loss-timing.json"
 as_daemon() { runuser -u "$account" -- "$@"; }
 daemon_group() { id -g "$account"; }
 
@@ -112,15 +118,30 @@ fi
 ordinary_renewal=false
 protected_host_failover=false
 loss_timing_lab=false
+lab_raft_cuts=false
+lab_loss_timing_profile=false
 while [[ ${1:-} == --* ]]; do
   case "$1" in
     --ordinary-renewal) [[ $name == cnv-lab-c[1-4] ]] || die 'renewal requires control'; ordinary_renewal=true ;;
     --protected-host-failover) [[ $name == cnv-lab-c1 ]] || die 'failover requires the seed'; protected_host_failover=true ;;
     --lab-loss-timing) [[ $name == cnv-lab-c1 ]] || die 'lab loss timing requires the seed'; loss_timing_lab=true ;;
+    --lab-raft-cuts) [[ $name == cnv-lab-c[1-4] ]] || die 'lab Raft cuts require control'; lab_raft_cuts=true ;;
+    --lab-loss-profile)
+      [[ $name == cnv-lab-c[1-4] ]] || die 'the lab loss timing profile requires control'
+      lab_loss_timing_profile=true
+      ;;
     *) die 'unknown deployment option' ;;
   esac
   shift
 done
+# Every control service reads the profile; only the seed commits the policy
+# that lets a measured-lab profile authorize loss.
+if $lab_loss_timing_profile; then
+  $ordinary_renewal || die 'the lab loss timing profile requires ordinary renewal'
+  if [[ $name == cnv-lab-c1 ]] && ! { $loss_timing_lab && $protected_host_failover; }; then
+    die 'the lab loss timing profile requires lab loss timing and protected host failover'
+  fi
+fi
 
 jq_object() { jq -cn "$@"; }
 exists() { [[ -e $1 || -L $1 ]]; }
@@ -153,6 +174,23 @@ remove_build_scratch() {
     rm -rf -- "$path"
     removed+=("$path")
   done
+}
+
+# Whether the transient lab timing profile belongs to the installation that
+# reset purges: a root-owned regular file, not a link, in the root-owned lab
+# directory, neither writable by group or other, that names the replicated
+# installation still recorded in this guest's control store. A file for any
+# other installation, or one reset cannot attribute, stays where it is.
+owned_lab_profile() {
+  local installation size private='^0:[0-7]?[0-7][0145][0145]$'
+  [[ -f $state/identity.json && ! -L $state/identity.json ]] || return 1
+  installation=$(jq -er 'select(.replicated == true) | .installationId | strings' "$state/identity.json" 2>/dev/null) ||
+    return 1
+  [[ -d $lab_profile_dir && ! -L $lab_profile_dir && $(stat -c '%u:%a' -- "$lab_profile_dir") =~ $private &&
+    -f $lab_profile && ! -L $lab_profile && $(stat -c '%u:%a' -- "$lab_profile") =~ $private ]] || return 1
+  size=$(stat -c %s -- "$lab_profile") || return 1
+  [[ $size =~ ^[0-9]+$ && $size -le 1048576 ]] || return 1
+  jq -e --arg installation "$installation" '.installationId == $installation' "$lab_profile" >/dev/null 2>&1
 }
 
 reset_deployment() (
@@ -216,6 +254,12 @@ reset_deployment() (
   cp -- "${reset_manifest%/*}/canaverald" "$temp/canaverald"
   [[ $(sha256sum -- "$temp/canaverald") == "$expected "* ]] || die 'staged reset installer digest differs'
   chmod 700 "$temp/canaverald"
+  # Remove the installation's own profile while its identity still names it,
+  # so a retry after a failed purge cannot leave it behind unattributed.
+  if owned_lab_profile; then
+    rm -f -- "$lab_profile"
+    removed+=("$lab_profile")
+  fi
   if exists "$unit_path"; then systemctl stop "$worker"; fi
   if exists "$mesh_marker"; then
     # The systemd stop drains the worker cgroup. The provisioner validates
@@ -309,12 +353,41 @@ fi
 network=$(jq_object --arg mesh "$endpoint:51820" --arg mode "$mode" --arg api "$api" \
   --arg raft "$raft" --arg enrolment "$enrolment" \
   --argjson renewal "$ordinary_renewal" --argjson failover "$protected_host_failover" \
-  --argjson lab "$loss_timing_lab" '
+  --argjson lab "$loss_timing_lab" --argjson cuts "$lab_raft_cuts" --argjson profile "$lab_loss_timing_profile" '
   {mesh_advertise:$mesh} + if $mode == "host-join" then {}
     else {bind:$api,replication_bind:$raft,enrolment_bind:$enrolment} end
   + (if $renewal then {ordinary_renewal:true} else {} end)
   + (if $failover then {protected_host_failover:true} else {} end)
-  + (if $lab then {loss_timing_lab:true} else {} end)')
+  + (if $lab then {loss_timing_lab:true} else {} end)
+  + (if $cuts then {lab_raft_cuts:true} else {} end)
+  + (if $profile then {lab_loss_timing_profile:true} else {} end)')
+requested_lab=$(jq_object --argjson cuts "$lab_raft_cuts" --argjson profile "$lab_loss_timing_profile" \
+  '{lab_raft_cuts:$cuts,lab_loss_timing_profile:$profile}')
+# The lab control settings an installed configuration records. The installer
+# accepts only true, so anything else is refused rather than read as false.
+installed_lab_settings() {
+  jq -ce 'objects as $config | ["lab_raft_cuts", "lab_loss_timing_profile"] |
+    select(all(.[]; . as $key | ($config | has($key) | not) or $config[$key] == true)) |
+    map(. as $key | {key: $key, value: ($config | has($key))}) | from_entries' \
+    "$config" 2>/dev/null || die 'invalid managed lab control settings'
+}
+lab_marker_present() {
+  [[ -f $lab_marker && ! -L $lab_marker && $(stat -c '%u:%a' -- "$lab_marker") == 0:* ]]
+}
+# Other lab tools inspect a deployment without its options, so only stage and
+# install refuse here. Deploy compares the inspected settings before any change.
+# The installer fixes the settings, and an upgrade or retry must keep them.
+check_lab_settings() {
+  local settings
+  if { $lab_raft_cuts || $lab_loss_timing_profile; } && ! lab_marker_present; then
+    die 'lab control settings require the lab guest marker'
+  fi
+  if ! exists "$config"; then return; fi
+  settings=$(installed_lab_settings)
+  if [[ $settings != "$requested_lab" ]]; then
+    die 'managed lab control settings differ from the deployment; deploy with the settings it was installed with or reset first'
+  fi
+}
 installed() {
   local active fragment pid
   active=$(systemctl show -p ActiveState --value "$unit")
@@ -324,7 +397,7 @@ installed() {
     [[ $fragment == "/etc/systemd/system/$unit" && $(readlink "/proc/$pid/exe") == "$daemon" ]] ||
       die 'unexpected active daemon unit or executable'
     jq -e --argjson expected "$network" '. as $config | all($expected | to_entries[]; $config[.key] == .value)' \
-      /etc/canaveral-core/config.json >/dev/null || die 'managed network settings differ from the lab topology'
+      "$config" >/dev/null || die 'managed network settings differ from the lab topology'
   fi
   printf '%s\n' "$active"
 }
@@ -335,6 +408,7 @@ claim() {
   fi
 }
 install_daemon() (
+  check_lab_settings
   swap_cli=false
   if $replacing_build && [[ $name == cnv-lab-c1 ]] && exists "$base/canaveral"; then
     [[ $(sha256sum -- "$manifest") == "$pin "* ]] || die 'staged manifest digest differs'
@@ -544,6 +618,38 @@ renewal_restart() {
   esac
 }
 
+# Reports the lab control settings the running managed service actually has.
+# The Raft cut setting must agree in the configuration, the unit file, the
+# loaded unit and the running daemon's environment; the profile setting lives
+# only in the configuration. Only the two booleans leave the guest, never the
+# unit environment or any other value.
+lab_controls() {
+  local settings cuts pid environment unit_file="/etc/systemd/system/$unit" mentions exact loaded=false running=false
+  [[ $# == 0 ]] || die 'lab-controls takes no arguments'
+  [[ $(installed) == active ]] || die 'lab control verification requires the active managed service'
+  settings=$(installed_lab_settings)
+  cuts=$(jq -r .lab_raft_cuts <<< "$settings")
+  [[ -f $unit_file && ! -L $unit_file ]] || die 'unexpected managed unit file'
+  mentions=$(grep -c CANAVERAL_LAB_RAFT_CUTS -- "$unit_file" || true)
+  exact=$(grep -Fxc Environment=CANAVERAL_LAB_RAFT_CUTS=1 -- "$unit_file" || true)
+  environment=$(systemctl show -p Environment --value "$unit") || die 'could not read the managed unit environment'
+  if grep -Fxq CANAVERAL_LAB_RAFT_CUTS=1 <<< "${environment// /$'\n'}"; then loaded=true; fi
+  pid=$(systemctl show -p MainPID --value "$unit")
+  [[ $pid =~ ^[1-9][0-9]*$ ]] || die 'unexpected managed daemon process'
+  if grep -zFxq CANAVERAL_LAB_RAFT_CUTS=1 -- "/proc/$pid/environ"; then running=true; fi
+  if [[ $cuts == true ]]; then
+    if ! [[ $mentions == 1 && $exact == 1 && $loaded == true && $running == true ]]; then
+      die 'the managed service does not run with the installed lab Raft cut setting'
+    fi
+  elif [[ $mentions != 0 || $loaded == true || $running == true ]]; then
+    die 'the managed service runs with a lab Raft cut setting the installation does not record'
+  fi
+  if [[ $settings != '{"lab_raft_cuts":false,"lab_loss_timing_profile":false}' ]] && ! lab_marker_present; then
+    die 'lab control settings require the lab guest marker'
+  fi
+  printf '%s\n' "$settings"
+}
+
 proof4_clock() {
   local settings tick frequency daemons
   settings=$(adjtimex --print)
@@ -650,12 +756,19 @@ case "$operation" in
       mesh_endpoints=$(jq -ce '[.peers[] | split("=")[0]] | sort' "$base/mesh.json") ||
         die 'invalid deployed mesh topology'
     fi
+    # The lab control settings of an installed configuration, so the Mac can
+    # refuse a deployment that requests others before it changes anything.
+    lab_settings=null
+    if exists "$config"; then lab_settings=$(installed_lab_settings); fi
+    lab_guest=false
+    if lab_marker_present; then lab_guest=true; fi
     jq_object --arg pin "$pin" --arg address "$address" --arg boot "$(cat /proc/sys/kernel/random/boot_id)" \
       --arg active "$service" --argjson replica "$replica" --argjson member "$member" \
-      --argjson replacing "$replacing_build" --argjson mesh "$mesh_endpoints" '
+      --argjson replacing "$replacing_build" --argjson mesh "$mesh_endpoints" --argjson lab "$lab_settings" \
+      --argjson guest "$lab_guest" '
       {build_sha256:$pin,address:$address,boot_id:$boot,active:($active == "active"),
        identity:($replica // $member),replicated:($replica != null),pending:($member.phase == "pending"),
-       replacing_build:$replacing,mesh_endpoints:$mesh}'
+       replacing_build:$replacing,mesh_endpoints:$mesh,lab_settings:$lab,lab_guest:$guest}'
     ;;
   status)
     service=$(installed)
@@ -669,6 +782,7 @@ case "$operation" in
   stage) install_daemon --stage; echo '{}' ;;
   install) install_daemon; echo '{}' ;;
   vm-placement) provision_vm_placement ;;
+  lab-controls) lab_controls "$@" ;;
   renewal-restart) [[ $# == 0 ]] || die 'renewal pin preparation takes no arguments'; renewal_restart ;;
   proof4-clock) proof4_clock ;;
   proof4-cut) proof4_cut "$@" ;;

@@ -1498,6 +1498,8 @@ async function deployGuestModel() {
   // A daemon pins the roster at startup only as a voter of a settled roster.
   // The pin is durable: a later start keeps it whatever the roster is.
   const settledVoter = nodeId => model.voterSets.length === 1 && model.voterSets[0].includes(nodeId) && !model.pending;
+  // Lab control settings go only to the seed and the control joins.
+  assert.ok(isControl || (!flags.includes('--lab-raft-cuts') && !flags.includes('--lab-loss-profile')));
 
   switch (operation) {
     case 'inspect':
@@ -1508,6 +1510,7 @@ async function deployGuestModel() {
         active: node?.active ?? false, replicated: isControl && !!node?.replicated,
         pending: node?.pending ?? false,
         replacing_build: !!node?.previousPin, mesh_endpoints: model.mesh?.[guest] ?? null,
+        lab_settings: node?.lab ?? null, lab_guest: !(model.unmarked ?? []).includes(guest),
       });
     case 'stage':
       if (!isControl) assert.deepEqual(flags, []);
@@ -1527,8 +1530,17 @@ async function deployGuestModel() {
         pin: node?.pin ?? (isControl && flags.includes('--ordinary-renewal') && settledVoter(id(index)) ? 'applied' : null),
       };
       delete model.nodes[id(index)].previousPin;
+      // The installer fixes the lab settings of its first install.
+      model.nodes[id(index)].lab = node?.lab ?? {
+        lab_raft_cuts: flags.includes('--lab-raft-cuts'),
+        lab_loss_timing_profile: flags.includes('--lab-loss-profile'),
+      };
       save();
       break;
+    case 'lab-controls':
+      assert.deepEqual(args, []);
+      return report(model.labReadBack?.[guest] ??
+        node.lab ?? { lab_raft_cuts: false, lab_loss_timing_profile: false });
     case 'operator': {
       assert.ok(node.active);
       const { publicKey, ...rest } = input();
@@ -2162,6 +2174,222 @@ test('phase1 guest restarts only an unpinned follower voter that holds no worklo
   assert.equal(restarts(), 1);
 });
 
+test('phase1 guest installs lab control settings only on control and keeps ordinary network bytes', t => {
+  const installer = '#!/bin/sh\nprintf "%s\\n" "$*" >> "$LAB_GUEST/install.log"\n';
+  const setup = slot => {
+    const fixture = privilegedDeployFixture(t, slot);
+    writeFileSync(fixture.path('runtimes', 'a'.repeat(64), 'canaverald'), installer, { mode: 0o700 });
+    const installs = () => existsSync(fixture.path('install.log')) ? read(fixture.path('install.log')).trimEnd().split('\n') : [];
+    return { ...fixture, installs };
+  };
+  const control = '"bind":"127.0.0.1:7401","replication_bind":"192.168.104.11:7101","enrolment_bind":"192.168.104.11:7444"';
+  const seed = setup('c1');
+  let result = seed.run('install');
+  assert.equal(result.status, 0, result.stderr);
+  result = seed.run('install', ['--ordinary-renewal', '--protected-host-failover', '--lab-loss-timing']);
+  assert.equal(result.status, 0, result.stderr);
+  // Without lab controls the installer receives exactly the earlier bytes.
+  assert.deepEqual(seed.installs(), [
+    `install --mode bootstrap --network-config {"mesh_advertise":"198.18.124.1:51820",${control}}`,
+    `install --mode bootstrap --network-config {"mesh_advertise":"198.18.124.1:51820",${control},` +
+      '"ordinary_renewal":true,"protected_host_failover":true,"loss_timing_lab":true}',
+  ]);
+  const all = ['--ordinary-renewal', '--protected-host-failover', '--lab-loss-timing', '--lab-raft-cuts', '--lab-loss-profile'];
+  for (const [flags, message] of [
+    [['--lab-loss-profile'], /lab loss timing profile requires ordinary renewal/],
+    [['--ordinary-renewal', '--lab-loss-profile'], /requires lab loss timing and protected host failover/],
+    [['--ordinary-renewal', '--lab-loss-timing', '--lab-loss-profile'], /requires lab loss timing and protected host failover/],
+    [all, /lab control settings require the lab guest marker/],
+    [['--lab-raft-cuts'], /lab control settings require the lab guest marker/],
+  ]) {
+    result = seed.run('install', flags);
+    assert.equal(result.status, 1, flags.join(' '));
+    assert.match(result.stderr, message, flags.join(' '));
+  }
+  assert.equal(seed.installs().length, 2);
+  writeFileSync(seed.path('etc/canaveral-lab-guest'), '', { mode: 0o600 });
+  result = seed.run('install', all);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(seed.installs()[2], `install --mode bootstrap --network-config {"mesh_advertise":"198.18.124.1:51820",${control},` +
+    '"ordinary_renewal":true,"protected_host_failover":true,"loss_timing_lab":true,"lab_raft_cuts":true,' +
+    '"lab_loss_timing_profile":true}');
+
+  // An installed configuration fixes the settings: stage and install refuse
+  // others before they claim or change anything, and inspect reports them.
+  const config = seed.path('etc/canaveral-core/config.json');
+  mkdirSync(dirname(config), { recursive: true });
+  writeFileSync(config, JSON.stringify({ mesh_advertise: '198.18.124.1:51820', lab_raft_cuts: true }));
+  for (const flags of [[], all, ['--lab-loss-profile', ...all.slice(0, 3)]]) {
+    result = seed.run('install', flags);
+    assert.equal(result.status, 1, flags.join(' '));
+    assert.match(result.stderr, /managed lab control settings differ from the deployment/);
+  }
+  assert.equal(seed.installs().length, 3);
+  result = seed.run('install', ['--lab-raft-cuts']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(seed.installs()[3], `install --mode bootstrap --network-config {"mesh_advertise":"198.18.124.1:51820",${control},` +
+    '"lab_raft_cuts":true}');
+  result = seed.run('inspect');
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout).lab_settings, { lab_raft_cuts: true, lab_loss_timing_profile: false });
+  assert.equal(JSON.parse(result.stdout).lab_guest, true);
+  writeFileSync(config, JSON.stringify({ lab_raft_cuts: false }));
+  assert.match(seed.run('inspect').stderr, /invalid managed lab control settings/);
+  rmSync(config);
+  rmSync(seed.path('etc/canaveral-lab-guest'));
+  result = seed.run('inspect');
+  assert.deepEqual([JSON.parse(result.stdout).lab_settings, JSON.parse(result.stdout).lab_guest], [null, false]);
+
+  // A control join carries them too; a host never does.
+  const join = setup('c2');
+  writeFileSync(join.path('etc/canaveral-lab-guest'), '', { mode: 0o600 });
+  result = join.run('stage', ['--ordinary-renewal', '--lab-raft-cuts', '--lab-loss-profile']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(join.installs(), ['install --mode control-join --network-config {"mesh_advertise":"198.18.124.2:51820",' +
+    '"bind":"127.0.0.1:7402","replication_bind":"192.168.104.11:7101","enrolment_bind":"192.168.104.11:7444",' +
+    '"ordinary_renewal":true,"lab_raft_cuts":true,"lab_loss_timing_profile":true} --stage']);
+  const host = setup('h1');
+  assert.match(host.run('install', ['--lab-raft-cuts']).stderr, /lab Raft cuts require control/);
+  assert.match(host.run('install', ['--lab-loss-profile']).stderr, /lab loss timing profile requires control/);
+  result = host.run('install');
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(host.installs(), ['install --mode host-join --network-config {"mesh_advertise":"198.18.124.5:51820"}']);
+});
+
+test('phase1 guest reports lab controls only when the unit, its environment and the configuration agree', t => {
+  const { lab, run, claim, state, path, daemon } = privilegedDeployFixture(t, 'c2');
+  claim();
+  writeFileSync(path('usr/lib/canaveral-core/canaverald'), daemon, { mode: 0o755 });
+  mkdirSync(state, { recursive: true });
+  writeFileSync(join(state, 'identity.json'), JSON.stringify({
+    installationId: 'installation', nodeId: '10000000-0000-0000-0000-000000000002', epoch: 1, replicated: true,
+  }));
+  mkdirSync(path('etc/canaveral-core'));
+  mkdirSync(path('proc/42'));
+  symlinkSync(path('usr/lib/canaveral-core/canaverald'), path('proc/42/exe'));
+  lab.executable('systemctl', '#!/bin/sh\ncase "$*" in\n' +
+    '"show -p ActiveState --value canaveral-core.service") echo "${LAB_ACTIVE:-active}";;\n' +
+    '"show -p FragmentPath --value canaveral-core.service") echo "$LAB_GUEST/etc/systemd/system/canaveral-core.service";;\n' +
+    '"show -p MainPID --value canaveral-core.service") echo 42;;\n' +
+    '"show -p Environment --value canaveral-core.service") printf "%s\\n" "$LAB_UNIT_ENV";;\n' +
+    '*) exit 2;; esac\n');
+  const unitLine = 'Environment=CANAVERAL_LAB_RAFT_CUTS=1';
+  const secret = 'CANAVERAL_TEST_SECRET=hunter2';
+  const install = ({ cuts, profile, unit, loaded, running, marker = true }) => {
+    writeFileSync(path('etc/canaveral-core/config.json'), JSON.stringify({
+      mesh_advertise: '198.18.124.2:51820', bind: '127.0.0.1:7402', replication_bind: '192.168.104.11:7101',
+      enrolment_bind: '192.168.104.11:7444', ...(cuts && { lab_raft_cuts: true }),
+      ...(profile && { ordinary_renewal: true, lab_loss_timing_profile: true }),
+    }));
+    writeFileSync(path('etc/systemd/system/canaveral-core.service'),
+      `[Service]\nType=exec\nUser=canaveral-core\n${unit ? unitLine + '\n' : ''}ExecStart=/usr/lib/canaveral-core/canaverald\n`);
+    writeFileSync(path('proc/42/environ'), ['PATH=/usr/bin', secret, ...(running ? ['CANAVERAL_LAB_RAFT_CUTS=1'] : [])]
+      .join('\0') + '\0');
+    if (marker) writeFileSync(path('etc/canaveral-lab-guest'), '', { mode: 0o600 });
+    else rmSync(path('etc/canaveral-lab-guest'), { force: true });
+    return { LAB_UNIT_ENV: [secret, ...(loaded ? ['CANAVERAL_LAB_RAFT_CUTS=1'] : [])].join(' ') };
+  };
+  const flags = ({ cuts, profile }) => [...(profile ? ['--ordinary-renewal'] : []), ...(cuts ? ['--lab-raft-cuts'] : []),
+    ...(profile ? ['--lab-loss-profile'] : [])];
+  for (const [settings, expected] of [
+    [{}, { lab_raft_cuts: false, lab_loss_timing_profile: false }],
+    [{ cuts: true, unit: true, loaded: true, running: true }, { lab_raft_cuts: true, lab_loss_timing_profile: false }],
+    [{ cuts: true, profile: true, unit: true, loaded: true, running: true },
+      { lab_raft_cuts: true, lab_loss_timing_profile: true }],
+    [{ profile: true }, { lab_raft_cuts: false, lab_loss_timing_profile: true }],
+    [{ marker: false }, { lab_raft_cuts: false, lab_loss_timing_profile: false }],
+  ]) {
+    const result = run('lab-controls', flags(settings), undefined, install(settings));
+    assert.equal(result.status, 0, result.stderr);
+    // Only the two booleans leave the guest, never the unit environment.
+    assert.equal(result.stdout, JSON.stringify(expected) + '\n');
+    assert.doesNotMatch(result.stdout + result.stderr, /hunter2|PATH=/);
+  }
+  for (const [settings, message] of [
+    [{ cuts: true, unit: true, loaded: true }, /does not run with the installed lab Raft cut setting/],
+    [{ cuts: true, unit: true, running: true }, /does not run with the installed lab Raft cut setting/],
+    [{ cuts: true, loaded: true, running: true }, /does not run with the installed lab Raft cut setting/],
+    [{ unit: true, loaded: true, running: true }, /lab Raft cut setting the installation does not record/],
+    [{ running: true }, /lab Raft cut setting the installation does not record/],
+    [{ loaded: true }, /lab Raft cut setting the installation does not record/],
+    [{ cuts: true, unit: true, loaded: true, running: true, marker: false }, /require the lab guest marker/],
+    [{ profile: true, marker: false }, /require the lab guest marker/],
+  ]) {
+    const result = run('lab-controls', flags(settings), undefined, install(settings));
+    assert.equal(result.status, 1, message.source);
+    assert.match(result.stderr, message);
+    assert.doesNotMatch(result.stdout + result.stderr, /hunter2/);
+  }
+  const env = install({});
+  assert.match(run('lab-controls', ['extra'], undefined, env).stderr, /takes no arguments/);
+  assert.match(run('lab-controls', [], undefined, { ...env, LAB_ACTIVE: 'inactive' }).stderr,
+    /requires the active managed service/);
+});
+
+test('phase1 guest reset removes only the lab timing profile of the installation it purges', t => {
+  const { lab, run, claim, state, path } = privilegedDeployFixture(t);
+  const installation = '10000000-0000-0000-0000-000000000007';
+  const installer = '#!/bin/sh\n[ "$*" = "uninstall --purge-all-state-without-confirmation" ] || exit 2\n' +
+    'rm -rf "$LAB_GUEST/var/lib/canaveral-core"\n';
+  const manifest = JSON.stringify({ binaries: [{ name: 'canaverald', sha256: stageHash(installer) }] });
+  const pin = stageHash(manifest);
+  mkdirSync(path('runtimes', pin));
+  writeFileSync(path('runtimes', pin, 'phase1.json'), manifest);
+  writeFileSync(path('runtimes', pin, 'canaverald'), installer);
+  lab.executable('systemctl', '#!/bin/sh\nprintf "%s\\n" "$*" >> "$LAB_GUEST/systemctl.log"\n');
+  const stat = join(lab.root, 'bin/stat');
+  writeFileSync(stat, read(stat).replace('%u:%a) case "$4" in',
+    '%u:%a) case "$4" in *loss-timing.json) echo "${LAB_PROFILE_MODE:-0:600}";; */canaveral-lab) echo "${LAB_PROFILE_DIRECTORY_MODE:-0:755}";;'));
+  const directory = path('run/canaveral-lab');
+  const profile = join(directory, 'loss-timing.json');
+  const base = path('opt/canaveral-lab-managed');
+  const prepare = (envelope = { installationId: installation, profile: { provenance: 'measured-lab' } }, replicated = true) => {
+    claim(pin);
+    mkdirSync(state, { recursive: true });
+    writeFileSync(join(state, 'identity.json'), JSON.stringify({ installationId: installation, nodeId: 'node', epoch: 1, replicated }));
+    mkdirSync(directory, { recursive: true });
+    rmSync(profile, { force: true });
+    if (envelope) writeFileSync(profile, JSON.stringify(envelope), { mode: 0o600 });
+  };
+  const reset = (env = {}) => {
+    const result = run('reset', [], undefined, env, '0'.repeat(64));
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const other = { installationId: '10000000-0000-0000-0000-000000000008', profile: {} };
+  writeFileSync(path('unowned.json'), JSON.stringify({ installationId: installation, profile: {} }));
+  for (const [title, setup, env = {}] of [
+    ['another installation', () => prepare(other)],
+    ['a link', () => { prepare(null); symlinkSync(path('unowned.json'), profile); }],
+    ['a group-writable file', () => prepare(), { LAB_PROFILE_MODE: '0:660' }],
+    ['a file of another owner', () => prepare(), { LAB_PROFILE_MODE: '1000:600' }],
+    ['an open directory', () => prepare(), { LAB_PROFILE_DIRECTORY_MODE: '0:777' }],
+    ['a non-replicated identity', () => prepare(undefined, false)],
+    ['invalid JSON', () => { prepare(null); writeFileSync(profile, '{'); }],
+  ]) {
+    setup();
+    const before = read(profile);
+    const receipt = reset(env);
+    assert.ok(receipt.installer_purged, title);
+    assert.ok(!receipt.removed.includes(profile), title);
+    assert.equal(read(profile), before, title);
+    assert.ok(!existsSync(base) && !existsSync(state), title);
+  }
+  assert.equal(read(path('unowned.json')), JSON.stringify({ installationId: installation, profile: {} }));
+  prepare();
+  let receipt = reset();
+  assert.ok(receipt.removed.includes(profile));
+  assert.ok(!existsSync(profile) && existsSync(directory));
+  prepare(null);
+  receipt = reset();
+  assert.ok(!receipt.removed.includes(profile));
+  // An unmanaged guest's profile is never touched.
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(profile, JSON.stringify({ installationId: installation, profile: {} }));
+  assert.deepEqual(reset(), { installer_purged: false, removed: [] });
+  assert.ok(existsSync(profile));
+});
+
 test('phase1 guest script recovers operator sign-in and keeps credential warnings out of receipts', t => {
   const { run, claim, state, operator, path, labKey, labPublic } = privilegedDeployFixture(t);
   claim();
@@ -2400,6 +2628,77 @@ test('phase1 deploy verifies opted-in renewal and committed loss policy', t => {
   assert.match(mismatch.stderr, /bootstrap options differ/);
 });
 
+test('phase1 deploy installs lab Raft cuts on every voter and verifies them apart from bootstrap options', t => {
+  const { lab, args, env, mock, save } = deployFixture(t);
+  const changes = /^(stage|install|offer|join|grant-control|membership|mesh|operator|renewal-restart) /m;
+  const result = lab.run([...args, '--lab-raft-cuts'], env);
+  assert.equal(result.status, 0, result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.deepEqual(report.lab_controls, { raftCuts: true, lossTimingProfile: false });
+  assert.deepEqual(report.bootstrap_options, { ordinaryRenewal: false, protectedHostFailover: false, labLossTiming: false });
+  // Each running service was read back before the receipt: the plan on every
+  // voter and nothing on a host.
+  assert.deepEqual(read(mock + '.json.ops').match(/^lab-controls .*$/gm),
+    report.guests.map(guest => `lab-controls ${guest.guest}`));
+  const model = JSON.parse(read(mock + '.json'));
+  const nodes = Object.values(model.nodes);
+  assert.equal(nodes.length, 6);
+  assert.deepEqual(nodes.map(node => [node.control, node.lab.lab_raft_cuts, node.lab.lab_loss_timing_profile]),
+    nodes.map(node => [node.control, node.control, false]));
+
+  // The installer fixed the setting: a deploy without it changes nothing.
+  writeFileSync(mock + '.json.ops', '');
+  assertDeployRefused(lab, args, env, /cnv-lab-c1, cnv-lab-c2, cnv-lab-c3, cnv-lab-c4: installed with different lab control settings/);
+  assertDeployRefused(lab, [...args, '--lab-raft-cuts', '--lab-loss-profile', '--lab-loss-timing', '--ordinary-renewal',
+    '--protected-host-failover'], env, /installed with different lab control settings/);
+  assert.doesNotMatch(read(mock + '.json.ops'), changes);
+
+  // A previous receipt that recorded other lab controls is refused.
+  const receipt = join(lab.root, 'lab-receipt.json');
+  writeFileSync(receipt, JSON.stringify({ ...report, lab_controls: { raftCuts: false, lossTimingProfile: false } }));
+  assertDeployRefused(lab, [...args, '--lab-raft-cuts', '--after', receipt], env,
+    /Previous deployment receipt does not match the live installation/);
+  assert.doesNotMatch(read(mock + '.json.ops'), changes);
+
+  // A voter whose running service lost the setting fails the read-back.
+  save({ ...model, labReadBack: { 'cnv-lab-c3': { lab_raft_cuts: false, lab_loss_timing_profile: false } } });
+  assertDeployRefused(lab, [...args, '--lab-raft-cuts'], env,
+    /cnv-lab-c3: the running service carries different lab control settings/);
+  save({ ...model, labReadBack: { 'cnv-lab-h1': { lab_raft_cuts: true, lab_loss_timing_profile: false } } });
+  assertDeployRefused(lab, [...args, '--lab-raft-cuts'], env, /cnv-lab-h1: the running service carries different/);
+  save({ ...model, labReadBack: { 'cnv-lab-c2': { lab_raft_cuts: 'yes', lab_loss_timing_profile: false } } });
+  assertDeployRefused(lab, [...args, '--lab-raft-cuts'], env, /cnv-lab-c2: invalid lab control receipt/);
+});
+
+test('phase1 deploy installs the lab loss timing profile only with its prerequisites and the lab marker', t => {
+  const { lab, args, env, mock, save, model } = deployFixture(t, false, { voters: 3, spares: ['cnv-lab-c4'] });
+  for (const flags of [['--lab-loss-profile'], ['--lab-loss-profile', '--ordinary-renewal', '--protected-host-failover'],
+    ['--lab-loss-profile', '--lab-loss-timing', '--ordinary-renewal'],
+    ['--lab-loss-profile', '--ordinary-renewal']]) {
+    const result = lab.run([...args, ...flags], env);
+    assert.equal(result.status, 2, flags.join(' '));
+    assert.match(result.stderr, /lab loss timing profile requires --lab-loss-timing, --ordinary-renewal and --protected-host-failover/);
+  }
+  assert.ok(!lab.calls().includes('shell'));
+  const flags = ['--ordinary-renewal', '--protected-host-failover', '--lab-loss-timing', '--prepare-renewal-pins',
+    '--lab-loss-profile', '--lab-raft-cuts'];
+  // A control slot without the lab marker is refused before any change.
+  save({ ...model, unmarked: ['cnv-lab-c2'] });
+  assertDeployRefused(lab, [...args, ...flags], env, /cnv-lab-c2: lab control settings require the lab guest marker/);
+  assert.doesNotMatch(read(mock + '.json.ops'), /^(stage|install|operator) /m);
+  save(model);
+  const result = lab.run([...args, ...flags], env);
+  assert.equal(result.status, 0, result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.deepEqual(report.lab_controls, { raftCuts: true, lossTimingProfile: true });
+  assert.deepEqual(report.bootstrap_options, { ordinaryRenewal: true, protectedHostFailover: true, labLossTiming: true });
+  const nodes = Object.values(JSON.parse(read(mock + '.json')).nodes);
+  assert.deepEqual(nodes.map(node => [node.control, node.lab.lab_raft_cuts, node.lab.lab_loss_timing_profile]),
+    nodes.map(node => [node.control, node.control, node.control]));
+  // A spare slot is never asked about lab controls.
+  assert.doesNotMatch(read(mock + '.json.ops'), /^lab-controls cnv-lab-c4$/m);
+});
+
 test('phase1 deploy forms four voters and two hosts, then verifies a new leader without provisioning again', t => {
   const { lab, args, env, guests, pin, save, mock } = deployFixture(t);
   const receipt = join(lab.root, 'previous-deploy.json');
@@ -2410,6 +2709,7 @@ test('phase1 deploy forms four voters and two hosts, then verifies a new leader 
     assert.doesNotMatch(result.stdout + result.stderr, /cnv1\.|cnv_session_|session\.json/);
     const report = JSON.parse(result.stdout);
     assert.equal(report.status, 'deployed');
+    assert.deepEqual(report.lab_controls, { raftCuts: false, lossTimingProfile: false });
     assert.equal(report.commit, stageCommit);
     assert.equal(report.build_sha256, pin);
     assert.equal(report.versions.canaverald, '0.10.0');
