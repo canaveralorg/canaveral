@@ -438,7 +438,8 @@ async function guest(t, args, lines = [], { owner = { build_sha256: pin, guest: 
   writeFileSync(join(directory, 'owner'), JSON.stringify(owner));
   writeFileSync(join(directory, 'identity.json'), JSON.stringify({ installationId: installation, nodeId: node(1), epoch: 1 }));
   const stubs = {
-    runuser: `#!/bin/bash\nprintf 'runuser %s\\n' "$2" >> "${directory}/log"\nshift 3\nexec "$@"\n`,
+    // Let startup take longer than the interval between requests.
+    runuser: `#!/bin/bash\nprintf 'runuser %s\\n' "$2" >> "${directory}/log"\nif [[ $2 == nobody ]]; then sleep 0.25; fi\nshift 3\nexec "$@"\n`,
     adjtimex: '#!/bin/bash\nprintf \'    mode: 0\\n  offset: 0\\nfrequency: -1234\\n  status: 8193\\n    tick: 10000\\n\'\n',
     ps: '#!/bin/bash\nprintf \'systemd\\nsystemd-timesyn\\nbash\\n\'\n',
   };
@@ -458,16 +459,30 @@ async function guest(t, args, lines = [], { owner = { build_sha256: pin, guest: 
   });
   let stdout = '';
   let stderr = '';
-  child.stdout.on('data', chunk => { stdout += chunk; });
+  const hello = new Promise(resolve => {
+    child.stdout.on('data', chunk => {
+      stdout += chunk;
+      if (stdout.includes('\n')) resolve();
+    });
+  });
   child.stderr.on('data', chunk => { stderr += chunk; });
   const closed = once(child, 'close');
   child.stdin.on('error', () => {});
-  for (const line of lines) {
-    await new Promise(done => setTimeout(done, 150));
-    child.stdin.write(`${line}\n`);
+  // The sampler arms the timer at hello. Time the first request from that
+  // reply, after the shell, identity lookup and discipline probes have run.
+  const timeout = setTimeout(() => child.kill('SIGKILL'), 10_000);
+  let status;
+  try {
+    if (lines.length) await Promise.race([hello, closed]);
+    for (const line of lines) {
+      await new Promise(done => setTimeout(done, 150));
+      child.stdin.write(`${line}\n`);
+    }
+    child.stdin.end();
+    [status] = await closed;
+  } finally {
+    clearTimeout(timeout);
   }
-  child.stdin.end();
-  const [status] = await closed;
   let log = '';
   try { log = readFileSync(join(directory, 'log'), 'utf8'); } catch {}
   return { status, stdout, stderr, log, lines: stdout.trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) };

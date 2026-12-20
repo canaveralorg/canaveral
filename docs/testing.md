@@ -186,6 +186,13 @@ passed on hosted runners:
 which fails when a [state golden](releasing.md#state-compatibility-from-0100)
 changed or moved without its manifest, then the guest builder tests.
 
+`lab-linux` and `lab-macos` run the lab suite once per platform. Their
+final coverage step runs each test with Node's test runner and checks the
+results against the map. A failure, an undeclared skip or a missing mapped
+test fails the job. The macOS job also runs the CLI installer tests because
+the staging directory check needs real macOS access control lists. Changes
+to the installer script or its tests select both `tools` and `lab-macos`.
+
 `linux-agent` runs the tests of the guest agent and its protocol on an ARM64
 runner, the architecture of the guests, then builds the shipped agent with
 `tools/build/linux-agent/build.sh` and runs the agent check of `tools/lab/image-trial` on

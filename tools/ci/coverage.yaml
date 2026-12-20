@@ -6645,6 +6645,7 @@ coverage:
           - ci-scoping::an unscoped job in a merging core branch always runs
           - coverage-checker::a registered area flag is a sanctioned hosted job condition
           - coverage-checker::scoped jobs must have at least one known area
+          - coverage-checker::the lab jobs run each Node suite once and check native ACLs on macOS
           - ci-scoping::checker helpers and tests select inventory jobs and no product-only jobs
           - ci-scoping::coverage checker changes run the full suite
           - ci-scoping::member manifests select the workspace graph jobs
@@ -7666,9 +7667,11 @@ coverage:
           - release::the install script finishes or removes what an interrupted run left
           - release::the install script leaves an unchanged CLI as it is
           - release::the install script sets its modes under a strict umask in every POSIX shell here
-          - release::the install script keeps access control lists off its macOS staging directory
           - release::the release workflow publishes a resolved candidate on its tag and dispatches only a pinned dry run
           - release::the install script checks the signature as the release workflow at the tag before installing
+      - job: core/lab-macos
+        tests:
+          - release::the install script keeps access control lists off its macOS staging directory
   - capabilities:
       - feature:ci-installer-trial-environment
     checks:

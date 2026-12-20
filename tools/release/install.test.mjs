@@ -498,7 +498,7 @@ test('the install script sets its modes under a strict umask in every POSIX shel
   }
 });
 
-test('the install script keeps access control lists off its macOS staging directory', { skip: process.platform !== 'darwin' && 'macOS ACLs need macOS' }, async t => {
+if (process.platform === 'darwin') test('the install script keeps access control lists off its macOS staging directory', async t => {
   const acl = (path, entry) => run('chmod', ['+a', entry, path]);
   // A lib directory whose ACL every new directory inherits still gives a private CLI directory.
   const fresh = await fixture(t, { target: 'macos-arm64' });

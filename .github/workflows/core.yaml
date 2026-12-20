@@ -384,8 +384,8 @@ jobs:
         with:
           node-version: '24.11.0'
       - run: npm --prefix tools/ci ci --ignore-scripts --no-audit --no-fund
-      - run: node --test tools/lab/lab.test.mjs
-      - run: node tools/ci/check-coverage.mjs --job core/lab-linux
+      - name: Run the lab tests and verify their inventory
+        run: node tools/ci/check-coverage.mjs --job core/lab-linux
 
   lab-macos:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['lab-macos'] == true
@@ -400,8 +400,8 @@ jobs:
         with:
           node-version: '24.11.0'
       - run: npm --prefix tools/ci ci --ignore-scripts --no-audit --no-fund
-      - run: node --test tools/lab/lab.test.mjs
-      - run: node tools/ci/check-coverage.mjs --job core/lab-macos
+      - name: Run the lab and installer tests and verify their inventory
+        run: node tools/ci/check-coverage.mjs --job core/lab-macos
 
   installer:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['installer'] == true

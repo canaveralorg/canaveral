@@ -1559,7 +1559,11 @@ impl Drop for Process {
     }
 }
 
-fn privileged_runner() {
+// Each --exact invocation owns one test process on the disposable runner.
+// Keep this guard until the last destructor returns, including during an
+// expected mutation panic. Only this process may time out. The script then
+// reports its buffered evidence and stops before another fixture can run.
+fn privileged_runner() -> mpsc::Sender<()> {
     assert_eq!(
         std::env::var("MESH_MACOS_HOSTED").as_deref(),
         Ok("1"),
@@ -1573,12 +1577,19 @@ fn privileged_runner() {
         eprintln!("FIXTURE_PANIC {}", info.to_string().replace('\n', " "));
         default(info);
     }));
+    let (guard, finished) = mpsc::channel();
+    thread::spawn(move || {
+        if finished.recv_timeout(Duration::from_secs(150)) == Err(mpsc::RecvTimeoutError::Timeout) {
+            std::process::exit(124);
+        }
+    });
+    guard
 }
 
 #[test]
 #[ignore = "requires privileged macOS utun and routing socket fixture"]
 fn macos_wire_child() {
-    privileged_runner();
+    let _deadline = privileged_runner();
     let runtime = PathBuf::from(std::env::var_os("MESH_MACOS_RUNTIME").unwrap());
     let listen = std::env::var("MESH_MACOS_LISTEN").unwrap().parse().unwrap();
     let peer = std::env::var("MESH_MACOS_PEER").unwrap().parse().unwrap();
@@ -1671,7 +1682,7 @@ fn macos_wire_child() {
 #[test]
 #[ignore = "requires privileged macOS utun and routing socket fixture"]
 fn macos_wire_fixture() {
-    privileged_runner();
+    let _deadline = privileged_runner();
     let _guard = RejectRoute::ipv4();
     // Declared before every adapter, so it restores pf after they are gone.
     let _pf = Provisioned::new(&[prefix()]);
@@ -2104,7 +2115,7 @@ fn degraded(a: &MacosAdapter, label: &str) {
 #[test]
 #[ignore = "requires privileged macOS utun, routing socket and packet filter fixture"]
 fn macos_packet_filter_fixture() {
-    privileged_runner();
+    let _deadline = privileged_runner();
     let _guard = RejectRoute::ipv4();
     let mut pf = Provisioned::new(&[prefix()]);
     let runtime = private_runtime();
@@ -2306,7 +2317,7 @@ fn earlier_refused(
 #[test]
 #[ignore = "requires privileged macOS utun, routing socket and packet filter fixture"]
 fn macos_foreign_anchor_fixture() {
-    privileged_runner();
+    let _deadline = privileged_runner();
     assert!(
         !foreign_listed(),
         "fixture: {EARLY_ANCHOR} is listed before the fixture; it must run alone and last"
@@ -2389,7 +2400,7 @@ fn ipv6_refused(message: &str) -> Option<&'static str> {
 #[test]
 #[ignore = "requires privileged macOS utun and routing socket fixture"]
 fn macos_production_route_fixture() {
-    privileged_runner();
+    let _deadline = privileged_runner();
     let mut guard = RejectRoute::ipv4();
     let guard6 = match RejectRoute::ipv6() {
         Ok(guard) => Some(guard),

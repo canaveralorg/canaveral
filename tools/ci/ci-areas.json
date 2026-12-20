@@ -80,6 +80,10 @@
     "lab": [
       "tools/lab/*"
     ],
+    "release-cli": [
+      "tools/release/install.sh",
+      "tools/release/install.test.mjs"
+    ],
     "tooling": [
       "renovate.json",
       "tools/ci/boundaries.json",
@@ -317,6 +321,7 @@
     ],
     "core/lab-macos": [
       "lab",
+      "release-cli",
       "foundation"
     ],
     "core/lease-proofs": [
@@ -404,6 +409,7 @@
     "core/tools": [
       "tooling",
       "release",
+      "release-cli",
       "swift",
       "foundation"
     ],
@@ -618,7 +624,7 @@
     },
     "tools/release/install.test.mjs": {
       "areas": [
-        "release"
+        "release-cli"
       ],
       "reason": "Runs tools/release/install.sh, resolved through the release asset table, with sh under a PATH whose uname, cosign and sudo are stubs in a temporary directory. It starts no Cargo command."
     },
