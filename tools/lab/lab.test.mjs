@@ -24,7 +24,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash, createPrivateKey, createPublicKey, randomBytes } from 'node:crypto';
 import {
   chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync,
-  lstatSync, rmSync, realpathSync, statSync, symlinkSync, unlinkSync, writeFileSync,
+  lstatSync, readlinkSync, rmSync, realpathSync, statSync, symlinkSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -4156,26 +4156,121 @@ test('phase1 is opt-in and creates only its six nested role slots', t => {
   assert.equal(lab.calls().join(' ').match(/bash -s -- phase1/g)?.length, 6);
 });
 
-test('phase1 provisions a runtime without downloading build tools', t => {
-  const lab = fixture(t);
+// Runs the phase1 profile with networkd's files under a temporary guest root.
+// sudo runs only commands whose last argument is inside that root.
+function phase1Provision(lab) {
+  const guest = join(lab.root, 'guest');
   const calls = join(lab.root, 'runtime');
-  lab.executable('sudo', '#!/bin/sh\nprintf "%s\\n" "$*" >> "$LAB_TEST_PROVISION"\n');
+  const script = join(lab.root, 'provision-phase1.sh');
+  writeFileSync(script, read(provisionScript).replaceAll(/\/(?:etc|run)\/systemd\//g, match => guest + match));
+  const network = join(guest, 'run/systemd/network/10-netplan-eth0.network');
+  mkdirSync(join(guest, 'run/systemd/network'), { recursive: true });
+  mkdirSync(join(guest, 'etc/systemd'), { recursive: true });
+  writeFileSync(network, '[Match]\nName=eth0\n');
+  lab.executable('sudo', `#!/bin/bash
+args="$*"
+printf '%s\\n' "\${args//"$LAB_GUEST"/}" >> "$LAB_TEST_PROVISION"
+[[ $1 != -n ]] || shift
+case "\${*: -1}" in "$LAB_GUEST"/*) exec "$@" ;; esac
+`);
+  lab.executable('networkctl', `#!/bin/sh
+printf 'networkctl %s\\n' "$*" >> "$LAB_TEST_PROVISION"
+printf '             Link File: /usr/lib/systemd/network/99-default.link\\n'
+printf '          Network File: %s\\n' "$LAB_TEST_NETWORK_FILE"
+`);
+  lab.executable('systemctl', '#!/bin/sh\nprintf "systemctl %s\\n" "$*" >> "$LAB_TEST_PROVISION"\nexit 47\n');
   lab.executable('ln', '#!/bin/sh\nprintf "ln %s\\n" "$*" >> "$LAB_TEST_PROVISION"\n');
   lab.executable('mkdir', '#!/bin/sh\nexit 0\n');
   lab.executable('curl', '#!/bin/sh\nexit 47\n');
-  const result = spawnSync('bash', [provisionScript, 'phase1'], {
-    env: { ...process.env, PATH: join(lab.root, 'bin') + ':' + process.env.PATH, LAB_TEST_PROVISION: calls },
-    encoding: 'utf8',
-  });
+  return {
+    network,
+    path: name => join(guest, 'etc/systemd', name),
+    run(overrides) {
+      rmSync(calls, { force: true });
+      const result = spawnSync('bash', [script, 'phase1'], {
+        env: {
+          ...process.env, PATH: join(lab.root, 'bin') + ':' + process.env.PATH,
+          LAB_GUEST: guest, LAB_TEST_PROVISION: calls, LAB_TEST_NETWORK_FILE: network, ...overrides,
+        },
+        encoding: 'utf8',
+      });
+      return { ...result, calls: existsSync(calls) ? read(calls) : '' };
+    },
+  };
+}
+
+test('phase1 provisions a runtime without downloading build tools', t => {
+  const result = phase1Provision(fixture(t)).run();
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /runtime tools ready/);
-  const commands = read(calls);
+  const commands = result.calls;
   for (const name of ['qemu-system-arm', 'qemu-utils', 'jq', 'nftables', 'iproute2', 'kmod', 'nodejs', 'adjtimex', 'procps']) {
     assert.ok(commands.split(/\s+/).includes(name));
   }
   assert.doesNotMatch(commands, /build-essential|pkg-config|git|sysctl/);
   assert.ok(commands.split('\n').includes('ln -sfn /usr/bin/node /opt/canaveral-lab/bin/node'));
   assert.match(commands, /install -m 0600 \/dev\/null \/etc\/canaveral-lab-guest/);
+});
+
+test('phase1 provisioning adds owned networkd drop-ins and refuses foreign files', t => {
+  const manager = 'networkd.conf.d/canaveral-mesh.conf';
+  const uplink = 'network/10-netplan-eth0.network.d/keep-dhcp.conf';
+  const content = {
+    [manager]: '[Network]\nManageForeignRoutes=no\nManageForeignRoutingPolicyRules=no\n',
+    [uplink]: '[Network]\nKeepConfiguration=dhcp\n',
+  };
+  const guest = () => phase1Provision(fixture(t));
+
+  const fresh = guest();
+  mkdirSync(fresh.path('networkd.conf.d'));
+  writeFileSync(fresh.path('networkd.conf.d/foreign.conf'), 'foreign\n');
+  const first = fresh.run();
+  assert.equal(first.status, 0, first.stderr);
+  for (const [name, expected] of Object.entries(content)) {
+    assert.equal(read(fresh.path(name)), expected);
+    assert.equal(statSync(fresh.path(name)).mode & 0o777, 0o644);
+    assert.ok(!existsSync(fresh.path(name + '.new')));
+  }
+  assert.equal(read(fresh.path('networkd.conf.d/foreign.conf')), 'foreign\n');
+  assert.ok(first.calls.indexOf('keep-dhcp.conf') < first.calls.indexOf('apt-get'));
+  // Activation is left to networkd's next start: nothing reloads or restarts.
+  assert.deepEqual(first.calls.split('\n').filter(line => /^(?:networkctl|systemctl) /.test(line)),
+    ['networkctl status eth0 --no-pager']);
+  const again = fresh.run();
+  assert.equal(again.status, 0, again.stderr);
+  assert.doesNotMatch(again.calls, /canaveral-mesh\.conf|keep-dhcp\.conf/);
+
+  const refused = (lab, pattern, overrides) => {
+    const result = lab.run(overrides);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, pattern);
+    assert.doesNotMatch(result.calls, /apt-get|canaveral-lab-guest|tee /);
+  };
+  for (const [name, other] of [[manager, uplink], [uplink, manager]]) {
+    const foreign = guest();
+    mkdirSync(dirname(foreign.path(name)), { recursive: true });
+    writeFileSync(foreign.path(name), 'foreign\n');
+    refused(foreign, /refusing to replace foreign/);
+    assert.equal(read(foreign.path(name)), 'foreign\n');
+    assert.ok(!existsSync(foreign.path(other)));
+  }
+  const linked = guest();
+  mkdirSync(dirname(linked.path(uplink)), { recursive: true });
+  symlinkSync('/dev/null', linked.path(uplink));
+  refused(linked, /refusing to replace foreign/);
+  assert.equal(readlinkSync(linked.path(uplink)), '/dev/null');
+  assert.ok(!existsSync(linked.path(manager)));
+
+  const overridden = guest();
+  refused(overridden, /eth0 does not use the expected/, {
+    LAB_TEST_NETWORK_FILE: overridden.path('network/10-netplan-eth0.network'),
+  });
+  const absent = guest();
+  unlinkSync(absent.network);
+  refused(absent, /eth0 does not use the expected/);
+  for (const lab of [overridden, absent]) {
+    assert.ok(!existsSync(lab.path(manager)) && !existsSync(lab.path(uplink)));
+  }
 });
 
 test('phase1 reserves the full six guests from the first create', t => {
@@ -4354,6 +4449,8 @@ esac
   assert.ok(apply > tee);
   assert.deepEqual(cluster.slice(apply, apply + 3), ['sysctl', '-p', sysctl]);
   assert.ok(!standard.includes(sysctl));
+  // Cluster guests keep the networkd restart rehearsal without the drop-ins.
+  assert.doesNotMatch([...cluster, ...standard].join('\n'), /\/etc\/systemd\/network/);
 });
 
 test('HTTP forwarding uses only an owned guest and one foreground loopback tunnel', t => {

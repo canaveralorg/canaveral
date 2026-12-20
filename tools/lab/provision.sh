@@ -17,6 +17,42 @@ if [[ $profile == phase1 ]]; then
   packages=(ca-certificates curl jq iproute2 iputils-ping kmod nftables wireguard-tools
             qemu-system-arm qemu-utils busybox-static cpio e2fsprogs util-linux nodejs adjtimex procps)
 fi
+
+# A systemd-networkd restart, for example by unattended upgrades, drops eth0's
+# DHCP address and every mesh peer route through it. Give phase 1 guests both
+# documented drop-ins before any mesh exists. Never reload or restart
+# networking here: the files apply when networkd next starts.
+if [[ $profile == phase1 ]]; then
+  die() { printf 'lab provisioning: %s\n' "$*" >&2; exit 1; }
+  network=/run/systemd/network/10-netplan-eth0.network
+  active=$(LC_ALL=C networkctl status eth0 --no-pager | sed -n 's/^ *Network File: //p') ||
+    die 'cannot inspect the eth0 network file'
+  [[ -f $network && ! -L $network && $active == "$network" ]] || die "eth0 does not use the expected $network"
+  dropins=(
+    /etc/systemd/networkd.conf.d/canaveral-mesh.conf
+    $'[Network]\nManageForeignRoutes=no\nManageForeignRoutingPolicyRules=no'
+    /etc/systemd/network/10-netplan-eth0.network.d/keep-dhcp.conf
+    $'[Network]\nKeepConfiguration=dhcp'
+  )
+  # Check both targets before writing either. Only an identical file is ours.
+  for ((i = 0; i < ${#dropins[@]}; i += 2)); do
+    path=${dropins[i]} directory=${dropins[i]%/*}
+    [[ ! -L $directory && (! -d $directory || -x $directory) ]] || die "refusing unexpected directory $directory"
+    if [[ -e $path || -L $path ]]; then
+      [[ -f $path && ! -L $path && $(cat "$path") == "${dropins[i + 1]}" ]] || die "refusing to replace foreign $path"
+    fi
+  done
+  for ((i = 0; i < ${#dropins[@]}; i += 2)); do
+    path=${dropins[i]} directory=${dropins[i]%/*}
+    [[ ! -e $path ]] || continue
+    [[ -d $directory ]] || sudo -n install -d -m 0755 "$directory"
+    # networkd ignores the temporary name, so it never reads a partial file.
+    printf '%s\n' "${dropins[i + 1]}" | sudo -n tee "$path.new" >/dev/null
+    sudo -n chmod 0644 "$path.new"
+    sudo -n mv -f "$path.new" "$path"
+  done
+fi
+
 sudo -n env DEBIAN_FRONTEND=noninteractive apt-get update
 sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${packages[@]}"
 

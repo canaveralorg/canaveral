@@ -222,6 +222,75 @@ status in the deployment receipt. Then
 protected Linux VM in that project and image through the operator session
 on c1, and `lab workload-status` reads it back.
 
+### Phase 1 mesh routes and networkd
+
+A `systemd-networkd` restart, for example by unattended upgrades, drops the
+DHCP address of `eth0` and with it the mesh peer /32 routes. Provisioning a
+new phase 1 guest adds the two
+[documented drop-ins](../tools/lab/cluster.md#verify-guest-and-network-prerequisites):
+`/etc/systemd/networkd.conf.d/canaveral-mesh.conf` and
+`/etc/systemd/network/10-netplan-eth0.network.d/keep-dhcp.conf`. It refuses
+when `eth0` does not use `/run/systemd/network/10-netplan-eth0.network`, or
+when either path holds anything else. Upgrades stay enabled.
+
+Provisioning does not reload or restart networking, so the files apply when
+`networkd` next starts. The process already running keeps its old settings,
+and its first restart can still remove the routes. To apply the files while
+nothing runs in the guest, run `lab stop` and then `lab start` on each new
+guest before its first deployment. Do not reboot a deployed guest for this:
+a new boot no longer matches the deployment receipt.
+
+#### Restore routes on a deployed guest
+
+Guests provisioned before this change have no drop-ins, and a restart of the
+guest does not add them. When a deployed guest has lost its peer routes,
+restore them with the provisioner that the deployment installed. Start from
+the pinned receipt of the current deployment and use its
+`CANAVERAL_LAB_HOME` and `CANAVERAL_LAB_PROFILE=phase1`. The commands stop
+unless the guest's build pin and
+`/opt/canaveral-lab-managed/mesh.json` match that receipt and the mesh
+ownership marker still exists. `prepare` then adds only the owned routes whose
+exact /32 is absent. Do not add or replace routes by hand.
+
+```sh
+receipt=deploy.json
+guest=cnv-lab-c1
+pin=$(jq -er .build_sha256 "$receipt")
+expected=$(jq -ecS --arg guest "$guest" '
+  . as $deploy | .guests[] | select(.guest == $guest) as $own |
+  {installation: $deploy.installation_id, node: $own.node_id, endpoint: $own.mesh.endpoint,
+   peers: ([$deploy.guests[] | select(.guest != $guest) |
+     "\(.mesh.endpoint)=\(.management_ipv4)"] | sort)}' "$receipt")
+restore() {
+  tools/lab/lab run "$guest" --root -- bash -euc '
+    base=/opt/canaveral-lab-managed
+    test "$(jq -er .build_sha256 "$base/owner")" = "$2"
+    test "$(jq -ecS ".peers |= sort" "$base/mesh.json")" = "$1"
+    test -f /run/canaveral-mesh/cnv-mesh
+    args=(--namespace cnv-mesh --host-link cnv-mesh-host --gateway 169.254.241.1)
+    for field in installation node endpoint; do
+      value=$(jq -er ".$field" "$base/mesh.json")
+      args+=("--$field" "$value")
+    done
+    peers=$(jq -er ".peers[]" "$base/mesh.json")
+    while IFS= read -r peer; do args+=(--peer "$peer"); done <<<"$peers"
+    bash "$base/provision-linux.sh" prepare "$3" "${args[@]}"
+  ' bash "$expected" "$pin" "$1"
+}
+restore --dry-run
+```
+
+The dry run prints the routes it would add. Review them and the guest's
+forwarding policy, then apply them and check the result:
+
+```sh
+restore --acknowledge-host-forwarding
+tools/lab/lab run "$guest" --root -- ip -4 route show proto 99
+```
+
+Repeat for each guest in the receipt. The routes can disappear again at the
+next `networkd` restart.
+
 ### Proof 4
 
 Deploy with ordinary renewal and protected host failover enabled. Restart
