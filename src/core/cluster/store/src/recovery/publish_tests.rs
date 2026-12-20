@@ -4,6 +4,7 @@
 
 use super::intake::{approval, dump, operator_key, sign, NOW};
 use super::*;
+use crate::recovery::publish::witness;
 use crate::replication::{control_state, save_control_state, ControlState, MembershipDomainEffect};
 use canaveral_domain::{
     persistence::{Reader as _, Record, RecordKey, Transaction as _},
@@ -737,6 +738,19 @@ async fn publish_crash_child() {
     panic!("expected a crash inside the publication");
 }
 
+/// Run a publication of `candidate` in a child process that exits at
+/// `point`.
+async fn crash(candidate: &Survivor, point: &str) {
+    let status = tokio::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "recovery::tests::publish::publish_crash_child"])
+        .env("CANAVERAL_TEST_PUBLISH_DB", &candidate.path)
+        .env("CANAVERAL_TEST_PUBLISH_CRASH", point)
+        .status()
+        .await
+        .unwrap();
+    assert_eq!(status.code(), Some(75), "{point}");
+}
+
 #[tokio::test]
 async fn publication_completes_or_confirms_after_a_crash_and_after_start() {
     let (original, source, _seed) = seeded_pair().await;
@@ -745,26 +759,31 @@ async fn publication_completes_or_confirms_after_a_crash_and_after_start() {
     let reference = target(&reference_candidate);
     let expected = publish_to(&reference_candidate).await.unwrap();
 
-    for point in ["staged", "renamed"] {
+    for point in ["staged", "witnessed", "renamed", "confirmed"] {
         let candidate = copy_survivor(&original);
         let path = target(&candidate);
         let directory = path.parent().unwrap().to_owned();
-        let status = tokio::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "recovery::tests::publish::publish_crash_child"])
-            .env("CANAVERAL_TEST_PUBLISH_DB", &candidate.path)
-            .env("CANAVERAL_TEST_PUBLISH_CRASH", point)
-            .status()
-            .await
-            .unwrap();
-        assert_eq!(status.code(), Some(75), "{point}");
-        let staged = ["store.db.publish".to_owned()];
-        let renamed = ["store.db".to_owned()];
-        assert_eq!(
-            entries(&directory),
-            if point == "staged" { &staged } else { &renamed },
-            "{point}"
-        );
-        if point == "staged" {
+        crash(&candidate, point).await;
+        let before_rename = matches!(point, "staged" | "witnessed");
+        // Confirmation opened the target the way Start will, under its lock.
+        let expected_entries: &[&str] = match point {
+            "confirmed" => &["store.db", "store.db-lock"],
+            _ if before_rename => &["store.db.publish"],
+            _ => &["store.db"],
+        };
+        assert_eq!(entries(&directory), expected_entries, "{point}");
+        // The witness is durable before the rename and names the target
+        // file only once publication is about to return it as usable.
+        let found = witness::read(candidate.path.parent().unwrap()).unwrap();
+        match point {
+            "staged" => assert_eq!(found, None),
+            "confirmed" => assert!(matches!(
+                found.unwrap().stage,
+                witness::Stage::Published { .. }
+            )),
+            _ => assert_eq!(found.unwrap().stage, witness::Stage::Staged, "{point}"),
+        }
+        if before_rename {
             // A conversion interrupted beside the staged file leaves its
             // write-ahead log and index; the retry discards them unread.
             plant_stale_sidecars(&path);
@@ -799,11 +818,22 @@ async fn publication_completes_or_confirms_after_a_crash_and_after_start() {
         assert_eq!(frozen_bytes(&candidate), frozen.0, "{point}");
     }
 
-    // A target holding another publication is refused.
+    // A target that no witness records is refused, even when it holds
+    // this very publication: every target is renamed in under a witness.
     let candidate = copy_survivor(&original);
     let path = target(&candidate);
     std::fs::create_dir(path.parent().unwrap()).unwrap();
     std::fs::copy(&reference, &path).unwrap();
+    assert_eq!(
+        publish_to(&candidate).await,
+        Err(SurrenderError::PublicationReplaced)
+    );
+
+    // Under a staged witness, a target holding another publication is
+    // refused, and so is one that has changed since it was published.
+    let candidate = copy_survivor(&original);
+    let path = target(&candidate);
+    crash(&candidate, "renamed").await;
     let db = Connection::open(&path).unwrap();
     let mut other = expected.clone();
     other.seed.chunks += 1;
@@ -813,6 +843,31 @@ async fn publication_completes_or_confirms_after_a_crash_and_after_start() {
         publish_to(&candidate).await,
         Err(SurrenderError::ConflictingPublication)
     );
+    let candidate = copy_survivor(&original);
+    let path = target(&candidate);
+    crash(&candidate, "renamed").await;
+    let (_network, store) = start(&path, expected.marker).await;
+    store
+        .propose(crate::tests::initialise(store.identity()))
+        .await
+        .unwrap();
+    store.shutdown().await.unwrap();
+    assert_eq!(
+        publish_to(&candidate).await,
+        Err(SurrenderError::PublicationReplaced)
+    );
+
+    // A target never returned as usable holds no writes, so after a crash
+    // before confirmation it is staged again even when its whole directory
+    // is gone.
+    for point in ["witnessed", "renamed"] {
+        let candidate = copy_survivor(&original);
+        let path = target(&candidate);
+        crash(&candidate, point).await;
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        assert_eq!(publish_to(&candidate).await.unwrap(), expected, "{point}");
+        assert_eq!(dump(&path), dump(&reference), "{point}");
+    }
     assert_eq!((frozen_bytes(&original), frozen_bytes(&source)), frozen);
 }
 
@@ -1294,7 +1349,12 @@ async fn one_frozen_candidate_publishes_to_one_fixed_target_through_every_alias(
     let directory = candidate.path.parent().unwrap().to_owned();
     assert_eq!(
         entries(&directory),
-        ["recovery-publication", "store.db", "store.db-lock"]
+        [
+            "recovery-publication",
+            "recovery-publication.witness",
+            "store.db",
+            "store.db-lock"
+        ]
     );
 
     // A symlink to the database, a symlink to its directory and a path
@@ -1459,4 +1519,227 @@ async fn a_trusted_candidate_keeps_its_control_authority_or_publication_refuses(
         assert!(!targeted(&candidate), "{case}");
         assert_eq!((frozen_bytes(&candidate), frozen_bytes(&source)), frozen);
     }
+}
+
+/// The candidate's witness, read from its directory.
+fn read_witness(candidate: &Survivor) -> witness::Witness {
+    witness::read(candidate.path.parent().unwrap())
+        .unwrap()
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_started_publication_is_never_regenerated_once_lost_or_replaced() {
+    let (candidate, source, _seed) = seeded_pair().await;
+    let frozen = (frozen_bytes(&candidate), frozen_bytes(&source));
+    let path = target(&candidate);
+    let directory = path.parent().unwrap().to_owned();
+    let receipt = publish_to(&candidate).await.unwrap();
+    let published = read_witness(&candidate);
+    assert_eq!(
+        published.stage,
+        witness::Stage::Published {
+            target: witness::file_id(&path).unwrap()
+        }
+    );
+    assert_eq!(published.receipt, receipt);
+    assert_eq!(published.epoch, receipt.marker.epoch);
+    assert_eq!(published.candidate, candidate.local);
+
+    // The recovery epoch starts and acknowledges a write.
+    let (_network, store) = start(&path, receipt.marker).await;
+    store
+        .propose(crate::tests::initialise(store.identity()))
+        .await
+        .unwrap();
+    store.shutdown().await.unwrap();
+    let written = dump(&path);
+    assert_eq!(publish_to(&candidate).await, Ok(receipt.clone()));
+
+    // Moved away, the target is lost and not rebuilt from the seed, which
+    // would silently drop the acknowledged write.
+    let aside = tempfile::tempdir().unwrap();
+    let moved = aside.path().join(TARGET_NAME);
+    std::fs::rename(&path, &moved).unwrap();
+    assert_eq!(
+        publish_to(&candidate).await,
+        Err(SurrenderError::PublicationLost)
+    );
+    assert!(!path.exists());
+    assert!(!sibling_exists(&path, ".publish"));
+    // Moved back, the same file confirms with its write.
+    std::fs::rename(&moved, &path).unwrap();
+    assert_eq!(publish_to(&candidate).await, Ok(receipt.clone()));
+    assert_eq!(dump(&path), written);
+
+    // A copy in its place is another file, even a byte-identical copy or a
+    // fresh publication of the same frozen state with the same receipt.
+    let original = directory.join("original.db");
+    std::fs::rename(&path, &original).unwrap();
+    std::fs::copy(&original, &path).unwrap();
+    assert_eq!(
+        publish_to(&candidate).await,
+        Err(SurrenderError::PublicationReplaced)
+    );
+    let twin = copy_survivor(&candidate);
+    assert_eq!(publish_to(&twin).await, Ok(receipt.clone()));
+    std::fs::remove_file(&path).unwrap();
+    std::fs::copy(target(&twin), &path).unwrap();
+    assert_eq!(
+        publish_to(&candidate).await,
+        Err(SurrenderError::PublicationReplaced)
+    );
+    std::fs::rename(&original, &path).unwrap();
+    assert_eq!(publish_to(&candidate).await, Ok(receipt.clone()));
+    assert_eq!(dump(&path), written);
+
+    // A missing target directory is lost too, and is not created again.
+    let moved_directory = aside.path().join(TARGET_DIRECTORY);
+    std::fs::rename(&directory, &moved_directory).unwrap();
+    assert_eq!(
+        publish_to(&candidate).await,
+        Err(SurrenderError::PublicationLost)
+    );
+    assert!(!targeted(&candidate));
+    std::fs::rename(&moved_directory, &directory).unwrap();
+    assert_eq!(publish_to(&candidate).await, Ok(receipt.clone()));
+    std::fs::remove_dir_all(&directory).unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            publish_to(&candidate).await,
+            Err(SurrenderError::PublicationLost)
+        );
+        assert!(!targeted(&candidate));
+    }
+    assert_eq!(read_witness(&candidate), published);
+    assert_eq!((frozen_bytes(&candidate), frozen_bytes(&source)), frozen);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_witness_binds_one_candidate_file_publication_and_epoch() {
+    let (candidate, source, _seed) = seeded_pair().await;
+    let frozen = (frozen_bytes(&candidate), frozen_bytes(&source));
+    let path = target(&candidate);
+    let receipt = publish_to(&candidate).await.unwrap();
+    let directory = candidate.path.parent().unwrap().to_owned();
+    let witness_path = witness::path(&directory);
+    assert!(witness_path.parent() == Some(directory.as_path()));
+    assert!(!witness_path.starts_with(path.parent().unwrap()));
+    let sealed = std::fs::read(&witness_path).unwrap();
+    let published = read_witness(&candidate);
+    let restore = || std::fs::write(&witness_path, &sealed).unwrap();
+
+    // Alias: copied beside a copy of the frozen store, with or without its
+    // target, the witness names another database file and refuses.
+    for with_target in [false, true] {
+        let twin = copy_survivor(&candidate);
+        let twin_directory = twin.path.parent().unwrap();
+        std::fs::copy(&witness_path, witness::path(twin_directory)).unwrap();
+        if with_target {
+            std::fs::create_dir(twin_directory.join(TARGET_DIRECTORY)).unwrap();
+            std::fs::copy(&path, target(&twin)).unwrap();
+        }
+        assert_eq!(
+            publish_to(&twin).await,
+            Err(SurrenderError::PublicationWitnessInvalid),
+            "{with_target}"
+        );
+        assert_eq!(targeted(&twin), with_target);
+    }
+
+    // Tampered: a torn, edited or non-file witness refuses.
+    std::fs::write(&witness_path, &sealed[..sealed.len() / 2]).unwrap();
+    assert_eq!(
+        publish_to(&candidate).await,
+        Err(SurrenderError::PublicationWitnessInvalid)
+    );
+    let mut edited: serde_json::Value = serde_json::from_slice(&sealed).unwrap();
+    edited["witness"]["epoch"] = (published.epoch + 1).into();
+    std::fs::write(&witness_path, serde_json::to_vec(&edited).unwrap()).unwrap();
+    assert_eq!(
+        publish_to(&candidate).await,
+        Err(SurrenderError::PublicationWitnessInvalid)
+    );
+    std::fs::remove_file(&witness_path).unwrap();
+    std::fs::create_dir(&witness_path).unwrap();
+    assert_eq!(
+        publish_to(&candidate).await,
+        Err(SurrenderError::PublicationWitnessInvalid)
+    );
+    std::fs::remove_dir(&witness_path).unwrap();
+    restore();
+    assert_eq!(publish_to(&candidate).await, Ok(receipt.clone()));
+
+    // Stale or rebound: a well-sealed witness of another candidate, epoch,
+    // seed or publication, or naming another target file, refuses.
+    let Some(target_file) = (match published.stage {
+        witness::Stage::Published { target } => Some(target),
+        witness::Stage::Staged => None,
+    }) else {
+        panic!("publication returned under a staged witness");
+    };
+    let other_file = witness::FileId {
+        inode: target_file.inode + 1,
+        ..target_file
+    };
+    let mut rebound = Vec::new();
+    let mut changed = published.clone();
+    changed.candidate.epoch += 1;
+    rebound.push((changed, SurrenderError::PublicationWitnessInvalid));
+    let mut changed = published.clone();
+    changed.candidate.node_id = Uuid::from_u128(SOURCE);
+    rebound.push((changed, SurrenderError::PublicationWitnessInvalid));
+    let mut changed = published.clone();
+    changed.candidate_file.inode += 1;
+    rebound.push((changed, SurrenderError::PublicationWitnessInvalid));
+    let mut changed = published.clone();
+    changed.epoch += 1;
+    rebound.push((changed, SurrenderError::PublicationWitnessInvalid));
+    let mut changed = published.clone();
+    changed.receipt.seed.chunks += 1;
+    rebound.push((changed, SurrenderError::PublicationWitnessInvalid));
+    let mut changed = published.clone();
+    changed.receipt.membership.index += 1;
+    rebound.push((changed, SurrenderError::ConflictingPublication));
+    let mut changed = published.clone();
+    changed.receipt.domain_effect = "another/1".to_owned();
+    rebound.push((changed, SurrenderError::ConflictingPublication));
+    let mut changed = published.clone();
+    changed.stage = witness::Stage::Published { target: other_file };
+    rebound.push((changed, SurrenderError::PublicationReplaced));
+    for (changed, error) in rebound {
+        witness::write(&directory, &changed).unwrap();
+        assert_eq!(publish_to(&candidate).await, Err(error), "{changed:?}");
+        assert_eq!(read_witness(&candidate), changed, "refusal writes nothing");
+    }
+    restore();
+
+    // Once the epoch has started, neither a witness rolled back to staged
+    // nor a deleted witness adopts the target again.
+    let (_network, store) = start(&path, receipt.marker).await;
+    store
+        .propose(crate::tests::initialise(store.identity()))
+        .await
+        .unwrap();
+    store.shutdown().await.unwrap();
+    let written = dump(&path);
+    let mut staged = published.clone();
+    staged.stage = witness::Stage::Staged;
+    witness::write(&directory, &staged).unwrap();
+    assert_eq!(
+        publish_to(&candidate).await,
+        Err(SurrenderError::PublicationReplaced)
+    );
+    std::fs::remove_file(&witness_path).unwrap();
+    assert_eq!(
+        publish_to(&candidate).await,
+        Err(SurrenderError::PublicationReplaced)
+    );
+    assert!(!witness_path.exists());
+    restore();
+    assert_eq!(publish_to(&candidate).await, Ok(receipt));
+    assert_eq!(dump(&path), written);
+    assert_eq!((frozen_bytes(&candidate), frozen_bytes(&source)), frozen);
 }

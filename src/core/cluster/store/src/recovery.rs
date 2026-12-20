@@ -99,6 +99,18 @@ pub enum SurrenderError {
     /// holds the control role or a CA, so the old roster would keep control
     /// authority in the recovery epoch (D34).
     ControlAuthorityRetained,
+    /// The candidate's witness records a publication returned as usable,
+    /// but its target or the target's directory is missing. A new store
+    /// from the seed would drop the recovery epoch's acknowledged writes,
+    /// so it is never regenerated (D123).
+    PublicationLost,
+    /// The file at the publication target is not the one the candidate's
+    /// witness records, or no witness records it, or a target never
+    /// returned as usable has changed (D123).
+    PublicationReplaced,
+    /// The candidate's publication witness is unreadable, damaged or bound
+    /// to another candidate store, publication or epoch (D123).
+    PublicationWitnessInvalid,
 }
 
 impl fmt::Display for SurrenderError {
@@ -133,6 +145,9 @@ impl fmt::Display for SurrenderError {
             Self::CandidateAuthorityInconsistent => out.write_str("the candidate's own control role and CA do not match the trust the recovery roster gives it"),
             Self::DomainEffectMismatch => out.write_str("the control domain effect differs from the version the frozen log recorded; publish with the version the old epoch provisioned"),
             Self::ControlAuthorityRetained => out.write_str("a node other than the candidate would keep control authority in the recovery epoch"),
+            Self::PublicationLost => out.write_str("the recovery publication this candidate returned as usable is missing and is not regenerated, because it may hold acknowledged writes; restore the original target file"),
+            Self::PublicationReplaced => out.write_str("the recovery publication target is not the file this candidate's witness records"),
+            Self::PublicationWitnessInvalid => out.write_str("the recovery publication witness is unreadable or bound to another candidate store, publication or epoch"),
         }
     }
 }
@@ -536,6 +551,9 @@ fn refusal_reason(error: SurrenderError) -> &'static str {
         SurrenderError::ControlAuthorityRetained => "control-authority-retained",
         SurrenderError::PublicationTargetAliased => "publication-target-aliased",
         SurrenderError::CandidateAuthorityInconsistent => "candidate-authority-inconsistent",
+        SurrenderError::PublicationLost => "publication-lost",
+        SurrenderError::PublicationReplaced => "publication-replaced",
+        SurrenderError::PublicationWitnessInvalid => "publication-witness-invalid",
     }
 }
 

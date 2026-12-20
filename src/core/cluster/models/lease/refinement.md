@@ -209,10 +209,37 @@ target of its own, so the runtime must not copy or move a frozen
 candidate store and must start the recovery epoch from
 `publication_target`.
 
+A target returned as usable may hold acknowledged writes of the recovery
+epoch, so it is never built again from the seed. A durable witness,
+`recovery-publication.witness` in the candidate's directory and outside
+the target directory, binds the frozen candidate file, the publication
+receipt, the new epoch and, once published, the target file. It is
+written under the candidate's ownership lock, through a synced
+temporary file and rename, as staged before the target is renamed into
+place and as published before publication returns, so Start must follow
+a successful `publish`. A retry after a crash at any step stages the
+same store again or confirms it. Afterwards a missing target or target
+directory refuses with `PublicationLost`, another file in its place, a
+target without a witness or a target changed under a staged witness
+with `PublicationReplaced`, and a damaged witness or one of another
+candidate file, publication or epoch with `PublicationWitnessInvalid`.
+Physical cases it cannot tell from the original remain the operator's
+to avoid: an older copy written back into the same target file, a
+device renumbered or an inode reused for a replacement, and the witness
+lost together with the target, which looks like a candidate that never
+published. A copied or restored candidate directory gets new file
+identities and refuses.
+
 The [tests](../../store/src/recovery/publish_tests.rs) cover a candidate
 booting the other survivor's image, the lone survivor, crashes before and
 after the rename with stale sidecars, a retry after start, each missing
-premise and byte-identical frozen stores. They show one fixed target
+premise and byte-identical frozen stores. Crashes before and after the
+staged witness, after the rename and after the published witness
+converge, and a target never returned as usable is staged again even
+when its directory is gone. After start and a write, a moved, missing
+or replaced target, a missing target directory, a deleted or
+rolled-back witness and an aliased, torn, edited or rebound witness are
+refused without regenerating the target. They show one fixed target
 through a file link, a directory link, a redundant path and a rename,
 and refusal of a hard-linked store and of a linked or non-directory
 target. With a trusted roster they

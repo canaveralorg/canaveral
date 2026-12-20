@@ -22,8 +22,36 @@
 //! therefore reaches the same target, finds the publication there and
 //! confirms it, so one frozen candidate can never produce two stores of the
 //! recovery epoch.
+//!
+//! Once a target has been returned as usable it may hold acknowledged
+//! writes of the recovery epoch, so it is never built again from the seed.
+//! A durable witness in the candidate's directory, outside the target
+//! directory, binds the exact frozen candidate file, the publication
+//! receipt, the new epoch and the target file. Publication writes it as
+//! staged before the rename and as published, naming the target file,
+//! before it returns. A missing target, a missing target directory or
+//! another file in the target's place then refuses with a named error
+//! instead of regenerating it. A crash at any step converges:
+//!
+//! | crash after              | retry finds                        | retry does                        |
+//! |--------------------------|------------------------------------|-----------------------------------|
+//! | staging, before witness  | no witness, no target              | stages again                      |
+//! | staged witness           | staged witness, no target          | stages the same store again       |
+//! | rename                   | staged witness, unstarted target   | confirms and publishes witness    |
+//! | published witness        | published witness, same target     | confirms                          |
+//!
+//! Some physical changes cannot be told apart from the original and are
+//! the operator's to avoid: an older copy of the target written back into
+//! the same file, a file system that renumbers devices or reuses an inode
+//! for a replacement target, or the witness and the target lost together
+//! with an unchanged frozen store, which looks like a candidate that never
+//! published. Copying or restoring the candidate's directory from a backup
+//! gives its files new identities, so publication refuses there rather than
+//! publish again.
 
 use super::{seed::SEED, *};
+#[path = "witness.rs"]
+pub(super) mod witness;
 use crate::{
     database::save_raft_state,
     raft::{Member, Vote, Voters},
@@ -105,8 +133,14 @@ pub struct PublishReceipt {
 /// The target is fixed: [`publication_target`] of the candidate path. When
 /// it already holds this publication, the call opens it and returns the
 /// same receipt without changing it, before or after the store has
-/// started. Start it from that path with
-/// [`crate::SqliteStore::open_replicated`] and the returned marker.
+/// started. This call is the confirmation Start needs: start the store
+/// from that path with [`crate::SqliteStore::open_replicated`] and the
+/// returned marker only after it returns, because only then is the witness
+/// durable. A target that is missing or is not the file the witness
+/// records refuses with [`SurrenderError::PublicationLost`] or
+/// [`SurrenderError::PublicationReplaced`], and a witness of another
+/// candidate file, publication or epoch with
+/// [`SurrenderError::PublicationWitnessInvalid`].
 ///
 /// The target is derived from the frozen store's physical directory, so a
 /// symlink, a relative path or another mount of the same directory reaches
@@ -129,7 +163,7 @@ pub async fn publish(
     let destination = target.clone();
     let frozen = candidate_path.clone();
     let version = effect.version().to_owned();
-    let (seed, marker, staged) = with_journal(candidate_path, candidate, move |db| {
+    let (marker, expected, staged) = with_journal(candidate_path.clone(), candidate, move |db| {
         // A read transaction pins one view of the frozen store; the lock
         // with_journal holds keeps any other publication of it out.
         let tx = db.transaction().map_err(sql_error)?;
@@ -144,55 +178,211 @@ pub async fn publish(
             epoch: seed.epoch,
             ..candidate
         };
-        let directory = match target_directory(&destination) {
-            Ok(directory) => directory,
-            Err(error) => return Ok(Err(error)),
-        };
-        let staged = match free_target(&destination) {
-            Ok(Target::Published) => None,
-            Ok(Target::Free) => {
-                let staged = stage(&tx, &seed, marker, &destination, effect.as_ref());
-                // A refused or failed attempt removed its staging files.
-                // When it also created the target directory, leave the
-                // candidate's directory as it found it.
-                if !matches!(staged, Ok(Ok(_))) && directory == Created::Now {
-                    let _ = fs::remove_dir(destination.parent().ok_or(StoreError::Unavailable)?);
-                }
-                match staged? {
-                    Ok(receipt) => Some(receipt),
-                    Err(error) => return Ok(Err(error)),
-                }
-            }
-            Err(error) => return Ok(Err(error)),
-        };
-        Ok(Ok((seed, marker, staged)))
+        match prepare(
+            &tx,
+            &seed,
+            candidate,
+            marker,
+            &frozen,
+            &destination,
+            &version,
+            effect.as_ref(),
+        )? {
+            Ok((expected, staged)) => Ok(Ok((marker, expected, staged))),
+            Err(error) => Ok(Err(error)),
+        }
     })
     .await?;
 
     // Open the result the way Start will, which also checks its identity,
-    // epoch, installation record and that no surrender remains.
+    // epoch, installation record and that no surrender remains. The
+    // target's own lock keeps a running store out while it is identified.
+    let opened = target.clone();
     let db = tokio::task::spawn_blocking(move || {
-        Database::open(target, OpenMode::Existing(marker.into()), true)
+        Database::open(opened, OpenMode::Existing(marker.into()), true)
     })
     .await
     .map_err(|_| unavailable())?
     .map_err(SurrenderError::Open)?;
+    let identified = target.clone();
     let stored = db
-        .run(|handle| raft_state::<PublishReceipt>(&handle.connection, PUBLICATION))
+        .run(move |handle| {
+            let connection = &handle.connection;
+            let stored = raft_state::<PublishReceipt>(connection, PUBLICATION)?;
+            let tail = raft::durable_tail(connection)?
+                .as_ref()
+                .map(LogPosition::from_log_id);
+            let applied = raft::last_applied(connection)?
+                .as_ref()
+                .map(LogPosition::from_log_id);
+            Ok((stored, tail, applied, witness::file_id(&identified)))
+        })
         .await;
     db.close().await.map_err(SurrenderError::Storage)?;
-    let stored = stored.map_err(SurrenderError::Storage)?;
-    match (stored, staged) {
-        (Some(stored), Some(staged)) if stored == staged => Ok(stored),
-        (Some(stored), None)
-            if stored.seed == seed
-                && stored.marker == marker
-                && stored.domain_effect == version =>
-        {
-            Ok(stored)
-        }
-        _ => Err(SurrenderError::ConflictingPublication),
+    let (stored, tail, applied, file) = stored.map_err(SurrenderError::Storage)?;
+    let file = file?;
+    let receipt = expected.receipt.clone();
+    if stored.as_ref() != Some(&receipt) || staged.as_ref().is_some_and(|staged| *staged != receipt)
+    {
+        return Err(SurrenderError::ConflictingPublication);
     }
+    // A target only a staged witness names has never been returned as
+    // usable, so it must still be exactly the published image.
+    let pristine = tail == Some(receipt.membership) && applied == Some(receipt.membership);
+
+    // Confirm under the candidate's lock again: the witness must be the
+    // one the first step left, and the target the file just identified.
+    let frozen = candidate_path.clone();
+    with_journal(candidate_path, candidate, move |_| {
+        let directory = frozen.parent().ok_or(StoreError::Unavailable)?;
+        match confirm(directory, &target, expected, file, pristine) {
+            Ok(receipt) => Ok(Ok(receipt)),
+            Err(error) => Ok(Err(error)),
+        }
+    })
+    .await
+}
+
+/// Check the candidate's witness against its target and, when no store
+/// has been published yet, stage one and rename it into place under a
+/// staged witness. Returns the witness now on disk and the receipt this
+/// attempt staged, if any.
+#[allow(clippy::too_many_arguments)]
+fn prepare(
+    tx: &Connection,
+    seed: &SeedReceipt,
+    candidate: StoreMarker,
+    marker: StoreMarker,
+    frozen: &Path,
+    target: &Path,
+    version: &str,
+    effect: &dyn MembershipDomainEffect,
+) -> StorageResult<Result<(witness::Witness, Option<PublishReceipt>), SurrenderError>> {
+    let refuse = |error| Ok(Err(error));
+    let directory = frozen.parent().ok_or(StoreError::Unavailable)?;
+    let candidate_file = match witness::file_id(frozen) {
+        Ok(file) => file,
+        Err(error) => return refuse(error),
+    };
+    let found = match witness::read(directory) {
+        Ok(found) => found,
+        Err(error) => return refuse(error),
+    };
+    if let Some(found) = &found {
+        if !found.binds(candidate, candidate_file, seed, marker) {
+            return refuse(SurrenderError::PublicationWitnessInvalid);
+        }
+        if found.receipt.domain_effect != version {
+            return refuse(SurrenderError::ConflictingPublication);
+        }
+    }
+    let present = match target_present(target) {
+        Ok(present) => present,
+        Err(error) => return refuse(error),
+    };
+    match (found, present) {
+        (Some(found), true) => {
+            if let witness::Stage::Published { target: recorded } = found.stage {
+                match witness::file_id(target) {
+                    Ok(file) if file == recorded => {}
+                    Ok(_) => return refuse(SurrenderError::PublicationReplaced),
+                    Err(error) => return refuse(error),
+                }
+            }
+            Ok(Ok((found, None)))
+        }
+        // A target returned as usable may hold acknowledged writes of the
+        // recovery epoch; a new one from the seed would silently drop them.
+        (Some(found), false) if matches!(found.stage, witness::Stage::Published { .. }) => {
+            refuse(SurrenderError::PublicationLost)
+        }
+        // Every target is renamed into place under a witness.
+        (None, true) => refuse(SurrenderError::PublicationReplaced),
+        (found, false) => {
+            let created = match target_directory(target) {
+                Ok(created) => created,
+                Err(error) => return refuse(error),
+            };
+            let staged = match free_target(target) {
+                Ok(()) => stage(tx, seed, marker, target, effect),
+                Err(error) => Ok(Err(error)),
+            };
+            let staged = staged.map(|staged| {
+                staged.and_then(|receipt| match &found {
+                    // A staged witness was never returned as usable, so its
+                    // store may be staged again, but only identically.
+                    Some(found) if found.receipt != receipt => {
+                        Err(SurrenderError::ConflictingPublication)
+                    }
+                    Some(found) => Ok((found.clone(), receipt)),
+                    None => {
+                        let fresh =
+                            witness::Witness::new(candidate, candidate_file, receipt.clone());
+                        witness::write(directory, &fresh).map(|()| (fresh, receipt))
+                    }
+                })
+            });
+            // A refused or failed attempt leaves no staging files, and the
+            // candidate's directory as it found it.
+            if !matches!(staged, Ok(Ok(_))) {
+                for leftover in staging_files(target) {
+                    let _ = fs::remove_file(leftover);
+                }
+                if created == Created::Now {
+                    let _ = fs::remove_dir(target.parent().ok_or(StoreError::Unavailable)?);
+                }
+            }
+            let (expected, receipt) = match staged? {
+                Ok(staged) => staged,
+                Err(error) => return refuse(error),
+            };
+            #[cfg(test)]
+            crash_cut("witnessed");
+            install(target)?;
+            Ok(Ok((expected, Some(receipt))))
+        }
+    }
+}
+
+/// Turn the staged witness into a published one bound to the target file,
+/// durably, or check the published one, before the target is returned as
+/// usable.
+fn confirm(
+    directory: &Path,
+    target: &Path,
+    expected: witness::Witness,
+    file: witness::FileId,
+    pristine: bool,
+) -> Result<PublishReceipt, SurrenderError> {
+    if !target_present(target)? {
+        return Err(SurrenderError::PublicationLost);
+    }
+    if witness::file_id(target)? != file {
+        return Err(SurrenderError::PublicationReplaced);
+    }
+    let published = witness::Witness {
+        stage: witness::Stage::Published { target: file },
+        ..expected.clone()
+    };
+    // Another attempt may have confirmed the same target in between.
+    let current = witness::read(directory)?;
+    if current.as_ref() == Some(&published) {
+        return Ok(published.receipt);
+    }
+    if current.as_ref() != Some(&expected) {
+        return Err(SurrenderError::PublicationWitnessInvalid);
+    }
+    match expected.stage {
+        witness::Stage::Published { target: recorded } if recorded == file => {}
+        witness::Stage::Published { .. } => return Err(SurrenderError::PublicationReplaced),
+        witness::Stage::Staged if !pristine => return Err(SurrenderError::PublicationReplaced),
+        witness::Stage::Staged => {
+            witness::write(directory, &published)?;
+            #[cfg(test)]
+            crash_cut("confirmed");
+        }
+    }
+    Ok(expected.receipt)
 }
 
 /// Check the candidate's frozen journal and return its durable seed.
@@ -250,15 +440,11 @@ fn seeded(
     Ok(Ok(seed))
 }
 
-enum Target {
-    Free,
-    Published,
-}
-
 /// The one database a candidate store publishes to and the recovery epoch
 /// starts from: [`TARGET_NAME`] in [`TARGET_DIRECTORY`] inside the frozen
 /// store's own physical directory. Every path to the same frozen store
-/// names the same target, so the runtime needs no binding of its own.
+/// names the same target, so the runtime needs no binding of its own;
+/// [`publish`] confirms that the file there is the one it published.
 pub fn publication_target(candidate_path: impl AsRef<Path>) -> Result<PathBuf, SurrenderError> {
     target_of(&canonical_candidate(candidate_path.as_ref())?)
 }
@@ -342,12 +528,28 @@ fn staging_files(target: &Path) -> [PathBuf; 4] {
     ]
 }
 
-/// A target is published once its database exists. Otherwise its directory
-/// may hold only the staging files of an interrupted publication.
-fn free_target(target: &Path) -> Result<Target, SurrenderError> {
-    if target.try_exists().map_err(|_| unavailable())? {
-        return Ok(Target::Published);
+/// Whether the target database exists. Its directory must be a real
+/// directory and the target a regular file, not a link to another.
+fn target_present(target: &Path) -> Result<bool, SurrenderError> {
+    for (path, directory) in [
+        (target.parent().ok_or_else(unavailable)?, true),
+        (target, false),
+    ] {
+        match fs::symlink_metadata(path) {
+            Ok(metadata)
+                if metadata.file_type().is_dir() == directory
+                    && (directory || metadata.file_type().is_file()) => {}
+            Ok(_) => return Err(SurrenderError::PublicationTargetAliased),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(_) => return Err(unavailable()),
+        }
     }
+    Ok(true)
+}
+
+/// A target that does not exist yet may share its directory only with the
+/// staging files of an interrupted publication.
+fn free_target(target: &Path) -> Result<(), SurrenderError> {
     let mut allowed = staging_files(target).to_vec();
     allowed.push(sibling(target, "-lock"));
     let directory = target.parent().ok_or_else(unavailable)?;
@@ -357,11 +559,11 @@ fn free_target(target: &Path) -> Result<Target, SurrenderError> {
             return Err(SurrenderError::Open(OpenError::NonEmptyDirectory));
         }
     }
-    Ok(Target::Free)
+    Ok(())
 }
 
 /// Write the seed image beside the target, rewrite it for the new epoch and
-/// rename it into place once it is durable.
+/// make it durable there. [`install`] renames it into place.
 fn stage(
     tx: &Connection,
     seed: &SeedReceipt,
@@ -430,13 +632,18 @@ fn stage(
         .map_err(|_| StoreError::Unavailable)?;
     #[cfg(test)]
     crash_cut("staged");
-    fs::rename(&staging, target).map_err(|_| StoreError::Unavailable)?;
+    Ok(Ok(receipt))
+}
+
+/// Rename the durable staged store into place and sync the rename.
+fn install(target: &Path) -> StorageResult<()> {
+    fs::rename(sibling(target, STAGING), target).map_err(|_| StoreError::Unavailable)?;
     fs::File::open(target.parent().ok_or(StoreError::Unavailable)?)
         .and_then(|directory| directory.sync_all())
         .map_err(|_| StoreError::Unavailable)?;
     #[cfg(test)]
     crash_cut("renamed");
-    Ok(Ok(receipt))
+    Ok(())
 }
 
 /// Check the staged image against the seed and rewrite it, in one

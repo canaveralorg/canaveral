@@ -1848,6 +1848,8 @@ coverage:
           - canaveral_store::recovery::tests::publish::the_rebase_keeps_old_membership_receipts_only_under_a_trusted_roster
           - canaveral_store::recovery::tests::publish::one_frozen_candidate_publishes_to_one_fixed_target_through_every_alias
           - canaveral_store::recovery::tests::publish::a_trusted_candidate_keeps_its_control_authority_or_publication_refuses
+          - canaveral_store::recovery::tests::publish::a_started_publication_is_never_regenerated_once_lost_or_replaced
+          - canaveral_store::recovery::tests::publish::a_witness_binds_one_candidate_file_publication_and_epoch
   - capabilities:
       - feature:lease-recovery-survivor-rejoin
     checks:
