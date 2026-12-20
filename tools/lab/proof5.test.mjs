@@ -277,6 +277,12 @@ function world(planned, scenario = {}) {
     },
     async guest(slot, operation, ...args) {
       calls.push(['guest', slot.guest, operation, ...args]);
+      // Slow status reads in the first poll after a deposition is healed.
+      if (operation === 'status' && !state.slowed && [...groups.values()].some(group =>
+        group.key === scenario.slowAgreement && !group.active)) {
+        state.slowed = true;
+        advance(61n * second);
+      }
       advance(20_000_000n);
       step();
       if (operation === 'write') {
@@ -319,6 +325,7 @@ function world(planned, scenario = {}) {
       if (args[0] === 'fault-heal') {
         const group = groups.get(args[1]);
         group.active = false;
+        if (scenario.slowHeal === group.key) advance(BigInt(scenario.healSeconds ?? 61) * second);
         if (!scenario.stuckHeal) {
           files.set(join(group.dir, 'run.log'), files.get(join(group.dir, 'run.log')) +
             'heal_requested=x\nfinished=x\ncleanup_status=0\nstatus=0\n');
@@ -629,6 +636,123 @@ test('phase1 proof 5 rederives elections, confirmation and catch-up from the vot
     assert.notEqual(result.verdict, 'passed', `case ${i}: ${pattern}`);
     assert.match(result.missing.join(' '), pattern, `case ${i}`);
   });
+});
+
+test('phase1 proof 5 requires each election\'s agreement poll to finish within 60 s of its confirmed deposition, heal included', async () => {
+  const { planned, evidence } = await run();
+  const saved = JSON.stringify(evidence);
+  const budget = 60n * second;
+  const elections = [['lose', 'depose-actor', 'cnv-lab-c3'], ['reverse', 'depose-interim', 'cnv-lab-c2'],
+    ['regain', 'depose-target', 'cnv-lab-c1']];
+  const shift = (value, ns) => String(BigInt(value) + ns);
+  for (const [phase, key, successor] of elections) {
+    const pattern = new RegExp(`Phase ${phase}: no agreed transition`);
+    const reassess = change => {
+      const copy = JSON.parse(saved);
+      const group = copy.groups[key];
+      change(group, copy.rounds[copy.phases[phase].round], copy.rounds[group.successor_barrier.round]);
+      return assessProof5(planned, copy);
+    };
+    // The budget starts at the group's confirmed readiness and its last
+    // nanosecond is still inside it. The reverse poll cannot move later
+    // without outliving the split, so its confirmation moves earlier.
+    const boundary = reassess(phase === 'reverse'
+      ? (group, agreed) => { group.mac_spawned_ns = group.mac_confirmed_ns = shift(agreed.mac_received_ns, -budget); }
+      : (group, agreed) => { agreed.mac_received_ns = shift(group.mac_confirmed_ns, budget); });
+    assert.equal(boundary.verdict, 'passed', JSON.stringify(boundary.missing));
+    const read = (poll, ns) => { poll.status[successor].mac_received_ns = ns; };
+    const mutations = {
+      late: (group, agreed) => { agreed.mac_received_ns = shift(group.mac_confirmed_ns, budget + 1n); },
+      'confirmed too early': (group, agreed) => {
+        group.mac_spawned_ns = group.mac_confirmed_ns = shift(agreed.mac_received_ns, -budget - 1n);
+      },
+      'no spawn': group => { delete group.mac_spawned_ns; },
+      'no confirmation': group => { delete group.mac_confirmed_ns; },
+      'malformed confirmation': group => { group.mac_confirmed_ns = 'soon'; },
+      'no heal request': group => { delete group.mac_heal_requested_ns; },
+      'no heal': group => { delete group.heal; },
+      'no exit': group => { delete group.mac_exited_ns; },
+      'no poll start': (group, agreed) => { delete agreed.mac_sent_ns; },
+      'no poll end': (group, agreed) => { delete agreed.mac_received_ns; },
+      'no voter read': (group, agreed) => { delete agreed.status['cnv-lab-c4'].mac_received_ns; },
+      'no barrier start': (group, agreed, barrier) => { delete barrier.mac_sent_ns; },
+      'no barrier end': (group, agreed, barrier) => { delete barrier.mac_received_ns; },
+      'no successor read': (group, agreed, barrier) => { delete barrier.status[successor].mac_received_ns; },
+      'confirmed before spawn': group => { group.mac_spawned_ns = shift(group.mac_confirmed_ns, 1n); },
+      'healed before requested': group => { group.heal.mac_ns = shift(group.mac_heal_requested_ns, -1n); },
+      'exited before heal request': group => { group.mac_exited_ns = shift(group.mac_heal_requested_ns, -1n); },
+      'healed after the poll started': (group, agreed) => { group.heal.mac_ns = shift(agreed.mac_sent_ns, 1n); },
+      'poll ends before it starts': (group, agreed) => { agreed.mac_received_ns = shift(agreed.mac_sent_ns, -1n); },
+      'read before its poll': (group, agreed) => { read(agreed, shift(agreed.mac_sent_ns, -1n)); },
+      'read after its poll': (group, agreed) => { read(agreed, shift(agreed.mac_received_ns, 1n)); },
+      'barrier ends before it starts': (group, agreed, barrier) => { barrier.mac_received_ns = shift(barrier.mac_sent_ns, -1n); },
+      'barrier read after its poll': (group, agreed, barrier) => { read(barrier, shift(barrier.mac_received_ns, 1n)); },
+    };
+    for (const [name, change] of Object.entries(mutations)) {
+      const result = reassess(change);
+      assert.equal(result.verdict, 'inconclusive', `${phase}: ${name}`);
+      assert.match(result.missing.join(' '), pattern, `${phase}: ${name}`);
+    }
+    // The runner counts from the same start: a slow heal leaves no time to
+    // poll, and a poll that finishes late is not accepted.
+    for (const [scenario, polls] of [[{ slowHeal: key }, 0], [{ slowAgreement: key }, 1]]) {
+      const late = await run({}, scenario);
+      assert.equal(late.evidence.status, 'inconclusive', JSON.stringify(scenario));
+      assert.match(late.evidence.result.missing.join(' '), new RegExp(`${phase}: The voters did not agree on ${successor} as leader`));
+      assert.match(late.evidence.result.missing.join(' '), pattern);
+      assert.equal(late.evidence.rounds.filter(round => round.why === phase + ': election').length, polls, JSON.stringify(scenario));
+      assert.equal(late.evidence.cleanup, 'confirmed');
+    }
+    const slower = await run({}, { slowHeal: key, healSeconds: 20 });
+    assert.equal(slower.evidence.status, 'passed', JSON.stringify(slower.evidence.result.missing));
+  }
+});
+
+test('phase1 proof 5 binds the split\'s term to all four voters\' own preflight status reads', async () => {
+  const { planned, evidence } = await run();
+  const saved = JSON.stringify(evidence);
+  const reassess = change => { const copy = JSON.parse(saved); change(copy); return assessProof5(planned, copy); };
+  const voters = planned.voters.map(slot => slot.guest);
+  assert.deepEqual(Object.keys(evidence.preflight.status), voters);
+  assert.ok(BigInt(evidence.preflight.mac_received_ns) <= BigInt(evidence.groups.split.mac_spawned_ns));
+  // The recorded leader and the receipt's term are not where t0 comes from.
+  assert.equal(reassess(copy => { copy.leaders = [{ nodeId: node(3), term: 99 }]; }).verdict, 'passed');
+  const each = change => copy => { for (const guest of voters) change(copy.preflight.status[guest]); };
+  const one = (guest, change) => copy => change(copy.preflight.status[guest]);
+  const unbound = /preflight status reads do not show all four voters/;
+  const moved = /do not show the fresh write's progress/;
+  const shift = (value, ns) => String(BigInt(value) + ns);
+  const cases = {
+    'no preflight': [copy => { delete copy.preflight; }, unbound],
+    // Nobody sits out before the split, the cut peer included.
+    'target without quorum': [one('cnv-lab-c2', state => { state.leader = { status: 'unknown', reason: 'quorum_unavailable' }; }), unbound],
+    'missing voter': [copy => { delete copy.preflight.status['cnv-lab-c4']; }, unbound],
+    'failed read': [copy => { copy.preflight.status['cnv-lab-c3'] = { error: 'x' }; }, unbound],
+    'stale read': [one('cnv-lab-c3', state => { state.observed_at -= 20; }), unbound],
+    'other boot': [one('cnv-lab-c4', state => { state.boot_id = boot(9); }), unbound],
+    'split terms': [one('cnv-lab-c4', state => { state.leader.term += 1; }), unbound],
+    'no term': [each(state => { delete state.leader.term; }), unbound],
+    'another leader': [each(state => { state.leader.nodeId = node(3); }), unbound],
+    'no poll start': [copy => { delete copy.preflight.mac_sent_ns; }, unbound],
+    'no poll end': [copy => { delete copy.preflight.mac_received_ns; }, unbound],
+    'no voter read time': [one('cnv-lab-c2', state => { delete state.mac_received_ns; }), unbound],
+    'reversed poll': [copy => { copy.preflight.mac_received_ns = shift(copy.preflight.mac_sent_ns, -1n); }, unbound],
+    'read outside its poll': [one('cnv-lab-c1', state => { state.mac_received_ns = '1'; }), unbound],
+    'read after the split spawned': [copy => {
+      copy.preflight.mac_received_ns = shift(copy.groups.split.mac_spawned_ns, 1n);
+    }, unbound],
+    'split confirmed before spawn': [copy => { copy.groups.split.mac_spawned_ns = shift(copy.groups.split.mac_confirmed_ns, 1n); }, unbound],
+    'earlier preflight term': [each(state => { state.leader.term -= 1; }), moved],
+    'later preflight term': [each(state => { state.leader.term += 1; }), moved],
+    'split polled before the cut': [copy => {
+      copy.rounds.find(round => round.why === 'split: before write').mac_sent_ns = shift(copy.groups.split.mac_confirmed_ns, -1n);
+    }, moved],
+  };
+  for (const [name, [change, pattern]] of Object.entries(cases)) {
+    const result = reassess(change);
+    assert.equal(result.verdict, 'inconclusive', name);
+    assert.match(result.missing.join(' '), pattern, name);
+  }
 });
 
 test('phase1 proof 5 checks hosts keep no replaced workload with exact supervisor and receipt records', async () => {

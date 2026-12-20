@@ -992,7 +992,8 @@ give a fresh status with an applied index. Each must show the planned profile
 applied, with the same version, provenance, digest and mesh drain, and the
 lab loss timing, ordinary renewal and protected host failover options. The
 workload must hold a current renewal grant from one host, with a live
-supervisor deadline and a populated scope there alone.
+supervisor deadline and a populated scope there alone. `proof5.json` keeps
+those four status reads and their Mac timestamps as `preflight`.
 
 The runner reads each voter's `status --local --system` through
 `proof5-guest.sh status`, which reads the guest's realtime first. A status
@@ -1029,11 +1030,13 @@ status and applied index. The other three must agree. Each round in
 `proof5.json` lists its witnesses. The runner requires all four voters
 to confirm each new term before it steers another election.
 
-Each election has one 60-second budget. It starts once the deposition
-group is confirmed ready, and covers the successor's own quorum read, the
-heal of that group and the four-voter agreement. A slow heal gets no extra
-time: if it uses up the budget, the agreement is not polled and the run
-cannot pass. A poll that starts inside the budget may finish after it.
+Each election, the loss, the reverse exchange and the return, has one
+60-second budget. It starts when the deposition group is confirmed ready, at
+the group's `mac_confirmed_ns`, and covers the successor's own quorum read,
+the heal of that group and the four-voter agreement. The agreeing poll must
+finish inside it. A slow heal gets no extra time: if it uses up the budget,
+the agreement is not polled. A poll that starts inside the budget and
+finishes after it does not count.
 
 The runner then heals every remaining group. Catch-up and the confirmation
 wait up to 45 and 60 seconds. Each check polls every two seconds. Each
@@ -1046,10 +1049,19 @@ reads, and ignores the leaders, witnesses, barriers and applied indexes that
 `proof5.json` summarizes. A phase the runner did not record still cannot
 pass. It requires:
 
+- The split's starting term from the `preflight` reads: all four voters fresh,
+  on the receipt's boots and naming c1 at that term, received before the split
+  was spawned. No voter may sit out. The first split poll, sent after the split
+  was confirmed, must still show c1 at that term. A `proof5.json` without
+  these reads is inconclusive.
 - The successor's own quorum read, started after its deposition group was
   ready and received before that group's heal was requested.
-- An agreeing poll that started after the deposition group finished, on the
-  successor at exactly the term of that read.
+- An agreeing poll that started after the deposition group was healed and had
+  finished, on the successor at exactly the term of that read, and that
+  finished within 60 seconds of the group's confirmation.
+- For each election, the group's spawn, confirmation, heal request, heal and
+  exit times and the Mac times of both polls and their reads. A missing,
+  inconsistent or reversed time leaves the transition unshown.
 - All four voters for c1's loss and return. Only c1 may report
   `quorum_unavailable` in the reverse phase, and only the target in the split
   phase, while the split holds.

@@ -213,6 +213,9 @@ const leaderOf = (states, voters) => {
 // The one voter each phase's cuts may leave without a quorum path: the
 // target under the split, then the actor once leadership reverses.
 const blockedIn = (plan, phase) => (phase === 'split' ? plan.target : phase === 'reverse' ? plan.actor : null);
+// An election's whole budget runs from the deposition group's confirmed
+// readiness: the successor's read, the heal and the agreeing poll.
+const electionDeadline = group => BigInt(group.mac_confirmed_ns) + seconds(proof5Limits.elect_s);
 // The leader a round's status reads agree on, and who agreed. Only `blocked`
 // may sit out, and only with a fresh quorum_unavailable.
 function agreement(status, voters, blocked) {
@@ -489,18 +492,19 @@ export async function runProof5(plan, io, output) {
   // Lift the deposition so the old leader can forward Barrier again.
   const elect = async (key, slot, after, phase) => {
     const group = await startGroup(key);
-    const deadline = io.hrtime() + seconds(proof5Limits.elect_s);
+    const deadline = electionDeadline(group);
+    const remaining = () => Math.max(0, Math.floor(Number(deadline - io.hrtime()) / 1e6));
     const message = `The voters did not agree on ${slot.guest} as leader.`;
     const provisional = await waitFor(round => {
       const self = statusOf(round, slot);
       return proof5StatusFresh(self) && self.leader?.nodeId === slot.node_id &&
         self.leader.status === 'known' && self.leader.term > after && round;
-    }, proof5Limits.elect_s * 1000, message, phase + ': successor barrier');
+    }, remaining(), message, phase + ': successor barrier');
     const term = statusOf(provisional, slot).leader.term;
     group.successor_barrier = { round: provisional.index, guest: slot.guest, term };
     await release(key);
-    return waitFor(round => ledBy(round, slot, term) && round,
-      Math.max(0, Math.floor(Number(deadline - io.hrtime()) / 1e6)), message, phase + ': election');
+    return waitFor(round => ledBy(round, slot, term) && BigInt(round.mac_received_ns) <= deadline && round,
+      remaining(), message, phase + ': election');
   };
   const write = async (phase, leader) => {
     const id = io.uuid();
@@ -577,8 +581,12 @@ export async function runProof5(plan, io, output) {
     });
     // Every voter reports fresh, with failover eligible: the planned
     // measured-lab profile applied and the lab and failover options on.
-    const states = await Promise.all(voters.map(slot => io.guest(slot, 'status')));
-    const records = Object.fromEntries(voters.map((slot, i) => [slot.guest, proof5StatusRecord(states[i])]));
+    const asked = String(io.hrtime());
+    const states = await Promise.all(voters.map(async slot =>
+      proof5StatusRecord(await io.guest(slot, 'status'), String(io.hrtime()))));
+    const records = Object.fromEntries(voters.map((slot, i) => [slot.guest, states[i]]));
+    // Kept raw: the verdict takes the split's starting term from these reads.
+    evidence.preflight = { mac_sent_ns: asked, mac_received_ns: String(io.hrtime()), status: records };
     voters.forEach(slot => {
       evidence.applied_profiles[slot.guest] = records[slot.guest].loss_timing;
       requireProof5(records[slot.guest].boot_id === slot.boot_id && proof5StatusFresh(records[slot.guest]) &&
@@ -808,6 +816,29 @@ const sameUnit = (a, b) => a?.invocation && a.invocation === b?.invocation;
 
 const sentAfter = (round, ns) => ns !== null && big(round?.mac_sent_ns) !== null && BigInt(round.mac_sent_ns) >= ns;
 const receivedBy = (round, ns) => ns !== null && big(round?.mac_received_ns) !== null && BigInt(round.mac_received_ns) <= ns;
+// A poll with its Mac timestamps in order and each of these voters' reads
+// received inside them.
+function timedPoll(round, slots) {
+  const sent = big(round?.mac_sent_ns);
+  const received = big(round?.mac_received_ns);
+  return sent !== null && received !== null && slots.every(slot => {
+    const read = big(round.status?.[slot.guest]?.mac_received_ns);
+    return read !== null && sent <= read && read <= received;
+  });
+}
+// The split's starting term: all four voters' own preflight reads, received
+// before the split was spawned, each fresh, on this boot and naming the
+// actor. No voter may sit out here.
+function preflightTerm(plan, preflight, split) {
+  const { voters, actor } = plan;
+  const spawned = big(split?.mac_spawned_ns);
+  const confirmed = big(split?.mac_confirmed_ns);
+  if (spawned === null || confirmed === null || spawned > confirmed ||
+      !timedPoll(preflight, voters) || !receivedBy(preflight, spawned)) return null;
+  const leader = leaderOf(preflight.status, voters);
+  return leader?.nodeId === actor.node_id && Number.isSafeInteger(leader.term) &&
+    voters.every(slot => preflight.status[slot.guest].boot_id === slot.boot_id) ? leader.term : null;
+}
 // The first truthy result of `check`, over rounds in order.
 function firstOf(rounds, check) {
   for (const round of rounds) {
@@ -844,27 +875,34 @@ function derivePhases(plan, evidence, cut) {
 
   // The successor's own quorum read at a higher term comes first, while its
   // deposition group still holds. The agreeing poll starts only after that
-  // group finished, and agrees on the successor at exactly that term.
+  // group was healed and finished, agrees on the successor at exactly that
+  // term, and completes inside the election's budget.
   const election = (key, slot, phase, after) => {
     const group = groups[key];
     if (after === null || group?.exit_code !== 0) return null;
+    const [spawned, confirmed, requested, healed, exited] = [group.mac_spawned_ns, group.mac_confirmed_ns,
+      group.mac_heal_requested_ns, group.heal?.mac_ns, group.mac_exited_ns].map(big);
+    if ([spawned, confirmed, requested, healed, exited].includes(null) || spawned > confirmed ||
+        requested > healed || requested > exited) return null;
     const barrier = polls(phase + ': successor barrier').find(round => {
       const self = round.status?.[slot.guest];
       return proof5StatusFresh(self) && self.leader?.status === 'known' && self.leader.nodeId === slot.node_id &&
         self.leader.term > after;
     });
-    if (!barrier || !sentAfter(barrier, big(group.mac_confirmed_ns)) ||
-        !receivedBy(barrier, big(group.mac_heal_requested_ns))) return null;
+    if (!barrier || !timedPoll(barrier, [slot]) || !sentAfter(barrier, confirmed) ||
+        !receivedBy(barrier, requested)) return null;
     const term = barrier.status[slot.guest].leader.term;
     const agreed = polls(phase + ': election').find(round => ledBy(round, slot, term));
-    return agreed && sentAfter(agreed, big(group.mac_exited_ns)) ? { barrier, agreed, term } : null;
+    return agreed && timedPoll(agreed, voters) && sentAfter(agreed, healed) && sentAfter(agreed, exited) &&
+      receivedBy(agreed, electionDeadline(group)) ? { barrier, agreed, term } : null;
   };
 
+  const t0 = preflightTerm(plan, evidence.preflight, groups.split);
   const before = polls('split: before write')[0];
-  const t0 = before?.leader?.nodeId === actor.node_id ? before.leader.term : null;
   const written = polls('split: after write')[0];
   let progress = null;
-  if (t0 !== null && written && receivedBy(before, big(write('split')?.mac_sent_ns)) &&
+  if (t0 !== null && written && sentAfter(before, big(groups.split.mac_confirmed_ns)) && ledBy(before, actor, t0) &&
+      receivedBy(before, big(write('split')?.mac_sent_ns)) &&
       sentAfter(written, big(write('split')?.mac_received_ns))) {
     const pre = Object.fromEntries(voters.map(slot => [slot.guest, proof5AppliedAfter(before.status?.[slot.guest])]));
     if (voters.every(slot => pre[slot.guest] !== null)) {
@@ -898,7 +936,7 @@ function derivePhases(plan, evidence, cut) {
   const replicated = rewritten &&
     firstOf(polls('regain: replication'), progressCheck(rounds, actor, regain.term, [target], rewritten));
 
-  return { leaders, progress, lose, caught, reverse, accepted, confirmed, regain, replicated };
+  return { t0, leaders, progress, lose, caught, reverse, accepted, confirmed, regain, replicated };
 }
 
 // Definite failures first; any missing or unproven evidence makes the run
@@ -978,6 +1016,9 @@ export function assessProof5(plan, evidence) {
     event.peer === actor.node_id && event.cut === split?.id);
   if (wrongWay.length) failures.push(`${target.guest} dropped ${wrongWay.length} requests to ${actor.guest} under the split: the cut ran in the wrong direction.`);
   const derived = derivePhases(plan, evidence, cut);
+  if (derived.t0 === null) {
+    missing.push(`Phase split: the preflight status reads do not show all four voters fresh under ${actor.guest} at one term before the split.`);
+  }
   if (!phases.split) missing.push('Phase split: the fresh write and its progress were not recorded.');
   else if (!derived.progress) missing.push(`Phase split: the status reads do not show the fresh write's progress under ${actor.guest}.`);
   if (!first || first.status !== 'created') missing.push(`No fresh write through ${actor.guest} was confirmed while it led.`);
