@@ -275,6 +275,44 @@ after clock uncertainty. The [move recipe](../tools/lab/cluster.md#move-the-stat
 describes the clock bounds and inconclusive runs. Independent voter guests
 and host-loss failover still require separate runs.
 
+### Lab loss stop measurement
+
+The loss stop measurement turns repeated renewal probe expiries on one
+deployed host into `stopHostNs` and `initiationRealNs` measurement
+receipts for a `measured-lab` loss timing profile. Deploy a supervised
+build, then run it with that build's pin and the renewal probe inputs:
+
+```sh
+CANAVERAL_LAB_HOME=~/.lima-canaveral node tools/lab/loss-stop.mjs run \
+  DEPLOY_RECEIPT HOST RUNS OUT_DIR PIN IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256 PHASE1_JSON
+node tools/lab/loss-stop.mjs assess DEPLOY_RECEIPT HOST OUT_DIR \
+  [SLOW_HOST_PPM_RECEIPT LOST_HOST_NS_RECEIPT]
+```
+
+`run` takes 1 to 50 runs in sequence through `lab renewal-probe`. It reads
+the host's managed daemon status before and after each probe and requires
+the deployed boot, installation and node every time. It writes each run to
+`OUT_DIR/run-NNN.json` and stops at the first failure. `assess` reads those
+records again offline.
+
+Every time is on the host's `CLOCK_BOOTTIME`, the domain of the watchdog
+timer and the daemon's deadlines. The watchdog cannot start a stop before
+the renewed deadline. It writes its halt record only after QEMU has exited
+and its process group is empty. Each run's upper bound is the first halt
+record poll minus the deadline. The 50 ms poll can only overstate it. The
+probe logs no stop initiation, so the same bound also covers initiation.
+The `stopHostNs` receipt holds the largest bound over all the runs. It
+gives no tail bound beyond those runs.
+
+`initiationRealNs` is real time. It is written only with this host's
+`slowHostPpm` and `lostHostNs` receipts for the same deployment and boot,
+as `ceil((bound + lostHostNs) * 10^6 / slowHostPpm)`. Without them,
+`assess` exits 3 with status `partial`. Any failed run refuses every
+receipt with exit 1. The probe aborts a stop that takes longer than 2.2
+seconds, so dropping a failed run could hide the slowest stop. Receipts
+are written to `OUT_DIR/<bound>-<host>.json` and never replaced with
+different contents.
+
 ### Netem soak
 
 The soak checks that a jittery, lossy network on its own does not make the

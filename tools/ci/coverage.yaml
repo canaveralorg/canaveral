@@ -651,6 +651,25 @@ coverage:
           - "lab::phase1 guest reports only validated daemon and supervisor unit identities"
           - "lab::phase1 host loss entry point refuses without the phase1 lab profile or owned slots before any guest call"
   - capabilities:
+      - feature:lab_linux_phase1_loss_stop_measurement
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 loss stop deployment requires a managed host slot with its node, boot and endpoint"
+          - "lab::phase1 loss stop assessment bounds stop from the deadline to the halt record and emits a plan receipt"
+          - "lab::phase1 loss stop converts the initiation bound to real time only with this host rate and lost time"
+          - "lab::phase1 loss stop refuses failed runs, gaps, other boots, builds, media and inconsistent times"
+          - "lab::phase1 loss stop series brackets every probe with the deployed boot and stops at the first failure"
+          - "lab::phase1 loss stop command validates arguments and the lab home before any guest call"
+      - job: core/lab-macos
+        tests:
+          - "lab::phase1 loss stop deployment requires a managed host slot with its node, boot and endpoint"
+          - "lab::phase1 loss stop assessment bounds stop from the deadline to the halt record and emits a plan receipt"
+          - "lab::phase1 loss stop converts the initiation bound to real time only with this host rate and lost time"
+          - "lab::phase1 loss stop refuses failed runs, gaps, other boots, builds, media and inconsistent times"
+          - "lab::phase1 loss stop series brackets every probe with the deployed boot and stops at the first failure"
+          - "lab::phase1 loss stop command validates arguments and the lab home before any guest call"
+  - capabilities:
       - feature:lab_macos_restore_clone
     checks:
       - job: core/lab-macos
