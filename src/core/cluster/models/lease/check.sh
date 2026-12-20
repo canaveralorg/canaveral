@@ -137,6 +137,8 @@ LossSample inv:Bound inv:Eligible inv:Stopped spec:Spec
 LossSampleStop inv:Stopped spec:Spec
 MaintenanceInstall inv:Guarantee inv:LeaseUnchanged inv:SafePlannedShutdown spec:Spec
 MaintenanceRaftTiming inv:ExactInstallation inv:Guarantee inv:SafePlannedShutdown spec:Spec
+MaintenanceWire inv:ActivationAcknowledged inv:ExactInstallation inv:Guarantee inv:LeaseUnchanged inv:SafePlannedShutdown spec:Spec
+MaintenanceWireSafety spec:Spec
 MajorityDrain inv:Guarantee spec:Spec
 MajoritySilence inv:Guarantee spec:Spec
 MembershipTurnover inv:FinalEvidence inv:Guarantee inv:JointEvidence inv:JointStorage inv:LocalWait inv:SealDrain inv:SealPersistence spec:Spec
@@ -479,6 +481,27 @@ proofs() {
     check MaintenanceRaftTiming MaintenanceRaftTiming replay-ack ExactInstallation
     for target in NoInheritedActivation NoReplayedOffer; do
         check MaintenanceRaftTiming MaintenanceRaftTiming none "$target" "$target"
+    done
+    check MaintenanceWire MaintenanceWire none pass
+    while read -r mutation invariant; do
+        check MaintenanceWireSafety MaintenanceWire "$mutation" "$invariant" "$invariant"
+    done <<'MUTATIONS'
+partial-ack ActivationAcknowledged
+any-offer-ack ActivationAcknowledged
+install-on-prepare LeaseUnchanged
+install-any-prepared ExactInstallation
+forget-follower-hold Guarantee
+restart-forgets-hold Guarantee
+skip-barrier Guarantee
+install-time-anchor Guarantee
+missing-confirmation SafePlannedShutdown
+unaged-confirmation SafePlannedShutdown
+uncharged-delay SafePlannedShutdown
+unbounded-delay SafePlannedShutdown
+MUTATIONS
+    for target in NoInheritedActivation NoReplacedActivation NoSplitInstall NoPlannedShutdown \
+            NoPlannedAfterHandover NoLossAfterMaintenance NoRestartedHoldLoss; do
+        check MaintenanceWire MaintenanceWire none "$target" "$target"
     done
     check LossDrain LossDrain none pass
     check LossDrainTurnover LossDrain none pass

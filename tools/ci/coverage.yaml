@@ -4348,6 +4348,41 @@ coverage:
           - lease-model::witnesses/MaintenanceRaftTiming/none/NoInheritedActivation/NoInheritedActivation
           - lease-model::witnesses/MaintenanceRaftTiming/none/NoReplayedOffer/NoReplayedOffer
   - capabilities:
+      - feature:lease-model-proof-maintenance-wire
+    checks:
+      - job: core/lease-proofs
+        tests:
+          - lease-model::proofs/MaintenanceWire/none/pass
+  - capabilities:
+      - feature:lease-model-mutation-maintenance-wire
+    checks:
+      - job: core/lease-mutations
+        tests:
+          - lease-model::mutations/MaintenanceWireSafety/partial-ack/ActivationAcknowledged/ActivationAcknowledged
+          - lease-model::mutations/MaintenanceWireSafety/any-offer-ack/ActivationAcknowledged/ActivationAcknowledged
+          - lease-model::mutations/MaintenanceWireSafety/install-on-prepare/LeaseUnchanged/LeaseUnchanged
+          - lease-model::mutations/MaintenanceWireSafety/install-any-prepared/ExactInstallation/ExactInstallation
+          - lease-model::mutations/MaintenanceWireSafety/forget-follower-hold/Guarantee/Guarantee
+          - lease-model::mutations/MaintenanceWireSafety/restart-forgets-hold/Guarantee/Guarantee
+          - lease-model::mutations/MaintenanceWireSafety/skip-barrier/Guarantee/Guarantee
+          - lease-model::mutations/MaintenanceWireSafety/install-time-anchor/Guarantee/Guarantee
+          - lease-model::mutations/MaintenanceWireSafety/missing-confirmation/SafePlannedShutdown/SafePlannedShutdown
+          - lease-model::mutations/MaintenanceWireSafety/unaged-confirmation/SafePlannedShutdown/SafePlannedShutdown
+          - lease-model::mutations/MaintenanceWireSafety/uncharged-delay/SafePlannedShutdown/SafePlannedShutdown
+          - lease-model::mutations/MaintenanceWireSafety/unbounded-delay/SafePlannedShutdown/SafePlannedShutdown
+  - capabilities:
+      - feature:lease-model-witness-maintenance-wire
+    checks:
+      - job: core/lease-witnesses
+        tests:
+          - lease-model::witnesses/MaintenanceWire/none/NoInheritedActivation/NoInheritedActivation
+          - lease-model::witnesses/MaintenanceWire/none/NoReplacedActivation/NoReplacedActivation
+          - lease-model::witnesses/MaintenanceWire/none/NoSplitInstall/NoSplitInstall
+          - lease-model::witnesses/MaintenanceWire/none/NoPlannedShutdown/NoPlannedShutdown
+          - lease-model::witnesses/MaintenanceWire/none/NoPlannedAfterHandover/NoPlannedAfterHandover
+          - lease-model::witnesses/MaintenanceWire/none/NoLossAfterMaintenance/NoLossAfterMaintenance
+          - lease-model::witnesses/MaintenanceWire/none/NoRestartedHoldLoss/NoRestartedHoldLoss
+  - capabilities:
       - feature:lease-model-proof-repeated-loss-drain
     checks:
       - job: core/lease-proofs

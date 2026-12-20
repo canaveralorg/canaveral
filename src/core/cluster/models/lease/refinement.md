@@ -839,10 +839,25 @@ What the models check of this, within their bounds:
   inputs.
 - Both models check `SafePlannedShutdown`; `missing-shutdown-ack` and
   `expired-shutdown-ack` fail it.
+- `MaintenanceWire` (two hosts, two offers, one handover, one follower
+  restart, unit clocks, six ticks) composes this contract with
+  delayed, reordered, duplicated and undelivered acknowledgements,
+  offers, activations and confirmations. It checks
+  `ActivationAcknowledged`, `ExactInstallation`, `LeaseUnchanged`,
+  `Guarantee` and `SafePlannedShutdown`. Delivered acknowledgements
+  for a replaced offer cannot activate its successor (`any-offer-ack`).
+  The new leader holds committed activations through its own-term
+  barrier (`skip-barrier`, `forget-follower-hold`,
+  `restart-forgets-hold`). The host deadline is anchored at the
+  request sample (`install-time-anchor`), and shutdown needs every
+  exact, aged and delay-charged confirmation (`missing-confirmation`,
+  `unaged-confirmation`, `uncharged-delay`). Each of these mutations
+  fails its invariant. The confirmation delivery bound is assumed;
+  `unbounded-delay` shows the shutdown rule depends on it.
 
-Actual wire production of the activation and acknowledgements,
-acknowledgement replay on the wire, repeated activation across real
-Raft terms and the native outage remain open for (e).
+Drifting clocks on the composed wire, a measured bound on confirmation
+delivery delay, multi-round activation across more than one handover
+and the native outage remain open for (e).
 The mixed check below includes ordinary renewals
 and promises during active maintenance.
 

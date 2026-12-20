@@ -574,7 +574,7 @@ joint cut violated `Guarantee` in the checked layers.
 | 3. Old, joint and removed voter lists | The kernel inducts over all three phases. Removing the seal, list tags, or one scoped majority reaches `Guarantee` in the unrestricted kernel. Raft membership refinement is pending. |
 | 4. Delayed or replayed renewal | `DelayedGrant` delivers an old grant after replacement. Using receipt time fails `Guarantee`. `InheritedGrant` covers the cutoff of a grant inherited under a barrier, which the successor applies but never signs (`sign-inherited` violates `OwnTermGrant`). `StaleGrant` checks that a leader whose acknowledgements predate its current clock reading sends no grant; `stale-sign` sends one. `SameTickGrant` witnesses that a cut within the reading of the acknowledgements is not distinguished and checks `Guarantee` through delivery of that isolated grant. These checks are scheduled, not unrestricted. Cross-incarnation renewal and message replay in the executable Raft layer remain pending. |
 | 5. Deposed leader still receives heartbeats | `DeposedHeartbeat` elects a successor through a third voter. The former leader opens a renewal using a heartbeat it still receives. Accepting its stale-term append fails `Guarantee`. |
-| 6. Maintenance request, installation and stop | **Open.** `MaintenanceInstall` and `MaintenanceRaftTiming` check the crash windows, exact-offer arming and the stop bound within their bounds, under the all-host acknowledgement boundary of D118 (P10a). Composition with the wire is pending. |
+| 6. Maintenance request, installation and stop | **Open.** `MaintenanceInstall` and `MaintenanceRaftTiming` check the crash windows, exact-offer arming and the stop bound within their bounds, under the all-host acknowledgement boundary of D118 (P10a). `MaintenanceWire` composes them with delayed, reordered and replaced wire messages, durable activation, one handover and the planned-shutdown refusal at unit clock rates; drift on that wire and the delivery bound remain open. |
 | 7. Expiry, missed revocation and readmission | `ReturnVoter` witnesses clean admission in a new recovery epoch. Ordinary renewal after expiry with a missed revocation remains pending. |
 
 ## Safe to build now
@@ -776,6 +776,7 @@ applied, within the same bounds.
 | `LossSample`, `LossSampleStop` | One installation, two protected runs, one unprotected run, one two-phase operation, one change of timing or log identity between sampling and append. | `Bound` checks the sampled identity, both drain windows, the complete inventory and host-only target at append. `Stopped` checks the protected countdowns independently. `Eligible` checks the application outcome against the current role. | The inventory and its completeness are inputs. Both local apply steps take commitment as an input. No actual log, store or clock. |
 | `MaintenanceInstall` | One controller, two hosts, one offer, unit clocks, nine ticks. Ordinary deadline at tick 3, maintenance duration 5, stop tail 2, planned outage 2. | `LeaseUnchanged`: until both preparation acknowledgements are held, both hosts keep the ordinary deadline. `Guarantee`: a loss is declared only after every host's deadline plus the tail. `SafePlannedShutdown`: a planned shutdown needs both installation confirmations and deadlines beyond the outage. `commit-arms` and `partial-ack` fail `LeaseUnchanged`; `ignore-tail` fails `Guarantee`; `missing-shutdown-ack` and `expired-shutdown-ack` fail `SafePlannedShutdown`. | After both preparation acknowledgements the model permits activation, one host installing while the other has not, and a crash before either installation confirmation; only `Guarantee` and `SafePlannedShutdown` constrain those states. Commitment is atomic. No Raft, promises or drifting clocks. |
 | `MaintenanceRaftTiming` | Two hosts, host and controller rates of 1 or 2 per tick, one forward wake error of 2 per installation interval, at most two offers and one activation. `D=3`, `M=5`, `S=1`, `L=1`, outage 1. Offer and activation commit and apply are atomic actions. | `ExactInstallation`: whenever a host has armed the maintenance deadline, every host has prepared the current offer. `Guarantee`: after loss no host has a deadline or tail. `SafePlannedShutdown`. `forget-inherited-hold` and `unscaled-maintenance` fail `Guarantee`; `replay-ack`, which lets a preparation of a replaced offer count as an acknowledgement of its successor, fails `ExactInstallation`; the two shutdown mutations fail `SafePlannedShutdown`. | `ExactInstallation` constrains only states after arming. The stale pool holds preparations of replaced offers; no delivered acknowledgement message is replayed. No acknowledgement transport, repeated activation across real Raft terms, or native outage. |
+| `MaintenanceWire`: `MaintenanceWire`, `MaintenanceWireSafety` | Two hosts, two offers, two controllers with one leader handover and one follower restart, unit clocks shared by every participant, six ticks. Ordinary deadline 2, `M=4`, stop tail 1, outage 1, confirmation delivery bound 1. Acknowledgements, committed offers and activations and the latest confirmation per host are delayed, reordered, duplicated or never delivered. | `ActivationAcknowledged` (D118), `ExactInstallation`, `LeaseUnchanged`, `Guarantee` and `SafePlannedShutdown`; see [the maintenance wire composition](#maintenance-wire-composition). Twelve mutations each fail their own invariant in `MaintenanceWireSafety`, which checks nothing else. | No drift, wake error or scaled waits; those are in `MaintenanceRaftTiming`, and the two are not composed. The delivery bound is assumed. Raft commit is atomic except one activation pending at handover. One request per host, sampled before every offer; no ordinary renewal, promise, joint membership or recovery. |
 | `RepeatedCarry`: `RepeatedCarry` (required), `RepeatedCarrySoak` (scheduled) | Two voters, both needed for the loss, one target, one loss slot, repeated challenges. `D=3`, promise 4, `S=1`, `L=1`, one forward correction of 2 per clock. `RepeatedCarry` fixes the host at rate 1 and the leader and both voters at rate 2; the soak chooses each rate from 1–2 per tick. | `Guarantee`: a committed loss implies the target is not live. `unscaled`, `pin-on-commit`, `commit-unmatched` and `volatile-reservation` fail `Guarantee`. | The fixed-rate reduction in the required run is an argument; only the soak searches independent rates. No probe freshness, progress, three-voter or joint composition. |
 | `MixedAuthority` (`RepeatedCarry` with maintenance) | As `RepeatedCarry` at the fixed rates, with ordinary duration 2, promise 3, maintenance 4. | `Guarantee` with a maintenance hold, an ordinary cut-off and both voter reservations in one execution. `renew-clears-maintenance`, `omit-maintenance-check` and `activation-crosses-loss` fail `Guarantee`. | Activation is a single action at the exact prefix; the host takes the full maintenance duration from activation, an upper bound argued from `MaintenanceRaftTiming`'s earlier preparation stamp. No joint membership, real activation interface or native timings. |
 | `FreshContact`: `FreshContactSafety`, `FreshContactProgress` | One fixed two-voter group, one follower probing, two suffix identities, ages up to 12, refresh at 6, hold 8. | `FreshContactSafety`: `FreshBound` (recorded contact never exceeds the age that a delivered round proof justifies from the original request) and `ExactMatch` (a stored suffix and any match name the current pending suffix); `receipt-clock`, `replay-contact`, `reuse-round` fail `FreshBound`, `probe-acks-loss` and `stale-retry` fail `ExactMatch`. `FreshContactProgress`: `Progress` (stable delivery leads to commit) from the states defined by `StableInit`, which vary in receive phase, timers and pending suffix identity and all start with no stored suffix and no match, under weak fairness of tick, probe work, retry, acknowledgement and commit; `serialize-probe` and `ignore-fresh` fail it. | Progress from stabilization states outside `StableInit`, including states with an already stored or matched suffix, before stabilization, or under unbounded delay. Real nonces, signatures and the follower-solicited proof API. |
@@ -1122,6 +1123,94 @@ remain implementation obligations. `missing-shutdown-ack` and
 availability property. Renewal during maintenance is in
 `MixedAuthority`.
 
+### Maintenance wire composition
+
+`MaintenanceWire` composes the store and supervisor maintenance paths
+at `b78506c1` over an unreliable wire. It models only semantics already
+in that code, D118 and the
+[maintenance contract](refinement.md#maintenance-installation):
+
+- A committed offer is inert and a later committed offer replaces the
+  single pending slot. An acknowledgement names the exact offer
+  position, not the leader collecting it. The leader counts it only
+  for the current offer, in memory, and loses the collection on
+  handover.
+- Activation is its own log entry. It applies only to the current,
+  unactivated offer and never after a committed loss. Once committed
+  it is durable and outlives later offers and leaders. At handover the
+  old leader's uncommitted activation is either overwritten or
+  inherited, and the new leader commits it through its own-term
+  barrier.
+- A supervisor durably prepares a later offer over an earlier one,
+  refuses an earlier one and refuses preparation once maintenance is
+  installed. It installs only the exact offer it prepared, while its
+  execution is live, with the deadline anchored at the original
+  request sample.
+- Every replica holds an applied activation from its own apply time
+  for the maintenance duration plus the stop tail. A restarted replica
+  charges a fresh full wait. A new leader applies every committed entry
+  under its own term before a loss.
+- A planned shutdown requires a confirmation of the latest activation
+  from every named host. The controller charges the delivery bound and
+  ages the confirmation on its own clock.
+
+Invariants: `ActivationAcknowledged` (every committed activation
+follows every named host's durable preparation of that offer),
+`ExactInstallation` (an installed offer is activated and was prepared
+by every host), `LeaseUnchanged` (no deadline changes unless the host
+installed a committed activation), `Guarantee` (after a loss every
+host is past its deadline and tail) and `SafePlannedShutdown` (every
+host installed, with a deadline beyond the outage).
+
+The witnesses reach an inherited activation committed through the
+barrier and installed on both hosts (`NoInheritedActivation`). They
+also reach a successor offer activated while both hosts' delivered
+acknowledgements for the replaced offer remain on the wire
+(`NoReplacedActivation`), and a host that re-prepared a successor
+refusing the earlier activation its peer installed (`NoSplitInstall`).
+Planned shutdowns by the first leader (`NoPlannedShutdown`) and after
+handover (`NoPlannedAfterHandover`) are reachable, as are a loss after
+both maintenance tails (`NoLossAfterMaintenance`) and a loss by the
+restarted new leader (`NoRestartedHoldLoss`).
+
+The clocks share one unit rate, so this composition says nothing about
+drift. The confirmation delivery bound is an assumption: the
+environment never delivers a confirmation older than one tick.
+`unbounded-delay` removes that bound and fails `SafePlannedShutdown`,
+so the shutdown rule needs a measured bound on delivery delay and
+clock uncertainty. Measured with the pinned TLC, Java 21, one worker
+and a 1 GiB heap:
+
+| Suite | Configuration | Mutation or target | Distinct states | TLC time | Trace states |
+| --- | --- | --- | --- | --- | --- |
+| `proofs` | `MaintenanceWire` | `pass` | 1,459,659 | 24s | — |
+| `mutations` | `MaintenanceWireSafety` | `partial-ack → ActivationAcknowledged` | 324 | 00s | 7 |
+| `mutations` | `MaintenanceWireSafety` | `any-offer-ack → ActivationAcknowledged` | 2,283 | 00s | 11 |
+| `mutations` | `MaintenanceWireSafety` | `install-on-prepare → LeaseUnchanged` | 10 | 00s | 3 |
+| `mutations` | `MaintenanceWireSafety` | `install-any-prepared → ExactInstallation` | 3,594 | 00s | 13 |
+| `mutations` | `MaintenanceWireSafety` | `forget-follower-hold → Guarantee` | 20,902 | 00s | 18 |
+| `mutations` | `MaintenanceWireSafety` | `restart-forgets-hold → Guarantee` | 37,817 | 00s | 19 |
+| `mutations` | `MaintenanceWireSafety` | `skip-barrier → Guarantee` | 9,218 | 00s | 16 |
+| `mutations` | `MaintenanceWireSafety` | `install-time-anchor → Guarantee` | 20,591 | 00s | 17 |
+| `mutations` | `MaintenanceWireSafety` | `missing-confirmation → SafePlannedShutdown` | 4,928 | 00s | 14 |
+| `mutations` | `MaintenanceWireSafety` | `unaged-confirmation → SafePlannedShutdown` | 70,990 | 01s | 20 |
+| `mutations` | `MaintenanceWireSafety` | `uncharged-delay → SafePlannedShutdown` | 76,487 | 01s | 20 |
+| `mutations` | `MaintenanceWireSafety` | `unbounded-delay → SafePlannedShutdown` | 81,187 | 01s | 20 |
+| `witnesses` | `MaintenanceWire` | `NoInheritedActivation` | 3,647 | 00s | 13 |
+| `witnesses` | `MaintenanceWire` | `NoReplacedActivation` | 6,162 | 00s | 15 |
+| `witnesses` | `MaintenanceWire` | `NoSplitInstall` | 3,592 | 00s | 13 |
+| `witnesses` | `MaintenanceWire` | `NoPlannedShutdown` | 18,397 | 00s | 17 |
+| `witnesses` | `MaintenanceWire` | `NoPlannedAfterHandover` | 33,396 | 00s | 18 |
+| `witnesses` | `MaintenanceWire` | `NoLossAfterMaintenance` | 30,737 | 00s | 18 |
+| `witnesses` | `MaintenanceWire` | `NoRestartedHoldLoss` | 273,434 | 03s | 22 |
+
+`any-offer-ack` counts the delivered acknowledgements for a replaced
+offer towards its successor. `skip-barrier` lets a new leader that has
+not applied a committed activation declare loss. `install-time-anchor`
+anchors the host deadline at installation instead of the request
+sample. `missing-confirmation`, `unaged-confirmation` and
+`uncharged-delay` weaken the shutdown check.
+
 ### Mixed authority and conditional retry progress
 
 `MixedAuthority` keeps a separate maintenance hold, an ordinary
@@ -1156,7 +1245,7 @@ violation of `Progress`.
 
 ### Measurements
 
-The current inventory has 93 proofs, 3 projections, 219 mutations and 86
+The current inventory has 101 proofs, 3 projections, 308 mutations and 121
 witnesses. The `LossSample`, `LossCommit`, `LossPhases`, `LossTurnover`, `LossReplay`
 and `MembershipTurnover` rows were measured locally
 on an arm64 Mac with the pinned TLC build, Java 21, two workers and a
@@ -1499,7 +1588,7 @@ distinct TLC states unless the entry is marked native or contract-only.
 | P7. Two-voter split, pin isolation, recovery and return | RecoveryFrontier / RecoveryFrontierPair; RecoveryEpoch / TwoSplit, ReturnVoter; RaftLease / TargetPin | The pair frontier preserves an acknowledged write and reaches a seed despite lagging commit knowledge after a one-way split. **Open** for composed admission and native trials. | failover, recovery, return |
 | P8. Two survivors compete, restart and old incarnation | RecoveryContest; RecoveryLogOrder; RecoveryFrontier / RecoveryFrontierMembership; RecoveryProof / RecoveryProofInduction and RecoveryWeakCut; EpochAdmission | The contest checks `SingleRecovery` under the assumed stable four-voter cut and reaches one boot after competing approvals, loss and restart. Frontier checks cover log ranking and joint evidence. **Open** for composed new-group voting, durable re-enrolment and native return. | recovery, return |
 | P9. Relay or ingress expires, then applies missed revocation | EpochAdmission / EpochAdmission; two-host receiver | Workload replay 49 distinct / 00s. **Open** for actual mesh forwarding and revocation enforcement. | return, failover |
-| P10a. Planned maintenance and crashes before commit or installation | MaintenanceInstall; one controller, two hosts, unit clocks. MaintenanceRaftTiming; two hosts, rates 1–2 | **Open.** Under D118, activation follows every named host's preparation acknowledgement. `LeaseUnchanged` holds through a crash before commit and a crash after one of two acknowledgements, and `commit-arms` and `partial-ack` fail it. A planned shutdown needs every installation confirmation and enough outage coverage; `missing-shutdown-ack` and `expired-shutdown-ack` fail `SafePlannedShutdown`. Acknowledgement transport and a native planned outage remain open. | maintenance (e), failover (g) |
+| P10a. Planned maintenance and crashes before commit or installation | MaintenanceInstall; one controller, two hosts, unit clocks. MaintenanceRaftTiming; two hosts, rates 1–2 | **Open.** Under D118, activation follows every named host's preparation acknowledgement. `LeaseUnchanged` holds through a crash before commit and a crash after one of two acknowledgements, and `commit-arms` and `partial-ack` fail it. A planned shutdown needs every installation confirmation and enough outage coverage; `missing-shutdown-ack` and `expired-shutdown-ack` fail `SafePlannedShutdown`. `MaintenanceWire` adds delayed, duplicated and replaced acknowledgements, an inherited activation and a restarted follower: `any-offer-ack` and `partial-ack` fail `ActivationAcknowledged`, and `skip-barrier`, `forget-follower-hold` and `restart-forgets-hold` fail `Guarantee`. Drifting clocks on the wire, the confirmation delivery bound and a native planned outage remain open. | maintenance (e), failover (g) |
 | P10b. Single controller stopped without warning longer than the lease, then restarted | HostTiming / TimingWide4; one grant; RaftLease / RaftSmallFree; one voter, four actions | **Open.** Stop timing has evidence 95,040 distinct / 03s. Restart, current-term reauthorization, and safe start of the expired workload are uncomposed and need the native run. | automatic restart and return (g, h) |
 | P11. Native network soak with no false failover | — | **Open.** Mac and Linux trials and real defaults required. | failover |
 | Phase 4 writer exclusion | — | **Open.** Model assumes an independent durable storage fence. | failover |
@@ -1511,7 +1600,7 @@ distinct TLC states unless the entry is marked native or contract-only.
 | Ledger: stale terms, durable rejection, delayed higher terms | RaftLease / HigherTermOnly, DeposedHeartbeat; three transition trace and three-voter schedule | Higher-term witness 4 distinct / 00s (individual command). Native vote-store and AppendEntries reject paths open. | loss-sensitive and cross-epoch storage (d, h) |
 | Ledger: epoch and incarnation replays, receipt freshness, issued identities | EpochAdmission / EpochAdmission; two hosts, four cached inputs | Receiver safety 49 distinct / 00s. Composition with authentic issuers, new epoch membership and retries open. | unrestricted renewal and return (h) |
 | Ledger: missed revocation, actual cleanup, automatic return | EpochAdmission / EpochAdmission; RecoveryEpoch / ReturnVoter | Bounded receiver and return trace 14 distinct / 00s. Authenticated cleanup, mesh and new-group voting not established. | return |
-| Ledger: maintenance grant and install acknowledgment | MaintenanceInstall, MaintenanceRaftTiming | **Open.** Phases distinguish offer preparation, acknowledgement and active authority. `replay-ack` (a replaced offer's preparation counted for its successor) fails `ExactInstallation`, which constrains states after arming only; no delivered acknowledgement is replayed. `forget-inherited-hold` fails `Guarantee` after an election. The acknowledgement boundary follows D118. Integration with the actual wire and mixed authority remains open. | maintenance (e), failover (g) |
+| Ledger: maintenance grant and install acknowledgment | MaintenanceInstall, MaintenanceRaftTiming | **Open.** Phases distinguish offer preparation, acknowledgement and active authority. `replay-ack` (a replaced offer's preparation counted for its successor) fails `ExactInstallation`, which constrains states after arming only; no delivered acknowledgement is replayed. `forget-inherited-hold` fails `Guarantee` after an election. The acknowledgement boundary follows D118. `MaintenanceWire` replays delivered acknowledgements for a replaced offer (`any-offer-ack` fails `ActivationAcknowledged`) and composes durable activation, handover and confirmations at unit rates. Drift on the wire, the assumed delivery bound and mixed authority remain open. | maintenance (e), failover (g) |
 | Ledger: timed stable and joint recovery plus cross-group transfer | RecoveryProof / RecoveryJointInduction and RecoveryWeakCut; old/new lists, two genuine fences, four ticks | **Open.** Induction 170,736 distinct / 08s now uses actual possible signers and last renewal. The cut mutant fails 38,759 distinct / 00s. Wire roster discovery and new-group voting remain open. | recovery, membership, return |
 | Ledger: complete frozen log and snapshot base with the greatest full log ID | RecoveryLogOrder, RecoveryLogOrderLaterTerm; RecoveryFrontier / RecoveryFrontierPair | `AcknowledgedWriteSurvives` rejects term/index, index-only and highest-applied selection in bounded histories. Native replay and snapshot integrity remain open. | recovery |
 | Ledger: majority contact when a grant is sent | RaftLease / StaleGrant, SameTickGrant and GrantRace; two and three voters, eight ticks | **Open beyond the schedules.** `FreshMajority` guards the grant at clock-reading granularity; `StaleGrant` passes `NoIsolatedGrant` at 15 distinct / 00s, `stale-sign` violates it, and `GrantRace / NoRenewal` shows a fresh grant still renews. `SameTickGrant` witnesses that a cut within one reading is not distinguished and passes `Guarantee` through delivery and replacement at 52 distinct / 00s. No unrestricted two-voter grant check, no freshness bound, no composition with `OrdinaryRenewal`, no native evidence. | unrestricted renewal and failover (d, g) |
