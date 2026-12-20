@@ -887,8 +887,13 @@ deploy enrols c2 to c4, and waits for it to catch up. It then reads back
 c4's running lab settings and waits for c4's own status to report
 `controlJoinRole` `learner` with the same applied profile. A caught-up c4
 learner from an interrupted run is resumed, not enrolled again. Inside the window it
-commits the joint transition to four voters through c1 and confirms that c1
-still leads in the same term. It then freezes c1's daemon with
+commits the joint transition to four voters through c1. It then polls all four
+voters until each confirms that c1 still leads in the same term: a voter may
+report no leader for a moment after the promotion. The polls stop after 15
+seconds, or earlier at the end of the 90-second lease that began with the
+transition request. Every poll is kept in `activation.polls`. A voter that
+names another leader or term, an unreadable status or the end of the wait
+makes the run `inconclusive` with no pause. Otherwise it freezes c1's daemon with
 `lab fault cnv-lab-c1 WITNESS daemon-pause`, so c2, c3 and c4 elect a
 successor. It observes for 120 seconds after the election: every guest's
 status and units, the leader's receipts and the execution's scope.
@@ -899,8 +904,8 @@ election runs from the last read before agreement, at the earliest once the
 pause is confirmed, to the read where c2, c3 and c4 agree on a higher term.
 The loss path is `enabled`, with commitment `applied`, only when every
 voter confirmed eligibility across the window: the bootstrap options and
-the exact applied profile before it, c4 as a learner, all four after the
-promotion, c2 to c4 at the election and every voter in each observation
+the exact applied profile before it, c4 as a learner, all four in every poll
+after the promotion, c2 to c4 at the election and every voter in each observation
 round it answered. A frozen c1 is not asked, but it must answer once after
 the pause. An unreadable status or a different profile at any of these
 points makes it `unshown`. The profile is composed on the three-voter
@@ -909,9 +914,9 @@ deployment, so its controller bounds are measured on c1 to c3 only;
 c4 as `unmeasured_voters`. Even with the exact applied digest, c4's
 controller error was never measured, so the loss path is `unshown`, with
 coverage `unmeasured_leader`, if c4 is elected or any voter or host reports
-it as leader after the promotion, in any election poll or in any
-observation round. A grant issued by c4 or a receipt sampling its role as
-leader also shows that it led, even between polls. Every election poll is kept and reports and grants are
+it as leader after the promotion, in any confirmation or election poll or in
+any observation round. A grant issued by c4 or a receipt sampling its role as
+leader also shows that it led, even between polls. Every election poll is kept too, and reports and grants are
 listed under `unmeasured_leadership`. A term seen after a heartbeat can
 reveal a gap but cannot identify its leader. The first term without an
 observed leader after promotion makes coverage `unobserved_term` and the

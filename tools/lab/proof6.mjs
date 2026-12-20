@@ -20,6 +20,7 @@ import { digest, read, transfer } from './phase1-transfer.mjs';
 export const proof6Limits = Object.freeze({
   lease_s: 90, lost_margin_s: 15, observe_after_s: 120, round_s: 3, settle_s: 6, pause_default_s: 20,
   pause_min_s: 10, pause_max_s: 45, catch_up_s: 300, membership_s: 90, election_s: 45, ready_s: 60, child_margin_s: 30,
+  confirm_s: 15,
 });
 export const proof6ExitCodes = Object.freeze({ passed: 0, failed: 1, inconclusive: 3, refused: 1 });
 const label = 'linux-arm64-vm';
@@ -266,6 +267,9 @@ const agreedLeader = states => {
   const first = states[0];
   return states.every(state => known(state) && state.nodeId === first.nodeId && state.term === first.term) ? first : null;
 };
+// A voter that names another node or term than the initial leader's. An
+// unknown leader names neither.
+const otherLeader = (state, nodeId, term) => known(state) && (state.nodeId !== nodeId || state.term !== term);
 // The parts of a control's local status the assessment reads, under the
 // daemon's own field names. A field the daemon left out stays null.
 const statusRecord = state => ({ leader: state?.raftLeader ?? null, controlJoinRole: state?.controlJoinRole ?? null,
@@ -593,14 +597,34 @@ export async function runProof6(plan, io, output) {
     }, proof6Limits.membership_s * 1000, 'The four-voter roster did not settle.');
     Object.assign(evidence.activation, { confirmed_mac_ns: settled.read.mac_received_ns, membership: settled.current,
       voters_after: settled.current.voterSets[0] });
-    // Keep the election distinct: c1 must still lead in the same term.
-    const after = await Promise.all([...voters, c4].map(slot => io.deploy(slot, 'status')));
-    const still = agreedLeader(after.map(state => state.raftLeader));
-    evidence.activation.leader_after = still;
-    evidence.activation.statuses = Object.fromEntries([...voters, c4].map((slot, i) => [slot.guest,
-      statusRecord(after[i])]));
-    requireProof6(still?.nodeId === seed.node_id && still.term === leader.term,
-      'The leader changed during the membership change, so the election would not be distinct.');
+    // Keep the election distinct: c1 must still lead in the same term. A voter
+    // can report no leader for a moment after the promotion, so all four are
+    // polled for a bounded time inside the lease. Every poll is kept. Another
+    // leader, another term or an unreadable status ends the run at once.
+    const confirmers = [...voters, c4];
+    const lastPoll = [io.hrtime() + seconds(proof6Limits.confirm_s),
+      BigInt(evidence.activation.requested_mac_ns) + seconds(proof6Limits.lease_s)].reduce((a, b) => (a < b ? a : b));
+    evidence.activation.polls = [];
+    for (;;) {
+      const mac_sent_ns = String(io.hrtime());
+      const reads = await Promise.all(confirmers.map(slot => timed(() => io.deploy(slot, 'status'))));
+      const statuses = Object.fromEntries(confirmers.map((slot, i) => [slot.guest,
+        reads[i].error ? { error: reads[i].error } : statusRecord(reads[i].value)]));
+      const leaders = reads.map(read => read.value?.raftLeader);
+      const still = agreedLeader(leaders);
+      evidence.activation.polls.push({ mac_sent_ns, mac_received_ns: String(io.hrtime()), statuses });
+      Object.assign(evidence.activation, { leader_after: still, statuses });
+      requireProof6(!leaders.some(state => otherLeader(state, seed.node_id, leader.term)),
+        'The leader changed during the membership change, so the election would not be distinct.');
+      const unreadable = reads.find(read => read.error);
+      requireProof6(!unreadable, unreadable?.error);
+      requireProof6(!abort.signal.aborted, 'Interrupted before the leader pause.');
+      if (still) break;
+      // No poll starts after the bound.
+      requireProof6(io.hrtime() + 500_000_000n < lastPoll,
+        `The four voters did not all confirm cnv-lab-c1 leading in term ${leader.term} after the promotion.`);
+      await io.sleep(500, abort.signal);
+    }
 
     // Then the leader change: freeze c1's daemon until the others elect.
     phase = 'elect';
@@ -776,8 +800,12 @@ export function assessProof6(plan, evidence) {
   const act = evidence.activation ?? {};
   let activation = null;
   const four = staged4 ? [...voters.map(slot => slot.node_id), staged4.node_id] : null;
-  if (four && big(act.requested_mac_ns) !== null && big(act.confirmed_mac_ns) !== null && sameIds(act.voters_after, four) &&
-      act.leader_after?.nodeId === seed.node_id && act.leader_after.term === evidence.leader_before?.term) {
+  const polls = act.polls ?? [];
+  const changed = polls.some(poll => Object.values(poll?.statuses ?? {})
+    .some(state => otherLeader(state?.leader, seed.node_id, evidence.leader_before?.term)));
+  if (four && !changed && big(act.requested_mac_ns) !== null && big(act.confirmed_mac_ns) !== null &&
+      sameIds(act.voters_after, four) && act.leader_after?.nodeId === seed.node_id &&
+      act.leader_after.term === evidence.leader_before?.term) {
     activation = { earliest_ns: act.requested_mac_ns, latest_ns: act.confirmed_mac_ns, voter: staged.guest,
       node_id: staged4.node_id, membership: act.membership ?? null };
   } else {
@@ -893,9 +921,9 @@ export function assessProof6(plan, evidence) {
 
   // Loss path eligibility over the window, from the voters' own status: each
   // committed failover and lab timing and applied exactly the planned profile
-  // before the window, as c4 did as a learner, after the promotion, at the
-  // election and in every observation round it answered. A frozen c1 is not
-  // asked; an unreadable status is a gap.
+  // before the window, as c4 did as a learner, in every poll after the
+  // promotion, at the election and in every observation round it answered. A
+  // frozen c1 is not asked; an unreadable status is a gap.
   const expected = plan.profile.applied;
   const eligibility = {};
   const confirm = (guest, where, state) => {
@@ -907,6 +935,8 @@ export function assessProof6(plan, evidence) {
   for (const slot of voters) confirm(slot.guest, 'before the window', evidence.applied_profiles?.before?.[slot.guest]);
   if (staged4) confirm(staged.guest, 'as a learner', staged4.status);
   for (const slot of controls) {
+    // The last poll is act.statuses, judged as 'after the promotion'.
+    polls.slice(0, -1).forEach((poll, i) => confirm(slot.guest, `confirmation poll ${i}`, poll?.statuses?.[slot.guest]));
     confirm(slot.guest, 'after the promotion', act.statuses?.[slot.guest]);
     if (slot.guest !== seed.guest) confirm(slot.guest, 'at the election', el.statuses?.[slot.guest]);
     for (const round of rounds) {
@@ -923,10 +953,10 @@ export function assessProof6(plan, evidence) {
 
   // Leadership by a voter whose controller error the profile never measured.
   // Every direct observation counts, not only agreed ones: a voter or host
-  // reporting it as leader after the promotion, in any election poll, as the
-  // elected successor or in any observation round. The profile's bounds then
-  // do not cover the controller that would record a loss, whatever digest
-  // it applied.
+  // reporting it as leader after the promotion, in any confirmation or
+  // election poll, as the elected successor or in any observation round. The
+  // profile's bounds then do not cover the controller that would record a
+  // loss, whatever digest it applied.
   const measuredVoters = plan.measuredVoters ?? voters.map(slot => slot.guest);
   const unmeasured = controls.filter(slot => !measuredVoters.includes(slot.guest));
   const unmeasuredIds = new Map(unmeasured.map(slot => [slot.node_id, slot.guest]));
@@ -938,6 +968,9 @@ export function assessProof6(plan, evidence) {
     unmeasuredLeadership.push({ guest: unmeasuredIds.get(leader.nodeId), where, reported_by: reportedBy,
       term: leader.term ?? null });
   };
+  polls.forEach((poll, i) => {
+    for (const [guest, state] of Object.entries(poll?.statuses ?? {})) sight(`confirmation poll ${i}`, guest, state?.leader);
+  });
   for (const [guest, state] of Object.entries(act.statuses ?? {})) sight('after the promotion', guest, state?.leader);
   (el.polls ?? []).forEach((poll, i) => {
     for (const [guest, leader] of Object.entries(poll?.leaders ?? {})) sight(`election poll ${i}`, guest, leader);
