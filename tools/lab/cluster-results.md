@@ -3527,3 +3527,45 @@ VM or an overlap. The samples leave gaps and the guest clocks were
 not calibrated against each other. These observations cover a restart
 in the original epoch. Automatic rejoin and a duplicate-free return
 after an approved live epoch change remain open.
+
+## Return over an enrolled channel on 20 December 2026
+
+At `77d8d6c20` the [two-worker rehearsal](cluster.md#race-two-recovery-claims-proof-8)
+ran from 23:20:49 to 23:20:56 UTC. Guest b built the store test executable
+with SHA-256 `6762a8878d177ef8fb5c18ee5e1c00ee638174ebc670f11a3949f982a6d32813`.
+The two Ubuntu ARM64 guests on one Mac used new four-voter fixture stores
+and certificates. Guest a had the higher candidate ID, b the lower.
+Each time is a guest's reading. Boot times are comparable within one guest.
+
+| Event | Guest | UTC | Boot seconds |
+| --- | --- | --- | ---: |
+| Pledged locally | b | 23:20:51.203 | 88.91 |
+| Pledged locally | a | 23:20:51.312 | 154.43 |
+| Claim went unanswered, no receipt collected | b | 23:20:51.427 | 89.13 |
+| Conversion durable, reply withheld | a | 23:20:51.433 | 154.56 |
+| Worker killed on that marker | a | 23:20:51.435 | — |
+| Old-epoch open refused | b | 23:20:51.701 | 89.41 |
+| Old-epoch open refused | a | 23:20:51.708 | 154.83 |
+| Replayed identical receipts | a | 23:20:51.738 | 154.86 |
+| Publication refused | a | 23:20:51.747 | 154.87 |
+| Sole-voter publication verified | b | 23:20:52.519 | 90.23 |
+| Joined in quarantine | a | 23:20:53.564 | 156.69 |
+| Quarantine survived restart | b | 23:20:54.336 | 92.04 |
+| Promotion survived restart | b | 23:20:55.500 | 93.21 |
+| Earlier incarnation refused on the channel | a | 23:20:55.520 | 158.64 |
+| Report from new incarnation applied | b | 23:20:55.537 | 93.24 |
+| Original store unchanged and surrendered | a | 23:20:55.550 | 158.67 |
+| Return verified | b | 23:20:56.278 | 93.98 |
+
+The winner pinned the returning peer's key from the committed node row.
+The old epoch, an unenrolled key and an early attempt to use the next
+incarnation failed on the channel. The winner rejected the wrong sender,
+a stale watermark and a wrong enrolment key before accepting the exact
+empty report. Its direct store checks also refused old-epoch Raft traffic
+and commands to the earlier incarnation. The return granted no control
+role or vote.
+
+The claim, replay and return crossed real mutual TLS connections. The
+runner transferred the selected database separately. The source roster,
+approvals, cleanup report, clock and drain bounds were fixtures. Raft
+used an in-memory network. The workers ran no deployed daemon or workload.
