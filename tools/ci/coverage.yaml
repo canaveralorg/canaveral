@@ -13853,6 +13853,13 @@ coverage:
         tests:
           - canaverald-bin::node_enrolment::executor::tests::a_second_control_voter_is_refused_by_name_before_contact
   - capabilities:
+      - feature:host-executor-checkpoint-epoch-binding
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::executor::tests::placement_and_deadlines_take_the_roster_epoch_of_the_verified_checkpoint
+          - canaverald-bin::node_enrolment::executor::tests::a_checkpoint_outside_the_bootstrap_epoch_is_refused_and_widens_no_deadline
+  - capabilities:
       - feature:host-executor-handoff-refused-only-without-intent
     checks:
       - job: core/foundation

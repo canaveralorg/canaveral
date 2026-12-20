@@ -1272,7 +1272,7 @@ impl Host {
             }
             let checkpoint = member.verified_checkpoint()?;
             // Before any control contact, which would only answer unavailable.
-            let (control, roster) = sole_control_voter(checkpoint)?;
+            let (control, roster, epoch) = sole_control_voter(checkpoint)?;
             self.refresh_floor(vec![intent.generation])?;
             if self
                 .networks()?
@@ -1293,7 +1293,7 @@ impl Host {
                 workload: intent.dispatch.assignment_id,
             };
             let placement = ss::Placement {
-                epoch: EPOCH,
+                epoch: epoch.get(),
                 incarnation: subject.incarnation,
                 generation: work.generation(),
             };
@@ -1319,6 +1319,7 @@ impl Host {
             let driver = Arc::new(ContainerDriver {
                 instance: instance.clone(),
                 generation: intent.generation,
+                epoch,
                 execution,
                 clock: BootClock::open().ok_or_else(crypto_error)?,
                 runtime: Arc::clone(&self.runtime),

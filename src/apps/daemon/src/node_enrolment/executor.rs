@@ -519,10 +519,44 @@ impl Queue {
 #[cfg(any(target_os = "linux", test))]
 const CONTAINER_EXECUTOR_REQUIRES_SINGLE_VOTER: &str = "ordinary_renewal_requires_single_voter";
 
+/// The epoch of the checkpoint this process verified, the same one that
+/// projects the roster. Placement and every supervisor deadline use it and
+/// never an epoch named by the workload or a reply. The fixed bootstrap
+/// `EPOCH` stays an outer gate: a verified checkpoint of any other epoch,
+/// for example one reached by editing the member's private state, is
+/// refused before control contact and admits no deadline.
+#[cfg(any(target_os = "linux", test))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct ExecutorEpoch(AuthorityEpoch);
+
+#[cfg(any(target_os = "linux", test))]
+impl ExecutorEpoch {
+    fn of_verified_checkpoint(checkpoint: &Checkpoint) -> Result<Self, Failure> {
+        let epoch = AuthorityEpoch::of_verified_checkpoint(checkpoint).ok_or_else(crypto_error)?;
+        if epoch.get() != EPOCH {
+            tracing::warn!(
+                epoch = epoch.get(),
+                "container executor refuses a checkpoint outside the bootstrap epoch"
+            );
+            return Err(crypto_error());
+        }
+        Ok(Self(epoch))
+    }
+
+    pub(super) fn get(self) -> u64 {
+        self.0.get()
+    }
+
+    /// Exactly the pinned epoch, and still only inside the bootstrap epoch.
+    pub(super) fn admits(self, epoch: u64) -> bool {
+        self.0.admits(epoch) && epoch == EPOCH
+    }
+}
+
 #[cfg(any(target_os = "linux", test))]
 pub(super) fn sole_control_voter(
     checkpoint: &Checkpoint,
-) -> Result<(Uuid, canaveral_supervisor::renewal::Roster), Failure> {
+) -> Result<(Uuid, canaveral_supervisor::renewal::Roster, ExecutorEpoch), Failure> {
     let single_voter = CONTAINER_EXECUTOR_REQUIRES_SINGLE_VOTER;
     let voters: std::collections::BTreeSet<_> = checkpoint.voter_sets.iter().flatten().collect();
     if checkpoint.voter_sets.len() != 1 || voters.len() != 1 {
@@ -534,12 +568,12 @@ pub(super) fn sole_control_voter(
         );
         return Err(local(single_voter));
     }
-    let epoch = AuthorityEpoch::of_verified_checkpoint(checkpoint).ok_or_else(crypto_error)?;
-    let roster = roster_from_verified_checkpoint(checkpoint, epoch).ok_or_else(crypto_error)?;
+    let epoch = ExecutorEpoch::of_verified_checkpoint(checkpoint)?;
+    let roster = roster_from_verified_checkpoint(checkpoint, epoch.0).ok_or_else(crypto_error)?;
     let [(&control, _)] = roster.keys.iter().collect::<Vec<_>>().as_slice() else {
         return Err(local(single_voter));
     };
-    Ok((control, roster))
+    Ok((control, roster, epoch))
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -1283,7 +1317,7 @@ pub(super) mod tests {
             panic!("fixture has one voter set");
         };
         let sole = *voters.iter().next().unwrap();
-        let (control, roster) = sole_control_voter(&checkpoint).unwrap();
+        let (control, roster, _) = sole_control_voter(&checkpoint).unwrap();
         assert_eq!(control, sole);
         assert_eq!(roster.keys.len(), 1);
         let second = Uuid::from_u128(4242);
@@ -1301,6 +1335,51 @@ pub(super) mod tests {
                 Err(Failure::Local(name))
                 if name == CONTAINER_EXECUTOR_REQUIRES_SINGLE_VOTER
             ));
+        }
+    }
+
+    #[tokio::test]
+    async fn placement_and_deadlines_take_the_roster_epoch_of_the_verified_checkpoint() {
+        let checkpoint = super::super::control::renewal_tests::heartbeat_tls()
+            .await
+            .checkpoint;
+        assert_eq!(checkpoint.epoch, EPOCH);
+        let (_, roster, epoch) = sole_control_voter(&checkpoint).unwrap();
+        // One source: the epoch that projected the roster is the one placement
+        // and the driver's deadline check use.
+        assert_eq!(epoch.get(), checkpoint.epoch);
+        assert_eq!(roster.epoch, epoch.get());
+        assert!(epoch.admits(roster.epoch));
+        // A deadline or placement of any other epoch arms nothing.
+        for other in [0, EPOCH + 1, u64::MAX] {
+            assert!(!epoch.admits(other), "epoch {other}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_checkpoint_outside_the_bootstrap_epoch_is_refused_and_widens_no_deadline() {
+        let checkpoint = super::super::control::renewal_tests::heartbeat_tls()
+            .await
+            .checkpoint;
+        // A member whose private state names a later epoch verifies a
+        // checkpoint of that epoch. The executor still refuses it before
+        // control contact, and an older or zero epoch is refused alike.
+        for other in [0, EPOCH + 1, u64::MAX] {
+            let mut mixed = checkpoint.clone();
+            mixed.epoch = other;
+            assert!(
+                matches!(
+                    sole_control_voter(&mixed),
+                    Err(Failure::Local(name)) if name == "node certificate operation failed"
+                ),
+                "epoch {other}"
+            );
+        }
+        // Even a pin taken at a later epoch admits no deadline, neither its
+        // own epoch nor the bootstrap one.
+        let later = ExecutorEpoch(AuthorityEpoch::new(EPOCH + 1).unwrap());
+        for deadline in [0, EPOCH, EPOCH + 1, u64::MAX] {
+            assert!(!later.admits(deadline), "deadline epoch {deadline}");
         }
     }
 

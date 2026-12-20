@@ -533,11 +533,17 @@ These fixed epochs remain, and each still refuses everything outside epoch
 
 - `EPOCH` in the daemon's `node_enrolment.rs`. It gives the enrolment
   subject's replication identity its epoch and fixes the epoch in control
-  request defaults and enrolment (`control.rs`), placement requests
-  (`placement.rs`), the container executor, mesh scopes and plan
+  request defaults and enrolment (`control.rs`), the container executor,
+  mesh scopes and plan
   projection, the mesh worker's scope, control's local mesh, ingress
   control, the key a member VM session is prepared under and replica
   provisioning (`replica.rs`).
+  The container executor takes its placement epoch and the epoch its
+  driver admits for each deadline from the verified checkpoint that
+  projects its roster. It refuses a checkpoint outside `EPOCH`, including
+  one a member reaches by editing its private state, before control
+  contact, and admits no deadline outside epoch 1
+  ([tests](../../../../apps/daemon/src/node_enrolment/executor.rs)).
 - The daemon's store open in `config.rs`, which refuses any marker outside
   epoch 1.
 - In the store, the `create_replicated` bootstrap guard in `lib.rs` and
