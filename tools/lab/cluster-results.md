@@ -2101,3 +2101,52 @@ bd24dcd9b390688d746732775e0dcfbb36cfa44a7d6c80ec8751d80330df8b4d  deployment
 14967dce12a34afb5bec2ec1165a24075cb27e88c72f47cd0774d5beba6bbf6a  trial
 a21f25dda6f45e8d420ee00db30eabf22a01b7e4da06e29043264758a052e14a  reassessment
 ```
+
+## The measured fourth voter wins on 20 December 2026
+
+[Proof 6](cluster.md#prove-a-leader-and-membership-change-proof-6)
+**passed** from 07:03:55.095 to 07:06:12.574 UTC. Runtime `931809d18`
+ran on six Linux ARM64 guests on one Mac. The runner at `c4870aa2e`
+and a separate assessment of the saved data both passed with no missing
+or failed checks. The [previous run](#a-third-promotion-under-measured-profile-12-on-20-december-2026)
+lacked c4's measurements.
+
+We began with three voters and a protected VM running on h1. After two
+KVM stop measurements and a five-minute clock sample, all three voters
+applied version 14. We enrolled c4 with `--stage-only` and left it as a
+caught-up learner. We then measured all six guests for another five
+minutes, including the four controller and observer bounds on c4. We
+reassessed the same two h1 stop records on the same boot with the new
+clock bounds. Version 15 used 30 receipts.
+
+The first composition stopped before any change. All three voters named
+c1 in term 2 and all four stores had applied index 815, but a learner
+cannot establish a quorum read. Its local leader report was unknown with
+reason `quorum_unavailable`. The [corrected check](../../docs/lab.md#cover-a-staged-spare-learner)
+verified c4's live learner role and applied position after sampling the
+voters. Only c2, c3 and c1 restarted to apply the profile, in that order.
+All four stores confirmed version 15. We restarted the term 3 leader c3
+before the trial so c1 could submit the membership request.
+
+| Observation | Result |
+| --- | --- |
+| Promotion | The membership entry at index 1169 added c4 as a voter. On the third poll all four voters reported c1 in term 4. |
+| Election | During the 20 s pause of c1, c4 won term 5. The upper bound from the request to promote c4 through the election was 10.122 s, within the 90 s lease. |
+| Coverage | The profile covered all four voters on their measured boots. The five clock calibrations covered the four voters and h1. No clock discipline changed between the two reads. |
+| Renewal | 85 grants in the record, including 39 from c4 after both changes. The maximum gap was 27.981 s. The original h1 scope was populated in all 35 rounds. |
+| Loss | The measured loss path remained enabled. c4 suspected the host twice and Raft refused loss admission twice. No node was recorded lost. |
+| Cleanup | The pause command exited successfully. Afterward all six services were active and unfrozen, with no remaining fault tables. All four voters reported the same term 5 leader and profile. A separate API read found the original VM Ready on permit 1 with zero restarts. We withdrew it, verified both hosts empty, reset the six installations and stopped the six guests. |
+
+These observations apply to the measured lab profile. The test did not
+exercise independent physical clocks, power or network links.
+
+SHA-256 digests of the private receipts follow.
+
+```text
+55d5d094fef3a87d6d8e23e862e982788b0883d7af7f9380fbaf794b5893237f  three-voter deployment
+678c90bf5f3f1d4abc98e22465e86140e0afda174e789ab557e1668646a049df  staged learner
+4e9c87a005204de3b53f4af096384d7f3ff1ddfdf6d17ec3329f46c0d006aebf  profile
+7066a073057a16de299cba73e6e770d447db7f209596368634071cbc57ca74c8  application
+48b69d243fc078f68430c5719055127e4e42cddae2c62e3643d153bdebb55b55  trial
+07c635225360e238f63bee56d18cfa0d10658d172ef2cf930b12be6e9e19fc27  reassessment
+```
