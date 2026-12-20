@@ -1997,6 +1997,38 @@ supervisor's frames directly, bypassing the host session worker. The
 timing bounds are fixture values. This run cannot qualify a clock or
 authorize a deployed shutdown.
 
+### Planned outage on an installed pair
+
+Use the [disposable three-guest procedure](../tools/lab/cluster.md#rehearse-a-planned-control-outage-proof-10).
+The [control entry](../src/apps/daemon/src/config/compose/proof10_trial.rs)
+runs in place of the installed voter as the daemon user. It opens the
+installed configuration and state, serves the installation, then waits for
+a single operator request. On h1 a test worker uses the supervisor journal,
+the installed QEMU watchdog and the private session socket. The host daemon
+continues to relay ordinary renewals. A [companion](../src/apps/daemon/src/node_enrolment/lab_proof10.rs)
+relays the maintenance request, preparation, activation and confirmation
+over a separate mutual TLS connection. These entries require an explicit
+test selection and the lab guest marker.
+
+The companion takes the host's session list as its inventory. The voter
+requires that exact single protected execution in its applied state and no
+in-flight placement. It identifies the sender from the enrolled certificate
+and checks the requested installation and host incarnation. The store
+must count the reply to its own solicitation. It must refuse missing timing
+and an excessive outage before clearing a shorter one under the supplied
+test bounds.
+
+The first stop measurement ends when serving returns. Verify the unit
+has stopped and the process has exited within the same bound. The
+subsequent startup uses the installed executable. Check for a fresh
+ordinary grant on the original execution, then follow that execution
+past the installed maintenance deadline. A clearance file alone cannot
+establish any of these results.
+
+This test assumes clock bounds and uses a separate relay. The production
+worker still refuses maintenance. This procedure grants no authority to
+take down another installation.
+
 ## Move between separate VM supervisors
 
 Run the portable test on a development machine with loopback available.

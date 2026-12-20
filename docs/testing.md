@@ -356,9 +356,17 @@ node tools/ci/check-coverage.mjs
 | `Guarantee` with maintenance at the loss gate | `loss_waits_through_the_activated_hold_despite_renewals_and_a_successor` keeps fresh loss of an activated host refused after later short renewals and a successor offer until the whole hold passes, and without a bound qualified over the interval. `maintenance_hold_starts_again_without_a_sample_or_after_a_break_restart_or_new_leader` restarts the whole hold from a new installation. Apply refuses an activation after a committed loss closed a named incarnation. Recovery keeps every retained offer's hold and refuses one without a certified stop allowance unless every holder is powered off. |
 | `SafePlannedShutdown` | The model covers missing and expired installation confirmations. The supervisor fixture confirms one execution after it reads back the armed deadline, sampled after the solicitation whose ID it binds. [`the_store_gate_counts_a_live_confirmation_only_for_its_own_solicitation`](../src/apps/daemon/src/node_enrolment/supervisor/sessions/live/tests/maintenance/planned_shutdown.rs) carries a live session's confirmation into the store's planned shutdown gate on a replicated store that applied the same protected execution, offer and activation: the gate counts it and refuses stale, unsolicited, cached, wrong-sender and wrong-execution replies. (../src/apps/daemon/src/node_enrolment/supervisor/sessions/live/tests/maintenance/socket.rs) takes the request, preparation and confirmation over the real private session socket through lost replies, refuses every mismatch before the record or arm moves, and the gate counts that reply; [`a_closed_gate_answers_every_socket_phase_with_closed`](../src/apps/daemon/src/node_enrolment/supervisor/sessions/live/tests/maintenance/socket.rs) shows the default gate refusing all three. An honest, authenticated relay between host daemon and controller and qualified shutdown timing are still needed, so no shutdown clears. |
 
+The [installed-pair trial](lab.md#planned-outage-on-an-installed-pair)
+runs the controller, companion and supervisor worker on separate control
+and KVM guests. The voter checks the sender's enrolled certificate,
+the complete applied inventory and the acknowledgement and confirmation
+before its test gate can clear the outage. The operator checks both the
+return from serving and the exit of the process. A successful restart
+also requires the original execution to renew under the installed voter.
+
 These fixtures supply a synthetic bound for time lost during maintenance.
-No deployed clock profile qualifies an extended interval. The tests do
-not authorise a planned shutdown.
+No deployed clock profile qualifies an extended interval. The tests grant
+no authority to shut down a production voter.
 
 ## Ingress revocation catch-up evidence
 

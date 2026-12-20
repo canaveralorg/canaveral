@@ -1707,6 +1707,68 @@ trial separate from the [detached store checks](../../docs/testing.md#recovery-b
 It exercises process death and recovery messages between Linux guests.
 Live daemon recovery and a returning workload need their own evidence.
 
+## Rehearse a planned control outage (proof 10)
+
+Use a fresh, disposable phase 1 installation on c1, h1 and h2. Keep
+the lab exclusive to this trial. Both the installed software and the
+test binary must come from trusted source. A test entry runs as root
+to start the normal sandbox. This procedure leaves the installation
+unsuitable for reuse. Discard these guests afterwards.
+
+1. Deploy one voter with ordinary renewal, protected host failover,
+   prepared renewal pins and the pinned VM media as for the unplanned
+   outage below. Build the Linux test executable with
+   `cargo test --locked -p canaverald --features native-host-fixture --bin canaverald --no-run`.
+   Check the SHA-256 digest on c1 and h1. Use a root-owned executable
+   where both service accounts can run it. Do not replace any installed
+   executable. The installed supervisor binary is the QEMU watchdog.
+2. Run each test as `EXE --ignored --exact TEST --nocapture --test-threads=1`.
+   Set `CVL_TEST_PHASE1_PROOF10` to `disposable-h1-only` on h1 and
+   `disposable-c1-only` on c1. For the unoptimised test harness set
+   `RUST_MIN_STACK=16777216` on c1. Set these only on the test units.
+   Use temporary systemd drop-ins in `/run/systemd/system`. Refuse
+   existing drop-ins. Check the original unit command, reset only
+   `ExecStart`, use the exact test invocation and set `Restart=no`.
+   Keep the installed users, directory settings, notification mode
+   and other unit restrictions. Reload systemd after each change.
+3. Before placing a workload, verify both hosts have empty VM scopes.
+   On h1 start `node_enrolment::supervisor::linux::lab_proof10::h1_supervisor_service`
+   in the supervisor unit. Preserve the installed command's leading
+   `+`. It launches `h1_supervisor_worker` as the supervisor user.
+   Keep the host daemon and all h2 software unchanged.
+4. Use the normal installed voter to [place the workload](#declare-the-lab-vm).
+   Give only h1 a budget. Require one Ready replica, a populated scope
+   on h1, no VM on h2 and ordinary grants for the same execution. Record
+   the boot IDs, term, execution identity, deadline and QEMU process
+   including its start time. Begin independent scope sampling on both hosts.
+5. On c1 make a fresh `proof10` directory under the installed daemon state
+   as `canaveral-core`, mode 0700. In the core unit run
+   `config::compose::proof10_trial::c1_sole_voter_clears_a_planned_outage_for_a_running_h1_vm`
+   as the installed daemon user. Confirm that it is serving and has
+   renewed the same execution. Start `node_enrolment::lab_proof10::h1_companion`
+   on h1 as `canaveral-core`. It connects to c1's lab enrolment address on
+   TCP 18460 after the request appears.
+6. In the private c1 directory publish `proof10.once` atomically, mode
+   0600, as the daemon user. Use the deployed installation ID and the
+   enrolled h1 node ID and incarnation. The shape for a new h1 is
+   `{"installation":"<uuid>","host":{"nodeId":"<uuid>","incarnation":1}}`.
+   Refuse stale files. Bound the wait and fail on any unit error.
+   The [confirmation procedure](../../docs/lab.md#planned-outage-on-an-installed-pair)
+   writes `proof10-cleared.json`. Check the test marker, positive margin
+   and expected bounds. Without clearance do not start an outage.
+7. Immediately stop the c1 core unit. Require `proof10-stopped.json`,
+   both test summaries (c1 and companion), the same controller boot,
+   a successful unit stop and the process gone within the ten-second
+   stop tail. Only remove the exact test override. Reload and verify
+   the original command. Leave the voter down for 104 seconds, longer
+   than the ordinary lease. Start the installed service. Require
+   the listener and renewal within the 120-second outage budget.
+8. Compare the voter receipts, supervisor records and scope samples
+   through the end of the extension. Reject a stop, replacement, second
+   execution or missed deadline. Measure times on their own boot clocks.
+   Report sample gaps and the assumed timing bounds with the results.
+   Keep the test channel, credential files and raw receipts private.
+
 ## Prove an unplanned control outage (proof 10)
 
 `tools/lab/proof10-outage.mjs` rehearses the last sentence of
