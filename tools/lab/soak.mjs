@@ -20,6 +20,15 @@ const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const ns = /^(0|[1-9][0-9]{0,19})$/;
 const names = ['c1', 'c2', 'c3', 'c4', 'h1', 'h2'].map(slot => 'cnv-lab-' + slot);
 const exitCodes = { passed: 0, failed: 1, inconclusive: 3 };
+// A user-v2 guest address without leading zeros. Lima's gateway takes .1
+// when SSH has its own link and .2 when SSH shares the user-v2 link, so a
+// deployment never holds both.
+const managementIpv4 = /^192\.168\.104\.([1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-4])$/;
+// The only layouts a guest may report, with the address it never impairs.
+export const soakLinks = Object.freeze({
+  dedicated: Object.freeze({ gateway: '192.168.104.1' }),
+  shared: Object.freeze({ gateway: '192.168.104.2', iface: 'eth0' }),
+});
 
 function requireSoak(condition, message) {
   if (!condition) throw new Error(message);
@@ -33,10 +42,11 @@ export function soakPlan(receipt, hostName, workload, seconds) {
     receipt.guests?.length === names.length &&
     receipt.guests.every((slot, i) => slot.guest === names[i] &&
       slot.expected_role === (i < 4 ? 'control' : 'host') && uuid.test(slot.boot_id) &&
-      uuid.test(slot.node_id) && /^192\.168\.104\.\d{1,3}$/.test(slot.management_ipv4) &&
+      uuid.test(slot.node_id) && managementIpv4.test(slot.management_ipv4) &&
       slot.mesh?.endpoint === '198.18.124.' + (i + 1)) &&
     new Set(receipt.guests.map(slot => slot.management_ipv4)).size === names.length &&
-    new Set(receipt.guests.map(slot => slot.node_id)).size === names.length,
+    new Set(receipt.guests.map(slot => slot.node_id)).size === names.length &&
+    !['192.168.104.1', '192.168.104.2'].every(gateway => receipt.guests.some(slot => slot.management_ipv4 === gateway)),
   'Expected a six-guest deployment receipt.');
   const options = receipt.bootstrap_options;
   requireSoak(options?.ordinaryRenewal === true && options?.protectedHostFailover === true,
@@ -59,6 +69,19 @@ export function soakPlan(receipt, hostName, workload, seconds) {
 }
 
 const sameQdiscs = (a, b) => Array.isArray(a) && JSON.stringify(a) === JSON.stringify(b);
+
+// Accept a guest's observed link only in a known layout whose gateway is no
+// guest's address and no guest's soak target. On the shared link the SSH
+// client must be that gateway on eth0.
+export function soakLinkFor(check, guests) {
+  const link = check?.link;
+  const known = soakLinks[link?.mode];
+  return Boolean(known && Object.keys(link).length === 3 && link.gateway === known.gateway &&
+    typeof link.ssh_client === 'string' &&
+    (link.mode !== 'shared' || (check.iface === known.iface && link.ssh_client === known.gateway)) &&
+    !guests.some(slot => slot.management_ipv4 === link.gateway || slot.targets.includes(link.gateway) ||
+      slot.targets.includes(link.ssh_client)));
+}
 const atLeast = (value, floor) => ns.test(value ?? '') && ns.test(floor ?? '') && BigInt(value) >= BigInt(floor);
 
 // Definite failures come first. Any gap in the evidence otherwise makes the
@@ -77,7 +100,12 @@ export function assessSoak({ host, workload, execution, controls, guests, second
     if (!start) { missing.push(`${slot.guest}: no confirmed impairment start.`); continue; }
     if (start.profile?.netem !== soakProfile.netem) missing.push(`${slot.guest}: unexpected netem profile.`);
     if (!heal) { missing.push(`${slot.guest}: impairment removal was not confirmed.`); continue; }
-    if (heal.present !== true) missing.push(`${slot.guest}: the impairment was gone before the soak ended.`);
+    if (heal.present !== true) {
+      const by = heal.recovery?.by ? ` (removed by ${heal.recovery.by})` : '';
+      missing.push(`${slot.guest}: the impairment was gone before the soak ended${by}.`);
+    } else if (heal.recovery?.by !== 'heal' || heal.recovery?.restored !== true) {
+      missing.push(`${slot.guest}: removal did not restore the original qdiscs.`);
+    }
     if (!(Number(heal.netem?.packets) > 0)) missing.push(`${slot.guest}: netem recorded no impaired packets.`);
     if (!sameQdiscs(heal.qdiscs_after, checks[slot.guest]?.qdiscs)) {
       missing.push(`${slot.guest}: qdiscs after removal differ from the preflight.`);
@@ -270,6 +298,8 @@ export async function runSoak({ receipt, hostName, workload, output, seconds }, 
       requireSoak(check.guest === guests[i].guest && check.address === guests[i].management_ipv4 &&
         check.at?.boot === guests[i].boot_id && ns.test(check.at?.realtime_ns ?? '') && Array.isArray(check.qdiscs),
       `${guests[i].guest}: the preflight returned an unexpected identity.`);
+      requireSoak(soakLinkFor(check, guests),
+        `${guests[i].guest}: the preflight reported an unexpected user-v2 link or gateway.`);
       evidence.checks[guests[i].guest] = check;
     });
     const leaderSlot = controls.find(slot => slot.node_id === leader.nodeId);
@@ -291,7 +321,11 @@ export async function runSoak({ receipt, hostName, workload, output, seconds }, 
     const starts = await Promise.all(guests.map(slot => timed(() =>
       io.soak(slot, 'start', slot.management_ipv4, id, String(seconds), ...slot.targets))));
     starts.forEach((start, i) => {
-      if (start.error || start.value?.id !== id) {
+      const check = evidence.checks[guests[i].guest];
+      if (start.error || start.value?.id !== id || start.value?.iface !== check.iface ||
+          JSON.stringify(start.value?.link) !== JSON.stringify(check.link) ||
+          JSON.stringify(start.value?.targets) !== JSON.stringify(guests[i].targets) ||
+          !sameQdiscs(start.value?.original_qdiscs, check.qdiscs)) {
         evidence.errors.push(`${guests[i].guest}: impairment start failed: ${start.error ?? 'unexpected receipt'}`);
       } else {
         evidence.starts[guests[i].guest] = { ...start.value, mac_sent_ns: start.mac_sent_ns, mac_received_ns: start.mac_received_ns };

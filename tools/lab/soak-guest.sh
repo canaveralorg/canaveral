@@ -17,15 +17,34 @@ proc=/proc
 profile_name=home-jitter-v1
 # Each direction of a cluster path gets this once, from its sender.
 profile=(delay 30ms 20ms distribution normal loss 2% limit 10000)
+# Band 4 (index 3) is netem's. No priority maps to it, so only the peer
+# filters below can send a packet there.
+priomap='1 2 2 2 1 2 0 0 1 1 1 1 1 1 1 1'
 cleanup_margin=90
+# With management SSH on its own interface, Lima's user-v2 gateway is .1 and
+# guests start at .2. Lima 2.3.1 can instead carry SSH over the sole user-v2
+# link, eth0: then .2 is the gateway and SSH client, and a guest can take .1.
+dedicated_gateway=192.168.104.1
+shared_gateway=192.168.104.2
+# Set by soak_link: the layout, the address the soak must never impair and
+# the SSH client.
+link_mode='' gateway='' ssh_client=''
 
 die() { printf 'lab soak: %s\n' "$1" >&2; exit 1; }
 
+# A user-v2 address: 192.168.104.1 to .254, written without leading zeros.
 lab_ip() {
-  [[ $1 =~ ^192\.168\.104\.([1-9][0-9]{0,2})$ ]] && (( BASH_REMATCH[1] >= 2 && BASH_REMATCH[1] <= 254 ))
+  [[ $1 =~ ^192\.168\.104\.([1-9][0-9]{0,2})$ ]] && (( BASH_REMATCH[1] <= 254 ))
 }
 mesh_ip() {
   [[ $1 =~ ^198\.18\.124\.[1-6]$ ]]
+}
+# The value u32 prints for an IPv4 address.
+hex_ip() {
+  local IFS=.
+  # shellcheck disable=SC2086 # Split the dotted quad.
+  set -- $1
+  printf '%02x%02x%02x%02x' "$1" "$2" "$3" "$4"
 }
 
 stamp() {
@@ -49,17 +68,60 @@ link_of() {
     die 'expected exactly one user-v2 interface with the deployed management address'
 }
 
-# The management SSH session must not cross the link the soak impairs.
-ssh_separate() {
-  local iface=$1 client client_port server server_port
-  read -r client client_port server server_port <<< "${SSH_CONNECTION:-}"
-  [[ -n $client && -n $client_port && -n $server && -n $server_port &&
-     $client != 192.168.104.* && $server != 192.168.104.* ]] ||
-    die 'cannot verify that SSH is separate from the user-v2 link'
-  if [[ $client =~ ^[0-9]+(\.[0-9]+){3}$ ]]; then
-    ip -j -4 route get "$client" | jq -e --arg iface "$iface" 'length == 1 and .[0].dev != $iface' >/dev/null ||
-      die 'the SSH client is routed through the user-v2 link'
+# Decide how management SSH reaches this guest. On a dedicated link SSH must
+# not cross it. On the shared link the SSH client must be the sole default
+# gateway, observed on this interface, and SSH must end at the deployed
+# address. Never infer either layout from a peer.
+soak_link() {
+  local iface=$1 address=$2 client client_port server server_port extra
+  read -r client client_port server server_port extra <<< "${SSH_CONNECTION:-}"
+  [[ -n $client && -n $server && $client_port =~ ^[1-9][0-9]{0,4}$ && $client_port -le 65535 &&
+     $server_port == 22 && -z $extra && ${SSH_CONNECTION:-} == "$client $client_port $server $server_port" ]] ||
+    die 'cannot verify the SSH endpoints'
+  if [[ $client != *192.168.104.* && $server != *192.168.104.* ]]; then
+    if [[ $client =~ ^[0-9]+(\.[0-9]+){3}$ ]]; then
+      ip -j -4 route get "$client" | jq -e --arg iface "$iface" 'length == 1 and .[0].dev != $iface' >/dev/null ||
+        die 'cannot verify that SSH is separate from the user-v2 link'
+    fi
+    link_mode=dedicated gateway=$dedicated_gateway
+  else
+    [[ $iface == eth0 && $client == "$shared_gateway" && $server == "$address" ]] ||
+      die 'cannot verify the user-v2 SSH gateway on the shared link'
+    ip -j -4 route show default | jq -se --arg iface "$iface" --arg client "$client" --arg server "$server" '
+      length == 1 and (.[0] | type == "array" and length == 1 and (.[0] |
+        .dev == $iface and .gateway == $client and .prefsrc == $server))' >/dev/null ||
+      die 'the sole default route does not match the SSH gateway on the shared user-v2 link'
+    link_mode=shared gateway=$client
   fi
+  ssh_client=$client
+  [[ $address != "$gateway" ]] || die 'the management address is the user-v2 gateway'
+}
+
+link_json() {
+  jq -cn --arg mode "$link_mode" --arg gateway "$gateway" --arg client "$ssh_client" \
+    '{mode:$mode, gateway:$gateway, ssh_client:$client}'
+}
+
+# Syntax first, before anything is read from the guest.
+valid_peers() {
+  local address=$1 target seen=' '
+  shift
+  (( $# >= 1 && $# <= 10 )) || die 'expected one to ten peer addresses'
+  for target in "$@"; do
+    { lab_ip "$target" || mesh_ip "$target"; } && [[ $target != "$address" && $seen != *" $target "* ]] ||
+      die 'invalid soak peer address'
+    seen+="$target "
+  done
+}
+
+# No peer filter may match the SSH client or the gateway: SSH replies leave
+# with the client as destination, and the filters match only destinations.
+safe_peers() {
+  local target
+  for target in "$@"; do
+    [[ $target != "$gateway" && $target != "$ssh_client" ]] ||
+      die "refusing to impair the user-v2 gateway or SSH client $target"
+  done
 }
 
 qdiscs() {
@@ -94,16 +156,18 @@ check() {
   local pin=$1 name=$2 address=$3 iface
   verify_owner "$pin" "$name" "$address"
   iface=$(link_of "$address")
-  ssh_separate "$iface"
+  soak_link "$iface" "$address"
   ready "$iface"
-  jq -cn --arg name "$name" --arg iface "$iface" --arg address "$address" \
+  jq -cn --arg name "$name" --arg iface "$iface" --arg address "$address" --argjson link "$(link_json)" \
     --argjson qdiscs "$(qdiscs "$iface")" --argjson at "$(stamp)" \
-    '{guest:$name, iface:$iface, address:$address, qdiscs:$qdiscs, at:$at}'
+    '{guest:$name, iface:$iface, address:$address, link:$link, qdiscs:$qdiscs, at:$at}'
 }
 
-# Runs in the timer's service and in heal. Removes only this soak's root.
+# Runs in the timer's service, in heal and when a start is rolled back.
+# Removes only this soak's root, then records whether the kernel restored
+# exactly the qdiscs seen before the start.
 soak_cleanup() {
-  local id=$1 active iface root
+  local id=$1 by=$2 active iface root after restored=false
   [[ -f $state/active ]] || return 0
   read -r active iface < "$state/active"
   [[ $active == "$id" ]] || return 0
@@ -116,23 +180,28 @@ soak_cleanup() {
     printf 'lab soak: id=%s could not restore the default root qdisc on %s\n' "$id" "$iface" >&2
     return 1
   fi
-  rm -rf -- "$state"
-  printf 'lab soak: id=%s removed\n' "$id"
+  after=$(qdiscs "$iface") || return 1
+  [[ -f $state/original && $after == "$(cat "$state/original")" ]] && restored=true
+  jq -cn --arg id "$id" --arg by "$by" --argjson restored "$restored" --argjson qdiscs "$after" \
+    '{id:$id, by:$by, restored:$restored, qdiscs_after:$qdiscs}' > "$state/recovery.new" &&
+    mv -f -- "$state/recovery.new" "$state/recovery" || return 1
+  rm -f -- "$state/active"
+  printf 'lab soak: id=%s removed by %s; original qdiscs restored: %s\n' "$id" "$by" "$restored"
 }
 
 write_cleanup() {
   {
     printf 'set -euo pipefail\nexport LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin\n'
     printf 'handle=%q state=%q\n' "$handle" "$state"
-    declare -f root_of soak_cleanup
-    printf 'soak_cleanup "$1"\n'
+    declare -f qdiscs root_of soak_cleanup
+    printf 'soak_cleanup "$1" timer\n'
   } > "$state/cleanup"
 }
 
 batch() {
   local iface=$1 target
   shift
-  printf 'qdisc add dev %s root handle %s: prio bands 4 priomap 1 2 2 2 1 2 0 0 1 1 1 1 1 1 1 1\n' "$iface" "$handle"
+  printf 'qdisc add dev %s root handle %s: prio bands 4 priomap %s\n' "$iface" "$handle" "$priomap"
   printf 'qdisc add dev %s parent %s:4 handle %s: netem %s\n' "$iface" "$handle" "$netem_handle" "${profile[*]}"
   for target in "$@"; do
     printf 'filter add dev %s parent %s: protocol ip prio 1 u32 match ip dst %s/32 flowid %s:4\n' \
@@ -140,23 +209,72 @@ batch() {
   done
 }
 
+# Read back what the kernel holds: our prio root with no priority mapped to
+# the netem band, one netem child in that band, and exactly one exact-address
+# destination filter per peer. Nothing may match the gateway or SSH client.
+verify_applied() {
+  local iface=$1 filters line observed='' expected flowids=0 protected
+  local match_re='^[[:space:]]*match ([0-9a-f]{8})/ffffffff at 16[[:space:]]*$'
+  local flowid_re="(^|[[:space:]])[*]?flowid $handle:4([[:space:]]|\$)"
+  shift
+  tc -j qdisc show dev "$iface" | jq -e --arg root "$handle:" --arg netem "$netem_handle:" '
+    type == "array" and
+    ([.[] | select(.root == true)] | length == 1 and (.[0] | .kind == "prio" and .handle == $root and
+      .options.bands == 4 and (.options.priomap | type == "array" and length == 16 and
+        all(.[]; type == "number" and . >= 0 and . <= 2))))
+    and ([.[] | select(.kind == "netem")] | length == 1 and (.[0] | .handle == $netem and .parent == $root + "4"))
+    and all(.[]; .root == true or .handle == $netem or
+      (.kind != "netem" and ((.parent // "") | IN($root + "1", $root + "2", $root + "3"))))' >/dev/null ||
+    return 1
+  filters=$(tc filter show dev "$iface" parent "$handle:") || return 1
+  while IFS= read -r line; do
+    if [[ $line =~ (^|[[:space:]])match[[:space:]] ]]; then
+      [[ $line =~ $match_re ]] || return 1
+      observed+="${BASH_REMATCH[1]}"$'\n'
+    fi
+    if [[ $line == *flowid* || $line == *classid* ]]; then
+      [[ $line =~ $flowid_re ]] || return 1
+      flowids=$((flowids + 1))
+    fi
+  done <<< "$filters"
+  expected=$(for line in "$@"; do hex_ip "$line"; printf '\n'; done | sort)
+  [[ $flowids == "$#" && $(printf '%s' "$observed" | sort) == "$expected" ]] || return 1
+  for protected in "$gateway" "$ssh_client"; do
+    if [[ $protected =~ ^[0-9]+(\.[0-9]+){3}$ && $'\n'$observed == *$'\n'"$(hex_ip "$protected")"$'\n'* ]]; then
+      return 1
+    fi
+  done
+}
+
 valid_id() { [[ $1 =~ ^[0-9a-f]{32}$ ]] || die 'invalid soak ID'; }
 
+timer_loaded() { [[ $(systemctl show -p LoadState --value "$1.timer") != not-found ]]; }
+
+# Undo a start that failed after the timer was registered. The timer stays
+# unless removal succeeded.
+rollback() {
+  local id=$1 unit=$2 why=$3
+  if soak_cleanup "$id" rollback >&2; then
+    if timer_loaded "$unit"; then systemctl stop "$unit.timer" || true; fi
+    die "$why; the partial change was removed"
+  fi
+  die "$why; removal failed, so $unit.timer still removes it"
+}
+
 start() {
-  local pin=$1 name=$2 address=$3 id=$4 seconds=$5 iface target before after unit
+  local pin=$1 name=$2 address=$3 id=$4 seconds=$5 iface before after unit
   shift 5
   valid_id "$id"
   [[ $seconds =~ ^[1-9][0-9]{2,3}$ && $seconds -ge 300 && $seconds -le 3600 ]] || die 'invalid soak duration'
-  (( $# >= 1 && $# <= 10 )) || die 'expected one to ten peer addresses'
-  for target in "$@"; do
-    { lab_ip "$target" || mesh_ip "$target"; } && [[ $target != "$address" ]] || die 'invalid soak peer address'
-  done
+  valid_peers "$address" "$@"
   verify_owner "$pin" "$name" "$address"
   iface=$(link_of "$address")
-  ssh_separate "$iface"
+  soak_link "$iface" "$address"
+  safe_peers "$@"
   ready "$iface"
   mkdir -m 0700 -- "$state"
   printf '%s %s\n' "$id" "$iface" > "$state/active"
+  qdiscs "$iface" > "$state/original" || { rm -rf -- "$state"; die 'cannot read the user-v2 qdiscs'; }
   write_cleanup
   batch "$iface" "$@" > "$state/batch"
   unit="canaveral-lab-soak-$id"
@@ -166,17 +284,16 @@ start() {
     --timer-property=AccuracySec=1s /bin/bash "$state/cleanup" "$id" ||
     { rm -rf -- "$state"; die 'could not register the cleanup timer'; }
   before=$(stamp)
-  if ! tc -batch "$state/batch" >&2; then
-    soak_cleanup "$id" >&2 || true
-    systemctl stop "$unit.timer" 2>/dev/null || true
-    die 'tc refused the soak qdiscs; the partial change was removed'
-  fi
+  tc -batch "$state/batch" >&2 || rollback "$id" "$unit" 'tc refused the soak qdiscs'
+  verify_applied "$iface" "$@" || rollback "$id" "$unit" 'the applied qdiscs or filters differ from the plan'
   after=$(stamp)
   jq -cn --arg id "$id" --arg iface "$iface" --arg name "$profile_name" --arg netem "${profile[*]}" \
-    --arg unit "$unit.timer" --argjson deadline "$((seconds + cleanup_margin))" \
-    --argjson qdiscs "$(qdiscs "$iface")" --argjson before "$before" --argjson after "$after" \
-    '{id:$id, iface:$iface, profile:{name:$name, netem:$netem}, targets:$ARGS.positional,
-      cleanup_timer:$unit, cleanup_after_s:$deadline, qdiscs:$qdiscs, before:$before, after:$after}' \
+    --arg unit "$unit.timer" --argjson deadline "$((seconds + cleanup_margin))" --argjson link "$(link_json)" \
+    --argjson original "$(cat "$state/original")" --argjson qdiscs "$(qdiscs "$iface")" \
+    --argjson before "$before" --argjson after "$after" \
+    '{id:$id, iface:$iface, link:$link, profile:{name:$name, netem:$netem}, targets:$ARGS.positional,
+      cleanup_timer:$unit, cleanup_after_s:$deadline, original_qdiscs:$original, qdiscs:$qdiscs,
+      before:$before, after:$after}' \
     --args "$@"
 }
 
@@ -186,13 +303,13 @@ netem_stats() {
       {packets, bytes, drops, overlimits, requeues, options}] | .[0] // null'
 }
 
+# Remove this soak, or report its removal by the timer or a rollback. The
+# timer is stopped only once removal is confirmed.
 heal() {
-  local address=$1 id=$2 active recorded iface present=false stats=null root
+  local address=$1 id=$2 active recorded iface present=false stats=null root recovery=null owned=false
+  local unit="canaveral-lab-soak-$id"
   valid_id "$id"
   iface=$(link_of "$address")
-  if [[ $(systemctl show -p LoadState --value "canaveral-lab-soak-$id.timer") != not-found ]]; then
-    systemctl stop "canaveral-lab-soak-$id.timer"
-  fi
   root=$(root_of "$iface") || die 'cannot read the user-v2 qdiscs'
   if [[ -f $state/active ]]; then
     read -r active recorded < "$state/active"
@@ -202,13 +319,22 @@ heal() {
       present=true
       stats=$(netem_stats "$iface")
     fi
-    soak_cleanup "$id" >&2 || die "could not remove the soak qdiscs; retry heal or remove $handle: on $iface"
+    soak_cleanup "$id" heal >&2 ||
+      die "could not remove the soak qdiscs; retry heal, or $unit.timer removes them"
   elif [[ $root == "prio $handle:" ]]; then
     die "a soak qdisc on $iface has no record; remove $handle: after checking it"
   fi
+  if [[ -f $state/recovery ]]; then
+    recovery=$(jq -ce --arg id "$id" 'select(.id == $id and (.by | IN("heal", "timer", "rollback")) and
+      (.restored | type == "boolean") and (.qdiscs_after | type == "array"))' "$state/recovery") ||
+      die 'another soak recovery is recorded in this guest'
+    owned=true
+  fi
+  if timer_loaded "$unit"; then systemctl stop "$unit.timer"; fi
+  if [[ $owned == true ]]; then rm -rf -- "$state"; fi
   jq -cn --arg id "$id" --arg iface "$iface" --argjson present "$present" --argjson stats "$stats" \
-    --argjson qdiscs "$(qdiscs "$iface")" --argjson at "$(stamp)" \
-    '{id:$id, iface:$iface, present:$present, netem:$stats, qdiscs_after:$qdiscs, at:$at}'
+    --argjson recovery "$recovery" --argjson qdiscs "$(qdiscs "$iface")" --argjson at "$(stamp)" \
+    '{id:$id, iface:$iface, present:$present, netem:$stats, recovery:$recovery, qdiscs_after:$qdiscs, at:$at}'
 }
 
 # Loss, replacement and suspicion conditions the daemon logs, and on a host
@@ -245,7 +371,7 @@ soak_main() {
 }
 
 # Streamed with bash -c: elevate once, keeping the SSH endpoints for the
-# separation check. Sourcing the file permits offline tests of its functions.
+# link check. Sourcing the file permits offline tests of its functions.
 if [[ -z ${BASH_SOURCE[0]:-} ]]; then
   if [[ ${1:-} == --privileged && $EUID == 0 ]]; then
     shift

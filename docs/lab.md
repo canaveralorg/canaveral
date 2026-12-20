@@ -304,11 +304,26 @@ all of these hold:
   four voters agree on one leader.
 - Each guest's managed owner record names that slot, its management address
   and the receipt's build. That address is on exactly one interface, the
-  SSH session does not use that link, the link's root qdisc is a kernel
-  default (handle `0:`), no earlier soak is recorded and `sch_netem` is
-  available.
+  guest observes one of the two link layouts below, the link's root qdisc
+  is a kernel default (handle `0:`), no earlier soak is recorded and
+  `sch_netem` is available.
 - The leader holds a renewal grant for the VM from the selected host, the
   host's supervisor has a live deadline and the VM's scope is populated.
+
+Each guest reports which layout it observes, and the soak never impairs
+that layout's gateway:
+
+| Layout | Observed in the guest | Gateway |
+| --- | --- | --- |
+| Dedicated | The SSH client and server are outside 192.168.104.0/24 and the route to the client avoids the user-v2 link. Guests use .2 to .254. | `192.168.104.1` |
+| Shared (Lima 2.3.1) | SSH runs over the sole user-v2 link, `eth0`. The SSH client is `192.168.104.2`, the server is the guest's management address on port 22, and the guest's only default route uses `eth0` through that client with the server as its source. Guests use .1 and .3 to .254. | `192.168.104.2` |
+
+The guest refuses any other layout, a management address equal to the
+gateway, and a peer that is the gateway or the SSH client, before changing
+anything. The runner accepts a receipt whose addresses hold .1 or .2 but
+not both, and accepts a guest's layout only if no guest's address or soak
+target is its gateway. Peers are bare addresses without leading zeros, at
+most ten, with no duplicates or masks.
 
 On each of the six guests the soak changes only egress on the user-v2 link.
 It adds a root `prio` qdisc with handle `c5a1:`, a `netem` child with handle
@@ -320,9 +335,19 @@ through the fixed profile `home-jitter-v1`:
 delay 30ms 20ms distribution normal loss 2% limit 10000
 ```
 
-Each direction of a cluster path is impaired once, by its sender. Other
-traffic, ingress, SSH, other interfaces and the Mac's own network are left
-alone. Netem draws delay and loss at random, so repeated runs share the
+Each direction of a cluster path is impaired once, by its sender. The
+filters match destinations only, and SSH replies leave for the SSH client,
+so on the shared link SSH stays in the default bands with all other
+traffic. No priority maps to the netem band. Ingress, other interfaces and
+the Mac's own network are left alone.
+
+After applying the change the guest reads it back. It requires the `prio`
+root with four bands and no priority mapped to band 4, a single `netem` in
+band 4, nothing else outside bands 1 to 3, and exactly one u32 filter per
+peer that matches the whole destination address and sends it to band 4. A
+filter that matches the gateway or SSH client, a mask, another offset or
+another class fails the check. A failed `tc` batch or check is rolled back
+at once; the timer is stopped only if the rollback is confirmed. Netem draws delay and loss at random, so repeated runs share the
 distribution, not the packet sequence. Jitter can reorder packets.
 
 Before its first `tc` change, each guest registers a transient systemd timer,
@@ -331,10 +356,15 @@ the requested duration even if SSH or the Mac goes away. The command removes
 them from every guest it sent a start to when the soak ends, when a step
 fails and on SIGINT or SIGTERM. Removal deletes only a `prio` root with handle
 `c5a1:` recorded for that soak ID, then checks that the kernel restored a
-default root. A guest reboot also clears it. If the command cannot confirm
-removal, it exits 1 and names the timer deadline. To remove it sooner, check
-`tc qdisc show dev IFACE` in the guest for `prio c5a1:`, delete that root and
-remove `/run/canaveral-lab-soak`.
+default root. Every removal, by heal, the timer or a rollback, records in
+`/run/canaveral-lab-soak/recovery` who removed it and whether the qdiscs
+match those saved before the start. The next heal with that soak ID
+reports the record and clears it; until then no new soak starts on that
+guest. Heal stops the timer only after it has confirmed removal. A guest
+reboot also clears the impairment, and heal then reports the new boot ID.
+If the command cannot confirm removal, it exits 1 and names the timer
+deadline. To remove it sooner, check `tc qdisc show dev IFACE` in the guest
+for `prio c5a1:`, delete that root and remove `/run/canaveral-lab-soak`.
 
 Every 15 seconds the soak reads daemon status on all six guests and the VM's
 scope on the host. After removing the impairment it reads the final scope,
@@ -353,7 +383,7 @@ The calibrations map each impaired interval onto the Mac's timeline.
 | --- | --- | --- |
 | `passed` | Every observation is present. No loss was recorded, nothing replaced the VM, it never stopped, and every guest kept its boot and daemon. | 0 |
 | `failed` | A loss was recorded, a heartbeat for the VM came from another host or execution, a replacement condition was logged, the VM's scope was empty or its supervisor recorded a stop, or a guest's boot or daemon changed. | 1 |
-| `inconclusive` | Evidence is missing: the soak was interrupted, an observation failed, an impairment was not confirmed from start to end, netem saw no packets, the qdiscs differed after removal, no renewal grant or deadline covered the soak, or a clock calibration failed. | 3 |
+| `inconclusive` | Evidence is missing: the soak was interrupted, an observation failed, an impairment was not confirmed from start to end, a start receipt differed from the preflight link, targets or qdiscs, netem saw no packets, removal did not restore the original qdiscs, no renewal grant or deadline covered the soak, or a clock calibration failed. | 3 |
 
 A refusal records `refused` and exits 1. Suspicion conditions are listed
 without failing the soak, because a suspect host only stops new placement.
