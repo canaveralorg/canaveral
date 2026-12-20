@@ -290,6 +290,7 @@ test('the install script removes only the CLI it installed', async t => {
   const { install, installed, prefix } = await fixture(t);
   await install('--version', '0.10.0');
   writeFileSync(join(prefix, 'bin', 'other'), 'kept');
+  chmodSync(join(prefix, 'bin', 'other'), 0o644);
   const { stdout } = await install('--uninstall-cli');
   assert.match(stdout, /Removed the Canaveral CLI from .*canaverald uninstall removes it\./);
   assert.deepEqual(cliFiles(prefix), { bin: 'dir 755', 'bin/other': 'file 644 kept', lib: 'dir 755' });
@@ -301,6 +302,7 @@ test('the install script removes only the CLI it installed', async t => {
   await install('--version', '0.10.0');
   rmSync(join(prefix, 'bin', 'cvl'));
   writeFileSync(join(prefix, 'bin', 'cvl'), 'another cvl');
+  chmodSync(join(prefix, 'bin', 'cvl'), 0o644);
   const { stderr } = await install('--uninstall-cli', `--prefix=${prefix}/`);
   assert.match(stderr, /leaving .*\/bin\/cvl, which this script did not install/);
   assert.deepEqual(cliFiles(prefix), { bin: 'dir 755', 'bin/cvl': 'file 644 another cvl', 'bin/other': 'file 644 kept', lib: 'dir 755' });
@@ -357,6 +359,8 @@ function layout(prefix, { files = {}, links = [], mode = 0o755 } = {}) {
   const home = join(prefix, 'lib', 'canaveral-cli');
   mkdirSync(join(prefix, 'bin'), { recursive: true });
   mkdirSync(home, { recursive: true });
+  // Model the parent directories a previous install created, even under umask 077.
+  for (const dir of ['bin', 'lib']) chmodSync(join(prefix, dir), 0o755);
   chmodSync(home, mode);
   for (const [name, [fileMode, text]] of Object.entries(files)) {
     writeFileSync(join(home, name), text);
@@ -487,6 +491,7 @@ test('the install script keeps access control lists off its macOS staging direct
   // A lib directory whose ACL every new directory inherits still gives a private CLI directory.
   const fresh = await fixture(t, { target: 'macos-arm64' });
   mkdirSync(join(fresh.prefix, 'lib'), { recursive: true });
+  chmodSync(join(fresh.prefix, 'lib'), 0o755);
   await acl(join(fresh.prefix, 'lib'), 'everyone allow add_file,add_subdirectory,file_inherit,directory_inherit');
   await fresh.install('--version', '0.10.0');
   const home = join(fresh.prefix, 'lib', 'canaveral-cli');
