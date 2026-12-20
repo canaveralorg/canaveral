@@ -79,6 +79,7 @@ impl<'a> Machine<'a> {
 
     /// A fresh worker on `boot`, for a fixture that keeps `time` on that
     /// boot's clock before each call.
+    #[cfg(all(target_os = "linux", feature = "native-host-fixture"))]
     pub(in crate::node_enrolment) fn fresh_on_boot(
         directory: &Path,
         subject: SubjectId,
@@ -178,6 +179,7 @@ impl<'a> Machine<'a> {
 
     /// The project prefixes of the last plan this worker installed, with
     /// each host's incarnation. They change only when a plan is delivered.
+    #[cfg(all(target_os = "linux", feature = "native-host-fixture"))]
     pub(in crate::node_enrolment) fn project_prefixes(
         &self,
     ) -> BTreeSet<(NodeActor, canaveral_mesh::ProjectPrefix)> {
@@ -319,6 +321,7 @@ pub(in crate::node_enrolment) fn peer_plan(
 
 /// `peer_plan` naming each host in `routes` with a route to its project
 /// prefix.
+#[cfg(all(target_os = "linux", feature = "native-host-fixture"))]
 pub(in crate::node_enrolment) fn routed_peer_plan(
     subject: SubjectId,
     revision: u64,
