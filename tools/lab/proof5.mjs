@@ -335,8 +335,17 @@ export async function runProof5(plan, io, output) {
       const state = states[i];
       round.status[slot.guest] = state.error ? { error: state.error } : proof5StatusRecord(state.value, state.mac_received_ns);
     });
-    const agreed = leaderOf(round.status, voters);
+    // During the initial one-way cut the target stops receiving c1's
+    // heartbeats. It can still report a fresh applied index even though
+    // its local leader barrier no longer succeeds. It must not report a
+    // different leader or term. Elections still require all four reports.
+    const peer = round.status[target.guest];
+    const isolated = phase === 'split' && proof5StatusFresh(peer) &&
+      peer.leader?.status === 'unknown' && peer.leader.reason === 'quorum_unavailable';
+    const witnesses = isolated ? [actor, interim, quiet] : voters;
+    const agreed = leaderOf(round.status, witnesses);
     round.leader = agreed;
+    round.leader_witnesses = agreed ? witnesses.map(slot => slot.guest) : [];
     if (agreed && (lastLeader()?.nodeId !== agreed.nodeId || lastLeader()?.term !== agreed.term)) {
       const slot = voters.find(other => other.node_id === agreed.nodeId);
       evidence.leaders.push({ nodeId: agreed.nodeId, term: agreed.term, guest: slot?.guest ?? null,
@@ -566,7 +575,7 @@ export async function runProof5(plan, io, output) {
     await io.sleep(proof5Limits.settle_s * 1000, abort.signal);
     interrupted();
     const before = await observe('split: before write');
-    requireProof5(agreedOn(before, actor, t0 - 1), `${actor.guest} stopped leading before the fresh write.`);
+    requireProof5(ledBy(before, actor, t0), `${actor.guest} stopped leading before the fresh write.`);
     const pre = Object.fromEntries(voters.map(slot => [slot.guest, proof5AppliedAfter(statusOf(before, slot))]));
     requireProof5(voters.every(slot => pre[slot.guest] !== null), 'A voter gave no fresh applied index before the fresh write.');
     const first = await write('split', actor);

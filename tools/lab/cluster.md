@@ -982,6 +982,13 @@ other two voters the interim and quiet voters.
 | Reverse | target hold healed, then interim → all | The target leads at a higher term while c1 keeps running under the split. c1 applies its entries. The target logs `lab received a Raft AppendEntries suffix reply` from c1. c1 logs permitted `Append` replies. The target grants a renewal at its term. |
 | Regain | split and actor groups healed, then target → all | c1 regains the lead at a higher term and makes a second write. The target applies it. c1 logs a suffix reply from the target after the split ended. c1 grants a renewal at its term. |
 
+During the first split only, the cut target can lose sight of c1 and
+report `quorum_unavailable`. Its status and applied index must still be
+fresh. The other three voters must name c1 at the preflight term. The
+receipt lists those witnesses. A missing report, another reason or a
+different leader or term is insufficient. Every election still needs
+agreement from all four voters.
+
 The runner then heals every remaining group. A transition waits up to 60
 seconds and catch-up up to 45. Each check polls every two seconds. Each
 group must report ready within 60 seconds, and each heal within 90.

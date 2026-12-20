@@ -208,7 +208,8 @@ function world(planned, scenario = {}) {
     return { boot_id: slot.boot_id, service_state: 'active', daemonRunning: true,
       raftRunning: scenario.raftStopped === slot.guest ? null : true, observedAt: Number(observed / second),
       sampled_realtime_ns: String(real0 + clock), lastApplied: applied[slot.guest],
-      raftLeader: { status: 'known', nodeId: state.leader.node_id, term: state.term },
+      raftLeader: state.groupCount === 1 && scenario.splitGuest === slot.guest ? scenario.splitReport :
+        { status: 'known', nodeId: state.leader.node_id, term: state.term },
       bootstrapOptions: { ordinaryRenewal: true, protectedHostFailover: true, labLossTiming: true },
       lossTiming: scenario.mismatch === slot.guest && clock > t0 + (scenario.mismatchAfter ?? 0n) ?
         { ...planned.profile.applied, sha256: '0'.repeat(64) } : planned.profile.applied };
@@ -345,6 +346,27 @@ test('phase1 proof 5 refuses before any fault without an owned live deployment l
     assert.equal(evidence.status, 'refused');
     assert.equal(evidence.cleanup, 'none');
     assert.ok(!io.calls.some(call => call[2] === 'write'));
+  }
+});
+
+test('phase1 proof 5 requires a fresh split majority and permits only the cut peer to report quorum unavailable', async () => {
+  const unknown = { status: 'unknown', reason: 'quorum_unavailable' };
+  const splitGuest = 'cnv-lab-c2';
+  const { evidence } = await run({}, { splitGuest, splitReport: unknown });
+  assert.equal(evidence.status, 'passed', JSON.stringify(evidence.errors));
+  const progress = evidence.rounds[evidence.phases.split.progress.round];
+  assert.deepEqual(progress.status[splitGuest].leader, unknown);
+  assert.deepEqual(progress.leader_witnesses, ['cnv-lab-c1', 'cnv-lab-c3', 'cnv-lab-c4']);
+  for (const [guest, splitReport] of [
+    ['cnv-lab-c3', unknown], ['cnv-lab-c1', unknown], [splitGuest, null],
+    [splitGuest, { status: 'unknown', reason: 'stopped' }],
+    [splitGuest, { status: 'known', nodeId: node(3), term: 4 }],
+    [splitGuest, { status: 'known', nodeId: node(1), term: 2 }],
+  ]) {
+    const bad = await run({}, { splitGuest: guest, splitReport });
+    assert.equal(bad.evidence.status, 'inconclusive', JSON.stringify([guest, splitReport]));
+    assert.equal(bad.evidence.cleanup, 'confirmed');
+    assert.equal(bad.evidence.writes.length, 0);
   }
 });
 
