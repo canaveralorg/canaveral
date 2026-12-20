@@ -579,14 +579,8 @@ mod tests {
     use canaveral_domain::{Cursor, ExecutionLossBounds, MeshDrainBounds};
     use canaveral_store::replication::{Peer, Revision};
 
-    const LAB_PROFILE_JSON: &str = concat!(
-        r#"{"version":18446744073709551615,"provenance":"measured-lab","evidence":"lab run 7","#,
-        r#""executions":{"00000000-0000-0000-0000-000000000009":{"slowHostPpm":999999,"#,
-        r#""fastControllerPpm":1000001,"stopHostNs":2,"lostHostNs":3,"initiationRealNs":4,"#,
-        r#""controllerErrorNs":5}},"meshDrain":{"slowSurvivorPpm":999998,"#,
-        r#""fastObserverPpm":1000002,"survivorClockLossNs":6,"observerErrorNs":7}}"#,
-    );
-    // `printf '%s' "$LAB_PROFILE_JSON" | shasum -a 256`
+    const LAB_PROFILE_JSON: &str = include_str!("../tests/fixtures/lab-loss-timing.json");
+    // SHA-256 of the compact JSON without the fixture's trailing line ending.
     const LAB_PROFILE_SHA256: &str =
         "cf64fbf387e078c8c270dc6fc2ccd02e962804aefb24364c122a0ec249f7ca29";
 
@@ -625,7 +619,10 @@ mod tests {
         );
         let profile = lab_profile();
         assert!(profile.valid());
-        assert_eq!(serde_json::to_string(&profile).unwrap(), LAB_PROFILE_JSON);
+        assert_eq!(
+            serde_json::to_string(&profile).unwrap(),
+            LAB_PROFILE_JSON.trim_end()
+        );
         let applied = LossTiming::from_profile(Some(&profile)).unwrap();
         let reported = serde_json::to_string(&applied).unwrap();
         assert_eq!(

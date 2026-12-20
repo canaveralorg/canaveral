@@ -421,6 +421,7 @@
     ]
   },
   "sharedInputs": [
+    "src/apps/daemon/tests/fixtures/lab-loss-timing.json",
     "src/core/access/api/access.yaml",
     "src/core/access/identity/api/identity.yaml",
     "src/core/cluster/placement/api/cluster.yaml",

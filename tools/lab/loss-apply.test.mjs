@@ -16,7 +16,7 @@ import {
 } from './loss-timing.mjs';
 
 const guestScript = fileURLToPath(new URL('./loss-apply-guest.sh', import.meta.url));
-const statusSource = new URL('../../src/apps/daemon/src/local_status.rs', import.meta.url);
+const profileFixture = new URL('../../src/apps/daemon/tests/fixtures/lab-loss-timing.json', import.meta.url);
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const node = n => `10000000-0000-0000-0000-00000000000${n}`;
 const boot = n => `20000000-0000-0000-0000-00000000000${n}`;
@@ -337,16 +337,13 @@ test('phase1 loss timing apply classifies the status summary exactly', () => {
   assert.equal(applyDeployment(receipt({ voters: 3 })).voters, 3);
 });
 
-// Reads the sample and its digest from the Rust test, so the two cannot drift.
-// Its version is u64::MAX, which JSON numbers here cannot hold: the canonical
-// order is checked with version 1, and the digest over the exact Rust bytes.
+// The same compact profile is serialized by the Rust status test. Its u64
+// version exceeds the safe JS range. Check ordering with version 1 and
+// restore the exact version bytes before checking the pinned digest.
 test('phase1 loss timing apply serializes and digests a profile as the daemon does', () => {
-  const source = readFileSync(statusSource, 'utf8');
-  const literal = source.match(/const LAB_PROFILE_JSON: &str = concat!\(([\s\S]*?)\n\s*\);/);
-  const pinned = source.match(/const LAB_PROFILE_SHA256: &str =\s*"([0-9a-f]{64})";/);
-  assert.ok(literal && pinned, 'the Rust sample and digest must be found');
-  const rust = [...literal[1].matchAll(/r#"(.*?)"#/g)].map(part => part[1]).join('');
-  assert.equal(sha(Buffer.from(rust)), pinned[1]);
+  const rust = readFileSync(profileFixture, 'utf8').trimEnd();
+  const pinned = 'cf64fbf387e078c8c270dc6fc2ccd02e962804aefb24364c122a0ec249f7ca29';
+  assert.equal(sha(Buffer.from(rust)), pinned);
 
   const largest = '"version":18446744073709551615,';
   assert.ok(rust.includes(largest));
@@ -357,7 +354,7 @@ test('phase1 loss timing apply serializes and digests a profile as the daemon do
   const profile = parseLossTimingProfile(Buffer.from(JSON.stringify(reversed(JSON.parse(small)))));
   const canonical = JSON.stringify(canonicalProfile(profile));
   assert.equal(canonical, small);
-  assert.equal(sha(Buffer.from(canonical.replace('"version":1,', largest))), pinned[1]);
+  assert.equal(sha(Buffer.from(canonical.replace('"version":1,', largest))), pinned);
   assert.equal(timingSummary(profile).sha256, sha(Buffer.from(small)));
   assert.equal(lossTimingEnvelope(installation, profile).toString(),
     `{"installationId":"${installation}","profile":${small}}`);

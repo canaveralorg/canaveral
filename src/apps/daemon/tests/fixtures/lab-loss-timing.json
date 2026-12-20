@@ -1,0 +1,1 @@
+{"version":18446744073709551615,"provenance":"measured-lab","evidence":"lab run 7","executions":{"00000000-0000-0000-0000-000000000009":{"slowHostPpm":999999,"fastControllerPpm":1000001,"stopHostNs":2,"lostHostNs":3,"initiationRealNs":4,"controllerErrorNs":5}},"meshDrain":{"slowSurvivorPpm":999998,"fastObserverPpm":1000002,"survivorClockLossNs":6,"observerErrorNs":7}}
