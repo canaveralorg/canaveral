@@ -4863,6 +4863,14 @@ coverage:
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::the_bridge_installs_a_prepared_activation_and_confirms_it_through_the_watchdog
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::refusals_partial_offers_and_stop_leave_the_ordinary_arm
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::a_crash_after_preparation_leaves_the_ordinary_lease
+  # The session bridge's confirmation counted by the store's planned shutdown
+  # gate, with test-only controller samples and no qualified timing.
+  - capabilities:
+      - feature:lease-maintenance-session-shutdown-confirmation
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::planned_shutdown::the_store_gate_counts_a_live_confirmation_only_for_its_own_solicitation
   - capabilities:
       - feature:lease-model-mutation-ordinary-renewal-deadline
     checks:

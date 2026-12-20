@@ -4,16 +4,24 @@
 //! maintenance request, durably prepares a verified offer and installs a
 //! committed activation as the reply to one controller solicitation, then
 //! returns the confirmation read back from the durable record and the
-//! confirmed arm, bound to that solicitation. These operations have no socket
-//! operation: the host daemon has no authenticated source for offers,
-//! activations or a qualified clock bound yet. The gate is closed in every
-//! production build, so nothing here writes or arms anything there.
+//! confirmed arm, bound to that solicitation. [`Live::answer_solicitation`]
+//! adapts that confirmation, field for field, to the controller's planned
+//! shutdown gate in the store. These operations have no socket operation: the
+//! host daemon has no authenticated source for offers, activations or a
+//! qualified clock bound yet, and no channel that relays a solicitation or
+//! its reply. The gate is closed in every production build, so nothing here
+//! writes or arms anything there.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use super::{Action, Binding, Driver, Exact, Live, Run, State};
+use canaveral_store::replication::{
+    ConfirmationSolicitation, ConfirmedExecution, HostDeadline, InstalledMaintenanceConfirmation,
+    LogPosition, SolicitationId as StoreSolicitationId, SupervisorOrigin,
+};
 use canaveral_supervisor::{
-    MaintenanceClockBound, MaintenanceConfirmation, MaintenanceRefusal, MaintenanceRequest,
-    PreparedMaintenance, SolicitationId, VerifiedMaintenanceActivation, VerifiedMaintenanceOffer,
+    renewal::LogId, Deadline, MaintenanceClockBound, MaintenanceConfirmation, MaintenanceRefusal,
+    MaintenanceRequest, PreparedMaintenance, SolicitationId, VerifiedMaintenanceActivation,
+    VerifiedMaintenanceOffer,
 };
 use std::sync::mpsc;
 
@@ -49,6 +57,10 @@ pub(super) enum Failure {
     /// The confirmation is not bound to the solicitation the install call
     /// carried.
     WrongSolicitation,
+    /// The controller's solicitation names another host incarnation or
+    /// request than the exact execution's, or another offer or activation
+    /// position than the installation confirmed. Nothing is returned for it.
+    SolicitationMismatch,
     /// The supervisor kept no request or preparation: the offer does not
     /// match the pending request and live execution, or its deadline would
     /// not extend ordinary authority.
@@ -175,6 +187,41 @@ impl Live {
         Ok(confirmation)
     }
 
+    /// Answer one controller solicitation for the planned shutdown gate:
+    /// install the activation on the exact running execution as the reply to
+    /// that solicitation, and return the solicitation unchanged with the
+    /// confirmation converted field for field. The caller must have verified
+    /// the activation as for [`Self::install_maintenance`], and must relay the
+    /// pair unchanged over a channel that authenticates this host
+    /// incarnation. No such channel exists yet. A solicitation that names
+    /// another host incarnation or request installs nothing; one that names
+    /// other positions than the verified activation's gets no reply, although
+    /// the verified activation may then have been installed or confirmed.
+    pub(super) fn answer_solicitation(
+        &self,
+        exact: Exact,
+        activation: VerifiedMaintenanceActivation,
+        solicitation: ConfirmationSolicitation,
+    ) -> Result<(ConfirmationSolicitation, InstalledMaintenanceConfirmation), Failure> {
+        if solicitation.host != exact.execution.node
+            || solicitation.request != activation.offer().request().id
+        {
+            return Err(Failure::SolicitationMismatch);
+        }
+        // Both IDs are never nil, so the conversion cannot fail.
+        let id = SolicitationId::new(solicitation.id.get()).ok_or(Failure::WrongSolicitation)?;
+        let confirmation = self.install_maintenance(exact, activation, id)?;
+        let installed = installed(confirmation).ok_or(Failure::WrongSolicitation)?;
+        if installed.solicitation != solicitation.id {
+            return Err(Failure::WrongSolicitation);
+        }
+        if installed.offer != solicitation.offer || installed.activation != solicitation.activation
+        {
+            return Err(Failure::SolicitationMismatch);
+        }
+        Ok((solicitation, installed))
+    }
+
     fn maintenance(
         &self,
         exact: Exact,
@@ -212,4 +259,57 @@ fn names(exact: Exact, request: MaintenanceRequest) -> Result<(), Failure> {
         && request.origin.supervisor == execution.supervisor_origin)
         .then_some(())
         .ok_or(Failure::WrongExecution)
+}
+
+/// The supervisor's confirmation as the store's gate reads it, field for
+/// field. `None` only for a nil solicitation ID, which the supervisor never
+/// binds.
+fn installed(confirmation: MaintenanceConfirmation) -> Option<InstalledMaintenanceConfirmation> {
+    let MaintenanceConfirmation {
+        execution,
+        origin,
+        installed,
+        solicitation,
+        sampled,
+    } = confirmation;
+    let position = |id: LogId| LogPosition {
+        term: id.term,
+        leader: id.leader,
+        index: id.index,
+    };
+    let Deadline {
+        sent,
+        duration_ns,
+        due,
+        initiate_by,
+        complete_by,
+    } = installed.deadline;
+    Some(InstalledMaintenanceConfirmation {
+        execution: ConfirmedExecution {
+            installation: execution.target.installation,
+            host: execution.target.host,
+            workload: execution.target.workload,
+            epoch: execution.placement.epoch,
+            incarnation: execution.placement.incarnation,
+            placement_generation: execution.placement.generation,
+            generation: execution.generation,
+        },
+        origin: SupervisorOrigin {
+            boot: origin.boot,
+            supervisor: origin.supervisor,
+        },
+        offer: position(installed.offer),
+        activation: position(installed.activation),
+        request: installed.request,
+        challenges: installed.challenges,
+        deadline: HostDeadline {
+            sent: sent.0,
+            duration_ns,
+            due: due.0,
+            initiate_by: initiate_by.0,
+            complete_by: complete_by.0,
+        },
+        solicitation: StoreSolicitationId::new(solicitation.get())?,
+        sampled: sampled.0,
+    })
 }

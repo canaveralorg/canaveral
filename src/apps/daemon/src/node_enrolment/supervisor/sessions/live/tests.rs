@@ -159,6 +159,16 @@ impl Lifecycle {
         peer: Option<(Uuid, &rcgen::KeyPair)>,
         driver: Option<canaverald::compute::protected::session_device::MemoryDriver>,
     ) -> Self {
+        Self::with_key(peer, driver, None)
+    }
+
+    /// `key` replaces the fixture's work, for a session whose placement a
+    /// real store holds.
+    fn with_key(
+        peer: Option<(Uuid, &rcgen::KeyPair)>,
+        driver: Option<canaverald::compute::protected::session_device::MemoryDriver>,
+        key: Option<Key>,
+    ) -> Self {
         use base64::{engine::general_purpose::STANDARD, Engine};
         use canaveral_domain::PublicControlCa;
         use std::{os::unix::fs::PermissionsExt, sync::atomic::Ordering};
@@ -168,7 +178,7 @@ impl Lifecycle {
             .unwrap();
         let boot = Uuid::new_v4();
         let fixture = super::super::tests::fixture(6, boot, State::Prepared);
-        let key = fixture.exact.key;
+        let key = key.unwrap_or(fixture.exact.key);
         let leader = Uuid::new_v4();
         let signer = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let ca = |key| {

@@ -1824,7 +1824,7 @@ async fn start_four_voter_lab_with(protected: bool) -> FourVoterLab {
 
 /// Creates the fixture VM as a protected cluster VM and places replica 0
 /// on `subject` through the controller's assignment and permit.
-async fn place_cluster_vm(
+pub(super) async fn place_cluster_vm(
     store: &SqliteStore,
     operator: Actor,
     subject: SubjectId,

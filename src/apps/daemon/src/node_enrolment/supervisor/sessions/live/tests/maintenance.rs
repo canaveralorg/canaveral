@@ -10,6 +10,8 @@ use canaveral_supervisor::{
 use canaverald::compute::protected::session_device::MemoryDriver;
 use std::sync::atomic::Ordering;
 
+mod planned_shutdown;
+
 const SECOND: u64 = 1_000_000_000;
 /// A test-only maintenance bound. It is not a qualified host value.
 const BOUND: MaintenanceClockBound =
@@ -143,6 +145,41 @@ fn a_closed_gate_collects_prepares_and_installs_nothing() {
     let ordinary = live_deadline(&mut trial, exact);
     driver.advance(Duration::from_secs(1));
     assert_eq!(trial.live.maintenance_request(exact), Err(Failure::Closed));
+    // An offer and activation naming the exact execution prepare and install
+    // nothing either.
+    let execution = exact.execution;
+    let request = MaintenanceRequest {
+        id: Uuid::new_v4(),
+        execution: canaveral_supervisor::renewal::Execution {
+            target: canaveral_supervisor::Target {
+                installation: execution.installation_id,
+                host: execution.node.node_id,
+                workload: execution.workload_id,
+            },
+            placement: canaveral_supervisor::Placement {
+                epoch: execution.epoch,
+                incarnation: execution.node.incarnation,
+                generation: execution.generation,
+            },
+            generation: execution.execution_generation,
+        },
+        origin: canaveral_supervisor::ClockOrigin {
+            boot: execution.boot_origin,
+            supervisor: execution.supervisor_origin,
+        },
+        sent: canaveral_supervisor::Instant(1),
+    };
+    let offer = offer(request, &[request.id]);
+    assert_eq!(
+        trial.live.prepare_maintenance(exact, offer),
+        Err(Failure::Closed)
+    );
+    assert_eq!(
+        trial
+            .live
+            .install_maintenance(exact, activate(offer), solicitation()),
+        Err(Failure::Closed)
+    );
     assert!(!authority_path(&trial, exact)
         .with_extension("maintenance")
         .exists());

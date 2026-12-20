@@ -483,7 +483,11 @@ pub(super) fn heartbeat_for(subject: SubjectId, checkpoint: &Checkpoint) -> Hear
 
 /// Admits `heartbeat` for the current permit of the host's VM slot 0, which
 /// [`place_host_vm`] placed during fixture setup.
-pub(super) async fn admit_heartbeat(store: &SqliteStore, subject: SubjectId, heartbeat: Heartbeat) {
+pub(in crate::node_enrolment) async fn admit_heartbeat(
+    store: &SqliteStore,
+    subject: SubjectId,
+    heartbeat: Heartbeat,
+) {
     let View::PermanentExecution(view) = read_settled(store, || Query {
         actor: Actor::Node(subject.actor()),
         at: now(),
@@ -499,6 +503,44 @@ pub(super) async fn admit_heartbeat(store: &SqliteStore, subject: SubjectId, hea
     };
     let permit = view.permit.expect("the heartbeat's VM holds no permit");
     admit_with_permit(store, subject, heartbeat, permit.id).await;
+}
+
+/// A single-voter replicated control store with protected host failover and
+/// VM dispatch enabled, and one enrolled VM host holding VM slot 0 as a
+/// failover-protected cluster VM, placed and permitted but not admitted: the
+/// store's directory, the store, the host and the placed work. For a test
+/// outside this module that needs real applied lease and maintenance state;
+/// admit with [`admit_heartbeat`].
+pub(in crate::node_enrolment) async fn placed_cluster_vm_store() -> (
+    tempfile::TempDir,
+    Arc<SqliteStore>,
+    SubjectId,
+    PermanentWork,
+) {
+    let fixture = RenewalFixture::start_with_policy(
+        CompactionOptions::default(),
+        None,
+        false,
+        canaverald::LossBootstrap {
+            lab_timing: false,
+            failover: true,
+        },
+    )
+    .await;
+    assert!(fixture.store.enable_vm_dispatch().await.unwrap());
+    let (_, issued) = enrol_vm_hosts(
+        &fixture.store,
+        fixture.operator,
+        &fixture.authority,
+        fixture.directory.path(),
+        1,
+    )
+    .await
+    .pop()
+    .unwrap();
+    let host = issued.subject;
+    let work = vm_placement_tests::place_cluster_vm(&fixture.store, fixture.operator, host).await;
+    (fixture.directory, fixture.store, host, work)
 }
 
 pub(super) async fn admit_with_permit(

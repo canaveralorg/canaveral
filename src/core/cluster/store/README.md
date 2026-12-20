@@ -467,7 +467,7 @@ and the union of the voter sets for eligibility.
 | `commit_maintenance_offer` | Raft leader with committed protected VM support | Commits an inert offer for exact active host incarnations under the current leadership and voter roster. Changes no grant | `committed_offer_survives_restart_and_snapshot_without_changing_grants` |
 | `commit_maintenance_activation` | Raft leader holding a complete set of authenticated host acknowledgements | Commits once for the current offer and its voter roster, the exact acknowledgement set and active host incarnations, no committed loss that closed a named incarnation's authority, and no staged loss intent. Changes no grant | `activation_counts_only_exact_authenticated_acknowledgements`, `activation_apply_rejects_stale_authority_offer_hosts_and_unresolved_loss` |
 | `applied_maintenance_offer`, `applied_maintenance_activations` | Local process | Reads the applied offer and every applied activation. Grants no authority | `activation_survives_replacement_restart_and_snapshot` |
-| `applied_maintenance` | Local process | Reads the applied offer, the latest applied activation, the applied position and roster and whether every named host is still its active incarnation, in one transaction. Grants no authority; feeds the [planned shutdown gate](#planned-shutdown-gate) | `planned_shutdown_reads_the_applied_activation_and_recollects_under_a_new_leader` |
+| `applied_maintenance` | Local process | Reads the applied offer, the latest applied activation, the applied position and roster and whether every named host is still its active incarnation, in one transaction. Grants no authority; feeds the [planned shutdown gate](#planned-shutdown-gate) | `planned_shutdown_reads_applied_coverage_and_recollects_under_a_new_leader` |
 | `ingress_fence_maintenance_issue` | Local diagnostics | Reports a refused fence release without granting authority | `committed_clock_releases_fenced_ingress_claims_only_after_each_grant` |
 | `ephemeral_clock_available` | Local clock driver, including learners | Requires stable single-voter membership and a current applied revision on a replica, or the sole voter on a standalone store (see [command time](#command-time)) | `replicated_clock_ticks_stay_closed_until_term_evidence_exists`, `clock_proposals_are_local_to_standalone_until_term_provenance_exists` |
 | `protected_vm_dispatch_available` | Local API placement classifier | Requires failover-enabled replication and a leader read barrier before reading the committed dispatch gate | `create_selects_cluster_placement_only_for_eligible_vms_after_activation`, `all_voters_must_upgrade_before_a_new_entry_can_be_emitted` |
@@ -1401,9 +1401,14 @@ activation positions, a request in that host's challenge list, the
 supervisor's digest of the whole list, the local installation and epoch, an
 execution that is exactly a live protected execution of the collection's
 inventory (host incarnation, workload, placement and driver generations and
-supervisor clock origin), a well-formed deadline anchored at the original
-request for the offered duration, and a sample before its due time. The
-echo must be an outstanding solicitation issued to that host, identical in
+supervisor clock origin), a deadline for the offered duration, and a
+sample at or after the deadline's `sent` and before its due time. The
+gate checks only the deadline's shape: `sent` before `due`, `due` at most
+the duration after `sent` and no later than `initiate_by`, which is before
+`complete_by`. That `sent` is the original request sample, and that
+`initiate_by` and `complete_by` follow the host's timing, rest on the
+supervisor's anchoring, which the gate has no record to check. The echo
+must be an outstanding solicitation issued to that host, identical in
 every field including the term, for the same request; each is answered
 once. The confirmation must be bound to the echoed ID: the supervisor binds
 the ID its install call carried into a sample taken after the call arrived,
@@ -1444,15 +1449,27 @@ solicitation and confirmation again. The maintenance hold above is
 unchanged: a lost confirmation leaves the loss gate holding through the
 deadline and stop tail.
 
-The host daemon still owes its side: deliver each solicitation to the
-supervisors of the named host, pass its ID to `install_maintenance`, and
-return that confirmation unchanged with the solicitation on the
-authenticated channel. The binding makes the first reply of a collection
-checkable too: a confirmation bound to this solicitation was sampled after
-it was issued. It rests on the daemon relaying the supervisor's
-confirmation unchanged; nothing authenticates the supervisor to the
-controller, so a daemon that rewrote the binding and sample could still
-forge freshness. The stale check above stays as a second check. The store also has no record
+The supervisor samples after each solicitation: its install call binds the
+solicitation's ID into a confirmation sampled after the call arrived. The
+host daemon's session bridge, `answer_solicitation` in the
+[session worker](../../../apps/daemon/src/node_enrolment/supervisor/sessions/live/maintenance.rs),
+refuses a solicitation for another host incarnation or request, passes the
+ID to that call, refuses a confirmation bound to another ID or positions,
+and converts it field for field into `InstalledMaintenanceConfirmation`.
+`the_store_gate_counts_a_live_confirmation_only_for_its_own_solicitation`
+carries that confirmation from a live session's confirmed watchdog arm into
+this gate on a replicated store that applied the session's exact protected
+execution, offer and activation, and shows the gate counting it and
+refusing stale, unsolicited, cached, wrong-sender and wrong-execution
+replies. The test relays each message itself with test-only controller
+samples. No channel yet relays a solicitation to the host daemon or its
+reply back, so an honest, authenticated relay is still needed, and the gate
+stays closed without qualified timing. The binding makes the first reply of
+a collection checkable too: a confirmation bound to this solicitation was
+sampled after it was issued. It rests on the daemon relaying the
+supervisor's confirmation unchanged; nothing authenticates the supervisor
+to the controller, so a daemon that rewrote the binding and sample could
+still forge freshness. The stale check above stays as a second check. The store also has no record
 binding a request to an execution, so the one-to-one match between requests
 and executions comes from the confirmations, checked against the applied
 inventory.
