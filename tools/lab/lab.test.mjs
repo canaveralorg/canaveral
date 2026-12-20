@@ -1907,7 +1907,7 @@ esac
   writeFileSync(join(runtime, 'canaveral'), cli, { mode: 0o700 });
   linuxStageTools(lab);
   lab.executable('runuser', '#!/bin/sh\nshift 3\nexec "$@"\n');
-  lab.executable('id', '#!/bin/sh\n[ "$*" = "-g canaveral-core" ] && echo 1001\n');
+  lab.executable('id', '#!/bin/sh\nif [ "$*" = "-g canaveral-core" ]; then echo 1001; else exec /usr/bin/id "$@"; fi\n');
   lab.executable('chown', '#!/bin/sh\n[ "$1" = canaveral-core:1001 ]\n');
   lab.executable('install', '#!/bin/sh\n' +
     'if [ "$4" = -o ]; then [ "$7" = 1001 ] || exit 2; exec /usr/bin/install "$1" "$2" "$3" "$8"; fi\n' +
@@ -4618,142 +4618,573 @@ if (process.platform === 'darwin') {
   });
 }
 
-const workloadScript = fileURLToPath(new URL('./phase1-workload.mjs', import.meta.url));
-const workloadStatusScript = fileURLToPath(new URL('./phase1-workload-status.mjs', import.meta.url));
-const workloadGuestScript = fileURLToPath(new URL('./phase1-workload-guest.sh', import.meta.url));
+// The workload helper runs the real receiver through the stubbed lab shell.
+// Its sudo step runs the privileged branch with guest paths confined to a
+// fixture directory, and the managed CLI is a model of the API that writes
+// a secret into every error and warning it prints.
+const workloadGuestText = read(fileURLToPath(new URL('./phase1-workload-guest.sh', import.meta.url)));
+const workloadIds = { org: '40000000-0000-4000-8000-000000000001', project: '40000000-0000-4000-8000-000000000002',
+  image: '40000000-0000-4000-8000-000000000003', vm: '40000000-0000-4000-8000-000000000004' };
+const workloadInstallation = '30000000-0000-4000-8000-000000000001';
+const workloadSecret = 'cnv_session_secret_fixture';
+const zeroAmounts = { cpuMillicores: 0, memoryBytes: 0, diskBytes: 0, gpuMemoryBytes: 0 };
+const labVmResources = { cpuMillicores: 1000, memoryBytes: 402653184, diskBytes: 1048576, gpuMemoryBytes: 0 };
+const labHostBudget = { cpuMillicores: 1500, memoryBytes: 1073741824, diskBytes: 1073741824, gpuMemoryBytes: 0 };
+const labVmSpec = image => ({ schemaVersion: 1, name: 'lab-vm', workload: { kind: 'vm', config: {
+  architecture: 'aarch64', boot: { platform: 'linux', image: { id: image } }, resources: labVmResources,
+  volumes: [], secrets: [] } } });
+const workloadNode = guest => '20000000-0000-4000-8000-00000000000' +
+  ({ 'cnv-lab-h1': 5, 'cnv-lab-h2': 6 }[guest] ?? guest.slice(-1));
+const workloadAddress = guest => '192.168.104.' + (guest.startsWith('cnv-lab-c') ? '2' : '3') + guest.slice(-1);
 
-function workloadFixture(t) {
-  const lab = fixture(t);
-  const pin = 'a'.repeat(64);
-  const orgId = '00000001-0000-0000-0000-000000000001';
-  const projectId = '00000001-0000-0000-0000-000000000002';
-  const imageId = '00000001-0000-0000-0000-000000000003';
-  const vmId = '00000001-0000-0000-0000-000000000004';
-  const receipt = {
-    status: 'deployed', build_sha256: pin, commit: 'b'.repeat(40),
-    bootstrap_options: { ordinaryRenewal: true, protectedHostFailover: true },
-    guests: ['c1', 'c2', 'c3', 'c4', 'h1', 'h2'].map((s, i) => ({
-      guest: 'cnv-lab-' + s, expected_role: i < 4 ? 'control' : 'host',
-      boot_id: `10000000-0000-0000-0000-00000000000${i + 1}`,
-      node_id: `20000000-0000-0000-0000-00000000000${i + 1}`,
-      management_ipv4: `192.168.104.${20 + i}`,
-    })),
-    raft_leader: { nodeId: '20000000-0000-0000-0000-000000000001', term: 1 },
+async function workloadApiModel() {
+  const { readFileSync, writeFileSync, existsSync } = await import('node:fs');
+  const path = process.env.LAB_WORKLOAD_STATE;
+  const s = JSON.parse(readFileSync(path, 'utf8'));
+  const argv = process.argv.slice(2);
+  if (argv.slice(0, 5).join(' ') !== '--output json --api http://127.0.0.1:7401 --session-file' ||
+      argv[5] !== s.session || !existsSync(argv[5])) process.exit(2);
+  const args = argv.slice(6);
+  const line = args.join(' ');
+  s.calls.push(line);
+  const save = () => writeFileSync(path, JSON.stringify(s));
+  const ok = value => { save(); console.log(JSON.stringify(value)); process.exit(0); };
+  const problem = (status, code, exit) => {
+    save();
+    console.error(`warning: session ${s.secret}`);
+    console.error(JSON.stringify({ type: `urn:canaveral:problem:${code}`, title: `${s.secret} at ${s.session}`, status, code }));
+    process.exit(exit);
   };
-  const receiptPath = join(lab.root, 'receipt.json');
-  writeFileSync(receiptPath, JSON.stringify(receipt), { mode: 0o600 });
-  const descriptorPath = join(lab.root, 'descriptor.json');
-  writeFileSync(descriptorPath, JSON.stringify({
-    project: { organisationId: orgId, projectId }, image: imageId,
-  }));
-  return { lab, pin, orgId, projectId, imageId, vmId, receiptPath, descriptorPath };
+  const refusal = (s.refusals ?? []).find(rule => line.startsWith(rule.prefix));
+  if (refusal) {
+    if (refusal.raw) { save(); console.error(refusal.raw); process.exit(refusal.exit); }
+    problem(refusal.status, refusal.code, refusal.exit);
+  }
+  const input = file => {
+    if (!file.startsWith(s.operator + '/request.') || !existsSync(file)) process.exit(2);
+    s.inputs.push(file);
+    return JSON.parse(readFileSync(file, 'utf8'));
+  };
+  const missing = () => problem(404, 'not_found', 4);
+  const node = id => s.nodes.find(entry => entry.id === id);
+  const minus = (a, b) => Object.fromEntries(Object.keys(a).map(key => [key, a[key] - b[key]]));
+  const zero = { cpuMillicores: 0, memoryBytes: 0, diskBytes: 0, gpuMemoryBytes: 0 };
+  if (args[0] === 'node') {
+    if (line === 'node list') ok({ items: s.nodes, nextCursor: null, watchCursor: null });
+    const found = node(args[2]) ?? missing();
+    if (args[1] === 'show') ok(found);
+    if (args[1] === 'usage') {
+      const configured = found.cluster.budgets.permanent;
+      const reserved = s.reserved[found.id] ?? zero;
+      ok({ ledgerRevision: 7, headroom: found.cluster.budgets.headroom,
+        ephemeral: { configured: zero, reserved: zero, free: zero },
+        permanent: { configured, reserved, free: minus(configured, reserved) } });
+    }
+    if (args[1] === 'update' && args[3] === '--version' && args[5] === '--budgets-file') {
+      if (Number(args[4]) !== found.version) problem(412, 'precondition_failed', 5);
+      found.cluster.budgets = input(args[6]);
+      found.version += 1;
+      ok(found);
+    }
+  }
+  if (args[0] === 'org') {
+    if (args[1] === 'show') ok(s.orgs[args[2]] ?? missing());
+    if (args[1] === 'create' && args[3] === '--id' && args[5] === '--self-owner' && args.length === 6) {
+      s.orgs[args[4]] = { id: args[4], name: args[2], state: 'active', memberCount: 1, projectCount: 0,
+        ownerSetup: { secret: s.secret } };
+      ok({ organisation: s.orgs[args[4]], firstOwnerId: s.secret });
+    }
+  }
+  if (args[0] === 'project' && args[1] === '--organisation') {
+    if (args[3] === 'show') ok(s.projects[`${args[2]}/${args[4]}`] ?? missing());
+    if (args[3] === 'create' && args[5] === '--id' && args.length === 7) {
+      s.projects[`${args[2]}/${args[6]}`] = { id: args[6], name: args[4], version: 1,
+        project: { organisationId: args[2], projectId: args[6] } };
+      ok(s.projects[`${args[2]}/${args[6]}`]);
+    }
+  }
+  if (args[0] === 'permanent' && args[1] === '--organisation' && args[3] === '--project' && args[5] === 'vm') {
+    const key = `${args[2]}/${args[4]}/${args[7]}`;
+    if (args[6] === 'show') ok(s.vms[key] ?? missing());
+    if (args[6] === 'create' && args[8] === '--spec' && args.length === 10) {
+      s.vms[key] = { id: args[7], project: { organisationId: args[2], projectId: args[4] }, spec: input(args[9]),
+        generation: 1, version: 1, state: 'desired', managedBy: 'api', drift: null,
+        conditions: [{ type: 'Scheduled', reason: 'Accepted', message: s.secret }], observed: [] };
+      ok(s.vms[key]);
+    }
+  }
+  process.exit(2);
 }
 
-test('phase1 workload guest script validates slot, pin format and OS requirements', () => {
-  const run = (...args) => spawnSync('bash', [workloadGuestScript, ...args], { encoding: 'utf8' });
-  const pin = 'a'.repeat(64);
-  for (const args of [
-    [pin.slice(1), 'cnv-lab-c1', '198.18.124.1', 'list-vm-nodes'],
-    [pin, 'cnv-lab-h1', '198.18.124.1', 'list-vm-nodes'],
-    [pin, 'cnv-lab-c1', '198.18.124.2', 'list-vm-nodes'],
-    [pin, 'cnv-lab-c1'],
+function workloadFixture(t, { voters = 2 } = {}) {
+  const { lab, env, guests } = deployFixture(t, false, { voters });
+  const guest = join(lab.root, 'g');
+  const at = (...parts) => join(guest, ...parts);
+  const base = at('opt/canaveral-lab-managed');
+  const operator = at('var/lib/canaveral-core/lab-operator');
+  const daemon = '#!/bin/sh\n# managed canaverald fixture\nexit 2\n';
+  const cli = '#!/bin/sh\nexec node "$LAB_WORKLOAD_API" "$@"\n';
+  const manifest = JSON.stringify({ binaries: [
+    { name: 'canaverald', sha256: stageHash(daemon) }, { name: 'canaveral', sha256: stageHash(cli) },
+  ] });
+  const pin = stageHash(manifest);
+  const runtime = lab.path('cnv-lab-c1', 'runtimes', pin);
+  mkdirSync(runtime, { mode: 0o700 });
+  writeFileSync(join(runtime, 'phase1.json'), manifest);
+  for (const dir of [base, operator, at('usr/lib/canaveral-core'), at('proc/4242')]) mkdirSync(dir, { recursive: true });
+  chmodSync(base, 0o755);
+  chmodSync(operator, 0o700);
+  writeFileSync(at('usr/lib/canaveral-core/canaverald'), daemon, { mode: 0o755 });
+  symlinkSync(at('usr/lib/canaveral-core/canaverald'), at('proc/4242/exe'));
+  writeFileSync(join(base, 'canaveral'), cli, { mode: 0o755 });
+  const stamp = (build = pin, address = workloadAddress('cnv-lab-c1')) =>
+    writeFileSync(join(base, 'owner'), JSON.stringify({ build_sha256: build, guest: 'cnv-lab-c1', address }) + '\n');
+  stamp();
+  const identity = (nodeId = workloadNode('cnv-lab-c1')) => writeFileSync(at('var/lib/canaveral-core/identity.json'),
+    JSON.stringify({ installationId: workloadInstallation, nodeId, epoch: 1, replicated: true }));
+  identity();
+  writeFileSync(join(operator, 'session.json'), workloadSecret + '\n');
+
+  const receipt = {
+    status: 'deployed', commit: 'b'.repeat(40), target: 'linux-arm64', voters, installation_id: workloadInstallation,
+    build_sha256: pin, bootstrap_options: { ordinaryRenewal: true, protectedHostFailover: true },
+    guests: guests.map(name => ({
+      guest: name, expected_role: name.startsWith('cnv-lab-c') ? 'control' : 'host',
+      node_id: workloadNode(name), boot_id: workloadNode(name).replace(/^2/, '1'),
+      management_ipv4: workloadAddress(name), service_state: 'active',
+      ...(name.startsWith('cnv-lab-h') && {
+        placement: { host: { nodeId: workloadNode(name) }, image_pins: 1, roster_loaded: true },
+      }),
+    })),
+  };
+  const receiptPath = join(lab.root, 'receipt.json');
+  const writeReceipt = value => writeFileSync(receiptPath, JSON.stringify(value));
+  writeReceipt(receipt);
+  const descriptorPath = join(lab.root, 'vm-media.json');
+  writeFileSync(descriptorPath, JSON.stringify({
+    project: { organisationId: workloadIds.org, projectId: workloadIds.project }, image: workloadIds.image,
+    kernel: '/unused/Image', kernel_sha256: 'c'.repeat(64), busybox: '/unused/busybox', busybox_sha256: 'd'.repeat(64),
+  }));
+
+  const statePath = join(lab.root, 'api.json');
+  const node = name => ({
+    id: workloadNode(name), name, version: 3, createdAt: 1, inventory: {},
+    cluster: {
+      state: 'active', roles: { control: name.startsWith('cnv-lab-c'), host: name.startsWith('cnv-lab-h') ? ['vm'] : [] },
+      placement: { draining: false, fenced: false },
+      budgets: { ephemeral: { ...zeroAmounts, cpuMillicores: 250 }, headroom: { ...zeroAmounts, memoryBytes: 536870912 },
+        permanent: { ...zeroAmounts }, failoverReserve: null },
+    },
+  });
+  const state = () => JSON.parse(read(statePath));
+  const setState = change => {
+    const value = state();
+    change(value);
+    writeFileSync(statePath, JSON.stringify(value));
+  };
+  writeFileSync(statePath, JSON.stringify({
+    session: join(operator, 'session.json'), operator, secret: workloadSecret, calls: [], inputs: [],
+    nodes: guests.map(node), reserved: {}, orgs: {}, projects: {}, vms: {}, refusals: [],
+  }));
+  const api = join(lab.root, 'api.mjs');
+  writeFileSync(api, `await (${workloadApiModel})();\n`);
+
+  // The privileged branch with guest paths confined to the fixture.
+  const original = join(lab.root, 'workload-guest.sh');
+  writeFileSync(original, workloadGuestText);
+  const privileged = join(lab.root, 'workload-privileged.sh');
+  writeFileSync(privileged, workloadGuestText.replaceAll('$EUID == 0', '1 == 1')
+    .replaceAll(/\/(?:opt|var|run|usr|etc|proc)\//g, match => '$LAB_GUEST' + match));
+  lab.executable('sudo', '#!/bin/bash\n[[ $1 == -n && $2 == -- && $3 == /bin/bash && $4 == -c ]] || exit 2\n' +
+    'printf %s "$5" | cmp -s - "$LAB_WORKLOAD_ORIGINAL" || exit 3\nshift 5\n' +
+    'exec /bin/bash -c "$(cat "$LAB_WORKLOAD_PRIVILEGED")" "$@"\n');
+  lab.executable('runuser', '#!/bin/sh\n[ "$1 $2 $3" = "-u canaveral-core --" ] || exit 2\nshift 3\nexec "$@"\n');
+  // The Mac side shares these tools, so each answers only its guest calls.
+  lab.executable('id', '#!/bin/sh\nif [ "$*" = "-g canaveral-core" ]; then echo 1001; else exec /usr/bin/id "$@"; fi\n');
+  lab.executable('chown', '#!/bin/sh\n[ "$1" = canaveral-core:1001 ] || exit 2\necho "$2" >> "$LAB_GUEST/chowned"\n');
+  lab.executable('ip', '#!/bin/sh\n[ "$*" = "-j -4 addr show scope global" ] || exit 2\n' +
+    'printf \'[{"addr_info":[{"local":"10.0.2.15"},{"local":"%s"}]}]\\n\' "${LAB_TEST_ADDRESS:-' +
+    workloadAddress('cnv-lab-c1') + '}"\n');
+  lab.executable('systemctl', '#!/bin/sh\ncase "$*" in\n' +
+    '"show -p ActiveState --value canaveral-core.service") echo "${LAB_TEST_ACTIVE:-active}" ;;\n' +
+    '"show -p MainPID --value canaveral-core.service") echo 4242 ;;\n' +
+    '"show -p FragmentPath --value canaveral-core.service") echo "$LAB_GUEST/etc/systemd/system/canaveral-core.service" ;;\n' +
+    '*) exit 2 ;;\nesac\n');
+  // GNU stat as root would report it: the fixture's files belong to root,
+  // the operator directory to the daemon account.
+  const mode = process.platform === 'darwin' ? '/usr/bin/stat -f %Lp' : '/usr/bin/stat -c %a';
+  const size = process.platform === 'darwin' ? '/usr/bin/stat -f %z' : '/usr/bin/stat -c %s';
+  lab.executable('stat', `#!/bin/bash\n[[ $1 == -c ]] || exit 2\nfile=\${!#}\ncase $2 in\n` +
+    `  %a) exec ${mode} "$file" ;;\n  %s) exec ${size} "$file" ;;\n` +
+    `  %u:%a) echo "0:$(${mode} "$file")" ;;\n  %U:%a) echo "canaveral-core:$(${mode} "$file")" ;;\n  *) exit 2 ;;\nesac\n`);
+  const workloadEnv = { ...env, LAB_GUEST: guest, LAB_WORKLOAD_API: api, LAB_WORKLOAD_STATE: statePath,
+    LAB_WORKLOAD_ORIGINAL: original, LAB_WORKLOAD_PRIVILEGED: privileged };
+  const args = (verb, ...extra) => [verb, receiptPath, descriptorPath, workloadIds.vm, ...extra];
+  const run = (verb, extra = [], overrides = {}) => lab.run(args(verb, ...extra), { ...workloadEnv, ...overrides });
+  const guestEnv = { ...process.env, PATH: join(lab.root, 'bin') + ':' + process.env.PATH, ...workloadEnv };
+  // The receiver as lab shell starts it in c1's instance directory.
+  const guestRun = (operation, rest = [], overrides = {}, identityArgs = []) => spawnSync('/bin/bash', [
+    '-c', workloadGuestText, 'phase1-workload-guest', pin, 'cnv-lab-c1', '198.18.124.1',
+    workloadAddress('cnv-lab-c1'), workloadInstallation, workloadNode('cnv-lab-c1'), ...identityArgs, operation, ...rest,
+  ], { cwd: lab.path('cnv-lab-c1'), encoding: 'utf8', env: { ...guestEnv, ...overrides } });
+  return { lab, env: workloadEnv, guestEnv, guests, pin, receipt, receiptPath, writeReceipt, descriptorPath, at, base,
+    operator, cli, stamp, identity, state, setState, run, args, guestRun };
+}
+
+const assertPrivate = (result, label = '') => {
+  for (const text of [result.stdout, result.stderr]) {
+    assert.ok(!text.includes(workloadSecret), `${label}: leaked the session or CLI error text`);
+    assert.ok(!text.includes('lab-operator') && !text.includes('session.json'), `${label}: leaked an operator path`);
+  }
+};
+const workloadCalls = lab => lab.calls().filter(call => call === 'phase1-workload-guest');
+
+test('phase1 workload derives the VM workload ID and checks receipts, slots and budgets', async () => {
+  const { parseArgs, workloadPlan, checkRoster, checkCreate, vmResources, initialBudget } =
+    await import('./phase1-workload.mjs');
+  const { vmWorkloadId } = await import('./phase1-workload-id.mjs');
+  assert.deepEqual(vmResources, labVmResources);
+  assert.deepEqual(initialBudget, labHostBudget);
+  const checked = ['cnv-lab-c1:control', 'cnv-lab-h1:host', 'cnv-lab-h2:host'];
+  const argv = ['create', 'r.json', 'd.json', workloadIds.vm, '', ...checked];
+  assert.equal(parseArgs(argv).prepareHost, undefined);
+  for (const invalid of [
+    ['status', 'r.json', 'd.json', workloadIds.vm, 'cnv-lab-h1', ...checked],
+    ['create', 'r.json', 'd.json', workloadIds.vm, 'cnv-lab-c1', ...checked],
+    ['create', 'r.json', 'd.json', 'ABCDEF00-0000-4000-8000-000000000004', '', ...checked],
+    ['create', 'r.json', 'd.json', '00000000-0000-0000-0000-000000000000', '', ...checked],
+    ['create', 'r.json', 'd.json', workloadIds.vm, '', ...checked, 'cnv-lab-h2:host'],
+    ['delete', 'r.json', 'd.json', workloadIds.vm, '', ...checked],
+  ]) assert.throws(() => parseArgs(invalid), undefined, invalid.join(' '));
+
+  const guests = ['cnv-lab-c1', 'cnv-lab-h1', 'cnv-lab-h2'];
+  const receipt = {
+    status: 'deployed', commit: 'b'.repeat(40), voters: 1, installation_id: workloadInstallation,
+    build_sha256: 'a'.repeat(64), guests: guests.map(guest => ({
+      guest, expected_role: guest === 'cnv-lab-c1' ? 'control' : 'host', node_id: workloadNode(guest),
+      boot_id: workloadNode(guest).replace(/^2/, '1'), management_ipv4: workloadAddress(guest),
+      ...(guest !== 'cnv-lab-c1' && { placement: { host: { nodeId: workloadNode(guest) }, image_pins: 1, roster_loaded: true } }),
+    })),
+  };
+  const descriptor = { project: { organisationId: workloadIds.org, projectId: workloadIds.project }, image: workloadIds.image };
+  const options = { ...parseArgs(argv) };
+  const plan = workloadPlan(receipt, descriptor, options);
+  assert.equal(plan.workloadId, vmWorkloadId(workloadIds.org, workloadIds.project, workloadIds.vm));
+  assert.notEqual(plan.workloadId, workloadIds.vm);
+  const change = (edit, pattern) => {
+    const copy = structuredClone(receipt);
+    edit(copy);
+    assert.throws(() => workloadPlan(copy, descriptor, options), pattern);
+  };
+  change(value => { delete value.voters; }, /records 1 to 4 voters/);
+  change(value => { value.voters = 2; }, /2-voter deployment receipt/);
+  change(value => { value.guests[2].node_id = value.guests[1].node_id; }, /1-voter deployment receipt/);
+  change(value => { delete value.guests[2].placement; }, /--vm-media/);
+  change(value => { value.guests[1].placement.host.nodeId = workloadNode('cnv-lab-h2'); }, /--vm-media/);
+  assert.throws(() => workloadPlan(receipt, descriptor, { ...options, checked: options.checked.slice(1) }),
+    /checked slots do not match/);
+  assert.throws(() => workloadPlan(receipt, { ...descriptor, image: 'image' }, options), /descriptor/);
+
+  const node = (guest, patch = {}) => ({
+    id: workloadNode(guest), state: 'active', draining: false, fenced: false, permanent: { ...zeroAmounts },
+    roles: { control: guest === 'cnv-lab-c1', host: guest === 'cnv-lab-c1' ? [] : ['vm'] }, ...patch,
+  });
+  const nodes = guests.map(guest => node(guest));
+  const hosts = checkRoster(plan, nodes);
+  assert.deepEqual(hosts.map(host => [host.guest, host.healthy]), [['cnv-lab-h1', true], ['cnv-lab-h2', true]]);
+  const other = '20000000-0000-4000-8000-000000000009';
+  assert.equal(checkRoster(plan, [...nodes, { ...node('cnv-lab-h1'), id: other, state: 'removed' }]).length, 2);
+  assert.throws(() => checkRoster(plan, [...nodes, { ...node('cnv-lab-h1'), id: other }]), /outside the deployment receipt/);
+  assert.throws(() => checkRoster(plan, [node('cnv-lab-c1', { roles: { control: true, host: ['vm'] } }), ...nodes.slice(1)]),
+    /cnv-lab-c1: the live node or its roles differ/);
+  assert.throws(() => checkRoster(plan, nodes.slice(0, 2)), /cnv-lab-h2/);
+  assert.equal(checkRoster(plan, [nodes[0], node('cnv-lab-h1', { fenced: true }), nodes[2]])[0].healthy, false);
+
+  assert.throws(() => checkCreate(plan, hosts), /--prepare-host=cnv-lab-h1/);
+  const prepared = { ...plan, prepare: plan.hosts[0] };
+  assert.equal(checkCreate(prepared, hosts).guest, 'cnv-lab-h1');
+  assert.equal(checkCreate(prepared, checkRoster(plan, [nodes[0], node('cnv-lab-h1', { permanent: labHostBudget }), nodes[2]])).guest, 'cnv-lab-h1');
+  assert.throws(() => checkCreate(prepared, checkRoster(plan, [nodes[0],
+    node('cnv-lab-h1', { permanent: { ...labHostBudget, cpuMillicores: 2000 } }), nodes[2]])), /different permanent budget/);
+  assert.throws(() => checkCreate(prepared, checkRoster(plan, [nodes[0], node('cnv-lab-h1', { draining: true }), nodes[2]])),
+    /not an active, undrained and unfenced VM host/);
+  assert.equal(checkCreate(plan, checkRoster(plan, [nodes[0], nodes[1], node('cnv-lab-h2', { permanent: labVmResources })])),
+    undefined);
+});
+
+test('phase1 workload validates arguments, profile and receipt topology before any guest command', t => {
+  const { lab, run, args, env, receipt, writeReceipt } = workloadFixture(t);
+  for (const invalid of [
+    ['workload'], args('workload').slice(0, 3), [...args('workload').slice(0, 3), 'not-a-uuid'],
+    args('workload', '--prepare-host=cnv-lab-c1'), args('workload', '--prepare-host=cnv-lab-h1', '--prepare-host=cnv-lab-h2'),
+    args('workload', '--voters=2'), args('workload-status', '--prepare-host=cnv-lab-h1'),
   ]) {
-    const result = run(...args);
-    assert.equal(result.status, 1, args.join(' '));
-    assert.match(result.stderr, /expected phase1 c1/, args.join(' '));
+    const result = lab.run(invalid, env);
+    assert.equal(result.status, 2, invalid.join(' '));
+    assert.match(result.stderr, /workload|prepare-host/, invalid.join(' '));
   }
-  // On Mac the Linux check fires for otherwise-valid args.
-  const linuxResult = run(pin, 'cnv-lab-c1', '198.18.124.1', 'list-vm-nodes');
-  assert.equal(linuxResult.status, 1);
-  assert.match(linuxResult.stderr, /Linux ARM64|expected phase1 c1/);
-  // Syntax check.
-  assert.equal(spawnSync('bash', ['-n', workloadGuestScript], { encoding: 'utf8' }).status, 0);
+  assert.match(run('workload', [], { CANAVERAL_LAB_PROFILE: 'default' }).stderr, /workload requires the phase1 profile/);
+
+  writeReceipt({ ...receipt, voters: undefined });
+  assert.match(run('workload').stderr, /workload requires a deployment receipt that records 1 to 4 voters/);
+  // A 3-voter receipt asks lab to check cnv-lab-c3, which this lab lacks.
+  writeReceipt({ ...receipt, voters: 3 });
+  assert.match(run('workload').stderr, /instance is not owned by this harness: cnv-lab-c3/);
+  writeReceipt({ ...receipt, guests: receipt.guests.map(({ placement, ...slot }) => slot) });
+  const unpinned = run('workload-status');
+  assert.equal(unpinned.status, 1);
+  assert.match(unpinned.stderr, /lab workload-status: Deploy with --vm-media/);
+  assert.deepEqual(workloadCalls(lab), []);
 });
 
-test('phase1 workload create rejects invalid args before connecting to c1', t => {
-  const { lab } = workloadFixture(t);
-  const pin = 'a'.repeat(64);
-  const vmId = '00000001-0000-0000-0000-000000000004';
-  const before = lab.calls().length;
-
-  const noPin = lab.runNode(workloadScript, []);
-  assert.equal(noPin.status, 1);
-  assert.match(noPin.stderr, /PIN must be a 64-character hex string/);
-
-  const badPin = lab.runNode(workloadScript, ['short', '/dev/null', '/dev/null', vmId]);
-  assert.equal(badPin.status, 1);
-  assert.match(badPin.stderr, /PIN must be a 64-character hex string/);
-
-  const badVm = lab.runNode(workloadScript, [pin, '/dev/null', '/dev/null', 'not-a-uuid']);
-  assert.equal(badVm.status, 1);
-  assert.match(badVm.stderr, /VM UUID is invalid/);
-
-  // Receipt PIN mismatch.
-  const { receiptPath, descriptorPath } = workloadFixture(t);
-  const pinMismatch = lab.runNode(workloadScript,
-    ['b'.repeat(64), receiptPath, descriptorPath, vmId]);
-  assert.equal(pinMismatch.status, 1);
-  assert.match(pinMismatch.stderr, /PIN does not match/);
-
-  // No Lima calls for all of the above.
-  assert.equal(lab.calls().length, before);
+test('phase1 workload checks ownership, readiness and running configuration of every receipt slot', t => {
+  const { lab, run } = workloadFixture(t);
+  writeFileSync(lab.path('cnv-lab-h2', '.canaveral-lab-state'), 'state interrupted\n');
+  assert.match(run('workload').stderr, /workload requires a provisioned, ready guest: cnv-lab-h2/);
+  writeFileSync(lab.path('cnv-lab-h2', '.canaveral-lab-state'), 'state ready\n');
+  writeFileSync(lab.path('cnv-lab-c2', '.test-status'), 'Stopped');
+  assert.match(run('workload-status').stderr, /workload-status requires a running guest with loopback SSH: cnv-lab-c2/);
+  rmSync(lab.path('cnv-lab-c2', '.test-status'));
+  writeFileSync(lab.path('cnv-lab-h1', '.test-patch'), '.config.mounts = [{location: "/"}]');
+  assert.match(run('workload').stderr, /workload refuses an altered guest configuration: cnv-lab-h1/);
+  rmSync(lab.path('cnv-lab-h1', '.test-patch'));
+  writeFileSync(lab.path('cnv-lab-c1', '.canaveral-lab-owner'), 'token ' + 'cd'.repeat(16) + '\n');
+  assert.match(run('workload').stderr, /instance is not owned by this harness: cnv-lab-c1/);
+  assert.deepEqual(workloadCalls(lab), []);
 });
 
-test('phase1 workload create creates org, project and VM and reports receipt', t => {
-  const { lab, pin, orgId, projectId, imageId, vmId, receiptPath, descriptorPath } =
-    workloadFixture(t);
-  const result = lab.runNode(workloadScript, [pin, receiptPath, descriptorPath, vmId]);
+test('phase1 workload prepares one host budget, declares the VM through c1 and keeps the session there', async t => {
+  const { vmWorkloadId } = await import('./phase1-workload-id.mjs');
+  const { lab, run, state, operator, at } = workloadFixture(t);
+  const [h1, h2] = ['cnv-lab-h1', 'cnv-lab-h2'].map(workloadNode);
+  const { org, project, vm, image } = workloadIds;
+  const first = run('workload', ['--prepare-host=cnv-lab-h1']);
+  assert.equal(first.status, 0, first.stderr);
+  assertPrivate(first, 'create');
+  const created = JSON.parse(first.stdout);
+  assert.deepEqual(created, {
+    status: 'declared', build_sha256: created.build_sha256, voters: 2, protectedHostFailover: true,
+    organisationId: org, projectId: project, imageId: image, vmId: vm,
+    workloadId: vmWorkloadId(org, project, vm),
+    budget: { guest: 'cnv-lab-h1', nodeId: h1, permanent: labHostBudget, result: 'set' },
+    organisation: 'created', project: 'created',
+    vm: { status: 'created', generation: 1, state: 'desired', conditions: [{ type: 'Scheduled', reason: 'Accepted' }], observed: [] },
+  });
+  assert.doesNotMatch(first.stdout, /ready|running/i);
+  const model = state();
+  assert.deepEqual(model.calls.map(call => call.replace(/request\.\w+/, 'request')), [
+    'node list',
+    `node show ${h1}`, `node update ${h1} --version 3 --budgets-file ${operator}/request`, `node show ${h1}`,
+    `org show ${org}`, `org create labvm --id ${org} --self-owner`, `org show ${org}`,
+    `project --organisation ${org} show ${project}`, `project --organisation ${org} create labvm --id ${project}`,
+    `project --organisation ${org} show ${project}`,
+    `permanent --organisation ${org} --project ${project} vm show ${vm}`,
+    `permanent --organisation ${org} --project ${project} vm create ${vm} --spec ${operator}/request`,
+    `permanent --organisation ${org} --project ${project} vm show ${vm}`,
+  ]);
+  const budgets = id => model.nodes.find(node => node.id === id).cluster.budgets;
+  assert.deepEqual(budgets(h1), { ephemeral: { ...zeroAmounts, cpuMillicores: 250 },
+    headroom: { ...zeroAmounts, memoryBytes: 536870912 }, permanent: labHostBudget, failoverReserve: null });
+  assert.deepEqual(budgets(h2).permanent, zeroAmounts);
+  assert.deepEqual(model.vms[`${org}/${project}/${vm}`].spec, labVmSpec(image));
+  // Both inputs were readable by the daemon account and are gone.
+  assert.deepEqual(read(at('chowned')).trim().split('\n'), model.inputs);
+  assert.deepEqual(readdirSync(operator), ['session.json']);
+  assert.ok(lab.calls().includes(workloadAddress('cnv-lab-c1')) && lab.calls().includes(workloadInstallation));
+
+  const again = run('workload');
+  assert.equal(again.status, 0, again.stderr);
+  const repeated = JSON.parse(again.stdout);
+  assert.deepEqual([repeated.organisation, repeated.project, repeated.vm.status, repeated.budget],
+    ['exists', 'exists', 'exists', undefined]);
+  assert.ok(!state().calls.slice(model.calls.length).some(call => / (create|update) /.test(call)));
+
+  const survivor = run('workload', ['--prepare-host=cnv-lab-h2']);
+  assert.equal(survivor.status, 0, survivor.stderr);
+  assert.equal(JSON.parse(survivor.stdout).budget.result, 'set');
+  const kept = run('workload', ['--prepare-host=cnv-lab-h1']);
+  assert.equal(JSON.parse(kept.stdout).budget.result, 'kept');
+  const after = state();
+  assert.deepEqual(after.nodes.filter(node => node.cluster.roles.host.length).map(node => node.cluster.budgets.permanent),
+    [labHostBudget, labHostBudget]);
+  assert.equal(after.calls.filter(call => call.startsWith('node update')).length, 2);
+});
+
+test('phase1 workload refuses unbudgeted hosts, a nonzero budget and a different existing VM', t => {
+  const { lab, run, state, setState, guestRun, pin } = workloadFixture(t);
+  const { org, project, vm, image } = workloadIds;
+  const h1 = workloadNode('cnv-lab-h1');
+  const unbudgeted = run('workload');
+  assert.equal(unbudgeted.status, 1);
+  assert.match(unbudgeted.stderr, /No healthy VM host has a permanent budget for the VM\. Pass --prepare-host=cnv-lab-h1/);
+  assert.deepEqual(state().calls, ['node list']);
+
+  const foreign = { ...labHostBudget, memoryBytes: 2147483648 };
+  setState(value => { value.nodes.find(node => node.id === h1).cluster.budgets.permanent = foreign; });
+  assert.match(run('workload', ['--prepare-host=cnv-lab-h1']).stderr, /cnv-lab-h1 already has a different permanent budget/);
+  // The receiver refuses too, if the budget changed after the Mac checked it.
+  const raced = guestRun('create', [org, project, image, vm, h1]);
+  assert.equal(raced.status, 1);
+  assert.match(raced.stderr, /refusing to replace a nonzero permanent budget on the host/);
+  assert.ok(!state().calls.some(call => call.startsWith('node update') || call.includes(' create ')));
+  assertPrivate(raced, 'raced budget');
+
+  setState(value => {
+    value.nodes.find(node => node.id === h1).cluster.budgets.permanent = labHostBudget;
+    value.orgs[org] = { id: org, name: 'labvm', state: 'active' };
+    value.projects[`${org}/${project}`] = { id: project, name: 'labvm', project: { organisationId: org, projectId: project } };
+    const spec = labVmSpec(image);
+    spec.workload.config.resources = { ...labVmResources, memoryBytes: 268435456 };
+    value.vms[`${org}/${project}/${vm}`] = { id: vm, project: { organisationId: org, projectId: project }, spec,
+      generation: 4, state: 'desired', conditions: [], observed: [] };
+  });
+  const different = run('workload');
+  assert.equal(different.status, 1);
+  assert.match(different.stderr, /the existing VM has a different spec/);
+  assert.ok(!state().calls.some(call => call.includes(' create ')));
+
+  setState(value => { value.orgs[org].name = 'someone-else'; });
+  assert.match(run('workload').stderr, /the organisation exists with a different identity or name/);
+  assert.equal(pin.length, 64);
+  assert.ok(!lab.calls().includes('status'));
+});
+
+test('phase1 workload guest verifies the managed c1 deployment before it uses the session', t => {
+  const { lab, guestEnv, guestRun, stamp, identity, base, at, cli, state, pin } = workloadFixture(t);
+  const refused = (pattern, overrides, label, rest = [], operation = 'inventory') => {
+    const result = guestRun(operation, rest, overrides);
+    assert.equal(result.status, 1, `${label}: ${result.stderr}`);
+    assert.match(result.stderr, pattern, label);
+    assert.deepEqual(state().calls, [], `${label}: the CLI ran`);
+  };
+  const passed = guestRun('inventory');
+  assert.equal(passed.status, 0, passed.stderr);
+  assert.equal(JSON.parse(passed.stdout).nodes.length, 4);
+  writeFileSync(lab.root + '/api.json', JSON.stringify({ ...state(), calls: [] }));
+
+  refused(/invalid workload operation or arguments/, {}, 'extra argument', ['surplus']);
+  refused(/invalid workload operation/, {}, 'unknown operation', [], 'delete');
+  stamp('e'.repeat(64));
+  refused(/owner, address or build differs/, {}, 'owner build');
+  stamp(pin, '192.168.104.29');
+  refused(/owner, address or build differs/, {}, 'owner address');
+  stamp();
+  refused(/management address differs/, { LAB_TEST_ADDRESS: '192.168.104.29' }, 'address');
+  writeFileSync(join(base, 'canaveral'), cli + '# changed\n');
+  refused(/managed CLI differs/, {}, 'CLI digest');
+  writeFileSync(join(base, 'canaveral'), cli);
+  chmodSync(join(base, 'canaveral'), 0o775);
+  refused(/managed CLI differs/, {}, 'CLI mode');
+  chmodSync(join(base, 'canaveral'), 0o755);
+  writeFileSync(at('usr/lib/canaveral-core/canaverald'), '#!/bin/sh\n# other daemon\n');
+  refused(/installed daemon differs/, {}, 'daemon');
+  writeFileSync(at('usr/lib/canaveral-core/canaverald'), '#!/bin/sh\n# managed canaverald fixture\nexit 2\n');
+  refused(/managed daemon is not active/, { LAB_TEST_ACTIVE: 'inactive' }, 'inactive');
+  identity(workloadNode('cnv-lab-c2'));
+  refused(/system identity differs/, {}, 'identity');
+  identity();
+  renameSync(at('var/lib/canaveral-core/lab-operator/session.json'), at('session.json'));
+  refused(/operator session is missing/, {}, 'session');
+  renameSync(at('session.json'), at('var/lib/canaveral-core/lab-operator/session.json'));
+  writeFileSync(lab.path('cnv-lab-c1', 'runtimes', pin, 'phase1.json'), '{}');
+  refused(/staged phase1.json digest differs/, {}, 'manifest');
+  chmodSync(lab.path('cnv-lab-c1', 'runtimes', pin), 0o755);
+  refused(/private staged runtime/, {}, 'runtime mode');
+  // The unprivileged branch reached sudo only through the exact streamed text.
+  const wrong = spawnSync('/bin/bash', ['-c', 'exec sudo -n -- /bin/bash -c "echo other" x'],
+    { env: guestEnv, encoding: 'utf8' });
+  assert.equal(wrong.status, 3);
+});
+
+test('phase1 workload maps only an API 404 to not found and never prints CLI error text', t => {
+  const { run, setState, state, guestRun } = workloadFixture(t);
+  const { org, project, vm, image } = workloadIds;
+  const refuse = rule => setState(value => { value.refusals = [rule]; value.calls = []; });
+  setState(value => { value.nodes.find(node => node.id === workloadNode('cnv-lab-h1')).cluster.budgets.permanent = labHostBudget; });
+  for (const [rule, pattern] of [
+    [{ prefix: 'org show', status: 403, code: 'forbidden', exit: 3 }, /could not read the organisation \(forbidden\)/],
+    [{ prefix: 'org show', status: 400, code: 'not_found', exit: 2 }, /could not read the organisation \(unknown\)/],
+    [{ prefix: 'org show', status: 404, code: 'not_found', exit: 7 }, /could not read the organisation \(unknown\)/],
+    [{ prefix: 'org show', raw: `panic: ${workloadSecret}`, exit: 101 }, /could not read the organisation \(unknown\)/],
+    [{ prefix: 'org create', status: 503, code: 'outcome_unknown', exit: 8 }, /could not create the organisation \(outcome_unknown\)/],
+    [{ prefix: 'node list', status: 401, code: 'unauthenticated', exit: 3 }, /could not list the nodes \(unauthenticated\)/],
+  ]) {
+    refuse(rule);
+    const result = run('workload');
+    assert.equal(result.status, 1, JSON.stringify(rule));
+    assert.match(result.stderr, pattern, JSON.stringify(rule));
+    assertPrivate(result, JSON.stringify(rule));
+  }
+  refuse({ prefix: 'none' });
+  const absent = guestRun('status', [org, project, vm, image]);
+  assert.equal(absent.status, 0, absent.stderr);
+  assert.deepEqual(JSON.parse(absent.stdout).organisation, { found: false });
+  assert.deepEqual(JSON.parse(absent.stdout).vm, { found: false });
+  assert.ok(!state().calls.some(call => call.startsWith('project') || call.startsWith('permanent')));
+  setState(value => {
+    value.orgs[org] = { id: org, name: 'labvm', state: 'active' };
+    value.projects[`${org}/${project}`] = { id: project, name: 'labvm', project: { organisationId: org, projectId: project } };
+  });
+  const noVm = guestRun('status', [org, project, vm, image]);
+  assert.equal(noVm.status, 0, noVm.stderr);
+  assert.deepEqual(JSON.parse(noVm.stdout).vm, { found: false });
+  refuse({ prefix: 'permanent', status: 409, code: 'conflict', exit: 5 });
+  const vmRefused = guestRun('status', [org, project, vm, image]);
+  assert.equal(vmRefused.status, 1);
+  assert.match(vmRefused.stderr, /could not read the VM \(conflict\)/);
+  assertPrivate(vmRefused, 'status');
+});
+
+test('phase1 workload-status reports host roles, actual usage and replica observations without claiming readiness', async t => {
+  const { vmWorkloadId } = await import('./phase1-workload-id.mjs');
+  const { run, setState } = workloadFixture(t);
+  const [h1, h2] = ['cnv-lab-h1', 'cnv-lab-h2'].map(workloadNode);
+  const { org, project, vm, image } = workloadIds;
+  assert.equal(run('workload', ['--prepare-host=cnv-lab-h1']).status, 0);
+  const declared = JSON.parse(run('workload-status').stdout);
+  assert.equal(declared.status, 'observed');
+  assert.deepEqual(declared.vm.observed, []);
+  assert.deepEqual(declared.hosts[0].usage.permanent.reserved, zeroAmounts);
+
+  setState(value => {
+    value.reserved[h1] = labVmResources;
+    value.vms[`${org}/${project}/${vm}`].observed = [{ replica: 0, state: 'ready', generation: 1, permitId: 9,
+      restarts: 0, exits: 0, sequence: 3, stopEvidence: { secret: value.secret } }];
+    value.nodes.find(node => node.id === h2).cluster.placement.fenced = true;
+  });
+  const result = run('workload-status');
   assert.equal(result.status, 0, result.stderr);
-  const out = JSON.parse(result.stdout);
-  assert.equal(out.status, 'workload_ready');
-  assert.equal(out.build_sha256, pin);
-  assert.equal(out.organisationId, orgId);
-  assert.equal(out.projectId, projectId);
-  assert.equal(out.imageId, imageId);
-  assert.equal(out.vmId, vmId);
-  assert.equal(out.org.status, 'created');
-  assert.equal(out.org.organisationId, orgId);
-  assert.equal(out.project.status, 'created');
-  assert.equal(out.project.projectId, projectId);
-  assert.equal(out.vm.status, 'created');
-  assert.equal(out.vm.vmId, vmId);
-  assert.equal(out.vmNodes.length, 2);
-  const calls = lab.calls();
-  for (const op of ['list-vm-nodes', 'create-org', 'create-project', 'create-vm']) {
-    assert.ok(calls.includes(op), `expected ${op} in calls`);
-  }
-  assert.ok(calls.includes(orgId));
-  assert.ok(calls.includes(vmId));
-});
+  assertPrivate(result, 'status');
+  const status = JSON.parse(result.stdout);
+  assert.equal(status.workloadId, vmWorkloadId(org, project, vm));
+  assert.equal(status.vmId, vm);
+  assert.equal(status.imageId, image);
+  assert.deepEqual(status.hosts, [
+    { guest: 'cnv-lab-h1', nodeId: h1, state: 'active', roles: { control: false, host: ['vm'] }, draining: false,
+      fenced: false, healthy: true, permanentBudget: labHostBudget,
+      usage: { ledgerRevision: 7, permanent: { configured: labHostBudget, reserved: labVmResources,
+        free: { cpuMillicores: 500, memoryBytes: 671088640, diskBytes: 1072693248, gpuMemoryBytes: 0 } } } },
+    { guest: 'cnv-lab-h2', nodeId: h2, state: 'active', roles: { control: false, host: ['vm'] }, draining: false,
+      fenced: true, healthy: false, permanentBudget: zeroAmounts,
+      usage: { ledgerRevision: 7, permanent: { configured: zeroAmounts, reserved: zeroAmounts, free: zeroAmounts } } },
+  ]);
+  assert.deepEqual(status.organisation, { found: true, matches: true, state: 'active' });
+  assert.deepEqual(status.project, { found: true, matches: true });
+  assert.deepEqual(status.vm, { found: true, matches: true, specMatches: true, generation: 1, state: 'desired',
+    conditions: [{ type: 'Scheduled', reason: 'Accepted' }],
+    observed: [{ replica: 0, state: 'ready', generation: 1, restarts: 0, exits: 0 }] });
 
-test('phase1 workload create fails when no VM host nodes are available', t => {
-  const { lab, pin, vmId, receiptPath, descriptorPath } = workloadFixture(t);
-  const result = lab.runNode(workloadScript, [pin, receiptPath, descriptorPath, vmId],
-    { LAB_TEST_VM_NODES: '{"nodes":[]}' });
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /No VM host nodes are available/);
-  assert.ok(!lab.calls().includes('create-org'));
-});
-
-test('phase1 workload status shows all resources and node usage', t => {
-  const { lab, pin, vmId, receiptPath, descriptorPath } = workloadFixture(t);
-  const result = lab.runNode(workloadStatusScript, [pin, receiptPath, descriptorPath, vmId]);
-  assert.equal(result.status, 0, result.stderr);
-  const out = JSON.parse(result.stdout);
-  assert.equal(out.status, 'workload_status');
-  assert.equal(out.build_sha256, pin);
-  assert.equal(out.org.name, 'Phase 1 Lab');
-  assert.equal(out.project.name, 'Phase 1 Lab');
-  assert.equal(out.vm.name, 'phase1-lab-vm');
-  assert.equal(out.vmNodes.length, 2);
-  assert.equal(out.nodeUsage.length, 2);
-  const calls = lab.calls();
-  for (const op of ['show-org', 'show-project', 'show-vm', 'list-vm-nodes', 'node-usage']) {
-    assert.ok(calls.includes(op), `expected ${op} in calls`);
-  }
-  for (const op of ['create-org', 'create-project', 'create-vm']) {
-    assert.ok(!calls.includes(op), `unexpected ${op} in status calls`);
-  }
+  setState(value => {
+    value.nodes.push({ ...value.nodes.at(-1), id: '20000000-0000-4000-8000-000000000009' });
+  });
+  const extra = run('workload-status');
+  assert.equal(extra.status, 1);
+  assert.match(extra.stderr, /The live roster holds a node outside the deployment receipt/);
+  setState(value => {
+    value.nodes.at(-1).cluster.state = 'removed';
+    value.nodes.find(node => node.id === workloadNode('cnv-lab-c2')).cluster.roles.control = false;
+  });
+  assert.match(run('workload-status').stderr, /cnv-lab-c2: the live node or its roles differ from the deployment receipt/);
 });
 
 // Invariant IV for the Apple examples: the ref is checked before any build.

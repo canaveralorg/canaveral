@@ -63,6 +63,8 @@ Usage: tools/lab/lab create NAME [--no-nested]
        tools/lab/lab drain-move HOST DEPLOY_RECEIPT DESCRIPTOR VM_UUID EVIDENCE_DIR
        tools/lab/lab proof4 HOST DEPLOY_RECEIPT WORKLOAD_ID EVIDENCE_DIR
        tools/lab/lab soak HOST DEPLOY_RECEIPT WORKLOAD_ID EVIDENCE_DIR [SECONDS [LOSS_PROFILE]]
+       tools/lab/lab workload DEPLOY_RECEIPT DESCRIPTOR VM_UUID [--prepare-host=HOST]
+       tools/lab/lab workload-status DEPLOY_RECEIPT DESCRIPTOR VM_UUID
        tools/lab/lab sync NAME WORKTREE [REF]
        tools/lab/lab run NAME [--root] -- COMMAND [ARG...]
        tools/lab/lab forward NAME HOST_PORT GUEST_PORT
@@ -92,6 +94,13 @@ the same N. Both refuse a spare control slot that holds a deployment.
 Soak applies one fixed netem jitter and loss profile to the cluster paths of
 all six phase1 guests for SECONDS (300–3600, default 1800) while it watches
 the protected VM on HOST, then removes it. A guest timer also removes it.
+Workload declares the lab's protected Linux VM in the project and image
+of the deploy's VM media DESCRIPTOR, through the operator session on
+cnv-lab-c1 of the deployment that DEPLOY_RECEIPT records. With
+--prepare-host=cnv-lab-h1 or cnv-lab-h2 it first sets the initial
+permanent budget on that host if the host has none. Workload-status reads
+the VM, the live host roles and their permanent usage. Neither claims that
+the VM runs.
 Run streams guest output and returns the command's status.
 List shows lab guests, their recovery state and interrupted creates.
 Clean removes an interrupted create, or a lab guest that never became
@@ -140,7 +149,7 @@ fi
 case "$verb" in
   create|start|stop|destroy|list|clean|sync|run|forward|container-runtime|networks-native|mesh-native|executor-native|fault|fault-group|fault-heal)
     if [[ $# == 2 && $2 == --help ]]; then usage; exit 0; fi ;;
-  stage|boot-probe|renewal-probe|move-probe|proof4|soak|drain-move|deploy|reset) if [[ $# == 2 && $2 == --help ]]; then usage; exit 0; fi ;;
+  stage|boot-probe|renewal-probe|move-probe|proof4|soak|drain-move|deploy|reset|workload|workload-status) if [[ $# == 2 && $2 == --help ]]; then usage; exit 0; fi ;;
   *) bad_usage "unknown verb: $verb" ;;
 esac
 create_options=(--nested-virt=true)
@@ -219,6 +228,17 @@ case "$verb" in
       bad_usage 'soak requires HOST DEPLOY_RECEIPT WORKLOAD_ID EVIDENCE_DIR [SECONDS [LOSS_PROFILE]], with SECONDS from 300 to 3600'
     [[ ${CANAVERAL_LAB_PROFILE:-} == phase1 ]] || bad_usage 'soak requires the phase1 profile'
     ;;
+  workload|workload-status)
+    prepare_host=
+    if [[ $verb == workload && $# == 5 && $5 == --prepare-host=* ]]; then
+      [[ $5 =~ ^--prepare-host=cnv-lab-h[12]$ ]] || bad_usage '--prepare-host takes cnv-lab-h1 or cnv-lab-h2'
+      prepare_host=${5#--prepare-host=}
+      set -- "${@:1:4}"
+    fi
+    [[ $# == 4 && -f $2 && -f $3 && $4 =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] ||
+      bad_usage "$verb requires DEPLOY_RECEIPT DESCRIPTOR VM_UUID"
+    [[ ${CANAVERAL_LAB_PROFILE:-} == phase1 ]] || bad_usage "$verb requires the phase1 profile"
+    ;;
   boot-probe|renewal-probe)
     if [[ $verb == renewal-probe ]]; then
       [[ $# == 8 && -f $8 ]] || bad_usage 'renewal-probe requires the pinned phase1.json after the media arguments'
@@ -249,7 +269,7 @@ case "$verb" in
   fault-heal) [[ $# == 2 && $2 =~ ^[0-9a-f]{32}$ ]] || bad_usage 'fault-heal requires a cut ID' ;;
 esac
 name=${2:-}
-if [[ $verb == deploy || $verb == reset ]]; then
+if [[ $verb == deploy || $verb == reset || $verb == workload || $verb == workload-status ]]; then
   name=
   shift
 else
@@ -259,7 +279,8 @@ valid_name() {
   local LC_ALL=C
   [[ $1 =~ ^cnv-lab-[a-z0-9]([a-z0-9-]{0,22}[a-z0-9])?$ ]]
 }
-if [[ $verb != list && $verb != deploy && $verb != reset && $verb != fault-group && $verb != fault-heal ]] && ! valid_name "$name"; then
+if [[ $verb != list && $verb != deploy && $verb != reset && $verb != fault-group && $verb != fault-heal &&
+  $verb != workload && $verb != workload-status ]] && ! valid_name "$name"; then
   bad_usage 'invalid instance name'
 fi
 
@@ -326,7 +347,8 @@ case "$profile" in
     case $verb in
       networks-native|mesh-native|executor-native) die 'the phase1 profile uses prebuilt binaries; its guests are not build workers' ;;
     esac
-    if [[ $verb != list && $verb != deploy && $verb != reset && $verb != fault-group && $verb != fault-heal ]]; then
+    if [[ $verb != list && $verb != deploy && $verb != reset && $verb != fault-group && $verb != fault-heal &&
+      $verb != workload && $verb != workload-status ]]; then
       role=$(phase1_role "$name") || bad_usage 'phase1 uses only cnv-lab-c1..4 and cnv-lab-h1..2'
     fi
     ;;
@@ -503,7 +525,7 @@ write_state() {
 }
 
 case $verb in
-  create|list|deploy|reset|fault-group|fault-heal) ;;
+  create|list|deploy|reset|fault-group|fault-heal|workload|workload-status) ;;
   clean) [[ -e $pending || -L $pending ]] || check_owner ;;
   *) check_owner ;;
 esac
@@ -658,7 +680,8 @@ validate_effective() {
     description=$(jq -ce -s --arg name "$name" --arg dir "$instance" '
       select(length == 1) | .[0] | select(.name == $name and .dir == $dir)
     ' <<< "$description") || die "cannot verify the effective Lima configuration of $name"
-    if [[ $verb == stage || $verb == boot-probe || $verb == renewal-probe || $verb == move-probe || $verb == deploy || $verb == reset || $verb == proof4 || $verb == soak || $verb == drain-move ]]; then
+    if [[ $verb == stage || $verb == boot-probe || $verb == renewal-probe || $verb == move-probe || $verb == deploy || $verb == reset || $verb == proof4 || $verb == soak || $verb == drain-move ||
+      $verb == workload || $verb == workload-status ]]; then
       jq -e '.status == "Running" and .sshAddress == "127.0.0.1"' <<< "$description" >/dev/null ||
         die "$verb requires a running guest with loopback SSH: $name"
     fi
@@ -668,7 +691,8 @@ validate_effective() {
   violations=$(effective_violations "$expected" <<< "$description") ||
     die "cannot read the effective Lima configuration of $name"
   if [[ -n $violations ]]; then
-    if [[ $verb == stage || $verb == boot-probe || $verb == renewal-probe || $verb == move-probe || $verb == deploy || $verb == reset || $verb == proof4 || $verb == soak || $verb == drain-move ]]; then die "$verb refuses an altered guest configuration: $name"; fi
+    if [[ $verb == stage || $verb == boot-probe || $verb == renewal-probe || $verb == move-probe || $verb == deploy || $verb == reset || $verb == proof4 || $verb == soak || $verb == drain-move ||
+      $verb == workload || $verb == workload-status ]]; then die "$verb refuses an altered guest configuration: $name"; fi
     write_state config-refused
     die "refusing to boot $name: its effective Lima configuration differs from the lab template in: ${violations//$'\n'/, }"
   fi
@@ -1034,7 +1058,7 @@ case "$verb" in
       printf '%s\tpending\t%s\tclean with lab clean %s\n' "$other_name" "$(field state "$record")" "$other_name"
     done
     ;;
-  move-probe|deploy|reset|proof4|soak|drain-move)
+  move-probe|deploy|reset|proof4|soak|drain-move|workload|workload-status)
     lock_lifecycle
     proof_host=$name
     deploy_guests=()
@@ -1053,6 +1077,13 @@ case "$verb" in
       slots+=(cnv-lab-h1 cnv-lab-h2)
     elif [[ $verb == proof4 || $verb == soak || $verb == drain-move ]]; then
       slots=("${phase1_slots[@]}")
+    elif [[ $verb == workload || $verb == workload-status ]]; then
+      # Exactly the slots of the receipt's topology: c1..cN and both hosts.
+      voters=$(jq -er '.voters | select(. == 1 or . == 2 or . == 3 or . == 4)' "$1" 2>/dev/null) ||
+        die "$verb requires a deployment receipt that records 1 to 4 voters"
+      slots=()
+      for ((slot = 1; slot <= voters; slot++)); do slots+=("cnv-lab-c$slot"); done
+      slots+=(cnv-lab-h1 cnv-lab-h2)
     else
       control=$name
       slots=("$control" cnv-lab-h1 cnv-lab-h2)
@@ -1078,6 +1109,10 @@ case "$verb" in
       supervise node "$script_dir/proof4.mjs" "$1" "$proof_host" "$2" "$3"
     elif [[ $verb == soak ]]; then
       supervise node "$script_dir/soak.mjs" "$1" "$proof_host" "$2" "$3" ${4:+"$4"} ${5:+"$5"}
+    elif [[ $verb == workload || $verb == workload-status ]]; then
+      mode=create
+      if [[ $verb == workload-status ]]; then mode=status; fi
+      supervise node "$script_dir/phase1-workload.mjs" "$mode" "$1" "$2" "$3" "$prepare_host" "${deploy_guests[@]}"
     else
       supervise node "$script_dir/move-phase1.mjs" "$control" "$@"
     fi

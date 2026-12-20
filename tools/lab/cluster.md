@@ -581,87 +581,80 @@ directory for the next run. This rehearsal relies on a cooperative
 source, has no workload network or persistent disk, and leaves host loss,
 independent voter machines and production dispatch unverified.
 
-## Phase 1 workload helper
+## Declare the lab VM
 
-Create the organisation, project and protected Linux VM needed to run the
-proofs against a deployed phase 1 cluster. The helper uses the pinned deployed
-VM media identity (`{project:{organisationId,projectId},image}`) from the
-deploy descriptor and an explicit VM UUID to provision resources through the
-operator session on c1. All credentials remain inside their established
-boundaries: the operator session stays on c1, passwords are managed by the
-daemon and recovery keys remain on the Mac.
-
-### Create the workload
-
-Requires a running six-guest cluster with the `--protected-host-failover` flag
-applied and VM media provisioned on both hosts. Run from the Mac in the worktree
-root; `PIN`, `DEPLOY_RECEIPT`, `DESCRIPTOR` and `VM_UUID` are the same as for
-the proof 4 and move-probe commands.
+`lab workload` declares the lab's protected Linux VM on a deployed
+phase 1 cluster. `lab workload-status` reads it back. Both take the
+lifecycle lock and the phase1 profile. They read `voters` from the
+deployment receipt and check exactly `cnv-lab-c1` through `cnv-lab-cN`
+and both hosts: each must be owned, provisioned, ready, running with
+loopback SSH and unaltered. A receipt without `voters`, from before the
+1 to 4 voter topology, is refused.
 
 ```bash
-node tools/lab/phase1-workload.mjs \
-  "$PIN" "$DEPLOY_RECEIPT" "$DESCRIPTOR" "$VM_UUID"
+tools/lab/lab workload DEPLOY_RECEIPT DESCRIPTOR VM_UUID --prepare-host=cnv-lab-h1 > workload.json
+tools/lab/lab workload DEPLOY_RECEIPT DESCRIPTOR VM_UUID --prepare-host=cnv-lab-h2 > survivor.json
+tools/lab/lab workload-status DEPLOY_RECEIPT DESCRIPTOR VM_UUID > status.json
 ```
 
-The command creates the organisation and project idempotently (safe to re-run),
-then creates the protected VM workload resource. It verifies that at least one
-VM host node is active before attempting any creates. On success it writes a
-JSON receipt to stdout:
+`DESCRIPTOR` is the VM media descriptor that deploy took with
+`--vm-media`. Its `project.organisationId`, `project.projectId` and
+`image` name the organisation, project and image. The receipt must show
+both hosts with that image pinned and the enrolled placement roster
+loaded. `VM_UUID` is a lower-case UUID you choose for the VM resource.
 
-```json
-{
-  "status": "workload_ready",
-  "build_sha256": "...",
-  "organisationId": "...", "projectId": "...", "imageId": "...", "vmId": "...",
-  "org": {"status": "created"},
-  "project": {"status": "created"},
-  "vm": {"status": "created"},
-  "vmNodes": [...]
-}
-```
+The helper talks only to `cnv-lab-c1`. Before it uses the operator
+session there, the receiver re-runs itself with `sudo -n` and checks
+that:
 
-Each `status` field is `"created"` on the first run and `"exists"` on
-subsequent runs. The VM UUID passed here is the resource used in
-`lab proof4` and `lab move-probe`.
+- the management address matches the receipt;
+- `/opt/canaveral-lab-managed/owner` records this guest, address and
+  build;
+- the staged `phase1.json` has the receipt's build digest;
+- the installed CLI and daemon match that manifest;
+- the active daemon runs that executable from the managed unit;
+- the installation and node identity match the receipt.
 
-### Check workload state
+The session, the CLI's error text and operator paths stay on c1. A
+refusal names only the API problem code, such as `forbidden` or
+`outcome_unknown`. Only an API 404 counts as absent.
 
-Read the current state of all three resources plus host node budgets without
-modifying anything. Use this to confirm the workload is placed before running
-proofs.
+Workload then:
 
-```bash
-node tools/lab/phase1-workload-status.mjs \
-  "$PIN" "$DEPLOY_RECEIPT" "$DESCRIPTOR" "$VM_UUID"
-```
+1. Checks that the live roster holds exactly the receipt's nodes and
+   roles. Removed nodes are ignored.
+2. With `--prepare-host`, sets that host's permanent budget to 1500
+   millicores, 1 GiB memory, 1 GiB disk and no GPU memory. A fresh
+   host's permanent budget is zero. Workload changes it only when it is
+   zero, at the version it read, and keeps the ephemeral, headroom and
+   reserve budgets. A host that already has exactly this budget is
+   `kept`. Any other permanent budget is refused. Run workload again with
+   the other host to add a survivor budget for failover.
+3. Refuses before any write unless a healthy VM host (active, not
+   draining, not fenced) has a permanent budget that fits the VM.
+4. Creates the organisation `labvm` with `--self-owner` and the project
+   `labvm`, or accepts existing ones with those names.
+5. Creates the VM with spec name `lab-vm`, schema version 1, `aarch64`,
+   1000 millicores, 384 MiB memory, 1 MiB disk, no GPU memory, the Linux
+   image and no secrets or volumes. The spec file is written beside the
+   session, where the daemon account can read it, and removed afterwards.
+   An existing VM must have exactly this spec and scope.
 
-### Safe lab setup
+The receipt has `status: "declared"`, the IDs, the `workloadId` and
+`created` or `exists` for each resource. `workloadId` is the
+replica-zero reservation ID from `phase1-workload-id.mjs`, which the
+heartbeat and supervisor evidence use. Pass it, not `VM_UUID`, as the
+`WORKLOAD_ID` of `lab proof4` and `lab soak`. Declaring the VM says
+nothing about whether it was placed or runs.
 
-1. Deploy the phase 1 cluster with both `--protected-host-failover` and
-   `--vm-media=DESCRIPTOR`:
-   ```bash
-   "$lab" deploy "$PIN" "$MANIFEST" --protected-host-failover --vm-media="$DESCRIPTOR"
-   ```
-2. Run the boot probe on both hosts to confirm the VM boots:
-   ```bash
-   "$lab" boot-probe cnv-lab-h1 "$PIN" "$IMAGE" "$IMAGE_SHA256" \
-     "$BUSYBOX" "$BUSYBOX_SHA256" "$MANIFEST" "$BOOT_EVIDENCE/h1"
-   "$lab" boot-probe cnv-lab-h2 "$PIN" "$IMAGE" "$IMAGE_SHA256" \
-     "$BUSYBOX" "$BUSYBOX_SHA256" "$MANIFEST" "$BOOT_EVIDENCE/h2"
-   ```
-3. Create the workload resource:
-   ```bash
-   node tools/lab/phase1-workload.mjs "$PIN" "$DEPLOY_RECEIPT" "$DESCRIPTOR" "$VM_UUID"
-   ```
-4. Verify placement:
-   ```bash
-   node tools/lab/phase1-workload-status.mjs "$PIN" "$DEPLOY_RECEIPT" "$DESCRIPTOR" "$VM_UUID"
-   ```
-5. Proceed to `lab proof4` or `lab renewal-probe` using the same `$VM_UUID`.
-
-The VM spec is 500 milliCPU, 256 MiB RAM and 256 MiB disk — within the h1 and
-h2 budget of 2 vCPU and 4 GiB each. No secrets or persistent volumes are
-attached. The organisation and project names are fixed as "Phase 1 Lab".
+Workload-status writes nothing. It reports `status: "observed"`, each
+host's roles, health and permanent budget, and its configured, reserved
+and free permanent usage. It also reports whether the organisation,
+project and VM exist and match, the VM's generation, condition types
+and reasons, and its replica observations. Condition messages and stop
+evidence stay on c1. Read placement from `reserved` and the replica
+`state`. A replica in `ready` is the cluster's report. It is not a
+console or heartbeat observation.
 
 ## Prove host loss (proofs 1 and 2)
 

@@ -217,7 +217,10 @@ and `projectId`, an `image` UUID, a raw ARM64 `kernel` path and static ARM64
 `busybox` path, and their `kernel_sha256` and `busybox_sha256` digests.
 Deploy verifies the inputs, creates the boot initramfs and provisions the
 same image on both VM hosts. Each host reports its own supervisor placement
-status in the deployment receipt.
+status in the deployment receipt. Then
+[`lab workload`](../tools/lab/cluster.md#declare-the-lab-vm) declares the
+protected Linux VM in that project and image through the operator session
+on c1, and `lab workload-status` reads it back.
 
 ### Proof 4
 
