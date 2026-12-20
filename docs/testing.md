@@ -420,16 +420,41 @@ the reactor admit no new connection to that backend after it, while open
 streams and remote backends keep their own cutoffs. Every refresh rechecks
 the evidence, including for a publication outside the update batch or whose
 update fails, and deletes the kernel tuple it no longer covers without
-renewing anything.
+renewing anything. If the same attachment's observation now ends before the
+installed admission, that refresh replaces the backend's admission member
+with one that expires at the new cutoff and leaves its flow member alone.
+
+New connections need a member of a separate admission set whose kernel
+timeout runs beside the wall clock cutoff, so a wall clock step back cannot
+reopen admission. A timeout starts when its change commits, so it can end
+that short preparation after the requested cutoff.
+
+A gate update that fails before it changes anything keeps the cached gate,
+which still describes the kernel. A failure from the change onwards may
+follow a commit. The daemon then drops every cached tuple, remote ones
+included, and its dial targets, and the network layer replaces the gate with
+one that admits nothing, or empties its sets, and reads it back. Until a read
+back confirms the closure, the attachment stays marked, nothing is installed
+in it, and each pass tries again. The unconfirmed gate admits at most what
+its earlier installations allowed, up to their own cutoffs. A foreign table
+of the same name is never touched.
 
 The [Linux executor fixture](../src/apps/daemon/src/node_enrolment/executor/worker/ingress/native.rs)
 never marks an attachment ready. With control still listing the local
 backend, it starts from a healthy local gate and then removes the host's
 observation, replaces it with one that is expired, refused or for another
 permit, generation or attachment, or relabels the attachment's port. It does
-this with the next update running, skipped and failing. Each time the remote
-backend still accepts a connection and the local backend accepts none. It
-also gives the local observation a short cutoff. The fixture supplies the
+this with the next update running, skipped and failing before any change.
+Each time the remote backend still accepts a connection and the local backend
+accepts none. It also gives the local observation a short cutoff, with the
+update running and with it skipped, and checks that the kernel itself then
+refuses new local connections while an open local stream and the remote
+backend continue. Its nft wrapper, which lives in a root-only directory under
+`/run` so the tool checks accept it, injects each failure into a valid
+update: before any change, after the replacement commits, and on the read
+back. After a possible commit no backend is reported and neither is
+reachable, and while the read back keeps failing nothing is reported or
+installed until a closure is confirmed. The fixture supplies the
 observations. It runs no executor loop or probes, and no observation expires
 between the daemon's read and the installation.
 

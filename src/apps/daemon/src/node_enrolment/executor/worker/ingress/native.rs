@@ -128,11 +128,85 @@ fn tool(path: &str) -> network::Tool {
     network::Tool::new(Path::new(path).canonicalize().unwrap(), digest).unwrap()
 }
 
+/// The real nft, unless the test asks one namespace to fail one ingress
+/// step: before any change (`preflight`), after a table replacement commits
+/// (`commit`) or at the read back (`readback`). A `once` fault clears itself
+/// when it fires; an `always` one stays until cleared. Tool checks need a
+/// root-owned path that no group or other user can write, so this lives
+/// under /run, not /tmp.
+struct FaultyNft {
+    dir: tempfile::TempDir,
+}
+
+impl FaultyNft {
+    fn new() -> Self {
+        let dir = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in("/run")
+            .unwrap();
+        let script = format!(
+            r#"#!/bin/sh
+control='{}'
+real=/usr/sbin/nft
+[ -f "$control" ] || exec "$real" "$@"
+read -r mode step namespace < "$control"
+[ "$(/bin/readlink /proc/self/ns/net)" = "$namespace" ] || exec "$real" "$@"
+case "$step $*" in
+"preflight -j list ruleset" | "readback -j list table inet cnv_ingress") ;;
+"commit -f -")
+    rules=$(/bin/cat)
+    printf '%s\n' "$rules" | "$real" "$@" || exit
+    case "$rules" in
+    *"table inet cnv_ingress {{"*) ;;
+    *) exit 0 ;;
+    esac ;;
+*) exec "$real" "$@" ;;
+esac
+[ "$mode" = once ] && /bin/rm -f "$control"
+exit 1
+"#,
+            dir.path().join("fault").display()
+        );
+        let path = dir.path().join("nft");
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        Self { dir }
+    }
+
+    fn tool(&self) -> network::Tool {
+        tool(self.dir.path().join("nft").to_str().unwrap())
+    }
+
+    fn fail(&self, mode: &str, step: &str, namespace: &network::NetNamespace) {
+        let id = enter(namespace, || {
+            fs::read_link("/proc/thread-self/ns/net").unwrap()
+        });
+        let fault = format!("{mode} {step} {}\n", id.display());
+        fs::write(self.dir.path().join("fault"), fault).unwrap();
+    }
+
+    fn clear(&self) {
+        let _ = fs::remove_file(self.dir.path().join("fault"));
+    }
+
+    fn pending(&self) -> bool {
+        self.dir.path().join("fault").exists()
+    }
+}
+
 fn controller(namespace: &network::NetNamespace, path: &Path) -> Controller {
+    controller_with(namespace, path, tool("/usr/sbin/nft"))
+}
+
+fn controller_with(
+    namespace: &network::NetNamespace,
+    path: &Path,
+    nft: network::Tool,
+) -> Controller {
     let engine = network::Linux::new_routed_fixture(
         network::LinuxConfig {
             ip: tool("/usr/sbin/ip"),
-            nft: tool("/usr/sbin/nft"),
+            nft,
             nsenter: tool("/usr/bin/nsenter"),
             conntrack: tool("/usr/sbin/conntrack"),
             uplink: None,
@@ -298,7 +372,8 @@ async fn connects(target: Target, backend: &tokio::net::TcpListener) {
 enum Refresh {
     Runs,
     Skipped,
-    Fails,
+    /// The update fails before it changes the kernel gate.
+    FailsUnchanged,
 }
 
 async fn exchange(
@@ -370,7 +445,12 @@ async fn routed_ingress_admits_exact_ports_and_withdraws_before_address_reuse() 
     journal.permissions(fs::Permissions::from_mode(0o700));
     let local_state = journal.tempdir().unwrap();
     let remote_state = journal.tempdir().unwrap();
-    let mut local = controller(&first, &local_state.path().canonicalize().unwrap());
+    let nft = FaultyNft::new();
+    let mut local = controller_with(
+        &first,
+        &local_state.path().canonicalize().unwrap(),
+        nft.tool(),
+    );
     let mut remote = controller(&second, &remote_state.path().canonicalize().unwrap());
     let floors = network_floors();
     let project = make_network(1);
@@ -646,7 +726,7 @@ async fn routed_ingress_admits_exact_ports_and_withdraws_before_address_reuse() 
             }),
         ),
     ] {
-        for refresh in [Refresh::Runs, Refresh::Skipped, Refresh::Fails] {
+        for refresh in [Refresh::Runs, Refresh::Skipped, Refresh::FailsUnchanged] {
             let case = format!("{fault}, update {refresh:?}");
             *host.local.lock().unwrap() = vec![healthy];
             let prepared = platform
@@ -662,18 +742,19 @@ async fn routed_ingress_admits_exact_ports_and_withdraws_before_address_reuse() 
             if fault == "failed port check" {
                 relabel("foreign");
             }
-            let mut update = projection.clone();
             let mut current = horizon();
             match refresh {
                 Refresh::Runs => {}
                 // Under a second of admission is left, so no batch runs.
                 Refresh::Skipped => current.sent_nanos -= 2_500_000_000,
-                // An expired remote backend makes the installation fail.
-                Refresh::Fails => {
-                    update.publications[0].backends[1].valid_until = update.clock;
-                }
+                // A valid update fails before it changes the kernel gate, so
+                // the cached remote tuple still describes it.
+                Refresh::FailsUnchanged => nft.fail("once", "preflight", &namespace()),
             }
-            let prepared = platform.prepare_blocking(&update, current, &[]).unwrap();
+            let prepared = platform
+                .prepare_blocking(&projection, current, &[])
+                .unwrap();
+            assert!(!nft.pending(), "{case}: the update did not run");
             assert!(
                 prepared.gates.contains_key(&(route, remote_backend.permit)),
                 "{case}: the remote backend lost its gate"
@@ -722,6 +803,113 @@ async fn routed_ingress_admits_exact_ports_and_withdraws_before_address_reuse() 
     copy_response(&mut held, &mut held_backend).await;
     drop((held, held_backend));
     *host.local.lock().unwrap() = vec![healthy];
+
+    // The same handle's observation ending earlier while no update runs
+    // narrows the kernel's new admission to it on that pass. The stream it
+    // already carries and the remote backend keep their cutoffs.
+    platform
+        .prepare_blocking(&projection, horizon(), &[])
+        .unwrap();
+    let mut held = direct(local_target(&namespace()));
+    let (mut held_backend, _) = tokio::time::timeout(WAIT, local_listen.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    copy_response(&mut held, &mut held_backend).await;
+    let mut skipped = horizon();
+    let until = skipped.sent_nanos + 1_000_000_000;
+    // Under a second of admission is left, so no batch runs.
+    skipped.sent_nanos -= 2_500_000_000;
+    *host.local.lock().unwrap() = vec![LocalReplica {
+        local_until: Some(Instant(until)),
+        ..healthy
+    }];
+    let prepared = platform
+        .prepare_blocking(&projection, skipped, &[])
+        .unwrap();
+    let own = prepared.gates[&(route, local_backend.permit)];
+    let sibling_gate = prepared.gates[&(route, remote_backend.permit)];
+    assert!(own.accept_until <= until);
+    assert!(own.accept_until < sibling_gate.accept_until);
+    assert_eq!(own.flow_until, sibling_gate.flow_until);
+    let cached = platform.state.lock().unwrap().live[&key(retirement)]
+        .gate
+        .as_ref()
+        .unwrap()
+        .backends
+        .iter()
+        .find(|entry| entry.backend.permit == local_backend.permit)
+        .unwrap()
+        .accept_until;
+    assert!(
+        cached <= until,
+        "the cached local admission was not narrowed"
+    );
+    // These probes bypass the reactor, which alone would already refuse.
+    sleep_until(&clock, until).await;
+    refused(local_target(&namespace())).await;
+    connects(remote_target(&namespace()), &remote_listen).await;
+    copy_response(&mut held, &mut held_backend).await;
+    drop((held, held_backend));
+    *host.local.lock().unwrap() = vec![healthy];
+
+    // A replacement that may have committed leaves the gate's contents
+    // unknown. The gate is closed and read back closed, so no backend is
+    // reported or reachable until the next update installs it again.
+    for step in ["commit", "readback"] {
+        let prepared = platform
+            .prepare_blocking(&projection, horizon(), &[])
+            .unwrap();
+        assert!(prepared.gates.contains_key(&(route, remote_backend.permit)));
+        nft.fail("once", step, &namespace());
+        let prepared = platform
+            .prepare_blocking(&projection, horizon(), &[])
+            .unwrap();
+        assert!(!nft.pending(), "{step}: the update did not run");
+        assert!(
+            prepared.gates.is_empty(),
+            "{step}: a possibly committed failure kept cached gates"
+        );
+        assert!(
+            !platform.state.lock().unwrap().live[&key(retirement)].closing,
+            "{step}: the closure was not confirmed"
+        );
+        refused(remote_target(&namespace())).await;
+        refused(local_target(&namespace())).await;
+        let prepared = platform
+            .prepare_blocking(&projection, horizon(), &[])
+            .unwrap();
+        assert!(prepared.gates.contains_key(&(route, remote_backend.permit)));
+        assert!(prepared.gates.contains_key(&(route, local_backend.permit)));
+        connects(remote_target(&namespace()), &remote_listen).await;
+        connects(local_target(&namespace()), &local_listen).await;
+    }
+
+    // While no read back can confirm the closure, nothing is reported and
+    // nothing is installed. Here each replacement did commit, so the kernel
+    // refuses too. The first confirmed closure lets the update run again.
+    nft.fail("always", "readback", &namespace());
+    for _ in 0..2 {
+        let prepared = platform
+            .prepare_blocking(&projection, horizon(), &[])
+            .unwrap();
+        assert!(
+            prepared.gates.is_empty(),
+            "an unconfirmed gate was reported"
+        );
+        assert!(platform.state.lock().unwrap().live[&key(retirement)].closing);
+    }
+    refused(remote_target(&namespace())).await;
+    refused(local_target(&namespace())).await;
+    nft.clear();
+    let prepared = platform
+        .prepare_blocking(&projection, horizon(), &[])
+        .unwrap();
+    assert!(!platform.state.lock().unwrap().live[&key(retirement)].closing);
+    assert!(prepared.gates.contains_key(&(route, remote_backend.permit)));
+    assert!(prepared.gates.contains_key(&(route, local_backend.permit)));
+    connects(remote_target(&namespace()), &remote_listen).await;
+    connects(local_target(&namespace()), &local_listen).await;
 
     drop(occupied);
     let current = horizon();
