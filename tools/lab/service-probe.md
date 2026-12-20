@@ -118,6 +118,81 @@ Exit 0 when every planned sample passed, 1 when a check failed, 2 on a
 usage error, 3 when the run was incomplete (interrupted or slots skipped,
 with no failure) and 4 when refused. Keep the file whatever the exit code.
 
+## Analyse an interruption
+
+[`service-probe-analyze.mjs`](service-probe-analyze.mjs) reads one probe
+file, full or rapid set, offline on the Mac and prints one JSON report,
+schema `canaveral-lab-service-probe-analysis/v1`. It covers the controlled
+10 s and 40 s cuts healed by normal cleanup. Give it the outage start (the
+cut) and end (the cleanup's heal) as recorded on the probe guest's own boot
+clock, `CLOCK_BOOTTIME` in nanoseconds, with that guest's boot ID. Read
+both on the probe guest in the same step as the cut and the heal, for
+example from `/proc/sys/kernel/random/boot_id` and `/proc/uptime`:
+
+```sh
+node tools/lab/service-probe-analyze.mjs "$EVIDENCE/cut-40s.jsonl" \
+  --boot-id "$BOOT_ID" --outage-start-ns "$CUT_NS" --outage-end-ns "$HEAL_NS" \
+  --cut 40s --guest "$GUEST" > "$EVIDENCE/cut-40s.analysis.json"
+```
+
+`--guest` is optional and only checked against the start record; any guest
+name is accepted. The window must end after it starts and last at least the
+named cut; `beyond_cut_ms` reports the rest without judging it.
+
+The analyser refuses the evidence (exit 3, `status: invalid`) when a line
+is not a probe record, except a last line cut off before its newline, the start record is missing or
+inconsistent with its plan, a sample repeats or reorders its `seq` or
+`slot`, carries another label or boot, disagrees with its own verdicts or
+check list, or the boot clock runs behind the monotonic clock, and when the
+summary disagrees with the samples. A probe `refused` record gives
+`status: probe_refused`, also exit 3. Otherwise it reports, and exits 1 when
+there is any finding and 0 when there is none:
+
+| Finding | Meaning |
+| --- | --- |
+| `truncated_last_line` | The last line was cut off mid-write; it is ignored. |
+| `summary_missing`, `run_interrupted`, `run_aborted` | The run ended early or without its summary. |
+| `locality_mismatch` | The declared local replica was not seen on the guest. |
+| `slots_skipped`, `unsampled_tail` | Planned slots with no sample. Nothing is known of them. |
+| `samples_late`, `samples_overran` | A sample began a whole interval after its slot, or took longer than the interval. |
+| `boot_clock_jump` | The boot clock ran more than two 10 ms steps ahead of the monotonic clock, as a suspended guest does. |
+| `client_changed` | The client task was gone or replaced in those samples. |
+| `no_baseline_coverage`, `no_during_coverage`, `no_after_coverage` | No sample lies wholly in that window. |
+| `baseline_short`, `after_short` | Sampling began less than 10 s before the outage or ended less than 30 s after it, against the run guidance above. |
+
+A sample's work happened somewhere between its boot stamp and the stamp
+plus one 10 ms step and its elapsed time. A sample lies in `baseline` when
+all of that is before the outage start, in `during` when all of it is inside
+the window and in `after` when it starts at or after the end; one that
+crosses a boundary is counted in `edge_start` or `edge_end` and nowhere else.
+Each window counts samples, failed samples and samples whose:
+
+- reply lacked the local address (`local_name_lost`) or the remote one
+  (`remote_answer_lost`), from the service names and each ordinal;
+- query got no answer (`resolver_silent`) or a transport error
+  (`dns_transport`), which is not the same as an unexpected `servfail`;
+- HTTP fetch got no response (`http_local_unreachable`,
+  `http_remote_unreachable`) or a status other than 200 (`http_status`).
+
+Each check also gets its failures per window by class: `silent`,
+`transport`, `malformed`, `servfail`, `nxdomain`, `rcode`, `lost_local`,
+`lost_remote`, `no_address` or `wrong_answer` for DNS, and
+`connect_timeout`, `stalled`, `refused`, `unreachable`, `reset`, `error`,
+`malformed` or `status` for HTTP. For each check it gives the first failure
+not wholly before the outage start, the first pass after it with bounds from the
+last failing sample to the end of the passing one, the failures after that
+recovery, whether the run ended failing, and the longest run of failing
+samples. That run has a lower bound (from the end of its first failing
+sample to the start of its last) and an upper bound (between the passing
+samples around it), which stays `null` when the run is open at either end.
+
+The analyser infers no pass or failure between samples, applies no timing
+budget and decides nothing: a check that recovered is reported, not passed.
+It reads one regular file of up to 64 MiB, never a link, a pipe or a URL,
+and writes only standard output. It cannot tell when the cut and heal
+happened beyond the times it is given, and it covers one guest's probe:
+compare guests by analysing each probe file against its own boot clock.
+
 ## Safety
 
 The guest script refuses before reading anything else unless it runs as
@@ -163,3 +238,6 @@ later.
   transports. It checks the guest script's guards and read-only rules by
   reading its text. It proves the parsing, the expectations, the records and
   the summary, not a guest, containerd, the resolver, the mesh or `setpriv`.
+- [`service-probe-analyze.test.mjs`](service-probe-analyze.test.mjs) runs
+  that same client on a virtual clock to write the evidence it analyses. It
+  proves the analysis, not a real cut, heal or recorded outage time.

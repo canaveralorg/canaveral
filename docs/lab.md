@@ -911,7 +911,9 @@ from inside a task's network namespace. They use
 `tools/lab/capture-http.sh` for a DNS and HTTP capture on the project
 bridge. Both accept `--help`. The read-only
 [service probe](../tools/lab/service-probe.md) checks a two-replica service
-across hosts from a client task, streamed through `run`.
+across hosts from a client task, streamed through `run`. Its offline
+[analyser](../tools/lab/service-probe.md#analyse-an-interruption) reports one
+probe file around a recorded 10 s or 40 s cut.
 
 Guests share Lima's unprivileged `user-v2` network. Use
 `ip -br -4 addr show` in each guest to confirm its address before a

@@ -1118,6 +1118,43 @@ coverage:
           - "lab::service probe samples on a fixed schedule, skips overrun slots and summarises the longest failed run"
           - "lab::service probe passes a single healthy iteration with every full check and exits 0"
           - "lab::service probe records a gone or replaced client and an interruption, and still writes the summary"
+  # The offline service probe analysis reads JSONL that the embedded probe
+  # client writes under a virtual clock. It proves the parsing, windows,
+  # classification and evidence checks, not a guest, a cut or a heal.
+  - capabilities:
+      - feature:lab_linux_service_probe_outage_analysis
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::service probe analysis splits a full-set 40 s cut into baseline, during and after windows and keeps the remote answer apart from the local name"
+          - "lab::service probe analysis reports first recovery and the longest failing run with bounds the rapid sampling allows"
+          - "lab::service probe analysis tells resolver silence from SERVFAIL and a lost local name"
+          - "lab::service probe analysis classes the windows by boot clock and flags thin coverage against the run guidance"
+      - job: core/lab-macos
+        tests:
+          - "lab::service probe analysis splits a full-set 40 s cut into baseline, during and after windows and keeps the remote answer apart from the local name"
+          - "lab::service probe analysis reports first recovery and the longest failing run with bounds the rapid sampling allows"
+          - "lab::service probe analysis tells resolver silence from SERVFAIL and a lost local name"
+          - "lab::service probe analysis classes the windows by boot clock and flags thin coverage against the run guidance"
+  - capabilities:
+      - feature:lab_linux_service_probe_evidence_validation
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::service probe analysis reports skipped, late and overrunning samples and infers no pass across the gap"
+          - "lab::service probe analysis reports a missing summary, a cut-off line, an interruption and a changed client"
+          - "lab::service probe analysis refuses a changed boot or guest and accepts a guest of any name"
+          - "lab::service probe analysis refuses malformed or inconsistent evidence"
+          - "lab::service probe analysis arguments bind the outage to one boot and a scoped cut"
+          - "lab::service probe analysis command reads one local regular file and prints one report with documented exit codes"
+      - job: core/lab-macos
+        tests:
+          - "lab::service probe analysis reports skipped, late and overrunning samples and infers no pass across the gap"
+          - "lab::service probe analysis reports a missing summary, a cut-off line, an interruption and a changed client"
+          - "lab::service probe analysis refuses a changed boot or guest and accepts a guest of any name"
+          - "lab::service probe analysis refuses malformed or inconsistent evidence"
+          - "lab::service probe analysis arguments bind the outage to one boot and a scoped cut"
+          - "lab::service probe analysis command reads one local regular file and prints one report with documented exit codes"
   - capabilities:
       - feature:lab_linux_phase1_two_voter_split_rehearsal
     checks:
