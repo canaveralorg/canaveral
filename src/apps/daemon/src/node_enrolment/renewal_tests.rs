@@ -2325,7 +2325,7 @@ async fn ingress_snapshot_uses_authenticated_ingress_node_over_mtls() {
 mod hostname_challenge_tests;
 
 #[path = "vm_placement_tests.rs"]
-mod vm_placement_tests;
+pub(in crate::node_enrolment) mod vm_placement_tests;
 
 #[tokio::test]
 async fn a_lane_serves_only_the_exact_epoch_of_its_store() {

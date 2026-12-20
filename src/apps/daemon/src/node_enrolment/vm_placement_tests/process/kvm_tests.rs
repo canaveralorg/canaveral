@@ -83,15 +83,7 @@ impl Guest for Kvm {
             "aarch64" => Architecture::Aarch64,
             _ => panic!("unsupported Linux test architecture"),
         };
-        let sha256 = env::var("CNV_QEMU_BASE_SHA256").expect("set CNV_QEMU_BASE_SHA256");
-        assert!(
-            sha256.len() == 64 && sha256.bytes().all(|byte| byte.is_ascii_hexdigit()),
-            "CNV_QEMU_BASE_SHA256 must contain 64 hex digits"
-        );
-        let mut checksum = [0; 32];
-        for (index, byte) in checksum.iter_mut().enumerate() {
-            *byte = u8::from_str_radix(&sha256[index * 2..index * 2 + 2], 16).unwrap();
-        }
+        let checksum = base_checksum();
         let spec = VmSpec {
             architecture,
             vcpus: 1,
@@ -344,6 +336,43 @@ impl Kvm {
             .expect("sample Linux boot clock")
             .1
     }
+}
+
+/// The native QEMU driver for one supervisor live session slot at `root`,
+/// configured, checked and probed exactly as for these tests.
+pub(in crate::node_enrolment) fn session_driver(root: &Path, installation: Uuid) -> QemuDriver {
+    Kvm::setup(root, installation).1
+}
+
+/// The same inputs, pinned as a live session's placement manifest image. The
+/// base keeps the operator's digest. The kernel and initramfs are pinned to
+/// the bytes read here; the session copies and checks them again.
+pub(in crate::node_enrolment) fn session_media() -> serde_json::Value {
+    let pin = |name| {
+        let path = required_path(name);
+        let digest = ring::digest::digest(&ring::digest::SHA256, &fs::read(&path).unwrap());
+        serde_json::json!({ "path": path, "digest": digest.as_ref() })
+    };
+    serde_json::json!({
+        "architecture": env::consts::ARCH,
+        "disk": { "path": required_path("CNV_QEMU_BASE"), "digest": base_checksum() },
+        "kernel": pin("CNV_QEMU_KERNEL"),
+        "initrd": pin("CNV_QEMU_INITRD"),
+        "command_line": env::var("CNV_QEMU_CMDLINE").expect("set CNV_QEMU_CMDLINE"),
+    })
+}
+
+fn base_checksum() -> [u8; 32] {
+    let sha256 = env::var("CNV_QEMU_BASE_SHA256").expect("set CNV_QEMU_BASE_SHA256");
+    assert!(
+        sha256.len() == 64 && sha256.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "CNV_QEMU_BASE_SHA256 must contain 64 hex digits"
+    );
+    let mut checksum = [0; 32];
+    for (index, byte) in checksum.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&sha256[index * 2..index * 2 + 2], 16).unwrap();
+    }
+    checksum
 }
 
 fn required_path(name: &str) -> PathBuf {

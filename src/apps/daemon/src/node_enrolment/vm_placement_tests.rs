@@ -21,7 +21,7 @@ mod installed;
 mod operator_drain;
 
 #[path = "vm_placement_tests/process_tests.rs"]
-mod process;
+pub(in crate::node_enrolment) mod process;
 #[path = "vm_placement_tests/running.rs"]
 mod running;
 #[path = "vm_placement_tests/turnover.rs"]

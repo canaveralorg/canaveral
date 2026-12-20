@@ -1839,6 +1839,53 @@ tests do not show a planned shutdown, qualified maintenance timing or
 permission to run with maintenance open. They do not cover a daemon crash
 or the return of Control.
 
+### Live session and the planned shutdown gate
+
+A fourth ignored Linux test closes those stand-ins for the session side.
+It runs the installed live session: its run loop, worker thread and private
+Unix socket, with the native QEMU driver in place of the memory driver.
+Run it on the same kind of worker, with the same inputs and build, as a
+separate run.
+
+```sh
+cargo test --locked -p canaverald --features native-host-fixture --bin canaverald \
+  node_enrolment::supervisor::sessions::live::tests::maintenance::socket::kvm::a_native_session_installs_a_store_activation_and_outlives_its_ordinary_lease_without_control \
+  -- --ignored --exact --nocapture --test-threads=1
+```
+
+The test runs in one process. The session's placement manifest pins the
+same base, kernel and initramfs. The base keeps its exported digest. The
+kernel and initramfs are pinned to the bytes read at the start. The
+session opens the driver on the worker's boot clock, as the separate
+supervisor tests do, and launches the exact execution the replicated store
+admitted, under the signed initial grant. Over the socket, the session
+then returns a maintenance request and prepares the store's committed
+120-second offer. The store commits the activation and issues a planned
+shutdown solicitation. The session installs the deadline through its
+confirmed arm and answers. The store's gate counts that answer. It still
+refuses to clear because no qualified shutdown timing exists.
+
+Control then sends nothing more. Past the ordinary completion bound, the
+session and QEMU status through the token-scoped driver must both report
+`Running` for the same generation. The session must keep reporting
+`Running` until the installed due time. It must then confirm `Stopped`
+within its six-second driver bound after the installed completion bound.
+The durable halt proof must fall between the installed due time and that
+completion bound. The session's own ticks continue, so either the
+supervisor or the QEMU watchdog may end the run. The test prints one count
+and boot-clock timestamps only. It then stops and destroys only the
+instances in the slot it opened, through that slot's supervisor token. If
+it cannot, it retains and prints the private directory.
+
+Stand-ins: the maintenance clock bound and the controller clock samples
+are test values. The test relays every message itself, in place of the
+authenticated channels. The session's VM has no serial log, so no boot
+marker is read. With `CNV_QEMU_CGROUP` exported, the scope check reads the
+launch's own cgroup. Without it, the unscoped fixture has no scope, and
+the check accepts the driver's `Stopped` report for that generation. This
+does not enable maintenance in a shipping build. It shows no planned
+shutdown, qualified timing, daemon crash or return of Control.
+
 ## Move between separate VM supervisors
 
 Run the portable test on a development machine with loopback available.

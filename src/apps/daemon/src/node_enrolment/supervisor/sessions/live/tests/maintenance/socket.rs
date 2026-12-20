@@ -20,6 +20,9 @@ use canaveral_store::replication::{
 };
 use tokio::{net::UnixListener, runtime::Runtime};
 
+#[cfg(all(target_os = "linux", feature = "native-host-fixture"))]
+mod kvm;
+
 /// A test-only controller clock origin, not a qualified controller clock.
 const CONTROLLER: Uuid = Uuid::from_u128(0x50c4);
 

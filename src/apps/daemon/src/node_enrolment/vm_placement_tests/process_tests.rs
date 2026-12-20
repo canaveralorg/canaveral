@@ -13,7 +13,7 @@ use tokio::runtime::Runtime;
 
 #[cfg(all(target_os = "linux", feature = "native-host-fixture"))]
 #[path = "process/kvm_tests.rs"]
-mod kvm;
+pub(in crate::node_enrolment) mod kvm;
 
 #[path = "process/move_tests.rs"]
 mod handoff;
