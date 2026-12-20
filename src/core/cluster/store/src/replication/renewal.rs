@@ -836,6 +836,57 @@ pub(super) fn loss_cutoff(
     Ok((state.cutoff_revision, cutoff, state.floor.is_some()))
 }
 
+/// Forget the copied cutoff and watermark of a published store. The floor
+/// stays, so the first qualified sample of the starting clock stamps a fresh
+/// cutoff and every wait measured from it runs in full. A new revision
+/// invalidates any admission that read the copied cutoff.
+fn forget_copied_clock(tx: &Connection) -> StorageResult<()> {
+    let Some(mut state) = raft_state::<State>(tx, STATE)? else {
+        return Ok(());
+    };
+    state.cutoff = None;
+    state.pending_watermark = None;
+    state.cutoff_revision = state.cutoff_revision.saturating_add(1);
+    save_raft_state(tx, STATE, &state)
+}
+
+/// The origin-bound renewal state: floor, cutoff and watermark.
+#[cfg(test)]
+pub(crate) type OriginBoundCutoff = (
+    Option<LogPosition>,
+    Option<RenewalInstant>,
+    Option<RenewalInstant>,
+);
+
+/// Test access to the origin-bound renewal state.
+#[cfg(test)]
+pub(crate) fn origin_bound_cutoff(tx: &Connection) -> StorageResult<OriginBoundCutoff> {
+    let state = read(tx)?;
+    Ok((state.floor, state.cutoff, state.pending_watermark))
+}
+
+/// Test fixture: a renewal floor stamped at `cutoff` on a survivor's clock,
+/// with an optional same-origin watermark left by a clockless apply.
+#[cfg(test)]
+pub(crate) fn save_origin_bound_cutoff(
+    tx: &Connection,
+    floor: LogPosition,
+    cutoff: Option<RenewalInstant>,
+    watermark: Option<RenewalInstant>,
+) -> StorageResult<()> {
+    let mut state = read(tx)?;
+    state.floor = Some(floor);
+    state.cutoff = cutoff;
+    state.pending_watermark = watermark;
+    state.cutoff_revision = state.cutoff_revision.saturating_add(1);
+    save_raft_state(tx, STATE, &state)
+}
+
+#[cfg(test)]
+pub(crate) use super::promises::{
+    origin_bound_journal, save_origin_bound_journal, OriginBoundJournal,
+};
+
 pub(crate) fn lease_aware(db: &Database) -> bool {
     db.gate()
         .is_some_and(|(_, gate)| gate.lease_aware_membership())
@@ -858,6 +909,11 @@ pub(crate) async fn startup(db: &Database) -> StorageResult<()> {
     let database = db.clone();
     db.run(move |handle| {
         let tx = handle.connection.transaction().map_err(sql_error)?;
+        // Gate 3: a publication's copied samples belong to another clock.
+        if crate::recovery::forget_copied_clocks(&tx)? {
+            forget_copied_clock(&tx)?;
+            super::promises::forget_copied_clock(&tx)?;
+        }
         super::loss_history::startup(&tx, &database)?;
         if let Some(mut state) = raft_state::<State>(&tx, STATE)? {
             if state.pinned.is_some() && database.gate().is_none() {

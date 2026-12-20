@@ -289,8 +289,10 @@ fn plan_wait(
     })
 }
 
+mod clock;
 mod publish;
 mod seed;
+pub(crate) use clock::forget_copied_clocks;
 pub use publish::{publication_target, publish, PublishReceipt, TARGET_DIRECTORY, TARGET_NAME};
 pub use seed::{prepare_seed, PreparedSeed, ReplayGate, SeedReceipt};
 

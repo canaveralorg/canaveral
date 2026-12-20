@@ -438,6 +438,16 @@ it. `schema_upgrade_reseals_the_first_release_snapshot` upgrades the
 0.10.0-rc.1 image from schema 52 and a `CNVSNP43` image from schema 55 to
 the same resealed golden, and the earlier markers and ALPNs are refused.
 
+The [clock tests](../src/core/cluster/store/src/recovery/clock_tests.rs)
+cover gate 3 of recovery. They publish another survivor's image and a lone
+survivor's own image, each carrying a renewal floor, a promise reservation
+and a loss anchor measured on the source's clock, and start the result on a
+controlled clock. Under another origin, and under a reused origin ahead of
+or behind the copied reading, the first sample stamps a fresh cutoff and
+restarts the reservation's full hold, a restart on the same clock keeps the
+fresh cutoff and a reboot restarts it. The copied loss anchor names the old
+epoch and is gone after start.
+
 Use logical or injected clocks for expiry, backoff and retries. For
 multi-process tests, wait for a readiness line, acknowledgement, socket
 frame or other observable transition. If no event is available, poll the

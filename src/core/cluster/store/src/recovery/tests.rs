@@ -1165,3 +1165,6 @@ mod intake;
 
 #[path = "publish_tests.rs"]
 mod publish;
+
+#[path = "clock_tests.rs"]
+mod clock;

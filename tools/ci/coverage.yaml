@@ -1850,6 +1850,10 @@ coverage:
           - canaveral_store::recovery::tests::publish::a_trusted_candidate_keeps_its_control_authority_or_publication_refuses
           - canaveral_store::recovery::tests::publish::a_started_publication_is_never_regenerated_once_lost_or_replaced
           - canaveral_store::recovery::tests::publish::a_witness_binds_one_candidate_file_publication_and_epoch
+          - canaveral_store::recovery::tests::clock::a_copied_renewal_cutoff_restarts_in_full_on_the_candidates_clock
+          - canaveral_store::recovery::tests::clock::a_lone_survivors_own_cutoff_also_restarts_in_full
+          - canaveral_store::recovery::tests::clock::copied_promise_reservations_hold_in_full_from_the_candidates_first_sample
+          - canaveral_store::recovery::tests::clock::a_copied_loss_anchor_names_the_old_epoch_and_never_survives_start
   - capabilities:
       - feature:lease-recovery-survivor-rejoin
     checks:

@@ -165,6 +165,36 @@ pub(super) fn save_anchor(tx: &Connection, anchor: Option<Anchor>) -> StorageRes
     save_raft_state(tx, ANCHOR, &anchor)
 }
 
+/// Test fixture: a loss installation anchored at `at` by `authority`.
+#[cfg(test)]
+pub(crate) fn save_test_anchor(
+    tx: &Connection,
+    authority: LeaderCommandAuthority,
+    at: RenewalInstant,
+) -> StorageResult<()> {
+    save_anchor(
+        tx,
+        Some(Anchor {
+            authority,
+            installation: at,
+            observed: at,
+            barrier: LogPosition {
+                term: authority.term,
+                leader: authority.leader.node_id,
+                index: authority.membership.index,
+            },
+            cutoff_revision: 0,
+            admitted: None,
+        }),
+    )
+}
+
+/// Test access: the authority of the durable loss anchor, if any.
+#[cfg(test)]
+pub(crate) fn anchored_authority(tx: &Connection) -> StorageResult<Option<LeaderCommandAuthority>> {
+    Ok(anchor(tx)?.map(|anchor| anchor.authority))
+}
+
 pub(super) fn save_preflight(
     connection: &Connection,
     mut next: Option<Anchor>,

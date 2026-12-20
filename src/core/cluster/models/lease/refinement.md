@@ -304,10 +304,30 @@ These gates remain before recovery by approval can be enabled:
    offers name old-epoch leaders, so a new-epoch receiver refuses a
    snapshot that carries them. Joining needs those holds carried in a form
    valid in the new epoch, without dropping them.
-3. **Holds bound to the old epoch.** The published store keeps the
-   source's origin-bound renewal cutoff, promise reservations and loss
-   anchor. The runtime must show that each is either honoured or replaced
-   by a fresh full wait when the candidate's clock origin differs.
+3. **Holds bound to the old epoch (met).** The published store keeps the
+   source's renewal floor, promise reservations and loss anchor, but
+   their samples come from the source's clock. An origin names one boot
+   of one machine, and a cloned or restored machine can report another's
+   origin, so no sample of the candidate's clock is ever compared with a
+   copied one. The [first start](../../store/src/recovery/clock.rs) of a
+   publication forgets the copied renewal cutoff and watermark and marks
+   the promise journal uncertain, in the transaction that starts the
+   renewal state, and records that it did so. The floor, each
+   reservation's full original hold and every maintenance offer and
+   activation stay. The first qualified sample then stamps a fresh cutoff
+   and restarts each hold in full, so every wait ends no earlier than the
+   original. This also applies when the candidate publishes its own log.
+   Later starts keep the candidate's own samples under the ordinary
+   restart rules. The copied loss anchor names an
+   old-epoch leader, which no recovery-epoch authority matches, and every
+   startup discards it. The
+   [clock tests](../../store/src/recovery/clock_tests.rs) publish another
+   survivor's image and a lone survivor's own image, then start each on a
+   controlled clock with another origin, the reused origin ahead of the
+   copied reading and the reused origin behind it, and restart on the same
+   clock and after a reboot. Without the first-start rule, a reused origin
+   admits the copied cutoff and a journal from before clock sessions
+   drains a reservation early.
 4. **Runtime.** A production entry point, the fixed epochs listed below,
    starting the recovery epoch from the candidate's fixed publication
    target, the daemon's control domain effect passed to publication,
