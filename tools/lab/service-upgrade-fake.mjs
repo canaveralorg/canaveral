@@ -52,6 +52,11 @@ function journal(magic) {
   writeFileSync(join(dir, '.replicas'), magic + '{"replicas":[]}');
 }
 
+// The change log the watch reads: the service after each commit.
+function commit() {
+  (world.changes ??= []).push(structuredClone({ generation: world.service.generation, observed: world.service.observed }));
+}
+
 function launch(release) {
   const permit = world.nextPermit++;
   const id = (release === 'old' ? 'cnv-' : 'cvl-') + sha(String(permit));
@@ -70,6 +75,7 @@ function launch(release) {
   writeFileSync(join(root, 'host/queue', `${permit}-intent.json`), '{}');
   world.service.observed.push({ permitId: permit, replica: 0, generation: 1, sequence: world.sequence++,
     state: 'ready', exits: 0, restarts: 0, stopEvidence: null });
+  commit();
 }
 
 // The new executor contains every surviving replica before it opens
@@ -83,9 +89,18 @@ function fence(task) {
   }
   stopProcess(task.pid);
   const entry = world.service.observed.find(item => item.permitId === task.permit);
-  Object.assign(entry, world.exitOnFence
-    ? { state: 'stopped', stopEvidence: 'exit_confirmed', exits: 1 }
-    : { state: 'stopped', stopEvidence: 'absence_confirmed' });
+  // world.stopUncommitted replaces the permit without ever committing a stop;
+  // world.stopUnpolled commits it and clears it before any poll can see it.
+  if (!world.stopUncommitted) {
+    Object.assign(entry, world.exitOnFence
+      ? { state: 'stopped', stopEvidence: 'exit_confirmed', exits: 1 }
+      : { state: 'stopped', stopEvidence: 'absence_confirmed' });
+    commit();
+  }
+  if (world.stopUncommitted || world.stopUnpolled) {
+    world.service.observed = world.service.observed.filter(item => item !== entry);
+    commit();
+  }
 }
 
 function systemdRun() {
@@ -186,6 +201,7 @@ const CLI_HELP = {
   'node update': ['--version', '--name', '--roles-file', '--budgets-file', '--tenancy-file'],
   permanent: ['--organisation', '--project'],
   'permanent service create': ['--spec'],
+  'permanent service watch': ['--cursor'],
 };
 // The daemon has no operator commands; clap refuses them as unknown.
 const OPERATOR_COMMANDS = ['setup', 'login', 'logout', 'org', 'project', 'node', 'permanent', 'whoami'];
@@ -197,6 +213,25 @@ function globals(list, names) {
     list = list.slice(2);
   }
   return { options, list };
+}
+
+// One message per call: the change after the cursor, or a checkpoint when there
+// is none or no cursor was given.
+function watchMessage(more) {
+  const cursor = flag(more, '--cursor');
+  if (world.watchRefused || (cursor !== undefined && world.watchFails)) return done(1);
+  const changes = world.changes ?? [];
+  const at = cursor === undefined ? changes.length : Number(cursor.split('-').pop());
+  const next = n => `CURSOR-must-stay-in-the-guest-${n}`;
+  if (at >= changes.length) {
+    out(JSON.stringify({ version: 1, type: 'checkpoint', cursor: next(at) }) + '\n');
+    return done(0);
+  }
+  const { id } = world.service;
+  out(JSON.stringify({ version: 1, type: 'upsert', cursor: next(at + 1),
+    subject: { kind: 'service', id, organisationId: flag(more, '--organisation'), projectId: flag(more, '--project') },
+    resourceVersion: at + 1, resource: { id, spec: { name: 'upgrade-web' }, ...changes[at] } }) + '\n');
+  return done(0);
 }
 
 function help(binary, release, table, list) {
@@ -274,6 +309,7 @@ function canaveral() {
         return done(0);
       }
       if (!world.service) return done(1);
+      if (verb === 'watch') return watchMessage(more);
       out(JSON.stringify(serviceResource()) + '\n');
       return done(0);
     }

@@ -111,7 +111,8 @@ The lead provides these. The helper checks what it can and refuses otherwise.
    a build whose `serve`, `status`, `mesh-worker` or `host-executor` lacks a
    flag the helper passes, whose `canaverald` accepts `setup`, or whose
    `canaveral` lacks the global, `setup`, `login`, `org create`,
-   `project create`, `node update` or `permanent` flags it uses. It does not
+   `project create`, `node update` or `permanent` flags it uses, or a new
+   `canaveral` without `permanent service watch --cursor`. It does not
    verify signatures.
 4. No port of the guest forwarded to the Mac. The serve API listens on the
    guest's loopback, which Lima would otherwise forward to the Mac's. The
@@ -241,12 +242,29 @@ them changed or stopped.
 the same arguments. It samples the service and the tasks every two seconds,
 for up to three minutes, until a new permit is Ready with a `cvl-` task.
 
+The replacement can clear the old permit between two polls. So before it stops
+the old executor, `restart-executor` takes a checkpoint with the new
+`canaveral permanent --organisation ORG --project PROJECT service watch`; if
+that fails, the executor is left running. After the replacement is Ready it
+reads `service watch --cursor`, one committed change per call and at most 64,
+until the watch is caught up. The transition's optional `watch` field records
+`source: "watch"`, how the read ended (`checkpoint`, `limit` or
+`read_failed`) and, for the old permit of this service only, the organisation,
+project, service, both generations, permit, replica, state, exits and stop
+evidence. No message, spec or cursor leaves the guest. These are historical
+commits, kept apart from the polled `samples`.
+
 The grader exits 0 for pass, 1 for fail and 3 for inconclusive. It fails on
 evidence that contradicts the table above, and is inconclusive when evidence
-is missing, including when no sample showed the old permit stopped with
-`absence_confirmed` or when the guest could not read containerd's task list.
-A contradiction in another sample still fails. HTTP is graded only once the first phase showed an
-answer. Keep the five files and the grade together.
+is missing, including when neither a sample nor the watch showed the old permit
+stopped with `absence_confirmed`, or when the guest could not read
+containerd's task list. A contradiction in another sample still fails. A
+watched stop counts only when the watch reached its checkpoint. A watch
+observation of the old permit that names another organisation, project,
+service, generation or replica fails, as does an exit or `exit_confirmed` in
+either source. Receipts without `watch` are graded on their samples alone.
+HTTP is graded only once the first phase showed an answer. Keep the five files
+and the grade together.
 
 ## Clean up
 

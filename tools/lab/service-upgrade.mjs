@@ -123,6 +123,27 @@ function sameService(a, b) {
 
 const observedFor = (observed, permit) => (observed ?? []).filter(entry => entry.permitId === permit);
 
+// The old permit in the committed changes the executor step read from the
+// watch. They are not polls. Older receipts have none. Each observation must
+// bind to this organisation, project, service, generation and replica.
+function watchedFor(watch, rc1, permit) {
+  if (watch === undefined) return [];
+  expect(watch.source === 'watch', `the watch proof has source ${watch.source}`);
+  const ids = need(rc1.ids, 'the service IDs');
+  const [baseline] = observedFor(rc1.service.observed, permit);
+  const generation = need(rc1.service.generation, 'the service generation');
+  const entries = observedFor(need(watch.observations, 'the watch observations'), permit);
+  for (const entry of entries) {
+    for (const key of ['organisation', 'project', 'service']) {
+      expect(entry[key] === need(ids[key], `the ${key} ID`), `the watch observed permit ${permit} in another ${key}`);
+    }
+    expect(entry.generation === generation && entry.observedGeneration === generation,
+      `the watch observed permit ${permit} in another generation`);
+    expect(entry.replica === need(baseline.replica, 'the old replica'), `the watch observed permit ${permit} on another replica`);
+  }
+  return entries;
+}
+
 export function grade(evidence) {
   const checks = [];
   const check = (id, run) => {
@@ -297,14 +318,19 @@ export function grade(evidence) {
     const record = need(et, FILES.executorTransition);
     const seen = need(record.samples, 'the samples').flatMap(sample => observedFor(sample.observed, old));
     const final = observedFor(need(executor, FILES.executor).service?.observed, old);
-    const all = [...seen, ...final];
+    const polled = [...seen, ...final];
+    const watched = watchedFor(record.watch, rc1, old);
+    const all = [...polled, ...watched];
     expect(!all.some(entry => entry.stopEvidence === 'exit_confirmed'), `control committed an exit for permit ${old}`);
     const exits = entry => entry.exits;
     const baseline = observedFor(rc1.service.observed, old).map(exits)[0] ?? 0;
     expect(!all.some(entry => exits(entry) > baseline), `permit ${old} counted an exit`);
-    const fenced = all.some(entry => entry.state === 'stopped' && entry.stopEvidence === 'absence_confirmed');
-    need(fenced || null, `a stopped absence_confirmed observation of permit ${old}`);
-    return `permit ${old} stopped with absence_confirmed`;
+    const fenced = entry => entry.state === 'stopped' && entry.stopEvidence === 'absence_confirmed';
+    if (polled.some(fenced)) return `permit ${old} stopped with absence_confirmed, seen by a poll`;
+    need(watched.some(fenced) || null, `a stopped absence_confirmed observation of permit ${old}`);
+    // Unread changes could contradict the stop, so a partial read gives no credit.
+    need(record.watch.end === 'checkpoint' || null, `a watch read to its checkpoint, not ${record.watch.end},`);
+    return `permit ${old} stopped with absence_confirmed, in a committed change read from the watch`;
   });
   check('executor.replacement', () => {
     const snapshot = need(executor, FILES.executor);

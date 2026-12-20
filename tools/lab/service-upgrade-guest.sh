@@ -67,6 +67,8 @@ short_wait=30
 start_wait=60
 gate_wait=90
 ready_wait=90
+# Watch messages read, one per CLI call, to find the old permit's stop.
+watch_reads=64
 # Bounds, in seconds, for one command that could otherwise block.
 cli_timeout=60
 probe_timeout=10
@@ -487,6 +489,8 @@ verify_release() {
   require_flags "the $release canaveral" "$cli" 'node update' --version --roles-file --tenancy-file --budgets-file
   require_flags "the $release canaveral" "$cli" permanent --organisation --project
   require_flags "the $release canaveral" "$cli" 'permanent service create' --spec
+  # Only the new CLI reads the watch, at the executor restart.
+  [[ $release != new ]] || require_flags "the $release canaveral" "$cli" 'permanent service watch' --cursor
 }
 
 step_stage() {
@@ -792,6 +796,9 @@ service_view() {
       conditions:[.conditions[]? | {type,reason}],
       placement:[.replicaSteps[]? | {replica,state:.remotePlacement.state,nodeId:(.remotePlacement.nodeId // null)}]}'
 }
+service_watch() { # [--cursor CURSOR]
+  cli permanent --organisation "$(ids .organisation)" --project "$(ids .project)" service watch "$@"
+}
 service_ready() { service_view 2>/dev/null | jq -e 'any(.observed[]; .state == "ready")' >/dev/null; }
 
 step_create_service() {
@@ -997,10 +1004,11 @@ units_now() {
     '{serve:$serve,executor:$executor,containerd:$containerd,mesh:$mesh}'
 }
 
-transition() { # kind, before, after, samples file
+transition() { # kind, before, after, samples file, [watch proof]
   jq -n --arg schema "$schema" --arg kind "$1" --arg guest "$guest" --arg boot "$(boot_id)" \
-    --argjson before "$2" --argjson after "$3" --slurpfile samples "$4" '
-    {schema:$schema,kind:$kind,guest:$guest,boot_id:$boot,before:$before,after:$after,samples:$samples}'
+    --argjson before "$2" --argjson after "$3" --slurpfile samples "$4" --argjson watch "${5:-null}" '
+    {schema:$schema,kind:$kind,guest:$guest,boot_id:$boot,before:$before,after:$after,samples:$samples} +
+    (if $watch == null then {} else {watch:$watch} end)'
 }
 
 step_upgrade_daemon() {
@@ -1038,9 +1046,31 @@ new_permit_ready() { # old permit
   grep -q '^cvl-' <<<"$tasks"
 }
 
+# The old permit in the service changes committed after CURSOR, read one message
+# at a time until the watch is caught up. These are historical changes, not
+# polls. Only the typed fields below leave the guest: no message, spec or cursor.
+watched_stop() { # cursor, old permit
+  local cursor=$1 permit=$2 service message found observations='' end=limit i
+  service=$(ids .service)
+  for ((i = 0; i < watch_reads; i++)); do
+    if ! message=$(service_watch --cursor "$cursor" 2>/dev/null) ||
+      ! cursor=$(jq -er '.cursor | strings' <<<"$message"); then end=read_failed; break; fi
+    if jq -e '.type == "checkpoint"' <<<"$message" >/dev/null; then end=checkpoint; break; fi
+    found=$(jq -c --arg service "$service" --argjson permit "$permit" '
+      select(.type == "upsert" and .subject.kind == "service" and .subject.id == $service and .resource.id == $service) |
+      .subject as $subject | .resource as $resource | $resource.observed[]? | select(.permitId == $permit) |
+      {organisation:$subject.organisationId,project:$subject.projectId,service:$subject.id,
+       generation:$resource.generation,observedGeneration:.generation,permitId,replica,state,exits,stopEvidence}' \
+      <<<"$message") || { end=read_failed; break; }
+    observations+=$found$'\n'
+  done
+  [[ $end == checkpoint ]] || note "the watch was not read to its checkpoint: $end"
+  jq -sc --arg end "$end" '{source:"watch",end:$end,observations:.}' <<<"$observations"
+}
+
 step_restart_executor() {
   load_claim
-  local before after samples old_permit i ready=false
+  local before after samples old_permit checkpoint cursor watch i ready=false
   if ! active executor || ! active serve; then die 'run start-host first'; fi
   [[ $(running_release) == new ]] || die 'upgrade the daemon first'
   [[ $(identity executor | jq -r .release) == old ]] || die 'the host executor is not the old release'
@@ -1049,6 +1079,11 @@ step_restart_executor() {
   samples=$(mktemp "$root/executor-samples.XXXXXX")
   before=$(jq -n --argjson units "$(units_now)" --argjson permit "$old_permit" --argjson sample "$(sample)" \
     '$units + {permit:$permit,sample:$sample}')
+  # The new daemon serves; the old executor has not stopped yet.
+  if ! checkpoint=$(service_watch 2>/dev/null) ||
+    ! cursor=$(jq -er 'select(.type == "checkpoint") | .cursor | strings' <<<"$checkpoint"); then
+    die 'could not take a watch checkpoint; the executor was not stopped'
+  fi
   stop_unit executor || die 'the host executor did not stop'
   sample >>"$samples"
   start_executor new
@@ -1059,8 +1094,9 @@ step_restart_executor() {
   done
   [[ $ready == true ]] || die 'no new permit reached Ready with a cvl- task'
   sample >>"$samples"
+  watch=$(watched_stop "$cursor" "$old_permit")
   after=$(units_now)
-  transition executor-transition "$before" "$after" "$samples"
+  transition executor-transition "$before" "$after" "$samples" "$watch"
   rm -f -- "$samples"
 }
 

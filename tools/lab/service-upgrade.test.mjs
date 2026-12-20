@@ -273,6 +273,26 @@ function rehearsal(t) {
 }
 process.on('exit', () => { if (shared) rmSync(shared.fixture.top, { recursive: true, force: true }); });
 
+// Every phase on a formed guest; the world is changed before the executor restart.
+function upgraded(t, world) {
+  const fixture = formed(t);
+  const outputs = { rc1: fixture.ok('snapshot', 'rc1-ready') };
+  outputs.daemonTransition = fixture.ok('upgrade-daemon');
+  outputs.daemon = fixture.ok('snapshot', 'daemon-upgraded');
+  fixture.setWorld(world);
+  outputs.executorTransition = fixture.ok('restart-executor');
+  outputs.executor = fixture.ok('snapshot', 'executor-restarted');
+  return { fixture, outputs,
+    records: Object.fromEntries(Object.keys(FILES).map(name => [name, outputs[name].json()])) };
+}
+let unpolled;
+// One rehearsal whose stop no poll sees, reused by the watch tests.
+function unpolledRehearsal() {
+  unpolled ??= upgraded({ after: () => {} }, { stopUnpolled: true });
+  return unpolled;
+}
+process.on('exit', () => { if (unpolled) rmSync(unpolled.fixture.top, { recursive: true, force: true }); });
+
 const evidenceOf = records => ({
   records,
   texts: Object.fromEntries(Object.entries(records).map(([name, record]) => [name, JSON.stringify(record)])),
@@ -426,6 +446,8 @@ test('service upgrade stage claims the guest, verifies both binaries and refuses
       assert.ok(probes.includes(`${release} ${probe}`), `${release} ${probe}`);
     }
   }
+  assert.ok(probes.includes('new canaveral permanent service watch'));
+  assert.ok(!probes.includes('old canaveral permanent service watch'));
   const again = fixture.run('stage', ...fixture.stageArgs());
   assert.equal(again.status, 1);
   assert.match(again.stdout, /already exists; run cleanup/);
@@ -456,6 +478,8 @@ test('service upgrade stage refuses a digest, build or version that differs from
       /old canaverald serve lacks --system/],
     [fixture => { fixture.setWorld({ helpMissing: { 'new canaveral setup': ['--credential-file'] } }); return {}; },
       /new canaveral setup lacks --credential-file/],
+    [fixture => { fixture.setWorld({ helpMissing: { 'new canaveral permanent service watch': ['--cursor'] } }); return {}; },
+      /new canaveral permanent service watch lacks --cursor/],
   ];
   await Promise.all(cases.map(async ([change, message]) => {
     const fixture = guestWorld(t);
@@ -734,6 +758,50 @@ test('service upgrade executor step fences the cnv- replica and waits for a Read
   assert.match(result.stderr, /no new permit reached Ready with a cvl- task/);
 });
 
+test('service upgrade executor step reads a stop no poll saw from the changes committed after its checkpoint', t => {
+  const { fixture, outputs, records } = unpolledRehearsal();
+  const transition = records.executorTransition;
+  const stopped = entry => entry.permitId === 41 && entry.state === 'stopped';
+  assert.ok(!transition.samples.some(sample => sample.observed?.some(stopped)));
+  assert.equal(transition.watch.source, 'watch');
+  assert.equal(transition.watch.end, 'checkpoint');
+  assert.deepEqual(transition.watch.observations.filter(stopped), [{ organisation: records.rc1.ids.organisation,
+    project: records.rc1.ids.project, service: records.rc1.ids.service, generation: 1, observedGeneration: 1,
+    permitId: 41, replica: 0, state: 'stopped', exits: 0, stopEvidence: 'absence_confirmed' }]);
+  // No cursor, message or spec leaves the guest.
+  const { stdout } = outputs.executorTransition;
+  assert.ok(!/CURSOR-must-stay|upgrade-web|"cursor"|"resource"|"spec"/.test(stdout), stdout);
+  // The checkpoint comes from the new CLI, before the old executor stops.
+  const calls = fixture.calls();
+  const checkpoint = calls.findIndex(call => call[0] === 'canaveral' && call.includes('watch'));
+  const stop = calls.findIndex(([name, verb, unit]) => name === 'systemctl' && verb === 'stop' &&
+    unit === 'canaveral-upgrade-lab-executor');
+  assert.ok(checkpoint >= 0 && checkpoint < stop);
+  assert.equal(calls[checkpoint][1], 'new');
+  assert.ok(!calls[checkpoint].includes('--cursor'));
+
+  // Without a checkpoint the step stops before it touches the executor.
+  const refused = formed(t);
+  refused.ok('upgrade-daemon');
+  refused.setWorld({ watchRefused: true });
+  const executor = refused.world().units['canaveral-upgrade-lab-executor'];
+  const failed = refused.run('restart-executor');
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /watch checkpoint; the executor was not stopped/);
+  assert.deepEqual(refused.world().units['canaveral-upgrade-lab-executor'], executor);
+
+  // A failed read is recorded and gives no credit; nor does a missing stop.
+  for (const [world, end] of [[{ stopUnpolled: true, watchFails: true }, 'read_failed'],
+    [{ stopUncommitted: true }, 'checkpoint']]) {
+    const run = upgraded(t, world);
+    assert.equal(run.records.executorTransition.watch.end, end);
+    assert.ok(!run.records.executorTransition.watch.observations.some(stopped));
+    const result = grade(evidenceOf(run.records));
+    assert.equal(statusOf(result, 'executor.fence'), 'inconclusive', end);
+    assert.equal(result.verdict, 'inconclusive');
+  }
+});
+
 test('service upgrade guest refuses an upgrade step that would start from the wrong state', t => {
   const fixture = formed(t);
   assert.match(fixture.run('restart-executor').stderr, /upgrade the daemon first/);
@@ -925,6 +993,47 @@ test('service upgrade grading is inconclusive on missing evidence or an unseen f
   assert.equal(cli.status, EXIT.inconclusive);
   assert.ok(JSON.parse(cli.stdout).checks.some(item => item.id === 'evidence.parse'));
   assert.equal(spawnSync(process.execPath, [grader, 'grade'], { encoding: 'utf8' }).status, EXIT.usage);
+});
+
+test('service upgrade grading credits a watched stop only when it binds the old permit and the watch was read to its checkpoint', t => {
+  const { records } = unpolledRehearsal();
+  const fence = value => grade(evidenceOf(value)).checks.find(item => item.id === 'executor.fence');
+  const passed = grade(evidenceOf(records));
+  assert.equal(passed.verdict, 'pass', JSON.stringify(passed.checks.filter(item => item.status !== 'pass'), null, 1));
+  assert.match(fence(records).detail, /read from the watch/);
+  assert.match(fence(rehearsal(t).records).detail, /seen by a poll/);
+  const stop = value => value.executorTransition.watch.observations.find(entry => entry.state === 'stopped');
+  const cases = [
+    ['inconclusive', value => { delete value.executorTransition.watch; }],
+    ['inconclusive', value => { value.executorTransition.watch.observations = []; }],
+    ['inconclusive', value => { delete value.executorTransition.watch.observations; }],
+    ['inconclusive', value => { value.executorTransition.watch.end = 'limit'; }],
+    ['inconclusive', value => { value.executorTransition.watch.end = 'read_failed'; }],
+    ['inconclusive', value => { stop(value).permitId = 99; }],
+    ['inconclusive', value => { stop(value).stopEvidence = null; }],
+    ['inconclusive', value => { stop(value).state = 'ready'; }],
+    ['fail', value => { stop(value).stopEvidence = 'exit_confirmed'; }],
+    ['fail', value => { stop(value).exits = 1; }],
+    ['fail', value => { stop(value).organisation = value.rc1.ids.project; }],
+    ['fail', value => { stop(value).project = value.rc1.ids.organisation; }],
+    ['fail', value => { stop(value).service = value.rc1.ids.image; }],
+    ['fail', value => { stop(value).generation = 2; }],
+    ['fail', value => { stop(value).observedGeneration = 2; }],
+    ['fail', value => { stop(value).replica = 1; }],
+    ['fail', value => { value.executorTransition.watch.source = 'poll'; }],
+    // A contradiction in the polls fails beside a good watch.
+    ['fail', value => { value.executorTransition.samples[0].observed =
+      [{ ...value.rc1.service.observed[0], stopEvidence: 'exit_confirmed' }]; }],
+  ];
+  for (const [status, change] of cases) {
+    const value = clone(records);
+    change(value);
+    assert.equal(fence(value).status, status, `${change}: ${fence(value).detail}`);
+  }
+  // A contradiction in the watch fails beside a good poll.
+  const polled = clone(rehearsal(t).records);
+  stop(polled).exits = 1;
+  assert.equal(fence(polled).status, 'fail');
 });
 
 test('service upgrade grading fails evidence that carries credentials', t => {
