@@ -12272,6 +12272,17 @@ coverage:
           - canaverald-bin::node_enrolment::mesh::tests::mesh_settings_refuse_invalid_names_and_endpoints
           - durable::joined_daemon_reports_over_mtls_and_survives_restart
   - capabilities:
+      - feature:daemon-local-status-loss-timing
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::local_status::tests::loss_timing_reports_profile_metadata_without_evidence_or_bounds
+          - canaverald-bin::local_status::tests::local_status_reports_loss_timing_only_from_a_live_report
+          - durable::local_status_reports_the_applied_loss_timing_profile
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::tests::loss_timing::applied_loss_timing_profile_separates_absent_applied_and_corrupt
+  - capabilities:
       - feature:daemon-mesh-mtls-membership-projection
       - feature:daemon-mesh-rotation-and-removal
       - feature:daemon-mesh-scoped-voter-relay

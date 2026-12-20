@@ -22,6 +22,7 @@ use std::{
 use tempfile::tempdir;
 
 mod epoch;
+mod loss_timing;
 pub(crate) mod recovery_key;
 mod replay;
 

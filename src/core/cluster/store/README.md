@@ -1347,6 +1347,12 @@ applied cutoff from a previous view. Inherited loss commitments use their
 stored exact-prefix admission. The membership command waits for the
 preceding log suffix to apply before it can introduce a new quorum.
 
+`applied_loss_timing_profile` reads the replica's applied loss timing
+profile for local diagnostics. It reads one record on the reader connection,
+takes no Raft barrier and never holds the writer. It separates no profile
+(`None`) from an invalid record (`Corrupt`). It grants no loss authority:
+the detector and apply path read the profile themselves.
+
 ### Signing renewals in a fixed epoch
 
 Pin the same stable revision on every replica with `pin_renewal_roster`.

@@ -776,6 +776,17 @@ impl SqliteStore {
             .snapshot(|rows| canaveral_domain::ingress_limits(rows))
             .await
     }
+
+    /// Read the loss timing profile this replica has applied, for local
+    /// diagnostics. It reads one record on the reader connection, takes no
+    /// Raft barrier and never holds the writer. An invalid record is corrupt.
+    pub async fn applied_loss_timing_profile(
+        &self,
+    ) -> StorageResult<Option<canaveral_domain::LossTimingProfile>> {
+        self.database
+            .snapshot(|rows| canaveral_domain::persistence::loss_timing_profile(rows))
+            .await
+    }
 }
 
 impl SqliteStore {

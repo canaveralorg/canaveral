@@ -985,6 +985,65 @@ async fn managed_bootstrap_reports_committed_loss_policy_after_restart() {
 }
 
 #[tokio::test]
+async fn local_status_reports_the_applied_loss_timing_profile() {
+    let work = WorkingDirectory::new();
+    let profile = work.path().join("loss-timing.json");
+    // The digest covers the committed profile's canonical serialization, not
+    // the submitted file's layout or key order.
+    std::fs::write(
+        &profile,
+        r#"{
+  "meshDrain": {"observerErrorNs": 7, "survivorClockLossNs": 6,
+                "fastObserverPpm": 1000002, "slowSurvivorPpm": 999998},
+  "executions": {},
+  "evidence": "durable local status fixture",
+  "provenance": "unqualified",
+  "version": 12
+}"#,
+    )
+    .unwrap();
+    // printf '%s' '{"version":12,"provenance":"unqualified","evidence":"durable local status fixture","executions":{},"meshDrain":{"slowSurvivorPpm":999998,"fastObserverPpm":1000002,"survivorClockLossNs":6,"observerErrorNs":7}}' | shasum -a 256
+    let applied = json!({
+        "status": "applied",
+        "version": "12",
+        "provenance": "unqualified",
+        "sha256": "adf9223c5f7962900c3253f54c7441686fe0cbdb2c14b2f3c012b1c8eda062b9",
+        "meshDrain": true,
+    });
+    let raft = replication_address().to_string();
+    for (submitted, expected) in [
+        (None, json!({"status": "absent"})),
+        (Some(&profile), applied),
+    ] {
+        let mut settings = json!({"enrolment_bind": "127.0.0.1:0"});
+        if let Some(path) = submitted {
+            settings["loss_timing_profile"] = json!(path);
+        }
+        std::fs::write(&work.config, serde_json::to_vec(&settings).unwrap()).unwrap();
+        let process = Daemon::command(&work, 0)
+            .args(["--system", "--replication-bind", &raft])
+            .spawn()
+            .unwrap();
+        let daemon = Daemon::from_child(process).await;
+        let reported = timeout(TIMEOUT, async {
+            loop {
+                let status = work.local_status().await;
+                if status["lossTiming"] == expected {
+                    break status;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("local status did not report the loss timing profile");
+        let text = reported.to_string();
+        assert!(!text.contains("durable local status fixture"));
+        assert!(!text.contains("slowSurvivorPpm"));
+        daemon.stop("-TERM").await;
+    }
+}
+
+#[tokio::test]
 async fn restarted_daemon_warns_about_a_conflicting_failover_setting() {
     let work = WorkingDirectory::new();
     let mut initial = Daemon::start(&work, 0).await;

@@ -183,6 +183,21 @@ its `revision` is the locally persisted pin and `membershipChanged` reports a
 latched refusal. The field is null without a pin or a live report. The pin
 read needs no quorum and reports only the daemon's own replica.
 
+On a replicated control node the same report includes `lossTiming`, the
+[loss timing profile](#protected-execution-heartbeats) this replica has applied.
+`{"status": "absent"}` means a successful read found no profile. An applied
+profile reports `status: "applied"`, its `version` as a decimal string,
+`provenance` (`measured-native`, `measured-lab` or `unqualified`),
+`meshDrain` (whether it carries mesh drain bounds) and `sha256`. The digest
+is the lowercase hex SHA-256 of `serde_json::to_vec` of the committed
+`LossTimingProfile`: fields in declaration order, executions in UUID order,
+no whitespace and no `meshDrain` key without mesh drain bounds. It names the
+exact profile without exposing the evidence reference or execution bounds.
+The field is absent when the read failed or exceeded one second, from a
+stale or missing report and on members and single-node stores. The daemon
+reads one record from its local snapshot without a barrier or the writer,
+and rereads it only after the last applied index changes.
+
 ## Tests
 
 `cargo test -p canaverald -p canaveral-cli --locked` exercises the HTTP API, WebSocket and CLI

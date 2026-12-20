@@ -1,5 +1,7 @@
 use crate::{local, local_cli::Failure, private_file};
-use canaveral_domain::{Actor, CredentialKind, Query, QueryKind, Store, View};
+use canaveral_domain::{
+    Actor, CredentialKind, LossTimingProfile, LossTimingProvenance, Query, QueryKind, Store, View,
+};
 use canaveral_store::{
     replication::{ControlSnapshot, PeerIdentity, RenewalRosterPin},
     SqliteStore,
@@ -42,6 +44,77 @@ struct Report {
     control_join_role: Option<ControlJoinRole>,
     #[serde(skip_serializing_if = "Option::is_none")]
     installation_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    loss_timing: Option<LossTiming>,
+}
+
+/// Metadata of the loss timing profile this replica has applied. It names
+/// the exact profile by digest without its evidence or execution bounds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+enum LossTiming {
+    Absent,
+    Applied {
+        /// Decimal, so JSON readers keep every u64 exactly.
+        version: String,
+        provenance: LossTimingProvenance,
+        /// Lowercase hex SHA-256 of the profile's `serde_json::to_vec` bytes.
+        sha256: String,
+        #[serde(rename = "meshDrain")]
+        mesh_drain: bool,
+    },
+}
+
+impl LossTiming {
+    fn from_profile(profile: Option<&LossTimingProfile>) -> Option<Self> {
+        let Some(profile) = profile else {
+            return Some(Self::Absent);
+        };
+        let bytes = serde_json::to_vec(profile).ok()?;
+        let digest = ring::digest::digest(&ring::digest::SHA256, &bytes);
+        Some(Self::Applied {
+            version: profile.version.to_string(),
+            provenance: profile.provenance,
+            sha256: digest
+                .as_ref()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+            mesh_drain: profile.mesh_drain.is_some(),
+        })
+    }
+}
+
+/// Reads the applied profile at most once per applied index. A failed or
+/// late read reports nothing and is retried on the next sample.
+#[derive(Default)]
+struct LossTimingSampler {
+    applied: Option<(u64, LossTiming)>,
+}
+
+impl LossTimingSampler {
+    async fn sample(
+        &mut self,
+        store: &SqliteStore,
+        last_applied: Option<u64>,
+    ) -> Option<LossTiming> {
+        if let Some((index, value)) = &self.applied {
+            if last_applied == Some(*index) {
+                return Some(value.clone());
+            }
+        }
+        self.applied = None;
+        let profile =
+            tokio::time::timeout(Duration::from_secs(1), store.applied_loss_timing_profile())
+                .await
+                .ok()?
+                .ok()?;
+        let value = LossTiming::from_profile(profile.as_ref())?;
+        // The read is at least as new as the index sampled before it, so a
+        // later apply always changes the key and forces a new read.
+        self.applied = last_applied.map(|index| (index, value.clone()));
+        Some(value)
+    }
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -180,6 +253,7 @@ impl Monitor {
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut stopped_logged = false;
         let mut failed_logged = false;
+        let mut loss_timing_sampler = LossTimingSampler::default();
         loop {
             timer.tick().await;
             let health = store.health().await.ok();
@@ -223,6 +297,16 @@ impl Monitor {
                     }
                 },
             );
+            let loss_timing = if replicated {
+                loss_timing_sampler
+                    .sample(
+                        store,
+                        health.as_ref().and_then(|health| health.last_applied),
+                    )
+                    .await
+            } else {
+                None
+            };
             let bootstrap_options = if replicated {
                 let (failover, lab_timing) =
                     tokio::join!(store.protected_host_failover(), store.lab_loss_timing());
@@ -252,6 +336,7 @@ impl Monitor {
                 member: false,
                 control_join_role,
                 installation_name,
+                loss_timing,
             };
             if self.write_report(&report).is_err() && !failed_logged {
                 tracing::warn!("could not update the local store status report");
@@ -279,6 +364,7 @@ impl Monitor {
             member: true,
             control_join_role: None,
             installation_name: None,
+            loss_timing: None,
         };
         loop {
             timer.tick().await;
@@ -424,6 +510,13 @@ pub(crate) fn inspect(state: &Path, runtime: &Path) -> Result<Value, Failure> {
     {
         status["bootstrapOptions"] = json!(options);
     }
+    if let Some(loss_timing) = report
+        .as_ref()
+        .filter(|_| live)
+        .and_then(|report| report.loss_timing.as_ref())
+    {
+        status["lossTiming"] = json!(loss_timing);
+    }
     if live && report.as_ref().is_some_and(|report| report.member) {
         status["memberRunning"] = json!(true);
     }
@@ -483,8 +576,160 @@ fn now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use canaveral_domain::Cursor;
+    use canaveral_domain::{Cursor, ExecutionLossBounds, MeshDrainBounds};
     use canaveral_store::replication::{Peer, Revision};
+
+    const LAB_PROFILE_JSON: &str = concat!(
+        r#"{"version":18446744073709551615,"provenance":"measured-lab","evidence":"lab run 7","#,
+        r#""executions":{"00000000-0000-0000-0000-000000000009":{"slowHostPpm":999999,"#,
+        r#""fastControllerPpm":1000001,"stopHostNs":2,"lostHostNs":3,"initiationRealNs":4,"#,
+        r#""controllerErrorNs":5}},"meshDrain":{"slowSurvivorPpm":999998,"#,
+        r#""fastObserverPpm":1000002,"survivorClockLossNs":6,"observerErrorNs":7}}"#,
+    );
+    // `printf '%s' "$LAB_PROFILE_JSON" | shasum -a 256`
+    const LAB_PROFILE_SHA256: &str =
+        "cf64fbf387e078c8c270dc6fc2ccd02e962804aefb24364c122a0ec249f7ca29";
+
+    fn lab_profile() -> LossTimingProfile {
+        LossTimingProfile {
+            version: u64::MAX,
+            provenance: LossTimingProvenance::MeasuredLab,
+            evidence: "lab run 7".into(),
+            executions: [(
+                Uuid::from_u128(9),
+                ExecutionLossBounds {
+                    slow_host_ppm: 999_999,
+                    fast_controller_ppm: 1_000_001,
+                    stop_host_ns: 2,
+                    lost_host_ns: 3,
+                    initiation_real_ns: 4,
+                    controller_error_ns: 5,
+                },
+            )]
+            .into_iter()
+            .collect(),
+            mesh_drain: Some(MeshDrainBounds {
+                slow_survivor_ppm: 999_998,
+                fast_observer_ppm: 1_000_002,
+                survivor_clock_loss_ns: 6,
+                observer_error_ns: 7,
+            }),
+        }
+    }
+
+    #[test]
+    fn loss_timing_reports_profile_metadata_without_evidence_or_bounds() {
+        assert_eq!(
+            json!(LossTiming::from_profile(None).unwrap()),
+            json!({"status": "absent"})
+        );
+        let profile = lab_profile();
+        assert!(profile.valid());
+        assert_eq!(serde_json::to_string(&profile).unwrap(), LAB_PROFILE_JSON);
+        let applied = LossTiming::from_profile(Some(&profile)).unwrap();
+        let reported = serde_json::to_string(&applied).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&reported).unwrap(),
+            json!({
+                "status": "applied",
+                "version": "18446744073709551615",
+                "provenance": "measured-lab",
+                "sha256": LAB_PROFILE_SHA256,
+                "meshDrain": true,
+            })
+        );
+        for withheld in ["lab run 7", "00000000-0000-0000-0000-000000000009", "Ppm"] {
+            assert!(!reported.contains(withheld), "{withheld} reported");
+        }
+        let unqualified = LossTimingProfile {
+            version: 1,
+            provenance: LossTimingProvenance::Unqualified,
+            executions: Default::default(),
+            mesh_drain: None,
+            ..profile.clone()
+        };
+        assert!(unqualified.valid());
+        let LossTiming::Applied {
+            version,
+            provenance,
+            sha256,
+            mesh_drain,
+        } = LossTiming::from_profile(Some(&unqualified)).unwrap()
+        else {
+            panic!("profile reported absent");
+        };
+        assert_eq!(
+            (version.as_str(), provenance, mesh_drain),
+            ("1", LossTimingProvenance::Unqualified, false)
+        );
+        assert_ne!(sha256, LAB_PROFILE_SHA256);
+        assert_eq!(sha256.len(), 64);
+        assert!(sha256
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')));
+        let mut native = profile;
+        native.provenance = LossTimingProvenance::MeasuredNative;
+        assert_eq!(
+            json!(LossTiming::from_profile(Some(&native)).unwrap())["provenance"],
+            "measured-native"
+        );
+    }
+
+    #[test]
+    fn local_status_reports_loss_timing_only_from_a_live_report() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = directory.path().join("state");
+        let runtime = directory.path().join("run");
+        private_file::private_dir(&state.join("store")).unwrap();
+        private_file::write(&state.join("store").join(STORE_FILE), b"store", true).unwrap();
+        private_file::private_dir(&runtime).unwrap();
+        let applied = LossTiming::from_profile(Some(&lab_profile())).unwrap();
+        let write = |loss_timing: Option<LossTiming>, age: u64| {
+            let report = Report {
+                state_directory: state.canonicalize().unwrap(),
+                reported_at: now() - age,
+                schema_version: None,
+                last_applied: Some(4),
+                snapshot_build_failures: None,
+                snapshot_last_index: None,
+                raft_running: Some(true),
+                raft_leader: None,
+                renewal_roster_pin: None,
+                bootstrap_options: None,
+                member: false,
+                control_join_role: None,
+                installation_name: None,
+                loss_timing,
+            };
+            private_file::write(
+                &runtime.join(REPORT_FILE),
+                &serde_json::to_vec(&report).unwrap(),
+                true,
+            )
+            .unwrap();
+        };
+        let loss_timing = || {
+            inspect(&state, &runtime)
+                .unwrap()
+                .get("lossTiming")
+                .cloned()
+        };
+        let lock = private_file::open_private(&runtime.join(LOCK_FILE), true).unwrap();
+        lock.try_lock().unwrap();
+
+        write(Some(applied.clone()), 0);
+        assert_eq!(loss_timing(), Some(json!(applied)));
+        write(Some(LossTiming::Absent), 0);
+        assert_eq!(loss_timing(), Some(json!({"status": "absent"})));
+        // A failed read and a stale report both leave the field out.
+        write(None, 0);
+        assert_eq!(loss_timing(), None);
+        write(Some(applied.clone()), 60);
+        assert_eq!(loss_timing(), None);
+        write(Some(applied), 0);
+        drop(lock);
+        assert_eq!(loss_timing(), None);
+    }
 
     #[test]
     fn control_join_role_requires_matching_applied_membership_and_live_replication() {
