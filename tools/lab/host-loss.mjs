@@ -280,6 +280,13 @@ export async function runHostLoss(plan, io, output) {
     throw new Error(abort.signal.aborted ? 'Interrupted.' : message);
   };
 
+  // Ends the bound's timer with the wait, so it cannot hold the process open.
+  const within = async (done, ms) => {
+    const settled = new AbortController();
+    try { await Promise.race([done, io.sleep(ms, settled.signal)]); }
+    finally { settled.abort(); }
+  };
+
   io.mkdir(output);
   io.signals.on('SIGINT', onInt);
   io.signals.on('SIGTERM', onTerm);
@@ -453,7 +460,7 @@ export async function runHostLoss(plan, io, output) {
         cut.record.mac_heal_requested_ns = String(io.hrtime());
         if (cut.record.id) {
           const heal = startFault('heal', ['fault-heal', cut.record.id]);
-          await Promise.race([heal.done, io.sleep(hostLossLimits.heal_wait_s * 1000)]);
+          await within(heal.done, hostLossLimits.heal_wait_s * 1000);
         }
       }
       if (!evidence.interrupted) {
@@ -486,7 +493,7 @@ export async function runHostLoss(plan, io, output) {
     }
   } finally {
     const bound = hostLossLimits.child_margin_s * 1000 + (pause ? pause.record.seconds * 1000 : 0);
-    if (children.length) await Promise.race([Promise.all(children), io.sleep(bound)]);
+    if (children.length) await within(Promise.all(children), bound);
     for (const [key, record] of Object.entries(evidence.faults)) {
       if (key !== 'heal') record.run_log = parseRunLog(io.readText(join(output, key, 'run.log')));
       record.id ??= record.run_log?.id;

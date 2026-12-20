@@ -719,6 +719,7 @@ coverage:
           - "lab::phase1 host loss pause and kill variants pass only with the daemon fault observed"
           - "lab::phase1 host loss fails a second or misplaced replacement or a false loss and never passes on missing evidence"
           - "lab::phase1 host loss heals the cut and records an interruption as inconclusive"
+          - "lab::phase1 host loss leaves no heal or child drain timer pending after success"
           - "lab::phase1 guest reports only validated daemon and supervisor unit identities"
           - "lab::phase1 host loss entry point refuses without the phase1 lab profile or owned slots before any guest call"
       - job: core/lab-macos
@@ -733,8 +734,20 @@ coverage:
           - "lab::phase1 host loss pause and kill variants pass only with the daemon fault observed"
           - "lab::phase1 host loss fails a second or misplaced replacement or a false loss and never passes on missing evidence"
           - "lab::phase1 host loss heals the cut and records an interruption as inconclusive"
+          - "lab::phase1 host loss leaves no heal or child drain timer pending after success"
           - "lab::phase1 guest reports only validated daemon and supervisor unit identities"
           - "lab::phase1 host loss entry point refuses without the phase1 lab profile or owned slots before any guest call"
+  - capabilities:
+      - feature:lab_phase1_guest_transfer_ownership
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 guest transfers share one listener per signal across more than eleven in flight"
+          - "lab::phase1 guest transfers are all cancelled by SIGTERM or SIGINT and register again afterwards"
+      - job: core/lab-macos
+        tests:
+          - "lab::phase1 guest transfers share one listener per signal across more than eleven in flight"
+          - "lab::phase1 guest transfers are all cancelled by SIGTERM or SIGINT and register again afterwards"
   - capabilities:
       - feature:lab_linux_phase1_loss_stop_measurement
     checks:

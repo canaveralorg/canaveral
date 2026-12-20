@@ -6,6 +6,7 @@ import './soak.test.mjs';
 import './loss-timing.test.mjs';
 import './loss-apply.test.mjs';
 import './host-loss.test.mjs';
+import './phase1-transfer.test.mjs';
 import './loss-stop.test.mjs';
 import './loss-profile-compose.test.mjs';
 import './drain-move.test.mjs';

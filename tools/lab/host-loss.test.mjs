@@ -10,7 +10,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
-  assessHostLoss, hostLossPlan, hostLossProfile, labSlotsReady, parseHostLossArgs, parseRunLog, runHostLoss,
+  assessHostLoss, defaultIo, hostLossLimits, hostLossPlan, hostLossProfile, labSlotsReady, parseHostLossArgs, parseRunLog,
+  runHostLoss,
 } from './host-loss.mjs';
 
 const names = ['c1', 'c2', 'c3', 'h1', 'h2'].map(slot => 'cnv-lab-' + slot);
@@ -485,6 +486,28 @@ test('phase1 host loss heals the cut and records an interruption as inconclusive
   assert.deepEqual(labCalls(io).at(-1), ['fault-heal', cutId]);
   assert.equal(evidence.faults.daemon.exit_code, 0, 'the pause is awaited until it thaws');
   assert.equal(io.signals.listenerCount('SIGTERM'), 0);
+});
+
+test('phase1 host loss leaves no heal or child drain timer pending after success', async () => {
+  const planned = plan();
+  const io = world(planned);
+  const real = defaultIo(receipt()).sleep;
+  const bounds = [hostLossLimits.heal_wait_s * 1000, hostLossLimits.child_margin_s * 1000];
+  const simulated = io.sleep;
+  const started = [];
+  let pending = 0;
+  // Only the two bounds that race a lab child run on real timers.
+  io.sleep = (ms, signal) => {
+    if (!bounds.includes(ms)) return simulated(ms, signal);
+    started.push(ms);
+    pending++;
+    return real(ms, signal).finally(() => { pending--; });
+  };
+  const evidence = await runHostLoss(planned, io, '/evidence/run');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(evidence.status, 'passed', JSON.stringify(evidence.result, null, 2));
+  assert.deepEqual(started, [90_000, 30_000]);
+  assert.equal(pending, 0);
 });
 
 test('phase1 guest reports only validated daemon and supervisor unit identities', t => {
