@@ -2,6 +2,63 @@
 use super::*;
 mod directories;
 mod maintenance;
+// The lab sleep rehearsal exists only in a Linux `lab-sleep-rehearsal` build,
+// and in tests, where it has no installed guard.
+#[cfg(any(test, all(feature = "lab-sleep-rehearsal", target_os = "linux")))]
+mod sleep_rehearsal;
+#[cfg(not(any(test, all(feature = "lab-sleep-rehearsal", target_os = "linux"))))]
+mod sleep_rehearsal {
+    //! Every other build: no guard, so no request is ever read.
+    use super::{Binding, Driver, Exact, SampleClock, ScopeProbe, State};
+
+    pub(super) enum Guard {}
+
+    pub(super) fn installed() -> Option<Guard> {
+        None
+    }
+
+    #[allow(dead_code)]
+    pub(super) struct Facts<'a> {
+        pub(super) exact: Exact,
+        pub(super) boot: Uuid,
+        pub(super) clock: &'a SampleClock,
+        pub(super) scope_empty: &'a ScopeProbe,
+        pub(super) state: State,
+        pub(super) launched: bool,
+        pub(super) stopping: bool,
+        pub(super) report: &'a canaveral_supervisor::Report,
+    }
+
+    pub(super) struct Rehearsal;
+
+    impl Rehearsal {
+        pub(super) fn new(_: Option<Guard>) -> Self {
+            Self
+        }
+
+        pub(super) fn sleeping(&self) -> bool {
+            false
+        }
+
+        pub(super) fn step<D: Driver + Send + Sync + 'static>(
+            &mut self,
+            _: &mut Binding<'_, D>,
+            _: Facts<'_>,
+        ) -> bool {
+            false
+        }
+
+        pub(super) fn interrupt<D: Driver + Send + Sync + 'static>(
+            &mut self,
+            _: &mut Binding<'_, D>,
+            _: Facts<'_>,
+            _: &'static str,
+        ) {
+        }
+    }
+
+    use uuid::Uuid;
+}
 #[cfg(target_os = "linux")]
 use crate::node_enrolment::supervisor::linux::generation_scope_empty;
 use crate::node_enrolment::supervisor::SignedRenewal;
@@ -212,6 +269,7 @@ impl Live {
                     LaunchRuntime {
                         clock: Arc::new(move || clock.sample_non_decreasing()),
                         scope_empty: probe,
+                        rehearsal: sleep_rehearsal::installed(),
                     },
                     Device::prepare,
                 )
@@ -531,6 +589,8 @@ enum Action {
 struct LaunchRuntime {
     clock: SampleClock,
     scope_empty: ScopeProbe,
+    /// Present only in a Linux `lab-sleep-rehearsal` build, or a test.
+    rehearsal: Option<sleep_rehearsal::Guard>,
 }
 
 fn spawn_run<D: Driver + Send + Sync + 'static>(
@@ -560,7 +620,11 @@ fn spawn_run<D: Driver + Send + Sync + 'static>(
         workload: permanent_assignment(key.work.object, key.work.replica),
     };
     let applied = AppliedPlacement { target, placement };
-    let LaunchRuntime { clock, scope_empty } = runtime;
+    let LaunchRuntime {
+        clock,
+        scope_empty,
+        rehearsal,
+    } = runtime;
     let (boot, _) = clock().ok_or(io::ErrorKind::Unsupported)?;
     let timing = Timing::new(TimingLimits {
         fast_rate_ppm: 1_001_000,
@@ -629,6 +693,7 @@ fn spawn_run<D: Driver + Send + Sync + 'static>(
                 heartbeat,
                 stopping: false,
                 stop_request: None,
+                sleep: sleep_rehearsal::Rehearsal::new(rehearsal),
             };
             tracing::dispatcher::with_default(&dispatch, || {
                 actor.drive(&mut binding, applied, || stop(&instance));
@@ -658,6 +723,8 @@ struct RunLoop {
     stopping: bool,
     /// The first request to end a launched run, with its boot-clock sample.
     stop_request: Option<(StopCause, Option<u64>)>,
+    /// The lab sleep rehearsal. Inert unless a guard is installed.
+    sleep: sleep_rehearsal::Rehearsal,
 }
 
 /// What the supervisor was asked before it confirmed a launched run's stop.
@@ -700,28 +767,34 @@ impl RunLoop {
         let mut driver_halted = false;
         let mut last_deadline = None;
         loop {
-            let tick = binding.dispatch(Event::Tick);
+            // A verified planned sleep sends the supervisor no tick: it reads the
+            // unchanged report until the rehearsal wakes it.
+            let report = if self.sleep.sleeping() {
+                binding.report()
+            } else {
+                binding.dispatch(Event::Tick).report
+            };
             let state = if !launched && !self.stopping {
                 State::Prepared
             } else if let Some(terminal) = terminal_state(
                 launched,
                 driver_halted
-                    || (tick.report.inventory.generation()
+                    || (report.inventory.generation()
                         == Some(self.exact.execution.execution_generation)
                         && matches!(
-                            tick.report.inventory.state(),
+                            report.inventory.state(),
                             VmState::Stopped | VmState::ExitedUnverified
                         )),
                 binding.mutation_quiesced(),
                 || (self.scope_empty)(self.exact.execution.execution_generation).unwrap_or(false),
             ) {
                 terminal
-            } else if tick.report.inventory.state() == VmState::Running && !self.stopping {
+            } else if report.inventory.state() == VmState::Running && !self.stopping {
                 State::Running
             } else {
                 State::Uncertain
             };
-            let deadline = tick.report.inventory.armed().map(|arm| arm.deadline);
+            let deadline = report.inventory.armed().map(|arm| arm.deadline);
             if let Some(deadline) = deadline.filter(|deadline| Some(*deadline) != last_deadline) {
                 last_deadline = Some(deadline);
                 record_deadline(
@@ -753,6 +826,24 @@ impl RunLoop {
             if matches!(state, State::Stopped | State::NeverStarted) {
                 return;
             }
+            // Field by field, so the rehearsal can borrow the rest mutably.
+            macro_rules! facts {
+                () => {
+                    sleep_rehearsal::Facts {
+                        exact: self.exact,
+                        boot: self.heartbeat.request.origin.boot,
+                        clock: &self.clock,
+                        scope_empty: &self.scope_empty,
+                        state,
+                        launched,
+                        stopping: self.stopping,
+                        report: &report,
+                    }
+                };
+            }
+            if self.sleep.step(binding, facts!()) {
+                continue;
+            }
             let (action, reply) = match self.receiver.recv_timeout(POLL) {
                 Ok(call) => call,
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -763,6 +854,7 @@ impl RunLoop {
                     self.note_stop_request(StopCause::Released);
                     self.stopping = true;
                     driver_halted |= stop();
+                    self.sleep.interrupt(binding, facts!(), "released");
                     std::thread::sleep(POLL);
                     continue;
                 }
@@ -819,6 +911,8 @@ impl RunLoop {
                     if launched {
                         self.note_stop_request(StopCause::Requested);
                         driver_halted |= stop();
+                        // Served like any stop, then a sleep wakes normally.
+                        self.sleep.interrupt(binding, facts!(), "stop_requested");
                     }
                     Reply::Uncertain
                 }

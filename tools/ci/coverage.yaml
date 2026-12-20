@@ -4888,6 +4888,25 @@ coverage:
       - job: core/foundation
         tests:
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::planned_shutdown::the_store_gate_counts_a_live_confirmation_only_for_its_own_solicitation
+
+  # The lab sleep rehearsal (docs/vm-dispatch.md): a Linux lab-sleep-rehearsal
+  # build only, driving the supervisor's own PrepareSleep and Wake.
+  - capabilities:
+      - feature:lab-sleep-rehearsal
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::rehearsal::the_guard_reads_only_a_private_root_owned_request_with_the_exact_schema
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::rehearsal::only_a_lab_build_installs_a_guard
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::rehearsal::the_monotonic_bound_distrusts_a_slow_boot_clock
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::rehearsal::a_rehearsed_sleep_pauses_lets_the_watchdog_halt_and_wakes_after_the_deadline
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::rehearsal::a_stop_while_sleeping_is_served_and_the_supervisor_wakes_at_once
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::rehearsal::a_stalled_clock_ends_the_sleep_without_resuming_and_a_second_request_is_ignored
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::rehearsal::a_missing_clock_ends_the_sleep_without_resuming
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::rehearsal::a_refused_request_changes_nothing_and_uses_up_the_execution
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 builder pins the artifacts and refuses a different source, missing probe or absent fault hooks"
   - capabilities:
       - feature:lease-model-mutation-ordinary-renewal-deadline
     checks:

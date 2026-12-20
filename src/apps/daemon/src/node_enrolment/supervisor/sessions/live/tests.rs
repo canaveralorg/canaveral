@@ -1,6 +1,7 @@
 use super::*;
 
 mod maintenance;
+mod rehearsal;
 
 #[test]
 fn an_exited_qemu_with_a_process_in_the_scope_remains_uncertain() {
@@ -169,6 +170,18 @@ impl Lifecycle {
         driver: Option<canaverald::compute::protected::session_device::MemoryDriver>,
         key: Option<Key>,
     ) -> Self {
+        Self::with_options(peer, driver, key, None)
+    }
+
+    /// With a rehearsal, the run's clock is the driver's own clock on the
+    /// fixture boot, as both are CLOCK_BOOTTIME in an installed supervisor.
+    /// It reads as missing while the rehearsal's flag is set.
+    fn with_options(
+        peer: Option<(Uuid, &rcgen::KeyPair)>,
+        driver: Option<canaverald::compute::protected::session_device::MemoryDriver>,
+        key: Option<Key>,
+        rehearsal: Option<(sleep_rehearsal::Guard, Arc<std::sync::atomic::AtomicBool>)>,
+    ) -> Self {
         use base64::{engine::general_purpose::STANDARD, Engine};
         use canaveral_domain::PublicControlCa;
         use std::{os::unix::fs::PermissionsExt, sync::atomic::Ordering};
@@ -262,6 +275,24 @@ impl Lifecycle {
         live.new_run = Box::new(move |key, generation, spec, trust, root, scope_empty| {
             let reads = reads.clone();
             let driver = driver.clone();
+            let (clock, guard): (SampleClock, _) = match (&rehearsal, &driver) {
+                (Some((guard, missing)), Some(driver)) => {
+                    use canaverald::compute::protected::session_device::Driver as _;
+                    let (driver, missing) = (driver.clone(), missing.clone());
+                    let clock = Arc::new(move || {
+                        if missing.load(Ordering::Acquire) {
+                            return None;
+                        }
+                        let now = driver.continuous_now().ok()?.elapsed().as_nanos();
+                        Some((boot, Instant(u64::try_from(now).ok()?)))
+                    });
+                    (clock, Some(guard.clone()))
+                }
+                _ => (
+                    Arc::new(move || Some((boot, Instant(reads.fetch_add(1, Ordering::AcqRel))))),
+                    None,
+                ),
+            };
             spawn_run(
                 key,
                 generation,
@@ -269,10 +300,9 @@ impl Lifecycle {
                 trust,
                 root,
                 LaunchRuntime {
-                    clock: Arc::new(move || {
-                        Some((boot, Instant(reads.fetch_add(1, Ordering::AcqRel))))
-                    }),
+                    clock,
                     scope_empty,
+                    rehearsal: guard,
                 },
                 |root, applied, spec, trust| {
                     Device::prepare_with(

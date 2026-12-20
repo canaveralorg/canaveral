@@ -3464,7 +3464,7 @@ test('phase1 builder pins the artifacts and refuses a different source, missing 
   const plainDaemon = scripts[0];
   const daemon = plainDaemon.toString().replace('case "$1" in',
     'case "$1" in serve) test "$2" = --help && echo --loss-timing-lab ;;');
-  scripts[0] = Buffer.from(daemon + '# lab dropped outbound Raft request\n');
+  scripts[0] = Buffer.from(daemon + '# lab dropped outbound Raft request\n# canaveral::lab_sleep_evidence\n');
   const build = phase1Build(scripts);
   const source = join(lab.root, 'checkout');
   mkdirSync(join(source, 'src/core/api'), { recursive: true });
@@ -3484,7 +3484,7 @@ mkdir -p "$out/examples"
 case "$1" in
   build)
     if [[ " $* " == *' -p canaverald '* ]]; then
-      [[ " $* " == *' --features lab-raft-faults '* ]] || exit 2
+      [[ " $* " == *' --features lab-raft-faults,lab-sleep-rehearsal '* ]] || exit 2
     fi
     cp canaverald canaveral "$out"
     cp qemu-helper "$out/examples" ;;
@@ -3513,6 +3513,8 @@ cp release-build.json "$4/build.json"
     writeFileSync(join(source, 'canaverald'), broken);
     assert.match(run(stageCommit).stderr, /lacks the lab timing option or the Raft fault hook/);
   }
+  writeFileSync(join(source, 'canaverald'), scripts[0].toString().replace('# canaveral::lab_sleep_evidence\n', ''));
+  assert.match(run(stageCommit).stderr, /lacks the lab sleep rehearsal/);
   writeFileSync(join(source, 'canaverald'), scripts[0]);
   const result = run(stageCommit);
   assert.equal(result.status, 0, result.stderr);

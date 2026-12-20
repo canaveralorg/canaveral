@@ -531,3 +531,92 @@ An ordinary grant has a `canaveral::heartbeat_receipt` with
 continuation record whose `execution`, `challenge` and `sent_ns` match one
 `reserved_promise_signed` record from each issuer. Use clock-calibrated
 intervals to place either record on the run's timeline.
+
+## Lab sleep rehearsal
+
+A Linux lab guest cannot sleep the way a Mac does, and pausing QEMU from
+outside the supervisor is an unexpected execution that the supervisor fences.
+The rehearsal instead sends the supervisor its own `PrepareSleep` and `Wake`
+events, through the binding on the run loop that owns the execution, as a
+host about to sleep would. It rehearses phase 1 item 3 on a disposable guest.
+It does not replace the real Mac sleep that item still needs (D106).
+
+Only a Linux daemon built with the nondefault `lab-sleep-rehearsal` feature
+contains the rehearsal, and only `tools/lab/build-phase1.sh` turns the feature
+on. Every other build, test builds included, never reads a request. The
+supervisor's policy and defaults are unchanged, and the rehearsal can grant,
+renew, launch or resume nothing.
+
+**Request.** One file per execution:
+`/run/canaveral-lab-sleep/<execution>.json`, where `<execution>` is the
+execution generation UUID. The run loop looks for the file every 500 ms once
+its run is launched. Whatever it then finds, the execution has used its only
+request, so a refused or later file is never read. The checks:
+
+- `/etc/canaveral-lab-guest` is a regular file owned by root, not a link.
+- The directory is owned by root, is not a link, and is not writable by group
+  or other.
+- The file is a regular file owned by root, not a symbolic link and with one
+  hard link, has no group or other permissions, and holds at most 1,024 bytes.
+  Write it under another name in the same directory, private from creation,
+  and rename it into place.
+- It is exactly `{"execution","permit","boot","nonce","not_after_ns"}`, every
+  value a string. UUIDs are lowercase and hyphenated; `nonce` is a version 4
+  UUID. `permit` and `not_after_ns` are canonical nonzero decimals.
+- `execution` is the file's name and the run's execution, `permit` its
+  permit, and `boot` the supervisor's boot origin (the kernel boot ID) and
+  the boot of the clock sample.
+- The run is running and not stopping, its VM runs that generation with no
+  condition, and its arm is confirmed with no other arm pending.
+- `not_after_ns` equals the armed deadline exactly, and at least 30 s of it
+  remain. Cut the host's renewals first, so the deadline cannot move.
+
+The armed deadline is the one the watchdog enforces: the `armed` record below
+carries it. The placement `deadline` record carries the grant deadline,
+`sent + duration`, which is later. Do not use it here.
+
+**Sleep.** An accepted request sends `PrepareSleep`. The pause is confirmed
+when the dispatch returns no outcome and no condition, the inventory shows
+that generation paused, and the arm is unchanged. The supervisor must then
+refuse to record a renewal request. Both hold, or the rehearsal fails and
+wakes the supervisor at once.
+
+While the sleep is verified the run loop sends the supervisor no tick, so
+only the independent watchdog acts at the deadline. The paused run reports
+`uncertain`, so renewals, grants, roster activations and maintenance are
+refused, and it cannot launch again. A `Stop` is served as usual, after which
+the supervisor wakes at once; so does a dropped session. The run loop probes
+the execution's scope every 50 ms. When the boot clock reaches the deadline
+plus 10 s, the rehearsal sends `Wake`, even if the scope is already empty.
+After the deadline a wake fences; before it a paused VM stays paused. Nothing
+resumes it.
+
+The boot clock is bounded while paused. A missing sample or one from another
+boot, a clock that stands still for 5 s, or more monotonic time since the
+pause than the clock needs to reach the planned wake plus 5 s each fail the
+rehearsal and wake the supervisor at once.
+
+**Evidence** (`canaveral::lab_sleep_evidence`, supervisor journal). One JSON
+record per event. The fields are `event`, `execution`, `permit`, `boot`, and
+when known `nonce`, `boot_ns`, `deadline_ns` and `reason`. Every value is a
+string, and nanoseconds are CLOCK_BOOTTIME on `boot`. The identifiers name
+the run, not the request. `deadline_ns` is the armed deadline.
+
+| `event` | Written | `boot_ns` |
+| --- | --- | --- |
+| `armed` | Once for each armed deadline while the run waits for a request | When announced |
+| `refused` | The request was not accepted; nothing changed. `deadline_ns` is the current arm | When refused |
+| `paused` | Only for a confirmed pause with renewals refused | After both checks |
+| `empty` | The first probe that found the scope empty during the pause | That probe; the halt is no later |
+| `woke` | The supervisor woke and its inventory does not show the VM running | Just before `Wake` |
+| `failed` | Something was uncertain; see `reason` | When decided |
+
+Refusal reasons are `directory`, `file`, `not_lab_guest`, `schema`,
+`nonce`, `execution`, `permit`, `boot`, `clock`, `not_running`, `not_armed`,
+`deadline` and `too_late`. Failure reasons are `pause_unconfirmed`,
+`renewal_not_refused`, `clock_missing`, `clock_boot`, `clock_stalled`,
+`clock_bound`, `stop_requested` and `released` (each followed by an
+immediate wake), `empty_before_due` (the halt came before the deadline),
+`watchdog_not_observed` and `scope_unreadable` (no empty scope by the wake),
+and `resumed` (the wake left the VM running, in place of `woke`). The
+placement `stop` record still reports the stop that follows.
