@@ -285,6 +285,22 @@ async fn refused(target: Target) {
     }
 }
 
+async fn connects(target: Target, backend: &tokio::net::TcpListener) {
+    let client = direct(target);
+    let accepted = tokio::time::timeout(WAIT, backend.accept())
+        .await
+        .expect("granted backend refused TCP")
+        .unwrap();
+    drop((client, accepted));
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Refresh {
+    Runs,
+    Skipped,
+    Fails,
+}
+
 async fn exchange(
     public: SocketAddr,
     backend: &tokio::net::TcpListener,
@@ -547,12 +563,46 @@ async fn routed_ingress_admits_exact_ports_and_withdraws_before_address_reuse() 
 
     // Control lists the local backend throughout. Only this host's passing
     // observation of that exact replica, over its own attachment, admits it.
-    // The remote backend shows that each gate was installed again.
+    // Each fault starts from a healthy local installation and must close its
+    // kernel tuple whether the next update runs, is skipped or fails. The
+    // remote backend stays reachable.
     let healthy = passing(project, local_backend.permit, local_handle);
     let mut next_generation = project;
     next_generation.generation = NonZeroU64::new(2).unwrap();
+    let held_port = veths(&first)
+        .into_iter()
+        .find(|port| port.1.ends_with(&local_handle.token.to_string()))
+        .expect("local attachment port in mesh namespace");
+    let relabel = |alias: &str| {
+        ip(
+            &first,
+            &["link", "set", "dev", &held_port.0, "alias", alias],
+        );
+    };
+    let local_target = |ingress: &Arc<network::NetNamespace>| {
+        target(
+            ingress.clone(),
+            source,
+            local_listen.local_addr().unwrap(),
+            local_backend,
+        )
+    };
+    let remote_target = |ingress: &Arc<network::NetNamespace>| {
+        target(
+            ingress.clone(),
+            source,
+            remote_listen.local_addr().unwrap(),
+            remote_backend,
+        )
+    };
+    let namespace = || {
+        platform.state.lock().unwrap().live[&key(retirement)]
+            .namespace
+            .clone()
+    };
     for (fault, replica) in [
         ("missing", None),
+        ("failed port check", Some(healthy)),
         (
             "another permit",
             Some(LocalReplica {
@@ -596,26 +646,81 @@ async fn routed_ingress_admits_exact_ports_and_withdraws_before_address_reuse() 
             }),
         ),
     ] {
-        *host.local.lock().unwrap() = replica.into_iter().collect();
-        let prepared = platform
-            .prepare_blocking(&projection, horizon(), &[])
-            .unwrap();
-        assert!(
-            prepared.gates.contains_key(&(route, remote_backend.permit)),
-            "{fault}: the remote backend lost its gate"
-        );
-        assert!(
-            !prepared.gates.contains_key(&(route, local_backend.permit)),
-            "{fault}: the local backend was admitted"
-        );
-        refused(target(
-            ingress.clone(),
-            source,
-            local_listen.local_addr().unwrap(),
-            local_backend,
-        ))
-        .await;
+        for refresh in [Refresh::Runs, Refresh::Skipped, Refresh::Fails] {
+            let case = format!("{fault}, update {refresh:?}");
+            *host.local.lock().unwrap() = vec![healthy];
+            let prepared = platform
+                .prepare_blocking(&projection, horizon(), &[])
+                .unwrap();
+            assert!(
+                prepared.gates.contains_key(&(route, local_backend.permit)),
+                "{case}: the healthy local backend has no gate"
+            );
+            connects(local_target(&namespace()), &local_listen).await;
+
+            *host.local.lock().unwrap() = replica.into_iter().collect();
+            if fault == "failed port check" {
+                relabel("foreign");
+            }
+            let mut update = projection.clone();
+            let mut current = horizon();
+            match refresh {
+                Refresh::Runs => {}
+                // Under a second of admission is left, so no batch runs.
+                Refresh::Skipped => current.sent_nanos -= 2_500_000_000,
+                // An expired remote backend makes the installation fail.
+                Refresh::Fails => {
+                    update.publications[0].backends[1].valid_until = update.clock;
+                }
+            }
+            let prepared = platform.prepare_blocking(&update, current, &[]).unwrap();
+            assert!(
+                prepared.gates.contains_key(&(route, remote_backend.permit)),
+                "{case}: the remote backend lost its gate"
+            );
+            assert!(
+                !prepared.gates.contains_key(&(route, local_backend.permit)),
+                "{case}: the local backend was admitted"
+            );
+            connects(remote_target(&namespace()), &remote_listen).await;
+            refused(local_target(&namespace())).await;
+            if fault == "failed port check" {
+                relabel(&held_port.1);
+            }
+        }
     }
+
+    // A short local observation bounds local admission only. A stream that
+    // was already open and the remote backend keep their own cutoffs.
+    *host.local.lock().unwrap() = vec![healthy];
+    platform
+        .prepare_blocking(&projection, horizon(), &[])
+        .unwrap();
+    let mut held = direct(local_target(&namespace()));
+    let (mut held_backend, _) = tokio::time::timeout(WAIT, local_listen.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    copy_response(&mut held, &mut held_backend).await;
+    let current = horizon();
+    let until = current.sent_nanos + 1_500_000_000;
+    *host.local.lock().unwrap() = vec![LocalReplica {
+        local_until: Some(Instant(until)),
+        ..healthy
+    }];
+    let prepared = platform
+        .prepare_blocking(&projection, current, &[])
+        .unwrap();
+    let own = prepared.gates[&(route, local_backend.permit)];
+    let sibling_gate = prepared.gates[&(route, remote_backend.permit)];
+    assert!(own.accept_until <= until);
+    assert!(own.accept_until < sibling_gate.accept_until);
+    assert_eq!(own.flow_until, sibling_gate.flow_until);
+    sleep_until(&clock, until).await;
+    connects(remote_target(&namespace()), &remote_listen).await;
+    refused(local_target(&namespace())).await;
+    copy_response(&mut held, &mut held_backend).await;
+    drop((held, held_backend));
     *host.local.lock().unwrap() = vec![healthy];
 
     drop(occupied);

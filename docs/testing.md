@@ -415,13 +415,27 @@ the attachment half. An `Attached` routed attachment qualifies. A wrong
 handle, address holder or network generation, an expired deadline, a fence or
 a local bridge does not. They use a fake engine, so they inspect no port.
 
+A local backend's observation carries its exact cutoff. The packet gate and
+the reactor admit no new connection to that backend after it, while open
+streams and remote backends keep their own cutoffs. Every refresh rechecks
+the evidence, including for a publication outside the update batch or whose
+update fails, and deletes the kernel tuple it no longer covers without
+renewing anything.
+
 The [Linux executor fixture](../src/apps/daemon/src/node_enrolment/executor/worker/ingress/native.rs)
 never marks an attachment ready. With control still listing the local
-backend, it removes the host's observation, or replaces it with one that is
-expired, refused or for another permit, generation or attachment. Each time
-the remote backend keeps its gate and the local backend accepts no
-connection. The fixture supplies the observations. It runs no executor loop
-or probes.
+backend, it starts from a healthy local gate and then removes the host's
+observation, replaces it with one that is expired, refused or for another
+permit, generation or attachment, or relabels the attachment's port. It does
+this with the next update running, skipped and failing. Each time the remote
+backend still accepts a connection and the local backend accepts none. It
+also gives the local observation a short cutoff. The fixture supplies the
+observations. It runs no executor loop or probes, and no observation expires
+between the daemon's read and the installation.
+
+A portable [reactor test](../src/apps/daemon/src/ingress/tests.rs) checks
+that one backend's earlier admission cutoff closes neither its flows nor its
+sibling's admission.
 
 ## Mesh read-back timing evidence
 

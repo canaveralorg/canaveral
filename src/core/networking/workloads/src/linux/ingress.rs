@@ -62,10 +62,10 @@ impl Linux {
         target: &NetNamespace,
         address: Ipv4Addr,
         peer: Option<&str>,
-        destinations: &BTreeSet<SocketAddrV4>,
+        destinations: &BTreeMap<SocketAddrV4, Option<Deadline>>,
         fresh: Deadline,
         deadline: Deadline,
-    ) -> Result<(Deadline, Deadline), Error> {
+    ) -> Result<(BTreeMap<SocketAddrV4, Deadline>, Deadline), Error> {
         let epoch = || {
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -80,12 +80,30 @@ impl Linux {
                 || deadline.clock != now.clock
                 || fresh.clock != now.clock
                 || incoming < 1_000
-                || incoming > remaining)
+                || incoming > remaining
+                || destinations
+                    .values()
+                    .flatten()
+                    .any(|own| own.clock != now.clock))
         {
             return Err(Error::Engine);
         }
         let cutoff = wall_cutoff(wall, remaining).ok_or(Error::Engine)?;
-        let new_cutoff = wall_cutoff(wall, incoming).ok_or(Error::Engine)?;
+        // A destination with its own admission cutoff never gets a later
+        // one. If that cutoff passed during preparation, it is not installed.
+        let mut admissions = BTreeMap::new();
+        for (destination, own) in destinations {
+            if own.is_some_and(|own| own.millis <= now.millis) {
+                continue;
+            }
+            let requested = own.map_or(fresh, |own| Deadline {
+                millis: own.millis.min(fresh.millis),
+                ..fresh
+            });
+            let left = requested.millis.get().saturating_sub(now.millis.get());
+            let new_cutoff = wall_cutoff(wall, left).ok_or(Error::Engine)?;
+            admissions.insert(*destination, (requested, new_cutoff));
+        }
         let tables = self.ingress_nft(target, &["-j", "list", "ruleset"], None)?;
         let entries = nft_entries(&tables)?;
         let mut rules = String::new();
@@ -99,14 +117,42 @@ impl Linux {
             }
             writeln!(rules, "delete table inet {TABLE}").unwrap();
         }
-        rules.push_str(&render(
-            address,
-            peer,
-            destinations,
-            remaining,
-            new_cutoff,
-            cutoff,
-        ));
+        rules.push_str(&render(address, peer, &admissions, remaining, cutoff));
+        let expected = if peer.is_some() && !admissions.is_empty() {
+            admissions.len() + 2
+        } else {
+            0
+        };
+        if let Err(error) = self.apply_gate(target, &rules, expected) {
+            // The installed rules are unknown. Every accept rule needs the
+            // set, so emptying it closes the gate.
+            let _ = self.ingress_nft(target, &["flush", "set", "inet", TABLE, "backends"], None);
+            return Err(error);
+        }
+        if admissions.is_empty() {
+            return Ok((BTreeMap::new(), deadline));
+        }
+        let boot = self.now()?;
+        let wall = epoch()?;
+        let installed = |requested: Deadline, cutoff| Deadline {
+            clock: requested.clock,
+            millis: requested.millis.min(
+                NonZeroU64::new(boot_cutoff(boot.millis.get(), wall, cutoff))
+                    .unwrap_or(NonZeroU64::MIN),
+            ),
+        };
+        Ok((
+            admissions
+                .into_iter()
+                .map(|(destination, (requested, cutoff))| {
+                    (destination, installed(requested, cutoff))
+                })
+                .collect(),
+            installed(deadline, cutoff),
+        ))
+    }
+
+    fn apply_gate(&self, target: &NetNamespace, rules: &str, expected: usize) -> Result<(), Error> {
         self.ingress_nft(target, &["-f", "-"], Some(rules.as_bytes()))?;
         let read_back = self.ingress_nft(target, &["-j", "list", "table", "inet", TABLE], None)?;
         let entries = nft_entries(&read_back)?;
@@ -126,30 +172,27 @@ impl Linux {
             .iter()
             .filter(|entry| entry.get("rule").is_some())
             .count();
-        if !owned
-            || policies != 3
-            || count
-                != if peer.is_some() && !destinations.is_empty() {
-                    3
-                } else {
-                    0
-                }
-        {
+        if !owned || policies != 3 || count != expected {
             return Err(Error::Engine);
         }
-        if destinations.is_empty() {
-            return Ok((fresh, deadline));
-        }
-        let boot = self.now()?;
-        let wall = epoch()?;
-        let installed = |requested: Deadline, cutoff| Deadline {
-            clock: requested.clock,
-            millis: requested.millis.min(
-                NonZeroU64::new(boot_cutoff(boot.millis.get(), wall, cutoff))
-                    .unwrap_or(NonZeroU64::MIN),
-            ),
-        };
-        Ok((installed(fresh, new_cutoff), installed(deadline, cutoff)))
+        Ok(())
+    }
+
+    /// Delete destinations from the installed set. Nothing is added and no
+    /// cutoff moves, so this can only remove authority.
+    fn ungate(
+        &self,
+        target: &NetNamespace,
+        destinations: &BTreeSet<SocketAddrV4>,
+    ) -> Result<(), Error> {
+        let elements = destinations
+            .iter()
+            .map(|destination| format!("{} . {}", destination.ip(), destination.port()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let rules = format!("delete element inet {TABLE} backends {{ {elements} }}\n");
+        self.ingress_nft(target, &["-f", "-"], Some(rules.as_bytes()))?;
+        Ok(())
     }
 }
 
@@ -164,9 +207,8 @@ fn nft_entries(bytes: &[u8]) -> Result<Vec<serde_json::Value>, Error> {
 fn render(
     address: Ipv4Addr,
     peer: Option<&str>,
-    destinations: &BTreeSet<SocketAddrV4>,
+    destinations: &BTreeMap<SocketAddrV4, (Deadline, u64)>,
     remaining: u64,
-    new_cutoff: u64,
     cutoff: u64,
 ) -> String {
     let mut rules = format!("table inet {TABLE} {{\n comment \"{OWNER}\"\n");
@@ -174,7 +216,7 @@ fn render(
         rules.push_str(
             " set backends { type ipv4_addr . inet_service; flags timeout; elements = { ",
         );
-        for (index, destination) in destinations.iter().enumerate() {
+        for (index, destination) in destinations.keys().enumerate() {
             if index != 0 {
                 rules.push_str(", ");
             }
@@ -198,7 +240,12 @@ fn render(
             match hook {
                 "input" => writeln!(rules, "  iifname \"{peer}\" ip daddr {address} ip saddr . tcp sport @backends ct state established meta time < {cutoff} accept").unwrap(),
                 "output" => {
-                    writeln!(rules, "  oifname \"{peer}\" ip saddr {address} ip daddr . tcp dport @backends ct state new meta time < {new_cutoff} accept").unwrap();
+                    // Each admission rule also needs set membership, so
+                    // deleting an element closes it.
+                    for (destination, (_, new_cutoff)) in destinations {
+                        let (ip, port) = (destination.ip(), destination.port());
+                        writeln!(rules, "  oifname \"{peer}\" ip saddr {address} ip daddr {ip} tcp dport {port} ip daddr . tcp dport @backends ct state new meta time < {new_cutoff} accept").unwrap();
+                    }
                     writeln!(rules, "  oifname \"{peer}\" ip saddr {address} ip daddr . tcp dport @backends ct state established meta time < {cutoff} accept").unwrap();
                 }
                 _ => {}
@@ -249,7 +296,7 @@ impl ProjectNetworks<Linux> {
         spec.service = ATTACHMENT_SERVICE.to_owned().try_into()?;
         spec.egress = Egress::None;
         self.engine
-            .gate(target, source, None, &BTreeSet::new(), deadline, deadline)?;
+            .gate(target, source, None, &BTreeMap::new(), deadline, deadline)?;
         let network = spec.network;
         match self.ingress_operation(
             network,
@@ -292,17 +339,19 @@ impl ProjectNetworks<Linux> {
     }
 
     /// The namespace gate confines traffic even if the proxy attempts the
-    /// wrong port. Return the effective admission and flow cutoffs after
-    /// reading back the installed rules.
+    /// wrong port. A destination may carry its own earlier admission cutoff,
+    /// which does not shorten established flows. Return each installed
+    /// destination's admission cutoff and the flow cutoff after reading back
+    /// the installed rules.
     pub fn gate_ingress(
         &mut self,
         endpoint: &Endpoint,
         target: &NetNamespace,
-        destinations: &BTreeSet<SocketAddrV4>,
+        destinations: &BTreeMap<SocketAddrV4, Option<Deadline>>,
         fresh: Deadline,
         deadline: Deadline,
         floors: &AuthorityFloors,
-    ) -> Result<(Deadline, Deadline), Error> {
+    ) -> Result<(BTreeMap<SocketAddrV4, Deadline>, Deadline), Error> {
         let network = endpoint.spec.network;
         let found = self.ingress_endpoint(network, endpoint.spec.assignment, floors)?;
         if found.as_ref() != Some(endpoint)
@@ -311,7 +360,7 @@ impl ProjectNetworks<Linux> {
                 .spec
                 .deadline
                 .is_none_or(|held| held.clock != deadline.clock || held.millis < deadline.millis)
-            || destinations.iter().any(|destination| {
+            || destinations.keys().any(|destination| {
                 destination.port() == 0
                     || !self
                         .state
@@ -356,6 +405,18 @@ impl ProjectNetworks<Linux> {
             fresh,
             deadline,
         )
+    }
+
+    /// Close destinations of an installed gate without renewing anything.
+    pub fn revoke_ingress(
+        &mut self,
+        target: &NetNamespace,
+        destinations: &BTreeSet<SocketAddrV4>,
+    ) -> Result<(), Error> {
+        if destinations.is_empty() {
+            return Ok(());
+        }
+        self.engine.ungate(target, destinations)
     }
 
     /// Whether ingress can reach `address` through this exact attachment of

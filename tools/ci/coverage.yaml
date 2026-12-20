@@ -14913,6 +14913,9 @@ coverage:
       - job: core/host-executor-native
         tests:
           - canaverald-bin::node_enrolment::executor::worker::ingress::native::routed_ingress_admits_exact_ports_and_withdraws_before_address_reuse
+      - job: core/daemon
+        tests:
+          - canaverald::ingress::tests::readiness::a_shorter_admission_cutoff_leaves_flows_and_siblings
   - capabilities:
       - feature:ingress-executor-retry-and-fair-cleanup
     checks:
