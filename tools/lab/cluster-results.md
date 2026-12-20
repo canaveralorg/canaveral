@@ -1706,8 +1706,8 @@ WireGuard link between machines.
 The ingress packet gate and the project bridge enforce separate limits.
 The bridge reserves two seconds for dispatch and rounds down to seconds,
 so its ports can expire before that probe. Neither log recorded the live
-bridge port sets. The next fixture records those sets and probes four
-seconds before expiry, outside that reserve. The post-expiry checks remain
+bridge port sets. The next fixture records those sets and probes five
+seconds before the earliest packet gate cutoff, outside that reserve. The post-expiry checks remain
 at the original mesh deadline.
 
 ```text

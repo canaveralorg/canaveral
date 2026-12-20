@@ -385,12 +385,15 @@ machine supplies the grant. The refresh thread reads the delivered plan's
 prefixes, which change only when a plan arrives. A stalled refresh clears
 them within one second. With control cut, new admissions stop at the
 snapshot age in the reactor and the kernel. The fixture checks established
-reactor and kernel-only streams four seconds before the mesh deadline.
+reactor and kernel-only streams five seconds before the earliest installed
+gate cutoff, which can precede the final mesh deadline by about a second.
 The project bridge reserves two seconds for dispatch and rounds its
 remaining timeout down to whole seconds. A port can therefore close up to
-three seconds early, even while the listener's own gate is still open.
-The fixture samples the bridge port sets before the probe and again inside
-that reserve. It checks that all streams have stopped by the deadline.
+three seconds before its own attachment deadline. The fixture checks the
+remaining timeout of both listener ports before probing. It samples them
+again 1.5 seconds before the mesh deadline and checks that the public
+client connections are still open. It checks that all streams have
+stopped by the deadline.
 This checks the combined path and cannot isolate which filter stopped a
 packet. The
 snapshot at index 11 prepares no gate after the mesh catches up. At index 12

@@ -1633,17 +1633,45 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
         // floors the remaining timeout to seconds (network::linux::policy).
         // Probe after admission closes, before even that earlier cutoff.
         // Leave 10 ms for conversion to milliseconds, as for the gate above.
-        let bridge_bound = deadline - 3_010_000_000;
-        sleep_until(&clock, deadline - 4_000_000_000).await;
+        // A retained gate can be older than the final mesh grant. Each
+        // attachment lasts at least to its gate's flow cutoff.
+        let bridge_bound = earliest_gate - 3_010_000_000;
+        let host_links = veths(&first);
+        let ingress_ports = [retained_listener, revoked_listener].map(|listener| {
+            let links = veths(&namespace(listener));
+            assert_eq!(links.len(), 1);
+            let alias = &links[0].1;
+            assert!(!alias.is_empty());
+            let mut matching = host_links.iter().filter(|(_, other)| other == alias);
+            let (name, _) = matching.next().expect("ingress port on the project bridge");
+            assert!(matching.next().is_none(), "ambiguous ingress veth alias");
+            name.as_str()
+        });
+        assert_ne!(ingress_ports[0], ingress_ports[1]);
+        sleep_until(&clock, earliest_gate - 5_000_000_000).await;
+        let sampled = clock.sample_non_decreasing().unwrap().1 .0;
         let ports = bridge_live_sets(&first);
-        assert!(!ports.is_empty(), "missing project bridge port set");
-        eprintln!("bridge ports before the established stream probes: {ports:?}");
+        eprintln!("bridge ports before the established stream probes at {sampled}: {ports:?}");
+        let mut probe_end = bridge_bound;
+        for name in ingress_ports {
+            // nft JSON gives the remaining timeout in whole seconds.
+            // Count down from before the read and finish within both bounds.
+            let entry = ports
+                .iter()
+                .filter_map(|set| set["elem"].as_array())
+                .flatten()
+                .find(|row| row["elem"]["val"] == name)
+                .unwrap_or_else(|| panic!("bridge port {name} has no live element"));
+            let seconds = entry["elem"]["expires"].as_u64().expect("port expires");
+            assert!(seconds > 0, "bridge port {name} is expiring");
+            probe_end = probe_end.min(sampled + seconds * 1_000_000_000);
+        }
         let check_window = |what: &str, index| {
             let now = clock.sample_non_decreasing().unwrap().1 .0;
             eprintln!("{what} backend {index}: boot {now}, first packet gate {earliest_gate}, mesh deadline {deadline}");
             assert!(
-                now < earliest_gate && now < bridge_bound,
-                "positive probe missed the gate or the bridge reserve at {bridge_bound}"
+                now < earliest_gate && now < probe_end,
+                "positive probe missed the gate or the live bridge window at {probe_end}"
             );
         };
         for (index, (client, server)) in kernel.iter_mut().enumerate() {
@@ -1670,6 +1698,14 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
         sleep_until(&clock, deadline - 1_500_000_000).await;
         let ports = bridge_live_sets(&first);
         eprintln!("bridge ports inside the dispatch reserve: {ports:?}");
+        // The public client leg does not cross the project bridge. Earlier
+        // payloads were drained. It must still be open, with nothing to read.
+        for (client, _, _) in &streams {
+            assert!(
+                matches!(client.try_read(&mut [0]), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
+                "reactor closed or sent unexpected data before its installed cutoff"
+            );
+        }
         assert!(mesh.now().admits(REVOKED));
         let renewal = mesh.now().challenge();
 
