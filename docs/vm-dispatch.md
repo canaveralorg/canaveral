@@ -365,11 +365,34 @@ offer and activation, and converts the confirmation for the store's planned
 shutdown gate, returning the store's solicitation unchanged. A lost reply is
 retried as above.
 
-Nothing in a shipping build calls these operations, and the gate stays closed
-in every build, so each answers `closed`. The host daemon has no channel yet
-that relays a controller's solicitation to it or the reply back, nothing
-checks that an offer's list names exactly the requests of the host's
-protected executions, and there is no qualified maintenance clock bound.
+The host daemon's coordinator (`sessions::coordinator`) builds the host's
+one acknowledgement from these calls for a pinned inventory: the host
+incarnation and every protected execution it runs, which the caller reads
+from one applied state of its replica.
+
+| Step | Contract |
+| --- | --- |
+| `Pinned::new(host, executions)` | Refuses an empty or oversized pin, another host or incarnation, and a repeated slot or generation. |
+| `Round::collect(client, pinned)` | Checks the session list against the pin, takes one request from each execution, and checks the list again. `requests()` is this host's entry for the controller's offer. |
+| `Round::prepare(client, offer, bound)` | Refuses before sending without a bound, for an offer whose entry is not exactly this incarnation and the collected challenges, or for a duration the bound does not cover. Checks the list, prepares every execution, checks each preparation's position, request, challenge digest, sample, duration and charge against the bound, checks the list again, and only then returns `MaintenanceAcknowledgement`. A repeat for the acknowledged offer sends nothing and returns the same acknowledgement. |
+| `Round::answer(client, offer, activation, solicitation)` | Only for the acknowledged offer. Installs on the execution whose request the solicitation names, and returns the solicitation unchanged with the confirmation. |
+
+The list must name each pinned execution once and running, and no other
+prepared, running or uncertain session. Every failure returns no
+acknowledgement and leaves the round usable. Durable preparations stay, and
+a retry with the same committed offer re-confirms them unchanged. Until a
+preparation lapses, the supervisor issues no new request for that execution,
+so a new round's `collect` is declined. Collected requests live only in the
+round, so a host daemon restart during a round leaves it waiting for those
+preparations to lapse. Run one round per host at a time: a second round's
+requests replace the first's, so the first round prepares nothing.
+
+Nothing in a shipping build calls these operations or the coordinator, and
+the gate stays closed in every build, so each answers `closed`. The host
+daemon has no channel yet that relays an offer's host entry, an
+acknowledgement, a controller's solicitation or a reply between host and
+controller, nothing supplies the pinned inventory from the replica, and
+there is no qualified maintenance clock bound.
 Canaveral ships no qualified bound. Until those exist, the gate refuses before
 anything is journaled. Once open, an installed deadline reaches the native watchdog
 through the ordinary arm. A supervisor restart still fences every running

@@ -10,6 +10,7 @@ use canaveral_supervisor::{
 use canaverald::compute::protected::session_device::MemoryDriver;
 use std::sync::atomic::Ordering;
 
+mod coordinator;
 mod planned_shutdown;
 mod socket;
 

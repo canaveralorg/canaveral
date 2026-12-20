@@ -21,6 +21,8 @@ use uuid::Uuid;
 
 #[cfg(any(target_os = "linux", test))]
 mod client;
+#[cfg(any(target_os = "linux", test))]
+pub(in crate::node_enrolment) mod coordinator;
 pub(in crate::node_enrolment) mod maintenance;
 #[cfg(any(target_os = "linux", test))]
 pub(in crate::node_enrolment) use client::Client;

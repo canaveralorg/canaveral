@@ -5128,6 +5128,21 @@ coverage:
           - canaverald-bin::node_enrolment::supervisor::sessions::maintenance::tests::an_activation_must_follow_its_offer
           - canaverald-bin::node_enrolment::supervisor::sessions::maintenance::tests::a_solicitation_must_name_exactly_the_call
           - canaverald-bin::node_enrolment::supervisor::sessions::maintenance::tests::a_confirmation_counts_only_for_its_own_call
+  # The host maintenance coordinator: one acknowledgement only after every
+  # pinned execution prepared the same committed offer, over the real socket
+  # with two live sessions, forged, lost and delayed replies and the closed
+  # default gate.
+  - capabilities:
+      - feature:lease-maintenance-host-coordinator
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::coordinator::a_closed_gate_collects_nothing_from_either_session
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::coordinator::one_acknowledgement_follows_every_pinned_execution_preparing_the_same_offer
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::coordinator::concurrent_rounds_and_a_session_lost_midway_yield_no_acknowledgement
+          - canaverald-bin::node_enrolment::supervisor::sessions::coordinator::tests::a_pin_names_distinct_executions_of_one_host_incarnation
+          - canaverald-bin::node_enrolment::supervisor::sessions::coordinator::tests::a_preparation_verifies_only_for_its_own_offer_request_list_and_charge
+          - canaverald-bin::node_enrolment::supervisor::sessions::coordinator::tests::the_challenge_digest_binds_the_whole_ordered_list
   - capabilities:
       - feature:lease-model-mutation-ordinary-renewal-deadline
     checks:

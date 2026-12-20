@@ -443,8 +443,11 @@ Integration still owes the following:
   solicitation's ID after it arrives, and returns that confirmation
   unchanged with the solicitation. The daemon's private session socket
   carries these calls for one exact execution and passes the ID untouched
-  ([VM dispatch](../../../../docs/vm-dispatch.md#maintenance-bridge)); nothing
-  calls them yet, and no channel relays a solicitation from the controller.
+  ([VM dispatch](../../../../docs/vm-dispatch.md#maintenance-bridge)). Its
+  coordinator checks a pinned inventory's list and collects the preparations
+  into one acknowledgement; nothing calls it yet, nothing supplies the pinned
+  inventory from the replica, and no channel relays an offer entry, an
+  acknowledgement or a solicitation between host and controller.
 - Control counts each confirmation only as the reply to the solicitation it
   is bound to, checks it against the exact installation, charges its age
   from the solicitation and clock uncertainty, and blocks the planned
