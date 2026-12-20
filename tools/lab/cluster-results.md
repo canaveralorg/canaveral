@@ -3369,3 +3369,89 @@ an actual controller process shutdown open.
 7586abe0d2f57408a056f7d0f21f19836234edb1c1f57ff9b05624c758887940  daemon-test-binary
 05a113c9ea1501d6c580736066501086bf4022837f7dbcb2c16603519aa2be5d  private-authenticated-restart-log
 ```
+
+## A missed revocation with a live KVM backend on 20 December 2026
+
+At 22:45:43–22:47:26 UTC, three fresh ARM64 Ubuntu guests on one
+Mac ran [the single-voter ingress trial](cluster.md#phase-1-proof-9-ingress-expiry-and-catch-up).
+The supervised runtime came from `923374e74`. The clients came from
+`46fe95e7c` and the guest probe from `15ff29b12`. The voter on c1 and
+the ingress host h1 each ran a client. Each client opened new connections
+and kept two streams active. One stream reached the local responder,
+the other the VM.
+
+A TCP Route on h1 port 9000 selected the two Ready replicas of a Service
+on different hosts through their declared port 8090. The responders used
+the replicas' actual project network namespaces. On h1 a small responder
+echoed the request tags. On h2 a byte forwarder connected the Service
+port to a protected stateless KVM guest on a private TAP. Only the guest
+generated its replies. A separate connection from h2 to the guest sampled
+its boot, clock, last tag and counters without going through ingress.
+The ingress listener accepted only c1 and h1 in the lab.
+
+The guests cut only the host connections to c1's control port 18443.
+WireGuard, the client connection to port 9000 and the guest's observation
+path remained available. Cutting h2 later kept its last mesh deadline
+beyond h1's. The one-shot voter test called the store's administrative
+revocation operation on h2's mesh key. It read back the fence, the
+outstanding acknowledgement from h1 and then the committed acknowledgement.
+
+| Event | Machine | Time since boot (s) |
+| --- | --- | ---: |
+| Control cut active | h1 | 239.99 |
+| Control cut active | h2 | 201.64 |
+| Revocation 941 read back | c1 | 297.593876084 |
+| Last reply from the guest on the held stream | c1 | 304.71 |
+| Last reply from the guest on the held stream | h1 | 255.74 |
+| Both held requests timed out | h1 | 256.29 |
+| Last mesh deadline at revision 888 | h1 | 258.417885731 |
+| First sampled empty admission and flow sets after expiry | h1 | 258.56 |
+| Mesh report first showed expired | h1 | 258.94 |
+| Last mesh deadline at revision 918 | h2 | 217.899259170 |
+| Control link restored | h1 | 274.01 |
+| Mesh report open at revision 1006 | h1 | 274.64 |
+| Acknowledgement of 941 read back | c1 | 323.729835143 |
+| Control link restored | h2 | 235.65 |
+| First retained reply after the gap | c1 | 333.39 |
+| First retained reply after the gap | h1 | 284.41 |
+
+The 34 s cuts dropped 227 control packets on h1 and 191 on h2. Both
+clients received guest replies for more than seven seconds after c1
+recorded the revocation. On h1 the last successful new connection
+returned at 241.89 s. The next one was refused at 242.04 s. The first
+request after the last reply on the established guest stream went out
+at 255.79 s. The guest received 655 requests on 18 connections. Each
+request matched a unique client tag. Its final request arrived at guest
+boot time 18.293874008 s. All 532 independent reads reached the same
+boot, through 82.000685122 s, with no later connection or request.
+
+| Client | Attempts | VM replies | Retained replies | No reply | Retained replies after reopening |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| h1 | 3,705 | 326 | 1,979 | 1,400 | 1,638 |
+| c1 | 3,633 | 329 | 1,935 | 1,369 | 1,620 |
+
+Neither client received a reply from expiry through the acknowledgement.
+Even on c1's own clock, the first successful post-cut request began more
+than 9.66 s after the acknowledgement read. Only h1's backend returned.
+The kernel observations showed both tuples before expiry and only h1's
+after reopening. Of 519 samples, one could not read the namespace at
+284.09 s during replacement. The adjacent tables at 283.94 and 284.26 s
+had three default-drop chains and no backend sets. The next sample, at
+284.41 s, had only h1's address. The listener closed on withdrawal and
+both temporary cut tables were gone. Both VM test processes and the
+voter test exited successfully.
+
+The client and filter samples use 10 ms uptime readings. The observed
+UTC minus uptime range on each worker was 10 ms. This gives no bound
+on inter-machine skew. The comparisons with the lease and acknowledgement
+use the corresponding machine's own clock. Sampling cannot pinpoint the
+last forwarded packet. The [separate stale-snapshot trial](#ingress-into-a-protected-kvm-guest-on-20-december-2026)
+checked reordering. This run exercised a real Service Route over the mesh,
+with a fixture connection from its backend to the VM. It did not expose a
+VM directly as a Route backend, test the opaque relay or call an operator
+revocation API.
+
+```text
+80cec5adce209c20788e8771c7af6983bff7d46860df3973ff6f8a423246f415  phase1.json
+a4abf39e6e3fb5206b997029bf74eededc458dde1b3a1339ae55b76c17170f08  private-log-checksums
+```

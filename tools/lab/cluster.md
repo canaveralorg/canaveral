@@ -1789,14 +1789,52 @@ calibration and the claim, with what the run does not prove.
 
 ## Phase 1 proof 9 ingress expiry and catch-up
 
-This live trial remains open. Use the existing single-voter ingress issuer,
-an enrolled Linux ingress node, and separate client and backend paths.
+The [three-guest trial](cluster-results.md#a-missed-revocation-with-a-live-kvm-backend-on-20-december-2026)
+used a live voter and a Service port connected to a protected VM. Use
+the existing single-voter ingress issuer, an enrolled Linux ingress
+node and separate client and backend paths.
 Stage the phase 1 runtime above and use a control link that can be cut
 independently of the ingress data path. Phase 1 acceptance requires the
 stateless VM on the integrated workload network. The existing TCP service
 fixture can rehearse the cut while that integration is pending. The opaque
 relay is disconnected in production. Run its trial separately once it has
 an integrated grant and packet path.
+
+The recorded trial used the [two-worker Service setup](#container-names-across-hosts)
+on fresh phase 1 slots c1, h1 and h2. Substitute h1 and h2 for c2 and
+c3 throughout, including their enrolled names. Install the restrictive
+transit rules **before** enabling forwarding on these guests. They start
+with forwarding off. Use the staged supervised binaries, keep the same
+mesh endpoints and give h1 both container and ingress roles. Enable
+`ingress` in its executor configuration and allow 65,536 open files.
+Declare a second port named `probe` at 8090 on the two-replica Service.
+Keep the original health check on port 8080.
+
+For the [recorded revocation](../../src/apps/daemon/src/config/compose/ingress_trial.rs),
+the ignored voter test takes the place of c1's final serve command.
+The [stream probe](ingress-vm/streams.mjs) runs as uid 65534 in each
+replica's network namespace. The h1 process answers tags. The h2 process
+copies bytes to port 8010 on a TAP connected only to the nested guest.
+Build that guest's media in the disposable ARM64 build guest with
+`bash tools/lab/ingress-vm/run.sh --media` and verify the included checksums
+after transfer. Use a TAP named `cvl-probe` with `198.18.250.1/30`
+inside the h2 task namespace. The guest uses `198.18.250.2`. Set
+`CNV_QEMU_CMDLINE='console=ttyAMA0 rdinit=/init panic=-1 cvl_mac=02:ce:00:00:00:04 cvl_streams=1'`.
+Keep the witness connection on the separate port 8011.
+This tests the VM through a fixture network attachment. The public
+Route still names the Service.
+
+Restrict TCP 9000 on h1 to c1 and h1 in the guest firewall before
+publishing. Verify both backends from both clients. Cut only TCP 18443
+between h1 and c1 for 34 s, then begin the same cut on h2 about 7 s
+later, leaving the mesh and the witness reachable. Check the actual
+deadline ordering before interpreting the result. Request the revocation
+only while both cuts are active. Compare each client's samples with
+the deadline or acknowledgement on its own machine. Save the two
+cut counters, mesh reports, ingress set observations, client tags,
+guest counters and both voter records. Withdraw the listener before
+stopping the responders, remove the TAP after the VM has stopped and
+stop the voter gracefully. Use fresh guests for a new run.
 
 1. Publish a TCP route with a backend to revoke and one to retain. From a
    separate client, keep streams active and attempt new connections. Tag
