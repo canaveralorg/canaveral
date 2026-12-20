@@ -17,8 +17,10 @@
 //! Stand-ins: the maintenance clock bound is a test value, not a qualified
 //! host value. The supervisor calls its binding's maintenance operations
 //! directly, as the session run loop does, without the session worker, its
-//! socket or its gate. The relay copies bytes, so it neither authenticates
-//! nor rebuilds the offer as the host daemon's client would. No supervisor
+//! socket or its gate. The relay copies bytes, so it does not rebuild the
+//! offer as the host daemon's client would. Only [`Scenario::Restarted`]
+//! gives it a mutually authenticated channel (see below); the other two
+//! scenarios keep the plain private socket they always had. No supervisor
 //! runs for the second host: its challenge is a fresh UUID. The confirmed
 //! stop report reaches Control through a private file after the supervisor
 //! exits, because the relay that would carry it is gone.
@@ -27,16 +29,54 @@
 //! every step up to the preparation with [`Scenario::Activated`]: the offer
 //! names only this host, so the same acknowledgement completes it and the
 //! store commits the activation before the relay dies.
+//!
+//! [`Scenario::Restarted`] carries every frame between the supervisor and
+//! Control over TLS with client authentication, with no change to a shipping
+//! listener, gate or wire format. Control binds a private test acceptor that
+//! uses the voter's own server credential and the cluster's real client
+//! verifier, so only an active enrolled host incarnation whose certificate
+//! chains to the cluster's CA gets through. The relay stands in for the host
+//! daemon: it receives the test-enrolled host's private key over the
+//! peer-checked private socket and keeps it in memory, never in a file or a
+//! log, dials Control, and pins the exact voter from its server certificate
+//! and the verified checkpoint. Control then names the sender of every
+//! reply from the certificate the verifier admitted, never from a field of
+//! the message, and binds the acknowledgement and the confirmation to that
+//! identity. A second enrolled host, which no offer names, connects on its
+//! own authenticated channel and relays this host's replies: the store's
+//! acknowledgement collection and the gate refuse both, and the refused
+//! confirmation leaves its solicitation outstanding. A connection with no
+//! client certificate is refused. The solicitation is the store's own, issued
+//! by the planned shutdown gate on a continuous boot-clock sample.
+//!
+//! With the confirmation counted, Control reads fresh applied state and a
+//! fresh leader authority, and the gate must refuse `None` for timing with
+//! `NoQualifiedTiming`, refuse an excessive outage as expired, and, under an
+//! explicit TEST-ONLY conservative bound, clear a bounded outage before Control
+//! closes. Control measures the real boot-clock time from that clearance to the
+//! stopped voter (the stop overhead) and from there to a serving listener (the
+//! outage) and requires both inside the limits it gave the gate. A native run
+//! also requires that Control serves again before the installed deadline on the
+//! same boot clock. The clearance is not reusable: the reopened voter's new
+//! term refuses it. No qualified timing is claimed. These values are test
+//! fixtures, not host or controller qualification, and a shipping build keeps
+//! the maintenance gate closed.
 
 use super::*;
-use crate::node_enrolment::supervisor::sessions::maintenance::{log_id, Activation, Offer};
+use crate::node_enrolment::supervisor::sessions::maintenance::{
+    installed_confirmation, log_id, Activation, Offer,
+};
 use canaveral_store::replication::{
-    AuthenticatedMaintenanceAcknowledgement, MaintenanceAcknowledgement,
-    MaintenanceAcknowledgements, MaintenanceHostRequests, MaintenanceProposal,
+    AuthenticatedMaintenanceAcknowledgement, AuthenticatedMaintenanceConfirmation,
+    MaintenanceAcknowledgement, MaintenanceAcknowledgementError, MaintenanceAcknowledgements,
+    MaintenanceConfirmationError, MaintenanceHostRequests, MaintenanceProposal,
+    PlannedShutdownBlock, PlannedShutdownClearance, PlannedShutdownConfirmations,
+    PlannedShutdownTiming, RenewalInstant,
 };
 use canaveral_supervisor::{
-    MaintenanceClockBound, MaintenanceConfirmation, MaintenanceRequest, PreparedMaintenance,
-    SolicitationId, Store as _, VerifiedMaintenanceActivation, VerifiedMaintenanceOffer,
+    BootClock, MaintenanceClockBound, MaintenanceConfirmation, MaintenanceRequest,
+    PreparedMaintenance, SolicitationId, Store as _, VerifiedMaintenanceActivation,
+    VerifiedMaintenanceOffer,
 };
 use std::os::unix::process::ExitStatusExt;
 use tokio::net::UnixListener;
@@ -57,6 +97,29 @@ const DURATION: u64 = 600 * SECOND;
 /// deadline still falls well past the renewed lease's completion bound, and
 /// a native run waits it out in real time.
 const EXTENSION: u64 = 120 * SECOND;
+/// [`Scenario::Restarted`]'s test extension. The supervisor waits out the
+/// ordinary completion bound while Control is down and then takes a fresh
+/// renewal, so the outage a native run must cover is about the lease: roughly
+/// 90 seconds of real time. This leaves the planned-shutdown gate room for the
+/// stop tail, that outage and the age of the confirmation, and still keeps the
+/// renewed deadline, about 182 seconds from the request, beyond the
+/// maintenance completion bound, which falls near 162.
+const OUTAGE_EXTENSION: u64 = 160 * SECOND;
+/// TEST-ONLY limits Control states to the planned shutdown gate for its
+/// stop overhead and its outage, and then measures. They are fixtures, not
+/// qualified values.
+const STOP_TAIL: u64 = 10 * SECOND;
+const OUTAGE: u64 = 110 * SECOND;
+/// An outage that no installed deadline can cover.
+const EXCESSIVE: u64 = 200 * SECOND;
+/// A TEST-ONLY conservative timing bound for the gate: a host clock up to ten
+/// percent fast and a controller clock up to ten percent slow. Canaveral ships
+/// no qualified value.
+const TIMING: PlannedShutdownTiming = PlannedShutdownTiming {
+    fast_host_ppm: 1_100_000,
+    slow_controller_ppm: 900_000,
+    stop_tail_real_ns: STOP_TAIL,
+};
 
 /// What follows the supervisor's durable preparation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -73,7 +136,9 @@ pub(super) enum Scenario {
     /// down, and stay down past the ordinary completion bound while the same
     /// execution keeps running. The same database reopens in a new term, a
     /// new listener takes a fresh ordinary renewal over mTLS, and the renewed
-    /// deadline lies beyond the maintenance one.
+    /// deadline lies beyond the maintenance one. Every frame crosses a
+    /// mutually authenticated channel, and before Control closes, the store's
+    /// planned shutdown gate must clear the outage on the real confirmation.
     Restarted,
 }
 
@@ -91,7 +156,8 @@ impl Scenario {
     fn duration_ns(self) -> u64 {
         match self {
             Self::Unacknowledged => DURATION,
-            Self::Activated | Self::Restarted => EXTENSION,
+            Self::Activated => EXTENSION,
+            Self::Restarted => OUTAGE_EXTENSION,
         }
     }
 
@@ -139,7 +205,7 @@ pub(super) fn exercise<G: Guest>(module: &str, case: &str, native: bool, scenari
         .unwrap();
     match std::env::var(ROLE).as_deref() {
         Ok("supervisor") => return supervisor::<G>(&rt, scenario),
-        Ok("relay") => return relay(&rt),
+        Ok("relay") => return relay(&rt, scenario),
         Ok(role) => panic!("unknown role {role}"),
         Err(_) => {}
     }
@@ -198,6 +264,7 @@ pub(super) fn exercise<G: Guest>(module: &str, case: &str, native: bool, scenari
                 &mut supervisor,
                 private.path(),
                 scenario,
+                native,
             )),
         ))
         .catch_unwind()
@@ -217,8 +284,47 @@ pub(super) fn exercise<G: Guest>(module: &str, case: &str, native: bool, scenari
     });
 }
 
-/// Carry frames both ways until Control kills this process.
-fn relay(rt: &Runtime) {
+/// What the relay needs to dial Control as the test-enrolled host. It holds
+/// the host's private key, so it is never printed, logged or written to a
+/// file, and has no `Debug`. It crosses only the private socket whose peer
+/// Control checked to be this process, and the relay keeps it in memory.
+#[derive(Deserialize, Serialize)]
+struct HostCredential {
+    endpoint: std::net::SocketAddr,
+    installation: Uuid,
+    /// The control node the host must find at the far end.
+    voter: NodeActor,
+    checkpoint: Checkpoint,
+    key: String,
+    issued: Issued,
+}
+
+impl HostCredential {
+    /// Dial the test acceptor with the host's client certificate and require
+    /// the exact voter, from its server certificate, the verified checkpoint
+    /// and the installation, before anything crosses.
+    async fn dial(&self) -> tokio_rustls::client::TlsStream<tokio::net::TcpStream> {
+        let key = key_from_base64(&self.key).unwrap();
+        let (_, authorities) = self.checkpoint.enrolment_material();
+        let stream = member::connect(&[self.endpoint], &authorities, Some((&key, &self.issued)))
+            .await
+            .unwrap_or_else(|_| panic!("the host could not authenticate to Control"));
+        let voter = member::placement_server(
+            &stream,
+            self.installation,
+            &authorities,
+            Some(&self.checkpoint),
+        )
+        .unwrap_or_else(|_| panic!("the far end is not a pinned voter"));
+        assert_eq!(voter, self.voter, "the far end is not the exact voter");
+        stream
+    }
+}
+
+/// Carry frames both ways until Control kills this process. For
+/// [`Scenario::Restarted`] the far end is Control's mutually authenticated
+/// acceptor, and the first frame from Control is the host's credential.
+fn relay(rt: &Runtime, scenario: Scenario) {
     let mut supervisor = inherited(rt);
     let path = std::env::var_os(CONTROL).expect("missing control socket");
     rt.block_on(async {
@@ -226,8 +332,144 @@ fn relay(rt: &Runtime) {
             .await
             .expect("Control did not accept the relay")
             .unwrap();
+        if scenario == Scenario::Restarted {
+            let credential: HostCredential = timeout(SETUP, read_frame(&mut control, REPLY_LIMIT))
+                .await
+                .expect("Control sent no host credential")
+                .unwrap();
+            drop(control);
+            let mut host = timeout(SETUP, credential.dial())
+                .await
+                .expect("Control did not accept the host");
+            drop(credential);
+            let _ = tokio::io::copy_bidirectional(&mut supervisor, &mut host).await;
+            return;
+        }
         let _ = tokio::io::copy_bidirectional(&mut supervisor, &mut control).await;
     });
+}
+
+/// Control's end of a message channel, whichever transport carries it.
+trait Duplex: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> Duplex for T {}
+
+async fn put<T: Serialize>(wire: &mut (impl tokio::io::AsyncWrite + Unpin), message: &T) {
+    timeout(DEADLINE, write_frame(wire, message, REPLY_LIMIT))
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+/// Why Control's test acceptor named no host.
+#[derive(Debug, Eq, PartialEq)]
+enum Refused {
+    /// The client presented no certificate.
+    Unauthenticated,
+    /// The certificate is not an active enrolled host incarnation.
+    Unknown,
+}
+
+/// Control's test acceptor for host channels: the voter's own server
+/// credential, with the cluster's real client verifier, which admits only an
+/// active enrolled host incarnation whose certificate chains to the CA. The
+/// verifier allows a client with no certificate, as the shipping listener's
+/// does for enrolment, so [`accept`](Self::accept) refuses that itself.
+struct HostListener {
+    listener: TcpListener,
+    acceptor: tokio_rustls::TlsAcceptor,
+    cluster: Arc<Cluster>,
+}
+
+impl HostListener {
+    async fn bind(store: &SqliteStore, authority: &Authority) -> Self {
+        let cluster = Arc::new(cluster_for(store, true).await.unwrap());
+        Self {
+            listener: TcpListener::bind("127.0.0.1:0").await.unwrap(),
+            acceptor: Authority::listener(cluster.clone(), authority.server_key().unwrap())
+                .unwrap(),
+            cluster,
+        }
+    }
+
+    fn endpoint(&self) -> std::net::SocketAddr {
+        self.listener.local_addr().unwrap()
+    }
+
+    /// Take the next connection and name the host from the certificate the
+    /// verifier admitted.
+    async fn accept(
+        &self,
+    ) -> Result<
+        (
+            tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
+            SubjectId,
+        ),
+        Refused,
+    > {
+        let (tcp, _) = timeout(SETUP, self.listener.accept())
+            .await
+            .expect("no host connected")
+            .unwrap();
+        let stream = timeout(DEADLINE, self.acceptor.accept(tcp))
+            .await
+            .expect("the handshake timed out")
+            .map_err(|_| Refused::Unknown)?;
+        let leaf = stream
+            .get_ref()
+            .1
+            .peer_certificates()
+            .and_then(<[_]>::first)
+            .ok_or(Refused::Unauthenticated)?;
+        let (subject, _) = self
+            .cluster
+            .authenticate(leaf)
+            .map_err(|_| Refused::Unknown)?;
+        Ok((stream, subject))
+    }
+}
+
+/// An enrolled host that no offer names, on its own authenticated channel,
+/// standing in for any peer that relays another host's replies. Both ends
+/// run here, so a frame it sends is read from the accepted stream, with the
+/// identity the certificate gave.
+struct Outsider {
+    client: tokio_rustls::client::TlsStream<tokio::net::TcpStream>,
+    server: tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
+    identity: NodeActor,
+}
+
+impl Outsider {
+    async fn connect(
+        listener: &HostListener,
+        ca: &PublicControlCa,
+        (key, issued): (&KeyPair, &Issued),
+    ) -> Self {
+        let endpoint = [listener.endpoint()];
+        let (client, accepted) = tokio::join!(
+            member::connect(&endpoint, std::slice::from_ref(ca), Some((key, issued))),
+            listener.accept()
+        );
+        let (server, subject) = accepted.expect("the second host was refused");
+        assert_eq!(subject, issued.subject);
+        Self {
+            client: client.unwrap_or_else(|_| panic!("the second host could not connect")),
+            server,
+            identity: subject.actor(),
+        }
+    }
+
+    /// The channel's identity and the message as Control reads it.
+    async fn relay<T: Serialize + serde::de::DeserializeOwned>(
+        &mut self,
+        message: &T,
+    ) -> (NodeActor, T) {
+        put(&mut self.client, message).await;
+        let read = timeout(DEADLINE, read_frame(&mut self.server, REPLY_LIMIT))
+            .await
+            .unwrap()
+            .unwrap();
+        (self.identity, read)
+    }
 }
 
 fn supervisor<G: Guest>(rt: &Runtime, scenario: Scenario) {
@@ -272,6 +514,7 @@ async fn control(
     supervisor: &mut tokio::process::Child,
     reports: &Path,
     scenario: Scenario,
+    native: bool,
 ) {
     let RenewalFixture {
         directory,
@@ -297,16 +540,24 @@ async fn control(
     assert!(store.enable_vm_dispatch().await.unwrap());
     let endpoint = listener.local_addr().unwrap();
     let hosts = match scenario {
-        Scenario::Unacknowledged => 2,
-        Scenario::Activated | Scenario::Restarted => 1,
+        Scenario::Activated => 1,
+        Scenario::Unacknowledged | Scenario::Restarted => 2,
     };
     let mut enrolled = enrol_vm_hosts(&store, operator, &authority, directory.path(), hosts)
         .await
         .into_iter();
     let (key, issued) = enrolled.next().unwrap();
-    // A second host is enrolled and active but runs no supervisor here.
-    let absent = enrolled.next().map(|(_, absent)| absent.subject.actor());
+    // A second host is enrolled and active but runs no supervisor here. The
+    // offer names it only when the last acknowledgement is to be missing. In
+    // the restart case it is an outsider: no offer names it, it holds no
+    // execution, and it serves as the wrong identity on a real channel.
+    let spare = enrolled.next();
+    let absent = spare
+        .as_ref()
+        .filter(|_| scenario == Scenario::Unacknowledged)
+        .map(|(_, absent)| absent.subject.actor());
     assert_eq!(absent.is_some(), scenario == Scenario::Unacknowledged);
+    let spare = spare.filter(|_| scenario == Scenario::Restarted);
     let subject = issued.subject;
     assert_ne!(subject, control);
     let work = place_host_vm(&store, operator, subject, 0).await.work();
@@ -326,9 +577,53 @@ async fn control(
     let mut store = store;
     let controller = control.actor();
 
+    // The channel to the supervisor. Where the restart is the test, it is the
+    // mutually authenticated one, and Control learns who is on the other end
+    // only from the certificate the voter's verifier admitted.
+    let mut wire: Box<dyn Duplex + '_> = Box::new(&mut *channel);
+    let mut outsider = None;
+    let mut sender = None;
+    if let Some((spare_key, spare_issued)) = spare.as_ref() {
+        let acceptor = HostListener::bind(&store, &authority).await;
+        // The host's credential goes only to the process Control checked to
+        // be the relay, on the private socket, before the relay dials.
+        let credential = HostCredential {
+            endpoint: acceptor.endpoint(),
+            installation: subject.installation_id,
+            voter: controller,
+            checkpoint: checkpoint.clone(),
+            key: STANDARD.encode(client.key.serialize_der()),
+            issued: issued.clone(),
+        };
+        drop(wire);
+        put(channel, &credential).await;
+        drop(credential);
+        let (stream, peer) = acceptor.accept().await.expect("the host was refused");
+        // The same enrolled incarnation, by certificate. It names the sender
+        // of everything that follows.
+        assert_eq!(peer, subject, "another host answered");
+        sender = Some(peer.actor());
+        wire = Box::new(stream);
+        // A client with no certificate is refused, and one that presents the
+        // second host's real certificate is a different identity.
+        let address = [acceptor.endpoint()];
+        let (bare, refused) = tokio::join!(
+            member::connect(&address, std::slice::from_ref(&authority.certificate), None),
+            acceptor.accept()
+        );
+        drop(bare);
+        assert_eq!(refused.err(), Some(Refused::Unauthenticated));
+        outsider = Some(
+            Outsider::connect(&acceptor, &authority.certificate, (spare_key, spare_issued)).await,
+        );
+        assert_ne!(outsider.as_ref().unwrap().identity, subject.actor());
+    }
+    // Without the mutual channel, the host is the one this fixture enrolled.
+    let sender = sender.unwrap_or_else(|| subject.actor());
+
     // Admit and renew the execution as the renewal harness does.
-    send(
-        channel,
+    put(
+        &mut wire,
         &Setup {
             work,
             subject,
@@ -337,11 +632,11 @@ async fn control(
         },
     )
     .await;
-    let claim: VmClaim = read_frame(channel, REQUEST_LIMIT).await.unwrap();
+    let claim: VmClaim = read_frame(&mut wire, REQUEST_LIMIT).await.unwrap();
     assert_eq!(claim.work, work);
     let reply = client.authorize_with_quorum(&store, claim).await;
-    send(channel, &reply).await;
-    let next: Heartbeat = read_frame(channel, REQUEST_LIMIT).await.unwrap();
+    put(&mut wire, &reply).await;
+    let next: Heartbeat = read_frame(&mut wire, REQUEST_LIMIT).await.unwrap();
     assert_eq!(next.execution, claim.heartbeat.execution);
     assert!(next.request.sent > claim.heartbeat.request.sent);
     let grant = renew_over_mtls(
@@ -352,11 +647,11 @@ async fn control(
         None,
     )
     .await;
-    send(channel, &grant).await;
+    put(&mut wire, &grant).await;
 
     // The store commits one offer naming this host's request and, before
     // the last acknowledgement, a second host's challenge.
-    let request: MaintenanceRequest = read_frame(channel, REQUEST_LIMIT).await.unwrap();
+    let request: MaintenanceRequest = read_frame(&mut wire, REQUEST_LIMIT).await.unwrap();
     assert_eq!(request.execution, next.execution);
     assert_eq!(request.origin, next.request.origin);
     let host = subject.actor();
@@ -382,24 +677,56 @@ async fn control(
         .expect("the store refused the offer");
     let offer = Offer::from_committed(&committed, host, request).unwrap();
     assert_eq!(offer.challenges, [request.id]);
-    send(channel, &offer).await;
+    put(&mut wire, &offer).await;
 
-    // This host's acknowledgement is counted.
-    let prepared: PreparedMaintenance = read_frame(channel, REQUEST_LIMIT).await.unwrap();
+    // This host's acknowledgement is counted, as the host the channel
+    // authenticated.
+    let prepared: PreparedMaintenance = read_frame(&mut wire, REQUEST_LIMIT).await.unwrap();
     assert_eq!(prepared.position, log_id(committed.position));
     assert_eq!(prepared.request, request);
     let mut acknowledgements = MaintenanceAcknowledgements::new(committed.clone());
+    let acknowledgement = |host: NodeActor| MaintenanceAcknowledgement {
+        host,
+        offer: committed.position,
+        challenges: vec![prepared.request.id],
+    };
+    if let Some(other) = outsider.as_mut() {
+        // Another enrolled host relays this host's acknowledgement on its own
+        // authenticated channel. The store refuses it as another sender, and
+        // the same host's name on the other host's own acknowledgement as one
+        // that no offer names. Neither counts.
+        let (wrong, relayed): (NodeActor, PreparedMaintenance) = other.relay(&prepared).await;
+        assert_eq!(relayed, prepared);
+        assert_ne!(wrong, sender);
+        for (claimed, expected) in [
+            (sender, MaintenanceAcknowledgementError::OtherSender),
+            (wrong, MaintenanceAcknowledgementError::NotNamed),
+        ] {
+            assert_eq!(
+                acknowledgements.record(
+                    AuthenticatedMaintenanceAcknowledgement::from_authenticated(
+                        wrong,
+                        acknowledgement(claimed),
+                    )
+                ),
+                Err(expected)
+            );
+        }
+        assert_eq!(acknowledgements.missing(), [host]);
+    }
     assert_eq!(
         acknowledgements.record(AuthenticatedMaintenanceAcknowledgement::from_authenticated(
-            host,
-            MaintenanceAcknowledgement {
-                host,
-                offer: committed.position,
-                challenges: vec![prepared.request.id],
-            },
+            sender,
+            acknowledgement(sender),
         )),
         Ok(true)
     );
+    // The planned shutdown gate, with the confirmation it counted, for the
+    // restart case. The controller clock is the continuous boot clock.
+    let clock = BootClock::open().unwrap();
+    let generation = renewal::execution(next).execution_generation;
+    let mut admitted = None;
+    let mut gate = None;
     let activation = match absent {
         // It is not the last one, so nothing is proposed.
         Some(other) => {
@@ -426,10 +753,43 @@ async fn control(
                 std::slice::from_ref(&activation)
             );
             let relayed = Activation::from_committed(&activation, offer.clone()).unwrap();
-            let solicitation = SolicitationId::new(Uuid::new_v4()).unwrap();
-            send(channel, &(relayed, solicitation)).await;
+            // Where the restart is the test, the store's own gate issues the
+            // solicitation on a continuous boot-clock sample taken before it
+            // is sent, and counts the reply. Elsewhere it is a fresh UUID.
+            let mut collection = None;
+            let solicitation = if scenario == Scenario::Restarted {
+                // Fresh authority and applied state for the collection. The
+                // one live protected execution in the applied inventory must
+                // be exactly the one the store admitted.
+                let authority = store.leader_command_authority().await.unwrap();
+                let applied = store.applied_maintenance().await.unwrap();
+                assert_eq!(applied.offer(), Some(&committed));
+                assert_eq!(applied.activation(), Some(&activation));
+                admitted = Some(
+                    admission_for_execution(&store, generation)
+                        .await
+                        .expect("the execution has no committed admission"),
+                );
+                let live = admitted.as_ref().unwrap().execution;
+                assert_eq!(live.node, host);
+                assert_eq!(live.execution_generation, generation);
+                assert_eq!(
+                    applied.protected_executions().copied().collect::<Vec<_>>(),
+                    [live]
+                );
+                assert!(applied.in_flight_placements().is_empty());
+                let mut gate = PlannedShutdownConfirmations::new(authority, &applied)
+                    .expect("the gate refused the applied activation");
+                let asked = gate.solicit(host, request.id, instant(&clock)).unwrap();
+                collection = Some((gate, asked));
+                SolicitationId::new(asked.id.get()).unwrap()
+            } else {
+                SolicitationId::new(Uuid::new_v4()).unwrap()
+            };
+            put(&mut wire, &(relayed, solicitation)).await;
             let confirmation: MaintenanceConfirmation =
-                read_frame(channel, REQUEST_LIMIT).await.unwrap();
+                read_frame(&mut wire, REQUEST_LIMIT).await.unwrap();
+            let received = instant(&clock);
             assert_eq!(confirmation.solicitation, solicitation);
             assert_eq!(confirmation.execution, request.execution);
             assert_eq!(confirmation.origin, request.origin);
@@ -439,36 +799,118 @@ async fn control(
             assert_eq!(installed.request, request.id);
             assert_eq!(installed.challenges, prepared.challenges);
             assert_eq!(installed.deadline, prepared.deadline);
+            if let Some((mut counting, asked)) = collection {
+                let counted = installed_confirmation(confirmation)
+                    .expect("the supervisor bound a nil solicitation");
+                assert_eq!(counted.solicitation.get(), asked.id.get());
+                // Nothing counts before the host's own reply does.
+                let missing = Err(PlannedShutdownBlock::Missing(host));
+                let (decided, _) = decision(&store, &counting, &clock, Some(TIMING), OUTAGE).await;
+                assert_eq!(decided, missing);
+                if let Some(other) = outsider.as_mut() {
+                    // Another enrolled host relays the confirmation on its
+                    // own authenticated channel. The gate refuses another
+                    // sender and keeps the solicitation outstanding.
+                    let (wrong, relayed): (NodeActor, MaintenanceConfirmation) =
+                        other.relay(&confirmation).await;
+                    assert_eq!(relayed, confirmation);
+                    assert_ne!(wrong, sender);
+                    assert_eq!(
+                        counting.record(
+                            AuthenticatedMaintenanceConfirmation::from_authenticated(
+                                wrong,
+                                asked,
+                                installed_confirmation(relayed).unwrap(),
+                            ),
+                            received,
+                        ),
+                        Err(MaintenanceConfirmationError::OtherSender)
+                    );
+                    let (decided, _) =
+                        decision(&store, &counting, &clock, Some(TIMING), OUTAGE).await;
+                    assert_eq!(decided, missing);
+                }
+                // The channel's own host counts, once. Its reply is used up.
+                assert_eq!(
+                    counting.record(
+                        AuthenticatedMaintenanceConfirmation::from_authenticated(
+                            sender, asked, counted,
+                        ),
+                        received,
+                    ),
+                    Ok(true)
+                );
+                assert_eq!(
+                    counting.record(
+                        AuthenticatedMaintenanceConfirmation::from_authenticated(
+                            sender, asked, counted,
+                        ),
+                        instant(&clock),
+                    ),
+                    Err(MaintenanceConfirmationError::Unsolicited)
+                );
+                gate = Some((counting, counted));
+            }
             Some(activation)
         }
     };
-    let activations: Vec<_> = activation.into_iter().collect();
-    let generation = renewal::execution(next).execution_generation;
-    let mut admitted = None;
+    let activations: Vec<_> = activation.clone().into_iter().collect();
 
     if scenario == Scenario::Restarted {
         // The one admission of this execution, and the term that signed.
-        admitted = Some(
-            admission_for_execution(&store, generation)
-                .await
-                .expect("the execution has no committed admission"),
-        );
+        let (gate, counted) = gate.expect("the gate counted no confirmation");
+        let activation = activation.expect("no activation");
         let old = leader.term;
+        // The planned shutdown decision, on fresh applied state and a fresh
+        // leader authority read for each call, for the one live execution the
+        // confirmation covers. With no qualified timing the gate refuses. An
+        // outage that no installed deadline covers is refused as expired. The
+        // same bounded outage under the explicit test-only bound is cleared,
+        // and only then does Control close.
+        let live = admitted.as_ref().unwrap().execution;
+        assert_eq!(counted.execution.generation, live.execution_generation);
+        let (none, _) = decision(&store, &gate, &clock, None, OUTAGE).await;
+        assert_eq!(none, Err(PlannedShutdownBlock::NoQualifiedTiming));
+        let (excessive, _) = decision(&store, &gate, &clock, Some(TIMING), EXCESSIVE).await;
+        assert_eq!(excessive, Err(PlannedShutdownBlock::Expired(host)));
+        let (cleared, cleared_at) = decision(&store, &gate, &clock, Some(TIMING), OUTAGE).await;
+        let clearance = cleared.expect("the gate refused a bounded outage under the test bound");
+        assert_eq!(clearance.activation, activation.position);
+        assert_eq!(clearance.outage_real_ns, OUTAGE);
+        assert!(clearance.margin_real_ns > 0);
+        eprintln!(
+            "gate cleared a {} ns outage with {} ns of margin on the test bound",
+            clearance.outage_real_ns, clearance.margin_real_ns
+        );
         // Test fault: stop the listener, then close the lone voter's store
-        // cleanly. No shutdown clearance is asked for, and no gate changes.
+        // cleanly. No gate changes. The stop overhead runs from the clearance
+        // to the stopped voter, on the boot clock.
         stop.send(()).unwrap();
         server.await.unwrap();
         let marker = stop_voter(store).await;
-        send(channel, &Phase::Down).await;
+        let stopped = instant(&clock);
+        put(&mut wire, &Phase::Down).await;
         // The supervisor stays up past the ordinary completion bound with
         // Control down, and says so.
-        let phase: Phase = read_frame(channel, REQUEST_LIMIT).await.unwrap();
+        let phase: Phase = read_frame(&mut wire, REQUEST_LIMIT).await.unwrap();
         assert_eq!(phase, Phase::Alive);
         // The same database, identity and keys, with a new leader term.
         store = reopen_voter(directory.path(), marker, transport).await;
         wait_for_fixture_quorum(&store).await;
         let reopened = store.leader_command_authority().await.unwrap();
         assert!(reopened.term > old, "the reopened voter kept its old term");
+        // The clearance does not survive the new term: the gate refuses it,
+        // and a restart collects every confirmation again.
+        let applied = store.applied_maintenance().await.unwrap();
+        assert_eq!(
+            gate.decide(reopened, &applied, Some(TIMING), OUTAGE, instant(&clock)),
+            Err(PlannedShutdownBlock::Leadership)
+        );
+        assert_eq!(applied.activation(), Some(&activation));
+        assert_eq!(
+            applied.protected_executions().copied().collect::<Vec<_>>(),
+            [live]
+        );
         assert_eq!(
             admission_for_execution(&store, generation).await,
             admitted,
@@ -485,9 +927,36 @@ async fn control(
             directory.path().to_owned(),
             lane,
         );
+        // The listener serves again. The stop overhead and the outage, on the
+        // boot clock, must fit the limits the gate was given.
+        let serving = instant(&clock);
+        assert_eq!(serving.origin, cleared_at.origin, "the boot clock changed");
+        let overhead = stopped.elapsed_nanos - cleared_at.elapsed_nanos;
+        let outage = serving.elapsed_nanos - stopped.elapsed_nanos;
+        eprintln!(
+            "stop overhead {overhead} ns (limit {STOP_TAIL} ns); outage {outage} ns (limit {OUTAGE} ns)"
+        );
+        assert!(
+            overhead <= TIMING.stop_tail_real_ns,
+            "the stop took {overhead} ns, past the {STOP_TAIL} ns stop tail the gate was given"
+        );
+        assert!(
+            outage <= clearance.outage_real_ns,
+            "the outage lasted {outage} ns, past the {OUTAGE} ns the gate cleared"
+        );
+        if native {
+            // The supervisor's clock is this boot clock, so the installed
+            // deadline can be compared with the instant Control served again.
+            assert_eq!(counted.origin.boot, serving.origin);
+            assert!(
+                serving.elapsed_nanos < counted.deadline.due,
+                "Control served again {} ns after the installed deadline",
+                serving.elapsed_nanos - counted.deadline.due
+            );
+        }
         // The supervisor's fresh request: the same execution, after the
         // ordinary window, over the real mTLS path.
-        let again: Heartbeat = read_frame(channel, REQUEST_LIMIT).await.unwrap();
+        let again: Heartbeat = read_frame(&mut wire, REQUEST_LIMIT).await.unwrap();
         assert_eq!(again.execution, next.execution);
         assert_eq!(again.request.origin, next.request.origin);
         assert!(again.request.sent > next.request.sent);
@@ -523,7 +992,7 @@ async fn control(
         assert_eq!(signed.heartbeat, again);
         assert_eq!(signed.issuer, control.node_id);
         assert!(signed.renewal.term > old);
-        send(channel, &grant).await;
+        put(&mut wire, &grant).await;
     } else {
         // The relay dies, before the last acknowledgement or after the
         // installation: nothing more crosses, and Control sends nothing more.
@@ -538,7 +1007,7 @@ async fn control(
             Some(libc::SIGKILL),
             "relay status {killed}"
         );
-        let eof = timeout(DEADLINE, channel.read(&mut [0]))
+        let eof = timeout(DEADLINE, wire.read(&mut [0]))
             .await
             .unwrap()
             .unwrap();
@@ -600,6 +1069,39 @@ async fn control(
         .shutdown()
         .await
         .unwrap();
+}
+
+/// A controller sample on the boot clock, which counts suspended time and
+/// replaces its origin on a reboot, as the gate requires. TEST-ONLY: this
+/// process stands in for the controller's clock.
+fn instant(clock: &BootClock) -> RenewalInstant {
+    let (origin, at) = clock.sample().unwrap();
+    RenewalInstant {
+        origin,
+        elapsed_nanos: at.0,
+    }
+}
+
+/// One planned shutdown decision. Sample the leader authority and read the
+/// applied maintenance state for this decision, then take the controller
+/// sample, as the gate requires. Returns the sample with the answer.
+async fn decision(
+    store: &SqliteStore,
+    gate: &PlannedShutdownConfirmations,
+    clock: &BootClock,
+    timing: Option<PlannedShutdownTiming>,
+    outage_real_ns: u64,
+) -> (
+    Result<PlannedShutdownClearance, PlannedShutdownBlock>,
+    RenewalInstant,
+) {
+    let authority = store.leader_command_authority().await.unwrap();
+    let applied = store.applied_maintenance().await.unwrap();
+    let now = instant(clock);
+    (
+        gate.decide(authority, &applied, timing, outage_real_ns, now),
+        now,
+    )
 }
 
 /// The renewal harness's supervisor, with a durable maintenance preparation
@@ -800,10 +1302,10 @@ fn run<G: Guest>(
                     assert_eq!(renewed.duration_ns, LEASE_DURATION_NS);
                     assert_eq!(extended.sent, maintenance.sent);
                     assert!(extended.sent >= renewed.sent);
-                    assert_eq!(extended.duration_ns, EXTENSION);
+                    assert_eq!(extended.duration_ns, scenario.duration_ns());
                     assert_eq!(
                         extended.due.0,
-                        maintenance.sent.0 + EXTENSION - BOUND.lost_host_ns()
+                        maintenance.sent.0 + scenario.duration_ns() - BOUND.lost_host_ns()
                     );
                     assert!(extended.due > renewed.complete_by);
                     assert!(confirmation.sampled < renewed.due);
