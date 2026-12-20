@@ -754,32 +754,38 @@ the store's `Join`, promotion and membership paths. It takes the enrolment key
 from the committed node row only, and reports `rejoin=skipped:<reason>` and no
 rejoin counter when there is nothing to try: `publication-skipped`,
 `no-other-survivor`, `no-committed-enrolment`,
-`enrolment-is-not-a-leaf-key`, `stale-incarnation`, `node-not-active` or
-`node-has-volume-copies` (the driver cannot report what a real node holds).
+`enrolment-is-not-a-leaf-key`, `stale-incarnation`, `incarnation-exhausted`,
+`node-not-active` or `node-has-volume-copies` (the driver cannot report what
+a real node holds).
 `node-has-demands`, when the store refuses `Join` for reservations or host
 network slices, and `test-timing-profile-refused` follow the counters already
 reported.
 
-A wrong enrolment key is refused without a write (`rejoin_wrong_enrolment`),
-and so is learner admission before `Join` (`rejoin_early_admission`). `Join`
+The store refuses a wrong enrolment key (`rejoin_wrong_enrolment`) and learner
+admission before `Join` (`rejoin_early_admission`). Both leave the domain
+records unchanged. Refused admissions also preserve the roster revision. `Join`
 leaves the node `Joining`, without the control role or mesh admission, across
 a restart (`rejoin_join`, `rejoin_quarantine_restart`,
 `rejoin_quarantine_admission`). The missing control role
 described below would refuse those admissions by itself, so they do not isolate
 the quarantine. A report from another sender, a stale
-revocation watermark and a wrong enrolment key are refused without a write
+revocation watermark and a wrong enrolment key leave the domain records unchanged
 (`rejoin_wrong_cleanup_refusals=3`). An exact, empty report and the full mesh
 drain then promote it, closing only its own revocation (`rejoin_promotion`,
 `rejoin_other_revocations`).
 
-The stage then stops. The domain's learner rule needs the control role on the
-node row. Publication removed it and neither `Join` nor promotion restores it,
-so admission is refused (`rejoin_admission=refused`,
-`rejoin_admission_missing=control-role`) and the result is
-`rejoin=incomplete:control-role-not-restored`. How a returning control node
-gets the role back is not settled in this code. No learner is added, and no
-snapshot install or catch-up is shown. The survivor's original image is checked
-again and still refuses its old epoch (`rejoin_original_image`).
+After promotion the stage checks that the membership request actually reaches
+the domain's learner rule for this incarnation (`rejoin_admission_rule=refused`).
+It uses the lease-aware membership mode of a deployment running ordinary
+renewal. Otherwise a retained roster pin can block the request before that
+rule runs. The test repeats the predicate on an in-memory copy of the row
+with only its control role restored. Only that copy qualifies. Publication
+removed the role and neither `Join` nor promotion restores it.
+
+The stage ends at `rejoin=incomplete:control-role-not-restored`. It grants
+no role, adds no learner and shows no snapshot install or catch-up. The
+detached copy of the surrendered survivor still refuses its old epoch
+(`rejoin_original_image`).
 
 The stage's stand-ins are an in-memory network, the test clock, a synthetic
 timing profile committed to the work image, a synthetic mesh key, certificate

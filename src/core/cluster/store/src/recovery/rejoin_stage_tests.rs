@@ -48,6 +48,12 @@ impl RehearsalGate {
 }
 
 impl ConsensusGate for RehearsalGate {
+    // The deployed controls run ordinary renewal. Without its membership
+    // mode a retained roster pin refuses every request before eligibility.
+    fn lease_aware_membership(&self) -> bool {
+        true
+    }
+
     fn renewal_clock(&self) -> Option<RenewalInstant> {
         *self.0.lock().unwrap()
     }
@@ -70,11 +76,15 @@ impl ConsensusGate for RehearsalGate {
 }
 
 /// The publication's stand-in effect, with the domain's own learner rule.
-struct DomainRuleEffect(Arc<dyn crate::replication::MembershipDomainEffect>);
+struct DomainRuleEffect {
+    publication: Arc<dyn crate::replication::MembershipDomainEffect>,
+    /// A generic policy refusal need not have reached the domain predicate.
+    evaluated: Mutex<Option<(NodeActor, bool)>>,
+}
 
 impl crate::replication::MembershipDomainEffect for DomainRuleEffect {
     fn version(&self) -> &str {
-        self.0.version()
+        self.publication.version()
     }
 
     fn eligible_learner(
@@ -88,7 +98,9 @@ impl crate::replication::MembershipDomainEffect for DomainRuleEffect {
             node_id: peer.identity.node_id,
             incarnation: peer.identity.incarnation,
         };
-        eligible_control_learner(node, actor, ca, leaf_spki)
+        let eligible = eligible_control_learner(node, actor, ca, leaf_spki);
+        *self.evaluated.lock().unwrap() = Some((actor, eligible));
+        eligible
     }
 
     fn remove_control_authority(
@@ -97,7 +109,8 @@ impl crate::replication::MembershipDomainEffect for DomainRuleEffect {
         identity: PeerIdentity,
         position: LogPosition,
     ) -> StorageResult<()> {
-        self.0.remove_control_authority(rows, identity, position)
+        self.publication
+            .remove_control_authority(rows, identity, position)
     }
 }
 
@@ -130,6 +143,9 @@ fn returning(target: &Path, previous: NodeActor) -> Result<Returning, &'static s
     let Ok(spki) = base64::engine::general_purpose::STANDARD.decode(&enrolment) else {
         return Err("enrolment-is-not-a-leaf-key");
     };
+    if !crate::replication::valid_pin(&spki) {
+        return Err("enrolment-is-not-a-leaf-key");
+    }
     // A real node reports the copies it holds. The driver cannot.
     match rows.get(&RecordKey::CapacityLedger(previous.node_id)) {
         Ok(Some(Record::CapacityLedger(ledger))) if !ledger.volume_copies.is_empty() => {
@@ -141,7 +157,10 @@ fn returning(target: &Path, previous: NodeActor) -> Result<Returning, &'static s
     Ok(Returning {
         previous,
         next: NodeActor {
-            incarnation: previous.incarnation + 1,
+            incarnation: previous
+                .incarnation
+                .checked_add(1)
+                .ok_or("incarnation-exhausted")?,
             ..previous
         },
         enrolment,
@@ -181,7 +200,7 @@ struct Session {
     path: PathBuf,
     marker: StoreMarker,
     incarnation: u64,
-    effect: Arc<dyn crate::replication::MembershipDomainEffect>,
+    effect: Arc<DomainRuleEffect>,
     gate: Arc<RehearsalGate>,
     store: Option<SqliteStore>,
 }
@@ -196,7 +215,10 @@ impl Session {
             path: published.target.clone(),
             marker: expected.marker,
             incarnation: expected.incarnation,
-            effect: Arc::new(DomainRuleEffect(publication_effect(cut))),
+            effect: Arc::new(DomainRuleEffect {
+                publication: publication_effect(cut),
+                evaluated: Mutex::default(),
+            }),
             gate: Arc::default(),
             store: None,
         };
@@ -356,7 +378,7 @@ impl Session {
         if self.join(node, WRONG_ENROLMENT).await? != rejected(ErrorCode::InvalidCredentials)
             || self.records() != before
         {
-            return refuse("a wrong enrolment key was not refused without a write");
+            return refuse("a wrong enrolment key was accepted or changed domain records");
         }
         report.put("rejoin_wrong_enrolment", "refused");
         self.refused_admission(node, 1).await?;
@@ -464,7 +486,7 @@ impl Session {
             || wrong != RejoinPromotionStep::Refused(ErrorCode::InvalidCredentials)
             || self.records() != before
         {
-            return refuse("wrong cleanup evidence was not refused without a write");
+            return refuse("wrong cleanup evidence was accepted or changed domain records");
         }
         report.put("rejoin_wrong_cleanup_refusals", 3);
 
@@ -502,8 +524,13 @@ impl Session {
         if eligible(&promoted) || !eligible(&with_role) {
             return refuse("the control role is not the one missing learner predicate");
         }
+        *self.effect.evaluated.lock().unwrap() = None;
         self.refused_admission(node, 3).await?;
+        if self.effect.evaluated.lock().unwrap().take() != Some((node.next, false)) {
+            return refuse("learner admission did not reach the returning node's domain rule");
+        }
         report.put("rejoin_admission", "refused");
+        report.put("rejoin_admission_rule", "refused");
         report.put("rejoin_admission_missing", "control-role");
 
         survivor.check(self.store()?).await?;
@@ -603,6 +630,8 @@ fn test_profile() -> LossTimingProfile {
 async fn enrolled_pair(volume_copy: bool) -> (Survivor, Survivor) {
     let candidate = Survivor::with_snapshot(CANDIDATE, false).await;
     let source = Survivor::with_snapshot(SOURCE, true).await;
+    pin_solo_roster(&candidate).await;
+    pin_solo_roster(&source).await;
     let activation = candidate.membership().log_id().unwrap();
     plant_roster(&[&candidate, &source], 4, activation);
     let spki = rcgen::PublicKeyData::subject_public_key_info(&rcgen::KeyPair::generate().unwrap());
@@ -645,6 +674,8 @@ async fn the_driver_quarantines_and_promotes_the_losing_survivor_but_admits_no_l
 
     for (key, value) in [
         ("stage", "rejoin"),
+        ("survivor_0_renewal_roster_pinned", "true"),
+        ("survivor_1_renewal_roster_pinned", "true"),
         ("readback", "verified"),
         ("first_start", "verified"),
         ("restart", "verified"),
@@ -657,6 +688,7 @@ async fn the_driver_quarantines_and_promotes_the_losing_survivor_but_admits_no_l
         ("rejoin_promotion", "promoted"),
         ("rejoin_other_revocations", "unchanged"),
         ("rejoin_admission", "refused"),
+        ("rejoin_admission_rule", "refused"),
         ("rejoin_admission_missing", "control-role"),
         ("rejoin_original_image", "still-refused"),
         ("rejoin_learner", "skipped:control-role-not-restored"),
@@ -689,6 +721,38 @@ async fn the_driver_skips_a_rejoin_it_cannot_rehearse_from_committed_state() {
         Some("skipped:no-committed-enrolment")
     );
     assert_eq!(missing.get("rejoin_join"), None);
+
+    // A decodable string can still be an invalid leaf pin. A valid key
+    // cannot make a stale or exhausted incarnation eligible, either.
+    let id = Uuid::from_u128(SOURCE);
+    let mut row = nodes(&source.path).remove(&id).unwrap();
+    let write = |row: &canaveral_domain::Node| {
+        let db = source.db();
+        crate::records::Rows::new(&db, None)
+            .put(node_key(id), Record::Resource(Resource::Node(row.clone())))
+            .unwrap();
+    };
+    row.cluster.identity.enrolment_public_key =
+        Some(base64::engine::general_purpose::STANDARD.encode([1, 2, 3]));
+    write(&row);
+    assert_eq!(
+        returning(&source.path, actor(&row)).err(),
+        Some("enrolment-is-not-a-leaf-key")
+    );
+    let previous = actor(&row);
+    let spki = rcgen::PublicKeyData::subject_public_key_info(&rcgen::KeyPair::generate().unwrap());
+    row.cluster.identity.enrolment_public_key =
+        Some(base64::engine::general_purpose::STANDARD.encode(spki));
+    row.cluster.incarnation = u64::MAX;
+    write(&row);
+    assert_eq!(
+        returning(&source.path, previous).err(),
+        Some("stale-incarnation")
+    );
+    assert_eq!(
+        returning(&source.path, actor(&row)).err(),
+        Some("incarnation-exhausted")
+    );
 
     // A volume copy whose presence on the node the driver cannot report.
     let (candidate, source) = enrolled_pair(true).await;

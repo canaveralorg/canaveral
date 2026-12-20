@@ -2969,11 +2969,8 @@ async fn the_driver_starts_and_restarts_the_verified_publication() {
     assert_eq!(restarted.get("inputs_unchanged"), Some("true"));
 }
 
-#[tokio::test]
-async fn the_driver_restarts_with_a_durable_renewal_roster_pin() {
-    let lone = Survivor::new(CANDIDATE).await;
-    // Take a real durable roster pin before giving the fixture a second
-    // voter. Publication must not discard this state to make startup work.
+/// Take a real durable pin before planting the larger fixture roster.
+async fn pin_solo_roster(lone: &Survivor) {
     let network = MemoryNetwork::new(1, Arc::new(TokioClock));
     let mut options = ReplicationOptions::new(
         network
@@ -2990,6 +2987,12 @@ async fn the_driver_restarts_with_a_durable_renewal_roster_pin() {
         .await
         .unwrap();
     store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_driver_restarts_with_a_durable_renewal_roster_pin() {
+    let lone = Survivor::new(CANDIDATE).await;
+    pin_solo_roster(&lone).await;
     plant_roster(&[&lone], 2, lone.membership().log_id().unwrap());
 
     // An ordinary open that opts out of durable admission must still fail.
