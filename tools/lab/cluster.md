@@ -813,8 +813,8 @@ overlapped and the run fails. Any other such round is inconclusive.
 A pass needs the [planned move records](../../docs/vm-dispatch.md#planned-move-evidence)
 for the exact permits and executions on the deployed boots.
 
-- On the source, the host withdrew renewal after control refused its report
-  authority. The supervisor received a Stop request and confirmed the scope
+- On the source, the spec read began after the drain request. The host
+  withdrew renewal when control refused its report authority. The supervisor received a Stop request and confirmed the scope
   empty strictly before its last **applied** deadline. A grant lost in
   transit cannot extend that deadline. The API also returned
   `exit_confirmed` for the old permit.

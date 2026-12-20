@@ -239,6 +239,7 @@ export function assessDrainMove(plan, evidence) {
     row.node === source.node_id && row.incarnation === String(source.incarnation) &&
     row.refusal === 'permanent_report_authority' && row.state === 'running' &&
     ns.test(row.asked_ns ?? '') && atLeast(row.boot_ns, row.asked_ns) && atLeast(stop?.requested_ns, row.boot_ns));
+  const asked = withdrawal && map(source.guest, withdrawal.boot, withdrawal.asked_ns);
   if (!stop) {
     missing.push('Expected one confirmed-empty scope for the exact old execution and permit on the source boot.');
   } else {
@@ -257,6 +258,8 @@ export function assessDrainMove(plan, evidence) {
       missing.push('No exact Stop request precedes the source empty-scope proof.');
     } else if (!withdrawal) {
       missing.push('No matching host withdrawal before the source Stop request.');
+    } else if (!asked || !ns.test(drain.mac_sent_ns ?? '') || big(asked.earliest_ns) <= big(drain.mac_sent_ns)) {
+      missing.push('The source spec read is not provably later than the drain request.');
     } else if (!apiStop) {
       missing.push('No API report confirmed the source exit for the old permit.');
     } else if (stop.cause === 'requested' && ns.test(authorityUntil ?? '') &&
@@ -360,7 +363,7 @@ export function assessDrainMove(plan, evidence) {
     cooperative_stop: cooperative, stop_before_permit: permitOrder,
     timeline: {
       source_stop: stop ? { boottime_ns: stop.stopped_ns, authority_until_ns: authorityUntil, mac: sourceStop } : null,
-      source_withdrawal: withdrawal || null,
+      source_withdrawal: withdrawal ? { ...withdrawal, asked_mac: asked } : null,
       destination_launch: launch && { ...launch, dispatched_mac: dispatch },
       destination_permit: commit && { ...commit, proposal_mac: proposed, committed_by_mac: returned },
       api_stop_report_round: apiStop?.index ?? null,

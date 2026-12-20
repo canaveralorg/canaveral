@@ -325,6 +325,7 @@ test('phase1 drain move binds withdrawal, stop, permit bracket and launch to one
   };
   for (const change of [
     sample => { sample.receipts[leader] = sample.receipts[leader].filter(row => row.stage !== 'initial_authority'); },
+    sample => { sample.drain.mac_sent_ns = sample.result.timeline.source_withdrawal.asked_mac.earliest_ns; },
     sample => { sample.withdrawals[old][0].permit = '17'; },
     sample => { sample.withdrawals[old][0].refusal = 'not_found'; },
     (_, permit) => { permit.incarnation = '2'; },
