@@ -1772,3 +1772,53 @@ c201010d036a76f2f55b7ea036c9253d26f4dbf9a6393ebad3a795da02b507c2  measured deplo
 edbbd1c2d7aa35d50563f4e9ebd447c9937ddd2c4ab2ba85834a8481f4a3ae74  first measured split, SHA-256
 90854e04af3fa1228c1e26fec533257ccee5b6108c9e83efd3a8999e6c8c20cc  second measured split, SHA-256
 ```
+
+### Split with no pending loss pin
+
+**Passed** on the measured pair. The run started at 04:31:14.322 UTC
+and finished at 04:34:30.978. Harness `7184d204c` used the same two
+executions and profile 8. The guest clock showed the last continuation
+from the preceding run was outside the two-minute lookback before this
+one began. The confirmed split lasted 170.106882458 seconds.
+
+| Evidence | Observation |
+| --- | --- |
+| Status and execution | In all 47 rounds both voters gave fresh reports with no pin and both hosts still had their original execution populated. Thirteen rounds on each voter were past the ordinary lease and margin. |
+| Target h1 | The supervisor installed 58 verified continuations wholly inside the cut, challenges 289 to 346. Each matched its issuer's reserved promise and a heartbeat without an ordinary grant. Each voter issued 29. One further installation was outside the confirmed window and did not count. |
+| Network | Both directions between voters lost all five direct and all five mesh probes. The hosts reached both voters directly. The h1 mesh probes to both voters failed during the split. Three of the 94 voter samples still identified a leader. The result relies on the request and installation records. |
+| Heal | The cut exited cleanly at 04:34:06.677. Six ordinary grants followed in term 2. A first c1 to c2 mesh check lost all five probes, then independent checks reached both directions five times out of five. Each host still had one populated VM scope and one QEMU. |
+
+The saved receipt passed independent reassessment. Its SHA-256 was
+`cb5268bcab6489ab3d78489152ab292217f9707319ff2a03787b82667e897327`.
+This establishes continuation on the measured pair. Recovery by
+approval and return of the powered-off node require separate evidence.
+
+### First attempt with a pending loss pin
+
+**Inconclusive.** From 04:38:50.707 to 04:43:39.094 UTC, harness
+`b5ef3d072` used the same deployed pair and profile. Leader c2 pinned
+the h1 confirmation at index 2031. Its applied position was 2030.
+Follower c1 had applied 2025 and reported no pin.
+
+- The first promise from c1 answered challenge 449. h1 had sent it
+  83.191 seconds before installing the continuation, leaving 6.556
+  seconds until its watchdog was due. h1 stopped 70.720171 ms after
+  that due time, before the final split. The stop could not establish
+  what happens when h1 can reach only the pinned voter.
+- The bystander h2 stayed up on 29 verified continuations from c2 alone
+  through its ordinary deadline and margin.
+- Two probes with no replies began too close to the starts of the
+  respective cuts to place them wholly inside the calibrated windows.
+  Both mesh probes between voters immediately after healing still got
+  no replies. All four cuts confirmed cleanup. Both voters subsequently
+  agreed in term 2, with no pin and both mesh gates open. The API showed
+  h1 stopped under permit 1 and h2 ready under permit 2. After withdrawal
+  neither host had a running scope or QEMU, and all four guests reset.
+
+The receipt again graded inconclusive. Its SHA-256 was
+`50b5bfafd91b3c7dca8b90447bd93f89ed051e7f8d3fedb8bb5b8c032c9675df`.
+Harness `3a86fff28` waits for a new heartbeat after sampling the target
+clock inside the voter cut and leaves a second at the edges for clock
+uncertainty. It samples voter agreement and mesh gates before testing
+the healed paths. The original observation windows and halt checks
+still apply.
