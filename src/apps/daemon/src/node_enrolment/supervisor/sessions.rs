@@ -21,6 +21,7 @@ use uuid::Uuid;
 
 #[cfg(any(target_os = "linux", test))]
 mod client;
+pub(in crate::node_enrolment) mod maintenance;
 #[cfg(any(target_os = "linux", test))]
 pub(in crate::node_enrolment) use client::Client;
 
@@ -531,6 +532,25 @@ pub(in crate::node_enrolment) enum Operation {
         exact: Exact,
         evidence: Box<Retirement>,
     },
+    /// Collect the supervisor's maintenance request for the exact running
+    /// execution. It carries no authority.
+    MaintenanceRequest {
+        exact: Exact,
+    },
+    /// Durably prepare a committed offer's deadline. The watchdog keeps the
+    /// ordinary deadline.
+    PrepareMaintenance {
+        exact: Exact,
+        offer: Box<maintenance::Offer>,
+    },
+    /// Install a committed activation as the reply to one controller
+    /// solicitation and confirm it from the durable record and the armed
+    /// watchdog, sampled after the call arrived.
+    InstallMaintenance {
+        exact: Exact,
+        activation: Box<maintenance::Activation>,
+        solicitation: maintenance::Solicitation,
+    },
 }
 
 #[derive(Deserialize, Serialize)]
@@ -654,6 +674,16 @@ pub(in crate::node_enrolment) enum Reply {
     Delivered,
     Activated,
     Retired(Exact),
+    MaintenanceRequested(canaveral_supervisor::MaintenanceRequest),
+    MaintenancePrepared(Box<canaveral_supervisor::PreparedMaintenance>),
+    /// The solicitation the call carried, unchanged, and the confirmation the
+    /// supervisor read back, bound to its ID.
+    MaintenanceConfirmed {
+        solicitation: maintenance::Solicitation,
+        confirmation: Box<canaveral_supervisor::MaintenanceConfirmation>,
+    },
+    /// Nothing was prepared or installed.
+    MaintenanceDeclined(maintenance::Decline),
     // No terminal effect is known. The client must Observe or List.
     Uncertain,
 }

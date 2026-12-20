@@ -367,6 +367,9 @@ impl Live {
                 }
                 self.journal.inventory(Operation::Stop { exact })?
             }
+            operation @ (Operation::MaintenanceRequest { .. }
+            | Operation::PrepareMaintenance { .. }
+            | Operation::InstallMaintenance { .. }) => self.answer_maintenance(operation),
             Operation::Observe { exact } => {
                 self.reconcile();
                 match self.journal.observe(exact) {

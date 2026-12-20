@@ -4978,6 +4978,21 @@ coverage:
       - job: core/lab-linux
         tests:
           - "lab::phase1 builder pins the artifacts and refuses a different source, missing probe or absent fault hooks"
+  # The maintenance request, prepare and install calls on the private session
+  # socket, with the test-only bound, lost replies and the closed default gate.
+  - capabilities:
+      - feature:lease-maintenance-session-socket
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::socket::a_closed_gate_answers_every_socket_phase_with_closed
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::socket::the_socket_carries_each_phase_through_lost_replies_into_the_store_gate
+          - canaverald-bin::node_enrolment::supervisor::sessions::maintenance::tests::existing_session_operations_keep_their_encoding
+          - canaverald-bin::node_enrolment::supervisor::sessions::maintenance::tests::maintenance_operations_have_strict_tagged_encodings
+          - canaverald-bin::node_enrolment::supervisor::sessions::maintenance::tests::an_offer_must_be_bounded_and_name_the_exact_execution
+          - canaverald-bin::node_enrolment::supervisor::sessions::maintenance::tests::an_activation_must_follow_its_offer
+          - canaverald-bin::node_enrolment::supervisor::sessions::maintenance::tests::a_solicitation_must_name_exactly_the_call
+          - canaverald-bin::node_enrolment::supervisor::sessions::maintenance::tests::a_confirmation_counts_only_for_its_own_call
   - capabilities:
       - feature:lease-model-mutation-ordinary-renewal-deadline
     checks:

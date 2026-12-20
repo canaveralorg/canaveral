@@ -11,6 +11,7 @@ use canaverald::compute::protected::session_device::MemoryDriver;
 use std::sync::atomic::Ordering;
 
 mod planned_shutdown;
+mod socket;
 
 const SECOND: u64 = 1_000_000_000;
 /// A test-only maintenance bound. It is not a qualified host value.

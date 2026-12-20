@@ -6,22 +6,21 @@
 //! returns the confirmation read back from the durable record and the
 //! confirmed arm, bound to that solicitation. [`Live::answer_solicitation`]
 //! adapts that confirmation, field for field, to the controller's planned
-//! shutdown gate in the store. These operations have no socket operation: the
-//! host daemon has no authenticated source for offers, activations or a
-//! qualified clock bound yet, and no channel that relays a solicitation or
-//! its reply. The gate is closed in every production build, so nothing here
+//! shutdown gate in the store. [`Live::answer_maintenance`] serves the same
+//! three steps on the private session socket from the host daemon's relay of
+//! committed state (D117), and checks every mismatch before the run loop is
+//! asked to move anything. No production code calls them: no qualified clock
+//! bound exists, and no channel relays a solicitation from the controller or
+//! its reply back. The gate is closed in every normal build, so nothing here
 //! writes or arms anything there.
 #![cfg_attr(not(test), allow(dead_code))]
 
-use super::{Action, Binding, Driver, Exact, Live, Run, State};
-use canaveral_store::replication::{
-    ConfirmationSolicitation, ConfirmedExecution, HostDeadline, InstalledMaintenanceConfirmation,
-    LogPosition, SolicitationId as StoreSolicitationId, SupervisorOrigin,
-};
+use super::super::maintenance::{self as wire, installed_confirmation as installed, Decline};
+use super::{Action, Binding, Driver, Exact, Live, Operation, Reply as SessionReply, Run, State};
+use canaveral_store::replication::{ConfirmationSolicitation, InstalledMaintenanceConfirmation};
 use canaveral_supervisor::{
-    renewal::LogId, Deadline, MaintenanceClockBound, MaintenanceConfirmation, MaintenanceRefusal,
-    MaintenanceRequest, PreparedMaintenance, SolicitationId, VerifiedMaintenanceActivation,
-    VerifiedMaintenanceOffer,
+    MaintenanceClockBound, MaintenanceConfirmation, MaintenanceRefusal, MaintenanceRequest,
+    PreparedMaintenance, SolicitationId, VerifiedMaintenanceActivation, VerifiedMaintenanceOffer,
 };
 use std::sync::mpsc;
 
@@ -244,72 +243,94 @@ impl Live {
     }
 }
 
-/// The request must name the exact execution this run was prepared for.
-fn names(exact: Exact, request: MaintenanceRequest) -> Result<(), Failure> {
-    let execution = exact.execution;
-    let run = request.execution;
-    (run.target.installation == execution.installation_id
-        && run.target.host == execution.node.node_id
-        && run.target.workload == execution.workload_id
-        && run.placement.epoch == execution.epoch
-        && run.placement.incarnation == execution.node.incarnation
-        && run.placement.generation == execution.generation
-        && run.generation == execution.execution_generation
-        && request.origin.boot == execution.boot_origin
-        && request.origin.supervisor == execution.supervisor_origin)
-        .then_some(())
-        .ok_or(Failure::WrongExecution)
+impl Live {
+    /// Serve one maintenance operation from the session socket. The host
+    /// daemon relays committed state over the socket that accepts only its
+    /// UID, and the supervisor rebuilds the verified offer and activation
+    /// from it (D117). Every identity, position, challenge and solicitation
+    /// mismatch is refused here, before the run loop sees the call.
+    pub(super) fn answer_maintenance(&self, operation: Operation) -> SessionReply {
+        let answer = match operation {
+            Operation::MaintenanceRequest { exact } => self
+                .maintenance_request(exact)
+                .map(SessionReply::MaintenanceRequested),
+            Operation::PrepareMaintenance { exact, offer } => match offer.verify(exact) {
+                Ok(offer) => self
+                    .prepare_maintenance(exact, offer)
+                    .map(|prepared| SessionReply::MaintenancePrepared(Box::new(prepared))),
+                Err(decline) => return SessionReply::MaintenanceDeclined(decline),
+            },
+            Operation::InstallMaintenance {
+                exact,
+                activation,
+                solicitation,
+            } => {
+                let verified = match activation.verify(exact) {
+                    Ok(verified) => verified,
+                    Err(decline) => return SessionReply::MaintenanceDeclined(decline),
+                };
+                if !solicitation.matches(exact, &activation) {
+                    return SessionReply::MaintenanceDeclined(Decline::SolicitationMismatch);
+                }
+                match self.install_maintenance(exact, verified, solicitation.id) {
+                    Ok(confirmation)
+                        if confirmation.installed.offer == solicitation.offer
+                            && confirmation.installed.activation == solicitation.activation =>
+                    {
+                        Ok(SessionReply::MaintenanceConfirmed {
+                            solicitation,
+                            confirmation: Box::new(confirmation),
+                        })
+                    }
+                    // The call reached the run loop: an installation may have
+                    // happened.
+                    Ok(_) | Err(Failure::WrongExecution | Failure::WrongSolicitation) => {
+                        Err(Failure::Uncertain)
+                    }
+                    Err(failure) => Err(failure),
+                }
+            }
+            _ => Err(Failure::Uncertain),
+        };
+        answer.unwrap_or_else(|failure| {
+            failure
+                .decline()
+                .map_or(SessionReply::Uncertain, SessionReply::MaintenanceDeclined)
+        })
+    }
 }
 
-/// The supervisor's confirmation as the store's gate reads it, field for
-/// field. `None` only for a nil solicitation ID, which the supervisor never
-/// binds.
-fn installed(confirmation: MaintenanceConfirmation) -> Option<InstalledMaintenanceConfirmation> {
-    let MaintenanceConfirmation {
-        execution,
-        origin,
-        installed,
-        solicitation,
-        sampled,
-    } = confirmation;
-    let position = |id: LogId| LogPosition {
-        term: id.term,
-        leader: id.leader,
-        index: id.index,
-    };
-    let Deadline {
-        sent,
-        duration_ns,
-        due,
-        initiate_by,
-        complete_by,
-    } = installed.deadline;
-    Some(InstalledMaintenanceConfirmation {
-        execution: ConfirmedExecution {
-            installation: execution.target.installation,
-            host: execution.target.host,
-            workload: execution.target.workload,
-            epoch: execution.placement.epoch,
-            incarnation: execution.placement.incarnation,
-            placement_generation: execution.placement.generation,
-            generation: execution.generation,
-        },
-        origin: SupervisorOrigin {
-            boot: origin.boot,
-            supervisor: origin.supervisor,
-        },
-        offer: position(installed.offer),
-        activation: position(installed.activation),
-        request: installed.request,
-        challenges: installed.challenges,
-        deadline: HostDeadline {
-            sent: sent.0,
-            duration_ns,
-            due: due.0,
-            initiate_by: initiate_by.0,
-            complete_by: complete_by.0,
-        },
-        solicitation: StoreSolicitationId::new(solicitation.get())?,
-        sampled: sampled.0,
-    })
+impl Failure {
+    /// The wire refusal, or `None` when an effect is not known.
+    fn decline(self) -> Option<Decline> {
+        use MaintenanceRefusal as Refusal;
+        Some(match self {
+            Self::Closed => Decline::Closed,
+            Self::NoRun => Decline::NoRun,
+            Self::NotRunning => Decline::NotRunning,
+            Self::WrongExecution => Decline::WrongExecution,
+            Self::SolicitationMismatch => Decline::SolicitationMismatch,
+            Self::Declined => Decline::Declined,
+            Self::Refused(refusal) => match refusal {
+                Refusal::NoQualifiedBound => Decline::NoQualifiedBound,
+                Refusal::BoundDoesNotCover => Decline::BoundDoesNotCover,
+                Refusal::InvalidActivation => Decline::InvalidActivation,
+                Refusal::WrongExecution => Decline::WrongExecution,
+                Refusal::NotPrepared => Decline::NotPrepared,
+                Refusal::WrongOffer => Decline::WrongOffer,
+                Refusal::ExecutionNotLive => Decline::ExecutionNotLive,
+                Refusal::Supervisor(_) => Decline::Supervisor,
+                Refusal::NotConfirmed => Decline::NotConfirmed,
+                Refusal::Storage => Decline::Storage,
+            },
+            Self::WrongSolicitation | Self::Uncertain => return None,
+        })
+    }
+}
+
+/// The request must name the exact execution this run was prepared for.
+fn names(exact: Exact, request: MaintenanceRequest) -> Result<(), Failure> {
+    wire::names(exact, request)
+        .then_some(())
+        .ok_or(Failure::WrongExecution)
 }

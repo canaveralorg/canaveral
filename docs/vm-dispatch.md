@@ -336,12 +336,36 @@ for a new solicitation confirms again, bound to it, without moving the arm or
 the installed deadline. A confirmation bound to another solicitation than the
 call's is refused.
 
-The bridge has no socket operation and stays closed in every build. The host
-daemon has no authenticated source yet for committed offers and activations,
-for the check that an offer's list names exactly the requests of the host's
-protected executions, or for a qualified maintenance clock bound. Canaveral
-ships no qualified bound. Until those exist, the gate refuses before anything
-is journaled. Once open, an installed deadline reaches the native watchdog
+The private session socket carries the three operations as
+`maintenance_request`, `prepare_maintenance` and `install_maintenance`, each
+for one `exact` execution; the existing operations keep their encoding. The
+socket accepts only the host daemon's UID, and under
+[D117](architecture.md#decision-log) the supervisor trusts that daemon to relay
+committed state: the call carries the offer's position, this host's node ID and
+incarnation, its whole challenge list (at most 1024, sorted, never nil or
+repeated, naming the request), the request and a duration up to the maintenance
+maximum; install adds the activation's position, which must follow the offer,
+and the fields of the controller's solicitation that the supervisor checks:
+its ID, host incarnation, request, offer and activation positions. The
+session refuses another execution, origin or incarnation, a malformed offer,
+an activation at or before its offer and a solicitation that names anything
+else than the call, before the run loop sees it, and passes the solicitation's
+ID untouched to the supervisor. It replies `maintenance_declined` with a reason
+when nothing moved, `uncertain` when a preparation or installation may have
+happened, and otherwise the request, the preparation, or the solicitation it
+carried with the supervisor's confirmation. The host daemon's `Client` runs
+the same checks before sending, builds the calls from its replica's committed
+offer and activation, and converts the confirmation for the store's planned
+shutdown gate, returning the store's solicitation unchanged. A lost reply is
+retried as above.
+
+Nothing in a shipping build calls these operations, and the gate stays closed
+in every build, so each answers `closed`. The host daemon has no channel yet
+that relays a controller's solicitation to it or the reply back, nothing
+checks that an offer's list names exactly the requests of the host's
+protected executions, and there is no qualified maintenance clock bound.
+Canaveral ships no qualified bound. Until those exist, the gate refuses before
+anything is journaled. Once open, an installed deadline reaches the native watchdog
 through the ordinary arm. A supervisor restart still fences every running
 execution, so a crash before the activation leaves the ordinary lease in
 force.

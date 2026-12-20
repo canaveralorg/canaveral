@@ -1,4 +1,7 @@
+use super::maintenance::{self, CallError, Decline};
 use super::*;
+use canaveral_store::replication::{ConfirmationSolicitation, InstalledMaintenanceConfirmation};
+use canaveral_supervisor::{MaintenanceRequest, PreparedMaintenance};
 use std::io;
 
 pub(in crate::node_enrolment) struct Client {
@@ -53,6 +56,91 @@ impl Client {
             return Err(Failure::Network);
         }
         Ok(response.reply)
+    }
+
+    /// Collect the supervisor's maintenance request for the exact running
+    /// execution, checked to name it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(in crate::node_enrolment) async fn maintenance_request(
+        &self,
+        exact: Exact,
+    ) -> Result<MaintenanceRequest, CallError> {
+        match self
+            .maintenance(Operation::MaintenanceRequest { exact })
+            .await?
+        {
+            Reply::MaintenanceRequested(request) if maintenance::names(exact, request) => {
+                Ok(request)
+            }
+            _ => Err(CallError::Uncertain),
+        }
+    }
+
+    /// Durably prepare the deadline of a committed offer for the exact running
+    /// execution. The offer is checked here as the supervisor checks it, so a
+    /// malformed one is never sent.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(in crate::node_enrolment) async fn prepare_maintenance(
+        &self,
+        exact: Exact,
+        offer: maintenance::Offer,
+    ) -> Result<PreparedMaintenance, CallError> {
+        offer.verify(exact).map_err(CallError::Declined)?;
+        let (position, request) = (offer.position, offer.request);
+        let offer = Box::new(offer);
+        match self
+            .maintenance(Operation::PrepareMaintenance { exact, offer })
+            .await?
+        {
+            Reply::MaintenancePrepared(prepared)
+                if prepared.position == position && prepared.request == request =>
+            {
+                Ok(*prepared)
+            }
+            _ => Err(CallError::Uncertain),
+        }
+    }
+
+    /// Answer one store-issued solicitation: install the committed activation
+    /// on the exact running execution with the solicitation's ID untouched,
+    /// and return the solicitation unchanged with the supervisor's
+    /// confirmation converted for the store's gate. Mismatches are refused
+    /// before sending. After `Uncertain`, answer a new solicitation with the
+    /// same activation: an installed one confirms again without moving its
+    /// deadline.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(in crate::node_enrolment) async fn answer_solicitation(
+        &self,
+        exact: Exact,
+        activation: maintenance::Activation,
+        solicitation: ConfirmationSolicitation,
+    ) -> Result<(ConfirmationSolicitation, InstalledMaintenanceConfirmation), CallError> {
+        activation.verify(exact).map_err(CallError::Declined)?;
+        let sent = maintenance::Solicitation::from_store(&solicitation)
+            .filter(|sent| sent.matches(exact, &activation))
+            .ok_or(CallError::Declined(Decline::SolicitationMismatch))?;
+        let call = Operation::InstallMaintenance {
+            exact,
+            activation: Box::new(activation.clone()),
+            solicitation: sent,
+        };
+        match self.maintenance(call).await? {
+            Reply::MaintenanceConfirmed {
+                solicitation: echoed,
+                confirmation,
+            } if echoed == sent => maintenance::confirmed(exact, &activation, sent, *confirmation)
+                .map(|installed| (solicitation, installed))
+                .ok_or(CallError::Uncertain),
+            _ => Err(CallError::Uncertain),
+        }
+    }
+
+    async fn maintenance(&self, operation: Operation) -> Result<Reply, CallError> {
+        match self.call(operation).await {
+            Ok(Reply::MaintenanceDeclined(decline)) => Err(CallError::Declined(decline)),
+            Ok(reply) => Ok(reply),
+            Err(_) => Err(CallError::Uncertain),
+        }
     }
 
     async fn exchange(&self, frame: &Frame) -> Result<Response, Failure> {

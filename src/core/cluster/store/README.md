@@ -1546,8 +1546,18 @@ this gate on a replicated store that applied the session's exact protected
 execution, offer and activation, and shows the gate counting it and
 refusing stale, unsolicited, cached, wrong-sender and wrong-execution
 replies. The test relays each message itself with test-only controller
-samples. No channel yet relays a solicitation to the host daemon or its
-reply back, so an honest, authenticated relay is still needed, and the gate
+samples. Between the host daemon and its supervisor, the private session
+socket now carries the request, prepare and install calls: the daemon's
+`Client::answer_solicitation` sends the solicitation's ID, host incarnation,
+request and positions with the committed activation, the supervisor refuses
+any mismatch before installing and binds the ID untouched, and the client
+returns this store's solicitation unchanged with the converted
+confirmation.
+`the_socket_carries_each_phase_through_lost_replies_into_the_store_gate`
+shows this gate counting a reply taken over that socket after a lost install
+reply. Nothing in a shipping build calls it. No channel yet relays a
+solicitation from the controller to the host daemon or its reply back, so an
+honest, authenticated relay is still needed, and the gate
 stays closed without qualified timing. The binding makes the first reply of
 a collection checkable too: a confirmation bound to this solicitation was
 sampled after it was issued. It rests on the daemon relaying the
