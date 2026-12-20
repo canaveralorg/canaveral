@@ -1824,15 +1824,20 @@ ensure_guest() {
 ensure_guest cnv-lab-c1
 "$lab" run cnv-lab-c1 --root -- journalctl --vacuum-size=300M
 "$lab" sync cnv-lab-c1 "$SOURCE" "$REF"
-"$lab" run cnv-lab-c1 -- cargo build --locked -p canaverald
+"$lab" run cnv-lab-c1 -- cargo build --locked -p canaverald -p canaveral-cli
 ```
 
-Start c2 and c3 through the same capacity checks. Stream the c1 binary
-to each guest and verify its SHA-256 before making it available there.
-Keep the printed digest with the rehearsal evidence.
+The daemon, `canaverald`, runs `join`, `serve`, `status` and the workers.
+Operator commands such as `setup`, `login`, `join-token` and `node` come
+from the `canaveral` CLI, which only c1 needs. Start c2 and c3 through the
+same capacity checks. Stream the c1 daemon binary to each guest and verify
+its SHA-256 before making it available there. Keep the printed digest with
+the rehearsal evidence.
 
 ```sh
 binary=/opt/canaveral-lab/bin/canaverald
+cli=/opt/canaveral-lab/bin/canaveral
+"$lab" run cnv-lab-c1 -- install -m 0755 /opt/canaveral-lab/target/debug/canaveral "$cli"
 "$lab" run cnv-lab-c1 -- install -m 0755 /opt/canaveral-lab/target/debug/canaverald "$binary"
 digest=$("$lab" run cnv-lab-c1 -- sha256sum "$binary" | awk 'NR == 1 {print $1}')
 [[ $digest =~ ^[0-9a-f]{64}$ ]]
@@ -1998,23 +2003,28 @@ Resolve and verify its ARM64 manifest before using it.
 
 ## Container names across hosts
 
-Choose the enrolment before forming the cluster. The VM recipe under
-[Form durable membership](#form-durable-membership) does not set up this
-rehearsal. Start new guests for it; do not convert retained ones.
+This layout rehearses service and replica names answered across hosts: one
+two-replica service with a replica on c2 and one on c3, resolved from a task
+on either host. It differs from the VM enrolment under
+[Form durable membership](#form-durable-membership) from the first command,
+so choose it before forming the cluster. Start three new guests for it in a
+new, dedicated `CANAVERAL_LAB_HOME`; do not convert retained ones. The
+guests keep the `cnv-lab-c1` to `cnv-lab-c3` names.
 
 | | VM enrolment recipe | Container names across hosts |
 | --- | --- | --- |
 | Guests | three | three disposable guests in a new, dedicated `CANAVERAL_LAB_HOME` |
 | Daemons run as | the guest user | root |
-| c1 | `{"control":true,"host":["vm"]}` | sole voter, `{"control":true,"host":[]}` |
-| c2 and c3 | `{"control":false,"host":["vm"]}` | `{"control":false,"host":["container"]}` |
-| Containers | only after [c2 is re-enrolled](#prepare-the-enrolled-executor) | two service replicas, expected one on c2 and one on c3 |
+| c1 | `{"control":true,"host":["vm"]}` | sole voter, `{"control":true,"host":[]}`, no executor |
+| c2 and c3 | `{"control":false,"host":["vm"]}` | `{"control":false,"host":["container"]}`, each dedicated to the test organisation with its own permanent budget, executor and project range |
+| Containers | only after [c2 is re-enrolled](#prepare-the-enrolled-executor) | one two-replica service, one replica on c2 and one on c3 |
 
 Keep to these limits:
 
 - Never add a learner or voter. Service names need exactly one control voter.
 - Do not set `CANAVERAL_HOST_EXECUTOR_QUEUE` on c1 or start an executor
-  there. Skip [Make c1 a container host](#make-c1-the-first-control-node-a-container-host)
+  there. Skip [Prepare the enrolled executor](#prepare-the-enrolled-executor),
+  [Make c1 a container host](#make-c1-the-first-control-node-a-container-host)
   and [Check the first node as a host](#check-the-first-node-as-a-host).
 - Enrol all members and settle their mesh endpoints before enabling ordinary
   renewal. A membership or endpoint change after that stops lease renewal.
@@ -2022,22 +2032,20 @@ Keep to these limits:
 - Keep the guests on the Lima network. Add no port forwards or public
   listeners.
 
-First [provision and build](#provision-and-build), check the
-[prerequisites](#verify-guest-and-network-prerequisites) and install the
-container runtime. Operator commands come from the `canaveral` CLI, not
-`canaverald`. Build it on c1:
+Run every block below on the Mac in Bash, in one terminal, with the lab
+profile and home exported as in [Provision and build](#provision-and-build).
+Keep shell tracing off. The operator password, the installation recovery
+key, the session and the join strings stay inside the guests, in root-only
+files or on a pipe; no block prints them.
 
-```sh
-lab=tools/lab/lab
-"$lab" run cnv-lab-c1 -- cargo build --locked -p canaveral-cli
-"$lab" run cnv-lab-c1 -- install -m 0755 \
-  /opt/canaveral-lab/target/debug/canaveral /opt/canaveral-lab/bin/canaveral
-```
-
-### Enrol c2 and c3 as root container hosts
-
-These commands replace the VM formation block. They keep each offer on a
-pipe. Keep shell tracing off.
+Each guest keeps this rehearsal's state in `/var/lib/canaveral-names`,
+owned by root with mode 0700. The tenant API listens only on c1's loopback,
+`http://127.0.0.1:18080`, so every operator command runs as root inside c1.
+There the formation block writes `/var/lib/canaveral-names/cvl`, which runs
+the `canaveral` CLI with that API origin and the root-only session file
+`/var/lib/canaveral-names/session.json`. Nothing on the Mac holds the API
+address, the session or the CLI; the `cvl` function below only calls that
+wrapper in c1. Set these in the terminal first:
 
 ```sh
 set -euo pipefail
@@ -2045,6 +2053,61 @@ lab=tools/lab/lab
 binary=/opt/canaveral-lab/bin/canaverald
 cli=/opt/canaveral-lab/bin/canaveral
 base=/var/lib/canaveral-names
+cvl() { "$lab" run cnv-lab-c1 --root -- "$base/cvl" "$@"; }
+```
+
+### Prepare the guests
+
+1. Run both blocks of [Provision and build](#provision-and-build). They
+   build `canaverald` and the `canaveral` CLI on c1, install the CLI there
+   and copy the verified daemon to c2 and c3.
+2. Run the checks in
+   [Verify guest and network prerequisites](#verify-guest-and-network-prerequisites)
+   and install its two `systemd-networkd` drop-ins on each guest.
+3. Sync the same ref into c2 and c3, which need the mesh provisioner and
+   the runtime pins, and install the pinned container runtime on both. The
+   executors use the tools under `/opt/canaveral-container-runtime/bin`
+   and the version in `/opt/canaveral-container-runtime/version`, never
+   anything under `/usr/local/bin`. The block stops unless each file the
+   later blocks name exists and matches the pins:
+
+```sh
+for guest in cnv-lab-c1 cnv-lab-c2 cnv-lab-c3; do
+  "$lab" run "$guest" -- test -x "$binary"
+done
+"$lab" run cnv-lab-c1 -- test -x "$cli"
+for guest in cnv-lab-c2 cnv-lab-c3; do
+  "$lab" sync "$guest" "$SOURCE" "$REF"
+  "$lab" container-runtime "$guest"
+  "$lab" run "$guest" -- bash -ec '
+    test -f tools/lab/mesh/provision-linux.sh
+    test -f tools/lab/mesh/linux-links.sh
+    pins=src/core/compute/backends/container/runtime-pins.json
+    containerd=$(jq -er ".aarch64[] | select(.name == \"containerd\") | .version" "$pins")
+    runc=$(jq -er ".aarch64[] | select(.name == \"runc\") | .version" "$pins")
+    cd /opt/canaveral-container-runtime
+    for tool in containerd ctr containerd-shim-runc-v2 runc; do test -x "bin/$tool"; done
+    sha256sum --check binaries.sha256
+    test "$(cat version)" = "$containerd"
+    bin/containerd --version | grep -F "$containerd"
+    bin/runc --version | grep -F "$runc"
+  '
+done
+```
+
+c1 runs no executor, so it needs no container runtime. Its source, synced
+during the build, provides its mesh provisioner.
+
+### Form the cluster as root
+
+These commands replace the VM formation block. Start c1 as the sole voter,
+create the operator, and write the operator wrapper. Setup writes the
+installation recovery key to `recovery-key.txt` in the private base
+directory with `--recovery-key-file`; without it the CLI would write the
+key to its working directory, the synced source tree. The key is offline
+recovery material: keep it in the guest and destroy it with the guest.
+
+```sh
 "$lab" run cnv-lab-c1 --root -- bash -s -- "$binary" "$cli" "$base" <<'GUEST'
 set -euo pipefail
 umask 077
@@ -2053,8 +2116,10 @@ mkdir -m 700 "$base"
 mkdir -m 700 "$base/state" "$base/runtime"
 address=$(ip -4 -o addr show dev eth0 scope global | awk 'NR == 1 {sub(/\/.*/, "", $4); print $4}')
 test -n "$address"
+printf '%s\n' "$address" >"$base/enrolment-address"
 systemd-run --unit=canaveral-names-serve --setenv=HOME=/root \
-  "$binary" --output json serve --state-dir "$base/state" --runtime-dir "$base/runtime" \
+  "$binary" --output json serve --control true \
+  --state-dir "$base/state" --runtime-dir "$base/runtime" \
   --node-name cnv-lab-c1 --bind 127.0.0.1:18080 --replication-bind 127.0.0.1:18444 \
   --enrolment-bind "$address:18443" --mesh-advertise "$address:51820"
 deadline=$((SECONDS + 30))
@@ -2064,21 +2129,33 @@ until test -f "$base/state/operator-setup.token" &&
   (( SECONDS < deadline ))
   sleep 1
 done
-c() { "$cli" --output json --api http://127.0.0.1:18080 --session-file "$base/session.json" "$@"; }
+cat >"$base/cvl" <<WRAPPER
+#!/bin/sh
+exec $cli --output json --api http://127.0.0.1:18080 --session-file $base/session.json "\$@"
+WRAPPER
+chmod 0700 "$base/cvl"
 openssl rand -base64 36 >"$base/password"
-c setup --credential-file "$base/state/operator-setup.token" --password-file "$base/password" \
+"$base/cvl" setup --credential-file "$base/state/operator-setup.token" \
+  --password-file "$base/password" --recovery-key-file "$base/recovery-key.txt" \
   --display-name "Container names operator" >"$base/account.json"
-c login "$(jq -er .id "$base/account.json")" --password-file "$base/password" >/dev/null
+jq -e '.recoveryKey.file' "$base/account.json" >/dev/null
+test -s "$base/recovery-key.txt"
+"$base/cvl" login "$(jq -er .id "$base/account.json")" --password-file "$base/password" >/dev/null
 printf '%s\n' '{"control":false,"host":["container"]}' >"$base/host-roles.json"
 printf '%s\n' '{"control":true,"host":[]}' >"$base/control-roles.json"
 GUEST
+```
 
+Enrol c2 and c3 as root container hosts. Each offer goes from c1 to the
+member on a pipe. Each member's `serve` gets the executor queue from the
+start.
+
+```sh
 for guest in cnv-lab-c2 cnv-lab-c3; do
   "$lab" run cnv-lab-c1 --root -- bash -ec '
     set -o pipefail
-    "$1" --output json --api http://127.0.0.1:18080 --session-file "$2/session.json" \
-      join-token create --name "$3" --roles-file "$2/host-roles.json" | jq -er .joinString
-  ' bash "$cli" "$base" "$guest" |
+    "$1/cvl" join-token create --name "$2" --roles-file "$1/host-roles.json" | jq -er .joinString
+  ' bash "$base" "$guest" |
     "$lab" run "$guest" --root -- bash -ec '
       umask 077
       mkdir -m 700 "$2"
@@ -2088,53 +2165,110 @@ for guest in cnv-lab-c2 cnv-lab-c3; do
     ' bash "$binary" "$base" "$guest"
   "$lab" run "$guest" --root -- bash -s -- "$binary" "$base" <<'GUEST'
 set -euo pipefail
+binary=$1 base=$2
 address=$(ip -4 -o addr show dev eth0 scope global | awk 'NR == 1 {sub(/\/.*/, "", $4); print $4}')
 test -n "$address"
 install -d -m 0700 /var/lib/canaveral-host /var/lib/canaveral-host/queue
 systemd-run --unit=canaveral-names-serve --setenv=HOME=/root \
   --setenv=CANAVERAL_HOST_EXECUTOR_QUEUE=/var/lib/canaveral-host/queue \
-  "$1" --output json serve --control false --host true \
-  --state-dir "$2/state" --runtime-dir "$2/runtime" --mesh-advertise "$address:51820"
+  "$binary" --output json serve --control false --host true \
+  --state-dir "$base/state" --runtime-dir "$base/runtime" --mesh-advertise "$address:51820"
 deadline=$((SECONDS + 30))
-until "$1" --output json status --local --state-dir "$2/state" --runtime-dir "$2/runtime" |
+until "$binary" --output json status --local --state-dir "$base/state" --runtime-dir "$base/runtime" |
   jq -e .daemonRunning >/dev/null; do
   (( SECONDS < deadline ))
   sleep 1
 done
 GUEST
 done
+```
 
-"$lab" run cnv-lab-c1 --root -- bash -s -- "$cli" "$base" <<'GUEST'
+Give c1 its control-only roles at its own current node version, and check
+the three members:
+
+```sh
+"$lab" run cnv-lab-c1 --root -- bash -s -- "$base" <<'GUEST'
 set -euo pipefail
-cli=$1 base=$2
-c() { "$cli" --output json --api http://127.0.0.1:18080 --session-file "$base/session.json" "$@"; }
-node=$(c node list | jq -er '[.items[] | select(.cluster.roles.control)] |
+base=$1
+cvl() { "$base/cvl" "$@"; }
+node=$(cvl node list | jq -er '[.items[] | select(.cluster.roles.control)] |
   if length == 1 then .[0].id else error("expected one control node") end')
-version=$(c node show "$node" | jq -er .version)
-c node update "$node" --version "$version" --roles-file "$base/control-roles.json" >/dev/null
-c node list | jq -e '.items |
+version=$(cvl node show "$node" | jq -er .version)
+cvl node update "$node" --version "$version" --roles-file "$base/control-roles.json" >/dev/null
+cvl node list | jq -e '.items |
   length == 3 and all(.[]; .cluster.state == "active") and
   ([.[] | select(.cluster.roles.control and .cluster.roles.host == [])] | length == 1) and
   ([.[] | select((.cluster.roles.control | not) and .cluster.roles.host == ["container"])] | length == 2)'
 GUEST
 ```
 
-### Give the mesh worker a project guard
+### Route the mesh
 
-Follow [Qualify the managed mesh](#qualify-the-managed-mesh) with
-`base=/var/lib/canaveral-names`. Start c1's worker as written there. On c2
-and c3, use this worker instead, in a root shell. Without
-`--project-guard` the worker drops project routes, so names answer local
-replicas only.
+Collect the installation and node UUIDs and each guest's Lima address, then
+dry-run the route provisioner in all three guests. Its relative path
+resolves in the synced source, the working directory of `lab run`.
 
 ```sh
-set -eu
-base=/var/lib/canaveral-names
-binary=/opt/canaveral-lab/bin/canaverald
+installation=$("$lab" run cnv-lab-c2 --root -- jq -er .installationId "$base/join.json")
+test "$("$lab" run cnv-lab-c3 --root -- jq -er .installationId "$base/join.json")" = "$installation"
+node1=$(cvl node list | jq -er '[.items[] | select(.cluster.roles.control) | .id] |
+  if length == 1 then .[0] else error("expected one control node") end')
+node2=$("$lab" run cnv-lab-c2 --root -- jq -er .nodeId "$base/join.json")
+node3=$("$lab" run cnv-lab-c3 --root -- jq -er .nodeId "$base/join.json")
+nodes=(unused "$node1" "$node2" "$node3")
+lan=(unused)
+for i in 1 2 3; do
+  lan[i]=$("$lab" run "cnv-lab-c$i" -- ip -4 -o addr show dev eth0 scope global |
+    awk 'NR == 1 {sub(/\/.*/, "", $4); print $4}')
+  test -n "${lan[i]}"
+done
+mesh_args() {
+  local this=$1 peer
+  args=(--namespace cnv-mesh --host-link cnv-mesh-host --installation "$installation"
+    --node "${nodes[this]}" --endpoint "198.18.124.$this" --gateway 169.254.241.1)
+  for peer in 1 2 3; do
+    if [[ $peer != "$this" ]]; then args+=(--peer "198.18.124.$peer=${lan[peer]}"); fi
+  done
+}
+for i in 1 2 3; do
+  test "$("$lab" run "cnv-lab-c$i" --root -- sysctl -n net.ipv4.ip_forward)" = 1
+  mesh_args "$i"
+  "$lab" run "cnv-lab-c$i" --root -- bash tools/lab/mesh/provision-linux.sh prepare --dry-run "${args[@]}"
+done
+```
+
+Review the three plans and each guest's complete firewall policy
+(`nft list ruleset`) before acknowledging host forwarding. Record the
+`eth0` address, link settings and default route before and after prepare.
+Then, in the same terminal:
+
+```sh
+for i in 1 2 3; do
+  mesh_args "$i"
+  "$lab" run "cnv-lab-c$i" --root -- bash tools/lab/mesh/provision-linux.sh prepare \
+    --acknowledge-host-forwarding "${args[@]}"
+done
+```
+
+Start each mesh worker as root. c2 and c3 also get `--project-guard`: the
+worker writes the guard file that their executors read, and without it the
+worker drops project routes, so names answer local replicas only. c1 runs
+no executor and needs no guard. The block also sets forwarding in the
+mesh namespace of c2 and c3, which carries their routed project slices.
+
+```sh
+for i in 1 2 3; do
+  "$lab" run "cnv-lab-c$i" --root -- bash -s -- "$binary" "$base" "$i" <<'GUEST'
+set -euo pipefail
+binary=$1 base=$2 this=$3
 state=$base/state
 runtime=$base/runtime
-guard=$runtime/mesh-project/ready.json
-install -d -m 0700 "$state/mesh-adapter" "$runtime/mesh-bpffs" "$(dirname "$guard")"
+guard=()
+if [ "$this" != 1 ]; then
+  install -d -m 0700 "$runtime/mesh-project"
+  guard=(--project-guard "$runtime/mesh-project/ready.json")
+fi
+install -d -m 0700 "$state/mesh-adapter" "$runtime/mesh-bpffs"
 mountpoint -q "$runtime/mesh-bpffs" ||
   mount -t bpf -o mode=0700 bpf "$runtime/mesh-bpffs"
 systemd-run --unit=canaveral-lab-mesh-worker \
@@ -2143,78 +2277,350 @@ systemd-run --unit=canaveral-lab-mesh-worker \
   -p 'CapabilityBoundingSet=CAP_NET_ADMIN CAP_BPF' \
   "$binary" --output json mesh-worker --socket "$runtime/mesh.sock" \
   --bpffs "$runtime/mesh-bpffs" --adapter-runtime "$state/mesh-adapter" \
-  --project-guard "$guard" \
-  --inside g-in --outside g-out --underlay mesh-lan
-ip netns exec cnv-mesh sh -eu -c '
-  sysctl -w net.ipv4.ip_forward=1
-  if [ -e /proc/sys/net/bridge/bridge-nf-call-iptables ]; then
-    sysctl -w net.bridge.bridge-nf-call-iptables=0
+  "${guard[@]}" --inside g-in --outside g-out --underlay mesh-lan
+deadline=$((SECONDS + 30))
+until test -S "$runtime/mesh.sock"; do
+  (( SECONDS < deadline ))
+  sleep 1
+done
+if [ "$this" != 1 ]; then
+  ip netns exec cnv-mesh sysctl -qw net.ipv4.ip_forward=1
+  if ip netns exec cnv-mesh test -e /proc/sys/net/bridge/bridge-nf-call-iptables; then
+    ip netns exec cnv-mesh sysctl -qw net.bridge.bridge-nf-call-iptables=0
   fi
-'
+fi
+GUEST
+done
 ```
 
-To restart a `canaveral-names-serve` unit with the routed endpoint, stop it
-and repeat its `systemd-run` command with only `--mesh-advertise` changed to
-`198.18.124.N:51820`. Keep the queue variable on c2 and c3.
+If you need [diagnostic logging](#diagnostic-logging-for-service-names),
+add `--setenv=CANAVERAL_CORE_DIAGNOSTIC_LOG=service-names` to every
+`systemd-run` that starts `canaveral-names-serve` or
+`canaveral-host-executor` from here on. Switching it on later means
+restarting units with replicas running.
 
-### Start the executors and submit the service
+Restart each `serve` unit with its routed endpoint, `198.18.124.N:51820`,
+and its other arguments unchanged: c1 keeps its control, API, replication
+and enrolment arguments and `HOME`; c2 and c3 keep the queue variable.
+c1's enrolment address must still be bound on `eth0`. Then wait in each
+guest for an open gate and two verified direct paths.
 
-1. In c1, create the organisation and project as in
-   [Submit the digest-pinned service](#submit-the-digest-pinned-service).
-   Give c2 and c3 dedicated tenancy and a permanent budget with the
-   `node update` commands in the
-   [three-node runbook](../../src/core/compute/backends/container/guide.md#run-a-server-and-client-on-an-enrolled-three-node-cluster).
-2. On c2 and c3, follow that runbook's containerd, cgroup and executor
-   configuration block with `STATE=/var/lib/canaveral-names/state`. Its
-   `/var/lib/canaveral-host` root puts containerd's socket where both probes
-   look. Use the tools under `/opt/canaveral-container-runtime/bin`, and give
-   each host its own `range`. Stop before the block starts the executor.
-3. Add the routed settings, then start the executor. The guard path must be
-   the worker's `--project-guard` path:
+```sh
+for i in 1 2 3; do
+  "$lab" run "cnv-lab-c$i" --root -- bash -s -- "$binary" "$base" "$i" <<'GUEST'
+set -euo pipefail
+binary=$1 base=$2 this=$3
+systemctl stop canaveral-names-serve
+systemctl reset-failed canaveral-names-serve 2>/dev/null || true
+if [ "$this" = 1 ]; then
+  address=$(cat "$base/enrolment-address")
+  ip -4 -o addr show dev eth0 scope global | grep -F " $address/" >/dev/null
+  systemd-run --unit=canaveral-names-serve --setenv=HOME=/root \
+    "$binary" --output json serve --control true \
+    --state-dir "$base/state" --runtime-dir "$base/runtime" \
+    --node-name cnv-lab-c1 --bind 127.0.0.1:18080 --replication-bind 127.0.0.1:18444 \
+    --enrolment-bind "$address:18443" --mesh-advertise 198.18.124.1:51820
+else
+  systemd-run --unit=canaveral-names-serve --setenv=HOME=/root \
+    --setenv=CANAVERAL_HOST_EXECUTOR_QUEUE=/var/lib/canaveral-host/queue \
+    "$binary" --output json serve --control false --host true \
+    --state-dir "$base/state" --runtime-dir "$base/runtime" \
+    --mesh-advertise "198.18.124.$this:51820"
+fi
+GUEST
+done
+for i in 1 2 3; do
+  "$lab" run "cnv-lab-c$i" --root -- bash -s -- "$binary" "$base" <<'GUEST'
+set -euo pipefail
+binary=$1 base=$2
+mesh() {
+  "$binary" --output json status --local --state-dir "$base/state" --runtime-dir "$base/runtime" |
+    jq -e "$1"
+}
+deadline=$((SECONDS + 120))
+until mesh '.mesh.gate == "open" and
+  (.mesh.peers | length == 2 and all(.directPathVerified == true))' >/dev/null; do
+  (( SECONDS < deadline ))
+  sleep 2
+done
+mesh '.mesh'
+GUEST
+done
+cvl node list | jq -e '.items | length == 3 and all(.[]; .cluster.state == "active")' >/dev/null
+```
 
-   ```sh
-   set -eu
-   base=/var/lib/canaveral-names
-   config=/var/lib/canaveral-host/executor.json
-   umask 077
-   jq --arg runtime "$base/runtime" '.routedNetwork = {
-     namespace: "/run/netns/cnv-mesh", interface: "cnvwg0",
-     meshRuntime: $runtime, projectGuard: ($runtime + "/mesh-project/ready.json")
-   }' "$config" >"$config.next"
-   mv -T -- "$config.next" "$config"
-   systemd-run --unit=canaveral-host-executor --property=Restart=on-failure \
-     --setenv=HOME=/root /opt/canaveral-lab/bin/canaverald host-executor \
-     --state-dir "$base/state" --queue /var/lib/canaveral-host/queue --config "$config"
-   ```
+Each peer in the printed status has an `overlayAddress`. From each guest,
+`ip netns exec cnv-mesh ping -6 -n -I cnvwg0 -c 3 -W 2 ADDRESS` must reach
+both peers.
 
-4. Switch on [diagnostic logging](#diagnostic-logging-for-service-names) now
-   if you need it. Restart c1 with its `serve` arguments plus
-   `--ordinary-renewal true --registry-imports PATH`, with the catalogue from
-   [the submit step](#submit-the-digest-pinned-service) at mode 0600 and
-   owned by root.
-5. Submit a two-replica service and probe it with the
-   [service probe](service-probe.md).
+### Dedicate c2 and c3 to the organisation
+
+In c1, create the organisation and project, allow registry images in the
+project, and give c2 and c3 each the container role, dedicated tenancy and
+a permanent budget, each at its own current node version. Budgets start at
+zero. 1000 millicores, 1 GiB of memory and 512 MiB of disk fit the
+profile's 2-vCPU, 4 GiB guests and cover one replica with room to spare;
+check each host with `node usage` if you change them. The IDs go to
+`names.json` in c1's base directory for the later blocks.
+
+```sh
+"$lab" run cnv-lab-c1 --root -- bash -s -- "$base" <<'GUEST'
+set -euo pipefail
+umask 077
+base=$1
+cvl() { "$base/cvl" "$@"; }
+API=http://127.0.0.1:18080
+SESSION=$base/session.json
+auth() { jq -r '"header = \"Authorization: Bearer " + .token + "\""' "$SESSION"; }
+request() { curl --fail-with-body --silent --show-error --config <(auth) "$@"; }
+uuid() { cat /proc/sys/kernel/random/uuid; }
+test ! -e "$base/names.json"
+ORG=$(uuid)
+PROJECT=$(uuid)
+jq -n --arg org "$ORG" --arg project "$PROJECT" --arg service "$(uuid)" --arg image "$(uuid)" \
+  '{org:$org,project:$project,service:$service,image:$image}' >"$base/names.json"
+cvl org create names-lab --id "$ORG" --self-owner >/dev/null
+cvl project --organisation "$ORG" create names --id "$PROJECT" >/dev/null
+scope=$API/api/v1/organisations/$ORG/projects/$PROJECT
+request "$scope/ephemeral-policy" | jq '.imageSources = ["registry"]' >"$base/registry-policy.json"
+request -X PUT -H 'Content-Type: application/json' -H "Operation-Id: $(uuid)" \
+  --data-binary @"$base/registry-policy.json" "$scope/ephemeral-policy" >/dev/null
+jq -n --arg org "$ORG" '{kind:"dedicated",organisationId:$org}' >"$base/tenancy.json"
+jq -n '
+  {cpuMillicores:0,memoryBytes:0,diskBytes:0,gpuMemoryBytes:0} as $zero |
+  {permanent:($zero + {cpuMillicores:1000,memoryBytes:1073741824,diskBytes:536870912}),
+   ephemeral:$zero,headroom:$zero,failoverReserve:null}' >"$base/budgets.json"
+hosts=$(cvl node list | jq -er '[.items[] | select(.cluster.roles.control | not) | .id] |
+  if length == 2 then .[] else error("expected two host nodes") end')
+for node in $hosts; do
+  version=$(cvl node show "$node" | jq -er .version)
+  cvl node update "$node" --version "$version" --roles-file "$base/host-roles.json" \
+    --tenancy-file "$base/tenancy.json" --budgets-file "$base/budgets.json" >/dev/null
+  cvl node show "$node"
+done
+jq . "$base/names.json"
+GUEST
+ORG=$("$lab" run cnv-lab-c1 --root -- jq -er .org "$base/names.json")
+```
+
+The UUIDs in `names.json` are not secret. Inspect the two printed nodes
+for the dedicated tenancy and the budget.
+
+### Start the executors on c2 and c3
+
+Each host gets its own containerd unit, bounded image cache, executor
+cgroup, project range and executor unit; c2 uses `10.80.0.0/24` and c3
+`10.81.0.0/24`. `/var/lib/canaveral-host` is the root the
+[project probe](#check-project-dns-from-inside-the-project-network) and
+the [service probe](service-probe.md) expect. The tools come from the
+pinned runtime first on `PATH`, `containerdVersion` from its `version`
+file, the organisation from `ORG`, and the state directory from the
+member's own state. The routed settings name the mesh namespace, the
+managed interface, the daemon's runtime directory and the worker's guard
+file. Run the cache filesystem creation once, on a new guest.
+
+```sh
+for guest in cnv-lab-c2 cnv-lab-c3; do
+  case $guest in
+    cnv-lab-c2) range=10.80.0.0 ;;
+    cnv-lab-c3) range=10.81.0.0 ;;
+  esac
+  "$lab" run "$guest" --root -- bash -s -- "$binary" "$base" "$ORG" "$range" <<'GUEST'
+set -euo pipefail
+binary=$1 base=$2 ORG=$3 range=$4
+STATE=$base/state
+RUNTIME=$base/runtime
+root=/var/lib/canaveral-host
+QUEUE=$root/queue
+runtime_bin=/opt/canaveral-container-runtime/bin
+PATH=$runtime_bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+VERSION=$(cat /opt/canaveral-container-runtime/version)
+[[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+for tool in containerd ctr containerd-shim-runc-v2 runc; do test -x "$runtime_bin/$tool"; done
+test -S "$RUNTIME/mesh.sock"
+test -d "$QUEUE"
+umask 077
+install -d -m 0700 "$root"/{run,state,images}
+(set -o noclobber; : >"$root/cache.ext4")
+truncate -s 512M "$root/cache.ext4"
+mkfs.ext4 -q "$root/cache.ext4"
+mount -o loop,nodev,nosuid "$root/cache.ext4" "$root/images"
+chmod 0700 "$root/images"
+printf '%s\n' '+cpu +memory +pids' >/sys/fs/cgroup/cgroup.subtree_control
+mkdir /sys/fs/cgroup/canaveral-executor
+sysctl -qw net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=0 \
+  net.ipv4.conf.default.rp_filter=0
+if test -f /proc/sys/net/bridge/bridge-nf-call-iptables; then
+  sysctl -qw net.bridge.bridge-nf-call-iptables=0
+fi
+cat >"$root/containerd.toml" <<EOF
+version = 3
+root = "$root/images"
+state = "$root/state"
+disabled_plugins = ["io.containerd.cri.v1.images", "io.containerd.cri.v1.runtime", "io.containerd.nri.v1.nri"]
+[grpc]
+  address = "$root/run/containerd.sock"
+EOF
+systemd-run --unit=canaveral-containerd --property=UMask=0022 \
+  --setenv=PATH="$PATH" "$runtime_bin/containerd" --config "$root/containerd.toml"
+socket=$root/run/containerd.sock
+ready=false
+for attempt in {1..30}; do
+  if test -S "$socket" && ctr --address "$socket" --timeout 1s version >/dev/null; then
+    ready=true
+    break
+  fi
+  sleep 1
+done
+if [[ $ready != true ]]; then
+  journalctl -u canaveral-containerd -n 40 --no-pager
+  exit 1
+fi
+chmod 0600 "$socket"
+tool() {
+  local path
+  path=$(readlink -f "$(command -v "$1")")
+  jq -n --arg path "$path" --arg sha "$(sha256sum "$path" | cut -d ' ' -f1)" \
+    '{path:$path,sha256:$sha}'
+}
+jq -n --arg org "$ORG" --arg root "$root" --arg version "$VERSION" \
+  --arg range "$range" --arg runtime "$RUNTIME" \
+  --argjson ctr "$(tool ctr)" --argjson shim "$(tool containerd-shim-runc-v2)" \
+  --argjson runc "$(tool runc)" --argjson ip "$(tool ip)" \
+  --argjson nft "$(tool nft)" --argjson nsenter "$(tool nsenter)" \
+  --argjson conntrack "$(tool conntrack)" '
+  {organisation:$org,runtimeRoot:($root+"/runtime"),networkRoot:($root+"/network"),
+   registryStaging:($root+"/registry-staging"),imageRoot:($root+"/images"),
+   containerdSocket:($root+"/run/containerd.sock"),containerdVersion:$version,
+   cgroupParent:"/sys/fs/cgroup/canaveral-executor",cpuMillis:1000,
+   memoryBytes:268435456,processLimit:64,imageCacheBytes:536870912,imageBytes:134217728,
+   range:{base:$range,prefix:24,project_prefix:28},
+   routedNetwork:{namespace:"/run/netns/cnv-mesh",interface:"cnvwg0",
+     meshRuntime:$runtime,projectGuard:($runtime+"/mesh-project/ready.json")},
+   ctr:$ctr,shim:$shim,runc:$runc,ip:$ip,nft:$nft,nsenter:$nsenter,conntrack:$conntrack}' \
+  >"$root/executor.json"
+jq -e '.ctr.path | startswith("/opt/canaveral-container-runtime/bin/")' "$root/executor.json" >/dev/null
+systemd-run --unit=canaveral-host-executor --property=Restart=on-failure \
+  --setenv=HOME=/root --setenv=PATH="$PATH" \
+  "$binary" host-executor --state-dir "$STATE" --queue "$QUEUE" --config "$root/executor.json"
+sleep 5
+systemctl is-active --quiet canaveral-host-executor ||
+  { journalctl -u canaveral-host-executor -n 40 --no-pager; exit 1; }
+GUEST
+done
+```
+
+### Enable renewal and the catalogue on c1
+
+Write the project-bound catalogue in c1 as a root-owned, mode-0600 file in
+the base directory, using the image UUID from `names.json` and the
+digest-pinned reference from
+[Submit the digest-pinned service](#submit-the-digest-pinned-service). Then
+restart c1 once with all of its `serve` arguments, its routed mesh endpoint
+and `HOME`, plus `--ordinary-renewal true` and `--registry-imports`. The
+cluster's membership and endpoints are settled by now.
+
+```sh
+"$lab" run cnv-lab-c1 --root -- bash -s -- "$binary" "$base" <<'GUEST'
+set -euo pipefail
+umask 077
+binary=$1 base=$2
+reference=registry-1.docker.io/nginxinc/nginx-unprivileged@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
+jq --arg ref "$reference" \
+  '[{project:{organisationId:.org,projectId:.project},imageId:.image,reference:$ref}]' \
+  "$base/names.json" >"$base/imports.json"
+chown root:root "$base/imports.json"
+chmod 0600 "$base/imports.json"
+address=$(cat "$base/enrolment-address")
+ip -4 -o addr show dev eth0 scope global | grep -F " $address/" >/dev/null
+systemctl stop canaveral-names-serve
+systemctl reset-failed canaveral-names-serve 2>/dev/null || true
+systemd-run --unit=canaveral-names-serve --setenv=HOME=/root \
+  "$binary" --output json serve --control true \
+  --state-dir "$base/state" --runtime-dir "$base/runtime" \
+  --node-name cnv-lab-c1 --bind 127.0.0.1:18080 --replication-bind 127.0.0.1:18444 \
+  --enrolment-bind "$address:18443" --mesh-advertise 198.18.124.1:51820 \
+  --ordinary-renewal true --registry-imports "$base/imports.json"
+deadline=$((SECONDS + 120))
+until "$base/cvl" node list >/dev/null 2>&1 &&
+  "$binary" --output json status --local --state-dir "$base/state" --runtime-dir "$base/runtime" |
+  jq -e '.mesh.gate == "open" and
+    (.mesh.peers | length == 2 and all(.directPathVerified == true))' >/dev/null; do
+  (( SECONDS < deadline ))
+  sleep 2
+done
+GUEST
+```
+
+### Submit the two-replica service
+
+The spec is the runbook's ARM64 service spec with the nginx image, its
+default entrypoint, the named TCP port `http` at 8080 and two replicas.
+The block waits for both replicas to report Ready and prints each
+replica's placement.
+
+```sh
+"$lab" run cnv-lab-c1 --root -- bash -s -- "$base" <<'GUEST'
+set -euo pipefail
+umask 077
+base=$1
+cvl() { "$base/cvl" "$@"; }
+ORG=$(jq -er .org "$base/names.json")
+PROJECT=$(jq -er .project "$base/names.json")
+SERVICE=$(jq -er .service "$base/names.json")
+IMAGE=$(jq -er .image "$base/names.json")
+jq -n --arg image "$IMAGE" '
+  {schemaVersion:1,name:"names",workload:{kind:"service",config:{
+   architecture:"aarch64",replicas:2,containers:[{name:"nginx",image:{id:$image},
+   resources:{cpuMillicores:250,memoryBytes:33554432,diskBytes:8388608,gpuMemoryBytes:0},
+   ports:[{name:"http",port:8080}],healthCheck:{port:"http",intervalSeconds:5,
+   timeoutSeconds:1,successThreshold:2,failureThreshold:1},
+   restartPolicy:"never",volumes:[],secrets:[]}]}}}' >"$base/service.json"
+service() { cvl permanent --organisation "$ORG" --project "$PROJECT" service "$@"; }
+service create "$SERVICE" --spec "$base/service.json" >/dev/null
+deadline=$((SECONDS + 180))
+until service show "$SERVICE" |
+  jq -e '[.observed[] | select(.state == "ready")] | length == 2' >/dev/null; do
+  (( SECONDS < deadline ))
+  sleep 3
+done
+service show "$SERVICE" | jq '{observed, placement: [.replicaSteps[].remotePlacement]}'
+GUEST
+```
+
+Expect one placed replica on c2's node ID and one on c3's. Map each
+replica's permit to its host by the `<permit>-intent.json` file in that
+host's executor queue, then probe the service from a replica task on
+either host with the [service probe](service-probe.md).
 
 ## Form durable membership
 
 This is the VM enrolment. For container names across hosts, use
 [the layout above](#container-names-across-hosts) instead. The blocks below
-call `setup`, `join-token` and `node` through `canaverald`. This checkout's
-daemon has no such commands; build the `canaveral` CLI as shown above and
-use it for those calls. Keep `join`, `serve` and `status` on `canaverald`.
+call `setup`, `login`, `join-token create` and `node list` through the
+`canaveral` CLI that [Provision and build](#provision-and-build) installs
+in c1, with its global `--output`, `--api` and `--session-file` flags. They
+keep `join`, `serve` and `status` on `canaverald`.
 
 Use the copied binary and a fresh private directory inside each guest.
 Start the durable single-voter control daemon in c1. Its tenant API and
 replication bind to loopback. The dedicated TLS enrolment listener and
-advertised mesh endpoint use the guest's Lima address.
+advertised mesh endpoint use the guest's Lima address. Setup writes the
+installation recovery key into the private directory with
+`--recovery-key-file`; keep it there as offline recovery material.
 
 ```sh
 base=/opt/canaveral-lab/formation
-"$lab" run cnv-lab-c1 -- bash -s -- "$binary" "$base" <<'GUEST'
+binary=/opt/canaveral-lab/bin/canaverald
+cli=/opt/canaveral-lab/bin/canaveral
+"$lab" run cnv-lab-c1 -- bash -s -- "$binary" "$cli" "$base" <<'GUEST'
 set -euo pipefail
 umask 077
 binary=$1
-base=$2
+cli=$2
+base=$3
+test -x "$cli"
 mkdir -m 700 "$base"
 mkdir -m 700 "$base/state" "$base/runtime"
 address=$(ip -4 -o addr show dev eth0 scope global | awk 'NR == 1 {sub(/\/.*/, "", $4); print $4}')
@@ -2231,13 +2637,15 @@ until test -f "$base/state/operator-setup.token" &&
   (( SECONDS < deadline ))
   sleep 1
 done
-cli() {
-  "$binary" --output json --api http://127.0.0.1:18080 --session-file "$base/session.json" "$@"
+cvl() {
+  "$cli" --output json --api http://127.0.0.1:18080 --session-file "$base/session.json" "$@"
 }
 openssl rand -base64 36 >"$base/password"
-cli setup --credential-file "$base/state/operator-setup.token" --password-file "$base/password" \
+cvl setup --credential-file "$base/state/operator-setup.token" --password-file "$base/password" \
+  --recovery-key-file "$base/recovery-key.txt" \
   --display-name "Cluster rehearsal operator" >"$base/account.json"
-cli login "$(jq -er .id "$base/account.json")" --password-file "$base/password" >/dev/null
+jq -e '.recoveryKey.file' "$base/account.json" >/dev/null
+cvl login "$(jq -er .id "$base/account.json")" --password-file "$base/password" >/dev/null
 printf '%s\n' '{"control":false,"host":["vm"]}' >"$base/host-roles.json"
 GUEST
 ```
@@ -2251,7 +2659,7 @@ for guest in cnv-lab-c2 cnv-lab-c3; do
     set -o pipefail
     "$1" --output json --api http://127.0.0.1:18080 --session-file "$2/session.json" \
       join-token create --name "$3" --roles-file "$2/host-roles.json" | jq -er .joinString
-  ' bash "$binary" "$base" "$guest" |
+  ' bash "$cli" "$base" "$guest" |
     "$lab" run "$guest" -- bash -ec '
       umask 077
       mkdir -m 700 "$2"
@@ -2281,7 +2689,7 @@ done
   "$1" --output json --api http://127.0.0.1:18080 --session-file "$2/session.json" node list |
     jq -e '"'"'.items | map({id,name,state:.cluster.state,incarnation:.cluster.incarnation,roles:.cluster.roles})
       | if length == 3 and (map(.id) | unique | length) == 3 and all(.[]; .state == "active") then . else error("expected three distinct active nodes") end'"'"'
-' bash "$binary" "$base"
+' bash "$cli" "$base"
 for guest in cnv-lab-c1 cnv-lab-c2 cnv-lab-c3; do
   "$lab" run "$guest" -- bash -ec '
     set -o pipefail
@@ -2522,13 +2930,16 @@ current version. HTTP 201 establishes desired state. Record placement,
 the serving host's pull and task, and the committed Ready observation
 before checking the service address.
 
-On `723d67db`, c1 reopened the existing store with ordinary renewal.
-c2 accepted the service placement and verified the registry pull. The
-supervisor then logged `host_executor_image_process_unsupported` because
-the pinned nginx configuration sets `ArgsEscaped: true`. The control API
-reported `remote_executor_refused`. The fixed image digest can be used to
-repeat that stop. Use an admitted image before testing task start, readiness
-or HTTP.
+History, not an expectation: on `723d67db`, c1 reopened the existing store
+with ordinary renewal, and c2 accepted the service placement and verified
+the registry pull. That build's supervisor then logged
+`host_executor_image_process_unsupported` because the pinned nginx
+configuration sets `ArgsEscaped: true`, and the control API reported
+`remote_executor_refused`. Current builds ignore `ArgsEscaped`, which has
+no Linux effect (see
+[registry resolution and pull](../../src/core/compute/backends/container/guide.md#registry-resolution-and-pull)),
+and later runs in the [results log](cluster-results.md) record Ready nginx
+replicas. Do not expect this digest to reproduce that refusal.
 
 Require the HTTP client to run as a separate Canaveral workload in the
 same project on c2 with no workload egress. Use the pinned runbook's
