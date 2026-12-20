@@ -140,8 +140,20 @@ test('the install script resolves the latest release without --version', async t
 });
 
 test('the install script maps macOS on Apple silicon to its archive', async t => {
-  const { install, installed } = await fixture(t, { target: 'macos-arm64' });
+  const { install, installed, requests, directory } = await fixture(t, { target: 'macos-arm64' });
+  // The fake Darwin host needs BSD ls syntax on Linux. Only this archive
+  // selection test uses the adapter. The macOS ACL test uses the real tools.
+  if (process.platform !== 'darwin') {
+    writeFileSync(join(directory, 'bin', 'ls'), `#!/bin/sh
+if [ "$1" = -lde ]; then
+  shift
+  exec /bin/ls -ld "$@"
+fi
+exec /bin/ls "$@"
+`, { mode: 0o755 });
+  }
   await install('--version=0.10.0');
+  assert.ok(requests.includes(`GET /download/v0.10.0/${archiveName('0.10.0', 'macos-arm64')}`));
   assert.equal(installed(), '0.10.0 install\n');
 });
 

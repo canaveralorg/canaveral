@@ -125,7 +125,8 @@ fn tool(path: &str) -> network::Tool {
         .as_ref()
         .try_into()
         .unwrap();
-    network::Tool::new(Path::new(path).canonicalize().unwrap(), digest).unwrap()
+    network::Tool::new(Path::new(path).canonicalize().unwrap(), digest)
+        .unwrap_or_else(|error| panic!("cannot verify ingress fixture tool {path}: {error:?}"))
 }
 
 /// The real nft, unless the test asks one namespace to fail one ingress
@@ -133,7 +134,8 @@ fn tool(path: &str) -> network::Tool {
 /// (`commit`) or at the read back (`readback`). A `once` fault clears itself
 /// when it fires; an `always` one stays until cleared. Tool checks need a
 /// root-owned path that no group or other user can write. The Ubuntu
-/// fixture mounts /run with noexec, so use a private directory in /opt.
+/// fixture mounts /run with noexec and a runner can own /opt. Use the
+/// same root-owned parent as the container fixture.
 struct FaultyNft {
     dir: tempfile::TempDir,
 }
@@ -143,7 +145,7 @@ impl FaultyNft {
         let dir = tempfile::Builder::new()
             .prefix("cvl-ingress-fixture-")
             .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir_in("/opt")
+            .tempdir_in("/var/lib")
             .unwrap();
         let script = format!(
             r#"#!/bin/sh

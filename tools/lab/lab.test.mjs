@@ -439,7 +439,7 @@ test('faults accept phase1 control and host slots and refuse a mismatched slot s
 test('overlapping cuts share guests with a probe and exclude lifecycle changes', async t => {
   const lab = fixture(t);
   for (const guest of [actor, 'cvl-lab-c1', 'cvl-lab-c2']) lab.instance(guest);
-  mkdirSync(lab.path('_config'));
+  mkdirSync(lab.path('_config'), { mode: 0o700 });
   copyFileSync(pinnedNetworks, lab.path('_config', 'networks.yaml'));
   chmodSync(lab.path('_config', 'networks.yaml'), 0o600);
   const probe = spawn('bash', ['-ec', `
@@ -5470,6 +5470,8 @@ test('macOS slot preflight refuses missing, linked, shared and unreadable entrie
     refused(expect(label, 'is a symlink'));
     rmSync(moved, { recursive: true });
     refused(expect(label, 'is a symlink'));
+    // Node 24 can leave a dangling directory link behind on recursive removal.
+    unlinkSync(path);
 
     reset();
     rmSync(path, { recursive: true });

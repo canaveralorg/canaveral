@@ -194,6 +194,7 @@ pub async fn publish(
             Ok(seed) => seed,
             Err(error) => return Ok(Err(error)),
         };
+        #[cfg(unix)]
         if let Err(error) = single_name(&frozen) {
             return Ok(Err(error));
         }
@@ -493,14 +494,12 @@ fn target_of(candidate: &Path) -> Result<PathBuf, SurrenderError> {
 /// Refuse a frozen database file that another hard link also names: that
 /// name would sit in another directory, or be another file name for the
 /// same store, and could derive a second target.
+#[cfg(unix)]
 fn single_name(candidate: &Path) -> Result<(), SurrenderError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let metadata = fs::symlink_metadata(candidate).map_err(|_| unavailable())?;
-        if !metadata.is_file() || metadata.nlink() != 1 {
-            return Err(SurrenderError::PublicationTargetAliased);
-        }
+    use std::os::unix::fs::MetadataExt;
+    let metadata = fs::symlink_metadata(candidate).map_err(|_| unavailable())?;
+    if !metadata.is_file() || metadata.nlink() != 1 {
+        return Err(SurrenderError::PublicationTargetAliased);
     }
     Ok(())
 }
@@ -521,13 +520,14 @@ fn target_directory(target: &Path) -> Result<Created, SurrenderError> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return Err(unavailable()),
     }
-    let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
-    {
+    let created = {
         use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(directory).map_err(|_| unavailable())?;
+        fs::DirBuilder::new().mode(0o700).create(directory)
+    };
+    #[cfg(not(unix))]
+    let created = fs::create_dir(directory);
+    created.map_err(|_| unavailable())?;
     fs::File::open(directory.parent().ok_or_else(unavailable)?)
         .and_then(|parent| parent.sync_all())
         .map_err(|_| unavailable())?;
