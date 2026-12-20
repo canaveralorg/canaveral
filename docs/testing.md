@@ -442,6 +442,8 @@ back confirms the closure, the attachment stays marked, nothing is installed
 in it, and each pass tries again. The fixture also denies access to the
 network controller during revocation and detach. A pinned namespace must
 remain tracked through that failure and be closed after access returns.
+A conflicting source address during replacement must leave no cached
+local or remote target, even when the network controller refuses detach.
 The unconfirmed gate admits at most what
 its earlier installations allowed, up to their own cutoffs. A foreign table
 of the same name is never touched.

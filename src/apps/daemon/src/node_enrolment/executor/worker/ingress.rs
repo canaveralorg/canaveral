@@ -813,14 +813,10 @@ impl LinuxPlatform {
                     return Err(unavailable());
                 }
             } else {
-                if endpoint.is_some()
-                    && !controller
-                        .detach_ingress(row.network, row.subnet, row.assignment, row.source, floors)
-                        .map_err(network_error)?
-                {
-                    return Err(unavailable());
+                if live || endpoint.is_some() {
+                    self.discard_gate(state, row_key)?;
+                    Self::detach(state, row, controller, floors)?;
                 }
-                state.live.remove(&row_key);
                 controller
                     .ensure_ingress(row.network, row.subnet, floors)
                     .map_err(network_error)?;
@@ -1079,36 +1075,51 @@ impl LinuxPlatform {
         self.remove_attachment(&mut state, row)
     }
 
-    fn remove_attachment(&self, state: &mut State, row: Row) -> io::Result<()> {
-        let row_key = key(row.retirement);
+    // Both replacement and removal must stop publishing the previous
+    // targets before any fallible part of detach. Keep the namespace to
+    // retry closure even if the network controller becomes unavailable.
+    fn discard_gate(&self, state: &mut State, row_key: Key) -> io::Result<()> {
+        if let Some(live) = state.live.get_mut(&row_key) {
+            live.gate = None;
+            live.closing = true;
+        }
         self.dialer
             .targets
             .lock()
             .map_err(|_| unavailable())?
             .retain(|(candidate, _), _| *candidate != row_key);
-        // Keep this namespace reachable until detach succeeds. If both
-        // closure and detach fail, a later pass must retry closure before
-        // it can install anything or publish another dial target.
-        if let Some(live) = state.live.get_mut(&row_key) {
-            live.gate = None;
-            live.closing = true;
+        Ok(())
+    }
+
+    fn detach(
+        state: &mut State,
+        row: Row,
+        controller: &mut network::ProjectNetworks<network::Linux>,
+        floors: &network::AuthorityFloors,
+    ) -> io::Result<()> {
+        let row_key = key(row.retirement);
+        if let Some(live) = state.live.get(&row_key) {
+            // A confirmed detach isolates the namespace even if its
+            // packet filter cannot be read back.
+            let _ = controller.close_ingress(&live.namespace);
         }
+        if !controller
+            .detach_ingress(row.network, row.subnet, row.assignment, row.source, floors)
+            .map_err(network_error)?
+        {
+            return Err(unavailable());
+        }
+        state.live.remove(&row_key);
+        Ok(())
+    }
+
+    fn remove_attachment(&self, state: &mut State, row: Row) -> io::Result<()> {
+        self.discard_gate(state, key(row.retirement))?;
         {
             let mut network = self.host.networks()?;
             let Networks { controller, floors } = &mut *network;
-            if let Some(live) = state.live.get(&row_key) {
-                // A confirmed detach isolates the namespace even if its
-                // packet filter cannot be read back.
-                let _ = controller.close_ingress(&live.namespace);
-            }
-            if !controller
-                .detach_ingress(row.network, row.subnet, row.assignment, row.source, floors)
-                .map_err(network_error)?
-            {
-                return Err(unavailable());
-            }
+            Self::detach(state, row, controller, floors)?;
         }
-        state.live.remove(&row_key);
         state.remove(row)
     }
 }

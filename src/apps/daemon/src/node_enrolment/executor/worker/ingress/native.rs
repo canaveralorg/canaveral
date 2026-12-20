@@ -915,6 +915,46 @@ async fn routed_ingress_admits_exact_ports_and_withdraws_before_address_reuse() 
     refused(local_target(&pinned)).await;
     drop(pinned);
 
+    // Replacement must discard the entire previous gate before detach.
+    // Simulate a source mismatch in the in-memory journal. The network
+    // controller refuses to detach someone else's address.
+    let prepared = platform
+        .prepare_blocking(&projection, horizon(), &[])
+        .unwrap();
+    assert!(prepared.gates.contains_key(&(route, remote_backend.permit)));
+    let pinned = namespace();
+    {
+        let mut state = platform.state.lock().unwrap();
+        let entry = state
+            .journal
+            .rows
+            .iter()
+            .position(|row| row.retirement == retirement)
+            .unwrap();
+        let original = state.journal.rows[entry];
+        let mut conflict = original;
+        conflict.source = local_backend.address;
+        assert_ne!(conflict.source, original.source);
+        state.journal.rows[entry] = conflict;
+        let (deadline, _) = deadlines(&projection, horizon()).unwrap();
+        let result = platform.prepare_attachment(&mut state, conflict, deadline);
+        state.journal.rows[entry] = original;
+        assert!(result.is_err());
+        let live = &state.live[&key(retirement)];
+        assert!(live.closing && live.gate.is_none());
+        assert!(Arc::ptr_eq(&live.namespace, &pinned));
+        assert!(!platform
+            .dialer
+            .targets
+            .lock()
+            .unwrap()
+            .keys()
+            .any(|(candidate, _)| *candidate == key(retirement)));
+    }
+    refused(remote_target(&pinned)).await;
+    refused(local_target(&pinned)).await;
+    drop(pinned);
+
     // A replacement that may have committed leaves the gate's contents
     // unknown. The gate is closed and read back closed, so no backend is
     // reported or reachable until the next update installs it again.
