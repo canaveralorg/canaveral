@@ -2755,3 +2755,52 @@ scratch files left behind.
 
 The SHA-256 digest of the log is
 `370ec758eed169e62c138e7c8dc56d09013717c5da19970f028acc0abb4674c3`.
+
+## A returning survivor on detached Linux stores on 20 December 2026
+
+**Rejoin stopped at learner admission.** The returning survivor passed
+cleanup and became active. Publication had removed the control role,
+and neither joining nor promotion restored it.
+
+At 17:12–17:13 UTC, four control guests and two hosts shared one Mac.
+They ran Linux ARM64 build `a14c69cae`. No workload ran. The initial
+deployment stopped for missing renewal pins on the three former learners.
+Rerunning with `--prepare-renewal-pins` restarted those followers in turn.
+All four voters reported the pin for term 1, index 103. After a clean stop,
+two control guests were powered off. The remaining stores had no unapplied
+entries, retained grants or active holds.
+
+The [detached-copy driver](../../src/core/cluster/store/src/recovery/deployed_copy_tests.rs) at
+`d1957ea5c` ran unprivileged in a fresh network namespace, with two
+approvals signed by the operator CLI. Each stage used fresh private copies.
+The competing intakes again yielded one publisher. In a separate run the
+converting process died after committing and replying. Both incomplete
+sets blocked publication, and replay returned the identical receipt.
+
+| Check on the copied stores | Observation |
+| --- | --- |
+| First start and restart of the winner | One voter in the next epoch. The other copy refused an ordinary replicated open with `RecoverySurrendered` both times. A higher-term vote and an append from the old identity were each refused twice. The winner's vote did not change. |
+| Returning incarnation | Wrong enrolment refused. The node joined in quarantine and stayed there across a restart. Early learner admission failed. The absent role would itself have prevented admission. |
+| Cleanup | A different sender, a stale revocation watermark and a wrong enrolment key each failed and left the domain records unchanged. An exact empty report and a full drain on the test clock closed only this node's revocation. |
+| After promotion | The domain rule refused this incarnation. On a copy of the row, changing only the control role made it eligible. The stage reported `incomplete:control-role-not-restored`. The old copy stayed excluded. |
+
+A separate synthetic fixture granted control explicitly through
+`ConfigureNode`. An empty learner installed a snapshot, retained an
+installation edit through restart of both stores, and persisted another
+edit. The test verifies both committed resources on disk because a refused
+edit also advances the applied index. This passed on macOS and Linux.
+The deployed copies received no such grant.
+
+The old requests went to the request handler directly. Survivor identity,
+certificate data, timing and cleanup evidence used test stand-ins. There was
+no real transport, no automatic rejoin and no check for duplicate workloads.
+The original file hashes matched after the runs and all private copies were
+removed. All six guests were reset and stopped by 17:14 UTC.
+
+The Linux test log digests are recorded below.
+
+| Stage | SHA-256 |
+| --- | --- |
+| Competing intakes | `f5d1559a0e3fc05765852576da6a4ca727426a8419e97edb5106cfa974b7c483` |
+| Process death and replay | `5be7645dcc51d41e81b6c1eb9f49fef7f26ea85381c13cf5bdf7954051938efb` |
+| Return through cleanup | `aa300666acc5f33db1f8d864b5773173b061983c307c8975d8c48fa472d8ee23` |

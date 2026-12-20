@@ -735,8 +735,8 @@ The driver uses the store grant tests' renewal gate for durable admission.
 That gate cannot sign for a host. Preserving an old pin does not qualify it
 for granting leases in the new epoch.
 
-With two of four, `restart`, `compete` and `crash` also check the other
-survivor beside each of the two started candidates. That survivor must be a
+With two of four, `restart`, `compete`, `crash` and `rejoin` check the other
+survivor on both starts of the winning candidate. That survivor must be a
 voter of the selected frozen roster. Its copy, opened replicated under its
 original marker, must refuse with exactly `RecoverySurrendered`. A higher-term
 vote and an append from its old-epoch identity, with its frozen incarnation,
@@ -744,8 +744,8 @@ must each be refused as old and leave the leader's vote unchanged.
 `fenced_open_refusals`, `fenced_vote_refusals` and `fenced_append_refusals`
 count the starts that showed this. One of two, a skipped publication and the
 `publish` stage report none. The requests go straight to the leader's request
-handler, not over a transport. There is no accepted-peer control, because the
-recovered group has only its sole voter, and these stages rejoin no node.
+handler without a transport. At this point the recovered group has only
+its sole voter, so there is no second accepted peer for comparison.
 
 The opt-in `rejoin` stage takes the same inputs and runs as `restart`. Then,
 with two of four, it starts the published work image again under a test clock
