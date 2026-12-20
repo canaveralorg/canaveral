@@ -1589,12 +1589,12 @@ the exact workload and timing requirements.
 | Proof | Lab | Components | Topology and remaining gap | Evidence row |
 | --- | --- | --- | --- | --- |
 | 0. Single-node install | Partly | `canaveral-install` | A fresh Linux guest runs both roles under systemd. The guest CLI creates an organisation, project and key and checks them after a cold boot. For release evidence use the [Linux x86-64 and arm64](#phase-0-linux-installer-trial) or [macOS](#phase-0-macos-installer-trial) installer trial. | [`installer`](evidence.md#matrix), [`daemon`](evidence.md#matrix) |
-| 1.1 Three voters, host power loss | Partly | `canaveral-store`, `canaveral-domain` scheduler, `canaverald` heartbeats, `canaveral-vm` | Guest A holds three separate voter processes and a replacement host, guest B the original KVM VM. Stop B abruptly. Voters share a physical failure domain. | [`cluster`](evidence.md#matrix), [`vm-qemu`](evidence.md#matrix) |
-| 1.2 Live partition, then paused and killed daemon | Partly | `canaveral-mesh`, `canaverald` heartbeats, `canaveral-vm` | Guest A holds control and the replacement host, B the original host and its QEMU watchdog. Drop only the link inside B, then repeat with B's daemon frozen and then killed in separate runs. The Mac-native command separately tests the Apple helper's deadline after its launcher dies. End-to-end fencing before replacement needs integration. | [`lease`](evidence.md#matrix), [`mesh`](evidence.md#matrix) |
-| 1.3 Sleep past deadline and wake | Partly | `canaveral-supervisor`, `canaveral-vm`, `canaveral-mesh` | Guest A holds control, B the VM. Exercise overdue resume with B's workload frozen and authority withdrawn. Real sleep, pre-sleep pause hooks, elapsed-time semantics and mesh re-admission need native suspend and integrated wiring. | [`lease`](evidence.md#matrix) |
+| 1.1 Three voters, host power loss | Partly | `canaveral-store`, `canaveral-domain` scheduler, `canaverald` heartbeats, `canaveral-vm` | Three Linux voter guests and two KVM hosts can exercise abrupt guest power loss. They share a physical failure domain. The 120 s recovery bound needs a timed run. | [`cluster`](evidence.md#matrix), [`vm-qemu`](evidence.md#matrix) |
+| 1.2 Live partition, then paused and killed daemon | Yes | `canaveral-mesh`, `canaverald` heartbeats, `canaveral-vm` | [Three voters and two hosts](../tools/lab/cluster-results.md#measured-host-loss-at-e1a55cac6) showed the supervisor stopped the original VM before replacement authority in all three cases. The kill case used a corrected assessment of the same receipt. | [`lease`](evidence.md#matrix), [`mesh`](evidence.md#matrix) |
+| 1.3 Sleep past deadline and wake | Partly | `canaveral-supervisor`, `canaveral-vm`, `canaveral-mesh` | The [native Apple helper](../tools/lab/cluster-results.md#apple-helper-on-20-december-2026) fenced after launcher death with the Mac awake. The Linux supervisor can inject PrepareSleep and Wake on a lab build. Physical sleep, clock behavior across suspend and mesh re-admission need separate observations. | [`lease`](evidence.md#matrix) |
 | 1.4 Deposed leader still receives heartbeats | Yes | `canaveral-store`, `canaverald` heartbeats, `canaveral-supervisor` | The [four-voter run](../tools/lab/cluster-results.md#proof-4-at-a76fe94e) recorded 22 refusals strictly after the election and confirmed the VM stopped 154.129 ms before expiry. | [`cluster`](evidence.md#matrix), [`lease`](evidence.md#matrix) |
-| 1.5 Sequential leader losses and one-way split | Partly | `canaverald`, `canaveral-store`, `src/core/cluster/models/lease`, `canaveral-mesh` | The [local tests](#check-a-planned-vm-move-locally) cover successive elections and a separate one-way cut with a simulated VM. Repeat with at least three voter processes across A and B. Rotate the isolated voter, then drop selected directions at guest namespace boundaries. Show the real source stopped before its replacement ran. | [`cluster`](evidence.md#matrix) |
-| 1.6 Leader and membership change within one lease | Partly | `canaveral-store` replication and membership, `canaverald` heartbeats | The local VM tests pin one roster and refuse changes. This proof needs a membership transition. Replace a voter and transfer leadership while the host holds a lease. Record the last grant and show that no node is declared lost early. | [`cluster`](evidence.md#matrix) |
+| 1.5 Sequential leader losses and one-way split | Yes | `canaverald`, `canaveral-store`, `src/core/cluster/models/lease`, `canaveral-mesh` | In the [four-voter run](../tools/lab/cluster-results.md#one-way-raft-cut-through-three-leader-changes-on-20-december-2026), a one-way cut survived two leader changes. After healing, the initial leader regained authority. The original execution renewed throughout and no replacement ran. | [`cluster`](evidence.md#matrix) |
+| 1.6 Leader and membership change within one lease | Partly | `canaveral-store` replication and membership, `canaverald` heartbeats | [Promotion of c4](../tools/lab/cluster-results.md#adding-the-fourth-voter-on-20-december-2026) succeeded, but its first report lacked a confirmed leader. The run stopped before the fault. The election and absence of early loss in the same lease remain unproven. | [`cluster`](evidence.md#matrix) |
 | 1.7 Two-node recovery with approval | Partly | `src/core/cluster/models/lease`, `canaveral-store`, `canaveral-supervisor` | One voter and host per guest. Block both directions, power off B, approve recovery in A and boot B. The exact two-node guest layout fits, but operator recovery, return cleanup and duplicate-free workload restart need a complete end-to-end path. | [`cluster`](evidence.md#matrix) |
 | 1.8 Two of four voters lost; concurrent recovery | Partly | `src/core/cluster/models/lease`, `canaveral-store` replication and membership | Two voter processes per guest. Kill one per guest, exercise concurrent recovery in the survivors and crash an acknowledger. Old epoch, cleanup acknowledgement and incarnation checks can be rehearsed in the model. The lab cannot independently power off four machines, and the full recovery path needs integration. | [`cluster`](evidence.md#matrix) |
 | 1.9 Relay misses a revocation | Partly | `canaveral-mesh`, `canaverald` mesh control, `canaverald` heartbeats | Run relay in a guest namespace in B and peers across A and B. Block the control link delivering revocations to B, leave the data path up and test expiry then re-admission. The wire suite checks the closed relay boundary. A real control-plane revocation replay before forwarding needs integrated roles. | [`mesh`](evidence.md#matrix) |
@@ -1605,27 +1605,25 @@ the exact workload and timing requirements.
 | 2. Full desktops | Partly | `canaveral-vm` QEMU and macOS guests, `canaveral-capability` | Nested QEMU and the signed Apple helper can boot Linux. The macOS restore rehearsal targets framework installation, lifecycle and admission. Desktop setup, display and guest-agent wiring still need integration. | [`vm-qemu`](evidence.md#matrix), [`apple`](evidence.md#matrix) |
 | 2. Browser sessions | Partly | `canaveral-domain` ephemeral apply, `canaveral-capability`; browser driver pending | A Linux guest can run an isolated browser process. The browser driver, leased target and capability integration are needed to rehearse the agent-facing proof. | [`capability`](evidence.md#matrix) |
 
-A macOS rehearsal would need a separate, provisioned Apple-silicon macOS
-guest booted via Virtualization.framework, a compatible restore image,
-and an operator-approved path for signing and entitling the Apple helper
-and running the system installer and userspace mesh tunnel and route
-operations inside that guest. Confirm separately whether the guest can
-run Apple virtualisation workloads and Simulator. The Linux harness
-does not provision that guest or use Mac host privileges.
+The native Apple rehearsal ran the driver and helper on the Mac and
+booted Linux via Virtualization.framework. A [macOS restore](#macos-restore-guests)
+needs a compatible restore image and an independent installation and
+lifecycle check. Running the installer, mesh tunnel and route operations
+inside that guest, or hosting Simulator there, needs a provisioned OS.
 
 ### Recorded rehearsals
 
-Each rehearsal recorded in this repository, the revision it ran and the rows
-of the [evidence matrix](evidence.md#matrix) it informs. All ran in the
-three-guest cluster profile on one Mac, so none is a trial record on real
-hardware or separate-machine acceptance; the matrix lists each as
-`fixture only` in its linux-arm64 column. The matrix cites the records marked
-**cited**; the others are earlier or narrower runs of the same rows. The Apple
-and macOS restore rehearsals above have no recorded result here; their row is
-`apple`.
+The [evidence matrix](evidence.md#matrix) lists which capabilities each
+record informs. The Linux guest clusters and native Apple helper all ran on
+one Mac. They count as lab evidence under D104. They cannot establish
+independent-machine behavior. **Cited** marks a record the matrix uses.
 
 | Record | Revision | Evidence rows |
 | --- | --- | --- |
+| [Native Apple helper, four modes](../tools/lab/cluster-results.md#apple-helper-on-20-december-2026) | `18541b1b4` | `apple` |
+| [Voter promotion, inconclusive](../tools/lab/cluster-results.md#adding-the-fourth-voter-on-20-december-2026) | `e1a55cac6` | `cluster`, `lease` |
+| [One-way cut and leader changes](../tools/lab/cluster-results.md#one-way-raft-cut-through-three-leader-changes-on-20-december-2026) | `e1a55cac6` | `cluster`, `lease` |
+| [Measured host loss](../tools/lab/cluster-results.md#measured-host-loss-at-e1a55cac6) | `e1a55cac6` | `cluster`, `lease`, `mesh` |
 | [Result at 021928ad](../tools/lab/cluster-results.md#result-at-021928ad-single-machine-rehearsal) | `021928ad` | `cluster`, `container`, `project-network` |
 | [Result at e9c6a447](../tools/lab/cluster-results.md#result-at-e9c6a447-single-machine-rehearsal), **cited** | `e9c6a447` | `cluster`, `container`, `project-network` |
 | [Result at f66dacc4](../tools/lab/cluster-results.md#result-at-f66dacc4-single-machine-rehearsal) | `f66dacc4` | `cluster`, `container`, `project-network` |

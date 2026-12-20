@@ -1,8 +1,8 @@
-# Linux cluster rehearsal results
+# Cluster and Apple VM rehearsal results
 
-This log records prior runs of the [cluster recipe](cluster.md). Each
-section names the ref it ran on. None was rerun since, so none is evidence
-for a later ref.
+Each section names the revision under test. See the [cluster recipe](cluster.md)
+and [Apple VM instructions](../../docs/lab.md#rehearsal-map) for scope.
+Repeating an assessment on a saved receipt does not exercise a new build.
 
 ## Result at 021928ad (single-machine rehearsal)
 
@@ -1454,3 +1454,85 @@ c1c5a07b062c1770d2b16b30fcad119526e028f9c98328de45d82aed8ba57d70  inconclusive s
 419fda9e051366d1f7c1775dd3fe4101569f792291d40d1b5d589bb34d52147a  inconclusive handoff
 c7018a3074cb2ee8c92466837869c1a974877505c8b1ab8e2cfb43b5e7850ead  proof5.json
 ```
+
+At harness `982d3cef7` the saved proof 5 receipt passed again, with no
+missing evidence or failed checks. The grader reconstructed the successors
+and terms from the raw reports and checked that each temporary cut ended
+between the successor's own quorum read and agreement on its term. It
+also checked the four-voter confirmation before the first regain cut.
+The SHA-256 of the second assessment was
+`76aeced6d36d52ad23d74375a0da95553e62a5754391c39315f6239a4cbd50e5`.
+
+## Deposed leader after the one-way cut on 20 December 2026
+
+Proof 4 passed on the same six guests and measured profile at
+02:41:31–02:43:04 UTC. The runtime was `e1a55cac6` and the harness was
+`af79aaba1`. The old leader c1 in term 12 could still receive h1's
+heartbeats when c3 took term 13. All 21 refusals were `unavailable`.
+Each request's earliest possible arrival followed the latest possible
+election time. On h1's boot clock the supervisor reported a stop at
+4,764,512,808,896 ns against a grant deadline of 4,764,668,089,686 ns.
+The difference of 155.281 ms is relative to the grant deadline. This
+receipt did not measure the earlier watchdog due time.
+
+Both cuts healed. An independent read found the same six boots, the
+units active and unfrozen, no fault tables, and one populated scope on
+h1. The service returned to ready on permit 3 in generation 1. The VM
+was withdrawn before reset. The private proof 4 receipt has SHA-256
+`3ba4ab8a484b026cd23afe860bc51458c0cda6d3b7874143f5a862a166e7b8d6`.
+
+## Adding the fourth voter on 20 December 2026
+
+Proof 6 was inconclusive. The three-voter cluster on runtime `e1a55cac6`
+had two hosts and an empty c4 slot. Measured profile 6 covered c1–c3
+and the h1 execution. Applying that digest on c4 cannot establish the
+accuracy of c4's clock.
+
+| Attempt | What happened before any pause |
+| --- | --- |
+| 1 and 2, starting 02:52 UTC | Both reached committed learner admission but the installer returned `Unavailable` during its readiness probe. The harness reported `6fcd22af`, with local changes on the second attempt. |
+| Separate installation probes | With c2 leading, the join probe succeeded but c4 stopped advancing at applied index 7. Both installations rolled back after the health check. |
+| 3, 03:06 UTC, harness `6be1d15a7` | With c1 leading in term 10, c4 caught up and joined the voting set at revision 1390. Its first report as voter had no quorum-confirmed leader. The other three named c1. The runner stopped before the fault. |
+
+At 03:08 UTC all four voters reported c1 in term 10 and profile 6.
+The original VM was ready on h1 on permit 1. The six guests had no
+remaining fault table. The workload was deleted, both hosts were checked
+for remaining QEMU processes and all six guests were reset. This later
+agreement cannot supply the missing in-window election.
+
+```text
+48894e70e5ee4f4c3690827bb64c0f519852bbc8bc881f2d6ad12ec7a44e3021  profile
+57f776bcf82d7fe86c9cf24159c3bceea25eae6ea7c8320c21764028b9347d46  proof6 attempt 1
+67f908bdc768f49a6dd953d912d55ede5a398416ccba6decece6fd5010d350f7  proof6 attempt 2
+6df2e3e48229b7662aa100372c2a3b3784b4c04b7b1017ed2363cb7d70037b2c  proof6 attempt 3
+```
+
+## Apple helper on 20 December 2026
+
+At `18541b1b4`, all 17 VM-compatible checks passed first. They covered
+the harness, including readiness, receipt selection, disk planning and
+refusal before signing. From 03:12:39 to 03:15:32 UTC the native driver
+and development-signed helper then booted a Linux ARM64 guest on one
+Apple silicon Mac in each of four modes. The guests had no network
+interface. The first three exchanged bytes over the real vsock relay.
+The fourth booted without a socket device.
+
+| Mode | Launcher killed before the deadline | Framework stop observed after the deadline | Fresh driver's inventory before and after cleanup |
+| --- | ---: | ---: | --- |
+| Exchange | 1,974 ms | 42 ms | 1 → 0 |
+| Write half closed | 1,979 ms | 41 ms | 1 → 0 |
+| Relay closed late | 582 ms | 43 ms | 1 → 0 |
+| Control | 1,988 ms | 37 ms | 1 → 0 |
+
+All four cases passed. The driver checked the stop proof against the
+helper PID and generation, found a stopped guest and adopted no executing
+run. The checks found no remaining helper or runner. The harness removed
+its runtime directories, build and boot artifacts. A separate inventory
+found no other VM. No supplementary fence events appeared in Unified Log.
+
+The [retained receipt](apple-2026-12-20.json) records each offset and the
+SHA-256 digests of the run log and framework stop proof. Its SHA-256 is
+`66b83e7e3f2ebc0ed9a0ed26ccbc398b0aec851d405f681956ece93c2341248c`.
+This D104 single-host rehearsal covers launcher death while the Mac
+stayed awake. Physical sleep, macOS installation, live reattachment,
+networking and independent-machine timing require separate evidence.
