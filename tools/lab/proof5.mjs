@@ -146,15 +146,18 @@ export function proof5Plan(receipt, { workload, peer = 'cnv-lab-c2', cutS, recei
   return {
     guests, voters, hosts, actor, target, interim, quiet, workload, cutS, receiptPath,
     profile: { sha256: profileSha256, ...timing },
-    // Applied in this order. Only one voter may send requests while a
-    // transition is steered, so the expected leader is the only candidate.
+    // Only the intended candidate can reach a majority (three, including
+    // itself). Keep each follower's Barrier path to it wherever possible.
     groups: {
       split: group(actor, [target], cutS),
-      quiet: group(quiet, [actor, target, interim], steer),
-      'hold-target': group(target, [actor, interim, quiet], steer),
-      'depose-actor': group(actor, [interim, quiet], steer),
-      'depose-interim': group(interim, [actor, target, quiet], steer),
-      'depose-target': group(target, [actor, interim, quiet], steer),
+      quiet: group(quiet, [actor, target], steer),
+      'hold-target': group(target, [actor, quiet], steer),
+      'depose-actor': group(actor, [quiet], steer),
+      'reverse-quiet': group(quiet, [actor, interim], steer),
+      'depose-interim': group(interim, [actor, quiet], steer),
+      'regain-quiet': group(quiet, [target, interim], steer),
+      'regain-interim': group(interim, [target, quiet], steer),
+      'depose-target': group(target, [interim, quiet], steer),
     },
     receipt: { commit: receipt.commit, build_sha256: receipt.build_sha256, installation_id: receipt.installation_id,
       raft_leader: receipt.raft_leader },
@@ -335,14 +338,15 @@ export async function runProof5(plan, io, output) {
       const state = states[i];
       round.status[slot.guest] = state.error ? { error: state.error } : proof5StatusRecord(state.value, state.mac_received_ns);
     });
-    // During the initial one-way cut the target stops receiving c1's
-    // heartbeats. It can still report a fresh applied index even though
-    // its local leader barrier no longer succeeds. It must not report a
-    // different leader or term. Elections still require all four reports.
-    const peer = round.status[target.guest];
-    const isolated = phase === 'split' && proof5StatusFresh(peer) &&
+    // The original cut blocks Append to the target, then Barrier from the
+    // actor to the target once leadership reverses. Only that one voter
+    // may report quorum_unavailable. Reconfirm the term on all four after
+    // healing the split, before allowing the next election.
+    const blocked = phase === 'split' ? target : phase === 'reverse' ? actor : null;
+    const peer = blocked && round.status[blocked.guest];
+    const isolated = proof5StatusFresh(peer) &&
       peer.leader?.status === 'unknown' && peer.leader.reason === 'quorum_unavailable';
-    const witnesses = isolated ? [actor, interim, quiet] : voters;
+    const witnesses = isolated ? voters.filter(slot => slot !== blocked) : voters;
     const agreed = leaderOf(round.status, witnesses);
     round.leader = agreed;
     round.leader_witnesses = agreed ? witnesses.map(slot => slot.guest) : [];
@@ -420,6 +424,14 @@ export async function runProof5(plan, io, output) {
     }
     throw new Error(live() ? `Fault group ${key} was not confirmed active.` : 'Interrupted.');
   };
+  // A settled child must not keep the process alive for the timeout.
+  const within = async (done, ms) => {
+    const settled = new AbortController();
+    try {
+      return await Promise.race([done,
+        io.sleep(ms, settled.signal).then(() => ({ code: null, error: 'timed out' }))]);
+    } finally { settled.abort(); }
+  };
   // Ends one group and waits for lab to confirm its cleanup.
   const healGroup = async key => {
     const record = evidence.groups[key];
@@ -431,13 +443,17 @@ export async function runProof5(plan, io, output) {
     if (!Object.hasOwn(record, 'mac_exited_ns') && record.id && !record.mac_heal_requested_ns) {
       record.mac_heal_requested_ns = String(io.hrtime());
       const heal = io.lab(['fault-heal', record.id], join(output, key + '.heal'));
-      const result = await Promise.race([heal.done.catch(error => ({ code: null, error: error.message })),
-        io.sleep(proof5Limits.heal_wait_s * 1000).then(() => ({ code: null, error: 'timed out' }))]);
+      const result = await within(heal.done.catch(error => ({ code: null, error: error.message })),
+        proof5Limits.heal_wait_s * 1000);
       record.heal = { exit_code: result.code, ...(result.error && { error: result.error }), mac_ns: String(io.hrtime()) };
     }
-    await Promise.race([child.done, io.sleep(proof5Limits.child_margin_s * 1000)]);
+    await within(child.done, proof5Limits.child_margin_s * 1000);
     record.run_log = parseRunLog(io.readText(join(output, key, 'run.log')));
     return record.exit_code === 0 && record.run_log.status === '0';
+  };
+  const release = async (...keys) => {
+    const healed = await Promise.all(keys.map(healGroup));
+    requireProof5(healed.every(Boolean), `Unable to confirm healing for ${keys.join(', ')}.`);
   };
   const statusOf = (round, slot) => round.status[slot.guest];
   const agreedOn = (round, slot, after) => round.leader?.nodeId === slot.node_id && round.leader.term > after;
@@ -610,7 +626,8 @@ export async function runProof5(plan, io, output) {
     // Reverse exchange: release the target, depose the interim leader. The
     // target leads while the split still suppresses the actor's requests.
     phase = 'reverse';
-    requireProof5(await healGroup('hold-target'), 'The hold on the target was not healed and confirmed.');
+    await release('hold-target', 'quiet');
+    await startGroup('reverse-quiet');
     await startGroup('depose-interim');
     const reversed = await waitFor(round => agreedOn(round, target, t1) && round,
       proof5Limits.elect_s * 1000, `The voters did not agree on ${target.guest} as leader with ${actor.guest} running.`,
@@ -624,11 +641,19 @@ export async function runProof5(plan, io, output) {
       'No AppendEntries suffix reply from the actor was logged.', 'reverse');
     await awaitRenewal('reverse', target, t2, splitLimit);
 
-    // Regain: heal the split, depose the target with the other voters still
-    // quiet, so the actor regains the lead and replicates to the target.
+    // All four must confirm the same reverse term before steering again.
+    phase = 'confirm';
+    await release('split', 'depose-actor');
+    const healedReference = await observe('confirm: split healed');
+    const confirmed = await waitFor(round => ledBy(round, target, t2) &&
+      voters.every(slot => appliedSince(round, slot, healedReference) !== null) && round,
+      proof5Limits.elect_s * 1000, 'The four voters did not confirm the reverse term after healing.', 'confirm: reverse');
+    evidence.phases.reverse.healed_round = healedReference.index;
+    evidence.phases.reverse.confirmed_round = confirmed.index;
+
     phase = 'regain';
-    const healed = await Promise.all([healGroup('split'), healGroup('depose-actor')]);
-    requireProof5(healed.every(Boolean), 'The split or the actor deposition was not healed and confirmed.');
+    await release('reverse-quiet', 'depose-interim');
+    await Promise.all([startGroup('regain-quiet'), startGroup('regain-interim')]);
     await startGroup('depose-target');
     const regained = await waitFor(round => agreedOn(round, actor, t2) && round,
       proof5Limits.elect_s * 1000, `The voters did not agree on ${actor.guest} regaining the lead.`, 'regain: election');
@@ -654,7 +679,7 @@ export async function runProof5(plan, io, output) {
 
   try {
     // Heal every group still applied, the split first.
-    const order = ['split', 'depose-actor', 'depose-target', 'depose-interim', 'hold-target', 'quiet'];
+    const order = ['split', ...Object.keys(plan.groups).filter(key => key !== 'split').reverse()];
     for (const key of order) {
       if (evidence.groups[key] && !evidence.groups[key].run_log) await healGroup(key);
     }
@@ -694,11 +719,11 @@ export async function runProof5(plan, io, output) {
     // Any group lab has not finished: ask it to stop, then wait once more.
     const pending = children.filter(child => !Object.hasOwn(child.record, 'mac_exited_ns'));
     if (pending.length) {
-      await Promise.race([Promise.all(pending.map(child => child.done)), io.sleep(proof5Limits.child_margin_s * 1000)]);
+      await within(Promise.all(pending.map(child => child.done)), proof5Limits.child_margin_s * 1000);
       for (const child of pending) {
         if (!Object.hasOwn(child.record, 'mac_exited_ns')) { child.record.terminated = true; child.terminate?.(); }
       }
-      await Promise.race([Promise.all(pending.map(child => child.done)), io.sleep(proof5Limits.child_margin_s * 1000)]);
+      await within(Promise.all(pending.map(child => child.done)), proof5Limits.child_margin_s * 1000);
     }
     for (const [key, record] of Object.entries(evidence.groups)) {
       record.run_log = parseRunLog(io.readText(join(output, key, 'run.log')));
@@ -872,6 +897,18 @@ export function assessProof5(plan, evidence) {
   const regain = phases.regain;
   const second = writes.find(entry => entry.phase === 'regain');
   const healedAt = big(split?.mac_exited_ns);
+  const confirmed = rounds[reverse?.confirmed_round];
+  const confirmedLeader = confirmed?.status && leaderOf(confirmed.status, voters);
+  const reference = rounds[reverse?.healed_round];
+  const fresh = reference?.status && confirmed?.status && voters.every(slot =>
+    proof5AppliedAfter(confirmed.status[slot.guest], reference.status[slot.guest],
+      rounds.slice(reference.index + 1, confirmed.index).map(round => round.status?.[slot.guest])) !== null);
+  if (!fresh || !confirmedLeader || confirmedLeader.nodeId !== target.node_id || confirmedLeader.term !== reverse?.leader?.term ||
+      healedAt === null || big(reference.mac_sent_ns) === null || BigInt(reference.mac_sent_ns) < healedAt ||
+      big(groups['depose-target']?.mac_spawned_ns) === null || big(confirmed.mac_received_ns) === null ||
+      BigInt(confirmed.mac_received_ns) > BigInt(groups['depose-target'].mac_spawned_ns)) {
+    missing.push('All four voters must confirm the reverse term between healing the split and deposing the target.');
+  }
   const resumed = healedAt !== null ? (events[actor.guest] ?? []).filter(event => event.message === proof5Messages.suffix &&
     event.local === actor.node_id && event.peer === target.node_id && event.at && BigInt(event.at.earliest_ns) > healedAt) : [];
   if (!regain) missing.push(`Phase regain: no agreed transition back to ${actor.guest} after the split healed was observed.`);
@@ -1052,8 +1089,19 @@ export function assessProof5(plan, evidence) {
     // replacement's first request, and the original's host sampled empty in
     // every round after the replacement was noted.
     if (start) {
-      const late = receipts.find(({ row, at }) => row.executionId === originalId && row.outcome === 'granted' && at &&
-        BigInt(at.earliest_ns) > BigInt(start.latest_ns));
+      const grants = receipts.filter(({ row }) => row.executionId === originalId && row.outcome === 'granted');
+      const late = grants.find(({ at }) => at && BigInt(at.earliest_ns) > BigInt(start.latest_ns));
+      for (const { voter, row, at } of grants) {
+        const before = evidence.clocks?.[voter]?.before;
+        const received = big(row.received?.boot_ns);
+        // Preflight reads include history from before the calibration.
+        if (!at && before && row.received?.boot_id === before.boot && received !== null &&
+            received < big(before.boottime_ns)) continue;
+        if (!at || (BigInt(at.latest_ns) >= BigInt(start.earliest_ns) &&
+            BigInt(at.earliest_ns) <= BigInt(start.latest_ns))) {
+          missing.push(`${voter}: cannot place an original grant relative to the replacement request.`);
+        }
+      }
       if (late) failures.push(`${late.voter} granted the original execution ${originalId} after the replacement's first authority request.`);
     }
     const noted = big(executions[replacementId].first_noted_mac_ns);

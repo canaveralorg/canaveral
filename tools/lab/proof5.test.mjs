@@ -82,7 +82,7 @@ test('phase1 proof 5 plan requires the four-voter deployment, placed hosts and a
     ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-c4']);
   assert.equal(planned.cutS, 300);
   assert.deepEqual(planned.groups.split, { from: 'cnv-lab-c1', to: ['cnv-lab-c2'], seconds: 300 });
-  assert.deepEqual(planned.groups['depose-actor'].to, ['cnv-lab-c3', 'cnv-lab-c4']);
+  assert.deepEqual(planned.groups['depose-actor'].to, ['cnv-lab-c4']);
   const other = plan({ peer: 'cnv-lab-c4' });
   assert.deepEqual([other.target, other.interim, other.quiet].map(slot => slot.guest), ['cnv-lab-c4', 'cnv-lab-c2', 'cnv-lab-c3']);
   assert.throws(() => plan({ peer: 'cnv-lab-c1' }), /--peer/);
@@ -146,7 +146,7 @@ function world(planned, scenario = {}) {
   const log = (slot, message, fields) => events[slot.guest].push({ message, local: slot.node_id, cut: null,
     frame_class: null, frame_type: null, monotonic_us: String(clock / 1000n), ...fields });
   const cutOf = (from, to) => [...groups.values()].find(group => group.active && group.from === from.guest && group.to.includes(to.guest));
-  const requester = slot => voters.every(other => other === slot || !cutOf(slot, other));
+  const requester = slot => voters.filter(other => other === slot || !cutOf(slot, other)).length >= 3;
   // Raft, coarsely: elections, the new leader's blank entry, replication and
   // the lab fault events the daemons log.
   const step = () => {
@@ -154,7 +154,9 @@ function world(planned, scenario = {}) {
     let candidate = able.length === 1 && able[0] !== state.leader ? able[0] : null;
     if (candidate && scenario.wrongLeader && candidate === planned.interim) candidate = planned.quiet;
     if (scenario.noElection) candidate = null;
-    if (candidate !== state.candidate) { state.candidate = candidate; state.electAt = candidate ? clock + 3n * second : null; }
+    // Give the stop, replacement and restart cases enough simulated time
+    // without advancing the clock for cancelled cleanup timeouts.
+    if (candidate !== state.candidate) { state.candidate = candidate; state.electAt = candidate ? clock + 25n * second : null; }
     if (candidate && clock >= state.electAt) {
       state.leader = candidate;
       state.term += 1;
@@ -204,11 +206,17 @@ function world(planned, scenario = {}) {
   const status = slot => {
     // A stale report: still within the daemon's live window at first, but
     // never rewritten after the run starts.
-    const observed = scenario.staleStatus === slot.guest ? real0 + t0 : real0 + clock;
+    const observed = scenario.staleStatus === slot.guest ? real0 + t0 :
+      state.groupCount === 1 && scenario.staleSplit === slot.guest ? real0 + t0 - 20n * second : real0 + clock;
+    // A follower's status barrier is a Raft request to the current leader.
+    // It cannot report a known leader when that path is suppressed.
+    const unavailable = cutOf(slot, state.leader) ||
+      (scenario.noReconfirmation && state.leader === planned.target && slot === planned.actor);
     return { boot_id: slot.boot_id, service_state: 'active', daemonRunning: true,
       raftRunning: scenario.raftStopped === slot.guest ? null : true, observedAt: Number(observed / second),
       sampled_realtime_ns: String(real0 + clock), lastApplied: applied[slot.guest],
       raftLeader: state.groupCount === 1 && scenario.splitGuest === slot.guest ? scenario.splitReport :
+        unavailable && !scenario.wrongLeader ? { status: 'unknown', reason: 'quorum_unavailable' } :
         { status: 'known', nodeId: state.leader.node_id, term: state.term },
       bootstrapOptions: { ordinaryRenewal: true, protectedHostFailover: true, labLossTiming: true },
       lossTiming: scenario.mismatch === slot.guest && clock > t0 + (scenario.mismatchAfter ?? 0n) ?
@@ -219,6 +227,7 @@ function world(planned, scenario = {}) {
     hrtime: () => (clock += 1000n),
     utc: () => new Date(Number(clock / 1_000_000n)).toISOString(),
     async sleep(ms, signal) {
+      if (ms >= 30000) await new Promise(resolve => setImmediate(resolve));
       if (!signal?.aborted) advance(BigInt(Math.round(ms * 1e6)));
       await new Promise(resolve => setImmediate(resolve));
     },
@@ -357,6 +366,9 @@ test('phase1 proof 5 requires a fresh split majority and permits only the cut pe
   const progress = evidence.rounds[evidence.phases.split.progress.round];
   assert.deepEqual(progress.status[splitGuest].leader, unknown);
   assert.deepEqual(progress.leader_witnesses, ['cnv-lab-c1', 'cnv-lab-c3', 'cnv-lab-c4']);
+  const stale = await run({}, { splitGuest, splitReport: unknown, staleSplit: splitGuest });
+  assert.equal(stale.evidence.status, 'inconclusive');
+  assert.equal(stale.evidence.writes.length, 0);
   for (const [guest, splitReport] of [
     ['cnv-lab-c3', unknown], ['cnv-lab-c1', unknown], [splitGuest, null],
     [splitGuest, { status: 'unknown', reason: 'stopped' }],
@@ -370,6 +382,30 @@ test('phase1 proof 5 requires a fresh split majority and permits only the cut pe
   }
 });
 
+test('phase1 proof 5 preserves a barrier path through steering and confirms the reverse term on all voters after heal', async () => {
+  const { evidence } = await run();
+  assert.equal(evidence.status, 'passed', JSON.stringify(evidence.errors));
+  const { lose, reverse, regain } = evidence.phases;
+  const round = index => evidence.rounds[index];
+  assert.equal(round(lose.round).leader_witnesses.length, 4);
+  assert.deepEqual(round(reverse.round).leader_witnesses, ['cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-c4']);
+  assert.equal(round(reverse.round).status['cnv-lab-c1'].leader.reason, 'quorum_unavailable');
+  const confirmed = round(reverse.confirmed_round);
+  assert.equal(confirmed.leader_witnesses.length, 4);
+  assert.equal(confirmed.leader.term, reverse.leader.term);
+  assert.ok(BigInt(confirmed.mac_sent_ns) >= BigInt(evidence.groups.split.mac_exited_ns));
+  assert.ok(BigInt(confirmed.mac_received_ns) <= BigInt(evidence.groups['depose-target'].mac_spawned_ns));
+  assert.equal(round(regain.round).leader_witnesses.length, 4);
+  const absent = structuredClone(evidence);
+  delete absent.phases.reverse.confirmed_round;
+  assert.equal(assessProof5(plan(), absent).verdict, 'inconclusive');
+  const missing = await run({}, { noReconfirmation: true });
+  assert.equal(missing.evidence.status, 'inconclusive');
+  assert.match(missing.evidence.result.missing.join(' '), /confirm.*reverse term/i);
+  assert.equal(missing.evidence.cleanup, 'confirmed');
+  assert.equal(missing.evidence.groups['depose-target'], undefined);
+});
+
 test('phase1 proof 5 steers leaders in turn under a one-way split and passes only with positive Raft evidence', async () => {
   const { io, evidence, error } = await run();
   assert.equal(error, undefined);
@@ -378,17 +414,23 @@ test('phase1 proof 5 steers leaders in turn under a one-way split and passes onl
   const id = n => n.toString(16).padStart(32, '0');
   assert.deepEqual(labCalls(io), [
     group('split', 'cnv-lab-c1', 'cnv-lab-c2'),
-    group('quiet', 'cnv-lab-c4', 'cnv-lab-c1,cnv-lab-c2,cnv-lab-c3'),
-    group('hold-target', 'cnv-lab-c2', 'cnv-lab-c1,cnv-lab-c3,cnv-lab-c4'),
-    group('depose-actor', 'cnv-lab-c1', 'cnv-lab-c3,cnv-lab-c4'),
+    group('quiet', 'cnv-lab-c4', 'cnv-lab-c1,cnv-lab-c2'),
+    group('hold-target', 'cnv-lab-c2', 'cnv-lab-c1,cnv-lab-c4'),
+    group('depose-actor', 'cnv-lab-c1', 'cnv-lab-c4'),
     ['fault-heal', id(3)],
-    group('depose-interim', 'cnv-lab-c3', 'cnv-lab-c1,cnv-lab-c2,cnv-lab-c4'),
+    ['fault-heal', id(2)],
+    group('reverse-quiet', 'cnv-lab-c4', 'cnv-lab-c1,cnv-lab-c3'),
+    group('depose-interim', 'cnv-lab-c3', 'cnv-lab-c1,cnv-lab-c4'),
     ['fault-heal', id(1)],
     ['fault-heal', id(4)],
-    group('depose-target', 'cnv-lab-c2', 'cnv-lab-c1,cnv-lab-c3,cnv-lab-c4'),
-    ['fault-heal', id(6)],
     ['fault-heal', id(5)],
-    ['fault-heal', id(2)],
+    ['fault-heal', id(6)],
+    group('regain-quiet', 'cnv-lab-c4', 'cnv-lab-c2,cnv-lab-c3'),
+    group('regain-interim', 'cnv-lab-c3', 'cnv-lab-c2,cnv-lab-c4'),
+    group('depose-target', 'cnv-lab-c2', 'cnv-lab-c3,cnv-lab-c4'),
+    ['fault-heal', id(9)],
+    ['fault-heal', id(8)],
+    ['fault-heal', id(7)],
   ]);
   assert.deepEqual(evidence.result.leaders.map(entry => [entry.guest, entry.term]),
     [['cnv-lab-c1', 3], ['cnv-lab-c3', 4], ['cnv-lab-c2', 5], ['cnv-lab-c1', 6]]);
@@ -563,8 +605,8 @@ test('phase1 proof 5 orders the original empty-scope mark before the first repla
   assert.ok(evidence.clocks['cnv-lab-h1'].after && evidence.clocks['cnv-lab-h2'].after);
   const reassess = change => { const copy = structuredClone(evidence); change(copy); return assessProof5(planned, copy); };
   const stopRow = copy => copy.supervisor['cnv-lab-h1'][original].find(row => row.stopped_ns);
-  const firstRequest = copy => copy.receipts[Object.keys(copy.receipts).find(guest =>
-    copy.receipts[guest].some(row => row.executionId === replacementId))].find(row => row.executionId === replacementId);
+  const firstRequest = copy => Object.values(copy.receipts).flat()
+    .find(row => row.executionId === replacementId && row.stage === 'initial_authority');
   for (const [change, pattern] of [
     // The stop marked after the replacement's first request.
     [copy => { stopRow(copy).stopped_ns = String(BigInt(firstRequest(copy).received.boot_ns) + second); }, /intervals touch or overlap/],
@@ -588,6 +630,16 @@ test('phase1 proof 5 orders the original empty-scope mark before the first repla
   });
   assert.equal(late.verdict, 'failed');
   assert.match(late.failures.join(' '), /granted the original execution .* after the replacement's first authority request/);
+  for (const offset of [0n, 600n * second]) {
+    const ambiguous = reassess(copy => {
+      const request = firstRequest(copy);
+      const rows = Object.values(copy.receipts).find(list => list.includes(request));
+      rows.push({ ...request, executionId: original, sender: { nodeId: node(5) }, hostBootId: boot(5), stage: 'renewal',
+        received: { ...request.received, boot_ns: String(BigInt(request.received.boot_ns) + offset) } });
+    });
+    assert.equal(ambiguous.verdict, 'inconclusive');
+    assert.match(ambiguous.missing.join(' '), /cannot place an original grant/);
+  }
   // Overlapping marks from a live run are inconclusive, never a pass.
   const touching = await run({}, { stopAt: 60, replaceAt: 60 });
   assert.equal(touching.evidence.status, 'inconclusive');

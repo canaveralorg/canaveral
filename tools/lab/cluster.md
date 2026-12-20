@@ -949,8 +949,9 @@ node tools/lab/proof5.mjs --receipt="$RECEIPT" --workload="$WORKLOAD_ID" \
 
 `--peer` selects the voter cut off from c1 (`cnv-lab-c2` by default).
 `--cut-s` sets the split's guest deadline from 240 to 300 seconds; the
-default is 300. The command takes no password, session or key. Its one write
-is a marker organisation, `Phase 1 proof 5 write`, created with a fresh ID
+default is 300. Either .1 or .2 must be free for Lima's gateway.
+The command takes no password, session or key. Each write creates
+a marker organisation, `Phase 1 proof 5 write`, created with a fresh ID
 through c1's own operator session, which stays on c1.
 
 Before any fault, the runner refuses unless `lab list` shows the six slots
@@ -978,16 +979,20 @@ other two voters the interim and quiet voters.
 | Phase | Groups applied | Expected evidence |
 | --- | --- | --- |
 | Split | actor → target | A fresh write through c1. The interim and quiet voters reach c1's applied index after the write, while the target stays below it. c1 logs a dropped `Append` for the target with the split's ID. |
-| Lose | quiet → all, target → all, then actor → interim,quiet | Only the interim voter can send requests. All four agree on it at a higher term. The target reaches the interim leader's applied index after the election. The interim leader grants a renewal at its term. |
-| Reverse | target hold healed, then interim → all | The target leads at a higher term while c1 keeps running under the split. c1 applies its entries. The target logs `lab received a Raft AppendEntries suffix reply` from c1. c1 logs permitted `Append` replies. The target grants a renewal at its term. |
-| Regain | split and actor groups healed, then target → all | c1 regains the lead at a higher term and makes a second write. The target applies it. c1 logs a suffix reply from the target after the split ended. c1 grants a renewal at its term. |
+| Lose | quiet → actor and target, target → actor and quiet, actor → quiet | Only the interim voter can reach a majority. All four agree on it at a higher term. The target reaches its applied index. The interim voter grants a renewal. |
+| Reverse | Replace the quiet and target groups with quiet → actor and interim, then interim → actor and quiet. Keep the split and actor → quiet. | The target leads at a higher term and grants a renewal. c1 applies its entries under the split. The target logs a suffix reply from c1, and c1 logs permitted `Append` replies. |
+| Confirm | Heal the split and actor → quiet. | All four confirm the target in that same term, with two successive reports after healing. |
+| Regain | Clear the remaining cuts. Quiet → target and interim, interim → target and quiet, then target → interim and quiet. | c1 regains the lead at a higher term and makes a second write. The target applies it. c1 logs a suffix reply from the target after healing and grants a renewal. |
 
-During the first split only, the cut target can lose sight of c1 and
-report `quorum_unavailable`. Its status and applied index must still be
-fresh. The other three voters must name c1 at the preflight term. The
-receipt lists those witnesses. A missing report, another reason or a
-different leader or term is insufficient. Every election still needs
-agreement from all four voters.
+A follower can name the leader only when it can send a `Barrier` request
+to that leader. Each steering cut leaves that path open while preventing
+the other candidates from reaching three votes. The original split cuts
+one extra path. The target can lose sight of c1 at first, and c1 cannot
+send a barrier to the target when the leadership reverses. In either
+case only that follower may report `quorum_unavailable`, with a fresh
+status and applied index. The other three must agree. Each round in
+`proof5.json` lists its witnesses. The runner requires all four voters
+to confirm each new term before it steers another election.
 
 The runner then heals every remaining group. A transition waits up to 60
 seconds and catch-up up to 45. Each check polls every two seconds. Each
