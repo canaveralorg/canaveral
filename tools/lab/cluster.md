@@ -667,17 +667,19 @@ attached. The organisation and project names are fixed as "Phase 1 Lab".
 
 `tools/lab/host-loss.mjs` drives [phase 1 items 1 and 2](../../docs/architecture.md#what-phase-1-must-prove)
 on a three-voter deployment (`--voters=3`) with ordinary renewal and protected
-host failover. Installing the loss timing profile and starting the protected
-VM are separate steps. Start the VM on the target host and let it renew. Then
+host failover. Enable `--lab-loss-timing` when forming the cluster. Start
+the VM on the target host and let it renew. Apply a measured lab profile
+that includes this execution and mesh drain bounds. Set `WORKLOAD_ID` to
+the replica reservation UUID (`workloadId`) from the workload receipt. Then
 run Node directly with the phase1 profile and home. Each run needs a new
 evidence directory.
 
 ```bash
 node tools/lab/host-loss.mjs --proof=1 --variant=power-off --target=cnv-lab-h1 \
-  --witness=cnv-lab-c3 --receipt="$RECEIPT" --workload="$VM_UUID" \
+  --witness=cnv-lab-c3 --receipt="$RECEIPT" --workload="$WORKLOAD_ID" \
   --timing-profile="$PROFILE" --within-s="$STATED_S" "$evidence/loss-1"
 node tools/lab/host-loss.mjs --proof=2 --variant=cut --target=cnv-lab-h1 \
-  --witness=cnv-lab-c3 --receipt="$RECEIPT" --workload="$VM_UUID" \
+  --witness=cnv-lab-c3 --receipt="$RECEIPT" --workload="$WORKLOAD_ID" \
   --timing-profile="$PROFILE" "$evidence/loss-2-cut"
 ```
 
@@ -691,7 +693,10 @@ shows the five slots owned, ready and running; each guest's owner stamp, boot,
 installation and node match the receipt; the three voters agree on a leader;
 the target holds the current renewal grant, a live supervisor deadline and a
 populated scope; and the profile file is valid for the deployment's timing
-mode and covers that execution. It injects faults only through `lab fault`
+mode and covers that execution. All three voters must report the matching
+applied version, provenance, digest and mesh drain coverage before the
+fault and at each subsequent observation. A missing or changed profile
+during the fault leaves a gap in the evidence. It injects faults only through `lab fault`
 (`guest-power-off`, `daemon-pause` or `daemon-kill`) and
 `lab fault-group TARGET VOTERS,SURVIVOR paths` inside the guests. It
 never changes the Mac's network. Guest reads use the deploy and soak guest

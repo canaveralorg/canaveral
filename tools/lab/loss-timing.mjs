@@ -148,6 +148,11 @@ export function timingSummary(profile) {
     sha256: digest(Buffer.from(JSON.stringify(ordered))), meshDrain: Boolean(profile.meshDrain) };
 }
 
+export function matchesProfile(actual, expected) {
+  return expected?.status === 'applied' &&
+    ['status', 'version', 'provenance', 'sha256', 'meshDrain'].every(field => actual?.[field] === expected[field]);
+}
+
 // A measurement receipt states the conservative edge of one bound for one
 // guest of this deployment: the worst observed value widened by the
 // measurement's own uncertainty. Fixture and native receipts are refused.

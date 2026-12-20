@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { phase1ClockCapture, phase1ClockMapping } from './phase1-evidence.mjs';
-import { parseLossTimingProfile, timingSummary } from './loss-timing.mjs';
+import { matchesProfile, parseLossTimingProfile, timingSummary } from './loss-timing.mjs';
 import { read, transfer } from './phase1-transfer.mjs';
 
 // The guest timer removes the impairment cleanup_margin_s after the duration.
@@ -87,8 +87,6 @@ export function soakLinkFor(check, guests) {
 const atLeast = (value, floor) => ns.test(value ?? '') && ns.test(floor ?? '') && BigInt(value) >= BigInt(floor);
 const profileGaps = new Set(['no_qualified_timing_profile', 'loss_timing_profile_lab_only',
   'loss_timing_profile_incomplete']);
-const matchesProfile = (actual, expected) => expected?.status === 'applied' &&
-  ['status', 'version', 'provenance', 'sha256', 'meshDrain'].every(field => actual?.[field] === expected[field]);
 
 // Definite failures come first. Any gap in the evidence otherwise makes the
 // run inconclusive; a pass needs every observation.

@@ -1,6 +1,7 @@
 // Offline tests for the phase1 host-loss proofs. None starts Lima, a guest,
 // a fault or a VM: the lab commands and guest verbs are simulated.
 import assert from 'node:assert/strict';
+import { timingSummary } from './loss-timing.mjs';
 import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -42,6 +43,8 @@ function receipt(options = {}) {
 const bounds = { slowHostPpm: 999_000, fastControllerPpm: 1_001_000, stopHostNs: 2_000_000_000,
   lostHostNs: 1_000_000_000, initiationRealNs: 1_000_000_000, controllerErrorNs: 1_000_000_000 };
 const profile = (extra = {}) => ({ version: 1, provenance: 'measured-lab', evidence: 'lab timing run 7',
+  meshDrain: { slowSurvivorPpm: 998_000, fastObserverPpm: 1_002_000,
+    survivorClockLossNs: 500_000_000, observerErrorNs: 100_000_000 },
   executions: { [original]: { ...bounds } }, ...extra });
 
 function plan(overrides = {}, deployed = receipt()) {
@@ -97,13 +100,19 @@ test('phase1 host loss plan requires the three-voter deployment, placed hosts, a
   delete unplaced.guests[4].placement;
   assert.throws(() => plan({}, unplaced), /both hosts/);
   assert.throws(() => plan({}, receipt({ protectedHostFailover: false })), /failover/);
-  assert.throws(() => plan({ profile: profile({ provenance: 'measured-native' }) }), /measured-lab/);
-  assert.throws(() => plan({}, receipt({ labLossTiming: false })), /measured-native/);
-  assert.equal(hostLossProfile(profile({ provenance: 'measured-native' }), false).provenance, 'measured-native');
+  assert.throws(() => plan({ profile: profile({ provenance: 'measured-native' }) }), /cannot claim measured-native/);
+  assert.throws(() => plan({}, receipt({ labLossTiming: false })), /--lab-loss-timing/);
+  const shared = receipt();
+  shared.guests[0].management_ipv4 = '192.168.104.1';
+  assert.equal(plan({}, shared).guests[0].management_ipv4, '192.168.104.1');
+  shared.guests[1].management_ipv4 = '192.168.104.2';
+  assert.throws(() => plan({}, shared), /three-voter/);
+  assert.throws(() => plan({ profile: profile({ meshDrain: undefined }) }), /mesh drain bounds/);
+  assert.throws(() => hostLossProfile(profile({ provenance: 'measured-native' }), false), /--lab-loss-timing/);
   for (const invalid of [profile({ provenance: 'unqualified' }), profile({ executions: {} }), profile({ evidence: ' ' }),
     profile({ extra: true }), profile({ executions: { [original]: { ...bounds, stopHostNs: 0 } } }),
     profile({ executions: { [original]: { ...bounds, fastControllerPpm: 999_999 } } })]) {
-    assert.throws(() => hostLossProfile(invalid, true), /loss timing profile|qualifies/);
+    assert.throws(() => hostLossProfile(invalid, true), /profile|measured-lab|Profile|execution|Execution/);
   }
 });
 
@@ -202,7 +211,9 @@ function world(planned, scenario = {}) {
             if (state.rounds === scenario.interruptAtRound) signals.emit('SIGTERM');
           }
           return { boot_id: slot.boot_id, service_state: 'active',
-            ...(slot.role === 'control' && { raftLeader: { status: 'known', nodeId: node(1), term: 3 } }) };
+            ...(slot.role === 'control' && { raftLeader: { status: 'known', nodeId: node(1), term: 3 },
+              bootstrapOptions: receipt().bootstrap_options,
+              lossTiming: scenario.mismatch === slot.guest ? scenario.applied : planned.profile.applied }) };
         case 'host-loss-units': {
           const frozen = slot === target && state.pausedFrom !== null && clock >= state.pausedFrom && clock < state.pausedUntil;
           const unit = id => ({ active: 'active', sub: 'running', invocation: id, main_pid: 100, restarts: 0,
@@ -320,6 +331,30 @@ test('phase1 host loss refuses before any fault without an owned live deployment
     assert.equal(evidence.cleanup, 'none');
     assert.ok(!io.calls.some(call => call[0] === 'conditions'));
   }
+});
+
+test('phase1 host loss requires matching applied timing on every voter throughout the fault', async () => {
+  // Same input and canonical digest as the daemon's durable status test.
+  assert.equal(timingSummary({
+    meshDrain: { observerErrorNs: 7, survivorClockLossNs: 6, fastObserverPpm: 1000002, slowSurvivorPpm: 999998 },
+    executions: {}, evidence: 'durable local status fixture', provenance: 'unqualified', version: 12,
+  }).sha256, 'adf9223c5f7962900c3253f54c7441686fe0cbdb2c14b2f3c012b1c8eda062b9');
+  const expected = timingSummary(profile());
+  for (const applied of [undefined, { status: 'absent' }, { ...expected, version: '2' },
+    { ...expected, sha256: 'f'.repeat(64) }, { ...expected, meshDrain: false },
+    { ...expected, provenance: 'measured-native' }]) {
+    const { io, error, evidence } = await run({}, { mismatch: 'cnv-lab-c2', applied });
+    assert.match(error.message, /cnv-lab-c2: the applied loss profile/);
+    assert.deepEqual(labCalls(io), []);
+    assert.equal(evidence.status, 'refused');
+  }
+  const { planned, evidence } = await run();
+  assert.equal(evidence.status, 'passed');
+  assert.deepEqual(evidence.applied_profiles['cnv-lab-c3'], expected);
+  evidence.rounds[1].status['cnv-lab-c3'].lossTiming = { ...expected, version: '4' };
+  const changed = assessHostLoss(planned, evidence);
+  assert.equal(changed.verdict, 'inconclusive');
+  assert.match(changed.missing.join(' '), /cnv-lab-c3: applied timing profile unconfirmed during/);
 });
 
 test('phase1 host loss proof 1 powers off the target through lab fault and passes only within the stated bound', async () => {

@@ -10,6 +10,7 @@ import { isAbsolute, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { phase1ClockCapture, phase1ClockMapping } from './phase1-evidence.mjs';
+import { matchesProfile, parseLossTimingProfile, timingSummary } from './loss-timing.mjs';
 import { digest, read, transfer } from './phase1-transfer.mjs';
 
 export const hostLossLimits = Object.freeze({
@@ -62,28 +63,14 @@ export function parseHostLossArgs(argv) {
   };
 }
 
-// The operator's loss timing profile, checked as the daemon validates it.
-// Submitting it is separate; a refusal logged by the leader shows it is not
-// committed and makes the run inconclusive.
+// A managed VM run can use only measured-lab timings. A deployment
+// without the bootstrap opt-in is ineligible, even with a matching file.
 export function hostLossProfile(profile, labLossTiming) {
-  const int = (value, min, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(value) && value >= min && value <= max;
-  const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-  const fields = ['slowHostPpm', 'fastControllerPpm', 'stopHostNs', 'lostHostNs', 'initiationRealNs', 'controllerErrorNs'];
-  requireHostLoss(object(profile) && Object.keys(profile).every(key =>
-    ['version', 'provenance', 'evidence', 'executions', 'meshDrain'].includes(key)) &&
-    int(profile.version, 1) && typeof profile.evidence === 'string' && profile.evidence.trim() !== '' &&
-    profile.evidence.length <= 2048 && !/\p{Cc}/u.test(profile.evidence) && object(profile.executions) &&
-    Object.keys(profile.executions).length > 0 &&
-    Object.entries(profile.executions).every(([id, bounds]) => uuid.test(id) && !/^[0-]+$/.test(id) &&
-      object(bounds) && Object.keys(bounds).length === fields.length && fields.every(key => Object.hasOwn(bounds, key)) &&
-      int(bounds.slowHostPpm, 1, 1_000_000) && int(bounds.fastControllerPpm, 1_000_000, 4_294_967_295) &&
-      int(bounds.stopHostNs, 1) && int(bounds.lostHostNs, 0) && int(bounds.initiationRealNs, 0) &&
-      int(bounds.controllerErrorNs, 0)),
-  'Expected a valid loss timing profile with bounds for each protected execution.');
-  const provenance = labLossTiming ? 'measured-lab' : 'measured-native';
-  requireHostLoss(profile.provenance === provenance,
-    `This deployment qualifies only a ${provenance} loss timing profile.`);
-  return { version: profile.version, provenance, evidence: profile.evidence, executions: Object.keys(profile.executions).sort() };
+  requireHostLoss(labLossTiming, 'Host loss requires --lab-loss-timing on these VM guests.');
+  const measured = parseLossTimingProfile(Buffer.from(JSON.stringify(profile)));
+  requireHostLoss(measured.meshDrain, 'Host loss requires measured mesh drain bounds.');
+  return { version: measured.version, provenance: measured.provenance, evidence: measured.evidence,
+    executions: Object.keys(measured.executions).sort(), applied: timingSummary(measured) };
 }
 
 // The fields lab fault-group reads from the receipt as its cut topology.
@@ -99,10 +86,11 @@ export function hostLossPlan(receipt, { proof, variant, target, witness, workloa
     Array.isArray(receipt.guests) && receipt.guests.length === slots.length &&
     receipt.guests.every((slot, i) => slot.guest === slots[i] && slot.expected_role === (i < 3 ? 'control' : 'host') &&
       uuid.test(slot.boot_id ?? '') && uuid.test(slot.node_id ?? '') &&
-      /^192\.168\.104\.([2-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-4])$/.test(slot.management_ipv4 ?? '') &&
+      /^192\.168\.104\.([1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-4])$/.test(slot.management_ipv4 ?? '') &&
       slot.mesh?.endpoint === endpoints[i] && meshRecord(slot.mesh) &&
       (i < 3 ? Number.isSafeInteger(slot.raft_port) && slot.raft_port > 0 && slot.raft_port <= 65535 : slot.raft_port === null)) &&
     new Set(receipt.guests.map(slot => slot.management_ipv4)).size === slots.length &&
+    !['192.168.104.1', '192.168.104.2'].every(gateway => receipt.guests.some(slot => slot.management_ipv4 === gateway)) &&
     new Set(receipt.guests.map(slot => slot.node_id)).size === slots.length,
   'Expected a deployed three-voter receipt with exactly cnv-lab-c1 to c3, h1 and h2.');
   const guests = receipt.guests.map((slot, i) => ({
@@ -124,7 +112,7 @@ export function hostLossPlan(receipt, { proof, variant, target, witness, workloa
     'The target must be cnv-lab-h1 or h2, and both hosts must have loaded VM placement.');
   const observer = guests.find(slot => slot.guest === witness && slot !== host);
   requireHostLoss(observer, 'The witness must be another guest of this deployment.');
-  requireHostLoss(typeof workload === 'string' && uuid.test(workload), 'Expected the protected VM resource UUID.');
+  requireHostLoss(typeof workload === 'string' && uuid.test(workload), 'Expected the replica reservation UUID from workloadId.');
   if (proof === '1') {
     requireHostLoss(Number.isSafeInteger(withinS) && withinS >= 1 && withinS <= hostLossLimits.within_max_s,
       `Proof 1 needs the stated replacement bound as --within-s, 1 to ${hostLossLimits.within_max_s} seconds.`);
@@ -322,6 +310,13 @@ export async function runHostLoss(plan, io, output) {
     const leader = leaderOf(Object.fromEntries(guests.map((slot, i) => [slot.guest, { leader: states[i].raftLeader }])), voters);
     requireHostLoss(leader && voters.some(slot => slot.node_id === leader.nodeId), 'The three voters do not agree on one known leader.');
     evidence.leader_before = leader;
+    evidence.applied_profiles = Object.fromEntries(voters.map((slot, i) => [slot.guest, states[i].lossTiming ?? null]));
+    for (const [i, slot] of voters.entries()) {
+      const flags = states[i].bootstrapOptions;
+      requireHostLoss(flags?.ordinaryRenewal === true && flags.protectedHostFailover === true &&
+        flags.labLossTiming === true && matchesProfile(states[i].lossTiming, plan.profile.applied),
+      `${slot.guest}: the applied loss profile or failover settings differ from the plan.`);
+    }
     const leaderSlot = voters.find(slot => slot.node_id === leader.nodeId);
     const rows = await io.deploy(leaderSlot, 'proof4-receipts', workload, since[leaderSlot.guest]);
     const grant = rows.findLast(row => row.stage === 'renewal' && row.outcome === 'granted' &&
@@ -399,7 +394,8 @@ export async function runHostLoss(plan, io, output) {
         const state = samples[i];
         const unit = samples[live.length + i];
         round.status[slot.guest] = state.error ? { error: state.error } : { boot_id: state.value.boot_id,
-          service_state: state.value.service_state, leader: state.value.raftLeader ?? null };
+          service_state: state.value.service_state, leader: state.value.raftLeader ?? null,
+          ...(slot.role === 'control' && { lossTiming: state.value.lossTiming ?? null }) };
         round.units[slot.guest] = unit.error ? { error: unit.error } : { ...unit.value, mac_sent_ns: unit.mac_sent_ns,
           mac_received_ns: unit.mac_received_ns };
       });
@@ -585,6 +581,15 @@ export function assessHostLoss(plan, evidence) {
       }
     } else if (!sameUnit(core[0], core[1])) {
       missing.push('The target daemon restarted during a cut with the daemon running.');
+    }
+  }
+
+  for (const slot of voters) {
+    if (!matchesProfile(evidence.applied_profiles?.[slot.guest], plan.profile.applied)) {
+      missing.push(`${slot.guest}: applied timing profile unconfirmed before the fault.`);
+    }
+    if (rounds.some(round => !matchesProfile(round.status?.[slot.guest]?.lossTiming, plan.profile.applied))) {
+      missing.push(`${slot.guest}: applied timing profile unconfirmed during the fault.`);
     }
   }
 
