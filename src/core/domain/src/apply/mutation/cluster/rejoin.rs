@@ -59,6 +59,13 @@ fn open_revocations(fences: &MeshFences, node: NodeActor) -> impl Iterator<Item 
         .map(|(&index, _)| index)
 }
 
+// Ordinary re-enrolment after a loss may have the same open revocation. It
+// activates first, then confirms mesh cleanup. Only a recovery Join writes
+// this marker, including when publication already revoked the previous key.
+fn recovery_fence(fence: &MeshRevocation, node: NodeActor) -> bool {
+    fence.target.node_id == node.node_id && fence.recovery_incarnation == Some(node.incarnation)
+}
+
 /// Whether `node` is a returning incarnation still waiting for its cleanup
 /// to be confirmed. `ActivateNode` refuses such a node: only
 /// [`promote`] may give it a certificate.
@@ -66,9 +73,10 @@ pub(in crate::apply) fn quarantined(reader: &impl Reader, node: &Node) -> Decisi
     if installation_epoch(reader)? <= INITIAL_EPOCH {
         return Ok(false);
     }
-    Ok(open_revocations(&mesh_fences(reader)?, actor(node))
-        .next()
-        .is_some())
+    Ok(mesh_fences(reader)?
+        .revocations
+        .values()
+        .any(|fence| recovery_fence(fence, actor(node)) && fence.cleaned.is_none()))
 }
 
 /// `Join`: take `request.node` back as its next incarnation. `revocation`
@@ -106,7 +114,7 @@ pub(in crate::apply) fn rejoin(
         && fences
             .revocations
             .values()
-            .any(|fence| fence.target == previous && fence.cleaned.is_none())
+            .any(|fence| recovery_fence(fence, actor(&value)) && fence.cleaned.is_none())
     {
         return Ok(Rejoined::Retry(actor(&value)));
     }
@@ -147,11 +155,16 @@ pub(in crate::apply) fn rejoin(
     if !ledger.reservations.is_empty() || host_networks {
         return Err(ErrorCode::NodeHasReservations.into());
     }
-    if !fences
+    if let Some(fence) = fences
         .revocations
-        .values()
-        .any(|fence| fence.target == previous)
+        .values_mut()
+        .find(|fence| fence.target == previous)
     {
+        if fence.public_key != identity.mesh_public_key || fence.cleaned.is_some() {
+            return Err(StoreError::Corrupt.into());
+        }
+        fence.recovery_incarnation = Some(next);
+    } else {
         if revocation == 0 || fences.revocations.contains_key(&revocation) {
             return Err(ErrorCode::InvalidRequest.into());
         }
@@ -164,6 +177,7 @@ pub(in crate::apply) fn rejoin(
                 target: previous,
                 public_key: identity.mesh_public_key.clone(),
                 cleaned: None,
+                recovery_incarnation: Some(next),
             },
         );
     }
@@ -214,21 +228,25 @@ pub(in crate::apply) fn promote(
     let mut fences = mesh_fences(reader)?;
     let open: Vec<u64> = open_revocations(&fences, cleanup.node).collect();
     let identity = &value.cluster.identity;
+    let recovery = fences
+        .revocations
+        .values()
+        .find(|fence| recovery_fence(fence, cleanup.node));
     if value.cluster.state == NodeState::Active
         && open.is_empty()
         && identity.certificate_fingerprint.as_deref() == Some(&certificate.fingerprint)
         && identity.certificate_issuer.as_ref() == Some(&certificate.issuer)
-        && fences
-            .revocations
-            .values()
-            .any(|fence| fence.cleaned == Some(cleanup.node))
+        && recovery.is_some_and(|fence| fence.cleaned == Some(cleanup.node))
     {
         return Ok(None);
     }
     if value.cluster.state != NodeState::Joining {
         return Err(ErrorCode::NodeNotActive.into());
     }
-    if open.is_empty() || value.cluster.roles.control || value.cluster.control_ca.is_some() {
+    if !recovery.is_some_and(|fence| fence.cleaned.is_none())
+        || value.cluster.roles.control
+        || value.cluster.control_ca.is_some()
+    {
         return Err(ErrorCode::Forbidden.into());
     }
     // The report must come from the exact incarnation that rejoined.
@@ -284,6 +302,9 @@ pub(in crate::apply) fn promote(
     if !trusted {
         return Err(ErrorCode::UntrustedCertificateIssuer.into());
     }
+    // All earlier incarnations of this same node are covered by the exact
+    // ledger, full stale-copy inventory and journal watermark checked above.
+    // Leaving one open would still exclude the new key from the mesh.
     for index in open {
         if let Some(fence) = fences.revocations.get_mut(&index) {
             fence.cleaned = Some(cleanup.node);

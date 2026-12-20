@@ -88,6 +88,7 @@ fn committed_revocation_reaches_peers_and_a_reachable_stale_peer_expires() {
             target: old.actor(),
             public_key: STANDARD.encode(old_key),
             cleaned: None,
+            recovery_incarnation: None,
         },
     );
     let request = live_peer.request(survivor_key, survivor_addr);

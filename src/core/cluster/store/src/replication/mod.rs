@@ -129,6 +129,8 @@ mod wire;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::mesh_fencing::assert_ordinary_reenrolment;
 
 pub use membership::{
     Configuration, ControlSnapshot, LeaderBarrier, LeaderBarrierError, MembershipError,

@@ -235,16 +235,19 @@ one write it makes the node the next incarnation in `Joining`, clears its
 certificate, bumps its ledger revision, revokes the earlier incarnation's
 mesh key, marks the copies that incarnation held stale while keeping their
 bytes charged, and drops its cleanup-run tracking. Commands for the earlier
-incarnation are refused as stale, and `ActivateNode` refuses the new one
-while a revocation of an earlier incarnation is open in a recovered epoch.
+incarnation are refused as stale. `Join` marks the exact returning
+incarnation on the previous key's revocation, including one committed
+before the return. Only that successor is quarantined. Ordinary token
+enrolment after a loss still activates before confirming mesh cleanup.
 `Promote` checks the cleanup report against the current state in the same
 write that activates the node: the exact incarnation and keys, the current
 ledger revision, a revocation journal at least as new as the committed one,
 no execution outside its assignments, no ephemeral leftover, no attached
 volume, exactly the charged copies kept stale, a new unique certificate
 fingerprint and an issuer that is an active control node's current CA. It
-then closes the open revocations with the new incarnation, which admits
-only the fresh mesh key. Both steps are idempotent, change nothing when
+then closes every open revocation of that node's earlier incarnations.
+The report covers the entire journal and stale-copy inventory. Leaving
+one open would still exclude the new key. The revoked keys stay barred. Both steps are idempotent, change nothing when
 refused and read only committed records, so a restart or snapshot keeps
 the quarantine. The [tests](../../../domain/src/apply/rejoin_tests.rs)
 cover each refusal, stale commands, a copy discarded after the report,

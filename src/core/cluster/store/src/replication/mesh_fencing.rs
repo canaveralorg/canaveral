@@ -136,6 +136,7 @@ pub(crate) fn apply(
                     target,
                     public_key: node.cluster.identity.mesh_public_key.clone(),
                     cleaned: None,
+                    recovery_incarnation: None,
                 },
             );
         }

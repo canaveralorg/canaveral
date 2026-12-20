@@ -33,6 +33,10 @@ pub struct MeshRevocation {
     pub target: NodeActor,
     pub public_key: String,
     pub cleaned: Option<NodeActor>,
+    /// Successor admitted through recovery, distinct from token enrolment.
+    /// Keep the marker after cleanup so only that promotion can replay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_incarnation: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -53,6 +57,9 @@ impl MeshFences {
                     && !fence.target.node_id.is_nil()
                     && fence.target.incarnation != 0
                     && !fence.public_key.is_empty()
+                    && fence
+                        .recovery_incarnation
+                        .is_none_or(|next| fence.target.incarnation.checked_add(1) == Some(next))
                     && fence.cleaned.is_none_or(|cleaned| {
                         cleaned.node_id == fence.target.node_id
                             && cleaned.incarnation > fence.target.incarnation

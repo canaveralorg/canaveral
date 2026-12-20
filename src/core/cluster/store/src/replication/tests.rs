@@ -4,7 +4,7 @@ mod liveness;
 mod loss_inventory;
 mod maintenance;
 mod membership_seals;
-mod mesh_fencing;
+pub(super) mod mesh_fencing;
 mod planned_shutdown;
 mod promises;
 mod recovery_key;

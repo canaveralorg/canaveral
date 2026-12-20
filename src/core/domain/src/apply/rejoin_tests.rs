@@ -141,6 +141,7 @@ fn a_returning_survivor_rejoins_quarantined_and_keeps_stale_copies() {
             target: HOST,
             public_key: r.old_key.clone(),
             cleaned: None,
+            recovery_incarnation: Some(NEXT.incarnation),
         })
     );
     assert!(!fences.allows(HOST, &r.old_key));
@@ -156,6 +157,51 @@ fn a_returning_survivor_rejoins_quarantined_and_keeps_stale_copies() {
     r.refused(ErrorCode::StaleIncarnation, |tx| {
         rejoin_node(tx, &other, REVOCATION + 1).unwrap()
     });
+}
+
+#[test]
+fn rejoin_marks_an_existing_revocation_and_binds_its_exact_successor() {
+    let mut r = Rejoin::new();
+    let mut fences = mesh_fences(&r.f.tx).unwrap();
+    fences.revocations.insert(
+        REVOCATION - 1,
+        MeshRevocation {
+            target: HOST,
+            public_key: r.old_key.clone(),
+            cleaned: None,
+            recovery_incarnation: None,
+        },
+    );
+    let encoded = serde_json::to_string(&fences).unwrap();
+    assert!(!encoded.contains("recovery_incarnation"));
+    r.f.tx
+        .put(
+            RecordKey::MeshFences,
+            Record::MeshFences(serde_json::from_str(&encoded).unwrap()),
+        )
+        .unwrap();
+    assert_eq!(r.join(&r.request()), Ok(NEXT));
+    let fences = mesh_fences(&r.f.tx).unwrap();
+    assert_eq!(fences.revocations.len(), 1);
+    assert_eq!(
+        fences.revocations[&(REVOCATION - 1)].recovery_incarnation,
+        Some(NEXT.incarnation)
+    );
+    let node = fixture_node(&r.f.tx, NEXT);
+    assert!(matches!(
+        mutation::cluster_rejoin::quarantined(&r.f.tx, &node),
+        Ok(true)
+    ));
+    let mut later = node;
+    later.cluster.incarnation += 1;
+    assert!(matches!(
+        mutation::cluster_rejoin::quarantined(&r.f.tx, &later),
+        Ok(false)
+    ));
+    let cleanup = r.cleanup();
+    assert_eq!(r.promote(&cleanup, &certificate()), Ok(NEXT));
+    assert!(mesh_fences(&r.f.tx).unwrap().allows(NEXT, FRESH));
+    assert!(!mesh_fences(&r.f.tx).unwrap().allows(NEXT, &r.old_key));
 }
 
 #[test]
@@ -547,6 +593,7 @@ fn rejoin_refuses_without_a_recovery_proof_or_a_clean_ledger() {
             target: SECOND,
             public_key: format!("public-{}", SECOND.node_id),
             cleaned: None,
+            recovery_incarnation: None,
         },
     );
     r.f.tx

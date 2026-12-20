@@ -709,6 +709,21 @@ async fn a_lone_survivor_of_two_publishes_its_own_log() {
 }
 
 #[tokio::test]
+async fn ordinary_reenrolment_after_recovery_can_activate_then_confirm_mesh_cleanup() {
+    let candidate = Survivor::new(CANDIDATE).await;
+    let activation = candidate.membership().log_id().unwrap();
+    let intent = intent(2, [2], activation);
+    candidate.freeze(activation, &intent.voters);
+    pledge(&candidate, None, &intent).await;
+    seed(&candidate, &candidate).await;
+    let receipt = publish_to(&candidate).await.unwrap();
+    assert_eq!(receipt.marker.epoch, 2);
+    let (_network, store) = start(&target(&candidate), receipt.marker).await;
+    crate::replication::assert_ordinary_reenrolment(&store).await;
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn publish_crash_child() {
     let Some(path) = std::env::var_os("CANAVERAL_TEST_PUBLISH_DB") else {
         return;
