@@ -1348,14 +1348,22 @@ continues only on such a profile. Deploy the pair as for
 [renewal roster pins](#renewal-roster-pins) describes. Then place one VM on
 each host and apply a qualified measured-lab profile with
 `lab apply-pair-timing` (see [docs/lab.md](../../docs/lab.md#apply-a-profile-to-the-two-voter-pair)),
-which needs a live protected execution on both h1 and h2. Pass the
-`workloadId` of the VM to watch, and the exact profile file that was
-applied:
+which needs a live protected VM on each of h1 and h2. The runner watches
+both scopes for the whole split. Pass the `workloadId` of the VM to trace
+and the exact profile file that was applied.
 
 ```bash
 node tools/lab/proof7-split.mjs --receipt="$RECEIPT" --workload="$WORKLOAD_ID" \
   --timing-profile="$PROFILE" "$evidence/proof7-split"
 ```
+
+Allow a quiet interval before starting or repeating a trial. The journal
+read includes the previous 120 seconds on each guest. A suspicion in that
+interval can make the no-pin premise doubtful. An earlier continuation
+can also predate the clock samples and leave the result inconclusive.
+Check that earlier records are outside the interval on their own guest
+clocks. Keep the original receipts and use a new evidence directory for
+each attempt. See the [measured split runs](cluster-results.md#two-voter-splits-on-20-december-2026).
 
 `lossTiming` in `status --local` reports only the profile's version,
 provenance, canonical digest and whether it has mesh drain bounds, not

@@ -1715,3 +1715,60 @@ a41670e436526f3d096f24e7a2c0e518b3510b0cf3db4ba4e1108e2c7d3f9942  project networ
 7fa9dbbf7f0bd9e06a65c53c33dcd466c147c7e028bf3207cb4da61959ef6b44  first ingress log, SHA-256
 d58273ad5f84e453af1692883d52d2acae299f7f2dd45414a8110faa6394f635  second ingress log, SHA-256
 ```
+
+## Two-voter splits on 20 December 2026
+
+The [no-pin trial](cluster.md#rehearse-a-two-voter-split-proof-7)
+ran on two Linux control guests and two nested-KVM hosts on one Mac.
+Each voter-to-voter cut had a 180-second automatic limit. The harness
+requested an earlier heal and checked cleanup. All runs used the
+`538bcf759` runtime. A signed reservation on a voter and its matching
+installation on the host are separate observations.
+
+### First deployment
+
+At 04:04:32.165 UTC harness `f24407c1` cut the voters with one protected VM
+on h1. Both voters reported no pin. Neither voter signed a reserved promise.
+The original execution stopped 170.833125 ms before the ordinary grant
+deadline. The cut was gone at 04:07:24.720. A new execution ran on h1
+under permit 2 after the heal. The result at 04:09:13.851 was **failed**.
+There was no evidence of an overlap. The original host was checked empty
+after withdrawal and the four guests were reset.
+
+The deployment lacked a qualifying timing profile. A voter needs measured
+bounds for the exact execution before it can sign a promise. The old
+harness missed this prerequisite. The revised preflight checks the
+measured file against both committed summaries and checks that every
+populated scope on both hosts has coverage.
+
+### Measured deployment
+
+The next deployment ran one protected VM on each host. Twenty clock
+receipts and one stop and one initiation bound from each host supplied
+profile 8. The first restart recovered c2 in 27.062 seconds. Before the
+next restart a host had only 70 seconds of lease remaining, so the
+command stopped before changing c1. A retry skipped the recovered
+voter. It found 87.750 seconds remaining, restarted c1 and recovered
+in 10.823 seconds. Both voters reported the same profile, no pins and
+a leader in term 2. Subsequent code at `811d405e0` waits for ordinary
+renewal when a lease is short. Both paths require at least 75 seconds.
+
+| Harness and UTC window | Direct observations | Assessment |
+| --- | --- | --- |
+| `3daf1145d`, 04:21:41 to 04:25:00 | Both scopes populated and no pin in all 47 rounds. All 53 installed continuations matched signed promises. Nine ordinary grants after heal. | Inconclusive. Two suspicions and refusals at 04:20:26 and 04:20:46 were still in the two-minute journal history. |
+| `811d405e0`, 04:25:57 to 04:29:13 | Both scopes populated and no pin in all 47 rounds. All 55 in-cut continuations verified. Eight ordinary grants after heal. | Inconclusive. Challenges 130 through 150 were also in the preceding trial. All 21 complete records matched that trial exactly, but the new clock samples could not place them. |
+
+Both assessments reproduced from the unmodified receipts. Both times
+each host still ran one QEMU and all four services were active after
+cleanup. No evidence was removed to change a verdict.
+
+```text
+1a6e9a1831b28c753263449e0eb4d3fe4c4c784b90efd4d0ba93d2e8dd81e060  first deployment, SHA-256
+892d58be048c5b3c26110dfdbe37dcd0ea7496622de59f03c2947466db60863d  unmeasured split, SHA-256
+c201010d036a76f2f55b7ea036c9253d26f4dbf9a6393ebad3a795da02b507c2  measured deployment, SHA-256
+36172af4132640d3299ebc91904cd77b9ae2f621c91839c588eed91c3854674f  profile 8, SHA-256
+1087f16ae7ac51e10f52d83b570e35b76adfe2dc790d99cede27937d59d8dce1  first application, SHA-256
+9dbb8c60fe0d7fcb555c4c841d0481abb4c0069b4a9b1a23605fac1c1b1a8da9  completed application, SHA-256
+edbbd1c2d7aa35d50563f4e9ebd447c9937ddd2c4ab2ba85834a8481f4a3ae74  first measured split, SHA-256
+90854e04af3fa1228c1e26fec533257ccee5b6108c9e83efd3a8999e6c8c20cc  second measured split, SHA-256
+```
