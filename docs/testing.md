@@ -526,10 +526,11 @@ A second test runs the same cut from a selected image that is the other
 survivor's own installation, with a real keyed protected grant and a real
 dispatch activation for that survivor's exact voter. The candidate replays
 it under the renewal policy, and leads under that policy with lease-aware
-membership. Slot 1 rejoins and is promoted; the inherited capability
-certifies no voter, so applying the slot-1 learner is refused while the
-sole voter's transport cannot carry dispatch, and nothing commits. Applying
-the same operation again certifies exactly the voter of the epoch first.
+membership. Slot 1 rejoins and is promoted. The inherited capability
+certifies no voter. If the sole voter's transport cannot carry dispatch,
+the prepared intent stays pending and the refused apply commits no
+membership or capability. Retrying the same operation first certifies
+exactly the voter of the new epoch.
 The gated, empty learner restores the grant and holds both capabilities and
 both cut slots exactly, across a restart of both nodes.
 
