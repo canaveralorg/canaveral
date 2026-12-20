@@ -656,6 +656,75 @@ another host or a loss of another node is `failed` (exit 1). A refusal writes
 `refused` and exits 1. An unconfirmed fault cleanup also exits 1. Restart a
 powered-off target with `lab start`.
 
+## Planned drain move
+
+Move the protected stateless VM (D116) from one managed host to the other
+by draining the source. This needs four voters and both hosts, deployed with
+ordinary renewal and protected host failover and without
+`--lab-loss-timing`, and the operator CLI's `node drain` and `node undrain`
+commands. Name the source host; the other host is the destination.
+
+```sh
+tools/lab/lab drain-move cnv-lab-h1 DEPLOY_RECEIPT DESCRIPTOR VM_UUID EVIDENCE_DIR
+```
+
+[`drain-move.mjs`](drain-move.mjs) derives the replica-zero reservation
+(`workloadId`) from the descriptor and the VM resource UUID. Every guest call
+checks the managed owner stamp, the active managed daemon and the receipt's
+installation and node identity. The CLI runs only on c1 with the lab
+operator session and the managed, digest-checked binary. Before it changes
+anything the driver refuses unless:
+
+- every guest has its receipt boot and an active daemon, and the voters agree
+  on one leader and the receipt's bootstrap options;
+- the cluster nodes are the receipt's six active members, the two VM hosts
+  have their receipt incarnations, and neither has a drain or fence hold;
+- the source runs exactly one live VM scope, the leader's renewal grant names
+  that execution, and the source supervisor holds a live deadline for it;
+- the source holds no reservation but the VM, and the destination holds none
+  and has room for it;
+- the VM is a stateless Linux VM without volumes, secrets or GPU memory.
+
+A CLI without `node drain` ends the run as `unsupported` (exit 4) before
+any change. The driver then drains the source once at its current node
+version with a fresh operation ID, retrying an unknown outcome once under the
+same ID, and keeps any typed CLI refusal in the evidence. It polls the VM
+resource and both hosts' scopes every second, for at most 300 seconds, until
+the destination runs a new execution under a newer permit, then for 20 more
+seconds. It calibrates both hosts and all voters on both sides. It collects
+supervisor records, heartbeat receipts, permit records and daemon conditions,
+and records every observation on the Mac and the guest clock.
+
+It undrains the source only when this run applied the drain to the same
+host incarnation, the hold is still in place and no name, state, role, budget
+or tenancy change happened since. It never removes a hold it did not apply.
+A hold it applied but could not remove makes the command fail and names the
+reason.
+
+The run fails on a refused drain, no move, an overlapping destination
+deadline or scope, a stop at or after the source's authority deadline, a
+changed specification or placement generation, a reused execution or
+another sender, loss, replacement or revocation conditions, or a changed boot
+or incarnation. It passes only with a cooperative stop: the supervisor's own
+empty-scope proof before its deadline, the API's `exit_confirmed` report for
+the old permit and the stop ordered before the destination's first authority
+request and before the destination permit commit. Any gap makes it
+inconclusive (exit 3).
+
+The current daemon cannot show every step, so a run on it is at best
+inconclusive. No record says when the destination permit was committed. The
+evidence file lists the instrumentation that closes the gaps:
+
+- a control record `canaveral::vm_permit_evidence` on permit apply, with
+  workload, permit, node, incarnation, generation, boot and `boot_ns`. The
+  driver already reads it;
+- a stop cause and permit on the supervisor's stop record;
+- a supervisor launch record for each execution;
+- a host record when the daemon sees its drain hold and requests the stop.
+
+This is a single-Mac VM rehearsal. It does not drive a guest workload, a
+network fault or native hardware.
+
 ## Phase 1 proof 9 ingress expiry and catch-up
 
 This live trial remains open. Use the existing single-voter ingress issuer,

@@ -670,6 +670,35 @@ coverage:
           - "lab::phase1 loss stop series brackets every probe with the deployed boot and stops at the first failure"
           - "lab::phase1 loss stop command validates arguments and the lab home before any guest call"
   - capabilities:
+      - feature:lab_linux_phase1_drain_move
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 drain move plan requires default timings, both placed hosts and the descriptor"
+          - "lab::phase1 drain move undoes only its own drain on the same incarnation without other changes"
+          - "lab::phase1 drain move drains once from c1, records both clocks and undoes its own drain"
+          - "lab::phase1 drain move passes only with a permit record after the cooperative stop"
+          - "lab::phase1 drain move reports overlap, deadline stops, loss, spec changes and the same host as failures"
+          - "lab::phase1 drain move refuses before any change without support, a free destination or a lone workload"
+          - "lab::phase1 drain move keeps a refused drain error and retries an unknown outcome with one operation ID"
+          - "lab::phase1 drain move keeps the hold after another change and undoes it when interrupted"
+          - "lab::phase1 drain move guest refuses another deployment, an inactive daemon and the CLI off c1"
+          - "lab::phase1 drain move guest detects drain support and keeps typed CLI errors without raw output"
+          - "lab::phase1 drain move guest reads host scopes, supervisor records and workload receipts"
+      - job: core/lab-macos
+        tests:
+          - "lab::phase1 drain move plan requires default timings, both placed hosts and the descriptor"
+          - "lab::phase1 drain move undoes only its own drain on the same incarnation without other changes"
+          - "lab::phase1 drain move drains once from c1, records both clocks and undoes its own drain"
+          - "lab::phase1 drain move passes only with a permit record after the cooperative stop"
+          - "lab::phase1 drain move reports overlap, deadline stops, loss, spec changes and the same host as failures"
+          - "lab::phase1 drain move refuses before any change without support, a free destination or a lone workload"
+          - "lab::phase1 drain move keeps a refused drain error and retries an unknown outcome with one operation ID"
+          - "lab::phase1 drain move keeps the hold after another change and undoes it when interrupted"
+          - "lab::phase1 drain move guest refuses another deployment, an inactive daemon and the CLI off c1"
+          - "lab::phase1 drain move guest detects drain support and keeps typed CLI errors without raw output"
+          - "lab::phase1 drain move guest reads host scopes, supervisor records and workload receipts"
+  - capabilities:
       - feature:lab_macos_restore_clone
     checks:
       - job: core/lab-macos
