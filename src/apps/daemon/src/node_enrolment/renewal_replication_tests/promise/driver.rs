@@ -211,8 +211,11 @@ async fn exercise_driver(joint: bool, refusals: Option<(renewal::Refused, renewa
         checkpoint,
         servers,
     } = controls(host, entry.exact.key.epoch, 2, joint).await;
-    let roster =
-        canaverald::control_renewal::renewal_roster_from_verified_checkpoint(&checkpoint).unwrap();
+    let roster = canaverald::control_renewal::renewal_roster_from_verified_checkpoint(
+        &checkpoint,
+        canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+    )
+    .unwrap();
     let mut heartbeat = entry.heartbeat;
     heartbeat.request.sent = sent;
     heartbeat.policy = roster.policy(LeaseDuration(LEASE_DURATION_NS));
@@ -445,8 +448,11 @@ async fn vm_driver_offers_heartbeats_to_the_reachable_voter_while_placement_wait
         checkpoint,
         servers,
     } = controls(host, entry.exact.key.epoch, 4, false).await;
-    let roster =
-        canaverald::control_renewal::renewal_roster_from_verified_checkpoint(&checkpoint).unwrap();
+    let roster = canaverald::control_renewal::renewal_roster_from_verified_checkpoint(
+        &checkpoint,
+        canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+    )
+    .unwrap();
     let mut heartbeat = entry.heartbeat;
     heartbeat.request.sent = sent;
     heartbeat.policy = roster.policy(LeaseDuration(LEASE_DURATION_NS));
@@ -633,8 +639,11 @@ async fn exercise_withdrawal(case: Withdrawal) -> Vec<Seen> {
         checkpoint,
         servers,
     } = controls(host, withdrawn.exact.key.epoch, voters, false).await;
-    let roster =
-        canaverald::control_renewal::renewal_roster_from_verified_checkpoint(&checkpoint).unwrap();
+    let roster = canaverald::control_renewal::renewal_roster_from_verified_checkpoint(
+        &checkpoint,
+        canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+    )
+    .unwrap();
     let heartbeat_of = |entry: &Entry| {
         let mut heartbeat = entry.heartbeat;
         heartbeat.request.sent = sent;

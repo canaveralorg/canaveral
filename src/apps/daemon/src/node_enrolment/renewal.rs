@@ -1,6 +1,6 @@
 use super::*;
 use canaveral_domain::{
-    LeaseAdmission, LeasePosition, LeaseRenewal, ProtectedExecution, LEASE_DURATION_NS, LEASE_EPOCH,
+    LeaseAdmission, LeasePosition, LeaseRenewal, ProtectedExecution, LEASE_DURATION_NS,
 };
 use canaveral_store::{
     replication::{
@@ -20,7 +20,9 @@ use canaveral_supervisor::{
 use canaverald::{
     control_features::OrdinaryRenewal,
     control_proof::CheckpointEvidence,
-    control_renewal::{renewal_roster_from_verified_checkpoint, roster_from_verified_checkpoint},
+    control_renewal::{
+        renewal_roster_from_verified_checkpoint, roster_from_verified_checkpoint, AuthorityEpoch,
+    },
 };
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
@@ -62,8 +64,12 @@ impl StartupRefusal {
     }
 }
 
-fn stable_voters(view: &MembershipView, local: Uuid) -> Result<Revision, StartupRefusal> {
-    if view.epoch != LEASE_EPOCH
+fn stable_voters(
+    view: &MembershipView,
+    local: Uuid,
+    epoch: AuthorityEpoch,
+) -> Result<Revision, StartupRefusal> {
+    if !epoch.admits(view.epoch)
         || !matches!(&view.committed.voter_sets[..], [voters] if voters.contains(&local))
         || !view.committed.learners.is_empty()
     {
@@ -99,7 +105,7 @@ fn ordinary_renewal_refuses_unsupported_rosters_and_latches_membership_changes()
         api_endpoints: BTreeMap::new(),
     };
     let original = MembershipView {
-        epoch: LEASE_EPOCH,
+        epoch: AuthorityEpoch::BOOTSTRAP.get(),
         committed: roster.clone(),
         effective: roster.clone(),
         progress: BTreeMap::new(),
@@ -107,9 +113,12 @@ fn ordinary_renewal_refuses_unsupported_rosters_and_latches_membership_changes()
         pending_intent: None,
         checkpoint_blocker: None,
     };
-    assert_eq!(stable_voters(&original, local), Ok(revision));
     assert_eq!(
-        stable_voters(&original, other),
+        stable_voters(&original, local, AuthorityEpoch::BOOTSTRAP),
+        Ok(revision)
+    );
+    assert_eq!(
+        stable_voters(&original, other, AuthorityEpoch::BOOTSTRAP),
         Err(StartupRefusal::RequiresStableVoter)
     );
     let mut joint = original.clone();
@@ -119,17 +128,20 @@ fn ordinary_renewal_refuses_unsupported_rosters_and_latches_membership_changes()
         .push(BTreeSet::from([local, other]));
     joint.effective = joint.committed.clone();
     assert_eq!(
-        stable_voters(&joint, local),
+        stable_voters(&joint, local, AuthorityEpoch::BOOTSTRAP),
         Err(StartupRefusal::RequiresStableVoter)
     );
     let mut combined = original.clone();
     combined.committed.voter_sets[0].insert(other);
     combined.effective = combined.committed.clone();
-    assert_eq!(stable_voters(&combined, local), Ok(revision));
+    assert_eq!(
+        stable_voters(&combined, local, AuthorityEpoch::BOOTSTRAP),
+        Ok(revision)
+    );
     let mut unsettled = original.clone();
     unsettled.effective = combined.effective;
     assert_eq!(
-        stable_voters(&unsettled, local),
+        stable_voters(&unsettled, local, AuthorityEpoch::BOOTSTRAP),
         Err(StartupRefusal::RosterUnsettled)
     );
     let mut learner = original.clone();
@@ -147,12 +159,15 @@ fn ordinary_renewal_refuses_unsupported_rosters_and_latches_membership_changes()
     );
     learner.effective = learner.committed.clone();
     assert_eq!(
-        stable_voters(&learner, local),
+        stable_voters(&learner, local, AuthorityEpoch::BOOTSTRAP),
         Err(StartupRefusal::RequiresStableVoter)
     );
 
     let fixed = FixedRoster::new(roster);
-    assert_eq!(fixed.check(&original, local), Ok(()));
+    assert_eq!(
+        fixed.check(&original, local, AuthorityEpoch::BOOTSTRAP),
+        Ok(())
+    );
     assert_eq!(fixed.check_revision(revision), Ok(()));
     let moved = FixedRoster::new(fixed.configuration.clone());
     assert_eq!(
@@ -169,17 +184,22 @@ fn ordinary_renewal_refuses_unsupported_rosters_and_latches_membership_changes()
     );
     let with_learner = FixedRoster::new(fixed.configuration.clone());
     assert_eq!(
-        with_learner.check(&learner, local),
+        with_learner.check(&learner, local, AuthorityEpoch::BOOTSTRAP),
         Err(Refused::RenewalMembershipChanged)
     );
     assert_eq!(
-        fixed.check(&unsettled, local),
+        fixed.check(&unsettled, local, AuthorityEpoch::BOOTSTRAP),
         Err(Refused::RenewalMembershipChanged)
     );
     assert_eq!(
-        fixed.check(&original, local),
+        fixed.check(&original, local, AuthorityEpoch::BOOTSTRAP),
         Err(Refused::RenewalMembershipChanged)
     );
+}
+
+/// The authenticated local marker of the store the lane serves.
+fn marker_epoch(store: &SqliteStore) -> Result<AuthorityEpoch, StartupRefusal> {
+    AuthorityEpoch::from_marker(store.marker()).ok_or(StartupRefusal::RosterUnsettled)
 }
 
 struct FixedRoster {
@@ -216,8 +236,13 @@ impl FixedRoster {
         }
     }
 
-    fn check(&self, view: &MembershipView, local: Uuid) -> Result<(), Refused> {
-        if stable_voters(view, local).is_err() || view.committed != self.configuration {
+    fn check(
+        &self,
+        view: &MembershipView,
+        local: Uuid,
+        epoch: AuthorityEpoch,
+    ) -> Result<(), Refused> {
+        if stable_voters(view, local, epoch).is_err() || view.committed != self.configuration {
             return Err(self.mark_changed());
         }
         self.unchanged()
@@ -235,6 +260,9 @@ impl FixedRoster {
 
 pub(super) struct Lane {
     fixed_roster: Option<FixedRoster>,
+    /// Pinned from the store marker at startup. Without a pin each call
+    /// reads the marker of the store it is given.
+    epoch: Option<AuthorityEpoch>,
     feature: OrdinaryRenewal,
     capacity: Arc<tokio::sync::Semaphore>,
     serial: Arc<tokio::sync::Mutex<Option<Revision>>>,
@@ -268,6 +296,7 @@ impl Lane {
     pub(super) fn new(feature: OrdinaryRenewal) -> Self {
         Self {
             fixed_roster: None,
+            epoch: None,
             feature,
             capacity: Arc::new(tokio::sync::Semaphore::new(64)),
             serial: Arc::new(tokio::sync::Mutex::new(None)),
@@ -306,11 +335,12 @@ impl Lane {
         if feature == OrdinaryRenewal::FixedEpoch {
             return Self::for_fixed_roster(store).await;
         }
+        let epoch = marker_epoch(store)?;
         let view = store
             .view()
             .await
             .map_err(|_| StartupRefusal::RosterUnsettled)?;
-        if view.epoch != LEASE_EPOCH || view.committed != view.effective {
+        if !epoch.admits(view.epoch) || view.committed != view.effective {
             return Err(StartupRefusal::RosterUnsettled);
         }
         let revision = view
@@ -321,7 +351,7 @@ impl Lane {
             .await
             .map_err(|_| StartupRefusal::RosterUnsettled)?
             .ok_or(StartupRefusal::RosterUnsettled)?;
-        let roster = renewal_roster_from_verified_checkpoint(&checkpoint)
+        let roster = renewal_roster_from_verified_checkpoint(&checkpoint, epoch)
             .ok_or(StartupRefusal::RosterUnsettled)?;
         if roster.voter_sets != view.committed.voter_sets
             || !checkpoint
@@ -334,6 +364,7 @@ impl Lane {
         if lane.sample().is_err() {
             return Err(StartupRefusal::ClockUnavailable);
         }
+        lane.epoch = Some(epoch);
         store
             .pin_renewal_roster(revision)
             .await
@@ -346,17 +377,18 @@ impl Lane {
     }
 
     pub(super) async fn for_fixed_roster(store: &SqliteStore) -> Result<Self, StartupRefusal> {
+        let epoch = marker_epoch(store)?;
         let view = store
             .view()
             .await
             .map_err(|_| StartupRefusal::RosterUnsettled)?;
-        let revision = stable_voters(&view, store.identity().node_id)?;
+        let revision = stable_voters(&view, store.identity().node_id, epoch)?;
         let checkpoint = CheckpointEvidence::committed_trust_evidence(store, revision.into())
             .await
             .map_err(|_| StartupRefusal::RosterUnsettled)?
             .ok_or(StartupRefusal::RosterUnsettled)?;
-        let roster =
-            roster_from_verified_checkpoint(&checkpoint).ok_or(StartupRefusal::RosterUnsettled)?;
+        let roster = roster_from_verified_checkpoint(&checkpoint, epoch)
+            .ok_or(StartupRefusal::RosterUnsettled)?;
         if checkpoint.voter_sets != view.committed.voter_sets
             || roster.id.index != revision.index
             || roster.id.term != revision.term
@@ -366,15 +398,17 @@ impl Lane {
         }
         let mut fixed = FixedRoster::new(view.committed);
         fixed.digest = Some(roster.configuration_digest(LeaseDuration(LEASE_DURATION_NS)));
-        Self::pin(store, fixed, revision).await
+        Self::pin(store, fixed, revision, epoch).await
     }
 
     async fn pin(
         store: &SqliteStore,
         fixed: FixedRoster,
         revision: Revision,
+        epoch: AuthorityEpoch,
     ) -> Result<Self, StartupRefusal> {
         let mut lane = Self::new(OrdinaryRenewal::FixedEpoch);
+        lane.epoch = Some(epoch);
         lane.sample()
             .map_err(|_| StartupRefusal::ClockUnavailable)?;
         store
@@ -404,19 +438,36 @@ impl Lane {
         roster.keys.len() == 1
     }
 
-    pub(super) async fn check_membership(&self, store: &SqliteStore) -> Result<(), Refused> {
+    /// The exact epoch every renewal, placement and stop on this lane must
+    /// carry: the store's marker, which must still be the one pinned at
+    /// startup. A lane never follows its store into another epoch.
+    pub(super) fn authority_epoch(&self, store: &SqliteStore) -> Result<AuthorityEpoch, Refused> {
+        let epoch = AuthorityEpoch::from_marker(store.marker()).ok_or(Refused::Unavailable)?;
+        if self.epoch.is_some_and(|pinned| pinned != epoch) {
+            return Err(Refused::RenewalMembershipChanged);
+        }
+        Ok(epoch)
+    }
+
+    /// Returns the lane's authority epoch once membership still agrees.
+    pub(super) async fn check_membership(
+        &self,
+        store: &SqliteStore,
+    ) -> Result<AuthorityEpoch, Refused> {
+        let epoch = self.authority_epoch(store)?;
         if self.feature == OrdinaryRenewal::LeaseAware {
             let view = store.view().await.map_err(|_| Refused::Unavailable)?;
-            if view.epoch != LEASE_EPOCH || view.committed != view.effective {
+            if !epoch.admits(view.epoch) || view.committed != view.effective {
                 return Err(Refused::RenewalMembershipChanged);
             }
         }
         let Some(fixed) = &self.fixed_roster else {
-            return Ok(());
+            return Ok(epoch);
         };
         fixed.unchanged()?;
         let view = store.view().await.map_err(|_| Refused::Unavailable)?;
-        fixed.check(&view, store.identity().node_id)
+        fixed.check(&view, store.identity().node_id, epoch)?;
+        Ok(epoch)
     }
 
     pub(super) fn check_position(&self, membership: Revision) -> Result<(), Refused> {
@@ -462,6 +513,12 @@ impl Lane {
                 return Err(Refused::ClockUnavailable);
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_pinned_epoch(mut self, epoch: AuthorityEpoch) -> Self {
+        self.epoch = Some(epoch);
+        self
     }
 
     pub(super) async fn drain(&self) {
@@ -665,7 +722,7 @@ pub(super) fn decode_message(envelope: &str) -> Result<Message, Refused> {
     Message::decode(&bytes).map_err(|_| Refused::InvalidRequest)
 }
 
-fn decode(envelope: &str, subject: SubjectId) -> Result<Heartbeat, Refused> {
+fn decode(envelope: &str, subject: SubjectId, epoch: AuthorityEpoch) -> Result<Heartbeat, Refused> {
     let Message::Request(heartbeat) = decode_message(envelope)? else {
         return Err(Refused::InvalidRequest);
     };
@@ -676,7 +733,8 @@ fn decode(envelope: &str, subject: SubjectId) -> Result<Heartbeat, Refused> {
     {
         return Err(Refused::WrongNode);
     }
-    if execution.epoch != LEASE_EPOCH {
+    // The request names its epoch; only the lane's own exact epoch is served.
+    if !epoch.admits(execution.epoch) {
         return Err(Refused::UnsupportedEpoch);
     }
     if heartbeat.request.challenge == 0 || heartbeat.policy.duration.0 != LEASE_DURATION_NS {
@@ -787,10 +845,11 @@ pub(super) async fn answer_with_cause(
     if !feature.enabled() {
         return (Refused::Disabled.reply(), None);
     }
-    if let Err(reason) = lane.check_membership(store).await {
-        return (reason.reply(), None);
-    }
-    let request = match decode(envelope, subject) {
+    let epoch = match lane.check_membership(store).await {
+        Ok(epoch) => epoch,
+        Err(reason) => return (reason.reply(), None),
+    };
+    let request = match decode(envelope, subject, epoch) {
         Ok(request) => request,
         Err(reason) => return (reason.reply(), None),
     };
@@ -862,11 +921,11 @@ pub(super) async fn grant(
         .try_acquire_owned()
         .map_err(|_| Refused::Busy)?;
     let mut pinned = Arc::clone(&lane.serial).lock_owned().await;
-    lane.check_membership(store).await?;
+    let epoch = lane.check_membership(store).await?;
     let roster = if lane.feature == OrdinaryRenewal::LeaseAware {
-        renewal_roster_from_verified_checkpoint(checkpoint)
+        renewal_roster_from_verified_checkpoint(checkpoint, epoch)
     } else {
-        roster_from_verified_checkpoint(checkpoint)
+        roster_from_verified_checkpoint(checkpoint, epoch)
     }
     .ok_or(Refused::RenewalMembershipChanged)?;
     let authority = store.leader_command_authority().await.map_err(|error| {

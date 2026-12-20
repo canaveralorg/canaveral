@@ -152,7 +152,7 @@ pub(super) async fn accept(
     let command = command(subject, stop)?;
     let store = services.store.as_ref();
     let unavailable = || Failure::Api(ErrorCode::Unavailable);
-    services
+    let epoch = services
         .renewal_lane
         .check_membership(store)
         .await
@@ -165,7 +165,7 @@ pub(super) async fn accept(
         .renewal_lane
         .check_position(authority.membership)
         .map_err(|_| unavailable())?;
-    let roster = canaverald::control_renewal::roster_from_verified_checkpoint(checkpoint)
+    let roster = canaverald::control_renewal::roster_from_verified_checkpoint(checkpoint, epoch)
         .ok_or_else(unavailable)?;
     if !services
         .renewal_lane

@@ -2,7 +2,7 @@ use super::*;
 #[cfg(any(target_os = "linux", test))]
 use canaveral_supervisor::{BootClock, Instant};
 #[cfg(any(target_os = "linux", test))]
-use canaverald::control_renewal::roster_from_verified_checkpoint;
+use canaverald::control_renewal::{roster_from_verified_checkpoint, AuthorityEpoch};
 use std::path::PathBuf;
 
 pub(super) const ACTIVE_EXECUTIONS: usize = 8;
@@ -534,7 +534,8 @@ pub(super) fn sole_control_voter(
         );
         return Err(local(single_voter));
     }
-    let roster = roster_from_verified_checkpoint(checkpoint).ok_or_else(crypto_error)?;
+    let epoch = AuthorityEpoch::of_verified_checkpoint(checkpoint).ok_or_else(crypto_error)?;
+    let roster = roster_from_verified_checkpoint(checkpoint, epoch).ok_or_else(crypto_error)?;
     let [(&control, _)] = roster.keys.iter().collect::<Vec<_>>().as_slice() else {
         return Err(local(single_voter));
     };

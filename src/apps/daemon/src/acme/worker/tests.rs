@@ -159,7 +159,10 @@ impl OrderAuthority for Authority {
 fn options(identity: PeerIdentity) -> ReplicationOptions {
     let network = MemoryNetwork::new(TEST_SEED, Arc::new(TokioClock));
     let mut options = ReplicationOptions::new(network.attach(identity).unwrap());
-    options.gate = Arc::new(ControlRenewalGate::new(OrdinaryRenewal::Disabled));
+    options.gate = Arc::new(ControlRenewalGate::new(
+        OrdinaryRenewal::Disabled,
+        crate::control_renewal::AuthorityEpoch::BOOTSTRAP,
+    ));
     options
 }
 

@@ -694,7 +694,11 @@ mod tests {
     fn renewal_projection_pins_only_the_verified_stable_voters() {
         use crate::control_renewal::HostRenewalTrust;
         let (keys, mut checkpoint) = setup();
-        let trust = HostRenewalTrust::from_verified_checkpoint(&checkpoint).unwrap();
+        let trust = HostRenewalTrust::from_verified_checkpoint(
+            &checkpoint,
+            crate::control_renewal::AuthorityEpoch::BOOTSTRAP,
+        )
+        .unwrap();
         let input = trust.configuration();
         assert_eq!(input.roster.keys.len(), 3);
         for (index, key) in keys.iter().take(3).enumerate() {
@@ -710,10 +714,24 @@ mod tests {
         checkpoint
             .voter_sets
             .push(BTreeSet::from([Uuid::from_u128(4)]));
-        assert!(crate::control_renewal::roster_from_verified_checkpoint(&checkpoint).is_none());
+        assert!(crate::control_renewal::roster_from_verified_checkpoint(
+            &checkpoint,
+            crate::control_renewal::AuthorityEpoch::BOOTSTRAP
+        )
+        .is_none());
         checkpoint.voter_sets.pop();
         checkpoint.epoch += 1;
-        assert!(HostRenewalTrust::from_verified_checkpoint(&checkpoint).is_none());
+        assert!(HostRenewalTrust::from_verified_checkpoint(
+            &checkpoint,
+            crate::control_renewal::AuthorityEpoch::BOOTSTRAP
+        )
+        .is_none());
+        // The same checkpoint projects only under its own exact epoch.
+        let recovered = crate::control_renewal::AuthorityEpoch::new(2).unwrap();
+        let trust = HostRenewalTrust::from_verified_checkpoint(&checkpoint, recovered).unwrap();
+        assert_eq!(trust.epoch(), recovered);
+        assert!(crate::control_renewal::renewal_roster_at_epoch(&checkpoint, 0).is_none());
+        assert!(crate::control_renewal::renewal_roster_at_epoch(&checkpoint, 3).is_none());
     }
 
     fn signed(checkpoint: Checkpoint, keys: &[KeyPair], signers: &[u128]) -> Proof {
@@ -765,14 +783,27 @@ mod tests {
                 signed(finalized.clone(), &keys, &[3, 4]),
             ],
         };
-        assert!(handoff.verify().is_ok());
+        assert!(handoff
+            .verify(crate::control_renewal::AuthorityEpoch::BOOTSTRAP)
+            .is_ok());
+        // A host in another epoch refuses the same authentic handoff.
+        for epoch in [2, 3] {
+            let epoch = crate::control_renewal::AuthorityEpoch::new(epoch).unwrap();
+            assert!(matches!(handoff.verify(epoch), Err(Refusal::Invalid)));
+        }
 
         let mut forged = handoff.clone();
         forged.steps[2] = signed(finalized.clone(), &keys, &[4]);
-        assert!(matches!(forged.verify(), Err(Refusal::InsufficientQuorum)));
+        assert!(matches!(
+            forged.verify(crate::control_renewal::AuthorityEpoch::BOOTSTRAP),
+            Err(Refusal::InsufficientQuorum)
+        ));
         let mut forged = handoff.clone();
         forged.steps[0].signatures.get_mut(&voter(2)).unwrap()[0] ^= 1;
-        assert!(matches!(forged.verify(), Err(Refusal::InsufficientQuorum)));
+        assert!(matches!(
+            forged.verify(crate::control_renewal::AuthorityEpoch::BOOTSTRAP),
+            Err(Refusal::InsufficientQuorum)
+        ));
 
         let mut skipped = finalized;
         skipped.predecessor = Some(initial.id().unwrap());
@@ -780,13 +811,19 @@ mod tests {
             anchor: initial.clone(),
             steps: vec![signed(skipped, &keys, &[2, 3])],
         };
-        assert!(matches!(skipped.verify(), Err(Refusal::Fork)));
+        assert!(matches!(
+            skipped.verify(crate::control_renewal::AuthorityEpoch::BOOTSTRAP),
+            Err(Refusal::Fork)
+        ));
 
         let replay = RosterHandoff {
             anchor: joint.clone(),
             steps: vec![signed(joint, &keys, &[2, 3])],
         };
-        assert!(matches!(replay.verify(), Err(Refusal::Fork)));
+        assert!(matches!(
+            replay.verify(crate::control_renewal::AuthorityEpoch::BOOTSTRAP),
+            Err(Refusal::Fork)
+        ));
     }
 
     #[test]

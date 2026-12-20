@@ -24,7 +24,7 @@ use canaverald::{
         Binding, Device, Driver, LinuxMedia, PreparedSpec, ReservedRun, VmState,
     },
     control_proof::Checkpoint,
-    control_renewal::HostRenewalTrust,
+    control_renewal::{AuthorityEpoch, HostRenewalTrust},
 };
 use std::{
     sync::{mpsc, Arc, Mutex},
@@ -162,6 +162,8 @@ impl Live {
                 .and_then(|pin| serde_json::from_reader(pin.take(FRAME_LIMIT as u64)).ok());
         let roster_file = directory.join("verified-roster.json");
         let trust = manifest.as_ref().and_then(|manifest| {
+            // The provisioned manifest's verified checkpoint fixes the epoch.
+            let epoch = AuthorityEpoch::of_verified_checkpoint(&manifest.checkpoint)?;
             let checkpoint: Checkpoint = match read(&roster_file) {
                 Ok(checkpoint) => checkpoint,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -173,9 +175,9 @@ impl Live {
                 || checkpoint.epoch != manifest.checkpoint.epoch
                 || checkpoint.position.index < manifest.checkpoint.position.index
             {
-                return HostRenewalTrust::from_verified_checkpoint(&manifest.checkpoint);
+                return HostRenewalTrust::from_verified_checkpoint(&manifest.checkpoint, epoch);
             }
-            HostRenewalTrust::from_verified_checkpoint(&checkpoint)
+            HostRenewalTrust::from_verified_checkpoint(&checkpoint, epoch)
         });
         let status = PlacementStatus {
             host: manifest.as_ref().map(|manifest| manifest.host),
@@ -913,14 +915,16 @@ fn anchored_successors(
     current: &HostRenewalTrust,
     handoff: &RosterHandoff,
 ) -> Option<Vec<HostRenewalTrust>> {
-    handoff.verify().ok()?;
+    // The session never leaves the epoch of its pinned trust.
+    let epoch = current.epoch();
+    handoff.verify(epoch).ok()?;
     let policy = |trust: &HostRenewalTrust| {
         let config = trust.configuration();
         config.roster.policy(config.duration)
     };
     let chain: Vec<_> = std::iter::once(&handoff.anchor)
         .chain(handoff.steps.iter().map(|step| &step.checkpoint))
-        .map(HostRenewalTrust::from_verified_checkpoint)
+        .map(|checkpoint| HostRenewalTrust::from_verified_checkpoint(checkpoint, epoch))
         .collect::<Option<_>>()?;
     let pinned = chain
         .iter()

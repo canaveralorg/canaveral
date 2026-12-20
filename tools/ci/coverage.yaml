@@ -12515,6 +12515,18 @@ coverage:
           - canaverald::control_renewal::tests::proposal_switch_does_not_change_follower_admission
           - canaverald-bin::node_enrolment::control::renewal_replication_tests::disabled_voter_applies_renewal_and_refuses_heartbeat_authority
   - capabilities:
+      - feature:lease-control-exact-authority-epoch
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald::control_renewal::tests::authority_epoch_is_exact_and_an_epochless_offer_is_epoch_one
+          - canaverald::control_renewal::tests::the_gate_refuses_every_crossing_between_epochs
+          - canaverald::control_proof::tests::renewal_projection_pins_only_the_verified_stable_voters
+          - canaverald::control_proof::tests::renewal_handoff_authenticates_ordered_joint_and_final_checkpoints
+          - canaverald::compute::protected::tests::a_host_admits_and_issues_only_in_its_own_epoch
+          - canaverald::compute::protected::tests::renewal::attaching_older_trust_preserves_the_active_pin_and_mailbox
+          - canaverald-bin::node_enrolment::control::renewal_tests::a_lane_serves_only_the_exact_epoch_of_its_store
+  - capabilities:
       - feature:lease-control-bounded-concurrent-renewal
       - feature:lease-control-store-queue-overflow-not-submitted
       - feature:lease-control-keyed-confirmation-retention

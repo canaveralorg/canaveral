@@ -144,7 +144,11 @@ fn exercise<G: Guest>(case: &str, native: bool) {
                 .expect("Control setup timed out")
                 .unwrap()
         });
-        let trust = HostRenewalTrust::from_verified_checkpoint(&setup.checkpoint).unwrap();
+        let trust = HostRenewalTrust::from_verified_checkpoint(
+            &setup.checkpoint,
+            canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+        )
+        .unwrap();
         let stop = run_guest::<G>(&rt, &mut channel, setup, trust, None);
         rt.block_on(send(&mut channel, &stop));
         return;
@@ -376,6 +380,7 @@ fn run_guest<G: Guest>(
     let host = ProtectedVmHost::new(
         subject.installation_id,
         subject.node_id,
+        canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
         root.path(),
         boot,
         timing,

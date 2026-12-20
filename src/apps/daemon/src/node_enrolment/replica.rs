@@ -738,10 +738,15 @@ impl BootstrapReplica {
             );
         }
         let seal_key = Arc::new(key_from_base64(&self.authority.private_key)?);
+        // The gate holds authority only in the epoch of the marker this store
+        // is opened and checked against. Its durable checks compare the
+        // store's own identity too, so a mismatched store gains nothing.
+        let epoch = canaverald::control_renewal::AuthorityEpoch::from_marker(marker)
+            .ok_or_else(|| local("replica store marker has no valid epoch"))?;
         let options = || {
             let mut options = ReplicationOptions::new(transport.clone());
             options.gate = Arc::new(
-                canaverald::control_renewal::ControlRenewalGate::new(self.ordinary_renewal)
+                canaverald::control_renewal::ControlRenewalGate::new(self.ordinary_renewal, epoch)
                     .with_seal_key(seal_key.clone()),
             );
             if self.provision.bind.port() != 0 {

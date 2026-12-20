@@ -5,7 +5,8 @@ use canaveral_supervisor::{
     Admission, AppliedPlacement, Grant as SupervisorGrant, PlacementAuthority,
 };
 use canaverald::{
-    compute::spec::vm_launch_digest, control_renewal::roster_from_verified_checkpoint,
+    compute::spec::vm_launch_digest,
+    control_renewal::{roster_from_verified_checkpoint, AuthorityEpoch},
 };
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -235,7 +236,9 @@ impl Grant {
         checkpoint: &Checkpoint,
     ) -> Result<VerifiedEnvelope, Failure> {
         claim.validate(subject)?;
-        let roster = roster_from_verified_checkpoint(checkpoint).ok_or_else(crypto_error)?;
+        // The member's own verified chain fixes the epoch it accepts grants in.
+        let epoch = AuthorityEpoch::of_verified_checkpoint(checkpoint).ok_or_else(crypto_error)?;
+        let roster = roster_from_verified_checkpoint(checkpoint, epoch).ok_or_else(crypto_error)?;
         let decode = |value: &str| STANDARD.decode(value).map_err(|_| crypto_error());
         let verified =
             VerifiedEnvelope::verify(&decode(&self.envelope)?, &decode(&self.signature)?, &roster)
@@ -345,10 +348,11 @@ pub(super) async fn issue(
 ) -> Result<Grant, Failure> {
     let claim = claim.into();
     claim.validate(subject)?;
-    lane.check_membership(store)
+    let epoch = lane
+        .check_membership(store)
         .await
         .map_err(|reason| store_unavailable("check_fixed_renewal_roster", reason))?;
-    let roster = roster_from_verified_checkpoint(checkpoint).ok_or_else(crypto_error)?;
+    let roster = roster_from_verified_checkpoint(checkpoint, epoch).ok_or_else(crypto_error)?;
     let authority = store
         .leader_command_authority()
         .await
@@ -553,7 +557,11 @@ mod tests {
     fn first_placement_checks_signed_horizon_and_full_committed_binding() {
         let (subject, dispatch) = super::super::executor::tests::fixture();
         let (issuer, key, checkpoint) = checkpoint_for(subject);
-        let roster = roster_from_verified_checkpoint(&checkpoint).unwrap();
+        let roster = roster_from_verified_checkpoint(
+            &checkpoint,
+            canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+        )
+        .unwrap();
         let work = dispatch.work;
         let heartbeat = Heartbeat {
             execution: Execution {
@@ -715,7 +723,11 @@ mod tests {
         };
         let launch = vm_launch_digest(vm);
         let (issuer, key, checkpoint) = checkpoint_for(subject);
-        let roster = roster_from_verified_checkpoint(&checkpoint).unwrap();
+        let roster = roster_from_verified_checkpoint(
+            &checkpoint,
+            canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+        )
+        .unwrap();
         let heartbeat = Heartbeat {
             execution: Execution {
                 target: canaveral_supervisor::Target {

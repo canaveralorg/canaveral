@@ -10,13 +10,14 @@ use canaveral_domain::persistence::{
 };
 use canaveral_domain::{
     check_lease_renewal, Actor, Command, LeaseAdmission, LeasePosition, LeaseRenewal, Mutation,
-    NodeActor, StorageResult, LEASE_DURATION_NS, LEASE_EPOCH,
+    NodeActor, StorageResult, INITIAL_EPOCH, LEASE_DURATION_NS,
 };
 use canaveral_store::replication::{
     AssignedConfiguration, ConsensusGate, DurableChange, GateDecision, GateEntry, GateRequest,
     GateState, LeaderCommandPhase, LossAdmission, LossApplyEvidence, LossSubject, LossTiming,
     PeerIdentity, PromiseRequest, RenewalInstant,
 };
+use canaveral_store::StoreMarker;
 use canaveral_supervisor::{
     renewal::{
         ConfigurationInput, Heartbeat, LeaseDuration, LogId, RenewalPolicy, Roster,
@@ -32,6 +33,7 @@ use tokio::sync::{mpsc, oneshot};
 
 pub struct ControlRenewalGate {
     feature: OrdinaryRenewal,
+    epoch: AuthorityEpoch,
     clock: Option<BootClock>,
     seal_key: Option<Arc<rcgen::KeyPair>>,
     #[cfg(feature = "testing")]
@@ -41,9 +43,12 @@ pub struct ControlRenewalGate {
 }
 
 impl ControlRenewalGate {
-    pub fn new(feature: OrdinaryRenewal) -> Self {
+    /// `epoch` must come from the local store marker the replica opened, never
+    /// from a peer. The gate refuses authority in every other epoch.
+    pub fn new(feature: OrdinaryRenewal, epoch: AuthorityEpoch) -> Self {
         Self {
             feature,
+            epoch,
             clock: BootClock::open(),
             seal_key: None,
             #[cfg(feature = "testing")]
@@ -114,7 +119,7 @@ impl ControlRenewalGate {
                 if (proposing && !self.feature.enabled())
                     || actor != Actor::Internal
                     || entry.leader_command.is_none()
-                    || renewal.execution.epoch != LEASE_EPOCH
+                    || !self.epoch.admits(renewal.execution.epoch)
                     || (proposing && local_term.is_some_and(|term| term != committing_term))
                     || entry
                         .position
@@ -125,6 +130,22 @@ impl ControlRenewalGate {
             }
         }
         GateDecision::Allow
+    }
+
+    /// Each durable write that names an identity must name this epoch.
+    fn admit_change(&self, change: &DurableChange<'_>) -> GateDecision {
+        let identity = match change {
+            DurableChange::Vote { local, .. } | DurableChange::Append { local, .. } => Some(local),
+            DurableChange::AppendAcknowledgement { leader, .. } => Some(leader),
+            _ => None,
+        };
+        if identity.is_some_and(|identity| !self.epoch.admits(identity.epoch)) {
+            return GateDecision::Refuse;
+        }
+        match change {
+            DurableChange::Append { entries, .. } => self.admit_entries(entries, None),
+            _ => GateDecision::Allow,
+        }
     }
 }
 
@@ -149,7 +170,7 @@ impl ConsensusGate for ControlRenewalGate {
                 ..
             } => (leader, entries, Some(term)),
         };
-        if peer.epoch != LEASE_EPOCH {
+        if !self.epoch.admits(peer.epoch) {
             return GateDecision::Refuse;
         }
         self.admit_entries(entries, term)
@@ -160,18 +181,11 @@ impl ConsensusGate for ControlRenewalGate {
         change: &DurableChange<'_>,
         _: &mut GateState<'_>,
     ) -> io::Result<GateDecision> {
-        Ok(match change {
-            DurableChange::Append { local, entries, .. } if local.epoch == LEASE_EPOCH => {
-                self.admit_entries(entries, None)
-            }
-            DurableChange::Vote { local, .. } if local.epoch != LEASE_EPOCH => GateDecision::Refuse,
-            DurableChange::Append { .. } => GateDecision::Refuse,
-            _ => GateDecision::Allow,
-        })
+        Ok(self.admit_change(change))
     }
 
     fn allow_node_relay(&self, sender: PeerIdentity, actor: NodeActor, command: &Command) -> bool {
-        ControlRelayGate.allow_node_relay(sender, actor, command)
+        self.epoch.admits(sender.epoch) && ControlRelayGate.allow_node_relay(sender, actor, command)
     }
 
     fn is_renewal(&self, command: &Command) -> bool {
@@ -246,7 +260,7 @@ impl ConsensusGate for ControlRenewalGate {
         // The store checks the exact predecessor, membership and admission
         // before this callback and writes the pin before crediting storage.
         Ok(
-            if assigned.epoch == LEASE_EPOCH && self.loss_subject(command) == Some(subject) {
+            if self.epoch.admits(assigned.epoch) && self.loss_subject(command) == Some(subject) {
                 GateDecision::Allow
             } else {
                 GateDecision::Refuse
@@ -280,7 +294,9 @@ impl ConsensusGate for ControlRenewalGate {
         _: &GateState<'_>,
         rows: &dyn Reader,
     ) -> io::Result<Option<LossTiming>> {
-        let Some(execution) = request.execution.filter(|_| self.lease_aware_membership()) else {
+        let Some(execution) = request.execution.filter(|execution| {
+            self.lease_aware_membership() && self.epoch.admits(execution.epoch)
+        }) else {
             return Ok(None);
         };
         // The reservation transaction checks bootstrap opt-in, exact ordinary
@@ -350,7 +366,8 @@ impl ConsensusGate for ControlRenewalGate {
     fn validate_renewal_signing(&self, command: &Command, reader: &dyn Reader) -> bool {
         self.feature.enabled()
             && matches!(renewal_command(command), Some((Actor::Internal, renewal, _))
-                if matches!(check_lease_renewal(reader, renewal), Ok(Ok(()))))
+                if self.epoch.admits(renewal.execution.epoch)
+                    && matches!(check_lease_renewal(reader, renewal), Ok(Ok(()))))
     }
 }
 
@@ -377,13 +394,70 @@ fn renewal_command(Command::V2(body): &Command) -> Option<(Actor, &LeaseRenewal,
     }
 }
 
-/// Use only with a locally applied checkpoint or the member's locally verified
-/// checkpoint chain. A checkpoint supplied by an individual reply is untrusted.
-pub fn roster_from_verified_checkpoint(checkpoint: &Checkpoint) -> Option<Roster> {
+/// The one epoch this process holds authority in (D122, D123).
+///
+/// It comes from local evidence only: the store marker the replica opened,
+/// the applied roster that store reports, or a checkpoint this process
+/// verified itself. An epoch named by a peer, a request or a relayed reply
+/// never becomes one. Every check compares exactly, so authority from an older
+/// or a newer epoch is refused in both directions. A process never moves to
+/// another epoch: recovery publication starts the new epoch from a new store.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AuthorityEpoch(u64);
+
+impl AuthorityEpoch {
+    /// The epoch of an installation that has never recovered.
+    pub const BOOTSTRAP: Self = Self(INITIAL_EPOCH);
+
+    /// Epoch zero is never valid.
+    pub const fn new(epoch: u64) -> Option<Self> {
+        if epoch == 0 {
+            None
+        } else {
+            Some(Self(epoch))
+        }
+    }
+
+    /// From the marker the local store was opened and checked against.
+    pub const fn from_marker(marker: StoreMarker) -> Option<Self> {
+        Self::new(marker.epoch)
+    }
+
+    /// From a locally applied checkpoint or the member's locally verified
+    /// checkpoint chain. Never pass a checkpoint taken from a single reply.
+    pub const fn of_verified_checkpoint(checkpoint: &Checkpoint) -> Option<Self> {
+        Self::new(checkpoint.epoch)
+    }
+
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+
+    /// Exactly this epoch: an older or a newer one confers no authority.
+    pub const fn admits(self, epoch: u64) -> bool {
+        epoch == self.0
+    }
+
+    /// D122: an epochless offer belongs to epoch 1. It is admitted before any
+    /// recovery and refused as an older epoch once epoch 2 or later started.
+    pub const fn admits_offer(self, epoch: Option<u64>) -> bool {
+        match epoch {
+            Some(epoch) => self.admits(epoch),
+            None => self.admits(INITIAL_EPOCH),
+        }
+    }
+}
+
+/// Project a checkpoint that [`AuthorityEpoch::of_verified_checkpoint`]
+/// accepts as a source. Refuses joint rosters and every other epoch.
+pub fn roster_from_verified_checkpoint(
+    checkpoint: &Checkpoint,
+    epoch: AuthorityEpoch,
+) -> Option<Roster> {
     if checkpoint.voter_sets.len() != 1 {
         return None;
     }
-    renewal_roster_from_verified_checkpoint(checkpoint)
+    renewal_roster_from_verified_checkpoint(checkpoint, epoch)
 }
 
 fn qualified_timing(
@@ -409,13 +483,17 @@ fn qualified_timing(
         }))
 }
 
-pub fn renewal_roster_from_verified_checkpoint(checkpoint: &Checkpoint) -> Option<Roster> {
-    renewal_roster_at_epoch(checkpoint, LEASE_EPOCH)
+/// Like [`roster_from_verified_checkpoint`], also for a joint roster.
+pub fn renewal_roster_from_verified_checkpoint(
+    checkpoint: &Checkpoint,
+    epoch: AuthorityEpoch,
+) -> Option<Roster> {
+    renewal_roster_at_epoch(checkpoint, epoch.get())
 }
 
 /// Project an authenticated checkpoint against the installation's applied epoch.
 pub fn renewal_roster_at_epoch(checkpoint: &Checkpoint, epoch: u64) -> Option<Roster> {
-    if checkpoint.epoch != epoch
+    if AuthorityEpoch::new(epoch).is_none_or(|epoch| !epoch.admits(checkpoint.epoch))
         || !matches!(checkpoint.voter_sets.as_slice(), [_] | [_, _])
         || checkpoint.voter_sets.iter().any(BTreeSet::is_empty)
     {
@@ -454,10 +532,19 @@ pub struct HostRenewalTrust {
 }
 
 impl HostRenewalTrust {
-    pub fn from_verified_checkpoint(checkpoint: &Checkpoint) -> Option<Self> {
+    /// `epoch` is the host's own: the epoch of its locally verified chain.
+    pub fn from_verified_checkpoint(
+        checkpoint: &Checkpoint,
+        epoch: AuthorityEpoch,
+    ) -> Option<Self> {
         Some(Self {
-            roster: renewal_roster_from_verified_checkpoint(checkpoint)?,
+            roster: renewal_roster_from_verified_checkpoint(checkpoint, epoch)?,
         })
+    }
+
+    pub fn epoch(&self) -> AuthorityEpoch {
+        // The projection admitted only a valid, exactly matching epoch.
+        AuthorityEpoch(self.roster.epoch)
     }
 
     pub fn configuration(&self) -> ConfigurationInput<'_> {
@@ -480,12 +567,14 @@ pub struct RosterHandoff {
 }
 
 impl RosterHandoff {
-    pub fn verify(&self) -> Result<VerifiedRosterHandoff, Refusal> {
+    /// `epoch` is the verifier's own. The anchor and every step must carry it,
+    /// so a handoff can never move a host across epochs.
+    pub fn verify(&self, epoch: AuthorityEpoch) -> Result<VerifiedRosterHandoff, Refusal> {
         if self.steps.is_empty() || self.steps.len() > RETAINED_STEPS {
             return Err(Refusal::Invalid);
         }
         let project = |checkpoint| {
-            HostRenewalTrust::from_verified_checkpoint(checkpoint).ok_or(Refusal::Invalid)
+            HostRenewalTrust::from_verified_checkpoint(checkpoint, epoch).ok_or(Refusal::Invalid)
         };
         let mut previous = &self.anchor;
         let mut path = vec![project(previous)?];
@@ -504,10 +593,15 @@ impl RosterHandoff {
 pub struct VerifiedRosterHandoff(Vec<HostRenewalTrust>);
 
 impl VerifiedRosterHandoff {
+    /// The renewal policy pin carries no epoch, so the owner names its own.
     pub(crate) fn anchored_path(
         &self,
         pinned: Option<RenewalPolicy>,
+        epoch: AuthorityEpoch,
     ) -> Result<&[HostRenewalTrust], Outcome> {
+        if self.0.iter().any(|trust| trust.epoch() != epoch) {
+            return Err(Outcome::WrongRenewalPolicy);
+        }
         let index = self
             .0
             .iter()
@@ -574,8 +668,13 @@ impl HostHeartbeats {
             .await;
     }
 
-    pub async fn activate_roster(&self, handoff: &RosterHandoff) -> Option<Result<(), Outcome>> {
-        let handoff = match handoff.verify() {
+    /// `epoch` is the host's own, from its locally verified chain.
+    pub async fn activate_roster(
+        &self,
+        handoff: &RosterHandoff,
+        epoch: AuthorityEpoch,
+    ) -> Option<Result<(), Outcome>> {
+        let handoff = match handoff.verify(epoch) {
             Ok(handoff) => handoff,
             Err(_) => return Some(Err(Outcome::WrongRenewalPolicy)),
         };
@@ -659,7 +758,7 @@ mod tests {
                 node,
                 generation: 1,
                 execution_generation: execution,
-                epoch: LEASE_EPOCH,
+                epoch: INITIAL_EPOCH,
                 boot_origin: Uuid::from_u128(35),
                 supervisor_origin: 1,
             },
@@ -686,7 +785,7 @@ mod tests {
                 close_authority: false,
             },
         });
-        let gate = ControlRenewalGate::new(OrdinaryRenewal::FixedEpoch);
+        let gate = ControlRenewalGate::new(OrdinaryRenewal::FixedEpoch, AuthorityEpoch::BOOTSTRAP);
         let mut rows = TimingRows {
             lab: false,
             profile: LossTimingProfile {
@@ -721,13 +820,14 @@ mod tests {
     fn fixed_epoch_rejects_both_voter_changes_and_learner_only_entries() {
         let id = Uuid::from_u128(31);
         let other = Uuid::from_u128(32);
-        let gate = ControlRenewalGate::new(OrdinaryRenewal::FixedEpoch);
-        let ordinary = ControlRenewalGate::new(OrdinaryRenewal::Disabled);
+        let gate = ControlRenewalGate::new(OrdinaryRenewal::FixedEpoch, AuthorityEpoch::BOOTSTRAP);
+        let ordinary =
+            ControlRenewalGate::new(OrdinaryRenewal::Disabled, AuthorityEpoch::BOOTSTRAP);
         let peer = PeerIdentity {
             installation_id: Uuid::from_u128(30),
             node_id: id,
             incarnation: 1,
-            epoch: LEASE_EPOCH,
+            epoch: INITIAL_EPOCH,
         };
         for sets in [
             vec![BTreeSet::from([id])],
@@ -778,8 +878,8 @@ mod tests {
             .cloned()
             .map(|wire| serde_json::from_value::<Command>(wire).unwrap())
             .filter(|command| admission_command(command) || renewal_command(command).is_some());
-        let off = ControlRenewalGate::new(OrdinaryRenewal::Disabled);
-        let on = ControlRenewalGate::new(OrdinaryRenewal::FixedEpoch);
+        let off = ControlRenewalGate::new(OrdinaryRenewal::Disabled, AuthorityEpoch::BOOTSTRAP);
+        let on = ControlRenewalGate::new(OrdinaryRenewal::FixedEpoch, AuthorityEpoch::BOOTSTRAP);
         let id = Uuid::from_u128(1);
         let peer = PeerIdentity {
             installation_id: id,
@@ -813,6 +913,156 @@ mod tests {
             if renewal_command(&command).is_some() {
                 assert_eq!(check(&off, Some(3), 2), GateDecision::Refuse);
                 assert_eq!(check(&on, None, 2), GateDecision::Refuse);
+            }
+        }
+    }
+
+    #[test]
+    fn authority_epoch_is_exact_and_an_epochless_offer_is_epoch_one() {
+        assert_eq!(AuthorityEpoch::new(0), None);
+        assert_eq!(AuthorityEpoch::BOOTSTRAP.get(), INITIAL_EPOCH);
+        let marker = |epoch| StoreMarker {
+            installation_id: Uuid::from_u128(1),
+            node_id: Uuid::from_u128(2),
+            epoch,
+        };
+        assert_eq!(AuthorityEpoch::from_marker(marker(0)), None);
+        assert_eq!(
+            AuthorityEpoch::from_marker(marker(1)),
+            Some(AuthorityEpoch::BOOTSTRAP)
+        );
+        let recovered = AuthorityEpoch::from_marker(marker(2)).unwrap();
+        for epoch in [AuthorityEpoch::BOOTSTRAP, recovered] {
+            let (older, current, newer) = (epoch.get() - 1, epoch.get(), epoch.get() + 1);
+            assert!(epoch.admits(current) && epoch.admits_offer(Some(current)));
+            assert!(!epoch.admits(older) && !epoch.admits_offer(Some(older)));
+            assert!(!epoch.admits(newer) && !epoch.admits_offer(Some(newer)));
+        }
+        // D122: an epochless offer joins a cluster that never recovered and
+        // is refused as an older epoch once recovery started epoch 2.
+        assert!(AuthorityEpoch::BOOTSTRAP.admits_offer(None));
+        assert!(!recovered.admits_offer(None));
+    }
+
+    #[test]
+    fn the_gate_refuses_every_crossing_between_epochs() {
+        use canaveral_store::replication::{LeaderCommandPhase, LogPosition};
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../core/domain/tests/command_v2.json"))
+                .unwrap();
+        let renewal = fixture["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .cloned()
+            .map(|wire| serde_json::from_value::<Command>(wire).unwrap())
+            .find(|command| renewal_command(command).is_some())
+            .unwrap();
+        let renewal_at = |epoch| {
+            let mut command = renewal.clone();
+            let Command::V2(body) = &mut command;
+            let Mutation::RenewProtectedExecution { renewal, .. } = &mut body.mutation else {
+                unreachable!();
+            };
+            renewal.execution.epoch = epoch;
+            command
+        };
+        let id = Uuid::from_u128(1);
+        let identity = |epoch| PeerIdentity {
+            installation_id: id,
+            node_id: id,
+            incarnation: 1,
+            epoch,
+        };
+        let actor = NodeActor {
+            node_id: id,
+            incarnation: 1,
+        };
+        for local in [1, 2] {
+            let gate = ControlRenewalGate::new(
+                OrdinaryRenewal::FixedEpoch,
+                AuthorityEpoch::new(local).unwrap(),
+            );
+            for epoch in [local - 1, local, local + 1] {
+                let expected = if epoch == local {
+                    GateDecision::Allow
+                } else {
+                    GateDecision::Refuse
+                };
+                let peer = identity(epoch);
+                // Campaign, vote and append requests from a peer.
+                assert_eq!(
+                    gate.check(GateRequest::Campaign {
+                        local: peer,
+                        current_term: 1
+                    }),
+                    expected
+                );
+                assert_eq!(
+                    gate.check(GateRequest::Vote {
+                        candidate: peer,
+                        term: 1,
+                        pre_vote: false
+                    }),
+                    expected
+                );
+                // Durable votes, appends and acknowledgements name the store.
+                for change in [
+                    DurableChange::Vote {
+                        local: peer,
+                        candidate: id,
+                        term: 1,
+                        committed: false,
+                        candidate_last: None,
+                    },
+                    DurableChange::Append {
+                        local: peer,
+                        previous: None,
+                        entries: &[],
+                    },
+                    DurableChange::AppendAcknowledgement {
+                        leader: peer,
+                        term: 1,
+                        through: None,
+                    },
+                ] {
+                    assert_eq!(gate.admit_change(&change), expected);
+                }
+                // Relay from a node of another epoch is never forwarded.
+                assert_eq!(
+                    gate.allow_node_relay(peer, actor, &renewal),
+                    epoch == local && ControlRelayGate.allow_node_relay(peer, actor, &renewal)
+                );
+                // A same-epoch leader cannot carry another epoch's renewal.
+                let command = renewal_at(epoch);
+                let entries = [GateEntry {
+                    index: Some(3),
+                    position: Some(LogPosition {
+                        index: 3,
+                        term: 1,
+                        leader: id,
+                    }),
+                    command: Some(&command),
+                    voter_sets: None,
+                    leader_command: Some(LeaderCommandPhase::Intent),
+                }];
+                assert_eq!(
+                    gate.check(GateRequest::Append {
+                        leader: identity(local),
+                        term: 1,
+                        committed_index: Some(2),
+                        entries: &entries,
+                    }),
+                    expected
+                );
+                assert_eq!(
+                    gate.admit_change(&DurableChange::Append {
+                        local: identity(local),
+                        previous: None,
+                        entries: &entries,
+                    }),
+                    expected
+                );
             }
         }
     }

@@ -7,7 +7,7 @@ use canaveral_supervisor::{
 #[cfg(test)]
 use canaverald::control_renewal::roster_from_verified_checkpoint;
 use canaverald::control_renewal::{
-    renewal_roster_from_verified_checkpoint, HostHeartbeats, RosterHandoff,
+    renewal_roster_from_verified_checkpoint, AuthorityEpoch, HostHeartbeats, RosterHandoff,
 };
 use clap::Args;
 use rustls::pki_types::ServerName;
@@ -1055,12 +1055,23 @@ async fn renewal_tick(
         .zip(state.renewal_handoff.as_ref())
     {
         if worker.activated != Some(checkpoint.position) {
-            if handoff
-                .steps
-                .last()
-                .is_none_or(|step| step.checkpoint != *checkpoint)
-                || !matches!(execution.activate_roster(handoff).await, Some(Ok(())))
-            {
+            // The member's own verified chain fixes the epoch it activates in.
+            let epoch = AuthorityEpoch::of_verified_checkpoint(checkpoint);
+            let activated = match epoch {
+                Some(epoch)
+                    if handoff
+                        .steps
+                        .last()
+                        .is_some_and(|step| step.checkpoint == *checkpoint) =>
+                {
+                    matches!(
+                        execution.activate_roster(handoff, epoch).await,
+                        Some(Ok(()))
+                    )
+                }
+                _ => false,
+            };
+            if !activated {
                 worker.condition(ContactFailure::SupervisorUnavailable);
                 return;
             }
@@ -1116,6 +1127,17 @@ pub(super) async fn submit_heartbeat(
     )
 }
 
+/// The member's renewal roster. Its locally verified chain fixes the epoch:
+/// every step of that chain stays in the epoch of its anchor.
+fn verified_renewal_roster(
+    checkpoint: &Checkpoint,
+) -> Option<canaveral_supervisor::renewal::Roster> {
+    renewal_roster_from_verified_checkpoint(
+        checkpoint,
+        AuthorityEpoch::of_verified_checkpoint(checkpoint)?,
+    )
+}
+
 struct HeartbeatReply {
     verified: VerifiedEnvelope,
     #[cfg(any(target_os = "linux", test))]
@@ -1134,7 +1156,7 @@ async fn submit_heartbeat_wire(
             return None;
         };
         let checkpoint = state.checkpoint.as_ref()?;
-        let roster = renewal_roster_from_verified_checkpoint(checkpoint)?;
+        let roster = verified_renewal_roster(checkpoint)?;
         let roots = roster
             .keys
             .keys()
@@ -2903,7 +2925,11 @@ mod tests {
     async fn heartbeat_rejects_a_valid_signature_from_the_wrong_term() {
         use canaveral_supervisor::renewal::{LogId, RenewalGrant};
         let fixture = super::super::control::renewal_tests::heartbeat_tls().await;
-        let roster = roster_from_verified_checkpoint(&fixture.checkpoint).unwrap();
+        let roster = roster_from_verified_checkpoint(
+            &fixture.checkpoint,
+            canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+        )
+        .unwrap();
         let heartbeat = fixture.heartbeat;
         let peer = fixture.issued.subject.node_id;
         let sent_term = heartbeat.term_floor.max(1) + 1;
@@ -2951,7 +2977,11 @@ mod tests {
         let address = fixture.listener.local_addr().unwrap();
         checkpoint.endpoints.insert(nonvoter, vec![address]);
         checkpoint.authorities.insert(nonvoter, authority());
-        let roster = roster_from_verified_checkpoint(&checkpoint).unwrap();
+        let roster = roster_from_verified_checkpoint(
+            &checkpoint,
+            canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+        )
+        .unwrap();
         let contact = HeartbeatContact {
             identity: (&fixture.key, &fixture.issued),
             checkpoint: &checkpoint,

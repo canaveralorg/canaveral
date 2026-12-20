@@ -397,13 +397,49 @@ version forces those readers to refuse the recovered store: schema 56,
 `CNVSNP44` and `canaveral-store/32` changed together, so old peers receive
 an explicit refusal before installing state.
 
-The later runtime steps must move the remaining fixed epochs. These are
-`LEASE_EPOCH` in the daemon's `control_renewal.rs`,
-`compute/protected.rs` and `node_enrolment/renewal.rs`, `EPOCH` in
-`node_enrolment.rs`, and the daemon's store open in `config.rs`, which
-refuses any marker outside epoch 1. In the store, these are the
-`create_replicated` bootstrap guard in `lib.rs` and the
-`OpenMode::EmptyMember` creation guard in `database.rs`.
+Renewal authority, roster selection and protected VM issuance in the
+daemon no longer use the fixed `LEASE_EPOCH`. They compare exactly against
+one `AuthorityEpoch` in `control_renewal.rs`, taken only from local
+evidence:
+
+- The consensus gate takes it from the store marker the replica opens.
+  It refuses campaign, vote and append requests from a peer of another
+  epoch, durable votes, appends and acknowledgements that name another
+  epoch, relays from a node of another epoch, and renewal, loss and
+  promise authority for an execution of another epoch, including at
+  signing.
+- The renewal lane takes it from the store marker and pins it at
+  startup. It requires the applied membership view and the roster
+  checkpoint to carry the same epoch. Renewal refuses a request of another
+  epoch. Renewal, first placement and VM stop project the roster only at
+  the lane's epoch. A lane whose store marker no longer matches its pin
+  refuses everything.
+- A member and a host take it from their own verified checkpoint chain.
+  A roster handoff must carry the verifier's epoch in its anchor and every
+  step. The protected VM host is built with its epoch and refuses
+  admissions, rosters, records and handoffs of any other.
+
+Epoch 1 stays the bootstrap epoch. Under D122 an epochless offer belongs
+to epoch 1 (`AuthorityEpoch::admits_offer`). A process never moves to
+another epoch: a recovered epoch starts a new process from the published
+store. The [tests](../../../../apps/daemon/src/control_renewal.rs) cover
+older, current and newer epochs for each of these paths.
+
+These fixed epochs remain, and each still refuses everything outside epoch
+1, so recovery by approval stays disabled:
+
+- `EPOCH` in the daemon's `node_enrolment.rs`. It gives the enrolment
+  subject's replication identity its epoch and fixes the epoch in control
+  request defaults and enrolment (`control.rs`), first placement and
+  placement requests (`first_placement.rs`, `placement.rs`), VM stop
+  (`control/vm_stop.rs`), the container executor, mesh scopes, ingress
+  control, member VM sessions and replica provisioning (`replica.rs`).
+- The daemon's store open in `config.rs`, which refuses any marker outside
+  epoch 1.
+- In the store, the `create_replicated` bootstrap guard in `lib.rs` and
+  the `OpenMode::EmptyMember` creation guard in `database.rs`.
+- `ProtectedVmHost::new` has no production caller yet. The host executor
+  must pass the host's verified epoch when it is wired.
 
 The enrolment certificate subject has no epoch. Rejoin must make old
 credentials ineligible and require a new incarnation and fresh key.

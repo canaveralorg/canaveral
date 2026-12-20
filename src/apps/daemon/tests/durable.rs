@@ -2972,6 +2972,7 @@ async fn open_fixture_replica(control: &WorkingDirectory) -> canaveral_store::Sq
     // applied, and only the durable-admission gate can apply it on reopen.
     options.gate = std::sync::Arc::new(canaverald::control_renewal::ControlRenewalGate::new(
         canaverald::control_features::OrdinaryRenewal::Disabled,
+        canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
     ));
     options.membership_domain_effect = Some(std::sync::Arc::new(canaverald::ControlDomainEffect));
     let store = SqliteStore::open_replicated(path.join("store/state.sqlite3"), local, options)

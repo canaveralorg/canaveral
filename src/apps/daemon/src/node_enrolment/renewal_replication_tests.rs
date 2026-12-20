@@ -219,7 +219,10 @@ impl TestVoter {
         let mut options = ReplicationOptions::new(transport);
         options.timing_seed = SEED;
         options.membership_domain_effect = Some(Arc::new(ControlDomainEffect));
-        options.gate = Arc::new(ControlRenewalGate::new(feature));
+        options.gate = Arc::new(ControlRenewalGate::new(
+            feature,
+            canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+        ));
         options.bootstrap_ca = Some(self.ca.certificate.clone());
         options.bootstrap_leaf_spki = Some(self.leaf_key.subject_public_key_info());
         options.bootstrap_control_endpoints = vec![self.address()];
@@ -540,14 +543,17 @@ impl LossVoters {
 
     fn gate_with(&self, index: usize, feature: OrdinaryRenewal) -> ControlRenewalGate {
         let clock = self.now[index].clone();
-        ControlRenewalGate::new(feature)
-            .with_simulated_clock(move || {
-                Some(canaveral_store::replication::RenewalInstant {
-                    origin: Uuid::from_u128(880 + index as u128),
-                    elapsed_nanos: clock.load(Ordering::Acquire),
-                })
+        ControlRenewalGate::new(
+            feature,
+            canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+        )
+        .with_simulated_clock(move || {
+            Some(canaveral_store::replication::RenewalInstant {
+                origin: Uuid::from_u128(880 + index as u128),
+                elapsed_nanos: clock.load(Ordering::Acquire),
             })
-            .with_deferred_loss_confirmation(self.defer_confirmation[index].clone())
+        })
+        .with_deferred_loss_confirmation(self.defer_confirmation[index].clone())
     }
 
     pub(super) async fn start(
@@ -1126,7 +1132,11 @@ async fn follower_and_deposed_leader_refuse_and_successor_keeps_send_stamp() {
     let View::LeaseAdmission(Some(admission)) = stored.value else {
         panic!("seed {SEED}: missing applied admission");
     };
-    let roster = canaverald::control_renewal::roster_from_verified_checkpoint(&checkpoint).unwrap();
+    let roster = canaverald::control_renewal::roster_from_verified_checkpoint(
+        &checkpoint,
+        canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+    )
+    .unwrap();
     let command = renewal::prepare(heartbeat, &roster, admission, old_authority).unwrap();
     let old_receipt = stores[old]
         .lookup_renewal_confirmation(old_authority.term, &command)

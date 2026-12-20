@@ -118,8 +118,11 @@ async fn protected_suspicion_survives_election_and_committed_renewal_clears_it()
     };
     let LeaseAdmission { roster, .. } = admission;
     let checkpoint = canaverald::control_proof::current(store).await.unwrap();
-    let roster_keys =
-        canaverald::control_renewal::roster_from_verified_checkpoint(&checkpoint).unwrap();
+    let roster_keys = canaverald::control_renewal::roster_from_verified_checkpoint(
+        &checkpoint,
+        canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+    )
+    .unwrap();
     let authority = store.leader_command_authority().await.unwrap();
     assert_eq!(authority.membership.index, roster.index);
     store

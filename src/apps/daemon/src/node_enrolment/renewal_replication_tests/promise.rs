@@ -179,7 +179,11 @@ async fn admit_grant(store: &SqliteStore, checkpoint: &Checkpoint, heartbeat: He
     let View::LeaseAdmission(Some(admission)) = result.value else {
         panic!("missing committed admission");
     };
-    let roster = canaverald::control_renewal::roster_from_verified_checkpoint(checkpoint).unwrap();
+    let roster = canaverald::control_renewal::roster_from_verified_checkpoint(
+        checkpoint,
+        canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+    )
+    .unwrap();
     let authority = store.leader_command_authority().await.unwrap();
     let command = renewal::prepare(heartbeat, &roster, admission, authority).unwrap();
     let receipt = store
@@ -297,8 +301,11 @@ async fn authenticated_pair_promises_cross_a_voter_restart_heal_and_second_cut()
     let mut servers: Vec<_> = (0..2)
         .map(|i| Some(voters[i].serve_with(stores[i].clone(), OrdinaryRenewal::LeaseAware)))
         .collect();
-    let roster =
-        canaverald::control_renewal::renewal_roster_from_verified_checkpoint(&checkpoint).unwrap();
+    let roster = canaverald::control_renewal::renewal_roster_from_verified_checkpoint(
+        &checkpoint,
+        canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+    )
+    .unwrap();
     let state =
         member::MemberState::vm_pair_fixture(hosts[0].1.clone(), &checkpoint, endpoints.to_vec());
     let (a, b) = tokio::join!(

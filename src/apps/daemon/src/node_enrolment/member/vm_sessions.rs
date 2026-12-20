@@ -224,7 +224,7 @@ impl Drivers<'_> {
             let roster = latest
                 .checkpoint
                 .as_ref()
-                .and_then(renewal_roster_from_verified_checkpoint)
+                .and_then(verified_renewal_roster)
                 .filter(|roster| matches!(roster.voter_sets.as_slice(), [pair] if pair.len() == 2));
             let duration = LeaseDuration(LEASE_DURATION_NS);
             let promises = roster
@@ -555,7 +555,7 @@ impl Host<'_> {
             .state
             .checkpoint
             .as_ref()
-            .and_then(renewal_roster_from_verified_checkpoint)
+            .and_then(verified_renewal_roster)
             .is_none()
         {
             return true;
@@ -797,7 +797,7 @@ impl Host<'_> {
             .state
             .checkpoint
             .as_ref()
-            .and_then(renewal_roster_from_verified_checkpoint)
+            .and_then(verified_renewal_roster)
             .is_some_and(|roster| roster.policy(heartbeat.policy.duration) == heartbeat.policy);
         if clock.0 != heartbeat.request.origin.boot
             || age.is_none_or(|age| age >= heartbeat.policy.duration.0)
