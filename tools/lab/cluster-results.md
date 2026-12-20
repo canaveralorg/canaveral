@@ -2400,3 +2400,53 @@ open, as do the freshness and health policy decisions.
 SHA-256 of the private checksum list in short A–E then long A–E order
 (cut, c2 and c3 probe streams, c3 analysis, c3 filtered journal per run)
 was `ad7bae3397e52f34f5f9f70c60d1062abdef4324a88ff358f6c5ca664b0761cd`.
+
+## TCP ingress across Linux guests on 20 December 2026
+
+**Both missed withdrawals stopped forwarding. One backend was missing
+before the cut.** The [Service lab](#service-names-during-ten-control-cuts-on-20-december-2026)
+used the same two nginx replicas. The owner published a TCP route on c2,
+bound to its guest IPv4 address on port 9000. The backend was the named
+HTTP port. Only the two worker addresses could reach this lab listener.
+The clients ran unprivileged in the host namespaces of c2 and c3. Each
+made five fresh requests per second and sent a separate stream of HTTP
+requests over a single connection, checking socket reuse. Each trial
+lasted 90 seconds, with a 40-second interruption of c2's control path.
+
+| Route during cut | Dropped packets | First new connection refused | Last held response | Held EOF | First new 200 after heal |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Kept A | 334 | 2.80 s | 16.41 s | Client timeout | 10.34 s |
+| Kept B | 330 | 1.88 s | 11.88 s | 14.77 s | 10.60 s |
+| Withdrew claim 1 | 334 | 2.18 s | 12.38 s | 15.13 s | None in 37.50 s |
+| Withdrew claim 2 | 338 | 2.05 s | 14.25 s | 16.87 s | None in 37.77 s |
+
+These are c2 observations on its boot clock at 10 ms resolution. The
+first three times are relative to the post-install stamp rounded up one
+step. The last column uses the pre-heal stamp. No clocks are compared
+between guests. The first held client abandoned its request after 650 ms.
+Subsequent runs used 30 seconds and saw the socket end on both clients
+with a request outstanding. The last successful held response preceded
+the installed flow cutoff in every run. Delivery of EOF to user space
+does not measure the last forwarded packet.
+
+Control reported each withdrawal within 0.51 s of the cut and was still
+waiting for confirmation about 30 s in. After the heal each claim was
+inert by the next observation around 43 s. Each client had 378 then 380
+consecutive refusals after its last 200 in the respective withdrawal
+runs. c2's mesh gate expired and reopened in both. The listener stayed
+closed. On the two retained runs new requests succeeded again.
+
+**Local backend gap.** Only the remote address appeared in the ingress
+namespace's backend set. With the second publication serving and no
+fault, five more observations paired the two Ready permits on control
+with the matching network journal and packet gate on c2. The local
+replica was `Attached` each time. It passed all 24 full project probe
+samples, including DNS and HTTP. The old gate required a separate
+`Ready` mark that the native fixture set but the executor never issued.
+This run demonstrates missed route withdrawal with a remote backend.
+It does not demonstrate balancing, isolate the ingress timer from mesh
+expiry, or cover relay, TLS termination or physical failures.
+
+SHA-256 of the private checksum list in table order (cut, c2 and c3
+streams, sorted gate snapshots, sorted JSON state reads per trial) was
+`5adb07d562d1863aa98937a89533fa3dd4cb3cfa54116314a1c6999643df7e70`.
