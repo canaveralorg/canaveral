@@ -189,6 +189,12 @@ pub(crate) fn save_test_anchor(
     )
 }
 
+/// Test access: the installation sample of the durable loss anchor, if any.
+#[cfg(test)]
+pub(crate) fn anchored_installation(tx: &Connection) -> StorageResult<Option<RenewalInstant>> {
+    Ok(anchor(tx)?.map(|anchor| anchor.installation))
+}
+
 /// Test access: the authority of the durable loss anchor, if any.
 #[cfg(test)]
 pub(crate) fn anchored_authority(tx: &Connection) -> StorageResult<Option<LeaderCommandAuthority>> {
@@ -326,6 +332,39 @@ impl Replication {
             .map_err(crate::raft::io_error)?;
         if !installed {
             return Err(super::refused());
+        }
+        Ok(())
+    }
+
+    /// The installation half of a loss admission, with no command. It takes
+    /// the same authority check, membership lock and store budget as
+    /// `execute_leader_command`, and a failure invalidates the anchor just
+    /// as a failed admission does. Contention on the membership lock returns
+    /// before the barrier and leaves the anchor as it was.
+    pub(super) async fn prepare_loss_wait(
+        &self,
+        authority: LeaderCommandAuthority,
+    ) -> StorageResult<()> {
+        if self.database.gate().is_none()
+            || super::timeout(self, self.command_authority()).await? != authority
+        {
+            return Err(StoreError::Unavailable);
+        }
+        let _membership = self
+            .membership_operation
+            .try_lock()
+            .map_err(|_| StoreError::Unavailable)?;
+        let prepared = super::transport::deadline(
+            self.clock(),
+            super::RPC_TIMEOUT,
+            self.prepare_loss(authority, None),
+        )
+        .await;
+        if prepared.is_err() {
+            self.database
+                .run(|handle| save_anchor(&handle.connection, None))
+                .await?;
+            return Err(StoreError::Unavailable);
         }
         Ok(())
     }

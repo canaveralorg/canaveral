@@ -1188,6 +1188,22 @@ the clock lock through invocation and must never reenter the store.
 The next fresh loss proposal needs a new barrier and a full wait after
 a discontinuity. The clock must remain continuous across that barrier.
 
+`prepare_loss_wait(authority)` lets the leader install that wait before it
+has a loss to propose, so the first proposal does not start the wait
+itself. It runs the installation step of a loss admission without a command:
+the same authority check, the membership lock taken without waiting, a fresh
+own-term ReadIndex in the pinned roster applied locally, and one store RPC
+budget. It records the installation sample and keeps sampling grants applied
+after it. A repeat under the same authority with an unbroken clock keeps the
+original installation time, so calling it often does not move the wait. A new
+term or membership revision, restart, snapshot installation or clock break
+still starts a full wait, and a failed barrier or refused clock drops the
+anchor. A held membership lock returns `Unavailable` and leaves the anchor
+untouched. The call appends nothing and admits nothing. Each loss still
+passes the full timed admission, the inventory and maintenance checks and the
+gate. It cannot shorten a wait, so the earliest fresh loss stays the later of
+installation and the last applied grant plus the conservative wait.
+
 #### Maintenance hold
 
 Each committed maintenance activation holds fresh loss of every incarnation

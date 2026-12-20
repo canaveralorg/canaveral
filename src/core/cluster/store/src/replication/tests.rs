@@ -2,6 +2,7 @@ use super::*;
 mod grant_recovery;
 mod liveness;
 mod loss_inventory;
+mod loss_wait;
 mod maintenance;
 mod membership_seals;
 pub(super) mod mesh_fencing;

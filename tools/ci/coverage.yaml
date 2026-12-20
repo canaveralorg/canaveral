@@ -2222,6 +2222,16 @@ coverage:
           - canaveral_store::replication::tests::loss_inventory::replay::protected_loss_inherits_the_exact_confirmation_after_restart
           - canaveral_store::replication::tests::loss_inventory::replay::protected_loss_overwrites_then_retries_after_restart
   - capabilities:
+      - leader-command-op:prepare_loss_wait
+      - feature:loss-wait-early-installation
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::replication::tests::loss_wait::early_loss_wait_admits_at_the_last_applied_grant_plus_the_wait
+          - canaveral_store::replication::tests::loss_wait::late_initial_loss_wait_runs_from_its_installation
+          - canaveral_store::replication::tests::loss_wait::a_new_term_restarts_an_early_loss_wait_in_full
+          - canaveral_store::replication::tests::loss_wait::restart_and_clock_breaks_restart_an_early_loss_wait_in_full
+  - capabilities:
       - feature:loss-wait-after-grant-recovery
     checks:
       - job: core/foundation-store
