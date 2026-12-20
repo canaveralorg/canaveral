@@ -369,12 +369,16 @@ fn a_native_session_installs_a_store_activation_and_outlives_its_ordinary_lease_
         driver.observe(&instance.instance).unwrap(),
         Observation::new(VmState::Stopped, Some(generation))
     );
+    // Both request times let the lab recompute the rounded boot deadlines.
     eprintln!(
-        "live session QEMU run: 1 confirmation counted; Running at boot-clock {} ns past the ordinary completion bound {} ns; extended due {} ns, completion bound {} ns; last execution by {} ns; Stopped observed at {} ns",
-        running.0,
+        "live session QEMU confirmations 1 gate no_qualified_timing ordinary sent {} due {} complete_by {} maintenance sent {} due {} complete_by {} running {} last_execution_by {} stopped {}",
+        ordinary.sent.0,
+        ordinary.due.0,
         ordinary.complete_by.0,
+        prepared.deadline.sent.0,
         prepared.deadline.due.0,
         prepared.deadline.complete_by.0,
+        running.0,
         by.0,
         stopped.0
     );
