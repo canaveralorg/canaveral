@@ -703,10 +703,18 @@ function guestFixture(t) {
   writeFileSync(join(guest, 'usr/lib/canaveral-core/canaverald'), '', { mode: 0o755 });
   const stub = (name, body) => writeFileSync(join(bin, name), body, { mode: 0o755 });
   stub('uname', '#!/bin/sh\ncase "$1" in -s) echo Linux ;; -m) echo aarch64 ;; esac\n');
-  stub('date', '#!/bin/sh\n[ "$1" = +%s%N ] || exit 9\necho 1766000100500000000\n');
+  stub('date', `#!/bin/sh
+[ "$1" = +%s%N ] || exit 9
+if [ -n "$LAB_BEFORE_NS" ] && [ ! -f "$LAB_GUEST/status-read" ]; then
+  echo "$LAB_BEFORE_NS"
+else
+  echo 1766000100500000000
+fi
+`);
   stub('systemctl', '#!/bin/sh\n[ "$1 $2" = "is-active canaveral-core.service" ] || exit 9\necho "$LAB_SERVICE"\n[ "$LAB_SERVICE" = active ]\n');
   stub('runuser', `#!/bin/bash
 [[ $1 == -u && $2 == canaveral-core && $3 == -- && "$*" == *'--output json status --local --system' ]] || exit 9
+if [[ -n $LAB_BEFORE_NS ]]; then : > "$LAB_GUEST/status-read"; fi
 case $LAB_STATUS in
   none) echo '{"observedAt":1766000100,"daemonRunning":true,"raftRunning":true,"lossPins":{"status":"none"}}' ;;
   pinned) echo '{"observedAt":1766000100,"daemonRunning":true,"raftRunning":true,"lossPins":{"status":"pinned","count":1,"oldest":[{"index":4,"nodeId":"${node(3)}","incarnation":1}]}}' ;;
@@ -756,7 +764,15 @@ esac
 
 test('phase1 proof 7 split guest reads voter status with lossPins and only validated promise and continuation records of this boot', t => {
   const { root, call, promise, continuation } = guestFixture(t);
-  const status = call('c2', 'status', [], { LAB_SERVICE: 'active', LAB_STATUS: 'none' });
+  const status = call('c2', 'status', [], { LAB_SERVICE: 'active', LAB_STATUS: 'none',
+    LAB_BEFORE_NS: '1766000099999999999' });
+  assert.equal(proof7SplitStatusFresh(JSON.parse(status.stdout), { boot_id: boot(1) }), true,
+    'a fresh report stamped in the next whole second while status runs must count');
+  const rollback = guestFixture(t).call('c2', 'status', [], { LAB_SERVICE: 'active', LAB_STATUS: 'none',
+    LAB_BEFORE_NS: '1766000100500000001' });
+  assert.notEqual(rollback.status, 0);
+  assert.equal(rollback.stdout, '');
+  assert.match(rollback.stderr, /went backwards/);
   assert.equal(status.status, 0, status.stderr);
   assert.deepEqual(JSON.parse(status.stdout), { observedAt: 1766000100, daemonRunning: true, raftRunning: true,
     lossPins: { status: 'none' }, service_state: 'active', boot_id: boot(1), sampled_realtime_ns: '1766000100500000000' });

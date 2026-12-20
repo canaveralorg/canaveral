@@ -45,23 +45,24 @@ shift 4
 jq -e --arg pin "$pin" --arg name "$name" '.build_sha256 == $pin and .guest == $name' "$base/owner" >/dev/null ||
   die 'the deployment owner differs from this build and slot'
 
-# The guest realtime is read first: any report the daemon wrote in a later
-# second was written after this sample.
+# A daemon report can change during the command. Test its age at the end of
+# the read, including the time spent reading it, and reject a clock rollback.
 local_status() {
-  local realtime service boot
-  realtime=$(date +%s%N)
-  [[ $realtime =~ ^[1-9][0-9]{9,19}$ ]] || die 'could not read the guest realtime'
+  local before realtime service boot status='{}'
+  before=$(date +%s%N)
+  [[ $before =~ ^[1-9][0-9]{18}$ ]] || die 'could not read the guest realtime'
   boot=$(cat /proc/sys/kernel/random/boot_id)
   service=$(systemctl is-active "$unit" 2>/dev/null) || true
-  if [[ $service != active ]]; then
-    jq -cn --arg service "$service" --arg boot "$boot" --arg realtime "$realtime" \
-      '{service_state:$service, boot_id:$boot, sampled_realtime_ns:$realtime}'
-    return
+  if [[ $service == active ]]; then
+    [[ -f $daemon && -x $daemon && ! -L $daemon ]] || die 'managed daemon binary missing'
+    status=$(runuser -u "$account" -- "$daemon" --output json status --local --system) ||
+      die 'could not read the local control status'
   fi
-  [[ -f $daemon && -x $daemon && ! -L $daemon ]] || die 'managed daemon binary missing'
-  runuser -u "$account" -- "$daemon" --output json status --local --system |
-    jq -ce --arg service "$service" --arg boot "$boot" --arg realtime "$realtime" \
-      'objects | . + {service_state:$service, boot_id:$boot, sampled_realtime_ns:$realtime}' ||
+  realtime=$(date +%s%N)
+  [[ $realtime =~ ^[1-9][0-9]{18}$ ]] || die 'could not read the guest realtime'
+  [[ $realtime < $before ]] && die 'the guest realtime went backwards during a status read'
+  jq -ce --arg service "$service" --arg boot "$boot" --arg realtime "$realtime" \
+    'objects | . + {service_state:$service, boot_id:$boot, sampled_realtime_ns:$realtime}' <<< "$status" ||
     die 'could not read the local control status'
 }
 

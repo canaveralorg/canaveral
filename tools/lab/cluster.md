@@ -1362,14 +1362,16 @@ and every host-to-voter path. Finally it heals the cut by ID, waits up to
 three seconds apart. The heal and child drain bounds end their timers when
 the wait ends. Guest reads use the read-only verbs of `phase1-deploy-guest`,
 `drain-move-guest` and `pause-expiry-guest`, and of `proof7-split-guest`:
-`status` reads a voter's local status after sampling the guest realtime,
+`status` brackets a voter's local status read with two samples of the guest clock,
 `promises` reads this boot's `reserved_promise_signed` records on a voter
 and `continuations` this boot's continuation records on the host, both for
 the workload. Those two return only records whose every field validates and
 count the rest.
 
 A voter status is fresh when the daemon is running, its report is live and
-`observedAt` lies within 10 seconds before the guest's sample. The daemon
+`observedAt` is less than 10 seconds old when the read finishes. A report
+written during the read counts. A guest clock that moves backwards during
+the read invalidates the sample. The daemon
 reads its pins at the start of a two-second loop and stamps `observedAt` at
 the end, so, as in proof 5, a report counts as read inside a window only
 when a distinct, earlier fresh report was observed in a later second than
