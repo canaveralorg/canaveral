@@ -602,13 +602,13 @@ single-link regular files with the same owner and no group or other access.
   the stored marker.
 - `approval-0.json` and, for two survivors, `approval-1.json`, the output of
   `canaveral recovery-key approve` for the manifest with the same number, for
-  the intake, publish, restart, compete, crash and
-  rejoin stages;
+  the intake, publish, restart, compete, crash, rejoin and
+  held-grant stages;
 - `SHA256SUMS`, in `sha256sum` text format, for every other file.
 
 Any other file, link or SQLite sidecar is refused. Run one stage per
 invocation. Set `CANAVERAL_OFFLINE_REHEARSAL_STAGE` to `derive`, `intake`,
-`publish`, `restart`, `compete`, `crash` or `rejoin`:
+`publish`, `restart`, `compete`, `crash`, `rejoin` or `held-grant`:
 
 ```sh
 CANAVERAL_OFFLINE_REHEARSAL=disposable-copies-only \
@@ -858,6 +858,44 @@ replied. A kill during the transaction, loss of the candidate, power or disk
 failure and a relaunched daemon are not covered. The replay reopens the store
 in the driver's own process.
 
+The opt-in `held-grant` stage is a separate stage for two of four survivors
+whose only holds are keyed protected renewal confirmations (D123). Every
+other stage keeps skipping publication for any hold, including these. Before
+intake, it reads each of the selected source's confirmations through the
+store's own codecs. Each must be a protected renewal keyed by the execution
+it renews, filed at its own confirmation position, with its leader and
+execution in the old epoch. The stage also records the store's own validity
+and restore checks of the renewal history. It reports
+`held_grant_scope=store-mechanics-test-clock-memory-transport-only`,
+`held_grant_source_confirmations`, `held_grant_source_valid`,
+`held_grant_source_restorable` and
+`held_grant_other_survivor_confirmations`. The other survivor's
+confirmations are not carried, because only the selected image is
+published. The stage then runs the `crash` flow: competition, the lost reply
+and its replay. It reports `seed=skipped:<reason>` and
+`held_grant=skipped:<reason>` and starts nothing when the selected log has an
+unapplied entry (`replay-tail-not-empty`), when any survivor has any other
+hold (`other-holds-present`) or when the selected source has no confirmation
+(`no-held-grant`). Otherwise it seeds under the grant tests' renewal policy
+with the same stand-in timing, because a confirmation does not lengthen the
+drain. The store's own publication then decides. The readback runs every
+check above, except that it requires the selected source's confirmations
+instead of none. Each must have the same key, position and content and still
+name the old epoch, there must be no other confirmation, and the store's
+checks must give the same results. It reports
+`readback_carried_confirmations`,
+`readback_carried_confirmations_unchanged=true`,
+`readback_new_epoch_confirmations=0` and `readback_other_active_holds=0`
+in place of `readback_active_holds`. Both isolated starts repeat that
+comparison on the running store
+(`held_grant_starts_carried_unchanged=2`,
+`held_grant_starts_new_epoch_confirmations=0`). They check the nonwinner as
+`restart` does, and then the stage reports `held_grant=verified`. A missing,
+changed, refiled, retagged or added confirmation is a refusal with a fixed
+reason. This exercises store mechanics only, under a test clock and a memory
+transport. It qualifies no timing, grants nothing in the new epoch and does
+not make any store eligible to run.
+
 The rehearsal uses the test-only `Enabled` entry, the default replay policy,
 the seed timing and two test clock samples, caller-asserted survivor
 authentication and a domain effect that applies the domain's own
@@ -890,6 +928,20 @@ a missing host row, the recovery key, a missing revocation, dispatch of the
 new epoch, a dropped dispatch capability,
 an active renewal confirmation, a retagged renewal and a dropped floor. The
 readback refuses each with its own reason.
+
+[Four held-grant tests](../src/core/cluster/store/src/recovery/held_grant_tests.rs)
+use two real stores whose leaders admitted a protected execution and
+confirmed its renewal, as the store grant tests do. On those inputs,
+`publish`, `compete` and `crash` still report `seed=skipped:holds-present`.
+`held-grant` carries the confirmation through publication and both starts.
+On a private copy of the published store, the held readback refuses a
+deleted, retagged, changed, refiled or rekeyed confirmation, a second
+confirmation and one that is not a protected renewal. The ordinary readback
+refuses the untouched copy as holding an active hold. Forging the source's
+committing term leaves the stage to the store's publication, which refuses
+it as `inherited-state-invalid`. A forged execution epoch or key is refused
+before intake. The stage refuses one survivor of two and skips the other
+cases: no confirmation, a loss pin beside it, and an unapplied tail.
 
 The
 [signed intake tests](../src/core/cluster/store/src/recovery/intake_tests.rs)

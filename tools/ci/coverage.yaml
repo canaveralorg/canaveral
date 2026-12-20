@@ -2251,6 +2251,10 @@ coverage:
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::the_driver_skips_a_rejoin_it_cannot_rehearse_from_committed_state
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::control::operator_configured_control_admits_the_rejoined_survivor_as_a_learner_across_restart
           - canaveral_store::recovery::tests::publish::deployed_copy::the_read_back_refuses_a_published_store_that_departs_from_the_approved_cut
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_grant::the_held_grant_stage_carries_keyed_confirmations_through_a_lost_reply_and_both_starts
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_grant::the_held_read_back_requires_each_keyed_confirmation_exactly_as_the_source_held_it
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_grant::the_held_grant_stage_refuses_forged_source_grants_and_leaves_no_publication
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_grant::the_held_grant_stage_skips_or_refuses_what_it_cannot_rehearse
           - canaveral_store::recovery::tests::recovery_records_authenticated_receipts_idempotently
   - capabilities:
       - cli:recovery-key approve
@@ -2302,6 +2306,8 @@ coverage:
           - canaveral_store::recovery::tests::publish::deployed_copy::the_driver_converges_competing_approvals_and_only_starts_the_winner
           - canaveral_store::recovery::tests::publish::deployed_copy::the_driver_replays_a_conversion_whose_process_died_before_the_receipt_was_recorded
           - canaveral_store::recovery::tests::publish::deployed_copy::the_driver_restarts_with_a_durable_renewal_roster_pin
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_grant::the_held_grant_stage_carries_keyed_confirmations_through_a_lost_reply_and_both_starts
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_grant::the_held_grant_stage_refuses_forged_source_grants_and_leaves_no_publication
           - canaveral_store::recovery::tests::publish::deployed_copy::the_driver_takes_one_of_two_to_publication_and_stops_before_a_replay_tail
           - canaveral_store::recovery::tests::publish::deployed_copy::the_driver_stops_after_intake_when_the_applied_image_has_maintenance_holds
           - canaveral_store::recovery::tests::publish::the_candidate_boots_another_survivors_image_under_its_own_id_as_sole_voter

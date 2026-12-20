@@ -36,6 +36,11 @@
 //! - `rejoin` runs as `restart`, then takes the losing survivor back on the
 //!   published work image up to the learner admission it cannot reach (see
 //!   the `rejoin_stage` module).
+//! - `held-grant` runs `crash` on two of four survivors whose only holds are
+//!   keyed protected renewal confirmations, and carries the selected
+//!   source's confirmations through publication, read-back and both starts
+//!   unchanged (see the `held_grant` module). Every other stage still skips
+//!   publication for any hold.
 //!
 //! Each invocation copies the inputs again into a fresh private work
 //! directory, works only on those copies and removes them before it
@@ -100,6 +105,16 @@ enum Stage {
     Compete,
     Crash,
     Rejoin,
+    HeldGrant,
+}
+
+impl Stage {
+    fn name(self) -> String {
+        match self {
+            Self::HeldGrant => "held-grant".to_owned(),
+            other => format!("{other:?}").to_lowercase(),
+        }
+    }
 }
 
 /// The sanitised result of one invocation, in order.
@@ -146,9 +161,10 @@ async fn offline_rehearsal_on_detached_copies() {
         Ok("compete") => Stage::Compete,
         Ok("crash") => Stage::Crash,
         Ok("rejoin") => Stage::Rejoin,
+        Ok("held-grant") => Stage::HeldGrant,
         _ => panic!(
-            "REHEARSAL refused: {STAGE} must be derive, intake, publish, restart, compete, crash \
-             or rejoin"
+            "REHEARSAL refused: {STAGE} must be derive, intake, publish, restart, compete, crash, \
+             rejoin or held-grant"
         ),
     };
     let digest = std::env::var(SUMS_DIGEST)
@@ -196,7 +212,7 @@ async fn run_in(
     let own = private_directory(work, None)?;
     let inputs = Inputs::open(root, own, digest)?;
     let mut report = Report::default();
-    report.put("stage", format!("{stage:?}").to_lowercase());
+    report.put("stage", stage.name());
     let survivors = inputs.copy_survivors(work).await?;
     report.put("survivors", survivors.len());
     let cut = Cut::check(&survivors, &mut report).await?;
@@ -210,31 +226,51 @@ async fn run_in(
         | Stage::Restart
         | Stage::Compete
         | Stage::Crash
-        | Stage::Rejoin => {
+        | Stage::Rejoin
+        | Stage::HeldGrant => {
             let flow = match stage {
                 Stage::Compete => Flow::Compete,
-                Stage::Crash => Flow::Crash,
+                Stage::Crash | Stage::HeldGrant => Flow::Crash,
                 _ => Flow::Sequential,
             };
             if flow != Flow::Sequential && cut.survivors.len() != 2 {
-                let name = format!("{stage:?}").to_lowercase();
+                let name = stage.name();
                 return refuse(format!("{name} requires two survivors of four"));
             }
+            // Read before intake, from the selected source's frozen copy.
+            let held = if stage == Stage::HeldGrant {
+                Some(held_grant::source(&cut, &mut report).await?)
+            } else {
+                None
+            };
             let approvals = inputs.approvals(&cut)?;
             let receipts = take_in(&cut, approvals, now, flow, &mut report).await?;
             if stage != Stage::Intake {
-                let published = seed_and_publish(&cut, &receipts, &mut report).await?;
+                let published = match &held {
+                    Some(held) => {
+                        held_grant::seed_and_publish(&cut, &receipts, held, &mut report).await?
+                    }
+                    None => seed_and_publish(&cut, &receipts, &mut report).await?,
+                };
                 match (stage, published) {
                     (
-                        Stage::Restart | Stage::Compete | Stage::Crash | Stage::Rejoin,
+                        Stage::Restart
+                        | Stage::Compete
+                        | Stage::Crash
+                        | Stage::Rejoin
+                        | Stage::HeldGrant,
                         Some(published),
                     ) => {
-                        let expected = Expected::of(&cut, receipts.candidate, &published.receipt)?;
+                        let expected = Expected::of(&cut, receipts.candidate, &published.receipt)?
+                            .holding(published.held.as_ref());
                         let fenced = FencedSurvivor::of(&cut, receipts.candidate)?;
                         restart_published(&published, &expected, fenced.as_ref(), &mut report)
                             .await?;
                         if stage == Stage::Crash {
                             report.put("crash_winner_restart", "verified");
+                        }
+                        if stage == Stage::HeldGrant {
+                            report.put("held_grant", "verified");
                         }
                         if stage == Stage::Rejoin {
                             match &fenced {
@@ -252,7 +288,14 @@ async fn run_in(
                             }
                         }
                     }
-                    (Stage::Restart | Stage::Compete | Stage::Crash | Stage::Rejoin, None) => {
+                    (
+                        Stage::Restart
+                        | Stage::Compete
+                        | Stage::Crash
+                        | Stage::Rejoin
+                        | Stage::HeldGrant,
+                        None,
+                    ) => {
                         report.put("restart", "skipped:publication-skipped");
                         if stage == Stage::Rejoin {
                             report.put("rejoin", "skipped:publication-skipped");
@@ -1591,6 +1634,8 @@ struct VerifiedPublication {
     target: PathBuf,
     receipt: PublishReceipt,
     copied_renewal_samples: usize,
+    /// The held grants the publication carried, in the `held-grant` stage.
+    held: Option<held_grant::HeldGrants>,
 }
 
 /// Seed and publish only from an empty replay tail with no active holds,
@@ -1618,8 +1663,29 @@ async fn seed_and_publish(
         report.put("publish", "skipped");
         return Ok(None);
     }
+    seed_publish_and_read_back(cut, taken, None, report)
+        .await
+        .map(Some)
+}
+
+/// Seed, publish twice and read back, once the caller has decided the
+/// selected image may be attempted. With `held`, the selected source's
+/// keyed renewal confirmations are the only holds, replayed under the
+/// renewal policy and required unchanged in the publication.
+async fn seed_publish_and_read_back(
+    cut: &Cut,
+    taken: &Taken,
+    held: Option<&held_grant::HeldGrants>,
+    report: &mut Report,
+) -> Result<VerifiedPublication, Refusal> {
+    let selected = &cut.survivors[cut.selected];
     let candidate = &cut.survivors[taken.candidate].copy;
     let source = &selected.copy;
+    // A keyed grant replays only under the daemon's renewal policy.
+    let policy: Arc<dyn crate::replication::ConsensusGate> = match held {
+        Some(_) => Arc::new(super::super::grant::RenewalGate),
+        None => Arc::new(ReplayPolicy),
+    };
     let incarnation = selected
         .inspection
         .membership
@@ -1634,10 +1700,11 @@ async fn seed_and_publish(
         &source.path,
         ReplayGate {
             selected: PeerIdentity::from_marker(source.marker, incarnation),
-            policy: Arc::new(ReplayPolicy),
+            policy,
         },
-        // Stand-in timing: no hold is replayed, so only the ordinary wait
-        // applies, measured on the test clock below.
+        // Stand-in timing: no maintenance offer is replayed, so only the
+        // ordinary wait applies, measured on the test clock below. A keyed
+        // renewal confirmation does not lengthen the drain.
         RecoveryTiming {
             ordinary_wait_ns: 10,
             certified_hold_ns: 20,
@@ -1704,13 +1771,15 @@ async fn seed_and_publish(
     report.put("sole_voter", candidate.index);
     let target = publication_target(&candidate.path)
         .or_else(|_| refuse("the publication target could not be derived"))?;
-    let shown = read_back(&target, &Expected::of(cut, taken.candidate, &published)?)?;
+    let expected = Expected::of(cut, taken.candidate, &published)?.holding(held);
+    let shown = read_back(&target, &expected)?;
     shown.describe(report);
-    Ok(Some(VerifiedPublication {
+    Ok(VerifiedPublication {
         target,
         receipt: published,
         copied_renewal_samples: shown.copied_renewal_samples,
-    }))
+        held: held.cloned(),
+    })
 }
 
 /// The other survivor of two of four: its copy, its original marker and
@@ -1781,6 +1850,7 @@ async fn restart_published(
     let limit = crate::STARTUP_TIMEOUT;
     report.put("copied_renewal_samples", published.copied_renewal_samples);
     let mut fenced_starts = 0;
+    let mut held_starts = 0;
     for phase in ["first_start", "restart"] {
         let network = MemoryNetwork::new(1, Arc::new(TokioClock));
         let transport = network
@@ -1822,11 +1892,18 @@ async fn restart_published(
         checked.or_else(|_| refuse(format!("{phase} checks timed out")))??;
         report.put(phase, "verified");
         fenced_starts += usize::from(fenced.is_some());
+        held_starts += usize::from(expected.held.is_some());
     }
     if fenced.is_some() {
         report.put("fenced_open_refusals", fenced_starts);
         report.put("fenced_vote_refusals", fenced_starts);
         report.put("fenced_append_refusals", fenced_starts);
+    }
+    if expected.held.is_some() {
+        // Each start compared its keyed confirmations with the selected
+        // source's; any difference, absence or new-epoch grant refused.
+        report.put("held_grant_starts_carried_unchanged", held_starts);
+        report.put("held_grant_starts_new_epoch_confirmations", 0);
     }
     Ok(())
 }
@@ -1882,6 +1959,9 @@ async fn check_started(
     {
         return refuse("the started store did not keep the floor without old clock samples");
     }
+    if let Some(held) = expected.held {
+        held_grant::check_started(store, expected.marker, expected.epoch, held).await?;
+    }
     Ok(())
 }
 
@@ -1902,6 +1982,9 @@ struct Expected<'a> {
     lost: &'a BTreeSet<Uuid>,
     /// The selected source's checked state.
     source: &'a Inspection,
+    /// In the `held-grant` stage only: the selected source's keyed renewal
+    /// confirmations, which the publication must carry unchanged.
+    held: Option<&'a held_grant::HeldGrants>,
 }
 
 impl<'a> Expected<'a> {
@@ -1930,7 +2013,13 @@ impl<'a> Expected<'a> {
             ca,
             lost: &cut.lost,
             source,
+            held: None,
         })
+    }
+
+    /// Expect `held` carried unchanged instead of no renewal confirmation.
+    fn holding(self, held: Option<&'a held_grant::HeldGrants>) -> Self {
+        Self { held, ..self }
     }
 }
 
@@ -1948,6 +2037,8 @@ struct Shown {
     renewal_floor: bool,
     copied_renewal_samples: usize,
     dispatch_inherited: bool,
+    /// In the `held-grant` stage: the keyed confirmations carried unchanged.
+    carried_confirmations: Option<usize>,
 }
 
 impl Shown {
@@ -1981,7 +2072,17 @@ impl Shown {
         // Each of these is a refusal when it is not zero.
         report.put("readback_new_epoch_dispatch", 0);
         report.put("readback_new_epoch_claims", 0);
-        report.put("readback_active_holds", 0);
+        match self.carried_confirmations {
+            None => report.put("readback_active_holds", 0),
+            // Carried old-epoch confirmations are counted apart from any
+            // other hold and from authority of the new epoch.
+            Some(carried) => {
+                report.put("readback_other_active_holds", 0);
+                report.put("readback_carried_confirmations", carried);
+                report.put("readback_carried_confirmations_unchanged", true);
+                report.put("readback_new_epoch_confirmations", 0);
+            }
+        }
     }
 }
 
@@ -2272,7 +2373,11 @@ fn read_published(db: &Connection, e: &Expected<'_>) -> StorageResult<Result<Sho
     let active_holds = u64::from(control.maintenance_offer.is_some())
         + control.prior_maintenance_offers.len() as u64
         + control.maintenance_activations.len() as u64
-        + count(db, "SELECT count(*) FROM renewal_confirmations")?
+        // Only the `held-grant` stage expects confirmations, checked below.
+        + match e.held {
+            None => count(db, "SELECT count(*) FROM renewal_confirmations")?,
+            Some(_) => 0,
+        }
         + count(db, "SELECT count(*) FROM loss_pins")?
         + raft_state::<serde_json::Value>(db, "promise_reservations")?.map_or(0, |journal| {
             journal["reservations"]
@@ -2281,6 +2386,11 @@ fn read_published(db: &Connection, e: &Expected<'_>) -> StorageResult<Result<Sho
         });
     if active_holds != 0 {
         return refused("the published store holds an active hold");
+    }
+    if let Some(held) = e.held {
+        if let Err(refusal) = held_grant::carried(db, marker, e.epoch, held)? {
+            return Ok(Err(refusal));
+        }
     }
     if !control.valid_snapshot(marker, applied, &membership) {
         return refused("the published control state would not be valid in a snapshot");
@@ -2330,6 +2440,7 @@ fn read_published(db: &Connection, e: &Expected<'_>) -> StorageResult<Result<Sho
             .filter(|field| !renewal[*field].is_null())
             .count(),
         dispatch_inherited: !dispatch.is_null(),
+        carried_confirmations: e.held.map(|held| held.grants.len()),
     }))
 }
 
@@ -3381,3 +3492,6 @@ async fn the_driver_refuses_unsafe_inputs_and_preserves_every_original() {
 
 #[path = "rejoin_stage_tests.rs"]
 mod rejoin_stage;
+
+#[path = "held_grant_tests.rs"]
+mod held_grant;

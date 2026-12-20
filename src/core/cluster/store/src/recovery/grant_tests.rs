@@ -303,7 +303,7 @@ pub(super) fn keyed_grants(db: &Connection) -> BTreeMap<Uuid, serde_json::Value>
 }
 
 /// The epoch of the execution a grant's protected renewal names.
-fn execution_epoch(value: &mut serde_json::Value) -> &mut serde_json::Value {
+pub(super) fn execution_epoch(value: &mut serde_json::Value) -> &mut serde_json::Value {
     fn find(value: &mut serde_json::Value) -> Option<&mut serde_json::Value> {
         match value {
             serde_json::Value::Object(map) => {
@@ -323,7 +323,7 @@ fn execution_epoch(value: &mut serde_json::Value) -> &mut serde_json::Value {
 }
 
 /// The term the grant's protected renewal names as its committing term.
-fn committing_term(value: &mut serde_json::Value) -> &mut serde_json::Value {
+pub(super) fn committing_term(value: &mut serde_json::Value) -> &mut serde_json::Value {
     fn find(value: &mut serde_json::Value) -> Option<&mut serde_json::Value> {
         match value {
             serde_json::Value::Object(map) => {
@@ -478,7 +478,7 @@ async fn publication_refuses_a_keyed_protected_grant_no_new_member_could_restore
 #[path = "dispatch_tests.rs"]
 pub(super) mod dispatch;
 
-fn save_grant(db: &Connection, key: Uuid, grant: &serde_json::Value) {
+pub(super) fn save_grant(db: &Connection, key: Uuid, grant: &serde_json::Value) {
     db.execute(
         "UPDATE renewal_confirmations SET grant = ?1 WHERE execution_id = ?2",
         params![
