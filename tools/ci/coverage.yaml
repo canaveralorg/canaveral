@@ -2262,6 +2262,11 @@ coverage:
           - canaveral_store::recovery::tests::publish::deployed_copy::the_driver_reads_back_a_publication_that_carries_retained_renewals_and_dispatch
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::the_driver_quarantines_and_promotes_the_losing_survivor_but_admits_no_learner
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::the_driver_skips_a_rejoin_it_cannot_rehearse_from_committed_state
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::the_driver_returns_the_lost_voter_of_one_of_two_through_the_actual_store
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::the_driver_returns_a_lost_voter_whose_key_was_already_revoked
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::the_driver_skips_a_return_it_cannot_rehearse_from_the_cut_and_frozen_row
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::the_driver_refuses_return_lost_unless_one_of_two_survived
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::the_stage_names_the_lost_voter_from_the_cut_and_refuses_a_published_image_that_departs
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::control::operator_configured_control_admits_the_rejoined_survivor_as_a_learner_across_restart
           - canaveral_store::recovery::tests::publish::deployed_copy::the_read_back_refuses_a_published_store_that_departs_from_the_approved_cut
           - canaveral_store::recovery::tests::publish::deployed_copy::held_grant::the_held_grant_stage_carries_keyed_confirmations_through_a_lost_reply_and_both_starts

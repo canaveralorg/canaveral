@@ -661,13 +661,13 @@ single-link regular files with the same owner and no group or other access.
   the stored marker.
 - `approval-0.json` and, for two survivors, `approval-1.json`, the output of
   `canaveral recovery-key approve` for the manifest with the same number, for
-  the intake, publish, restart, compete, crash, rejoin and
+  the intake, publish, restart, compete, crash, rejoin, return-lost and
   held-grant stages;
 - `SHA256SUMS`, in `sha256sum` text format, for every other file.
 
 Any other file, link or SQLite sidecar is refused. Run one stage per
 invocation. Set `CANAVERAL_OFFLINE_REHEARSAL_STAGE` to `derive`, `intake`,
-`publish`, `restart`, `compete`, `crash`, `rejoin` or `held-grant`:
+`publish`, `restart`, `compete`, `crash`, `rejoin`, `return-lost` or `held-grant`:
 
 ```sh
 CANAVERAL_OFFLINE_REHEARSAL=disposable-copies-only \
@@ -865,6 +865,28 @@ The stage's stand-ins are an in-memory network, the test clock, a synthetic
 timing profile committed to the work image, a synthetic mesh key, certificate
 fingerprint and disposable P-256 CA, the empty cleanup report and
 caller-asserted authentication of the returning node.
+
+For one survivor of two, [`return-lost`](../src/core/cluster/store/src/recovery/return_lost_tests.rs)
+runs the same publication and restart checks, then tests the return of
+the voter named as lost in the approved cut. It uses that voter's frozen
+node row on the survivor. No image or private key from the lost voter is
+an input. The same test network, clock, profile and identity stand-ins
+as in `rejoin` apply. An unsupported source, including a node with volume
+copies, a missing enrolment key or a skipped publication, yields
+`return_lost=skipped:<reason>`. A skip gives no credit for a return.
+
+The driver checks old-epoch vote and append refusals, rejects a current
+or future epoch offer, the wrong enrolment key and the revoked mesh key,
+then verifies quarantine across a restart. Four invalid cleanup reports
+must fail before the exact empty report and the drain can promote the
+new incarnation. On both sides of another restart, it checks that report,
+placement and configuration commands for the earlier incarnation return
+`StaleIncarnation` and that the corresponding current commands apply.
+The six refusals and six positive controls are counted separately.
+The end marker is `return_lost=returned:control-role-not-restored`.
+The original survivor remains the sole voter. This checks store decisions.
+It cannot establish that a returning daemon authenticates, cleans up real
+workloads or resumes its control role automatically.
 
 The opt-in `compete` stage requires two survivors of four and uses the two
 existing CLI-signed approvals, one naming each survivor. Two tasks in the
