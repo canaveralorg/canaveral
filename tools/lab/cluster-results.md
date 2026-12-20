@@ -2596,3 +2596,65 @@ SHA-256 digests of the private stage logs follow.
 738891b9631017219ddccc489ce397e4e73c75c1e34af934b176c9f37b71080b  compete
 84e00e8ef15f1144b70fd844e9748c931e9c5082c10b95358b69d0b0af1eb0de  crash
 ```
+
+## Service survival past the worker deadline on 20 December 2026
+
+One replica kept serving during both 110 s cuts. No replacement appeared
+on the surviving worker while the other was isolated. This extends the
+[shorter control cuts](#service-names-during-ten-control-cuts-on-20-december-2026)
+on the same three Linux guests, runtime `c4870aa2e`.
+
+At 15:05 and 15:09 UTC we blocked c3's TCP connection to control on
+port 18443. Both cuts measured 110.07 s on c3's boot clock. We sampled
+inside the original nginx network namespaces at 250 ms intervals.
+All 1,608 samples on c2 returned its own address in the Service A
+answer and HTTP 200 on that address.
+
+| Observation | First cut | Repeat |
+| --- | ---: | ---: |
+| Packets dropped | 733 | 747 |
+| c2 samples missing c3 in the Service A answer, out of 804 | 524 | 526 |
+| c2 failed HTTP checks to c3, out of 804 | 451 | 458 |
+| First observation of zero containerd tasks on c3 after the cut | 89.27 s | 88.28 s |
+| First observation of one task on c3 after reconnection | 15.85 s | 13.80 s |
+| First observation of both tasks on c3 after reconnection | 19.90 s | 19.87 s |
+| c3 nginx permit before and after the interruption | 10 → 13 | 13 → 15 |
+
+The first c3 recording stopped at sample 405 without a summary. A
+failed UDP connect had left the probe sending on an unconnected socket.
+Probe `1108804d4` recorded the transport error on the repeat. It captured
+all 804 samples without skipping a slot. The original process was gone
+in the last 409 samples, of which 407 had an unreachable DNS check. We
+gave no credit to a replacement in that namespace. Fresh probes of the
+new tasks passed on both hosts.
+
+Each run had 91 control polls. The API still showed Ready after the
+worker had lost its tasks. The surviving permit stayed at 7 and c3 kept
+375 millicores reserved. Control recorded `absence_confirmed` for the
+old permit before showing a replacement. Across both runs it reported
+two suspected host losses and twice lacked a qualified timing profile.
+The experiment shows service from the surviving replica and recovery
+after reconnection. It leaves replacement while the host stays lost open.
+
+### Removing the last workload
+
+Before deleting the two Services we saw two containers and two tasks,
+one bridge, two veth ports, two project filter tables, four project
+routes and the other worker's /26 in WireGuard on each worker. We counted
+970 matching IPv4 conntrack entries on c2 and 233 on c3. After deleting
+the clients and then nginx, the 15:13:55 UTC checks found zero of each
+on both workers. Both nodes reported zero permanent reservations.
+
+One separate control record remained. Both TCP claims had been withdrawn.
+The listener was gone, the permission was false, the address list and
+delegation were empty, and ingress reported the Route as inert. The
+Route resource still showed `deleting` with `removal_unconfirmed` at
+the last read. We did not observe final removal before destroying the
+three disposable guests.
+
+SHA-256 digests of the repeat's private probe records follow.
+
+```text
+89c1b21aab02e1b12a15fce93b95fa51e1a41d4e51e1f0dae6de15e5a84823d5  c2
+cbc630e13de7f1da52ce36c5d4d869fe9c9c80733b5a87c35d1c1fd68ac297e8  c3
+```
