@@ -194,6 +194,29 @@ role and that CA at the roster's incarnation. Otherwise publication
 refuses and leaves no store. Old membership receipts stay only
 under a trusted roster, whose snapshot can carry them.
 
+The same transaction revokes the mesh key of every node the verified
+approval lists, lost voters and host-only nodes alike, so the recovery
+epoch never runs with a listed key admitted. Each listed node row gets
+the revocation an ordinary lost host gets (D110): its current
+incarnation under the key the row records, uncleaned and without a
+recovery successor, so cleanup, rejoin and replacement treat it as they
+treat any revocation. A listed incarnation already revoked under that key
+keeps its revocation; one of an earlier incarnation does not stand in for
+the current key. Every replayed revocation and read-back stays. A mesh
+revision is the log index of the entry that committed it, and one entry,
+the sole-voter membership entry, commits all of these, so they share its
+index in consecutive slots by node ID. The first plan of the epoch has
+that revision and carries them together, one read-back through it covers
+them all, and no old-epoch read-back reaches it. The journal keys slot 0
+by the bare index as before and later slots as `index.slot`, which only
+publication writes. A listed node without a row has no mesh key in the
+replicated state. Publication refuses instead of skipping a listed key
+when an unlisted node holds the same key (`ListedMeshKeyShared`), when
+the listed incarnation is revoked under another key
+(`ListedMeshFenceConflict`) and when the journal lacks room
+(`MeshFenceCapacity`), and it checks that every unlisted node keeps
+exactly its mesh authority.
+
 A candidate store has one publication target, derived and never chosen
 by the caller: `recovery-publication/store.db` inside the frozen store's
 own physical directory, which holds no other store. Every retry, restart,
@@ -259,6 +282,14 @@ snapshot, a restart and the join material, while the candidate keeps its
 own. A domain effect that removes nothing, fails, has another version or
 also strips the candidate is refused, and so is a trusted candidate row
 without the control role, with another CA or at another incarnation.
+For mesh keys they show two of four lost voters revoked at one cut, one
+under a newer incarnation, through start, the rebuilt snapshot and a
+restart; one of two with listed host-only nodes, an earlier
+incarnation's revocation, an already revoked host, a host without a row
+and the newest old read-back, through a retry and crashes before and
+after the rename; unlisted survivors, learners and hosts keeping their
+authority; and each refusal, and a read-back that would already reach
+the cut, leaving no store.
 
 The domain [rejoin transition](../../../domain/src/apply/compose/rejoin.rs)
 covers `Join`, `Clean` and `Promote` for a non-control survivor (D32). It
@@ -374,8 +405,9 @@ These gates remain before recovery by approval can be enabled:
 4. **Runtime.** A production entry point, the fixed epochs listed below,
    starting the recovery epoch from the candidate's fixed publication
    target, the daemon's control domain effect passed to publication,
-   revocation of the listed nodes' mesh keys, the runtime wiring of
-   survivor rejoin listed above and acceptance on real machines.
+   the runtime wiring of survivor rejoin listed above and acceptance on
+   real machines. Publication itself revokes the listed nodes' mesh keys;
+   serving and acknowledging the epoch's plans is the existing D110 path.
 
 The older `RecoveryProof` timing model assumes an approval-time
 anchor and covers a joint cut given independent authentication of both

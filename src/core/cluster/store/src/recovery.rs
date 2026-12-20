@@ -115,6 +115,18 @@ pub enum SurrenderError {
     /// valid in a snapshot of the recovery epoch, owned by the epoch that
     /// wrote it, so no new member could install the published state.
     InheritedStateInvalid,
+    /// A node the approval lists has the same mesh key as a node it does
+    /// not list, so revoking the listed key would also cut off the other
+    /// node (D123).
+    ListedMeshKeyShared,
+    /// The replayed state already revokes a listed node's current
+    /// incarnation under another mesh key than the node row records, so the
+    /// row's key cannot be revoked without a second revocation of the same
+    /// incarnation (D123).
+    ListedMeshFenceConflict,
+    /// The mesh fencing journal cannot hold a revocation for every listed
+    /// node (D123).
+    MeshFenceCapacity,
 }
 
 impl fmt::Display for SurrenderError {
@@ -153,6 +165,9 @@ impl fmt::Display for SurrenderError {
             Self::PublicationReplaced => out.write_str("the recovery publication target is not the file this candidate's witness records"),
             Self::PublicationWitnessInvalid => out.write_str("the recovery publication witness is unreadable or bound to another candidate store, publication or epoch"),
             Self::InheritedStateInvalid => out.write_str("a replayed hold would not stay valid in a snapshot of the recovery epoch"),
+            Self::ListedMeshKeyShared => out.write_str("a node the approval lists shares its mesh key with a node it does not list, so its key cannot be revoked"),
+            Self::ListedMeshFenceConflict => out.write_str("a listed node's current incarnation is already revoked under another mesh key than its node row records"),
+            Self::MeshFenceCapacity => out.write_str("the mesh fencing journal cannot hold a revocation for every listed node"),
         }
     }
 }
@@ -562,6 +577,9 @@ fn refusal_reason(error: SurrenderError) -> &'static str {
         SurrenderError::PublicationLost => "publication-lost",
         SurrenderError::PublicationReplaced => "publication-replaced",
         SurrenderError::PublicationWitnessInvalid => "publication-witness-invalid",
+        SurrenderError::ListedMeshKeyShared => "listed-mesh-key-shared",
+        SurrenderError::ListedMeshFenceConflict => "listed-mesh-fence-conflict",
+        SurrenderError::MeshFenceCapacity => "mesh-fence-capacity",
     }
 }
 

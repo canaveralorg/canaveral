@@ -13,7 +13,7 @@ use super::*;
 use crate::{
     apply::compose::{RejoinCertificate, RejoinCleanup, RejoinRequest},
     persistence::{installation_epoch, mesh_fences},
-    MeshFences, MeshRevocation, INITIAL_EPOCH,
+    MeshFences, MeshRevision, MeshRevocation, INITIAL_EPOCH,
 };
 
 /// What `Join` decided.
@@ -47,7 +47,10 @@ fn recovered_epoch(reader: &impl Reader) -> Decision<u64> {
 
 /// Revocations of an earlier incarnation of `node` that no cleanup has
 /// closed yet.
-fn open_revocations(fences: &MeshFences, node: NodeActor) -> impl Iterator<Item = u64> + '_ {
+fn open_revocations(
+    fences: &MeshFences,
+    node: NodeActor,
+) -> impl Iterator<Item = MeshRevision> + '_ {
     fences
         .revocations
         .iter()
@@ -167,14 +170,14 @@ pub(in crate::apply) fn rejoin(
         }
         fence.recovery_incarnation = Some(next);
     } else {
-        if revocation == 0 || fences.revocations.contains_key(&revocation) {
+        if revocation == 0 || fences.at(revocation).next().is_some() {
             return Err(ErrorCode::InvalidRequest.into());
         }
         if fences.revocations.len() >= MeshFences::MAX_REVOCATIONS {
             return Err(ErrorCode::MeshFenceCapacity.into());
         }
         fences.revocations.insert(
-            revocation,
+            MeshRevision::at(revocation),
             MeshRevocation {
                 target: previous,
                 public_key: identity.mesh_public_key.clone(),
@@ -228,7 +231,7 @@ pub(in crate::apply) fn promote(
         return Err(ErrorCode::StaleIncarnation.into());
     }
     let mut fences = mesh_fences(reader)?;
-    let open: Vec<u64> = open_revocations(&fences, cleanup.node).collect();
+    let open: Vec<MeshRevision> = open_revocations(&fences, cleanup.node).collect();
     let identity = &value.cluster.identity;
     let recovery = fences
         .revocations
@@ -263,10 +266,8 @@ pub(in crate::apply) fn promote(
     if cleanup.ledger_revision != ledger.revision
         || value.cluster.ledger_revision != ledger.revision
         || fences
-            .revocations
-            .keys()
-            .next_back()
-            .is_some_and(|&latest| cleanup.revocations_through < latest)
+            .latest_index()
+            .is_some_and(|latest| cleanup.revocations_through < latest)
     {
         return Err(ErrorCode::VersionConflict.into());
     }

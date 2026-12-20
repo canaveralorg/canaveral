@@ -6,8 +6,8 @@ use crate::{
 };
 use canaveral_domain::{
     persistence::{mesh_fences, Record, RecordKey, Transaction},
-    Applied, ErrorCode, MeshDrainBounds, MeshFences, MeshReadBack, MeshRevocation, NodeActor,
-    NodeState, Outcome, StorageResult, StoreError,
+    Applied, ErrorCode, MeshDrainBounds, MeshFences, MeshReadBack, MeshRevision, MeshRevocation,
+    NodeActor, NodeState, Outcome, StorageResult, StoreError,
 };
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -131,7 +131,7 @@ pub(crate) fn apply(
                 }
             }
             fences.revocations.insert(
-                position.index,
+                MeshRevision::at(position.index),
                 MeshRevocation {
                     target,
                     public_key: node.cluster.identity.mesh_public_key.clone(),
@@ -370,11 +370,12 @@ impl SqliteStore {
         let Some(snapshot) = self.read_control_snapshot().await? else {
             return Ok(None);
         };
-        let Some((&revision, _)) = snapshot
+        let Some(revision) = snapshot
             .mesh_fences
             .revocations
             .iter()
             .find(|(_, fence)| fence.target == target)
+            .map(|(revision, _)| revision.index)
         else {
             return Ok(None);
         };

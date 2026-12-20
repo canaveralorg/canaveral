@@ -136,7 +136,7 @@ fn a_returning_survivor_rejoins_quarantined_and_keeps_stale_copies() {
     // admitted.
     let fences = mesh_fences(&r.f.tx).unwrap();
     assert_eq!(
-        fences.revocations.get(&REVOCATION),
+        fences.revocations.get(&REVOCATION.into()),
         Some(&MeshRevocation {
             target: HOST,
             public_key: r.old_key.clone(),
@@ -182,7 +182,7 @@ fn rejoin_marks_an_existing_revocation_and_binds_its_exact_successor() {
     let mut r = Rejoin::new();
     let mut fences = mesh_fences(&r.f.tx).unwrap();
     fences.revocations.insert(
-        REVOCATION - 1,
+        (REVOCATION - 1).into(),
         MeshRevocation {
             target: HOST,
             public_key: r.old_key.clone(),
@@ -202,7 +202,7 @@ fn rejoin_marks_an_existing_revocation_and_binds_its_exact_successor() {
     let fences = mesh_fences(&r.f.tx).unwrap();
     assert_eq!(fences.revocations.len(), 1);
     assert_eq!(
-        fences.revocations[&(REVOCATION - 1)].recovery_incarnation,
+        fences.revocations[&(REVOCATION - 1).into()].recovery_incarnation,
         Some(NEXT.incarnation)
     );
     let node = fixture_node(&r.f.tx, NEXT);
@@ -503,7 +503,7 @@ fn promotion_needs_exact_cleanup_at_the_current_revision() {
     assert!(node.cluster.roles.host.contains(&HostRole::Volume));
     assert!(!node.cluster.roles.control);
     let fences = mesh_fences(&r.f.tx).unwrap();
-    assert_eq!(fences.revocations[&REVOCATION].cleaned, Some(NEXT));
+    assert_eq!(fences.revocations[&REVOCATION.into()].cleaned, Some(NEXT));
     assert!(fences.allows(NEXT, FRESH));
     assert!(!fences.allows(HOST, &r.old_key));
     assert!(!fences.allows(NEXT, &r.old_key));
@@ -647,7 +647,7 @@ fn rejoin_refuses_without_a_recovery_proof_or_a_clean_ledger() {
     // An earlier revocation at the same position is never overwritten.
     let mut fences = mesh_fences(&r.f.tx).unwrap();
     fences.revocations.insert(
-        REVOCATION,
+        REVOCATION.into(),
         MeshRevocation {
             target: SECOND,
             public_key: format!("public-{}", SECOND.node_id),

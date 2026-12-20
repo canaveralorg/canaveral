@@ -7,8 +7,9 @@ use super::*;
 use crate::recovery::publish::witness;
 use crate::replication::{control_state, save_control_state, ControlState, MembershipDomainEffect};
 use canaveral_domain::{
-    persistence::{Reader as _, Record, RecordKey, Transaction as _},
-    Collection, Node, Object, PublicControlCa, Resource, Store as _, Subject,
+    persistence::{mesh_fences, Reader as _, Record, RecordKey, Transaction as _},
+    Collection, MeshFences, MeshReadBack, MeshRevision, MeshRevocation, Node, NodeActor, Object,
+    PublicControlCa, Resource, Store as _, Subject,
 };
 use std::path::Path;
 
@@ -447,6 +448,42 @@ fn records_except(path: &Path, ids: &[Uuid]) -> Vec<Vec<rusqlite::types::Value>>
     rows
 }
 
+/// [`records_except`] without the mesh fencing journal either.
+fn records_except_fences(path: &Path, ids: &[Uuid]) -> Vec<Vec<rusqlite::types::Value>> {
+    let fences = rusqlite::types::Value::Blob(encode(&RecordKey::MeshFences).unwrap());
+    let mut rows = records_except(path, ids);
+    rows.retain(|row| row[0] != fences);
+    rows
+}
+
+/// The committed mesh fencing journal of a store.
+fn fences(path: &Path) -> MeshFences {
+    mesh_fences(&crate::records::Rows::new(
+        &Connection::open(path).unwrap(),
+        None,
+    ))
+    .unwrap()
+}
+
+fn actor(node: &Node) -> NodeActor {
+    NodeActor {
+        node_id: node.id,
+        incarnation: node.cluster.incarnation,
+    }
+}
+
+fn fence(node: u128, incarnation: u64, key: &str) -> MeshRevocation {
+    MeshRevocation {
+        target: NodeActor {
+            node_id: Uuid::from_u128(node),
+            incarnation,
+        },
+        public_key: key.to_owned(),
+        cleaned: None,
+        recovery_incarnation: None,
+    }
+}
+
 /// D34: the published nodes are the replayed ones, with exactly `revoked`
 /// stripped of the control role and CA as Cluster's rule does it.
 fn assert_authority(path: &Path, before: &BTreeMap<Uuid, Node>, revoked: &[Uuid]) {
@@ -543,6 +580,7 @@ async fn trusted_pair_with(
         row.name = format!("Node {node}");
         row.cluster.roles.control = node <= 6;
         row.cluster.control_ca = cas.get(&id).cloned();
+        row.cluster.identity.mesh_public_key = format!("mesh-key-{node}");
         if node == 4 {
             row.cluster.incarnation = 2;
         }
@@ -1153,7 +1191,7 @@ async fn publication_takes_control_authority_from_every_old_issuer() {
     let all: Vec<_> = before.values().cloned().collect();
     assert_eq!(join_authorities(installation, &all).len(), 6);
     let revoked: Vec<_> = (2..=6).map(Uuid::from_u128).collect();
-    let untouched = records_except(&source.path, &revoked);
+    let untouched = records_except_fences(&source.path, &revoked);
     let changes = dump(&source.path)["changes"].len();
 
     let path = target(&candidate);
@@ -1165,8 +1203,10 @@ async fn publication_takes_control_authority_from_every_old_issuer() {
     // and the node outside the roster all lose the control role and CA in
     // the publication itself; the candidate's row and the host stay as
     // they were, and so does every other record.
+    // The lost voters' mesh keys are revoked in the same transaction; see
+    // two_of_four_revokes_both_lost_voters_mesh_keys_at_one_cut.
     assert_authority(&path, &before, &revoked);
-    assert_eq!(records_except(&path, &revoked), untouched);
+    assert_eq!(records_except_fences(&path, &revoked), untouched);
     let published: Vec<_> = nodes(&path).into_values().collect();
     assert_eq!(
         join_authorities(installation, &published),
@@ -2175,5 +2215,320 @@ async fn publication_refuses_inherited_holds_no_new_member_could_install() {
             frozen,
             "{case}"
         );
+    }
+}
+
+/// The lone survivor of two, with voter 2 lost and host-only nodes 8, 11
+/// and 12 listed beside it. Its own image, which the seed replays, holds a
+/// node row for voter 2 under incarnation 2, for listed hosts 8 and 11 and
+/// for unlisted host 9, each with a mesh key of its own; listed host 12 has
+/// no row. `setup` may change the image's rows and mesh journal before the
+/// seed; it gets the frozen log's last index.
+async fn listed_lone(setup: impl FnOnce(&mut crate::records::Rows<'_>, u64)) -> Survivor {
+    let candidate = Survivor::new(CANDIDATE).await;
+    let activation = candidate.membership().log_id().unwrap();
+    let mut intent = intent(2, [2], activation);
+    intent.fenced_hosts = [8, 11, 12].map(Uuid::from_u128).into();
+    candidate.freeze(activation, &intent.voters);
+    let template = nodes(&candidate.path)
+        .remove(&candidate.local.node_id)
+        .unwrap();
+    let db = candidate.db();
+    let mut rows = crate::records::Rows::new(&db, None);
+    for (node, incarnation, control) in [(2, 2, true), (8, 1, false), (9, 1, false), (11, 1, false)]
+    {
+        let id = Uuid::from_u128(node);
+        let mut row = template.clone();
+        row.id = id;
+        row.name = format!("Node {node}");
+        row.cluster.incarnation = incarnation;
+        row.cluster.roles.control = control;
+        row.cluster.control_ca = None;
+        row.cluster.identity.mesh_public_key = format!("mesh-key-{node}");
+        rows.put(node_key(id), Record::Resource(Resource::Node(row)))
+            .unwrap();
+    }
+    setup(&mut rows, candidate.applied().index);
+    drop(rows);
+    drop(db);
+    pledge(&candidate, None, &intent).await;
+    seed(&candidate, &candidate).await;
+    candidate
+}
+
+fn put_fences(rows: &mut crate::records::Rows<'_>, fences: MeshFences) {
+    rows.put(RecordKey::MeshFences, Record::MeshFences(fences))
+        .unwrap();
+}
+
+#[tokio::test]
+async fn publication_revokes_every_listed_mesh_key_at_the_sole_voter_entry() {
+    let stale = NodeActor {
+        node_id: Uuid::from_u128(9),
+        incarnation: 1,
+    };
+    let mut prior = MeshFences::default();
+    // Voter 2's earlier incarnation, closed by the current one. It does not
+    // stand in for the current incarnation's key.
+    let mut earlier = fence(2, 1, "old-key-2");
+    earlier.cleaned = Some(NodeActor {
+        node_id: Uuid::from_u128(2),
+        incarnation: 2,
+    });
+    prior.revocations.insert(MeshRevision::at(1), earlier);
+    // Listed host 8 was already revoked as an ordinary lost host.
+    prior
+        .revocations
+        .insert(MeshRevision::at(2), fence(8, 1, "mesh-key-8"));
+    // A host that left no row.
+    prior
+        .revocations
+        .insert(MeshRevision::at(3), fence(20, 1, "retired-20"));
+    let journal = prior.clone();
+    let original = listed_lone(move |rows, last| {
+        assert!(last > 3);
+        let mut journal = journal;
+        // The newest read-back the old epoch could hold.
+        journal.read_back.insert(
+            stale.node_id,
+            MeshReadBack {
+                incarnation: 1,
+                through: last,
+            },
+        );
+        put_fences(rows, journal);
+    })
+    .await;
+    prior = fences(&original.path);
+    let frozen = frozen_bytes(&original);
+    let lost = Uuid::from_u128(2);
+    let before = nodes(&original.path);
+    let replayed = records_except_fences(&original.path, &[lost]);
+
+    let reference_candidate = copy_survivor(&original);
+    let reference = target(&reference_candidate);
+    let receipt = publish_to(&reference_candidate).await.unwrap();
+    let cut = receipt.membership.index;
+
+    // Voter 2's current key and host 11's key are revoked at the
+    // sole-voter entry, in node ID order. Host 8 keeps its own revocation,
+    // host 12 has no key, and every replayed revocation and read-back stays.
+    let mut expected = prior.clone();
+    expected.revocations.insert(
+        MeshRevision {
+            index: cut,
+            slot: 0,
+        },
+        fence(2, 2, "mesh-key-2"),
+    );
+    expected.revocations.insert(
+        MeshRevision {
+            index: cut,
+            slot: 1,
+        },
+        fence(11, 1, "mesh-key-11"),
+    );
+    let published = fences(&reference);
+    assert_eq!(published, expected);
+    assert_authority(&reference, &before, &[lost]);
+    assert_eq!(records_except_fences(&reference, &[lost]), replayed);
+
+    // Only the listed nodes lose mesh authority, and no read-back of the
+    // old epoch reaches the cut.
+    let listed = [2, 8, 11].map(Uuid::from_u128);
+    for (id, node) in &before {
+        assert_eq!(
+            published.allows(actor(node), &node.cluster.identity.mesh_public_key),
+            !listed.contains(id),
+            "{id}"
+        );
+        assert!(!published.acknowledged(actor(node), cut), "{id}");
+    }
+    assert!(!published.needs_ack(stale, cut - 1));
+    assert!(published.needs_ack(stale, cut));
+
+    // A retry confirms the same publication and writes nothing, and a crash
+    // before or after the rename converges on the same cut.
+    let published_state = dump(&reference);
+    assert_eq!(publish_to(&reference_candidate).await.unwrap(), receipt);
+    assert_eq!(dump(&reference), published_state);
+    for point in ["staged", "renamed"] {
+        let candidate = copy_survivor(&original);
+        crash(&candidate, point).await;
+        assert_eq!(publish_to(&candidate).await.unwrap(), receipt, "{point}");
+        assert_eq!(dump(&target(&candidate)), published_state, "{point}");
+    }
+
+    // Started, the epoch's first plans exclude both, and the exclusion
+    // replacement needs is read at the cut.
+    let (_network, store) = start(&reference, receipt.marker).await;
+    let control = store.read_control_snapshot().await.unwrap().unwrap();
+    assert_eq!(control.mesh_fences, expected);
+    let exclusion = store
+        .mesh_exclusion(fence(11, 1, "").target, || None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(exclusion.revision, cut);
+    assert!(!exclusion.all_acknowledged());
+    store.shutdown().await.unwrap();
+    assert_eq!(frozen_bytes(&original), frozen);
+}
+
+#[tokio::test]
+async fn two_of_four_revokes_both_lost_voters_mesh_keys_at_one_cut() {
+    let (candidate, source, _) = trusted_pair().await;
+    let before = nodes(&source.path);
+    assert_eq!(fences(&source.path), MeshFences::default());
+    let receipt = publish_to(&candidate).await.unwrap();
+    let path = target(&candidate);
+    let cut = receipt.membership.index;
+
+    // Voter 4's row is a newer incarnation than the roster names; its
+    // current key is the one revoked.
+    let published = fences(&path);
+    assert_eq!(
+        published,
+        MeshFences {
+            revocations: BTreeMap::from([
+                (
+                    MeshRevision {
+                        index: cut,
+                        slot: 0
+                    },
+                    fence(3, 1, "mesh-key-3")
+                ),
+                (
+                    MeshRevision {
+                        index: cut,
+                        slot: 1
+                    },
+                    fence(4, 2, "mesh-key-4")
+                ),
+            ]),
+            read_back: BTreeMap::new(),
+        }
+    );
+    // The surviving voters, the learner, the node outside the roster and the
+    // host keep their mesh authority.
+    for (id, node) in &before {
+        let lost = [3, 4].map(Uuid::from_u128).contains(id);
+        assert_eq!(
+            published.allows(actor(node), &node.cluster.identity.mesh_public_key),
+            !lost,
+            "{id}"
+        );
+    }
+
+    // One read-back through the cut covers both revocations; the snapshot
+    // Raft rebuilds carries the shared revision, and a restart keeps it.
+    let survivor = actor(&before[&source.local.node_id]);
+    let mut read = published.clone();
+    read.read_back.insert(
+        survivor.node_id,
+        MeshReadBack {
+            incarnation: survivor.incarnation,
+            through: cut,
+        },
+    );
+    assert!(published.needs_ack(survivor, cut));
+    assert!(!read.needs_ack(survivor, cut));
+    let (_network, store) = start(&path, receipt.marker).await;
+    assert_eq!(
+        store
+            .read_control_snapshot()
+            .await
+            .unwrap()
+            .unwrap()
+            .mesh_fences,
+        published
+    );
+    store
+        .propose(crate::tests::initialise(store.identity()))
+        .await
+        .unwrap();
+    assert!(store.health().await.unwrap().snapshot_last_index >= Some(cut));
+    store.shutdown().await.unwrap();
+    let image = snapshot_bytes(&path);
+    assert!(holds(&image, &format!("\"{cut}.1\"")) || holds(&image, &format!("\\\"{cut}.1\\\"")));
+    let (_network, store) = start(&path, receipt.marker).await;
+    assert_eq!(
+        store
+            .read_control_snapshot()
+            .await
+            .unwrap()
+            .unwrap()
+            .mesh_fences,
+        published
+    );
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn publication_refuses_rather_than_skip_a_listed_mesh_key() {
+    // Unlisted host 9 holds listed host 11's key.
+    let shared = listed_lone(|rows, _| {
+        let id = Uuid::from_u128(9);
+        let Some(Record::Resource(Resource::Node(mut row))) = rows.get(&node_key(id)).unwrap()
+        else {
+            panic!("host 9 has a row");
+        };
+        row.cluster.identity.mesh_public_key = "mesh-key-11".into();
+        rows.put(node_key(id), Record::Resource(Resource::Node(row)))
+            .unwrap();
+    })
+    .await;
+    // Voter 2's current incarnation is revoked under another key.
+    let conflict = listed_lone(|rows, _| {
+        let mut journal = MeshFences::default();
+        journal
+            .revocations
+            .insert(MeshRevision::at(1), fence(2, 2, "other-key"));
+        put_fences(rows, journal);
+    })
+    .await;
+    // Room for voter 2's revocation but not also host 11's.
+    let full = listed_lone(|rows, _| {
+        let revocations = (0..MeshFences::MAX_REVOCATIONS as u32 - 1)
+            .map(|slot| {
+                (
+                    MeshRevision { index: 1, slot },
+                    fence(1_000 + u128::from(slot), 1, &format!("retired-{slot}")),
+                )
+            })
+            .collect();
+        put_fences(
+            rows,
+            MeshFences {
+                revocations,
+                read_back: BTreeMap::new(),
+            },
+        );
+    })
+    .await;
+    // A read-back no entry of the frozen log could commit would already
+    // acknowledge the cut.
+    let ahead = listed_lone(|rows, last| {
+        let mut journal = MeshFences::default();
+        journal.read_back.insert(
+            Uuid::from_u128(9),
+            MeshReadBack {
+                incarnation: 1,
+                through: last + 1,
+            },
+        );
+        put_fences(rows, journal);
+    })
+    .await;
+    for (candidate, refusal) in [
+        (ahead, SurrenderError::Storage(StoreError::Corrupt)),
+        (shared, SurrenderError::ListedMeshKeyShared),
+        (conflict, SurrenderError::ListedMeshFenceConflict),
+        (full, SurrenderError::MeshFenceCapacity),
+    ] {
+        let frozen = frozen_bytes(&candidate);
+        assert_eq!(publish_to(&candidate).await, Err(refusal));
+        assert!(!targeted(&candidate), "{refusal:?}");
+        assert_eq!(frozen_bytes(&candidate), frozen, "{refusal:?}");
     }
 }

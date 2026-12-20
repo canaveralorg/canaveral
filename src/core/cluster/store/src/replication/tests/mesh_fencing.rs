@@ -348,7 +348,7 @@ async fn mesh_fence_capacity_preserves_tombstones_and_existing_read_back() {
     let revocations = (1..=MeshFences::MAX_REVOCATIONS as u64)
         .map(|index| {
             (
-                index,
+                index.into(),
                 MeshRevocation {
                     target: NodeActor {
                         node_id: Uuid::from_u128(10_000 + u128::from(index)),
@@ -414,7 +414,7 @@ async fn mesh_fence_capacity_preserves_tombstones_and_existing_read_back() {
     assert_eq!(fences.read_back.len(), MeshFences::MAX_READ_BACK);
     assert!(fences.acknowledged(current, 2));
     assert!(!fences.acknowledged(voter, 2));
-    assert!(!fences.allows(full.revocations[&1].target, "retired-key-1"));
+    assert!(!fences.allows(full.revocations[&1.into()].target, "retired-key-1"));
     group.close().await;
 }
 

@@ -15,6 +15,14 @@
 //! the domain as well (D34), exactly as an applied membership change does
 //! for each issuer it drops.
 //!
+//! The same transaction also revokes the mesh key of every node the
+//! verified approval lists, voter or host-only, so the epoch never runs with
+//! a listed key admitted. Each revocation is the one an ordinary lost host
+//! gets (D110), committed by the sole-voter entry: its revision is that
+//! entry's log index, the revision of the first mesh plan of the epoch, and
+//! the listed nodes take consecutive slots at it. No read-back of the old
+//! epoch reaches that index, so none acknowledges the cut.
+//!
 //! A candidate store publishes to one place only: a directory named
 //! [`TARGET_DIRECTORY`] inside the candidate store's own directory, derived
 //! from the physical location of the frozen store and never chosen by the
@@ -63,8 +71,11 @@ use crate::{
     replication::{AppliedTrust, MembershipDomainEffect, PeerIdentity},
 };
 use canaveral_domain::{
-    persistence::{installation_epoch, installation_row, Reader, Record, RecordKey},
-    Collection, Node, Object, Resource, Subject,
+    persistence::{
+        installation_epoch, installation_row, mesh_fences, Reader, Record, RecordKey, Transaction,
+    },
+    Collection, MeshFences, MeshRevision, MeshRevocation, Node, NodeActor, Object, Resource,
+    Subject,
 };
 use openraft::vote::RaftLeaderId;
 use std::{
@@ -116,7 +127,8 @@ pub struct PublishReceipt {
 /// missing premise refuses with a named error and leaves no store.
 ///
 /// The published store keeps every replayed domain record, loss pin,
-/// renewal and promise hold, maintenance offer and revocation. Each
+/// renewal and promise hold, maintenance offer and revocation. It also
+/// revokes each listed node’s mesh key (see [`revoke_listed_mesh_keys`]). Each
 /// replicated hold stays as its old leader wrote it; the control state
 /// records the new epoch's first entry as a recovery base, so a snapshot of
 /// the new epoch carries the holds as claims of the epoch that wrote them.
@@ -824,6 +836,9 @@ fn rewrite(
     {
         return Ok(Err(error));
     }
+    if let Err(error) = revoke_listed_mesh_keys(&tx, intent, id.index)? {
+        return Ok(Err(error));
+    }
 
     // The old snapshot is the old epoch's and names the old roster. The
     // selected survivor's local journal stays in its frozen store.
@@ -951,6 +966,132 @@ fn revoke_old_authority(
     Ok(Ok(()))
 }
 
+/// D123: revoke the mesh key of every node `intent` lists, in the
+/// transaction that installs the sole-voter roster at log index `revision`.
+///
+/// `intent` is the seed's, which [`seeded`] checked against the signed
+/// approval under the candidate's durable recovery key before staging, and
+/// its listed voters and host-only nodes are treated alike. Each listed node row gets the revocation an ordinary
+/// lost host gets (D110): of its current incarnation, under the key the
+/// row records, not yet cleaned and with no recovery successor, so the
+/// existing cleanup, rejoin and replacement rules apply to it unchanged. A
+/// listed incarnation the replayed state already revokes under that key
+/// keeps its revocation as it is; a revocation of an earlier incarnation
+/// or of another node does not stand in for it. Every revocation the
+/// replayed state holds is kept.
+///
+/// The new revocations share one revision, `revision`, in node ID order:
+/// the first mesh plan of the epoch carries them together, and a
+/// read-back through it covers them all. Every replayed revocation and
+/// read-back names an index of the frozen log, below `revision`, so none
+/// can stand for the cut; a journal that says otherwise is corrupt.
+///
+/// A listed node without a node row has no mesh key in the replicated
+/// state, and so no mesh authority to revoke. Publication refuses, rather
+/// than skip a listed key, when the key is also an unlisted node's, when
+/// the listed incarnation is revoked under another key, and when the
+/// journal cannot hold every revocation. Every unlisted node keeps exactly
+/// the mesh authority it had.
+fn revoke_listed_mesh_keys(
+    tx: &Connection,
+    intent: &Intent,
+    revision: u64,
+) -> StorageResult<Result<(), SurrenderError>> {
+    let mut rows = Rows::new(
+        tx,
+        #[cfg(test)]
+        None,
+    );
+    let before = mesh_fences(&rows)?;
+    if !before.valid()
+        || before
+            .latest_index()
+            .is_some_and(|latest| latest >= revision)
+        || before
+            .read_back
+            .values()
+            .any(|read| read.through >= revision)
+    {
+        return Err(StoreError::Corrupt);
+    }
+    let listed: BTreeSet<Uuid> = intent.fenced.union(&intent.fenced_hosts).copied().collect();
+    let (listed_rows, unlisted): (Vec<Node>, Vec<Node>) = all_nodes(&rows)?
+        .into_values()
+        .partition(|node| listed.contains(&node.id));
+    let mut cut = Vec::new();
+    for node in listed_rows {
+        let target = actor(&node);
+        let key = node.cluster.identity.mesh_public_key;
+        match before
+            .revocations
+            .values()
+            .find(|fence| fence.target == target)
+        {
+            Some(fence) if fence.public_key == key => {}
+            Some(_) => return Ok(Err(SurrenderError::ListedMeshFenceConflict)),
+            None => cut.push(MeshRevocation {
+                target,
+                public_key: key,
+                cleaned: None,
+                recovery_incarnation: None,
+            }),
+        }
+    }
+    if cut.is_empty() {
+        return Ok(Ok(()));
+    }
+    if before.revocations.len() + cut.len() > MeshFences::MAX_REVOCATIONS {
+        return Ok(Err(SurrenderError::MeshFenceCapacity));
+    }
+    let mut after = before.clone();
+    for (slot, fence) in cut.into_iter().enumerate() {
+        let slot = u32::try_from(slot).map_err(|_| StoreError::Corrupt)?;
+        after.revocations.insert(
+            MeshRevision {
+                index: revision,
+                slot,
+            },
+            fence,
+        );
+    }
+    for node in &unlisted {
+        let key = &node.cluster.identity.mesh_public_key;
+        if before.allows(actor(node), key) != after.allows(actor(node), key) {
+            return Ok(Err(SurrenderError::ListedMeshKeyShared));
+        }
+    }
+    if !after.valid() {
+        return Err(StoreError::Corrupt);
+    }
+    rows.put(RecordKey::MeshFences, Record::MeshFences(after))?;
+    Ok(Ok(()))
+}
+
+fn actor(node: &Node) -> NodeActor {
+    NodeActor {
+        node_id: node.id,
+        incarnation: node.cluster.incarnation,
+    }
+}
+
+/// Every node row, by node ID.
+fn all_nodes(rows: &Rows<'_>) -> StorageResult<BTreeMap<Uuid, Node>> {
+    let mut found = BTreeMap::new();
+    let mut after = None;
+    loop {
+        let page = rows.objects(Collection::Nodes, after, 128)?;
+        let Some((last, _)) = page.last() else {
+            return Ok(found);
+        };
+        after = Some(last.id);
+        for (_, record) in page {
+            if let Record::Resource(Resource::Node(node)) = record {
+                found.insert(node.id, node);
+            }
+        }
+    }
+}
+
 fn node_key(id: Uuid) -> RecordKey {
     RecordKey::Subject(Subject::Object(Object {
         collection: Collection::Nodes,
@@ -961,24 +1102,13 @@ fn node_key(id: Uuid) -> RecordKey {
 /// Every node row other than `candidate` whose control role or recorded CA
 /// could still grant control authority, whatever its state.
 fn control_nodes(rows: &Rows<'_>, candidate: Uuid) -> StorageResult<Vec<Node>> {
-    let mut found = Vec::new();
-    let mut after = None;
-    loop {
-        let page = rows.objects(Collection::Nodes, after, 128)?;
-        let Some((last, _)) = page.last() else {
-            return Ok(found);
-        };
-        after = Some(last.id);
-        for (_, record) in page {
-            if let Record::Resource(Resource::Node(node)) = record {
-                if node.id != candidate
-                    && (node.cluster.roles.control || node.cluster.control_ca.is_some())
-                {
-                    found.push(node);
-                }
-            }
-        }
-    }
+    Ok(all_nodes(rows)?
+        .into_values()
+        .filter(|node| {
+            node.id != candidate
+                && (node.cluster.roles.control || node.cluster.control_ca.is_some())
+        })
+        .collect())
 }
 
 fn unavailable() -> SurrenderError {
