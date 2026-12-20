@@ -1957,3 +1957,49 @@ six managed installations were reset.
 01e58108e821a2b1388bd7504a50e5e39c32d00a299e6c453a322136f72384f4  proof6.json
 d79f4af015aa4e4ae2bce8cd8d4d113733c6ba14d41d50c8acb613dc2446001e  assessment
 ```
+
+## Guest updates during timing measurements on 20 December 2026
+
+**Refused, then measured again.** The next three-voter Linux ARM64
+deployment used the same `931809d18` runtime. With unattended upgrades
+active, h1's journal recorded four starts of the same transient KVM
+renewal probe between 05:38:04 and 05:42:04 UTC. The probe refused the
+observation count. The stop series produced no timing receipt. No
+promotion or pause was attempted on that data.
+
+The guests already had the two networkd drop-ins by the last restart.
+Four routes to peers were still missing on h1. The daemon reported an
+open mesh gate and zero verified direct paths. With the updates finished,
+a dry run showed the four missing /32 routes, and prepare restored them
+from the current deployment's topology. All 20 directed mesh paths then
+verified. The receipt-based dry run also succeeded on c1 and refused
+a mismatched boot.
+
+A fresh 300 s measurement from 05:47:41 UTC and a new pair of KVM
+probes on h1 produced stop upper bounds of 111.254064 and 66.009600 ms.
+Profile 11 used 26 measurements. All three voters reported that profile.
+The profile file's SHA-256 was
+`ac0d0955b2497d061264f118373794f02aea54d8301c220658c0549147c40ef0`.
+
+## Promotion with stable clock adjustments on 20 December 2026
+
+**Inconclusive.** From 05:56:38 to 05:58:55 UTC harness `b91d3d2b3`
+used the preceding profile 11. All 20 directed mesh paths verified before
+the trial. The first three voters agreed on c1 in term 6. The third poll
+after promotion confirmed all four on that leader before the pause.
+
+| Observation | Result |
+| --- | --- |
+| Promotion and election | c4 won term 7 during the 20 s pause. The upper bound for both changes was 8.787 s within one 90 s lease. |
+| Renewals | 86 grants in the record, 39 from the successor after both changes. The maximum gap was 28.000 s. The target stayed populated across 35 rounds. |
+| Coverage | All five calibrated guests kept the same clock adjustment. The only gap was controller timing on c4. Its boot was calibrated for ordering events, but the profile was measured before c4 joined and covered only c1 through c3 as controllers. |
+
+The independent assessment of the same raw file agreed. There were no
+failed checks. After the pause all four voters reported the same leader
+and profile. The original VM was Ready on permit 1 with no restart. After
+withdrawal both hosts were empty and all six managed installations reset.
+
+```text
+b58700e0d98ad04932b8bac9d93db746bbeebc228cfad99129db3c4ee61a48cb  proof6.json
+64f83ed2055b88450f5f9583fbaf0a387d1b8d5013bb9e20203a9e3ea2063673  assessment
+```
