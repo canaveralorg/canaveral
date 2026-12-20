@@ -2100,8 +2100,9 @@ during the build, provides its mesh provisioner.
 
 ### Form the cluster as root
 
-These commands replace the VM formation block. Start c1 as the sole voter,
-create the operator, and write the operator wrapper. Setup writes the
+These commands replace the VM formation block. Start c1 as the sole voter
+with its host inventory reporter off, create the operator and write the
+operator wrapper. Setup writes the
 installation recovery key to `recovery-key.txt` in the private base
 directory with `--recovery-key-file`; without it the CLI would write the
 key to its working directory, the synced source tree. The key is offline
@@ -2118,7 +2119,7 @@ address=$(ip -4 -o addr show dev eth0 scope global | awk 'NR == 1 {sub(/\/.*/, "
 test -n "$address"
 printf '%s\n' "$address" >"$base/enrolment-address"
 systemd-run --unit=canaveral-names-serve --setenv=HOME=/root \
-  "$binary" --output json serve --control true \
+  "$binary" --output json serve --control true --host false \
   --state-dir "$base/state" --runtime-dir "$base/runtime" \
   --node-name cnv-lab-c1 --bind 127.0.0.1:18080 --replication-bind 127.0.0.1:18444 \
   --enrolment-bind "$address:18443" --mesh-advertise "$address:51820"
@@ -2183,8 +2184,10 @@ GUEST
 done
 ```
 
-Give c1 its control-only roles at its own current node version, and check
-the three members:
+Give c1 its control-only roles and check the three members. Keep the
+update helper in c1 for the hosts too. A new inventory report can change
+the node version between the read and the update. Only a version conflict
+allows another attempt. Each retry reads the current version first.
 
 ```sh
 "$lab" run cnv-lab-c1 --root -- bash -s -- "$base" <<'GUEST'
@@ -2193,8 +2196,29 @@ base=$1
 cvl() { "$base/cvl" "$@"; }
 node=$(cvl node list | jq -er '[.items[] | select(.cluster.roles.control)] |
   if length == 1 then .[0].id else error("expected one control node") end')
-version=$(cvl node show "$node" | jq -er .version)
-cvl node update "$node" --version "$version" --roles-file "$base/control-roles.json" >/dev/null
+cat >"$base/configure-node" <<'CONFIGURE'
+#!/bin/bash
+set -euo pipefail
+umask 077
+base=$(dirname "$0")
+node=$1
+shift
+problem=$(mktemp "$base/update.XXXXXXXX")
+trap 'rm -f -- "$problem"' EXIT
+for attempt in 1 2 3 4 5; do
+  version=$("$base/cvl" node show "$node" | jq -er .version)
+  if "$base/cvl" node update "$node" --version "$version" "$@" >/dev/null 2>"$problem"; then
+    exit 0
+  fi
+  if [[ $attempt == 5 ]] || ! jq -se 'length == 1 and .[0].code == "version_conflict"' "$problem" >/dev/null; then
+    cat "$problem" >&2
+    exit 1
+  fi
+  sleep 0.2
+done
+CONFIGURE
+chmod 0700 "$base/configure-node"
+"$base/configure-node" "$node" --roles-file "$base/control-roles.json"
 cvl node list | jq -e '.items |
   length == 3 and all(.[]; .cluster.state == "active") and
   ([.[] | select(.cluster.roles.control and .cluster.roles.host == [])] | length == 1) and
@@ -2237,10 +2261,43 @@ for i in 1 2 3; do
 done
 ```
 
-Review the three plans and each guest's complete firewall policy
-(`nft list ruleset`) before acknowledging host forwarding. Record the
-`eth0` address, link settings and default route before and after prepare.
-Then, in the same terminal:
+The `cluster` profile already enables IPv4 forwarding. Inspect the complete
+policy in each disposable guest with `nft list ruleset` and, where
+available, `iptables-legacy-save`. Compare the three dry runs with the
+actual interfaces, endpoint addresses and peer routes. Keep forwarding
+closed except for WireGuard UDP on port 51820 between this endpoint
+and the other two, across `cnv-mesh-host` and `eth0`. A permissive
+forward chain alone is insufficient.
+
+On fresh guests dedicated to this recipe, install the following filter
+once before preparing routes. It drops unrelated transit traffic in the
+guest's initial network namespace. It leaves local input and output and
+the project networks inside the mesh namespace alone. Stop if a guest
+already has this table, another transit workload or a conflicting policy.
+
+```sh
+for i in 1 2 3; do
+  peers=()
+  for j in 1 2 3; do
+    if [[ $i != "$j" ]]; then peers+=("198.18.124.$j"); fi
+  done
+  "$lab" run "cnv-lab-c$i" --root -- bash -s -- "198.18.124.$i" "${peers[@]}" <<'GUEST'
+set -euo pipefail
+nft -f - <<RULES
+create table inet cvl_lab_names
+add chain inet cvl_lab_names transit { type filter hook forward priority 0; policy drop; }
+add rule inet cvl_lab_names transit iifname "cnv-mesh-host" oifname "eth0" ip saddr $1 ip daddr { $2, $3 } udp sport 51820 udp dport 51820 counter accept
+add rule inet cvl_lab_names transit iifname "eth0" oifname "cnv-mesh-host" ip saddr { $2, $3 } ip daddr $1 udp sport 51820 udp dport 51820 counter accept
+RULES
+nft list ruleset
+if command -v iptables-legacy-save >/dev/null; then iptables-legacy-save; fi
+GUEST
+done
+```
+
+Check the effective policy again before acknowledging forwarding. Record
+the `eth0` address, link settings and default route before and after
+prepare. Keep the filter until the disposable guest is destroyed.
 
 ```sh
 for i in 1 2 3; do
@@ -2250,10 +2307,11 @@ for i in 1 2 3; do
 done
 ```
 
-Start each mesh worker as root. c2 and c3 also get `--project-guard`: the
-worker writes the guard file that their executors read, and without it the
-worker drops project routes, so names answer local replicas only. c1 runs
-no executor and needs no guard. The block also sets forwarding in the
+Start each mesh worker as root. On c2 and c3 the executor writes the
+project guard after verifying the network boundary. The mesh worker
+checks that file through `--project-guard` before accepting project routes.
+Without it, names answer local replicas only. c1 runs no executor and
+needs no guard. The block also sets forwarding in the
 mesh namespace of c2 and c3, which carries their routed project slices.
 
 ```sh
@@ -2316,7 +2374,7 @@ if [ "$this" = 1 ]; then
   address=$(cat "$base/enrolment-address")
   ip -4 -o addr show dev eth0 scope global | grep -F " $address/" >/dev/null
   systemd-run --unit=canaveral-names-serve --setenv=HOME=/root \
-    "$binary" --output json serve --control true \
+    "$binary" --output json serve --control true --host false \
     --state-dir "$base/state" --runtime-dir "$base/runtime" \
     --node-name cnv-lab-c1 --bind 127.0.0.1:18080 --replication-bind 127.0.0.1:18444 \
     --enrolment-bind "$address:18443" --mesh-advertise 198.18.124.1:51820
@@ -2393,9 +2451,8 @@ jq -n '
 hosts=$(cvl node list | jq -er '[.items[] | select(.cluster.roles.control | not) | .id] |
   if length == 2 then .[] else error("expected two host nodes") end')
 for node in $hosts; do
-  version=$(cvl node show "$node" | jq -er .version)
-  cvl node update "$node" --version "$version" --roles-file "$base/host-roles.json" \
-    --tenancy-file "$base/tenancy.json" --budgets-file "$base/budgets.json" >/dev/null
+  "$base/configure-node" "$node" --roles-file "$base/host-roles.json" \
+    --tenancy-file "$base/tenancy.json" --budgets-file "$base/budgets.json"
   cvl node show "$node"
 done
 jq . "$base/names.json"
@@ -2537,7 +2594,7 @@ ip -4 -o addr show dev eth0 scope global | grep -F " $address/" >/dev/null
 systemctl stop canaveral-names-serve
 systemctl reset-failed canaveral-names-serve 2>/dev/null || true
 systemd-run --unit=canaveral-names-serve --setenv=HOME=/root \
-  "$binary" --output json serve --control true \
+  "$binary" --output json serve --control true --host false \
   --state-dir "$base/state" --runtime-dir "$base/runtime" \
   --node-name cnv-lab-c1 --bind 127.0.0.1:18080 --replication-bind 127.0.0.1:18444 \
   --enrolment-bind "$address:18443" --mesh-advertise 198.18.124.1:51820 \
