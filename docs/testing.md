@@ -861,11 +861,12 @@ in the driver's own process.
 The opt-in `held-grant` stage is a separate stage for two of four survivors
 whose only holds are keyed protected renewal confirmations (D123). Every
 other stage keeps skipping publication for any hold, including these. Before
-intake, it reads each of the selected source's confirmations through the
-store's own codecs. Each must be a protected renewal keyed by the execution
+intake, it reads both survivors' confirmations through the store's own
+codecs. Each must be a protected renewal keyed by the execution
 it renews, filed at its own confirmation position, with its leader and
-execution in the old epoch. The stage also records the store's own validity
-and restore checks of the renewal history. It reports
+execution in the old epoch. For the other survivor, any confirmations must
+pass the store's validity and restore checks before intake. For the selected
+source, the driver records those checks and publication enforces them. It reports
 `held_grant_scope=store-mechanics-test-clock-memory-transport-only`,
 `held_grant_source_confirmations`, `held_grant_source_valid`,
 `held_grant_source_restorable` and
@@ -904,7 +905,7 @@ placeholder when no retained entry records one). The restart evidence is
 local store startup only. Production recovery, daemon startup, real
 transports and TLS, replication, a completed rejoin, signing or dispatch authority,
 host fencing, replaying a tail, draining holds, and wait timing on a
-qualified clock remain untested here. Twelve regular tests use fixture stores.
+qualified clock remain untested here. The regular tests use fixture stores.
 The competition fixture puts the higher-ID survivor first and gives it the
 selected log. The lower candidate still publishes and starts twice. With
 an unapplied tail on the selected log, the same competition converges and
@@ -929,7 +930,7 @@ new epoch, a dropped dispatch capability,
 an active renewal confirmation, a retagged renewal and a dropped floor. The
 readback refuses each with its own reason.
 
-[Four held-grant tests](../src/core/cluster/store/src/recovery/held_grant_tests.rs)
+[Five held-grant tests](../src/core/cluster/store/src/recovery/held_grant_tests.rs)
 use two real stores whose leaders admitted a protected execution and
 confirmed its renewal, as the store grant tests do. On those inputs,
 `publish`, `compete` and `crash` still report `seed=skipped:holds-present`.
@@ -940,8 +941,11 @@ confirmation and one that is not a protected renewal. The ordinary readback
 refuses the untouched copy as holding an active hold. Forging the source's
 committing term leaves the stage to the store's publication, which refuses
 it as `inherited-state-invalid`. A forged execution epoch or key is refused
-before intake. The stage refuses one survivor of two and skips the other
-cases: no confirmation, a loss pin beside it, and an unapplied tail.
+before intake. With the selected source intact, the driver also refuses a
+refiled confirmation, a non-renewal command or a wrong committing term on
+the other survivor. The stage refuses one survivor of two. It skips
+publication when the source has no confirmation, when there is also a loss
+pin, or when the selected log has an unapplied tail.
 
 The
 [signed intake tests](../src/core/cluster/store/src/recovery/intake_tests.rs)

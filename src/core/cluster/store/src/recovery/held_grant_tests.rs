@@ -6,11 +6,11 @@
 //! This stage attempts it only when every hold left on two survivors of
 //! four is a keyed protected renewal confirmation (D123), the selected log
 //! has no unapplied entry, and the selected source holds at least one such
-//! confirmation. It reads each of the selected source's confirmations
+//! confirmation. It reads each survivor's confirmations
 //! before intake: its execution key, filed position, grant content, old
 //! epoch, and the store's own validity and restore checks of its renewal
 //! history. It then runs the `crash` flow (competition and a lost reply),
-//! seeds under the daemon's renewal policy, lets the store's own publication
+//! seeds under the test renewal gate, lets the store's own publication
 //! decide, and requires every confirmation exactly as read, and nothing
 //! else, in the read-back and in both isolated starts. A confirmation that
 //! is missing, changed, filed elsewhere, or names the new epoch is a
@@ -161,13 +161,10 @@ pub(super) async fn check_started(
         .or_else(|_| refuse("the started store's held grants could not be read"))?
 }
 
-/// Read the selected source's confirmations from its frozen copy, before
-/// intake writes anything to it.
-pub(super) async fn source(cut: &Cut, report: &mut Report) -> Result<HeldGrants, Refusal> {
-    let selected = &cut.survivors[cut.selected];
-    let local = selected.copy.marker;
-    let epoch = cut.epoch;
-    let db = open_copy(selected.copy.path.clone(), local).await?;
+/// Read a survivor's confirmations before intake writes anything to its copy.
+async fn frozen_grants(survivor: &Inspected, epoch: u64) -> Result<HeldGrants, Refusal> {
+    let local = survivor.copy.marker;
+    let db = open_copy(survivor.copy.path.clone(), local).await?;
     let result = db
         .run(move |handle| read(&handle.connection, local, epoch))
         .await;
@@ -175,16 +172,26 @@ pub(super) async fn source(cut: &Cut, report: &mut Report) -> Result<HeldGrants,
         .await
         .or_else(|_| refuse("could not close a private copy"))?;
     let held = result.or_else(|_| refuse("a private copy could not be read"))??;
-    if held.grants.len() as u64 != selected.inspection.holds.renewal_confirmations {
-        return refuse("the selected source's confirmations changed after inspection");
+    if held.grants.len() as u64 != survivor.inspection.holds.renewal_confirmations {
+        return refuse("a survivor's confirmations changed after inspection");
     }
-    let others: u64 = cut
-        .survivors
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| *index != cut.selected)
-        .map(|(_, survivor)| survivor.inspection.holds.renewal_confirmations)
-        .sum();
+    Ok(held)
+}
+
+/// Publication validates only the selected image. Check the other survivor's
+/// records here so a malformed hold cannot disappear from the rehearsal.
+pub(super) async fn source(cut: &Cut, report: &mut Report) -> Result<HeldGrants, Refusal> {
+    let held = frozen_grants(&cut.survivors[cut.selected], cut.epoch).await?;
+    let mut others = 0;
+    for (index, survivor) in cut.survivors.iter().enumerate() {
+        if index != cut.selected {
+            let other = frozen_grants(survivor, cut.epoch).await?;
+            if !other.grants.is_empty() && !(other.valid && other.restorable) {
+                return refuse("the other survivor's held grants are not valid and restorable");
+            }
+            others += other.grants.len();
+        }
+    }
     report.put(
         "held_grant_scope",
         "store-mechanics-test-clock-memory-transport-only",
@@ -564,6 +571,8 @@ fn execution_generation(value: &mut serde_json::Value) -> &mut serde_json::Value
 #[tokio::test]
 async fn the_held_grant_stage_refuses_forged_source_grants_and_leaves_no_publication() {
     let (candidate, source) = held_pair().await;
+    let (original, _) = Root::new(&[&candidate, &source]).derive_and_sign(2).await;
+    let selected: usize = original.get("selected_source").unwrap().parse().unwrap();
     type Forge = fn(&Connection, Uuid);
     let cases: [(Forge, &str); 3] = [
         // Store mechanics decide: the store's own publication refuses a
@@ -599,21 +608,73 @@ async fn the_held_grant_stage_refuses_forged_source_grants_and_leaves_no_publica
         ),
     ];
     for (forge, reason) in cases {
-        // Forge both survivors, so whichever is selected carries it.
         let forged = [copy_survivor(&candidate), copy_survivor(&source)];
-        for survivor in &forged {
-            let db = survivor.db();
+        {
+            let db = forged[selected].db();
             let key = *keyed_grants(&db).keys().next().unwrap();
             forge(&db, key);
         }
         let root = Root::new(&[&forged[0], &forged[1]]);
-        let (_, digest) = root.derive_and_sign(2).await;
+        let (derived, digest) = root.derive_and_sign(2).await;
+        assert_eq!(
+            derived.get("selected_source"),
+            original.get("selected_source")
+        );
         assert_eq!(
             root.run(Stage::HeldGrant, &digest).await.err(),
             Some(Refusal(reason.into())),
             "{reason}"
         );
         root.assert_clean();
+    }
+}
+
+#[tokio::test]
+async fn the_held_grant_stage_validates_the_other_survivor_before_intake() {
+    let (candidate, source) = held_pair().await;
+    let (original, _) = Root::new(&[&candidate, &source]).derive_and_sign(2).await;
+    let selected: usize = original.get("selected_source").unwrap().parse().unwrap();
+    for (fault, reason) in [
+        ("position", "a held grant is filed at another position"),
+        ("command", "a held grant is not a keyed protected renewal"),
+        (
+            "term",
+            "the other survivor's held grants are not valid and restorable",
+        ),
+    ] {
+        let pair = [copy_survivor(&candidate), copy_survivor(&source)];
+        {
+            let db = pair[1 - selected].db();
+            if fault == "position" {
+                assert_eq!(
+                    db.execute(
+                        "UPDATE renewal_confirmations SET position = position + 1",
+                        []
+                    )
+                    .unwrap(),
+                    1
+                );
+            } else {
+                let (key, mut grant) = keyed_grants(&db).into_iter().next().unwrap();
+                if fault == "command" {
+                    grant["command"] = serde_json::Value::Null;
+                } else {
+                    *committing_term(&mut grant) = 9.into();
+                }
+                save_grant(&db, key, &grant);
+            }
+        }
+        let root = Root::new(&[&pair[0], &pair[1]]);
+        let (derived, digest) = root.derive_and_sign(2).await;
+        assert_eq!(
+            derived.get("selected_source"),
+            original.get("selected_source")
+        );
+        assert_eq!(
+            root.run(Stage::HeldGrant, &digest).await.err(),
+            Some(Refusal(reason.into())),
+            "{fault}"
+        );
     }
 }
 

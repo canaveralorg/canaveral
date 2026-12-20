@@ -237,7 +237,7 @@ async fn run_in(
                 let name = stage.name();
                 return refuse(format!("{name} requires two survivors of four"));
             }
-            // Read before intake, from the selected source's frozen copy.
+            // Validate both frozen copies before intake and keep the selected grants.
             let held = if stage == Stage::HeldGrant {
                 Some(held_grant::source(&cut, &mut report).await?)
             } else {
