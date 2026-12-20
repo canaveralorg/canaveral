@@ -1463,6 +1463,15 @@ also checked the four-voter confirmation before the first regain cut.
 The SHA-256 of the second assessment was
 `76aeced6d36d52ad23d74375a0da95553e62a5754391c39315f6239a4cbd50e5`.
 
+At `74b5d6c74` the same recording was **inconclusive**. That grader
+requires the four raw status reads before the split and an agreement
+poll within 60 seconds of each confirmed deposition. This recording
+only kept a summary of the preflight leader. Without the four reads,
+the grader cannot establish the initial term or the sequence of
+successors. It recorded missing evidence and no failed checks. The
+SHA-256 of this assessment was
+`c69149197ff0a190a459351197a5cdf404696057f643f8baddb656117c92eb0c`.
+
 ## Deposed leader after the one-way cut on 20 December 2026
 
 Proof 4 passed on the same six guests and measured profile at
