@@ -1024,6 +1024,21 @@ of 60–960 ms plus up to 79 ms of seeded jitter. The normal call deadline is
 has a 15-second deadline. Idle sessions send a keepalive every five seconds.
 Snapshots have a 180-second deadline.
 
+`raft::config` sets Openraft's timings explicitly, because the lane drives
+heartbeats and elections and Openraft's defaults assume a local network:
+
+| Setting | Value | Role on this lane |
+| --- | --- | --- |
+| `heartbeat_interval` | 200 ms | Deadline of each heartbeat and append call. A reply after it counts as a lost call, also for renewal signing. Openraft's 50 ms default is below the round trip of a routed network, which left every heartbeat unanswered. |
+| `election_timeout_min` | 300 ms | Deadline of vote, pre-vote and transfer calls. |
+| `election_timeout_max` | 400 ms | Leader lease: how long ReadIndex waits for a quorum to acknowledge a heartbeat sent after the read began, how long a leader accepts proposals after its last quorum acknowledgement, and how long a follower refuses votes after it last heard its leader. |
+
+The lease leaves a read one lost heartbeat and the next lane heartbeat
+within its wait, stays below the 500 ms election wait so that a campaign is
+never refused by a lease that outlived its leader, and bounds how soon an
+isolated leader refuses reads and renewals. The calls tolerate round trips
+of up to about 200 ms; a longer one needs these values raised together.
+
 ### Leader-proven internal commands
 
 Enable durable admission and implement `ConsensusGate::requires_leader_proof`

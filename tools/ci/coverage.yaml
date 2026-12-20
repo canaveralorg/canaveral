@@ -2255,6 +2255,13 @@ coverage:
           - canaveral_store::replication::tests::renewal_apply_failure_preserves_the_previous_cutoff
           - canaveral_store::replication::renewal::renewal_commit_evidence_refuses_another_leader_in_the_same_term
   - capabilities:
+      - feature:raft-timing-tolerates-delayed-links
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::replication::tests::raft_timing_fits_the_lane_heartbeat_and_election_wait
+          - canaveral_store::replication::tests::grant_recovery::delayed_links_keep_fresh_read_index_and_renewal_then_an_isolated_leader_refuses
+  - capabilities:
       - feature:raft-same-term-leader-turnover
     checks:
       - job: core/foundation-store

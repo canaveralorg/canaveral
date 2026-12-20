@@ -3923,6 +3923,30 @@ async fn joint_leader_in_only_one_set_cannot_serve_clients() {
     group.close().await;
 }
 
+#[test]
+fn raft_timing_fits_the_lane_heartbeat_and_election_wait() {
+    let config = crate::raft::config(CompactionOptions {
+        entries: None,
+        bytes: None,
+        retained_entries: 0,
+    })
+    .validate()
+    .unwrap();
+    let call = Duration::from_millis(config.heartbeat_interval);
+    let vote = Duration::from_millis(config.election_timeout_min);
+    let lease = Duration::from_millis(config.election_timeout_max);
+    // Openraft's own defaults: a 50 ms call deadline and a 300 ms lease.
+    assert!(call > Duration::from_millis(50) && lease > Duration::from_millis(300));
+    // A vote call waits at least as long as an append call.
+    assert!(vote > call && lease > vote);
+    // A read whose fresh heartbeat is lost still has its deadline and one
+    // more lane heartbeat to reach a quorum.
+    assert!(lease >= call + HEARTBEAT);
+    // A campaign started after the shortest election wait finds the lease of
+    // every peer that last heard the same leader expired.
+    assert!(lease < ELECTION_MIN);
+}
+
 #[tokio::test(start_paused = true)]
 async fn idle_learner_receives_only_paced_heartbeats() {
     let group = Group::start_members(37, 3, 2, GateMode::Test).await;
@@ -10785,9 +10809,19 @@ async fn make_loss_group(
     seed: u64,
     directory: tempfile::TempDir,
 ) -> (Group, LeaderCommandAuthority) {
-    let group = Group::start_config_in(seed, 3, 3, GateMode::Test, false, true, directory).await;
+    make_loss_group_of(seed, 3, directory).await
+}
+
+/// A loss group of `voters` voters led by node 0, whose followers do not campaign.
+async fn make_loss_group_of(
+    seed: u64,
+    voters: usize,
+    directory: tempfile::TempDir,
+) -> (Group, LeaderCommandAuthority) {
+    let group =
+        Group::start_config_in(seed, voters, voters, GateMode::Test, false, true, directory).await;
     let authority = group.node(0).leader_command_authority().await.unwrap();
-    for replica in 0..3 {
+    for replica in 0..voters {
         *group.gates[replica].loss_subject.lock().unwrap() = Some(LossSubject {
             node_id: Uuid::from_u128(99_400),
             incarnation: 2,

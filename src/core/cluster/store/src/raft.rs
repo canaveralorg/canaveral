@@ -382,8 +382,36 @@ pub(crate) const APPLIED: &str = "applied";
 pub(crate) const MEMBERSHIP: &str = "membership";
 pub(crate) const PURGED: &str = "purged";
 
+/// Openraft's deadline, in milliseconds, for each heartbeat and append call
+/// (`RPCOption::hard_ttl`). The replication lane drives heartbeat rounds and
+/// elections itself, so this sets no cadence: it is how long the leader waits
+/// for a follower's reply before it counts the call as lost. Openraft's 50 ms
+/// default is below the round trip of an ordinary routed network: at 30 ms
+/// each way with 20 ms of jitter nearly every reply arrived after it, no
+/// heartbeat was acknowledged, and ReadIndex and renewal signing failed while
+/// the leader kept its term. 200 ms is more than three such round trips and
+/// leaves room for the follower's flush of a non-empty append.
+pub(crate) const RPC_DEADLINE_MS: u64 = 200;
+
+/// Openraft's `election_timeout_min`. With elections driven by the lane, it
+/// is only the deadline of vote, pre-vote and transfer calls.
+pub(crate) const VOTE_DEADLINE_MS: u64 = 300;
+
+/// Openraft's `election_timeout_max`, which sets its leader lease: how long
+/// ReadIndex waits for a quorum to acknowledge a heartbeat sent after the
+/// read began, how long a leader accepts proposals after its last quorum
+/// acknowledgement, and how long a follower refuses votes after it last
+/// heard from its leader. It leaves a read room for one lost heartbeat and a
+/// retry on the next lane heartbeat, stays below the lane's shortest election
+/// wait so that a campaign is never refused by a lease that outlived the
+/// leader, and makes an isolated leader refuse within this time.
+pub(crate) const LEADER_LEASE_MS: u64 = 400;
+
 pub(crate) fn config(options: crate::CompactionOptions) -> Config {
     Config {
+        heartbeat_interval: RPC_DEADLINE_MS,
+        election_timeout_min: VOTE_DEADLINE_MS,
+        election_timeout_max: LEADER_LEASE_MS,
         snapshot_policy: options
             .entries
             .map_or(SnapshotPolicy::Never, SnapshotPolicy::LogsSinceLast),
