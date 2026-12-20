@@ -9,6 +9,9 @@
 //! carries a real keyed protected grant and the initial epoch's real VM
 //! dispatch capability, replayed under the renewal policy: the slot-1
 //! learner then needs the epoch's own, fresh dispatch certification.
+//! There, before and after the restart, a report from and commands
+//! addressed to slot 1's earlier incarnation are refused, and the same
+//! commands for the rejoined one apply (proof 8).
 //!
 //! Stand-ins, as in the other recovery tests: the test-only
 //! [`RecoveryEntry::Enabled`] gate, the fixture recovery key and signed
@@ -17,16 +20,17 @@
 //! test clock gate and caller-asserted authentication of the returning
 //! node's keys, cleanup report and certificate, and the in-memory network's
 //! switch that makes a voter's transport unable to carry dispatch. The
-//! qualified timing profile is committed through an ordinary Raft entry,
-//! not planted.
+//! leader's receive path is handed the forwarding sender's identity
+//! directly, standing in for its TLS authentication. The qualified
+//! timing profile is committed through an ordinary Raft entry, not planted.
 
 use super::*;
 use crate::recovery::tests::grant::{
     dispatch::{dispatch, inherited, on_disk},
     keyed_grants, renewal, RenewalGate, Survivor as Renewed,
 };
-use crate::replication::{MembershipChange, MembershipError, MembershipIntent, Peer};
-use canaveral_domain::testing::ProtectedSequence;
+use crate::replication::{forwarded_by, MembershipChange, MembershipError, MembershipIntent, Peer};
+use canaveral_domain::{testing::ProtectedSequence, PlacementHold};
 
 /// The lost voter whose revocation takes slot 0 of the cut.
 const SLOT_0: u128 = 3;
@@ -382,6 +386,157 @@ fn assert_slot_0(fences: &MeshFences, cut: u64) {
     ));
 }
 
+/// Slot 1's earlier incarnation, 2, against the rejoined one, 3, once the
+/// learner of incarnation 3 holds the epoch: the same commands, at the same
+/// leader, epoch, roster and learner role, differing only in the incarnation.
+///
+/// The old machine's own report, forwarded under its identity at the
+/// current epoch, is refused by the leader's receive path, and the rejoined
+/// member cannot forward it as its predecessor either. Committed as the
+/// leader's own entries, the report, the scheduler's placement hold and an
+/// operator's reconfiguration addressed to incarnation 2 each apply as
+/// `StaleIncarnation`. None of it writes a record or moves the roster. The
+/// same commands for incarnation 3 then apply, the report both through the
+/// same receive path and through the learner's own forwarding, and the
+/// learner applies all of it. `seq` keeps each round's operations distinct.
+async fn earlier_incarnation_commands_are_refused(
+    e: &Epoch,
+    learner: &SqliteStore,
+    learner_path: &Path,
+    rejoined: PeerIdentity,
+    seq: u64,
+) {
+    let (old, new) = (slot_1(2), slot_1(3));
+    assert_eq!(
+        (rejoined.node_id, rejoined.incarnation, rejoined.epoch),
+        (new.node_id, new.incarnation, e.marker.epoch)
+    );
+    let predecessor = PeerIdentity {
+        incarnation: old.incarnation,
+        ..rejoined
+    };
+    let leader = actor(&control_row(&e.leader).await);
+    let revision = e.revision().await;
+    let before = row(&e.leader, Uuid::from_u128(SLOT_1)).await;
+    assert_eq!(actor(&before), new);
+    assert_eq!(before.cluster.state, NodeState::Active);
+    let report = |node: NodeActor, seq, later| {
+        let mut inventory = before.inventory.clone();
+        inventory.reported_at += later;
+        command(
+            Actor::Node(node),
+            seq,
+            None,
+            Mutation::ReportInventory {
+                node_id: node.node_id,
+                incarnation: node.incarnation,
+                inventory,
+            },
+        )
+    };
+    let draining = !before.cluster.placement.draining;
+    let hold = |node, seq, at: &Node| {
+        command(
+            Actor::Node(leader),
+            seq,
+            None,
+            Mutation::SetPlacementHold {
+                node,
+                expected_revision: at.cluster.ledger_revision,
+                hold: PlacementHold {
+                    fenced: false,
+                    draining,
+                },
+            },
+        )
+    };
+    let name = format!("rejoined-{seq}");
+    let configure = |node, seq, at: &Node| {
+        command(
+            operator(),
+            seq,
+            Some(at.version),
+            Mutation::ConfigureNode {
+                node,
+                name: Some(name.clone()),
+                roles: None,
+                budgets: None,
+                tenancy: None,
+            },
+        )
+    };
+
+    let records = e.records();
+    let refused = |result: std::io::Result<Outcome>| {
+        assert_eq!(
+            result.unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+    };
+    refused(forwarded_by(&e.leader, predecessor, report(old, seq, 1)).await);
+    refused(forwarded_by(&e.leader, rejoined, report(old, seq + 1, 1)).await);
+    assert_eq!(
+        learner.propose(report(old, seq + 2, 1)).await,
+        Err(StoreError::Unavailable)
+    );
+    for command in [
+        report(old, seq + 3, 1),
+        hold(old, seq + 4, &before),
+        configure(old, seq + 5, &before),
+    ] {
+        assert_eq!(
+            e.leader.propose(command).await.unwrap(),
+            rejected(ErrorCode::StaleIncarnation)
+        );
+    }
+    assert_eq!(e.records(), records);
+    assert_eq!(e.revision().await, revision);
+    assert_eq!(row(&e.leader, Uuid::from_u128(SLOT_1)).await, before);
+
+    let applied = |outcome: Outcome| {
+        assert!(
+            matches!(outcome, Outcome::V1(Applied::Resource(_))),
+            "{outcome:?}"
+        );
+    };
+    applied(
+        forwarded_by(&e.leader, rejoined, report(new, seq + 6, 1))
+            .await
+            .unwrap(),
+    );
+    applied(learner.propose(report(new, seq + 7, 2)).await.unwrap());
+    let reported = row(&e.leader, Uuid::from_u128(SLOT_1)).await;
+    assert_eq!(
+        reported.inventory.reported_at,
+        before.inventory.reported_at + 2
+    );
+    applied(
+        e.leader
+            .propose(hold(new, seq + 8, &reported))
+            .await
+            .unwrap(),
+    );
+    let held = row(&e.leader, Uuid::from_u128(SLOT_1)).await;
+    assert_eq!(held.cluster.placement.draining, draining);
+    applied(
+        e.leader
+            .propose(configure(new, seq + 9, &held))
+            .await
+            .unwrap(),
+    );
+    let after = row(&e.leader, Uuid::from_u128(SLOT_1)).await;
+    assert_eq!(after.name, name);
+    assert_eq!(actor(&after), new);
+    assert_eq!(after.cluster.state, NodeState::Active);
+    assert_eq!(e.revision().await, revision);
+
+    let through = e.leader.health().await.unwrap().last_applied.unwrap();
+    wait_applied(learner, through).await;
+    assert_eq!(learner.local_raft_role_term().unwrap().0, "learner");
+    let slot = Uuid::from_u128(SLOT_1);
+    assert_eq!(nodes(learner_path)[&slot], nodes(&e.path)[&slot]);
+}
+
 #[tokio::test]
 async fn slot_1_of_a_two_of_four_cut_rejoins_is_promoted_then_learns_the_epoch_across_restart() {
     let mut e = Epoch::new().await;
@@ -616,7 +771,9 @@ async fn slot_1_of_a_two_of_four_cut_rejoins_is_promoted_then_learns_the_epoch_a
 /// nothing commits. Once it can, the epoch certifies exactly its voter and
 /// a genuinely empty, gated learner under slot 1's node ID takes the epoch
 /// from a snapshot. The keyed grant, both capabilities and both cut slots
-/// stay exactly as written across a restart of both.
+/// stay exactly as written across a restart of both. Before and after
+/// that restart, commands for slot 1's earlier incarnation change nothing
+/// and the same commands for the rejoined one apply.
 #[tokio::test]
 async fn slot_1_of_a_two_of_four_cut_learns_a_keyed_grant_under_fresh_dispatch_across_restart() {
     let (mut e, frozen) = Epoch::renewed().await;
@@ -790,6 +947,13 @@ async fn slot_1_of_a_two_of_four_cut_learns_a_keyed_grant_under_fresh_dispatch_a
     let restored = on_disk(&learner, keyed_grants).await;
     let renewed: Command = serde_json::from_value(restored[&key]["command"].clone()).unwrap();
     assert_eq!(renewal(&renewed), Some(&frozen.sequence.renewal));
+
+    // With the snapshot installed and incarnation 2 excluded, nothing
+    // addressed to incarnation 2 reaches incarnation 3; the same commands
+    // for incarnation 3 apply.
+    earlier_incarnation_commands_are_refused(&e, &learner, &learner_path, learner_identity, 9_600)
+        .await;
+    let current = row(&e.leader, Uuid::from_u128(SLOT_1)).await;
     learner.shutdown().await.unwrap();
     assert_eq!(recovery_learner_key(&learner_path), None);
     let installed = raft_state::<snapshot::Meta>(
@@ -801,7 +965,7 @@ async fn slot_1_of_a_two_of_four_cut_learns_a_keyed_grant_under_fresh_dispatch_a
     .unwrap();
     assert!(installed.index >= cut);
     assert_eq!(super::super::fences(&learner_path), e.fences().await);
-    assert_eq!(nodes(&learner_path)[&Uuid::from_u128(SLOT_1)], promoted);
+    assert_eq!(nodes(&learner_path)[&Uuid::from_u128(SLOT_1)], current);
 
     // Across a restart of both, every hold, the epoch's own certification
     // and both slots stay as written, and the learner catches up again.
@@ -828,6 +992,9 @@ async fn slot_1_of_a_two_of_four_cut_learns_a_keyed_grant_under_fresh_dispatch_a
         on_disk(&learner, dispatch).await,
         (frozen.initial.clone(), own)
     );
+    // The refusal is no volatile state: it holds again after the restart.
+    earlier_incarnation_commands_are_refused(&e, &learner, &learner_path, learner_identity, 9_700)
+        .await;
     learner.shutdown().await.unwrap();
     let learned = super::super::fences(&learner_path);
     assert_eq!(learned.revocations.len(), 2);

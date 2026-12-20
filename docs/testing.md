@@ -533,6 +533,19 @@ membership or capability. Retrying the same operation first certifies
 exactly the voter of the new epoch.
 The gated, empty learner restores the grant and holds both capabilities and
 both cut slots exactly, across a restart of both nodes.
+Once that learner holds the snapshot, and again after the restart, the test
+covers proof 8's command to the earlier incarnation. It compares the same
+commands for incarnation 2 and incarnation 3, with leader, epoch, roster and
+learner role unchanged. The leader's receive path refuses the node's own
+inventory report, forwarded as incarnation 2 at the current epoch, and the
+rejoined learner cannot forward it as its predecessor. Committed as leader
+entries, the report, the scheduler's `SetPlacementHold` and an operator's
+`ConfigureNode` for incarnation 2 apply as `StaleIncarnation`. None of them
+writes a record. The same commands for incarnation 3 apply, through the
+learner's own forwarding as well, and the learner applies them. The sender
+identity handed to the receive path stands in for TLS authentication; the
+old machine itself, its epoch-1 store and the daemon's routing of a late
+command are not part of the test.
 
 The [keyed grant tests](../src/core/cluster/store/src/recovery/grant_tests.rs)
 confirm a real protected renewal through the leader-command path, publish

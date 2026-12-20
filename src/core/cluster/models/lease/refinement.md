@@ -351,6 +351,10 @@ empty learner and catches up across another restart. Slot 0 stays open.
 A second run of that cut selects an image with a real keyed grant and
 dispatch activation; the learner joins only after the epoch certifies its
 own voter afresh, and keeps the grant and both slots across restart.
+There, before and after the restart, a report forwarded as the earlier
+incarnation is refused at the leader, and committed commands addressed to
+it apply as `StaleIncarnation`. The same commands for the rejoined
+incarnation apply on both nodes.
 
 The runtime must meet these requirements before enabling rejoin.
 

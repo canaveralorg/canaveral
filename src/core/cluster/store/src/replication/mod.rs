@@ -139,6 +139,8 @@ mod wire;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+pub(crate) use tests::forwarded_by;
+#[cfg(test)]
 pub(crate) use tests::mesh_fencing::assert_ordinary_reenrolment;
 
 pub use membership::{

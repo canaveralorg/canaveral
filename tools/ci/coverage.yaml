@@ -2156,6 +2156,13 @@ coverage:
           - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::rejoin_and_promotion_need_an_epoch_a_recovery_started
           - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::quarantine_survives_a_copy_of_the_records_and_corrupt_fences_fail_closed
   - capabilities:
+      - feature:lease-recovery-earlier-incarnation-refusal
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::recovery::tests::publish::rejoin::store_integration::slot_1_of_a_two_of_four_cut_learns_a_keyed_grant_under_fresh_dispatch_across_restart
+          - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::commands_for_the_earlier_incarnation_or_before_cleanup_are_refused
+  - capabilities:
       - feature:lease-recovery-old-epoch-refusal
       - feature:lease-recovery-exact-epoch-admission
     checks:

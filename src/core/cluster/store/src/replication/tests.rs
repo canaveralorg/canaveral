@@ -3453,6 +3453,25 @@ fn report(actor: canaveral_domain::Actor, node: canaveral_domain::NodeActor, at:
     })
 }
 
+/// What `leader`'s receive path answers when `from`, as its transport
+/// authenticated it, forwards `command`: the request a member's `propose`
+/// sends on `ProposalRoute::Forward`. Lets a test elsewhere in the crate
+/// hold the sender's identity fixed, down to its incarnation and epoch.
+pub(crate) async fn forwarded_by(
+    leader: &SqliteStore,
+    from: PeerIdentity,
+    command: Command,
+) -> io::Result<Outcome> {
+    let lane = leader.replication.as_ref().expect("a replicated store");
+    match lane
+        .dispatch(from, Request::Propose(command), &mut None)
+        .await?
+    {
+        Response::Outcome(outcome) => Ok(outcome),
+        _ => Err(invalid()),
+    }
+}
+
 /// The golden command of `kind`, acting as and naming `node`.
 fn golden_for(kind: &str, node: canaveral_domain::NodeActor) -> Command {
     use canaveral_domain::Mutation;
