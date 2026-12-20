@@ -1759,7 +1759,7 @@ async fn start_four_voter_lab_with(protected: bool) -> FourVoterLab {
     let work = if protected {
         let enabled = store.enable_vm_dispatch().await;
         assert!(matches!(enabled, Ok(true)), "{enabled:?}");
-        place_cluster_vm(store, operator, issued.subject).await
+        place_cluster_vm(store, operator, issued.subject, true).await
     } else {
         place_host_vm(store, operator, issued.subject, 0)
             .await
@@ -1823,11 +1823,13 @@ async fn start_four_voter_lab_with(protected: bool) -> FourVoterLab {
 }
 
 /// Creates the fixture VM as a protected cluster VM and places replica 0
-/// on `subject` through the controller's assignment and permit.
+/// on `subject` through the controller's assignment and permit. Only the
+/// first placement on a store creates the shared fixture project.
 pub(super) async fn place_cluster_vm(
     store: &SqliteStore,
     operator: Actor,
     subject: SubjectId,
+    create_project: bool,
 ) -> PermanentWork {
     let host = fixture_node(store, subject.node_id).await;
     let plan = canaveral_domain::testing::compute::VmExecutionPlan {
@@ -1838,16 +1840,11 @@ pub(super) async fn place_cluster_vm(
         architecture: host.inventory.architecture.clone(),
         at: now(),
     };
-    // The first host's placement creates the shared fixture project.
-    for command in plan.tenant() {
-        let applied = settle(store, command).await;
-        assert!(
-            matches!(
-                applied,
-                Applied::Rejected(ErrorCode::AlreadyExists) | Applied::Resource(_)
-            ),
-            "{applied:?}"
-        );
+    if create_project {
+        for command in plan.tenant() {
+            let applied = settle(store, command).await;
+            assert!(matches!(applied, Applied::Resource(_)), "{applied:?}");
+        }
     }
     ensure_vm_capacity(store, operator, subject).await;
     let Command::V2(mut create) = plan.create();

@@ -555,8 +555,13 @@ pub(in crate::node_enrolment) async fn placed_cluster_vm_hosts(
     let mut hosts = Vec::with_capacity(enrolled.len());
     for (_, issued) in enrolled {
         let host = issued.subject;
-        let work =
-            vm_placement_tests::place_cluster_vm(&fixture.store, fixture.operator, host).await;
+        let work = vm_placement_tests::place_cluster_vm(
+            &fixture.store,
+            fixture.operator,
+            host,
+            hosts.is_empty(),
+        )
+        .await;
         hosts.push((host, work));
     }
     (fixture.directory, fixture.store, hosts)
