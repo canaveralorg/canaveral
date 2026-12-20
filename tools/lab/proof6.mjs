@@ -9,7 +9,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, realpathSync, writeFileSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { hostLossProfile, labSlotsReady, parseRunLog } from './host-loss.mjs';
@@ -44,6 +44,24 @@ const disabledLoss = new Set(['no_qualified_timing_profile', 'loss_timing_profil
 const admissionRefused = 'loss_raft_admission_refused';
 const bootstrapNeeded = { ordinaryRenewal: true, protectedHostFailover: true, labLossTiming: true };
 const labPath = fileURLToPath(new URL('./lab', import.meta.url));
+// The restore advice once staging may have changed c4 or the roster.
+const restoreHint = 'cnv-lab-c4 staging began, so c4 may be enrolled outside the three-voter topology. Run ' +
+  'tools/lab/lab reset --confirm (four voters), then deploy with --voters=3 before host-loss or another proof 6.';
+
+// The checkout this runner ran from, read locally from git. A revision that
+// cannot be read is recorded as an error, never guessed.
+export function harnessRevision(run = spawnSync, dir = dirname(fileURLToPath(import.meta.url))) {
+  const git = args => run('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 10_000 });
+  try {
+    const head = git(['rev-parse', 'HEAD']);
+    const revision = String(head.stdout ?? '').trim();
+    if (head.status !== 0 || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(revision)) return { revision: null, error: 'git rev-parse HEAD failed' };
+    const status = git(['status', '--porcelain', '--untracked-files=no']);
+    return { revision, dirty: status.status === 0 ? String(status.stdout ?? '').trim() !== '' : null };
+  } catch (error) {
+    return { revision: null, error: error.message };
+  }
+}
 const seconds = n => BigInt(n) * 1_000_000_000n;
 const big = value => (typeof value === 'string' && ns.test(value) ? BigInt(value) : null);
 const sinceOf = realtime => String(BigInt(realtime) / 1_000_000_000n - 120n);
@@ -170,6 +188,11 @@ export function proof6Plan(receipt, { workload, witness, pauseS, profile, profil
   const checked = hostLossProfile(profile, flags.labLossTiming);
   return {
     guests, voters, seed: voters[0], witness: observer, workload, pauseS, receiptPath,
+    // The measured-lab profile was composed on this three-voter deployment,
+    // so its controller bounds were measured on c1 to c3 only. c4 applies the
+    // same digest once it replicates it, but its controller error was never
+    // measured.
+    measuredVoters: voters.map(slot => slot.guest), unmeasuredVoters: [staged.guest],
     labLossTiming: flags.labLossTiming, failover: true, labControls,
     profile: { sha256: profileSha256, ...checked },
     lossReference: proof6LossReference(lossEvidence, receipt, checked, lossEvidenceSha256),
@@ -232,6 +255,7 @@ export function defaultIo(receipt, labControls) {
     mkdir: path => mkdirSync(path, { mode: 0o700 }),
     write: (path, text) => writeFileSync(path, text, { mode: 0o600, flag: 'wx' }),
     id: () => randomBytes(16).toString('hex'),
+    harness: () => harnessRevision(),
     uuid: () => randomUUID(),
     signals: process,
   };
@@ -256,13 +280,16 @@ export async function runProof6(plan, io, output) {
   const evidence = {
     label, scope, proof: 6, run_id: io.id(), revision: plan.receipt.commit, build_sha256: plan.receipt.build_sha256,
     installation_id: plan.receipt.installation_id, receipt_path: plan.receiptPath, workload, witness: witness.guest,
+    harness: io.harness ? io.harness() : { revision: null, error: 'not read' },
+    loss_coverage: { measured_voters: plan.measuredVoters, unmeasured_voters: plan.unmeasuredVoters,
+      basis: 'The measured-lab profile bounds controller error only on the voters of the deployment it was composed on.' },
     pause_s: plan.pauseS, voters_before: voters.map(slot => slot.guest), staged_voter: staged.guest,
     timing_profile: plan.profile, lab_loss_timing: plan.labLossTiming, loss_reference: plan.lossReference,
     lab_controls: { planned: plan.labControls, recorded: plan.receipt.lab_controls !== null, installed: {} },
     applied_profiles: { before: {} },
     guests: guests.map(({ guest, role, node_id, boot_id, management_ipv4, endpoint }) =>
       ({ guest, role, node_id, boot_id, management_ipv4, endpoint })),
-    identities: { before: {}, after: {} }, staging: { steps: [] }, activation: {}, election: {}, faults: {},
+    identities: { before: {}, after: {} }, staging: { steps: [], attempts: [] }, activation: {}, election: { polls: [] }, faults: {},
     rounds: [], receipts: {}, supervisor: {}, conditions: {}, clocks: {}, errors: [],
   };
   const onSignal = signal => {
@@ -315,12 +342,26 @@ export async function runProof6(plan, io, output) {
     return { record, done, settled: () => Object.hasOwn(record, 'mac_exited_ns') };
   };
   const step = (name, extra = {}) => evidence.staging.steps.push({ step: name, mac_ns: String(io.hrtime()), ...extra });
+  // Before every call that may change c4 or the roster, attempted or not
+  // completed: the first one sets the restore advice and leaves it on disk,
+  // so a failed or killed run still says how to restore the topology.
+  const mutating = name => {
+    evidence.staging.attempts.push({ step: name, mac_ns: String(io.hrtime()) });
+    if (evidence.restore) return;
+    evidence.restore = restoreHint;
+    evidence.staging.first_change = name;
+    try {
+      io.write(join(output, 'restore.json'), JSON.stringify({ restore: restoreHint, first_change: name, utc: io.utc() }) + '\n');
+    } catch (error) {
+      evidence.errors.push(`restore hint: ${error.message}`);
+    }
+  };
 
   // Membership through c1's lab operator session, as lab deploy submits it.
   const controlSet = () => waitFor(async () => (await io.deploy(seed, 'roster')).controlSet, proof6Limits.membership_s * 1000,
     'Could not read the control set through cnv-lab-c1.');
   const revision = ({ term, index, leader }) => ({ term, index, leader });
-  const submit = (id, request) => io.deploy(seed, 'membership', [id], request);
+  const submit = (id, request) => { mutating(`membership ${request.action}`); return io.deploy(seed, 'membership', [id], request); };
   const finishMembership = async ({ kind, operationId, expectedRevision }) => {
     await waitFor(async () => {
       const { pending: intent } = await controlSet();
@@ -458,11 +499,16 @@ export async function runProof6(plan, io, output) {
     // Stage c4 as a caught-up learner, as lab deploy enrols c2 to c4.
     phase = 'stage';
     evidence.staging.resumed = spare.identity != null;
+    // An enrolled c4 from an interrupted run already needs the reset.
+    if (spare.identity) mutating('resume');
     if (!spare.identity) {
+      mutating('stage');
       await io.deploy(c4, 'stage');
       step('stage');
+      mutating('offer');
       const offer = await io.deploy(seed, 'offer', [c4.guest]);
       requireProof6(typeof offer?.joinString === 'string' && offer.joinString.startsWith('cnv1.'), 'Invalid enrolment offer for cnv-lab-c4.');
+      mutating('join');
       await io.deploy(c4, 'join', [], offer);
       step('join');
       spare = await io.deploy(c4, 'inspect');
@@ -482,11 +528,14 @@ export async function runProof6(plan, io, output) {
       current = await controlSet();
     }
     if (!spare.replicated && !current.progress?.some(peer => peer.nodeId === c4.node_id)) {
+      mutating('grant-control');
       await io.deploy(seed, 'grant-control', [c4.node_id]);
+      mutating('request-control');
       await membership('add_learner', await io.deploy(c4, 'request-control'));
       step('add_learner');
     }
     if (!spare.active || spare.replacing_build) {
+      mutating('install');
       await io.deploy(c4, 'install');
       spare = await io.deploy(c4, 'inspect');
       requireProof6(spare.active === true && spare.replacing_build === false && spare.identity?.node_id === c4.node_id,
@@ -566,6 +615,11 @@ export async function runProof6(plan, io, output) {
     const electorate = [...voters.slice(1), c4];
     const elected = await waitFor(async () => {
       const read = await timed(() => Promise.all(electorate.map(slot => io.deploy(slot, 'status'))));
+      // Every poll is kept, so a leader seen only between polls that agree
+      // is still on record.
+      evidence.election.polls.push({ mac_sent_ns: read.mac_sent_ns, mac_received_ns: read.mac_received_ns,
+        ...(read.error ? { error: read.error } : { leaders: Object.fromEntries(electorate.map((slot, i) =>
+          [slot.guest, read.value[i]?.raftLeader ?? null])) }) });
       const seen = read.value && agreedLeader(read.value.map(state => state.raftLeader));
       if (seen && seen.term > leader.term && electorate.some(slot => slot.node_id === seen.nodeId)) return { read, seen };
       notBefore = read.mac_sent_ns;
@@ -669,11 +723,8 @@ export async function runProof6(plan, io, output) {
     }
     const daemon = evidence.faults.pause;
     evidence.cleanup = !daemon ? 'none' : daemon.exit_code === 0 && daemon.run_log?.status === '0' ? 'confirmed' : 'unconfirmed';
-    // c4 joins with no mesh; lab deploy cannot reshape the formed mesh.
-    if (evidence.staging.steps.length || evidence.staging.resumed) {
-      evidence.restore = 'cnv-lab-c4 is enrolled outside the three-voter topology. Run tools/lab/lab reset --confirm ' +
-        '(four voters), then deploy with --voters=3 before host-loss or another proof 6.';
-    }
+    // c4 joins with no mesh; lab deploy cannot reshape the formed mesh. The
+    // advice was set before the first change that may have reached c4.
     evidence.finished_utc = io.utc();
     io.write(join(output, 'proof6.json'), JSON.stringify(evidence, null, 2) + '\n');
   }
@@ -870,6 +921,39 @@ export function assessProof6(plan, evidence) {
     .map(([guest, record]) => `${guest} (${record.gaps.slice(0, 3).join('; ')}${record.gaps.length > 3 ? '; …' : ''})`);
   if (controls.length < 4) ineligible.push('cnv-lab-c4 (never staged)');
 
+  // Leadership by a voter whose controller error the profile never measured.
+  // Every direct observation counts, not only agreed ones: a voter or host
+  // reporting it as leader after the promotion, in any election poll, as the
+  // elected successor or in any observation round. The profile's bounds then
+  // do not cover the controller that would record a loss, whatever digest
+  // it applied.
+  const measuredVoters = plan.measuredVoters ?? voters.map(slot => slot.guest);
+  const unmeasured = controls.filter(slot => !measuredVoters.includes(slot.guest));
+  const unmeasuredIds = new Map(unmeasured.map(slot => [slot.node_id, slot.guest]));
+  const unmeasuredLeadership = [];
+  const sight = (where, reportedBy, leader) => {
+    if (!unmeasuredIds.has(leader?.nodeId)) return;
+    unmeasuredLeadership.push({ guest: unmeasuredIds.get(leader.nodeId), where, reported_by: reportedBy,
+      term: leader.term ?? null });
+  };
+  for (const [guest, state] of Object.entries(act.statuses ?? {})) sight('after the promotion', guest, state?.leader);
+  (el.polls ?? []).forEach((poll, i) => {
+    for (const [guest, leader] of Object.entries(poll?.leaders ?? {})) sight(`election poll ${i}`, guest, leader);
+  });
+  for (const [guest, state] of Object.entries(el.statuses ?? {})) sight('at the election', guest, state?.leader);
+  sight('elected', 'the electorate in agreement', el.successor);
+  for (const round of rounds) {
+    for (const [guest, state] of Object.entries(round.status ?? {})) sight(`round ${round.index}`, guest, state?.leader);
+  }
+  const unmeasuredElected = unmeasuredIds.has(el.successor?.nodeId);
+  if (unmeasuredLeadership.length) {
+    const leaders = [...new Set(unmeasuredLeadership.map(seen => seen.guest))].join(', ');
+    const where = [...new Set(unmeasuredLeadership.map(seen => seen.where))];
+    missing.push(`${leaders} ${unmeasuredElected ? 'was elected' : 'was seen leading'} (${where.slice(0, 3).join('; ')}` +
+      `${where.length > 3 ? '; …' : ''}), but the measured-lab profile bounds controller error only on ` +
+      `${measuredVoters.join(', ')}; the loss path is unshown while an unmeasured voter leads.`);
+  }
+
   // Loss conditions from every voter.
   const refusals = [];
   const suspects = [];
@@ -904,11 +988,14 @@ export function assessProof6(plan, evidence) {
   const reference = plan.lossReference;
   if (reference) notes.push(`Loss reference: proof ${reference.proof} run ${reference.run_id} recorded a loss on this installation.`);
   const lossPath = {
-    status: refusals.length ? 'disabled' : ineligible.length ? 'unshown' : 'enabled',
+    status: refusals.length ? 'disabled' : ineligible.length || unmeasuredLeadership.length ? 'unshown' : 'enabled',
     failover_committed: plan.receipt.bootstrap_options?.protectedHostFailover === true,
     profile: { version: plan.profile.version, provenance: plan.profile.provenance, sha256: plan.profile.sha256,
       covers_execution: plan.profile.executions.includes(execution), applied: expected },
     commitment: ineligible.length ? 'unconfirmed' : 'applied',
+    measured_voters: measuredVoters, unmeasured_voters: plan.unmeasuredVoters ?? [staged.guest],
+    coverage: unmeasuredLeadership.length ? 'unmeasured_leader' : 'measured_leaders',
+    unmeasured_leadership: unmeasuredLeadership,
     eligibility, reference, refusals, blocked,
   };
   if (lossPath.status === 'disabled') missing.push(`Losses are disabled, so no loss could be recorded: ${refusals.join(', ')}.`);
@@ -949,6 +1036,7 @@ async function main(argv) {
     activation: activation && { earliest_ns: activation.earliest_ns, latest_ns: activation.latest_ns },
     election: election && { earliest_ns: election.earliest_ns, latest_ns: election.latest_ns, successor: election.successor_guest },
     window: window && { span_ns: window.span_ns, within_one_lease: window.within_one_lease }, loss_path: lossPath.status,
+    loss_coverage: lossPath.coverage, harness: evidence.harness,
     restore: evidence.restore ?? null, evidence: join(parsed.output, 'proof6.json') }));
   if (evidence.cleanup === 'unconfirmed') {
     console.error('lab proof6: the lab did not confirm the leader pause ended; check the fault evidence and c1.');

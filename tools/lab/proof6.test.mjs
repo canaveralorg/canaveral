@@ -9,8 +9,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { timingSummary } from './loss-timing.mjs';
-import { assessProof6, eligibilityGap, endpointOperation, parseProof6Args, proof6LabControls, proof6Plan, runProof6,
-  stagedOptions } from './proof6.mjs';
+import { assessProof6, eligibilityGap, endpointOperation, harnessRevision, parseProof6Args, proof6LabControls, proof6Plan,
+  runProof6, stagedOptions } from './proof6.mjs';
 
 const names = ['c1', 'c2', 'c3', 'h1', 'h2'].map(slot => 'cnv-lab-' + slot);
 const node = n => `10000000-0000-0000-0000-00000000000${n}`;
@@ -206,13 +206,15 @@ function world(planned, scenario = {}) {
       await new Promise(resolve => setImmediate(resolve));
     },
     mkdir: path => calls.push(['mkdir', path]),
-    write: (path, text) => { written[path] = JSON.parse(text); },
+    write: (path, text) => { calls.push(['write', path]); written[path] = JSON.parse(text); },
     id: () => 'f'.repeat(32),
+    harness: () => scenario.harness ?? { revision: 'c'.repeat(40), dirty: false },
     uuid: () => '60000000-0000-0000-0000-00000000000' + (membership.kinds.length + 1),
     readText: path => files.get(path) ?? '',
     async deploy(slot, operation, args = [], input) {
       calls.push(['deploy', slot.guest, operation, ...args]);
       advance(20_000_000n);
+      if (scenario.failOn === operation) throw new Error(`Guest ${operation} failed.`);
       const control = /^cnv-lab-c/.test(slot.guest);
       switch (operation) {
         case 'inspect':
@@ -235,8 +237,10 @@ function world(planned, scenario = {}) {
             state.rounds++;
             if (state.rounds === scenario.interruptAtRound) signals.emit('SIGTERM');
           }
+          // c3 may report c4 as leader in one status read only.
+          const glimpse = scenario.c4Seen && slot.guest === 'cnv-lab-c3' && state.rounds === scenario.c4Seen;
           return { boot_id: slot.guest === 'cnv-lab-c4' ? boot(7) : slot.boot_id, service_state: 'active', mesh: { gate: 'open' },
-            ...(control && { raftLeader: leaderAt(clock), controlJoinRole: roleOf(slot.guest),
+            ...(control && { raftLeader: glimpse ? { status: 'known', nodeId: n4, term: 4 } : leaderAt(clock), controlJoinRole: roleOf(slot.guest),
               bootstrapOptions: { ordinaryRenewal: true, protectedHostFailover: true, labLossTiming: true },
               ...(lossTiming(slot.guest) !== undefined && { lossTiming: lossTiming(slot.guest) }) }) };
         case 'host-loss-units': {
@@ -555,6 +559,123 @@ test('phase1 proof 6 is inconclusive without a distinct election, activation, re
   assert.match(undated.missing.join(' '), /cnv-lab-c3: no start time bounds its loss conditions/);
   const early = reassess(copy => { copy.election.not_before_mac_ns = String(BigInt(copy.activation.confirmed_mac_ns) - second); });
   assert.match(early.missing.join(' '), /not shown after the membership change/);
+});
+
+test('phase1 proof 6 is inconclusive with the loss path unshown when the unmeasured c4 is elected or seen leading', async () => {
+  // Measured voters lead throughout: covered, and both lists are recorded.
+  const { planned, evidence } = await run();
+  assert.equal(evidence.status, 'passed', JSON.stringify(evidence.result.missing));
+  assert.deepEqual(evidence.loss_coverage.measured_voters, ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-c3']);
+  assert.deepEqual(evidence.loss_coverage.unmeasured_voters, ['cnv-lab-c4']);
+  const covered = evidence.result.loss_path;
+  assert.deepEqual([covered.status, covered.coverage, covered.unmeasured_leadership], ['enabled', 'measured_leaders', []]);
+  assert.deepEqual(covered.measured_voters, ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-c3']);
+  assert.deepEqual(covered.unmeasured_voters, ['cnv-lab-c4']);
+  assert.ok(evidence.election.polls.length > 0 && evidence.election.polls.every(poll => poll.leaders));
+
+  // c4 elected: it applied the exact digest, but its controller error was never measured.
+  const elected = await run({}, { successor: n4 });
+  const lossPath = elected.evidence.result.loss_path;
+  assert.equal(elected.evidence.status, 'inconclusive');
+  assert.deepEqual([lossPath.status, lossPath.commitment, lossPath.coverage], ['unshown', 'applied', 'unmeasured_leader']);
+  assert.equal(elected.evidence.result.election.successor_guest, 'cnv-lab-c4', 'the observed election is kept');
+  assert.ok(lossPath.unmeasured_leadership.some(seen => seen.where === 'elected' && seen.guest === 'cnv-lab-c4'));
+  assert.match(elected.evidence.result.missing.join(' '),
+    /cnv-lab-c4 was elected .*controller error only on cnv-lab-c1, cnv-lab-c2, cnv-lab-c3; the loss path is unshown/);
+  assert.deepEqual(elected.evidence.result.failures, []);
+
+  // c4 seen leading by one voter in one observation round only.
+  const glimpsed = await run({}, { c4Seen: 10 });
+  const seen = glimpsed.evidence.result.loss_path.unmeasured_leadership;
+  assert.equal(glimpsed.evidence.status, 'inconclusive');
+  assert.equal(glimpsed.evidence.result.loss_path.status, 'unshown');
+  assert.equal(glimpsed.evidence.result.election.successor_guest, 'cnv-lab-c2');
+  assert.equal(seen.length, 1);
+  assert.match(seen[0].where, /^round [0-9]+$/);
+  assert.equal(seen[0].reported_by, 'cnv-lab-c3');
+  const round = glimpsed.evidence.rounds.find(other => `round ${other.index}` === seen[0].where);
+  assert.equal(round.status['cnv-lab-c3'].leader.nodeId, n4, 'the direct observation is preserved');
+  assert.match(glimpsed.evidence.result.missing.join(' '), /cnv-lab-c4 was seen leading \(round [0-9]+\)/);
+
+  // Any single report counts: an election poll, a host, a status after the promotion.
+  const reassess = change => {
+    const copy = structuredClone(evidence);
+    change(copy);
+    return assessProof6(planned, copy);
+  };
+  const leader4 = { status: 'known', nodeId: n4, term: 4 };
+  for (const [change, where] of [
+    [copy => { copy.election.polls[0].leaders['cnv-lab-c3'] = leader4; }, 'election poll 0'],
+    [copy => { copy.rounds[3].status['cnv-lab-h1'].leader = leader4; }, 'round 3'],
+    [copy => { copy.activation.statuses['cnv-lab-c4'].leader = leader4; }, 'after the promotion'],
+  ]) {
+    const result = reassess(change);
+    assert.equal(result.verdict, 'inconclusive', where);
+    assert.equal(result.loss_path.status, 'unshown', where);
+    assert.ok(result.loss_path.unmeasured_leadership.some(other => other.where === where), where);
+  }
+  // A measured voter elected is not an unmeasured leader.
+  assert.equal(reassess(copy => { copy.election.polls[0].leaders['cnv-lab-c3'] = { ...leader4, nodeId: node(3) }; })
+    .loss_path.coverage, 'measured_leaders');
+
+  // Stronger verdicts stay: an early loss still fails, a disabled path stays disabled.
+  const lost = await run({}, { successor: n4, lossRecorded: true });
+  assert.equal(lost.evidence.status, 'failed');
+  assert.match(lost.evidence.result.failures.join(' '), /recorded lost while renewals continued/);
+  const disabled = await run({}, { successor: n4, disabled: true });
+  assert.equal(disabled.evidence.status, 'inconclusive');
+  assert.equal(disabled.evidence.result.loss_path.status, 'disabled');
+  assert.equal(disabled.evidence.result.loss_path.coverage, 'unmeasured_leader');
+});
+
+test('phase1 proof 6 records the harness revision and marks the reset hint before the first staging change, also when it fails', async () => {
+  const restore = '/evidence/run/restore.json';
+  const { io, evidence } = await run();
+  assert.deepEqual(evidence.harness, { revision: 'c'.repeat(40), dirty: false });
+  assert.equal(evidence.staging.first_change, 'stage');
+  assert.match(evidence.restore, /lab reset --confirm/);
+  assert.deepEqual(io.written[restore].first_change, 'stage');
+  const index = call => io.calls.findIndex(call);
+  assert.ok(index(call => call[0] === 'write' && call[1] === restore) <
+    index(call => call[0] === 'deploy' && call[2] === 'stage'), 'the hint is on disk before the first change');
+  assert.deepEqual(evidence.staging.attempts.slice(0, 3).map(attempt => attempt.step), ['stage', 'offer', 'join']);
+
+  // A failed first change still leaves the hint, in the evidence and on disk.
+  for (const failOn of ['stage', 'join', 'install']) {
+    const failed = await run({}, { failOn });
+    assert.equal(failed.evidence.status, 'inconclusive', failOn);
+    assert.match(failed.evidence.result.missing.join(' '), new RegExp(`stage: Guest ${failOn} failed`));
+    assert.match(failed.evidence.restore, /lab reset --confirm.*--voters=3/);
+    assert.equal(failed.evidence.staging.first_change, 'stage');
+    assert.equal(failed.evidence.staging.attempts.at(-1).step, failOn);
+    assert.ok(!failed.evidence.staging.steps.some(step => step.step === failOn), 'the failed step never completed');
+    assert.equal(failed.io.written[restore].first_change, 'stage');
+    assert.deepEqual(labCalls(failed.io), []);
+  }
+  // A refusal before any change leaves no hint.
+  const refused = await run({}, { leader: node(2) });
+  assert.equal(refused.evidence.status, 'refused');
+  assert.equal(refused.evidence.restore, undefined);
+  assert.equal(refused.io.written[restore], undefined);
+  assert.deepEqual(refused.evidence.staging.attempts, []);
+  // An enrolled c4 from an interrupted run already needs the reset.
+  const resumed = await run({}, { learner: true });
+  assert.equal(resumed.evidence.staging.first_change, 'resume');
+  assert.match(resumed.evidence.restore, /lab reset --confirm/);
+
+  // The revision comes from local git; anything unreadable is an error, not a guess.
+  const sha = '1'.repeat(40);
+  const fake = (head, status) => (cmd, args) => {
+    assert.equal(cmd, 'git');
+    return args.includes('rev-parse') ? head : status;
+  };
+  assert.deepEqual(harnessRevision(fake({ status: 0, stdout: sha + '\n' }, { status: 0, stdout: ' M tools/lab/proof6.mjs\n' })),
+    { revision: sha, dirty: true });
+  assert.deepEqual(harnessRevision(fake({ status: 0, stdout: sha }, { status: 0, stdout: '' })), { revision: sha, dirty: false });
+  assert.deepEqual(harnessRevision(fake({ status: 0, stdout: sha }, { status: 128, stdout: '' })), { revision: sha, dirty: null });
+  assert.equal(harnessRevision(fake({ status: 128, stdout: '' })).revision, null);
+  assert.equal(harnessRevision(fake({ status: 0, stdout: 'not a sha' })).revision, null);
+  assert.equal(harnessRevision(() => { throw new Error('no git'); }).error, 'no git');
 });
 
 test('phase1 proof 6 entry point refuses without the phase1 lab profile or owned slots before any guest call', t => {

@@ -903,8 +903,16 @@ the exact applied profile before it, c4 as a learner, all four after the
 promotion, c2 to c4 at the election and every voter in each observation
 round it answered. A frozen c1 is not asked, but it must answer once after
 the pause. An unreadable status or a different profile at any of these
-points makes it `unshown`. It is `disabled` when a voter logs that no
-qualified profile covers a host. Raft refuses loss admission
+points makes it `unshown`. The profile is composed on the three-voter
+deployment, so its controller bounds are measured on c1 to c3 only;
+`loss_coverage` and the loss path record c1 to c3 as `measured_voters` and
+c4 as `unmeasured_voters`. Even with the exact applied digest, c4's
+controller error was never measured, so the loss path is `unshown`, with
+coverage `unmeasured_leader`, if c4 is elected or any voter or host reports
+it as leader after the promotion, in any election poll or in any
+observation round. Every election poll is kept, and each such report is
+listed under `unmeasured_leadership`. It is `disabled` when a voter logs
+that no qualified profile covers a host, whoever led. Raft refuses loss admission
 (`loss_raft_admission_refused`) while the loss wait is still running;
 that normal answer during suspicion is listed under `blocked` and does not
 affect the verdict. Each clock calibration must stay on the guest's
@@ -915,13 +923,20 @@ The run passes only if the activation and the election fit in one 90-second
 lease, observation reaches 105 seconds after the later of them, the
 successor granted the execution a renewal after both, no daemon, supervisor
 or guest restarted, c4 reported `controlJoinRole` `voter`, and the loss
-path is `enabled`. A recorded loss of any node, a stopped execution,
+path is `enabled` with only measured voters leading. A recorded loss of any node, a stopped execution,
 another execution of the workload or an original voter missing from the
 final control set is `failed` (exit 1). Anything missing, a disabled or unshown loss path, or an election
 not distinct from the membership change is `inconclusive` (exit 3).
 
 Afterwards c4 is a voter outside the three-voter topology and has no mesh,
-so deploy refuses both topologies. Run `tools/lab/lab reset --confirm`
+so deploy refuses both topologies. Before the first call that may change c4
+or the roster, the runner sets `restore` in the evidence and writes
+`restore.json` beside it, so a staging step that fails, or a run that is
+killed, still says how to restore; `staging.attempts` lists every such call
+and `staging.steps` only those that completed. An enrolled c4 from an
+interrupted run sets it too. `harness` records the local checkout's
+`git rev-parse HEAD` and whether tracked files differed from it, or an
+error when git could not be read. Run `tools/lab/lab reset --confirm`
 (four voters) and deploy again with `--voters=3` before host loss or another
 proof 6.
 
