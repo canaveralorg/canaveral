@@ -1222,7 +1222,10 @@ mod tests {
 
     #[test]
     fn imports_are_private_scoped_and_digest_pinned() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
         let file = directory.path().join("imports.json");
         let project = ProjectScope {
             organisation_id: Uuid::from_u128(5),
@@ -1241,6 +1244,10 @@ mod tests {
         let imports = ImportCatalogue::open(&file, directory.path()).unwrap();
         assert!(imports.imports.contains_key(&(project, image)));
         assert!(!imports.imports.contains_key(&(other, image)));
+        // The resolution directory must have a trusted parent even if it already exists.
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o770)).unwrap();
+        assert!(ImportCatalogue::open(&file, directory.path()).is_err());
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
         assert!(ImportCatalogue::open(&file, directory.path()).is_err());
         write(vec![row(&digest), row(&digest)]);
