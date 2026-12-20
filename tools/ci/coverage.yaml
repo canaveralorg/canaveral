@@ -15402,6 +15402,8 @@ unhosted:
     reason: The real_kvm_renews_over_mtls_after_control_restarts_past_the_ordinary_deadline test requires a disposable KVM worker and pinned stateless guest media
   - capability: vm-native-kvm-maintenance-live-session-gate
     reason: The a_native_session_installs_a_store_activation_and_outlives_its_ordinary_lease_without_control and a_native_session_resumes_ordinary_grants_after_an_installed_maintenance_extension tests require an approved KVM worker and pinned stateless guest media
+  - capability: vm-native-kvm-maintenance-planned
+    reason: The c1_sole_voter_clears_a_planned_outage_for_a_running_h1_vm, h1_supervisor_service, h1_supervisor_worker and h1_companion entries require a disposable Linux installation with a KVM worker and an enrolled sole voter
   - capability: vm-native-firmware-tap-cgroup
     reason: Requires native firmware, networking and delegated cgroup trials on approved hosts
   - capability: linux-mesh-physical-suspend

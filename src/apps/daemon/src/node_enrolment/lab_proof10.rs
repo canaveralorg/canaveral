@@ -24,7 +24,8 @@
 //!    `Pinned` and `Round` operations, and returns the acknowledgement and
 //!    the installed confirmation over a private mutually authenticated TLS
 //!    port, with the host's own enrolled certificate.
-//! 3. `c1`, root: `config::compose::proof10_trial`. The normal sole-voter
+//! 3. `c1`, as the installed daemon user, runs `config::compose::proof10_trial`.
+//!    It uses the normal sole-voter
 //!    composition, plus a controller task that drives the store's offer,
 //!    acknowledgement, activation, solicitation and planned shutdown gate.
 //!
@@ -374,8 +375,8 @@ async fn get<T: DeserializeOwned>(wire: &mut (impl AsyncRead + Unpin)) -> T {
         .expect("a frame was not read")
 }
 
-/// The unprivileged daemon user: the companion's only identity.
-fn daemon_user_guard() {
+/// Only the unprivileged daemon user may drive the voter or its companion.
+pub(crate) fn daemon_user_guard() {
     let daemon = nix::unistd::User::from_name(DAEMON_USER)
         .unwrap()
         .expect("no daemon user");

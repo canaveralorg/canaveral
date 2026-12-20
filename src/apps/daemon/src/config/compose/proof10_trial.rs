@@ -30,57 +30,49 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const BASE: &str = "/var/lib/canaveral-names";
-
-/// The lab settings of the deployed `c1`, and the private address of the
-/// controller's relay port next to its enrolment address.
-fn lab_settings(base: &Path) -> (Settings, SocketAddr) {
+/// Use the same settings, identity and installation paths as the system
+/// service. The relay binds only on the sole voter's lab enrolment address.
+fn lab_settings() -> (ResolvedServe, SocketAddr) {
     lab::lab_guest(lab::C1_HOST, lab::C1_VALUE);
-    assert!(rustix::process::geteuid().is_root());
-    for path in [base.to_owned(), base.join("state"), base.join("runtime")] {
-        let meta = fs::symlink_metadata(path).unwrap();
-        assert!(meta.is_dir() && meta.uid() == 0 && meta.mode() & 0o7777 == 0o700);
+    lab::daemon_user_guard();
+    let paths = super::super::paths(true).unwrap();
+    let meta = fs::symlink_metadata(&paths.config).unwrap();
+    assert!(meta.is_file() && meta.uid() == 0 && meta.mode() & 0o022 == 0);
+    let config = super::super::read_settings(None, &paths.config).unwrap();
+    let address = config
+        .enrolment_bind
+        .expect("missing lab enrolment endpoint");
+    assert!(
+        matches!(address.ip(), std::net::IpAddr::V4(ip) if matches!(ip.octets(), [192, 168, 104, 1..=254]))
+    );
+    assert_eq!(address.port(), 7444);
+    let resolved = ResolvedServe::resolve(Settings::default(), config, paths).unwrap();
+    assert!(resolved.control && !resolved.host && resolved.ordinary_renewal.enabled());
+    assert_eq!(resolved.state, Path::new("/var/lib/canaveral-core"));
+    assert_eq!(resolved.runtime, Path::new("/run/canaveral-core"));
+    let owner = rustix::process::geteuid().as_raw();
+    for dir in [&resolved.state, &resolved.state.join("proof10")] {
+        let meta = fs::symlink_metadata(dir).unwrap();
+        assert!(meta.is_dir() && meta.uid() == owner && meta.mode() & 0o7777 == 0o700);
     }
-    assert!(base.join("state/identity.json").is_file());
+    assert!(resolved.state.join("identity.json").is_file());
     for name in [CLEARED_FILE, STOPPED_FILE] {
-        assert!(!base.join(name).try_exists().unwrap());
+        assert!(
+            matches!(fs::symlink_metadata(resolved.state.join("proof10").join(name)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        );
     }
-    let ip: std::net::Ipv4Addr =
-        private_file::read_owned_credential(&base.join("enrolment-address"))
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-    assert!(matches!(ip.octets(), [192, 168, 104, 1..=254]));
-    let settings = Settings {
-        control: Some(true),
-        host: Some(false),
-        node_name: Some("cvl-lab-c1".into()),
-        state_dir: Some(base.join("state")),
-        runtime_dir: Some(base.join("runtime")),
-        bind: Some("127.0.0.1:18080".parse().unwrap()),
-        replication_bind: Some("127.0.0.1:18444".parse().unwrap()),
-        enrolment_bind: Some((ip, 18443).into()),
-        mesh_advertise: Some("198.18.124.1:51820".parse().unwrap()),
-        ordinary_renewal: Some(true),
-        registry_imports: Some(base.join("imports.json")),
-        ..Settings::default()
-    };
-    (settings, (ip, RELAY_PORT).into())
+    (resolved, SocketAddr::new(address.ip(), RELAY_PORT))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires the disposable single-voter lab, the enrolled h1 with a running protected VM and its companion"]
 async fn c1_sole_voter_clears_a_planned_outage_for_a_running_h1_vm() {
     let started = Instant::now();
-    let base = Path::new(BASE);
-    let (flags, relay) = lab_settings(base);
-    let resolved = ResolvedServe::resolve(
-        flags,
-        Settings::default(),
-        super::super::paths(false).unwrap(),
-    )
-    .unwrap();
+    let (resolved, relay) = lab_settings();
+    let state = resolved.state.clone();
+    let trial = state.join("proof10");
+    let base = trial.as_path();
     let composition = compose(resolved, Signals::listen().unwrap()).await.unwrap();
     let Composition::Control(control) = &composition else {
         panic!("expected lab control");
@@ -90,9 +82,8 @@ async fn c1_sole_voter_clears_a_planned_outage_for_a_running_h1_vm() {
     let launch = Launch {
         started,
         output: Output::Json,
-        system: false,
+        system: true,
     };
-    let state = base.join("state");
     let mut serve = Box::pin(run(composition, launch));
     // The controller holds the store only while it runs. Serving goes on
     // after the clearance, so the operator's SIGTERM stops the same voter.
