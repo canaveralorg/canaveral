@@ -1485,6 +1485,15 @@ async function deployGuestModel() {
   })).filter(peer => peer.nodeId !== id(index));
   const report = value => console.log(JSON.stringify(value));
   const save = () => writeFileSync(path, JSON.stringify(model));
+  const firstReads = (key, count) => {
+    const file = `${path}.reads-${key}`;
+    const seen = existsSync(file) ? Number(readFileSync(file, 'utf8')) : 0;
+    writeFileSync(file, String(seen + 1));
+    return seen < count;
+  };
+  // A daemon pins the roster at startup only as a voter of a settled roster.
+  // The pin is durable: a later start keeps it whatever the roster is.
+  const settledVoter = nodeId => model.voterSets.length === 1 && model.voterSets[0].includes(nodeId) && !model.pending;
 
   switch (operation) {
     case 'inspect':
@@ -1511,6 +1520,7 @@ async function deployGuestModel() {
         model.voterSets.some(set => set.includes(id(index))));
       model.nodes[id(index)] = {
         ...node, ordinaryRenewal: flags.includes('--ordinary-renewal'), id: id(index), active: !model.inactiveSeed || index !== 0, control: isControl, replicated: isControl,
+        pin: node?.pin ?? (isControl && flags.includes('--ordinary-renewal') && settledVoter(id(index)) ? 'applied' : null),
       };
       delete model.nodes[id(index)].previousPin;
       save();
@@ -1612,6 +1622,17 @@ async function deployGuestModel() {
       }
       return report({ host: { nodeId: node.id }, image_pins: 1, roster_loaded: true });
     }
+    case 'renewal-restart': {
+      assert.ok(isControl && flags.includes('--ordinary-renewal'));
+      assert.deepEqual(args, []);
+      if (node.pin) return report({ restarted: false });
+      assert.notEqual(model.leader, node.id);
+      node.pin = settledVoter(node.id) ? 'applied' : null;
+      if (model.restartChangesMembership) model.index++;
+      save();
+      writeFileSync(`${path}.warmup-${index}`, String(model.restartWarmup ?? 0));
+      return report({ restarted: true });
+    }
     case 'ping':
       assert.deepEqual(input(), peers.map(peer => peer.overlayAddress));
       return report({ reachable: peers.map(peer => peer.overlayAddress) });
@@ -1624,11 +1645,25 @@ async function deployGuestModel() {
       if (hideOptions) writeFileSync(optionsSeen, '');
       const stalled = process.env.LAB_TEST_DEPLOY_STALLED === guest;
       if (stalled) peers[0].directPathVerified = false;
+      // A restarted service needs a moment before it is active again.
+      const warmup = `${path}.warmup-${index}`;
+      const left = existsSync(warmup) ? Number(readFileSync(warmup, 'utf8')) : 0;
+      if (left > 0) {
+        writeFileSync(warmup, String(left - 1));
+        return report({ service_state: 'activating' });
+      }
+      // Right after a restart a voter can still report the previous term.
+      const lagging = model.lagTerm && firstReads(`term-${index}`, model.lagTerm.reads);
+      const stale = model.stalePinReads?.[guest] && firstReads(`pin-${index}`, model.stalePinReads[guest]);
+      const applied = { term: 1, index: model.index - (stale ? 1 : 0), leader: seed };
       return report({
         service_state: 'active', daemonRunning: true, boot_id: id(index), storePresent: node.control,
         raftRunning: node.control, memberRunning: !node.control,
         raftLeader: process.env.LAB_TEST_DEPLOY_NO_QUORUM ? { status: 'unknown' } :
-          { status: 'known', nodeId: model.leader, term: model.term },
+          lagging ? { status: 'known', nodeId: model.lagTerm.leader, term: model.lagTerm.term } :
+            { status: 'known', nodeId: model.leader, term: model.term },
+        renewalRosterPin: !node.control || !node.pin ? null :
+          node.pin === 'applied' ? { revision: applied, membershipChanged: false } : node.pin,
         bootstrapOptions: node.control && !hideOptions ? {
           ordinaryRenewal: node.ordinaryRenewal ?? false,
           protectedHostFailover: model.protectedHostFailover ?? false,
@@ -1888,7 +1923,7 @@ esac
   // Run the real privileged branch with guest paths confined to the fixture.
   const script = read(fileURLToPath(new URL('./phase1-deploy-guest.sh', import.meta.url)))
     .replaceAll('$EUID == 0', '1 == 1')
-    .replaceAll(/\/(?:opt|var|run|usr|etc|proc)\//g, match => '$LAB_GUEST' + match);
+    .replaceAll(/\/(?:opt|var|run|usr|etc|proc|sys)\//g, match => '$LAB_GUEST' + match);
   const slotEndpoint = '198.18.124.' + ({ h1: 5, h2: 6 }[slot] ?? slot.slice(1));
   const run = (operation, args = [], input, env = {}, build = pin, endpoint = slotEndpoint) => spawnSync('/bin/bash', [
     '-c', script, 'phase1-deploy-guest', '--privileged', build, 'cnv-lab-' + slot,
@@ -2056,6 +2091,71 @@ test('phase1 guest assigns placement media to the supervisor primary group', t =
   assert.deepEqual(JSON.parse(result.stdout), { host: 'h1', image_pins: [], roster_loaded: true });
   assert.equal(read(path('chown.log')), 'canaveral-supervisor:31415\n'.repeat(2));
   assert.equal(JSON.parse(read(join(directory, 'placement.json'))).images[0].id, 'image');
+});
+
+test('phase1 guest restarts only an unpinned follower voter that holds no workload', t => {
+  const { lab, run, claim, state, path } = privilegedDeployFixture(t, 'c2');
+  claim();
+  const daemon = path('usr/lib/canaveral-core/canaverald');
+  const binary = '#!/bin/sh\n[ "$*" = "--output json status --local --system" ] || exit 2\nprintf "%s\\n" "$LAB_STATUS"\n';
+  writeFileSync(daemon, binary, { mode: 0o755 });
+  writeFileSync(path('runtimes', 'a'.repeat(64), 'phase1.json'), JSON.stringify({
+    binaries: [{ name: 'canaverald', sha256: stageHash(binary) }],
+  }));
+  const node = '10000000-0000-0000-0000-000000000002';
+  mkdirSync(state, { recursive: true });
+  writeFileSync(join(state, 'identity.json'), JSON.stringify({
+    installationId: 'installation', nodeId: node, epoch: 1, replicated: true,
+  }));
+  mkdirSync(path('etc/canaveral-core'));
+  writeFileSync(path('etc/canaveral-core/config.json'), JSON.stringify({
+    mesh_advertise: '198.18.124.2:51820', bind: '127.0.0.1:7402', replication_bind: '192.168.104.11:7101',
+    enrolment_bind: '192.168.104.11:7444', ordinary_renewal: true,
+  }));
+  mkdirSync(path('proc/42'));
+  symlinkSync(daemon, path('proc/42/exe'));
+  lab.executable('systemctl', '#!/bin/sh\nprintf "%s\\n" "$*" >> "$LAB_GUEST/systemctl.log"\ncase "$*" in\n' +
+    '"show -p ActiveState --value canaveral-core.service") echo active;;\n' +
+    '"show -p FragmentPath --value canaveral-core.service") echo "$LAB_GUEST/etc/systemd/system/canaveral-core.service";;\n' +
+    '"show -p MainPID --value canaveral-core.service") echo 42;;\n' +
+    '"is-active --quiet canaveral-supervisor.service") exit "${LAB_SUPERVISOR:-3}";;\n' +
+    '"is-active --quiet canaveral-host-executor.service") exit 3;;\n' +
+    '"restart canaveral-core.service"|"is-active --quiet canaveral-core.service") exit 0;;\n' +
+    '*) exit 2;; esac\n');
+  const restarts = () => existsSync(path('systemctl.log')) ?
+    read(path('systemctl.log')).split('\n').filter(line => line === 'restart canaveral-core.service').length : 0;
+  const leader = nodeId => ({ status: 'known', nodeId, term: 2 });
+  const follower = JSON.stringify({ raftLeader: leader('10000000-0000-0000-0000-000000000001'), renewalRosterPin: null });
+  const renewal = ['--ordinary-renewal'];
+  for (const [args, status, message, extra = {}] of [
+    [[], follower, /requires a control voter with ordinary renewal/],
+    [[...renewal, 'extra'], follower, /takes no arguments/],
+    [renewal, JSON.stringify({ raftLeader: leader(node), renewalRosterPin: null }), /refusing to restart the Raft leader/],
+    [renewal, JSON.stringify({ raftLeader: { status: 'unknown' }, renewalRosterPin: null }), /without a known leader/],
+    [renewal, follower, /runs a workload service/, { LAB_SUPERVISOR: '0' }],
+  ]) {
+    const result = run('renewal-restart', args, undefined, { LAB_STATUS: status, ...extra });
+    assert.equal(result.status, 1, message.source);
+    assert.match(result.stderr, message);
+  }
+  const events = path('sys/fs/cgroup/canaveral.slice/cgroup.events');
+  mkdirSync(dirname(events), { recursive: true });
+  writeFileSync(events, 'populated 1\nfrozen 0\n');
+  assert.match(run('renewal-restart', renewal, undefined, { LAB_STATUS: follower }).stderr, /holds workloads/);
+  assert.equal(restarts(), 0);
+  writeFileSync(events, 'populated 0\nfrozen 0\n');
+  // A voter that already pins a roster keeps it across restarts: leave it.
+  const pinned = run('renewal-restart', renewal, undefined, { LAB_STATUS: JSON.stringify({
+    raftLeader: leader('10000000-0000-0000-0000-000000000001'),
+    renewalRosterPin: { revision: { term: 1, index: 9, leader: node }, membershipChanged: false },
+  }) });
+  assert.equal(pinned.status, 0, pinned.stderr);
+  assert.deepEqual(JSON.parse(pinned.stdout), { restarted: false });
+  assert.equal(restarts(), 0);
+  const restarted = run('renewal-restart', renewal, undefined, { LAB_STATUS: follower });
+  assert.equal(restarted.status, 0, restarted.stderr);
+  assert.deepEqual(JSON.parse(restarted.stdout), { restarted: true });
+  assert.equal(restarts(), 1);
 });
 
 test('phase1 guest script recovers operator sign-in and keeps credential warnings out of receipts', t => {
@@ -2280,13 +2380,17 @@ test('phase1 reset removes only the lab recovery key it owns, after every guest 
 test('phase1 deploy verifies opted-in renewal and committed loss policy', t => {
   const { lab, args, env } = deployFixture(t);
   const optedIn = lab.run(
-    [...args, '--ordinary-renewal', '--protected-host-failover', '--lab-loss-timing'],
+    [...args, '--ordinary-renewal', '--protected-host-failover', '--lab-loss-timing', '--prepare-renewal-pins'],
     { ...env, LAB_TEST_DEPLOY_TRANSIENT_OPTIONS: '1' },
   );
   assert.equal(optedIn.status, 0, optedIn.stderr);
-  assert.deepEqual(JSON.parse(optedIn.stdout).bootstrap_options, {
+  const report = JSON.parse(optedIn.stdout);
+  assert.deepEqual(report.bootstrap_options, {
     ordinaryRenewal: true, protectedHostFailover: true, labLossTiming: true,
   });
+  assert.deepEqual(report.renewal_pins.prepared, ['cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-c4']);
+  assert.match(lab.run([...args, '--prepare-renewal-pins'], env).stderr,
+    /renewal pin preparation requires ordinary renewal/);
   const mismatch = lab.run(args, env);
   assert.notEqual(mismatch.status, 0);
   assert.match(mismatch.stderr, /bootstrap options differ/);
@@ -2317,7 +2421,8 @@ test('phase1 deploy forms four voters and two hosts, then verifies a new leader 
     if (attempt === 0) {
       writeFileSync(receipt, result.stdout);
       const before = read(mock + '.json.ops');
-      assertDeployRefused(lab, [...args, '--after', receipt], env, /term did not rise/);
+      assertDeployRefused(lab, [...args, '--after', receipt], { ...env, NODE_OPTIONS: `--import=${expiringClock(lab)}` },
+        /term did not rise above the previous deployment receipt \(term 1\) on every voter\. Last observation: cnv-lab-c1: term 1 led by cnv-lab-c1; /);
       assert.doesNotMatch(read(mock + '.json.ops').slice(before.length), /^(install|operator|mesh|membership) /m);
       const model = JSON.parse(read(mock + '.json'));
       assert.match(read(mock + '.json.ops'), /prepare\n[\s\S]*apply\n[\s\S]*archive\n[\s\S]*apply\n/);
@@ -2332,15 +2437,22 @@ test('phase1 deploy forms four voters and two hosts, then verifies a new leader 
   assert.doesNotMatch(read(mock + '.json.ops'), /^(stage|install|offer|join|grant-control|membership) /m);
 });
 
-test('phase1 deploy forms one, two and three voters with both hosts at their own endpoints', t => {
-  for (const voters of [1, 2, 3]) {
+for (const voters of [1, 2, 3]) {
+  test(`phase1 deploy forms ${voters} voter${voters === 1 ? '' : 's'} with both hosts at their own endpoints`, t => {
     const spares = Array.from({ length: 4 - voters }, (_, i) => `cnv-lab-c${voters + i + 1}`);
     const { lab, args, env, guests, mock, save } = deployFixture(t, false, { voters, spares: spares.slice(0, 1) });
-    const flags = ['--ordinary-renewal', '--protected-host-failover', '--lab-loss-timing'];
+    const flags = ['--ordinary-renewal', '--protected-host-failover', '--lab-loss-timing', '--prepare-renewal-pins'];
     const result = lab.run([...args, ...flags], env);
     assert.equal(result.status, 0, result.stderr);
     const report = JSON.parse(result.stdout);
     assert.equal(report.voters, voters);
+    // The seed pins at bootstrap. Each promoted voter started as a learner,
+    // so this deploy restarts it once the roster settles, even with two
+    // voters: no deploy claimed this voter set ready before.
+    assert.deepEqual(report.renewal_pins.prepared,
+      Array.from({ length: voters - 1 }, (_, i) => `cnv-lab-c${i + 2}`));
+    assert.deepEqual(report.renewal_pins.voters.map(pin => [pin.guest, pin.revision, pin.membership_changed]),
+      report.guests.slice(0, voters).map(guest => [guest.guest, report.renewal_pins.revision, false]));
     assert.deepEqual(report.bootstrap_options,
       { ordinaryRenewal: true, protectedHostFailover: true, labLossTiming: true });
     assert.deepEqual(report.guests.map(({ guest, expected_role }) => [guest, expected_role]),
@@ -2382,9 +2494,11 @@ test('phase1 deploy forms one, two and three voters with both hosts at their own
       previous: report.raft_leader, current: { status: 'known', nodeId: controls.at(-1), term: 2 },
       changed: voters > 1,
     });
+    assert.deepEqual(JSON.parse(after.stdout).renewal_pins.prepared, []);
+    assert.doesNotMatch(read(mock + '.json.ops'), /^renewal-restart /m);
     assert.doesNotMatch(read(mock + '.json.ops'), /^(stage|install|offer|join|grant-control|membership) /m);
-  }
-});
+  });
+}
 
 test('phase1 deploy refuses a voter count outside one to four before any guest command', t => {
   const { lab, args, env } = deployFixture(t);
@@ -2718,6 +2832,154 @@ test('phase1 deploy checks all six guests before reading staged files and refuse
   assert.equal(result.stdout, '');
   assert.match(result.stderr, /digest mismatch for canaverald[\s\S]+cnv-lab-h2/);
   assert.ok(!existsSync(lab.path('.canaveral-lab-lock')));
+});
+
+// Makes every bounded wait give up after its first check.
+function expiringClock(lab) {
+  const clock = join(lab.root, 'clock.mjs');
+  writeFileSync(clock, 'let tick = 0; performance.now = () => tick += 120001;\n');
+  return clock;
+}
+
+// A deployed installation: every slot enrolled and active, the voters
+// settled, and each control holding the renewal pin it applied.
+function settledRenewalModel(model) {
+  for (const guest of model.guests) {
+    const control = guest.startsWith('cnv-lab-c');
+    const slot = ['c1', 'c2', 'c3', 'c4', 'h1', 'h2'].indexOf(guest.slice('cnv-lab-'.length));
+    const id = `10000000-0000-0000-0000-00000000000${slot + 1}`;
+    model.nodes[id] = {
+      id, active: true, control, replicated: control, ordinaryRenewal: control, pin: control ? 'applied' : null,
+    };
+  }
+  model.voterSets = [Object.values(model.nodes).filter(node => node.control).map(node => node.id)];
+  return model;
+}
+
+const nodeOf = slot => `10000000-0000-0000-0000-00000000000${slot}`;
+
+test('phase1 deploy requires the settled renewal pin on every voter and restarts unpinned followers only on request', t => {
+  const { lab, args, env, mock, model, save } = deployFixture(t);
+  // As formed: the seed pinned at bootstrap, and c2 to c4 started as learners.
+  settledRenewalModel(model);
+  for (const slot of [2, 3, 4]) model.nodes[nodeOf(slot)].pin = null;
+  save({ ...model, protectedHostFailover: true });
+  const flags = ['--ordinary-renewal', '--protected-host-failover'];
+  assertDeployRefused(lab, [...args, ...flags], env, new RegExp(
+    'Renewal pins are missing on cnv-lab-c2, cnv-lab-c3, cnv-lab-c4 for the settled roster revision ' +
+    '\\(term 1 index \\d+\\)\\. [\\s\\S]*Deploy restarted nothing\\. [\\s\\S]*--prepare-renewal-pins[\\s\\S]*' +
+    'tools/lab/lab run cnv-lab-c4 --root -- systemctl restart canaveral-core\\.service\\.'));
+  assert.doesNotMatch(read(mock + '.json.ops'), /^renewal-restart /m);
+
+  // After its restart each voter is briefly inactive, then pins at startup.
+  save({ ...JSON.parse(read(mock + '.json')), restartWarmup: 1 });
+  writeFileSync(mock + '.json.ops', '');
+  const result = lab.run([...args, ...flags, '--prepare-renewal-pins'], env);
+  assert.equal(result.status, 0, result.stderr);
+  const report = JSON.parse(result.stdout);
+  const { term, index, leader } = report.roster.membership;
+  assert.deepEqual(report.renewal_pins, {
+    revision: { term, index, leader }, prepared: ['cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-c4'],
+    voters: report.guests.slice(0, 4).map(guest => ({
+      guest: guest.guest, node_id: guest.node_id, revision: { term, index, leader }, membership_changed: false,
+    })),
+  });
+  const operations = read(mock + '.json.ops');
+  assert.deepEqual(operations.match(/^renewal-restart .*$/gm),
+    ['renewal-restart cnv-lab-c2', 'renewal-restart cnv-lab-c3', 'renewal-restart cnv-lab-c4']);
+  // One voter at a time: each is active and pinned again before the next.
+  assert.match(operations, /^renewal-restart cnv-lab-c2\n(?:.*\n)*?status cnv-lab-c2\n(?:.*\n)*?status cnv-lab-c2\n(?:.*\n)*?renewal-restart cnv-lab-c3\n/m);
+  assert.doesNotMatch(operations, /^(stage|install|offer|join|grant-control|membership) /m);
+
+  // A prepared deployment passes without the flag and without a restart.
+  writeFileSync(mock + '.json.ops', '');
+  const again = lab.run([...args, ...flags], env);
+  assert.equal(again.status, 0, again.stderr);
+  assert.deepEqual(JSON.parse(again.stdout).renewal_pins.prepared, []);
+  assert.doesNotMatch(read(mock + '.json.ops'), /^(renewal-restart|install|membership) /m);
+});
+
+test('phase1 deploy waits briefly for a voter to apply the settled roster and refuses lasting pin differences', t => {
+  const { lab, args, env, mock, model, save } = deployFixture(t);
+  const flags = ['--ordinary-renewal', '--prepare-renewal-pins'];
+  // c3 reports the previous revision to the service check and to the first
+  // pin read, as a replica that applies the settled roster late.
+  save({ ...settledRenewalModel(model), stalePinReads: { 'cnv-lab-c3': 2 } });
+  const delayed = lab.run([...args, ...flags], env);
+  assert.equal(delayed.status, 0, delayed.stderr);
+  assert.deepEqual(JSON.parse(delayed.stdout).renewal_pins.prepared, []);
+  assert.match(read(mock + '.json.ops'), /^status cnv-lab-c3\n(?:.*\n)*?status cnv-lab-c3\n(?:.*\n)*?status cnv-lab-c3\n/m);
+
+  const current = JSON.parse(read(mock + '.json'));
+  delete current.stalePinReads;
+  const revision = { term: 1, index: current.index, leader: nodeOf(1) };
+  for (const [pin, state] of [
+    [{ revision: { ...revision, index: revision.index - 1 }, membershipChanged: false }, 'an earlier roster revision'],
+    [{ revision: { ...revision, index: revision.index + 1 }, membershipChanged: false }, 'a different roster revision'],
+    [{ revision: { ...revision, leader: nodeOf(3) }, membershipChanged: false }, 'a different roster revision'],
+    [{ revision, membershipChanged: true }, 'a latched membership refusal'],
+    [{ revision: { term: 1 }, membershipChanged: false }, 'an invalid pin report'],
+  ]) {
+    current.nodes[nodeOf(3)].pin = pin;
+    save(current);
+    writeFileSync(mock + '.json.ops', '');
+    assertDeployRefused(lab, [...args, ...flags], { ...env, NODE_OPTIONS: `--import=${expiringClock(lab)}` },
+      new RegExp(`Renewal pins do not match the settled roster revision \\(term 1 index ${revision.index}\\): ` +
+        `cnv-lab-c3: ${state}\\. A pin and a latched refusal survive a restart, so deploy restarted nothing\\.`));
+    assert.doesNotMatch(read(mock + '.json.ops'), /^renewal-restart /m);
+  }
+});
+
+test('phase1 deploy never restarts an unpinned leader or a settled two-voter set and stops when membership moves', t => {
+  {
+    const { lab, args, env, mock, model, save } = deployFixture(t);
+    settledRenewalModel(model);
+    model.nodes[nodeOf(2)].pin = null;
+    model.nodes[nodeOf(3)].pin = null;
+    save({ ...model, leader: nodeOf(2) });
+    const flags = ['--ordinary-renewal', '--prepare-renewal-pins'];
+    assertDeployRefused(lab, [...args, '--ordinary-renewal'], env,
+      /Renewal pins are missing on cnv-lab-c2, cnv-lab-c3 [\s\S]* keep quorum, except cnv-lab-c2, which leads the control set, or restart/);
+    assertDeployRefused(lab, [...args, ...flags], env,
+      /cnv-lab-c2 has no renewal pin and leads the control set\. Deploy restarted nothing/);
+    assert.doesNotMatch(read(mock + '.json.ops'), /^renewal-restart /m);
+
+    // A membership change during preparation stops before the next voter.
+    save({ ...JSON.parse(read(mock + '.json')), leader: nodeOf(1), restartChangesMembership: true });
+    writeFileSync(mock + '.json.ops', '');
+    assertDeployRefused(lab, [...args, ...flags], env, /control membership changed after the roster check/);
+    assert.deepEqual(read(mock + '.json.ops').match(/^renewal-restart .*$/gm), ['renewal-restart cnv-lab-c2']);
+  }
+  {
+    const { lab, args, env, mock, model, save } = deployFixture(t, false, { voters: 2 });
+    settledRenewalModel(model);
+    model.nodes[nodeOf(2)].pin = null;
+    save(model);
+    assertDeployRefused(lab, [...args, '--ordinary-renewal', '--prepare-renewal-pins'], env,
+      /Restarting cnv-lab-c2 would leave the 2-voter control set without quorum, and that set was settled before this deploy\. Deploy restarted nothing/);
+    assert.doesNotMatch(read(mock + '.json.ops'), /^renewal-restart /m);
+  }
+});
+
+test('phase1 deploy after a restart gives the voters a bounded chance to report the higher term', t => {
+  const { lab, args: command, env, mock, model, save } = deployFixture(t);
+  save(settledRenewalModel(model));
+  const args = [...command, '--ordinary-renewal'];
+  const first = lab.run(args, env);
+  assert.equal(first.status, 0, first.stderr);
+  const receipt = join(lab.root, 'previous-deploy.json');
+  writeFileSync(receipt, first.stdout);
+  // Each voter first reports the term from before the restart.
+  save({ ...JSON.parse(read(mock + '.json')), leader: nodeOf(2), term: 2, lagTerm: { leader: nodeOf(1), term: 1, reads: 1 } });
+  const after = lab.run([...args, '--after', receipt], env);
+  assert.equal(after.status, 0, after.stderr);
+  assert.deepEqual(JSON.parse(after.stdout).leader_change,
+    { previous: JSON.parse(first.stdout).raft_leader, current: { status: 'known', nodeId: nodeOf(2), term: 2 }, changed: true });
+
+  // A term that stays old still fails, naming what each voter reports.
+  save({ ...JSON.parse(read(mock + '.json')), lagTerm: { leader: nodeOf(1), term: 1, reads: 1000 } });
+  assertDeployRefused(lab, [...args, '--after', receipt], { ...env, NODE_OPTIONS: `--import=${expiringClock(lab)}` },
+    /term did not rise above the previous deployment receipt \(term 1\) on every voter\. Last observation: cnv-lab-c1: term 1 led by cnv-lab-c1; cnv-lab-c2: term 1 led by cnv-lab-c1; cnv-lab-c3: term 1 led by cnv-lab-c1; cnv-lab-c4: term 1 led by cnv-lab-c1/);
 });
 
 function assertDeployRefused(lab, args, env, message) {

@@ -186,8 +186,14 @@ function removeRecoveryKey() {
   return 'removed';
 }
 
-async function until(description, check, details) {
-  const deadline = performance.now() + 120_000;
+// A restarted voter can briefly report the previous term, and a replica can
+// apply the settled roster a moment after the seed reports it. Both waits are
+// bounded so a deploy never hides a lasting difference.
+const afterTermWaitMs = 30_000;
+const pinSettleWaitMs = 20_000;
+
+async function until(description, check, details, timeoutMs = 120_000) {
+  const deadline = performance.now() + timeoutMs;
   do {
     const result = await check();
     if (result) return result;
@@ -220,9 +226,12 @@ async function checkSpares(spares, voters) {
   return results;
 }
 
-async function deploy(pin, manifestPath, previousPin, after, { vmMedia, voters, ...options }, guests) {
+async function deploy(pin, manifestPath, previousPin, after, { vmMedia, voters, prepareRenewalPins, ...options }, guests) {
   const started = performance.now();
   const { active, spares } = topology(voters, guests);
+  if (prepareRenewalPins && !options.ordinaryRenewal) {
+    throw new Error('Renewal pin preparation requires ordinary renewal.');
+  }
   const { commit, target, versions, binaries, openapi_sha256 } = buildRecord(pin, manifestPath);
   const media = vmMedia && placementMedia(vmMedia);
   if (media && !binaries.some(file => file.name === 'vm-supervisor')) {
@@ -323,17 +332,29 @@ async function deploy(pin, manifestPath, previousPin, after, { vmMedia, voters, 
   };
   const leader = observation => observation?.raftLeader?.status === 'known' &&
     uuid.test(observation.raftLeader.nodeId) && observation.raftLeader.term > 0 && observation.raftLeader;
+  // Names only the slot, the term and the leader's slot, never raw status.
+  const describeLeader = (slot, seen) => {
+    const observed = leader(seen);
+    if (!observed) return `${slot.guest}: no known leader`;
+    const owner = controls.find(({ local }) => local.identity?.node_id === observed.nodeId);
+    return `${slot.guest}: term ${observed.term} led by ${owner?.guest ?? 'a node outside the voter slots'}`;
+  };
   if (baseline) {
-    const observations = await Promise.all(controls.map(status));
-    const elected = leader(observations[0]);
-    if (!elected || elected.term <= previousLeader.term ||
-        !controls.some(({ local }) => local.identity.node_id === elected.nodeId) ||
-        !observations.every(observation => {
+    // Right after a restart a voter can still report the previous term. Wait
+    // a bounded time for every voter to agree on one higher term.
+    let terms = [];
+    await until(`The live Raft term did not rise above the previous deployment receipt (term ${previousLeader.term}) ` +
+      'on every voter.', async () => {
+      const observations = await Promise.all(controls.map(status));
+      terms = observations.map((observation, i) => describeLeader(controls[i], observation));
+      const elected = leader(observations[0]);
+      return elected && elected.term > previousLeader.term &&
+        controls.some(({ local }) => local.identity.node_id === elected.nodeId) &&
+        observations.every(observation => {
           const seen = leader(observation);
           return seen?.nodeId === elected.nodeId && seen.term === elected.term;
-        })) {
-      throw new Error('The live Raft term did not rise above the previous deployment receipt on every voter.');
-    }
+        });
+    }, () => 'Last observation: ' + terms.join('; '), afterTermWaitMs);
   }
   const cluster = () => rpc(seed, 'roster');
   const controlSet = () => until('Could not confirm a control quorum.', async () => (await cluster()).controlSet);
@@ -481,7 +502,8 @@ async function deploy(pin, manifestPath, previousPin, after, { vmMedia, voters, 
   // Only print the slot names and failed checks. Status and RPC payloads may
   // include local paths, credentials or other data that must stay in the lab.
   let pending;
-  const live = await until(`Could not verify live services, one quorum leader and ${slots.length - 1} mesh paths per guest.`, async () => {
+  // `extra` names any further check a slot still waits for, or returns null.
+  const verifyLive = (extra = () => null) => until(`Could not verify live services, one quorum leader and ${slots.length - 1} mesh paths per guest.`, async () => {
     const observations = await Promise.all(slots.map(status));
     const elected = leader(observations[0]);
     pending = [];
@@ -510,14 +532,132 @@ async function deploy(pin, manifestPath, previousPin, after, { vmMedia, voters, 
         const absent = expected.filter(other => !verified.includes(other.local.identity.node_id));
         missing.push(absent.length ? 'direct paths to ' + absent.map(other => other.guest).join(', ') : 'exact peer set');
       }
+      const further = extra(slot, seen);
+      if (further) missing.push(further);
       if (missing.length) pending.push(`${slot.guest}: ${missing.join(', ')}`);
     }
     if (pending.length) return false;
     return { elected, observations };
   }, () => 'Last observation: ' + pending.join('; '));
+  let live = await verifyLive();
   if (baseline && live.elected.term <= previousLeader.term) {
     throw new Error('The live Raft term did not rise above the previous deployment receipt.');
   }
+
+  // With ordinary renewal, every voter must report the settled roster
+  // revision as its renewal pin, with no latched membership refusal, before
+  // the receipt claims readiness. A voter pins only when its service starts
+  // as a voter of a settled roster: a control that started as a learner
+  // reports no pin until its service starts again. Deploy restarts a voter
+  // only with --prepare-renewal-pins, one at a time, never the leader.
+  async function settleRenewalPins() {
+    const expected = revision(roster.membership);
+    const at = `term ${expected.term} index ${expected.index}`;
+    const sameRevision = value => value?.term === expected.term && value.index === expected.index &&
+      value.leader === expected.leader;
+    const classify = seen => {
+      const pin = seen?.renewalRosterPin;
+      // Without a live report the pin reads null too; leader() needs one.
+      if (pin == null) return leader(seen) ? 'missing' : 'starting';
+      const pinned = pin.revision;
+      if (typeof pin.membershipChanged !== 'boolean' || !Number.isSafeInteger(pinned?.term) ||
+          !Number.isSafeInteger(pinned.index) || typeof pinned.leader !== 'string' || !uuid.test(pinned.leader)) {
+        return 'invalid';
+      }
+      if (pin.membershipChanged) return 'latched';
+      if (sameRevision(pinned)) return 'matching';
+      return pinned.index < expected.index ? 'stale' : 'divergent';
+    };
+    const states = {
+      starting: 'no live status report', missing: 'no renewal pin', stale: 'an earlier roster revision',
+      divergent: 'a different roster revision', latched: 'a latched membership refusal', invalid: 'an invalid pin report',
+    };
+    const transient = ({ state }) => state === 'starting' || state === 'stale';
+    const unchangedRoster = async () => {
+      const { controlSet: set } = await until('Could not confirm a control quorum.', async () => {
+        const seen = await cluster();
+        return seen.controlSet && seen;
+      });
+      if (set.pending || set.current.voterSets.length !== 1 || !sameIds(set.current.voterSets[0], controlIds()) ||
+          !sameRevision(revision(set.current))) {
+        throw new Error('The control membership changed after the roster check, so renewal pins cannot be ' +
+          'compared. Rerun deploy once membership settles.');
+      }
+    };
+    const observePins = async done => {
+      const deadline = performance.now() + pinSettleWaitMs;
+      for (;;) {
+        await unchangedRoster();
+        const observations = await Promise.all(controls.map(status));
+        const pins = controls.map((slot, i) => ({ slot, seen: observations[i], state: classify(observations[i]) }));
+        if (done(pins) || performance.now() >= deadline) return pins;
+        await delay(1000);
+      }
+    };
+    const refuse = (pins, note) => {
+      const blocked = pins.filter(({ state }) => state !== 'matching');
+      throw new Error(`Renewal pins do not match the settled roster revision (${at}): ` +
+        blocked.map(({ slot, state }) => `${slot.guest}: ${states[state]}`).join('; ') + `. ${note}`);
+    };
+    const persistent = 'A pin and a latched refusal survive a restart, so deploy restarted nothing. ' +
+      'Read canaverald status --local on each named voter, and reset the deployment if its pin cannot match.';
+    let pins = await observePins(seen => !seen.some(transient));
+    if (pins.some(({ state }) => state !== 'matching' && state !== 'missing')) refuse(pins, persistent);
+    const missing = pins.filter(({ state }) => state === 'missing').map(({ slot }) => slot);
+    const prepared = [];
+    if (missing.length) {
+      const names = missing.map(slot => slot.guest).join(', ');
+      const leading = missing.find(({ local }) => local.identity.node_id === live.elected.nodeId);
+      if (!prepareRenewalPins) {
+        throw new Error(`Renewal pins are missing on ${names} for the settled roster revision (${at}). ` +
+          'A voter pins the roster only when its service starts as a voter, and these started as learners. ' +
+          'Deploy restarted nothing. Rerun the same deploy with --prepare-renewal-pins to restart them one at a ' +
+          'time while the other voters keep quorum' +
+          (leading ? `, except ${leading.guest}, which leads the control set` : '') +
+          ', or restart each yourself once it holds no protected work: ' +
+          missing.map(slot => `tools/lab/lab run ${slot.guest} --root -- systemctl restart canaveral-core.service`)
+            .join('; ') + '.');
+      }
+      if (leading) {
+        throw new Error(`${leading.guest} has no renewal pin and leads the control set. Deploy restarted nothing: ` +
+          'restarting the leader forces an election. Restart it yourself once no protected work depends on it, ' +
+          'then rerun deploy.');
+      }
+      // Two voters lose quorum while either restarts. Accept that only for a
+      // voter set this deploy formed, before it ever claimed readiness.
+      if (voters - 1 <= voters / 2 && settled) {
+        throw new Error(`Restarting ${names} would leave the ${voters}-voter control set without quorum, and that ` +
+          'set was settled before this deploy. Deploy restarted nothing. Restart it yourself once no protected ' +
+          'work depends on renewal, then rerun deploy.');
+      }
+      for (const slot of missing) {
+        // Every guest passed the service check just before this restart. The
+        // guest checks again that the voter has no pin and follows another
+        // leader, then restarts only its own service.
+        await unchangedRoster();
+        const result = await rpc(slot, 'renewal-restart');
+        if (typeof result.restarted !== 'boolean') throw new Error(`${slot.guest}: invalid renewal restart receipt`);
+        if (result.restarted) prepared.push(slot.guest);
+        // Wait for quorum, every service and mesh path, and this voter's pin.
+        await unchangedRoster();
+        live = await verifyLive((other, seen) => other === slot && classify(seen) !== 'matching' ?
+          `settled renewal pin (now ${states[classify(seen)]})` : null);
+      }
+      pins = await observePins(seen => !seen.some(transient));
+      if (pins.some(({ state }) => state !== 'matching')) {
+        refuse(pins, `Deploy restarted ${prepared.join(', ') || 'no voter'} and stopped there. ` +
+          'Read canaverald status --local on each named voter before retrying.');
+      }
+    }
+    return {
+      revision: expected, prepared,
+      voters: pins.map(({ slot, seen }) => ({
+        guest: slot.guest, node_id: slot.local.identity.node_id,
+        revision: revision(seen.renewalRosterPin.revision), membership_changed: false,
+      })),
+    };
+  }
+  const renewalPins = options.ordinaryRenewal ? await settleRenewalPins() : undefined;
   const pings = [];
   for (const [i, slot] of slots.entries()) {
     const seen = live.observations[i];
@@ -540,6 +680,7 @@ async function deploy(pin, manifestPath, previousPin, after, { vmMedia, voters, 
     versions: { canaverald: versions.canaverald, canaveral: versions.canaveral }, build_sha256: pin,
     openapi_sha256, binaries: binaries.map(({ name, size, sha256 }) => ({ name, size, sha256 })),
     raft_leader: live.elected, roster, bootstrap_options: live.observations[0].bootstrapOptions,
+    ...(renewalPins && { renewal_pins: renewalPins }),
     ...(baseline && { leader_change: {
       previous: previousLeader, current: live.elected, changed: previousLeader.nodeId !== live.elected.nodeId,
     } }),
@@ -619,6 +760,7 @@ try {
       ordinaryRenewal: flags.includes('--ordinary-renewal'),
       protectedHostFailover: flags.includes('--protected-host-failover'),
       labLossTiming: flags.includes('--lab-loss-timing'),
+      prepareRenewalPins: flags.includes('--prepare-renewal-pins'),
       vmMedia: flags.find(flag => flag.startsWith('--vm-media='))?.slice('--vm-media='.length),
       voters: parseVoters(flags),
     };

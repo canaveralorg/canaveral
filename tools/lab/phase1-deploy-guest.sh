@@ -506,6 +506,44 @@ provision_vm_placement() (
   jq -ce '{host,image_pins,roster_loaded}' "$directory/placement-status.json"
 )
 
+# A control voter that started as a learner holds no renewal roster pin. Its
+# daemon pins the settled roster only at startup, so restart the managed
+# service once, and only while this voter has no pin, follows a known leader
+# that is not itself, and nothing here could hold a workload.
+renewal_restart() {
+  local status node decision service
+  if [[ $name != cnv-lab-c[1-4] ]] || ! $ordinary_renewal; then
+    die 'renewal pin preparation requires a control voter with ordinary renewal'
+  fi
+  [[ $(installed) == active ]] || die 'renewal pin preparation requires the active managed service'
+  jq -e '.replicated == true' <<< "$replica" >/dev/null 2>&1 ||
+    die 'renewal pin preparation requires a replicated control store'
+  node=$(jq -er .node_id <<< "$replica") || die 'invalid control identity'
+  for service in canaveral-supervisor.service canaveral-host-executor.service; do
+    ! systemctl is-active --quiet "$service" || die 'refusing to restart a guest that runs a workload service'
+  done
+  if [[ -f /sys/fs/cgroup/canaveral.slice/cgroup.events ]] &&
+    grep -Fxq 'populated 1' /sys/fs/cgroup/canaveral.slice/cgroup.events; then
+    die 'refusing to restart a guest that holds workloads'
+  fi
+  status=$(local_status) || die 'could not read the local control status'
+  decision=$(jq -er --arg node "$node" '
+    if .renewalRosterPin != null then "pinned"
+    elif .raftLeader.status != "known" then "leaderless"
+    elif .raftLeader.nodeId == $node then "leader"
+    else "restart" end' <<< "$status") || die 'invalid local control status'
+  case $decision in
+    pinned) jq_object '{restarted:false}' ;;
+    leaderless) die 'refusing to restart a voter without a known leader' ;;
+    leader) die 'refusing to restart the Raft leader' ;;
+    restart)
+      systemctl restart "$unit"
+      systemctl is-active --quiet "$unit" || die 'the restarted service is not active'
+      jq_object '{restarted:true}'
+      ;;
+  esac
+}
+
 proof4_clock() {
   local settings tick frequency daemons
   settings=$(adjtimex --print)
@@ -631,6 +669,7 @@ case "$operation" in
   stage) install_daemon --stage; echo '{}' ;;
   install) install_daemon; echo '{}' ;;
   vm-placement) provision_vm_placement ;;
+  renewal-restart) [[ $# == 0 ]] || die 'renewal pin preparation takes no arguments'; renewal_restart ;;
   proof4-clock) proof4_clock ;;
   proof4-cut) proof4_cut "$@" ;;
   proof4-rules)

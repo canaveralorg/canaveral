@@ -124,12 +124,16 @@ each guest pings one overlay address per peer in its topology.
 A control slot above N is a spare. Deploy ignores a spare that does not
 exist in the lab home. A spare that exists must be owned, provisioned,
 running and unaltered, and must hold no lab deployment or installer
-state. Deploy refuses, before it changes anything, when a spare holds a
-deployment, when the roster has a voter, learner or enrolled node
-outside the active slots, or when a guest's provisioned mesh records a
-different topology. Use the voter count the installation was deployed
-with, or reset with that count first. A deploy never removes a voter.
-Proof 4 still requires a four-voter receipt.
+state. Deploy refuses before it changes anything when a spare holds a
+deployment or when a guest's provisioned mesh records a different
+topology. It reads the roster only after the seed is active and the lab
+operator has signed in, so by then it may have repaired an inactive seed
+service, installed the CLI on c1, redeemed the setup credential and
+registered the recovery key. It refuses there, before enrolling a member
+or changing membership, when the roster has a voter, learner or enrolled
+node outside the active slots. Use the voter count the installation was
+deployed with, or reset with that count first. A deploy never removes a
+voter. Proof 4 still requires a four-voter receipt.
 
 To deploy with protected VM failover, pass `--ordinary-renewal` and
 `--protected-host-failover` on the first deploy. Add `--lab-loss-timing`
@@ -140,6 +144,8 @@ renewal, and c1 commits the loss policy at bootstrap. Deploy reads
 requested options, and records the result as `bootstrap_options` in the
 receipt. Submit the qualified timing profile separately as described in the
 [daemon loss timing guide](../../src/apps/daemon/README.md#protected-execution-heartbeats).
+Before it claims readiness, deploy also checks every voter's renewal
+roster pin, as [renewal roster pins](#renewal-roster-pins) describes.
 
 The command holds the lab lifecycle lock. It checks every active slot
 and existing spare for ownership, role, readiness and effective Lima configuration before
@@ -181,7 +187,10 @@ tools/lab/lab deploy "$PIN" "$BUILD_DIR/phase1.json" --after "$PREVIOUS_RECEIPT"
 ```
 
 Every voter must agree on a higher term for the same installation
-and nodes. The new receipt's `leader_change` records both observations
+and nodes. Right after a restart a voter can still report the previous
+term, so deploy rereads every voter for up to 30 seconds before it
+refuses. The refusal names the term and leader slot each voter last
+reported. The new receipt's `leader_change` records both observations
 and whether the leader ID changed.
 
 Deploy retries a matching inactive installation for the seed and members
@@ -221,14 +230,62 @@ it if the installation has none. Each deploy fails unless the registered
 fingerprint matches the key in the lab home. No guest ever holds the
 private key.
 
-Fixed-roster ordinary renewal supports a settled multi-voter set
-without learners. It pins the roster and requires quorum evidence
-before issuing protected grants. The enrolled daemon composes protected
-VM dispatch and leader-side placement reconciliation when ordinary renewal
-is enabled. Deploy leaves ordinary renewal disabled during formation.
-Ephemeral admission still has a separate [single-voter guard](../../src/apps/daemon/src/control_features.rs).
+With `--ordinary-renewal`, deploy installs every control service with
+ordinary renewal enabled from the start, including c2 to c4 while they
+join as learners. The daemon runs it in lease-aware mode, which requires
+quorum evidence before issuing protected grants. The enrolled daemon
+composes protected VM dispatch and leader-side placement reconciliation
+when ordinary renewal is enabled. Ephemeral admission still has a separate
+[single-voter guard](../../src/apps/daemon/src/control_features.rs).
 Use the workload and fault recipes below for live protected-execution
 evidence.
+
+### Renewal roster pins
+
+With `--ordinary-renewal`, deploy claims readiness only when every voter's
+`canaverald status --local` reports a `renewalRosterPin` whose `revision`
+equals the settled roster revision in the receipt, with `membershipChanged`
+false. The receipt records the result as `renewal_pins`.
+
+A voter's daemon pins the roster only when its service starts as a voter of
+a settled roster. The seed pins at bootstrap. The lab starts c2 to c4 while
+they are still learners, so after promotion they report a null pin until
+their services start again. A pin is durable: once a voter has one, it keeps
+it across restarts, and on these lease-aware services it then reports the
+roster revision it has applied. A latched `membershipChanged` also survives
+a restart.
+
+Deploy waits up to 20 seconds for a voter that is still applying the settled
+roster. It then refuses with the slot and state of each voter that differs:
+
+| State | Meaning | What deploy does |
+| --- | --- | --- |
+| No renewal pin | The service started before the voter was promoted. | Without `--prepare-renewal-pins`, it restarts nothing and prints one restart command per voter. |
+| Earlier or different revision | The voter has not applied the settled roster, or it pinned another one. | Refuses. A restart cannot change a pin. |
+| Latched membership refusal | The voter recorded a membership change against its pin. | Refuses. Reset the deployment. |
+
+To let deploy restart the unpinned voters, add `--prepare-renewal-pins`.
+It requires `--ordinary-renewal`, and you can pass it on the first deploy
+of a new installation:
+
+```bash
+tools/lab/lab deploy "$PIN" "$BUILD_DIR/phase1.json" --ordinary-renewal \
+  --protected-host-failover --prepare-renewal-pins > "$evidence/fault-topology.json"
+```
+
+Deploy first checks that every voter is active with a healthy mesh and
+agrees on one leader, and that the roster is unchanged. It then restarts
+one unpinned voter at a time and waits for it to come back active and
+report the settled revision before the next one. It never restarts the
+current leader. It restarts no voter when a restart would leave the voter
+set without quorum, unless this deploy formed that voter set; a settled
+two-voter installation is refused. The guest also refuses unless the
+voter still has no pin, follows a known leader other than itself, and
+runs no supervisor or host executor and no populated `canaveral.slice`.
+If membership changes during preparation, deploy stops before the next
+voter. The receipt lists the restarted slots in `renewal_pins.prepared`.
+An installation whose voters already report the pin passes without the
+flag and without a restart.
 
 ### Reset the managed deployment
 

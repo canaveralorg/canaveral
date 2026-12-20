@@ -270,6 +270,7 @@ coverage:
       - feature:lab_linux_phase1_managed_deploy
       - feature:lab-phase1-vm-placement-provisioning
       - feature:lab-phase1-deposed-leader-proof
+      - feature:lab-phase1-renewal-pin-readiness
       - feature:lab_linux_phase1_boot_probe
       - feature:lab_linux_phase1_renewal_probe
       - feature:lab_linux_phase1_move_probe
@@ -328,7 +329,14 @@ coverage:
           - "lab::phase1 guest verifies all bytes before probing and publishes only a complete runtime"
           - "lab::phase1 deploy forms four voters and two hosts, then verifies a new leader without provisioning again"
           - "lab::phase1 deploy verifies opted-in renewal and committed loss policy"
-          - "lab::phase1 deploy forms one, two and three voters with both hosts at their own endpoints"
+          - "lab::phase1 deploy requires the settled renewal pin on every voter and restarts unpinned followers only on request"
+          - "lab::phase1 deploy waits briefly for a voter to apply the settled roster and refuses lasting pin differences"
+          - "lab::phase1 deploy never restarts an unpinned leader or a settled two-voter set and stops when membership moves"
+          - "lab::phase1 deploy after a restart gives the voters a bounded chance to report the higher term"
+          - "lab::phase1 guest restarts only an unpinned follower voter that holds no workload"
+          - "lab::phase1 deploy forms 1 voter with both hosts at their own endpoints"
+          - "lab::phase1 deploy forms 2 voters with both hosts at their own endpoints"
+          - "lab::phase1 deploy forms 3 voters with both hosts at their own endpoints"
           - "lab::phase1 deploy refuses a voter count outside one to four before any guest command"
           - "lab::phase1 deploy never drops a deployed voter outside the requested topology"
           - "lab::phase1 reset with fewer voters resets only active slots and keeps the key for a held spare"
@@ -443,7 +451,14 @@ coverage:
           - "lab::phase1 guest verifies all bytes before probing and publishes only a complete runtime"
           - "lab::phase1 deploy forms four voters and two hosts, then verifies a new leader without provisioning again"
           - "lab::phase1 deploy verifies opted-in renewal and committed loss policy"
-          - "lab::phase1 deploy forms one, two and three voters with both hosts at their own endpoints"
+          - "lab::phase1 deploy requires the settled renewal pin on every voter and restarts unpinned followers only on request"
+          - "lab::phase1 deploy waits briefly for a voter to apply the settled roster and refuses lasting pin differences"
+          - "lab::phase1 deploy never restarts an unpinned leader or a settled two-voter set and stops when membership moves"
+          - "lab::phase1 deploy after a restart gives the voters a bounded chance to report the higher term"
+          - "lab::phase1 guest restarts only an unpinned follower voter that holds no workload"
+          - "lab::phase1 deploy forms 1 voter with both hosts at their own endpoints"
+          - "lab::phase1 deploy forms 2 voters with both hosts at their own endpoints"
+          - "lab::phase1 deploy forms 3 voters with both hosts at their own endpoints"
           - "lab::phase1 deploy refuses a voter count outside one to four before any guest command"
           - "lab::phase1 deploy never drops a deployed voter outside the requested topology"
           - "lab::phase1 reset with fewer voters resets only active slots and keeps the key for a held spare"
