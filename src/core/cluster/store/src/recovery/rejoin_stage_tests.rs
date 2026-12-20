@@ -673,6 +673,9 @@ mod control;
 #[path = "return_lost_tests.rs"]
 pub(super) mod return_lost;
 
+#[path = "rejoin_lab_bridge_tests.rs"]
+pub(in crate::recovery::tests::publish) mod lab_bridge;
+
 // ---------------------------------------------------------------------------
 // Regular tests on private fixture stores.
 

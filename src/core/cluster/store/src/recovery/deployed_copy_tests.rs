@@ -3580,7 +3580,7 @@ async fn the_driver_refuses_unsafe_inputs_and_preserves_every_original() {
 }
 
 #[path = "rejoin_stage_tests.rs"]
-mod rejoin_stage;
+pub(super) mod rejoin_stage;
 
 #[path = "held_grant_tests.rs"]
 mod held_grant;

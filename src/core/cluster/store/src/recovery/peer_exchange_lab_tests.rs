@@ -7,7 +7,7 @@
 //! test-only [`RecoveryEntry::Enabled`] gate; [`RECOVERY_ENTRY`] stays
 //! disabled and no production code, protocol or trust rule changes.
 //!
-//! Three ignored entries and one local regression:
+//! Three ignored entries and the local regressions:
 //!
 //! - `lab_prepare` writes two private fixture directories, `lower` and
 //!   `higher`, below a new directory named by `CANAVERAL_LAB_PREPARE_DIR`.
@@ -15,7 +15,12 @@
 //!   certificate, the other survivor's leaf certificate as the enrolled
 //!   pin, the fixture CA certificate (never its key) and its own signed
 //!   approval. Everything is generated here, ephemeral, and written
-//!   owner-only (directories 0700, files 0600).
+//!   owner-only (directories 0700, files 0600). For the optional `return`
+//!   phase it also records the higher survivor's own leaf key as its
+//!   enrolment key in both frozen stores, and writes certificates for the
+//!   same leaf keys under the identities of the published epoch, plus, on
+//!   the higher side only, a spare key that no store enrolled. No private
+//!   key is in two directories.
 //! - `lab_worker` runs one side from one fixture directory. The phase is
 //!   `claim` (both sides self-pledge, the claims race, the higher side
 //!   converts durably with its reply lost, prints a fixed marker and
@@ -25,10 +30,18 @@
 //!   frozen image recovery selects) or `restart` (a cold process: the old
 //!   epoch is refused, the higher side serves a fresh authenticated replay
 //!   twice, and only the lower side collects the receipts, seeds from
-//!   `selected.db` and publishes a verified image).
+//!   `selected.db` and publishes a verified image) or, optionally after
+//!   `restart` on both sides, `return` (cold processes again: the converted
+//!   higher survivor rejoins the lower survivor's published store as its
+//!   next incarnation over a new enrolled channel, behind cleanup-gated
+//!   rejoin; see [`ret`]). Run `return` once, with the environment of
+//!   `restart` and `CANAVERAL_LAB_PHASE=return`, on both guests.
 //! - `lab_address_policy` and `local_loopback_rehearsal_of_proof_eight`
 //!   check the address policy and run the same two phases over loopback
 //!   with the exact higher process killed at the marker.
+//!   `local_loopback_return_of_the_converted_survivor` then runs `return`,
+//!   and `lab_return_materials_bind_the_committed_enrolment` checks what
+//!   prepare writes for it.
 //!
 //! Environment of `lab_worker` (the command line is the test binary with
 //! `--ignored --exact <path> --nocapture`):
@@ -38,7 +51,7 @@
 //!   (not for `export`)
 //! - `CANAVERAL_LAB_PEER`: the exact IPv4 `address:port` of the only peer
 //!   (not for `export`)
-//! - `CANAVERAL_LAB_PHASE`: `claim` or `restart`
+//! - `CANAVERAL_LAB_PHASE`: `claim`, `restart` or `return`
 //! - `CANAVERAL_LAB_DEADLINE_SECS`: overall bound, default 120, at most 600
 //! - `CANAVERAL_LAB_PARK_SECS`: how long the higher side parks after the
 //!   marker, default 300, at most 900
@@ -49,12 +62,14 @@
 //! code. Lines name the role, a fixed event, the boot clock and UTC time,
 //! never an identity, path, key, receipt or approval.
 
+use super::deployed_copy::rejoin_stage::lab_bridge;
 use super::intake::{approval, sign, NOW};
 use super::*;
 use crate::recovery::peer_exchange::{
     enrolled_transport, leaf_key, marker, Endpoint, ExchangeError, Reply, ReplyFate, Served,
 };
 use crate::replication::{Peer, PeerIdentity};
+use base64::Engine as _;
 use canaveral_domain::SignedRecoveryApproval;
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa, KeyPair,
@@ -85,8 +100,29 @@ const LEAF: &str = "leaf.der";
 const PEER_LEAF: &str = "peer-leaf.der";
 const AUTHORITY: &str = "ca.der";
 const APPROVAL: &str = "approval.json";
-const FILES: [&str; 9] = [
-    MANIFEST, STORE, SELECTED, EXPORT, LEAF_KEY, LEAF, PEER_LEAF, AUTHORITY, APPROVAL,
+// Written for the optional `return` phase: the same leaf key under the
+// identities of the published epoch, and for the higher side a spare key
+// that nobody enrolled.
+const RETURN_LEAF: &str = "return-leaf.der";
+const RETURN_JOIN: &str = "return-join.der";
+const RETURN_NEXT: &str = "return-next.der";
+const SPARE_KEY: &str = "return-spare.key";
+const SPARE: &str = "return-spare.der";
+const FILES: [&str; 14] = [
+    MANIFEST,
+    STORE,
+    SELECTED,
+    EXPORT,
+    LEAF_KEY,
+    LEAF,
+    PEER_LEAF,
+    AUTHORITY,
+    APPROVAL,
+    RETURN_LEAF,
+    RETURN_JOIN,
+    RETURN_NEXT,
+    SPARE_KEY,
+    SPARE,
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -257,6 +293,17 @@ async fn prepare(root: &Path) {
         certificate(&authority, identities[0], &keys[0]),
         certificate(&authority, identities[1], &keys[1]),
     ];
+    // The higher survivor's committed enrolment key is its own leaf key.
+    // Both frozen stores record it, so the selected image and the store
+    // published from it do too.
+    lab_bridge::bind_enrolment(
+        &[&lower, &higher],
+        lower.membership().log_id().unwrap(),
+        higher.local.node_id,
+        &must(leaf_key(&leaves[1]), "leaf-key"),
+    );
+    let published = ret::identities(lower.local, higher.local);
+    let spare = KeyPair::generate().unwrap();
 
     private_directory(root);
     for (index, role, survivor, signed) in [
@@ -280,6 +327,27 @@ async fn prepare(root: &Path) {
         // The CA certificate only. Its key is dropped with this function.
         write(AUTHORITY, authority.der().as_ref());
         write(APPROVAL, &serde_json::to_vec(signed).unwrap());
+        match role {
+            Role::Lower => write(
+                RETURN_LEAF,
+                certificate(&authority, published.leader, &keys[0]).as_ref(),
+            ),
+            Role::Higher => {
+                write(
+                    RETURN_JOIN,
+                    certificate(&authority, published.join, &keys[1]).as_ref(),
+                );
+                write(
+                    RETURN_NEXT,
+                    certificate(&authority, published.next, &keys[1]).as_ref(),
+                );
+                write(SPARE_KEY, &spare.serialize_der());
+                write(
+                    SPARE,
+                    certificate(&authority, published.join, &spare).as_ref(),
+                );
+            }
+        }
     }
 }
 
@@ -316,10 +384,12 @@ impl Fixture {
         for entry in must(std::fs::read_dir(directory), "fixture-list") {
             let name = must(entry, "fixture-list").file_name();
             check(
-                // The store's own sidecars and publication directory appear
-                // once the store has run; no other file may.
+                // The store's own sidecars and the publication directory and its
+                // witness appear once the store has run; no other file may.
                 name.to_str().is_some_and(|name| {
-                    FILES.contains(&name) || name.starts_with(STORE) || name == TARGET_DIRECTORY
+                    FILES.contains(&name)
+                        || name.starts_with(STORE)
+                        || name.starts_with(TARGET_DIRECTORY)
                 }),
                 "fixture-unexpected-file",
             );
@@ -745,9 +815,13 @@ async fn lab_worker() {
     match phase.as_str() {
         "claim" => claim_phase(fixture, bind, peer, deadline).await,
         "restart" => restart_phase(fixture, bind, peer, deadline).await,
+        "return" => ret::phase(fixture, bind, peer, deadline).await,
         _ => panic!("lab check failed: phase"),
     }
 }
+
+#[path = "peer_exchange_return_tests.rs"]
+mod ret;
 
 // ------------------------------------------------------------ regression
 
@@ -872,10 +946,11 @@ fn assert_clean_lines(text: &str, root: &Path) {
     }
 }
 
-#[tokio::test]
-async fn local_loopback_rehearsal_of_proof_eight() {
-    let work = tempfile::tempdir().unwrap();
-    let root = work.path().join("fixtures");
+/// Both phases of proof eight over loopback, with every assertion of the
+/// original rehearsal, on fresh fixtures below `work`. Returns the lower and
+/// the higher fixture directories, after the lower side published.
+async fn rehearse_to_restart(work: &Path) -> (PathBuf, PathBuf) {
+    let root = work.join("fixtures");
     prepare(&root).await;
     let (lower, higher) = (root.join("lower"), root.join("higher"));
 
@@ -917,8 +992,8 @@ async fn local_loopback_rehearsal_of_proof_eight() {
     assert!(!higher_child.wait().await.unwrap().success());
     let (lower_text, lower_ok) = finish(lower_child).await;
     assert!(lower_ok, "the lower worker failed");
-    assert_clean_lines(&lower_text, work.path());
-    assert_clean_lines(&higher_text, work.path());
+    assert_clean_lines(&lower_text, work);
+    assert_clean_lines(&higher_text, work);
     assert_eq!(
         events(&lab_lines(&lower_text)),
         [
@@ -952,7 +1027,7 @@ async fn local_loopback_rehearsal_of_proof_eight() {
     let mut export = worker(&higher, "export", 0, 0).spawn().unwrap();
     let (text, _) = read_until(&mut export, None).await;
     assert!(export.wait().await.unwrap().success());
-    assert_clean_lines(&text, work.path());
+    assert_clean_lines(&text, work);
     assert_eq!(events(&lab_lines(&text)), ["exported"]);
     let image = std::fs::read(higher.join(EXPORT)).unwrap();
     assert_eq!(
@@ -973,8 +1048,8 @@ async fn local_loopback_rehearsal_of_proof_eight() {
     let ((lower_text, lower_ok), (higher_text, higher_ok)) =
         tokio::join!(finish(lower_child), finish(higher_child));
     assert!(lower_ok && higher_ok, "a restarted worker failed");
-    assert_clean_lines(&lower_text, work.path());
-    assert_clean_lines(&higher_text, work.path());
+    assert_clean_lines(&lower_text, work);
+    assert_clean_lines(&higher_text, work);
     let lower_events = events(&lab_lines(&lower_text));
     let higher_events = events(&lab_lines(&higher_text));
     for event in [
@@ -992,6 +1067,175 @@ async fn local_loopback_rehearsal_of_proof_eight() {
     ] {
         assert!(higher_events.contains(&event), "{event}");
     }
+    (lower, higher)
+}
+
+#[tokio::test]
+async fn local_loopback_rehearsal_of_proof_eight() {
+    let work = tempfile::tempdir().unwrap();
+    let (lower, higher) = rehearse_to_restart(work.path()).await;
     assert!(higher.join("store.db").is_file() && !higher.join(TARGET_DIRECTORY).exists());
     assert!(lower.join(TARGET_DIRECTORY).exists());
+}
+
+/// The events of a worker's lines, without the handshakes a probe or a
+/// refused channel makes the leader log in no fixed number.
+fn steady(output: &str) -> Vec<&str> {
+    events(&lab_lines(output))
+        .into_iter()
+        .filter(|event| *event != "handshake-refused")
+        .collect()
+}
+
+#[tokio::test]
+async fn local_loopback_return_of_the_converted_survivor() {
+    let work = tempfile::tempdir().unwrap();
+    let (lower, higher) = rehearse_to_restart(work.path()).await;
+
+    // Cold processes again, on the same two participants and stores.
+    let (lower_port, higher_port) = free_ports();
+    let lower_child = worker(&lower, "return", lower_port, higher_port)
+        .spawn()
+        .unwrap();
+    let higher_child = worker(&higher, "return", higher_port, lower_port)
+        .spawn()
+        .unwrap();
+    let ((lower_text, lower_ok), (higher_text, higher_ok)) =
+        tokio::join!(finish(lower_child), finish(higher_child));
+    assert!(lower_ok && higher_ok, "a returning worker failed");
+    assert_clean_lines(&lower_text, work.path());
+    assert_clean_lines(&higher_text, work.path());
+    for line in lab_lines(&lower_text)
+        .into_iter()
+        .chain(lab_lines(&higher_text))
+    {
+        // Nothing a log filter would take for a credential or a name.
+        for word in ["key", "identity", "token", "secret", "credential", "BEGIN"] {
+            assert!(
+                !line.to_lowercase().contains(&word.to_lowercase()),
+                "{line}"
+            );
+        }
+    }
+    assert_eq!(
+        steady(&lower_text),
+        [
+            "endpoints",
+            "start",
+            "published-opened",
+            "listening",
+            "frame-claim-refused",
+            "join-refused",
+            "join-refused",
+            "join-refused",
+            "joined",
+            "quarantine-restart-verified",
+            "cleanup-refused",
+            "cleanup-refused",
+            "cleanup-refused",
+            "promoted",
+            "promotion-restart-verified",
+            "report-applied",
+            "return-verified",
+        ]
+    );
+    // The old epoch's channel, the unenrolled one, the next incarnation's
+    // before its join and the earlier incarnation's afterwards never reached
+    // the store; the probe may have made one more.
+    let handshakes = events(&lab_lines(&lower_text))
+        .into_iter()
+        .filter(|event| *event == "handshake-refused")
+        .count();
+    assert!(handshakes >= 4, "{handshakes}");
+    assert_eq!(
+        steady(&higher_text),
+        [
+            "endpoints",
+            "start",
+            "old-epoch-refused",
+            "old-epoch-channel-refused",
+            "unenrolled-channel-refused",
+            "frame-claim-refused",
+            "current-epoch-offer-refused",
+            "later-epoch-offer-refused",
+            "recorded-mesh-offer-refused",
+            "early-channel-refused",
+            "joined",
+            "sender-cleanup-refused",
+            "stale-cleanup-refused",
+            "wrong-enrolment-cleanup-refused",
+            "promoted",
+            "earlier-channel-refused",
+            "report-applied",
+            "own-store-unchanged",
+            "returned",
+        ]
+    );
+
+    // The converted survivor checked its own store is exactly what it was, and
+    // the lower survivor's published store records the next incarnation.
+    let target = publication_target(lower.join(STORE)).unwrap();
+    let id = Uuid::from_u128(SOURCE);
+    let row = nodes(&target).remove(&id).unwrap();
+    assert_eq!(row.cluster.incarnation, 2);
+    assert_eq!(row.cluster.state, canaveral_domain::NodeState::Active);
+    assert!(!row.cluster.roles.control && row.cluster.control_ca.is_none());
+
+    // The return is one-shot: the node is promoted, so it is not rehearsable.
+    let (lower_port, higher_port) = free_ports();
+    // Its expected refusal is a panic message nobody needs in a test log.
+    let again = worker(&lower, "return", lower_port, higher_port)
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let (_, again_ok) = finish(again).await;
+    assert!(!again_ok);
+}
+
+#[tokio::test]
+async fn lab_return_materials_bind_the_committed_enrolment() {
+    let work = tempfile::tempdir().unwrap();
+    let root = work.path().join("fixtures");
+    prepare(&root).await;
+    let (lower, higher) = (root.join("lower"), root.join("higher"));
+    let der = |directory: &Path, name: &str| {
+        CertificateDer::from(std::fs::read(directory.join(name)).unwrap())
+    };
+    let spki = |directory: &Path, name: &str| leaf_key(&der(directory, name)).unwrap();
+
+    // The frozen rows of both stores record the higher survivor's own leaf.
+    let enrolment = base64::engine::general_purpose::STANDARD.encode(spki(&higher, LEAF));
+    for directory in [&lower, &higher] {
+        let row = nodes(&directory.join(STORE))
+            .remove(&Uuid::from_u128(SOURCE))
+            .unwrap();
+        assert_eq!(
+            row.cluster.identity.enrolment_public_key.as_deref(),
+            Some(enrolment.as_str())
+        );
+    }
+    assert_ne!(spki(&higher, LEAF), spki(&lower, LEAF));
+
+    // Each key serves only the certificates of its own survivor, and the
+    // spare key is none that any store enrolled.
+    for name in [RETURN_JOIN, RETURN_NEXT] {
+        assert_eq!(spki(&higher, name), spki(&higher, LEAF));
+    }
+    assert_eq!(spki(&lower, RETURN_LEAF), spki(&lower, LEAF));
+    assert_ne!(spki(&higher, SPARE), spki(&higher, LEAF));
+    assert_ne!(spki(&higher, SPARE), spki(&lower, LEAF));
+    let keys: Vec<_> = [&lower, &higher]
+        .iter()
+        .flat_map(|directory| {
+            [LEAF_KEY, SPARE_KEY]
+                .into_iter()
+                .filter_map(|name| std::fs::read(directory.join(name)).ok())
+        })
+        .collect();
+    assert_eq!(keys.len(), 3);
+    for (index, key) in keys.iter().enumerate() {
+        assert!(keys[index + 1..].iter().all(|other| other != key));
+    }
+    assert!(!lower.join(SPARE_KEY).exists() && !lower.join(RETURN_JOIN).exists());
+    assert!(!higher.join(RETURN_LEAF).exists());
 }
