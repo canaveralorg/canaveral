@@ -541,8 +541,9 @@ inventory report, forwarded as incarnation 2 at the current epoch, and the
 rejoined learner cannot forward it as its predecessor. Committed as leader
 entries, the report, the scheduler's `SetPlacementHold` and an operator's
 `ConfigureNode` for incarnation 2 apply as `StaleIncarnation`. None of them
-writes a record. The same commands for incarnation 3 apply, through the
-learner's own forwarding as well, and the learner applies them. The sender
+writes a record. The same commands for incarnation 3 apply on both
+replicas. The report also succeeds through the learner's own forwarding.
+The sender
 identity handed to the receive path stands in for TLS authentication; the
 old machine itself, its epoch-1 store and the daemon's routing of a late
 command are not part of the test.

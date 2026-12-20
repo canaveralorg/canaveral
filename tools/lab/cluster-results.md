@@ -1720,7 +1720,7 @@ d58273ad5f84e453af1692883d52d2acae299f7f2dd45414a8110faa6394f635  second ingress
 
 The [no-pin trial](cluster.md#rehearse-a-two-voter-split-proof-7)
 ran on two Linux control guests and two nested-KVM hosts on one Mac.
-Each voter-to-voter cut had a 180-second automatic limit. The harness
+Each no-pin cut had a 180-second automatic limit. The harness
 requested an earlier heal and checked cleanup. All runs used the
 `538bcf759` runtime. A signed reservation on a voter and its matching
 installation on the host are separate observations.
@@ -1822,3 +1822,32 @@ clock inside the voter cut and leaves a second at the edges for clock
 uncertainty. It samples voter agreement and mesh gates before testing
 the healed paths. The original observation windows and halt checks
 still apply.
+
+### Split with a pending loss pin
+
+**Passed** on a fresh pair from 04:55:08.751 to 05:00:13.931 UTC.
+Harness `7379a7488` ran the [pinned trial](cluster.md#rehearse-the-two-voter-split-with-a-pin-proof-7)
+with `--split-at-s=58`. The two voters reported profile 9 for the two
+new executions, composed from 24 lab measurements. Each host had the
+budget for exactly one workload VM. Both VMs ran before the cut.
+
+| Phase | Observation |
+| --- | --- |
+| Silence | The harness isolated h1 from leader c2, then cut Raft requests in both directions between c2 and c1. The confirmed two-way voter cut lasted 15.133 s. Follower c1 signed a promise for a fresh heartbeat, challenge 50. The target installed its continuation with 84.812 s left before the watchdog was due. |
+| Heal between voters | The c2 to c1 direction reopened first. The harness took six samples during the one-way hold. After the other direction reopened both voters confirmed c2 in term 2. |
+| Pin | Both voters had applied 543. Leader c2 alone reported a pin at 544 for incarnation 1 of h1. The harness confirmed the cut separating c1 from c2 and both hosts before restoring h1 to c2. |
+| Final split | During the confirmed 151.135 s window, all 57 rounds showed the same pin on c2 and none on c1. Neither a committed loss nor a replacement was observed. The h1 supervisor stopped the target 65.678349 ms after the installed due, 208.877359 ms before the grant deadline. The h2 execution stayed up past its ordinary lease and margin on 29 verified continuations from c2 alone. |
+| Cleanup | All four cuts confirmed their heal. Both voters reported term 2 with no pin. Permit 1 was stopped on h1, with no scope or QEMU. Permit 2 was Ready on h2, with one scope and one QEMU. Both VMs were withdrawn. Both hosts were empty before reset. |
+
+The saved receipt passed reassessment. Sampling does not exclude a
+change between polls. The target could reach only c2, so the trial
+cannot isolate the pin as the cause of the stop. Neither host had
+room for a replacement. Recovery by approval and automatic rejoin
+remain untested on these guests.
+
+| Record | SHA-256 |
+| --- | --- |
+| Deployment | `d8efb9fb24b903df83bc6867612a2af9eb53d63d7bef7ccd42ba90b22ead33c7` |
+| Profile | `6a2bb2bc85b646fbec9b3f3e2218a62f6c3c85d4fe4f7551603afbf916c5aea8` |
+| Apply receipt | `d2b906dc5206009f3bda93795dad80864cc87cfb415f97c7012155e834272208` |
+| Trial | `a9b439b62277a6ba73dc900394a4a523f7446b06c09fd7caac0507345381f774` |
