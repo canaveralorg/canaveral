@@ -149,7 +149,7 @@ impl fmt::Display for SurrenderError {
             Self::CandidateAuthorityInconsistent => out.write_str("the candidate's own control role and CA do not match the trust the recovery roster gives it"),
             Self::DomainEffectMismatch => out.write_str("the control domain effect differs from the version the frozen log recorded; publish with the version the old epoch provisioned"),
             Self::ControlAuthorityRetained => out.write_str("a node other than the candidate would keep control authority in the recovery epoch"),
-            Self::PublicationLost => out.write_str("the recovery publication this candidate returned as usable is missing and is not regenerated, because it may hold acknowledged writes; restore the original target file"),
+            Self::PublicationLost => out.write_str("the published store is missing and may hold acknowledged writes. Move the original file back if it was moved. Never restore a backup over the target"),
             Self::PublicationReplaced => out.write_str("the recovery publication target is not the file this candidate's witness records"),
             Self::PublicationWitnessInvalid => out.write_str("the recovery publication witness is unreadable or bound to another candidate store, publication or epoch"),
             Self::InheritedStateInvalid => out.write_str("a replayed hold would not stay valid in a snapshot of the recovery epoch"),

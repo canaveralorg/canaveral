@@ -66,7 +66,7 @@ in schemas 3 and 4.
 | `recovery_public_key` | Local copy of the applied installation recovery public key and its revision, read without quorum to verify approvals |
 | `recovery_approval` | Each signed approval taken in, by nonce, committed with its receipt. The identical approval returns the same receipt; any other use of the nonce is refused as a replay. |
 | `recovery_approval_refusal` | Refusals of approvals with a valid signature, one row per nonce and reason with the first refused approval, first and last local time and a saturating count. Unauthenticated approvals are not recorded. |
-| `raft_state` | Vote, applied log ID and membership, snapshot metadata, size and boundary entry identity, purge boundary, committed control state, the pending leader-command intent, replicated `renewal_history`, local `renewal` cutoff and commit attribution, local loss anchor and committed frontier, the replicated loss prefix hold, a frozen candidate's `recovery_seed` receipt and a published store's `recovery_publication` receipt |
+| `raft_state` | Vote, applied log ID and membership, snapshot metadata, size and boundary entry identity, purge boundary, committed control state, the pending leader-command intent, replicated `renewal_history`, local `renewal` cutoff and commit attribution, local loss anchor and committed frontier, the replicated loss prefix hold, a frozen candidate's `recovery_seed` receipt and a published store's `recovery_publication` receipt and `recovery_copied_clocks_forgotten` first-start marker |
 | `loss_positions` | Exact append evidence, origin-local timing and local leader commit attribution for retained loss entries |
 | `loss_pins` | Replica-local historical voter pins by index and entry digest |
 | `renewal_confirmations` | Latest exact renewal confirmation by active execution ID |
@@ -218,9 +218,14 @@ open, and one stable roster that names the candidate. A membership change,
 its seal or a leader command in flight is refused. Each missing premise
 refuses with a named error and leaves no store.
 
-The published store keeps every replayed domain record, loss pin and
-position, renewal ledger and cutoff, promise reservation, maintenance offer
-and revocation. It changes only what the new epoch needs:
+Publication preserves the replayed state and its obligations, including
+loss pins, renewal ledgers, promise reservations, activated maintenance
+holds and revocations. On first start the candidate discards the copied
+renewal cutoff and restarts the full waits from its own first usable
+clock sample. A missing clock or nil boot ID gives no credit for elapsed
+time, even when the candidate supplied the selected image.
+
+The new epoch starts with the following changes.
 
 - The identity is the candidate's node ID in the new epoch.
 - One membership entry in a fresh term, above every vote and entry in the
@@ -234,13 +239,19 @@ and revocation. It changes only what the new epoch needs:
 - The selected survivor's local surrender, seed, approvals and refusals are
   left in its frozen store.
 
-The image is written beside the target, rewritten in one transaction,
-synced and then renamed into a directory that holds nothing else. A crash
-leaves no store or the complete one. A retry removes the staging file and
-finishes, or opens the existing store and returns the same receipt without
-changing it, also after the store has started. Start it with
-`open_replicated` and the returned marker. The [lease refinement](../models/lease/refinement.md#recovery)
-lists the gates that remain before recovery can be enabled.
+The candidate publishes to `recovery-publication/store.db` in its own
+directory. It syncs a staged witness alongside the target directory
+before renaming the prepared image, then verifies the installed store and
+syncs the published witness before returning. A retry can finish an
+interrupted publication. Once the witness records success, the candidate
+refuses a missing or substituted target. If the file was moved, move the
+original back. Do not edit the witness or roll back the files. A storage
+snapshot can restore matching file identities while losing acknowledged
+writes.
+
+Start only after successful publication with `open_replicated` and the
+returned marker. The [lease refinement](../models/lease/refinement.md#recovery)
+lists the remaining gates and storage assumptions.
 
 ## Replication
 

@@ -48,10 +48,10 @@
 //!
 //! A snapshot or block restore can preserve both file identities while
 //! losing acknowledged writes. Writing an earlier image into the same
-//! inode, or reusing an inode, can also escape detection. Losing both
-//! witness and target or restoring the witness to Staged while losing the target can
-//! look like an interrupted first publication and allow restaging. Never
-//! use a rolled-back candidate, target or witness to start an epoch.
+//! inode, or reusing an inode, can also escape detection. Losing both the
+//! witness and the target, or restoring the witness to Staged while losing
+//! the target, can look like an interrupted first publication and allow
+//! restaging. Never start from a rolled-back candidate, target or witness.
 
 use super::{seed::SEED, *};
 #[path = "witness.rs"]
