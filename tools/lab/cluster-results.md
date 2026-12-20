@@ -1583,3 +1583,88 @@ fdff9e927bbe21570c75a6a83c7bdb88e1d103d91bb09705e10f8d73f5e0f518  applied profil
 d3049c79bb1ee17c70ec693d5b992ecc122e29a38deb56dd0a7ffbbdc90e5960  reassessment
 439e827d4fc43c9e1b7db151f6327b37c9caa602c7e06fa28925408a96e208b3  reset
 ```
+
+## Ordinary expiry with one voter on 20 December 2026
+
+**The unplanned outage arm of proof 10 passed.** One Linux ARM64 voter
+and two nested KVM hosts ran build `538bcf759` with ordinary renewal and
+protected host failover. Lab loss timing, loss profiles and Raft fault
+hooks were off in the installation. Harness `c407e8f7` first refused to
+start a fault when a previous execution appeared in the two-minute
+journal window. The same check passed once those receipts aged out.
+
+The trial ran from 03:55:06 to 03:58:25 UTC. The voter daemon was frozen
+for a requested 180 seconds. At least 179.278 seconds were confirmed
+after accounting for uncertainty. The runner sampled 58 times during
+the outage and five times after the automatic thaw.
+
+| Observation | Result |
+| --- | --- |
+| h1 watchdog due on the boot clock | 232,900,000,000 ns |
+| Supervisor confirmed the scope empty | 232,968,475,624 ns, 68.475624 ms after the due time |
+| Ordinary grant deadline | 233,159,253,614 ns, 190.777990 ms after the stop |
+| New permit committed after the stop | At least 98.394 s later |
+| First request from the new execution | At least 101.411 s after the stop |
+| New execution running | h2, permit 2, same workload and generation, renewing |
+
+The supervisor reported an unrequested halt. No decision or new running
+scope appeared during the freeze. No loss was recorded. An independent
+read found the voter still leading in term 1, all units active and
+unfrozen, no fault tables, one QEMU and one populated scope on h2 and
+neither on h1. Reassessment reproduced the original verdict and bounds.
+This tests a frozen process. Planned maintenance and a crash before
+activation require separate runs.
+
+SHA-256 digests of the private receipts follow.
+
+```text
+ba88773f2ca911c32c6a7f69227edb199017a9dd2f46b56d12a112085470d838  deployment
+2d96c4f3a3acb20befa4043564b7aa39f0111564190682f8282cf73e1cc5b8f9  unplanned outage
+adf52803c2a4bfb1a80793580f5ae91a81b0e464799b14e6c9863df00aef1833  reassessment
+```
+
+## Linux VM pause past expiry on 20 December 2026
+
+**The Linux rehearsal of proof 3 passed.** The same installation as the
+[one-voter outage](#ordinary-expiry-with-one-voter-on-20-december-2026)
+ran a separate trial from 03:59:17.958 to 04:01:18.367 UTC. Harness
+`87a8a6e4b` cut h2 off from c1, verified stable deadlines and requested a
+pause of the protected execution on h2. Its unprivileged supervisor used
+the ordinary PrepareSleep and Wake path. Only the triggering request and
+evidence were lab features. Neither the host kernel nor the Mac slept.
+
+| Event | Time on h2's boot clock in ns |
+| --- | ---: |
+| Request written | 1,122,440,000,000 |
+| Paused, same QEMU | 1,122,822,297,139 |
+| Mesh lease expired | 1,129,667,342,946 |
+| Watchdog due | 1,201,400,000,000 |
+| Scope empty | 1,201,552,603,781 |
+| Ordinary grant deadline | 1,201,674,634,084 |
+| Wake, no resume | 1,211,452,761,474 |
+| Unrequested stop journaled | 1,211,467,091,862 |
+
+The watchdog emptied the scope within 152.604 ms of its due time. The
+run loop consumed the stop after wake. The empty scope, observed during
+the pause, establishes the timing. There were 29 observation rounds.
+
+| Replies to five pings | Before | Expired | After wake, before heal |
+| --- | ---: | ---: | ---: |
+| h2 to h1 on the mesh | 5 | 0 | 0 |
+| h1 to h2 on the mesh | 5 | 0 | 0 |
+| h2 to h1 directly | 5 | 5 | 5 |
+| h2 to c1 directly | 5 | 0 | 0 |
+
+Reassessment of the same observations also passed. The runner confirmed
+wake and cut cleanup and removed the request. A separate read after heal
+found h2 empty, both supervisors active, no request files and no fault
+tables. Control had placed a new execution of the desired workload on
+h1 under permit 3. The old execution stayed gone. The test VM was
+withdrawn, both hosts were checked empty and the installation was reset.
+No physical sleep window was used. Linux VM results cannot establish
+the behavior of an actual Mac entering or leaving sleep.
+
+```text
+186ed3beb464fc6ba3edb68adde81f193a1898dd8d4a38a273157d7afbc6cb80  pause and wake, SHA-256
+478dedf7420b143bc78594f915a622b701e55ff6c74840f33a6aa319c70e820f  reassessment, SHA-256
+```
