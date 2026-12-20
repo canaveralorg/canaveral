@@ -108,6 +108,15 @@ impl MemberState {
         self.accepts_epoch(Some(checkpoint.epoch))
     }
 
+    /// The epoch this member's lanes run in, from its saved pin. Recovery by
+    /// approval is disabled, so only the bootstrap epoch runs: a pin of a
+    /// later epoch, authentic or edited, starts no lane.
+    pub(super) fn operating_epoch(&self) -> Result<AuthorityEpoch, Failure> {
+        AuthorityEpoch::new(self.epoch)
+            .filter(|pin| *pin == AuthorityEpoch::BOOTSTRAP)
+            .ok_or_else(|| local("member operations run only in the bootstrap epoch"))
+    }
+
     #[cfg(test)]
     pub(super) fn placement_fixture(
         endpoint: SocketAddr,
@@ -852,6 +861,20 @@ pub(crate) struct MemberServices {
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(super) mod vm_sessions;
 
+/// The latest watched member state, only while it keeps the lane's startup
+/// pin. A state naming another epoch is refused, never adopted.
+pub(super) fn pinned_state(
+    latest: &tokio::sync::watch::Receiver<MemberState>,
+    epoch: AuthorityEpoch,
+) -> Result<MemberState, Failure> {
+    let state = latest.borrow().clone();
+    if epoch.admits(state.epoch) {
+        Ok(state)
+    } else {
+        Err(local("member state changed epoch while running"))
+    }
+}
+
 pub(crate) async fn run_member(
     mut state: MemberState,
     directory: &Path,
@@ -866,6 +889,7 @@ pub(crate) async fn run_member(
             "node enrolment is pending; repeat join with the original join string",
         ));
     }
+    let epoch = state.operating_epoch()?;
     let key = key_from_base64(&state.private_key)?;
     let subject = state.local_identity()?.0;
     let (observed, latest) = tokio::sync::watch::channel(state.clone());
@@ -895,13 +919,13 @@ pub(crate) async fn run_member(
     tokio::select! {
         _ = shutdown => Ok(()),
         _ = report_inventory(&mut state, directory, key, renew_before, observed) => Ok(()),
-        _ = mesh::drive(mesh.config, directory, runtime, subject, Some(mesh.requests), |request| {
-            let state = mesh_latest.borrow().clone();
-            async move { contact_mesh(&state, key, request).await }
+        _ = mesh::drive_pinned(mesh.config, directory, runtime, subject, epoch, Some(mesh.requests), |request| {
+            let state = pinned_state(&mesh_latest, epoch);
+            async move { contact_mesh(&state?, key, request).await }
         }) => Ok(()),
-        _ = super::placement::run_member(directory, subject, mesh.probe, executor, |request, probe| {
-            let state = placement_latest.borrow().clone();
-            async move { contact_placement(&state, key, request, probe).await }
+        _ = super::placement::run_member(directory, subject, epoch, mesh.probe, executor, |request, probe| {
+            let state = pinned_state(&placement_latest, epoch);
+            async move { contact_placement(&state?, key, request, probe).await }
         }) => Ok(()),
         _ = async {
             #[cfg(target_os = "linux")]
@@ -914,8 +938,8 @@ pub(crate) async fn run_member(
             directory, subject, services.ingress,
             |controller| mesh::probe_live_grant(&ingress_probe, controller),
             |request| {
-                let state = ingress_latest.borrow().clone();
-                async move { contact_ingress(&state, key, request).await }
+                let state = pinned_state(&ingress_latest, epoch);
+                async move { contact_ingress(&state?, key, request).await }
             },
         ) => Ok(()),
         _ = async {
@@ -3471,5 +3495,81 @@ mod tests {
                 TrustView::Pinned
             );
         }
+    }
+
+    /// Member operations run only in the bootstrap epoch in this build. An
+    /// authentic or edited pin of a later epoch opens no lane and leaves no
+    /// dispatch journal behind.
+    #[tokio::test]
+    async fn a_member_pinned_outside_the_bootstrap_epoch_starts_nothing() {
+        let fixture = super::super::control::renewal_tests::heartbeat_tls().await;
+        let ca = fixture
+            .checkpoint
+            .authorities
+            .values()
+            .next()
+            .unwrap()
+            .clone();
+        let unused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = unused.local_addr().unwrap();
+        drop(unused);
+        let mut state = MemberState::placement_fixture(endpoint, ca, fixture.issued);
+        state.private_key = STANDARD.encode(fixture.key.serialize_der());
+        assert_eq!(state.operating_epoch().unwrap(), AuthorityEpoch::BOOTSTRAP);
+        for epoch in [2, 3, u64::MAX] {
+            let mut edited = state.clone();
+            edited.epoch = epoch;
+            assert!(edited.operating_epoch().is_err(), "epoch {epoch}");
+            let directory = tempfile::tempdir().unwrap();
+            let runtime = tempfile::tempdir().unwrap();
+            let mesh = mesh::Config {
+                advertise: None,
+                listen_port: 0,
+                interface: "cnvtest".into(),
+                socket: runtime.path().join("mesh.sock"),
+            };
+            let result = tokio::time::timeout(
+                Duration::from_secs(2),
+                run_member(
+                    edited,
+                    directory.path(),
+                    runtime.path(),
+                    RENEW_BEFORE_SECONDS,
+                    mesh.member(),
+                    MemberServices::default(),
+                    std::future::pending(),
+                ),
+            )
+            .await;
+            assert!(matches!(result, Ok(Err(_))), "epoch {epoch}");
+            assert!(!directory.path().join("remote-dispatch.json").exists());
+        }
+    }
+
+    /// Every lane reads the watched member state through its startup pin. A
+    /// watched state that names another epoch is refused, never adopted.
+    #[tokio::test]
+    async fn lanes_refuse_a_watched_state_that_changed_epoch() {
+        let fixture = super::super::control::renewal_tests::heartbeat_tls().await;
+        let ca = fixture
+            .checkpoint
+            .authorities
+            .values()
+            .next()
+            .unwrap()
+            .clone();
+        let endpoint = fixture.listener.local_addr().unwrap();
+        let state = MemberState::placement_fixture(endpoint, ca, fixture.issued);
+        let (watched, latest) = tokio::sync::watch::channel(state.clone());
+        let pin = AuthorityEpoch::BOOTSTRAP;
+        assert!(pinned_state(&latest, pin).is_ok());
+        for epoch in [0, 2, u64::MAX] {
+            let mut changed = state.clone();
+            changed.epoch = epoch;
+            watched.send_replace(changed);
+            assert!(pinned_state(&latest, pin).is_err(), "epoch {epoch}");
+        }
+        watched.send_replace(state);
+        assert!(pinned_state(&latest, pin).is_ok());
     }
 }

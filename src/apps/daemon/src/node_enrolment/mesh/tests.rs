@@ -1124,6 +1124,28 @@ fn a_member_of_another_incarnation_is_not_admitted_and_its_route_is_refused() {
     assert!(candidate.for_request(own, nonce).is_err());
 }
 
+/// The member binds a plan to its own pinned epoch, not a fixed one, and
+/// the worker's scope stays at the bootstrap epoch.
+#[test]
+fn member_plan_binding_follows_the_pinned_epoch() {
+    let subject = subject();
+    let nonce = Uuid::from_u128(101);
+    let bootstrap = AuthorityEpoch::BOOTSTRAP;
+    let later = AuthorityEpoch::new(2).unwrap();
+    let current = plan(subject, 10, nonce);
+    assert!(current.check_binding(subject, bootstrap, nonce).is_ok());
+    assert!(current.check_binding(subject, later, nonce).is_err());
+    for epoch in [0, 2, u64::MAX] {
+        let mut other = current.clone();
+        other.scope.epoch = epoch;
+        assert!(
+            other.check_binding(subject, bootstrap, nonce).is_err(),
+            "epoch {epoch}"
+        );
+        assert!(other.for_request(subject, nonce).is_err(), "epoch {epoch}");
+    }
+}
+
 #[test]
 fn mesh_key_replacement_requires_exact_predecessor() {
     let own = subject();
@@ -1594,7 +1616,7 @@ async fn fetches(script: &[Answer]) -> Vec<(Duration, Option<u64>)> {
     };
     let mut fetches = Vec::new();
     tokio::select! {
-        () = contact(config, endpoint, state.path(), state.path(), local, None, control) => {
+        () = contact(config, endpoint, state.path(), state.path(), (local, AuthorityEpoch::BOOTSTRAP), None, control) => {
             panic!("the daemon stopped contacting control")
         }
         () = serve_worker(listener, &mut machine) => panic!("the daemon left the worker"),

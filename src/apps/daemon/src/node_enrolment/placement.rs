@@ -1,5 +1,6 @@
 use super::*;
 use canaveral_domain::network::{HostProjectNetwork, ProjectEndpointSnapshot};
+use canaverald::control_renewal::AuthorityEpoch;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 
@@ -271,6 +272,8 @@ struct Journal {
 
 pub(super) struct Member {
     journal: Journal,
+    /// The member's pinned epoch. Every dispatch must name it exactly.
+    epoch: AuthorityEpoch,
     file: std::path::PathBuf,
     after: Option<Uuid>,
     poll_failed: bool,
@@ -314,7 +317,16 @@ pub(super) struct Member {
 }
 
 impl Member {
+    #[cfg(test)]
     pub(super) fn open(directory: &Path, subject: SubjectId) -> Result<Self, Failure> {
+        Self::open_at(directory, subject, AuthorityEpoch::BOOTSTRAP)
+    }
+
+    pub(super) fn open_at(
+        directory: &Path,
+        subject: SubjectId,
+        epoch: AuthorityEpoch,
+    ) -> Result<Self, Failure> {
         let file = directory.join(JOURNAL);
         let journal = load::<Journal>(&file)?;
         let journal = match journal {
@@ -332,6 +344,7 @@ impl Member {
         };
         Ok(Self {
             journal,
+            epoch,
             file,
             after: None,
             poll_failed: false,
@@ -546,7 +559,7 @@ impl Member {
             };
             if recipient != subject
                 || echoed != nonce
-                || epoch != EPOCH
+                || !self.epoch.admits(epoch)
                 || revision < self.journal.revision
             {
                 return Err(local("stale or foreign placement reply"));
@@ -948,6 +961,7 @@ where
 pub(super) async fn run_member<F, Fut>(
     directory: &Path,
     subject: SubjectId,
+    epoch: AuthorityEpoch,
     probe: mesh::Probe,
     executor: Option<&dyn Executor>,
     mut exchange: F,
@@ -955,7 +969,7 @@ pub(super) async fn run_member<F, Fut>(
     F: FnMut(Request, mesh::Probe) -> Fut,
     Fut: Future<Output = Result<Reply, Failure>>,
 {
-    let Ok(mut member) = Member::open(directory, subject) else {
+    let Ok(mut member) = Member::open_at(directory, subject, epoch) else {
         tracing::error!("remote dispatch journal unavailable");
         std::future::pending::<()>().await;
         return;
@@ -1909,6 +1923,47 @@ mod tests {
                 "{mismatch}"
             );
             assert!(member.journal.active.is_none());
+        }
+    }
+
+    /// A dispatch must name the member's pinned epoch. The check follows the
+    /// pin rather than the bootstrap epoch: a member pinned elsewhere refuses
+    /// bootstrap replies, and a bootstrap member refuses every other epoch.
+    #[tokio::test]
+    async fn dispatch_must_name_the_members_pinned_epoch() {
+        let subject = subject();
+        let valid = dispatch();
+        let (probe, _) = mesh::probe_channel();
+        let later = canaverald::control_renewal::AuthorityEpoch::new(2).unwrap();
+        for (pin, replied) in [
+            (later, EPOCH),
+            (later, 3),
+            (canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP, 2),
+            (canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP, 0),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut member = Member::open_at(directory.path(), subject, pin).unwrap();
+            let mut exchange = |request, _: mesh::Probe| {
+                let Request::Poll { nonce, .. } = request else {
+                    panic!("a dispatch of another epoch was acknowledged");
+                };
+                ready(Ok(Reply::Dispatch {
+                    nonce,
+                    recipient: subject,
+                    controller: control(),
+                    epoch: replied,
+                    revision: 10,
+                    dispatch: Some(Box::new(valid.clone())),
+                    next_after: None,
+                }))
+            };
+            assert!(
+                member.pass(&probe, None, &mut exchange).await.is_err(),
+                "pin {} reply {replied}",
+                pin.get()
+            );
+            assert!(member.journal.active.is_none());
+            assert_eq!(member.journal.revision, 0);
         }
     }
 

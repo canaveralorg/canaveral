@@ -91,6 +91,7 @@ struct Host<'a> {
     key: &'a KeyPair,
     probe: &'a mesh::Probe,
     subject: SubjectId,
+    epoch: AuthorityEpoch,
     supervisor: &'a Client,
     clock: Option<&'a BootClock>,
     promises: Option<VerifiedRoster<'a>>,
@@ -119,12 +120,23 @@ pub(in crate::node_enrolment) async fn drive_with<F>(
     // Renewal and inventory run side by side. A placement read, offer page
     // or mesh probe that waits on unreachable controls must not hold back the
     // heartbeat that a reachable control can still answer, grant or refuse.
+    // The saved member state the lane starts from fixes its epoch, and only
+    // the bootstrap epoch runs.
+    let pin = state.borrow().operating_epoch();
+    let Ok(epoch) = pin else {
+        tracing::error!(
+            condition = "member_vm_sessions_disabled",
+            "VM sessions run only in the bootstrap epoch"
+        );
+        return;
+    };
     let clock = BootClock::open();
     let withdrawn = Withdrawn::default();
     let drivers = Drivers {
         state: &state,
         key,
         subject,
+        epoch,
         probe: &probe,
         clock: clock.as_ref(),
         withdrawn: &withdrawn,
@@ -140,6 +152,7 @@ struct Drivers<'a> {
     state: &'a tokio::sync::watch::Receiver<MemberState>,
     key: &'a KeyPair,
     subject: SubjectId,
+    epoch: AuthorityEpoch,
     probe: &'a mesh::Probe,
     clock: Option<&'a BootClock>,
     withdrawn: &'a Withdrawn,
@@ -158,6 +171,7 @@ impl Drivers<'_> {
             key: self.key,
             probe: self.probe,
             subject: self.subject,
+            epoch: self.epoch,
             supervisor,
             clock: self.clock,
             promises,
@@ -185,7 +199,9 @@ impl Drivers<'_> {
             let Some(client) = supervisor.as_ref() else {
                 continue;
             };
-            let latest = self.state.borrow().clone();
+            let Ok(latest) = pinned_state(self.state, self.epoch) else {
+                continue;
+            };
             let host = self.host(&latest, client, None, &[]);
             if host.reconcile_sessions(&mut workers).await.is_err() {
                 // A failed exchange says nothing about an operation's effect.
@@ -220,7 +236,10 @@ impl Drivers<'_> {
             let Some(client) = supervisor.as_ref() else {
                 continue;
             };
-            let latest = self.state.borrow().clone();
+            // A state of another epoch renews nothing, so leases run out.
+            let Ok(latest) = pinned_state(self.state, self.epoch) else {
+                continue;
+            };
             let roster = latest
                 .checkpoint
                 .as_ref()
@@ -268,6 +287,14 @@ impl Drivers<'_> {
     }
 }
 
+/// An execution of this member in its pinned epoch.
+fn local_execution(subject: SubjectId, epoch: AuthorityEpoch, exact: Exact) -> bool {
+    exact.key.installation == subject.installation_id
+        && epoch.admits(exact.key.epoch)
+        && exact.key.work.node() == subject.actor()
+        && exact.execution.node == subject.actor()
+}
+
 fn concurrent_sessions<S, F, T, E>(
     sessions: S,
 ) -> impl futures_util::Stream<Item = Result<T, E>> + Send
@@ -284,10 +311,7 @@ impl Host<'_> {
     }
 
     fn exact_local(&self, exact: Exact) -> bool {
-        exact.key.installation == self.subject.installation_id
-            && exact.key.epoch == EPOCH
-            && exact.key.work.node() == self.subject.actor()
-            && exact.execution.node == self.subject.actor()
+        local_execution(self.subject, self.epoch, exact)
     }
 
     /// Visit every listed local session with its worker. A visit that
@@ -1091,6 +1115,7 @@ mod tests {
                 key: &tls.key,
                 probe: &probe,
                 subject,
+                epoch: AuthorityEpoch::BOOTSTRAP,
                 supervisor: &supervisor,
                 clock: None,
                 promises: None,
@@ -1113,6 +1138,33 @@ mod tests {
         tokio::select! {
             () = test => {},
             () = service => unreachable!(),
+        }
+    }
+
+    /// An execution is local only in the member's pinned epoch: another
+    /// epoch in the supervisor's key, or a pin other than the key's, is never
+    /// renewed, reported or started.
+    #[test]
+    fn a_local_execution_names_the_pinned_epoch() {
+        let entry = fixture(1, Uuid::new_v4(), State::Running);
+        let exact = entry.exact;
+        let subject = SubjectId {
+            installation_id: exact.key.installation,
+            node_id: exact.execution.node.node_id,
+            incarnation: exact.execution.node.incarnation,
+        };
+        let bootstrap = AuthorityEpoch::BOOTSTRAP;
+        assert_eq!(exact.key.epoch, bootstrap.get());
+        assert!(local_execution(subject, bootstrap, exact));
+        assert!(!local_execution(
+            subject,
+            AuthorityEpoch::new(2).unwrap(),
+            exact
+        ));
+        for epoch in [0, 2, u64::MAX] {
+            let mut other = exact;
+            other.key.epoch = epoch;
+            assert!(!local_execution(subject, bootstrap, other), "epoch {epoch}");
         }
     }
 
@@ -1269,6 +1321,7 @@ mod tests {
                 key: &self.tls.key,
                 probe: &self.probe,
                 subject,
+                epoch: AuthorityEpoch::BOOTSTRAP,
                 supervisor: &self.supervisor,
                 clock: None,
                 promises: None,

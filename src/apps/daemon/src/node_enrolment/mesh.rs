@@ -7,6 +7,7 @@ use canaveral_mesh::{
     RevisionStore,
 };
 use canaveral_mesh::{Scope, MAX_PEERS};
+use canaverald::control_renewal::AuthorityEpoch;
 #[cfg(any(test, target_os = "linux"))]
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -367,10 +368,17 @@ impl Plan {
         Ok(())
     }
 
-    fn check_binding(&self, subject: SubjectId, nonce: Uuid) -> Result<(), Failure> {
+    /// `epoch` is the local pin: the member's saved epoch, or the worker's
+    /// bootstrap scope. A plan of any other epoch is refused.
+    fn check_binding(
+        &self,
+        subject: SubjectId,
+        epoch: AuthorityEpoch,
+        nonce: Uuid,
+    ) -> Result<(), Failure> {
         if self.recipient != subject
             || self.scope.installation != subject.installation_id
-            || self.scope.epoch != EPOCH
+            || !epoch.admits(self.scope.epoch)
             || self.revision == 0
             || self.nonce != nonce
             || self.peers.len() > MAX_PEERS
@@ -384,7 +392,8 @@ impl Plan {
 
     #[cfg(any(test, target_os = "linux"))]
     fn for_request(self, subject: SubjectId, nonce: Uuid) -> Result<PeerPlan, Failure> {
-        self.check_binding(subject, nonce)?;
+        // The worker's scope is fixed at the bootstrap epoch.
+        self.check_binding(subject, AuthorityEpoch::BOOTSTRAP, nonce)?;
         let mut peers = BTreeMap::new();
         for peer in self.peers {
             if peer.node.is_nil() || peer.incarnation == 0 || !valid_mesh_endpoint(peer.endpoint) {
@@ -1235,6 +1244,7 @@ impl Enforced {
     }
 }
 
+/// Control's local mesh, which keeps the bootstrap epoch.
 pub(super) async fn drive<F, Fut>(
     config: Config,
     directory: &Path,
@@ -1246,11 +1256,29 @@ pub(super) async fn drive<F, Fut>(
     F: FnMut(Request) -> Fut,
     Fut: std::future::Future<Output = Result<Plan, Failure>>,
 {
+    let epoch = AuthorityEpoch::BOOTSTRAP;
+    drive_pinned(config, directory, runtime, subject, epoch, probes, fetch).await;
+}
+
+/// A mesh whose plans must name `epoch`, the member's pin.
+pub(super) async fn drive_pinned<F, Fut>(
+    config: Config,
+    directory: &Path,
+    runtime: &Path,
+    subject: SubjectId,
+    epoch: AuthorityEpoch,
+    probes: Option<tokio::sync::mpsc::Receiver<ProbeRequest>>,
+    fetch: F,
+) where
+    F: FnMut(Request) -> Fut,
+    Fut: std::future::Future<Output = Result<Plan, Failure>>,
+{
     let (Some(endpoint), true) = (config.advertise, cfg!(target_os = "linux")) else {
         std::future::pending::<()>().await;
         return;
     };
-    contact(config, endpoint, directory, runtime, subject, probes, fetch).await;
+    let pin = (subject, epoch);
+    contact(config, endpoint, directory, runtime, pin, probes, fetch).await;
 }
 
 /// The contact rounds of a host that can run the native worker.
@@ -1259,7 +1287,7 @@ async fn contact<F, Fut>(
     endpoint: SocketAddr,
     directory: &Path,
     runtime: &Path,
-    subject: SubjectId,
+    (subject, epoch): (SubjectId, AuthorityEpoch),
     mut probes: Option<tokio::sync::mpsc::Receiver<ProbeRequest>>,
     mut fetch: F,
 ) where
@@ -1372,7 +1400,7 @@ async fn contact<F, Fut>(
             }
             match result {
                 Ok(Ok(plan)) => {
-                    plan.check_binding(subject, turn.nonce)
+                    plan.check_binding(subject, epoch, turn.nonce)
                         .inspect_err(|error| tracing::warn!(%error, "mesh plan binding failed"))?;
                     // Burn the provisioning permission before any revision
                     // can be reserved in the local journal.

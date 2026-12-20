@@ -515,6 +515,12 @@ evidence:
   epoch of its own committed checkpoint. A roster handoff must carry the
   verifier's epoch in its anchor and every step. The protected VM host
   refuses admissions, rosters, records and handoffs of any other epoch.
+- A running member takes its epoch from its saved pin and starts only in
+  epoch 1, so an authentic or edited pin of a later epoch starts no lane.
+  Dispatch replies, the member's mesh plan binding and the local VM
+  sessions it renews, reports and starts must name that pin exactly. A
+  lane that sees the watched member state name another epoch refuses that
+  round instead of adopting it.
 
 Epoch 1 stays the bootstrap epoch. Under D122 an epochless offer belongs
 to epoch 1 (`AuthorityEpoch::admits_offer`). A process never moves to
@@ -528,8 +534,10 @@ These fixed epochs remain, and each still refuses everything outside epoch
 - `EPOCH` in the daemon's `node_enrolment.rs`. It gives the enrolment
   subject's replication identity its epoch and fixes the epoch in control
   request defaults and enrolment (`control.rs`), placement requests
-  (`placement.rs`), the container executor, mesh scopes, ingress
-  control, member VM sessions and replica provisioning (`replica.rs`).
+  (`placement.rs`), the container executor, mesh scopes and plan
+  projection, the mesh worker's scope, control's local mesh, ingress
+  control, the key a member VM session is prepared under and replica
+  provisioning (`replica.rs`).
 - The daemon's store open in `config.rs`, which refuses any marker outside
   epoch 1.
 - In the store, the `create_replicated` bootstrap guard in `lib.rs` and
