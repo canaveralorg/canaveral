@@ -513,7 +513,7 @@ function groupFixture(t) {
     return {
       guest, expected_role, node_id: `10000000-0000-0000-0000-00000000000${index + 2}`,
       management_ipv4: `192.168.104.${20 + index}`, raft_port: expected_role === 'control' ? 7100 + index : null,
-      mesh: { namespace: 'cnv-mesh', host_link: 'cnv-mesh-host', interface: 'cnvwg0',
+      mesh: { namespace: 'cvl-mesh', host_link: 'cvl-mesh-host', interface: 'cnvwg0',
         endpoint: `198.18.124.${index + 1}`, port: 51820 + index },
     };
   });
@@ -656,18 +656,18 @@ test('group firewall covers the Raft listener and routed WireGuard endpoints wit
   for (const mode of ['paths', 'paths-one-way']) {
     const result = spawnSync('bash', ['-ec', `
       source "$1"
-      write_group_rules cnv_lab_fault_group "$2" 45 lima0 192.168.104.21 7101 cnv-mesh-host 198.18.124.1 51821 \\
+      write_group_rules cnv_lab_fault_group "$2" 45 lima0 192.168.104.21 7101 cvl-mesh-host 198.18.124.1 51821 \\
         192.168.104.22 7102 198.18.124.2 51822 192.168.104.31 0 198.18.124.3 51823
     `, 'bash', faultGuestScript, mode], { encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /output oifname "lima0" ip saddr 192\.168\.104\.21 ip daddr \. tcp dport @raft counter drop/);
-    assert.match(result.stdout, /forward iifname "cnv-mesh-host" oifname "lima0" ip saddr 198\.18\.124\.1 udp sport 51821 ip daddr \. udp dport @mesh counter drop/);
+    assert.match(result.stdout, /forward iifname "cvl-mesh-host" oifname "lima0" ip saddr 198\.18\.124\.1 udp sport 51821 ip daddr \. udp dport @mesh counter drop/);
     assert.match(result.stdout, /element ip cnv_lab_fault_group raft { 192\.168\.104\.22 \. 7102 timeout 45s }/);
     assert.match(result.stdout, /element ip cnv_lab_fault_group mesh { 198\.18\.124\.3 \. 51823 timeout 45s }/);
     assert.match(result.stdout, /element ip cnv_lab_fault_group direct { 192\.168\.104\.31 timeout 45s }/);
     assert.doesNotMatch(result.stdout, /raft { 192\.168\.104\.31/);
     assert.equal(result.stdout.includes('hook input'), mode === 'paths');
-    assert.equal(result.stdout.includes('iifname "lima0" oifname "cnv-mesh-host"'), mode === 'paths');
+    assert.equal(result.stdout.includes('iifname "lima0" oifname "cvl-mesh-host"'), mode === 'paths');
   }
 });
 
@@ -3267,7 +3267,7 @@ for (const [cliPresent, mesh] of [[true, 'absent'], [false, 'absent'], [true, 'o
     if (mesh !== 'absent') {
       const installation = '10000000-0000-0000-0000-000000000001';
       const node = '10000000-0000-0000-0000-000000000002';
-      const marker = path('run/canaveral-mesh/cnv-mesh');
+      const marker = path('run/canaveral-mesh/cvl-mesh');
       mkdirSync(dirname(marker), { recursive: true });
       const topology = { installation, node, endpoint: '198.18.124.1', peers: ['198.18.124.2=192.168.104.12'] };
       writeFileSync(join(base, 'mesh.json'), JSON.stringify(topology));
@@ -3275,7 +3275,7 @@ for (const [cliPresent, mesh] of [[true, 'absent'], [false, 'absent'], [true, 'o
       meshFiles.push(join(base, 'provision-linux.sh'), join(base, 'linux-links.sh'));
       writeFileSync(meshFiles[1], '');
       writeFileSync(meshFiles[0], `#!/bin/bash
-[ "$*" = "teardown --namespace cnv-mesh --host-link cnv-mesh-host --gateway 169.254.241.1 --installation ${installation} --node ${node} --endpoint 198.18.124.1 --peer 198.18.124.2=192.168.104.12" ] || exit 2
+[ "$*" = "teardown --namespace cvl-mesh --host-link cvl-mesh-host --gateway 169.254.241.1 --installation ${installation} --node ${node} --endpoint 198.18.124.1 --peer 198.18.124.2=192.168.104.12" ] || exit 2
 [ "$(cat "$LAB_GUEST/systemctl.log")" = "stop canaveral-lab-mesh.service" ] || exit 2
 [ -d "$LAB_GUEST/var/lib/canaveral-core" ] || exit 2
 [ "$(cat "${marker}")" = "${installation}" ] || { echo 'arguments differ from the owned topology' >&2; exit 1; }
@@ -3306,7 +3306,7 @@ test('phase1 mesh worker publishes owned peer routes and reset forgets them afte
   const installation = '10000000-0000-0000-0000-000000000001';
   const node = '10000000-0000-0000-0000-000000000002';
   const base = path('opt/canaveral-lab-managed');
-  const marker = path('run/canaveral-mesh/cnv-mesh');
+  const marker = path('run/canaveral-mesh/cvl-mesh');
   const network = path('run/systemd/network/10-netplan-eth0.network');
   const routes = join(network + '.d', '90-cvl-peer-routes.conf');
   const manager = path('etc/systemd/networkd.conf.d/canaveral-mesh.conf');
@@ -3314,7 +3314,7 @@ test('phase1 mesh worker publishes owned peer routes and reset forgets them afte
   const managed = '[Network]\nManageForeignRoutes=yes\nManageForeignRoutingPolicyRules=no\n';
   const topology = { installation, node, endpoint: '198.18.124.1',
     peers: ['198.18.124.5=192.168.104.15', '198.18.124.2=192.168.104.12'] };
-  const owned = [`canaveral/${installation}/${node}`, 'cnv-mesh-host', '198.18.124.1', '169.254.241.1',
+  const owned = [`canaveral/${installation}/${node}`, 'cvl-mesh-host', '198.18.124.1', '169.254.241.1',
     '198.18.124.2=192.168.104.12', '198.18.124.5=192.168.104.15', ''].join('\n');
   const expected = `# canaveral-lab phase1 peer routes; owner canaveral/${installation}/${node}\n` +
     '[Route]\nDestination=198.18.124.2/32\nGateway=192.168.104.12\nProtocol=99\n' +
@@ -3348,7 +3348,7 @@ esac
   lab.executable('ln', '#!/bin/sh\n[ "$1" = -T ] && shift\n[ ! -d "$2" ] && exec /bin/ln "$@"\n');
   const stat = join(lab.root, 'bin/stat');
   writeFileSync(stat, read(stat).replace('*) echo 0:755;; esac;;',
-    '*/cnv-mesh|*/mesh.json|*/provision-linux.sh|*/linux-links.sh) echo 0:600;; ' +
+    '*/cvl-mesh|*/mesh.json|*/provision-linux.sh|*/linux-links.sh) echo 0:600;; ' +
     '*90-cvl-peer-routes.conf) echo 0:644;; *) echo 0:755;; esac;;'));
 
   // A guest without the current static settings gets no routes.

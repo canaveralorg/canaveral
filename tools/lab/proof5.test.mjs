@@ -32,7 +32,7 @@ function receipt(options = {}, controls = {}) {
     guests: names.map((guest, i) => ({
       guest, expected_role: i < 4 ? 'control' : 'host', node_id: node(i + 1), boot_id: boot(i + 1),
       management_ipv4: `192.168.104.${i + 2}`, raft_port: i < 4 ? 7101 : null,
-      mesh: { namespace: 'cnv-mesh', host_link: 'cnv-mesh-host', interface: 'cnvwg0',
+      mesh: { namespace: 'cvl-mesh', host_link: 'cvl-mesh-host', interface: 'cnvwg0',
         endpoint: `198.18.124.${i + 1}`, port: 51820 },
       ...(i >= 4 && { placement: { roster_loaded: true } }),
     })),

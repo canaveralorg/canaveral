@@ -746,7 +746,7 @@ async function deploy(pin, manifestPath, previousPin, after,
       management_ipv4: local.address, raft_port, service_state: live.observations[i].service_state,
       ...(placement && { placement }),
       mesh: {
-        namespace: 'cnv-mesh', host_link: 'cnv-mesh-host', interface: 'cnvwg0', endpoint, port: meshPort,
+        namespace: 'cvl-mesh', host_link: 'cvl-mesh-host', interface: 'cnvwg0', endpoint, port: meshPort,
         read_back: live.observations[i].mesh, ping: pings[i],
       },
     })), elapsed_ms: Math.round(performance.now() - started),

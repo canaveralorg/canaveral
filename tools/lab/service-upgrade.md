@@ -68,7 +68,9 @@ runs in it at the same time.
 `preflight` and `stage` refuse a guest with an installed `canaveral-core`, any
 `canaveral*` unit or unit file, a running `canaverald`, `canaveral`,
 `containerd`, shim (matched by its 15-character process name) or `runc`, an
-existing helper root, cgroup, namespace or link, any namespace the mesh provisioner already holds in
+existing helper root, cgroup, namespace or link, a `cnv-mesh` or `cvl-mesh`
+namespace, a `cnv-mesh-host` or `cvl-mesh-host` link, any namespace the mesh
+provisioner already holds in
 `/run/canaveral-mesh`, an unreadable forwarding sysctl, an address or
 route in `198.18.124.0/24` or `10.84.0.0/24`, a Canaveral nftables table, or
 a listener on ports 18080, 18443, 18444 or 51820. `cleanup` stops only the

@@ -2271,7 +2271,7 @@ for i in 1 2 3; do
 done
 mesh_args() {
   local this=$1 peer
-  args=(--namespace cnv-mesh --host-link cnv-mesh-host --installation "$installation"
+  args=(--namespace cvl-mesh --host-link cvl-mesh-host --installation "$installation"
     --node "${nodes[this]}" --endpoint "198.18.124.$this" --gateway 169.254.241.1)
   for peer in 1 2 3; do
     if [[ $peer != "$this" ]]; then args+=(--peer "198.18.124.$peer=${lan[peer]}"); fi
@@ -2289,7 +2289,7 @@ policy in each disposable guest with `nft list ruleset` and, where
 available, `iptables-legacy-save`. Compare the three dry runs with the
 actual interfaces, endpoint addresses and peer routes. Keep forwarding
 closed except for WireGuard UDP on port 51820 between this endpoint
-and the other two, across `cnv-mesh-host` and `eth0`. A permissive
+and the other two, across `cvl-mesh-host` and `eth0`. A permissive
 forward chain alone is insufficient.
 
 On fresh guests dedicated to this recipe, install the following filter
@@ -2309,8 +2309,8 @@ set -euo pipefail
 nft -f - <<RULES
 create table inet cvl_lab_names
 add chain inet cvl_lab_names transit { type filter hook forward priority 0; policy drop; }
-add rule inet cvl_lab_names transit iifname "cnv-mesh-host" oifname "eth0" ip saddr $1 ip daddr { $2, $3 } udp sport 51820 udp dport 51820 counter accept
-add rule inet cvl_lab_names transit iifname "eth0" oifname "cnv-mesh-host" ip saddr { $2, $3 } ip daddr $1 udp sport 51820 udp dport 51820 counter accept
+add rule inet cvl_lab_names transit iifname "cvl-mesh-host" oifname "eth0" ip saddr $1 ip daddr { $2, $3 } udp sport 51820 udp dport 51820 counter accept
+add rule inet cvl_lab_names transit iifname "eth0" oifname "cvl-mesh-host" ip saddr { $2, $3 } ip daddr $1 udp sport 51820 udp dport 51820 counter accept
 RULES
 nft list ruleset
 if command -v iptables-legacy-save >/dev/null; then iptables-legacy-save; fi
@@ -2353,7 +2353,7 @@ install -d -m 0700 "$state/mesh-adapter" "$runtime/mesh-bpffs"
 mountpoint -q "$runtime/mesh-bpffs" ||
   mount -t bpf -o mode=0700 bpf "$runtime/mesh-bpffs"
 systemd-run --unit=canaveral-lab-mesh-worker \
-  -p NetworkNamespacePath=/run/netns/cnv-mesh \
+  -p NetworkNamespacePath=/run/netns/cvl-mesh \
   -p 'AmbientCapabilities=CAP_NET_ADMIN CAP_BPF' \
   -p 'CapabilityBoundingSet=CAP_NET_ADMIN CAP_BPF' \
   "$binary" --output json mesh-worker --socket "$runtime/mesh.sock" \
@@ -2365,9 +2365,9 @@ until test -S "$runtime/mesh.sock"; do
   sleep 1
 done
 if [ "$this" != 1 ]; then
-  ip netns exec cnv-mesh sysctl -qw net.ipv4.ip_forward=1
-  if ip netns exec cnv-mesh test -e /proc/sys/net/bridge/bridge-nf-call-iptables; then
-    ip netns exec cnv-mesh sysctl -qw net.bridge.bridge-nf-call-iptables=0
+  ip netns exec cvl-mesh sysctl -qw net.ipv4.ip_forward=1
+  if ip netns exec cvl-mesh test -e /proc/sys/net/bridge/bridge-nf-call-iptables; then
+    ip netns exec cvl-mesh sysctl -qw net.bridge.bridge-nf-call-iptables=0
   fi
 fi
 GUEST
@@ -2431,7 +2431,7 @@ cvl node list | jq -e '.items | length == 3 and all(.[]; .cluster.state == "acti
 ```
 
 Each peer in the printed status has an `overlayAddress`. From each guest,
-`ip netns exec cnv-mesh ping -6 -n -I cnvwg0 -c 3 -W 2 ADDRESS` must reach
+`ip netns exec cvl-mesh ping -6 -n -I cnvwg0 -c 3 -W 2 ADDRESS` must reach
 both peers.
 
 ### Dedicate c2 and c3 to the organisation
@@ -2576,7 +2576,7 @@ jq -n --arg org "$ORG" --arg root "$root" --arg version "$VERSION" \
    cgroupParent:"/sys/fs/cgroup/canaveral-executor",cpuMillis:1000,
    memoryBytes:268435456,processLimit:64,imageCacheBytes:536870912,imageBytes:134217728,
    range:{base:$range,prefix:24,project_prefix:28},
-   routedNetwork:{namespace:"/run/netns/cnv-mesh",interface:"cnvwg0",
+   routedNetwork:{namespace:"/run/netns/cvl-mesh",interface:"cnvwg0",
      meshRuntime:$runtime,projectGuard:($runtime+"/mesh-project/ready.json")},
    ctr:$ctr,shim:$shim,runc:$runc,ip:$ip,nft:$nft,nsenter:$nsenter,conntrack:$conntrack}' \
   >"$root/executor.json"
@@ -2826,7 +2826,7 @@ LAN=(unused 192.0.2.11 192.0.2.12 192.0.2.13)
 : "${THIS:?}" "${INSTALLATION:?}" "${NODE:?}"
 endpoint="198.18.124.$THIS"
 provision=(
-  --namespace cnv-mesh --host-link cnv-mesh-host
+  --namespace cvl-mesh --host-link cvl-mesh-host
   --installation "$INSTALLATION" --node "$NODE"
   --endpoint "$endpoint" --gateway 169.254.241.1
 )
@@ -2854,7 +2854,7 @@ mountpoint -q "$runtime/mesh-bpffs" ||
   sudo mount -t bpf -o mode=0700 bpf "$runtime/mesh-bpffs"
 sudo chown "$uid:$gid" "$runtime/mesh-bpffs"
 sudo systemd-run --unit=canaveral-lab-mesh-worker --uid="$uid" --gid="$gid" \
-  -p NetworkNamespacePath=/run/netns/cnv-mesh \
+  -p NetworkNamespacePath=/run/netns/cvl-mesh \
   -p 'AmbientCapabilities=CAP_NET_ADMIN CAP_BPF' \
   -p 'CapabilityBoundingSet=CAP_NET_ADMIN CAP_BPF' \
   "$binary" --output json mesh-worker --socket "$runtime/mesh.sock" \
@@ -2874,7 +2874,7 @@ Use the member inventory to map each peer's node ID to its overlay address.
 In each guest, test both peer addresses over the managed interface.
 
 ```sh
-sudo ip netns exec cnv-mesh ping -6 -n -I cnvwg0 -c 3 -W 2 -w 8 "$peer_overlay_address"
+sudo ip netns exec cvl-mesh ping -6 -n -I cnvwg0 -c 3 -W 2 -w 8 "$peer_overlay_address"
 ```
 
 Restart c2's daemon with the same state, runtime, and routed endpoint.

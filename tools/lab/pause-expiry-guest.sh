@@ -33,7 +33,7 @@ sleep_lead_ns=35000000000
 # The armed due is the grant deadline less the supervisor's loss charge,
 # rounded down to its timer quantum: 250 to 275 ms earlier today.
 arm_lead_max_ns=1000000000
-namespace=cnv-mesh
+namespace=cvl-mesh
 wireguard=cnvwg0
 uuid='^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
 uuid_v4='^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'

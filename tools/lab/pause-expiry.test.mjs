@@ -37,7 +37,7 @@ function receipt(options = {}, voters = 3) {
     guests: slots.map((guest, i) => ({
       guest, expected_role: i < voters ? 'control' : 'host', node_id: node(i + 1), boot_id: boot(i + 1),
       management_ipv4: `192.168.104.${i + 3}`, raft_port: i < voters ? 7101 : null,
-      mesh: { namespace: 'cnv-mesh', host_link: 'cnv-mesh-host', interface: 'cnvwg0',
+      mesh: { namespace: 'cvl-mesh', host_link: 'cvl-mesh-host', interface: 'cnvwg0',
         endpoint: `198.18.124.${i < voters ? i + 1 : i - voters + 5}`, port: 51820 },
       ...(i >= voters && { placement: { roster_loaded: true } }),
     })),
@@ -830,7 +830,7 @@ case $LAB_PING in
   weird) echo "surprise"; exit 2 ;;
 esac
 `);
-  stub('ip', `#!/bin/bash\n[[ $1 == netns && $2 == exec && $3 == cnv-mesh ]] || exit 9\nshift 3\nprintf 'netns ' >> "${join(root, 'ping-args')}"\nexec "$@"\n`);
+  stub('ip', `#!/bin/bash\n[[ $1 == netns && $2 == exec && $3 == cvl-mesh ]] || exit 9\nshift 3\nprintf 'netns ' >> "${join(root, 'ping-args')}"\nexec "$@"\n`);
   const script = readFileSync(fileURLToPath(new URL('./pause-expiry-guest.sh', import.meta.url)), 'utf8')
     .replaceAll('$EUID != 0', '1 == 0')
     .replaceAll(/\/(?:opt|var|run|usr|etc|proc|sys)\//g, match => '$LAB_GUEST' + match);

@@ -14,7 +14,7 @@ daemon=/usr/lib/canaveral-core/canaverald
 unit=canaveral-core.service
 worker=canaveral-lab-mesh.service
 account=canaveral-core
-namespace=cnv-mesh
+namespace=cvl-mesh
 pins=/run/canaveral-lab-mesh-bpf
 mesh_marker="/run/canaveral-mesh/$namespace"
 config=/etc/canaveral-core/config.json
@@ -40,7 +40,7 @@ provision_mesh() {
   node=$(jq -er .node "$topology") || die 'invalid mesh node'
   mesh_endpoint=$(jq -er .endpoint "$topology") || die 'invalid mesh endpoint'
   peers=$(jq -er '.peers[]' "$topology") || die 'invalid mesh peers'
-  route=(--namespace "$namespace" --host-link cnv-mesh-host --gateway 169.254.241.1
+  route=(--namespace "$namespace" --host-link cvl-mesh-host --gateway 169.254.241.1
     --installation "$installation" --node "$node" --endpoint "$mesh_endpoint")
   while IFS= read -r peer; do route+=(--peer "$peer"); done <<< "$peers"
   if [[ $mode == prepare ]]; then route+=(--acknowledge-host-forwarding); fi
@@ -95,7 +95,7 @@ publish_peer_routes() (
   fi
   content=$(render_peer_routes) || die 'invalid mesh peer route topology'
   # The same lines the provisioner records in its ownership marker.
-  expected=$(jq -er '"canaveral/\(.installation)/\(.node)", "cnv-mesh-host", .endpoint,
+  expected=$(jq -er '"canaveral/\(.installation)/\(.node)", "cvl-mesh-host", .endpoint,
     "169.254.241.1", (.peers | sort[])' "$base/mesh.json") || die 'invalid mesh peer route topology'
   [[ -f $mesh_marker && ! -L $mesh_marker && $(stat -c '%u:%a' -- "$mesh_marker") == 0:600 &&
     $(cat "$mesh_marker") == "$expected" ]] || die 'peer routes require the owned mesh marker'

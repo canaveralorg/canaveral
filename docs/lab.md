@@ -310,8 +310,8 @@ restore() {
     test "$(cat /proc/sys/kernel/random/boot_id)" = "$4"
     test "$(jq -er .build_sha256 "$base/owner")" = "$2"
     test "$(jq -ecS ".peers |= sort" "$base/mesh.json")" = "$1"
-    test -f /run/canaveral-mesh/cnv-mesh
-    args=(--namespace cnv-mesh --host-link cnv-mesh-host --gateway 169.254.241.1)
+    test -f /run/canaveral-mesh/cvl-mesh
+    args=(--namespace cvl-mesh --host-link cvl-mesh-host --gateway 169.254.241.1)
     for field in installation node endpoint; do
       value=$(jq -er ".$field" "$base/mesh.json")
       args+=("--$field" "$value")

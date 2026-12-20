@@ -372,14 +372,16 @@ inspect_guest() {
     # Linux keeps only 15 characters of a process name, which pgrep -x matches.
     if pgrep -x "${tool:0:15}" >/dev/null 2>&1; then refuse "a $tool process is running"; fi
   done
-  for path in "$netns_dir/$netns" "$netns_dir/cnv-mesh" "$mesh_state/$netns" "$cgroup"; do
+  for path in "$netns_dir/$netns" "$netns_dir/cnv-mesh" "$netns_dir/cvl-mesh" "$mesh_state/$netns" "$cgroup"; do
     if [[ -e $path || -L $path ]]; then refuse "$path already exists"; fi
   done
   # The guest is exclusive: no other mesh namespace may share its forwarding.
   if [[ -d $mesh_state ]] && compgen -G "$mesh_state/*" >/dev/null; then
     refuse "$mesh_state already holds a mesh namespace; use an exclusive guest"
   fi
-  if ip link show dev "$host_link" >/dev/null 2>&1; then refuse "the link $host_link already exists"; fi
+  for path in "$host_link" cnv-mesh-host cvl-mesh-host; do
+    if ip link show dev "$path" >/dev/null 2>&1; then refuse "the link $path already exists"; fi
+  done
   listing=$(ip -4 -o addr show 2>/dev/null || true)
   if grep -Eq ' (198\.18\.124|10\.84\.0)\.' <<<"$listing"; then refuse 'an address in 198.18.124.0/24 or 10.84.0.0/24 exists'; fi
   listing=$(ip -4 route show table all 2>/dev/null || true)
