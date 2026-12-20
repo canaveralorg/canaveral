@@ -1012,7 +1012,13 @@ the leader it names. Once a probe returns `RenewalReady` for an acceptable
 term, the submission to that leader may run until the round's deadline, less
 one equal share of the budget kept for the endpoints not yet tried. A leader
 that dies or is deposed after `RenewalReady` therefore still leaves time to
-reach its successor. Every window also ends by the heartbeat's own lease
+reach its successor. That kept share is the successor's: a leader that
+answers `RenewalReady` for a term above every term the round has submitted
+to may submit until the round's deadline once holding the share back would
+leave it less than one share. Discovery at each remaining endpoint keeps its
+equal part of the time left. A submission that times out also drops its
+leader as the preferred endpoint, falling back to the follower that named it.
+Every window also ends by the heartbeat's own lease
 deadline. The worker counts failures by condition
 and logs the first occurrence and subsequent powers of two. It checks
 follower hints against the verified voter roster and endpoints.

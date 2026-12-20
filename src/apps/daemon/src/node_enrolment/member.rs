@@ -1242,6 +1242,8 @@ async fn submit_heartbeat_wire(
     let budget = renewal::contact_budget();
     let schedule = ContactSchedule::new(tokio::time::Instant::now(), budget, count);
     let mut last_failure = ContactFailure::Timeout;
+    // The highest term this round has submitted to.
+    let mut submitted = None;
     for (tried, endpoint) in endpoints.into_iter().enumerate() {
         let Some((origin, now)) = clock.and_then(BootClock::sample_non_decreasing) else {
             worker.condition(ContactFailure::ClockUnavailable);
@@ -1265,9 +1267,17 @@ async fn submit_heartbeat_wire(
             // for the next round rather than extend this one.
             break;
         };
+        // The attempt bounds its own discovery and submission; this only
+        // backs up the round's deadline.
         let result = tokio::time::timeout_at(
-            window.submission,
-            contact.attempt(endpoint, window, &mut worker.pending, &mut worker.preferred),
+            window.end,
+            contact.attempt(
+                endpoint,
+                window,
+                &mut worker.pending,
+                &mut worker.preferred,
+                &mut submitted,
+            ),
         )
         .await;
         let failure = match result {
@@ -1313,9 +1323,15 @@ async fn submit_heartbeat_wire(
 /// a contact authenticated over TLS as the leader of that term. Its
 /// submission may then run until the round's deadline, less one equal share
 /// that stays for the endpoints not yet tried, so a dead or deposed leader
-/// still leaves time to find its successor. Nothing here extends the lease,
-/// the round or any control-side check: every window ends at the earlier of
-/// the round's deadline and the heartbeat's own lease deadline.
+/// still leaves time to find its successor. That fallback share belongs to
+/// the successor: a leader that answers `RenewalReady` for a term above every
+/// term this round has submitted to may submit until the round's deadline
+/// once keeping the share back would leave it less than a share of its own.
+/// Discovery at each endpoint stays bounded by its equal part of what is
+/// left, so a stalled probe never takes the other endpoints' time. Nothing
+/// here extends the lease, the round or any control-side check: every window
+/// ends at the earlier of the round's deadline and the heartbeat's own lease
+/// deadline.
 #[derive(Clone, Copy, Debug)]
 struct ContactSchedule {
     end: tokio::time::Instant,
@@ -1327,6 +1343,30 @@ struct ContactSchedule {
 struct ContactWindow {
     discovery: tokio::time::Instant,
     submission: tokio::time::Instant,
+    /// The round's deadline, capped by the heartbeat's lease deadline.
+    end: tokio::time::Instant,
+    share: Duration,
+}
+
+impl ContactWindow {
+    /// When the submission to a leader that answered `RenewalReady` for
+    /// `term` at `ready` must end. `superseded` is the highest term this
+    /// round has already submitted to. Only a higher term is a newly
+    /// confirmed successor; the same leader reached again keeps the ordinary
+    /// window.
+    fn submission_deadline(
+        &self,
+        ready: tokio::time::Instant,
+        term: u64,
+        superseded: Option<u64>,
+    ) -> tokio::time::Instant {
+        let successor = superseded.is_some_and(|previous| term > previous);
+        if successor && self.end.saturating_duration_since(ready) <= self.share.saturating_mul(2) {
+            self.end
+        } else {
+            self.submission
+        }
+    }
 }
 
 impl ContactSchedule {
@@ -1365,6 +1405,8 @@ impl ContactSchedule {
         Some(ContactWindow {
             discovery,
             submission,
+            end,
+            share: self.share,
         })
     }
 }
@@ -1385,12 +1427,16 @@ impl HeartbeatContact<'_> {
         window: ContactWindow,
         pending: &mut PendingHeartbeat,
         preferred: &mut Option<SocketAddr>,
+        submitted: &mut Option<u64>,
     ) -> Result<HeartbeatReply, ContactFailure> {
         let probe = Request::Heartbeat {
             envelope: self.envelope.clone(),
             attempt: None,
         };
         let mut roots = self.roots.as_slice();
+        // What was preferred before the leader answered, restored if the
+        // leader's submission times out.
+        let mut prior = *preferred;
         let discovery = async {
             let mut reply = self.exchange(endpoint, roots, &probe).await?;
             *preferred = Some(endpoint);
@@ -1404,6 +1450,7 @@ impl HeartbeatContact<'_> {
                 roots = std::slice::from_ref(authority);
                 endpoint = leader.address;
                 reply = self.exchange(endpoint, roots, &probe).await?;
+                prior = *preferred;
                 *preferred = Some(endpoint);
             }
             Ok(reply)
@@ -1421,14 +1468,26 @@ impl HeartbeatContact<'_> {
         {
             return Err(ContactFailure::StaleTerm);
         }
-        let mut stream = connect(&[endpoint], roots, Some(self.identity))
-            .await
-            .map_err(renewal_connect_failure)?;
+        let deadline = window.submission_deadline(tokio::time::Instant::now(), term, *submitted);
+        // A leader whose submission times out may have died after
+        // `RenewalReady`, so the next round must not start with it again.
+        let timed_out = |preferred: &mut Option<SocketAddr>| {
+            if *preferred == Some(endpoint) {
+                *preferred = prior.filter(|address| *address != endpoint);
+            }
+            ContactFailure::Timeout
+        };
+        let connected =
+            tokio::time::timeout_at(deadline, connect(&[endpoint], roots, Some(self.identity)))
+                .await;
+        let mut stream = match connected {
+            Ok(connected) => connected.map_err(renewal_connect_failure)?,
+            Err(_) => return Err(timed_out(preferred)),
+        };
         let previous = pending.submitted_term;
         // Reserve time for the response and carry only a relative work budget.
         // The sender's boot clock is not comparable across nodes.
-        let budget = window
-            .submission
+        let budget = deadline
             .saturating_duration_since(tokio::time::Instant::now())
             .saturating_sub(Duration::from_millis(50));
         if budget.as_millis() == 0 {
@@ -1437,15 +1496,16 @@ impl HeartbeatContact<'_> {
         let attempt = renewal::Attempt::with_budget(term, previous == Some(term), budget);
         // A cancelled or failed write can still reach the leader.
         pending.submitted_term = Some(term);
-        let reply = exchange_heartbeat(
-            &mut stream,
-            &Request::Heartbeat {
-                envelope: self.envelope.clone(),
-                attempt: Some(attempt),
-            },
-        )
-        .await
-        .map_err(exchange_failure)?;
+        *submitted = (*submitted).max(Some(term));
+        let request = Request::Heartbeat {
+            envelope: self.envelope.clone(),
+            attempt: Some(attempt),
+        };
+        let exchange = exchange_heartbeat(&mut stream, &request);
+        let reply = match tokio::time::timeout_at(deadline, exchange).await {
+            Ok(reply) => reply.map_err(exchange_failure)?,
+            Err(_) => return Err(timed_out(preferred)),
+        };
         if matches!(
             reply,
             Reply::RenewalRefused {

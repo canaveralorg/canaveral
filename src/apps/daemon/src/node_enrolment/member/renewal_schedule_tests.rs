@@ -18,6 +18,8 @@ const CONNECTION: Duration = Duration::from_millis(180);
 const READY: Duration = Duration::from_millis(180 + 154);
 /// The slowest grant work seen in the trial plus one retransmission.
 const GRANT: Duration = Duration::from_millis(180 + 616 + 200);
+/// A fresh connection and the slowest grant the trial measured, 527 ms.
+const MEASURED_GRANT: Duration = Duration::from_millis(180 + 527);
 
 enum Answer {
     Reply(Box<Reply>),
@@ -339,6 +341,130 @@ async fn a_leader_that_dies_after_ready_leaves_a_share_for_the_others() {
     assert!(dead > share && dead <= renewal::contact_budget() - share);
 }
 
+/// The leader the round started with answers `RenewalReady` and dies before
+/// it grants. Its submission holds the round until one share before the end,
+/// and the successor elected in a higher term is the next endpoint. The
+/// fallback share is that successor's: an equal part of it for discovery
+/// alone left 396 ms for the probe, a second connection and the grant, which
+/// need about 1,040 ms at the trial's delays.
+#[tokio::test]
+async fn a_higher_term_successor_gets_the_fallback_share_after_the_leader_dies() {
+    let controls = Controls::start(4, |addresses, term, voter| {
+        vec![
+            Some(
+                Arc::new(move |attempt: Option<renewal::Attempt>| match attempt {
+                    None => Step::After(READY, answer(Reply::RenewalReady { term })),
+                    Some(_) => Step::Stall,
+                }) as Script,
+            ),
+            Some(leader(term + 1, READY, MEASURED_GRANT)),
+            Some(follower(addresses[1], voter)),
+            Some(follower(addresses[1], voter)),
+        ]
+    })
+    .await;
+    let share = renewal::contact_budget() / 4;
+    assert!(
+        READY + MEASURED_GRANT < share,
+        "the successor's path must fit the fallback share"
+    );
+    assert!(
+        READY + MEASURED_GRANT > share / 3,
+        "the successor's path must outlast its part of the share for discovery"
+    );
+    let mut worker = HeartbeatWorker::default();
+    let (result, elapsed) = controls.round(&mut worker).await;
+    let submissions = controls.submissions();
+    assert!(
+        granted(&result, controls.term + 1),
+        "result {:?}, submissions {submissions:?}",
+        result.as_ref().err()
+    );
+    assert!(
+        elapsed <= renewal::contact_budget(),
+        "round took {elapsed:?}"
+    );
+    // One submission per leader, each in its own term.
+    assert_eq!(
+        submissions
+            .iter()
+            .map(|seen| (seen.endpoint, seen.attempt.unwrap().0))
+            .collect::<Vec<_>>(),
+        [(0, controls.term), (1, controls.term + 1)]
+    );
+    // The dead leader kept the fallback share back; the successor used it.
+    let (_, dead) = submissions[0].attempt.unwrap();
+    assert!(
+        dead <= renewal::contact_budget() - share,
+        "carried {dead:?}"
+    );
+    let (_, successor) = submissions[1].attempt.unwrap();
+    assert!(successor >= MEASURED_GRANT, "carried {successor:?}");
+    assert!(successor < share, "carried {successor:?}");
+    // The next round starts with the successor.
+    assert_eq!(worker.preferred, Some(controls.addresses[1]));
+}
+
+/// A leader whose submission times out may be dead, so the next round does
+/// not start with it again.
+#[tokio::test]
+async fn a_timed_out_submission_forgets_the_preferred_leader() {
+    let controls = Controls::start(2, |_, term, _| {
+        vec![
+            None,
+            Some(
+                Arc::new(move |attempt: Option<renewal::Attempt>| match attempt {
+                    None => Step::After(Duration::ZERO, answer(Reply::RenewalReady { term })),
+                    Some(_) => Step::Stall,
+                }) as Script,
+            ),
+        ]
+    })
+    .await;
+    let mut worker = HeartbeatWorker {
+        preferred: Some(controls.addresses[1]),
+        ..HeartbeatWorker::default()
+    };
+    let (result, elapsed) = controls.round(&mut worker).await;
+    assert!(result.is_err());
+    assert!(elapsed <= renewal::contact_budget() + Duration::from_millis(100));
+    assert_eq!(controls.submissions()[0].endpoint, 1);
+    assert_eq!(worker.preferred, None);
+}
+
+/// A leader reached through a follower's hint and then timed out hands the
+/// preference back to that follower, which answered and can name the next
+/// leader. Reaching the same leader again in the same term earns it no
+/// fallback share and does not restore it either.
+#[tokio::test]
+async fn a_timed_out_hinted_leader_returns_the_preference_to_its_follower() {
+    let controls = Controls::start(2, |addresses, term, voter| {
+        vec![
+            Some(follower(addresses[1], voter)),
+            Some(
+                Arc::new(move |attempt: Option<renewal::Attempt>| match attempt {
+                    None => Step::After(Duration::ZERO, answer(Reply::RenewalReady { term })),
+                    Some(_) => Step::Stall,
+                }) as Script,
+            ),
+        ]
+    })
+    .await;
+    let mut worker = HeartbeatWorker::default();
+    let (result, elapsed) = controls.round(&mut worker).await;
+    assert!(result.is_err());
+    assert!(elapsed <= renewal::contact_budget() + Duration::from_millis(100));
+    let submissions = controls.submissions();
+    assert_eq!(
+        submissions
+            .iter()
+            .map(|seen| (seen.endpoint, seen.attempt.unwrap().0))
+            .collect::<Vec<_>>(),
+        [(1, controls.term), (1, controls.term)]
+    );
+    assert_eq!(worker.preferred, Some(controls.addresses[0]));
+}
+
 /// A deposed leader's refusal moves the round on, and a later leader in a
 /// higher term grants. A reply whose term is below the heartbeat's floor or
 /// below a term already submitted to is unfresh: it is never submitted to.
@@ -413,6 +539,46 @@ async fn two_voters_without_a_majority_end_the_round_in_time_for_promises() {
     let half = renewal::contact_budget() / 2;
     assert!(second.at.duration_since(start) >= half - Duration::from_millis(100));
     assert!(second.at.duration_since(start) < renewal::contact_budget());
+}
+
+/// Two voters without a majority, where the second claims a higher term and
+/// cannot commit either: the claim earns no time past the round, which
+/// still ends inside the budget with a failure that lets the daemon gather
+/// promises.
+#[tokio::test]
+async fn a_higher_term_claim_without_a_majority_still_ends_in_time_for_promises() {
+    let controls = Controls::start(2, |_, term, _| {
+        let ready_then_stall = move |term: u64| {
+            Arc::new(move |attempt: Option<renewal::Attempt>| match attempt {
+                None => Step::After(Duration::ZERO, answer(Reply::RenewalReady { term })),
+                Some(_) => Step::Stall,
+            }) as Script
+        };
+        vec![
+            Some(ready_then_stall(term)),
+            Some(ready_then_stall(term + 1)),
+        ]
+    })
+    .await;
+    let mut worker = HeartbeatWorker::default();
+    let start = tokio::time::Instant::now();
+    let (result, elapsed) = controls.round(&mut worker).await;
+    let failure = result.err().expect("no grant without a majority");
+    assert!(failure.allows_continuation(), "{failure:?}");
+    assert!(elapsed <= renewal::contact_budget() + Duration::from_millis(100));
+    let submissions = controls.submissions();
+    assert_eq!(
+        submissions
+            .iter()
+            .map(|seen| (seen.endpoint, seen.attempt.unwrap().0))
+            .collect::<Vec<_>>(),
+        [(0, controls.term), (1, controls.term + 1)]
+    );
+    let half = renewal::contact_budget() / 2;
+    assert!(submissions[1].at.duration_since(start) >= half - Duration::from_millis(100));
+    assert!(submissions[1].attempt.unwrap().1 <= half);
+    // Neither stalled leader is preferred next round.
+    assert_eq!(worker.preferred, None);
 }
 
 /// Every endpoint stalls at a different stage, and closes or refuses do not
@@ -492,4 +658,58 @@ fn schedule_windows_stay_inside_the_round_and_the_lease() {
             }
         }
     }
+}
+
+#[test]
+fn only_a_higher_term_successor_takes_the_fallback_share() {
+    let start = tokio::time::Instant::now();
+    let budget = renewal::contact_budget();
+    let schedule = ContactSchedule::new(start, budget, 4);
+    let share = budget / 4;
+    let lease = Duration::from_secs(90);
+    let end = start + budget;
+    let term = 7;
+    // Without an earlier submission this round, every leader keeps the
+    // ordinary window, which holds one share back.
+    let first = schedule.window(start, 0, lease).unwrap();
+    assert_eq!(first.submission_deadline(start, term, None), end - share);
+    // The leader before it held the round until the fallback share. Only a
+    // newly confirmed leader in a higher term may use the share.
+    let fallback = end - share;
+    let next = schedule.window(fallback, 1, lease).unwrap();
+    assert_eq!(next.submission, next.discovery);
+    let ready = fallback + READY;
+    assert_eq!(next.submission_deadline(ready, term + 1, Some(term)), end);
+    assert_eq!(
+        next.submission_deadline(ready, term, Some(term)),
+        next.submission
+    );
+    assert_eq!(
+        next.submission_deadline(ready, term - 1, Some(term)),
+        next.submission
+    );
+    assert_eq!(
+        next.submission_deadline(ready, term + 1, None),
+        next.submission
+    );
+    // A successor found early keeps the share back for the others while that
+    // still leaves it a full share of its own.
+    let early = schedule.window(start + share, 1, lease).unwrap();
+    let ready = start + share + READY;
+    assert_eq!(
+        early.submission_deadline(ready, term + 1, Some(term)),
+        end - share
+    );
+    assert!(end - share - ready >= share);
+    // At two shares before the end it would not, so it takes the rest.
+    let late = end - share * 2;
+    let window = schedule.window(late - READY, 1, lease).unwrap();
+    assert_eq!(window.submission_deadline(late, term + 1, Some(term)), end);
+    // The lease still caps the successor's window.
+    let short = Duration::from_millis(300);
+    let capped = schedule.window(fallback, 1, short).unwrap();
+    assert_eq!(
+        capped.submission_deadline(fallback, term + 1, Some(term)),
+        fallback + short
+    );
 }
