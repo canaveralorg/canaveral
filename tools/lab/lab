@@ -113,10 +113,11 @@ cnv-lab-c1 of the deployment that DEPLOY_RECEIPT records. With
 permanent budget on that host if the host has none. Workload-status reads
 the VM, the live host roles and their permanent usage. Neither claims that
 the VM runs.
-Maintenance-probe runs one of two ignored maintenance process tests on a
-phase1 host as renewal-probe runs its test: CASE pre-ack loses the relay
-before the last acknowledgement, CASE extension after an installed
-extension. Its receipt is not a renewal-probe measurement.
+Maintenance-probe runs one of three fixed tests on a phase1 host.
+CASE pre-ack loses the relay before the last acknowledgement. CASE
+extension loses it after installation. CASE session exercises the live
+supervisor socket and verifies that the shutdown gate refuses unqualified
+timing. Keep these receipts separate from renewal-probe measurements.
 Run streams guest output and returns the command's status.
 List shows lab guests, their recovery state and interrupted creates.
 Clean removes an interrupted create, or a lab guest that never became
