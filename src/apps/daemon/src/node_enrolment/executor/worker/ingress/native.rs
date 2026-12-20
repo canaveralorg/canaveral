@@ -650,10 +650,17 @@ async fn routed_ingress_admits_exact_ports_and_withdraws_before_address_reuse() 
     let healthy = passing(project, local_backend.permit, local_handle);
     let mut next_generation = project;
     next_generation.generation = NonZeroU64::new(2).unwrap();
-    let held_port = veths(&first)
+    let guest_ports = veths(&local_guest);
+    assert_eq!(guest_ports.len(), 1);
+    let alias = &guest_ports[0].1;
+    assert!(!alias.is_empty());
+    let mut matching = veths(&first)
         .into_iter()
-        .find(|port| port.1.ends_with(&local_handle.token.to_string()))
+        .filter(|(_, other)| other == alias);
+    let held_port = matching
+        .next()
         .expect("local attachment port in mesh namespace");
+    assert!(matching.next().is_none(), "ambiguous local veth alias");
     let relabel = |alias: &str| {
         ip(
             &first,
