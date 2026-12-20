@@ -372,10 +372,18 @@ These gates remain before recovery by approval can be enabled:
    [tests](../../store/src/recovery/publish_tests.rs) publish an image
    carrying old-epoch holds, start the epoch, build its snapshot and install
    it on a member of the new epoch, which then holds the same obligations.
-   The runtime still has to create an empty member of a non-initial epoch
-   (gate 4): the test's receiver is a copy of the publication under another
-   node ID. Pruning inherited holds once they can no longer be used stays
-   with the activation-record work.
+   The store also provisions a genuinely empty learner of a non-initial
+   epoch behind the disabled entry point (`recovery::create_learner`). It
+   holds no installation or epoch record, stores and applies no log before
+   its first snapshot, takes the epoch only from a snapshot of exactly its
+   installation and epoch, and then catches up, restarts and holds the same
+   obligations as a learner that cannot vote or campaign. The tests install
+   the hold-carrying image at the store boundary and run a Raft join without
+   inherited VM dispatch history, because the recovery epoch's sole voter
+   cannot yet add a learner while the replayed dispatch capability certifies
+   only old-epoch voter identities. The daemon still has to create such a
+   member (gate 4). Pruning inherited holds once they can no longer be used
+   stays with the activation-record work.
 3. **Holds bound to the old epoch (met).** The published store keeps the
    source's renewal floor, promise reservations and loss anchor, but
    their samples come from the source's clock. An origin names one boot
@@ -472,7 +480,9 @@ These fixed epochs remain, and each still refuses everything outside epoch
 - The daemon's store open in `config.rs`, which refuses any marker outside
   epoch 1.
 - In the store, the `create_replicated` bootstrap guard in `lib.rs` and
-  the `OpenMode::EmptyMember` creation guard in `database.rs`.
+  the `OpenMode::EmptyMember` creation guard in `database.rs`. Only
+  `recovery::create_learner`, which refuses while `RECOVERY_ENTRY` is
+  disabled, creates an empty learner of a later epoch.
 - `ProtectedVmHost::new` has no production caller yet. The host executor
   must pass the host's verified epoch when it is wired.
 

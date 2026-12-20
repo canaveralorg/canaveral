@@ -738,6 +738,18 @@ impl RaftLogStorage<Types> for Backend {
                     fault.reach(crate::tests::Point::BeforeMembershipAppend);
                 }
                 let tx = handle.connection.transaction().map_err(sql_error)?;
+                // A recovery-epoch learner holds no epoch record until its
+                // first snapshot, so it stores no log before one: replaying
+                // a log alone can never give it the state of its epoch.
+                if !entries.is_empty()
+                    && canaveral_domain::persistence::installation_epoch(&Rows::new(
+                        &tx,
+                        #[cfg(test)]
+                        None,
+                    ))? != db.marker().epoch
+                {
+                    return Err(StoreError::Corrupt);
+                }
                 if crate::replication::membership_seal::admits(&db, &tx, &entries)?
                     != crate::replication::membership_seal::Admission::Allowed
                 {

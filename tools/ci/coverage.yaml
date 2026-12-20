@@ -1968,6 +1968,8 @@ coverage:
           - canaveral_store::recovery::tests::publish::a_new_member_installs_the_recovery_epoch_with_every_inherited_hold
           - canaveral_store::recovery::tests::publish::ordinary_snapshots_carry_no_recovery_base
           - canaveral_store::recovery::tests::publish::publication_refuses_inherited_holds_no_new_member_could_install
+          - canaveral_store::recovery::tests::publish::an_empty_learner_takes_the_recovery_epoch_only_from_its_snapshot
+          - canaveral_store::recovery::tests::publish::an_empty_learner_joins_the_recovery_epoch_through_raft_and_restarts
           - canaveral_store::recovery::tests::publish::a_started_publication_is_never_regenerated_once_lost_or_replaced
           - canaveral_store::recovery::tests::publish::a_witness_binds_one_candidate_file_publication_and_epoch
           - canaveral_store::recovery::tests::publish::publication_revokes_every_listed_mesh_key_at_the_sole_voter_entry

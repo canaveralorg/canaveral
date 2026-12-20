@@ -23,16 +23,25 @@ pub(crate) const MIN_RAFT_SCHEMA: u32 = 50;
 pub(crate) enum OpenMode {
     Bootstrap(OpenOptions),
     EmptyMember(StoreMarker),
+    /// An empty replicated learner provisioned for a recovery epoch after
+    /// the initial one. It holds no installation or epoch record until it
+    /// installs a snapshot of exactly that epoch.
+    RecoveryLearner(StoreMarker),
     Existing(OpenIdentity),
     Recovery(StoreMarker),
 }
+
+/// The exact marker of a store provisioned as a recovery-epoch learner that
+/// has not yet installed its first snapshot. Only creation writes it, and
+/// only that install removes it.
+pub(crate) const RECOVERY_LEARNER: &str = "recovery_learner";
 
 impl OpenMode {
     fn existing_identity(self) -> Option<OpenIdentity> {
         match self {
             Self::Existing(expected) => Some(expected),
             Self::Recovery(marker) => Some(marker.into()),
-            Self::Bootstrap(_) | Self::EmptyMember(_) => None,
+            Self::Bootstrap(_) | Self::EmptyMember(_) | Self::RecoveryLearner(_) => None,
         }
     }
 }
@@ -231,7 +240,10 @@ impl Database {
         // read can reject a checkpointed old format without opening its WAL.
         let preflight = !lock_path.try_exists().map_err(|_| unavailable())?
             && path.try_exists().map_err(|_| unavailable())?
-            && !matches!(mode, OpenMode::EmptyMember(_));
+            && !matches!(
+                mode,
+                OpenMode::EmptyMember(_) | OpenMode::RecoveryLearner(_)
+            );
         if preflight {
             inspect_checkpointed_format(&path)?;
             if !lock_path.try_exists().map_err(|_| unavailable())? {
@@ -260,11 +272,17 @@ impl Database {
                 node_id: options.node_id.unwrap_or_else(Uuid::new_v4),
                 epoch: INITIAL_EPOCH,
             }),
-            OpenMode::EmptyMember(identity) => Some(identity),
+            OpenMode::EmptyMember(identity) | OpenMode::RecoveryLearner(identity) => Some(identity),
             _ => None,
         };
+        let recovery_learner = matches!(mode, OpenMode::RecoveryLearner(_));
         if let Some(identity) = fresh {
-            if identity.epoch != INITIAL_EPOCH {
+            // Only a replicated learner may be provisioned for a later epoch;
+            // everything else starts in the initial one.
+            if recovery_learner && (!replicated || identity.epoch <= INITIAL_EPOCH) {
+                return Err(OpenError::RaftStartup);
+            }
+            if !recovery_learner && identity.epoch != INITIAL_EPOCH {
                 return Err(OpenError::EpochStateMismatch {
                     marker: identity.epoch,
                     committed: INITIAL_EPOCH,
@@ -329,7 +347,11 @@ impl Database {
         } else {
             match mode {
                 OpenMode::Existing(_) | OpenMode::Recovery(_) => {
-                    let found = inspect_existing(&connection, mode.existing_identity().unwrap())?;
+                    let found = inspect_existing(
+                        &connection,
+                        mode.existing_identity().unwrap(),
+                        matches!(mode, OpenMode::Existing(_)),
+                    )?;
                     require_store_mode(&connection, replicated)?;
                     if bootstrap_pending(&connection, found.0)? {
                         return Err(OpenError::BootstrapPending);
@@ -341,11 +363,14 @@ impl Database {
                     if !bootstrap_pending(&connection, version)? {
                         return Err(OpenError::DatabaseExists);
                     }
-                    let found = inspect_existing(&connection, OpenIdentity::InitialEpoch(options))?;
+                    let found =
+                        inspect_existing(&connection, OpenIdentity::InitialEpoch(options), false)?;
                     require_store_mode(&connection, replicated)?;
                     found
                 }
-                OpenMode::EmptyMember(_) => unreachable!("checked as fresh"),
+                OpenMode::EmptyMember(_) | OpenMode::RecoveryLearner(_) => {
+                    unreachable!("checked as fresh")
+                }
             }
         };
 
@@ -363,6 +388,7 @@ impl Database {
                 identity,
                 matches!(mode, OpenMode::Bootstrap(_)),
                 replicated,
+                recovery_learner,
             )?;
         }
         if !matches!(mode, OpenMode::Recovery(_))
@@ -429,6 +455,16 @@ impl Database {
 
     pub(crate) fn marker(&self) -> StoreMarker {
         self.identity
+    }
+
+    /// Whether this store is a recovery-epoch learner that has not yet
+    /// installed its first snapshot.
+    pub(crate) async fn recovery_learner_pending(&self) -> StorageResult<bool> {
+        let identity = self.identity;
+        self.run(move |handle| {
+            pending_recovery_learner(&handle.connection, identity).map_err(|_| StoreError::Corrupt)
+        })
+        .await
     }
 
     /// Holds the apply replies of membership entries for `delay`, after
@@ -946,6 +982,7 @@ fn inspect_format(db: &Connection, version: u32) -> Result<(), OpenError> {
 fn inspect_existing(
     db: &Connection,
     expected: OpenIdentity,
+    allow_pending_learner: bool,
 ) -> Result<(u32, StoreMarker), OpenError> {
     let app_id: u32 = pragma(db, "application_id")?;
     let version: u32 = pragma(db, "user_version")?;
@@ -976,7 +1013,18 @@ fn inspect_existing(
         ),
     };
     check_identity(identity, options)?;
-    check_local_state(db, identity)?;
+    if pending_recovery_learner(db, identity)? {
+        // Its state is incomplete: an ordinary open may wait for the first
+        // snapshot, but nothing else may use it.
+        if !allow_pending_learner {
+            return Err(OpenError::EpochStateMismatch {
+                marker: identity.epoch,
+                committed: INITIAL_EPOCH,
+            });
+        }
+    } else {
+        check_local_state(db, identity)?;
+    }
     if identity.epoch != epoch {
         return Err(OpenError::ForeignEpoch {
             expected: epoch,
@@ -991,6 +1039,60 @@ pub(crate) fn require_supported_schema(found: u32, supported: u32) -> Result<(),
         return Err(OpenError::NewerSchema { found, supported });
     }
     Ok(())
+}
+
+/// Whether `db` is a recovery-epoch learner still waiting for its first
+/// snapshot. Its provisioned marker must be exactly the store's identity and
+/// it must hold nothing it could act on: no record, log, applied position,
+/// roster or snapshot. Anything else is a corrupt store.
+pub(crate) fn pending_recovery_learner(
+    db: &Connection,
+    identity: StoreMarker,
+) -> Result<bool, OpenError> {
+    let exists = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'raft_state')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(open_sql)?;
+    if !exists {
+        return Ok(false);
+    }
+    let Some(provisioned) =
+        raft_state::<StoreMarker>(db, RECOVERY_LEARNER).map_err(OpenError::Storage)?
+    else {
+        return Ok(false);
+    };
+    let empty = |table: &str| {
+        db.query_row(
+            &format!("SELECT NOT EXISTS(SELECT 1 FROM {table})"),
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(open_sql)
+    };
+    let mut pristine = provisioned == identity
+        && identity.epoch > INITIAL_EPOCH
+        && empty("records")?
+        && empty("changes")?
+        && empty("raft_log")?
+        && empty("snapshot_chunks")?;
+    for key in [
+        crate::raft::APPLIED,
+        crate::raft::MEMBERSHIP,
+        crate::raft::PURGED,
+        snapshot::SNAPSHOT_META,
+    ] {
+        pristine = pristine
+            && raft_state::<serde_json::Value>(db, key)
+                .map_err(OpenError::Storage)?
+                .is_none();
+    }
+    if !pristine {
+        return Err(OpenError::CorruptDatabase);
+    }
+    Ok(true)
 }
 
 fn check_local_state(db: &Connection, identity: StoreMarker) -> Result<(), OpenError> {
@@ -1101,6 +1203,7 @@ fn migrate(
     identity: StoreMarker,
     bootstrap: bool,
     replicated: bool,
+    recovery_learner: bool,
 ) -> Result<(), OpenError> {
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Exclusive)
@@ -1334,6 +1437,14 @@ fn migrate(
         }
         tx.pragma_update(None, "user_version", next)
             .map_err(open_sql)?;
+    }
+    if recovery_learner {
+        // In the creating transaction, so a crash never leaves a store of a
+        // later epoch without its provisioned marker.
+        if version != 0 {
+            return Err(OpenError::InvalidSchema);
+        }
+        save_raft_state(&tx, RECOVERY_LEARNER, &identity).map_err(OpenError::Storage)?;
     }
     tx.commit().map_err(open_sql)?;
     Ok(())

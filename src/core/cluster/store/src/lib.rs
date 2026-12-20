@@ -482,6 +482,19 @@ impl SqliteStore {
                 eprintln!("test fixture parked after durable store identity");
                 std::future::pending::<()>().await;
             }
+            // A recovery-epoch learner still waiting for its first snapshot
+            // trusts only its seed peers, so it needs one on every start.
+            if replication
+                .as_ref()
+                .is_none_or(|options| options.seed_peers.is_empty())
+                && database
+                    .recovery_learner_pending()
+                    .await
+                    .map_err(OpenError::Storage)?
+            {
+                let _ = database.close().await;
+                return Err(OpenError::RaftStartup);
+            }
             let marker = database.marker();
             if let Some(options) = &replication {
                 if let Some(effect) = &options.membership_domain_effect {

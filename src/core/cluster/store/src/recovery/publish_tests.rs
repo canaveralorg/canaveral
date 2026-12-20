@@ -2598,3 +2598,646 @@ async fn publication_refuses_rather_than_skip_a_listed_mesh_key() {
         assert_eq!(frozen_bytes(&candidate), frozen, "{refusal:?}");
     }
 }
+/// A replication transport on a network of its own, for starts that must be
+/// refused before they reach any peer.
+fn lone_options(
+    identity: PeerIdentity,
+    seeds: Vec<crate::replication::Peer>,
+) -> ReplicationOptions {
+    let network = MemoryNetwork::new(1, Arc::new(TokioClock));
+    let mut options = ReplicationOptions::new(network.attach(identity).unwrap());
+    options.seed_peers = seeds;
+    options
+}
+
+/// Attach `identity` again once a stopped store's tasks let go of it.
+async fn reattach(network: &MemoryNetwork, identity: PeerIdentity) -> ReplicationOptions {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            if let Ok(transport) = network.attach(identity) {
+                break ReplicationOptions::new(transport);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+fn recovery_learner_key(path: &Path) -> Option<StoreMarker> {
+    raft_state(
+        &Connection::open(path).unwrap(),
+        crate::database::RECOVERY_LEARNER,
+    )
+    .unwrap()
+}
+
+async fn wait_applied(store: &SqliteStore, index: u64) {
+    store
+        .raft
+        .wait(Some(std::time::Duration::from_secs(30)))
+        .applied_index_at_least(Some(index), "recovery learner catch-up")
+        .await
+        .unwrap();
+}
+
+/// Gate 2 for a genuinely empty member: a node provisioned only with the
+/// recovery epoch's marker and a seed peer holds no installation or epoch
+/// record, takes the epoch only from a snapshot of exactly that epoch, and
+/// then catches up and restarts as a learner that holds the old epoch's
+/// obligations without any authority to act on them.
+#[tokio::test]
+async fn an_empty_learner_takes_the_recovery_epoch_only_from_its_snapshot() {
+    use crate::raft::Backend;
+    use openraft::storage::{IOFlushed, RaftLogStorage, RaftStateMachine};
+
+    let (candidate, source, planted) = seeded_with_holds(|_, _| {}).await;
+    let receipt = publish_to(&candidate).await.unwrap();
+    let marker = receipt.marker;
+    assert!(marker.epoch > canaveral_domain::INITIAL_EPOCH);
+    let path = target(&candidate);
+
+    let network = MemoryNetwork::new(7, Arc::new(TokioClock));
+    let leader_identity = PeerIdentity::from_marker(marker, 1);
+    let leader_peer = crate::replication::Peer {
+        identity: leader_identity,
+        addresses: Vec::new(),
+    };
+    let leader = SqliteStore::open_replicated(
+        &path,
+        marker,
+        ReplicationOptions::new(network.attach(leader_identity).unwrap()),
+    )
+    .await
+    .unwrap();
+    leader
+        .propose(crate::tests::initialise(leader.identity()))
+        .await
+        .unwrap();
+
+    let learner_marker = StoreMarker {
+        node_id: Uuid::from_u128(JOINER),
+        ..marker
+    };
+    let learner_identity = PeerIdentity::from_marker(learner_marker, 1);
+    let directory = tempfile::tempdir().unwrap();
+    let learner_path = directory.path().join("store.db");
+
+    // Refused before anything is written: the disabled entry point, the
+    // ordinary empty-member paths, the initial epoch, no seed, a transport
+    // of another epoch, and a seed that is stale or of another installation.
+    let stale_seed = crate::replication::Peer {
+        identity: PeerIdentity {
+            epoch: canaveral_domain::INITIAL_EPOCH,
+            ..leader_identity
+        },
+        addresses: Vec::new(),
+    };
+    let foreign_seed = crate::replication::Peer {
+        identity: PeerIdentity {
+            installation_id: Uuid::from_u128(11),
+            ..leader_identity
+        },
+        addresses: Vec::new(),
+    };
+    let initial_marker = StoreMarker {
+        epoch: canaveral_domain::INITIAL_EPOCH,
+        ..learner_marker
+    };
+    for (case, entry, provisioned, transport, seeds) in [
+        (
+            "disabled",
+            RecoveryEntry::Disabled,
+            learner_marker,
+            learner_identity,
+            vec![leader_peer.clone()],
+        ),
+        (
+            "initial epoch",
+            RecoveryEntry::Enabled,
+            initial_marker,
+            PeerIdentity::from_marker(initial_marker, 1),
+            vec![leader_peer.clone()],
+        ),
+        (
+            "no seed",
+            RecoveryEntry::Enabled,
+            learner_marker,
+            learner_identity,
+            Vec::new(),
+        ),
+        (
+            "transport epoch",
+            RecoveryEntry::Enabled,
+            learner_marker,
+            PeerIdentity::from_marker(initial_marker, 1),
+            vec![leader_peer.clone()],
+        ),
+        (
+            "stale seed",
+            RecoveryEntry::Enabled,
+            learner_marker,
+            learner_identity,
+            vec![stale_seed.clone()],
+        ),
+        (
+            "foreign seed",
+            RecoveryEntry::Enabled,
+            learner_marker,
+            learner_identity,
+            vec![foreign_seed],
+        ),
+    ] {
+        assert_eq!(
+            crate::recovery::create_learner(
+                entry,
+                &learner_path,
+                provisioned,
+                lone_options(transport, seeds),
+            )
+            .await
+            .err(),
+            Some(OpenError::RaftStartup),
+            "{case}"
+        );
+        assert!(entries(directory.path()).is_empty(), "{case}");
+    }
+    assert_eq!(
+        crate::recovery::RECOVERY_ENTRY,
+        RecoveryEntry::Disabled,
+        "this build provisions no recovery learner"
+    );
+    let mut options = lone_options(learner_identity, vec![leader_peer.clone()]);
+    options.seed_peers = vec![leader_peer.clone()];
+    assert_eq!(
+        SqliteStore::create_replicated_learner(&learner_path, learner_marker, options)
+            .await
+            .err(),
+        Some(OpenError::EpochStateMismatch {
+            marker: learner_marker.epoch,
+            committed: canaveral_domain::INITIAL_EPOCH,
+        })
+    );
+    assert!(!learner_path.exists());
+
+    // Provisioned and restarted, the learner still holds nothing: no record,
+    // log or roster, only its exact marker.
+    let mut options = ReplicationOptions::new(network.attach(learner_identity).unwrap());
+    options.seed_peers = vec![leader_peer.clone()];
+    let learner = crate::recovery::create_learner(
+        RecoveryEntry::Enabled,
+        &learner_path,
+        learner_marker,
+        options,
+    )
+    .await
+    .unwrap();
+    assert_eq!(learner.marker(), learner_marker);
+    assert_eq!(learner.health().await.unwrap().last_applied, None);
+    assert!(!learner.is_sole_voter().await.unwrap());
+    learner.shutdown().await.unwrap();
+    assert_eq!(recovery_learner_key(&learner_path), Some(learner_marker));
+    assert!(records(&learner_path).is_empty());
+    assert_eq!(
+        committed_epoch(&learner_path),
+        canaveral_domain::INITIAL_EPOCH
+    );
+
+    // Every other start of the pending learner is refused: without a seed,
+    // standalone, under another marker, as an initial-epoch bootstrap, for
+    // recovery, or when its state is not exactly what provisioning wrote.
+    assert_eq!(
+        SqliteStore::open_replicated(
+            &learner_path,
+            learner_marker,
+            lone_options(learner_identity, Vec::new()),
+        )
+        .await
+        .err(),
+        Some(OpenError::RaftStartup)
+    );
+    assert_eq!(
+        SqliteStore::open(&learner_path, learner_marker).await.err(),
+        Some(OpenError::StoreModeMismatch)
+    );
+    for (expected, error) in [
+        (
+            StoreMarker {
+                epoch: learner_marker.epoch + 1,
+                ..learner_marker
+            },
+            OpenError::ForeignEpoch {
+                expected: learner_marker.epoch + 1,
+                found: learner_marker.epoch,
+            },
+        ),
+        (
+            initial_marker,
+            OpenError::ForeignEpoch {
+                expected: canaveral_domain::INITIAL_EPOCH,
+                found: learner_marker.epoch,
+            },
+        ),
+        (
+            StoreMarker {
+                node_id: marker.node_id,
+                ..learner_marker
+            },
+            OpenError::ForeignNode {
+                expected: marker.node_id,
+                found: learner_marker.node_id,
+            },
+        ),
+        (
+            StoreMarker {
+                installation_id: Uuid::from_u128(11),
+                ..learner_marker
+            },
+            OpenError::ForeignInstallation {
+                expected: Uuid::from_u128(11),
+                found: learner_marker.installation_id,
+            },
+        ),
+    ] {
+        assert_eq!(
+            SqliteStore::open_replicated(
+                &learner_path,
+                expected,
+                lone_options(
+                    PeerIdentity::from_marker(expected, 1),
+                    vec![leader_peer.clone()]
+                ),
+            )
+            .await
+            .err(),
+            Some(error)
+        );
+    }
+    for transport in [initial_marker, learner_marker] {
+        assert!(SqliteStore::create_replicated(
+            &learner_path,
+            OpenOptions::default(),
+            lone_options(PeerIdentity::from_marker(transport, 1), Vec::new()),
+        )
+        .await
+        .is_err());
+    }
+    assert_eq!(
+        Database::open(
+            learner_path.clone(),
+            OpenMode::Recovery(learner_marker),
+            true
+        )
+        .err(),
+        Some(OpenError::EpochStateMismatch {
+            marker: learner_marker.epoch,
+            committed: canaveral_domain::INITIAL_EPOCH,
+        })
+    );
+    assert!(!sibling_exists(&learner_path, "-wal"));
+    let pending = std::fs::read(&learner_path).unwrap();
+    let tampered = tempfile::tempdir().unwrap();
+    let tampered_path = tampered.path().join("store.db");
+    for tamper in [
+        "UPDATE raft_state SET data = CAST(replace(CAST(data AS TEXT), '\"epoch\":2', '\"epoch\":3') AS BLOB) WHERE key = 'recovery_learner'",
+        "UPDATE identity SET node_id = x'00000000000000000000000000000001'",
+        "INSERT INTO raft_log (position, entry) VALUES (0, x'00')",
+    ] {
+        std::fs::write(&tampered_path, &pending).unwrap();
+        Connection::open(&tampered_path)
+            .unwrap()
+            .execute(tamper, [])
+            .unwrap();
+        let identity = if tamper.contains("identity") {
+            StoreMarker {
+                node_id: Uuid::from_u128(1),
+                ..learner_marker
+            }
+        } else {
+            learner_marker
+        };
+        assert!(
+            matches!(
+                Database::open(
+                    tampered_path.clone(),
+                    OpenMode::Existing(identity.into()),
+                    true
+                )
+                .err(),
+                Some(OpenError::CorruptDatabase | OpenError::Storage(_))
+            ),
+            "{tamper}"
+        );
+    }
+
+    // Log-only replay cannot give it the epoch: it neither stores nor
+    // applies an entry before its first snapshot.
+    std::fs::write(&tampered_path, &pending).unwrap();
+    let replay = Database::open(
+        tampered_path.clone(),
+        OpenMode::Existing(learner_marker.into()),
+        true,
+    )
+    .unwrap();
+    let entry = || Entry {
+        log_id: position(1, CANDIDATE, 0),
+        payload: Payload::Blank,
+    };
+    let mut backend = Backend(replay.clone());
+    assert!(backend
+        .append(vec![entry()], IOFlushed::noop())
+        .await
+        .is_err());
+    assert!(backend
+        .apply(futures_util::stream::iter([Ok((entry(), None))]))
+        .await
+        .is_err());
+    assert!(replay.recovery_learner_pending().await.unwrap());
+    assert_eq!(
+        replay
+            .run(|handle| raft::durable_tail(&handle.connection))
+            .await
+            .unwrap(),
+        None
+    );
+
+    // Older, newer and foreign images are refused, and leave it pending.
+    let mut image = snapshot::build(&leader.database).await.unwrap();
+    for (case, edit) in [
+        ("older epoch", canaveral_domain::INITIAL_EPOCH),
+        ("newer epoch", marker.epoch + 1),
+    ] {
+        let file = snapshot::rewrite_test_header(&mut image.snapshot, marker, |h| {
+            h["epoch"] = edit.into();
+        });
+        assert_eq!(
+            snapshot::install(&replay, image.meta.clone(), file)
+                .await
+                .err()
+                .unwrap()
+                .to_string(),
+            "snapshot belongs to another installation or epoch",
+            "{case}"
+        );
+    }
+    let foreign = snapshot::rewrite_test_header(&mut image.snapshot, marker, |h| {
+        h["installation"] = serde_json::to_value(Uuid::from_u128(11)).unwrap();
+    });
+    assert_eq!(
+        snapshot::install(&replay, image.meta.clone(), foreign)
+            .await
+            .err()
+            .unwrap()
+            .to_string(),
+        "snapshot belongs to another installation or epoch",
+    );
+    // An image of the right epoch whose body lacks the epoch record.
+    let stripped = snapshot::rewrite_test_rows(
+        &mut image.snapshot,
+        marker,
+        |h| h["records"] = (h["records"].as_u64().unwrap() - 1).into(),
+        |key| *key != RecordKey::InstallationEpoch,
+    );
+    assert_eq!(
+        snapshot::install(&replay, image.meta.clone(), stripped)
+            .await
+            .err()
+            .unwrap()
+            .to_string(),
+        "snapshot committed epoch does not match snapshot identity",
+    );
+    assert!(replay.recovery_learner_pending().await.unwrap());
+    assert_eq!(
+        replay
+            .run(|handle| raft::last_applied(&handle.connection))
+            .await
+            .unwrap(),
+        None
+    );
+    replay.close().await.unwrap();
+
+    // Installed exactly as Raft installs a leader's snapshot, the image
+    // gives it the epoch and every inherited hold, and it then stores and
+    // applies the log that follows.
+    leader.propose(crate::tests::edit(1)).await.unwrap();
+    let mut image = snapshot::build(&leader.database).await.unwrap();
+    let base = image.meta.last_log_id.unwrap();
+    leader.propose(crate::tests::edit(2)).await.unwrap();
+    let through = leader.health().await.unwrap().last_applied.unwrap();
+    let tail: Vec<Entry> = leader
+        .database
+        .run(move |handle| {
+            let mut statement = handle
+                .connection
+                .prepare("SELECT entry FROM raft_log WHERE position > ?1 ORDER BY position")
+                .map_err(sql_error)?;
+            let rows = statement
+                .query_map([sql_index(base.index)?], |row| row.get::<_, Vec<u8>>(0))
+                .map_err(sql_error)?;
+            rows.map(|row| decode(&row.map_err(sql_error)?)).collect()
+        })
+        .await
+        .unwrap();
+    let tail_end = tail.last().unwrap().log_id;
+    assert_eq!(tail_end.index, through);
+    let older = crate::tests::copy_snapshot(&mut image.snapshot);
+    let joining = Database::open(
+        learner_path.clone(),
+        OpenMode::Existing(learner_marker.into()),
+        true,
+    )
+    .unwrap();
+    snapshot::install(
+        &joining,
+        image.meta.clone(),
+        crate::tests::copy_snapshot(&mut image.snapshot),
+    )
+    .await
+    .unwrap();
+    assert!(!joining.recovery_learner_pending().await.unwrap());
+    let mut backend = Backend(joining.clone());
+    // Raft purges the log the installed snapshot covers before appending.
+    backend.purge(base).await.unwrap();
+    backend
+        .append(tail.clone(), IOFlushed::noop())
+        .await
+        .unwrap();
+    backend
+        .apply(futures_util::stream::iter(
+            tail.into_iter().map(|entry| Ok((entry, None))),
+        ))
+        .await
+        .unwrap();
+    // An image older than what it applied is refused.
+    assert_eq!(
+        snapshot::install(&joining, image.meta.clone(), older)
+            .await
+            .err()
+            .unwrap()
+            .to_string(),
+        "snapshot is older than or conflicts with applied state"
+    );
+    joining.close().await.unwrap();
+    let joined = |path: &Path| {
+        let db = Connection::open(path).unwrap();
+        (
+            inherited(&db),
+            recovery_bases(&db),
+            raft_state::<StoreMarker>(&db, crate::database::RECOVERY_LEARNER).unwrap(),
+            raft::last_applied(&db).unwrap(),
+        )
+    };
+    assert_eq!(
+        joined(&learner_path),
+        (
+            planted.clone(),
+            vec![receipt.membership],
+            None,
+            Some(tail_end)
+        )
+    );
+    assert_eq!(committed_epoch(&learner_path), marker.epoch);
+    leader.shutdown().await.unwrap();
+
+    // Restarted, it keeps the epoch and every hold, and holds no authority
+    // to act on them: it is a learner of a roster that does not name it,
+    // reads nothing locally, never campaigns and cannot open an epoch.
+    let mut options = lone_options(learner_identity, vec![leader_peer.clone()]);
+    options.seed_peers = vec![leader_peer.clone()];
+    let learner = SqliteStore::open_replicated(&learner_path, learner_marker, options)
+        .await
+        .unwrap();
+    assert_eq!(learner.health().await.unwrap().last_applied, Some(through));
+    crate::replication::assert_old_epoch_vote_and_append(&learner, stale_seed.identity).await;
+    assert!(!learner.is_sole_voter().await.unwrap());
+    assert!(learner
+        .read(canaveral_domain::Query {
+            actor: crate::tests::operator(),
+            at: 10,
+            kind: canaveral_domain::QueryKind::Get(Subject::Installation),
+        })
+        .await
+        .is_err());
+    assert!(!learner.ephemeral_clock_available().await.unwrap());
+    assert!(!learner.protected_vm_dispatch_available().await.unwrap());
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    assert_ne!(learner.local_raft_role_term().unwrap().0, "leader");
+    assert_ne!(learner.local_raft_role_term().unwrap().0, "candidate");
+    learner.shutdown().await.unwrap();
+    let after = joined(&learner_path);
+    assert_eq!(after.0, planted);
+    assert_eq!(after.3.map(|id| id.index), Some(through));
+    let before = std::fs::read(&learner_path).unwrap();
+    for transport in [initial_marker, learner_marker] {
+        assert!(SqliteStore::create_replicated(
+            &learner_path,
+            OpenOptions::default(),
+            lone_options(PeerIdentity::from_marker(transport, 1), Vec::new()),
+        )
+        .await
+        .is_err());
+    }
+    assert!(publish(
+        RecoveryEntry::Enabled,
+        &learner_path,
+        learner_marker,
+        effect()
+    )
+    .await
+    .is_err());
+    assert_eq!(std::fs::read(&learner_path).unwrap(), before);
+    let _ = (source, network);
+}
+
+/// The same empty learner joins a running recovery epoch through Raft: its
+/// leader adds it, sends the epoch's snapshot and then the log, and the
+/// learner restarts and catches up again. With its leader gone it never
+/// campaigns.
+#[tokio::test]
+async fn an_empty_learner_joins_the_recovery_epoch_through_raft_and_restarts() {
+    let (candidate, _source, _) = seeded_pair().await;
+    let receipt = publish_to(&candidate).await.unwrap();
+    let marker = receipt.marker;
+    let path = target(&candidate);
+    let network = MemoryNetwork::new(8, Arc::new(TokioClock));
+    let leader_identity = PeerIdentity::from_marker(marker, 1);
+    let leader_peer = crate::replication::Peer {
+        identity: leader_identity,
+        addresses: Vec::new(),
+    };
+    let leader = SqliteStore::open_replicated(
+        &path,
+        marker,
+        ReplicationOptions::new(network.attach(leader_identity).unwrap()),
+    )
+    .await
+    .unwrap();
+    leader
+        .propose(crate::tests::initialise(leader.identity()))
+        .await
+        .unwrap();
+
+    let learner_marker = StoreMarker {
+        node_id: Uuid::from_u128(JOINER),
+        ..marker
+    };
+    let learner_identity = PeerIdentity::from_marker(learner_marker, 1);
+    let directory = tempfile::tempdir().unwrap();
+    let learner_path = directory.path().join("store.db");
+    let mut options = ReplicationOptions::new(network.attach(learner_identity).unwrap());
+    options.seed_peers = vec![leader_peer.clone()];
+    let learner = crate::recovery::create_learner(
+        RecoveryEntry::Enabled,
+        &learner_path,
+        learner_marker,
+        options,
+    )
+    .await
+    .unwrap();
+    let revision = leader.view().await.unwrap().committed.revision.unwrap();
+    leader
+        .add_learner(
+            crate::replication::Peer {
+                identity: learner_identity,
+                addresses: Vec::new(),
+            },
+            revision,
+        )
+        .await
+        .unwrap();
+    leader.propose(crate::tests::edit(1)).await.unwrap();
+    let through = leader.health().await.unwrap().last_applied.unwrap();
+    wait_applied(&learner, through).await;
+    assert_eq!(learner.local_raft_role_term().unwrap().0, "learner");
+    assert!(!learner.is_sole_voter().await.unwrap());
+    learner.shutdown().await.unwrap();
+    assert_eq!(recovery_learner_key(&learner_path), None);
+    assert_eq!(committed_epoch(&learner_path), marker.epoch);
+    assert_eq!(
+        recovery_bases(&Connection::open(&learner_path).unwrap()),
+        vec![receipt.membership]
+    );
+
+    let mut options = reattach(&network, learner_identity).await;
+    options.seed_peers = vec![leader_peer.clone()];
+    let learner = SqliteStore::open_replicated(&learner_path, learner_marker, options)
+        .await
+        .unwrap();
+    assert!(learner.health().await.unwrap().last_applied >= Some(through));
+    leader.propose(crate::tests::edit(2)).await.unwrap();
+    let through = leader.health().await.unwrap().last_applied.unwrap();
+    wait_applied(&learner, through).await;
+
+    leader.shutdown().await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    assert_eq!(learner.local_raft_role_term().unwrap().0, "learner");
+    assert!(learner
+        .read(canaveral_domain::Query {
+            actor: crate::tests::operator(),
+            at: 10,
+            kind: canaveral_domain::QueryKind::Get(Subject::Installation),
+        })
+        .await
+        .is_err());
+    learner.shutdown().await.unwrap();
+}

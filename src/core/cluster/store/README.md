@@ -253,6 +253,31 @@ Start only after successful publication with `open_replicated` and the
 returned marker. The [lease refinement](../models/lease/refinement.md#recovery)
 lists the remaining gates and storage assumptions.
 
+## Recovery-epoch learners
+
+A node joins a recovery epoch as a new member with an empty store (D32).
+`recovery::create_learner` provisions one for an epoch after the initial
+one. Like publication it refuses while `RECOVERY_ENTRY` is disabled, and it
+refuses before writing anything for the initial epoch, without a seed peer,
+for a transport whose identity is not exactly the marker, and for a seed of
+another installation or epoch. The ordinary creation paths still refuse
+every epoch but 1, and `create_replicated` still bootstraps only epoch 1.
+
+Such a learner holds its marker, also as a `recovery_learner` row in
+`raft_state` written in the creating transaction, and nothing else: no
+installation or epoch record, log, applied position, roster or snapshot.
+Reopen it with `open_replicated`, the same marker and a seed peer. Any other
+open is refused: standalone, under another installation, node or epoch, as
+a bootstrap, for recovery, or when the row and the state are not exactly
+what provisioning wrote. It stores no log entry and applies none while its
+committed epoch differs from its marker, so a log alone, including one of
+epoch 1, can never give it the epoch. Its first snapshot must carry its
+installation and epoch, and an installation record; that install writes the
+epoch record and removes the row in one transaction. It then catches up
+from the log like any learner, holds the old epoch's renewal confirmations,
+offers and activations exactly as their leaders wrote them, and is no voter
+and never campaigns until it is promoted.
+
 ## Replication
 
 Use `create_replicated` to bootstrap the first voter, `create_replicated_learner`

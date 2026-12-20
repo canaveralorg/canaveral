@@ -783,7 +783,11 @@ pub(crate) async fn install(
                 #[cfg(test)]
                 None,
             );
-            if installation_epoch(&rows).map_err(io_error)? != identity.epoch {
+            // A recovery-epoch learner holds no epoch record until its
+            // first snapshot, which must be of exactly its provisioned epoch.
+            let learner = crate::database::pending_recovery_learner(&tx, identity)
+                .map_err(|_| invalid("invalid recovery learner state"))?;
+            if !learner && installation_epoch(&rows).map_err(io_error)? != identity.epoch {
                 return Err(invalid("committed epoch does not match local store marker"));
             }
             let current = last_applied(&tx).map_err(io_error)?;
@@ -833,6 +837,23 @@ pub(crate) async fn install(
                 )
                 .map_err(sql)?;
                 tx.execute("DELETE FROM changes", []).map_err(sql)?;
+            }
+            if learner {
+                // The image was verified to carry this epoch and installation;
+                // the restore refuses it otherwise and rolls this back.
+                tx.execute(
+                    "INSERT INTO records (key, data) VALUES (?1, ?2)",
+                    params![
+                        encode(&RecordKey::InstallationEpoch).map_err(io_error)?,
+                        encode(&Record::InstallationEpoch(identity.epoch)).map_err(io_error)?
+                    ],
+                )
+                .map_err(sql)?;
+                tx.execute(
+                    "DELETE FROM raft_state WHERE key = ?1",
+                    [crate::database::RECOVERY_LEARNER],
+                )
+                .map_err(sql)?;
             }
             #[cfg(test)]
             if let Some(fault) = &handle.fault {
@@ -2860,6 +2881,17 @@ pub(crate) fn rewrite_test_header(
     marker: crate::StoreMarker,
     edit: impl FnOnce(&mut serde_json::Value),
 ) -> File {
+    rewrite_test_rows(image, marker, edit, |_| true)
+}
+
+/// [`rewrite_test_header`] that also drops the records `keep` refuses.
+#[cfg(test)]
+pub(crate) fn rewrite_test_rows(
+    image: &mut SnapshotFile,
+    marker: crate::StoreMarker,
+    edit: impl FnOnce(&mut serde_json::Value),
+    mut keep: impl FnMut(&RecordKey) -> bool,
+) -> File {
     let limits = crate::SnapshotLimits::default();
     let (header, bytes) = envelope(image, marker, limits).unwrap();
     let mut modified = serde_json::to_value(&header).unwrap();
@@ -2868,6 +2900,9 @@ pub(crate) fn rewrite_test_header(
     out.write_all(MAGIC).unwrap();
     write_frame(&mut out, &[&encode(&modified).unwrap()]).unwrap();
     visit(&header, image, bytes, limits.frame_bytes, |row| {
+        if matches!(&row, Row::Record { key, .. } if !keep(key)) {
+            return Ok(());
+        }
         write_frame(&mut out, &[&encode(&row).unwrap()])
     })
     .unwrap();

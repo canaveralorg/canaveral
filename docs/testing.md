@@ -450,6 +450,25 @@ refuse forged images with a missing, extra or misplaced recovery base, an
 old claim retagged as one of the new epoch or bound to the new roster, and
 an initial-epoch image carrying a base. Publication refuses replayed holds
 that no new member could install and leaves no store.
+`an_empty_learner_takes_the_recovery_epoch_only_from_its_snapshot`
+provisions a genuinely empty learner of the recovery epoch and refuses,
+before writing anything, the disabled entry point, the ordinary empty-member
+path, the initial epoch, a missing, stale or foreign seed and a transport of
+another epoch. The pending learner refuses a start without a seed,
+standalone, under another installation, node or epoch, as a bootstrap or
+for recovery, and a tampered marker, identity or log. It stores and applies
+no epoch-1 entry, and refuses an older, newer or foreign image and one that
+lacks the epoch record, staying pending. The epoch's hold-carrying snapshot
+then gives it the epoch and every inherited hold, it applies the log that
+follows and refuses an older image, and after a restart it is a learner
+that refuses old-epoch votes and appends, reads nothing locally, never
+campaigns and cannot bootstrap or publish an epoch.
+`an_empty_learner_joins_the_recovery_epoch_through_raft_and_restarts` adds
+such a learner to a running recovery epoch, which sends it the snapshot and
+log through Raft; it restarts, catches up again and does not campaign once
+the leader stops. That join uses a publication without VM dispatch history,
+because the sole voter of a recovery epoch cannot yet add a learner while
+the replayed dispatch capability certifies only old-epoch voters.
 
 The [old-reader tests](../src/core/cluster/store/src/tests/old_readers.rs)
 pin the gate that keeps a store of a new epoch, and maintenance
