@@ -132,8 +132,8 @@ fn tool(path: &str) -> network::Tool {
 /// step: before any change (`preflight`), after a table replacement commits
 /// (`commit`) or at the read back (`readback`). A `once` fault clears itself
 /// when it fires; an `always` one stays until cleared. Tool checks need a
-/// root-owned path that no group or other user can write, so this lives
-/// under /run, not /tmp.
+/// root-owned path that no group or other user can write. The Ubuntu
+/// fixture mounts /run with noexec, so use a private directory in /opt.
 struct FaultyNft {
     dir: tempfile::TempDir,
 }
@@ -141,8 +141,9 @@ struct FaultyNft {
 impl FaultyNft {
     fn new() -> Self {
         let dir = tempfile::Builder::new()
+            .prefix("cvl-ingress-fixture-")
             .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir_in("/run")
+            .tempdir_in("/opt")
             .unwrap();
         let script = format!(
             r#"#!/bin/sh
@@ -871,7 +872,7 @@ async fn routed_ingress_admits_exact_ports_and_withdraws_before_address_reuse() 
         cached <= until,
         "the cached local admission was not narrowed"
     );
-    // These probes bypass the reactor, which alone would already refuse.
+    // Probe the packet gate directly on both sides of the shorter cutoff.
     connects(local_target(&namespace()), &local_listen).await;
     sleep_until(&clock, until).await;
     refused(local_target(&namespace())).await;
@@ -929,6 +930,7 @@ async fn routed_ingress_admits_exact_ports_and_withdraws_before_address_reuse() 
         .prepare_blocking(&projection, horizon(), &[])
         .unwrap();
     assert!(prepared.gates.contains_key(&(route, remote_backend.permit)));
+    assert!(prepared.gates.contains_key(&(route, local_backend.permit)));
     let pinned = namespace();
     {
         let mut state = platform.state.lock().unwrap();
@@ -2310,6 +2312,9 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
                 "catch-up gated a revoked backend: {gates:?}"
             );
             (request, respond) = step(&mut requests, "a barrier after catch-up").await;
+            let now = clock.sample_non_decreasing().unwrap().1 .0;
+            let retained_window = gates.as_ref().and_then(|gates| gates.get(&(retained, 1)));
+            eprintln!("retained backend after catch-up at boot {now}: {retained_window:?}");
             if gates
                 .as_ref()
                 .is_some_and(|gates| gates.keys().eq(only.iter()))
@@ -2323,7 +2328,15 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
                 observed(&request)
             );
         }
-        for tag in [b"caught up seq 1", b"caught up seq 2", b"caught up seq 3"] {
+        for (sequence, tag) in [b"caught up seq 1", b"caught up seq 2", b"caught up seq 3"]
+            .into_iter()
+            .enumerate()
+        {
+            eprintln!(
+                "post-catch-up admission {} at boot {}",
+                sequence + 1,
+                clock.sample_non_decreasing().unwrap().1 .0
+            );
             let (_, _, index) = admit(retained_public, backends, tag).await;
             assert_eq!(index, 0, "a new connection reached the revoked host");
         }
