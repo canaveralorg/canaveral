@@ -7,8 +7,9 @@
 //
 // The verdict is pass only when every check passes. A check fails on evidence
 // that contradicts the expected upgrade, and is inconclusive when the evidence
-// it needs is missing. The task PID is required to survive the daemon-only
-// upgrade. At the executor restart the old replica must be fenced and a new
+// it needs is missing, including a containerd listing the guest could not
+// read. The task, host executor, containerd and mesh worker processes are
+// required to survive the daemon-only upgrade. At the executor restart the old replica must be fenced and a new
 // one must take its place, so no PID continuity is claimed there.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -16,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 
 export const SCHEMA = 'canaveral-lab-service-upgrade/v1';
 export const OLD_VERSION = 'canaverald 0.10.0-rc.1';
+export const OLD_CLI_VERSION = 'canaveral 0.10.0-rc.1';
 export const CGROUP_PARENT = '/canaveral-upgrade-lab/';
 export const FILES = Object.freeze({
   rc1: 'rc1-ready.json',
@@ -78,6 +80,7 @@ function runningProcess(snapshot, role, release) {
 }
 
 function task(snapshot, prefix, search) {
+  need(snapshot.running_tasks, 'a readable containerd task list');
   expect(snapshot.running_tasks === 1, `expected one running task, saw ${snapshot.running_tasks}`);
   const current = need(snapshot.task, 'the running task');
   need(current.pid, 'the task PID');
@@ -169,6 +172,17 @@ export function grade(evidence) {
     expect(builds.old.version === OLD_VERSION, `the old binary reported ${builds.old.version}`);
     expect(builds.old.sha256 !== builds.new.sha256 && builds.old.build !== builds.new.build,
       'the old and new builds are the same');
+    // Each release's operator CLI is its own staged binary, of the same version.
+    for (const release of ['old', 'new']) {
+      const build = builds[release];
+      need(build.cli_sha256, `the ${release} CLI digest`);
+      const version = need(build.cli_version, `the ${release} CLI version`);
+      expect(version === String(build.version).replace(/^canaverald /, 'canaveral ') && version.startsWith('canaveral '),
+        `the ${release} CLI reported ${version}, not the version of its canaverald`);
+    }
+    expect(builds.old.cli_version === OLD_CLI_VERSION, `the old CLI reported ${builds.old.cli_version}`);
+    expect(new Set([builds.old.sha256, builds.old.cli_sha256, builds.new.sha256, builds.new.cli_sha256]).size === 4,
+      'a staged CLI is one of the daemons or the other CLI');
     return `old ${builds.old.build} ${builds.old.version}, new ${builds.new.build} ${builds.new.version}`;
   });
 
@@ -204,12 +218,38 @@ export function grade(evidence) {
     const samples = need(record.samples, 'the samples');
     expect(samples.length > 0, 'no samples were taken while serve was replaced');
     expect(samples.some(sample => sample.serve !== 'active'), 'no sample saw serve stopped');
+    // A contradiction in any sample fails; an unreadable task list only
+    // leaves its sample unknown.
+    const unread = [];
     for (const sample of samples) {
+      expect(sample.executor && sameProcess(sample.executor, executorBefore), `the host executor changed at ${sample.at}`);
+      if (sample.task_read === 'error') { unread.push(sample.at); continue; }
       expect(sample.task && sample.task.id === baseline.id && sameProcess(sample.task, baseline),
         `the task changed or vanished at ${sample.at}`);
-      expect(sample.executor && sameProcess(sample.executor, executorBefore), `the host executor changed at ${sample.at}`);
     }
+    need(unread.length ? null : true, `a readable containerd task list at ${unread.join(', ')}`);
     return `${samples.length} samples kept task PID ${baseline.pid}`;
+  });
+  check('daemon.isolation', () => {
+    const record = need(dt, FILES.daemonTransition);
+    const before = need(record.before, 'the state before the daemon upgrade');
+    const after = need(record.after, 'the state after the daemon upgrade');
+    const samples = need(record.samples, 'the samples');
+    for (const role of ['containerd', 'mesh']) {
+      const first = need(before[role], `${role} before the upgrade`);
+      expect(first.active === true, `${first.unit} was not running before the upgrade`);
+      need(first.pid, `the ${role} PID`);
+      need(first.start_ticks, `the ${role} start time`);
+      expect(sameProcess(need(after[role], `${role} after the upgrade`), first), `${first.unit} changed through the daemon upgrade`);
+      for (const sample of samples) {
+        need(role in sample ? true : null, `${role} in the sample at ${sample.at}`);
+        expect(sample[role] && sameProcess(sample[role], first), `${first.unit} changed or stopped at ${sample.at}`);
+      }
+      const phase1 = need(need(need(rc1, FILES.rc1)[role], `${role} in phase 1`).pid, `the ${role} PID in phase 1`);
+      const phase2 = need(need(daemon, FILES.daemon)[role], `${role} in phase 2`);
+      expect(sameProcess(phase2, rc1[role]) && phase2.pid === phase1, `${first.unit} is another process in phase 2`);
+    }
+    return `containerd and the mesh worker kept their processes through ${samples.length} samples`;
   });
   check('daemon.releases', () => {
     const snapshot = need(daemon, FILES.daemon);

@@ -982,6 +982,8 @@ coverage:
           - "lab::service upgrade stage claims the guest, verifies both binaries and refuses a second claim"
           - "lab::service upgrade stage refuses a digest, build or version that differs from the inputs"
           - "lab::service upgrade guest refuses an upgrade step that would start from the wrong state"
+          - "lab::service upgrade test fake runs on an allowlisted PATH and rewrites every guest system path"
+          - "lab::service upgrade mesh-up requires a reviewed dry run and acknowledgement, enables forwarding before the provisioner and cleanup restores what it changed"
       - job: core/lab-macos
         tests:
           - "lab::service upgrade guest refuses before any change without the marker, a VM, the guest hostname or ARM64 Linux"
@@ -989,6 +991,8 @@ coverage:
           - "lab::service upgrade stage claims the guest, verifies both binaries and refuses a second claim"
           - "lab::service upgrade stage refuses a digest, build or version that differs from the inputs"
           - "lab::service upgrade guest refuses an upgrade step that would start from the wrong state"
+          - "lab::service upgrade test fake runs on an allowlisted PATH and rewrites every guest system path"
+          - "lab::service upgrade mesh-up requires a reviewed dry run and acknowledgement, enables forwarding before the provisioner and cleanup restores what it changed"
   - capabilities:
       - feature:lab_linux_service_upgrade_rehearsal
     checks:
@@ -996,14 +1000,18 @@ coverage:
         tests:
           - "lab::service upgrade guest runs the RC1 sole voter, mesh worker and executor with the documented flags"
           - "lab::service upgrade guest snapshots identity, PID, cgroup, DNS and the journal without credentials"
-          - "lab::service upgrade daemon step replaces serve only and samples the task and executor throughout"
+          - "lab::service upgrade daemon step replaces serve only and samples the task, executor, containerd and mesh worker throughout"
           - "lab::service upgrade executor step fences the cnv- replica and waits for a Ready cvl- replacement"
+          - "lab::service upgrade guest sends every operator command through the staged canaveral CLI of the serving release, never canaverald"
+          - "lab::service upgrade snapshot records an unreadable containerd list as unknown and uses nslookup -type=a only where BusyBox supports it"
       - job: core/lab-macos
         tests:
           - "lab::service upgrade guest runs the RC1 sole voter, mesh worker and executor with the documented flags"
           - "lab::service upgrade guest snapshots identity, PID, cgroup, DNS and the journal without credentials"
-          - "lab::service upgrade daemon step replaces serve only and samples the task and executor throughout"
+          - "lab::service upgrade daemon step replaces serve only and samples the task, executor, containerd and mesh worker throughout"
           - "lab::service upgrade executor step fences the cnv- replica and waits for a Ready cvl- replacement"
+          - "lab::service upgrade guest sends every operator command through the staged canaveral CLI of the serving release, never canaverald"
+          - "lab::service upgrade snapshot records an unreadable containerd list as unknown and uses nslookup -type=a only where BusyBox supports it"
   - capabilities:
       - feature:lab_linux_service_upgrade_cleanup
     checks:

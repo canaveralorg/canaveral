@@ -1,10 +1,10 @@
 // A fake guest for service-upgrade.test.mjs. Every command the guest helper
-// runs, except coreutils, jq and bash builtins, is a wrapper that execs this
-// file with its own name. State lives in $LAB_GUEST/.world.json and every call
-// is appended to $LAB_GUEST/.calls. Nothing here starts a unit, containerd, a
-// mesh, a VM or a network operation: units, tasks, mounts and DNS answers are
-// JSON records under a temporary directory.
-import { spawnSync } from 'node:child_process';
+// runs, except the allowlisted platform tools, jq and bash builtins, is a
+// wrapper that execs this file with its own name. State lives in
+// $LAB_GUEST/.world.json and every call is appended to $LAB_GUEST/.calls.
+// Nothing here starts a process, unit, containerd, a mesh, a VM or a network
+// operation, and nothing here runs another command: units, tasks, mounts and
+// DNS answers are JSON records under a temporary directory.
 import { createHash } from 'node:crypto';
 import {
   appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, rmdirSync, statSync, symlinkSync, writeFileSync,
@@ -168,24 +168,84 @@ function serviceResource() {
     replicaSteps: [{ replica: 0, remotePlacement: { state: 'placed', nodeId: world.node } }] };
 }
 
-function canaverald() {
-  const [release, ...rest] = args;
-  let list = rest;
+// The flags each binary's help lists, as both refs define them. A test can
+// remove one with world.helpMissing, keyed "RELEASE BINARY COMMAND".
+const DAEMON_HELP = {
+  serve: ['--config', '--system', '--bind', '--replication-bind', '--enrolment-bind', '--mesh-advertise', '--node-name',
+    '--state-dir', '--runtime-dir', '--control', '--ordinary-renewal', '--host', '--registry-imports'],
+  status: ['--local', '--system', '--config', '--state-dir', '--runtime-dir'],
+  'mesh-worker': ['--socket', '--bpffs', '--adapter-runtime', '--project-guard', '--inside', '--outside', '--underlay'],
+  'host-executor': ['--state-dir', '--queue', '--config'],
+};
+const CLI_HELP = {
+  '': ['--output', '--api', '--session-file', '--profile', '--ca-cert', '--operation-id'],
+  setup: ['--credential-file', '--password-file', '--display-name', '--accept'],
+  login: ['--password-file'],
+  'org create': ['--id', '--first-owner', '--self-owner'],
+  'project create': ['--id', '--first-owner'],
+  'node update': ['--version', '--name', '--roles-file', '--budgets-file', '--tenancy-file'],
+  permanent: ['--organisation', '--project'],
+  'permanent service create': ['--spec'],
+};
+// The daemon has no operator commands; clap refuses them as unknown.
+const OPERATOR_COMMANDS = ['setup', 'login', 'logout', 'org', 'project', 'node', 'permanent', 'whoami'];
+
+function globals(list, names) {
   const options = {};
-  while (list[0]?.startsWith('--') && ['--output', '--api', '--session-file'].includes(list[0])) {
+  while (names.includes(list[0])) {
     options[list[0]] = list[1];
     list = list.slice(2);
   }
-  const [command, ...more] = list;
+  return { options, list };
+}
+
+function help(binary, release, table, list) {
+  const words = list.slice(0, list.indexOf('--help')).filter(word => !word.startsWith('-'));
+  const key = words.join(' ');
+  if (!(key in table)) {
+    process.stderr.write(`error: unrecognized subcommand '${words[0]}'\n`);
+    return done(2);
+  }
+  const missing = world.helpMissing?.[`${release} ${binary} ${key}`] ?? [];
+  out(`Usage: ${binary} ${key}\n\nOptions:\n` + table[key].filter(flag => !missing.includes(flag))
+    .map(flag => `      ${flag} <VALUE>\n`).join('') + '  -h, --help  Print help\n');
+  return done(0);
+}
+
+function canaverald() {
+  const [release, ...rest] = args;
+  const { list } = globals(rest, ['--output']);
+  const [command] = list;
   if (command === '--version') {
     out((release === 'old' ? world.oldVersion ?? 'canaverald 0.10.0-rc.1' : world.newVersion ?? 'canaverald 0.10.0') + '\n');
     return done(0);
   }
+  if (list.includes('--help')) return help('canaverald', release, DAEMON_HELP, list);
+  if (OPERATOR_COMMANDS.includes(command) || list.includes('--api') || list.includes('--session-file')) {
+    world.daemonRefusals = [...(world.daemonRefusals ?? []), list];
+    process.stderr.write(`error: unrecognized subcommand '${command}'\n`);
+    return done(2);
+  }
   if (command === 'status') {
+    if (!list.includes('--system') || !existsSync(flag(list, '--config'))) return done(1);
     out(JSON.stringify({ daemonRunning: active('serve'), mesh: { gate: active('serve') ? world.gate : 'closed' } }) + '\n');
     return done(0);
   }
-  if (!active('serve') && command !== 'setup') return done(1);
+  return done(2);
+}
+
+// The operator CLI. It reaches the API only while serve runs.
+function canaveral() {
+  const [release, ...rest] = args;
+  const { options, list } = globals(rest, ['--output', '--api', '--session-file']);
+  const [command, ...more] = list;
+  if (command === '--version') {
+    out((release === 'old' ? world.oldCliVersion ?? 'canaveral 0.10.0-rc.1' : world.newCliVersion ?? 'canaveral 0.10.0') + '\n');
+    return done(0);
+  }
+  if (rest.includes('--help')) return help('canaveral', release, CLI_HELP, rest.filter(arg => arg !== '--output' && arg !== 'json'));
+  if (options['--api'] !== 'http://127.0.0.1:18080' || !options['--session-file']) return done(2);
+  if (!active('serve')) return done(1);
   switch (command) {
     case 'setup':
       if (!existsSync(flag(more, '--credential-file'))) return done(1);
@@ -229,6 +289,12 @@ function ctr() {
     list = list.slice(2);
   }
   if (list[0] === 'version') return done(active('containerd') ? 0 : 1);
+  // A read the guest could not complete: a timeout or a refused connection.
+  if (world.ctrFails > 0) {
+    world.ctrFails -= 1;
+    process.stderr.write('ctr: failed to dial "containerd.sock": context deadline exceeded\n');
+    return done(1);
+  }
   if (!active('containerd') || options['--namespace'] !== `org-${(world.org ?? '').replaceAll('-', '')}`) return done(1);
   const key = list.join(' ');
   if (key === 'tasks list') out('TASK PID STATUS\n' + world.tasks.map(task => `${task.id}    ${task.pid}    RUNNING\n`).join(''));
@@ -245,9 +311,11 @@ function nsenter() {
   if (!task) return done(1);
   if (command[0] === 'ip') { out(`2: eth0    inet ${task.address}/28 brd 10.84.0.15 scope global eth0\n`); return done(0); }
   if (command[0] === 'busybox' && command[1] === 'nslookup') {
-    const queried = command[2];
+    const options = command.slice(2).filter(arg => arg.startsWith('-'));
+    if (options.some(option => option !== '-type=a' || world.nslookupTypes === false)) return done(1);
+    const [queried, server] = command.slice(2).filter(arg => !arg.startsWith('-'));
     const zone = queried.split('.').pop();
-    out(`Server:\t\t${command[3]}\nAddress:\t${command[3]}:53\n\n`);
+    out(`Server:\t\t${server}\nAddress:\t${server}:53\n\n`);
     if ((world.dnsDown ?? []).includes(zone)) { out(';; connection timed out; no servers could be reached\n'); return done(1); }
     const answers = queried === `svc-${world.service.id}.${zone}` && (zone === 'cnv' || task.release === 'new');
     if (!answers) { out(`** server can't find ${queried}: NXDOMAIN\n`); return done(1); }
@@ -299,6 +367,7 @@ const handlers = {
   'systemd-run': systemdRun,
   systemctl,
   canaverald,
+  canaveral,
   ctr,
   nsenter,
   ip,
@@ -306,12 +375,17 @@ const handlers = {
   pgrep: () => done((world.processes ?? []).includes(args[args.length - 1]) ? 0 : 1),
   ss: () => { out(world.listeners ?? ''); return done(0); },
   nft: () => { out(world.nft ?? ''); return done(0); },
-  busybox: () => { out((world.busyboxApplets ?? ['httpd', 'nslookup', 'wget']).join('\n') + '\n'); return done(0); },
-  timeout: () => {
-    save();
-    const result = spawnSync(args[1], args.slice(2), { stdio: 'inherit' });
-    process.exit(result.status ?? 124);
+  busybox: () => {
+    if (args[0] === 'nslookup' && args[1] === '--help') {
+      process.stderr.write(world.nslookupTypes === false ? 'Usage: nslookup HOST [DNS_SERVER]\n'
+        : 'Usage: nslookup [-type=QUERY_TYPE] [-debug] HOST [DNS_SERVER]\n');
+      return done(1);
+    }
+    if (args[0] !== '--list') return done(1);
+    out((world.busyboxApplets ?? ['httpd', 'nslookup', 'wget']).join('\n') + '\n');
+    return done(0);
   },
+  flock: () => done(0),
   mount: () => { world.mounts.push(resolve(args[args.length - 1])); return done(0); },
   umount: () => {
     const target = resolve(args[args.length - 1]);
@@ -346,6 +420,7 @@ const handlers = {
   // cgroupfs removes a directory together with its interface files.
   rmdir: () => {
     const path = resolve(args[args.length - 1]);
+    if (!path.startsWith(G + '/')) return done(1);
     try {
       if (path.startsWith(join(G, 'sys/fs/cgroup'))) {
         if (readdirSync(path, { withFileTypes: true }).some(entry => entry.isDirectory())) return done(1);
