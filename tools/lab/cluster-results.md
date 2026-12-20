@@ -3459,3 +3459,71 @@ revocation API.
 80cec5adce209c20788e8771c7af6983bff7d46860df3973ff6f8a423246f415  phase1.json
 a4abf39e6e3fb5206b997029bf74eededc458dde1b3a1339ae55b76c17170f08  private-log-checksums
 ```
+
+## A returning voter with a held execution on 20 December 2026
+
+Four Ubuntu 24.04 ARM64 guests on one Mac ran the phase 1 build from
+`923374e74`. Two were voters and two were KVM hosts. The build manifest
+SHA-256 was
+`80cec5adce209c20788e8771c7af6983bff7d46860df3973ff6f8a423246f415`.
+The store test binary from `6c6eb8727` had SHA-256
+`6762a8878d177ef8fb5c18ee5e1c00ee638174ebc670f11a3949f982a6d32813`.
+Times below are UTC. Boot times in seconds are local to the specified guest.
+
+### Two approved copies
+
+In each trial the lab powered off c2 and stopped c1's daemon before
+copying the store. A short-lived CLI approval named the frozen cut.
+The [offline rehearsal](../../docs/testing.md#recovery-by-approval)
+ran without the network as uid 65534 on a fresh private copy on c1.
+The original store and identity hashes matched before and after each
+run. The deployed installation never opened a published copy.
+
+| Trial | c2 power-off request | Result on the copy |
+| --- | --- | --- |
+| `return-lost`, before placement | 22:57:02.108 | The lost node joined in quarantine, survived restart and passed cleanup and drain. |
+| `held-return`, c2 leading term 2 | 23:15:11.545 | The same sequence completed with a protected execution. Both isolated starts carried the old grant. |
+
+Both sources had zero unapplied entries. Each winner refused the old vote
+and append, early learner admission and four incorrect cleanup reports.
+The store refused four old-incarnation inventory and placement commands
+and accepted four matching controls at the new incarnation. The return
+restored no control role, CA or vote. Peer identity, the empty cleanup
+report and the timing profile were test inputs. Replication used an
+in-memory network.
+
+Two earlier attempts on the first image exposed assumptions in the
+rehearsal. Its operator command needed a synthetic session absent from
+the deployment. The existing voter receipt queue also had a prefix.
+The passing driver uses node-issued commands on deployed data and checks
+that expected receipts append without changing that prefix. The synthetic
+test still covers the operator command.
+
+During the second run, from 23:15:11 to 23:15:22 including the fault,
+the driver found one execution, one permit and one valid, restorable
+confirmation. All five comparisons through the returned node's restart
+matched the source. There was no new execution or new-epoch confirmation.
+The two private output files had SHA-256
+`ef1f3bf1ecc1d2bcf8740095f415cd5cdf8c73fd875853e4f5ebf6341225074d`
+and `f76d5433b438a0ceb8f4b8f35c990c5ea412add78ed6e530baa0b0f716fb50c9`
+in trial order.
+
+### The original installation after the second cut
+
+The supervisor on h1 recorded a stop at boot time 1315.832545248 with
+a last deadline of 1316.010074985. Restarting the original voters gave
+c1 term 3. The renewal pin stayed at index 62. The supervisor records
+on h1 and h2 named different executions. Six status reads showed the
+replica Ready at generation 1.
+
+| Host | Samples with a QEMU process in a VM scope | Adjacent sample without that process |
+| --- | --- | --- |
+| h1 | 415 from 23:14:59.445 to 23:16:42.947 | 23:16:43.199 |
+| h2 | 199 from 23:17:09.950 to 23:17:59.451 | 23:17:09.698 |
+
+There were 721 samples per host, with at most 270 ms from the start
+of one read to the end of the next. Neither series showed a second
+VM or an overlap. The samples leave gaps and the guest clocks were
+not calibrated against each other. These observations cover a restart
+in the original epoch. Automatic rejoin and a duplicate-free return
+after an approved live epoch change remain open.
