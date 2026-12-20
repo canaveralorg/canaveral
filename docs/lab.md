@@ -1709,6 +1709,72 @@ copies bytes. The supervisor writes its stop report to a private file,
 which Control reads after the supervisor exits. Nothing here opens
 maintenance in a shipping build.
 
+### Installed extension without control
+
+A third ignored Linux test reuses the same three processes for the other
+side of phase 1 item 10: a committed maintenance extension keeps the same
+guest running with Control unreachable for longer than the ordinary lease.
+Run it on the same kind of worker, with the same inputs and build, as a
+separate run.
+
+```sh
+cargo test --locked -p canaverald --features native-host-fixture --bin canaverald \
+  node_enrolment::control::renewal_tests::vm_placement_tests::process::extension::real_kvm_outlives_the_ordinary_deadline_on_an_installed_extension_without_control \
+  -- --ignored --exact --nocapture --test-threads=1
+```
+
+Control enrols one host and commits an offer naming only that host's
+maintenance request, for 120 seconds. After the renewal the supervisor
+durably prepares the offer and returns its acknowledgement. That one
+acknowledgement completes the offer, so the store commits the activation.
+Control relays it with a fresh solicitation ID, and the supervisor
+installs it. The supervisor's confirmation must name the committed offer
+and activation, the request and the prepared deadline. Its authority,
+confirmed arm and durable record must all carry that deadline before
+Control kills the relay with `SIGKILL`.
+
+Here, unavailable control means the relay is gone. It was the
+supervisor's only channel to Control, so no renewal, offer, activation or
+solicitation can arrive, and Control sends nothing more. Control's store
+keeps running only to hold the reservation and to take the stop report
+after the supervisor exits.
+
+Both deadlines are on the supervisor's continuous clock. The ordinary
+lease lasts 90 seconds from the renewal's send. The extension runs 120
+seconds from the maintenance request, less the synthetic one-second bound
+for lost time. Its due time therefore falls about 27 seconds past the
+ordinary completion bound, which is the ordinary deadline plus 2.2
+seconds. Supervisor ticks are withheld. Once the ordinary completion bound
+has passed, the child must see QEMU report `Running` for the same
+generation. It then waits for the watchdog's halt record for that
+generation. The record must appear no earlier than the extended due time
+and no later than the extended due time plus 2.2 seconds. The child must
+then observe `Stopped` before the next tick. The supervisor confirms the
+expiry and an empty scope. Control keeps the reservation until it commits
+that report, and it still sees the one activation. A run lasts about three
+minutes on the worker. The timestamps record observations on the worker's
+boot clock, not the last guest instruction.
+
+The extension is kept short so that the run can wait it out. The stop at
+the new cutoff comes from the watchdog. It is not a normal stop requested
+during the extension. A portable test runs the same sequence with the
+in-memory driver:
+
+```sh
+cargo test --locked -p canaverald --bin canaverald \
+  node_enrolment::control::renewal_tests::vm_placement_tests::process::extension::separate_supervisor_outlives_the_ordinary_deadline_on_an_installed_extension_without_control \
+  -- --exact --nocapture --test-threads=1
+```
+
+The stand-ins from the previous test apply here too. The supervisor
+rebuilds the verified offer and activation from the relayed fields itself,
+without the session worker, its socket, its gate or the host coordinator.
+The solicitation ID is a fresh UUID, not one issued by the store's planned
+shutdown gate, and nothing counts the confirmation at that gate. These
+tests do not show a planned shutdown, qualified maintenance timing or
+permission to run with maintenance open. They do not cover a daemon crash
+or the return of Control.
+
 ## Move between separate VM supervisors
 
 Run the portable test on a development machine with loopback available.

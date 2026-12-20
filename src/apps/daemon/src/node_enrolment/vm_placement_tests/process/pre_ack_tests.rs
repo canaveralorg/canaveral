@@ -22,16 +22,21 @@
 //! runs for the second host: its challenge is a fresh UUID. The confirmed
 //! stop report reaches Control through a private file after the supervisor
 //! exits, because the relay that would carry it is gone.
+//!
+//! The [`extension`](super::extension) tests reuse these three processes and
+//! every step up to the preparation with [`Scenario::Activated`]: the offer
+//! names only this host, so the same acknowledgement completes it and the
+//! store commits the activation before the relay dies.
 
 use super::*;
-use crate::node_enrolment::supervisor::sessions::maintenance::{log_id, Offer};
+use crate::node_enrolment::supervisor::sessions::maintenance::{log_id, Activation, Offer};
 use canaveral_store::replication::{
     AuthenticatedMaintenanceAcknowledgement, MaintenanceAcknowledgement,
     MaintenanceAcknowledgements, MaintenanceHostRequests, MaintenanceProposal,
 };
 use canaveral_supervisor::{
-    MaintenanceClockBound, MaintenanceRequest, PreparedMaintenance, Store as _,
-    VerifiedMaintenanceOffer,
+    MaintenanceClockBound, MaintenanceConfirmation, MaintenanceRequest, PreparedMaintenance,
+    SolicitationId, Store as _, VerifiedMaintenanceActivation, VerifiedMaintenanceOffer,
 };
 use std::os::unix::process::ExitStatusExt;
 use tokio::net::UnixListener;
@@ -47,13 +52,50 @@ const BOUND: MaintenanceClockBound =
     MaintenanceClockBound::qualified(SECOND, canaveral_domain::MAX_MAINTENANCE_DURATION_NS);
 /// Far beyond the ordinary lease, so the prepared deadline would extend it.
 const DURATION: u64 = 600 * SECOND;
+/// A test-only extension: 30 seconds past the 90-second ordinary lease,
+/// measured from the maintenance request. Less the bound's one second, its
+/// deadline still falls well past the renewed lease's completion bound, and
+/// a native run waits it out in real time.
+const EXTENSION: u64 = 120 * SECOND;
+
+/// What follows the supervisor's durable preparation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Scenario {
+    /// The offer also names a second host, which never acknowledges. The
+    /// relay dies before any activation.
+    Unacknowledged,
+    /// The offer names only this host. Its acknowledgement completes the
+    /// offer, the store commits the activation, the supervisor installs it on
+    /// a solicitation, and only then does the relay die.
+    Activated,
+}
+
+impl Scenario {
+    fn duration_ns(self) -> u64 {
+        match self {
+            Self::Unacknowledged => DURATION,
+            Self::Activated => EXTENSION,
+        }
+    }
+
+    /// How long Control waits for the supervisor's exit after the relay dies:
+    /// the deadline the watchdog carries then, before the completion window.
+    fn hold(self) -> Duration {
+        match self {
+            Self::Unacknowledged => LEASE,
+            Self::Activated => Duration::from_nanos(EXTENSION),
+        }
+    }
+}
 
 #[test]
 fn separate_supervisor_keeps_its_ordinary_lease_when_the_relay_dies_before_the_last_acknowledgement(
 ) {
     exercise::<Portable>(
+        module_path!(),
         "separate_supervisor_keeps_its_ordinary_lease_when_the_relay_dies_before_the_last_acknowledgement",
         false,
+        Scenario::Unacknowledged,
     );
 }
 
@@ -62,18 +104,22 @@ fn separate_supervisor_keeps_its_ordinary_lease_when_the_relay_dies_before_the_l
 #[ignore = "requires an operator-approved Linux KVM host and pinned stateless guest"]
 fn real_kvm_keeps_the_ordinary_lease_when_the_relay_dies_before_the_last_acknowledgement() {
     exercise::<super::kvm::Kvm>(
+        module_path!(),
         "real_kvm_keeps_the_ordinary_lease_when_the_relay_dies_before_the_last_acknowledgement",
         true,
+        Scenario::Unacknowledged,
     );
 }
 
-fn exercise<G: Guest>(case: &str, native: bool) {
+/// Run `case`, a test in `module` that calls this with the same arguments,
+/// as Control, then again in each child process in its role.
+pub(super) fn exercise<G: Guest>(module: &str, case: &str, native: bool, scenario: Scenario) {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     match std::env::var(ROLE).as_deref() {
-        Ok("supervisor") => return supervisor::<G>(&rt),
+        Ok("supervisor") => return supervisor::<G>(&rt, scenario),
         Ok("relay") => return relay(&rt),
         Ok(role) => panic!("unknown role {role}"),
         Err(_) => {}
@@ -87,7 +133,7 @@ fn exercise<G: Guest>(case: &str, native: bool) {
             .unwrap();
         let path = private.path().join("control.sock");
         let listener = UnixListener::bind(&path).unwrap();
-        let module = module_path!().split_once("::").unwrap().1;
+        let module = module.split_once("::").unwrap().1;
         let spawn = |role: &str, stdin: UnixStream| {
             let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
             command.args([
@@ -124,7 +170,7 @@ fn exercise<G: Guest>(case: &str, native: bool) {
             "the control socket's peer is not the relay"
         );
         use futures_util::FutureExt;
-        let budget = SETUP + LEASE * 2 + CLEANUP + DEADLINE * 4;
+        let budget = SETUP + LEASE + scenario.hold() + CLEANUP + DEADLINE * 4;
         let result = std::panic::AssertUnwindSafe(timeout(
             budget,
             Box::pin(control(
@@ -132,6 +178,7 @@ fn exercise<G: Guest>(case: &str, native: bool) {
                 &mut relay,
                 &mut supervisor,
                 private.path(),
+                scenario,
             )),
         ))
         .catch_unwind()
@@ -140,13 +187,13 @@ fn exercise<G: Guest>(case: &str, native: bool) {
         // Keep the supervisor alive for scoped cleanup if Control failed.
         let _ = relay.start_kill();
         let _ = relay.wait().await;
-        let status = timeout(LEASE + CLEANUP, supervisor.wait())
+        let status = timeout(scenario.hold() + CLEANUP, supervisor.wait())
             .await
             .expect("supervisor did not exit")
             .unwrap();
         result
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-            .expect("pre-acknowledgement crash test timed out");
+            .unwrap_or_else(|_| panic!("{scenario:?} maintenance process test timed out"));
         assert!(status.success(), "supervisor process failed: {status}");
     });
 }
@@ -164,7 +211,7 @@ fn relay(rt: &Runtime) {
     });
 }
 
-fn supervisor<G: Guest>(rt: &Runtime) {
+fn supervisor<G: Guest>(rt: &Runtime, scenario: Scenario) {
     let mut channel = inherited(rt);
     let setup: Setup = rt.block_on(async {
         timeout(SETUP, read_frame(&mut channel, REPLY_LIMIT))
@@ -177,7 +224,7 @@ fn supervisor<G: Guest>(rt: &Runtime) {
         canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
     )
     .unwrap();
-    let stop = run::<G>(rt, &mut channel, setup, trust);
+    let stop = run::<G>(rt, &mut channel, setup, trust, scenario);
     // The relay is gone. Leave the confirmed report for Control, which reads
     // it only after this process exits.
     use std::io::Write;
@@ -205,6 +252,7 @@ async fn control(
     relay: &mut tokio::process::Child,
     supervisor: &mut tokio::process::Child,
     reports: &Path,
+    scenario: Scenario,
 ) {
     let RenewalFixture {
         directory,
@@ -228,12 +276,17 @@ async fn control(
     // An offer needs this epoch's committed VM dispatch capability.
     assert!(store.enable_vm_dispatch().await.unwrap());
     let endpoint = listener.local_addr().unwrap();
-    let mut enrolled = enrol_vm_hosts(&store, operator, &authority, directory.path(), 2)
+    let hosts = match scenario {
+        Scenario::Unacknowledged => 2,
+        Scenario::Activated => 1,
+    };
+    let mut enrolled = enrol_vm_hosts(&store, operator, &authority, directory.path(), hosts)
         .await
         .into_iter();
     let (key, issued) = enrolled.next().unwrap();
-    // The second host is enrolled and active but runs no supervisor here.
-    let (_, absent) = enrolled.next().unwrap();
+    // A second host is enrolled and active but runs no supervisor here.
+    let absent = enrolled.next().map(|(_, absent)| absent.subject.actor());
+    assert_eq!(absent.is_some(), scenario == Scenario::Unacknowledged);
     let subject = issued.subject;
     assert_ne!(subject, control);
     let work = place_host_vm(&store, operator, subject, 0).await.work();
@@ -280,29 +333,27 @@ async fn control(
     .await;
     send(channel, &grant).await;
 
-    // The store commits one offer naming this host's request and a second
-    // host's challenge.
+    // The store commits one offer naming this host's request and, before
+    // the last acknowledgement, a second host's challenge.
     let request: MaintenanceRequest = read_frame(channel, REQUEST_LIMIT).await.unwrap();
     assert_eq!(request.execution, next.execution);
     assert_eq!(request.origin, next.request.origin);
     let host = subject.actor();
-    let other = absent.subject.actor();
     let leader = store.leader_command_authority().await.unwrap();
+    let mut hosts = vec![MaintenanceHostRequests {
+        host,
+        challenges: vec![request.id],
+    }];
+    hosts.extend(absent.map(|other| MaintenanceHostRequests {
+        host: other,
+        challenges: vec![Uuid::new_v4()],
+    }));
     let committed = store
         .commit_maintenance_offer(
             leader,
             MaintenanceProposal {
-                hosts: vec![
-                    MaintenanceHostRequests {
-                        host,
-                        challenges: vec![request.id],
-                    },
-                    MaintenanceHostRequests {
-                        host: other,
-                        challenges: vec![Uuid::new_v4()],
-                    },
-                ],
-                duration_ns: DURATION,
+                hosts,
+                duration_ns: scenario.duration_ns(),
             },
         )
         .await
@@ -312,7 +363,7 @@ async fn control(
     assert_eq!(offer.challenges, [request.id]);
     send(channel, &offer).await;
 
-    // This host's acknowledgement is counted, but it is not the last one.
+    // This host's acknowledgement is counted.
     let prepared: PreparedMaintenance = read_frame(channel, REQUEST_LIMIT).await.unwrap();
     assert_eq!(prepared.position, log_id(committed.position));
     assert_eq!(prepared.request, request);
@@ -328,14 +379,52 @@ async fn control(
         )),
         Ok(true)
     );
-    assert_eq!(acknowledgements.missing(), [other]);
-    assert!(store
-        .commit_maintenance_activation(leader, &acknowledgements)
-        .await
-        .unwrap()
-        .is_none());
+    let activation = match absent {
+        // It is not the last one, so nothing is proposed.
+        Some(other) => {
+            assert_eq!(acknowledgements.missing(), [other]);
+            assert!(store
+                .commit_maintenance_activation(leader, &acknowledgements)
+                .await
+                .unwrap()
+                .is_none());
+            None
+        }
+        // It is the only one: the store commits the activation, and the
+        // supervisor installs it as the reply to one solicitation.
+        None => {
+            assert!(acknowledgements.complete());
+            let activation = store
+                .commit_maintenance_activation(leader, &acknowledgements)
+                .await
+                .unwrap()
+                .expect("the store refused the activation");
+            assert_eq!(activation.offer, committed.position);
+            assert_eq!(
+                store.applied_maintenance_activations().await.unwrap(),
+                std::slice::from_ref(&activation)
+            );
+            let relayed = Activation::from_committed(&activation, offer.clone()).unwrap();
+            let solicitation = SolicitationId::new(Uuid::new_v4()).unwrap();
+            send(channel, &(relayed, solicitation)).await;
+            let confirmation: MaintenanceConfirmation =
+                read_frame(channel, REQUEST_LIMIT).await.unwrap();
+            assert_eq!(confirmation.solicitation, solicitation);
+            assert_eq!(confirmation.execution, request.execution);
+            assert_eq!(confirmation.origin, request.origin);
+            let installed = confirmation.installed;
+            assert_eq!(installed.offer, log_id(committed.position));
+            assert_eq!(installed.activation, log_id(activation.position));
+            assert_eq!(installed.request, request.id);
+            assert_eq!(installed.challenges, prepared.challenges);
+            assert_eq!(installed.deadline, prepared.deadline);
+            Some(activation)
+        }
+    };
+    let activations: Vec<_> = activation.into_iter().collect();
 
-    // The relay dies before the last acknowledgement: nothing more crosses.
+    // The relay dies, before the last acknowledgement or after the
+    // installation: nothing more crosses, and Control sends nothing more.
     assert!(
         relay.try_wait().unwrap().is_none(),
         "the relay exited before the crash"
@@ -353,20 +442,19 @@ async fn control(
         .unwrap();
     assert_eq!(eof, 0, "the control channel outlived the relay");
 
-    // No activation exists, and the reservation stays held, until the
+    // No other activation exists, and the reservation stays held, until the
     // supervisor confirms the halt.
-    assert!(store
-        .applied_maintenance_activations()
-        .await
-        .unwrap()
-        .is_empty());
+    assert_eq!(
+        store.applied_maintenance_activations().await.unwrap(),
+        activations
+    );
     assert_eq!(
         unassign(&store, controller, subject, work).await,
         Applied::Rejected(ErrorCode::PermanentBusy)
     );
-    let status = timeout(LEASE + CLEANUP, supervisor.wait())
+    let status = timeout(scenario.hold() + CLEANUP, supervisor.wait())
         .await
-        .expect("missing supervisor exit after lease and cleanup window")
+        .expect("missing supervisor exit after the armed deadline and cleanup window")
         .unwrap();
     assert!(status.success(), "supervisor process failed: {status}");
     let report: placement::VmStop =
@@ -388,16 +476,15 @@ async fn control(
         unassign(&store, controller, subject, work).await,
         Applied::Recorded { .. }
     ));
-    // The offer is still the applied one, and nothing activated it.
+    // The offer is still the applied one, with no other activation.
     assert_eq!(
         store.applied_maintenance_offer().await.unwrap(),
         Some(committed)
     );
-    assert!(store
-        .applied_maintenance_activations()
-        .await
-        .unwrap()
-        .is_empty());
+    assert_eq!(
+        store.applied_maintenance_activations().await.unwrap(),
+        activations
+    );
     stop.send(()).unwrap();
     server.await.unwrap();
     Arc::try_unwrap(store)
@@ -409,12 +496,14 @@ async fn control(
 }
 
 /// The renewal harness's supervisor, with a durable maintenance preparation
-/// after the renewal and the loss of its channel before any activation.
+/// after the renewal and the loss of its channel before any activation, or,
+/// for [`Scenario::Activated`], right after it installed one.
 fn run<G: Guest>(
     rt: &Runtime,
     channel: &mut UnixStream,
     setup: Setup,
     trust: HostRenewalTrust,
+    scenario: Scenario,
 ) -> placement::VmStop {
     use std::os::unix::fs::PermissionsExt;
     let Setup {
@@ -539,17 +628,20 @@ fn run<G: Guest>(
             let offer: Offer = rt.block_on(receive(channel));
             assert_eq!(offer.request, maintenance);
             assert_eq!(offer.host, subject.actor());
-            let offer = VerifiedMaintenanceOffer::from_verified(
-                offer.position,
-                offer.host.node_id,
-                offer.host.incarnation,
-                &offer.challenges,
-                offer.request,
-                offer.duration_ns,
-            )
-            .unwrap();
+            assert_eq!(offer.duration_ns, scenario.duration_ns());
+            let verified = |offer: &Offer| {
+                VerifiedMaintenanceOffer::from_verified(
+                    offer.position,
+                    offer.host.node_id,
+                    offer.host.incarnation,
+                    &offer.challenges,
+                    offer.request,
+                    offer.duration_ns,
+                )
+                .unwrap()
+            };
             let prepared = binding
-                .prepare_maintenance(offer, Some(BOUND))
+                .prepare_maintenance(verified(&offer), Some(BOUND))
                 .unwrap()
                 .expect("the supervisor declined the offer");
             assert_eq!(prepared.request, maintenance);
@@ -564,7 +656,64 @@ fn run<G: Guest>(
             assert_eq!(binding.begin_maintenance(), Ok(None));
             rt.block_on(send(channel, &prepared));
 
-            // The relay dies before the activation could arrive.
+            // The deadline the watchdog must enforce once the relay is gone.
+            let cutoff = match scenario {
+                Scenario::Unacknowledged => renewed,
+                Scenario::Activated => {
+                    // Install the committed activation of the same offer as
+                    // the reply to Control's solicitation.
+                    let (activation, solicitation): (Activation, SolicitationId) =
+                        rt.block_on(receive(channel));
+                    assert_eq!(activation.offer, offer);
+                    assert!(activation.position.term >= offer.position.term);
+                    assert!(activation.position.index > offer.position.index);
+                    let confirmation = binding
+                        .install_maintenance(
+                            VerifiedMaintenanceActivation::from_verified(
+                                activation.position,
+                                verified(&activation.offer),
+                            ),
+                            solicitation,
+                            Some(BOUND),
+                        )
+                        .unwrap();
+                    assert_eq!(confirmation.solicitation, solicitation);
+                    assert_eq!(confirmation.execution, maintenance.execution);
+                    assert_eq!(confirmation.origin, maintenance.origin);
+                    let installed = confirmation.installed;
+                    assert_eq!(installed.offer, prepared.position);
+                    assert_eq!(installed.activation, activation.position);
+                    assert_eq!(installed.request, maintenance.id);
+                    assert_eq!(installed.challenges, prepared.challenges);
+                    assert_eq!(installed.deadline, prepared.deadline);
+                    // The original and extended deadlines on the supervisor's
+                    // own continuous clock: the extension runs from the
+                    // maintenance request, less the test bound's lost time.
+                    let extended = installed.deadline;
+                    assert_eq!(renewed.duration_ns, LEASE_DURATION_NS);
+                    assert_eq!(extended.sent, maintenance.sent);
+                    assert!(extended.sent >= renewed.sent);
+                    assert_eq!(extended.duration_ns, EXTENSION);
+                    assert_eq!(
+                        extended.due.0,
+                        maintenance.sent.0 + EXTENSION - BOUND.lost_host_ns()
+                    );
+                    assert!(extended.due > renewed.complete_by);
+                    assert!(confirmation.sampled < renewed.due);
+                    // The authority, the confirmed arm and the durable record
+                    // all carry the extension now.
+                    let report = binding.report();
+                    assert_eq!(report.authority, Some(extended));
+                    assert_eq!(report.inventory.state(), VmState::Running);
+                    assert_eq!(report.inventory.armed().unwrap().deadline, extended);
+                    assert_eq!(durable(), Some(extended));
+                    rt.block_on(send(channel, &confirmation));
+                    extended
+                }
+            };
+
+            // The relay dies, before the activation could arrive or after the
+            // confirmation crossed.
             let eof = rt.block_on(async {
                 timeout(DEADLINE * 4, channel.read(&mut [0]))
                     .await
@@ -574,19 +723,36 @@ fn run<G: Guest>(
             assert_eq!(eof, 0, "the relay still carries control traffic");
             assert_eq!(
                 binding.report().inventory.armed().unwrap().deadline,
-                renewed
+                cutoff
             );
-            assert_eq!(durable(), Some(renewed));
-            eprintln!(
-                "run {} prepared maintenance due {} ns without activation; armed due stays {} ns",
-                run.generation, prepared.deadline.due.0, renewed.due.0
-            );
+            assert_eq!(durable(), Some(cutoff));
 
             // Withhold all supervisor ticks. Require the independent driver
-            // timer to halt the exact generation at the ordinary deadline.
-            guest.after_disconnect(&driver, &run, first, renewed, || {
-                host.observe_fixture(&*driver, work).unwrap()
-            });
+            // timer to halt the exact generation at the deadline it carries.
+            match scenario {
+                Scenario::Unacknowledged => {
+                    eprintln!(
+                        "run {} prepared maintenance due {} ns without activation; armed due stays {} ns",
+                        run.generation, prepared.deadline.due.0, renewed.due.0
+                    );
+                    guest.after_disconnect(&driver, &run, first, renewed, || {
+                        host.observe_fixture(&*driver, work).unwrap()
+                    });
+                }
+                Scenario::Activated => {
+                    eprintln!(
+                        "run {} installed maintenance due {} ns (completion bound {} ns) past the ordinary due {} ns (completion bound {} ns)",
+                        run.generation,
+                        cutoff.due.0,
+                        cutoff.complete_by.0,
+                        renewed.due.0,
+                        renewed.complete_by.0
+                    );
+                    guest.after_extension(&driver, &run, renewed, cutoff, || {
+                        host.observe_fixture(&*driver, work).unwrap()
+                    });
+                }
+            }
             assert_eq!(
                 driver.observe(&run.instance).unwrap(),
                 Observation::new(VmState::Stopped, Some(run.generation))
@@ -595,11 +761,14 @@ fn run<G: Guest>(
             let expiry = exit.report.protected_lease_expired.unwrap();
             assert_eq!(expiry.execution, run.generation);
             assert_eq!(expiry.origin, request.request.origin);
-            assert_eq!(expiry.due, renewed.due);
+            assert_eq!(expiry.due, cutoff.due);
             let by = exit.report.inventory.last_execution_by().unwrap();
-            assert!(by >= renewed.due && by <= renewed.complete_by);
-            assert!(by < prepared.deadline.due);
-            assert_eq!(durable(), Some(renewed));
+            assert!(by >= cutoff.due && by <= cutoff.complete_by);
+            match scenario {
+                Scenario::Unacknowledged => assert!(by < prepared.deadline.due),
+                Scenario::Activated => assert!(by > renewed.complete_by),
+            }
+            assert_eq!(durable(), Some(cutoff));
             let report = host
                 .confirmed_stop(binding, work, &admitted, None)
                 .unwrap()
