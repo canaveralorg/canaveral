@@ -40,10 +40,10 @@ type Workers<W> = BTreeMap<Slot, (Exact, W)>;
 ///
 /// Each entry names one exact execution. Another execution in the same slot
 /// is not withdrawn by it. Renewal holds a read guard from its withdrawal
-/// check until the supervisor answers `Record`, `Deliver` or `Continue`.
-/// Withdrawal takes the write guard, so it waits for those exchanges, and a
-/// Stop requested after it reaches the supervisor after every one of them.
-/// No reply that arrives later can be delivered for the execution.
+/// check until `Record`, `Deliver` or `Continue` completes or times out.
+/// Withdrawal takes the write guard before sending Stop. No new exchange
+/// starts for the execution. A timed-out frame may still be processed on
+/// another connection, but cannot undo the supervisor's stopping flag.
 #[derive(Default)]
 struct Withdrawn(tokio::sync::RwLock<BTreeMap<Slot, Exact>>);
 
@@ -436,7 +436,9 @@ impl Host<'_> {
                     )) => {
                         // Withdraw renewal before asking for the stop. This
                         // waits for a renewal exchange already under way.
-                        self.withdrawn.insert(exact).await;
+                        if !self.withdrawn.contains(exact).await {
+                            self.withdrawn.insert(exact).await;
+                        }
                         let _ = self.supervisor.call(SessionOperation::Stop { exact }).await;
                     }
                     Ok(placement::Reply::VmSpec { .. })
@@ -640,6 +642,11 @@ impl Host<'_> {
         let Some(roster) = &self.promises else {
             return Some(false);
         };
+        // An ordinary renewal can fail after inventory requested Stop.
+        // Avoid reserving authority for a known withdrawn execution.
+        if self.withdrawn.contains(exact).await {
+            return None;
+        }
         let Some(requests) = roster.requests(heartbeat) else {
             tracing::debug!(
                 permit = exact.key.work.permit.id,

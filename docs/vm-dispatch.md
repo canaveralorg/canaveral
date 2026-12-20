@@ -218,13 +218,14 @@ lists a different execution starts afresh. A withdrawal lasts while the
 supervisor lists that execution. Only a complete listing that no longer holds
 it ends the withdrawal. A listing that fails part way changes nothing.
 
-Renewal checks withdrawal before `Record`, `Deliver` and `Continue`, and
-holds it off until the supervisor answers each of them. Withdrawal therefore
-waits for those exchanges, which each take at most the three-second bound,
-and its Stop reaches the supervisor after them. While a withdrawal waits,
-renewal starts none of these exchanges. A grant or promise set that arrives
-after the withdrawal is not delivered. Inventory requests Stop again on every
-round in which the session is still running.
+Renewal checks withdrawal before `Record`, `Deliver` and `Continue`. Withdrawal
+waits for each active call to return or reach its three-second timeout.
+While a withdrawal waits, renewal starts none of these exchanges. A frame
+already written at timeout may reach the supervisor after Stop on a
+different connection. A late delivery cannot clear the supervisor's
+stopping flag. Renewal discards any grant or promise set that arrives
+after withdrawal. Inventory requests Stop again on every round in which
+the session is still running.
 
 Both sweeps visit at most eight sessions at once. A sweep reads the next
 List page as soon as capacity opens, so a session that waits on its reply

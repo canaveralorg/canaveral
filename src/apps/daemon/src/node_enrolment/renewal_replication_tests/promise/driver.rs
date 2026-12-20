@@ -602,15 +602,18 @@ fn listing_supervisor(
     })
 }
 
-/// One reachable control for a host running two protected executions. It
-/// refuses the committed spec of the first with `refusal` and serves the
-/// second.
+/// Release any held response only once the supervisor has seen Stop.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DelayedReply {
+    None,
+    Grant,
+    Promise,
+}
+
+/// Control refuses the first execution's committed spec and serves the second.
 struct Withdrawal {
     refusal: ErrorCode,
-    /// Hold the first execution's signed renewal attempt until its Stop, then
-    /// answer with a grant. Placement answers its spec only after the hold
-    /// began, so the grant is in flight while inventory withdraws it.
-    in_flight: bool,
+    delayed: DelayedReply,
 }
 
 async fn exercise_withdrawal(case: Withdrawal) -> Vec<Seen> {
@@ -619,11 +622,17 @@ async fn exercise_withdrawal(case: Withdrawal) -> Vec<Seen> {
     let kept = fixture(43, boot, State::Running);
     assert_ne!(withdrawn.exact.key.slot(), kept.exact.key.slot());
     let host = subject_of(&withdrawn);
+    let delayed = case.delayed;
+    let voters = if delayed == DelayedReply::Promise {
+        2
+    } else {
+        1
+    };
     assert_eq!(subject_of(&kept), host);
     let Controls {
         checkpoint,
         servers,
-    } = controls(host, withdrawn.exact.key.epoch, 1, false).await;
+    } = controls(host, withdrawn.exact.key.epoch, voters, false).await;
     let roster =
         canaverald::control_renewal::renewal_roster_from_verified_checkpoint(&checkpoint).unwrap();
     let heartbeat_of = |entry: &Entry| {
@@ -645,118 +654,166 @@ async fn exercise_withdrawal(case: Withdrawal) -> Vec<Seen> {
     let (stopped, stop) = tokio::sync::watch::channel(false);
     let (granted, mut grant) = tokio::sync::watch::channel(false);
     let (attempted, stopped, granted) = (Arc::new(attempted), Arc::new(stopped), Arc::new(granted));
-    let (ca, listener) = servers.into_iter().next().unwrap();
-    let in_flight = case.in_flight;
+    let attestation = ActivationProof {
+        installation: roster.installation,
+        epoch: roster.epoch,
+        policy: target.policy,
+        activations: vec![roster.id],
+    };
+    let in_flight = delayed != DelayedReply::None;
     let refusal = case.refusal;
     let withdrawn_work = withdrawn.exact.key.work;
-    let reachable = tokio::spawn(async move {
-        let acceptor = acceptor(&ca);
-        let signing_key = Arc::new(key_from_base64(&ca.private_key).unwrap());
-        let issuer = ca.node.node_id;
-        let mut exchanges = tokio::task::JoinSet::new();
-        loop {
-            let (stream, _) = listener.accept().await.unwrap();
-            let acceptor = acceptor.clone();
-            let signing_key = signing_key.clone();
-            let (mut attempt, mut stop) = (attempt.clone(), stop.clone());
-            let (attempted, granted) = (attempted.clone(), granted.clone());
-            let controller = ca.node;
-            // Answer each exchange on its own, so that a held renewal
-            // attempt cannot hold back the placement read.
-            exchanges.spawn(async move {
-                let Ok(mut stream) = acceptor.accept(stream).await else {
-                    return;
-                };
-                let Ok(request) = read_frame(&mut stream, REQUEST_LIMIT).await else {
-                    return;
-                };
-                let reply = match request {
-                    Request::PlacementV1 {
-                        request: placement::Request::VmSpec { work, .. },
-                    } if work == withdrawn_work => {
-                        if in_flight {
-                            attempt.wait_for(|begun| *begun).await.unwrap();
+    let mut listeners = Vec::new();
+    for (ca, listener) in servers {
+        let (attempt, stop) = (attempt.clone(), stop.clone());
+        let (attempted, granted) = (attempted.clone(), granted.clone());
+        let attestation = attestation.clone();
+        listeners.push(tokio::spawn(async move {
+            let acceptor = acceptor(&ca);
+            let signing_key = Arc::new(key_from_base64(&ca.private_key).unwrap());
+            let issuer = ca.node.node_id;
+            let mut exchanges = tokio::task::JoinSet::new();
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let acceptor = acceptor.clone();
+                let signing_key = signing_key.clone();
+                let (mut attempt, mut stop) = (attempt.clone(), stop.clone());
+                let (attempted, granted) = (attempted.clone(), granted.clone());
+                let controller = ca.node;
+                let attestation = attestation.clone();
+                // Answer each exchange on its own, so that a held renewal
+                // attempt cannot hold back the placement read.
+                exchanges.spawn(async move {
+                    let Ok(mut stream) = acceptor.accept(stream).await else {
+                        return;
+                    };
+                    let Ok(request) = read_frame(&mut stream, REQUEST_LIMIT).await else {
+                        return;
+                    };
+                    let reply = match request {
+                        Request::PlacementV1 {
+                            request: placement::Request::VmSpec { work, .. },
+                        } if work == withdrawn_work => {
+                            if in_flight {
+                                attempt.wait_for(|begun| *begun).await.unwrap();
+                            }
+                            Reply::Rejected { code: refusal }
                         }
-                        Reply::Rejected { code: refusal }
-                    }
-                    Request::PlacementV1 {
-                        request: placement::Request::VmSpec { nonce, work },
-                    } => {
-                        let PermanentConfig::Vm(spec) =
-                            canaveral_domain::testing::compute::vm_spec(std::env::consts::ARCH)
-                                .workload
-                        else {
-                            unreachable!()
-                        };
-                        Reply::PlacementV1 {
-                            reply: placement::Reply::VmSpec {
+                        Request::PlacementV1 {
+                            request: placement::Request::VmSpec { nonce, work },
+                        } => {
+                            let PermanentConfig::Vm(spec) =
+                                canaveral_domain::testing::compute::vm_spec(std::env::consts::ARCH)
+                                    .workload
+                            else {
+                                unreachable!()
+                            };
+                            Reply::PlacementV1 {
+                                reply: placement::Reply::VmSpec {
+                                    nonce,
+                                    controller,
+                                    recipient: host,
+                                    work,
+                                    spec: Box::new(spec),
+                                },
+                            }
+                        }
+                        Request::PlacementV1 {
+                            request: placement::Request::VmOffers { nonce, .. },
+                        } => Reply::PlacementV1 {
+                            reply: placement::Reply::VmOffers {
                                 nonce,
                                 controller,
                                 recipient: host,
-                                work,
-                                spec: Box::new(spec),
+                                offer: None,
+                                next_after: None,
                             },
-                        }
-                    }
-                    Request::PlacementV1 {
-                        request: placement::Request::VmOffers { nonce, .. },
-                    } => Reply::PlacementV1 {
-                        reply: placement::Reply::VmOffers {
-                            nonce,
-                            controller,
-                            recipient: host,
-                            offer: None,
-                            next_after: None,
                         },
-                    },
-                    Request::PlacementV1 { .. } => Reply::Rejected {
-                        code: ErrorCode::Unavailable,
-                    },
-                    Request::Heartbeat { envelope, attempt }
-                        if in_flight
-                            && renewal::decode_message(&envelope)
-                                == Ok(Message::Request(target)) =>
-                    {
-                        match attempt {
-                            None => Reply::RenewalReady { term: 1 },
-                            Some(_) => {
+                        Request::PlacementV1 { .. } => Reply::Rejected {
+                            code: ErrorCode::Unavailable,
+                        },
+                        Request::PromiseV1 { request } if delayed == DelayedReply::Promise => {
+                            use crate::node_enrolment::promise::Request as PromiseRequest;
+                            let statement = match request {
+                                PromiseRequest::Roster => Statement::Roster(attestation),
+                                PromiseRequest::Reserve { promise } => {
+                                    Statement::Reserved(*promise)
+                                }
+                            };
+                            let held = matches!(
+                                &statement,
+                                Statement::Reserved(request) if request.heartbeat == target
+                            );
+                            if held {
                                 attempted.send_replace(true);
-                                stop.wait_for(|stopped| *stopped).await.unwrap();
-                                let envelope = Message::Grant(RenewalGrant {
-                                    heartbeat: target,
-                                    issuer,
-                                    renewal: LogId {
-                                        term: 1,
-                                        index: target.policy.roster.index + 1,
-                                        leader: issuer,
-                                    },
-                                    required_revocation: 0,
-                                })
-                                .encode()
+                                stop.wait_for(|done| *done).await.unwrap();
+                            }
+                            let signature = signing_key
+                                .sign(&Signed::signing_bytes(issuer, &statement).unwrap())
                                 .unwrap();
-                                let signature = signing_key
-                                    .sign(&Message::signing_bytes(&envelope))
-                                    .unwrap();
-                                let reply = Reply::Renewal {
-                                    envelope: STANDARD.encode(envelope),
-                                    signature: STANDARD.encode(signature),
-                                };
-                                write_frame(&mut stream, &reply, REPLY_LIMIT).await.unwrap();
-                                granted.send_replace(true);
+                            let reply = Reply::PromiseV1 {
+                                evidence: Signed {
+                                    issuer,
+                                    statement,
+                                    signature,
+                                },
+                            };
+                            if held {
+                                // Two voters race to supply the reservation. The driver
+                                // may close the second connection after the first reply.
+                                if write_frame(&mut stream, &reply, REPLY_LIMIT).await.is_ok() {
+                                    granted.send_replace(true);
+                                }
                                 return;
                             }
+                            reply
                         }
-                    }
-                    // Everything else meets a deposed leader's unsigned
-                    // refusal, which never reaches the supervisor.
-                    Request::Heartbeat { .. } => renewal::Refused::Unavailable.reply(),
-                    _ => panic!("unexpected request at the reachable control"),
-                };
-                let _ = write_frame(&mut stream, &reply, REPLY_LIMIT).await;
-            });
-            while exchanges.try_join_next().transpose().unwrap().is_some() {}
-        }
-    });
+                        Request::Heartbeat { envelope, attempt }
+                            if delayed == DelayedReply::Grant
+                                && renewal::decode_message(&envelope)
+                                    == Ok(Message::Request(target)) =>
+                        {
+                            match attempt {
+                                None => Reply::RenewalReady { term: 1 },
+                                Some(_) => {
+                                    attempted.send_replace(true);
+                                    stop.wait_for(|stopped| *stopped).await.unwrap();
+                                    let envelope = Message::Grant(RenewalGrant {
+                                        heartbeat: target,
+                                        issuer,
+                                        renewal: LogId {
+                                            term: 1,
+                                            index: target.policy.roster.index + 1,
+                                            leader: issuer,
+                                        },
+                                        required_revocation: 0,
+                                    })
+                                    .encode()
+                                    .unwrap();
+                                    let signature = signing_key
+                                        .sign(&Message::signing_bytes(&envelope))
+                                        .unwrap();
+                                    let reply = Reply::Renewal {
+                                        envelope: STANDARD.encode(envelope),
+                                        signature: STANDARD.encode(signature),
+                                    };
+                                    write_frame(&mut stream, &reply, REPLY_LIMIT).await.unwrap();
+                                    granted.send_replace(true);
+                                    return;
+                                }
+                            }
+                        }
+                        // Everything else meets a deposed leader's unsigned
+                        // refusal, which never reaches the supervisor.
+                        Request::Heartbeat { .. } => renewal::Refused::Unavailable.reply(),
+                        _ => panic!("unexpected request at the reachable control"),
+                    };
+                    let _ = write_frame(&mut stream, &reply, REPLY_LIMIT).await;
+                });
+                while exchanges.try_join_next().transpose().unwrap().is_some() {}
+            }
+        }));
+    }
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let path = dir.path().join("renewal.sock");
     let socket = UnixListener::bind(&path).unwrap();
@@ -814,7 +871,7 @@ async fn exercise_withdrawal(case: Withdrawal) -> Vec<Seen> {
         "a reply was delivered for the withdrawn execution: {log:?}"
     );
     drop(control);
-    for task in [reachable, supervisor, driver] {
+    for task in listeners.into_iter().chain([supervisor, driver]) {
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
     }
@@ -828,7 +885,7 @@ async fn exercise_withdrawal(case: Withdrawal) -> Vec<Seen> {
 async fn vm_driver_withdraws_an_execution_control_does_not_find() {
     let log = exercise_withdrawal(Withdrawal {
         refusal: ErrorCode::NotFound,
-        in_flight: false,
+        delayed: DelayedReply::None,
     })
     .await;
     assert!(log.contains(&("stop", 42)), "{log:?}");
@@ -838,7 +895,7 @@ async fn vm_driver_withdraws_an_execution_control_does_not_find() {
 async fn vm_driver_withdraws_an_execution_without_report_authority() {
     let log = exercise_withdrawal(Withdrawal {
         refusal: ErrorCode::PermanentReportAuthority,
-        in_flight: false,
+        delayed: DelayedReply::None,
     })
     .await;
     assert!(log.contains(&("stop", 42)), "{log:?}");
@@ -850,9 +907,24 @@ async fn vm_driver_withdraws_an_execution_without_report_authority() {
 async fn vm_driver_drops_a_grant_that_arrives_after_withdrawal() {
     let log = exercise_withdrawal(Withdrawal {
         refusal: ErrorCode::NotFound,
-        in_flight: true,
+        delayed: DelayedReply::Grant,
     })
     .await;
     let stop = log.iter().position(|seen| *seen == ("stop", 42)).unwrap();
     assert!(log[..stop].contains(&("record", 42)), "{log:?}");
+}
+
+/// The two-voter path gathers valid attestations and signed promises. Once
+/// Stop is observed, a late reservation must not reach Continue. The second
+/// execution exercises the same promise path without a withdrawal.
+#[tokio::test]
+async fn vm_driver_drops_a_promise_that_arrives_after_withdrawal() {
+    let log = exercise_withdrawal(Withdrawal {
+        refusal: ErrorCode::PermanentReportAuthority,
+        delayed: DelayedReply::Promise,
+    })
+    .await;
+    assert!(log.contains(&("record", 42)), "{log:?}");
+    assert!(!log.contains(&("continue", 42)), "{log:?}");
+    assert!(log.contains(&("continue", 43)), "{log:?}");
 }
