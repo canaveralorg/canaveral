@@ -24,6 +24,7 @@ const probe = (() => {
 })();
 
 const SERVICE = '01234567-0123-4567-89ab-0123456789ab';
+const TASK = `cvl-${'0123456789abcdef'.repeat(4)}`;
 const NAMESPACE = `org-${'a'.repeat(32)}`;
 const BOOT = '11111111-2222-4333-8444-555555555555';
 const OTHER_BOOT = '99999999-2222-4333-8444-555555555555';
@@ -52,7 +53,7 @@ function healthy(check) {
   return reply(check, { rcode: check.kind === 'absent' ? 3 : 2 });
 }
 const ok200 = () => ({ connected: true, head: Buffer.from('HTTP/1.0 200 OK\r\n'), bytes: 900 });
-const identity = probe.parseIdentity(['4242', '987654', '4026532999', '/canaveral/r-1/cvl-client-1', '10.81.0.11',
+const identity = probe.parseIdentity(['4242', '987654', '4026532999', `/canaveral/r-1/${TASK}`, '10.81.0.11',
   '10.81.0.1', 'cvl', BOOT, `${LOCAL},10.81.0.11`]);
 
 // Runs the real probe loop on a virtual clock. `dns` and `http` see the
@@ -60,7 +61,7 @@ const identity = probe.parseIdentity(['4242', '987654', '4026532999', '/canavera
 // `oversleep` delays a sample past its slot.
 async function record({ args = [], dns = (check, at) => healthy(check, at), http = ok200, cost = () => s(0.01),
   oversleep = () => 0n, inspection = () => 0n, alive = () => ({ alive: true }), stopAfter = Infinity } = {}) {
-  const plan = probe.parsePlan(['cnv-lab-c2', NAMESPACE, 'cvl-client-1', SERVICE, LOCAL, REMOTE, '0', ...args]);
+  const plan = probe.parsePlan(['cnv-lab-c2', NAMESPACE, TASK, SERVICE, LOCAL, REMOTE, '0', ...args]);
   let now = 0n;
   let at = 0n;
   let seq = 0;

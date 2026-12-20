@@ -23,11 +23,12 @@ function load() {
 const probe = load();
 
 const SERVICE = '01234567-0123-4567-89ab-0123456789ab';
+const TASK = `cvl-${'0123456789abcdef'.repeat(4)}`;
 const NAMESPACE = `org-${'a'.repeat(32)}`;
 const BOOT = '11111111-2222-4333-8444-555555555555';
 const LOCAL = '10.81.0.10';
 const REMOTE = '10.81.0.70';
-const base = ['cnv-lab-c2', NAMESPACE, 'cvl-client-1', SERVICE, LOCAL, REMOTE, '0'];
+const base = ['cnv-lab-c2', NAMESPACE, TASK, SERVICE, LOCAL, REMOTE, '0'];
 
 const u16 = value => { const b = Buffer.alloc(2); b.writeUInt16BE(value); return b; };
 const u32 = value => { const b = Buffer.alloc(4); b.writeUInt32BE(value); return b; };
@@ -59,7 +60,7 @@ function healthy(check) {
   return reply(check, { rcode: 2 });
 }
 
-const identity = probe.parseIdentity(['4242', '987654', '4026532999', '/canaveral/r-1/cvl-client-1', '10.81.0.11',
+const identity = probe.parseIdentity(['4242', '987654', '4026532999', `/canaveral/r-1/${TASK}`, '10.81.0.11',
   '10.81.0.1', 'cvl', BOOT, `${LOCAL},10.81.0.11`]);
 
 // A virtual clock: sleeping jumps to the due time, and each sample costs
@@ -85,6 +86,18 @@ function fakeIo({ dns = healthy, http = () => ({ connected: true, head: Buffer.f
   };
   return io;
 }
+
+test('service probe accepts only complete engine task names under both prefixes', () => {
+  const withTask = task => base.map((arg, i) => (i === 2 ? task : arg));
+  for (const prefix of ['cvl-', 'cnv-']) {
+    const task = prefix + TASK.slice(4);
+    assert.equal(probe.parsePlan(withTask(task)).task, task);
+    for (const bad of [task.slice(0, -1), task + '0', prefix + 'client', prefix + 'f'.repeat(63) + 'g',
+      prefix + 'A'.repeat(64), prefix + '/'.repeat(64), 'lab-' + TASK.slice(4)]) {
+      assert.throws(() => probe.parsePlan(withTask(bad)), /TASK must be/);
+    }
+  }
+});
 
 test('service probe arguments accept the documented forms and refuse every malformed one', () => {
   const plan = probe.parsePlan(base);
@@ -328,7 +341,7 @@ test('service probe samples on a fixed schedule, skips overrun slots and summari
   assert.equal(start.kind, 'start');
   assert.equal(start.locality_matches, true);
   assert.deepEqual(start.ordinals.map(entry => [entry.ordinal, entry.declared_local, entry.seen_on_host]), [[0, true, true], [1, false, false]]);
-  assert.equal(start.client.task, 'cvl-client-1');
+  assert.equal(start.client.task, TASK);
   assert.deepEqual(rest.map(record => [record.seq, record.slot, record.verdict]), [
     [1, 0, 'pass'], [2, 1, 'pass'], [3, 2, 'fail'], [4, 3, 'fail'], [5, 4, 'fail'], [6, 5, 'pass'], [7, 8, 'pass'], [8, 9, 'pass'],
   ]);

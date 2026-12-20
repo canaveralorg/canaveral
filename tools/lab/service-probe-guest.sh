@@ -101,7 +101,8 @@ const MODE_RUN = 'canaveral-service-probe:run';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const GUEST_RE = /^cnv-lab-[a-z0-9]([a-z0-9-]{0,22}[a-z0-9])?$/;
 const NAMESPACE_RE = /^org-[0-9a-f]{32}$/;
-const TASK_RE = /^(cvl|cnv)-[a-z0-9-]{1,59}$/;
+// Execution::object uses the full lower-case SHA-256 digest after the prefix.
+const TASK_RE = /^(cvl|cnv)-[0-9a-f]{64}$/;
 const LABEL_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const HTTP_PATH_RE = /^\/[A-Za-z0-9._~/-]{0,127}$/;
 const ABSOLUTE_RE = /^\/[A-Za-z0-9._/-]{1,255}$/;

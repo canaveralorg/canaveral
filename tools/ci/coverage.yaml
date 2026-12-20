@@ -1140,11 +1140,13 @@ coverage:
     checks:
       - job: core/lab-linux
         tests:
+          - "lab::service probe accepts only complete engine task names under both prefixes"
           - "lab::service probe arguments accept the documented forms and refuse every malformed one"
           - "lab::service probe arguments keep the resolver below its query meter and bound the run"
           - "lab::service probe asks only project-zone names: service, both ordinals, both zones, AAAA, a bad label and an unknown name"
       - job: core/lab-macos
         tests:
+          - "lab::service probe accepts only complete engine task names under both prefixes"
           - "lab::service probe arguments accept the documented forms and refuse every malformed one"
           - "lab::service probe arguments keep the resolver below its query meter and bound the run"
           - "lab::service probe asks only project-zone names: service, both ordinals, both zones, AAAA, a bad label and an unknown name"

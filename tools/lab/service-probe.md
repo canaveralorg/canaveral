@@ -36,7 +36,7 @@ probe --set rapid --samples 400 --interval-ms 250 --timeout-ms 200 --http remote
 | --- | --- |
 | `GUEST` | The `cnv-lab-*` guest the command runs in. It must match the guest's `lima-GUEST` hostname. |
 | `NAMESPACE` | The organisation's containerd namespace, `org-` and the organisation UUID without hyphens. |
-| `TASK` | The client's running containerd task ID, `cvl-…` or `cnv-…`, from `ctr --namespace NAMESPACE tasks list` on the private socket. A replica task or a separate client task both work. |
+| `TASK` | The client's running containerd task ID from `ctr --namespace NAMESPACE tasks list` on the private socket. Keep the prefix (`cvl-` or `cnv-`) and all 64 lower-case hex digits. A replica task or a separate client task both work. |
 | `SERVICE` | The service UUID. |
 | `ADDRESS0`, `ADDRESS1` | The project addresses of replicas 0 and 1, private IPv4 only. Map each replica's permit to its host by the `<permit>-intent.json` file in that host's executor queue. |
 | `LOCAL` | `0` or `1`, the replica on `GUEST`. |
