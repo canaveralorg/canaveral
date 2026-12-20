@@ -46,10 +46,29 @@ fn runtime() -> Runtime {
 
 /// A live session behind its worker thread and socket.
 struct Served {
+    _worker: SocketWorker,
     _root: tempfile::TempDir,
     path: PathBuf,
     client: Client,
     authority: PathBuf,
+}
+
+// Drop the sender before removing the socket directory or touching the
+// worker's VM. These tests run outside their two-thread Tokio runtime.
+struct SocketWorker {
+    listener: tokio::task::JoinHandle<()>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for SocketWorker {
+    fn drop(&mut self) {
+        self.listener.abort();
+        if let Some(thread) = self.thread.take() {
+            if thread.join().is_err() && !std::thread::panicking() {
+                panic!("session worker failed");
+            }
+        }
+    }
 }
 
 /// Hand the composed session to a worker thread, as `Worker::spawn` does
@@ -59,22 +78,27 @@ fn serve(runtime: &Runtime, trial: Lifecycle, exact: Exact) -> Served {
     let authority = authority_path(&trial, exact);
     let Lifecycle { root, live, .. } = trial;
     let (send, receive) = mpsc::sync_channel::<Job>(8);
-    std::thread::spawn(move || live.drive(receive));
-    let worker = Worker(send);
     let path = root.path().join("sessions.sock");
     let uid = rustix::process::geteuid().as_raw();
     let listener = runtime
         .block_on(async { UnixListener::bind(&path) })
         .unwrap();
-    runtime.spawn(async move {
+    let thread = std::thread::spawn(move || live.drive(receive));
+    let worker = Worker(send);
+    let listener = runtime.spawn(async move {
         while let Ok((connection, _)) = listener.accept().await {
             let _ = worker.answer(connection, uid).await;
         }
     });
+    let worker = SocketWorker {
+        listener,
+        thread: Some(thread),
+    };
     let client = runtime
         .block_on(Client::connect(path.clone(), uid))
         .unwrap();
     Served {
+        _worker: worker,
         _root: root,
         path,
         client,

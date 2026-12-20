@@ -6,8 +6,8 @@
 //! clock. The store commits the offer and the activation and issues the
 //! solicitation. Its gate counts the installed confirmation and still
 //! refuses unqualified timing. Control then sends nothing more, and the same
-//! generation must run past the ordinary completion bound and end confirmed
-//! at the installed deadline.
+//! generation must be observed running past the ordinary completion bound.
+//! The durable report puts an upper bound on its last execution.
 //!
 //! Stand-ins: the maintenance clock bound is the fixture's test value, and
 //! the controller clock samples are fixture values. The test relays every
@@ -41,6 +41,16 @@ impl Cleanup {
     /// Stop and destroy only the instances in the opened slot, through the
     /// token the slot's durable record names.
     fn dispose(&self) -> Result<(), &'static str> {
+        // The factory and the run's scope probe own the only other copies.
+        // The run can outlive the socket worker, especially on an early
+        // panic. Leave the slot alone if it has not finished releasing it.
+        let until = std::time::Instant::now() + DRIVER_BOUND * 2;
+        while Arc::strong_count(&self.native) != 1 {
+            if std::time::Instant::now() >= until {
+                return Err("the session still owns the slot");
+            }
+            std::thread::sleep(POLL);
+        }
         let Some((slot, driver)) = self
             .native
             .lock()
@@ -136,26 +146,27 @@ fn a_native_session_installs_a_store_activation_and_outlives_its_ordinary_lease_
         epoch: 1,
         work,
     };
-    let mut trial = Lifecycle::with_key(None, None, Some(key));
-    trial.live.maintenance = Gate::qualified_for_test(Some(BOUND));
+    let mut fixture = Lifecycle::with_key(None, None, Some(key));
     // The session's own root stays with the cleanup; the socket gets another.
     let socket = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in("/tmp")
         .unwrap();
-    let native = Native::default();
     let cleanup = Cleanup {
-        root: Some(std::mem::replace(&mut trial.root, socket)),
-        native: native.clone(),
+        root: Some(std::mem::replace(&mut fixture.root, socket)),
+        native: Native::default(),
     };
+    // Drop the live session first even if setup fails before serve().
+    let mut trial = fixture;
+    trial.live.maintenance = Gate::qualified_for_test(Some(BOUND));
     let manifest = cleanup.root.as_ref().unwrap().path().join("placement.json");
     let mut pinned: serde_json::Value =
         serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
     pinned["images"][0]["media"] = session_media();
-    private_file::write_durable(&manifest, &serde_json::to_vec(&pinned).unwrap(), false).unwrap();
+    private_file::write_durable(&manifest, &serde_json::to_vec(&pinned).unwrap(), true).unwrap();
     trial.live.manifest = Some(serde_json::from_value(pinned).unwrap());
     trial.spec.resources.memory_bytes = 1024 << 20;
-    let opened = native.clone();
+    let opened = cleanup.native.clone();
     trial.live.new_run = Box::new(move |key, generation, spec, trust, root, probe| {
         let clock = Arc::new(BootClock::open().ok_or(io::ErrorKind::Unsupported)?);
         let driver = session_driver(root, key.installation);
@@ -174,7 +185,7 @@ fn a_native_session_installs_a_store_activation_and_outlives_its_ordinary_lease_
             |root, applied, spec, trust| Device::prepare_with(root, applied, spec, trust, driver),
         )
     });
-    let probed = native.clone();
+    let probed = cleanup.native.clone();
     let cgroup = std::env::var_os("CNV_QEMU_CGROUP").map(PathBuf::from);
     trial.live.scope_empty = Arc::new(move |generation: Uuid| {
         let Some((_, driver)) = probed.lock().unwrap().clone() else {
@@ -305,7 +316,7 @@ fn a_native_session_installs_a_store_activation_and_outlives_its_ordinary_lease_
         .load()
         .unwrap()
         .supervisor_token;
-    let (_, driver) = native.lock().unwrap().clone().unwrap();
+    let (_, driver) = cleanup.native.lock().unwrap().clone().unwrap();
     let instances = driver.list().unwrap();
     let [instance] = &instances[..] else {
         panic!("expected the one prepared instance");
@@ -329,16 +340,18 @@ fn a_native_session_installs_a_store_activation_and_outlives_its_ordinary_lease_
     assert_eq!(deadline, Some(prepared.deadline));
     assert!(running < prepared.deadline.due);
 
-    // The run stays up until the installed deadline, and the session
-    // confirms its stop within the session's own driver bound after it.
+    // Check each observation against the installed window. The separate
+    // watchdog fixture covers expiry with supervisor ticks withheld.
     let limit = Instant(prepared.deadline.complete_by.0 + DRIVER_BOUND.as_nanos() as u64);
     let stopped = loop {
         let (session, _) = session_state(served.call(&runtime, Operation::Observe { exact }));
         let at = now();
+        assert_eq!(session.exact, exact);
+        assert!(at <= limit, "the session confirmed no stop in time");
         if session.state == State::Stopped {
+            assert!(at >= prepared.deadline.due, "observed an early stop");
             break at;
         }
-        assert!(at < limit, "the session never confirmed the stop");
         if at < prepared.deadline.due {
             assert_eq!(session.state, State::Running, "stopped before the deadline");
         }

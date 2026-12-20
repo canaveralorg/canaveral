@@ -1841,11 +1841,9 @@ or the return of Control.
 
 ### Live session and the planned shutdown gate
 
-A fourth ignored Linux test closes those stand-ins for the session side.
-It runs the installed live session: its run loop, worker thread and private
-Unix socket, with the native QEMU driver in place of the memory driver.
-Run it on the same kind of worker, with the same inputs and build, as a
-separate run.
+A fourth ignored Linux test exercises the live session's run loop, worker
+thread and private Unix socket with the native QEMU driver. Run it
+separately on the same kind of worker, with the same inputs and build.
 
 ```sh
 cargo test --locked -p canaverald --features native-host-fixture --bin canaverald \
@@ -1867,19 +1865,23 @@ refuses to clear because no qualified shutdown timing exists.
 
 Control then sends nothing more. Past the ordinary completion bound, the
 session and QEMU status through the token-scoped driver must both report
-`Running` for the same generation. The session must keep reporting
-`Running` until the installed due time. It must then confirm `Stopped`
-within its six-second driver bound after the installed completion bound.
-The durable halt proof must fall between the installed due time and that
-completion bound. The session's own ticks continue, so either the
-supervisor or the QEMU watchdog may end the run. The test prints one count
-and boot-clock timestamps only. It then stops and destroys only the
-instances in the slot it opened, through that slot's supervisor token. If
-it cannot, it retains and prints the private directory.
+`Running` for the same generation. Every subsequent sample before the
+installed due time must still report `Running`. A `Stopped` observation
+for that execution must arrive between the due time and six seconds
+after the installed completion bound. The extra six seconds allow for
+the driver's response. The durable upper bound on last execution must
+fall inside the original stop window. Neither the samples nor the upper
+bound establish the exact instant QEMU stopped. The session's own ticks
+continue, so either the supervisor or the QEMU watchdog may end the run.
+The test prints a count and boot-clock times. It ends the socket worker
+and waits for the run to release its slot before disposing of any instance
+through that slot's supervisor token. If that fails, it keeps the private
+directory and reports its location.
 
-Stand-ins: the maintenance clock bound and the controller clock samples
-are test values. The test relays every message itself, in place of the
-authenticated channels. The session's VM has no serial log, so no boot
+The fixture signs the initial grant, constructs the launch admission and
+supplies mesh read-back. It also supplies the maintenance clock bound,
+controller clock samples and the relay between the session and the store.
+It does not authenticate that relay. The VM has no serial log, so no boot
 marker is read. With `CNV_QEMU_CGROUP` exported, the scope check reads the
 launch's own cgroup. Without it, the unscoped fixture has no scope, and
 the check accepts the driver's `Stopped` report for that generation. This
