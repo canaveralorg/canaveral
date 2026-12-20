@@ -2450,3 +2450,101 @@ expiry, or cover relay, TLS termination or physical failures.
 SHA-256 of the private checksum list in table order (cut, c2 and c3
 streams, sorted gate snapshots, sorted JSON state reads per trial) was
 `5adb07d562d1863aa98937a89533fa3dd4cb3cfa54116314a1c6999643df7e70`.
+
+## Service placement and route recovery on 20 December 2026
+
+These runs continued the [three-guest Service trial](#service-names-during-ten-control-cuts-on-20-december-2026)
+on `c4870aa2e` with the `43b646fd1` probe. All guests shared one Mac.
+Operator reads, DNS, HTTP and runtime observations are separate evidence.
+
+### Isolation and scale
+
+A BusyBox task in a second project on c2 and a client in the first
+project queried both names. In each direction, over UDP and TCP and in
+both `.cvl` and `.cnv`, the local project name resolved with TTL zero.
+All eight cross-project lookups returned SERVFAIL and no answers. The
+first client reached both nginx addresses. The second project could
+reach neither over HTTP. Its bridge disappeared after deleting the
+canary. Route checks also found no path from the tasks to the tested
+management and mesh addresses. This does not cover every host port.
+
+Scaling nginx from two replicas to one kept generation 1 and permit 1.
+Both clients sampled 220 times at 250 ms intervals with no skipped slots.
+The first 37 samples on each host still saw both addresses. Each of the
+remaining 183 saw only replica 0 in both zones and SERVFAIL for the
+removed replica's own name. Direct HTTP to replica 1 still succeeded for
+14 more samples, then failed on all remaining attempts. All 440 requests
+to replica 0 returned 200.
+
+We bracketed each guest's uptime read with the Mac's monotonic clock
+before and after the edit, allowing for 10 ms uptime steps. The edit
+itself took 111 ms. Using the last positive and first negative samples,
+the observed DNS change fell about 0.26–0.77 s after the edit on c2 and
+0.26–0.76 s on c3. Direct HTTP changed about 3.76–4.27 s after the edit.
+These estimates assume a stable clock offset over those few seconds.
+They do not date the commit or a particular packet. Scaling back to two
+gave c3 a new permit, 6, at the same address.
+
+### Crash and restart policy
+
+Each SIGKILL targeted the running nginx task on c3 after matching the
+Service, generation, node, permit, replica, container, process and
+network namespace. The other task on c3 was the client. The CPU totals
+below include its 125 millicores.
+
+| Event | Control and placement | What followed |
+| --- | --- | --- |
+| Generation 1, `never`, permit 6 killed | `control_restart_policy_held`, cleanup only | One exit, `absence_confirmed`, pending slot, 375 → 125 millicores reserved. No new start in 56 polls. |
+| Changed the policy to `on_failure` | Generation 2 | Two Ready replicas on permits 7 and 8. |
+| Permit 8 killed | One exit, `control_restart_backoff_held` then `control_restart_backoff_released` after 10,038 ms | Start with `reservation=kept`. All 120 CPU samples showed 375 millicores. Permit 9 reached Ready next to permit 7. |
+| Stopped the c3 executor for 30.03 s and started it again | Control logged the cleanup and start offers for replica 1 only 5.067 ms apart, with the reservation kept | Permit 10 replaced 9. Both replicas reached Ready. |
+
+During the executor stop and recovery, the c2 probe completed 480 samples
+without skipping a slot. It lost the remote answer for 191 samples and
+failed 45 direct remote HTTP requests. Every local HTTP request succeeded.
+The short gap between offers is consistent with offering a replacement
+in the cleanup pass. The logs do not identify individual passes.
+
+### Mesh and networkd
+
+The rapid probe checked four names and two HTTP targets every 250 ms.
+Each cell counts samples that lacked the expected Service answer, then
+samples that failed remote HTTP. All local HTTP requests succeeded. Both
+probes passed again at the end of every run.
+
+| Disturbance | Samples per host | c2 DNS / HTTP | c3 DNS / HTTP |
+| --- | ---: | ---: | ---: |
+| Deleted c2's exact route to c3's /26 through WireGuard | 212 | 19 / 18 | 0 / 18 |
+| Restarted networkd on c2 with no drop-ins | 212 | 69 / 44 | 0 / 44 |
+| First restart with the old two settings | 212 | 0 / 0 | 0 / 0 |
+| Second restart with the same settings | 212 | 91 / 91 | 32 / 91 |
+| Declared both peer /32s, still ignoring foreign routes | 212 | 0 / 0 | 0 / 0 |
+| Declared the peer /32s and managed foreign routes | 212 | 0 / 0 | 0 / 0 |
+| Paused c3's mesh worker for 20 s | 288 | 25 / 18 | 76 / 18 |
+
+After deleting the routed project prefix, c2 logged
+`mesh_enforcement_diverged` and `mesh_enforcement_repaired`. The route
+was back by the next observation, 290 ms later. The mesh gate was closed
+in 16 of 36 readings. During the separate mesh worker pause, c3 reported
+`mesh_unavailable` and a closed gate in 10 of 46 one-second readings.
+The same worker resumed and both direct paths returned.
+
+The networkd results qualify the [earlier one-restart result](#historical-mesh-and-container-rehearsal-at-28c086b9).
+Without the drop-ins the two underlay routes vanished while the mesh
+gate stayed open. The journal showed `mesh_underlay_route_missing` and,
+after the owned prepare operation, `mesh_underlay_route_restored`.
+With `KeepConfiguration=dhcp` and `ManageForeignRoutes=no` we saw the
+same loss on a later restart. An address monitor showed networkd dropping
+the uplink address. Declaring both routes alone still left one of 36
+readings without them, although no probe request failed.
+
+On Ubuntu 24.04 with systemd 255, using the default
+`ManageForeignRoutes=yes` with the two explicit protocol-99 peer routes
+and `KeepConfiguration=dhcp` survived four monitored restarts with no
+recorded route or address deletion. The following probe run saw both
+routes in all 36 readings. The managed lab's publisher also ran twice
+against the same ownership marker. After another restart, networkd still
+listed the loaded file after unlink. Reload removed its routes and
+repeating the original prepare restored them. These checks used one
+disposable guest and the extracted deployment functions. They do not
+establish behaviour across a package upgrade or a reboot.
