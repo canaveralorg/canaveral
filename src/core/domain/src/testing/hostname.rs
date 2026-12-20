@@ -873,3 +873,321 @@ pub async fn hostname_project_fixture(
     }
     (project, owner)
 }
+
+/// What a store commits for a public route on `created`, an edit to
+/// `edited`, a claim, its proof, the HTTP projection and the withdrawal, with
+/// each hostname checked and then left out. Replicated apply judges hostnames
+/// by the rules frozen at `0.10.0-rc.1`, so commands committed then on a name
+/// under `cvl`, which was not reserved at the time, replay to the transcript
+/// of any other public name on a voter that applies them after an upgrade.
+#[doc(hidden)]
+pub async fn hostname_replay_transcript(
+    store: &impl Store,
+    at: Timestamp,
+    created: &str,
+    edited: &str,
+) -> Vec<String> {
+    let setup = setup(at, 501);
+    let node = NodeActor {
+        node_id: id(1),
+        incarnation: 1,
+    };
+    let Applied::Resource(Resource::Node(host)) = send(
+        store,
+        at,
+        Actor::Internal,
+        1,
+        None,
+        Mutation::Initialise {
+            control_only: false,
+            lab_loss_timing: false,
+            protected_host_failover: false,
+            installation_id: id(1),
+            node_id: node.node_id,
+            installation_name: "Test installation".into(),
+            node_name: "Ingress node".into(),
+            inventory: NodeInventory {
+                platform: HostPlatform::Linux,
+                architecture: "aarch64".into(),
+                logical_cpus: 1,
+                memory_bytes: 4096,
+                disk: None,
+                gpu_memory_bytes: None,
+                os_name: None,
+                os_version: None,
+                virtualisation: None,
+                health: None,
+                reported_at: at,
+            },
+            operator_setup: setup.clone(),
+        },
+    )
+    .await
+    else {
+        panic!("missing local control node")
+    };
+    let operator = sign_in(store, at, &setup, 3).await;
+    let (project, owner) = hostname_project_fixture(store, at, operator, 501, 700).await;
+    let mut roles = host.cluster.roles.clone();
+    roles.host.insert(HostRole::Ingress);
+    let proposed = |actor, seq, mutation| send(store, at, actor, seq, None, mutation);
+    assert!(matches!(
+        send(
+            store,
+            at,
+            operator,
+            601,
+            Some(host.version),
+            Mutation::ConfigureNode {
+                node,
+                name: None,
+                roles: Some(roles),
+                budgets: None,
+                tenancy: None
+            },
+        )
+        .await,
+        Applied::Resource(Resource::Node(_))
+    ));
+    let addr = "192.0.2.1".parse().unwrap();
+    assert_eq!(
+        proposed(
+            operator,
+            602,
+            Mutation::SetIngressAddresses {
+                node_id: node.node_id,
+                addresses: vec![addr]
+            }
+        )
+        .await,
+        Applied::Empty
+    );
+    assert_eq!(
+        proposed(
+            operator,
+            603,
+            Mutation::SetSharedWebListeners {
+                node_id: node.node_id,
+                listeners: SharedWebListeners {
+                    addresses: vec![addr],
+                    ports: vec![80, 443],
+                },
+            }
+        )
+        .await,
+        Applied::Empty
+    );
+    let projection = |seq| async move {
+        let Applied::IngressProjection(projection) = proposed(
+            Actor::Node(node),
+            seq,
+            Mutation::IssueIngressProjection {
+                node,
+                identity_revision: 0,
+                observations: Default::default(),
+                challenge_ack: None,
+            },
+        )
+        .await
+        else {
+            panic!("expected an ingress projection")
+        };
+        projection
+    };
+    let mut transcript = Vec::new();
+
+    let route = Object {
+        collection: Collection::Permanent {
+            project,
+            resource_kind: PermanentKind::Route,
+        },
+        id: id(706),
+    };
+    let spec = |hostname: &str| PermanentSpec {
+        schema_version: 1,
+        name: "replayed".into(),
+        workload: PermanentConfig::Route(RouteSpec {
+            listener: RouteListener::Https {
+                hostname: hostname.into(),
+            },
+            backend: RouteBackend::Service {
+                service_id: id(701),
+                port: "http".into(),
+            },
+            audience: RouteAudience::Public,
+        }),
+    };
+    let listener = |resource: &PermanentResource| match &resource.spec.workload {
+        PermanentConfig::Route(RouteSpec {
+            listener: RouteListener::Https { hostname },
+            ..
+        }) => hostname.clone(),
+        other => panic!("expected an HTTPS route, got {other:?}"),
+    };
+    let Applied::Resource(Resource::Permanent(row)) = proposed(
+        owner,
+        610,
+        Mutation::CreatePermanent {
+            object: route,
+            spec: Box::new(spec(created)),
+            manager: PermanentManager::Direct,
+        },
+    )
+    .await
+    else {
+        panic!("the committed route on {created} did not apply")
+    };
+    assert_eq!(listener(&row), created);
+    transcript.push(format!(
+        "create {:?} version {} generation {}",
+        row.state, row.version, row.generation
+    ));
+    let edit = send(
+        store,
+        at,
+        owner,
+        611,
+        Some(row.version),
+        Mutation::EditPermanent {
+            object: route,
+            patch: serde_json::json!({
+                "workload": {"config": {"listener": {"hostname": edited}}}
+            }),
+            manager: PermanentManager::Direct,
+        },
+    )
+    .await;
+    let Applied::Resource(Resource::Permanent(row)) = edit else {
+        panic!("the committed edit to {edited} did not apply: {edit:?}")
+    };
+    assert_eq!(listener(&row), edited);
+    transcript.push(format!(
+        "edit {:?} version {} generation {}",
+        row.state, row.version, row.generation
+    ));
+    let View::Resource(Resource::Permanent(row)) =
+        read(store, at, owner, read_object(route.collection, route.id))
+            .await
+            .unwrap()
+            .value
+    else {
+        panic!("expected the edited route")
+    };
+    assert_eq!(listener(&row), edited);
+    transcript.push(format!(
+        "edited version {} generation {}",
+        row.version, row.generation
+    ));
+
+    let Applied::HostnameStatus(pending) = proposed(
+        owner,
+        612,
+        Mutation::ClaimHostname {
+            route,
+            route_generation: row.generation,
+            nodes: vec![node.node_id],
+        },
+    )
+    .await
+    else {
+        panic!("the committed claim on {edited} did not apply")
+    };
+    assert_eq!(pending.hostname, edited);
+    assert_eq!(pending.txt_name, format!("{HOSTNAME_PROOF_PREFIX}{edited}"));
+    transcript.push(format!(
+        "claim {:?} generation {}",
+        pending.state, pending.generation
+    ));
+    let generation = pending.generation;
+    let proof_at = at + HOSTNAME_PROOF_MAX_AGE + 1;
+    tick_to(store, proof_at).await;
+    let Applied::HostnameStatus(verified) = send(
+        store,
+        at,
+        owner,
+        613,
+        Some(generation),
+        Mutation::VerifyHostname {
+            route,
+            ownership_epoch: 0,
+            verification: Some(HostnameVerification {
+                generation,
+                observed_at: proof_at,
+                verifier: node,
+                result: HostnameProofResult::Matched,
+            }),
+        },
+    )
+    .await
+    else {
+        panic!("the committed proof for {edited} did not apply")
+    };
+    transcript.push(format!("verify {:?}", verified.state));
+
+    let served = projection(614).await;
+    let [grant] = served.hostname_http.as_slice() else {
+        panic!("expected one HTTP grant, got {:?}", served.hostname_http)
+    };
+    assert_eq!(grant.hostname, edited);
+    transcript.push(format!(
+        "project http {:?} {:?} challenges {}",
+        grant.listener,
+        grant.addresses,
+        served.hostname_challenges.len()
+    ));
+
+    assert_eq!(
+        send(
+            store,
+            at,
+            owner,
+            615,
+            Some(generation),
+            Mutation::WithdrawHostname { route }
+        )
+        .await,
+        Applied::Empty
+    );
+    let withdrawing = projection(616).await;
+    let retirement = IngressRetirement { route, generation };
+    transcript.push(format!(
+        "withdraw http {} retiring {}",
+        withdrawing.hostname_http.len(),
+        withdrawing.withdrawals.contains(&retirement)
+    ));
+    assert_eq!(
+        proposed(
+            Actor::Node(node),
+            617,
+            Mutation::ConfirmIngressWithdrawal {
+                route,
+                node,
+                generation,
+                identity_revision: Some(0),
+            },
+        )
+        .await,
+        Applied::Empty
+    );
+    let View::HostnameStatus(released) = read(
+        store,
+        at,
+        owner,
+        QueryKind::Hostname(HostnameQuery::Status { route }),
+    )
+    .await
+    .unwrap()
+    .value
+    else {
+        panic!("expected hostname status")
+    };
+    assert_eq!(released.hostname, edited);
+    let released_projection = projection(618).await;
+    transcript.push(format!(
+        "released {:?} http {} retiring {}",
+        released.state,
+        released_projection.hostname_http.len(),
+        released_projection.withdrawals.contains(&retirement)
+    ));
+    transcript
+}

@@ -1,7 +1,7 @@
 use super::*;
 use canaveral_domain::{
-    canonical_hostname, HostnameChallengeGrant, Version, HOSTNAME_CHALLENGE_FRESH_SECONDS,
-    MAX_HOSTNAME_ORDERS_PER_DAY,
+    canonical_hostname, projected_hostname, HostnameChallengeGrant, Version,
+    HOSTNAME_CHALLENGE_FRESH_SECONDS, MAX_HOSTNAME_ORDERS_PER_DAY,
 };
 use hyper::{http::uri::Authority, Method};
 use std::net::IpAddr;
@@ -63,20 +63,25 @@ impl ChallengeResponder {
         if !responder.live(clock) {
             return None;
         }
+        // A challenge for a name reserved after its claim was committed is
+        // accepted but never answered; the others are still answered.
+        let mut projected = BTreeSet::new();
         for grant in &projection.hostname_challenges {
-            if canonical_hostname(&grant.hostname).as_deref() != Ok(&grant.hostname)
-                || grant.attempt_id.is_nil()
+            let served = projected_hostname(&grant.hostname)?;
+            if grant.attempt_id.is_nil()
                 || grant.listener.generation == 0
                 || projection.withdrawals.contains(&grant.listener)
                 || grant.addresses.is_empty()
                 || grant.addresses.len() > MAX_INGRESS_BINDS
                 || !grant.response.is_valid()
-                || responder
-                    .challenges
-                    .insert(grant.hostname.clone(), grant.clone())
-                    .is_some()
+                || !projected.insert(grant.hostname.clone())
             {
                 return None;
+            }
+            if served {
+                responder
+                    .challenges
+                    .insert(grant.hostname.clone(), grant.clone());
             }
         }
         Some(responder)

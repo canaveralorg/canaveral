@@ -6,7 +6,7 @@ use crate::{
 use canaveral_domain::{
     Actor, Collection, Command, CommandV2, CredentialKind, Fingerprint, HostPlatform, HostRole,
     HostnameCertificateState, IngressProjection, NodeActor, NodeInventory, Operation, PasswordHash,
-    PermanentKind, Query, Resource, SetupGrant, SharedWebListeners,
+    PermanentKind, PermanentManager, Query, Resource, SetupGrant, SharedWebListeners,
 };
 use canaveral_store::{
     replication::{
@@ -40,6 +40,7 @@ struct AuthorityState {
     finalises: usize,
     certificate: Option<String>,
     lose_creation_reply: bool,
+    create_error: Option<AuthorityError>,
     inspect_error: Option<AuthorityError>,
     reject_validation: bool,
     reject_csr: bool,
@@ -54,6 +55,7 @@ impl Default for Authority {
             finalises: 0,
             certificate: None,
             lose_creation_reply: false,
+            create_error: None,
             inspect_error: None,
             reject_validation: false,
             reject_csr: false,
@@ -68,6 +70,9 @@ impl OrderAuthority for Authority {
         state.creates += 1;
         if state.lose_creation_reply {
             return Err(AuthorityError::Uncertain);
+        }
+        if let Some(error) = state.create_error {
+            return Err(error);
         }
         OrderLocator::from_stored(
             Directory::Staging,
@@ -189,6 +194,12 @@ impl Fixture {
     }
 
     async fn with_ports(ports: Vec<u16>) -> Self {
+        Self::with_hostname(ports, None).await
+    }
+
+    /// `hostname` first edits the fixture route to that name, as a command
+    /// committed before an upgrade could, and then claims it.
+    async fn with_hostname(ports: Vec<u16>, hostname: Option<&str>) -> Self {
         eprintln!("hostname worker fixture seed {TEST_SEED}");
         let directory = tempfile::tempdir().unwrap();
         let identity = PeerIdentity {
@@ -375,13 +386,33 @@ impl Fixture {
             },
             id: Uuid::from_u128(702),
         };
+        let mut route_generation = 1;
+        if let Some(hostname) = hostname {
+            let Applied::Resource(Resource::Permanent(_)) = write(
+                &store,
+                owner,
+                Some(1),
+                Mutation::EditPermanent {
+                    object: route,
+                    patch: serde_json::json!({
+                        "workload": {"config": {"listener": {"hostname": hostname}}}
+                    }),
+                    manager: PermanentManager::Direct,
+                },
+            )
+            .await
+            else {
+                panic!("the committed edit to {hostname} did not apply")
+            };
+            route_generation = 2;
+        }
         let Applied::HostnameStatus(status) = write(
             &store,
             owner,
             None,
             Mutation::ClaimHostname {
                 route,
-                route_generation: 1,
+                route_generation,
                 nodes: vec![node.node_id],
             },
         )
@@ -832,6 +863,81 @@ async fn worker_reports_wrapping_key_issues_and_refuses_mismatched_custody() {
     };
     assert_eq!(claim.state, HostnameState::Released);
     fixture.store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn worker_never_orders_a_name_reserved_after_its_claim_was_committed() {
+    // `app.cvl` was an ordinary name in 0.10.0-rc.1, so a verified claim on
+    // it can be on record. The worker begins no attempt for it: no DNS
+    // recheck, no commit and no authority request.
+    let fixture = Fixture::with_hostname(vec![80, 443], Some("app.cvl")).await;
+    let authority = Authority::default();
+    let (claim, order) = fixture.order().await;
+    assert_eq!(claim.hostname, "app.cvl");
+    assert_eq!(claim.state, HostnameState::Verified);
+    assert!(order.is_none());
+    for _ in 0..3 {
+        fixture.tick(&authority).await.unwrap();
+    }
+    let (current, order) = fixture.order().await;
+    assert_eq!(fixture.dns.1.load(Ordering::Relaxed), 0);
+    assert_eq!(authority.0.lock().unwrap().creates, 0);
+    assert_eq!(current.proof_revision, claim.proof_revision);
+    assert!(current.order_attempt.is_none());
+    assert!(order.is_none());
+    fixture.store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn worker_fails_an_attempt_refused_for_its_hostname_once() {
+    // The authority adapter refuses a name that is not exactly canonical
+    // before it sends anything. The attempt fails as refused, with the usual
+    // retry time, instead of being retried on every tick.
+    let fixture = Fixture::start().await;
+    let authority = Authority::default();
+    authority.0.lock().unwrap().create_error = Some(AuthorityError::InvalidHostname);
+    let mut retries = RouteRetries::default();
+    for _ in 0..5 {
+        fixture
+            .tick_with_retries(&authority, &mut retries)
+            .await
+            .unwrap();
+    }
+    let (claim, order) = fixture.order().await;
+    let failed = order.unwrap();
+    assert!(claim.order_attempt.is_none());
+    assert_eq!(failed.state, State::Failed);
+    assert_eq!(failed.failure, Some(Failure::OrderRejected));
+    assert_eq!(
+        failed.retry_at,
+        Some(AT + canaveral_domain::HOSTNAME_ORDER_RETRY_SECONDS)
+    );
+    assert_eq!(authority.0.lock().unwrap().creates, 1);
+    fixture.store.shutdown().await.unwrap();
+}
+
+#[test]
+fn route_retries_back_off_a_refused_hostname() {
+    let route = Object {
+        collection: Collection::HostnameReconcile,
+        id: Uuid::from_u128(1),
+    };
+    let attempt = Uuid::from_u128(2);
+    let mut retries = RouteRetries::default();
+    retries.record(route, attempt, 100, Err(AuthorityError::InvalidHostname));
+    assert!(!retries.ready(route, attempt, 104));
+    assert!(retries.ready(route, attempt, 105));
+    retries.record(route, attempt, 105, Err(AuthorityError::InvalidHostname));
+    assert!(!retries.ready(route, attempt, 114));
+    assert!(retries.ready(route, attempt, 115));
+    // A definitive refusal keeps no delay.
+    retries.record(
+        route,
+        Uuid::from_u128(3),
+        120,
+        Err(AuthorityError::Rejected),
+    );
+    assert!(retries.ready(route, Uuid::from_u128(3), 120));
 }
 
 #[tokio::test]

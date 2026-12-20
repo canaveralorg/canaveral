@@ -274,7 +274,7 @@ either zone is never forwarded upstream, and names other than
 | A service spec that names `svc-<id>.cnv` or `<name>.cnv` | Resolves as before. Change it to `.cvl` within the release. |
 | A running replica's resolver file with `search cnv` | Kept and still verified by the container runtime, so the replica keeps running and short names still resolve. |
 | A new attachment | Gets `search cvl`. |
-| A route or hostname claim under `.cvl` | New ones are refused, like `.cnv`. Control stops projecting a stored claim to ingress nodes; its records stay and it can still be withdrawn. |
+| A route or hostname claim under `.cvl` | New routes, edits and claims are refused before proposal, like `.cnv`. One committed before the upgrade replays unchanged, stays on record and inert on ingress nodes, and can still be withdrawn or deleted. See [names reserved after they were committed](../ingress/README.md#names-reserved-after-they-were-committed). |
 
 Each host's resolver answers for itself, so while a cluster is upgraded host
 by host, a workload on a host still running the previous release resolves

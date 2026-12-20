@@ -761,6 +761,10 @@ async fn dispatch<S: Store + 'static>(
             .replay(command)
             .await?
             .ok_or(ErrorCode::EphemeralClockUnavailable)?
+    } else if let Err(refused) = network::admit(&state, &command).await {
+        // A retry of an operation committed before its hostname was reserved
+        // still gets its receipt; only new work is refused.
+        state.replay(command).await?.ok_or(refused)?
     } else {
         state.propose(command).await?
     };

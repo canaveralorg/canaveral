@@ -11393,7 +11393,24 @@ coverage:
         tests:
           - canaveral_domain_network::hostname::tests::canonical_hostname_accepts_exact_names_and_refuses_non_dns_inputs
           - canaveral_domain::network::route::tests::route_validation_table
-          - canaveral_domain::apply::network::hostname::tests::a_claim_stored_before_its_name_was_reserved_is_never_served
+  - capabilities:
+      - feature:hostnames-reserved-after-commit-replay-unchanged-and-stay-inert
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain_network::hostname::tests::replay_keeps_the_rc1_reserved_zones_and_new_work_also_refuses_cvl
+          - canaveral_domain::network::route::tests::route_validation_table
+          - canaveral_domain::network::route::tests::admission_refuses_new_cvl_routes_edits_and_claims_and_leaves_the_rest_to_apply
+          - canaveral_domain::testing::tests::memory_store_replays_a_committed_cvl_route_edit_claim_and_projection_unchanged
+      - job: core/foundation
+        tests:
+          - http::hostname_cases::http_refuses_new_cvl_names_before_proposal_and_keeps_committed_ones
+          - canaverald::ingress::http::tests::shared_http_keeps_a_name_reserved_after_commit_inert_and_serves_the_rest
+          - canaverald::ingress::https::tests::shared_https_keeps_a_name_reserved_after_commit_inert_and_serves_the_rest
+          - canaverald::acme::plan::tests::prepare_plans_every_claim_and_attempt
+          - canaverald::acme::worker::tests::worker_never_orders_a_name_reserved_after_its_claim_was_committed
+          - canaverald::acme::worker::tests::worker_fails_an_attempt_refused_for_its_hostname_once
+          - canaverald::acme::worker::tests::route_retries_back_off_a_refused_hostname
   - capabilities:
       - network-error:Journal
       - network-error:Io

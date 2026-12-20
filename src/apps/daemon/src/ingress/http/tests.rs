@@ -211,6 +211,87 @@ async fn shared_http_answers_exact_tokens_and_redirects_only_known_hosts() {
     );
 }
 
+#[tokio::test]
+async fn shared_http_keeps_a_name_reserved_after_commit_inert_and_serves_the_rest() {
+    // 0.10.0-rc.1 accepted claims under `cvl`, and control still projects a
+    // committed one. The node accepts the projection, never serves or
+    // answers that name, and keeps serving the others.
+    let mut fixture = Fixture::new();
+    let legacy = IngressRetirement {
+        route: Object {
+            id: Uuid::from_u128(7),
+            ..fixture.projection.hostname_http[0].listener.route
+        },
+        generation: 1,
+    };
+    let legacy_token = "CCCCCCCCCCCCCCCCCCCCCC";
+    fixture.projection.hostname_http.push(HostnameHttpGrant {
+        listener: legacy,
+        hostname: "legacy.cvl".into(),
+        addresses: fixture.addresses.to_vec(),
+    });
+    fixture
+        .projection
+        .hostname_challenges
+        .push(HostnameChallengeGrant {
+            listener: legacy,
+            attempt_id: Uuid::from_u128(8),
+            hostname: "legacy.cvl".into(),
+            addresses: fixture.addresses.to_vec(),
+            response: HostnameChallengeResponse::new(
+                legacy_token.into(),
+                format!("{legacy_token}.{}", "D".repeat(43)),
+            )
+            .unwrap(),
+        });
+    let table = fixture.table();
+    let handle = |host: &str, path: &str| {
+        table.answer(
+            fixture.clock.as_ref(),
+            fixture.addresses[0],
+            &request(Method::GET, host, path),
+        )
+    };
+    let token = handle(NAME, &format!("{CHALLENGE_PATH}{TOKEN}"));
+    assert_eq!(token.status(), StatusCode::OK);
+    assert_eq!(
+        handle(NAME, "/items").status(),
+        StatusCode::PERMANENT_REDIRECT
+    );
+    for (host, path) in [
+        ("legacy.cvl", format!("{CHALLENGE_PATH}{legacy_token}")),
+        ("legacy.cvl", "/items".into()),
+        ("LEGACY.cvl:80", "/items".into()),
+    ] {
+        assert_eq!(
+            handle(host, &path).status(),
+            StatusCode::NOT_FOUND,
+            "{host}"
+        );
+    }
+    assert!(!table.names.contains_key("legacy.cvl"));
+
+    // A row without the exact canonical shape still refuses the projection.
+    for malformed in ["Legacy.cvl", "legacy.cvl.", "legacy.cnv"] {
+        let mut bad = Fixture::new();
+        bad.projection.hostname_http.push(HostnameHttpGrant {
+            listener: legacy,
+            hostname: malformed.into(),
+            addresses: bad.addresses.to_vec(),
+        });
+        assert!(
+            Table::new(
+                bad.projection.node,
+                bad.clock.as_ref(),
+                bad.horizon(),
+                &bad.projection
+            )
+            .is_err(),
+            "{malformed}"
+        );
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn shared_http_bounds_headers_slow_reads_and_keep_alive() {
     let fixture = Fixture::new();

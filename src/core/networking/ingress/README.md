@@ -200,6 +200,8 @@ the trailing dot. IP literals, single labels, wildcards, and names in reserved
 DNS zones are refused, including the installation’s internal `.cvl` project
 zone and `.cnv`, the project zone of the previous release.
 The canonical name is limited to 242 bytes to leave room for the proof prefix.
+A name reserved after a route or claim on it was committed is described in
+[names reserved after they were committed](#names-reserved-after-they-were-committed).
 
 From the operator client, reserve the shared web ports on each advertised
 ingress node. The exact addresses must already appear on the node's ingress
@@ -281,6 +283,30 @@ outstanding certificate attempt, including an unknown creation, to allow
 release. A claim with neither a serving grant nor an outstanding order can
 release in the withdrawal commit. A different project must complete a fresh
 DNS lookup after release to acquire the name.
+
+### Names reserved after they were committed
+
+Release `0.10.0-rc.1` reserved `.cnv` but not `.cvl`, so it accepted a route
+under `.cvl`, an edit to such a name, and a claim on it, projected the claim
+to ingress nodes like any other name, and began certificate orders for it.
+Later releases reserve `.cvl` for the project DNS zone without changing the
+outcome of anything already committed:
+
+| Where | What happens to a name under `.cvl` |
+| -- | -- |
+| Before proposal, at the API | A new route, an edit whose merged route still names it, and a claim on a route generation that names it are refused with `hostname_reserved`. A retry of an operation that committed before the upgrade still gets its receipt. |
+| Replicated apply | Hostnames are judged by the rules frozen at `0.10.0-rc.1` (`replay_canonical_hostname`). A committed but not yet applied create, edit or claim has the outcome it had when it was committed, also on a voter that applies it after the upgrade. |
+| Ingress projection | Unchanged: a claim on record is projected exactly as `0.10.0-rc.1` projected it. |
+| Ingress node | A row with the exact canonical shape is accepted and kept inert: it is not served, its challenge is not answered, and every other name in the projection keeps serving. A malformed row still refuses the whole projection. |
+| Certificate orders | No new attempt begins. An attempt already in creation fails as `order_rejected`, because the authority adapter refuses the name before it sends anything. |
+| Withdrawal and deletion | Work as for any other name. Edit the route to a public name to use it again. |
+
+Two limits remain. While a cluster is upgraded, a control node still running
+`0.10.0-rc.1` admits new `.cvl` work as before; those entries replay to the
+same state everywhere and stay inert on upgraded ingress nodes. An edit or a
+claim is judged against the route as the proposing node last applied it, so
+a node that has not yet applied the route generation the command names leaves
+the decision to apply.
 
 ### Certificate order lifecycle
 

@@ -2555,7 +2555,7 @@ pub(super) fn prepare(
                 return Err(ErrorCode::InvalidRequest.into());
             }
             let mut merged = serde_json::to_value(&value.spec).map_err(|_| StoreError::Corrupt)?;
-            merge_patch(&mut merged, patch);
+            crate::permanent::merge_patch(&mut merged, patch);
             let spec = PermanentSpec::decode_write(merged)?;
             validate_spec(kind, &spec, *manager)?;
             let cluster_vm = kind == PermanentKind::Vm
@@ -2923,24 +2923,6 @@ fn redact_write(plan: &mut Plan, identity: Identity) {
         plan.outcome = Applied::PermanentReceipt {
             version: resource.version(),
         };
-    }
-}
-
-fn merge_patch(value: &mut serde_json::Value, patch: &serde_json::Value) {
-    let Some(fields) = patch.as_object() else {
-        *value = patch.clone();
-        return;
-    };
-    if !value.is_object() {
-        *value = serde_json::json!({});
-    }
-    let target = value.as_object_mut().expect("merge target object");
-    for (name, value) in fields {
-        if value.is_null() {
-            target.remove(name);
-        } else {
-            merge_patch(target.entry(name).or_insert(serde_json::Value::Null), value);
-        }
     }
 }
 

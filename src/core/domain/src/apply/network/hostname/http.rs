@@ -103,9 +103,6 @@ pub(in crate::apply::network) fn project(
             }
             continue;
         }
-        if !servable(&claim) {
-            continue;
-        }
         let Some(addresses) = challenge::addresses_for(reader, &claim, host, &[80])? else {
             continue;
         };
