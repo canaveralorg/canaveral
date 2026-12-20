@@ -1010,13 +1010,12 @@ endpoint that answered over authenticated TLS. Each endpoint gets an equal
 share of the time still left for discovery: its probe and one hinted probe of
 the leader it names. Once a probe returns `RenewalReady` for an acceptable
 term, the submission to that leader may run until the round's deadline, less
-one equal share of the budget kept for the endpoints not yet tried. A leader
-that dies or is deposed after `RenewalReady` therefore still leaves time to
-reach its successor. That kept share is the successor's: a leader that
-answers `RenewalReady` for a term above every term the round has submitted
-to may submit until the round's deadline once holding the share back would
-leave it less than one share. Discovery at each remaining endpoint keeps its
-equal part of the time left. A submission that times out also drops its
+one equal share of the budget kept for the endpoints still to try.
+A higher-term `RenewalReady` can use that reserve once withholding it
+would leave the successor less than a share. The comparison uses the highest
+acceptable Ready term in the round, even if the second connection to that
+leader stalled before submission. Discovery still has to fit each endpoint's
+part of the time left. A timeout on reconnect or submission drops that
 leader as the preferred endpoint, falling back to the follower that named it.
 Every window also ends by the heartbeat's own lease
 deadline. The worker counts failures by condition

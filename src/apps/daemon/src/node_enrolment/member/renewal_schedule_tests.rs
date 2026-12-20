@@ -64,6 +64,15 @@ impl Controls {
         count: usize,
         scripts: impl FnOnce(&[SocketAddr], u64, Uuid) -> Vec<Option<Script>>,
     ) -> Self {
+        Self::with_stalled_reconnect(count, None, scripts).await
+    }
+
+    /// The selected endpoint completes TLS for the probe only.
+    async fn with_stalled_reconnect(
+        count: usize,
+        stall: Option<usize>,
+        scripts: impl FnOnce(&[SocketAddr], u64, Uuid) -> Vec<Option<Script>>,
+    ) -> Self {
         let super::super::control::renewal_tests::HeartbeatTls {
             listener,
             acceptor,
@@ -122,8 +131,14 @@ impl Controls {
                     std::future::pending::<()>().await;
                     return;
                 };
+                let mut first = true;
                 loop {
                     let (stream, _) = listener.accept().await.unwrap();
+                    if stall == Some(endpoint) && !first {
+                        // Hold TCP open without ever answering the TLS handshake.
+                        std::future::pending::<()>().await;
+                    }
+                    first = false;
                     let (acceptor, seen, grant, script) = (
                         acceptor.clone(),
                         Arc::clone(&seen),
@@ -402,6 +417,34 @@ async fn a_higher_term_successor_gets_the_fallback_share_after_the_leader_dies()
     assert!(successor >= MEASURED_GRANT, "carried {successor:?}");
     assert!(successor < share, "carried {successor:?}");
     // The next round starts with the successor.
+    assert_eq!(worker.preferred, Some(controls.addresses[1]));
+}
+
+/// The first leader answered Ready but its second TLS connection never
+/// completed. No submission reached it. The next endpoint still has the
+/// whole fallback share for its higher-term grant.
+#[tokio::test]
+async fn a_stalled_reconnect_after_ready_preserves_the_successor_share() {
+    let controls = Controls::with_stalled_reconnect(4, Some(0), |addresses, term, voter| {
+        vec![
+            Some(leader(term, READY, MEASURED_GRANT)),
+            Some(leader(term + 1, READY, MEASURED_GRANT)),
+            Some(follower(addresses[1], voter)),
+            Some(follower(addresses[1], voter)),
+        ]
+    })
+    .await;
+    let mut worker = HeartbeatWorker::default();
+    let (result, elapsed) = controls.round(&mut worker).await;
+    let attempts = controls.submissions();
+    assert!(granted(&result, controls.term + 1), "{attempts:?}");
+    assert!(elapsed <= renewal::contact_budget());
+    assert_eq!(controls.seen()[0].endpoint, 0);
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(attempts[0].endpoint, 1);
+    let (term, budget) = attempts[0].attempt.unwrap();
+    assert_eq!(term, controls.term + 1);
+    assert!(budget >= MEASURED_GRANT);
     assert_eq!(worker.preferred, Some(controls.addresses[1]));
 }
 

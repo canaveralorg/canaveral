@@ -12862,6 +12862,7 @@ coverage:
           - canaverald-bin::node_enrolment::member::renewal_schedule_tests::the_round_never_outlasts_its_contact_budget
           - canaverald-bin::node_enrolment::member::renewal_schedule_tests::schedule_windows_stay_inside_the_round_and_the_lease
           - canaverald-bin::node_enrolment::member::renewal_schedule_tests::a_higher_term_successor_gets_the_fallback_share_after_the_leader_dies
+          - canaverald-bin::node_enrolment::member::renewal_schedule_tests::a_stalled_reconnect_after_ready_preserves_the_successor_share
           - canaverald-bin::node_enrolment::member::renewal_schedule_tests::a_timed_out_submission_forgets_the_preferred_leader
           - canaverald-bin::node_enrolment::member::renewal_schedule_tests::a_timed_out_hinted_leader_returns_the_preference_to_its_follower
           - canaverald-bin::node_enrolment::member::renewal_schedule_tests::a_higher_term_claim_without_a_majority_still_ends_in_time_for_promises

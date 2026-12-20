@@ -1242,8 +1242,9 @@ async fn submit_heartbeat_wire(
     let budget = renewal::contact_budget();
     let schedule = ContactSchedule::new(tokio::time::Instant::now(), budget, count);
     let mut last_failure = ContactFailure::Timeout;
-    // The highest term this round has submitted to.
-    let mut submitted = None;
+    // This scheduling hint includes a leader even if its second connection
+    // never completed. Only pending.submitted_term records submissions.
+    let mut highest_ready = None;
     for (tried, endpoint) in endpoints.into_iter().enumerate() {
         let Some((origin, now)) = clock.and_then(BootClock::sample_non_decreasing) else {
             worker.condition(ContactFailure::ClockUnavailable);
@@ -1276,7 +1277,7 @@ async fn submit_heartbeat_wire(
                 window,
                 &mut worker.pending,
                 &mut worker.preferred,
-                &mut submitted,
+                &mut highest_ready,
             ),
         )
         .await;
@@ -1325,7 +1326,7 @@ async fn submit_heartbeat_wire(
 /// that stays for the endpoints not yet tried, so a dead or deposed leader
 /// still leaves time to find its successor. That fallback share belongs to
 /// the successor: a leader that answers `RenewalReady` for a term above every
-/// term this round has submitted to may submit until the round's deadline
+/// acceptable Ready term seen this round may use the rest of the round
 /// once keeping the share back would leave it less than a share of its own.
 /// Discovery at each endpoint stays bounded by its equal part of what is
 /// left, so a stalled probe never takes the other endpoints' time. Nothing
@@ -1350,8 +1351,8 @@ struct ContactWindow {
 
 impl ContactWindow {
     /// When the submission to a leader that answered `RenewalReady` for
-    /// `term` at `ready` must end. `superseded` is the highest term this
-    /// round has already submitted to. Only a higher term is a newly
+    /// `term` at `ready` must end. `superseded` is the highest acceptable
+    /// Ready term seen so far in this round. Only a higher term is a newly
     /// confirmed successor; the same leader reached again keeps the ordinary
     /// window.
     fn submission_deadline(
@@ -1427,7 +1428,7 @@ impl HeartbeatContact<'_> {
         window: ContactWindow,
         pending: &mut PendingHeartbeat,
         preferred: &mut Option<SocketAddr>,
-        submitted: &mut Option<u64>,
+        highest_ready: &mut Option<u64>,
     ) -> Result<HeartbeatReply, ContactFailure> {
         let probe = Request::Heartbeat {
             envelope: self.envelope.clone(),
@@ -1468,7 +1469,9 @@ impl HeartbeatContact<'_> {
         {
             return Err(ContactFailure::StaleTerm);
         }
-        let deadline = window.submission_deadline(tokio::time::Instant::now(), term, *submitted);
+        let deadline =
+            window.submission_deadline(tokio::time::Instant::now(), term, *highest_ready);
+        *highest_ready = (*highest_ready).max(Some(term));
         // A leader whose submission times out may have died after
         // `RenewalReady`, so the next round must not start with it again.
         let timed_out = |preferred: &mut Option<SocketAddr>| {
@@ -1496,7 +1499,6 @@ impl HeartbeatContact<'_> {
         let attempt = renewal::Attempt::with_budget(term, previous == Some(term), budget);
         // A cancelled or failed write can still reach the leader.
         pending.submitted_term = Some(term);
-        *submitted = (*submitted).max(Some(term));
         let request = Request::Heartbeat {
             envelope: self.envelope.clone(),
             attempt: Some(attempt),

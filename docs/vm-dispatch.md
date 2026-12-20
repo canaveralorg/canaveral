@@ -258,10 +258,10 @@ ends the whole round at one deadline. Discovery at each endpoint is bounded by
 an equal share of the time left. A leader that has answered `RenewalReady`
 may use the rest of the round for its submission, except one equal share kept
 for the other endpoints. A successor that then answers `RenewalReady` in a
-higher term may use that kept share. A leader whose submission times out is
-no longer the control the next attempt starts with. A
-deposed or partitioned leader that the host can still reach therefore receives
-each round and records a refusal receipt. The supervisor keeps the deadline
+higher term may use that kept share even if the earlier leader's second
+TLS connection stalled before submission. A timeout on that connection
+or on submission removes the leader from the preferred position. A
+reachable deposed leader can still receive probes and record refusals. The supervisor keeps the deadline
 set by the last grant, because an unsigned refusal never reaches it.
 
 While connected to a stable pair of voters, the host daemon gathers signed
