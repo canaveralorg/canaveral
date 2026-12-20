@@ -979,15 +979,19 @@ other two voters the interim and quiet voters.
 | Phase | Groups applied | Expected evidence |
 | --- | --- | --- |
 | Split | actor → target | A fresh write through c1. The interim and quiet voters reach c1's applied index after the write, while the target stays below it. c1 logs a dropped `Append` for the target with the split's ID. |
-| Lose | quiet → actor and target, target → actor and quiet, actor → quiet | Only the interim voter can reach a majority. All four agree on it at a higher term. The target reaches its applied index. The interim voter grants a renewal. |
-| Reverse | Replace the quiet and target groups with quiet → actor and interim, then interim → actor and quiet. Keep the split and actor → quiet. | The target leads at a higher term and grants a renewal. c1 applies its entries under the split. The target logs a suffix reply from c1, and c1 logs permitted `Append` replies. |
+| Lose | quiet → actor and target, target → actor and quiet, then depose the actor | Only the interim voter can reach a majority. All four agree on it at a higher term. The target reaches its applied index. The interim voter grants a renewal. |
+| Reverse | Replace the quiet and target groups with quiet → actor and interim, and actor → quiet. Keep the split and depose the interim voter. | The target leads at a higher term and grants a renewal. c1 applies its entries under the split. The target logs a suffix reply from c1, and c1 logs permitted `Append` replies. |
 | Confirm | Heal the split and actor → quiet. | All four confirm the target in that same term, with two successive reports after healing. |
-| Regain | Clear the remaining cuts. Quiet → target and interim, interim → target and quiet, then target → interim and quiet. | c1 regains the lead at a higher term and makes a second write. The target applies it. c1 logs a suffix reply from the target after healing and grants a renewal. |
+| Regain | Clear the remaining cuts. Quiet → target and interim, interim → target and quiet, then depose the target. | c1 regains the lead at a higher term and makes a second write. The target applies it. c1 logs a suffix reply from the target after healing and grants a renewal. |
 
-A follower can name the leader only when it can send a `Barrier` request
-to that leader. Each steering cut leaves that path open while preventing
-the other candidates from reaching three votes. The original split cuts
-one extra path. The target can lose sight of c1 at first, and c1 cannot
+An isolated leader can still suppress an election by sending heartbeats
+to the intended successor. To depose it, block all its remaining outgoing
+request paths until the successor reports its own quorum read in a higher
+term. That report only triggers healing of the deposition group. A follower
+can name the leader only when it can send a `Barrier` request to that
+leader, so the runner collects the election evidence after this heal.
+
+The original split cuts one extra path. The target can lose sight of c1 at first, and c1 cannot
 send a barrier to the target when the leadership reverses. In either
 case only that follower may report `quorum_unavailable`, with a fresh
 status and applied index. The other three must agree. Each round in

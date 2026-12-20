@@ -152,12 +152,13 @@ export function proof5Plan(receipt, { workload, peer = 'cnv-lab-c2', cutS, recei
       split: group(actor, [target], cutS),
       quiet: group(quiet, [actor, target], steer),
       'hold-target': group(target, [actor, quiet], steer),
-      'depose-actor': group(actor, [quiet], steer),
+      'depose-actor': group(actor, [interim, quiet], steer),
+      'reverse-actor': group(actor, [quiet], steer),
       'reverse-quiet': group(quiet, [actor, interim], steer),
-      'depose-interim': group(interim, [actor, quiet], steer),
+      'depose-interim': group(interim, [actor, target, quiet], steer),
       'regain-quiet': group(quiet, [target, interim], steer),
       'regain-interim': group(interim, [target, quiet], steer),
-      'depose-target': group(target, [interim, quiet], steer),
+      'depose-target': group(target, [actor, interim, quiet], steer),
     },
     receipt: { commit: receipt.commit, build_sha256: receipt.build_sha256, installation_id: receipt.installation_id,
       raft_leader: receipt.raft_leader },
@@ -456,8 +457,26 @@ export async function runProof5(plan, io, output) {
     requireProof5(healed.every(Boolean), `Unable to confirm healing for ${keys.join(', ')}.`);
   };
   const statusOf = (round, slot) => round.status[slot.guest];
-  const agreedOn = (round, slot, after) => round.leader?.nodeId === slot.node_id && round.leader.term > after;
   const ledBy = (round, slot, term) => round.leader?.nodeId === slot.node_id && round.leader.term === term;
+  // Even an isolated leader sends heartbeats. Cut its requests to the
+  // intended successor until that voter reports its own higher-term
+  // ReadIndex. This only triggers healing: it never proves the transition.
+  // Lift the deposition so the old leader can forward Barrier again.
+  const elect = async (key, slot, after, phase) => {
+    const group = await startGroup(key);
+    const deadline = io.hrtime() + seconds(proof5Limits.elect_s);
+    const message = `The voters did not agree on ${slot.guest} as leader.`;
+    const provisional = await waitFor(round => {
+      const self = statusOf(round, slot);
+      return proof5StatusFresh(self) && self.leader?.nodeId === slot.node_id &&
+        self.leader.status === 'known' && self.leader.term > after && round;
+    }, proof5Limits.elect_s * 1000, message, phase + ': successor barrier');
+    const term = statusOf(provisional, slot).leader.term;
+    group.successor_barrier = { round: provisional.index, guest: slot.guest, term };
+    await release(key);
+    return waitFor(round => ledBy(round, slot, term) && round,
+      Math.max(0, Math.floor(Number(deadline - io.hrtime()) / 1e6)), message, phase + ': election');
+  };
   const write = async (phase, leader) => {
     const id = io.uuid();
     const result = await timed(() => io.guest(actor, 'write', id));
@@ -613,9 +632,7 @@ export async function runProof5(plan, io, output) {
     // the actor, so only the interim voter can win the election.
     phase = 'lose';
     await Promise.all([startGroup('quiet'), startGroup('hold-target')]);
-    await startGroup('depose-actor');
-    const lost = await waitFor(round => agreedOn(round, interim, t0) && round,
-      proof5Limits.elect_s * 1000, `The voters did not agree on ${interim.guest} as leader.`, 'lose: election');
+    const lost = await elect('depose-actor', interim, t0, 'lose');
     const t1 = lost.leader.term;
     const caught = await caughtUp(interim, t1, [target], lost, `${target.guest} did not catch up from ${interim.guest}.`,
       'lose: catch-up');
@@ -627,11 +644,8 @@ export async function runProof5(plan, io, output) {
     // target leads while the split still suppresses the actor's requests.
     phase = 'reverse';
     await release('hold-target', 'quiet');
-    await startGroup('reverse-quiet');
-    await startGroup('depose-interim');
-    const reversed = await waitFor(round => agreedOn(round, target, t1) && round,
-      proof5Limits.elect_s * 1000, `The voters did not agree on ${target.guest} as leader with ${actor.guest} running.`,
-      'reverse: election');
+    await Promise.all([startGroup('reverse-quiet'), startGroup('reverse-actor')]);
+    const reversed = await elect('depose-interim', target, t1, 'reverse');
     const t2 = reversed.leader.term;
     const accepted = await caughtUp(target, t2, [actor], reversed, `${actor.guest} did not apply the entries of ${target.guest}.`,
       'reverse: accepted');
@@ -643,7 +657,7 @@ export async function runProof5(plan, io, output) {
 
     // All four must confirm the same reverse term before steering again.
     phase = 'confirm';
-    await release('split', 'depose-actor');
+    await release('split', 'reverse-actor');
     const healedReference = await observe('confirm: split healed');
     const confirmed = await waitFor(round => ledBy(round, target, t2) &&
       voters.every(slot => appliedSince(round, slot, healedReference) !== null) && round,
@@ -652,11 +666,9 @@ export async function runProof5(plan, io, output) {
     evidence.phases.reverse.confirmed_round = confirmed.index;
 
     phase = 'regain';
-    await release('reverse-quiet', 'depose-interim');
+    await release('reverse-quiet');
     await Promise.all([startGroup('regain-quiet'), startGroup('regain-interim')]);
-    await startGroup('depose-target');
-    const regained = await waitFor(round => agreedOn(round, actor, t2) && round,
-      proof5Limits.elect_s * 1000, `The voters did not agree on ${actor.guest} regaining the lead.`, 'regain: election');
+    const regained = await elect('depose-target', actor, t2, 'regain');
     const t3 = regained.leader.term;
     const second = await write('regain', actor);
     const rewritten = await observe('regain: after write');

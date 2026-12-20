@@ -82,7 +82,7 @@ test('phase1 proof 5 plan requires the four-voter deployment, placed hosts and a
     ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-c4']);
   assert.equal(planned.cutS, 300);
   assert.deepEqual(planned.groups.split, { from: 'cnv-lab-c1', to: ['cnv-lab-c2'], seconds: 300 });
-  assert.deepEqual(planned.groups['depose-actor'].to, ['cnv-lab-c4']);
+  assert.deepEqual(planned.groups['depose-actor'].to, ['cnv-lab-c3', 'cnv-lab-c4']);
   const other = plan({ peer: 'cnv-lab-c4' });
   assert.deepEqual([other.target, other.interim, other.quiet].map(slot => slot.guest), ['cnv-lab-c4', 'cnv-lab-c2', 'cnv-lab-c3']);
   assert.throws(() => plan({ peer: 'cnv-lab-c1' }), /--peer/);
@@ -152,6 +152,9 @@ function world(planned, scenario = {}) {
   const step = () => {
     const able = voters.filter(requester);
     let candidate = able.length === 1 && able[0] !== state.leader ? able[0] : null;
+    // A leader can continue heartbeating one follower even without enough
+    // replies for ReadIndex. That follower will never start a campaign.
+    if (candidate && !cutOf(state.leader, candidate)) candidate = null;
     if (candidate && scenario.wrongLeader && candidate === planned.interim) candidate = planned.quiet;
     if (scenario.noElection) candidate = null;
     // Give the stop, replacement and restart cases enough simulated time
@@ -387,6 +390,12 @@ test('phase1 proof 5 preserves a barrier path through steering and confirms the 
   assert.equal(evidence.status, 'passed', JSON.stringify(evidence.errors));
   const { lose, reverse, regain } = evidence.phases;
   const round = index => evidence.rounds[index];
+  for (const [key, elected] of [['depose-actor', lose], ['depose-interim', reverse], ['depose-target', regain]]) {
+    const group = evidence.groups[key];
+    assert.equal(group.successor_barrier.term, elected.leader.term);
+    assert.ok(group.successor_barrier.round < elected.round);
+    assert.ok(BigInt(group.mac_exited_ns) <= BigInt(round(elected.round).mac_sent_ns));
+  }
   assert.equal(round(lose.round).leader_witnesses.length, 4);
   assert.deepEqual(round(reverse.round).leader_witnesses, ['cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-c4']);
   assert.equal(round(reverse.round).status['cnv-lab-c1'].leader.reason, 'quorum_unavailable');
@@ -416,21 +425,23 @@ test('phase1 proof 5 steers leaders in turn under a one-way split and passes onl
     group('split', 'cnv-lab-c1', 'cnv-lab-c2'),
     group('quiet', 'cnv-lab-c4', 'cnv-lab-c1,cnv-lab-c2'),
     group('hold-target', 'cnv-lab-c2', 'cnv-lab-c1,cnv-lab-c4'),
-    group('depose-actor', 'cnv-lab-c1', 'cnv-lab-c4'),
+    group('depose-actor', 'cnv-lab-c1', 'cnv-lab-c3,cnv-lab-c4'),
+    ['fault-heal', id(4)],
     ['fault-heal', id(3)],
     ['fault-heal', id(2)],
     group('reverse-quiet', 'cnv-lab-c4', 'cnv-lab-c1,cnv-lab-c3'),
-    group('depose-interim', 'cnv-lab-c3', 'cnv-lab-c1,cnv-lab-c4'),
+    group('reverse-actor', 'cnv-lab-c1', 'cnv-lab-c4'),
+    group('depose-interim', 'cnv-lab-c3', 'cnv-lab-c1,cnv-lab-c2,cnv-lab-c4'),
+    ['fault-heal', id(7)],
     ['fault-heal', id(1)],
-    ['fault-heal', id(4)],
-    ['fault-heal', id(5)],
     ['fault-heal', id(6)],
+    ['fault-heal', id(5)],
     group('regain-quiet', 'cnv-lab-c4', 'cnv-lab-c2,cnv-lab-c3'),
     group('regain-interim', 'cnv-lab-c3', 'cnv-lab-c2,cnv-lab-c4'),
-    group('depose-target', 'cnv-lab-c2', 'cnv-lab-c3,cnv-lab-c4'),
+    group('depose-target', 'cnv-lab-c2', 'cnv-lab-c1,cnv-lab-c3,cnv-lab-c4'),
+    ['fault-heal', id(10)],
     ['fault-heal', id(9)],
     ['fault-heal', id(8)],
-    ['fault-heal', id(7)],
   ]);
   assert.deepEqual(evidence.result.leaders.map(entry => [entry.guest, entry.term]),
     [['cnv-lab-c1', 3], ['cnv-lab-c3', 4], ['cnv-lab-c2', 5], ['cnv-lab-c1', 6]]);
