@@ -749,6 +749,35 @@ coverage:
           - "lab::phase1 proof 6 is inconclusive without a distinct election, activation, renewal or full observation"
           - "lab::phase1 proof 6 entry point refuses without the phase1 lab profile or owned slots before any guest call"
   - capabilities:
+      - feature:lab_linux_phase1_leader_churn_one_way_split_proof
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 proof 5 arguments name the receipt, workload reservation and a new evidence directory"
+          - "lab::phase1 proof 5 plan requires the four-voter deployment, placed hosts and a reservation workload"
+          - "lab::phase1 proof 5 refuses before any fault without an owned live deployment led by c1 and a placed workload"
+          - "lab::phase1 proof 5 steers leaders in turn under a one-way split and passes only with positive Raft evidence"
+          - "lab::phase1 proof 5 grades refused cuts, unobserved or unsteered transitions and missing writes as inconclusive and heals every group"
+          - "lab::phase1 proof 5 fails a reversed cut or a forbidden frame and never passes on incomplete histories"
+          - "lab::phase1 proof 5 checks hosts keep no replaced workload with exact supervisor and receipt records"
+          - "lab::phase1 proof 5 heals every group and grades an interruption or unconfirmed cleanup honestly"
+          - "lab::phase1 proof 5 guest reads only validated lab Raft fault events from this boot"
+          - "lab::phase1 proof 5 guest writes one marker organisation through the c1 operator session only"
+          - "lab::phase1 proof 5 entry point refuses without the phase1 lab profile or owned slots before any guest call"
+      - job: core/lab-macos
+        tests:
+          - "lab::phase1 proof 5 arguments name the receipt, workload reservation and a new evidence directory"
+          - "lab::phase1 proof 5 plan requires the four-voter deployment, placed hosts and a reservation workload"
+          - "lab::phase1 proof 5 refuses before any fault without an owned live deployment led by c1 and a placed workload"
+          - "lab::phase1 proof 5 steers leaders in turn under a one-way split and passes only with positive Raft evidence"
+          - "lab::phase1 proof 5 grades refused cuts, unobserved or unsteered transitions and missing writes as inconclusive and heals every group"
+          - "lab::phase1 proof 5 fails a reversed cut or a forbidden frame and never passes on incomplete histories"
+          - "lab::phase1 proof 5 checks hosts keep no replaced workload with exact supervisor and receipt records"
+          - "lab::phase1 proof 5 heals every group and grades an interruption or unconfirmed cleanup honestly"
+          - "lab::phase1 proof 5 guest reads only validated lab Raft fault events from this boot"
+          - "lab::phase1 proof 5 guest writes one marker organisation through the c1 operator session only"
+          - "lab::phase1 proof 5 entry point refuses without the phase1 lab profile or owned slots before any guest call"
+  - capabilities:
       - feature:lab_macos_restore_clone
     checks:
       - job: core/lab-macos

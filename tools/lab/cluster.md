@@ -348,6 +348,9 @@ leader, term, workload identity and healthy replication before the cut.
    interval to assess proof 5. An election that selects a different
    leader leaves the reverse exchange unproven for this run.
 
+`tools/lab/proof5.mjs` runs these steps and grades the evidence. See
+[prove leader churn under a one-way split](#prove-leader-churn-under-a-one-way-split-proof-5).
+
 For proofs 7 and 8, use `paths` between c1,c2 and c3,c4,h1. Capture the
 counter evidence for the dedicated Raft and WireGuard rules alongside the
 recovery attempts. A successful cut alone supplies no failover result.
@@ -838,6 +841,88 @@ Afterwards c4 is a voter outside the three-voter topology and has no mesh,
 so deploy refuses both topologies. Run `tools/lab/lab reset --confirm`
 (four voters) and deploy again with `--voters=3` before host loss or another
 proof 6.
+
+## Prove leader churn under a one-way split (proof 5)
+
+`tools/lab/proof5.mjs` drives [phase 1 item 5](../../docs/architecture.md#what-phase-1-must-prove)
+on the four-voter deployment with ordinary renewal and protected host
+failover. It needs a phase1 build with the Raft fault hook, every voter's
+daemon opted in to lab Raft cuts, and a protected VM running and renewing on
+one host. Pass the workload's reservation UUID, which the heartbeat and
+supervisor records use, not the VM resource UUID. Derive it with
+`vmWorkloadId(ORG, PROJECT, VM_UUID)` from `tools/lab/phase1-workload-id.mjs`.
+Run Node directly with the phase1 profile and home and a new evidence
+directory:
+
+```bash
+node tools/lab/proof5.mjs --receipt="$RECEIPT" --workload="$WORKLOAD_ID" "$evidence/proof5"
+```
+
+`--peer` selects the voter cut off from c1 (`cnv-lab-c2` by default).
+`--cut-s` sets the split's guest deadline from 240 to 300 seconds; the
+default is 300. The command takes no password, session or key. Its one write
+is a marker organisation, `Phase 1 proof 5 write`, created with a fresh ID
+through c1's own operator session, which stays on c1.
+
+Before any fault, the runner refuses unless `lab list` shows the six slots
+owned, ready and running. Each guest's owner stamp, boot, installation and
+node must match the receipt. The four voters must agree on c1 as leader and
+report an applied index. The workload must hold a current renewal grant from
+one host, with a live supervisor deadline and a populated scope there alone.
+Every fault is a `lab fault-group ... raft-requests-one-way` cut, ended by
+its ID with `lab fault-heal`. Call c1 the actor, the peer the target, and the
+other two voters the interim and quiet voters.
+
+| Phase | Groups applied | Expected evidence |
+| --- | --- | --- |
+| Split | actor → target | A fresh write through c1. The interim and quiet voters apply it while the target lags. c1 logs a dropped `Append` for the target with the split's ID. |
+| Lose | quiet → all, target → all, then actor → interim,quiet | Only the interim voter can send requests. All four agree on it at a higher term. The target catches up. |
+| Reverse | target hold healed, then interim → all | The target leads at a higher term while c1 keeps running under the split. c1 applies its entries. The target logs `lab received a Raft AppendEntries suffix reply` from c1. c1 logs permitted `Append` replies. |
+| Regain | split and actor groups healed, then target → all | c1 regains the lead at a higher term and makes a second write. The target applies it. c1 logs a suffix reply from the target after the split ended. |
+
+The runner then heals every remaining group. A transition waits up to 60
+seconds and catch-up up to 45. Each check polls every two seconds. Each
+group must report ready within 60 seconds, and each heal within 90.
+A group's guest deadline of at most 300 seconds also removes its markers.
+
+The split must still hold when the target is seen leading and c1 is seen
+applying its entries. The run then collects four sets of records: each
+voter's heartbeat receipts for the workload, and the supervisor records
+for every execution on both hosts. It also collects the Raft fault events
+from each voter's journal for this boot and the unit identities of all six
+guests. It calibrates each voter's clock before the split and after
+collection. Journal events count only when their mapped interval lies inside
+a group's certain interval. That interval starts when the group was
+confirmed ready. It ends at the earliest of the heal request, lab's exit and
+the spawn time plus the group's deadline.
+
+`proof5.json` keeps the plan, every group's command, ID, run log and Mac
+timestamps, each observation round, the leaders in order, both writes, all
+receipts, supervisor records and Raft events, and the verdict. A missing
+precondition is `refused` (exit 1). The run is `inconclusive` (exit 3) in
+these cases:
+
+- A transition was not observed, or the leaders did not run c1, interim,
+  target, c1.
+- A group was refused, for example a daemon without the Raft-cut opt-in.
+- A write was not confirmed, or a Raft event is missing.
+- A history is incomplete or truncated, or a calibration is missing.
+- A daemon or supervisor restarted, or a guest rebooted.
+- The run was interrupted.
+
+These count as `failed` (exit 1): drops by the target toward c1 under the
+split, a request logged as permitted, or a term that goes backwards. So do
+two executions seen running together, an execution kept after its
+replacement ran, or a replacement on another node. An unconfirmed group
+cleanup also exits 1.
+
+No operator write is possible under the target. The operator session is on
+c1, whose API refuses writes while it does not lead. Its forwarded `Propose`
+would also be suppressed by the split. The reverse exchange therefore rests
+on the new leader's own entries: c1's applied index and the target's suffix
+reply event. A ping or TCP handshake alone is not enough. Unsteered leaders,
+extra dropped request types such as `RenewalRound`, and a workload that
+stopped without a replacement appear in `notes`.
 
 ## Phase 1 proof 9 ingress expiry and catch-up
 

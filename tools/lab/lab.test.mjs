@@ -8,6 +8,7 @@ import './host-loss.test.mjs';
 import './loss-stop.test.mjs';
 import './drain-move.test.mjs';
 import './proof6.test.mjs';
+import './proof5.test.mjs';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, createPrivateKey, createPublicKey, randomBytes } from 'node:crypto';
