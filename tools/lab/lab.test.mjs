@@ -4171,7 +4171,18 @@ function phase1Provision(lab) {
 args="$*"
 printf '%s\\n' "\${args//"$LAB_GUEST"/}" >> "$LAB_TEST_PROVISION"
 [[ $1 != -n ]] || shift
-case "\${*: -1}" in "$LAB_GUEST"/*) exec "$@" ;; esac
+case "\${*: -1}" in
+  "$LAB_GUEST"/*)
+    case "$1" in
+      install|mktemp|tee|chmod|rm) exec "$@" ;;
+      ln)
+        [[ $2 == -T && $3 == "$LAB_GUEST"/* && $# == 4 ]] || exit 47
+        # macOS ln lacks GNU -T. This fixture publishes files only.
+        [[ ! -d $4 ]] || exit 47
+        exec /bin/ln "$3" "$4" ;;
+      *) exit 47 ;;
+    esac ;;
+esac
 `);
   lab.executable('networkctl', `#!/bin/sh
 printf 'networkctl %s\\n' "$*" >> "$LAB_TEST_PROVISION"
@@ -4224,12 +4235,15 @@ test('phase1 provisioning adds owned networkd drop-ins and refuses foreign files
   const fresh = guest();
   mkdirSync(fresh.path('networkd.conf.d'));
   writeFileSync(fresh.path('networkd.conf.d/foreign.conf'), 'foreign\n');
+  // A pre-existing temporary-looking name is not owned by provisioning.
+  symlinkSync('foreign.conf', fresh.path(manager + '.new'));
   const first = fresh.run();
   assert.equal(first.status, 0, first.stderr);
   for (const [name, expected] of Object.entries(content)) {
     assert.equal(read(fresh.path(name)), expected);
     assert.equal(statSync(fresh.path(name)).mode & 0o777, 0o644);
-    assert.ok(!existsSync(fresh.path(name + '.new')));
+    if (name === manager) assert.equal(readlinkSync(fresh.path(name + '.new')), 'foreign.conf');
+    else assert.ok(!existsSync(fresh.path(name + '.new')));
   }
   assert.equal(read(fresh.path('networkd.conf.d/foreign.conf')), 'foreign\n');
   assert.ok(first.calls.indexOf('keep-dhcp.conf') < first.calls.indexOf('apt-get'));

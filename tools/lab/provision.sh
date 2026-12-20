@@ -46,10 +46,15 @@ if [[ $profile == phase1 ]]; then
     path=${dropins[i]} directory=${dropins[i]%/*}
     [[ ! -e $path ]] || continue
     [[ -d $directory ]] || sudo -n install -d -m 0755 "$directory"
-    # networkd ignores the temporary name, so it never reads a partial file.
-    printf '%s\n' "${dropins[i + 1]}" | sudo -n tee "$path.new" >/dev/null
-    sudo -n chmod 0644 "$path.new"
-    sudo -n mv -f "$path.new" "$path"
+    # Publish a complete file without following a pre-existing temporary
+    # name or replacing any target that appeared since the check above.
+    (
+      temporary=$(sudo -n mktemp "$directory/.canaveral-mesh.XXXXXXXX")
+      trap 'sudo -n rm -f -- "$temporary"' EXIT
+      printf '%s\n' "${dropins[i + 1]}" | sudo -n tee "$temporary" >/dev/null
+      sudo -n chmod 0644 "$temporary"
+      sudo -n ln -T "$temporary" "$path"
+    )
   done
 fi
 
