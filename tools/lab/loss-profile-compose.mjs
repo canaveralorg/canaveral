@@ -11,7 +11,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import {
   actualExecutions, buildLossTimingProfile, canonicalProfile, candidateSummary, defaultIo, labHome,
-  lossTimingDeployment, parseLossTimingProfile, parseMeasurement, planLossTiming, proof6Candidate, spareOption,
+  inspectCandidate, lossTimingDeployment, parseLossTimingProfile, parseMeasurement, planLossTiming, spareOption,
   timingSummary, usesMeasurement,
 } from './loss-timing.mjs';
 import { digest, read } from './phase1-transfer.mjs';
@@ -153,7 +153,7 @@ export async function main(argv, { env = process.env, io, log = console.log } = 
     for (const key of Object.keys(env)) if (key.startsWith('LIMA_') && key !== 'LIMA_HOME') delete env[key];
     runIo = { ...defaultIo(receipt), sleep };
   }
-  const candidate = spare ? proof6Candidate(receipt, await runIo.inspectSpare()) : undefined;
+  const candidate = spare ? await inspectCandidate(receipt, runIo) : undefined;
   const { profileBytes, ...result } = await composeLossProfile({ receipt, version: Number(version), files, candidate },
     runIo);
   if (profileBytes) writeFileSync(output, profileBytes, { flag: 'wx', mode: 0o600 });

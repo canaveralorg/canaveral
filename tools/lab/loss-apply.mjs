@@ -27,7 +27,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import {
   canonicalProfile, candidateSummary, checkCandidateStatus, classifyTiming, defaultIo as planIo, labHome,
-  lossTimingDeployment, parseLossTimingProfile, planLossTiming, proof6Candidate, spareOption, timingSummary,
+  inspectCandidate, lossTimingDeployment, parseLossTimingProfile, planLossTiming, spareOption, timingSummary,
 } from './loss-timing.mjs';
 import { digest, read, transfer } from './phase1-transfer.mjs';
 
@@ -152,7 +152,7 @@ export function inspected(slot, seen) {
 
 // The live candidate must still be the one the profile was composed for.
 async function confirmCandidate(io, receipt, deployment) {
-  const fresh = proof6Candidate(receipt, await io.inspectSpare());
+  const fresh = await inspectCandidate(receipt, io);
   const { guest, role, node_id, boot_id, management_ipv4 } = deployment.candidate;
   need(same(fresh, { guest, role, node_id, boot_id, management_ipv4 }),
     `${guest}: the live spare is not the candidate (build, boot, node or address changed).`);
@@ -325,7 +325,7 @@ export async function main(argv, { env = process.env, io, log = console.log, lim
     for (const key of Object.keys(env)) if (key.startsWith('LIMA_') && key !== 'LIMA_HOME') delete env[key];
     runIo = defaultIo(receipt);
   }
-  const candidate = spare ? proof6Candidate(receipt, await runIo.inspectSpare()) : undefined;
+  const candidate = spare ? await inspectCandidate(receipt, runIo) : undefined;
   const result = await applyLossTiming({ receipt, profileBytes, version: Number(version), measurementBytes, candidate },
     runIo, limits);
   log(JSON.stringify(result, null, 2));

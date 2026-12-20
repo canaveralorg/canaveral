@@ -138,14 +138,27 @@ const labSettingsOf = controls => {
 // check must name. Whether it is a caught-up learner and not a voter is
 // confirmed from its live status by the plan and the apply.
 export function proof6Candidate(receipt, inspection) {
+  return checkedCandidate(candidateContext(receipt), inspection);
+}
+
+// Check the receipt before any guest access. A legacy deployment can
+// name the same numbered spare in a different lab.
+export async function inspectCandidate(receipt, io) {
+  const context = candidateContext(receipt);
+  return checkedCandidate(context, await io.inspectSpare());
+}
+
+function candidateContext(receipt) {
   const deployment = lossTimingDeployment(receipt);
   need(deployment.voters === 3, `A candidate learner needs a three-voter receipt, not ${deployment.voters} voters.`);
   const ids = deployment.controls.map(slot => slot.node_id);
   const sets = receipt.roster?.membership?.voterSets;
   need(Array.isArray(sets) && sets.length === 1 && Array.isArray(sets[0]) && sets[0].length === ids.length &&
     ids.every(id => sets[0].includes(id)), 'The receipt roster is not exactly the three control slots.');
-  const settings = labSettingsOf(receipt.lab_controls);
-  const seen = inspection;
+  return { deployment, settings: labSettingsOf(receipt.lab_controls) };
+}
+
+function checkedCandidate({ deployment, settings }, seen) {
   const name = `${spareGuest} inspection`;
   need(object(seen) && seen.build_sha256 === deployment.build_sha256, `${name}: not the receipt's staged build.`);
   need(uuid.test(seen.boot_id ?? ''), `${name}: no boot ID.`);
@@ -711,7 +724,7 @@ export async function main(argv, { env = process.env, io, log = console.log } = 
     for (const key of Object.keys(env)) if (key.startsWith('LIMA_') && key !== 'LIMA_HOME') delete env[key];
     runIo = defaultIo(receipt);
   }
-  const candidate = spare ? proof6Candidate(receipt, await runIo.inspectSpare()) : undefined;
+  const candidate = spare ? await inspectCandidate(receipt, runIo) : undefined;
   const plan = await planLossTiming({ receipt, profileBytes, version: Number(version), measurementBytes }, runIo,
     { candidate });
   log(JSON.stringify(plan, null, 2));

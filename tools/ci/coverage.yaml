@@ -770,6 +770,7 @@ coverage:
           - "lab::phase1 loss profile with a spare learner covers it in every voter bound through the apply preflight"
           - "lab::phase1 loss timing apply with a candidate learner confirms it before and after and never restarts it"
           - "lab::phase1 apply-timing with --spare reads the candidate from the live spare"
+          - "lab::phase1 spare commands reject an old deployment before inspecting the new guest"
       - job: core/lab-macos
         tests:
           - "lab::phase1 loss timing candidate is the spare learner from a matching live inspection, by opt-in only"
@@ -779,6 +780,7 @@ coverage:
           - "lab::phase1 loss profile with a spare learner covers it in every voter bound through the apply preflight"
           - "lab::phase1 loss timing apply with a candidate learner confirms it before and after and never restarts it"
           - "lab::phase1 apply-timing with --spare reads the candidate from the live spare"
+          - "lab::phase1 spare commands reject an old deployment before inspecting the new guest"
   - capabilities:
       - feature:lab_linux_phase1_host_loss_proofs
     checks:

@@ -11,8 +11,10 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { applyDeployment, applyLossTiming, classifyTiming, exitCodes, lossTimingEnvelope, main } from './loss-apply.mjs';
+import { main as measure } from './loss-clock-measure.mjs';
+import { main as compose } from './loss-profile-compose.mjs';
 import {
-  boundRules, canonicalProfile, measurementKind, measurementSetReference, parseLossTimingProfile, timingSummary,
+  boundRules, canonicalProfile, main as plan, measurementKind, measurementSetReference, parseLossTimingProfile, timingSummary,
 } from './loss-timing.mjs';
 
 const guestScript = fileURLToPath(new URL('./loss-apply-guest.sh', import.meta.url));
@@ -681,6 +683,35 @@ test('phase1 loss timing apply with a candidate learner confirms it before and a
     const promoted = await applyLossTiming(spareInput(), spareCluster({}, { learner }), limits);
     assert.equal(promoted.status, 'aborted');
     assert.match(promoted.error, error);
+  }
+});
+
+test('phase1 spare commands reject an old deployment before inspecting the new guest', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'cvl-spare-receipt.'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const receiptPath = join(dir, 'receipt.json');
+  const profilePath = join(dir, 'profile.json');
+  const measurement = join(dir, 'measurement.json');
+  const output = join(dir, 'output');
+  const list = spareMeasurements();
+  writeFileSync(profilePath, profile({ list }));
+  writeFileSync(measurement, list[0]);
+  const spare = '--spare=cvl-lab-c4';
+  const calls = [
+    [main, ['apply', spare, receiptPath, profilePath, '2', measurement]],
+    [plan, ['plan', spare, receiptPath, profilePath, '2', measurement]],
+    [compose, [spare, receiptPath, '2', output, measurement]],
+    [measure, ['measure', spare, receiptPath, output]],
+  ];
+  for (const index of [0, 4]) {
+    const old = receipt3();
+    old.guests[index].guest = old.guests[index].guest.replace('cvl-lab-', 'cnv-lab-');
+    writeFileSync(receiptPath, JSON.stringify(old));
+    for (const [run, args] of calls) {
+      const io = spareCluster();
+      await assert.rejects(run(args, { io, log: () => {} }), /managed phase1 slots in order/);
+      assert.deepEqual(io.calls, [], args[0]);
+    }
   }
 });
 

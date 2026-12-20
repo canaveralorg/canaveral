@@ -14,7 +14,7 @@ import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { guestClockBounds, macSleepCheck, timerPeriodMs } from './loss-clock-bounds.mjs';
-import { candidateSlot, inspectSpare, proof6Candidate, spareOption } from './loss-timing.mjs';
+import { candidateSlot, inspectCandidate, inspectSpare, spareOption } from './loss-timing.mjs';
 import { legacyHomeMessage, legacyLabEntries } from './legacy-slots.mjs';
 import { digest, read } from './phase1-transfer.mjs';
 
@@ -403,7 +403,7 @@ export async function main(argv, { env = process.env, io, log = console.log } = 
   }
   // The candidate is read live from the spare before any sample. Its
   // sampler then refuses another slot, address, boot or identity.
-  if (spare) deployment = lossClockDeployment(receipt, { candidate: proof6Candidate(receipt, await runIo.inspectSpare()) });
+  if (spare) deployment = lossClockDeployment(receipt, { candidate: await inspectCandidate(receipt, runIo) });
   mkdirSync(output, { mode: 0o700 });
   const parameters = { seconds, intervalMs, condition };
   const run = await measureLossClocks({ deployment, ...parameters }, runIo);
