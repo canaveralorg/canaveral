@@ -188,11 +188,140 @@ installer_plan() {
   return "$status"
 }
 
+# One expected slot entry: its type, owner and private mode, as the helper
+# requires them. Symlinks are reported before anything follows them.
+slot_entry() {
+  local label=$1 path=$2 type=$3 problem='' loose
+  if [[ -L $path ]]; then
+    problem='is a symlink'
+  elif [[ ! -e $path ]]; then
+    problem='is missing'
+  elif [[ $type == directory && ! -d $path ]]; then
+    problem='is not a directory'
+  elif [[ $type != directory && ! -f $path ]]; then
+    problem='is not a regular file'
+  elif [[ ! -O $path ]]; then
+    problem='belongs to another account'
+  elif ! loose=$(find "$path" -prune \( -perm -040 -o -perm -020 -o -perm -010 \
+    -o -perm -004 -o -perm -002 -o -perm -001 \) -print 2>/dev/null); then
+    problem='cannot be inspected'
+  elif [[ -n $loose ]]; then
+    problem='is accessible to group or other accounts'
+  elif [[ ! -r $path ]] || [[ $type == directory && ! -x $path ]] ||
+    [[ $type == lock && ! -w $path ]]; then
+    problem='is unreadable or lacks required access'
+  fi
+  [[ -z $problem ]] && return 0
+  printf '%s %s.\n' "$label" "$problem"
+  return 1
+}
+
+# Classify one record without printing any of it. jq errors can quote input,
+# so discard all of its output.
+slot_record() {
+  local label=$1 path=$2
+  if ! jq -es '
+    def uuid: type == "string" and length == 36 and
+      test("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$");
+    def nonzero: uuid and . != "00000000-0000-0000-0000-000000000000";
+    length == 1 and (.[0] |
+      type == "object" and (.host | nonzero) and
+      (.journalID == null or (.journalID | uuid)) and
+      (.boot == null or (.boot | uuid)) and
+      (.sequence | type == "number" and . > 0 and . == floor and . <= 9007199254740991) and
+      (.roots | type == "array" and all(.[]; type == "string")) and
+      (.host as $host | .reservations | type == "array" and length <= 2 and all(.[];
+        type == "object" and
+        (.run | type == "object" and (.generation | uuid) and
+          (.instance | type == "object" and (.id | uuid) and
+            (.installation | uuid) and (.ownership | uuid))) and
+        (.session | type == "object" and .host == $host and (.boot | nonzero)) and
+        (.directory | type == "string") and (.started | type == "boolean"))))
+  ' "$path" >/dev/null 2>&1; then
+    printf '%s is empty, incomplete or not a valid slot record.\n' "$label"
+    return 1
+  fi
+  local status=0
+  if ! jq -es '.[0] | (.journalID | . != null and . != "00000000-0000-0000-0000-000000000000") and
+    (.boot | . != null and . != "00000000-0000-0000-0000-000000000000")' "$path" >/dev/null 2>&1; then
+    printf '%s is a legacy record without a usable journalID and boot.\n' "$label"
+    status=1
+  fi
+  if ! jq -es '.[0].reservations == []' "$path" >/dev/null 2>&1; then
+    printf '%s holds reservations.\n' "$label"
+    status=1
+  fi
+  return "$status"
+}
+
+# Read-only look at the files MacGuestSlots expects. It takes no lock and never
+# opens the kernel watermark, so it cannot show that admission would succeed.
+slot_preflight() {
+  local status=0 journal_read=false anchor_read=false directory anchors journal anchor
+  if [[ ${HOME:-} != /* ]]; then
+    printf '%s\n' 'Slot preflight unavailable: HOME must be an absolute path.' >&2
+    return 2
+  fi
+  if ! command -v jq >/dev/null; then
+    printf '%s\n' 'Slot preflight unavailable: jq is required.' >&2
+    return 2
+  fi
+  directory=$HOME/.canaveral-macos-slots
+  anchors=$directory.ownership
+  journal=$directory/slots.json
+  anchor=$anchors/owners.json
+  if [[ ! -d $HOME || ! -x $HOME ]]; then
+    printf '%s\n' 'The home directory cannot be inspected.'
+    status=1
+  else
+    if slot_entry 'Journal directory' "$directory" directory &&
+      slot_entry 'Journal (slots.json)' "$journal" file; then
+      journal_read=true
+      slot_record 'Journal (slots.json)' "$journal" || status=1
+    else
+      status=1
+    fi
+    if slot_entry 'Ownership directory' "$anchors" directory; then
+      # The lock is checked by metadata only and is never opened.
+      slot_entry 'Ownership lock' "$anchors/lock" lock || status=1
+      if slot_entry 'Anchor (owners.json)' "$anchor" file; then
+        anchor_read=true
+        slot_record 'Anchor (owners.json)' "$anchor" || status=1
+      else
+        status=1
+      fi
+    else
+      status=1
+    fi
+    if $journal_read && $anchor_read && ! jq -es '
+      length == 2 and
+      (map({host, journalID, sequence, boot, roots, reservations}) | .[0] == .[1])
+    ' "$journal" "$anchor" >/dev/null 2>&1; then
+      printf '%s\n' 'Journal and anchor disagree or cannot be compared.'
+      status=1
+    fi
+  fi
+  if (( status == 0 )); then
+    printf '%s\n' 'Result: file shape is eligible for helper verification only.'
+  else
+    printf '%s\n' 'Result: file shape is not eligible for helper verification.'
+  fi
+  printf '%s\n' 'Not checked: kernel watermark, host and boot identity, live writers and locks. This grants no admission.'
+  return "$status"
+}
+
 case ${1:-} in
   budget) budget "$2" "$3" "$4" "$5" ;;
   sample) sample "$2" ;;
   inventory) inventory text ;;
   inventory-json) inventory json ;;
+  slot-preflight)
+    if [[ $# != 1 ]]; then
+      printf '%s\n' 'Usage: tools/lab/apple-host slot-preflight' >&2
+      exit 2
+    fi
+    slot_preflight
+    ;;
   installer-plan)
     shift
     plan=macos-split-plan

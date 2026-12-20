@@ -1335,6 +1335,32 @@ The external volume holds the
 public inputs and unsigned build output. Copy the helper and runner back
 to private scratch before signing and running them.
 
+Before provisioning, you can check the shape of the slot files of the
+account you are logged in as.
+
+```sh
+tools/lab/apple-host slot-preflight
+```
+
+The check is opt-in and read-only. It looks under `$HOME` for the journal
+`.canaveral-macos-slots/slots.json` and, in
+`.canaveral-macos-slots.ownership`, the anchor `owners.json` and the
+`lock` file. It prints no record contents. It reports entries that are
+missing, unreadable, symlinked, of the wrong type, owned by another account
+or open to other accounts, and records that are invalid, lack `journalID`
+or `boot`, disagree or hold reservations. Matching legacy records with no
+reservations still fail, because the helper refuses them.
+
+Exit status 0 means only that the files are eligible for helper
+verification, 1 that they are not and 2 that the check could not run. The
+check takes no lock, so a helper writing at the same time can make it fail.
+It reads no kernel watermark, host or boot identity or process list, and it
+does not repeat the helper's open-time protection against replaced files.
+An empty file or reservation list grants nothing. The helper finds the home
+directory from the account record, so run the check with `HOME` unchanged.
+The check repairs nothing. See
+[macOS install and slot recovery](../src/core/compute/backends/vm/providers/apple/macos-guests.md).
+
 To provision slots, set `CNV_APPLE_INIT_MACOS_SLOTS=1` after accounting for
 all local guests and disk writers. Set `CNV_APPLE_MACOS_ROOTS_FILE` to a
 private JSON file with `{"roots": [...]}` containing the absolute paths of

@@ -4774,6 +4774,161 @@ test('macOS slot provisioning keeps the full supplied root inventory', (t) => {
   assert.equal(inventory('{"roots":[]} {"roots":[]}').status, 5);
 });
 
+// The preflight runs against an owned temporary HOME, never the account's own.
+function slotFixture(t) {
+  const home = mkdtempSync('/tmp/cnv-slot-preflight-test.');
+  const directory = join(home, '.canaveral-macos-slots');
+  const anchors = `${directory}.ownership`;
+  t.after(() => {
+    for (const path of [directory, anchors]) {
+      if (existsSync(path) && !lstatSync(path).isSymbolicLink()) chmodSync(path, 0o700);
+    }
+    rmSync(home, { recursive: true, force: true });
+  });
+  const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+  const record = {
+    host: id(1), journalID: id(2), sequence: 3, boot: id(4), roots: ['/private-root-marker'], reservations: [],
+  };
+  const reservation = {
+    run: { instance: { id: id(5), installation: id(6), ownership: id(7) }, generation: id(8) },
+    session: { host: id(1), boot: id(4) }, directory: '/private-instance-marker', started: false,
+  };
+  const paths = {
+    directory, anchors,
+    journal: join(directory, 'slots.json'),
+    anchor: join(anchors, 'owners.json'),
+    lock: join(anchors, 'lock'),
+  };
+  const write = (path, value) => writeFileSync(path,
+    typeof value === 'string' ? value : JSON.stringify(value), { mode: 0o600 });
+  const reset = (value = record) => {
+    for (const path of [directory, anchors]) {
+      rmSync(path, { recursive: true, force: true });
+      mkdirSync(path, { mode: 0o700 });
+    }
+    write(paths.journal, value);
+    write(paths.anchor, value);
+    write(paths.lock, '');
+  };
+  const host = fileURLToPath(new URL('./apple-host', import.meta.url));
+  const run = (args = [], env = {}) => spawnSync(host, ['slot-preflight', ...args], {
+    env: { PATH: process.env.PATH, HOME: home, ...env }, encoding: 'utf8',
+  });
+  // Every path, mode, link target and byte, to prove nothing was written.
+  const snapshot = (path = home) => {
+    const info = lstatSync(path);
+    const entry = [path, info.mode, info.mtimeMs];
+    if (info.isSymbolicLink()) return [entry];
+    if (info.isFile()) return [[...entry, info.mode & 0o400 ? readFileSync(path, 'base64') : null]];
+    if ((info.mode & 0o500) !== 0o500) return [entry];
+    return [entry, ...readdirSync(path).sort().flatMap(name => snapshot(join(path, name)))];
+  };
+  const refused = message => {
+    const before = snapshot();
+    const result = run();
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, message);
+    assert.match(result.stdout, /not eligible for helper verification/);
+    assert.doesNotMatch(result.stdout + result.stderr, /private-|00000000-|cnv-slot-preflight/);
+    assert.deepEqual(snapshot(), before);
+    return result;
+  };
+  return { home, paths, record, reservation, id, write, reset, run, snapshot, refused };
+}
+
+test('macOS slot preflight accepts a matching empty record only for helper verification', (t) => {
+  const slots = slotFixture(t);
+  slots.reset();
+  const before = slots.snapshot();
+  const result = slots.run();
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /eligible for helper verification only/);
+  assert.match(result.stdout, /Not checked: kernel watermark.*grants no admission/);
+  assert.doesNotMatch(result.stdout + result.stderr, /private-|00000000-|cnv-slot-preflight/);
+  assert.deepEqual(slots.snapshot(), before);
+  assert.equal(slots.run(['--repair']).status, 2);
+  assert.equal(slots.run([], { HOME: 'relative' }).status, 2);
+  assert.deepEqual(slots.snapshot(), before);
+});
+
+test('macOS slot preflight refuses legacy, disagreeing, invalid and reserved records', (t) => {
+  const slots = slotFixture(t);
+  const { paths, record, reservation, id, write, reset, refused } = slots;
+  for (const field of ['journalID', 'boot']) {
+    for (const value of [undefined, null, id(0)]) {
+      reset({ ...record, [field]: value });
+      const result = refused(/Anchor \(owners\.json\) is a legacy record/);
+      assert.match(result.stdout, /Journal \(slots\.json\) is a legacy record/);
+    }
+  }
+  reset({ ...record, reservations: [reservation] });
+  refused(/Anchor \(owners\.json\) holds reservations/);
+  for (const change of [{ sequence: 4 }, { roots: [] }, { boot: id(9) }, { journalID: id(9) }]) {
+    reset();
+    write(paths.journal, { ...record, ...change });
+    refused(/Journal and anchor disagree/);
+  }
+  const invalid = [
+    '', '{', '{}', '[]', 'private-marker', `${JSON.stringify(record)} {}`,
+    { ...record, sequence: 0 }, { ...record, sequence: 1.5 }, { ...record, host: id(0) },
+    { ...record, roots: null }, { ...record, reservations: null }, { ...record, reservations: [{}] },
+    { ...record, reservations: [reservation, reservation, reservation] },
+    { ...record, reservations: [{ ...reservation, session: { host: id(9), boot: id(4) } }] },
+  ];
+  for (const value of invalid) {
+    for (const [path, label] of [[paths.journal, /Journal \(slots\.json\) is empty, incomplete/],
+      [paths.anchor, /Anchor \(owners\.json\) is empty, incomplete/]]) {
+      reset();
+      write(path, value);
+      refused(label);
+    }
+  }
+});
+
+test('macOS slot preflight refuses missing, linked, shared and unreadable entries', (t) => {
+  const slots = slotFixture(t);
+  const { home, paths, reset, refused } = slots;
+  const entries = [
+    ['directory', /Journal directory/], ['anchors', /Ownership directory/], ['journal', /Journal \(slots\.json\)/],
+    ['anchor', /Anchor \(owners\.json\)/], ['lock', /Ownership lock/],
+  ];
+  const expect = (label, problem) => new RegExp(`${label.source} ${problem}`);
+  refused(/Journal directory is missing[\s\S]*Ownership directory is missing/);
+  for (const [name, label] of entries) {
+    const path = paths[name];
+    const directory = name === 'directory' || name === 'anchors';
+    reset();
+    rmSync(path, { recursive: true });
+    refused(expect(label, 'is missing'));
+
+    reset();
+    const moved = join(home, 'moved');
+    renameSync(path, moved);
+    symlinkSync(moved, path);
+    refused(expect(label, 'is a symlink'));
+    rmSync(moved, { recursive: true });
+    refused(expect(label, 'is a symlink'));
+
+    reset();
+    rmSync(path, { recursive: true });
+    if (directory) writeFileSync(path, '', { mode: 0o600 });
+    else mkdirSync(path, { mode: 0o700 });
+    refused(expect(label, directory ? 'is not a directory' : 'is not a regular file'));
+
+    reset();
+    chmodSync(path, directory ? 0o750 : 0o640);
+    refused(expect(label, 'is accessible to group or other accounts'));
+
+    // Root passes access checks whatever the mode says.
+    if (process.getuid() !== 0) {
+      reset();
+      chmodSync(path, 0o000);
+      refused(expect(label, 'is unreadable'));
+      chmodSync(path, directory ? 0o700 : 0o600);
+    }
+  }
+});
+
 test('Apple evidence keeps only helper lifecycle events for the requested PID', () => {
   const filter = fileURLToPath(new URL('./apple-events.jq', import.meta.url));
   const events = [
