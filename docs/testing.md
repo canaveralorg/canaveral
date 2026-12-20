@@ -462,20 +462,35 @@ own CA. Only then does the managed learner admission accept it, under a
 control-eligibility effect that refuses a node not yet activated. One managed
 transition makes four voters. The operator registers the recovery key through
 an ordinary command forwarded by a follower, and each store mirrors it.
-Raft stops cleanly on the four separate store files. Each of two survivors
-reads its own committed configuration, node rows and key, all identical. Each
-takes in its own signed approval for that configuration, and the higher
-survivor converts to the lower candidate and replays the reply. Both old
-voters refuse the ordinary entry. The competing intent is refused, and the
-candidate collects once, seeds from its own equal log and publishes once.
-Only the candidate keeps a control role and CA, both lost voters' enrolled
-mesh keys are revoked at the one cut, and the sole voter restarts twice with
-the key intact. The fixture signing key, control CAs, leaf pins, mesh keys,
-the seed's clock samples and caller-asserted survivor authentication remain
-stand-ins, with the in-memory network and test gate, in one process. Without
-the CA publication and enrolment, the managed admission alone records a CA
-that no node row carries, and publication refuses with
-`CandidateAuthorityInconsistent`.
+Raft stops cleanly on the four separate store files. Each of the four reads
+its own committed configuration, node rows and key, all identical. The
+approval manifests come from the two survivors' committed configurations,
+and each of the four mirrored keys verifies both signed approvals offline
+and refuses an altered one. Each survivor takes in its own approval, and the
+higher survivor converts to the lower candidate and replays the reply. Both
+old voters refuse the ordinary entry. The competing intent is refused, and
+the candidate collects once, seeds from its own equal log and publishes once.
+The published marker, seed and restarted store all carry the approved
+candidate's node ID. Only the candidate keeps a control role and CA, both
+lost voters' enrolled mesh keys are revoked at the one cut, and the sole
+voter restarts twice with the key intact. The fixture signing key, control
+CAs, leaf pins, mesh keys, the seed's clock samples and caller-asserted
+survivor authentication remain stand-ins, with the in-memory network and
+test gate, in one process. Without the CA publication and enrolment, the
+managed admission alone records a CA that no node row carries, and
+publication refuses with `CandidateAuthorityInconsistent`.
+The ignored `two_of_four_stores_approve_one_candidate_signed_by_the_cli`
+runs the same proof on Unix with the approvals signed by
+`canaveral recovery-key approve` from an explicitly provided CLI build,
+with a disposable key generated for the run and the survivors' wall clock.
+It never looks the CLI up on `PATH`: it refuses unless `CANAVERAL_TEST_CLI`
+is an absolute path to an executable that reports this checkout's version.
+The key file, manifests and CLI output stay in a private temporary
+directory, the key file is removed once both approvals are signed, each run
+has an empty environment and a 30-second limit, and a failing test kills
+and reaps only its own child. Nothing the CLI signs is printed. Run it with
+`cargo build --locked -p canaveral-cli`, then
+`CANAVERAL_TEST_CLI="$PWD/target/debug/canaveral" cargo test --locked -p canaveral-store --lib two_store_approval -- --ignored`.
 `recovery_records_authenticated_receipts_idempotently` verifies that the
 candidate retains one immutable receipt per peer. The
 [signed intake tests](../src/core/cluster/store/src/recovery/intake_tests.rs)

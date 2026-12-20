@@ -9,19 +9,28 @@
 //! transition makes all four voters. The operator registers the recovery
 //! public key through an ordinary command, so every store mirrors the
 //! applied record into its own durable copy. Raft then stops cleanly on the
-//! four separate store files. Two survive: each reads its own committed
-//! voter configuration and recovery key and takes in its own signed
-//! approval for exactly that configuration, and the higher survivor
-//! converts to the lower candidate, which publishes once. Nothing in the
-//! survivors' roster, membership, node rows or key is planted.
+//! four separate store files. Each of the four reads back the same key and
+//! committed configuration. Two survive: the manifest the operator approves
+//! comes from their own committed voter configuration, each of the four
+//! mirrored keys verifies both signed approvals offline, each survivor
+//! takes in its own approval, and the higher survivor converts to the lower
+//! candidate, which publishes once and boots the recovery epoch under its
+//! own node ID. Nothing in the survivors' roster, membership, node rows or
+//! key is planted.
 //!
-//! Stand-ins: the test-only [`RecoveryEntry::Enabled`] gate, a deterministic
-//! fixture signing key in place of the operator's offline key, fixture
-//! control CAs, leaf pins, mesh keys and certificate fingerprints, the
-//! in-memory network and test gate of the replication fixture, the fixture
-//! domain effect, the seed's clock samples, and caller-asserted
-//! authentication of the survivors to each other in place of an
-//! authenticated link. All four stores run in one process.
+//! The default test signs with a deterministic fixture key in process. The
+//! ignored CLI test runs the same proof with approvals signed by an
+//! explicitly provided build of this repository's `canaveral` CLI, through
+//! the ordinary `recovery-key approve` command, with a disposable key
+//! generated for the run and the survivors' wall clock.
+//!
+//! Stand-ins: the test-only [`RecoveryEntry::Enabled`] gate, the fixture or
+//! disposable key in place of the operator's offline key, fixture control
+//! CAs, leaf pins, mesh keys and certificate fingerprints, the in-memory
+//! network and test gate of the replication fixture, the fixture domain
+//! effect, the seed's clock samples, and caller-asserted authentication of
+//! the survivors to each other in place of an authenticated link. All four
+//! stores run in one process.
 
 use super::*;
 use crate::database::{raft_state, Database, OpenMode};
@@ -409,25 +418,73 @@ impl Frozen {
     }
 }
 
-/// An approval for the survivors' own committed configuration.
-fn approval(
-    frozen: &Frozen,
+/// What the survivors' committed state lets the operator approve: the
+/// stable voter roster and its activation entry, read from a stopped store,
+/// with the candidate and the lost voters the operator names. It is the
+/// manifest `canaveral recovery-key approve` signs.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Manifest {
+    installation_id: Uuid,
+    epoch: u64,
     candidate: Uuid,
-    lost: &BTreeSet<Uuid>,
-    nonce: u128,
-) -> RecoveryApproval {
-    RecoveryApproval {
-        installation_id: frozen.local.installation_id,
-        epoch: frozen.local.epoch,
-        new_epoch: frozen.local.epoch + 1,
-        candidate,
-        activation: frozen.activation(),
-        voters: frozen.voters(),
-        lost: lost.clone(),
-        lost_hosts: BTreeSet::new(),
-        created_at: NOW - 10,
-        expires_at: NOW + 600,
-        nonce: Uuid::from_u128(nonce),
+    activation: RecoveryLogPosition,
+    voters: BTreeSet<Uuid>,
+    lost: BTreeSet<Uuid>,
+}
+
+impl Manifest {
+    fn of(frozen: &Frozen, candidate: Uuid, lost: &BTreeSet<Uuid>) -> Self {
+        Self {
+            installation_id: frozen.local.installation_id,
+            epoch: frozen.local.epoch,
+            candidate,
+            activation: frozen.activation(),
+            voters: frozen.voters(),
+            lost: lost.clone(),
+        }
+    }
+
+    /// The manifest as the CLI reads it.
+    #[cfg(unix)]
+    fn json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "installationId": self.installation_id,
+            "epoch": self.epoch,
+            "candidate": self.candidate,
+            "activation": self.activation,
+            "voters": self.voters,
+            "lost": self.lost,
+            "lostHosts": [],
+        })
+    }
+
+    /// The approval the fixture key signs, at the fixed clock.
+    fn approval(&self, nonce: u128) -> RecoveryApproval {
+        RecoveryApproval {
+            installation_id: self.installation_id,
+            epoch: self.epoch,
+            new_epoch: self.epoch + 1,
+            candidate: self.candidate,
+            activation: self.activation,
+            voters: self.voters.clone(),
+            lost: self.lost.clone(),
+            lost_hosts: BTreeSet::new(),
+            created_at: NOW - 10,
+            expires_at: NOW + 600,
+            nonce: Uuid::from_u128(nonce),
+        }
+    }
+
+    /// Whether `approval` binds exactly this manifest and the next epoch.
+    fn bound_by(&self, approval: &RecoveryApproval) -> bool {
+        approval.installation_id == self.installation_id
+            && approval.epoch == self.epoch
+            && approval.new_epoch == self.epoch + 1
+            && approval.candidate == self.candidate
+            && approval.activation == self.activation
+            && approval.voters == self.voters
+            && approval.lost == self.lost
+            && approval.lost_hosts.is_empty()
     }
 }
 
@@ -441,10 +498,63 @@ fn sign(key: &SigningKey, approval: RecoveryApproval) -> SignedRecoveryApproval 
     }
 }
 
+/// Who signs the operator's approvals.
+enum Approver {
+    /// The fixture key, in process, at the fixed clock [`NOW`].
+    Fixture,
+    /// An explicitly provided build of this repository's `canaveral` CLI,
+    /// with a disposable key generated for the run, at the wall clock.
+    #[cfg(unix)]
+    Cli(cli::Binary),
+}
+
+impl Approver {
+    fn key(&self) -> SigningKey {
+        match self {
+            Self::Fixture => key_pair(31),
+            #[cfg(unix)]
+            Self::Cli(_) => cli::disposable_key(),
+        }
+    }
+
+    /// One signed approval for each manifest, and the survivors' clock, in
+    /// Unix seconds, at which they take them in.
+    fn sign(
+        &self,
+        key: &SigningKey,
+        manifests: &[&Manifest],
+    ) -> (Vec<SignedRecoveryApproval>, u64) {
+        match self {
+            Self::Fixture => (
+                manifests
+                    .iter()
+                    .zip(801..)
+                    .map(|(manifest, nonce)| sign(key, manifest.approval(nonce)))
+                    .collect(),
+                NOW,
+            ),
+            #[cfg(unix)]
+            Self::Cli(binary) => binary.approve(key, manifests),
+        }
+    }
+
+    /// Assert equality. Only the fixture's synthetic approvals and receipts
+    /// may appear in a failure message.
+    #[track_caller]
+    fn same<T: PartialEq + std::fmt::Debug>(&self, left: &T, right: &T, what: &str) {
+        match self {
+            Self::Fixture => assert_eq!(left, right, "{what}"),
+            #[cfg(unix)]
+            Self::Cli(_) => assert!(left == right, "{what} differs"),
+        }
+    }
+}
+
 async fn take(
     frozen: &Frozen,
     signed: &SignedRecoveryApproval,
     candidate: Option<(&Frozen, &Receipt)>,
+    now: u64,
 ) -> Result<Receipt, SurrenderError> {
     intake(
         RecoveryEntry::Enabled,
@@ -455,7 +565,7 @@ async fn take(
             authenticated_candidate: candidate.local,
             receipt: receipt.clone(),
         }),
-        NOW,
+        now,
     )
     .await
 }
@@ -496,10 +606,9 @@ async fn start_epoch(path: &std::path::Path, marker: StoreMarker) -> SqliteStore
         .unwrap()
 }
 
-#[tokio::test(start_paused = true)]
-async fn two_of_four_stores_from_real_admissions_approve_one_candidate() {
-    let seed = review_seed(620);
-    println!("seed {seed}: two of four stores grown through managed admission");
+/// Proof 8 on two of four stores grown through real admission, taking in the
+/// approvals `approver` signs for the survivors' committed manifest.
+async fn approve_one_candidate(seed: u64, approver: Approver) {
     let mut group = grow(seed).await;
     let leader = group.leader(usize::MAX).await;
     let committed = group.node(leader).view().await.unwrap().committed;
@@ -507,7 +616,7 @@ async fn two_of_four_stores_from_real_admissions_approve_one_candidate() {
 
     // The operator registers the installation key while the cluster is
     // healthy; a follower forwards it and every store mirrors the record.
-    let key = key_pair(31);
+    let key = approver.key();
     let follower = (leader + 1) % 4;
     assert_eq!(
         group
@@ -522,17 +631,18 @@ async fn two_of_four_stores_from_real_admissions_approve_one_candidate() {
         group.stop(index).await;
     }
 
-    // Survivors 0 and 1; 2 and 3 are the operator's lost voters.
-    let (lower, higher) = (Frozen::read(&group, 0), Frozen::read(&group, 1));
-    let lost = group.ids(&[2, 3]);
-    let before = nodes(&lower.path);
-    for frozen in [&lower, &higher] {
-        assert_eq!(frozen.voters(), group.ids(&[0, 1, 2, 3]));
-        assert_eq!(frozen.membership, lower.membership);
-        // The rows the enrolment wrote: four active control nodes, each
-        // with the CA the managed admission trusted and its own mesh key.
+    // Each of the four stopped stores holds the same committed roster, the
+    // rows the enrolment wrote and its own mirror of the key.
+    let stores: Vec<_> = (0..4).map(|index| Frozen::read(&group, index)).collect();
+    let before = nodes(&stores[0].path);
+    let mut mirrors = Vec::new();
+    for (store, frozen) in stores.iter().enumerate() {
+        assert_eq!(frozen.voters(), group.ids(&[0, 1, 2, 3]), "store {store}");
+        assert_eq!(frozen.membership, stores[0].membership, "store {store}");
+        // Four active control nodes, each with the CA the managed admission
+        // trusted and its own mesh key.
         let rows = nodes(&frozen.path);
-        assert_eq!(rows, before);
+        assert_eq!(rows, before, "store {store}");
         for index in 0..4 {
             let row = &rows[&group.id(index)];
             assert_eq!(row.cluster.state, canaveral_domain::NodeState::Active);
@@ -547,39 +657,88 @@ async fn two_of_four_stores_from_real_admissions_approve_one_candidate() {
         let local = local_recovery_key(&frozen.path, frozen.local)
             .await
             .unwrap()
-            .expect("the applied key record is mirrored locally");
-        assert_eq!(
-            (local.public_key, local.revision),
-            (key.verifying_key().to_bytes(), 1)
+            .unwrap_or_else(|| panic!("store {store} mirrors no recovery key"));
+        assert!(
+            (local.public_key, local.revision) == (key.verifying_key().to_bytes(), 1),
+            "store {store} mirrors another recovery key"
         );
+        mirrors.push(local.public_key);
     }
 
-    // Simultaneous approvals, one naming each survivor, both signed for
-    // the configuration the survivors committed.
-    let chosen = sign(&key, approval(&lower, lower.local.node_id, &lost, 801));
-    let competing = sign(&key, approval(&higher, higher.local.node_id, &lost, 802));
-    let higher_pledge = take(&higher, &competing, None).await.unwrap();
+    // Survivors 0 and 1; 2 and 3 are the operator's lost voters. The
+    // manifests come from each survivor's own committed state and differ
+    // only in the candidate.
+    let (lower, higher) = (&stores[0], &stores[1]);
+    let lost = group.ids(&[2, 3]);
+    let chosen_manifest = Manifest::of(lower, lower.local.node_id, &lost);
+    let competing_manifest = Manifest::of(higher, higher.local.node_id, &lost);
+    assert_eq!(
+        Manifest {
+            candidate: lower.local.node_id,
+            ..competing_manifest.clone()
+        },
+        chosen_manifest
+    );
+
+    // Simultaneous approvals, one naming each survivor.
+    let (signed, now) = approver.sign(&key, &[&chosen_manifest, &competing_manifest]);
+    let Ok([chosen, competing]) = <[_; 2]>::try_from(signed) else {
+        panic!("one approval for each manifest");
+    };
+    assert!(chosen.approval.nonce != competing.approval.nonce);
+    // Offline: every store's mirrored key verifies each approval exactly as
+    // signed, and none verifies it with the candidate changed.
+    for (signed, manifest) in [
+        (&chosen, &chosen_manifest),
+        (&competing, &competing_manifest),
+    ] {
+        assert!(
+            manifest.bound_by(&signed.approval),
+            "the approval for {} binds another manifest",
+            manifest.candidate
+        );
+        assert_eq!(
+            signed.approval.window(now),
+            canaveral_domain::ApprovalWindow::Valid
+        );
+        let mut altered = signed.clone();
+        altered.approval.candidate = group.id(2);
+        for (store, mirror) in mirrors.iter().enumerate() {
+            assert!(
+                canaveral_domain::verify_approval(mirror, signed),
+                "store {store}'s mirrored key refuses the approval"
+            );
+            assert!(
+                !canaveral_domain::verify_approval(mirror, &altered),
+                "store {store}'s mirrored key accepts an altered approval"
+            );
+        }
+    }
+
+    let higher_pledge = take(higher, &competing, None, now).await.unwrap();
     assert_eq!(higher_pledge.intent.candidate, higher.local.node_id);
-    let lower_pledge = take(&lower, &chosen, None).await.unwrap();
+    let lower_pledge = take(lower, &chosen, None, now).await.unwrap();
     assert_eq!(lower_pledge.intent.candidate, lower.local.node_id);
     // Converged logs: both survivors froze at the same last entry.
     assert_eq!(lower_pledge.last_log, higher_pledge.last_log);
 
     // D120: the higher survivor converts to the lower candidate.
-    let converted = take(&higher, &chosen, Some((&lower, &lower_pledge)))
+    let converted = take(higher, &chosen, Some((lower, &lower_pledge)), now)
         .await
         .unwrap();
-    assert_eq!(
-        converted,
-        Receipt {
+    approver.same(
+        &converted,
+        &Receipt {
             intent: lower_pledge.intent.clone(),
             ..higher_pledge.clone()
-        }
+        },
+        "the converted receipt",
     );
     // A restart replays the same reply.
-    assert_eq!(
-        take(&higher, &chosen, Some((&lower, &lower_pledge))).await,
-        Ok(converted.clone())
+    approver.same(
+        &take(higher, &chosen, Some((lower, &lower_pledge)), now).await,
+        &Ok(converted.clone()),
+        "the replayed conversion",
     );
 
     // Both old voters refuse the ordinary entry.
@@ -587,27 +746,31 @@ async fn two_of_four_stores_from_real_admissions_approve_one_candidate() {
     assert_old_epoch_refused(&group, 1).await;
 
     // The competing intent never proceeds.
-    assert_eq!(
-        take(&higher, &competing, None).await,
-        Err(SurrenderError::ApprovalReplayed)
+    approver.same(
+        &take(higher, &competing, None, now).await,
+        &Err(SurrenderError::ApprovalReplayed),
+        "the competing approval on the converted survivor",
     );
-    assert_eq!(
-        take(&lower, &competing, Some((&higher, &higher_pledge))).await,
-        Err(SurrenderError::AlreadySurrendered)
+    approver.same(
+        &take(lower, &competing, Some((higher, &higher_pledge)), now).await,
+        &Err(SurrenderError::AlreadySurrendered),
+        "a conversion of the candidate",
     );
-    assert_eq!(
-        collected_receipts(&higher.path, higher.local).await,
-        Err(SurrenderError::ReceiptMismatch)
+    approver.same(
+        &collected_receipts(&higher.path, higher.local).await,
+        &Err(SurrenderError::ReceiptMismatch),
+        "collection on the converted survivor",
     );
 
     // The lower candidate collects once, idempotently.
     let expected = [lower_pledge.clone(), converted.clone()];
     for _ in 0..2 {
-        assert_eq!(
-            record_receipt(&lower.path, lower.local, higher.local, converted.clone())
+        approver.same(
+            &record_receipt(&lower.path, lower.local, higher.local, converted.clone())
                 .await
                 .unwrap(),
-            expected
+            &expected,
+            "the collected receipts",
         );
     }
 
@@ -637,24 +800,37 @@ async fn two_of_four_stores_from_real_admissions_approve_one_candidate() {
             elapsed_nanos,
         })
     };
-    assert_eq!(prepared.journal(sample(0)).await.unwrap(), None);
+    assert!(prepared.journal(sample(0)).await.unwrap().is_none());
     let seeded = prepared.journal(sample(10)).await.unwrap().unwrap();
     assert_eq!(seeded.selected.local, lower.local);
 
-    // The candidate publishes once, under the effect version its log recorded.
+    // The candidate publishes once, under the effect version its log
+    // recorded, and the recovery epoch boots under the approved candidate.
     let published = publish(RecoveryEntry::Enabled, &lower.path, lower.local, effect())
         .await
         .unwrap();
     assert_eq!(published.domain_effect, EFFECT);
     assert_eq!(published.marker.epoch, lower.local.epoch + 1);
     assert_eq!(
-        publish(RecoveryEntry::Enabled, &lower.path, lower.local, effect()).await,
-        Ok(published.clone())
+        published.marker.installation_id,
+        chosen.approval.installation_id
     );
+    assert_eq!(published.marker.node_id, chosen.approval.candidate);
+    assert_eq!(published.seed.boot_node_id, chosen.approval.candidate);
     assert_eq!(
+        published.seed.selected.intent.candidate,
+        chosen.approval.candidate
+    );
+    assert!(published.seed.selected.intent.approval_id == chosen.approval.nonce);
+    approver.same(
+        &publish(RecoveryEntry::Enabled, &lower.path, lower.local, effect()).await,
+        &Ok(published.clone()),
+        "a second publication",
+    );
+    assert!(matches!(
         publish(RecoveryEntry::Enabled, &higher.path, higher.local, effect()).await,
         Err(SurrenderError::ReceiptMismatch)
-    );
+    ));
     let target = publication_target(&lower.path).unwrap();
 
     // Only the candidate keeps control authority, and both lost voters'
@@ -682,18 +858,251 @@ async fn two_of_four_stores_from_real_admissions_approve_one_candidate() {
         vec![(group.id(2), mesh_key(2)), (group.id(3), mesh_key(3))]
     );
 
-    // The sole voter restarts, and keeps the installation key.
+    // The sole voter restarts under the candidate's ID, and keeps the
+    // installation key.
     for _ in 0..2 {
         let store = start_epoch(&target, published.marker).await;
         assert!(store.is_sole_voter().await.unwrap());
+        assert_eq!(store.identity().node_id, chosen.approval.candidate);
         store.shutdown().await.unwrap();
     }
     let kept = local_recovery_key(&target, published.marker)
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(kept.public_key, key.verifying_key().to_bytes());
+    assert!(kept.public_key == key.verifying_key().to_bytes());
     assert_old_epoch_refused(&group, 0).await;
     assert_old_epoch_refused(&group, 1).await;
     assert_no_private_material(group.directory.path(), &[&key]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_of_four_stores_from_real_admissions_approve_one_candidate() {
+    let seed = review_seed(620);
+    println!("seed {seed}: two of four stores grown through managed admission");
+    approve_one_candidate(seed, Approver::Fixture).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+#[ignore = "requires CANAVERAL_TEST_CLI, the absolute path of a canaveral CLI built from this checkout"]
+async fn two_of_four_stores_approve_one_candidate_signed_by_the_cli() {
+    let binary = cli::Binary::provided();
+    let seed = review_seed(621);
+    println!("seed {seed}: two of four stores approved through the provided CLI");
+    approve_one_candidate(seed, Approver::Cli(binary)).await;
+}
+
+/// The operator's side of the ignored test: the provided CLI signs each
+/// manifest with `recovery-key approve`, offline, as on the operator's
+/// machine. Every file it reads or writes is in a private temporary
+/// directory, each run is bounded and its child is killed and reaped if the
+/// test fails, and nothing it prints is echoed except a refusal.
+#[cfg(unix)]
+mod cli {
+    use super::{assert_no_private_material, Manifest};
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    use canaveral_domain::SignedRecoveryApproval;
+    use ed25519_dalek::SigningKey;
+    use std::{
+        ffi::OsStr,
+        fs,
+        io::Write as _,
+        os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _},
+        path::{Path, PathBuf},
+        process::{Child, Command, Output, Stdio},
+        time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    };
+    use uuid::Uuid;
+
+    const VARIABLE: &str = "CANAVERAL_TEST_CLI";
+    /// The longest one CLI run may take before it is killed.
+    const RUN_LIMIT: Duration = Duration::from_secs(30);
+    const LIFETIME_MINUTES: u64 = 5;
+
+    /// A key pair generated for one run and never written outside the
+    /// private directory.
+    pub(super) fn disposable_key() -> SigningKey {
+        let mut seed = [0; 32];
+        seed[..16].copy_from_slice(Uuid::new_v4().as_bytes());
+        seed[16..].copy_from_slice(Uuid::new_v4().as_bytes());
+        let key = SigningKey::from_bytes(&seed);
+        seed.fill(0);
+        key
+    }
+
+    pub(super) struct Binary {
+        path: PathBuf,
+        /// The manifests, the disposable key file and what the CLI printed.
+        directory: tempfile::TempDir,
+    }
+
+    impl Binary {
+        /// The CLI the variable names. Anything but an absolute path to an
+        /// executable regular file that reports this checkout's version is
+        /// refused; nothing is looked up on `PATH`.
+        pub(super) fn provided() -> Self {
+            let path = PathBuf::from(std::env::var_os(VARIABLE).unwrap_or_else(|| {
+                panic!("set {VARIABLE} to the absolute path of a canaveral CLI built from this checkout")
+            }));
+            assert!(path.is_absolute(), "{VARIABLE} must be an absolute path");
+            let metadata = fs::metadata(&path)
+                .unwrap_or_else(|error| panic!("{VARIABLE} names no readable file: {error}"));
+            assert!(
+                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0,
+                "{VARIABLE} must name an executable file"
+            );
+            let directory = tempfile::Builder::new()
+                .prefix("canaveral-approval-")
+                .permissions(fs::Permissions::from_mode(0o700))
+                .tempdir()
+                .unwrap();
+            let mode = fs::metadata(directory.path()).unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0, "the scratch directory must be private");
+            let binary = Self { path, directory };
+            let version = binary.run("version", &[OsStr::new("--version")]);
+            assert!(
+                version.status.success(),
+                "the provided CLI reported no version"
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&version.stdout),
+                format!("canaveral {}\n", env!("CARGO_PKG_VERSION")),
+                "the provided CLI is not built from this checkout"
+            );
+            binary
+        }
+
+        /// Sign each manifest with a key file for `key` that exists only
+        /// while the CLI runs.
+        pub(super) fn approve(
+            &self,
+            key: &SigningKey,
+            manifests: &[&Manifest],
+        ) -> (Vec<SignedRecoveryApproval>, u64) {
+            let key_file = self.directory.path().join("recovery.key");
+            write_private(
+                &key_file,
+                format!(
+                    "# Disposable test recovery key.\ninstallation: {}\nfingerprint: {}\nprivate-key: {}\n",
+                    manifests[0].installation_id,
+                    canaveral_domain::recovery_key_fingerprint(&key.verifying_key().to_bytes()),
+                    URL_SAFE_NO_PAD.encode(key.to_bytes()),
+                )
+                .as_bytes(),
+            );
+            let lifetime = LIFETIME_MINUTES.to_string();
+            let signed = manifests
+                .iter()
+                .enumerate()
+                .map(|(index, manifest)| {
+                    let manifest_file =
+                        self.directory.path().join(format!("manifest-{index}.json"));
+                    write_private(&manifest_file, manifest.json().to_string().as_bytes());
+                    let output = self.run(
+                        &format!("approve-{index}"),
+                        &[
+                            OsStr::new("recovery-key"),
+                            OsStr::new("approve"),
+                            OsStr::new("--key-file"),
+                            key_file.as_os_str(),
+                            OsStr::new("--manifest"),
+                            manifest_file.as_os_str(),
+                            OsStr::new("--expires-in-minutes"),
+                            OsStr::new(&lifetime),
+                        ],
+                    );
+                    // A refusal signs nothing, so its message is safe to show.
+                    assert!(
+                        output.status.success(),
+                        "the provided CLI refused manifest {index} ({}): {}",
+                        output.status,
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                    assert!(
+                        String::from_utf8_lossy(&output.stderr)
+                            .contains("powered off or disconnected"),
+                        "the CLI did not state the risk of a wrong lost list"
+                    );
+                    let signed = SignedRecoveryApproval::from_json(&output.stdout)
+                        .expect("the CLI printed an approval a survivor accepts");
+                    assert_eq!(
+                        signed.approval.expires_at - signed.approval.created_at,
+                        LIFETIME_MINUTES * 60
+                    );
+                    signed
+                })
+                .collect();
+            fs::remove_file(&key_file).unwrap();
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            // Neither what the CLI printed nor anything else left behind
+            // holds the private key.
+            assert_no_private_material(self.directory.path(), &[key]);
+            (signed, now)
+        }
+
+        /// Run the CLI with an empty environment in the private directory,
+        /// its output going to files there, for at most [`RUN_LIMIT`].
+        fn run(&self, label: &str, args: &[&OsStr]) -> Output {
+            let stdout = self.directory.path().join(format!("{label}.stdout"));
+            let stderr = self.directory.path().join(format!("{label}.stderr"));
+            let child = Command::new(&self.path)
+                .args(args)
+                .env_clear()
+                .current_dir(self.directory.path())
+                .stdin(Stdio::null())
+                .stdout(create_private(&stdout))
+                .stderr(create_private(&stderr))
+                .spawn()
+                .expect("could not start the provided CLI");
+            let mut child = Reaped(child);
+            let deadline = Instant::now() + RUN_LIMIT;
+            let status = loop {
+                if let Some(status) = child.0.try_wait().expect("could not wait for the CLI") {
+                    break status;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "the provided CLI did not exit within {RUN_LIMIT:?}"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            Output {
+                status,
+                stdout: fs::read(&stdout).unwrap(),
+                stderr: fs::read(&stderr).unwrap(),
+            }
+        }
+    }
+
+    /// Kills and reaps its own child, and only it, if the test fails while
+    /// the child runs.
+    struct Reaped(Child);
+
+    impl Drop for Reaped {
+        fn drop(&mut self) {
+            if let Ok(None) = self.0.try_wait() {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+    }
+
+    fn create_private(path: &Path) -> fs::File {
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .unwrap()
+    }
+
+    fn write_private(path: &Path, bytes: &[u8]) {
+        let mut file = create_private(path);
+        file.write_all(bytes).unwrap();
+        file.sync_all().unwrap();
+    }
 }
