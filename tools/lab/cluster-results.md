@@ -3035,3 +3035,48 @@ We destroyed the three disposable guests. The SHA-256 of the private
 checksum list for the cut, both probe streams, the task and control
 observations and both cleanup inventories is
 `cc6bcda94547e435fa15775eb1485fa1752ccac35beb26e1d5435210463cf93b`.
+
+## Native KVM session and the shutdown gate on 20 December 2026
+
+The [session probe](../../docs/lab.md#live-session-and-the-planned-shutdown-gate)
+passed once on each of two ARM64 Linux guests on the same Mac. We ran
+them one at a time. Both used kernel `6.8.0-155-generic`, QEMU package
+`1:8.2.2+ds-0ubuntu1.20`, build `add2c0292` and harness `c577b5c5f`.
+The build manifest had SHA-256
+`a9e9816cd1ad526f1b7dcdc5bb949e3ff095f1bb7e5a03a2cd44bb274f2a0f9c`.
+These runs used the original lab names before retiring those guests.
+
+| Guest and host UTC interval | Running after ordinary completion bound | Last execution upper bound after extended due time | Stopped observed after extended due time |
+| --- | ---: | ---: | ---: |
+| `cnv-lab-h1`, 17:57:09–17:59:10 | 21.791 ms | 96.740 ms | 147.194 ms |
+| `cnv-lab-h2`, 17:59:32–18:01:33 | 31.128 ms | 87.762 ms | 129.117 ms |
+
+The store committed an offer and activation in each run. Its shutdown
+gate counted the installed confirmation from the supervisor's Unix
+socket and refused shutdown with `NoQualifiedTiming`. We withheld
+further control messages. The session and QMP still reported the same
+generation running past ordinary completion. The session kept ticking,
+so the observations cannot distinguish a supervisor stop from a native
+watchdog stop or give the exact last instruction time.
+
+We checked each guest's unchanged boot, the helper, media and supervisor
+pins, and a passing test summary after cleanup. We independently
+recomputed both deadlines from each receipt. The ordinary deadline
+subtracts 250 ms from 90 s, the extension subtracts 1 s from 120 s, and
+both round down to a 25 ms boundary on the guest boot clock. Both
+execution bounds fell inside the 8.5005 s completion allowance. The
+stopped observations also came within that window. The unprivileged
+transient units and QEMU processes were gone after both runs.
+
+The single-process fixture supplies the initial signed grant, admission,
+mesh read-back and maintenance timing. It relays the messages itself.
+No guest workload boot marker or independent cgroup check was required.
+There was no deployed control shutdown or return. Item 1.10 still needs
+authenticated delivery, qualified timing and a planned outage.
+
+The private receipt SHA-256 digests, in table order, are
+
+```text
+be7d7c6328e7628336738da19bc3c394a4ebbb7bbf9aaf62aa52753522d8fd09
+6ae3a399a88ff7be9afdc8b5f6b43b953ef9c283a35f872d58a5dd80bfcedb3b
+```
