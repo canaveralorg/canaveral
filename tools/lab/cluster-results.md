@@ -2695,6 +2695,16 @@ bdd64b017d562b5dea7cb854d152fd871a2b9909798409e25923dc5f90c758ac
 efe6d52355c41ccd533becc1a2b06baef49d61ebd18959827c8933ccf68fac5a
 ```
 
+The supervised build at `bb1382993` repeated both tests in that guest.
+At 16:08 UTC the missed revocation case passed in 28.80 s and the port
+and address reuse case passed in 40.92 s. The SHA-256 digests of the
+two logs follow in that order.
+
+```text
+0d69800d183566f34690477c295f61247ca3daa2a8fa219d706eda1665bf5418
+8452c720883ec8b4903a4d38f6c24d7e38845810adf2dae56eb466196c467730
+```
+
 ## Linux mesh wire checks on 20 December 2026
 
 The ARM64 builder guest ran the Linux network library and mesh wire
@@ -2723,3 +2733,25 @@ then the four remaining checks.
 6e2eb8447afdd476f5d293a48fa12168633bb69d7323d7b3a370d144d53fd12f
 dc78080cebae35dbd26cc92be72d2d960ad7995604ebebd8308b12841a1eb28a
 ```
+
+### Enrolled daemons on the same Linux build
+
+The [daemon wire fixture](mesh/test-daemon-linux.sh) passed its nine
+checkpoints between 16:07:18 and 16:07:53 UTC. The builder checked both
+the CLI and daemon against the supervised `bb1382993` build manifest.
+The two hosts here were network namespaces inside that one ARM64 guest.
+
+Traffic passed between the enrolled peers. The worker repaired a deleted
+IPv6 peer route. The daemon reported restoration of the underlay route.
+When control was paused, the member's authority expired and its overlay
+ping failed. Traffic returned after control resumed. Removing the member
+then withdrew the peer and blocked the ping in the other direction.
+
+Teardown refused a conflicting route and kept the owned endpoint route.
+It then succeeded with a peer route missing on one host and an endpoint
+route missing on the other. A second teardown succeeded and the original
+management routes matched. The wrapper found no named namespaces or
+scratch files left behind.
+
+The SHA-256 digest of the log is
+`370ec758eed169e62c138e7c8dc56d09013717c5da19970f028acc0abb4674c3`.
