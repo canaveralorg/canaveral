@@ -7,7 +7,7 @@
 //! the role by itself or that the learner holds runtime authority.
 
 use super::*;
-use canaveral_domain::NodeRoles;
+use canaveral_domain::{Installation, NodeRoles};
 
 /// A member of the recovered epoch on the leader's current test network,
 /// under the leader's gate and the same domain rule.
@@ -26,15 +26,42 @@ fn member(session: &Session, cut: &Cut, identity: PeerIdentity) -> ReplicationOp
     options
 }
 
-/// Commit an ordinary entry and wait for the learner to apply it.
-async fn caught_up(session: &Session, learner: &SqliteStore, seq: u64) -> u64 {
+fn installation(path: &Path) -> Installation {
+    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let Some(Record::Resource(Resource::Installation(value))) =
+        crate::records::Rows::new(&db, None)
+            .get(&RecordKey::Subject(Subject::Installation))
+            .unwrap()
+    else {
+        panic!("missing installation");
+    };
+    value
+}
+
+/// A refused edit can advance the log too. Check the actual committed
+/// resource here, then compare the learner's persisted copy after shutdown.
+async fn caught_up(session: &Session, learner: &SqliteStore, seq: u64) -> (u64, Installation) {
     let leader = session.store().unwrap();
-    leader.propose(crate::tests::edit(seq)).await.unwrap();
+    let version = installation(&session.path).version;
+    let name = format!("Recovered installation {seq}");
+    let command = crate::tests::command(
+        crate::tests::operator(),
+        seq,
+        Some(version),
+        Mutation::EditInstallation { name: name.clone() },
+    );
+    let Outcome::V1(Applied::Resource(Resource::Installation(edited))) =
+        leader.propose(command).await.unwrap()
+    else {
+        panic!("installation edit was not applied");
+    };
+    assert_eq!(edited.version, version + 1);
+    assert_eq!(edited.name, name);
     let through = leader.health().await.unwrap().last_applied.unwrap();
     wait_applied(learner, through).await;
     assert_eq!(learner.local_raft_role_term().unwrap().0, "learner");
     assert!(!learner.is_sole_voter().await.unwrap());
-    through
+    (through, edited)
 }
 
 #[tokio::test]
@@ -137,9 +164,10 @@ async fn operator_configured_control_admits_the_rejoined_survivor_as_a_learner_a
     );
     leader.apply_membership(operation, roster).await.unwrap();
 
-    let through = caught_up(&session, &learner, 0x7e_0003).await;
+    let (through, first) = caught_up(&session, &learner, 0x7e_0003).await;
     survivor.check(session.store().unwrap()).await.unwrap();
     learner.shutdown().await.unwrap();
+    assert_eq!(installation(&path), first);
     assert_eq!(recovery_learner_key(&path), None);
     assert_eq!(committed_epoch(&path), expected.marker.epoch);
     let installed =
@@ -160,9 +188,12 @@ async fn operator_configured_control_admits_the_rejoined_survivor_as_a_learner_a
         .await
         .unwrap();
     assert!(learner.health().await.unwrap().last_applied >= Some(through));
-    caught_up(&session, &learner, 0x7e_0004).await;
+    assert_eq!(installation(&path), first);
+    let (_, second) = caught_up(&session, &learner, 0x7e_0004).await;
+    assert_eq!(second.version, first.version + 1);
     survivor.check(session.store().unwrap()).await.unwrap();
     learner.shutdown().await.unwrap();
+    assert_eq!(installation(&path), second);
     session.close().await.unwrap();
     assert_eq!(nodes(&path)[&id].cluster.roles, roles);
     assert_eq!(fences(&path), journal);

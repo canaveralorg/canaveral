@@ -793,9 +793,12 @@ carries on from that refusal on a private published fixture image. The
 fixture operator grants the control role with the ordinary `ConfigureNode`
 mutation at the node's current version and incarnation, keeping its host
 roles. The domain's learner rule then admits the enrolled key with a fresh CA,
-and an empty learner installs a snapshot, catches up and is still a learner
-after both stores restart. The surrendered copy stays refused. This shows what
-an operator's configuration allows on in-memory transport and a test clock.
+and an empty learner installs a snapshot. The test edits the installation
+using its current version and checks the committed name and version on the
+learner's disk. It restarts both stores, checks that the first edit survived
+and repeats the check with a second edit. The learner stays a learner and
+the surrendered copy stays refused. This shows what an operator's
+configuration allows on in-memory transport and a test clock.
 Recovery does not restore the role by itself, the rehearsal on copied data
 never grants it, and the test claims no runtime authority.
 
