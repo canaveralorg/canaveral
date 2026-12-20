@@ -28,6 +28,11 @@
 //!   copies. Both self-pledge before the driver delivers either claim. Only
 //!   the lower-ID candidate can collect both receipts and proceed through
 //!   the same publication, readback and starts as `restart`.
+//! - `crash` runs `compete`, but the higher survivor converts in a child
+//!   test process. The driver kills that child after it replies and before
+//!   the candidate records the receipt, checks that nothing can publish,
+//!   and replays the conversion for an identical receipt (see
+//!   [`crash_before_receipt`]).
 //!
 //! Each invocation copies the inputs again into a fresh private work
 //! directory, works only on those copies and removes them before it
@@ -37,6 +42,7 @@
 //! The regular tests below run the same driver on private fixture stores in
 //! a private temporary root, and check the main refusals for unsafe input.
 
+use super::conversion_crash::{convert_in_child_and_kill, ChildStore, Request};
 use super::*;
 use crate::replication::renewal::origin_bound_cutoff;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
@@ -57,7 +63,7 @@ const INPUT: &str = "canaveral-offline-rehearsal";
 /// Where `derive` writes the manifests. It must not exist beforehand.
 const OUTPUT: &str = "canaveral-offline-rehearsal-manifests";
 /// The prefix of each invocation's private work directory.
-const WORK: &str = "canaveral-offline-rehearsal-work-";
+pub(super) const WORK: &str = "canaveral-offline-rehearsal-work-";
 /// The marker file and its exact contents.
 const MARKER: &str = "REHEARSAL";
 const MARKER_TEXT: &str = "canaveral disposable offline rehearsal copies v1\n";
@@ -69,7 +75,7 @@ const OPT_IN_VALUE: &str = "disposable-copies-only";
 const STAGE: &str = "CANAVERAL_OFFLINE_REHEARSAL_STAGE";
 const SUMS_DIGEST: &str = "CANAVERAL_OFFLINE_REHEARSAL_SUMS_SHA256";
 /// The daemon's store file name inside a work copy.
-const STORE: &str = "state.sqlite3";
+pub(super) const STORE: &str = "state.sqlite3";
 const STORE_LIMIT: u64 = 1 << 30;
 const SMALL_LIMIT: u64 = 64 * 1024;
 const SURVIVORS: usize = 2;
@@ -89,6 +95,7 @@ enum Stage {
     Publish,
     Restart,
     Compete,
+    Crash,
 }
 
 /// The sanitised result of one invocation, in order.
@@ -133,9 +140,10 @@ async fn offline_rehearsal_on_detached_copies() {
         Ok("publish") => Stage::Publish,
         Ok("restart") => Stage::Restart,
         Ok("compete") => Stage::Compete,
-        _ => {
-            panic!("REHEARSAL refused: {STAGE} must be derive, intake, publish, restart or compete")
-        }
+        Ok("crash") => Stage::Crash,
+        _ => panic!(
+            "REHEARSAL refused: {STAGE} must be derive, intake, publish, restart, compete or crash"
+        ),
     };
     let digest = std::env::var(SUMS_DIGEST)
         .unwrap_or_else(|_| panic!("REHEARSAL refused: {SUMS_DIGEST} is required"));
@@ -191,21 +199,29 @@ async fn run_in(
             write_manifests(&root.join(OUTPUT), &cut)?;
             report.put("manifests_written", cut.survivors.len());
         }
-        Stage::Intake | Stage::Publish | Stage::Restart | Stage::Compete => {
-            if stage == Stage::Compete && cut.survivors.len() != 2 {
-                return refuse("compete requires two survivors of four");
+        Stage::Intake | Stage::Publish | Stage::Restart | Stage::Compete | Stage::Crash => {
+            let flow = match stage {
+                Stage::Compete => Flow::Compete,
+                Stage::Crash => Flow::Crash,
+                _ => Flow::Sequential,
+            };
+            if flow != Flow::Sequential && cut.survivors.len() != 2 {
+                let name = format!("{stage:?}").to_lowercase();
+                return refuse(format!("{name} requires two survivors of four"));
             }
             let approvals = inputs.approvals(&cut)?;
-            let receipts =
-                take_in(&cut, approvals, now, stage == Stage::Compete, &mut report).await?;
+            let receipts = take_in(&cut, approvals, now, flow, &mut report).await?;
             if stage != Stage::Intake {
                 let published = seed_and_publish(&cut, &receipts, &mut report).await?;
                 match (stage, published) {
-                    (Stage::Restart | Stage::Compete, Some(published)) => {
+                    (Stage::Restart | Stage::Compete | Stage::Crash, Some(published)) => {
                         let expected = Expected::of(&cut, receipts.candidate, &published.receipt)?;
                         restart_published(&published, &expected, &mut report).await?;
+                        if stage == Stage::Crash {
+                            report.put("crash_winner_restart", "verified");
+                        }
                     }
-                    (Stage::Restart | Stage::Compete, None) => {
+                    (Stage::Restart | Stage::Compete | Stage::Crash, None) => {
                         report.put("restart", "skipped:publication-skipped");
                     }
                     _ => {}
@@ -1244,6 +1260,86 @@ async fn check_blocked_candidate(
     Ok(())
 }
 
+/// How [`take_in`] delivers the approvals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Flow {
+    /// One intake at a time.
+    Sequential,
+    /// Two self-pledges from concurrent tasks, then both claims.
+    Compete,
+    /// As `Compete`, with the conversion's process killed before the
+    /// candidate records its receipt.
+    Crash,
+}
+
+/// Convert the higher survivor in a child test process, and kill that child
+/// after it replies with its receipt and before the candidate records it.
+/// Require the conversion to be durable already, the candidate to hold only
+/// its own receipt and neither survivor to publish. Then replay the same
+/// claim against the reopened copy and require the identical receipt. The
+/// reply read before the kill is used only for these comparisons.
+async fn crash_before_receipt(
+    cut: &Cut,
+    candidate: usize,
+    signed: &SignedRecoveryApproval,
+    proof: CandidateProof,
+    now: u64,
+    report: &mut Report,
+) -> Result<Receipt, Refusal> {
+    let winner = &cut.survivors[candidate].copy;
+    let converting = &cut.survivors[1 - candidate].copy;
+    let directory = converting
+        .path
+        .parent()
+        .ok_or_else(|| Refusal("a private copy has no directory".into()))?;
+    let request = Request {
+        store: ChildStore::WorkCopy,
+        local: converting.marker,
+        approval: signed.clone(),
+        candidate: proof.authenticated_candidate,
+        proof: proof.receipt.clone(),
+        now,
+    };
+    let lost = convert_in_child_and_kill(directory, &request)
+        .map_err(|reason| Refusal(format!("the conversion crash failed: {reason}")))?;
+    report.put("crash_child_deaths", 1);
+
+    // Read before any replay, which would otherwise convert a survivor the
+    // child had left unconverted and return the same receipt.
+    let local = converting.marker;
+    let db = open_copy(converting.path.clone(), local).await?;
+    let journal = db
+        .run(move |handle| read_journal(&handle.connection, local))
+        .await;
+    db.close()
+        .await
+        .or_else(|_| refuse("could not close a private copy"))?;
+    let durable = journal
+        .or_else(|_| refuse("a private copy could not be read"))?
+        .is_some_and(|journal| journal.receipt == lost && journal.peer.is_none());
+    if !durable || lost.intent != proof.receipt.intent {
+        return refuse("the killed child's conversion was not durable");
+    }
+    report.put("crash_conversion_durable", 1);
+    check_blocked_candidate(cut, winner, SurrenderError::IncompleteSurrenders).await?;
+    check_blocked_candidate(cut, converting, SurrenderError::ReceiptMismatch).await?;
+    report.put("crash_blocked_publications", 2);
+
+    let replayed = take_approval(converting, signed.clone(), Some(proof), now)
+        .await
+        .map_err(|error| {
+            Refusal(format!(
+                "the replayed conversion was refused ({})",
+                refusal_reason(error)
+            ))
+        })?;
+    if replayed != lost {
+        return refuse("the replayed conversion returned another receipt");
+    }
+    report.put("crash_replay_identical", 1);
+    Ok(replayed)
+}
+
 /// Take in each survivor's own approval, and with two survivors convert
 /// the higher to the lower candidate (D120); then collect the candidate's
 /// complete set and show that every survivor refuses the old epoch.
@@ -1251,9 +1347,10 @@ async fn take_in(
     cut: &Cut,
     approvals: Vec<SignedRecoveryApproval>,
     now: u64,
-    compete: bool,
+    flow: Flow,
     report: &mut Report,
 ) -> Result<Taken, Refusal> {
+    let compete = flow != Flow::Sequential;
     let survivor = |index: usize| &cut.survivors[index].copy;
     let take = |index, signed, proof| take_approval(survivor(index), signed, proof, now);
     let refused = |what: &str, error: SurrenderError| {
@@ -1317,9 +1414,14 @@ async fn take_in(
             authenticated_candidate: survivor(candidate).marker,
             receipt: own.clone(),
         };
-        let converted = take(other, approvals[candidate].clone(), Some(proof()))
-            .await
-            .map_err(|error| refused("the conversion", error))?;
+        let converted = if flow == Flow::Crash {
+            let signed = &approvals[candidate];
+            crash_before_receipt(cut, candidate, signed, proof(), now, report).await?
+        } else {
+            take(other, approvals[candidate].clone(), Some(proof()))
+                .await
+                .map_err(|error| refused("the conversion", error))?
+        };
         if converted.intent != own.intent
             || converted.last_log != self_pledge.last_log
             || converted.snapshot_base != self_pledge.snapshot_base
@@ -2467,6 +2569,74 @@ async fn the_driver_converges_competing_approvals_and_only_starts_the_winner() {
 }
 
 #[tokio::test]
+async fn the_driver_replays_a_conversion_whose_process_died_before_the_receipt_was_recorded() {
+    let candidate = Survivor::with_snapshot(CANDIDATE, false).await;
+    let source = Survivor::with_snapshot(SOURCE, true).await;
+    let activation = candidate.membership().log_id().unwrap();
+    plant_roster(&[&candidate, &source], 4, activation);
+    let originals = [frozen_bytes(&candidate), frozen_bytes(&source)];
+    // The higher-ID survivor appears first and supplies the selected log.
+    let root = Root::new(&[&source, &candidate]);
+    let (_, digest) = root.derive_and_sign(2).await;
+
+    let crashed = root.run(Stage::Crash, &digest).await.unwrap();
+    for (field, value) in [
+        ("stage", "crash"),
+        ("competing_self_pledges", "2"),
+        ("competing_incomplete_sets", "2"),
+        ("competing_higher_claim", "refused"),
+        ("crash_child_deaths", "1"),
+        ("crash_conversion_durable", "1"),
+        ("crash_blocked_publications", "2"),
+        ("crash_replay_identical", "1"),
+        ("conversion", "converted"),
+        ("competing_loser_publish", "refused"),
+        ("receipts_collected", "2"),
+        ("old_epoch_refusals", "2"),
+        ("intake_candidate", "1"),
+        ("intake_selected_source", "0"),
+        ("publish", "published"),
+        ("sole_voter", "1"),
+        ("readback", "verified"),
+        ("first_start", "verified"),
+        ("restart", "verified"),
+        ("crash_winner_restart", "verified"),
+        ("inputs_unchanged", "true"),
+    ] {
+        assert_eq!(crashed.get(field), Some(value), "{field}");
+    }
+    assert_eq!([frozen_bytes(&candidate), frozen_bytes(&source)], originals);
+    // Nothing printed identifies a node or carries an approval.
+    let printed = format!("{:?}", crashed.0);
+    let signed = fs::read(root.input().join(approval_file(0))).unwrap();
+    let signed: SignedRecoveryApproval = serde_json::from_slice(&signed).unwrap();
+    for secret in [
+        candidate.local.node_id.to_string(),
+        source.local.node_id.to_string(),
+        candidate.local.installation_id.to_string(),
+        signed.approval.nonce.to_string(),
+        serde_json::to_value(&signed).unwrap()["signature"]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+    ] {
+        assert!(!printed.contains(&secret));
+    }
+
+    // The process death and replay also happen when publication is skipped.
+    source.extend(source.applied().committed_leader_id().term + 1);
+    let root = Root::new(&[&source, &candidate]);
+    let (_, digest) = root.derive_and_sign(2).await;
+    let stopped = root.run(Stage::Crash, &digest).await.unwrap();
+    assert_eq!(stopped.get("crash_child_deaths"), Some("1"));
+    assert_eq!(stopped.get("crash_replay_identical"), Some("1"));
+    assert_eq!(stopped.get("seed"), Some("skipped:replay-tail-not-empty"));
+    assert_eq!(stopped.get("publish"), Some("skipped"));
+    assert_eq!(stopped.get("restart"), Some("skipped:publication-skipped"));
+    assert_eq!(stopped.get("crash_winner_restart"), None);
+}
+
+#[tokio::test]
 async fn the_driver_takes_one_of_two_to_publication_and_stops_before_a_replay_tail() {
     let lone = Survivor::with_snapshot(CANDIDATE, false).await;
     plant_roster(&[&lone], 2, lone.membership().log_id().unwrap());
@@ -2477,6 +2647,10 @@ async fn the_driver_takes_one_of_two_to_publication_and_stops_before_a_replay_ta
     assert_eq!(
         root.run(Stage::Compete, &digest).await.err(),
         Some(Refusal("compete requires two survivors of four".into()))
+    );
+    assert_eq!(
+        root.run(Stage::Crash, &digest).await.err(),
+        Some(Refusal("crash requires two survivors of four".into()))
     );
     let published = root.run(Stage::Publish, &digest).await.unwrap();
     assert_eq!(published.get("conversion"), None);
@@ -2727,7 +2901,7 @@ async fn published_copy(survivor: &Survivor) -> (tempfile::TempDir, Cut, Publish
     let manifest = work.path().join("manifest.json");
     fs::write(&manifest, serde_json::to_vec(&cut.manifest(0)).unwrap()).unwrap();
     let signed = serde_json::from_slice(&sign_manifest(&manifest)).unwrap();
-    let taken = take_in(&cut, vec![signed], NOW, false, &mut report)
+    let taken = take_in(&cut, vec![signed], NOW, Flow::Sequential, &mut report)
         .await
         .unwrap();
     let published = seed_and_publish(&cut, &taken, &mut report)

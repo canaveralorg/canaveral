@@ -11,31 +11,51 @@
 //!
 //! Scope: the store's offline recovery path in one process tree with
 //! in-memory transports. Recovery is entered through the test-only
-//! [`RecoveryEntry::Enabled`] gate. The child opens only `store.db` inside
-//! the survivor's own temporary fixture directory. It checks the directory
-//! against a token the parent wrote there and refuses any path outside the
-//! system temporary directory. No other process is signalled.
+//! [`RecoveryEntry::Enabled`] gate. The offline rehearsal driver's `crash`
+//! stage reuses the same child on its own work copies.
+//!
+//! The child takes no path. It opens only the fixed store file of a
+//! [`ChildStore`] in its working directory, which the parent set to the
+//! survivor's own temporary directory. It refuses a directory outside the
+//! system temporary directory or without the fresh token the parent wrote
+//! there for this one child. The request and the reply travel over pipes,
+//! never in arguments or the environment, and the child's error output is
+//! discarded. No other process is signalled.
 
 use super::*;
-use std::io::{BufRead as _, BufReader};
-use std::os::unix::process::ExitStatusExt as _;
+use std::fs;
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::os::unix::{
+    fs::{MetadataExt as _, OpenOptionsExt as _},
+    process::ExitStatusExt as _,
+};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 
 const CHILD_TEST: &str = "recovery::tests::publish::conversion_crash::conversion_crash_child";
-const DIRECTORY: &str = "CANAVERAL_TEST_CONVERSION_DIRECTORY";
 const TOKEN: &str = "CANAVERAL_TEST_CONVERSION_TOKEN";
-const REQUEST: &str = "CANAVERAL_TEST_CONVERSION_REQUEST";
 const TOKEN_FILE: &str = "conversion-child.token";
 const REPLY: &str = "CONVERSION_CHILD ACK ";
+const REQUEST_LIMIT: u64 = 64 * 1024;
 
-/// What the child's survivor is asked to take in.
+/// The only stores a child opens, each by a fixed name in its own directory.
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub(super) enum ChildStore {
+    /// A survivor fixture's `store.db`.
+    Fixture,
+    /// The rehearsal driver's private copy of one survivor.
+    WorkCopy,
+}
+
+/// What the child's survivor is asked to take in, at the parent's time.
 #[derive(serde::Serialize, serde::Deserialize)]
-struct Request {
-    local: StoreMarker,
-    approval: canaveral_domain::SignedRecoveryApproval,
-    candidate: StoreMarker,
-    proof: Receipt,
+pub(super) struct Request {
+    pub(super) store: ChildStore,
+    pub(super) local: StoreMarker,
+    pub(super) approval: canaveral_domain::SignedRecoveryApproval,
+    pub(super) candidate: StoreMarker,
+    pub(super) proof: Receipt,
+    pub(super) now: u64,
 }
 
 /// The one child this test spawned. Dropping it kills and reaps only it.
@@ -48,31 +68,72 @@ impl Drop for Spawned {
     }
 }
 
-/// The survivor's store, but only inside its own fixture directory: the
-/// directory must lie in the system temporary directory and hold the token
-/// the parent wrote for this child.
-fn fixture_store(directory: &Path, token: &str) -> PathBuf {
-    let temporary = std::fs::canonicalize(std::env::temp_dir()).unwrap();
-    let directory = std::fs::canonicalize(directory).unwrap();
+/// The child's working directory, if it is a temporary directory holding
+/// the token the parent wrote for this child. Refusals name no path or token.
+fn authorized_directory(token: &str) -> PathBuf {
+    let temporary = fs::canonicalize(std::env::temp_dir()).expect("no temporary directory");
+    let directory = std::env::current_dir()
+        .and_then(fs::canonicalize)
+        .expect("no working directory");
     assert!(
         directory.starts_with(&temporary) && directory != temporary,
-        "the child opens only a fixture directory"
+        "the child opens only a temporary directory"
     );
-    assert_eq!(
-        std::fs::read_to_string(directory.join(TOKEN_FILE)).unwrap(),
-        token,
-        "the directory is not this test's fixture"
+    let file = directory.join(TOKEN_FILE);
+    assert!(
+        sole_regular_file(&file) && fs::read_to_string(&file).is_ok_and(|found| found == token),
+        "the directory is not authorized for this child"
     );
-    directory.join("store.db")
+    directory
+}
+
+fn sole_regular_file(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_ok_and(|metadata| metadata.file_type().is_file() && metadata.nlink() == 1)
+}
+
+/// The fixed store file inside the authorized directory. A work copy must
+/// also sit in a private `survivor-<i>` directory of a driver work directory.
+fn child_store(directory: &Path, store: ChildStore) -> PathBuf {
+    let path = match store {
+        ChildStore::Fixture => directory.join("store.db"),
+        ChildStore::WorkCopy => {
+            let named = |path: Option<&Path>, prefix: &str| {
+                path.and_then(Path::file_name)
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with(prefix))
+            };
+            assert!(
+                named(Some(directory), "survivor-")
+                    && named(directory.parent(), super::deployed_copy::WORK)
+                    && directory
+                        .symlink_metadata()
+                        .is_ok_and(|metadata| metadata.mode() & 0o777 == 0o700),
+                "the directory is not a private work copy"
+            );
+            directory.join(super::deployed_copy::STORE)
+        }
+    };
+    assert!(sole_regular_file(&path), "the store is not a regular file");
+    path
 }
 
 #[tokio::test]
 async fn conversion_crash_child() {
-    let Some(directory) = std::env::var_os(DIRECTORY) else {
+    let Ok(token) = std::env::var(TOKEN) else {
         return;
     };
-    let path = fixture_store(Path::new(&directory), &std::env::var(TOKEN).unwrap());
-    let request: Request = serde_json::from_str(&std::env::var(REQUEST).unwrap()).unwrap();
+    let directory = authorized_directory(&token);
+    let mut request = Vec::new();
+    std::io::stdin()
+        .lock()
+        .take(REQUEST_LIMIT)
+        .read_to_end(&mut request)
+        .expect("the request is unreadable");
+    let Ok(request) = serde_json::from_slice::<Request>(&request) else {
+        panic!("the request is malformed");
+    };
+    let path = child_store(&directory, request.store);
     // The ordinary survivor path: persist the conversion, then reply.
     let receipt = intake(
         RecoveryEntry::Enabled,
@@ -83,32 +144,57 @@ async fn conversion_crash_child() {
             authenticated_candidate: request.candidate,
             receipt: request.proof,
         }),
-        NOW,
+        request.now,
     )
     .await
     .unwrap();
     println!("{REPLY}{}", serde_json::to_string(&receipt).unwrap());
-    // Only the parent's kill ends this process.
-    std::future::pending::<()>().await;
+    // The parent's kill ends this process. The limit only stops an orphan.
+    tokio::time::sleep(crate::STARTUP_TIMEOUT * 3).await;
 }
 
-/// Run the higher survivor's conversion in a child, read its durable reply
-/// and kill exactly that child before anyone records the reply.
-fn convert_in_child_and_kill(survivor: &Survivor, request: &Request) -> Receipt {
-    let directory = survivor.path.parent().unwrap();
+/// Run a survivor's conversion in a child, read its durable reply and kill
+/// exactly that child before anyone records the reply. Only the `Child`
+/// handle spawned here is signalled and reaped, also on every failure.
+pub(super) fn convert_in_child_and_kill(
+    directory: &Path,
+    request: &Request,
+) -> Result<Receipt, &'static str> {
     let token = Uuid::new_v4().to_string();
-    std::fs::write(directory.join(TOKEN_FILE), &token).unwrap();
+    let token_file = directory.join(TOKEN_FILE);
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&token_file)
+        .and_then(|mut file| file.write_all(token.as_bytes()))
+        .map_err(|_| "the child could not be authorized")?;
+    let request = serde_json::to_vec(request).map_err(|_| "the request could not be encoded")?;
+    let executable = std::env::current_exe().map_err(|_| "the test executable is unknown")?;
     let mut child = Spawned(
-        Command::new(std::env::current_exe().unwrap())
+        Command::new(executable)
             .args(["--exact", CHILD_TEST, "--nocapture"])
-            .env(DIRECTORY, directory)
+            .current_dir(directory)
             .env(TOKEN, &token)
-            .env(REQUEST, serde_json::to_string(request).unwrap())
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
+            .stderr(Stdio::null())
             .spawn()
-            .unwrap(),
+            .map_err(|_| "the child could not be spawned")?,
     );
-    let stdout = child.0.stdout.take().unwrap();
+    // Dropping the pipe after the write ends the child's request.
+    child
+        .0
+        .stdin
+        .take()
+        .ok_or("the child has no input pipe")?
+        .write_all(&request)
+        .map_err(|_| "the child did not take its request")?;
+    let stdout = child
+        .0
+        .stdout
+        .take()
+        .ok_or("the child has no output pipe")?;
     let (sender, replies) = mpsc::channel();
     let reader = std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines() {
@@ -120,15 +206,28 @@ fn convert_in_child_and_kill(survivor: &Survivor, request: &Request) -> Receipt 
     });
     let reply = replies
         .recv_timeout(crate::STARTUP_TIMEOUT)
-        .expect("the survivor child did not reply with its durable receipt");
+        .map_err(|_| "the child did not reply with its durable receipt")?;
     // The child is still running when its reply has been read.
-    assert!(child.0.try_wait().unwrap().is_none());
-    child.0.kill().unwrap();
-    assert_eq!(child.0.wait().unwrap().signal(), Some(9));
-    reader.join().unwrap();
-    assert!(replies.try_recv().is_err(), "one reply only");
-    std::fs::remove_file(directory.join(TOKEN_FILE)).unwrap();
-    serde_json::from_str(&reply).unwrap()
+    if !matches!(child.0.try_wait(), Ok(None)) {
+        return Err("the child ended before it was killed");
+    }
+    child
+        .0
+        .kill()
+        .map_err(|_| "the child could not be killed")?;
+    let status = child
+        .0
+        .wait()
+        .map_err(|_| "the child could not be reaped")?;
+    if status.signal() != Some(9) {
+        return Err("the child did not die of the kill");
+    }
+    reader.join().map_err(|_| "the reply reader failed")?;
+    if replies.try_recv().is_ok() {
+        return Err("the child replied more than once");
+    }
+    fs::remove_file(token_file).map_err(|_| "the child's token could not be removed")?;
+    serde_json::from_str(&reply).map_err(|_| "the child's reply is not a receipt")
 }
 
 /// The ordinary entry point refuses a surrendered old voter before it can
@@ -196,12 +295,14 @@ async fn a_converted_survivor_killed_after_its_durable_reply_never_rejoins_the_o
     // D120: the higher survivor converts to the lower candidate in a child
     // process, which the parent kills once it has read the durable reply.
     let request = Request {
+        store: ChildStore::Fixture,
         local: higher.local,
         approval: chosen.clone(),
         candidate: lower.local,
         proof: lower_pledge.clone(),
+        now: NOW,
     };
-    let converted = convert_in_child_and_kill(&higher, &request);
+    let converted = convert_in_child_and_kill(higher.path.parent().unwrap(), &request).unwrap();
     assert_eq!(
         converted,
         Receipt {

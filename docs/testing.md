@@ -444,13 +444,15 @@ covers the proof 8 process boundary on two survivors of four. Both survivors
 take in their own signed approval and self-pledge. The higher survivor then
 converts in a child process. The parent reads that child's durable reply and
 kills only that child, through its `Child` handle, before the candidate
-records the reply. Both old voters' ordinary entry then refuses with
+records the reply. The child takes no path: it opens a fixed store file in
+its working directory, a temporary directory holding a fresh token for that
+one child. The request and reply travel over pipes, not in arguments or the
+environment. Both old voters' ordinary entry then refuses with
 `RecoverySurrendered` and leaves the store unchanged. The competing intent is
 refused on both survivors. The restarted survivor replays the same receipt,
 and the lower candidate collects, seeds, publishes once and restarts as sole
-voter. The child opens only its own fixture's temporary directory, and only
-through the test-only `Enabled` entry, with in-memory transports in one
-process tree. Real machines, the daemon and the TLS transport are not part of
+voter. The child enters recovery only through the test-only `Enabled` entry,
+with in-memory transports in one process tree. Real machines, the daemon and the TLS transport are not part of
 this test.
 That test and the other recovery fixtures plant the frozen roster, the old
 node rows and the recovery key. The
@@ -514,12 +516,12 @@ single-link regular files with the same owner and no group or other access.
   the stored marker.
 - `approval-0.json` and, for two survivors, `approval-1.json`, the output of
   `canaveral recovery-key approve` for the manifest with the same number, for
-  the intake, publish, restart and compete stages;
+  the intake, publish, restart, compete and crash stages;
 - `SHA256SUMS`, in `sha256sum` text format, for every other file.
 
 Any other file, link or SQLite sidecar is refused. Run one stage per
 invocation. Set `CANAVERAL_OFFLINE_REHEARSAL_STAGE` to `derive`, `intake`,
-`publish`, `restart` or `compete`:
+`publish`, `restart`, `compete` or `crash`:
 
 ```sh
 CANAVERAL_OFFLINE_REHEARSAL=disposable-copies-only \
@@ -669,6 +671,32 @@ published store. The lower candidate then follows the same eligibility
 checks, readback and two isolated starts as `restart`. Fresh approvals are
 checked against the invocation's real wall clock, as in `intake`.
 
+The opt-in `crash` stage rehearses proof 8's acknowledger crash. It takes the
+same inputs and the same path as `compete`, except for the higher survivor's
+conversion. That runs in a child of the test executable, the one the
+conversion crash test uses, on the driver's own work copy. The child is
+authorized by a fresh token in that private copy's directory and receives the
+approval, the candidate's receipt and the invocation's time over a pipe. The
+driver waits at most ten seconds for the reply, kills that one child through
+its `Child` handle and reaps it, before the candidate records anything. It
+reads the converted survivor's journal and requires the receipt to be durable
+already, then requires collection and publication to refuse on both copies.
+Only then does it replay the same claim against the reopened copy, which must
+return the identical receipt. The reply read before the kill is used for
+these comparisons and is never recorded.
+
+`competing_self_pledges` counts the self-pledges, `crash_child_deaths=1` the
+process killed before the receipt was recorded,
+`crash_conversion_durable=1` the journal check,
+`crash_blocked_publications=2` the two refusals to publish,
+`crash_replay_identical=1` the replay and `crash_winner_restart=verified` the
+published candidate's two isolated starts. A replay tail or hold still skips
+publication, and then there is no `crash_winner_restart`. Only the
+acknowledging process dies, and only after its transaction committed and it
+replied. A kill during the transaction, loss of the candidate, power or disk
+failure and a relaunched daemon are not covered. The replay reopens the store
+in the driver's own process.
+
 The rehearsal uses the test-only `Enabled` entry, the default replay policy,
 the seed timing and two test clock samples, caller-asserted survivor
 authentication and a domain effect that applies the domain's own
@@ -677,11 +705,12 @@ placeholder when no retained entry records one). The restart evidence is
 local store startup only. Production recovery, daemon startup, real
 transports and TLS, replication or rejoin, signing or dispatch authority,
 host fencing, replaying a tail, draining holds, and wait timing on a
-qualified clock remain untested here. Nine regular tests use fixture stores.
+qualified clock remain untested here. Ten regular tests use fixture stores.
 The competition fixture puts the higher-ID survivor first and gives it the
 selected log. The lower candidate still publishes and starts twice. With
 an unapplied tail on the selected log, the same competition converges and
-skips seeding, publication and both starts.
+skips seeding, publication and both starts. Another runs `crash` on both of
+those fixtures.
 One gives the selected survivor a fully applied log
 with two offers and an activation. Intake succeeds and the driver reports
 `seed=skipped:holds-present` and `publish=skipped`. The restart stage
