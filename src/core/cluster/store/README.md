@@ -1351,13 +1351,15 @@ live protected executions, each at their incarnation and with one request
 per execution.
 
 `solicit` issues a `ConfirmationSolicitation` for one named request: a
-random ID with the leadership, host incarnation, request and the offer and
-activation positions. The caller takes the controller sample `issued`
-before sending it. The latest four solicitations per request stay
+random, never nil `SolicitationId` with the leadership, host incarnation,
+request and the offer and activation positions. The caller takes the
+controller sample `issued` before calling it, so the ID did not exist
+before that sample. The latest four solicitations per request stay
 outstanding.
 
 `record` counts one `InstalledMaintenanceConfirmation`, a field-for-field
-copy of the supervisor's `MaintenanceConfirmation`, from the host
+copy of the supervisor's `MaintenanceConfirmation` including the
+solicitation ID the supervisor bound into it, from the host
 incarnation the caller authenticated, with the echoed solicitation and the
 controller sample taken at receipt. It counts only the exact offer and
 activation positions, a request in that host's challenge list, the
@@ -1368,11 +1370,18 @@ supervisor clock origin), a well-formed deadline anchored at the original
 request for the offered duration, and a sample before its due time. The
 echo must be an outstanding solicitation issued to that host, identical in
 every field including the term, for the same request; each is answered
-once. An unsolicited, crossed or repeated reply, or a receipt on another
-controller clock origin or before the solicitation, does not count.
+once. The confirmation must be bound to the echoed ID: the supervisor binds
+the ID its install call carried into a sample taken after the call arrived,
+so a confirmation sampled for an earlier solicitation, cached or delayed,
+cannot be relabelled as the reply to a later one (`OtherSolicitation`), and
+a missing or wrong binding uses the echoed solicitation up. An unsolicited,
+crossed or repeated reply, or a receipt on another controller clock origin
+or before the solicitation, does not count.
 
 A reply replaces the counted one for its request only when it was both
-solicited and sampled later. A reply to a solicitation issued strictly
+solicited and sampled later; a reconfirmation for a new solicitation keeps
+every field of the installation, including its deadline, and changes only
+the solicitation and the sample. A reply to a solicitation issued strictly
 after an earlier reply from the same host boot arrived must carry a later
 host sample; otherwise the host did not sample after the solicitation, and
 its requests stay blocked as stale. A different installation, clock origin
@@ -1401,12 +1410,14 @@ unchanged: a lost confirmation leaves the loss gate holding through the
 deadline and stop tail.
 
 The host daemon still owes its side: deliver each solicitation to the
-supervisors of the named host, take each confirmation's sample by calling
-`install_maintenance` again only after the solicitation arrives, never
-reply with a cached confirmation, and return the solicitation unchanged on
-the authenticated channel. The controller cannot check that the first reply
-of a collection was sampled after its solicitation; later replies are
-checked against earlier receipts as above. The store also has no record
+supervisors of the named host, pass its ID to `install_maintenance`, and
+return that confirmation unchanged with the solicitation on the
+authenticated channel. The binding makes the first reply of a collection
+checkable too: a confirmation bound to this solicitation was sampled after
+it was issued. It rests on the daemon relaying the supervisor's
+confirmation unchanged; nothing authenticates the supervisor to the
+controller, so a daemon that rewrote the binding and sample could still
+forge freshness. The stale check above stays as a second check. The store also has no record
 binding a request to an execution, so the one-to-one match between requests
 and executions comes from the confirmations, checked against the applied
 inventory.

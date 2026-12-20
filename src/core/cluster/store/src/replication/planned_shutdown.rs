@@ -3,7 +3,8 @@
 //! A planned shutdown of a control node may proceed only while the latest
 //! applied activation names every active protected execution in the applied
 //! lease inventory, each of those executions has confirmed its installed
-//! maintenance deadline in reply to a solicitation from this controller, and
+//! maintenance deadline in reply to a solicitation from this controller, with
+//! the solicitation's ID bound into the confirmation by the supervisor, and
 //! each confirmation still leaves a conservative usable interval that covers
 //! the stop tail and the whole planned outage. Nothing here persists, signs
 //! or sends anything. A clearance is evidence for one decision at one
@@ -125,11 +126,38 @@ impl HostDeadline {
     }
 }
 
+/// The ID of one `ConfirmationSolicitation`, mirrored from the supervisor's
+/// `SolicitationId`. It is never nil. The controller draws it at random after
+/// taking the solicitation's `issued` sample and counts one reply for it.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct SolicitationId(Uuid);
+
+impl SolicitationId {
+    /// `None` for the nil ID.
+    pub const fn new(id: Uuid) -> Option<Self> {
+        if id.is_nil() {
+            None
+        } else {
+            Some(Self(id))
+        }
+    }
+
+    pub const fn get(self) -> Uuid {
+        self.0
+    }
+
+    fn random() -> Self {
+        // A version 4 UUID is never nil.
+        Self(Uuid::new_v4())
+    }
+}
+
 /// A supervisor's `MaintenanceConfirmation`, field for field: the
 /// execution, its clock origin, the `InstalledMaintenance` (offer and
-/// activation positions, request ID, challenge digest and deadline) and the
-/// host sample at which the durable record and confirmed arm both carried
-/// the deadline. The host daemon converts it unchanged.
+/// activation positions, request ID, challenge digest and deadline), the
+/// solicitation the supervisor's install call carried and the host sample,
+/// taken after that call arrived, at which the durable record and confirmed
+/// arm both carried the deadline. The host daemon converts it unchanged.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct InstalledMaintenanceConfirmation {
     pub execution: ConfirmedExecution,
@@ -139,17 +167,20 @@ pub struct InstalledMaintenanceConfirmation {
     pub request: Uuid,
     pub challenges: [u8; 32],
     pub deadline: HostDeadline,
+    pub solicitation: SolicitationId,
     pub sampled: u64,
 }
 
 impl InstalledMaintenanceConfirmation {
-    /// Everything except the freshness sample. A supervisor that confirms the
-    /// same installation again keeps all of it.
+    /// Everything except the solicitation and the freshness sample. A
+    /// supervisor that confirms the same installation again keeps all of it.
     fn same_installation(&self, other: &Self) -> bool {
         Self {
+            solicitation: self.solicitation,
             sampled: 0,
             ..*self
         } == Self {
+            solicitation: self.solicitation,
             sampled: 0,
             ..*other
         }
@@ -173,12 +204,13 @@ impl InstalledMaintenanceConfirmation {
 }
 
 /// The controller's request for a fresh installation confirmation of one
-/// named request. The host daemon must take the confirmation's sample only
-/// after it receives this, and return it unchanged with the reply.
+/// named request. The host daemon passes `id` to the supervisor's install
+/// call, which binds it into a confirmation sampled after the call arrived,
+/// and returns the solicitation unchanged with that confirmation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ConfirmationSolicitation {
     /// Random and used once.
-    pub id: Uuid,
+    pub id: SolicitationId,
     pub authority: LeaderCommandAuthority,
     pub host: NodeActor,
     pub request: Uuid,
@@ -243,6 +275,11 @@ pub enum MaintenanceConfirmationError {
     /// The echoed solicitation differs from the one issued, for example in
     /// its term, or names another request.
     SolicitationMismatch,
+    /// The supervisor bound the confirmation to another solicitation than
+    /// the one echoed: it answers an earlier one, as a cached or delayed
+    /// reply would, or a later one. It is not a reply to this solicitation,
+    /// which is used up.
+    OtherSolicitation,
     /// The controller clock origin changed or went back between issuing the
     /// solicitation and the receipt.
     ClockBreak,
@@ -365,8 +402,7 @@ pub struct PlannedShutdownConfirmations {
     digests: BTreeMap<Uuid, [u8; 32]>,
     /// Keyed by host node ID and request ID.
     slots: BTreeMap<(Uuid, Uuid), Slot>,
-    /// Keyed by solicitation ID.
-    solicitations: BTreeMap<Uuid, Outstanding>,
+    solicitations: BTreeMap<SolicitationId, Outstanding>,
     issued: u64,
 }
 
@@ -507,7 +543,7 @@ impl PlannedShutdownConfirmations {
             return Err(Error::Challenge);
         }
         let solicitation = ConfirmationSolicitation {
-            id: Uuid::new_v4(),
+            id: SolicitationId::random(),
             authority: self.authority,
             host,
             request,
@@ -600,13 +636,18 @@ impl PlannedShutdownConfirmations {
         if confirmation.sampled < deadline.sent || confirmation.sampled >= deadline.due {
             return Err(Error::NotLive);
         }
-        // Each solicitation is answered once, by the host it was issued to.
+        // Each solicitation is answered once, by the host it was issued to,
+        // with a confirmation the supervisor sampled for it. Its ID did not
+        // exist before `issued`, so that sample follows `issued`.
         let issued = match self.solicitations.get(&echoed.id) {
             Some(outstanding) if outstanding.solicitation.host == sender => {
                 let outstanding = *outstanding;
                 self.solicitations.remove(&echoed.id);
                 if echoed != outstanding.solicitation || echoed.request != confirmation.request {
                     return Err(Error::SolicitationMismatch);
+                }
+                if confirmation.solicitation != echoed.id {
+                    return Err(Error::OtherSolicitation);
                 }
                 outstanding.issued
             }

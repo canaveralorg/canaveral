@@ -143,7 +143,14 @@ fn applied() -> AppliedMaintenance {
     applied
 }
 
-/// The confirmation the supervisor of `request` returns at `sampled`.
+/// A solicitation ID this controller never issued.
+fn unissued() -> SolicitationId {
+    SolicitationId::new(Uuid::from_u128(65_999)).unwrap()
+}
+
+/// The confirmation the supervisor of `request` returns at `sampled`, bound
+/// to a solicitation this controller never issued. `reply` binds the one it
+/// answers.
 fn confirmation(host: NodeActor, request: Uuid, sampled: u64) -> InstalledMaintenanceConfirmation {
     let execution = protected(host, request);
     let due = SENT + DURATION - SECOND;
@@ -172,6 +179,7 @@ fn confirmation(host: NodeActor, request: Uuid, sampled: u64) -> InstalledMainte
             initiate_by: due + SECOND,
             complete_by: due + 2 * SECOND,
         },
+        solicitation: unissued(),
         sampled,
     }
 }
@@ -199,8 +207,25 @@ fn solicit(
     gate.solicit(host, request, instant(issued)).unwrap()
 }
 
-/// Deliver `confirmation` from `sender` as the reply to `solicitation`.
+/// Deliver `confirmation` from `sender` as the reply to `solicitation`, as
+/// the supervisor bound it to that solicitation's ID.
 fn reply(
+    gate: &mut Gate,
+    sender: NodeActor,
+    solicitation: ConfirmationSolicitation,
+    confirmation: InstalledMaintenanceConfirmation,
+    received: u64,
+) -> Result<bool, ConfirmError> {
+    let confirmation = InstalledMaintenanceConfirmation {
+        solicitation: solicitation.id,
+        ..confirmation
+    };
+    relay(gate, sender, solicitation, confirmation, received)
+}
+
+/// Deliver `confirmation` from `sender` with the echo `solicitation`, keeping
+/// whatever solicitation the confirmation is bound to.
+fn relay(
     gate: &mut Gate,
     sender: NodeActor,
     solicitation: ConfirmationSolicitation,
@@ -448,7 +473,7 @@ fn planned_shutdown_accepts_only_solicited_correlated_replies() {
 
     // An unsolicited confirmation never counts, even when it is exact.
     let forged = ConfirmationSolicitation {
-        id: Uuid::from_u128(65_001),
+        id: SolicitationId::new(Uuid::from_u128(65_001)).unwrap(),
         ..issued
     };
     assert_eq!(
@@ -541,7 +566,14 @@ fn planned_shutdown_accepts_only_solicited_correlated_replies() {
     let restarted = solicit(&mut gate, wide_host(), first, 10);
     assert_eq!(
         gate.record(
-            AuthenticatedMaintenanceConfirmation::from_authenticated(wide_host(), restarted, exact),
+            AuthenticatedMaintenanceConfirmation::from_authenticated(
+                wide_host(),
+                restarted,
+                InstalledMaintenanceConfirmation {
+                    solicitation: restarted.id,
+                    ..exact
+                },
+            ),
             RenewalInstant {
                 origin: Uuid::from_u128(62_004),
                 elapsed_nanos: 20,
@@ -748,6 +780,134 @@ fn planned_shutdown_charges_a_delayed_first_reply_from_its_solicitation() {
     assert_eq!(
         decide(&stale, unit_timing(), 1, delay + 1),
         Err(Block::Ambiguous(wide_host()))
+    );
+}
+
+#[test]
+fn planned_shutdown_counts_only_replies_bound_to_their_solicitation() {
+    let [first, second] = requests(wide_host())[..] else {
+        unreachable!()
+    };
+    let host_left = DURATION - 2 * SECOND;
+    let fresh = || Gate::new(authority(), &applied()).unwrap();
+    let exact = confirmation(wide_host(), first, SENT + SECOND);
+    let bound =
+        |solicitation: ConfirmationSolicitation, sampled: u64| InstalledMaintenanceConfirmation {
+            solicitation: solicitation.id,
+            sampled,
+            ..exact
+        };
+
+    // An ID is never nil, and every issued one is distinct.
+    assert_eq!(SolicitationId::new(Uuid::nil()), None);
+    let id = Uuid::from_u128(65_002);
+    assert_eq!(SolicitationId::new(id).map(SolicitationId::get), Some(id));
+    let mut gate = fresh();
+    let a = solicit(&mut gate, wide_host(), first, 0);
+    let b = solicit(&mut gate, wide_host(), first, 0);
+    assert_ne!(a.id, b.id);
+
+    // Missing: a confirmation bound to no solicitation of this collection is
+    // no reply to the one echoed, which it uses up.
+    assert_eq!(
+        relay(&mut gate, wide_host(), a, exact, 1),
+        Err(ConfirmError::OtherSolicitation)
+    );
+    assert_eq!(
+        relay(&mut gate, wide_host(), a, bound(a, SENT + SECOND), 1),
+        Err(ConfirmError::Unsolicited)
+    );
+    // Wrong: one bound to another outstanding solicitation is no reply to
+    // the echoed one, and leaves the other outstanding.
+    let c = solicit(&mut gate, wide_host(), first, 0);
+    assert_eq!(
+        relay(&mut gate, wide_host(), c, bound(b, SENT + SECOND), 1),
+        Err(ConfirmError::OtherSolicitation)
+    );
+    assert_eq!(
+        relay(&mut gate, wide_host(), b, bound(b, SENT + SECOND), 1),
+        Ok(true)
+    );
+    assert_eq!(
+        decide(&gate, unit_timing(), 1, 1),
+        Err(Block::Missing(wide_host()))
+    );
+
+    // First delayed: the supervisor sampled the first reply right after its
+    // solicitation at 0, and the host daemon held it back. Relabelled as
+    // the reply to a solicitation issued at 500s, it does not count, so it
+    // cannot shed the 500s it waited.
+    let delay = 500 * SECOND;
+    let mut gate = fresh();
+    let early = solicit(&mut gate, wide_host(), first, 0);
+    let cached = bound(early, SENT + SECOND);
+    let late = solicit(&mut gate, wide_host(), first, delay);
+    assert_eq!(
+        relay(&mut gate, wide_host(), late, cached, delay),
+        Err(ConfirmError::OtherSolicitation)
+    );
+    // Delivered as the reply it is, it counts with its age charged from 0.
+    assert_eq!(
+        relay(&mut gate, wide_host(), early, cached, delay),
+        Ok(true)
+    );
+    for (host, request) in [
+        (wide_host(), second),
+        (narrow_host(), requests(narrow_host())[0]),
+    ] {
+        let confirmation = confirmation(host, request, SENT + SECOND);
+        assert_eq!(answer(&mut gate, confirmation, delay, delay), Ok(true));
+    }
+    assert_eq!(
+        decide(&gate, unit_timing(), host_left - delay - 2, delay)
+            .unwrap()
+            .margin_real_ns,
+        1
+    );
+    assert_eq!(
+        decide(&gate, unit_timing(), host_left - delay - 1, delay),
+        Err(Block::Expired(wide_host()))
+    );
+
+    // Re-used: the counted reply cannot answer its solicitation again, nor
+    // a new one, and the attempts leave the counted reply as it was.
+    let counted = gate.clone();
+    assert_eq!(
+        relay(&mut gate, wide_host(), early, cached, delay + 1),
+        Err(ConfirmError::Unsolicited)
+    );
+    let replay = solicit(&mut gate, wide_host(), first, delay + 1);
+    assert_eq!(
+        relay(&mut gate, wide_host(), replay, cached, delay + 1),
+        Err(ConfirmError::OtherSolicitation)
+    );
+    for outage in [host_left - delay - 2, host_left - delay - 1] {
+        assert_eq!(
+            decide(&gate, unit_timing(), outage, delay + 1),
+            decide(&counted, unit_timing(), outage, delay + 1)
+        );
+    }
+
+    // New solicitation: a confirmation of the same installation, sampled
+    // for a new solicitation, replaces the counted one without moving the
+    // installed deadline, and its age runs from the new solicitation.
+    let renewed = solicit(&mut gate, wide_host(), first, delay + 1);
+    let fresher = bound(renewed, SENT + 2 * SECOND);
+    assert_eq!(fresher.deadline, cached.deadline);
+    assert_eq!(
+        relay(&mut gate, wide_host(), renewed, fresher, delay + 1),
+        Ok(true)
+    );
+    // Its later sample leaves 1s less host time, but none of the 500s.
+    assert_eq!(
+        decide(&gate, unit_timing(), host_left - SECOND - 2, delay + 1)
+            .unwrap()
+            .margin_real_ns,
+        1
+    );
+    assert_eq!(
+        decide(&gate, unit_timing(), host_left - SECOND - 1, delay + 1),
+        Err(Block::Expired(wide_host()))
     );
 }
 
@@ -1147,6 +1307,7 @@ fn confirm_all(
                     initiate_by: due + SECOND,
                     complete_by: due + 2 * SECOND,
                 },
+                solicitation: unissued(),
                 sampled: SENT + SECOND,
             };
             assert_eq!(answer(gate, confirmation, issued, received), Ok(true));

@@ -1083,7 +1083,10 @@ impl<D: Driver + 'static> DriverBinding<'_, D, crate::FileStore> {
 
     /// Install an authenticated maintenance activation on this live
     /// execution, then return the second confirmation read back from the
-    /// durable record and its confirmed arm.
+    /// durable record and its confirmed arm, as the reply to `solicitation`.
+    /// The confirmation's sample is taken after this call arrives and
+    /// carries `solicitation`, so the controller can tell it from a cached
+    /// reply to an earlier solicitation.
     ///
     /// The activation must name the exact offer this supervisor durably
     /// prepared, with the same challenge list, request and deadline. The
@@ -1091,10 +1094,11 @@ impl<D: Driver + 'static> DriverBinding<'_, D, crate::FileStore> {
     /// the offered duration; without one nothing is installed. Every refusal
     /// leaves the record, the arm and the watchdog as they were. A retry of
     /// an installed activation returns a fresh confirmation without moving
-    /// the arm.
+    /// the arm or the installed deadline.
     pub fn install_maintenance(
         &mut self,
         activation: crate::VerifiedMaintenanceActivation,
+        solicitation: crate::SolicitationId,
         bound: Option<crate::MaintenanceClockBound>,
     ) -> Result<crate::MaintenanceConfirmation, crate::MaintenanceRefusal> {
         use crate::MaintenanceRefusal as Refusal;
@@ -1118,7 +1122,8 @@ impl<D: Driver + 'static> DriverBinding<'_, D, crate::FileStore> {
         let now = self
             .clock()
             .map_err(|outcome| refused(self.disable(outcome)))?;
-        self.store.maintenance_confirmation(installation, now)
+        self.store
+            .maintenance_confirmation(installation, solicitation, now)
     }
 }
 

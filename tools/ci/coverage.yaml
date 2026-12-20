@@ -4772,6 +4772,7 @@ coverage:
           - canaveral_store::replication::tests::planned_shutdown::planned_shutdown_accepts_only_solicited_correlated_replies
           - canaveral_store::replication::tests::planned_shutdown::planned_shutdown_charges_rates_solicitation_age_stop_tail_and_outage
           - canaveral_store::replication::tests::planned_shutdown::planned_shutdown_charges_a_delayed_first_reply_from_its_solicitation
+          - canaveral_store::replication::tests::planned_shutdown::planned_shutdown_counts_only_replies_bound_to_their_solicitation
           - canaveral_store::replication::tests::planned_shutdown::planned_shutdown_blocks_conflicting_replayed_or_rebooted_confirmations
           - canaveral_store::replication::tests::planned_shutdown::planned_shutdown_requires_the_exact_applied_protected_set
           - canaveral_store::replication::tests::planned_shutdown::planned_shutdown_needs_qualification_leadership_barrier_roster_and_current_evidence
@@ -4792,6 +4793,7 @@ coverage:
       - job: core/host-supervisor
         tests:
           - supervision::maintenance::maintenance_activation_installs_the_prepared_deadline_and_confirms_it
+          - supervision::maintenance::maintenance_solicitation_ids_are_never_nil
           - supervision::maintenance::maintenance_activation_refuses_stale_replaced_and_partial_offers
           - supervision::maintenance::maintenance_activation_refuses_another_host_incarnation_or_generation
           - supervision::maintenance::maintenance_activation_refuses_lost_continuity_and_expired_leases

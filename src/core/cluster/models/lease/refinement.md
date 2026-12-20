@@ -961,9 +961,13 @@ Open implementation obligations:
   activation's offer to name exactly the live protected executions of the
   applied lease inventory, one request each, refuses while a permit could
   still be admitted, and refuses at the decision when that set changed.
-  The daemon still has to deliver solicitations, sample only after one
-  arrives and return it unchanged; the controller cannot check that for
-  the first reply of a collection. A qualified host and controller rate,
+  The supervisor binds the solicitation's ID into the confirmation it
+  samples after the install call carrying it arrives, and the gate counts
+  a confirmation only as the reply to the solicitation it is bound to, so a
+  cached or delayed first reply cannot be relabelled as fresh. The daemon
+  still has to deliver solicitations and relay the confirmation and its
+  solicitation unchanged; nothing authenticates the supervisor to the
+  controller. A qualified host and controller rate,
   a positive stop tail and a native outage remain open, and nothing calls
   the gate.
 

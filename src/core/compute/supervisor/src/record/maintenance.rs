@@ -5,7 +5,7 @@ use crate::{
 };
 use canaveral_vm::VmState;
 use ring::rand::{SecureRandom, SystemRandom};
-use serde::{Deserialize, Serialize};
+use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 use std::{fs::File, io, io::Read, path::PathBuf};
 use uuid::Uuid;
@@ -148,16 +148,50 @@ pub struct MaintenanceInstallation {
     pub(crate) installed: InstalledMaintenance,
 }
 
+/// The controller's ID for one solicitation of a fresh confirmation. It is
+/// random, never nil, and the controller counts one reply for it. The
+/// supervisor binds it into the confirmation it samples after receiving it,
+/// so a confirmation sampled for an earlier solicitation cannot answer a
+/// later one.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(transparent)]
+pub struct SolicitationId(Uuid);
+
+impl SolicitationId {
+    /// `None` for the nil ID.
+    pub const fn new(id: Uuid) -> Option<Self> {
+        if id.is_nil() {
+            None
+        } else {
+            Some(Self(id))
+        }
+    }
+
+    pub const fn get(self) -> Uuid {
+        self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for SolicitationId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::new(Uuid::deserialize(deserializer)?)
+            .ok_or_else(|| D::Error::custom("nil solicitation ID"))
+    }
+}
+
 /// The second confirmation: the durable record and the confirmed driver
-/// arm both carry the installed deadline at the local sample `sampled`.
-/// The controller charges time since `sampled`, delivery delay and clock
-/// uncertainty before it relies on the deadline for a planned outage.
+/// arm both carry the installed deadline at the local sample `sampled`,
+/// taken after the install call that carried `solicitation` arrived. The
+/// controller counts it only as the reply to that solicitation and charges
+/// the age from its own sample taken before issuing it, together with clock
+/// uncertainty, before it relies on the deadline for a planned outage.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MaintenanceConfirmation {
     pub execution: Execution,
     pub origin: ClockOrigin,
     pub installed: InstalledMaintenance,
+    pub solicitation: SolicitationId,
     pub sampled: Instant,
 }
 
@@ -363,10 +397,12 @@ impl FileStore {
     }
 
     /// Read back the installation from the durable record, including the
-    /// confirmed arm in its saved report.
+    /// confirmed arm in its saved report, as the reply to `solicitation` at
+    /// the sample `now` taken after it arrived.
     pub(crate) fn maintenance_confirmation(
         &self,
         installation: MaintenanceInstallation,
+        solicitation: SolicitationId,
         now: Instant,
     ) -> Result<MaintenanceConfirmation, MaintenanceRefusal> {
         let MaintenanceInstallation {
@@ -385,6 +421,7 @@ impl FileStore {
             execution,
             origin,
             installed,
+            solicitation,
             sampled: now,
         })
     }

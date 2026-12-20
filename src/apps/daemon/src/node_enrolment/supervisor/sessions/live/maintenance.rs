@@ -2,8 +2,9 @@
 //!
 //! The run loop that owns an execution's supervisor binding collects its
 //! maintenance request, durably prepares a verified offer and installs a
-//! committed activation, then returns the confirmation read back from the
-//! durable record and the confirmed arm. These operations have no socket
+//! committed activation as the reply to one controller solicitation, then
+//! returns the confirmation read back from the durable record and the
+//! confirmed arm, bound to that solicitation. These operations have no socket
 //! operation: the host daemon has no authenticated source for offers,
 //! activations or a qualified clock bound yet. The gate is closed in every
 //! production build, so nothing here writes or arms anything there.
@@ -12,7 +13,7 @@
 use super::{Action, Binding, Driver, Exact, Live, Run, State};
 use canaveral_supervisor::{
     MaintenanceClockBound, MaintenanceConfirmation, MaintenanceRefusal, MaintenanceRequest,
-    PreparedMaintenance, VerifiedMaintenanceActivation, VerifiedMaintenanceOffer,
+    PreparedMaintenance, SolicitationId, VerifiedMaintenanceActivation, VerifiedMaintenanceOffer,
 };
 use std::sync::mpsc;
 
@@ -45,12 +46,16 @@ pub(super) enum Failure {
     /// The request does not name the exact execution's host, incarnation,
     /// generation or supervisor origin.
     WrongExecution,
+    /// The confirmation is not bound to the solicitation the install call
+    /// carried.
+    WrongSolicitation,
     /// The supervisor kept no request or preparation: the offer does not
     /// match the pending request and live execution, or its deadline would
     /// not extend ordinary authority.
     Declined,
     /// No answer within the run's bound. An installation may still have
-    /// happened. Retry the same activation: an installed one confirms again.
+    /// happened. Retry the same activation for a new solicitation: an
+    /// installed one confirms again without moving its deadline.
     Uncertain,
     /// The supervisor refused.
     Refused(MaintenanceRefusal),
@@ -59,7 +64,11 @@ pub(super) enum Failure {
 pub(super) enum Step {
     Request,
     Prepare(VerifiedMaintenanceOffer, MaintenanceClockBound),
-    Install(VerifiedMaintenanceActivation, MaintenanceClockBound),
+    Install(
+        VerifiedMaintenanceActivation,
+        SolicitationId,
+        MaintenanceClockBound,
+    ),
 }
 
 pub(super) enum Answer {
@@ -92,8 +101,8 @@ impl Step {
                 .map_err(Failure::Refused)?
                 .map(Answer::Prepared)
                 .ok_or(Failure::Declined),
-            Self::Install(activation, bound) => binding
-                .install_maintenance(activation, Some(bound))
+            Self::Install(activation, solicitation, bound) => binding
+                .install_maintenance(activation, solicitation, Some(bound))
                 .map(Answer::Installed)
                 .map_err(Failure::Refused),
         }
@@ -141,19 +150,27 @@ impl Live {
     /// Install a committed activation that carries every named host's
     /// acknowledgement (D118) on the exact running execution, and return the
     /// confirmation read back from the durable record and the confirmed arm.
+    /// Call it once for each controller solicitation, after it arrives, and
+    /// return the confirmation unchanged with that solicitation: never answer
+    /// one with a confirmation taken for another.
     pub(super) fn install_maintenance(
         &self,
         exact: Exact,
         activation: VerifiedMaintenanceActivation,
+        solicitation: SolicitationId,
     ) -> Result<MaintenanceConfirmation, Failure> {
         names(exact, activation.offer().request())?;
-        let confirmation =
-            match self.maintenance(exact, |bound| Step::Install(activation, bound))? {
-                Answer::Installed(confirmation) => confirmation,
-                _ => return Err(Failure::Uncertain),
-            };
+        let confirmation = match self.maintenance(exact, |bound| {
+            Step::Install(activation, solicitation, bound)
+        })? {
+            Answer::Installed(confirmation) => confirmation,
+            _ => return Err(Failure::Uncertain),
+        };
         if confirmation.execution != activation.offer().request().execution {
             return Err(Failure::WrongExecution);
+        }
+        if confirmation.solicitation != solicitation {
+            return Err(Failure::WrongSolicitation);
         }
         Ok(confirmation)
     }

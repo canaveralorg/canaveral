@@ -4,7 +4,7 @@ use super::super::maintenance::{Failure, Gate};
 use super::*;
 use canaveral_supervisor::{
     renewal::{LogId, RenewalGrant},
-    MaintenanceClockBound, MaintenanceRefusal, MaintenanceRequest, Store,
+    MaintenanceClockBound, MaintenanceRefusal, MaintenanceRequest, SolicitationId, Store,
     VerifiedMaintenanceActivation, VerifiedMaintenanceOffer,
 };
 use canaverald::compute::protected::session_device::MemoryDriver;
@@ -54,6 +54,11 @@ fn offer(request: MaintenanceRequest, challenges: &[Uuid]) -> VerifiedMaintenanc
 
 fn activate(offer: VerifiedMaintenanceOffer) -> VerifiedMaintenanceActivation {
     VerifiedMaintenanceActivation::from_verified(ACTIVATION, offer)
+}
+
+/// A new controller solicitation ID for each install call.
+fn solicitation() -> SolicitationId {
+    SolicitationId::new(Uuid::new_v4()).unwrap()
 }
 
 fn live_deadline(trial: &mut Lifecycle, exact: Exact) -> Deadline {
@@ -189,10 +194,12 @@ fn the_bridge_installs_a_prepared_activation_and_confirms_it_through_the_watchdo
     assert!(renewed.due > ordinary.due && renewed.due < prepared.deadline.due);
 
     driver.advance(Duration::from_secs(1));
+    let first = solicitation();
     let confirmation = trial
         .live
-        .install_maintenance(exact, activate(offer))
+        .install_maintenance(exact, activate(offer), first)
         .unwrap();
+    assert_eq!(confirmation.solicitation, first);
     assert_eq!(confirmation.execution, request.execution);
     assert_eq!(confirmation.origin, request.origin);
     assert_eq!(confirmation.installed.offer, OFFER);
@@ -202,14 +209,19 @@ fn the_bridge_installs_a_prepared_activation_and_confirms_it_through_the_watchdo
     assert_eq!(durable_deadline(&trial, exact), Some(prepared.deadline));
     wait_deadline(&mut trial, exact, prepared.deadline);
 
-    // A retry confirms the same installation on a fresh sample.
+    // A retry for a new solicitation confirms the same installation on a
+    // fresh sample bound to that solicitation, without moving the deadline.
     driver.advance(Duration::from_secs(1));
+    let second = solicitation();
     let retry = trial
         .live
-        .install_maintenance(exact, activate(offer))
+        .install_maintenance(exact, activate(offer), second)
         .unwrap();
     assert_eq!(retry.installed, confirmation.installed);
+    assert_eq!(retry.solicitation, second);
     assert!(retry.sampled > confirmation.sampled);
+    assert_eq!(durable_deadline(&trial, exact), Some(prepared.deadline));
+    assert_eq!(live_deadline(&mut trial, exact), prepared.deadline);
 
     // A later ordinary grant cannot shorten the installed deadline.
     renew(&mut trial, exact, 4);
@@ -263,7 +275,9 @@ fn refusals_partial_offers_and_stop_leave_the_ordinary_arm() {
     );
     // An activation before any preparation installs nothing.
     assert_eq!(
-        trial.live.install_maintenance(exact, activate(offer)),
+        trial
+            .live
+            .install_maintenance(exact, activate(offer), solicitation()),
         Err(Failure::Refused(MaintenanceRefusal::NotPrepared))
     );
 
@@ -287,7 +301,9 @@ fn refusals_partial_offers_and_stop_leave_the_ordinary_arm() {
         ),
     ] {
         assert_eq!(
-            trial.live.install_maintenance(exact, activation),
+            trial
+                .live
+                .install_maintenance(exact, activation, solicitation()),
             Err(failure)
         );
     }
@@ -295,7 +311,9 @@ fn refusals_partial_offers_and_stop_leave_the_ordinary_arm() {
     // nothing.
     trial.live.maintenance = Gate::qualified_for_test(None);
     assert_eq!(
-        trial.live.install_maintenance(exact, activate(offer)),
+        trial
+            .live
+            .install_maintenance(exact, activate(offer), solicitation()),
         Err(Failure::Closed)
     );
     trial.live.maintenance = Gate::qualified_for_test(Some(MaintenanceClockBound::qualified(
@@ -303,7 +321,9 @@ fn refusals_partial_offers_and_stop_leave_the_ordinary_arm() {
         canaveral_domain::MAX_MAINTENANCE_DURATION_NS,
     )));
     assert_eq!(
-        trial.live.install_maintenance(exact, activate(offer)),
+        trial
+            .live
+            .install_maintenance(exact, activate(offer), solicitation()),
         Err(Failure::Refused(MaintenanceRefusal::WrongOffer))
     );
     assert_eq!(live_deadline(&mut trial, exact), ordinary);
@@ -317,7 +337,9 @@ fn refusals_partial_offers_and_stop_leave_the_ordinary_arm() {
     ));
     trial.observe_until(exact, State::Uncertain);
     assert_eq!(
-        trial.live.install_maintenance(exact, activate(offer)),
+        trial
+            .live
+            .install_maintenance(exact, activate(offer), solicitation()),
         Err(Failure::NotRunning)
     );
     assert_eq!(durable_deadline(&trial, exact), Some(ordinary));
@@ -343,7 +365,7 @@ fn a_crash_after_preparation_leaves_the_ordinary_lease() {
     let mut recovered = Live::open(trial.root.path(), journal).unwrap();
     recovered.maintenance = Gate::qualified_for_test(Some(BOUND));
     assert_eq!(
-        recovered.install_maintenance(exact, activate(offer)),
+        recovered.install_maintenance(exact, activate(offer), solicitation()),
         Err(Failure::NoRun)
     );
     let record = store.load().unwrap();

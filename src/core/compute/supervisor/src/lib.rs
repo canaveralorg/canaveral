@@ -17,7 +17,8 @@ pub use inventory::{Arm, Dispatched, Inventory};
 pub use record::{
     Containment, FileStore, FirstPlacement, InstalledMaintenance, MaintenanceConfirmation,
     MaintenanceInstallation, MaintenanceRefusal, MaintenanceRequest, PreparedMaintenance, Record,
-    RecordError, Store, VerifiedMaintenanceActivation, VerifiedMaintenanceOffer, EXPIRY_BATCH,
+    RecordError, SolicitationId, Store, VerifiedMaintenanceActivation, VerifiedMaintenanceOffer,
+    EXPIRY_BATCH,
 };
 pub use state::{
     Admission, AppliedPlacement, ClockOrigin, Command, Completion, Condition, Config, Decision,

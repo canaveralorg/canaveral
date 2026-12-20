@@ -50,6 +50,12 @@ fn activate(offer: VerifiedMaintenanceOffer) -> VerifiedMaintenanceActivation {
     VerifiedMaintenanceActivation::from_verified(ACTIVATION, offer)
 }
 
+/// A new solicitation ID from the controller for each install call.
+fn solicitation() -> SolicitationId {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0x5011_0000);
+    SolicitationId::new(Uuid::from_u128(u128::from(NEXT.fetch_add(1, Relaxed)))).unwrap()
+}
+
 struct Host {
     vm: TestVm,
     _directory: tempfile::TempDir,
@@ -141,6 +147,22 @@ fn assert_unchanged(
 }
 
 #[test]
+fn maintenance_solicitation_ids_are_never_nil() {
+    // An install call cannot omit its solicitation, and it cannot carry nil.
+    assert_eq!(SolicitationId::new(Uuid::nil()), None);
+    let id = Uuid::from_u128(0x5011);
+    let solicitation = SolicitationId::new(id).unwrap();
+    assert_eq!(solicitation.get(), id);
+    let encoded = serde_json::to_string(&solicitation).unwrap();
+    assert_eq!(encoded, format!("\"{id}\""));
+    assert_eq!(
+        serde_json::from_str::<SolicitationId>(&encoded).unwrap(),
+        solicitation
+    );
+    assert!(serde_json::from_str::<SolicitationId>(&format!("\"{}\"", Uuid::nil())).is_err());
+}
+
+#[test]
 fn maintenance_activation_installs_the_prepared_deadline_and_confirms_it() {
     let Host {
         vm,
@@ -156,10 +178,13 @@ fn maintenance_activation_installs_the_prepared_deadline_and_confirms_it() {
     assert_eq!(prepared.deadline.due, Instant(SECOND + DURATION - SECOND));
 
     vm.advance(SECOND);
+    let first = solicitation();
     let confirmation = supervisor
-        .install_maintenance(activate(offer), Some(BOUND))
+        .install_maintenance(activate(offer), first, Some(BOUND))
         .unwrap();
     let installed = confirmation.installed;
+    // The confirmation answers exactly the solicitation the call carried.
+    assert_eq!(confirmation.solicitation, first);
     assert_eq!(installed.deadline, prepared.deadline);
     assert_eq!(installed.offer, OFFER);
     assert_eq!(installed.activation, ACTIVATION);
@@ -182,18 +207,37 @@ fn maintenance_activation_installs_the_prepared_deadline_and_confirms_it() {
         Some(prepared.deadline.sent)
     );
 
-    // An idempotent retry confirms again on a fresh sample without moving
-    // the arm or the record's deadline.
+    // An idempotent retry for a new solicitation confirms again on a fresh
+    // sample bound to that solicitation, without moving the arm, the record's
+    // deadline or the installed maintenance.
     vm.advance(SECOND);
+    let second = solicitation();
     let retry = supervisor
-        .install_maintenance(activate(offer), Some(BOUND))
+        .install_maintenance(activate(offer), second, Some(BOUND))
         .unwrap();
     assert_eq!(retry.installed, installed);
+    assert_eq!(retry.solicitation, second);
     assert_eq!(retry.sampled, vm.now());
     assert_eq!(
         FileStore::new(path.clone()).load().unwrap().deadline,
         Some(prepared.deadline)
     );
+    assert_eq!(
+        supervisor
+            .report()
+            .inventory
+            .armed()
+            .map(|arm| arm.deadline),
+        Some(prepared.deadline)
+    );
+    // Re-using a solicitation only rebinds it to a later sample: the earlier
+    // reply stays as it was, and the controller counts one reply per ID.
+    vm.advance(SECOND);
+    let reused = supervisor
+        .install_maintenance(activate(offer), first, Some(BOUND))
+        .unwrap();
+    assert_eq!((reused.installed, reused.solicitation), (installed, first));
+    assert!(reused.sampled > confirmation.sampled);
 
     // A later request replaces the preparation journal. A retry of the
     // installed activation still confirms from the durable record.
@@ -203,7 +247,7 @@ fn maintenance_activation_installs_the_prepared_deadline_and_confirms_it() {
         .is_some());
     assert_eq!(
         supervisor
-            .install_maintenance(activate(offer), Some(BOUND))
+            .install_maintenance(activate(offer), solicitation(), Some(BOUND))
             .unwrap()
             .installed,
         installed
@@ -266,7 +310,7 @@ fn maintenance_activation_requires_a_qualified_bound_covering_the_offer() {
         ),
     ] {
         assert_eq!(
-            supervisor.install_maintenance(activate(offer), bound),
+            supervisor.install_maintenance(activate(offer), solicitation(), bound),
             Err(refusal)
         );
         assert_unchanged(&path, &supervisor, &before);
@@ -278,7 +322,7 @@ fn maintenance_activation_requires_a_qualified_bound_covering_the_offer() {
     );
     assert_eq!(
         supervisor
-            .install_maintenance(activate(offer), Some(BOUND))
+            .install_maintenance(activate(offer), solicitation(), Some(BOUND))
             .unwrap()
             .installed
             .deadline,
@@ -307,7 +351,7 @@ fn maintenance_activation_refuses_stale_replaced_and_partial_offers() {
 
     // Partial preparation: the request exists but nothing was prepared.
     assert_eq!(
-        supervisor.install_maintenance(activate(first), Some(BOUND)),
+        supervisor.install_maintenance(activate(first), solicitation(), Some(BOUND)),
         Err(MaintenanceRefusal::NotPrepared)
     );
     assert_unchanged(&path, &supervisor, &before);
@@ -361,7 +405,7 @@ fn maintenance_activation_refuses_stale_replaced_and_partial_offers() {
     ];
     for (activation, refusal) in refusals {
         assert_eq!(
-            supervisor.install_maintenance(activation, Some(BOUND)),
+            supervisor.install_maintenance(activation, solicitation(), Some(BOUND)),
             Err(refusal)
         );
         assert_unchanged(&path, &supervisor, &before);
@@ -373,18 +417,18 @@ fn maintenance_activation_refuses_stale_replaced_and_partial_offers() {
     let successor = offer(successor_position, request, DURATION);
     let prepared = prepare(&mut sidecar, successor);
     assert_eq!(
-        supervisor.install_maintenance(activate(first), Some(BOUND)),
+        supervisor.install_maintenance(activate(first), solicitation(), Some(BOUND)),
         Err(MaintenanceRefusal::WrongOffer)
     );
     assert_unchanged(&path, &supervisor, &before);
     let installed = supervisor
-        .install_maintenance(activate(successor), Some(BOUND))
+        .install_maintenance(activate(successor), solicitation(), Some(BOUND))
         .unwrap()
         .installed;
     assert_eq!(installed.offer, successor_position);
     assert_eq!(installed.deadline, prepared.deadline);
     assert_eq!(
-        supervisor.install_maintenance(activate(first), Some(BOUND)),
+        supervisor.install_maintenance(activate(first), solicitation(), Some(BOUND)),
         Err(MaintenanceRefusal::WrongOffer)
     );
     assert_eq!(supervisor.report().authority, Some(prepared.deadline));
@@ -463,13 +507,13 @@ fn maintenance_activation_refuses_another_host_incarnation_or_generation() {
             None
         );
         assert_eq!(
-            supervisor.install_maintenance(activate(wrong), Some(BOUND)),
+            supervisor.install_maintenance(activate(wrong), solicitation(), Some(BOUND)),
             Err(MaintenanceRefusal::WrongExecution)
         );
         assert_unchanged(&path, &supervisor, &before);
     }
     assert!(supervisor
-        .install_maintenance(activate(offer), Some(BOUND))
+        .install_maintenance(activate(offer), solicitation(), Some(BOUND))
         .is_ok());
 }
 
@@ -502,7 +546,7 @@ fn maintenance_activation_refuses_lost_continuity_and_expired_leases() {
         assert_ne!(restarted.report().origin, origin);
         let before = authority(&path, &restarted);
         assert!(restarted
-            .install_maintenance(activate(offer), Some(BOUND))
+            .install_maintenance(activate(offer), solicitation(), Some(BOUND))
             .is_err());
         assert_unchanged(&path, &restarted, &before);
         ordinary
@@ -524,7 +568,7 @@ fn maintenance_activation_refuses_lost_continuity_and_expired_leases() {
     let ordinary = supervisor.report().authority.unwrap();
     vm.advance(ordinary.due.0 - vm.now().0);
     assert!(supervisor
-        .install_maintenance(activate(offer), Some(BOUND))
+        .install_maintenance(activate(offer), solicitation(), Some(BOUND))
         .is_err());
     assert_eq!(
         FileStore::new(path.clone()).load().unwrap().deadline,
@@ -604,7 +648,7 @@ fn maintenance_installation_keeps_ordinary_renewal_open() {
         .unwrap();
     vm.advance(SECOND);
     let installed = supervisor
-        .install_maintenance(activate(offer), Some(BOUND))
+        .install_maintenance(activate(offer), solicitation(), Some(BOUND))
         .unwrap()
         .installed;
 
@@ -627,7 +671,7 @@ fn maintenance_installation_keeps_ordinary_renewal_open() {
     assert_eq!(supervisor.report().armed(), Some(prepared.deadline));
     assert_eq!(
         supervisor
-            .install_maintenance(activate(offer), Some(BOUND))
+            .install_maintenance(activate(offer), solicitation(), Some(BOUND))
             .map(|c| c.installed),
         Ok(installed)
     );
@@ -639,7 +683,7 @@ fn maintenance_installation_keeps_ordinary_renewal_open() {
     };
     assert!(later.due > prepared.deadline.due);
     assert_eq!(
-        supervisor.install_maintenance(activate(offer), Some(BOUND)),
+        supervisor.install_maintenance(activate(offer), solicitation(), Some(BOUND)),
         Err(MaintenanceRefusal::Supervisor(Outcome::NonForwardDeadline))
     );
     assert_eq!(supervisor.report().authority, Some(later));
@@ -759,7 +803,7 @@ fn maintenance_crash_before_the_arm_is_confirmed_never_confirms_or_resurrects() 
         }
         clock.at_next_arm(|| panic!("power cut at the driver arm"));
         let crash = catch_unwind(AssertUnwindSafe(|| {
-            supervisor.install_maintenance(activate(offer), Some(BOUND))
+            supervisor.install_maintenance(activate(offer), solicitation(), Some(BOUND))
         }));
         assert!(crash.is_err());
         drop(supervisor);
@@ -818,7 +862,7 @@ fn maintenance_crash_before_the_arm_is_confirmed_never_confirms_or_resurrects() 
         assert_eq!(report.armed(), None);
         assert_eq!(vm.physical().state, VmState::Stopped);
         assert_eq!(
-            restarted.install_maintenance(activate(offer), Some(BOUND)),
+            restarted.install_maintenance(activate(offer), solicitation(), Some(BOUND)),
             Err(MaintenanceRefusal::ExecutionNotLive)
         );
         assert_eq!(
@@ -845,7 +889,7 @@ fn maintenance_crash_before_the_arm_is_confirmed_never_confirms_or_resurrects() 
             Some(fresh)
         );
         assert_eq!(
-            restarted.install_maintenance(activate(offer), Some(BOUND)),
+            restarted.install_maintenance(activate(offer), solicitation(), Some(BOUND)),
             Err(MaintenanceRefusal::WrongExecution)
         );
         assert_eq!(
@@ -865,6 +909,7 @@ fn maintenance_crash_before_the_arm_is_confirmed_never_confirms_or_resurrects() 
                     renewal::LogId { index: 22, ..OFFER },
                     successor,
                 ),
+                solicitation(),
                 Some(BOUND),
             )
             .unwrap();
@@ -909,7 +954,7 @@ fn maintenance_arm_failure_or_late_reply_fences_without_confirmation() {
             }
         }
         assert_eq!(
-            supervisor.install_maintenance(activate(offer), Some(BOUND)),
+            supervisor.install_maintenance(activate(offer), solicitation(), Some(BOUND)),
             Err(MaintenanceRefusal::NotConfirmed),
             "{cut:?}"
         );
@@ -918,7 +963,7 @@ fn maintenance_arm_failure_or_late_reply_fences_without_confirmation() {
         assert_eq!(vm.physical().state, VmState::Stopped, "{cut:?}");
         assert_eq!(supervisor.report().inventory.state(), VmState::Stopped);
         assert_eq!(
-            supervisor.install_maintenance(activate(offer), Some(BOUND)),
+            supervisor.install_maintenance(activate(offer), solicitation(), Some(BOUND)),
             Err(MaintenanceRefusal::ExecutionNotLive),
             "{cut:?}"
         );
@@ -953,7 +998,7 @@ fn installed_maintenance_survives_watermarks_and_fences_on_a_shorter_placement()
     vm.advance(SECOND);
     let (offer, prepared) = prepare(&path, origin, vm.now(), limits(), OFFER);
     let installed = supervisor
-        .install_maintenance(activate(offer), Some(BOUND))
+        .install_maintenance(activate(offer), solicitation(), Some(BOUND))
         .unwrap()
         .installed;
 
@@ -991,7 +1036,7 @@ fn installed_maintenance_survives_watermarks_and_fences_on_a_shorter_placement()
     assert_eq!(durable.applied_revocation, 5);
     assert_eq!(
         supervisor
-            .install_maintenance(activate(offer), Some(BOUND))
+            .install_maintenance(activate(offer), solicitation(), Some(BOUND))
             .map(|confirmation| confirmation.installed),
         Ok(installed)
     );
@@ -1021,7 +1066,7 @@ fn installed_maintenance_survives_watermarks_and_fences_on_a_shorter_placement()
         .unwrap();
     assert!(durable.due < prepared.deadline.due);
     assert_eq!(
-        supervisor.install_maintenance(activate(offer), Some(BOUND)),
+        supervisor.install_maintenance(activate(offer), solicitation(), Some(BOUND)),
         Err(MaintenanceRefusal::ExecutionNotLive)
     );
     assert_eq!(
@@ -1056,7 +1101,7 @@ fn binding_begins_and_prepares_on_its_own_clock_without_moving_the_arm() {
         Err(MaintenanceRefusal::NoQualifiedBound)
     );
     assert_eq!(
-        supervisor.install_maintenance(activate(offer), Some(BOUND)),
+        supervisor.install_maintenance(activate(offer), solicitation(), Some(BOUND)),
         Err(MaintenanceRefusal::NotPrepared)
     );
     // An offer for another execution prepares nothing.
@@ -1092,7 +1137,7 @@ fn binding_begins_and_prepares_on_its_own_clock_without_moving_the_arm() {
     assert_eq!(supervisor.begin_maintenance(), Ok(None));
     assert_eq!(
         supervisor
-            .install_maintenance(activate(offer), Some(BOUND))
+            .install_maintenance(activate(offer), solicitation(), Some(BOUND))
             .unwrap()
             .installed
             .deadline,

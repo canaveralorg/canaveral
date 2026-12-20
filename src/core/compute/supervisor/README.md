@@ -409,7 +409,10 @@ maintenance stays disabled.
    renewal. The method then reads the record back and returns a
    `MaintenanceConfirmation` only if the saved report shows the confirmed arm
    at that deadline. That is the second confirmation, sampled on the host
-   clock.
+   clock after the call arrived. The call carries the controller's
+   `SolicitationId`, random and never nil, and the confirmation binds it, so
+   the controller counts it only as the reply to that solicitation and a
+   cached confirmation cannot answer a later one.
 
 Both preparation and activation take `Option<MaintenanceClockBound>`.
 `TimingLimits::lost_host_ns` is qualified only over the ordinary lease
@@ -420,8 +423,10 @@ produce a different deadline from the acknowledged one, so activation
 refuses it as `WrongOffer`.
 
 A rejected offer leaves the record and arm unchanged. A retry of an installed
-activation returns a fresh confirmation without moving the arm, even after a
-later request has replaced the sidecar. If the supervisor crashes after
+activation returns a fresh confirmation, bound to the retry's solicitation,
+without moving the arm or the installed deadline, even after a later request
+has replaced the sidecar. The supervisor keeps no record of solicitation IDs:
+the controller counts one reply per ID, and the binding is not persisted. If the supervisor crashes after
 the record write and before confirming the arm, the watchdog keeps the
 ordinary deadline unless the new arm already took effect. In that case
 the watchdog enforces the maintenance deadline. Neither outcome supplies a
@@ -434,10 +439,14 @@ Integration still owes the following:
 - The host daemon authenticates the committed offer and activation, checks
   that the challenge list names exactly the requests of the host's protected
   executions, collects every execution's preparation into one host
-  acknowledgement, and returns each confirmation to control.
-- Control checks each confirmation against the exact installation, charges
-  time since `sampled`, delivery delay and clock uncertainty, and blocks the
-  planned shutdown without a usable confirmation from every named host.
+  acknowledgement, calls `install_maintenance` with each controller
+  solicitation's ID after it arrives, and returns that confirmation
+  unchanged with the solicitation.
+- Control counts each confirmation only as the reply to the solicitation it
+  is bound to, checks it against the exact installation, charges its age
+  from the solicitation and clock uncertainty, and blocks the planned
+  shutdown without a usable confirmation from every named host. The store's
+  planned shutdown gate does this; nothing calls it yet.
 - A host can pass a `MaintenanceClockBound` only after a qualification of
   its clock over the maintenance interval. Until then both steps refuse.
 - A placement grant for a running execution that ends before an installed

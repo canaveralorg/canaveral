@@ -15,7 +15,7 @@ use std::{
 mod maintenance;
 pub use maintenance::{
     InstalledMaintenance, MaintenanceConfirmation, MaintenanceInstallation, MaintenanceRefusal,
-    MaintenanceRequest, PreparedMaintenance, VerifiedMaintenanceActivation,
+    MaintenanceRequest, PreparedMaintenance, SolicitationId, VerifiedMaintenanceActivation,
     VerifiedMaintenanceOffer,
 };
 

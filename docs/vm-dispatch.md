@@ -316,7 +316,7 @@ continuous clock and observes the run before each one.
 | --- | --- |
 | Request | Journals a fresh supervisor challenge for the live execution and returns it. It carries no authority. While a durable preparation can still extend authority, no new challenge replaces it. |
 | Prepare | Takes an offer that the caller has authenticated at its committed position, with this host's entry, incarnation and sorted challenge list. Durably prepares the deadline charged with the qualified bound and returns the acknowledgement evidence. The ordinary deadline and the armed watchdog stay as they were. |
-| Install | Takes a committed activation that follows its offer and carries every named host's acknowledgement. It must name the exact prepared offer, challenge list and deadline under the same bound. The record and its activation are written in one write before the arm moves. The confirmation is read back from the durable record and the confirmed arm, with the supervisor's sample time. |
+| Install | Takes a committed activation that follows its offer and carries every named host's acknowledgement. It must name the exact prepared offer, challenge list and deadline under the same bound. The record and its activation are written in one write before the arm moves. It also carries the controller's solicitation ID, never nil. The confirmation is read back from the durable record and the confirmed arm, with the supervisor's sample time taken after the call arrived, and is bound to that solicitation, so the controller cannot take a cached confirmation as the reply to a later solicitation. |
 
 Each operation needs a run that this worker holds for the exact execution,
 which both the journal and the run loop see as running. It also needs a request
@@ -328,7 +328,9 @@ a missing or different bound. None of these refusals changes the deadline or
 the arm. An ordinary grant renews as usual between preparation and
 activation, and cannot shorten an installed maintenance deadline. Install is
 idempotent: a lost reply is uncertain, and a retry of the same activation
-confirms again without moving the arm.
+for a new solicitation confirms again, bound to it, without moving the arm or
+the installed deadline. A confirmation bound to another solicitation than the
+call's is refused.
 
 The bridge has no socket operation and stays closed in every build. The host
 daemon has no authenticated source yet for committed offers and activations,
