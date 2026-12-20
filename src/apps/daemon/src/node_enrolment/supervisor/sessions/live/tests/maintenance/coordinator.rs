@@ -1,23 +1,24 @@
 //! The host maintenance coordinator over the real private session socket
-//! (D118): two live sessions on one host, each on its real run loop,
+//! (D118): live sessions on one host, each on its real run loop,
 //! supervisor binding, durable record and memory driver watchdog, behind one
 //! session worker. The offers and the activation come from a real replicated
 //! store. A proxy in front of the socket loses, delays or forges chosen
 //! replies after the supervisor answered them. The maintenance bound is the
 //! test-only one.
 use super::*;
-use crate::node_enrolment::control::renewal_tests::placed_cluster_vm_store;
+use crate::node_enrolment::control::renewal_tests::{admit_heartbeat, placed_cluster_vm_store};
 use crate::node_enrolment::read_frame;
 use crate::node_enrolment::supervisor::sessions::{
-    coordinator::{self, Mismatch, OfferMismatch, Pinned, Round},
+    coordinator::{self, Mismatch, OfferMismatch, Pinned, Round, Unpinned},
     maintenance::{CallError, Decline},
     Client, Response, EXCHANGE,
 };
 use canaveral_domain::PermanentWork;
 use canaveral_store::replication::{
-    AuthenticatedMaintenanceAcknowledgement, CommittedMaintenanceOffer, ConfirmationSolicitation,
-    LeaderCommandAuthority, MaintenanceAcknowledgement, MaintenanceAcknowledgements,
-    MaintenanceHostRequests, MaintenanceProposal, SolicitationId as StoreSolicitationId,
+    AppliedMaintenance, AuthenticatedMaintenanceAcknowledgement, CommittedMaintenanceOffer,
+    ConfirmationSolicitation, LeaderCommandAuthority, MaintenanceAcknowledgement,
+    MaintenanceAcknowledgements, MaintenanceHostRequests, MaintenanceProposal,
+    PlannedShutdownConfirmations, SolicitationId as StoreSolicitationId,
 };
 use canaveral_store::SqliteStore;
 use std::sync::Mutex;
@@ -111,16 +112,17 @@ fn runtime() -> Runtime {
         .unwrap()
 }
 
-/// Two running sessions on one host behind its session worker, reached
-/// through the proxy.
-struct Host {
+/// Running sessions on one host behind its session worker, reached
+/// through the proxy, with the heartbeat each prepared.
+struct Host<const N: usize = 2> {
     _root: tempfile::TempDir,
     client: Client,
     faults: Faults,
     driver: MemoryDriver,
-    exacts: [Exact; 2],
-    ordinary: [Deadline; 2],
-    authorities: [PathBuf; 2],
+    exacts: [Exact; N],
+    heartbeats: [Heartbeat; N],
+    ordinary: [Deadline; N],
+    authorities: [PathBuf; N],
 }
 
 /// The store's placed work and a second work item on the same host.
@@ -136,20 +138,22 @@ fn keys(installation: Uuid, work: PermanentWork) -> [Key; 2] {
     [first, second]
 }
 
-fn run(trial: &mut Lifecycle, key: Key) -> Exact {
+fn run(trial: &mut Lifecycle, key: Key) -> (Exact, Heartbeat) {
     trial.key = key;
     let (exact, heartbeat) = trial.prepare(None);
     let start = trial.start(exact, heartbeat, 5, u64::MAX / 2);
     trial.live.apply(start).unwrap();
     trial.observe_until(exact, State::Running);
-    exact
+    (exact, heartbeat)
 }
 
-fn host(runtime: &Runtime, gate: Gate, keys: [Key; 2]) -> Host {
+fn host<const N: usize>(runtime: &Runtime, gate: Gate, keys: [Key; N]) -> Host<N> {
     let driver = MemoryDriver::new(Uuid::nil());
     let mut trial = Lifecycle::with_key(None, Some(driver.clone()), Some(keys[0]));
     trial.live.maintenance = gate;
-    let exacts = keys.map(|key| run(&mut trial, key));
+    let runs = keys.map(|key| run(&mut trial, key));
+    let exacts = runs.map(|(exact, _)| exact);
+    let heartbeats = runs.map(|(_, heartbeat)| heartbeat);
     let ordinary = exacts.map(|exact| live_deadline(&mut trial, exact));
     let authorities = exacts.map(|exact| authority_path(&trial, exact));
     let Lifecycle { root, live, .. } = trial;
@@ -210,20 +214,21 @@ fn host(runtime: &Runtime, gate: Gate, keys: [Key; 2]) -> Host {
         faults,
         driver,
         exacts,
+        heartbeats,
         ordinary,
         authorities,
     }
 }
 
-impl Host {
+impl<const N: usize> Host<N> {
     /// Each supervisor's maintenance journal: its request and preparation.
-    fn journals(&self) -> [Option<Vec<u8>>; 2] {
+    fn journals(&self) -> [Option<Vec<u8>>; N] {
         self.authorities
             .clone()
             .map(|path| std::fs::read(path.with_extension("maintenance")).ok())
     }
 
-    fn durable(&self) -> [Option<Deadline>; 2] {
+    fn durable(&self) -> [Option<Deadline>; N] {
         self.authorities.clone().map(|path| {
             canaveral_supervisor::FileStore::new(path)
                 .load()
@@ -672,6 +677,140 @@ fn concurrent_rounds_and_a_session_lost_midway_yield_no_acknowledgement() {
     assert_eq!(host.journals()[0], prepared[0]);
     assert_eq!(host.durable()[0], Some(host.ordinary[0]));
     assert_eq!(host.deadline(&runtime, a), host.ordinary[0]);
+
+    drop(host);
+    shutdown(&runtime, store);
+}
+
+#[test]
+fn a_pin_derived_from_the_applied_snapshot_names_exactly_the_committed_execution() {
+    use coordinator::Failure::{Inventory, Snapshot};
+    let runtime = runtime();
+    let (_directory, store, subject, work) = runtime.block_on(placed_cluster_vm_store());
+    let [key, _] = keys(subject.installation_id, work);
+    let host = host(&runtime, Gate::qualified_for_test(Some(BOUND)), [key]);
+    let [a] = host.exacts;
+    let node = a.execution.node;
+    let installation = subject.installation_id;
+    let generation = a.execution.execution_generation;
+    let client = &host.client;
+    host.driver.advance(Duration::from_secs(1));
+    let applied = || runtime.block_on(store.applied_maintenance()).unwrap();
+    let derive = |host: NodeActor, epoch: u64, applied: &AppliedMaintenance| {
+        runtime.block_on(Pinned::derive(client, host, installation, epoch, applied))
+    };
+
+    // Placed and permitted but not admitted: the permit may still be
+    // admitted on this host, so nothing is pinned.
+    let placed = applied();
+    assert_eq!(placed.protected_executions().count(), 0);
+    assert_eq!(placed.in_flight_placements(), [node]);
+    assert_eq!(derive(node, 1, &placed), Err(Snapshot(Unpinned::Pending)));
+
+    // The store admits the exact execution the session runs.
+    runtime.block_on(admit_heartbeat(&store, subject, host.heartbeats[0]));
+    let admitted = applied();
+    assert_eq!(
+        admitted.protected_executions().copied().collect::<Vec<_>>(),
+        [a.execution]
+    );
+    assert!(admitted.in_flight_placements().is_empty());
+    let pinned = derive(node, 1, &admitted).unwrap();
+    assert_eq!(pinned, Pinned::new(node, [a]).unwrap());
+
+    // Another incarnation of this host or another epoch pins nothing from
+    // the same snapshot, nor does a listing that does not run exactly the
+    // committed execution under a key that names it, or that adds a live
+    // uncommitted session.
+    let rebooted = NodeActor {
+        incarnation: node.incarnation + 1,
+        ..node
+    };
+    assert_eq!(
+        derive(rebooted, 1, &admitted),
+        Err(Snapshot(Unpinned::StaleHost(node)))
+    );
+    assert_eq!(
+        derive(node, 2, &admitted),
+        Err(Snapshot(Unpinned::OtherInstallation(generation)))
+    );
+    type Forgery = fn(&mut Reply);
+    let extra = Slot {
+        permit: a.key.work.permit.id + 100,
+        ..a.key.slot()
+    };
+    let forged: [(Forgery, coordinator::Failure); 6] = [
+        (
+            |reply| sessions(reply).clear(),
+            Snapshot(Unpinned::Unlisted(generation)),
+        ),
+        (
+            |reply| sessions(reply)[0].state = State::Uncertain,
+            Inventory(Mismatch::Uncertain(a.key.slot())),
+        ),
+        (
+            |reply| sessions(reply)[0].state = State::Stopped,
+            Inventory(Mismatch::NotRunning(a.key.slot())),
+        ),
+        (
+            |reply| sessions(reply)[0].exact.execution.boot_origin = Uuid::new_v4(),
+            Inventory(Mismatch::Changed(a.key.slot())),
+        ),
+        (
+            |reply| sessions(reply)[0].exact.key.work.object.id = Uuid::new_v4(),
+            Inventory(Mismatch::Unbound(a.key.slot())),
+        ),
+        (
+            |reply| {
+                let sessions = sessions(reply);
+                let mut other = sessions[0];
+                other.exact.key.work.permit.id += 100;
+                other.exact.execution.execution_generation = Uuid::new_v4();
+                sessions.push(other);
+            },
+            Inventory(Mismatch::Extra(extra)),
+        ),
+    ];
+    for (forge, failure) in forged {
+        host.faults.add(listing(), 0, Action::Forge(forge));
+        assert_eq!(derive(node, 1, &admitted), Err(failure));
+    }
+    assert_eq!(host.faults.pending(), 0);
+    assert_eq!(host.journals(), [None]);
+    host.assert_ordinary(&runtime);
+
+    // The derived pin carries the round: one request per committed
+    // execution, an acknowledgement the store counts, and an activation
+    // whose offer covers the applied inventory at the planned shutdown gate.
+    let mut round = runtime.block_on(Round::collect(client, pinned)).unwrap();
+    let request = round.request(a.key.slot()).unwrap();
+    assert_eq!(
+        round.requests(),
+        MaintenanceHostRequests {
+            host: node,
+            challenges: vec![request.id],
+        }
+    );
+    let authority = runtime.block_on(store.leader_command_authority()).unwrap();
+    let offer = runtime.block_on(commit(&store, authority, node, vec![request.id]));
+    let acknowledgement = runtime
+        .block_on(round.prepare(client, &offer, Some(BOUND)))
+        .unwrap();
+    let mut acknowledgements = MaintenanceAcknowledgements::new(offer.clone());
+    assert_eq!(
+        acknowledgements.record(AuthenticatedMaintenanceAcknowledgement::from_authenticated(
+            node,
+            acknowledgement
+        )),
+        Ok(true)
+    );
+    assert!(acknowledgements.complete());
+    runtime
+        .block_on(store.commit_maintenance_activation(authority, &acknowledgements))
+        .unwrap()
+        .unwrap();
+    assert!(PlannedShutdownConfirmations::new(authority, &applied()).is_ok());
+    host.assert_ordinary(&runtime);
 
     drop(host);
     shutdown(&runtime, store);

@@ -8,7 +8,10 @@
 //!
 //! 1. The caller pins the exact inventory: this host incarnation and every
 //!    protected execution it runs, read from one applied state of its own
-//!    replica ([`Pinned::new`]).
+//!    replica. [`Pinned::derive`] takes them from one [`AppliedMaintenance`]
+//!    snapshot and the supervisor's complete session list, and refuses
+//!    anything it cannot map exactly. A pin is no permission: it only names
+//!    what the round must collect from.
 //! 2. [`Round::collect`] checks the supervisor's session list against the
 //!    pin and takes one fresh maintenance request from each execution. Its
 //!    [`Round::requests`] is this host's entry for the controller's offer.
@@ -34,18 +37,22 @@
 //! The caller must run at most one round per host at a time, must read the
 //! offer and activation from its own replica's applied state, and must relay
 //! the acknowledgement and each reply over a channel that authenticates this
-//! host incarnation. No such channel, inventory source or qualified clock
-//! bound exists yet: nothing in a shipping build calls this module, and the
-//! supervisor's closed gate refuses `collect` before anything is journaled.
+//! host incarnation. No such channel or qualified clock bound exists yet,
+//! and no caller reads the applied snapshot [`Pinned::derive`] takes: nothing
+//! in a shipping build calls this module, and the supervisor's closed gate
+//! refuses `collect` before anything is journaled.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use super::maintenance::{log_id, names, Activation, CallError, Offer, MAX_OFFER_CHALLENGES};
-use super::{Client, Exact, Operation, Reply, Slot, State};
-use canaveral_domain::{NodeActor, MAX_MAINTENANCE_DURATION_NS};
+use super::{Client, Exact, Operation, Reply, SessionView, Slot, State};
+use canaveral_domain::{
+    permanent_assignment, NodeActor, PermanentProtection, ProtectedExecution,
+    MAX_MAINTENANCE_DURATION_NS,
+};
 use canaveral_store::replication::{
-    CommittedMaintenanceActivation, CommittedMaintenanceOffer, ConfirmationSolicitation,
-    InstalledMaintenanceConfirmation, LogPosition, MaintenanceAcknowledgement,
-    MaintenanceHostRequests,
+    AppliedMaintenance, CommittedMaintenanceActivation, CommittedMaintenanceOffer,
+    ConfirmationSolicitation, InstalledMaintenanceConfirmation, LogPosition,
+    MaintenanceAcknowledgement, MaintenanceHostRequests,
 };
 use canaveral_supervisor::{MaintenanceClockBound, MaintenanceRequest, PreparedMaintenance};
 use std::collections::{BTreeMap, BTreeSet};
@@ -93,9 +100,60 @@ impl Pinned {
         })
     }
 
+    /// Derive the pin for `host` of `installation` in `epoch` from one
+    /// applied snapshot of the caller's own replica and the supervisor's
+    /// complete session list. Every live protected execution the snapshot
+    /// holds for this host's node is pinned, each to the one listed session
+    /// that runs exactly that execution: installation, epoch, incarnation,
+    /// workload, placement and execution generations and supervisor clock
+    /// origin. Refused, with nothing pinned, when a placement on this host
+    /// may still be admitted, a committed execution names another
+    /// incarnation, installation or epoch or no listed session, a listed
+    /// session runs it under a key that does not name it, is not running or
+    /// is listed twice, a live session is not committed, or the host has no
+    /// committed execution. The snapshot carries no permit for an execution,
+    /// so the slot is the supervisor's, bound to the committed execution.
+    ///
+    /// The pin is no permission. The round re-checks the live sessions
+    /// against it before and after every step, and nothing is prepared
+    /// without a committed offer and a qualified bound.
+    pub(in crate::node_enrolment) async fn derive(
+        client: &Client,
+        host: NodeActor,
+        installation: Uuid,
+        epoch: u64,
+        applied: &AppliedMaintenance,
+    ) -> Result<Self, Failure> {
+        let listed = listed(client).await?;
+        pin(
+            host,
+            installation,
+            epoch,
+            applied.protected_executions().copied(),
+            applied.in_flight_placements(),
+            &listed,
+        )
+    }
+
     pub(in crate::node_enrolment) fn host(&self) -> NodeActor {
         self.host
     }
+}
+
+/// How the applied snapshot fails to give this host an exact pin.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::node_enrolment) enum Unpinned {
+    /// A permit on this host's node may still be admitted as a protected
+    /// execution: the inventory is not settled.
+    Pending,
+    /// A live protected execution names another incarnation of this host.
+    StaleHost(NodeActor),
+    /// A live protected execution of this host, by execution generation,
+    /// belongs to another installation or epoch.
+    OtherInstallation(Uuid),
+    /// No listed session runs this committed execution, by execution
+    /// generation.
+    Unlisted(Uuid),
 }
 
 /// How the supervisor's session list differs from the pin.
@@ -115,6 +173,9 @@ pub(in crate::node_enrolment) enum Mismatch {
     Uncertain(Slot),
     /// A pinned execution is prepared, stopped or never started.
     NotRunning(Slot),
+    /// The session runs a committed execution under a key that does not
+    /// name it, or names an unprotected permit.
+    Unbound(Slot),
 }
 
 /// How a committed offer fails this round before anything is sent.
@@ -142,6 +203,8 @@ pub(in crate::node_enrolment) enum Failure {
     Closed,
     /// The pin is malformed.
     InvalidInventory,
+    /// The applied snapshot cannot be pinned exactly.
+    Snapshot(Unpinned),
     /// The supervisor's sessions differ from the pin.
     Inventory(Mismatch),
     /// The session list could not be read or was malformed.
@@ -393,12 +456,99 @@ fn challenge_digest(challenges: &[Uuid]) -> [u8; 32] {
     digest
 }
 
-/// Read every page of the supervisor's sessions and check them against the
-/// pin: each pinned execution listed once and running, no other live
-/// session. A stopped or never-started session outside the pin holds no
-/// authority and is ignored; retired ones are not listed.
-async fn inventory(client: &Client, pinned: &Pinned) -> Result<(), Failure> {
+/// The pin for `host` from the snapshot's live protected executions and
+/// placements still in flight, and the supervisor's complete session list.
+fn pin(
+    host: NodeActor,
+    installation: Uuid,
+    epoch: u64,
+    committed: impl IntoIterator<Item = ProtectedExecution>,
+    in_flight: &[NodeActor],
+    listed: &[SessionView],
+) -> Result<Pinned, Failure> {
+    use Failure::{Inventory, Snapshot};
+    if in_flight.iter().any(|actor| actor.node_id == host.node_id) {
+        return Err(Snapshot(Unpinned::Pending));
+    }
+    let mut wanted = BTreeMap::new();
+    for execution in committed {
+        if execution.node.node_id != host.node_id {
+            continue;
+        }
+        if execution.node != host {
+            return Err(Snapshot(Unpinned::StaleHost(execution.node)));
+        }
+        if execution.installation_id != installation || execution.epoch != epoch {
+            return Err(Snapshot(Unpinned::OtherInstallation(
+                execution.execution_generation,
+            )));
+        }
+        if wanted
+            .insert(execution.execution_generation, execution)
+            .is_some()
+        {
+            return Err(Failure::InvalidInventory);
+        }
+    }
+    let mut slots = BTreeSet::new();
+    let mut matched = BTreeSet::new();
+    let mut executions = Vec::new();
+    for view in listed {
+        let slot = view.exact.key.slot();
+        let generation = view.exact.execution.execution_generation;
+        if !slots.insert(slot) {
+            return Err(Inventory(Mismatch::Duplicate(slot)));
+        }
+        let live = matches!(
+            view.state,
+            State::Prepared | State::Running | State::Uncertain
+        );
+        match wanted.get(&generation) {
+            Some(execution) if *execution != view.exact.execution => {
+                return Err(Inventory(Mismatch::Changed(slot)));
+            }
+            Some(_) if !matched.insert(generation) => {
+                return Err(Inventory(Mismatch::Duplicate(slot)));
+            }
+            Some(_) if !bound(view.exact) => return Err(Inventory(Mismatch::Unbound(slot))),
+            Some(_) => match view.state {
+                State::Running => executions.push(view.exact),
+                State::Uncertain => return Err(Inventory(Mismatch::Uncertain(slot))),
+                _ => return Err(Inventory(Mismatch::NotRunning(slot))),
+            },
+            None if live && view.exact.execution.node != host => {
+                return Err(Inventory(Mismatch::OtherHost(slot)));
+            }
+            None if live => return Err(Inventory(Mismatch::Extra(slot))),
+            None => {}
+        }
+    }
+    if let Some(generation) = wanted
+        .keys()
+        .find(|generation| !matched.contains(*generation))
+    {
+        return Err(Snapshot(Unpinned::Unlisted(*generation)));
+    }
+    Pinned::new(host, executions)
+}
+
+/// The session key names its execution as the supervisor builds it: the
+/// installation, epoch, host incarnation, placement generation and workload
+/// of a failover-protected permit.
+fn bound(exact: Exact) -> bool {
+    let Exact { key, execution } = exact;
+    key.work.permit.protection == PermanentProtection::FailoverProtected
+        && execution.installation_id == key.installation
+        && execution.epoch == key.epoch
+        && execution.node == key.work.node()
+        && execution.generation == key.work.generation()
+        && execution.workload_id == permanent_assignment(key.work.object, key.work.replica)
+}
+
+/// Read every page of the supervisor's sessions, each slot listed once.
+async fn listed(client: &Client) -> Result<Vec<SessionView>, Failure> {
     let mut seen = BTreeSet::new();
+    let mut listed = Vec::new();
     let mut after = None;
     for _ in 0..MAX_PAGES {
         let Ok(Reply::Sessions { sessions, next }) = client.call(Operation::List { after }).await
@@ -410,38 +560,50 @@ async fn inventory(client: &Client, pinned: &Pinned) -> Result<(), Failure> {
             if !seen.insert(slot) {
                 return Err(Failure::Inventory(Mismatch::Duplicate(slot)));
             }
-            let live = matches!(
-                view.state,
-                State::Prepared | State::Running | State::Uncertain
-            );
-            match pinned.executions.get(&slot) {
-                Some(exact) if *exact != view.exact => {
-                    return Err(Failure::Inventory(Mismatch::Changed(slot)));
-                }
-                Some(_) => match view.state {
-                    State::Running => {}
-                    State::Uncertain => return Err(Failure::Inventory(Mismatch::Uncertain(slot))),
-                    _ => return Err(Failure::Inventory(Mismatch::NotRunning(slot))),
-                },
-                None if live && view.exact.execution.node != pinned.host => {
-                    return Err(Failure::Inventory(Mismatch::OtherHost(slot)));
-                }
-                None if live => return Err(Failure::Inventory(Mismatch::Extra(slot))),
-                None => {}
-            }
+            listed.push(view);
         }
         match next {
-            None => {
-                return match pinned.executions.keys().find(|slot| !seen.contains(slot)) {
-                    Some(slot) => Err(Failure::Inventory(Mismatch::Missing(*slot))),
-                    None => Ok(()),
-                };
-            }
+            None => return Ok(listed),
             Some(next) if after.is_none_or(|after| next > after) => after = Some(next),
             Some(_) => return Err(Failure::Unavailable),
         }
     }
     Err(Failure::Unavailable)
+}
+
+/// Read every page of the supervisor's sessions and check them against the
+/// pin: each pinned execution listed once and running, no other live
+/// session. A stopped or never-started session outside the pin holds no
+/// authority and is ignored; retired ones are not listed.
+async fn inventory(client: &Client, pinned: &Pinned) -> Result<(), Failure> {
+    let listed = listed(client).await?;
+    for view in &listed {
+        let slot = view.exact.key.slot();
+        let live = matches!(
+            view.state,
+            State::Prepared | State::Running | State::Uncertain
+        );
+        match pinned.executions.get(&slot) {
+            Some(exact) if *exact != view.exact => {
+                return Err(Failure::Inventory(Mismatch::Changed(slot)));
+            }
+            Some(_) => match view.state {
+                State::Running => {}
+                State::Uncertain => return Err(Failure::Inventory(Mismatch::Uncertain(slot))),
+                _ => return Err(Failure::Inventory(Mismatch::NotRunning(slot))),
+            },
+            None if live && view.exact.execution.node != pinned.host => {
+                return Err(Failure::Inventory(Mismatch::OtherHost(slot)));
+            }
+            None if live => return Err(Failure::Inventory(Mismatch::Extra(slot))),
+            None => {}
+        }
+    }
+    let seen: BTreeSet<Slot> = listed.iter().map(|view| view.exact.key.slot()).collect();
+    match pinned.executions.keys().find(|slot| !seen.contains(slot)) {
+        Some(slot) => Err(Failure::Inventory(Mismatch::Missing(*slot))),
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]

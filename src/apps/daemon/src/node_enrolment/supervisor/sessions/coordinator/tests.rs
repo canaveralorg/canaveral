@@ -56,6 +56,179 @@ fn a_pin_names_distinct_executions_of_one_host_incarnation() {
     }
 }
 
+fn view(exact: Exact, state: State) -> SessionView {
+    SessionView {
+        exact,
+        state,
+        stop_evidence: None,
+    }
+}
+
+#[test]
+fn a_derived_pin_maps_every_committed_execution_of_the_host_exactly() {
+    use Failure::{Inventory, Snapshot};
+    let (a, b, c) = (exact(6), exact(7), exact(8));
+    let host = a.execution.node;
+    let (installation, epoch) = (a.key.installation, a.key.epoch);
+    let elsewhere = NodeActor {
+        node_id: Uuid::from_u128(0xe15e),
+        incarnation: 1,
+    };
+    let mut remote = c.execution;
+    remote.node = elsewhere;
+    remote.execution_generation = Uuid::from_u128(0x7e00);
+    let committed = vec![a.execution, b.execution, remote];
+    let running = vec![view(a, State::Running), view(b, State::Running)];
+    let pinned =
+        |committed: &[ProtectedExecution], in_flight: &[NodeActor], listed: &[SessionView]| {
+            pin(
+                host,
+                installation,
+                epoch,
+                committed.iter().copied(),
+                in_flight,
+                listed,
+            )
+        };
+
+    // Another node's execution and placement are not this host's, and an
+    // uncommitted session that stopped holds no authority.
+    let mut listed = running.clone();
+    listed.push(view(c, State::Stopped));
+    assert_eq!(
+        pinned(&committed, &[elsewhere], &listed),
+        Ok(Pinned::new(host, [a, b]).unwrap())
+    );
+
+    let other_incarnation = NodeActor {
+        incarnation: host.incarnation + 1,
+        ..host
+    };
+    let mut stale = committed.clone();
+    stale[1].node = other_incarnation;
+    let mut epoch_two = committed.clone();
+    epoch_two[1].epoch += 1;
+    let mut foreign = committed.clone();
+    foreign[0].installation_id = Uuid::from_u128(0xf0);
+    let refused: [(Vec<ProtectedExecution>, Vec<NodeActor>, Failure); 4] = [
+        (
+            committed.clone(),
+            vec![other_incarnation],
+            Snapshot(Unpinned::Pending),
+        ),
+        (
+            stale,
+            vec![],
+            Snapshot(Unpinned::StaleHost(other_incarnation)),
+        ),
+        (
+            epoch_two,
+            vec![],
+            Snapshot(Unpinned::OtherInstallation(
+                b.execution.execution_generation,
+            )),
+        ),
+        (
+            foreign,
+            vec![],
+            Snapshot(Unpinned::OtherInstallation(
+                a.execution.execution_generation,
+            )),
+        ),
+    ];
+    for (committed, in_flight, failure) in refused {
+        assert_eq!(pinned(&committed, &in_flight, &running), Err(failure));
+    }
+
+    // Each listing that does not map the committed executions one to one
+    // onto running sessions bound to them.
+    let mut rebooted = b;
+    rebooted.execution.boot_origin = Uuid::from_u128(0xb008);
+    let mut moved = b;
+    moved.key.work.permit.id += 10;
+    let mut unbound = b;
+    unbound.key.work.object.id = Uuid::from_u128(0x0b);
+    let mut local = b;
+    local.key.work.permit.protection = PermanentProtection::Local;
+    let mut away = c;
+    away.execution.node = other_incarnation;
+    let listings: [(Vec<SessionView>, Failure); 10] = [
+        (
+            vec![view(a, State::Running)],
+            Snapshot(Unpinned::Unlisted(b.execution.execution_generation)),
+        ),
+        (
+            vec![view(a, State::Running), view(rebooted, State::Running)],
+            Inventory(Mismatch::Changed(b.key.slot())),
+        ),
+        (
+            vec![
+                view(a, State::Running),
+                view(b, State::Running),
+                view(moved, State::Running),
+            ],
+            Inventory(Mismatch::Duplicate(moved.key.slot())),
+        ),
+        (
+            vec![
+                view(a, State::Running),
+                view(b, State::Running),
+                view(b, State::Running),
+            ],
+            Inventory(Mismatch::Duplicate(b.key.slot())),
+        ),
+        (
+            vec![view(a, State::Running), view(unbound, State::Running)],
+            Inventory(Mismatch::Unbound(b.key.slot())),
+        ),
+        (
+            vec![view(a, State::Running), view(local, State::Running)],
+            Inventory(Mismatch::Unbound(b.key.slot())),
+        ),
+        (
+            vec![view(a, State::Running), view(b, State::Uncertain)],
+            Inventory(Mismatch::Uncertain(b.key.slot())),
+        ),
+        (
+            vec![view(a, State::Running), view(b, State::Prepared)],
+            Inventory(Mismatch::NotRunning(b.key.slot())),
+        ),
+        (
+            vec![
+                view(a, State::Running),
+                view(b, State::Running),
+                view(c, State::Prepared),
+            ],
+            Inventory(Mismatch::Extra(c.key.slot())),
+        ),
+        (
+            vec![
+                view(a, State::Running),
+                view(b, State::Running),
+                view(away, State::Uncertain),
+            ],
+            Inventory(Mismatch::OtherHost(c.key.slot())),
+        ),
+    ];
+    for (listed, failure) in listings {
+        assert_eq!(pinned(&committed, &[], &listed), Err(failure), "{listed:?}");
+    }
+    let mut stopped = running.clone();
+    stopped[1].state = State::Stopped;
+    assert_eq!(
+        pinned(&committed, &[], &stopped),
+        Err(Inventory(Mismatch::NotRunning(b.key.slot())))
+    );
+
+    // A host without a committed execution has nothing to pin, and a
+    // snapshot that repeats an execution is malformed.
+    assert_eq!(pinned(&[remote], &[], &[]), Err(Failure::InvalidInventory));
+    assert_eq!(
+        pinned(&[a.execution, a.execution], &[], &running[..1]),
+        Err(Failure::InvalidInventory)
+    );
+}
+
 #[test]
 fn a_preparation_verifies_only_for_its_own_offer_request_list_and_charge() {
     let request = MaintenanceRequest {
