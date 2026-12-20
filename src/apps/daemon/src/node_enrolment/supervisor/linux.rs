@@ -55,6 +55,49 @@ pub(super) fn socket_identity() -> io::Result<(&'static str, u32)> {
 }
 
 async fn service() -> io::Result<()> {
+    service_with(&WorkerLaunch::INSTALLED).await
+}
+
+/// How the root service starts its worker. The installed service passes
+/// [`WorkerLaunch::INSTALLED`] and nothing else; only the ignored lab entry
+/// of `lab_proof10` passes another.
+struct WorkerLaunch {
+    /// The arguments after the executable's own path.
+    arguments: &'static [&'static str],
+    /// How long the worker may take to say it is ready.
+    ready_bound: Duration,
+    /// Skip the test harness's own standard output before the ready byte.
+    harness_output: bool,
+}
+
+impl WorkerLaunch {
+    const INSTALLED: Self = Self {
+        arguments: &["--vm-supervisor-worker"],
+        ready_bound: REQUEST_BOUND,
+        harness_output: false,
+    };
+}
+
+/// The worker's one ready byte. Only a test harness prints before it.
+async fn read_ready(
+    stdout: &mut tokio::process::ChildStdout,
+    ready: &mut [u8; 1],
+    harness_output: bool,
+) -> io::Result<()> {
+    if !harness_output {
+        stdout.read_exact(ready).await?;
+        return Ok(());
+    }
+    for _ in 0..4096 {
+        stdout.read_exact(ready).await?;
+        if *ready == [1] {
+            return Ok(());
+        }
+    }
+    Err(io::ErrorKind::InvalidData.into())
+}
+
+async fn service_with(launch: &WorkerLaunch) -> io::Result<()> {
     fence_installed_scopes().await?;
     let supervisor = user(SUPERVISOR)?;
     let daemon = user(DAEMON)?;
@@ -91,7 +134,7 @@ async fn service() -> io::Result<()> {
     command.args(["--groups", &groups]);
     let mut child = command
         .arg(std::env::current_exe()?)
-        .arg("--vm-supervisor-worker")
+        .args(launch.arguments)
         .env(SCOPE_BROKER_ENV, broker_name)
         .stdout(Stdio::piped())
         .kill_on_drop(true)
@@ -99,13 +142,13 @@ async fn service() -> io::Result<()> {
     let pid = child.id().ok_or(io::ErrorKind::BrokenPipe)?;
     let mut ready = [0];
     let mut stdout = child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
-    timeout(REQUEST_BOUND, async {
+    timeout(launch.ready_bound, async {
         let (proof, _) = broker.accept().await?;
         scope_request(proof, supervisor.uid.as_raw(), |id, pid| {
             start_scope(&bus, id, pid)
         })
         .await?;
-        stdout.read_exact(&mut ready).await
+        read_ready(&mut stdout, &mut ready, launch.harness_output).await
     })
     .await??;
     if ready != [1] {
@@ -200,6 +243,15 @@ async fn deadline<T>(task: impl std::future::Future<Output = io::Result<T>>) -> 
 pub(super) struct StartupFence(());
 
 async fn worker() -> io::Result<()> {
+    worker_with(sessions::live::Worker::spawn).await
+}
+
+/// The worker, with the session worker's start supplied. The installed one
+/// is `Worker::spawn`; only the ignored lab entry of `lab_proof10` passes
+/// another.
+async fn worker_with(
+    spawn: impl FnOnce(&Path, sessions::Journal) -> io::Result<sessions::live::Worker>,
+) -> io::Result<()> {
     let owner = user(SUPERVISOR)?.uid;
     let daemon = user(DAEMON)?;
     if owner.is_root() || owner == daemon.uid || owner != nix::unistd::geteuid() {
@@ -226,8 +278,7 @@ async fn worker() -> io::Result<()> {
         Path::new("/var/lib/canaveral-supervisor/sessions"),
         sessions::FencedSlice::from_startup_broker(fenced),
     )?;
-    let sessions =
-        sessions::live::Worker::spawn(Path::new("/var/lib/canaveral-supervisor"), journal)?;
+    let sessions = spawn(Path::new("/var/lib/canaveral-supervisor"), journal)?;
     let listener = bind(Path::new(SOCKET), daemon.gid)?;
     use std::io::Write;
     std::io::stdout().write_all(&[1])?;
@@ -276,6 +327,9 @@ async fn fence_cgroup(root: &Path, slice: &Path, bound: Duration) -> io::Result<
     }
     fence(slice, bound).await
 }
+
+#[cfg(all(test, feature = "native-host-fixture"))]
+mod lab_proof10;
 
 #[cfg(test)]
 mod tests {

@@ -24,6 +24,8 @@ mod control;
 pub(crate) mod executor;
 mod first_placement;
 mod ingress;
+#[cfg(all(test, target_os = "linux", feature = "native-host-fixture"))]
+pub(crate) mod lab_proof10;
 mod member;
 pub(crate) mod mesh;
 mod output;

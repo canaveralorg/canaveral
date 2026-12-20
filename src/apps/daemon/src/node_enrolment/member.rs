@@ -857,6 +857,8 @@ pub(crate) struct MemberServices {
     pub ingress: Option<Arc<dyn canaverald::ingress::Platform>>,
 }
 
+#[cfg(all(test, target_os = "linux", feature = "native-host-fixture"))]
+mod lab_proof10;
 #[cfg(any(target_os = "linux", test))]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(super) mod vm_sessions;

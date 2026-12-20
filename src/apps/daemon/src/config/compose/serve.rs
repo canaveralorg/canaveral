@@ -923,6 +923,10 @@ async fn run_control(role: Control, launch: Launch) -> Result<(), Failure> {
 #[path = "ingress_trial.rs"]
 mod ingress_trial;
 
+#[cfg(all(test, target_os = "linux", feature = "native-host-fixture"))]
+#[path = "proof10_trial.rs"]
+mod proof10_trial;
+
 #[cfg(test)]
 mod tests {
     use super::*;

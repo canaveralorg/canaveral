@@ -163,7 +163,24 @@ pub(in super::super) struct Worker(mpsc::SyncSender<Job>);
 
 impl Worker {
     pub(in super::super) fn spawn(directory: &Path, journal: Journal) -> io::Result<Self> {
-        let state = Live::open(directory, journal)?;
+        Self::start(Live::open(directory, journal)?)
+    }
+
+    /// The installed worker with its maintenance gate opened to a TEST-ONLY
+    /// bound. Only the ignored lab entry of `linux::lab_proof10` calls it,
+    /// on a marked disposable lab guest; no other build compiles it.
+    #[cfg(all(test, target_os = "linux", feature = "native-host-fixture"))]
+    pub(in super::super) fn spawn_lab(
+        directory: &Path,
+        journal: Journal,
+        bound: canaveral_supervisor::MaintenanceClockBound,
+    ) -> io::Result<Self> {
+        let mut state = Live::open(directory, journal)?;
+        state.maintenance = maintenance::Gate::qualified_for_test(Some(bound));
+        Self::start(state)
+    }
+
+    fn start(state: Live) -> io::Result<Self> {
         let (send, receive) = mpsc::sync_channel::<Job>(8);
         std::thread::Builder::new()
             .name("vm-session-journal".into())
