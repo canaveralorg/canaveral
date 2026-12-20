@@ -344,8 +344,10 @@ installation, stale actors and senders, foreign issuers and missing,
 partial, short, rebound or reordered exclusion. They wait for qualified
 bounds and a continuous clock, and refuse everything on an initial-epoch
 store. The [store integration test](../../store/src/recovery/store_integration_tests.rs)
-does the same for slot 1 of a two-of-four cut, then adds that node ID as a
-learner of the epoch, keeping slot 0's revocation open.
+uses a two-of-four cut without VM dispatch history. It keeps slot 1 in
+quarantine across a restart, refuses stale cleanup and a proof for slot 0,
+then promotes the returning node after a full drain. That node joins as an
+empty learner and catches up across another restart. Slot 0 stays open.
 
 The runtime must meet these requirements before enabling rejoin.
 
