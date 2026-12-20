@@ -1971,12 +1971,25 @@ cargo test --locked -p canaverald --features native-host-fixture --bin canaveral
   -- --ignored --exact --nocapture --test-threads=1
 ```
 
-The test deliberately stops the store without requesting clearance.
-The controller process remains alive. The maintenance exchange uses the
-fixture relay, a test solicitation and a fixture clock bound. The signed
-ordinary renewal crosses the reopened listener. A deployed planned
-shutdown still needs authenticated maintenance messages and qualified
-timing.
+Before stopping the voter, the test sends the maintenance exchange over
+a dedicated mutual TLS connection. The relay uses the enrolled host's
+certificate and checks the exact voter against the checkpoint. The voter
+identifies the sender from the connection. A client without a certificate
+cannot participate. A second enrolled host cannot submit the first host's
+acknowledgement or answer its solicitation. Only the intended host's
+confirmation counts, once.
+
+The test uses a 160 s offer. The shutdown gate refuses missing timing and
+a 200 s outage. To exercise the positive path, the test supplies clock
+rate bounds of 10% in each direction and a 10 s stop allowance. It checks
+that the gate clears 110 s, measures both the stop and outage against
+those limits, and requires the new term to refuse the old clearance.
+
+The controller process and test channel stay alive. The voter store and
+ordinary renewal listener close and reopen. The relay carries the
+supervisor's frames directly, bypassing the host session worker. The
+timing bounds are fixture values. This run cannot qualify a clock or
+authorize a deployed shutdown.
 
 ## Move between separate VM supervisors
 
