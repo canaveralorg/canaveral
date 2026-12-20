@@ -889,11 +889,18 @@ c4's running lab settings and waits for c4's own status to report
 learner from an interrupted run is resumed, not enrolled again. Inside the window it
 commits the joint transition to four voters through c1. It then polls all four
 voters until each confirms that c1 still leads in the same term: a voter may
-report no leader for a moment after the promotion. The polls stop after 15
-seconds, or earlier at the end of the 90-second lease that began with the
-transition request. Every poll is kept in `activation.polls`. A voter that
+report no leader for a moment after the promotion. Every poll must start and
+complete, and the pause must begin, within 15 seconds of the roster read that
+showed four settled voters, and earlier at the end of the 90-second lease that
+began with the transition request. A transition that used up the lease gets no
+poll and no pause. Every poll is kept in `activation.polls`. A voter that
 names another leader or term, an unreadable status or the end of the wait
-makes the run `inconclusive` with no pause. Otherwise it freezes c1's daemon with
+makes the run `inconclusive` with no pause. The assessment takes the agreement
+from the last raw poll, not from the `activation` summary. It requires the
+polls in order between the settled roster and the pause, inside the same
+limits, and a summary that matches the last poll. Otherwise the activation is
+not shown and the run is at best `inconclusive`. After agreement the runner
+freezes c1's daemon with
 `lab fault cnv-lab-c1 WITNESS daemon-pause`, so c2, c3 and c4 elect a
 successor. It observes for 120 seconds after the election: every guest's
 status and units, the leader's receipts and the execution's scope.

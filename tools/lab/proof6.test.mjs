@@ -241,7 +241,7 @@ function world(planned, scenario = {}) {
           // voter's answer: a leader, an Error or undefined for the usual one.
           let confirming;
           if (state.pauseFrom === null && membership.voterSets[0].includes(n4) && slot.guest === scenario.confirm?.guest) {
-            confirming = scenario.confirm.answer(++state.confirmations, signals);
+            confirming = scenario.confirm.answer(++state.confirmations, signals, advance);
             if (confirming instanceof Error) throw confirming;
           }
           // c3 may report c4 as leader in one status read only.
@@ -475,11 +475,6 @@ test('phase1 proof 6 waits for all four voters to confirm the initial leader and
   assert.ok(BigInt(waited.at(-1).mac_sent_ns) - BigInt(waited[0].mac_sent_ns) <= BigInt(proof6Limits.confirm_s) * second);
   assert.equal(never.evidence.activation.leader_after, null);
 
-  // A transition that used up the lease leaves no time to wait.
-  const spent = await run({}, { slowTransition: 95, confirm: forever('cnv-lab-c4', () => unknown) });
-  assert.equal(spent.evidence.activation.polls.length, 1);
-  assert.deepEqual(labCalls(spent.io), []);
-
   // Another known leader or term ends it at once, also after unknown polls.
   for (const [confirm, count] of [
     [answers('cnv-lab-c3', leader(2, 3)), 1],
@@ -526,6 +521,99 @@ test('phase1 proof 6 waits for all four voters to confirm the initial leader and
   const other = reassess(status => { status.leader = leader(2, 3); });
   assert.equal(other.verdict, 'inconclusive');
   assert.match(other.missing.join(' '), /not observed settled with cnv-lab-c1 still leading/);
+});
+
+test('phase1 proof 6 pauses c1 only inside the confirmation budget and the lease', async () => {
+  const unknown = { status: 'unknown', reason: 'quorum_unavailable' };
+  const noPause = ({ io, evidence }) => {
+    assert.equal(evidence.status, 'inconclusive');
+    assert.deepEqual(labCalls(io), []);
+    assert.deepEqual(evidence.faults, {});
+    assert.equal(evidence.cleanup, 'none');
+    assert.match(evidence.result.missing.join(' '), /did not all confirm cnv-lab-c1 leading in term 3 .*in time to pause/);
+    assert.equal(evidence.result.activation, null);
+  };
+  // A slow transition that used up the lease starts no poll and no fault.
+  const spent = await run({}, { slowTransition: 95 });
+  noPause(spent);
+  assert.deepEqual(spent.evidence.activation.polls, []);
+
+  // All four agree, but the poll ends after the budget, or inside the budget
+  // and after the lease.
+  for (const [slowTransition, slow] of [[0, 16n], [80, 11n]]) {
+    const late = await run({}, { slowTransition,
+      confirm: { guest: 'cnv-lab-c4', answer: (read, signals, advance) => { advance(slow * second); } } });
+    noPause(late);
+    assert.equal(late.evidence.activation.polls.length, 1);
+    assert.equal(late.evidence.activation.leader_after.term, 3, 'the late agreement is kept');
+  }
+
+  // A wait that overruns the budget starts no further poll.
+  const planned = plan();
+  const io = world(planned, { confirm: { guest: 'cnv-lab-c4', answer: () => unknown } });
+  const wait = io.sleep;
+  io.sleep = (ms, signal) => wait(io.state.confirmations && ms === 500 ? 20_000 : ms, signal);
+  const overrun = await runProof6(planned, io, '/evidence/run');
+  noPause({ io, evidence: overrun });
+  assert.equal(overrun.activation.polls.length, 1);
+});
+
+test('phase1 proof 6 rederives the confirmation from the raw polls and rejects evidence that disagrees', async () => {
+  const unknown = { status: 'unknown', reason: 'quorum_unavailable' };
+  const { planned, evidence } = await run({},
+    { confirm: { guest: 'cnv-lab-c4', answer: read => (read < 3 ? unknown : undefined) } });
+  // As read back from proof6.json: the summary is a copy of the last poll.
+  const reassess = change => {
+    const copy = JSON.parse(JSON.stringify(evidence));
+    change(copy, copy.activation, copy.activation.polls.at(-1));
+    return assessProof6(planned, copy);
+  };
+  assert.equal(reassess(() => {}).verdict, 'passed');
+  const settled = BigInt(evidence.activation.confirmed_mac_ns);
+  const budget = String(settled + BigInt(proof6Limits.confirm_s) * second);
+  const mirror = (act, last) => { act.statuses = structuredClone(last.statuses); };
+  for (const [change, reason] of [
+    [(copy, act) => { delete act.polls; }, /no confirmation poll/],
+    [(copy, act) => { act.polls = []; }, /no confirmation poll/],
+    [(copy, act) => { act.polls[0].mac_sent_ns = String(settled - 1n); }, /poll 0 is out of order/],
+    [(copy, act) => { act.polls[1].mac_sent_ns = String(BigInt(act.polls[0].mac_received_ns) - 1n); }, /poll 1 is out of order/],
+    [(copy, act) => { delete act.polls[1].mac_received_ns; }, /poll 1 is out of order/],
+    [(copy, act, last) => { last.mac_received_ns = budget; }, /poll 2 ended after the time allowed/],
+    [(copy, act, last) => { act.requested_mac_ns = String(BigInt(last.mac_received_ns) - 90n * second); },
+      /poll 2 ended after the time allowed/],
+    [copy => { copy.faults.pause.mac_spawned_ns = budget; }, /pause began after the time allowed/],
+    [(copy, act, last) => { copy.faults.pause.mac_spawned_ns = last.mac_sent_ns; }, /no leader pause after the last poll/],
+    [copy => { delete copy.faults.pause.mac_spawned_ns; }, /no leader pause after the last poll/],
+    [(copy, act, last) => { delete last.statuses['cnv-lab-c4']; mirror(act, last); }, /does not show all four voters/],
+    [(copy, act, last) => { last.statuses['cnv-lab-c2'].leader = unknown; mirror(act, last); }, /does not show all four voters/],
+    [(copy, act, last) => { last.statuses['cnv-lab-c3'] = { error: 'unavailable' }; mirror(act, last); },
+      /does not show all four voters/],
+    [(copy, act, last) => { last.statuses['cnv-lab-c2'].leader = unknown; }, /does not show all four voters/],
+    [(copy, act) => { act.statuses['cnv-lab-c2'].leader = unknown; }, /summary does not match the last poll/],
+    [(copy, act) => { delete act.statuses; }, /summary does not match the last poll/],
+    [(copy, act) => { act.leader_after.term = 4; }, /summary does not match the last poll/],
+    [(copy, act) => { act.membership.voterSets = [[node(1), node(2), node(3)]]; }, /settled roster is not the four voters/],
+    [(copy, act) => { act.voters_after = [node(1), node(2), node(3)]; }, /settled roster is not the four voters/],
+    [copy => { copy.leader_before.nodeId = node(2); }, /cnv-lab-c1 was not the recorded leader/],
+    [copy => { copy.leader_before.term = 2; }, /a poll names another leader or term/],
+    [copy => { delete copy.leader_before; }, /a poll names another leader or term/],
+  ]) {
+    const result = reassess(change);
+    assert.equal(result.verdict, 'inconclusive', String(reason));
+    assert.equal(result.activation, null, String(reason));
+    assert.match(result.missing.join(' '), reason);
+  }
+  // Loss eligibility reads the raw last poll, whatever the summary says.
+  const gap = reassess((copy, act, last) => { last.statuses['cnv-lab-c2'].lossTiming = null; });
+  assert.equal(gap.loss_path.status, 'unshown');
+  assert.match(gap.missing.join(' '), /cnv-lab-c2 \(after the promotion: no lossTiming/);
+  // A definite failure still outranks a rejected confirmation.
+  const lost = reassess((copy, act, last) => {
+    last.mac_received_ns = budget;
+    copy.conditions['cnv-lab-c2'].core.push({ condition: 'protected_host_loss_recorded', node: node(4),
+      realtime_us: String((real0 + settled) / 1000n) });
+  });
+  assert.equal(lost.verdict, 'failed');
 });
 
 test('phase1 proof 6 resumes from a caught-up c4 learner without enrolling it again', async () => {
@@ -599,7 +687,7 @@ test('phase1 proof 6 is inconclusive without a distinct election, activation, re
     [{ noElection: true }, /did not agree on a successor/],
     [{ noTransition: true }, /four-voter roster did not settle/],
     [{ noRenewAfter: true }, /No renewal grant from the successor/],
-    [{ slowTransition: 95 }, /do not fit in one 90 s lease/],
+    [{ slowTransition: 87 }, /do not fit in one 90 s lease/],
     [{ pauseFails: true }, /leader pause was not observed and completed/],
   ]) {
     const { evidence } = await run({}, scenario);

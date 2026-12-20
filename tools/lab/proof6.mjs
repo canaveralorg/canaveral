@@ -12,6 +12,7 @@ import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, realpat
 import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { isDeepStrictEqual } from 'node:util';
 import { hostLossProfile, labSlotsReady, parseRunLog } from './host-loss.mjs';
 import { matchesProfile } from './loss-timing.mjs';
 import { phase1ClockCapture, phase1ClockMapping } from './phase1-evidence.mjs';
@@ -275,6 +276,12 @@ const otherLeader = (state, nodeId, term) => known(state) && (state.nodeId !== n
 const statusRecord = state => ({ leader: state?.raftLeader ?? null, controlJoinRole: state?.controlJoinRole ?? null,
   bootstrapOptions: state?.bootstrapOptions ?? null, lossTiming: state?.lossTiming ?? null });
 
+// Every four-voter confirmation poll and the pause of c1 come before this
+// instant: the confirmation budget from the read that observed the settled
+// roster, never past the lease that began with the transition request.
+const confirmBy = (requested, settled) => [settled + seconds(proof6Limits.confirm_s),
+  requested + seconds(proof6Limits.lease_s)].reduce((a, b) => (a < b ? a : b));
+
 export async function runProof6(plan, io, output) {
   const { guests, voters, seed, witness, workload } = plan;
   const hosts = guests.filter(slot => slot.role === 'host');
@@ -333,8 +340,8 @@ export async function runProof6(plan, io, output) {
       if (anchor) return anchor;
     }
   };
-  const startFault = (key, args) => {
-    const record = { command: ['tools/lab/lab', ...args], mac_spawned_ns: String(io.hrtime()), utc_spawned: io.utc() };
+  const startFault = (key, args, spawned = io.hrtime()) => {
+    const record = { command: ['tools/lab/lab', ...args], mac_spawned_ns: String(spawned), utc_spawned: io.utc() };
     evidence.faults[key] = record;
     const done = io.lab(args, join(output, key)).done.then(result => result, error => ({ code: null, error: error.message }))
       .then(result => {
@@ -600,35 +607,41 @@ export async function runProof6(plan, io, output) {
     // Keep the election distinct: c1 must still lead in the same term. A voter
     // can report no leader for a moment after the promotion, so all four are
     // polled for a bounded time inside the lease. Every poll is kept. Another
-    // leader, another term or an unreadable status ends the run at once.
+    // leader, another term or an unreadable status ends the run at once. A
+    // poll that starts or completes too late never leads to the pause.
     const confirmers = [...voters, c4];
-    const lastPoll = [io.hrtime() + seconds(proof6Limits.confirm_s),
-      BigInt(evidence.activation.requested_mac_ns) + seconds(proof6Limits.lease_s)].reduce((a, b) => (a < b ? a : b));
+    const deadline = confirmBy(BigInt(evidence.activation.requested_mac_ns), BigInt(evidence.activation.confirmed_mac_ns));
+    const unconfirmed = `The four voters did not all confirm cnv-lab-c1 leading in term ${leader.term} after the promotion ` +
+      'in time to pause it.';
     evidence.activation.polls = [];
     for (;;) {
-      const mac_sent_ns = String(io.hrtime());
+      const sent = io.hrtime();
+      requireProof6(sent < deadline, unconfirmed);
       const reads = await Promise.all(confirmers.map(slot => timed(() => io.deploy(slot, 'status'))));
       const statuses = Object.fromEntries(confirmers.map((slot, i) => [slot.guest,
         reads[i].error ? { error: reads[i].error } : statusRecord(reads[i].value)]));
       const leaders = reads.map(read => read.value?.raftLeader);
       const still = agreedLeader(leaders);
-      evidence.activation.polls.push({ mac_sent_ns, mac_received_ns: String(io.hrtime()), statuses });
+      const received = io.hrtime();
+      evidence.activation.polls.push({ mac_sent_ns: String(sent), mac_received_ns: String(received), statuses });
       Object.assign(evidence.activation, { leader_after: still, statuses });
       requireProof6(!leaders.some(state => otherLeader(state, seed.node_id, leader.term)),
         'The leader changed during the membership change, so the election would not be distinct.');
       const unreadable = reads.find(read => read.error);
       requireProof6(!unreadable, unreadable?.error);
       requireProof6(!abort.signal.aborted, 'Interrupted before the leader pause.');
+      requireProof6(received < deadline, unconfirmed);
       if (still) break;
-      // No poll starts after the bound.
-      requireProof6(io.hrtime() + 500_000_000n < lastPoll,
-        `The four voters did not all confirm cnv-lab-c1 leading in term ${leader.term} after the promotion.`);
+      requireProof6(io.hrtime() + 500_000_000n < deadline, unconfirmed);
       await io.sleep(500, abort.signal);
     }
 
     // Then the leader change: freeze c1's daemon until the others elect.
     phase = 'elect';
-    pause = startFault('pause', ['fault', seed.guest, witness.guest, 'daemon-pause', join(output, 'pause'), String(plan.pauseS)]);
+    const spawned = io.hrtime();
+    requireProof6(spawned < deadline, unconfirmed);
+    pause = startFault('pause', ['fault', seed.guest, witness.guest, 'daemon-pause', join(output, 'pause'), String(plan.pauseS)],
+      spawned);
     pause.record.seconds = plan.pauseS;
     await waitFor(async () => {
       if (pause.settled()) throw new Error('The leader pause ended before it was observed.');
@@ -758,6 +771,47 @@ export async function runProof6(plan, io, output) {
 
 const sameUnit = (a, b) => a?.invocation && a.invocation === b?.invocation;
 
+// Why the raw evidence does not show c4 settled as a fourth voter and then all
+// four voters confirming c1 in its original term before the pause, or null.
+// The agreement comes from the last raw poll; the summary fields must match it.
+function confirmationGap(plan, evidence, four) {
+  const act = evidence.activation ?? {};
+  const { seed } = plan;
+  const guests = [...plan.voters.map(slot => slot.guest), staged.guest];
+  const original = evidence.leader_before;
+  if (!known(original) || original.nodeId !== seed.node_id) return 'cnv-lab-c1 was not the recorded leader before it';
+  const requested = big(act.requested_mac_ns);
+  const settled = big(act.confirmed_mac_ns);
+  if (requested === null || settled === null || settled < requested) return 'no timed request and settled roster';
+  const sets = act.membership?.voterSets;
+  if (sets?.length !== 1 || !sameIds(sets[0], four) || !sameIds(act.voters_after, four)) {
+    return 'the settled roster is not the four voters';
+  }
+  const polls = act.polls;
+  if (!Array.isArray(polls) || !polls.length) return 'no confirmation poll';
+  const deadline = confirmBy(requested, settled);
+  let floor = settled;
+  for (const [i, poll] of polls.entries()) {
+    const sent = big(poll?.mac_sent_ns);
+    const received = big(poll?.mac_received_ns);
+    if (sent === null || received === null || sent < floor || received < sent) return `confirmation poll ${i} is out of order`;
+    if (received >= deadline) return `confirmation poll ${i} ended after the time allowed`;
+    floor = received;
+  }
+  const paused = big(evidence.faults?.pause?.mac_spawned_ns);
+  if (paused === null || paused < floor) return 'no leader pause after the last poll';
+  if (paused >= deadline) return 'the leader pause began after the time allowed';
+  const { statuses } = polls.at(-1);
+  if (!sameIds(Object.keys(statuses ?? {}), guests) || guests.some(guest => {
+    const leader = statuses[guest]?.leader;
+    return Boolean(statuses[guest]?.error) || !known(leader) || leader.nodeId !== seed.node_id || leader.term !== original.term;
+  })) return 'the last poll does not show all four voters confirming the original leader and term';
+  if (!isDeepStrictEqual(act.statuses, statuses) || !isDeepStrictEqual(act.leader_after, statuses[seed.guest].leader)) {
+    return 'the summary does not match the last poll';
+  }
+  return null;
+}
+
 // Definite failures first, then any missing or unproven evidence makes the run
 // inconclusive. Activation, election and the loss path are judged separately.
 // Times are Mac monotonic nanoseconds.
@@ -801,15 +855,17 @@ export function assessProof6(plan, evidence) {
   let activation = null;
   const four = staged4 ? [...voters.map(slot => slot.node_id), staged4.node_id] : null;
   const polls = act.polls ?? [];
+  const confirmed = polls.at(-1)?.statuses;
   const changed = polls.some(poll => Object.values(poll?.statuses ?? {})
     .some(state => otherLeader(state?.leader, seed.node_id, evidence.leader_before?.term)));
-  if (four && !changed && big(act.requested_mac_ns) !== null && big(act.confirmed_mac_ns) !== null &&
-      sameIds(act.voters_after, four) && act.leader_after?.nodeId === seed.node_id &&
-      act.leader_after.term === evidence.leader_before?.term) {
+  const unsettled = !four ? 'cnv-lab-c4 was never staged' : changed ? 'a poll names another leader or term'
+    : confirmationGap(plan, evidence, four);
+  if (!unsettled) {
     activation = { earliest_ns: act.requested_mac_ns, latest_ns: act.confirmed_mac_ns, voter: staged.guest,
-      node_id: staged4.node_id, membership: act.membership ?? null };
+      node_id: staged4.node_id, membership: act.membership };
   } else {
-    missing.push('The promotion of cnv-lab-c4 to a fourth voter was not observed settled with cnv-lab-c1 still leading.');
+    missing.push('The promotion of cnv-lab-c4 to a fourth voter was not observed settled with cnv-lab-c1 still leading: ' +
+      `${unsettled}.`);
   }
 
   // Election: a successor among c2 to c4 in a higher term, after the pause.
@@ -914,7 +970,7 @@ export function assessProof6(plan, evidence) {
     failures.push('An original voter is missing from the control set after the run.');
   }
   // The promoted c4 reports its role itself, under the daemon's field name.
-  if (activation && ![act.statuses?.[staged.guest], ...rounds.map(round => round.status?.[staged.guest])]
+  if (activation && ![confirmed?.[staged.guest], ...rounds.map(round => round.status?.[staged.guest])]
     .some(state => state?.controlJoinRole === 'voter')) {
     missing.push('cnv-lab-c4 never reported controlJoinRole voter after the promotion.');
   }
@@ -935,9 +991,9 @@ export function assessProof6(plan, evidence) {
   for (const slot of voters) confirm(slot.guest, 'before the window', evidence.applied_profiles?.before?.[slot.guest]);
   if (staged4) confirm(staged.guest, 'as a learner', staged4.status);
   for (const slot of controls) {
-    // The last poll is act.statuses, judged as 'after the promotion'.
+    // The last poll is judged as 'after the promotion'.
     polls.slice(0, -1).forEach((poll, i) => confirm(slot.guest, `confirmation poll ${i}`, poll?.statuses?.[slot.guest]));
-    confirm(slot.guest, 'after the promotion', act.statuses?.[slot.guest]);
+    confirm(slot.guest, 'after the promotion', confirmed?.[slot.guest]);
     if (slot.guest !== seed.guest) confirm(slot.guest, 'at the election', el.statuses?.[slot.guest]);
     for (const round of rounds) {
       const state = round.status?.[slot.guest];
