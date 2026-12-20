@@ -12,8 +12,8 @@ const nominalPpm = 1_000_000n;
 const bootQuantum = 10_000_000n;
 const decimal = /^(0|[1-9][0-9]{0,19})$/;
 
-// The loss detector samples silence in five-second intervals (see
-// src/apps/daemon/README.md), so the guest timer probe uses that period.
+// The loss detector samples silence in five-second intervals (see the
+// daemon's README), so the guest timer probe uses that period.
 export const timerPeriodMs = 5000;
 // A pair of consecutive samples whose Mac wall clock elapsed differs from
 // its monotonic elapsed by more than this shows a Mac sleep or clock step.

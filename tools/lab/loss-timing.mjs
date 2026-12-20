@@ -380,6 +380,13 @@ export async function planLossTiming({ receipt, profileBytes, version, measureme
   };
 }
 
+// Whether a profile with these execution hosts, with or without meshDrain,
+// uses this measurement in any bound.
+export function usesMeasurement(measurement, hosts, meshDrain) {
+  const { mesh, subjects } = boundRules[measurement.bound];
+  return (!mesh || Boolean(meshDrain)) && (subjects !== 'host' || hosts.includes(measurement.guest));
+}
+
 // Write a profile from receipts alone: each bound is exactly the
 // conservative edge of its subjects' measurements (the smallest for a slow
 // rate, otherwise the largest). It refuses a missing measurement and any
@@ -418,14 +425,8 @@ export function buildLossTimingProfile({ receipt, version, evidence, executions,
   }
   const mesh = meshDrain ? Object.fromEntries(meshFields.map(bound => [bound,
     edge(bound, boundRules[bound].subjects === 'guests' ? deployment.guests : deployment.controls, 'meshDrain')])) : undefined;
-  need(!missing.length, `Missing measurements: ${missing.join(' ')}`);
-  const used = new Set();
-  for (const m of measurements) {
-    const relevant = (boundRules[m.bound].mesh ? Boolean(meshDrain) : true) &&
-      (boundRules[m.bound].subjects !== 'host' || Object.values(executions).includes(m.guest));
-    if (relevant) used.add(m.sha256);
-  }
-  const unused = measurements.filter(m => !used.has(m.sha256));
+  if (missing.length) throw Object.assign(new Error(`Missing measurements: ${missing.join(' ')}`), { missing });
+  const unused = measurements.filter(m => !usesMeasurement(m, Object.values(executions), meshDrain));
   need(!unused.length, `Measurements no bound uses: ${unused.map(m => `sha256:${m.sha256}`).join(', ')}.`);
   need(cleanText(evidence, 1024), 'EVIDENCE must be a 1 to 1024 byte reference without control characters.');
   const profile = { version, provenance: 'measured-lab',

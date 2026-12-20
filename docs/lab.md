@@ -539,6 +539,45 @@ nominal for `slowHostPpm`. It never clamps or rounds. It appends the
 `measurement_set` reference to EVIDENCE. The plan still checks that each
 execution is actual on the named host.
 
+### Compose a profile from the running executions
+
+The composer writes a profile for what runs now, so you do not name
+executions or pick receipts. It only reads guests and applies nothing.
+
+```sh
+CANAVERAL_LAB_HOME=~/.lima-canaveral node tools/lab/loss-profile-compose.mjs \
+  DEPLOY_RECEIPT VERSION NEW_PROFILE_JSON MEASUREMENT...
+```
+
+Each MEASUREMENT is a receipt, or a directory whose every `.json` file is a
+receipt, such as the clock measurement's `receipts` directory. Give the two
+stop receipts as files unless you collected them into such a directory.
+
+It reads renewals and supervisor records from every guest twice, 15 seconds
+apart. It covers each running execution, and each needs a voter's grant count
+to grow in between. The profile always has `meshDrain`. Its bounds are those
+of the `profile` command above. Its evidence names only the receipts that a
+bound uses.
+
+The file holds the compact bytes in the daemon's field order, so its SHA-256
+is the digest the daemon reports for the applied profile. It is written only
+when the loss timing plan qualifies it, once, with mode 0600. It never
+replaces a file.
+
+It prints one JSON line. `apply_receipts` lists exactly the receipts that the
+profile uses. `unused_measurements` lists the others, such as the stop
+receipts of a host that runs nothing. Give the apply command the first list
+and none of the second, or its plan refuses the profile's evidence:
+
+```sh
+tools/lab/lab apply-timing DEPLOY_RECEIPT NEW_PROFILE_JSON VERSION APPLY_RECEIPT...
+```
+
+It exits 3 with a `missing` list when a receipt or a recent grant is missing.
+It exits 1 when no execution is running, a guest differs from the deployment
+receipt, a grant arrives for an unknown host or boot, or the plan refuses the
+profile.
+
 ### Apply a lab loss timing profile
 
 The apply command places a qualified `measured-lab` profile where each
