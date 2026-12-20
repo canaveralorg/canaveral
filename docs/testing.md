@@ -488,7 +488,8 @@ is an absolute path to an executable that reports this checkout's version.
 The key file, manifests and CLI output stay in a private temporary
 directory, the key file is removed once both approvals are signed, each run
 has an empty environment and a 30-second limit, and a failing test kills
-and reaps only its own child. Nothing the CLI signs is printed. Run it with
+and reaps only its own child. Test output contains no key material or
+approval signatures. Run it with
 `cargo build --locked -p canaveral-cli`, then
 `CANAVERAL_TEST_CLI="$PWD/target/debug/canaveral" cargo test --locked -p canaveral-store --lib two_store_approval -- --ignored`.
 `recovery_records_authenticated_receipts_idempotently` verifies that the

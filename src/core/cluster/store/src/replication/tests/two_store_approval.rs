@@ -388,6 +388,14 @@ struct Frozen {
 impl Frozen {
     fn read(group: &Group, index: usize) -> Self {
         let path = group.path(index);
+        let local = Database::open(
+            path.clone(),
+            OpenMode::Existing(group.marker(index).into()),
+            true,
+        )
+        .unwrap()
+        .marker();
+        assert_eq!(local, group.marker(index));
         let membership = raft_state(
             &rusqlite::Connection::open(&path).unwrap(),
             crate::raft::MEMBERSHIP,
@@ -396,7 +404,7 @@ impl Frozen {
         .unwrap();
         Self {
             path,
-            local: group.marker(index),
+            local,
             membership,
         }
     }
@@ -885,7 +893,7 @@ async fn two_of_four_stores_from_real_admissions_approve_one_candidate() {
 
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
-#[ignore = "requires CANAVERAL_TEST_CLI, the absolute path of a canaveral CLI built from this checkout"]
+#[ignore = "requires CANAVERAL_TEST_CLI, the absolute path of a canaveral CLI matching this checkout's version"]
 async fn two_of_four_stores_approve_one_candidate_signed_by_the_cli() {
     let binary = cli::Binary::provided();
     let seed = review_seed(621);
@@ -968,7 +976,7 @@ mod cli {
             assert_eq!(
                 String::from_utf8_lossy(&version.stdout),
                 format!("canaveral {}\n", env!("CARGO_PKG_VERSION")),
-                "the provided CLI is not built from this checkout"
+                "the provided CLI reports a different version"
             );
             binary
         }
