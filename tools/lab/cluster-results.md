@@ -3569,3 +3569,76 @@ The claim, replay and return crossed real mutual TLS connections. The
 runner transferred the selected database separately. The source roster,
 approvals, cleanup report, clock and drain bounds were fixtures. Raft
 used an in-memory network. The workers ran no deployed daemon or workload.
+
+## A planned outage with the installed supervisor on 20 December 2026
+
+Three Ubuntu 24.04 ARM64 guests on one Mac ran the
+[planned outage procedure](cluster.md#rehearse-a-planned-control-outage-proof-10)
+with one stateless Linux VM under nested KVM. The installed build was
+`923374e74`. The test executable from `1b25a806a` had SHA-256
+`d0d91854f90a7cf3f5af8bd513e4340e5365aff93f2651c6d26ba857989c4c04`.
+It ran in the supervisor unit on h1 and temporarily in the core unit
+on c1. The original core executable placed the workload and took over
+again after the outage. The trial checked the original unit command,
+including its config, state and runtime paths. The test read those paths
+from the system defaults and used the installed configuration.
+
+An earlier installation exposed three setup errors. The debug test
+exhausted its stack on c1. The placement tool correctly refused to
+use the test executable as the installed voter. On h1 the test worker
+tried to launch the test harness as a QEMU watchdog and the VM failed
+to start. No outage was credited. The successful run used a fresh
+installation, a 16 MiB test thread stack on c1, ordinary placement
+before replacing the voter and the installed watchdog on h1.
+
+### One execution across the stop
+
+The supervisor on h1 recorded one execution, boot and permit. Its
+last ordinary deadline before maintenance was 618.203736614 s since
+host boot. The test companion sent the maintenance exchange over a
+separate mutual TLS connection. The voter authenticated h1, matched
+the only running execution and found no placement in flight. It
+committed the offer at index 579 and the activation at 582. The
+confirmation satisfied the store's solicitation. The gate refused
+missing timing and 400 s of downtime. It cleared 120 s with a margin
+of 50.541122305 s under the test timing.
+
+| Observation | Guest | Time since boot (s) |
+| --- | --- | ---: |
+| Host sent the request for 200 s | h1 | 530.100569784 |
+| Clearance | c1 | 566.076349541 |
+| Serving returned after SIGTERM | c1 | 566.125637455 |
+| Unit inactive and process gone, upper bound | c1 | 566.14 |
+| Original QEMU process still present with voter down | h1 | 630.25 |
+| Original executable listening again, upper bound | c1 | 670.26 |
+| First ordinary grant decision after restart | c1 | 671.996368610 |
+| Decision matching the first new deadline applied by h1 | c1 | 676.048422828 |
+| Installed maintenance due time | h1 | 729.1 |
+| First new ordinary deadline logged by the supervisor | h1 | 730.201331068 |
+| Maintenance completion bound | h1 | 737.6005 |
+| Final sample of the same QEMU process | h1 | 834.81 |
+
+The unit exit and listener bounds include one 10 ms tick for the
+resolution of the guest's uptime reading. The upper bound from clearance
+to confirmed process exit was 63.651 ms. From the return of serving to
+the new listener it was 104.135 s. Control was inactive on either side
+of the separate h1 observation at 630.25 s. The restored voter reported
+term 3. It granted 72 ordinary requests in the post-restart capture.
+The first two carried deadlines shorter than the extension. The
+supervisor logged 70 later deadlines, the first at 23:34:26.858 UTC.
+
+From 23:32:11 to 23:37:41 UTC each host recorded 1,651 samples. The
+largest gap from the start of one read to the end of the next was
+220 ms. Every h1 sample had one VM scope with the same execution
+generation, QEMU PID and process start time. Every h2 sample had none.
+The supervisor logged no stop and the final control read showed one
+Ready replica with zero exits and restarts. The joined clearance and
+stop markers had SHA-256
+`add84ee7ee607463277f53b3510ad7fd852e6a62ee997e515d21a876a7a7bfd2`.
+
+This measures a single installed pair with a test controller, companion
+and worker. The assumed bounds were one second of lost time on the host,
+a host clock up to 10% fast, a controller clock up to 10% slow and a
+ten-second stop tail. The run did not qualify those bounds or exercise
+a shipping shutdown command. The observations cover VM continuity,
+with gaps between samples. There was no in-guest progress counter.
