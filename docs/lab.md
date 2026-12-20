@@ -1946,6 +1946,38 @@ establish the generation's state at those samples. They do not measure
 progress inside the guest. The store still refuses shutdown without
 qualified timing.
 
+### A voter restart during an installed extension
+
+The [restart test](../src/apps/daemon/src/node_enrolment/vm_placement_tests/process/restart_tests.rs)
+closes the renewal listener and the sole voter's store. The supervisor
+runs in a separate process and withholds ticks. Once it observes the same
+generation running beyond the ordinary completion bound, the controller
+reopens its database and starts a listener on the original port. The test
+requires a higher term, unchanged admission and activation, and a fresh
+renewal over mutual TLS. The supervisor checks the arm and durable record,
+observes the run beyond the maintenance completion bound and waits for
+the watchdog to halt it at the renewed deadline.
+
+Run the portable test first. The native test needs the same unprivileged
+Linux KVM worker and pinned media as the preceding trials.
+
+```sh
+restart=node_enrolment::control::renewal_tests::vm_placement_tests::process::restart
+cargo test --locked -p canaverald --bin canaverald \
+  "${restart}::separate_supervisor_renews_over_mtls_after_control_restarts_past_the_ordinary_deadline" \
+  -- --exact --test-threads=1
+cargo test --locked -p canaverald --features native-host-fixture --bin canaverald \
+  "${restart}::real_kvm_renews_over_mtls_after_control_restarts_past_the_ordinary_deadline" \
+  -- --ignored --exact --nocapture --test-threads=1
+```
+
+The test deliberately stops the store without requesting clearance.
+The controller process remains alive. The maintenance exchange uses the
+fixture relay, a test solicitation and a fixture clock bound. The signed
+ordinary renewal crosses the reopened listener. A deployed planned
+shutdown still needs authenticated maintenance messages and qualified
+timing.
+
 ## Move between separate VM supervisors
 
 Run the portable test on a development machine with loopback available.

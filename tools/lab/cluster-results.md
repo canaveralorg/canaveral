@@ -3188,7 +3188,10 @@ the lower candidate's pledge. Its own claim was refused.
 | --- | --- | --- | --- |
 | Self-pledge | b | 22:02:23.865 | 591.43 |
 | Self-pledge | a | 22:02:23.871 | 1750.45 |
+| Higher candidate started its claim | a | 22:02:23.875 | 1750.45 |
+| Higher candidate checked its own claim was refused | a | 22:02:24.070 | 1750.65 |
 | Conversion checked, reply withheld | a | 22:02:24.071 | 1750.65 |
+| Lower candidate started its claim | b | 22:02:24.072 | 591.64 |
 | Worker killed and reaped with SIGKILL | a | 22:02:24.073 | — |
 | Claim unanswered, receipt set incomplete | b | 22:02:24.086 | 591.65 |
 | Cold export of the selected image | a | 22:02:24.168 | 1750.74 |
@@ -3200,9 +3203,10 @@ the lower candidate's pledge. Its own claim was refused.
 | Publication, retry and sole-voter start verified | b | 22:02:25.193 | 592.76 |
 
 Both guests ran the same test binary built from the pinned commit. The
-runner completed before the KVM trials below began. The table uses
-local observations.
-The clocks were not calibrated against one another. The harness carried
+Mac waited for the runner to exit before starting the KVM trials below.
+The table records local observations. The clocks were not calibrated
+against one another, so the times do not order events across guests.
+The harness carried
 the frozen image separately over the management channel. The four-voter
 roster, stores, credentials, approvals and seed clock were fixtures. The
 first start used an in-memory Raft network. Neither guest was running a
