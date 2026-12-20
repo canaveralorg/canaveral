@@ -1601,7 +1601,7 @@ async function deployGuestModel() {
   }
   // Node IDs and addresses follow the slot, not its place in a topology.
   const slotOf = name => ['c1', 'c2', 'c3', 'c4', 'h1', 'h2'].indexOf(name.slice('cvl-lab-'.length));
-  assert.ok(model.guests.includes(guest));
+  assert.ok(model.guests.includes(guest) || (operation === 'inspect' && model.spares?.includes(guest)));
   const index = slotOf(guest);
   const isControl = guest.startsWith('cvl-lab-c');
   const id = i => `10000000-0000-0000-0000-00000000000${i + 1}`;
@@ -1853,7 +1853,7 @@ function deployFixture(t, supervised = false, { voters = 4, spares = [] } = {}) 
   const args = ['deploy', pin, path, ...(voters === 4 ? [] : [`--voters=${voters}`])];
   const mock = join(lab.root, 'deploy.mjs');
   const model = {
-    guests, nodes: {}, learners: [], endpoints: [], index: 1, term: 1, leader: '10000000-0000-0000-0000-000000000001',
+    guests, spares, nodes: {}, learners: [], endpoints: [], index: 1, term: 1, leader: '10000000-0000-0000-0000-000000000001',
     pending: null, receipts: {}, voterSets: [['10000000-0000-0000-0000-000000000001']],
   };
   writeFileSync(mock, `await (${deployGuestModel})();\n`);
@@ -1973,15 +1973,14 @@ test('phase1 apply-timing checks inputs and locks the exact managed voter topolo
   assert.match(lab.run(args, env).stderr, /not owned.*h2/);
   assert.ok(lab.calls().slice(calls).every(call => !call.includes('shell')));
 
-  // With an owned c4, the wrapper must actually pass the opt-in to the
-  // command. It only inspects the spare before refusing this partial receipt.
+  // Even an owned spare must not be inspected with a partial receipt.
   const all = deployFixture(t, true, { voters: 4 });
   const held = all.lab.path('three.json');
   writeFileSync(held, JSON.stringify({ voters: 3, build_sha256: all.pin }));
-  const inspected = all.lab.run(spare.with(2, held), all.env);
-  assert.equal(inspected.status, 1);
-  assert.match(inspected.stderr, /Expected a managed phase1 deployment receipt/);
-  assert.equal(readFileSync(all.mock + '.json.ops', 'utf8'), 'inspect cvl-lab-c4\n');
+  const partial = all.lab.run(spare.with(2, held), all.env);
+  assert.equal(partial.status, 1);
+  assert.match(partial.stderr, /Expected a managed phase1 deployment receipt/);
+  assert.equal(existsSync(all.mock + '.json.ops'), false);
   assert.ok(!existsSync(all.lab.path('.canaveral-lab-lock')));
 });
 
@@ -2959,6 +2958,21 @@ test('phase1 deploy installs the lab loss timing profile only with its prerequis
     nodes.map(node => [node.control, node.control, node.control]));
   // A spare slot is never asked about lab controls.
   assert.doesNotMatch(read(mock + '.json.ops'), /^lab-controls cvl-lab-c4$/m);
+
+  // With a complete receipt, --spare must reach apply. It inspects only
+  // the owned spare, which has not yet been staged as a learner.
+  const receipt = lab.path('three.json');
+  const profile = lab.path('profile.json');
+  const measurement = lab.path('measurement.json');
+  writeFileSync(receipt, result.stdout);
+  writeFileSync(profile, '{}');
+  writeFileSync(measurement, '{}');
+  const before = read(mock + '.json.ops');
+  const inspected = lab.run(['apply-timing', '--spare=cvl-lab-c4', receipt, profile, '12', measurement], env);
+  assert.equal(inspected.status, 1);
+  assert.match(inspected.stderr, /cvl-lab-c4 inspection: the service must be active/);
+  assert.equal(read(mock + '.json.ops').slice(before.length), 'inspect cvl-lab-c4\n');
+  assert.ok(!existsSync(lab.path('.canaveral-lab-lock')));
 });
 
 test('phase1 deploy forms four voters and two hosts, then verifies a new leader without provisioning again', t => {
