@@ -5,7 +5,7 @@ use super::*;
 use canaverald::compute::protected::session_device::MemoryDriver;
 use sleep_rehearsal::{Guard, Request};
 use std::{
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -18,9 +18,19 @@ fn private_root() -> tempfile::TempDir {
         .unwrap()
 }
 
-/// A lab guest: the marker and a request directory nobody else may write.
+/// Match the lab's marker even if the builder inherits umask 0002.
+fn create_marker(path: &Path) {
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .unwrap();
+}
+
+/// A lab guest with a marker and a request directory nobody else may write.
 fn lab_guest(guard: &Guard) {
-    fs::write(guard.marker(), b"").unwrap();
+    create_marker(guard.marker());
     fs::create_dir(guard.directory()).unwrap();
     // macOS inherits the parent directory's group, including in /tmp.
     std::os::unix::fs::chown(
@@ -35,7 +45,7 @@ fn lab_guest(guard: &Guard) {
 /// Write the request as a lab must: private from creation, then renamed into
 /// place, so the run loop never reads a partial or exposed file.
 fn write_request(guard: &Guard, execution: Uuid, body: &[u8]) -> PathBuf {
-    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    use std::io::Write;
     let path = guard.directory().join(format!("{execution}.json"));
     let staged = guard.directory().join(format!(".{execution}.tmp"));
     let mut file = fs::OpenOptions::new()
@@ -104,11 +114,11 @@ fn the_guard_reads_only_a_private_root_owned_request_with_the_exact_schema() {
     fs::remove_file(guard.marker()).unwrap();
     assert_eq!(read(&guard), Some(Err("not_lab_guest")));
     let elsewhere = root.path().join("marker-elsewhere");
-    fs::write(&elsewhere, b"").unwrap();
+    create_marker(&elsewhere);
     std::os::unix::fs::symlink(&elsewhere, guard.marker()).unwrap();
     assert_eq!(read(&guard), Some(Err("not_lab_guest")));
     fs::remove_file(guard.marker()).unwrap();
-    fs::write(guard.marker(), b"").unwrap();
+    create_marker(guard.marker());
 
     // The directory may not be writable by group or other, nor a link.
     for mode in [0o700, 0o755, 0o775, 0o757, 0o2750] {
