@@ -5589,6 +5589,18 @@ coverage:
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::placement_evidence_uses_the_supervisor_json_log_contract
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::a_stop_nobody_asked_for_is_recorded_as_unrequested
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::a_run_its_session_drops_records_its_stop_as_released
+  # Continuation evidence (docs/vm-dispatch.md): a voter's signed reserved
+  # promise and the supervisor's installed continuation with its issuers.
+  - capabilities:
+      - feature:vm-continuation-evidence
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::continuation_evidence_names_verified_issuers_only_once_installed
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::authenticated_pair_promises_cross_a_voter_restart_heal_and_second_cut
+      - job: core/host-supervisor
+        tests:
+          - canaveral_supervisor::promise::tests::issuers_name_only_verified_signers_of_the_outstanding_heartbeat
   - capabilities:
       - feature:host-vm-withdrawal-evidence
     checks:

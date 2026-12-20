@@ -106,11 +106,47 @@ pub(super) async fn answer(
     let key = key_from_base64(&ca.private_key)?;
     let message = Signed::signing_bytes(issuer, &statement).map_err(|_| unavailable())?;
     let signature = key.sign(&message).map_err(|_| unavailable())?;
+    if let Statement::Reserved(request) = &statement {
+        record_reserved(issuer, request, crate::remote_placement::boot_time().ok());
+    }
     Ok(Signed {
         issuer,
         statement,
         signature,
     })
+}
+
+/// One record per reserved promise this voter signed, written after the
+/// store committed the reservation and the signature exists. A refusal
+/// writes nothing. A retry of the same reservation signs again and writes
+/// the same identifiers again. Identifiers and nanosecond values are decimal
+/// strings: `sent_ns` and `deadline_ns` are on the host's `host_boot`, and
+/// `boot_ns` is this voter's CLOCK_BOOTTIME on `boot`. See docs/vm-dispatch.md.
+fn record_reserved(
+    issuer: Uuid,
+    request: &canaveral_supervisor::promise::Request,
+    signed: Option<canaveral_domain::PlacementTime>,
+) {
+    let heartbeat = request.heartbeat;
+    let (execution, sent) = (heartbeat.execution, heartbeat.request);
+    let duration = heartbeat.policy.duration.0;
+    tracing::info!(
+        target: "canaveral::vm_promise_evidence",
+        event = "reserved_promise_signed", issuer = %issuer,
+        installation = %execution.target.installation, host = %execution.target.host,
+        workload = %execution.target.workload, execution = %execution.generation,
+        epoch = %execution.placement.epoch, incarnation = %execution.placement.incarnation,
+        generation = %execution.placement.generation, host_boot = %sent.origin.boot,
+        supervisor = %sent.origin.supervisor, challenge = %sent.challenge,
+        sent_ns = %sent.sent.0, duration_ns = %duration,
+        deadline_ns = sent.sent.0.checked_add(duration).map(tracing::field::display),
+        list = request.list, activation_index = %request.activation.index,
+        activation_term = %request.activation.term,
+        activation_leader = %request.activation.leader,
+        boot = signed.as_ref().map(|at| tracing::field::display(at.boot)),
+        boot_ns = signed.as_ref().map(|at| tracing::field::display(at.elapsed_nanos)),
+        "reserved continuation promise signed"
+    );
 }
 
 fn revision_of(id: LogId) -> Revision {

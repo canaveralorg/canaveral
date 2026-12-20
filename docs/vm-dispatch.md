@@ -483,3 +483,51 @@ supervisor to stop. Fields: `node`, `incarnation`, `execution`, `permit`,
 `state` (`running`, `prepared` or `uncertain`). The refusal reflects control
 state between `asked_ns` and `boot_ns`. A daemon restart can write it again
 for the same execution.
+
+## Continuation evidence
+
+Two structured records let a lab run show minority continuation directly
+instead of inferring it from absent grants. Each is one JSON line in its
+service journal, written only when the daemon saw the event itself, so a
+missing record means unknown. Every identifier, counter and nanosecond value
+is a decimal string. Neither record carries a key, a signature or other
+secret material.
+
+**Reserved promise signed** (`canaveral::vm_promise_evidence`, control
+service, event `reserved_promise_signed`, message `reserved continuation
+promise signed`). A voter writes it after the store committed a reserved
+promise and the voter signed it. A refused request writes nothing, and so
+does a roster attestation. A retry of the same reservation signs again and
+writes the same identifiers again. Fields:
+
+| Field | Meaning |
+| --- | --- |
+| `issuer` | The signing voter's node ID. |
+| `installation`, `host`, `workload`, `execution` | The heartbeat's target and execution generation. |
+| `epoch`, `incarnation`, `generation` | The heartbeat's placement. |
+| `host_boot`, `supervisor`, `challenge` | The host's clock origin, supervisor counter and challenge. |
+| `sent_ns`, `duration_ns`, `deadline_ns` | The host's send time, the signed duration and their sum, on `host_boot`. |
+| `list` (a JSON number), `activation_index`, `activation_term`, `activation_leader` | The roster list and its activation that the promise names. |
+| `boot`, `boot_ns` | The voter's CLOCK_BOOTTIME just after signing. Absent when the clock cannot be read. |
+
+**Continuation** (`canaveral::vm_placement_evidence`, supervisor, event
+`continuation`, message `protected VM continuation installed`). The
+supervisor writes it once it has verified the roster attestations and the
+reserved promises for the execution's outstanding heartbeat, the state
+machine accepted the deadline and the timer holds it for that request. A
+refused continuation writes nothing. A replay of an installed continuation
+writes nothing. Fields: `execution`, `boot` and `permit` as in the other
+placement records; `installation`, `host`, `workload`, `epoch`,
+`incarnation`, `generation`, `supervisor`, `challenge`, `sent_ns`,
+`duration_ns` and `deadline_ns` as in the voter record; `due_ns`, the
+installed due after the loss and quantum charges; `issuers`, the
+comma-separated sorted node IDs whose verified promises for this heartbeat
+count in some roster list; and `installed_ns`, sampled on `boot` after the
+timer confirmed the arm and absent when that clock cannot be read. The
+supervisor's next `deadline` record names the same `deadline_ns`.
+
+An ordinary grant has a `canaveral::heartbeat_receipt` with
+`outcome=granted` and no continuation record. A continuation has a
+continuation record whose `execution`, `challenge` and `sent_ns` match one
+`reserved_promise_signed` record from each issuer. Use clock-calibrated
+intervals to place either record on the run's timeline.

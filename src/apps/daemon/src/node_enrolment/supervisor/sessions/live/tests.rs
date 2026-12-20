@@ -751,6 +751,157 @@ fn live_session_applies_only_a_verified_promise_for_an_outstanding_heartbeat() {
     ));
 }
 
+#[test]
+fn continuation_evidence_names_verified_issuers_only_once_installed() {
+    use canaveral_supervisor::promise::{ActivationProof, Request, Signed, Statement};
+    use canaverald::compute::protected::session_device::MemoryDriver;
+    use rcgen::SigningKey;
+
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let writer = log.reopen().unwrap();
+    let continuations = || -> Vec<serde_json::Value> {
+        placement_records(log.path())
+            .into_iter()
+            .filter(|record| record["event"] == "continuation")
+            .collect()
+    };
+    let (exact, heartbeat, installed, peer) =
+        tracing::subscriber::with_default(crate::supervisor_logger(writer), || {
+            let peer = Uuid::new_v4();
+            let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+            let driver = MemoryDriver::new(Uuid::nil());
+            let mut trial = Lifecycle::with_peer(Some((peer, &key)), Some(driver.clone()));
+            let (exact, first) = trial.prepare(None);
+            let start = trial.start(exact, first, 5, 1_000);
+            trial.live.apply(start).unwrap();
+            trial.observe_until(exact, State::Running);
+            let deadline = |trial: &mut Lifecycle| {
+                let Reply::Live {
+                    deadline: Some(deadline),
+                    ..
+                } = trial.live.apply(Operation::Observe { exact }).unwrap()
+                else {
+                    panic!("expected a live deadline");
+                };
+                deadline
+            };
+            let old = deadline(&mut trial);
+            driver.advance(Duration::from_secs(1));
+            let Reply::Heartbeat(heartbeat) = trial
+                .live
+                .apply(Operation::Record { exact, retry: None })
+                .unwrap()
+            else {
+                panic!("expected an outstanding heartbeat");
+            };
+            let heartbeat = *heartbeat;
+            let activation = heartbeat.policy.roster;
+            let sign = |issuer, key: &rcgen::KeyPair, statement| Signed {
+                issuer,
+                signature: key
+                    .sign(&Signed::signing_bytes(issuer, &statement).unwrap())
+                    .unwrap(),
+                statement,
+            };
+            let proof = Statement::Roster(ActivationProof {
+                installation: exact.key.installation,
+                epoch: exact.key.epoch,
+                policy: heartbeat.policy,
+                activations: vec![activation],
+            });
+            let attestations = vec![
+                sign(activation.leader, &trial.signer, proof.clone()),
+                sign(peer, &key, proof),
+            ];
+            let reserved = |heartbeat| {
+                Statement::Reserved(Request {
+                    heartbeat,
+                    list: 0,
+                    activation,
+                })
+            };
+            let valid = sign(peer, &key, reserved(heartbeat));
+            // The peer's signature under the other voter's name.
+            let mut forged = valid.clone();
+            forged.issuer = activation.leader;
+            let mut other = heartbeat;
+            other.request.challenge += 1;
+            let mut deliver = |heartbeat, attestations: &[Signed], replies: Vec<Signed>| {
+                trial
+                    .live
+                    .apply(Operation::Continue {
+                        exact,
+                        evidence: Box::new(ContinuationEvidence {
+                            heartbeat,
+                            attestations: attestations.to_vec(),
+                            replies,
+                        }),
+                    })
+                    .unwrap()
+            };
+            let refused = [
+                deliver(heartbeat, &attestations[..1], vec![valid.clone()]),
+                deliver(
+                    other,
+                    &attestations,
+                    vec![sign(peer, &key, reserved(other))],
+                ),
+                deliver(heartbeat, &attestations, vec![forged.clone()]),
+            ];
+            for reply in refused {
+                assert!(matches!(reply, Reply::Refused(Refusal::InvalidGrant)));
+            }
+            assert!(continuations().is_empty(), "{:?}", continuations());
+            assert!(matches!(
+                deliver(
+                    heartbeat,
+                    &attestations,
+                    vec![forged.clone(), valid.clone()]
+                ),
+                Reply::Delivered
+            ));
+            // The replay is delivered again but installs nothing new.
+            assert!(matches!(
+                deliver(heartbeat, &attestations, vec![valid]),
+                Reply::Delivered
+            ));
+            drop(deliver);
+            let installed = deadline(&mut trial);
+            assert!(installed.due > old.due);
+            (exact, heartbeat, installed, peer)
+        });
+    let records = continuations();
+    assert_eq!(records.len(), 1, "{records:?}");
+    let record = &records[0];
+    let (execution, request) = (heartbeat.execution, heartbeat.request);
+    let text = |value: &dyn ToString| serde_json::json!(value.to_string());
+    let expected = serde_json::json!({
+        "message": "protected VM continuation installed",
+        "event": "continuation",
+        "execution": text(&exact.execution.execution_generation),
+        "boot": text(&request.origin.boot),
+        "permit": text(&exact.key.work.permit.id),
+        "installation": text(&execution.target.installation),
+        "host": text(&execution.target.host),
+        "workload": text(&execution.target.workload),
+        "epoch": text(&execution.placement.epoch),
+        "incarnation": text(&execution.placement.incarnation),
+        "generation": text(&execution.placement.generation),
+        "supervisor": text(&request.origin.supervisor),
+        "challenge": text(&request.challenge),
+        "sent_ns": text(&request.sent.0),
+        "duration_ns": text(&heartbeat.policy.duration.0),
+        "deadline_ns": text(&(request.sent.0 + heartbeat.policy.duration.0)),
+        "due_ns": text(&installed.due.0),
+        "issuers": text(&peer),
+        "installed_ns": record["installed_ns"],
+    });
+    assert_eq!(record, &expected);
+    assert_eq!(execution.generation, exact.execution.execution_generation);
+    // The fixture clock counts reads, so only the sample itself is checked.
+    ns(record, "installed_ns");
+}
+
 /// The placement evidence records `run` writes, read back as the JSON the
 /// supervisor journal carries. The subscriber is this thread's scoped
 /// default; each run thread inherits it from `spawn_run`.

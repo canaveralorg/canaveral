@@ -841,7 +841,7 @@ impl RunLoop {
                 }
                 Action::Continue(evidence) if state == State::Running => {
                     let config = self.trust.configuration();
-                    let proof =
+                    let roster =
                         matches!(config.roster.voter_sets.as_slice(), [pair] if pair.len() == 2)
                             .then(|| {
                                 canaveral_supervisor::promise::VerifiedRoster::verify(
@@ -850,22 +850,37 @@ impl RunLoop {
                                     &evidence.attestations,
                                 )
                             })
-                            .flatten()
-                            .and_then(|roster| {
-                                roster.continuation(evidence.heartbeat, &evidence.replies)
-                            });
-                    if proof.is_some_and(|proof| {
-                        matches!(
-                            binding.renewal_client().continue_with(&proof).outcome,
-                            Some(
-                                canaveral_supervisor::Outcome::Accepted(_)
-                                    | canaveral_supervisor::Outcome::Replay(_)
-                            ),
-                        )
-                    }) {
-                        Reply::Delivered
-                    } else {
-                        Reply::Refused(Refusal::InvalidGrant)
+                            .flatten();
+                    let dispatch = roster
+                        .as_ref()
+                        .and_then(|roster| {
+                            roster.continuation(evidence.heartbeat, &evidence.replies)
+                        })
+                        .map(|proof| binding.renewal_client().continue_with(&proof));
+                    match dispatch.as_ref().and_then(|dispatch| dispatch.outcome) {
+                        Some(canaveral_supervisor::Outcome::Accepted(deadline)) => {
+                            // Only a deadline the timer now holds for this
+                            // request is an installed continuation.
+                            let armed =
+                                dispatch.and_then(|dispatch| dispatch.report.inventory.armed());
+                            if let (Some(roster), Some(arm)) = (&roster, armed) {
+                                if arm.deadline == deadline
+                                    && arm.request == Some(evidence.heartbeat.request)
+                                {
+                                    record_continuation(ContinuationRecord {
+                                        heartbeat: evidence.heartbeat,
+                                        permit: self.exact.key.work.permit.id,
+                                        deadline,
+                                        issuers: roster
+                                            .issuers(evidence.heartbeat, &evidence.replies),
+                                        installed: (self.clock)(),
+                                    });
+                                }
+                            }
+                            Reply::Delivered
+                        }
+                        Some(canaveral_supervisor::Outcome::Replay(_)) => Reply::Delivered,
+                        _ => Reply::Refused(Refusal::InvalidGrant),
                     }
                 }
                 Action::Activate(handoff) if state == State::Running => {
@@ -940,6 +955,47 @@ fn record_deadline(execution: Uuid, boot: Uuid, deadline_ns: u64) {
         target: "canaveral::vm_placement_evidence",
         event = "deadline", execution = %execution, boot = %boot, deadline_ns = %deadline_ns,
         "protected VM deadline applied"
+    );
+}
+
+struct ContinuationRecord {
+    heartbeat: Heartbeat,
+    permit: u64,
+    deadline: Deadline,
+    issuers: std::collections::BTreeSet<Uuid>,
+    installed: Option<(Uuid, Instant)>,
+}
+
+/// A continuation the supervisor verified from reserved promises and whose
+/// deadline its timer now holds. A replay or a refusal writes nothing.
+/// `deadline_ns` is the host's send time plus the signed duration, like a
+/// grant's; `due_ns` is the installed due after the loss and quantum charges.
+fn record_continuation(record: ContinuationRecord) {
+    let heartbeat = record.heartbeat;
+    let (execution, request) = (heartbeat.execution, heartbeat.request);
+    let issuers = record
+        .issuers
+        .iter()
+        .map(Uuid::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let installed_ns = record
+        .installed
+        .filter(|(boot, _)| *boot == request.origin.boot)
+        .map(|(_, now)| now.0);
+    tracing::info!(
+        target: "canaveral::vm_placement_evidence",
+        event = "continuation", execution = %execution.generation, boot = %request.origin.boot,
+        permit = %record.permit, installation = %execution.target.installation,
+        host = %execution.target.host, workload = %execution.target.workload,
+        epoch = %execution.placement.epoch, incarnation = %execution.placement.incarnation,
+        generation = %execution.placement.generation, supervisor = %request.origin.supervisor,
+        challenge = %request.challenge, sent_ns = %request.sent.0,
+        duration_ns = %record.deadline.duration_ns,
+        deadline_ns = %request.sent.0.saturating_add(record.deadline.duration_ns),
+        due_ns = %record.deadline.due.0, issuers = %issuers,
+        installed_ns = installed_ns.map(tracing::field::display),
+        "protected VM continuation installed"
     );
 }
 

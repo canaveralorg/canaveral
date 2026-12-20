@@ -8,7 +8,7 @@ mod installed;
 use canaveral_domain::{ExecutionLossBounds, LossTimingProfile, LossTimingProvenance};
 use canaveral_store::replication::{ReplacementObservation, ReplacementStep};
 use canaveral_supervisor::{
-    promise::{Signed, VerifiedRoster},
+    promise::{Signed, Statement, VerifiedRoster},
     Instant,
 };
 
@@ -224,6 +224,7 @@ async fn assert_no_replacement(store: &SqliteStore, hosts: &[(KeyPair, Issued, H
 async fn authenticated_pair_promises_cross_a_voter_restart_heal_and_second_cut() {
     use crate::node_enrolment::promise::Request as PromiseRequest;
     let _cluster = CLUSTER.lock().await;
+    let (evidence, _evidence) = capture_promise_evidence();
     let simulation = LossVoters::with_failover(true);
     let (mut voters, mut stores, network, checkpoint, operator) = fixed_voters_with_clock(
         VoterFixture::PromisePair(simulation.clone()),
@@ -360,8 +361,11 @@ async fn authenticated_pair_promises_cross_a_voter_restart_heal_and_second_cut()
     // unanswered probe uses its own budget and leaves time for persistence.
     tokio::time::sleep(Duration::from_millis(5250)).await;
     let started = tokio::time::Instant::now();
+    // Roster attestations and refused reservations write no record.
+    assert!(evidence.records().is_empty());
     let old = signed(send(0, first).await);
     let elapsed = started.elapsed();
+    assert_promise_records(&evidence.records(), std::slice::from_ref(&old));
     assert!(
         elapsed >= Duration::from_secs(2) && elapsed < Duration::from_secs(4),
         "dropped probe took {elapsed:?}"
@@ -449,6 +453,9 @@ async fn authenticated_pair_promises_cross_a_voter_restart_heal_and_second_cut()
     )
     .await;
     assert!(!matches!(wrong_key, Ok(Reply::PromiseV1 { .. })));
+    // The wrong host, the expired certificate and the unapplied key wrote
+    // nothing; the renewed certificate's retry signed the same promise again.
+    assert_promise_records(&evidence.records(), &[old.clone(), old.clone()]);
 
     assert_no_replacement(&stores[0], &hosts).await;
 
@@ -463,6 +470,7 @@ async fn authenticated_pair_promises_cross_a_voter_restart_heal_and_second_cut()
     assert!(
         matches!(send(0, first).await, Reply::PromiseV1 { evidence } if evidence.statement == old.statement)
     );
+    let mut expected = vec![old.clone(); 3];
     assert_no_replacement(leader, &hosts).await;
 
     split(&network, &voters, true);
@@ -474,6 +482,7 @@ async fn authenticated_pair_promises_cross_a_voter_restart_heal_and_second_cut()
             heartbeat.request.sent.0 += heartbeat.policy.duration.0 / 3;
             simulation.now[index].store(heartbeat.request.sent.0, Ordering::Release);
             let evidence = signed(send(index, *heartbeat).await);
+            expected.push(evidence.clone());
             assert_eq!(
                 scope.deadline(
                     *heartbeat,
@@ -526,6 +535,8 @@ async fn authenticated_pair_promises_cross_a_voter_restart_heal_and_second_cut()
         signed(exchange(endpoints[0], &roots[0], &hosts[0], PromiseRequest::Roster).await);
     assert_eq!(restarted_attestation.statement, attestations[0].statement);
     let restarted = signed(send(0, rounds[0]).await);
+    expected.push(restarted.clone());
+    assert_promise_records(&evidence.records(), &expected);
     assert_eq!(
         scope.deadline(
             rounds[0],
@@ -550,6 +561,90 @@ async fn authenticated_pair_promises_cross_a_voter_restart_heal_and_second_cut()
             .shutdown()
             .await
             .unwrap();
+    }
+}
+
+/// The `canaveral::vm_promise_evidence` records this test thread's voters
+/// log while the guard lives, as the JSON their service journal carries.
+fn capture_promise_evidence() -> (PromiseEvidence, tracing::subscriber::DefaultGuard) {
+    use tracing_subscriber::{filter::filter_fn, prelude::*};
+    let evidence = PromiseEvidence::default();
+    let writer = evidence.clone();
+    let layer = tracing_subscriber::fmt::layer()
+        .json()
+        .with_writer(move || writer.clone())
+        .with_filter(filter_fn(|metadata| {
+            metadata.target() == "canaveral::vm_promise_evidence"
+        }));
+    let guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
+    (evidence, guard)
+}
+
+#[derive(Clone, Default)]
+struct PromiseEvidence(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for PromiseEvidence {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl PromiseEvidence {
+    fn records(&self) -> Vec<serde_json::Value> {
+        String::from_utf8(self.0.lock().unwrap().clone())
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .map(|event| event["fields"].clone())
+            .collect()
+    }
+}
+
+/// One record per signed reservation, in order, naming exactly what was
+/// signed and nothing secret: the field set is closed.
+#[track_caller]
+fn assert_promise_records(records: &[serde_json::Value], signed: &[Signed]) {
+    assert_eq!(records.len(), signed.len(), "{records:?}");
+    for (record, reply) in records.iter().zip(signed) {
+        let Statement::Reserved(request) = reply.statement else {
+            panic!("a record for a roster attestation");
+        };
+        let heartbeat = request.heartbeat;
+        let (execution, sent) = (heartbeat.execution, heartbeat.request);
+        let duration = heartbeat.policy.duration.0;
+        let text = |value: &dyn ToString| serde_json::json!(value.to_string());
+        let expected = serde_json::json!({
+            "message": "reserved continuation promise signed",
+            "event": "reserved_promise_signed",
+            "issuer": text(&reply.issuer),
+            "installation": text(&execution.target.installation),
+            "host": text(&execution.target.host),
+            "workload": text(&execution.target.workload),
+            "execution": text(&execution.generation),
+            "epoch": text(&execution.placement.epoch),
+            "incarnation": text(&execution.placement.incarnation),
+            "generation": text(&execution.placement.generation),
+            "host_boot": text(&sent.origin.boot),
+            "supervisor": text(&sent.origin.supervisor),
+            "challenge": text(&sent.challenge),
+            "sent_ns": text(&sent.sent.0),
+            "duration_ns": text(&duration),
+            "deadline_ns": text(&(sent.sent.0 + duration)),
+            "list": request.list,
+            "activation_index": text(&request.activation.index),
+            "activation_term": text(&request.activation.term),
+            "activation_leader": text(&request.activation.leader),
+            "boot": record["boot"],
+            "boot_ns": record["boot_ns"],
+        });
+        assert_eq!(record, &expected);
+        assert!(record["boot"].as_str().unwrap().parse::<Uuid>().is_ok());
+        assert!(record["boot_ns"].as_str().unwrap().parse::<u64>().is_ok());
     }
 }
 
