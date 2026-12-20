@@ -392,6 +392,21 @@ not enrolment. The revocation is a plan the test delivers. There is no
 WireGuard, VM network or second machine.
 
 
+## Mesh read-back timing evidence
+
+A daemon sends its enforced mesh position with its next plan fetch, normally
+five seconds after the last. When a newer plan opens a replicated grant that
+drops a host, the daemon starts that next round at once. One regular round
+can bring forward only one round.
+
+The [mesh tests](../src/apps/daemon/src/node_enrolment/mesh/tests.rs) run the
+daemon's contact rounds on a paused clock against the worker's revision state
+machine over its local socket protocol. They check that the early fetch
+carries the read-back only after enforcement, that a late plan or a failed
+fetch keeps the five-second cadence, and that consecutive exclusions cannot
+chain fetches. Control, TLS and the Linux worker are not in the fixture, so
+it measures no live replacement time.
+
 ## Time, seeds and flakes
 
 The fixed-roster renewal fixtures use directed in-memory Raft links and real

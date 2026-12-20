@@ -1198,8 +1198,65 @@ async fn mesh_fetch_answers_both_probes_before_the_plan_arrives() {
     assert_eq!(result.unwrap().unwrap(), 42);
 }
 
+/// The revision and hosts of the last confirmed enforcement, to recognise a
+/// plan that newly excludes a host. Control waits for that read-back before
+/// it confirms mesh exclusion (D110).
+#[derive(Default)]
+struct Enforced(Option<(u64, std::collections::BTreeSet<(Uuid, u64)>)>);
+
+impl Enforced {
+    /// Records the status an applied plan left. True when the worker holds an
+    /// open grant for a newer replicated plan that drops a host.
+    fn newly_excludes(&mut self, status: &Status) -> bool {
+        let Status {
+            condition: Condition::MeshEnforced,
+            gate: GateState::Open,
+            grant_replicated: true,
+            grant_revision: Some(revision),
+            peers,
+            ..
+        } = status
+        else {
+            return false;
+        };
+        if self.0.as_ref().is_some_and(|(last, _)| revision <= last) {
+            return false;
+        }
+        let peers = peers
+            .iter()
+            .map(|peer| (peer.node_id, peer.node_incarnation))
+            .collect();
+        let excluded = self
+            .0
+            .as_ref()
+            .is_some_and(|(_, last)| !last.is_subset(&peers));
+        self.0 = Some((*revision, peers));
+        excluded
+    }
+}
+
 pub(super) async fn drive<F, Fut>(
     config: Config,
+    directory: &Path,
+    runtime: &Path,
+    subject: SubjectId,
+    probes: Option<tokio::sync::mpsc::Receiver<ProbeRequest>>,
+    fetch: F,
+) where
+    F: FnMut(Request) -> Fut,
+    Fut: std::future::Future<Output = Result<Plan, Failure>>,
+{
+    let (Some(endpoint), true) = (config.advertise, cfg!(target_os = "linux")) else {
+        std::future::pending::<()>().await;
+        return;
+    };
+    contact(config, endpoint, directory, runtime, subject, probes, fetch).await;
+}
+
+/// The contact rounds of a host that can run the native worker.
+async fn contact<F, Fut>(
+    config: Config,
+    endpoint: SocketAddr,
     directory: &Path,
     runtime: &Path,
     subject: SubjectId,
@@ -1209,10 +1266,6 @@ pub(super) async fn drive<F, Fut>(
     F: FnMut(Request) -> Fut,
     Fut: std::future::Future<Output = Result<Plan, Failure>>,
 {
-    let (Some(endpoint), true) = (config.advertise, cfg!(target_os = "linux")) else {
-        std::future::pending::<()>().await;
-        return;
-    };
     let Ok(mut identity) = IdentityFile::open_or_create(directory, subject, None) else {
         tracing::warn!("mesh_unavailable: could not open local mesh identity");
         std::future::pending::<()>().await;
@@ -1231,6 +1284,10 @@ pub(super) async fn drive<F, Fut>(
     let mut underlay = Underlay::default();
     let mut unavailable_logged = false;
     let mut previous_fetch_error = None;
+    let mut enforced = Enforced::default();
+    // The coming round was started early to report an exclusion. It cannot
+    // start another one, so at most one extra fetch follows a regular round.
+    let mut brought_forward = false;
     loop {
         tokio::select! {
             _ = interval.tick() => {}
@@ -1259,6 +1316,7 @@ pub(super) async fn drive<F, Fut>(
                 continue;
             }
         }
+        let mut excluded = false;
         let update = async {
             if client.is_none() {
                 client = Some(worker::Client::open(&config, &identity, &canonical_state).await?);
@@ -1319,7 +1377,9 @@ pub(super) async fn drive<F, Fut>(
                     // Burn the provisioning permission before any revision
                     // can be reserved in the local journal.
                     identity.published(directory)?;
-                    lane.apply(plan, turn).await
+                    let status = lane.apply(plan, turn).await?;
+                    excluded = enforced.newly_excludes(&status);
+                    Ok(status)
                 }
                 Ok(Err(Failure::Api(ErrorCode::InvalidCredentials))) => lane.fence().await,
                 _ => lane.status().await,
@@ -1335,6 +1395,12 @@ pub(super) async fn drive<F, Fut>(
         }
         unavailable_logged = status.condition == Condition::MeshUnavailable;
         write_report(runtime, &canonical_state, status, &mut underlay, endpoint);
+        // The next round is an ordinary one, so its fetch carries only what
+        // the worker itself then reports as enforced.
+        brought_forward = excluded && !brought_forward;
+        if brought_forward {
+            interval.reset_immediately();
+        }
     }
 }
 

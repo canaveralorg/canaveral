@@ -12662,6 +12662,14 @@ coverage:
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::remote_exit_evidence_and_no_executor_refusals_are_durable
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::remote_dispatch_stops_serving_rededicated_reservation
   - capabilities:
+      - feature:daemon-mesh-prompt-revocation-read-back
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::mesh::tests::an_enforced_exclusion_is_read_back_at_once_and_only_once
+          - canaverald-bin::node_enrolment::mesh::tests::a_refused_plan_or_failed_read_back_keeps_the_normal_cadence
+          - canaverald-bin::node_enrolment::mesh::tests::only_a_confirmed_newer_grant_that_drops_a_host_prompts_read_back
+  - capabilities:
       - daemon:mesh-rotate-local
       - feature:daemon-mesh-durable-key
     checks:

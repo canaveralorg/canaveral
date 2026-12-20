@@ -212,9 +212,46 @@ impl<'a> Machine<'a> {
     /// worker reports.
     pub(in crate::node_enrolment) fn grant(&self) -> Option<Grant> {
         let running = &self.running;
+        self.status().grant_at(
+            running.subject,
+            running.subject.node_id,
+            running.clock.boot_id(),
+            running.clock.now(),
+        )
+    }
+
+    /// The fields of the native worker's status that the daemon reads. No
+    /// direct path is verified.
+    fn status(&self) -> Status {
+        let running = &self.running;
         let now = running.clock.now();
+        let stamp = running.mesh.enforced();
+        let peers = stamp.map_or_else(Vec::new, |stamp| {
+            running
+                .peers()
+                .into_iter()
+                .map(|node| PeerStatus {
+                    node_id: node,
+                    node_incarnation: running
+                        .verified
+                        .as_ref()
+                        .map_or(0, |plan| plan.peers[&node].identity.incarnation),
+                    overlay_address: overlay_address(running.subject.installation_id, node),
+                    revision_applied: stamp.revision,
+                    last_handshake_age_ms: None,
+                    direct_path_verified: false,
+                    project_prefixes: Vec::new(),
+                    endpoint: None,
+                    underlay_route_missing: false,
+                })
+                .collect()
+        });
         Status {
-            condition: Condition::MeshEnforced,
+            condition: if stamp.is_some() {
+                Condition::MeshEnforced
+            } else {
+                Condition::AwaitingMeshAdmission
+            },
             gate: match running.deadline {
                 Some(deadline) if now < deadline && self.data.snapshot().is_some() => {
                     GateState::Open
@@ -222,7 +259,7 @@ impl<'a> Machine<'a> {
                 Some(_) => GateState::Expired,
                 None => GateState::Closed,
             },
-            peers: Vec::new(),
+            peers,
             kernel_deadline: running
                 .deadline
                 .map(|deadline| (running.clock.boot_id(), deadline)),
@@ -230,12 +267,6 @@ impl<'a> Machine<'a> {
             grant_replicated: running.observed_replicated,
             needs_operator: None,
         }
-        .grant_at(
-            running.subject,
-            running.subject.node_id,
-            running.clock.boot_id(),
-            now,
-        )
     }
 
     /// Whether the data plane releases an overlay packet from a host that
@@ -1486,4 +1517,200 @@ fn legacy_cursor_does_not_become_a_replicated_revocation_readback() {
     assert!(machine.receive(replicated).is_ok());
     assert!(machine.running.observed_replicated);
     assert_eq!(machine.running.committed_read_back(), Some(41));
+}
+
+/// Serves the local worker protocol from `machine`.
+async fn serve_worker(listener: tokio::net::UnixListener, machine: &mut Machine<'_>) {
+    let (mut stream, _) = listener.accept().await.unwrap();
+    while let Ok(call) = read_frame::<serde_json::Value>(&mut stream, REPLY_BYTES).await {
+        let reply = match call["type"].as_str().unwrap() {
+            "prepare" => serde_json::json!({"type": "turn", "turn": worker::Turn {
+                nonce: machine.running.challenge(),
+                floor: machine.running.floor,
+                applied: machine.running.committed_read_back(),
+                supports_replicated_plan: true,
+            }}),
+            kind => {
+                if kind == "apply" {
+                    let plan = serde_json::from_value(call["plan"].clone()).unwrap();
+                    // A refused plan shows only in the status, as in the worker.
+                    let _ = machine.receive(plan);
+                }
+                serde_json::json!({"type": "status", "status": machine.status()})
+            }
+        };
+        write_frame(&mut stream, &reply, REPLY_BYTES).await.unwrap();
+    }
+}
+
+/// What control does with one plan fetch.
+#[derive(Clone, Copy)]
+enum Answer {
+    /// Reply with a plan at this revision naming these peers.
+    Plan(u64, &'static [u128]),
+    /// The same, but only after the challenge's grant window has passed.
+    Late(u64, &'static [u128]),
+    Fail,
+}
+
+/// Runs the daemon's contact rounds against the worker state machine until
+/// control has answered every fetch. Returns when each fetch was sent, on the
+/// paused runtime clock, and the read-back it carried.
+async fn fetches(script: &[Answer]) -> Vec<(Duration, Option<u64>)> {
+    let state = tempfile::tempdir().unwrap();
+    let journal = tempfile::tempdir().unwrap();
+    let local = subject();
+    let time = Cell::new(Duration::from_secs(3));
+    let mut machine = Machine::fresh(journal.path(), local, &time);
+    let socket = state.path().join("mesh.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let endpoint: SocketAddr = "192.0.2.2:51820".parse().unwrap();
+    let config = Config {
+        advertise: Some(endpoint),
+        listen_port: 51820,
+        interface: "cnvg0".into(),
+        socket,
+    };
+    let (sent, mut observed) = tokio::sync::mpsc::unbounded_channel();
+    let start = tokio::time::Instant::now();
+    let mut answers = script.iter();
+    let control = |request: Request| {
+        sent.send((start.elapsed(), request.applied)).unwrap();
+        let answer = answers.next().copied();
+        let time = &time;
+        async move {
+            let (revision, peers) = match answer {
+                Some(Answer::Plan(revision, peers)) => (revision, peers),
+                Some(Answer::Late(revision, peers)) => {
+                    time.set(time.get() + GRANT_DURATION);
+                    (revision, peers)
+                }
+                Some(Answer::Fail) => return Err(unavailable()),
+                None => std::future::pending().await,
+            };
+            let peers: Vec<_> = peers.iter().map(|&node| Uuid::from_u128(node)).collect();
+            Ok(peer_plan(local, revision, request.nonce, &peers))
+        }
+    };
+    let mut fetches = Vec::new();
+    tokio::select! {
+        () = contact(config, endpoint, state.path(), state.path(), local, None, control) => {
+            panic!("the daemon stopped contacting control")
+        }
+        () = serve_worker(listener, &mut machine) => panic!("the daemon left the worker"),
+        () = async {
+            // One more than scripted: the fetch after the last answer.
+            while fetches.len() <= script.len() {
+                fetches.push(observed.recv().await.unwrap());
+            }
+        } => {}
+    }
+    fetches
+}
+
+fn schedule(fetches: &[(Duration, Option<u64>)]) -> Vec<(u64, Option<u64>)> {
+    fetches
+        .iter()
+        .map(|&(at, applied)| (at.as_secs(), applied))
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_enforced_exclusion_is_read_back_at_once_and_only_once() {
+    use Answer::Plan;
+    let fetches = fetches(&[
+        Plan(10, &[3, 4]),
+        Plan(11, &[3, 4]),
+        // Excludes host 3.
+        Plan(12, &[4]),
+        // The early round excludes host 4 too and cannot start another.
+        Plan(13, &[]),
+        Plan(14, &[]),
+    ])
+    .await;
+    assert_eq!(
+        schedule(&fetches),
+        [
+            (0, None),
+            (5, Some(10)),
+            (10, Some(11)),
+            (10, Some(12)),
+            (15, Some(13)),
+            (20, Some(14)),
+        ]
+    );
+    assert!(fetches[3].0 - fetches[2].0 < Duration::from_millis(100));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_plan_or_failed_read_back_keeps_the_normal_cadence() {
+    use Answer::{Fail, Late, Plan};
+    let fetches = fetches(&[
+        Plan(10, &[3, 4]),
+        Late(11, &[4]),
+        Plan(12, &[4]),
+        Fail,
+        Fail,
+        Plan(13, &[4]),
+    ])
+    .await;
+    assert_eq!(
+        schedule(&fetches),
+        [
+            (0, None),
+            (5, Some(10)),
+            // The late exclusion was never enforced, so it is not reported.
+            (10, Some(10)),
+            (10, Some(12)),
+            (15, Some(12)),
+            (20, Some(12)),
+            (25, Some(13)),
+        ]
+    );
+}
+
+#[test]
+fn only_a_confirmed_newer_grant_that_drops_a_host_prompts_read_back() {
+    let temp = tempfile::tempdir().unwrap();
+    let time = Cell::new(Duration::from_secs(3));
+    let local = subject();
+    let mut machine = Machine::fresh(temp.path(), local, &time);
+    let hosts = [Uuid::from_u128(3), Uuid::from_u128(4)];
+    let mut enforced = Enforced::default();
+    let first = peer_plan(local, 10, machine.challenge(), &hosts);
+    machine.receive(first).unwrap();
+    assert!(!enforced.newly_excludes(&machine.status()));
+    let next = peer_plan(local, 11, machine.challenge(), &hosts[1..]);
+    machine.receive(next).unwrap();
+    let excluded = machine.status();
+    for unconfirmed in [
+        Status {
+            condition: Condition::AwaitingMeshAdmission,
+            ..excluded.clone()
+        },
+        Status {
+            gate: GateState::Closed,
+            ..excluded.clone()
+        },
+        Status {
+            gate: GateState::Expired,
+            ..excluded.clone()
+        },
+        Status {
+            grant_replicated: false,
+            ..excluded.clone()
+        },
+        Status {
+            grant_revision: None,
+            ..excluded.clone()
+        },
+        Status {
+            grant_revision: Some(10),
+            ..excluded.clone()
+        },
+    ] {
+        assert!(!enforced.newly_excludes(&unconfirmed));
+    }
+    assert!(enforced.newly_excludes(&excluded));
+    assert!(!enforced.newly_excludes(&excluded));
 }
