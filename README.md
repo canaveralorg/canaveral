@@ -64,8 +64,15 @@ curl -fsSLo install.sh "https://github.com/seventwo-studio/canaveral/releases/do
 
 Use the explicit tag for both steps. GitHub excludes prereleases from
 `latest`. The [installer guide](docs/releasing.md#the-install-script)
-describes verification. For an existing installation, see the
-[upgrade procedure](src/apps/daemon/install/TRIAL.md#upgrade-rollback-and-recovery).
+describes verification.
+
+Before upgrading an existing installation, read the
+[installer's compatibility and rollback rules](src/apps/daemon/install/README.md).
+The development branch has changed the state format since RC1. The
+install script cannot opt in to that change. To accept it, back up your
+state and run `sudo ./canaverald install --allow-state-format-change`
+from the verified new archive. A rollback to the installer's saved copy
+discards writes accepted after that copy was made.
 
 The published RC1 script installs only the daemon. The command-line client
 ships in the archive as `canaveral`. The installer in this source tree also
