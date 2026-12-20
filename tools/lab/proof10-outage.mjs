@@ -5,7 +5,11 @@
 // lease. The runner shows from the target supervisor and the execution scope
 // that the VM stopped at its own deadline while control was absent, then
 // waits for the same workload to start again once control returns, with no
-// overlap. Guests are read only through read-only verbs. The planned
+// overlap. The deadline is the one the watchdog enforces, from the
+// supervisor's lab-only `armed` record: the placement `deadline` and `stop`
+// records name the grant deadline, sent plus duration, which is later by the
+// host's clock-loss allowance and timer rounding, so a halt on time is
+// confirmed before it. Guests are read only through read-only verbs. The planned
 // maintenance arm and the crash before activation are separate runs. See
 // tools/lab/cluster.md#prove-an-unplanned-control-outage-proof-10.
 import { spawn, spawnSync } from 'node:child_process';
@@ -30,9 +34,9 @@ const scope = 'D106 Linux rehearsal on one Mac: one control voter and two VM hos
 export const proof10OutageClaim = Object.freeze({
   proves: [
     'With the sole control voter\'s daemon frozen past the last ordinary lease, the protected VM\'s own supervisor ' +
-      'stopped it at its installed deadline, within the 2.2 s halt bound, while control was still absent. The ' +
-      'execution scope was observed empty independently before control returned and was never seen populated ' +
-      'after the halt bound.',
+      'confirmed it stopped no earlier than the deadline its watchdog had armed and within the 2.2 s halt bound ' +
+      'after it, while control was still absent. The execution scope was observed empty independently before ' +
+      'control returned, never before that deadline, and was never seen populated after the halt bound.',
     'Nothing else started while control was absent, and no loss was recorded.',
     'After control returned, the same workload started again as one new execution whose first authority request ' +
       'came after the original\'s confirmed stop, and it renewed.',
@@ -42,6 +46,8 @@ export const proof10OutageClaim = Object.freeze({
     'A control node that powers off, crashes or restarts. A freeze keeps the daemon\'s memory, Raft store and guest ' +
       'running, so it returns without recovery.',
     'Any stated restart time. The run reports the elapsed times and holds them to no bound.',
+    'The last guest instruction. The stop time is when the supervisor confirmed the scope empty, so the halt came ' +
+      'no later; the armed deadline is read from a record that only a lab build writes.',
     'Real machines, real clocks or a home network (D106).',
   ],
 });
@@ -53,7 +59,6 @@ const endpoints = ['198.18.124.1', '198.18.124.5', '198.18.124.6'];
 const labPath = fileURLToPath(new URL('./lab', import.meta.url));
 const seconds = n => BigInt(n) * 1_000_000_000n;
 const big = value => (typeof value === 'string' && ns.test(value) ? BigInt(value) : null);
-const maxOf = values => values.reduce((a, b) => (a > b ? a : b));
 const sinceOf = realtime => String(BigInt(realtime) / 1_000_000_000n - 120n);
 const sameUnit = (a, b) => a?.invocation && a.invocation === b?.invocation;
 
@@ -155,13 +160,16 @@ export function proof10OutagePlan(receipt, { workload, target, witness, pauseS, 
   };
 }
 
-// The guest verbs are existing read-only helpers: phase1-deploy-guest for
-// identity, status, units and clocks; drain-move-guest for host scopes,
-// supervisor records, receipts, permits and conditions. The only fault is
-// lab fault daemon-pause on c1, which thaws itself.
+// The guest verbs are read-only helpers: phase1-deploy-guest for identity,
+// status, units and clocks; drain-move-guest for host scopes, supervisor
+// placement records, receipts, permits and conditions; proof10-outage-guest
+// for the supervisor's lab sleep records, which carry the armed deadline. The
+// only fault is lab fault daemon-pause on c1, which thaws itself.
 export function defaultIo(receipt) {
   const pin = receipt.build_sha256;
   return {
+    sleepRecords: (slot, execution, since) => transfer(slot.guest, 'proof10-outage-guest',
+      [pin, slot.guest, slot.endpoint, 'sleep-records', execution, since], [], 30_000, 4 << 20),
     deploy: (slot, operation, ...args) => transfer(slot.guest, 'phase1-deploy-guest',
       [pin, slot.guest, slot.endpoint, operation, ...args], [], operation === 'inspect' ? 30_000 : 10_000, 4 << 20),
     guest: (slot, operation, ...args) => transfer(slot.guest, 'drain-move-guest',
@@ -263,6 +271,23 @@ export function scopeState(read, slot, execution) {
 const populatedScopes = read => (Array.isArray(read?.scopes) ? read.scopes : [])
   .filter(row => row.populated === true && uuid.test(row.execution ?? '')).map(row => row.execution);
 
+// One execution's lab sleep records on a host's boot: its `armed` records in
+// announcement order and any record of a rehearsal acting on it. Null when the
+// read failed, came from another boot or was truncated.
+export function sleepRecords(read, slot, execution) {
+  if (!read || read.error || read.boot !== slot.boot_id || !Array.isArray(read.records) || read.truncated !== false) {
+    return null;
+  }
+  const own = read.records.filter(row => row.execution === execution && row.boot === slot.boot_id);
+  const armed = own.filter(row => row.event === 'armed' && ns.test(row.deadline_ns ?? '') && ns.test(row.boot_ns ?? ''))
+    .sort((a, b) => (BigInt(a.boot_ns) < BigInt(b.boot_ns) ? -1 : BigInt(a.boot_ns) > BigInt(b.boot_ns) ? 1 : 0));
+  return { armed, acted: own.filter(row => row.event !== 'armed'), rejected: read.rejected ?? null };
+}
+
+// The installed configuration of every managed guest names no lab control.
+const productionLab = settings => settings?.lab_raft_cuts === false && settings.lab_loss_timing_profile === false &&
+  Object.keys(settings).length === 2;
+
 export async function runProof10Outage(plan, io, output) {
   const { guests, control, hosts, target, other, witness, workload } = plan;
   const abort = new AbortController();
@@ -275,7 +300,7 @@ export async function runProof10Outage(plan, io, output) {
     guests: guests.map(({ guest, role, node_id, boot_id, management_ipv4, endpoint }) =>
       ({ guest, role, node_id, boot_id, management_ipv4, endpoint })),
     identities: { before: {}, after: {} }, statuses: { before: {} }, baseline: {}, faults: {}, outage_rounds: [],
-    resume_rounds: [], receipts: null, permits: null, supervisor: {}, conditions: {}, clocks: {}, errors: [],
+    resume_rounds: [], receipts: null, permits: null, supervisor: {}, sleep: null, conditions: {}, clocks: {}, errors: [],
   };
   const onSignal = signal => {
     evidence.interrupted ??= { signal, utc: io.utc(), mac_ns: String(io.hrtime()) };
@@ -349,6 +374,10 @@ export async function runProof10Outage(plan, io, output) {
       row.identity?.installation_id === plan.receipt.installation_id && row.identity?.node_id === guests[i].node_id &&
       row.pending === false && row.replacing_build === false,
     `${guests[i].guest} is not the receipt's active, owned deployment.`));
+    // Production timing in each guest's installed configuration, not only the receipt.
+    inspected.forEach((row, i) => requireOutage(productionLab(row.lab_settings),
+      `${guests[i].guest}: the installed configuration names lab Raft cuts or a lab loss timing profile.`));
+    evidence.lab_settings = Object.fromEntries(guests.map((slot, i) => [slot.guest, inspected[i].lab_settings]));
     const states = await Promise.all(guests.map(slot => io.deploy(slot, 'status')));
     const units = await Promise.all(guests.map(slot => io.deploy(slot, 'host-loss-units')));
     guests.forEach((slot, i) => {
@@ -380,6 +409,14 @@ export async function runProof10Outage(plan, io, output) {
       row.boot === target.boot_id && ns.test(row.deadline_ns ?? '')) &&
       !supervised.some(row => row.execution === grant.executionId && row.stopped_ns != null),
     'The target supervisor has no live deadline for the execution.');
+    // The watchdog's armed deadline is announced only by a lab build's
+    // supervisor; without it the halt cannot be timed, so refuse before any fault.
+    const announced = await io.sleepRecords(target, grant.executionId, since[target.guest]);
+    evidence.baseline_sleep = announced;
+    const sleeping = sleepRecords(announced, target, grant.executionId);
+    requireOutage(sleeping?.armed.length > 0, 'The target supervisor announced no armed deadline for the execution: ' +
+      'deploy a lab build with lab-sleep-rehearsal.');
+    requireOutage(sleeping.acted.length === 0, 'A lab sleep rehearsal already acted on the execution.');
     const reads = await Promise.all(hosts.map(slot => io.guest(slot, 'host')));
     hosts.forEach((slot, i) => { evidence.baseline[slot.guest] = { scopes: reads[i]?.scopes ?? null,
       before: reads[i]?.before ?? null, after: reads[i]?.after ?? null }; });
@@ -486,6 +523,9 @@ export async function runProof10Outage(plan, io, output) {
         evidence.receipts = await collect(() => io.guest(control, 'receipts', workload, since[control.guest]));
         evidence.permits = await collect(() => io.guest(control, 'permits', workload, since[control.guest]));
         for (const slot of hosts) evidence.supervisor[slot.guest] = await collect(() => io.guest(slot, 'supervisor', since[slot.guest]));
+        if (evidence.execution) {
+          evidence.sleep = await collect(() => io.sleepRecords(target, evidence.execution, since[target.guest]));
+        }
         for (const slot of guests) evidence.conditions[slot.guest] = await collect(() => io.guest(slot, 'conditions', since[slot.guest]));
         // Second anchors after the journal reads, so every collected event
         // since the first anchor lies inside the calibration.
@@ -626,28 +666,60 @@ export function assessProof10Outage(plan, evidence) {
     (!frozen || BigInt(at.earliest_ns) < frozen.thaw_earliest)).at(-1) ?? null;
   if (!lastGrant) missing.push('No ordinary grant to the original before the outage lies inside the voter calibration.');
 
-  // Original stop: the target supervisor's own deadline halt, on the target's
-  // boot clock, mapped to the Mac.
+  // Original stop: the target supervisor's confirmation that the scope
+  // emptied, on the target's boot clock, mapped to the Mac. The halt came no
+  // later than `stopped_ns`.
   const rows = evidence.supervisor?.[target.guest];
   const mine = Array.isArray(rows) ? rows.filter(row => row.execution === execution && row.boot === target.boot_id) : [];
-  const stopRow = mine.find(row => row.event === 'stop' && ns.test(row.stopped_ns ?? '')) ?? null;
-  const deadlines = mine.filter(row => ns.test(row.deadline_ns ?? '')).map(row => BigInt(row.deadline_ns));
-  const deadline = big(stopRow?.deadline_ns ?? '') ?? (deadlines.length ? maxOf(deadlines) : null);
+  const stops = mine.filter(row => row.event === 'stop' && ns.test(row.stopped_ns ?? ''));
+  const stopRow = stops.length === 1 ? stops[0] : null;
+  if (stops.length > 1) missing.push('The target supervisor recorded more than one stop of the original.');
+  // The placement records carry grant deadlines, sent plus duration.
+  const placed = [...new Set(mine.filter(row => row.event === 'deadline' && ns.test(row.deadline_ns ?? ''))
+    .map(row => row.deadline_ns))].map(BigInt).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const deadline = big(stopRow?.deadline_ns ?? '') ?? placed.at(-1) ?? null;
+  const earlier = deadline === null ? null : placed.filter(value => value < deadline).at(-1) ?? null;
+
+  // The watchdog's own deadline, from the last `armed` record announced before
+  // the stop. It lies before the grant deadline by the clock-loss allowance
+  // and timer rounding, and after the previous grant deadline, or it names an
+  // older arm.
+  const halt = BigInt(proof10OutageLimits.halt_bound_ns);
+  const sleep = sleepRecords(evidence.sleep, target, execution);
+  let due = null;
+  let armed = null;
+  if (!sleep) missing.push('No complete lab sleep records of this boot from the target, so the armed deadline is unknown.');
+  else {
+    if (sleep.acted.length) {
+      missing.push(`A lab sleep rehearsal acted on the original (${[...new Set(sleep.acted.map(row => row.event))].join(', ')}), ` +
+        'so its stop is not shown as an outage halt.');
+    }
+    armed = sleep.armed.filter(row => !stopRow || BigInt(row.boot_ns) <= BigInt(stopRow.stopped_ns)).at(-1) ?? null;
+    const value = big(armed?.deadline_ns ?? '');
+    if (value === null) missing.push('The target supervisor announced no armed deadline for the original before its stop.');
+    else if (stopRow && armed.permit !== stopRow.permit) missing.push('The armed record names another permit than the stop.');
+    else if (deadline !== null && value > deadline) missing.push('The armed deadline lies past the supervisor\'s grant deadline.');
+    else if (earlier !== null && value <= earlier) missing.push('The last armed record names an older arm than the last grant deadline.');
+    else due = value;
+  }
+
   let stop = null;
   if (!Array.isArray(rows)) missing.push('No supervisor records from the target.');
-  else if (!stopRow) missing.push('The target supervisor recorded no stop of the original execution.');
-  else {
+  else if (!stopRow) {
+    if (!stops.length) missing.push('The target supervisor recorded no stop of the original execution.');
+  } else {
     const stopped = BigInt(stopRow.stopped_ns);
     if (stopRow.cause !== 'unrequested') {
       missing.push(`The original stop was ${stopRow.cause ?? 'of unknown cause'}, not shown as the supervisor's own deadline halt.`);
     }
     if (deadline === null) missing.push('No supervisor deadline for the original execution.');
-    else if (stopped < deadline) missing.push('The halt preceded the supervisor deadline, so it is not shown to be the deadline halt.');
-    else if (stopped - deadline > BigInt(proof10OutageLimits.halt_bound_ns)) {
-      missing.push('The halt came later than the 2.2 s bound after the supervisor deadline.');
+    if (due !== null && stopped < due) {
+      missing.push('The scope was confirmed empty before the armed deadline, so the stop is not shown to be the deadline halt.');
+    } else if (due !== null && stopped - due > halt) {
+      missing.push('The scope was confirmed empty later than the 2.2 s bound after the armed deadline.');
     }
-    // The installed deadline allows for clock loss and stop latency, so it
-    // cannot lie past the last ordinary grant's deadline on the same clock.
+    // The grant deadline the supervisor holds cannot lie past the last
+    // ordinary grant's deadline on the same clock.
     const granted = big(lastGrant?.row.grantDeadlineHostBootNs ?? '');
     if (deadline !== null && granted !== null && deadline > granted) {
       missing.push('The supervisor deadline lies past the last ordinary grant before the outage.');
@@ -655,15 +727,22 @@ export function assessProof10Outage(plan, evidence) {
     const interval = map(target, target.boot_id, stopRow.stopped_ns);
     if (!interval) missing.push('The original stop lies outside the target clock calibration.');
     else {
-      stop = { ...interval, stopped_host_boot_ns: stopRow.stopped_ns, deadline_host_boot_ns: deadline === null ? null : String(deadline),
+      stop = { ...interval, stopped_host_boot_ns: stopRow.stopped_ns, armed_due_host_boot_ns: due === null ? null : String(due),
+        grant_deadline_host_boot_ns: deadline === null ? null : String(deadline),
+        confirmed_before_grant_deadline_ns: deadline === null ? null : String(deadline - stopped),
+        confirmed_after_due_ns: due === null ? null : String(stopped - due),
         source: 'target supervisor confirmed the original scope empty' };
-      if (frozen && BigInt(stop.earliest_ns) <= frozen.from) missing.push('The original stopped before the outage began.');
+      // Only after the freeze was observed is control certainly absent.
+      if (frozen && BigInt(stop.earliest_ns) <= frozen.confirmed) missing.push('The original stop is not shown after the freeze was confirmed.');
       if (frozen && BigInt(stop.latest_ns) >= frozen.thaw_earliest) missing.push('The original stop is not shown while control was absent.');
     }
   }
 
-  // Independent scope evidence on the target, bracketed by its boot clock.
-  const late = deadline === null ? null : deadline + BigInt(proof10OutageLimits.halt_bound_ns);
+  // Independent scope evidence on the target, bracketed by its boot clock in
+  // the 10 ms steps of /proc/uptime. Without a trusted armed deadline the
+  // later grant deadline bounds a late run, which can only be more lenient.
+  const quantum = 10_000_000n;
+  const late = (due ?? deadline) === null ? null : (due ?? deadline) + halt;
   let emptied = null;
   for (const round of rounds) {
     const read = round.hosts?.[target.guest];
@@ -674,7 +753,11 @@ export function assessProof10Outage(plan, evidence) {
     if (state === true && emptied) {
       failures.push(`The original's scope was populated again after it emptied (${round.stage} round ${round.index}).`);
     }
-    if (state === false && !emptied && frozen && round.stage === 'outage' && BigInt(read.mac_sent_ns) > frozen.from &&
+    if (state === false && due !== null && big(read.after?.boottime_ns) !== null &&
+        BigInt(read.after.boottime_ns) + quantum <= due) {
+      missing.push(`The original's scope was observed empty before its armed deadline (${round.stage} round ${round.index}).`);
+    }
+    if (state === false && !emptied && frozen && round.stage === 'outage' && BigInt(read.mac_sent_ns) > frozen.confirmed &&
         BigInt(read.mac_received_ns) < frozen.thaw_earliest) emptied = { stage: round.stage, index: round.index, read };
   }
   if (!emptied) missing.push('The original\'s scope was never observed empty while control was absent.');
@@ -693,7 +776,7 @@ export function assessProof10Outage(plan, evidence) {
   }
 
   // Loss conditions: production timing cannot record a loss.
-  const loss = { recorded: [], refused: [], suspect: [] };
+  const loss = { recorded: [], refused: [], suspect: [], profiles: [] };
   for (const slot of guests) {
     const seen = evidence.conditions?.[slot.guest];
     if (!Array.isArray(seen)) {
@@ -707,9 +790,13 @@ export function assessProof10Outage(plan, evidence) {
       if (row.condition === 'protected_host_loss_recorded') loss.recorded.push(`${slot.guest}: ${row.node}`);
       else if (row.condition === 'no_qualified_timing_profile') loss.refused.push(`${slot.guest}: ${row.node}`);
       else if (row.condition === 'protected_host_suspect') loss.suspect.push(`${slot.guest}: ${row.node}`);
+      else if (row.condition === 'loss_timing_profile_committed') loss.profiles.push(slot.guest);
     }
   }
   if (loss.recorded.length) failures.push(`A loss was recorded without a qualified timing profile: ${loss.recorded.join(', ')}.`);
+  if (loss.profiles.length) {
+    missing.push(`A loss timing profile was committed during the run (${[...new Set(loss.profiles)].join(', ')}), so it did not use production timing.`);
+  }
   if (loss.refused.length) notes.push(`The voter refused a loss for want of a qualified profile: ${[...new Set(loss.refused)].join(', ')}.`);
 
   // The same workload started again: one new execution on a deployment host.
@@ -798,6 +885,7 @@ export function assessProof10Outage(plan, evidence) {
   return {
     verdict, failures: [...new Set(failures)], missing: [...new Set(missing)], notes, loss,
     original: { execution, host: target.guest, node_id: target.node_id, boot_id: target.boot_id, stop,
+      armed: armed && { deadline_ns: armed.deadline_ns, announced_ns: armed.boot_ns, permit: armed.permit, trusted: due !== null },
       scope_empty: emptied ? { stage: emptied.stage, round: emptied.index, before: emptied.read.before, after: emptied.read.after,
         mac_received_ns: emptied.read.mac_received_ns } : null },
     restart: restart && { ...restart, observed_running_mac_ns: runningAt === null ? null : String(runningAt), start, launch, permit },

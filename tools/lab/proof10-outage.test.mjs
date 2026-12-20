@@ -4,14 +4,14 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   assessProof10Outage, controlContradiction, controlDeviation, parseProof10OutageArgs, proof10OutageClaim, proof10OutageLimits,
-  proof10OutagePlan, runProof10Outage, scopeState,
+  proof10OutagePlan, runProof10Outage, scopeState, sleepRecords,
 } from './proof10-outage.mjs';
 
 const names = ['c1', 'h1', 'h2'].map(slot => 'cnv-lab-' + slot);
@@ -20,7 +20,9 @@ const boot = n => `20000000-0000-0000-0000-00000000000${n}`;
 const original = '40000000-0000-0000-0000-000000000001';
 const restarted = '40000000-0000-0000-0000-000000000002';
 const stray = '40000000-0000-0000-0000-000000000003';
-const permitId = '60000000-0000-0000-0000-000000000002';
+// Permits are decimal identifiers in every journal record.
+const originalPermit = '7';
+const permitId = '12';
 const workload = '50000000-0000-0000-0000-000000000001';
 const installation = '30000000-0000-0000-0000-000000000001';
 const revision = { term: 1, index: 9, leader: node(1) };
@@ -167,10 +169,17 @@ function world(planned, scenario = {}) {
     return times;
   };
   const lastGrant = () => grantTimes().at(-1);
-  const deadline = () => (state.frozenFrom === null ? null : lastGrant() + 89n * second);
+  // As on the host: the heartbeat is sent 15 ms before the voter receives
+  // it, the grant deadline is sent plus the 90 s lease, and the watchdog arms
+  // that less the 250 ms clock-loss allowance, rounded down to 25 ms.
+  const grantDeadline = at => at - 15_000_000n + 90n * second;
+  const dueOf = at => { const value = grantDeadline(at) - 250_000_000n; return value - value % 25_000_000n; };
+  const deadline = () => (state.frozenFrom === null ? null : grantDeadline(lastGrant()));
+  // The real lab confirmed the scope empty 155 to 200 ms before the grant
+  // deadline: 60 ms after the armed deadline here.
   const stopAt = () => {
     if (state.frozenFrom === null || scenario.neverStops) return null;
-    return deadline() + BigInt(scenario.stopDelayMs ?? 500) * 1_000_000n;
+    return dueOf(lastGrant()) + BigInt(scenario.stopDelayMs ?? 60) * 1_000_000n;
   };
   const restartAt = () => {
     if (state.frozenFrom === null || scenario.noRestart) return null;
@@ -181,7 +190,7 @@ function world(planned, scenario = {}) {
   const restartRunning = () => { const at = restartAt(); return at !== null && clock >= at + second / 2n; };
   const receiptRow = (at, extra = {}) => ({ workloadId: workload, executionId: original, sender: { nodeId: target.node_id },
     hostBootId: target.boot_id, stage: 'renewal', outcome: 'granted', received: { boot_id: boot(1), boot_ns: String(at) },
-    grantDeadlineHostBootNs: String(at + 90n * second), ...extra });
+    grantDeadlineHostBootNs: String(grantDeadline(at)), ...extra });
   const receipts = () => {
     const rows = scenario.noGrant ? [] : grantTimes().map(at => receiptRow(at));
     if (scenario.ambiguous) rows.push(receiptRow(t0 - 30n * second, { executionId: stray }));
@@ -202,6 +211,26 @@ function world(planned, scenario = {}) {
     return rows.sort((a, b) => (BigInt(a.received.boot_ns) < BigInt(b.received.boot_ns) ? -1 : 1));
   };
   const stamp = slot => ({ boot: slot.boot_id, boottime_ns: rounded(), realtime_ns: String(real0 + clock) });
+  // drain-move-guest projects every placement record onto the same keys,
+  // with its journal clocks; the journal names the boot without dashes.
+  const placementRow = (fields, at) => ({ event: null, execution: null, boot: null, permit: null, deadline_ns: null,
+    requested_ns: null, stopped_ns: null, dispatched_ns: null, returned_ns: null, state: null, cause: null, message: null,
+    ...fields, journal_boot: fields.boot.replaceAll('-', ''), realtime_us: String((real0 + at) / 1000n),
+    monotonic_us: String(at / 1000n) });
+  // proof10-outage-guest returns lab sleep records with the same clocks.
+  const sleepRow = (event, at, extra = {}) => ({ event, execution: original, permit: originalPermit, boot: target.boot_id,
+    boot_ns: String(at), deadline_ns: null, reason: null, journal_boot: target.boot_id, monotonic_us: String(at / 1000n),
+    realtime_us: String((real0 + at) / 1000n), ...extra });
+  const sleepRecords = () => {
+    const times = grantTimes();
+    const announced = scenario.noArmed ? [] : scenario.staleArmed && state.frozenFrom !== null ? times.slice(0, -1) : times;
+    const records = announced.map(at => sleepRow('armed', at + 5_000_000n, { deadline_ns: String(dueOf(at)) }));
+    if (scenario.sleepActed === 'before') records.push(sleepRow('refused', t0 - second, { reason: 'not_lab_guest' }));
+    if (scenario.sleepActed === 'during' && state.frozenFrom !== null && clock > state.frozenFrom + 10n * second) {
+      records.push(sleepRow('paused', state.frozenFrom + 10n * second, { deadline_ns: String(dueOf(lastGrant())) }));
+    }
+    return { boot: target.boot_id, records, rejected: 0, truncated: false };
+  };
   const invocation = guest => {
     let base = { 'cnv-lab-c1': '1', 'cnv-lab-h1': '4', 'cnv-lab-h2': '5' }[guest];
     if (guest === 'cnv-lab-c1' && scenario.controlRestarts && state.frozenFrom !== null && clock > state.frozenFrom) base = '6';
@@ -225,7 +254,9 @@ function world(planned, scenario = {}) {
       switch (operation) {
         case 'inspect':
           return { build_sha256: 'a'.repeat(64), address: slot.management_ipv4, active: true, pending: false,
-            replacing_build: false, boot_id: slot.boot_id, identity: { installation_id: installation, node_id: slot.node_id } };
+            replacing_build: false, boot_id: slot.boot_id, identity: { installation_id: installation, node_id: slot.node_id },
+            lab_settings: { lab_raft_cuts: false, lab_loss_timing_profile: slot.role === 'control' && !!scenario.labProfileInstalled },
+            lab_guest: true };
         case 'status':
           if (slot.role === 'control' && frozen()) throw new Error('Guest transfer or verification failed.');
           if (slot.role === 'control' && state.frozenFrom !== null) {
@@ -274,18 +305,20 @@ function world(planned, scenario = {}) {
         case 'supervisor': {
           const rows = [];
           if (slot === target) {
-            rows.push({ event: 'deadline', execution: original, boot: slot.boot_id, deadline_ns: String(lastGrant() + 89n * second) });
+            for (const at of grantTimes()) rows.push(placementRow({ event: 'deadline', execution: original, boot: slot.boot_id,
+              deadline_ns: String(grantDeadline(at)) }, at + 5_000_000n));
             const stop = stopAt();
             if (stop !== null && clock >= stop && !scenario.noStopRecord) {
-              rows.push({ event: 'stop', execution: original, boot: slot.boot_id, permit: '60000000-0000-0000-0000-000000000001',
-                stopped_ns: String(stop), cause: scenario.stopCause ?? 'unrequested', deadline_ns: String(deadline()) });
+              rows.push(placementRow({ event: 'stop', execution: original, boot: slot.boot_id, permit: originalPermit,
+                stopped_ns: String(stop), cause: scenario.stopCause ?? 'unrequested', deadline_ns: String(deadline()) }, stop));
             }
           }
           const at = restartAt();
           if (slot === restartHost && at !== null && clock >= at + second) {
-            rows.push({ event: 'launch', execution: restarted, boot: slot.boot_id, permit: permitId,
-              dispatched_ns: String(at + 200_000_000n), returned_ns: String(at + 300_000_000n), state: 'running' });
-            rows.push({ event: 'deadline', execution: restarted, boot: slot.boot_id, deadline_ns: String(at + 89n * second) });
+            rows.push(placementRow({ event: 'launch', execution: restarted, boot: slot.boot_id, permit: permitId,
+              dispatched_ns: String(at + 200_000_000n), returned_ns: String(at + 300_000_000n), state: 'running' }, at + 300_000_000n));
+            rows.push(placementRow({ event: 'deadline', execution: restarted, boot: slot.boot_id,
+              deadline_ns: String(grantDeadline(at)) }, at + 400_000_000n));
           }
           return rows;
         }
@@ -313,10 +346,19 @@ function world(planned, scenario = {}) {
             core.push({ condition: scenario.lossRecorded ? 'protected_host_loss_recorded' : 'no_qualified_timing_profile',
               node: target.node_id, realtime_us: String(at + 1000n) });
           }
+          if (slot.role === 'control' && scenario.profileCommitted && state.frozenUntil !== null && clock > state.frozenUntil) {
+            core.push({ condition: 'loss_timing_profile_committed', node: null, realtime_us: String((real0 + state.frozenUntil) / 1000n + 2_000_000n) });
+          }
           return core;
         }
         default: throw new Error('unexpected guest operation ' + operation);
       }
+    },
+    async sleepRecords(slot, execution, since) {
+      calls.push(['guest', slot.guest, 'sleep-records', execution, since]);
+      assert.equal(slot, target);
+      advance(20_000_000n);
+      return sleepRecords();
     },
     lab(args, base) {
       calls.push(['lab', ...args]);
@@ -360,6 +402,9 @@ test('phase1 proof 10 outage refuses before any fault on a deviating voter, an a
     [{ alreadyFrozen: true }, /not running unfrozen/],
     [{ otherScope: true }, /target alone/],
     [{ notOnTarget: true }, /target alone/],
+    [{ noArmed: true }, /announced no armed deadline/],
+    [{ sleepActed: 'before' }, /lab sleep rehearsal already acted/],
+    [{ labProfileInstalled: true }, /cnv-lab-c1: the installed configuration names lab Raft cuts or a lab loss timing profile/],
   ]) {
     const { io, evidence, error } = await run({}, scenario);
     assert.match(error?.message ?? '', pattern, JSON.stringify(scenario));
@@ -389,6 +434,16 @@ test('phase1 proof 10 outage passes only with the deadline halt while control is
     assert.ok(BigInt(result.separation.minimum_gap_ns) > 0n);
     assert.ok(result.restart.permit && result.restart.launch);
     assert.equal(result.original.scope_empty.stage, 'outage');
+    // As in the real lab: confirmed empty after the armed deadline but 150 to
+    // 215 ms before the grant deadline the placement records name.
+    const { stop: halted, armed } = result.original;
+    assert.equal(armed.trusted, true);
+    assert.equal(armed.permit, '7');
+    assert.equal(halted.confirmed_after_due_ns, '60000000');
+    assert.ok(BigInt(halted.confirmed_before_grant_deadline_ns) >= 150_000_000n &&
+      BigInt(halted.confirmed_before_grant_deadline_ns) <= 215_000_000n, halted.confirmed_before_grant_deadline_ns);
+    assert.ok(BigInt(halted.stopped_host_boot_ns) < BigInt(halted.grant_deadline_host_boot_ns));
+    assert.ok(io.calls.some(call => call[2] === 'sleep-records' && call[3] === original));
     assert.ok(BigInt(result.original.stop.latest_ns) < BigInt(result.outage.thaw_earliest_ns));
     assert.deepEqual(result.loss.recorded, []);
     assert.match(result.notes.join(' '), /qualified profile/);
@@ -431,6 +486,13 @@ test('phase1 proof 10 outage is inconclusive without a restart, a deadline halt,
     [{ restartAfter: 250 }, { resumeS: 60 }, /No new execution of the workload/],
     [{ leaderUnknownAt: 1 }, {}, null],
     [{ pinAfter: true }, {}, /loss pin is held/],
+    [{ stopDelayMs: -100 }, {}, /confirmed empty before the armed deadline/],
+    [{ stopDelayMs: 2_150 }, {}, null],
+    // A stale armed record names the arm before the last: no late halt is
+    // inferred from it, and the run proves nothing.
+    [{ staleArmed: true }, {}, /older arm than the last grant deadline/],
+    [{ sleepActed: 'during' }, {}, /lab sleep rehearsal acted on the original \(paused\)/],
+    [{ profileCommitted: true }, {}, /loss timing profile was committed during the run \(cnv-lab-c1\)/],
   ]) {
     const { evidence } = await run(overrides, scenario);
     if (!pattern) {
@@ -460,11 +522,128 @@ test('phase1 proof 10 outage never credits missing evidence in the assessment', 
     [copy => { copy.faults.pause.run_log.seconds = '120'; }, /freeze of the sole voter's daemon was not observed/],
     [copy => { copy.identities.after['cnv-lab-h2'] = { error: 'x' }; }, /cnv-lab-h2: no unit identity/],
     [copy => { copy.resume_rounds.forEach(round => { delete round.hosts['cnv-lab-h1']; }); }, /never observed running in a host scope/],
+    [copy => { copy.sleep = { error: 'timeout' }; }, /armed deadline is unknown/],
+    [copy => { copy.sleep.truncated = true; }, /armed deadline is unknown/],
+    [copy => { copy.sleep.boot = boot(9); }, /armed deadline is unknown/],
+    [copy => { copy.sleep.records = copy.sleep.records.filter(row => row.event !== 'armed'); }, /announced no armed deadline/],
+    [copy => { copy.supervisor['cnv-lab-h1'].find(row => row.event === 'stop').permit = '8'; }, /another permit than the stop/],
+    [copy => { const row = copy.supervisor['cnv-lab-h1'].find(row => row.event === 'stop');
+      copy.supervisor['cnv-lab-h1'].push({ ...row }); }, /more than one stop/],
+    [copy => { copy.sleep.records.at(-1).deadline_ns = String(BigInt(copy.result.original.stop.grant_deadline_host_boot_ns) + 1n); },
+      /armed deadline lies past/],
+    // A stop between the fault's spawn and the observed freeze is not shown
+    // while control was absent.
+    [copy => { copy.faults.pause.mac_confirmed_ns = copy.result.original.stop.latest_ns; }, /not shown after the freeze was confirmed/],
   ]) {
     const result = without(mutate);
     assert.notEqual(result.verdict, 'passed');
     assert.match(result.missing.join(' '), pattern);
   }
+});
+
+test('phase1 proof 10 outage times the halt from the armed deadline, not the later grant deadline', async () => {
+  const { planned, evidence } = await run();
+  assert.equal(evidence.status, 'passed');
+  const due = BigInt(evidence.result.original.armed.deadline_ns);
+  const granted = BigInt(evidence.result.original.stop.grant_deadline_host_boot_ns);
+  const halt = BigInt(proof10OutageLimits.halt_bound_ns);
+  const last = evidence.outage_rounds.at(-1);
+  // One extra target read at a boot time between the two bounds.
+  const read = (populated, boottime) => {
+    const copy = structuredClone(evidence);
+    const stamp = { boot: boot(2), boottime_ns: String(boottime), realtime_ns: String(real0 + boottime) };
+    copy.outage_rounds.splice(1, 0, { ...structuredClone(last), index: 99, hosts: { ...last.hosts,
+      'cnv-lab-h1': { scopes: [{ execution: original, populated }], before: stamp, after: stamp,
+        mac_sent_ns: last.mac_sent_ns, mac_received_ns: last.mac_received_ns } } });
+    return assessProof10Outage(planned, copy);
+  };
+  const lateRun = due + halt + 50_000_000n;
+  assert.ok(lateRun < granted + halt);
+  const running = read(true, lateRun);
+  assert.equal(running.verdict, 'failed');
+  assert.match(running.failures.join(' '), /observed running in its scope after its deadline and halt bound/);
+  // Populated just inside the bound is no failure.
+  assert.deepEqual(read(true, due + halt - 20_000_000n).failures.filter(line => /halt bound/.test(line)), []);
+  // Empty in a read that ended before the armed deadline: not the deadline halt.
+  const early = read(false, due - 20_000_000n);
+  assert.notEqual(early.verdict, 'passed');
+  assert.match(early.missing.join(' '), /observed empty before its armed deadline/);
+  // A read stamped in the 10 ms step that holds the deadline proves nothing early.
+  assert.match(read(false, due - 10_000_000n).missing.join(' '), /before its armed deadline/);
+  assert.doesNotMatch(read(false, due).missing.join(' '), /before its armed deadline/);
+  // The sleep record shapes: an armed record without its deadline is not used.
+  const planless = sleepRecords({ boot: boot(2), truncated: false, rejected: 0, records: [
+    { event: 'armed', execution: original, permit: '7', boot: boot(2), boot_ns: '5', deadline_ns: null },
+    { event: 'armed', execution: original, permit: '7', boot: boot(9), boot_ns: '6', deadline_ns: '9' },
+    { event: 'armed', execution: restarted, permit: '7', boot: boot(2), boot_ns: '7', deadline_ns: '9' },
+    { event: 'armed', execution: original, permit: '7', boot: boot(2), boot_ns: '20', deadline_ns: '30' },
+    { event: 'armed', execution: original, permit: '7', boot: boot(2), boot_ns: '10', deadline_ns: '25' },
+    { event: 'refused', execution: original, permit: '7', boot: boot(2), boot_ns: '11', deadline_ns: '25', reason: 'deadline' },
+  ] }, planned.target, original);
+  assert.deepEqual(planless.armed.map(row => row.deadline_ns), ['25', '30']);
+  assert.deepEqual(planless.acted.map(row => row.event), ['refused']);
+  assert.equal(sleepRecords({ boot: boot(2), records: [] }, planned.target, original), null);
+  assert.equal(sleepRecords({ error: 'x' }, planned.target, original), null);
+});
+
+test('phase1 proof 10 outage guest reads only validated lab sleep records of this boot for one execution', t => {
+  const root = mkdtempSync(join(tmpdir(), 'proof10-outage-guest-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const guest = join(root, 'guest');
+  const bin = join(root, 'bin');
+  const pin = 'a'.repeat(64);
+  for (const dir of [bin, join(guest, 'opt/canaveral-lab-managed'), join(guest, 'proc/sys/kernel/random'), join(guest, 'etc')]) {
+    mkdirSync(dir, { recursive: true });
+  }
+  writeFileSync(join(guest, 'proc/sys/kernel/random/boot_id'), boot(2) + '\n');
+  writeFileSync(join(guest, 'etc/canaveral-lab-guest'), '');
+  const stub = (name, body) => writeFileSync(join(bin, name), body, { mode: 0o755 });
+  stub('uname', '#!/bin/sh\ncase "$1" in -s) echo Linux ;; -m) echo aarch64 ;; esac\n');
+  // The supervisor's tracing JSON: every value a string, unknown fields left out.
+  const armed = { event: 'armed', execution: original, permit: '7', boot: boot(2), boot_ns: '5000000000',
+    deadline_ns: '94725000000', message: 'lab sleep rehearsal' };
+  const line = (target, fields, bootId = boot(2).replaceAll('-', '')) => JSON.stringify({ _BOOT_ID: bootId,
+    __MONOTONIC_TIMESTAMP: '5040000', __REALTIME_TIMESTAMP: '1766000005040000', MESSAGE: JSON.stringify({ target, fields }) });
+  const sleep = 'canaveral::lab_sleep_evidence';
+  writeFileSync(join(root, 'journal'), [
+    line(sleep, armed),
+    line(sleep, { event: 'refused', execution: original, permit: '7', boot: boot(2), deadline_ns: '94725000000', reason: 'not_lab_guest',
+      message: 'lab sleep rehearsal' }),
+    line(sleep, { ...armed, deadline_ns: undefined }),
+    line(sleep, { ...armed, boot_ns: undefined }),
+    line(sleep, { ...armed, permit: '60000000-0000-0000-0000-000000000001' }),
+    line(sleep, { ...armed, event: 'resumed' }),
+    line(sleep, { ...armed, execution: restarted }),
+    line(sleep, armed, 'f'.repeat(32)),
+    line('canaveral::vm_placement_evidence', { event: 'deadline', execution: original, boot: boot(2), deadline_ns: '94975000000' }),
+  ].join('\n') + '\n');
+  stub('journalctl', `#!/bin/sh\necho "$@" >> "${join(root, 'journal-args')}"\ncat "${join(root, 'journal')}"\n`);
+  const script = readFileSync(fileURLToPath(new URL('./proof10-outage-guest.sh', import.meta.url)), 'utf8')
+    .replaceAll('$EUID != 0', '1 == 0')
+    .replaceAll(/\/(?:opt|etc|proc)\//g, match => '$LAB_GUEST' + match);
+  const endpoint = { c1: '198.18.124.1', h1: '198.18.124.5', h2: '198.18.124.6' };
+  const call = (slot, operation, args = [], env = {}) => {
+    writeFileSync(join(guest, 'opt/canaveral-lab-managed/owner'), JSON.stringify({ build_sha256: pin, guest: 'cnv-lab-' + (env.OWNER ?? slot) }));
+    return spawnSync('/bin/bash', ['-c', script, 'proof10-outage-guest', pin, 'cnv-lab-' + slot, env.ENDPOINT ?? endpoint[slot],
+      operation, ...args], { cwd: guest, encoding: 'utf8', env: { ...process.env, PATH: bin + ':' + process.env.PATH, LAB_GUEST: guest } });
+  };
+  const read = call('h1', 'sleep-records', [original, '1766000000']);
+  assert.equal(read.status, 0, read.stderr);
+  const clocks = { journal_boot: boot(2), monotonic_us: '5040000', realtime_us: '1766000005040000' };
+  assert.deepEqual(JSON.parse(read.stdout), { boot: boot(2), rejected: 4, truncated: false, records: [
+    { event: 'armed', execution: original, permit: '7', boot: boot(2), boot_ns: '5000000000', deadline_ns: '94725000000',
+      reason: null, ...clocks },
+    { event: 'refused', execution: original, permit: '7', boot: boot(2), boot_ns: null, deadline_ns: '94725000000',
+      reason: 'not_lab_guest', ...clocks },
+  ] });
+  assert.match(readFileSync(join(root, 'journal-args'), 'utf8'), /-b -u canaveral-supervisor.service --since=@1766000000 -o json --no-pager/);
+  assert.match(call('c1', 'sleep-records', [original, '1766000000']).stderr, /VM host slot with its mesh endpoint/);
+  assert.match(call('h1', 'sleep-records', [original, '1766000000'], { ENDPOINT: '198.18.124.6' }).stderr, /mesh endpoint/);
+  assert.match(call('h1', 'sleep-records', ['x', '1766000000']).stderr, /invalid execution selector/);
+  assert.match(call('h1', 'sleep-records', [original, 'soon']).stderr, /invalid journal lower bound/);
+  assert.match(call('h1', 'sleep-records', [original]).stderr, /takes an execution and a journal lower bound/);
+  assert.match(call('h1', 'sleep-records', [original, '1766000000'], { OWNER: 'h2' }).stderr, /owner differs/);
+  assert.match(call('h1', 'pause').stderr, /unknown proof 10 outage operation/);
 });
 
 test('phase1 proof 10 outage waits for the self-healing thaw on interruption and reports unconfirmed cleanup', async () => {

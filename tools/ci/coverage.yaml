@@ -1000,6 +1000,8 @@ coverage:
           - "lab::phase1 proof 10 outage fails a late halt, a start while frozen, overlap, a second restart or a recorded loss"
           - "lab::phase1 proof 10 outage is inconclusive without a restart, a deadline halt, the outage or an unchanged voter"
           - "lab::phase1 proof 10 outage never credits missing evidence in the assessment"
+          - "lab::phase1 proof 10 outage times the halt from the armed deadline, not the later grant deadline"
+          - "lab::phase1 proof 10 outage guest reads only validated lab sleep records of this boot for one execution"
           - "lab::phase1 proof 10 outage waits for the self-healing thaw on interruption and reports unconfirmed cleanup"
           - "lab::phase1 proof 10 outage entry point refuses without the phase1 lab profile or owned slots before any guest call"
       - job: core/lab-macos
@@ -1012,6 +1014,8 @@ coverage:
           - "lab::phase1 proof 10 outage fails a late halt, a start while frozen, overlap, a second restart or a recorded loss"
           - "lab::phase1 proof 10 outage is inconclusive without a restart, a deadline halt, the outage or an unchanged voter"
           - "lab::phase1 proof 10 outage never credits missing evidence in the assessment"
+          - "lab::phase1 proof 10 outage times the halt from the armed deadline, not the later grant deadline"
+          - "lab::phase1 proof 10 outage guest reads only validated lab sleep records of this boot for one execution"
           - "lab::phase1 proof 10 outage waits for the self-healing thaw on interruption and reports unconfirmed cleanup"
           - "lab::phase1 proof 10 outage entry point refuses without the phase1 lab profile or owned slots before any guest call"
   - capabilities:

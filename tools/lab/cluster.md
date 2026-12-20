@@ -1424,11 +1424,15 @@ node tools/lab/proof10-outage.mjs --receipt="$RECEIPT" --workload="$WORKLOAD_ID"
 
 `--pause-s` is 120 to 300 seconds (default 180), beyond the 90-second lease.
 `--resume-s` is 60 to 900 seconds (default 300). Preflight refuses before any
-fault unless c1, h1 and h2 match the receipt, and c1 leads with the
+fault unless c1, h1 and h2 match the receipt, each installed configuration
+names no lab Raft cuts and no lab loss profile, and c1 leads with the
 deployed renewal pin, the bootstrap options above, `lossTiming` `absent` and
 `lossPins` `none`. The named target must hold the only recent grant for the
 workload, a live supervisor deadline and the only populated scope; another
-execution or host makes the target ambiguous. The runner then calibrates all
+execution or host makes the target ambiguous. Its supervisor must also have
+announced an armed deadline for the execution in a lab sleep `armed` record,
+with no sleep rehearsal acting on it; only the phase1 build, with
+`lab-sleep-rehearsal`, writes one. The runner then calibrates all
 three clocks and runs `lab fault cnv-lab-c1 WITNESS daemon-pause` with the
 deployed unit and binary. While c1 is frozen it reads only systemd identities
 and host scopes. After the fault thaws c1 on its own, it reads status,
@@ -1436,22 +1440,38 @@ receipts and scopes every three seconds until one new execution of the
 workload runs and renews. It collects receipts, permits, supervisor records
 and conditions, then closes the calibrations. It never thaws, heals or
 restarts anything itself. Guest reads use the read-only verbs of
-`phase1-deploy-guest` and `drain-move-guest`.
+`phase1-deploy-guest`, `drain-move-guest` and `proof10-outage-guest`, which
+returns the target supervisor's lab sleep records for the execution.
+
+The halt is timed from the armed deadline, the one the watchdog enforces
+([lab sleep rehearsal](../../docs/vm-dispatch.md#lab-sleep-rehearsal)). The
+placement `deadline` and `stop` records name the grant deadline, sent plus
+the lease, which is later by the host's 250 ms clock-loss allowance and
+25 ms timer rounding. A halt on time is therefore confirmed before the grant
+deadline: the lab saw it 155 to 200 ms before. The stop time is when the
+supervisor confirmed the scope empty, so the halt came no later.
 
 A pass needs every one of the following:
 
 - c1 observed frozen, the same daemon invocation thawed after the requested
   time, and no decision on c1 while it was frozen;
-- the target supervisor's `stop` record for the original with cause
-  `unrequested`, at or up to 2.2 seconds after its deadline, that deadline no
-  later than the last ordinary grant's, and the stop mapped inside the outage;
-- the original's scope observed empty before the thaw, and never populated
-  after the deadline plus 2.2 seconds on the target's clock;
+- one `stop` record of the original on the target with cause `unrequested`,
+  at or up to 2.2 seconds after the armed deadline, mapped after the freeze
+  was observed and before the earliest thaw;
+- that armed deadline from the last `armed` record before the stop, with the
+  stop's permit, no later than the stop's grant deadline and later than the
+  previous grant deadline, so it is the last arm; the grant deadline no later
+  than the last ordinary grant's;
+- the original's scope observed empty after the freeze was observed and
+  before the thaw, in no read that ended before the armed deadline, and
+  never populated after the armed deadline plus 2.2 seconds on the target's
+  clock;
 - one new execution on a deployment host with an initial authority grant, a
   renewal, a supervisor deadline and a populated scope, whose first request
   comes after the original's stop, and, where recorded, its permit commit
   and launch too;
-- c1 unchanged after its return, and unchanged boots and host units.
+- c1 unchanged after its return, no loss timing profile committed, and
+  unchanged boots and host units.
 
 The run is `failed` (exit 1) when the original runs past its halt bound or
 runs again, anything starts while c1 is frozen, the two executions overlap,
