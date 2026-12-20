@@ -430,7 +430,12 @@ directory and advertised enrolment addresses. This writes the node's CA
 locally and returns the public `AddLearner` change. The operator then submits
 it as a membership intent. Start the learner with its committed
 `--replication-bind` after applying the intent. The learner verifies the
-admission against its enrolled pins before opening its store. Later starts
+admission against its enrolled pins before opening its store. It fetches
+that admission with an ordinary member report to any voter. A voter answers
+an admitted learner with the committed trust and any renewed certificate
+but writes no inventory, host contact or control-set confirmation for it:
+a learner reports through its own replica, and no voter may relay a report
+for a replication member. Later starts
 use the durable replica identity and require its database. If the process
 crashes after sealing `identity.json` and before creating the learner
 database, the operator must withdraw or remove that admission and enrol a

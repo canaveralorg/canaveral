@@ -4219,6 +4219,12 @@ coverage:
           - canaverald-bin::node_enrolment::member::tests::first_checkpoint_must_match_the_persisted_offer_epoch_in_both_directions
           - canaverald-bin::node_enrolment::control::tests::tls_enrolment_recovers_lost_reply_and_rejects_other_claims
   - capabilities:
+      - feature:learner-staging-trust-from-any-voter
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::learner_staging::staged_learner_takes_its_admission_from_a_follower_or_the_leader
+  - capabilities:
       - feature:enrolment-expired-token-recovery
     checks:
       - job: core/foundation

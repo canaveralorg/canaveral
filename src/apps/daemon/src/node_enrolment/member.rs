@@ -163,6 +163,32 @@ impl MemberState {
         state.with_placement_checkpoint(checkpoint.clone())
     }
 
+    /// An enrolled member pinned to `checkpoint`, contacting `endpoints` in
+    /// that order, saved in `directory` as `join` leaves it.
+    #[cfg(test)]
+    pub(super) fn enrolled_fixture(
+        directory: &Path,
+        key: &KeyPair,
+        certificate: Issued,
+        checkpoint: &Checkpoint,
+        endpoints: Vec<SocketAddr>,
+    ) -> Self {
+        let mut state = Self::vm_pair_fixture(certificate, checkpoint, endpoints);
+        state.private_key = STANDARD.encode(key.serialize_der());
+        state.write(directory, false).unwrap();
+        state
+    }
+
+    /// The persisted checkpoint and certificate.
+    #[cfg(test)]
+    pub(super) fn pins(&self) -> (Option<&Checkpoint>, Option<&Issued>) {
+        let certificate = match &self.phase {
+            Phase::Active { certificate } => Some(certificate),
+            Phase::Pending { .. } => None,
+        };
+        (self.checkpoint.as_ref(), certificate)
+    }
+
     pub fn read(directory: &Path) -> Result<Option<Self>, Failure> {
         let state: Option<Self> = load(&directory.join(FILE))?;
         if state.as_ref().is_some_and(|state| {

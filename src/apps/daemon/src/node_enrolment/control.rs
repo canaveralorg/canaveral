@@ -2918,6 +2918,14 @@ async fn report(
     if !current.authorities().contains(&ca.certificate) {
         return Err(crypto_error());
     }
+    // A learner reports through its own replica and attests through Raft
+    // progress. The store lets no voter relay a report for a replication
+    // member, so a learner staging its replica gets only its trust here, the
+    // same reply from the leader as from a follower. A voter's report still
+    // proposes: the first voter's host role reports only over this path.
+    if replicated && admitted_learner(&current, subject) {
+        return renewed(ca, subject, &key, renew, lifetime);
+    }
     if let Some(position) = confirmed.filter(|_| replicated) {
         if let Ok(evidence) = store.committed_trust_evidence(position.into()).await {
             let confirmation = ControlSetConfirmation {
@@ -2987,13 +2995,37 @@ async fn report(
         None,
     )
     .await?;
-    if renew {
-        let der = STANDARD.decode(key).map_err(|_| crypto_error())?;
-        let key = rcgen::SubjectPublicKeyInfo::from_der(&der).map_err(|_| crypto_error())?;
-        Ok(Some(ca.issue(subject, &key, lifetime)?))
-    } else {
-        Ok(None)
+    renewed(ca, subject, &key, renew, lifetime)
+}
+
+/// Whether `subject` is exactly a learner of the verified committed roster:
+/// a peer with its replication identity that no voter set names.
+fn admitted_learner(current: &Cluster, subject: SubjectId) -> bool {
+    current.checkpoint.as_ref().is_some_and(|checkpoint| {
+        checkpoint
+            .peers
+            .get(&subject.node_id)
+            .is_some_and(|peer| peer.identity == subject.replication_identity())
+            && !checkpoint
+                .voter_sets
+                .iter()
+                .any(|voters| voters.contains(&subject.node_id))
+    })
+}
+
+fn renewed(
+    ca: &Authority,
+    subject: SubjectId,
+    key: &str,
+    renew: bool,
+    lifetime: u64,
+) -> Result<Option<Issued>, Failure> {
+    if !renew {
+        return Ok(None);
     }
+    let der = STANDARD.decode(key).map_err(|_| crypto_error())?;
+    let key = rcgen::SubjectPublicKeyInfo::from_der(&der).map_err(|_| crypto_error())?;
+    Ok(Some(ca.issue(subject, &key, lifetime)?))
 }
 
 #[cfg(test)]

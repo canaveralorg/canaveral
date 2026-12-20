@@ -21,6 +21,8 @@ use std::{
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
+#[path = "renewal_replication_tests/learner_staging.rs"]
+mod learner_staging;
 #[path = "renewal_replication_tests/promise.rs"]
 mod promise;
 
@@ -583,6 +585,8 @@ enum VoterFixture {
     },
     Loss(Arc<LossVoters>),
     PromisePair(Arc<LossVoters>),
+    /// Three voters with lease-aware ordinary renewal, as `serve` runs it.
+    LeaseAware(Arc<LossVoters>),
 }
 
 async fn fixed_voters_with_clock(
@@ -597,7 +601,10 @@ async fn fixed_voters_with_clock(
     Actor,
 ) {
     let ids = match fixture {
-        VoterFixture::Renewal | VoterFixture::Membership | VoterFixture::Loss(_) => 78..=80,
+        VoterFixture::Renewal
+        | VoterFixture::Membership
+        | VoterFixture::Loss(_)
+        | VoterFixture::LeaseAware(_) => 78..=80,
         VoterFixture::VmMove { .. } => 78..=81,
         VoterFixture::PromisePair(_) => 78..=79,
     };
@@ -633,8 +640,11 @@ async fn fixed_voters_with_clock(
         &leader,
         first.directory.path(),
         canaverald::LossBootstrap {
-            lab_timing: matches!(fixture, VoterFixture::Loss(_) | VoterFixture::PromisePair(_)),
-            failover: matches!(&fixture, VoterFixture::Loss(simulation) | VoterFixture::PromisePair(simulation) if simulation.failover)
+            lab_timing: matches!(
+                fixture,
+                VoterFixture::Loss(_) | VoterFixture::PromisePair(_) | VoterFixture::LeaseAware(_)
+            ),
+            failover: matches!(&fixture, VoterFixture::Loss(simulation) | VoterFixture::PromisePair(simulation) | VoterFixture::LeaseAware(simulation) if simulation.failover)
                 || matches!(fixture, VoterFixture::VmMove { failover: true }),
         },
     )
@@ -763,6 +773,9 @@ async fn fixed_voters_with_clock(
             VoterFixture::Loss(simulation) => options.gate = Arc::new(simulation.gate(index)),
             VoterFixture::PromisePair(simulation) => {
                 options.renewal_freshness = Duration::from_secs(5);
+                options.gate = Arc::new(simulation.gate_with(index, OrdinaryRenewal::LeaseAware));
+            }
+            VoterFixture::LeaseAware(simulation) => {
                 options.gate = Arc::new(simulation.gate_with(index, OrdinaryRenewal::LeaseAware));
             }
             _ => {}
