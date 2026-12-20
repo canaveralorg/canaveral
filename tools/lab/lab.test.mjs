@@ -4785,7 +4785,8 @@ function slotFixture(t) {
     }
     rmSync(home, { recursive: true, force: true });
   });
-  const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+  const id = n => n === 0 ? '00000000-0000-0000-0000-000000000000'
+    : `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
   const record = {
     host: id(1), journalID: id(2), sequence: 3, boot: id(4), roots: ['/private-root-marker'], reservations: [],
   };

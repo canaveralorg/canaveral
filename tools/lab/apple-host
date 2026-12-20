@@ -202,14 +202,14 @@ slot_entry() {
     problem='is not a regular file'
   elif [[ ! -O $path ]]; then
     problem='belongs to another account'
+  elif [[ ! -r $path ]] || [[ $type == directory && ! -x $path ]] ||
+    [[ $type == lock && ! -w $path ]]; then
+    problem='is unreadable or lacks required access'
   elif ! loose=$(find "$path" -prune \( -perm -040 -o -perm -020 -o -perm -010 \
     -o -perm -004 -o -perm -002 -o -perm -001 \) -print 2>/dev/null); then
     problem='cannot be inspected'
   elif [[ -n $loose ]]; then
     problem='is accessible to group or other accounts'
-  elif [[ ! -r $path ]] || [[ $type == directory && ! -x $path ]] ||
-    [[ $type == lock && ! -w $path ]]; then
-    problem='is unreadable or lacks required access'
   fi
   [[ -z $problem ]] && return 0
   printf '%s %s.\n' "$label" "$problem"
