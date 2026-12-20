@@ -402,7 +402,11 @@ rules on every platform without the kernel. The unit test
 runs the enrolled resolver's three outcomes over UDP and TCP in both zones,
 with rotation and wrong sources. The native fixture sends them through
 `poll_project_answers` on the routed Linux adapter, again after cleanup in a
-newer generation; its publisher stands in for the executor's name grammar.
+newer generation. Its publisher stands in for the executor's name grammar.
+The fixture checks the zero TTL on project addresses and counts three UDP
+queries from a separate transit host before the receiving mesh guard. The
+refusal checks cover the network and resolver together. They cannot
+identify which layer dropped a query.
 
 ## Integration seams
 

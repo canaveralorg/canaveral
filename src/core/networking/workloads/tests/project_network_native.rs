@@ -294,12 +294,12 @@ mod linux {
         let count = socket.recv(&mut reply).unwrap();
         assert!(count >= question_length);
         assert_eq!(reply[..2], question[..2]);
-        println!("{}", answer(&reply[..count], question_length));
+        println!("{}", answer(&reply[..count], question_length, name));
     }
 
     /// The A records of a reply to a question of `question_length` bytes, in
     /// order and separated by spaces, or `rcode N` when it holds none.
-    fn answer(reply: &[u8], question_length: usize) -> String {
+    fn answer(reply: &[u8], question_length: usize, name: &str) -> String {
         let records = usize::from(u16::from_be_bytes([reply[6], reply[7]]));
         if records == 0 {
             return format!("rcode {}", reply[3] & 15);
@@ -319,6 +319,11 @@ mod linux {
                     [0xc0, 0x0c, 0, 1],
                     "an A record for the question"
                 );
+                if let Some((_, zone)) = name.rsplit_once('.') {
+                    if zone.eq_ignore_ascii_case("cvl") || zone.eq_ignore_ascii_case("cnv") {
+                        assert_eq!(&record[6..10], &[0; 4], "{name} has a nonzero TTL");
+                    }
+                }
                 Ipv4Addr::new(record[12], record[13], record[14], record[15]).to_string()
             })
             .collect::<Vec<_>>()

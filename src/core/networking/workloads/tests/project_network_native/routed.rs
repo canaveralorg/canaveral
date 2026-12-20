@@ -43,7 +43,7 @@ pub(super) fn tcp_dns(gateway: &str, name: &str) {
 pub(super) fn tcp_dns_answer(gateway: &str, name: &str) {
     let (question, response) = tcp_exchange(gateway, name);
     assert_eq!(&response[..2], &question[..2]);
-    println!("{}", answer(&response, question.len()));
+    println!("{}", answer(&response, question.len(), name));
 }
 
 fn tcp_exchange(gateway: &str, name: &str) -> (Vec<u8>, Vec<u8>) {
@@ -264,17 +264,67 @@ fn routed_project_answers(
     );
 }
 
-/// `poll_project_answers` answers none of: an address the member's port does
-/// not own, a same-project member on the other host, and that host itself.
-/// The publisher is not asked for any of them.
+/// The routed stack refuses an unassigned address, a member on the other
+/// host and a transit host. The sender's own output rule would stop the
+/// second host before the receiving boundary, so use a separate namespace
+/// for the third case and count its packets before the receiving guard.
+/// These probes test the combined network and resolver policy.
 fn routed_answers_refuse_other_sources(
     resolver: &DnsServer,
     client: &Guest,
     remote_member: &Guest,
-    remote_host: &Guest,
+    receiver: &Guest,
     gateway: Ipv4Addr,
     remote_address: Ipv4Addr,
 ) {
+    let transit = Guest::new("cvl-dns-transit");
+    let source = "198.18.1.4";
+    connect_transit(&transit, "dns", "198.18.1.4/29");
+    ip(&[
+        "-n",
+        transit.0,
+        "route",
+        "add",
+        &format!("{gateway}/32"),
+        "via",
+        "198.18.1.1",
+        "dev",
+        LINK,
+    ]);
+    nft(receiver, &["add", "table", "inet", "fixture_receive"]);
+    nft(
+        receiver,
+        &[
+            "add",
+            "chain",
+            "inet",
+            "fixture_receive",
+            "dns",
+            "{ type filter hook prerouting priority -301; policy accept; }",
+        ],
+    );
+    nft(
+        receiver,
+        &[
+            "add",
+            "rule",
+            "inet",
+            "fixture_receive",
+            "dns",
+            "iifname",
+            &format!("\"{LINK}\""),
+            "ip",
+            "saddr",
+            source,
+            "ip",
+            "daddr",
+            &gateway.to_string(),
+            "udp",
+            "dport",
+            &DNS.to_string(),
+            "counter",
+        ],
+    );
     let unassigned = "10.128.0.9";
     let (link, _) = client.interface();
     let address = format!("{unassigned}/32");
@@ -284,7 +334,7 @@ fn routed_answers_refuse_other_sources(
     for (guest, source) in [
         (client, unassigned),
         (remote_member, remote_address.as_str()),
-        (remote_host, "198.18.1.2"),
+        (&transit, source),
     ] {
         for name in [
             "routed.cvl".to_owned(),
@@ -298,6 +348,14 @@ fn routed_answers_refuse_other_sources(
                 .unwrap();
             assert!(attempt.success(), "{source} could not send {name}");
         }
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while ingress_counters(receiver, "dns") != [3] {
+        assert!(
+            Instant::now() < deadline,
+            "transit DNS probes did not reach the gateway"
+        );
+        std::thread::sleep(Duration::from_millis(10));
     }
     let until = Instant::now() + Duration::from_millis(150);
     while Instant::now() < until {
@@ -315,6 +373,8 @@ fn routed_answers_refuse_other_sources(
         );
         std::thread::sleep(Duration::from_millis(5));
     }
+    nft(receiver, &["delete", "table", "inet", "fixture_receive"]);
+    ip(&["link", "del", "transit-dns"]);
     ip(&["-n", client.0, "addr", "del", &address, "dev", &link]);
 }
 
@@ -894,7 +954,7 @@ pub(super) fn run() {
         &resolver,
         &client,
         &server,
-        &second,
+        &first,
         a_slice.gateway(),
         b_address,
     );
