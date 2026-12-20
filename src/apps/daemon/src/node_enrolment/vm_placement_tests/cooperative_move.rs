@@ -12,7 +12,7 @@ use canaveral_domain::testing::compute::{vm_spec, VmExecutionPlan};
 
 /// One full pass of the leader's placement reconciler: every page of the
 /// permanent scan, as one tick of `remote_placement::run` does.
-async fn reconcile(reconciler: &mut PlacementReconciler, store: &SqliteStore) {
+pub(super) async fn reconcile(reconciler: &mut PlacementReconciler, store: &SqliteStore) {
     for _ in 0..64 {
         match reconciler.step(store, true, None, None).await {
             Ok(true) => continue,
@@ -23,7 +23,7 @@ async fn reconcile(reconciler: &mut PlacementReconciler, store: &SqliteStore) {
     panic!("placement scan did not end");
 }
 
-async fn execution(
+pub(super) async fn execution(
     store: &SqliteStore,
     controller: NodeActor,
     object: Object,
@@ -42,7 +42,11 @@ async fn execution(
 }
 
 /// What a host sees of its own slot.
-async fn host_view(store: &SqliteStore, host: SubjectId, object: Object) -> PermanentExecution {
+pub(super) async fn host_view(
+    store: &SqliteStore,
+    host: SubjectId,
+    object: Object,
+) -> PermanentExecution {
     let View::PermanentExecution(view) = read_settled(store, || Query {
         actor: Actor::Node(host.actor()),
         at: now(),
@@ -59,7 +63,7 @@ async fn host_view(store: &SqliteStore, host: SubjectId, object: Object) -> Perm
 /// The enrolled daemon's committed contact report, which the cluster VM
 /// planner needs to be recent. A report inside the minimum interval is
 /// refused and the earlier one stays recent.
-async fn observe(store: &SqliteStore, host: SubjectId, inventory: &NodeInventory) {
+pub(super) async fn observe(store: &SqliteStore, host: SubjectId, inventory: &NodeInventory) {
     let View::HostContact(contact) = read_settled(store, || Query {
         actor: Actor::Internal,
         at: now(),
@@ -97,7 +101,7 @@ async fn observe(store: &SqliteStore, host: SubjectId, inventory: &NodeInventory
 
 /// The committed admission the control endpoint makes for a granted VM
 /// start. Returns the apply outcome so a test can see a refusal.
-async fn admit(
+pub(super) async fn admit(
     store: &SqliteStore,
     work: PermanentWork,
     checkpoint: &Checkpoint,
@@ -167,7 +171,7 @@ async fn admit(
     (applied, admission)
 }
 
-fn stopped(work: PermanentWork, execution: ProtectedExecution) -> placement::VmStop {
+pub(super) fn stopped(work: PermanentWork, execution: ProtectedExecution) -> placement::VmStop {
     placement::VmStop {
         work,
         execution,
@@ -186,7 +190,7 @@ fn stopped(work: PermanentWork, execution: ProtectedExecution) -> placement::VmS
 
 impl VmClient {
     /// The host's offer poll, as `vm_sessions` makes it.
-    async fn offer(&self) -> Option<ClusterVmOffer> {
+    pub(super) async fn offer(&self) -> Option<ClusterVmOffer> {
         let nonce = Uuid::new_v4();
         match self
             .exchange(placement::Request::VmOffers { nonce, after: None })
@@ -203,7 +207,7 @@ impl VmClient {
         }
     }
 
-    async fn running(
+    pub(super) async fn running(
         &self,
         work: PermanentWork,
         execution: ProtectedExecution,
@@ -229,7 +233,7 @@ impl VmClient {
 
     /// A terminal report through the protected stop gate, with the receipt
     /// kind control committed it under.
-    async fn terminal(
+    pub(super) async fn terminal(
         &self,
         stop: &placement::VmStop,
     ) -> Result<Option<placement::VmTerminalReceipt>, Failure> {
@@ -251,6 +255,57 @@ impl VmClient {
             _ => panic!("unexpected stop reply"),
         }
     }
+}
+
+/// Creates the tenant and a failover-protected cluster VM managed
+/// directly, through the operator's committed commands, without placing it:
+/// the leader's reconciler chooses the host.
+pub(super) async fn create_cluster_vm(
+    store: &SqliteStore,
+    operator: Actor,
+    controller: NodeActor,
+    host: SubjectId,
+    object: Object,
+    inventory: &NodeInventory,
+) {
+    let plan = VmExecutionPlan {
+        object,
+        owner: operator,
+        controller,
+        node: host.actor(),
+        architecture: inventory.architecture.clone(),
+        at: now(),
+    };
+    for command in plan.tenant() {
+        let applied = settle(store, command).await;
+        assert!(
+            matches!(
+                applied,
+                Applied::Resource(_) | Applied::Rejected(ErrorCode::AlreadyExists)
+            ),
+            "{applied:?}"
+        );
+    }
+    let operation = Uuid::new_v4();
+    let created = settle(
+        store,
+        Command::V2(CommandV2 {
+            actor: operator,
+            at: now(),
+            operation: Some(Operation {
+                id: operation,
+                fingerprint: Fingerprint::of(operation.as_bytes()),
+            }),
+            if_match: None,
+            mutation: Mutation::CreateClusterVm {
+                object,
+                spec: Box::new(vm_spec(&inventory.architecture)),
+                manager: PermanentManager::Direct,
+            },
+        }),
+    )
+    .await;
+    assert!(matches!(created, Applied::Resource(_)), "{created:?}");
 }
 
 async fn hold(store: &SqliteStore, controller: NodeActor, host: SubjectId, draining: bool) {
@@ -281,7 +336,7 @@ fn receipt(result: &Result<Option<placement::VmTerminalReceipt>, Failure>) -> St
     }
 }
 
-fn refused(result: Result<Option<placement::VmTerminalReceipt>, Failure>) {
+pub(super) fn refused(result: Result<Option<placement::VmTerminalReceipt>, Failure>) {
     assert!(
         matches!(
             result,
@@ -292,7 +347,7 @@ fn refused(result: Result<Option<placement::VmTerminalReceipt>, Failure>) {
     );
 }
 
-fn terminal(result: Result<Option<placement::VmTerminalReceipt>, Failure>) {
+pub(super) fn terminal(result: Result<Option<placement::VmTerminalReceipt>, Failure>) {
     assert_eq!(receipt(&result), "terminal");
 }
 
@@ -351,44 +406,7 @@ async fn cooperative_drain_moves_a_cluster_vm_through_the_leader_reconciler() {
     observe(&store, h1.subject, &inventory).await;
 
     let object = host_vm(h1.subject, 7);
-    let plan = VmExecutionPlan {
-        object,
-        owner: operator,
-        controller,
-        node: h1.subject.actor(),
-        architecture: inventory.architecture.clone(),
-        at: now(),
-    };
-    for command in plan.tenant() {
-        let applied = settle(&store, command).await;
-        assert!(
-            matches!(
-                applied,
-                Applied::Resource(_) | Applied::Rejected(ErrorCode::AlreadyExists)
-            ),
-            "{applied:?}"
-        );
-    }
-    let operation = Uuid::new_v4();
-    let created = settle(
-        &store,
-        Command::V2(CommandV2 {
-            actor: operator,
-            at: now(),
-            operation: Some(Operation {
-                id: operation,
-                fingerprint: Fingerprint::of(operation.as_bytes()),
-            }),
-            if_match: None,
-            mutation: Mutation::CreateClusterVm {
-                object,
-                spec: Box::new(vm_spec(&inventory.architecture)),
-                manager: PermanentManager::Direct,
-            },
-        }),
-    )
-    .await;
-    assert!(matches!(created, Applied::Resource(_)), "{created:?}");
+    create_cluster_vm(&store, operator, controller, h1.subject, object, &inventory).await;
 
     let lane = Arc::new(renewal::Lane::for_fixed_roster(&store).await.unwrap());
     let (stop_listener, server) =
@@ -764,44 +782,7 @@ async fn cooperative_vm_move_survives_a_leader_change_between_its_steps() {
     }
     observe(store, h1, &inventory).await;
     let object = host_vm(h1, 9);
-    let plan = VmExecutionPlan {
-        object,
-        owner: operator,
-        controller,
-        node: h1.actor(),
-        architecture: inventory.architecture.clone(),
-        at: now(),
-    };
-    for command in plan.tenant() {
-        let applied = settle(store, command).await;
-        assert!(
-            matches!(
-                applied,
-                Applied::Resource(_) | Applied::Rejected(ErrorCode::AlreadyExists)
-            ),
-            "{applied:?}"
-        );
-    }
-    let operation = Uuid::new_v4();
-    let created = settle(
-        store,
-        Command::V2(CommandV2 {
-            actor: operator,
-            at: now(),
-            operation: Some(Operation {
-                id: operation,
-                fingerprint: Fingerprint::of(operation.as_bytes()),
-            }),
-            if_match: None,
-            mutation: Mutation::CreateClusterVm {
-                object,
-                spec: Box::new(vm_spec(&inventory.architecture)),
-                manager: PermanentManager::Direct,
-            },
-        }),
-    )
-    .await;
-    assert!(matches!(created, Applied::Resource(_)), "{created:?}");
+    create_cluster_vm(store, operator, controller, h1, object, &inventory).await;
 
     let mut first_leader = PlacementReconciler::new(controller);
     reconcile(&mut first_leader, store).await;

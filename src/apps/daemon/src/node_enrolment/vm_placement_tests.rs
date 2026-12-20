@@ -17,6 +17,8 @@ use canaverald::{
 mod cooperative_move;
 #[path = "vm_placement_tests/installed.rs"]
 mod installed;
+#[path = "vm_placement_tests/operator_drain.rs"]
+mod operator_drain;
 
 #[path = "vm_placement_tests/process_tests.rs"]
 mod process;

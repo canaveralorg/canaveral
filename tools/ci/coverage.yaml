@@ -3670,6 +3670,9 @@ coverage:
           - canaveral_domain::apply::cluster_tests::cluster_authority_matrix_and_indistinguishable_node_errors
           - canaveral_store::replication::tests::vm_dispatch::the_operator_drain_is_a_gated_vm_dispatch_entry
           - command_roundtrip::command_roundtrip
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::operator_drain::operator_drain_on_a_follower_moves_a_protected_vm_through_the_leader_reconciler
   - capabilities:
       - api:setNodePlacement
     checks:
@@ -9678,6 +9681,7 @@ coverage:
         tests:
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::cooperative_move::cooperative_drain_moves_a_cluster_vm_through_the_leader_reconciler
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::cooperative_move::cooperative_vm_move_survives_a_leader_change_between_its_steps
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::operator_drain::operator_drain_on_a_follower_moves_a_protected_vm_through_the_leader_reconciler
   - capabilities:
       - command:CreatePermanent
       - command:EditPermanent
