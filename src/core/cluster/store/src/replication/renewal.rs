@@ -172,6 +172,11 @@ impl History {
                 && epochs.wrote(grant.authority.leader.epoch, grant.intent)
                 && epochs.at(grant.authority.membership.index) == grant.authority.leader.epoch
                 && grant.authority.leader.valid()
+                // A leader renews only executions of its own epoch, so an
+                // inherited grant keeps naming the epoch that wrote it.
+                && protected_renewal(&grant.command).is_none_or(|(renewal, _)| {
+                    renewal.execution.epoch == grant.authority.leader.epoch
+                })
                 && body.actor == Actor::Internal
                 && !matches!(grant.outcome, Outcome::V1(Applied::Rejected(_)))
                 && grant.bounded()
@@ -1235,33 +1240,64 @@ pub(crate) fn installed(
         {
             return Err(StoreError::Corrupt);
         }
-        if let Command::V2(canaveral_domain::CommandV2 {
-            mutation:
-                canaveral_domain::Mutation::RenewProtectedExecution {
-                    renewal,
-                    committing_term,
-                },
-            ..
-        }) = &grant.command
-        {
-            let rows = Rows::new(
-                tx,
-                #[cfg(test)]
-                None,
-            );
-            // The snapshot's validation bound the grant's leader to the
-            // epoch that wrote it; an inherited grant restores in that epoch.
-            canaveral_domain::persistence::check_inventory_grant_in(
-                &rows,
-                renewal,
-                *committing_term,
-                grant.authority.leader.epoch,
-            )?;
-        }
+        restore_check(tx, grant)?;
         save_active(tx, *key, grant)?;
     }
     save_raft_state(tx, HISTORY, &history.recent)?;
     save_raft_state(tx, STATE, &state)
+}
+
+/// The protected renewal a grant confirms and the term that committed it.
+fn protected_renewal(command: &Command) -> Option<(&canaveral_domain::LeaseRenewal, u64)> {
+    let Command::V2(body) = command;
+    match &body.mutation {
+        canaveral_domain::Mutation::RenewProtectedExecution {
+            renewal,
+            committing_term,
+        } => Some((renewal, *committing_term)),
+        _ => None,
+    }
+}
+
+/// A keyed protected grant restores only when the inventory and ledger
+/// already hold it. The snapshot's validation bound the grant's leader to
+/// the epoch that wrote it; an inherited grant restores in that epoch.
+fn restore_check(tx: &Connection, grant: &Grant) -> StorageResult<()> {
+    let Some((renewal, committing_term)) = protected_renewal(&grant.command) else {
+        return Ok(());
+    };
+    canaveral_domain::persistence::check_inventory_grant_in(
+        &Rows::new(
+            tx,
+            #[cfg(test)]
+            None,
+        ),
+        renewal,
+        committing_term,
+        grant.authority.leader.epoch,
+    )
+}
+
+/// Whether a member that installs `history` over this state restores
+/// every keyed protected grant: each is keyed by its admission-ledger
+/// execution, as the gate keys a renewal, and the inventory and ledger
+/// accept it at the epoch that wrote it. Publication checks this before
+/// it publishes a store whose snapshot no member could install.
+pub(crate) fn restorable(tx: &Connection, history: &History) -> StorageResult<bool> {
+    for (key, grant) in &history.active {
+        let Some((renewal, _)) = protected_renewal(&grant.command) else {
+            continue;
+        };
+        if *key != renewal.execution.execution_generation {
+            return Ok(false);
+        }
+        match restore_check(tx, grant) {
+            Ok(()) => {}
+            Err(StoreError::Corrupt) => return Ok(false),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(true)
 }
 
 pub(crate) fn replay(

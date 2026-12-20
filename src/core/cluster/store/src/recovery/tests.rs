@@ -1168,3 +1168,6 @@ mod publish;
 
 #[path = "clock_tests.rs"]
 mod clock;
+
+#[path = "grant_tests.rs"]
+mod grant;

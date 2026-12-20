@@ -470,6 +470,15 @@ the leader stops. That join uses a publication without VM dispatch history,
 because the sole voter of a recovery epoch cannot yet add a learner while
 the replayed dispatch capability certifies only old-epoch voters.
 
+The [keyed grant tests](../src/core/cluster/store/src/recovery/grant_tests.rs)
+confirm a real protected renewal through the leader-command path, publish
+it, and install the recovery epoch's snapshot on a gated member, which
+restores the keyed grant against the inventory and ledger at the old
+epoch. Publication refuses a keyed grant whose old leader renews an
+execution of the new epoch, whose committing term the ledger never
+recorded, or that is filed under another execution, and leaves no store;
+snapshot validation refuses the first.
+
 The [old-reader tests](../src/core/cluster/store/src/tests/old_readers.rs)
 pin the gate that keeps a store of a new epoch, and maintenance
 activations, away from earlier binaries. Schema 56, `CNVSNP44` and

@@ -132,6 +132,8 @@ pub struct PublishReceipt {
 /// replicated hold stays as its old leader wrote it; the control state
 /// records the new epoch's first entry as a recovery base, so a snapshot of
 /// the new epoch carries the holds as claims of the epoch that wrote them.
+/// A keyed protected renewal must name an execution of that epoch and be
+/// held by the published inventory and ledger, as installation requires.
 /// When one would not stay valid there, publication refuses with
 /// [`SurrenderError::InheritedStateInvalid`] and leaves no store. Its identity
 /// is the candidate's node ID in the new epoch. One membership entry in a
@@ -819,10 +821,14 @@ fn rewrite(
     save_raft_state(&tx, raft::MEMBERSHIP, &membership)?;
     // New members receive this state as a snapshot of the recovery epoch.
     // Each replayed renewal, offer and activation must stay valid there,
-    // owned by the epoch that wrote it, or no member could ever join.
+    // owned by the epoch that wrote it, or no member could ever join. A
+    // keyed protected grant must also restore against the inventory and
+    // ledger the published records carry, as installation checks it.
     let control = crate::replication::control_state(&tx)?;
+    let renewals = crate::replication::renewal::history(&tx)?;
     if !control.valid_snapshot(marker, id, &membership)
-        || !crate::replication::renewal::history(&tx)?.valid(marker, control.epochs(), id)
+        || !renewals.valid(marker, control.epochs(), id)
+        || !crate::replication::renewal::restorable(&tx, &renewals)?
     {
         return Ok(Err(SurrenderError::InheritedStateInvalid));
     }

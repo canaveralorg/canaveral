@@ -366,9 +366,13 @@ These gates remain before recovery by approval can be enabled:
    old claim retagged with the new epoch, an old claim on the new roster or
    past the base, and a missing, extra or misplaced base are each refused.
    Restoring a keyed protected confirmation checks its ledger at the epoch
-   that wrote it, never at a later one. Publication refuses with
+   that wrote it, never at a later one, and a confirmation must name an
+   execution of its own leader's epoch. Publication refuses with
    `InheritedStateInvalid`, and leaves no store, when a replayed hold would
-   not stay valid in such a snapshot. The
+   not stay valid in such a snapshot, or when a keyed protected
+   confirmation is not filed under its execution or would not restore
+   against the published inventory and ledger
+   ([keyed grant tests](../../store/src/recovery/grant_tests.rs)). The
    [tests](../../store/src/recovery/publish_tests.rs) publish an image
    carrying old-epoch holds, start the epoch, build its snapshot and install
    it on a member of the new epoch, which then holds the same obligations.
