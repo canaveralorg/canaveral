@@ -54,23 +54,27 @@ static uint64_t boot_ns(void) {
 // the data socket accepts only the opposite slice's ingress attachment.
 static void streams(uint64_t boot, const char *address, unsigned short port,
                     const char *ingress) {
-    enum { SLOTS = 64 };
+    enum { LISTENERS = 3, SLOTS = 64 };
     struct pollfd fds[SLOTS] = {
         { .fd = listen_on(address, port), .events = POLLIN },
         { .fd = listen_on("198.18.250.2", 8011), .events = POLLIN },
+        // The direct trial routes the executor's TCP check through the TAP.
+        // It must never count as a forwarded connection or a data request.
+        { .fd = port == 8090 ? listen_on(address, 8080) : -1, .events = POLLIN },
     };
     uint64_t requests = 0, connections = 0, last = 0, at = 0;
     uint64_t input[SLOTS] = {0};
     size_t used[SLOTS] = {0};
     int witness[SLOTS] = {0};
-    for (int i = 2; i < SLOTS; i++) fds[i].fd = -1;
+    for (int i = LISTENERS; i < SLOTS; i++) fds[i].fd = -1;
     for (;;) {
         int ready = poll(fds, SLOTS, -1);
         if (ready < 0 && errno == EINTR) continue;
         check(ready > 0, "stream poll");
+        if (fds[2].revents) close(from(fds[2].fd, "198.18.250.1"));
         for (int i = 0; i < 2; i++) {
             if (!fds[i].revents) continue;
-            int j = 2;
+            int j = LISTENERS;
             while (j < SLOTS && fds[j].fd >= 0) j++;
             check(j < SLOTS, "stream capacity");
             const char *peer = i ? "198.18.250.1" : ingress;
@@ -79,7 +83,7 @@ static void streams(uint64_t boot, const char *address, unsigned short port,
             witness[j] = i;
             if (!i) connections++;
         }
-        for (int i = 2; i < SLOTS; i++) {
+        for (int i = LISTENERS; i < SLOTS; i++) {
             if (!fds[i].revents) continue;
             ssize_t n = recv(fds[i].fd, (char *)&input[i] + used[i],
                              sizeof input[i] - used[i], 0);
