@@ -5446,6 +5446,12 @@ coverage:
         tests:
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::extension::separate_supervisor_outlives_the_ordinary_deadline_on_an_installed_extension_without_control
   - capabilities:
+      - feature:lease-maintenance-restart-ordinary-renewal
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::restart::separate_supervisor_renews_over_mtls_after_control_restarts_past_the_ordinary_deadline
+  - capabilities:
       - feature:lease-model-mutation-ordinary-renewal-deadline
     checks:
       - job: core/lease-mutations
@@ -10922,6 +10928,7 @@ coverage:
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::separate_supervisor_confirms_renewed_vm_halt_after_transport_closes
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::pre_ack::separate_supervisor_keeps_its_ordinary_lease_when_the_relay_dies_before_the_last_acknowledgement
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::extension::separate_supervisor_outlives_the_ordinary_deadline_on_an_installed_extension_without_control
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::restart::separate_supervisor_renews_over_mtls_after_control_restarts_past_the_ordinary_deadline
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::vm_stop_acknowledgment_binds_the_host_request_and_controller
           # A host-only node's running report reaches a multi-voter roster.
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::running::four_voters_record_the_running_report_of_the_exact_protected_vm
@@ -15357,6 +15364,8 @@ unhosted:
     reason: The real_kvm_keeps_the_ordinary_lease_when_the_relay_dies_before_the_last_acknowledgement test requires an approved KVM worker and pinned stateless guest media
   - capability: vm-native-kvm-maintenance-installed-extension
     reason: The real_kvm_outlives_the_ordinary_deadline_on_an_installed_extension_without_control test requires an approved KVM worker and pinned stateless guest media
+  - capability: vm-native-kvm-maintenance-restart
+    reason: The real_kvm_renews_over_mtls_after_control_restarts_past_the_ordinary_deadline test requires a disposable KVM worker and pinned stateless guest media
   - capability: vm-native-kvm-maintenance-live-session-gate
     reason: The a_native_session_installs_a_store_activation_and_outlives_its_ordinary_lease_without_control and a_native_session_resumes_ordinary_grants_after_an_installed_maintenance_extension tests require an approved KVM worker and pinned stateless guest media
   - capability: vm-native-firmware-tap-cgroup

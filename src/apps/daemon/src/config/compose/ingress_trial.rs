@@ -2,14 +2,16 @@
 //! composition and make one leader-local administrative revocation using
 //! its own store. Only this ignored test observes the request file.
 
-use super::*;
+use super::{compose, run, Composition, Launch, ResolvedServe, Settings, Signals};
+use crate::{local_cli::Output, private_file};
 use canaveral_domain::{Applied, NodeActor, NodeState};
-use canaveral_store::replication::ControlSnapshot;
+use canaveral_store::{replication::ControlSnapshot, SqliteStore};
 use canaveral_supervisor::BootClock;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-use std::sync::Weak;
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 const BASE: &str = "/var/lib/canaveral-names";
