@@ -1095,3 +1095,6 @@ async fn an_initial_epoch_store_never_proposes_or_applies_a_rejoin() {
     assert_eq!(dump(&path).remove("records").unwrap(), before);
     store.shutdown().await.unwrap();
 }
+
+#[path = "store_integration_tests.rs"]
+mod store_integration;

@@ -485,6 +485,22 @@ capability exactly, and restarts. Images that relabel the grant or either
 capability, file one under the wrong epoch or place the epoch's own before
 its base are refused.
 
+The [store integration test](../src/core/cluster/store/src/recovery/store_integration_tests.rs)
+uses a publication without VM dispatch history. Two survivors of four
+revoke both lost voters at one cut. The lost voter in slot 1
+returns through `Join` and stays quarantined across a leader restart. The
+managed membership path refuses it as a learner both before the join and
+while it is quarantined. Before the join, a promotion is stale. A cleanup
+report older than the cut, and a proof for slot 0's revocation, are
+refused and write nothing. It is promoted only after exact cleanup, under a
+qualified profile committed as an ordinary Raft entry, with a full drain on
+the leader's clock. Then `create_learner` provisions an empty store under
+the same node ID, which the leader admits. That store installs the epoch's
+snapshot, applies the log and catches up across a restart of both nodes.
+Slot 0's revocation stays open throughout. It uses the test-only
+`Enabled` gate and the fixture key, rows, domain effect, in-memory network
+and clock gate as stand-ins.
+
 The [keyed grant tests](../src/core/cluster/store/src/recovery/grant_tests.rs)
 confirm a real protected renewal through the leader-command path, publish
 it, and install the recovery epoch's snapshot on a gated member, which

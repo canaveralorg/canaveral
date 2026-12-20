@@ -343,7 +343,9 @@ forged authority of an old epoch, term, roster, leader, incarnation or
 installation, stale actors and senders, foreign issuers and missing,
 partial, short, rebound or reordered exclusion. They wait for qualified
 bounds and a continuous clock, and refuse everything on an initial-epoch
-store.
+store. The [store integration test](../../store/src/recovery/store_integration_tests.rs)
+does the same for slot 1 of a two-of-four cut, then adds that node ID as a
+learner of the epoch, keeping slot 0's revocation open.
 
 The runtime must meet these requirements before enabling rejoin.
 

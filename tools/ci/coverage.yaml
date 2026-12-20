@@ -2125,6 +2125,7 @@ coverage:
           - canaveral_store::recovery::tests::publish::rejoin::promotion_waits_for_qualified_bounds_and_a_continuous_clock
           - canaveral_store::recovery::tests::publish::rejoin::stale_authority_epoch_actor_or_sender_is_refused
           - canaveral_store::recovery::tests::publish::rejoin::an_initial_epoch_store_never_proposes_or_applies_a_rejoin
+          - canaveral_store::recovery::tests::publish::rejoin::store_integration::slot_1_of_a_two_of_four_cut_rejoins_is_promoted_then_learns_the_epoch_across_restart
           - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::a_returning_survivor_rejoins_quarantined_and_keeps_stale_copies
           - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::rejoin_marks_an_existing_revocation_and_binds_its_exact_successor
           - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::rejoin_closes_only_its_own_fence_in_a_shared_recovery_cut
