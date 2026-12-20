@@ -10,9 +10,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { parseLossTimingProfile, timingSummary } from './loss-timing.mjs';
+import { digest } from './phase1-transfer.mjs';
 import {
-  assessProof7Split, authorityChange, defaultIo, parseProof7SplitArgs, proof7SplitCleanup, proof7SplitLimits, proof7SplitLossPins,
-  proof7SplitCutWindow, proof7SplitPinWindow, proof7SplitPlan, proof7SplitPremise, proof7SplitStatusFresh, runProof7Split,
+  assessProof7Split, authorityChange, defaultIo, parseProof7SplitArgs, proof7SplitBaseline, proof7SplitCleanup, proof7SplitLimits,
+  proof7SplitLossPins, proof7SplitCutWindow, proof7SplitPinWindow, proof7SplitPlan, proof7SplitPremise, proof7SplitRunPlan,
+  proof7SplitStatusFresh, proof7SplitTiming, proof7SplitTimingShown, runProof7Split,
 } from './proof7-split.mjs';
 
 const names = ['c1', 'c2', 'h1', 'h2'].map(slot => 'cnv-lab-' + slot);
@@ -20,6 +23,9 @@ const node = n => `10000000-0000-0000-0000-00000000000${n}`;
 const boot = n => `20000000-0000-0000-0000-00000000000${n}`;
 const execution = '40000000-0000-0000-0000-000000000001';
 const replacement = '40000000-0000-0000-0000-000000000002';
+// The second, known workload on h2 that the bound profile also covers.
+const bystander = '40000000-0000-0000-0000-000000000003';
+const stranger = '40000000-0000-0000-0000-000000000004';
 const workload = '50000000-0000-0000-0000-000000000001';
 const installation = '30000000-0000-0000-0000-000000000001';
 const cutId = 'd'.repeat(32);
@@ -32,6 +38,7 @@ function receipt(changes = {}) {
     status: 'deployed', voters: 2, build_sha256: 'a'.repeat(64), commit: 'b'.repeat(40), installation_id: installation,
     roster: { membership: { voterSets: [[node(1), node(2)]] } },
     bootstrap_options: { ordinaryRenewal: true, protectedHostFailover: true, labLossTiming: true },
+    lab_controls: { raftCuts: false, lossTimingProfile: true },
     renewal_pins: { revision, prepared: ['cnv-lab-c2'], voters: [0, 1].map(i =>
       ({ guest: names[i], node_id: node(i + 1), revision, membership_changed: false })) },
     guests: names.map((guest, i) => ({
@@ -45,20 +52,35 @@ function receipt(changes = {}) {
   return { ...deployed, ...changes };
 }
 
-const plan = (overrides = {}, deployed = receipt()) =>
+// The measured-lab profile lab apply-pair-timing applied, in its file bytes.
+const bounds = {
+  slowHostPpm: 999_000, fastControllerPpm: 1_001_000, stopHostNs: 2_000_000_000, lostHostNs: 100_000_000,
+  initiationRealNs: 500_000_000, controllerErrorNs: 100_000_000,
+};
+const mesh = { slowSurvivorPpm: 999_000, fastObserverPpm: 1_001_000, survivorClockLossNs: 60_000_000, observerErrorNs: 90_000_000 };
+const profileBytes = ({ executions = [execution, bystander], ...fields } = {}) => Buffer.from(JSON.stringify({
+  version: 3, provenance: 'measured-lab', evidence: 'lab run 7 lab-measurements:sha256:' + 'e'.repeat(64),
+  executions: Object.fromEntries(executions.map(id => [id, bounds])), meshDrain: mesh, ...fields }, null, 2));
+const applied = timingSummary(parseLossTimingProfile(profileBytes()));
+
+const basePlan = (overrides = {}, deployed = receipt()) =>
   proof7SplitPlan(deployed, { workload, receiptPath: '/lab/receipt.json', ...overrides });
+const plan = (overrides = {}, deployed = receipt()) => proof7SplitRunPlan(deployed,
+  { workload, receiptPath: '/lab/receipt.json', profileBytes: profileBytes(), profilePath: '/lab/profile.json', ...overrides });
 
 test('phase1 proof 7 split arguments name the receipt, workload reservation and a new evidence directory', () => {
-  const base = ['--receipt=r.json', `--workload=${workload}`];
+  const base = ['--receipt=r.json', `--workload=${workload}`, '--timing-profile=p.json'];
   assert.deepEqual(parseProof7SplitArgs([...base, '--cut-s=200', '/tmp/run']),
-    { receiptPath: 'r.json', workload, cutS: 200, output: '/tmp/run' });
+    { receiptPath: 'r.json', workload, profilePath: 'p.json', cutS: 200, output: '/tmp/run' });
+  assert.throws(() => parseProof7SplitArgs(['--receipt=r.json', `--workload=${workload}`, '/tmp/run']),
+    /--timing-profile is required/);
   assert.equal(parseProof7SplitArgs([...base, '/tmp/run']).cutS, undefined);
   assert.throws(() => parseProof7SplitArgs(base), /one new evidence directory/);
   assert.throws(() => parseProof7SplitArgs([...base, 'a', 'b']), /one new evidence directory/);
   assert.throws(() => parseProof7SplitArgs([...base, '--receipt=s.json', '/tmp/run']), /repeated/);
   assert.throws(() => parseProof7SplitArgs([...base, '--pin=yes', '/tmp/run']), /Unknown/);
   assert.throws(() => parseProof7SplitArgs([...base, '--cut-s=4m', '/tmp/run']), /whole seconds/);
-  assert.throws(() => parseProof7SplitArgs(['--receipt=r.json', '/tmp/run']), /--workload is required/);
+  assert.throws(() => parseProof7SplitArgs(['--receipt=r.json', '--timing-profile=p.json', '/tmp/run']), /--workload is required/);
 });
 
 test('phase1 proof 7 split plan requires the two-voter deployment with ordinary renewal, protected failover and renewal pins', () => {
@@ -158,12 +180,19 @@ function world(planned, scenario = {}) {
     if (scenario.leadersDisagree && slot === c2 && state.cutAt === null) leader = { status: 'known', nodeId: node(2), term: 3 };
     const pinned = scenario.pinMismatch && slot === c2 ? { ...revision, index: 40 } : revision;
     const changed = scenario.authorityChanged && slot === c2 && cutActive();
+    // The committed profile summary each voter reports: the bound one unless
+    // a scenario withholds it, names another or replaces it inside the split.
+    let lossTiming = applied;
+    if (scenario.timingOther && slot === c2) lossTiming = { ...applied, sha256: 'c'.repeat(64) };
+    if (scenario.timingNewerInSplit && slot === c2 && cutActive()) lossTiming = { ...applied, version: '4', sha256: 'c'.repeat(64) };
+    if (scenario.timingAbsent && slot === c1) lossTiming = { status: 'absent' };
     const peers = planned.guests.filter(other => other !== slot &&
       !(scenario.noOverlay && slot === c1 && other === c2)).map(other => ({ nodeId: other.node_id, overlayAddress: overlayOf(other) }));
     return { boot_id: slot.boot_id, service_state: scenario.stopped === slot.guest && cutActive() ? 'failed' : 'active',
       daemonRunning: true, raftRunning: true, observedAt: 1,
       ...(slot.role === 'control' && { raftLeader: leader, renewalRosterPin: { revision: pinned, membershipChanged: changed },
-        bootstrapOptions: { ordinaryRenewal: true, protectedHostFailover: true, labLossTiming: true } }),
+        bootstrapOptions: { ordinaryRenewal: true, protectedHostFailover: true, labLossTiming: !(scenario.noLabMode && slot === c1) },
+        ...(!scenario.timingUnreported && { lossTiming }) }),
       mesh: { gate: 'open', peers } };
   };
   // proof7-split-guest status: the daemon reports every two seconds, and the
@@ -237,7 +266,15 @@ function world(planned, scenario = {}) {
         case 'host': {
           const before = stamp();
           const scopes = [];
-          if (slot === target) scopes.push({ execution, populated: !halted() });
+          if (slot === h2 && scenario.h2ScopeFails && cutActive()) throw new Error('Guest transfer or verification failed.');
+          if (slot === target) {
+            scopes.push({ execution, populated: !halted() && !(scenario.goneAfterHeal && state.healedAt !== null) });
+          }
+          if (slot === h2 && !scenario.noBystander) {
+            scopes.push({ execution: bystander,
+              populated: !(scenario.bystanderStops && state.cutAt !== null && clock >= state.cutAt + 100n * second) });
+          }
+          if (slot === h2 && scenario.stranger) scopes.push({ execution: stranger, populated: true });
           if (slot === h2 && replaced()) scopes.push({ execution: replacement, populated: true });
           return { scopes, placement: { host: slot.node_id, roster_loaded: true }, supervisor: { state: 'active', pid: '200' },
             before, after: stamp() };
@@ -354,8 +391,7 @@ function world(planned, scenario = {}) {
   return io;
 }
 
-async function run(overrides = {}, scenario = {}) {
-  const planned = plan(overrides);
+async function run(overrides = {}, scenario = {}, planned = plan(overrides)) {
   const io = world(planned, scenario);
   let evidence;
   let error;
@@ -428,7 +464,7 @@ test('phase1 proof 7 split passes only with verified continuations past the leas
   assert.ok(renewed.length > 0 && renewed.every(row => row.voter === 'cnv-lab-c1' && row.term === 4));
   assert.deepEqual(evidence.result.leader_after_heal, { status: 'known', nodeId: node(1), term: 4 });
   assert.ok(evidence.result.notes.includes('Both voters reported no known leader in every round of the split.'));
-  assert.equal(evidence.result.claim.length, 4);
+  assert.equal(evidence.result.claim.length, 5);
   assert.ok(evidence.result.does_not_prove.some(line => /between two status samples/.test(line)));
   assert.ok(!Object.hasOwn(evidence, 'instrumentation_needed') && !Object.hasOwn(evidence.result, 'instrumentation_needed'));
   assert.deepEqual(evidence.cleanup, { cut: 'confirmed', status: 'confirmed' });
@@ -516,6 +552,165 @@ test('phase1 proof 7 split refuses before any cut when a voter reports a loss pi
   // Without lossPins the last read is retried, boundedly, before refusing.
   const { io } = await run({}, { noLossPins: true });
   assert.equal(io.calls.filter(call => call[0] === 'split' && call[1] === 'cnv-lab-c1' && call[2] === 'status').length, 5);
+});
+
+test('phase1 proof 7 split binds the applied measured-lab profile and needs the lab loss timing and lab timing profile opt-ins', () => {
+  const planned = plan();
+  assert.deepEqual(planned.timing, { sha256: digest(profileBytes()), version: 3, provenance: 'measured-lab',
+    evidence: 'lab run 7 lab-measurements:sha256:' + 'e'.repeat(64), executions: [execution, bystander], applied });
+  assert.equal(planned.profilePath, '/lab/profile.json');
+  // The summary digest is canonical; the file digest is of its exact bytes.
+  const compact = Buffer.from(JSON.stringify(JSON.parse(profileBytes())));
+  assert.equal(proof7SplitTiming(receipt(), compact).applied.sha256, applied.sha256);
+  assert.notEqual(proof7SplitTiming(receipt(), compact).sha256, planned.timing.sha256);
+  const without = (field, value) => receipt({ bootstrap_options: { ordinaryRenewal: true, protectedHostFailover: true,
+    labLossTiming: true, [field]: value } });
+  for (const [deployed, bytes, pattern] of [
+    [without('labLossTiming', false), profileBytes(), /--lab-loss-timing --lab-loss-profile/],
+    [receipt({ lab_controls: undefined }), profileBytes(), /--lab-loss-timing --lab-loss-profile/],
+    [receipt({ lab_controls: { raftCuts: false, lossTimingProfile: false } }), profileBytes(), /--lab-loss-profile/],
+    [receipt({ lab_controls: { lossTimingProfile: true } }), profileBytes(), /lab_controls with lossTimingProfile true/],
+    [receipt(), undefined, /applied loss timing profile file/],
+    [receipt(), Buffer.from('not json'), /not JSON/],
+    [receipt(), profileBytes({ meshDrain: undefined }), /no meshDrain bounds/],
+    [receipt(), profileBytes({ provenance: 'unqualified' }), /only measured-lab can/],
+    [receipt(), profileBytes({ provenance: 'measured-native' }), /cannot claim measured-native/],
+    [receipt(), profileBytes({ executions: [] }), /at least one execution/],
+  ]) {
+    assert.throws(() => proof7SplitTiming(deployed, bytes), pattern);
+    assert.throws(() => plan({ profileBytes: bytes }, deployed), pattern);
+  }
+  assert.throws(() => plan({ profilePath: 'profile.json' }), /absolute loss timing profile path/);
+  // proof7-pin.mjs builds on the shared split plan, which needs no profile.
+  assert.equal(basePlan().timing, undefined);
+  assert.deepEqual(basePlan(), (({ timing, profilePath, ...rest }) => rest)(planned));
+  // The established lossTiming reading: exactly this summary, with lab mode.
+  const state = { bootstrapOptions: { labLossTiming: true }, lossTiming: applied };
+  assert.equal(proof7SplitTimingShown(state, planned.timing), true);
+  for (const changed of [{ lossTiming: undefined }, { lossTiming: { status: 'absent' } }, { lossTiming: { ...applied, version: '2' } },
+    { lossTiming: { ...applied, sha256: 'c'.repeat(64) } }, { lossTiming: { ...applied, meshDrain: false } },
+    { lossTiming: { ...applied, extra: 1 } }, { bootstrapOptions: { labLossTiming: false } }, { bootstrapOptions: undefined }]) {
+    assert.equal(proof7SplitTimingShown({ ...state, ...changed }, planned.timing), false, JSON.stringify(changed));
+  }
+  assert.equal(proof7SplitTimingShown(state, undefined), false);
+});
+
+test('phase1 proof 7 split refuses before any cut unless both voters report the bound profile covering the execution and every populated scope', async () => {
+  for (const [overrides, scenario, pattern] of [
+    [{}, { timingAbsent: true }, /cnv-lab-c1 reported loss timing \{"status":"absent"\}.*not the bound profile/],
+    [{}, { timingUnreported: true }, /cnv-lab-c1 reported loss timing null/],
+    [{}, { timingOther: true }, /cnv-lab-c2 reported loss timing .*cccc.*not the bound profile/],
+    [{}, { noLabMode: true }, /cnv-lab-c1 reported loss timing .* with labLossTiming false/],
+    [{ profileBytes: profileBytes({ executions: [bystander] }) }, {},
+      /bound loss timing profile has no bounds for execution 40000000-0000-0000-0000-000000000001/],
+    [{}, { stranger: true }, /Populated scopes the bound profile does not cover: cnv-lab-h2\/40000000-0000-0000-0000-000000000004/],
+  ]) {
+    const planned = plan(overrides);
+    // A plan with another profile must still be the one both voters report.
+    if (overrides.profileBytes) scenario.timingOther = false;
+    const io = world(planned, scenario);
+    if (overrides.profileBytes) {
+      const status = io.split;
+      io.split = async (slot, operation, ...args) => {
+        const value = await status(slot, operation, ...args);
+        return operation === 'status' ? { ...value, lossTiming: planned.timing.applied } : value;
+      };
+      const deploy = io.deploy;
+      io.deploy = async (slot, operation, ...args) => {
+        const value = await deploy(slot, operation, ...args);
+        return operation === 'status' && slot.role === 'control' ? { ...value, lossTiming: planned.timing.applied } : value;
+      };
+    }
+    let error;
+    try { await runProof7Split(planned, io, '/evidence/run'); } catch (caught) { error = caught; }
+    const evidence = io.written['/evidence/run/proof7-split.json'];
+    assert.match(error?.message ?? '', pattern, JSON.stringify(scenario));
+    assert.deepEqual(labCalls(io), []);
+    assert.equal(evidence.status, 'refused');
+    assert.deepEqual(evidence.cleanup, { cut: 'none', status: 'confirmed' });
+  }
+  // The shared split plan carries no profile, so the runner refuses before
+  // any guest call.
+  const { io, evidence, error } = await run({}, {}, basePlan());
+  assert.match(error?.message ?? '', /needs the bound loss timing profile/);
+  assert.deepEqual(io.calls, [['mkdir', '/evidence/run']]);
+  assert.equal(evidence.status, 'refused');
+  assert.equal(evidence.timing_profile, null);
+  // A profile that changes just before the cut also refuses.
+  const late = plan();
+  const lateIo = world(late);
+  const status = lateIo.split;
+  let reads = 0;
+  lateIo.split = async (slot, operation, ...args) => {
+    const value = await status(slot, operation, ...args);
+    return operation === 'status' && slot.guest === 'cnv-lab-c2' && ++reads > 1 ? { ...value, lossTiming: { status: 'absent' } } : value;
+  };
+  await assert.rejects(runProof7Split(late, lateIo, '/evidence/run'), /cnv-lab-c2 reported loss timing \{"status":"absent"\}.* before the cut/);
+  assert.deepEqual(labCalls(lateIo), []);
+});
+
+test('phase1 proof 7 split keeps the bound profile on both voters throughout and watches every baseline scope', async () => {
+  const { evidence } = await run();
+  assert.equal(evidence.status, 'passed', JSON.stringify(evidence.result.missing));
+  assert.deepEqual(evidence.baseline, [{ guest: 'cnv-lab-h1', execution }, { guest: 'cnv-lab-h2', execution: bystander }]);
+  assert.deepEqual(evidence.timing_profile, plan().timing);
+  assert.equal(evidence.timing_profile_path, '/lab/profile.json');
+  assert.ok([evidence.statuses.before, evidence.statuses.before_cut, ...evidence.rounds.map(round => round.status),
+    ...evidence.statuses.after.map(read => read.status)].every(status =>
+    ['cnv-lab-c1', 'cnv-lab-c2'].every(guest => JSON.stringify(status[guest].lossTiming) === JSON.stringify(applied))));
+  assert.deepEqual(proof7SplitBaseline(plan().hosts, evidence.scopes.before), evidence.baseline);
+  // Without the second workload the split still passes.
+  assert.equal((await run({}, { noBystander: true })).evidence.status, 'passed');
+  for (const [scenario, verdict, pattern] of [
+    [{ timingNewerInSplit: true }, 'inconclusive', /cnv-lab-c2 reported loss timing .*"version":"4".* round \d+, not the bound profile/],
+    [{ bystanderStops: true }, 'failed',
+      /cnv-lab-h2\/40000000-0000-0000-0000-000000000003, populated before the cut, was not running from round \d+/],
+    [{ h2ScopeFails: true }, 'inconclusive', /Round \d+: no scope read from cnv-lab-h2/],
+    [{ goneAfterHeal: true }, 'failed', /The protected execution was not running after the heal/],
+  ]) {
+    const { evidence: seen } = await run({}, scenario);
+    assert.equal(seen.status, verdict, `${JSON.stringify(scenario)}: ${seen.result.failures} ${seen.result.missing}`);
+    assert.ok([...seen.result.failures, ...seen.result.missing].some(line => pattern.test(line)),
+      `${JSON.stringify(scenario)}: ${seen.result.failures} ${seen.result.missing}`);
+    assert.equal(seen.result.claim.length, 0);
+  }
+  // The assessment fails closed on the profile and baseline it was given.
+  const planned = plan();
+  const assess = (change, using = planned) => {
+    const copy = structuredClone(evidence);
+    change(copy);
+    return assessProof7Split(using, copy);
+  };
+  for (const [change, using, verdict, pattern] of [
+    [() => {}, basePlan(), 'inconclusive', /No loss timing profile was bound to the run/],
+    [() => {}, { ...planned, timing: { ...planned.timing, executions: [bystander] } }, 'inconclusive',
+      /does not cover execution 40000000-0000-0000-0000-000000000001/],
+    [() => {}, { ...planned, timing: { ...planned.timing, executions: [execution] } }, 'inconclusive',
+      /cnv-lab-h2\/40000000-0000-0000-0000-000000000003 was populated before the cut but the bound profile does not cover it/],
+    [copy => { delete copy.statuses.before_cut['cnv-lab-c1'].lossTiming; }, planned, 'inconclusive',
+      /cnv-lab-c1 reported loss timing null with labLossTiming true before the cut/],
+    [copy => { copy.statuses.before['cnv-lab-c2'].bootstrapOptions.labLossTiming = false; }, planned, 'inconclusive',
+      /cnv-lab-c2 reported loss timing .* in preflight/],
+    [copy => { copy.statuses.after[1].status['cnv-lab-c2'].lossTiming = { status: 'absent' }; }, planned, 'inconclusive',
+      /cnv-lab-c2 reported loss timing \{"status":"absent"\} with labLossTiming true in final read 1/],
+    [copy => { copy.heal_rounds.at(-1).status['cnv-lab-c1'].lossTiming = { ...applied, sha256: 'c'.repeat(64) }; }, planned,
+      'inconclusive', /cnv-lab-c1 reported loss timing .* after the heal \d+, not the bound profile/],
+    [copy => { copy.scopes.after['cnv-lab-h2'].scopes = []; }, planned, 'failed',
+      /cnv-lab-h2\/40000000-0000-0000-0000-000000000003, populated before the cut, was not running after the heal/],
+    [copy => { copy.scopes.after['cnv-lab-h1'] = { error: 'x' }; }, planned, 'inconclusive', /After the heal: no scope read from the target/],
+    [copy => { copy.scopes.after['cnv-lab-h2'] = { error: 'x' }; }, planned, 'inconclusive', /After the heal: no scope read from cnv-lab-h2/],
+  ]) {
+    const result = assess(change, using);
+    assert.equal(result.verdict, verdict, `${pattern}: ${result.failures} ${result.missing}`);
+    assert.ok([...result.failures, ...result.missing].some(line => pattern.test(line)), `${pattern}: ${result.failures} ${result.missing}`);
+  }
+  // A stale status that omits lossTiming carries no authority on its own.
+  const stale = assess(copy => {
+    const state = copy.heal_rounds[0].status['cnv-lab-c1'];
+    delete state.lossTiming;
+    state.observedAt -= 60;
+  });
+  assert.ok(!stale.missing.some(line => /loss timing/.test(line)), stale.missing.join(' '));
 });
 
 test('phase1 proof 7 split shows the no-pin premise only from fresh lossPins none before, inside and after the split', async () => {
@@ -665,7 +860,7 @@ test('phase1 proof 7 split entry point refuses without the phase1 lab profile or
   mkdirSync(bin);
   writeFileSync(join(bin, 'limactl'), `#!/bin/sh\ntouch "${join(root, 'lima-called')}"\nexit 1\n`, { mode: 0o755 });
   const script = fileURLToPath(new URL('./proof7-split.mjs', import.meta.url));
-  const args = ['--receipt=r.json', `--workload=${workload}`, join(root, 'run')];
+  const args = ['--receipt=r.json', `--workload=${workload}`, '--timing-profile=p.json', join(root, 'run')];
   const env = { ...process.env, PATH: bin + ':' + process.env.PATH };
   delete env.CANAVERAL_LAB_PROFILE;
   const unprofiled = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env });

@@ -7,8 +7,13 @@
 // the cut and waits for renewed grants. The no-pin premise comes from each
 // voter's lossPins report before, inside and after the split, and
 // continuation from the supervisor's continuation records cross-checked
-// against each issuer's reserved_promise_signed record. Guests are read only
-// through read-only verbs. See tools/lab/cluster.md#rehearse-a-two-voter-split-proof-7.
+// against each issuer's reserved_promise_signed record. A voter signs a
+// reserved promise only under a committed, qualified loss timing profile
+// that covers the execution, so the run binds the exact measured-lab profile
+// lab apply-pair-timing applied and refuses before any fault unless both
+// voters report it committed and it covers the execution. Guests are read
+// only through read-only verbs. See
+// tools/lab/cluster.md#rehearse-a-two-voter-split-proof-7.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, realpathSync, writeFileSync } from 'node:fs';
@@ -16,8 +21,10 @@ import { isAbsolute, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { labSlotsReady, parseRunLog } from './host-loss.mjs';
+import { pairDeployment } from './loss-apply-pair.mjs';
+import { classifyTiming, parseLossTimingProfile, timingSummary } from './loss-timing.mjs';
 import { phase1ClockCapture, phase1ClockMapping } from './phase1-evidence.mjs';
-import { read, transfer } from './phase1-transfer.mjs';
+import { digest, read, transfer } from './phase1-transfer.mjs';
 
 export const proof7SplitLimits = Object.freeze({
   cut_min_s: 150, cut_max_s: 300, cut_default_s: 240, lease_s: 90, loss_margin_s: 15, round_s: 3, settle_s: 6,
@@ -36,8 +43,11 @@ export const proof7SplitClaim = Object.freeze({
       'each issuer journalled signing a reserved promise for the same heartbeat inside the split.',
     'Both voters reported no unresolved loss pin in fresh local status before the cut, in reports made after the ' +
       'cut began and after the lease, and after the heal.',
-    'Neither voter recorded a loss, no replacement execution started, and both voters kept the deployed renewal ' +
-      'roster pin with no membership change.',
+    'Both voters reported the bound measured-lab loss timing profile committed, covering the execution, in every ' +
+      'status read from preflight to the last read after the heal.',
+    'Neither voter recorded a loss, no replacement execution started, every protected execution populated before ' +
+      'the cut stayed populated on its host, and both voters kept the deployed renewal roster pin with no ' +
+      'membership change.',
     'After the heal, a leader granted the same execution an ordinary renewal again.',
   ],
   does_not_prove: [
@@ -46,6 +56,8 @@ export const proof7SplitClaim = Object.freeze({
       'cannot be released.',
     'The repeat with a pin, the power-off, recovery by approval or the rejoin in item 7.',
     'Real machines, real clocks or a home network (D106).',
+    'That the measured-lab bounds hold outside this lab. The profile qualifies promises only because the ' +
+      'installation committed lab loss timing (D111).',
   ],
 });
 const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -65,7 +77,7 @@ function requireSplit(condition, message) {
   if (!condition) throw new Error(message);
 }
 
-const options = ['receipt', 'workload', 'cut-s'];
+const options = ['receipt', 'workload', 'timing-profile', 'cut-s'];
 
 export function parseProof7SplitArgs(argv) {
   const flags = {};
@@ -79,13 +91,14 @@ export function parseProof7SplitArgs(argv) {
   }
   requireSplit(positional.length === 1 && positional[0] && !positional[0].startsWith('-'),
     'Expected one new evidence directory after the options.');
-  for (const name of options.slice(0, 2)) requireSplit(flags[name], `--${name} is required.`);
+  for (const name of options.slice(0, 3)) requireSplit(flags[name], `--${name} is required.`);
   let cutS;
   if (Object.hasOwn(flags, 'cut-s')) {
     requireSplit(/^[1-9][0-9]{0,3}$/.test(flags['cut-s']), '--cut-s takes whole seconds.');
     cutS = Number(flags['cut-s']);
   }
-  return { receiptPath: flags.receipt, workload: flags.workload, cutS, output: positional[0] };
+  return { receiptPath: flags.receipt, workload: flags.workload, profilePath: flags['timing-profile'], cutS,
+    output: positional[0] };
 }
 
 const link = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,14}$/.test(value) && value !== 'lo';
@@ -134,6 +147,46 @@ export function proof7SplitPlan(receipt, { workload, cutS, receiptPath }) {
     receipt: { commit: receipt.commit, build_sha256: receipt.build_sha256, installation_id: receipt.installation_id },
   };
 }
+
+// The daemon signs a reserved promise only when its committed loss timing
+// profile qualifies (measured-lab needs the committed lab mode) and has
+// bounds for the execution (control_renewal.rs, authorize_promise and
+// qualified_timing). status --local reports only the profile summary, which
+// cannot show coverage, so the run binds the exact profile file lab
+// apply-pair-timing applied. Its canonical digest is what both voters must
+// report committed, and its execution keys show coverage. The deployment
+// must opt into both lab loss timing and the lab timing profile control, as
+// apply-pair-timing requires.
+export function proof7SplitTiming(receipt, profileBytes) {
+  requireSplit(receipt?.bootstrap_options?.labLossTiming === true && receipt.lab_controls?.lossTimingProfile === true,
+    'The no-pin split needs a committed measured-lab loss timing profile that covers the execution: deploy with ' +
+      '--lab-loss-timing --lab-loss-profile and apply the pair profile with lab apply-pair-timing.');
+  pairDeployment(receipt);
+  requireSplit(Buffer.isBuffer(profileBytes) && profileBytes.length > 0, 'Expected the applied loss timing profile file.');
+  const profile = parseLossTimingProfile(profileBytes);
+  requireSplit(profile.meshDrain, 'The loss timing profile has no meshDrain bounds; lab apply-pair-timing applies ' +
+    'only a profile with them.');
+  return { sha256: digest(profileBytes), version: profile.version, provenance: profile.provenance,
+    evidence: profile.evidence, executions: Object.keys(profile.executions).sort(), applied: timingSummary(profile) };
+}
+
+// The plan the no-pin runner needs: the split plan proof7-pin.mjs shares,
+// plus the bound profile.
+export function proof7SplitRunPlan(receipt, { profileBytes, profilePath, ...options }) {
+  const plan = proof7SplitPlan(receipt, options);
+  const timing = proof7SplitTiming(receipt, profileBytes);
+  requireSplit(typeof profilePath === 'string' && isAbsolute(profilePath), 'Expected the absolute loss timing profile path.');
+  return { ...plan, timing, profilePath };
+}
+
+// Whether a voter status reports exactly the bound profile committed, by the
+// established lossTiming summary reading (loss-timing.mjs).
+export function proof7SplitTimingShown(state, timing) {
+  return Boolean(timing?.applied) && state?.bootstrapOptions?.labLossTiming === true &&
+    classifyTiming(state.lossTiming, timing.applied) === 'current';
+}
+const timingText = (slot, state) => `${slot.guest} reported loss timing ${JSON.stringify(state?.lossTiming ?? null)} ` +
+  `with labLossTiming ${JSON.stringify(state?.bootstrapOptions?.labLossTiming ?? null)}`;
 
 // The guest verbs are read-only helpers: phase1-deploy-guest for identity,
 // host status, units and clocks; drain-move-guest for host scopes,
@@ -196,6 +249,7 @@ const statusRecord = state => ({
   raftLeader: state?.raftLeader ?? null, renewalRosterPin: state?.renewalRosterPin ?? null,
   bootstrapOptions: state?.bootstrapOptions ?? null, observedAt: state?.observedAt ?? null,
   sampled_realtime_ns: state?.sampled_realtime_ns ?? null,
+  ...(state && Object.hasOwn(state, 'lossTiming') && { lossTiming: state.lossTiming }),
   ...(state && Object.hasOwn(state, 'lossPins') && { lossPins: state.lossPins }),
 });
 
@@ -271,6 +325,12 @@ export function proof7SplitPinWindow(slot, reads, { requireEveryFresh = false, l
   if (result.status !== 'pinned' && result.reasons.length) result.status = 'unshown';
   return result;
 }
+// The populated scopes on each host, as drain-move-guest host reads them.
+export function proof7SplitBaseline(hosts, scopes) {
+  return hosts.flatMap(slot => (scopes?.[slot.guest]?.scopes ?? [])
+    .filter(row => row?.populated === true && typeof row.execution === 'string')
+    .map(row => ({ guest: slot.guest, execution: row.execution })));
+}
 const sameRevision = (a, b) => revisionRecord(a) && revisionRecord(b) && a.term === b.term && a.index === b.index &&
   a.leader === b.leader;
 // Why a status shows another renewal authority than the deployed pin, or null.
@@ -295,6 +355,7 @@ export async function runProof7Split(plan, io, output) {
     label, scope, claim: proof7SplitClaim, run_id: io.id(),
     revision: plan.receipt.commit, build_sha256: plan.receipt.build_sha256, installation_id: plan.receipt.installation_id,
     receipt_path: plan.receiptPath, workload, cut_s: plan.cutS, roster_revision: plan.rosterRevision,
+    timing_profile: plan.timing ?? null, timing_profile_path: plan.profilePath ?? null,
     guests: guests.map(({ guest, role, node_id, boot_id, management_ipv4, endpoint }) =>
       ({ guest, role, node_id, boot_id, management_ipv4, endpoint })),
     identities: { before: {}, after: {} }, statuses: { before: {}, before_cut: {}, after: [] }, scopes: { before: {}, after: {} }, pings: [],
@@ -402,6 +463,8 @@ export async function runProof7Split(plan, io, output) {
   let phase = 'preflight';
   let cut;
   try {
+    requireSplit(plan.timing?.applied && Array.isArray(plan.timing.executions),
+      'The no-pin split needs the bound loss timing profile (proof7SplitRunPlan).');
     const inspected = await Promise.all(guests.map(slot => io.deploy(slot, 'inspect')));
     inspected.forEach((row, i) => requireSplit(row?.build_sha256 === plan.receipt.build_sha256 &&
       row.address === guests[i].management_ipv4 && row.boot_id === guests[i].boot_id && row.active === true &&
@@ -431,18 +494,25 @@ export async function runProof7Split(plan, io, output) {
         `${slot.guest}: the renewal roster pin is not the receipt's settled revision.`);
       requireSplit(proof7SplitLossPins(state.lossPins) !== 'pinned',
         `${pinText(slot, state)}; the no-pin split needs none.`);
+      requireSplit(proof7SplitTimingShown(state, plan.timing),
+        `${timingText(slot, state)}, not the bound profile ${plan.timing.applied.sha256} version ` +
+          `${plan.timing.applied.version} committed; apply it with lab apply-pair-timing.`);
     }
     const leader = agreedLeader(voters.map(slot => states[guests.indexOf(slot)]));
     requireSplit(leader && voters.some(slot => slot.node_id === leader.nodeId), 'c1 and c2 do not agree on one known leader.');
     evidence.leader_before = leader;
     const leaderSlot = voters.find(slot => slot.node_id === leader.nodeId);
     const rows = await io.guest(leaderSlot, 'receipts', workload, since[leaderSlot.guest]);
-    const grant = rows.findLast(row => row.stage === 'renewal' && row.outcome === 'granted' &&
+    requireSplit(Array.isArray(rows), 'The leader\'s heartbeat receipts are unreadable.');
+    const grant = rows.findLast(row => row.workloadId === workload && row.stage === 'renewal' && row.outcome === 'granted' &&
       hosts.some(host => row.sender?.nodeId === host.node_id && row.hostBootId === host.boot_id) &&
       uuid.test(row.executionId ?? ''));
     requireSplit(grant, 'The leader has no renewal grant for this workload from either host.');
-    requireSplit(!rows.some(row => row.executionId !== grant.executionId && row.outcome === 'granted'),
-      'Another execution of this workload holds a recent grant.');
+    requireSplit(!rows.some(row => row.workloadId === workload && row.executionId !== grant.executionId &&
+      row.outcome === 'granted'), 'Another execution of this workload holds a recent grant.');
+    requireSplit(plan.timing.executions.includes(grant.executionId),
+      `The bound loss timing profile has no bounds for execution ${grant.executionId}, so no voter can sign a ` +
+        'reserved promise for it.');
     const target = hosts.find(host => host.node_id === grant.sender.nodeId);
     const other = hosts.find(host => host !== target);
     evidence.execution = grant.executionId;
@@ -461,6 +531,16 @@ export async function runProof7Split(plan, io, output) {
     requireSplit(populated(scopes[target.guest], grant.executionId) && !scopes[other.guest]?.error &&
       !populated(scopes[other.guest], grant.executionId),
     'The protected execution\'s scope is not populated on the target host alone.');
+    // Every populated scope must be an execution the bound profile covers,
+    // so a second workload is allowed only when it is identified. The
+    // assessment watches each of these baseline scopes throughout.
+    const baseline = proof7SplitBaseline(hosts, scopes);
+    const unknown = baseline.filter(row => !plan.timing.executions.includes(row.execution));
+    requireSplit(!unknown.length, `Populated scopes the bound profile does not cover: ` +
+      `${unknown.map(row => `${row.guest}/${row.execution}`).join(', ')}; the split runs only with identified executions.`);
+    requireSplit(baseline.filter(row => row.execution === grant.executionId).length === 1,
+      'The protected execution is populated more than once.');
+    evidence.baseline = baseline;
     overlays = {};
     for (const slot of [c1, c2, target]) {
       const state = states[guests.indexOf(slot)];
@@ -489,6 +569,8 @@ export async function runProof7Split(plan, io, output) {
         const state = status[slot.guest];
         requireSplit(!(proof7SplitStatusFresh(state, slot) && proof7SplitLossPins(state.lossPins) === 'pinned'),
           `${pinText(slot, state)} before the cut; the no-pin split needs none.`);
+        requireSplit(!proof7SplitStatusFresh(state, slot) || proof7SplitTimingShown(state, plan.timing),
+          `${timingText(slot, state)} before the cut, not the bound profile.`);
       }
       if (voters.every(slot => proof7SplitStatusFresh(status[slot.guest], slot) &&
           proof7SplitLossPins(status[slot.guest].lossPins) === 'none')) break;
@@ -965,14 +1047,39 @@ export function assessProof7Split(plan, evidence) {
 
   // Scopes: the execution ran on the target in every round of the split,
   // including on the target's own clock past the last grant plus the loss
-  // margin, and no other execution appeared on either host.
-  const baseline = new Set(hosts.flatMap(slot => (evidence.scopes?.before?.[slot.guest]?.scopes ?? [])
-    .filter(row => row.populated).map(row => `${slot.guest}/${row.execution}`)));
+  // margin; every other scope populated before the cut, each an execution
+  // the bound profile covers, stayed populated on its host; and no other
+  // execution appeared on either host.
+  const baselineRows = proof7SplitBaseline(hosts, evidence.scopes?.before);
+  const baseline = new Set(baselineRows.map(row => `${row.guest}/${row.execution}`));
+  const others = baselineRows.filter(row => !(row.guest === target?.guest && row.execution === execution));
+  for (const row of baselineRows) {
+    if (!plan.timing?.executions?.includes(row.execution)) {
+      missing.push(`${row.guest}/${row.execution} was populated before the cut but the bound profile does not cover it.`);
+    }
+  }
+  const vanished = new Map();
+  const watchOthers = (reads, when) => {
+    for (const slot of hosts) {
+      const read = reads?.[slot.guest];
+      if (!read || read.error || !Array.isArray(read.scopes)) {
+        if (slot !== target) missing.push(`${when}: no scope read from ${slot.guest}.`);
+        continue;
+      }
+      for (const row of others.filter(other => other.guest === slot.guest)) {
+        const key = `${row.guest}/${row.execution}`;
+        if (!vanished.has(key) && !read.scopes.some(scope => scope.execution === row.execution && scope.populated === true)) {
+          vanished.set(key, when);
+        }
+      }
+    }
+  };
   let pastLease = false;
   let covered = false;
   let stopped = null;
   const appeared = new Set();
   for (const round of rounds) {
+    watchOthers(round.scopes, `Round ${round.index}`);
     const read = target && round.scopes?.[target.guest];
     if (!read || read.error) { missing.push(`Round ${round.index}: no scope read from the target.`); continue; }
     const running = read.scopes.some(row => row.execution === execution && row.populated === true);
@@ -995,6 +1102,18 @@ export function assessProof7Split(plan, evidence) {
       if (row.populated && !baseline.has(`${slot.guest}/${row.execution}`)) appeared.add(`${slot.guest}/${row.execution}`);
     }
   }
+  watchOthers(evidence.scopes?.after, 'After the heal');
+  if (execution && target) {
+    const read = evidence.scopes?.after?.[target.guest];
+    if (!read || read.error || !Array.isArray(read.scopes)) missing.push('After the heal: no scope read from the target.');
+    else if (stopped === null && !read.scopes.some(row => row.execution === execution && row.populated === true)) {
+      failures.push('The protected execution was not running after the heal.');
+    }
+  }
+  for (const [key, when] of vanished) {
+    failures.push(`${key}, populated before the cut, was not running ${when === 'After the heal' ? 'after the heal'
+      : `from ${when.toLowerCase()}`}.`);
+  }
   if (stopped !== null) failures.push(`From round ${stopped} the protected execution was not running during the split.`);
   if (appeared.size) failures.push(`A new protected execution ran: ${[...appeared].join(', ')}.`);
   if (execution && !pastLease) {
@@ -1014,6 +1133,23 @@ export function assessProof7Split(plan, evidence) {
       if (!state || state.error) continue;
       const changed = authorityChange(state, plan.rosterRevision);
       if (changed) failures.push(`${slot.guest} reported ${changed} ${when}.`);
+    }
+  }
+  // The bound profile, committed and identical on both voters throughout:
+  // the preflight and last pre-cut statuses, then every status that is fresh
+  // or reports lossTiming at all. It must cover the execution.
+  if (!plan.timing?.applied) missing.push('No loss timing profile was bound to the run.');
+  else if (execution && !plan.timing.executions?.includes(execution)) {
+    missing.push(`The bound loss timing profile does not cover execution ${execution}.`);
+  }
+  const timingReads = [['in preflight', evidence.statuses?.before], ['before the cut', evidence.statuses?.before_cut],
+    ...allStatuses.slice(1), ...(evidence.statuses?.after ?? []).map((read, i) => [`in final read ${i}`, read.status])];
+  for (const [when, status] of timingReads) {
+    for (const slot of voters) {
+      const state = status?.[slot.guest];
+      const required = when === 'in preflight' || when === 'before the cut';
+      if (!required && (!state || state.error || !(proof7SplitStatusFresh(state, slot) || Object.hasOwn(state, 'lossTiming')))) continue;
+      if (!proof7SplitTimingShown(state, plan.timing)) missing.push(`${timingText(slot, state)} ${when}, not the bound profile.`);
     }
   }
   for (const round of rounds) {
@@ -1097,7 +1233,8 @@ async function main(argv) {
   for (const key of Object.keys(process.env)) if (/^LIMA(CTL)?_/.test(key)) delete process.env[key];
   process.env.LIMA_HOME = realpathSync(home);
   const receipt = JSON.parse(read(parsed.receiptPath, 262144));
-  const plan = proof7SplitPlan(receipt, { ...parsed, receiptPath: realpathSync(parsed.receiptPath) });
+  const plan = proof7SplitRunPlan(receipt, { ...parsed, receiptPath: realpathSync(parsed.receiptPath),
+    profileBytes: read(parsed.profilePath, 1 << 20), profilePath: realpathSync(parsed.profilePath) });
   const evidence = await runProof7Split(plan, defaultIo(receipt), parsed.output);
   const { verdict, failures, missing, premise, continuation } = evidence.result;
   console.log(JSON.stringify({ label, target: evidence.target, status: evidence.status, cleanup: evidence.cleanup,

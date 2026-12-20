@@ -1337,27 +1337,49 @@ resets the disposable lab.
 [phase 1 item 7](../../docs/architecture.md#what-phase-1-must-prove): two
 control nodes split from each other with no pending loss pin. The repeat with
 a pin is [a separate run](#rehearse-the-two-voter-split-with-a-pin-proof-7); neither
-covers the power-off, recovery or the rejoin. Deploy
-with `--voters=2 --ordinary-renewal --protected-host-failover` and
-`--prepare-renewal-pins` on the first deploy, as
-[renewal roster pins](#renewal-roster-pins) describes. The protected VM
-must already run and renew on one host. Pass its `workloadId`.
+covers the power-off, recovery or the rejoin.
+
+A voter signs a reserved promise only under a committed loss timing profile
+that qualifies and has bounds for the execution (D111), so the split
+continues only on such a profile. Deploy the pair as for
+[the pinned case](#rehearse-the-two-voter-split-with-a-pin-proof-7), with
+`--voters=2 --ordinary-renewal --protected-host-failover --lab-loss-timing
+--lab-loss-profile` and `--prepare-renewal-pins` on the first deploy, as
+[renewal roster pins](#renewal-roster-pins) describes. Then place one VM on
+each host and apply a qualified measured-lab profile with
+`lab apply-pair-timing` (see [docs/lab.md](../../docs/lab.md#apply-a-profile-to-the-two-voter-pair)),
+which needs a live protected execution on both h1 and h2. Pass the
+`workloadId` of the VM to watch, and the exact profile file that was
+applied:
 
 ```bash
 node tools/lab/proof7-split.mjs --receipt="$RECEIPT" --workload="$WORKLOAD_ID" \
-  "$evidence/proof7-split"
+  --timing-profile="$PROFILE" "$evidence/proof7-split"
 ```
 
+`lossTiming` in `status --local` reports only the profile's version,
+provenance, canonical digest and whether it has mesh drain bounds, not
+which executions it covers. The runner therefore binds the file: it must be a
+measured-lab profile with `meshDrain` bounds, and its canonical digest is
+what both voters must report. Coverage comes from the file's execution
+keys. The evidence records the file's own SHA-256, its path and the summary.
+
 `--cut-s` is 150 to 300 seconds (default 240). The build must include the
-`lossPins` status field and the continuation records described in
+`lossPins` and `lossTiming` status fields and the continuation records described in
 [continuation evidence](../../docs/vm-dispatch.md#continuation-evidence).
-Preflight refuses before any fault unless all of these hold: c1, c2, h1 and
+The runner refuses before any guest call unless the receipt records
+`labLossTiming` and `lab_controls.lossTimingProfile`. Preflight refuses
+before any fault unless all of these hold: c1, c2, h1 and
 h2 match the receipt; both voters agree on a leader; each voter's status
-shows ordinary renewal, protected host failover, the receipt's renewal
-roster pin and no loss pin; one host holds the leader's grant, a supervisor
-deadline and the only populated scope; and every ping succeeds. Just before
+shows ordinary renewal, protected host failover, lab loss timing, the
+receipt's renewal roster pin, no loss pin and exactly the bound profile
+committed; one host holds the leader's grant for the workload and a
+supervisor deadline, and only that host has the execution's scope populated;
+the bound profile covers that execution; every populated scope on either
+host is an execution the profile covers, so the second VM is allowed only
+when the profile identifies it; and every ping succeeds. Just before
 the cut each voter must give a fresh status with `lossPins` exactly
-`{"status":"none"}`. A pin refuses at once; an absent, unknown or stale
+`{"status":"none"}` and the bound profile. A pin or another profile refuses at once; an absent, unknown or stale
 value is read again up to four times, three seconds apart, and then
 refuses. The runner then runs `lab fault-group cnv-lab-c1 cnv-lab-c2
 paths`, which cuts the pair's user-v2 and WireGuard paths in both
@@ -1411,15 +1433,21 @@ A pass needs every one of the following:
   installed before it still held a due beyond it;
 - every continuation record not placed wholly outside the cut verifying as
   above;
+- the bound profile, covering the execution, in the preflight and last
+  pre-cut status of both voters, and in every later status that is fresh or
+  reports `lossTiming`;
+- a scope read from both hosts in every round and after the heal;
 - both voters running with the deployed pin in every round;
 - after the heal, an agreed leader granting the same execution a renewal;
 - unchanged boots and units, and a confirmed heal.
 
 The run is `failed` (exit 1) when any of these happens:
 
-- the execution stops;
+- the execution stops, or is not running after the heal;
+- any other scope populated before the cut, such as the second VM, is not
+  running in a round or after the heal;
 - another execution of the workload is authorized, runs or receives a
-  continuation;
+  continuation, or any new execution runs on either host;
 - the supervisor credits a promise issuer that is not a deployed voter;
 - a voter records a loss or advances a replacement;
 - a voter reports another renewal roster pin or a latched membership change;
@@ -1427,8 +1455,10 @@ The run is `failed` (exit 1) when any of these happens:
 
 Missing evidence is `inconclusive` (exit 3). A missing, truncated or
 other-boot record read, an absent `installed_ns` or `boot_ns`, a clock that
-cannot be calibrated, an issuer without a matching promise record, or a
-stale or unknown `lossPins` never passes. `result.premise` is `pinned` when
+cannot be calibrated, an issuer without a matching promise record, a
+stale or unknown `lossPins`, a voter status showing another profile, none or
+no lab loss timing, or a bound profile that does not cover the execution or
+a baseline scope never passes. `result.premise` is `pinned` when
 any fresh report names a pin (the run was not the no-pin split),
 `doubtful` when both voters showed no pin but one journalled loss activity,
 and `unshown` otherwise; all three are inconclusive.
