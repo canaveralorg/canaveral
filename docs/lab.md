@@ -224,7 +224,7 @@ on c1, and `lab workload-status` reads it back.
 
 ### Phase 1 mesh routes and networkd
 
-A `systemd-networkd` restart, for example by unattended upgrades, drops the
+A `systemd-networkd` restart, for example by unattended upgrades, can drop the
 DHCP address of `eth0` and with it the mesh peer /32 routes. Provisioning a
 new phase 1 guest adds the two
 [documented drop-ins](../tools/lab/cluster.md#verify-guest-and-network-prerequisites):
@@ -240,6 +240,11 @@ nothing runs in the guest, run `lab stop` and then `lab start` on each new
 guest before its first deployment. Do not reboot a deployed guest for this:
 a new boot no longer matches the deployment receipt.
 
+Check the routes again after package updates. On 20 December a guest that
+had already read the two drop-ins still lost its four peer routes during
+unattended upgrades. Wait for the update to finish and verify every mesh
+path before starting a trial.
+
 #### Restore routes on a deployed guest
 
 Guests provisioned before this change have no drop-ins, and a restart of the
@@ -247,7 +252,7 @@ guest does not add them. When a deployed guest has lost its peer routes,
 restore them with the provisioner that the deployment installed. Start from
 the pinned receipt of the current deployment and use its
 `CANAVERAL_LAB_HOME` and `CANAVERAL_LAB_PROFILE=phase1`. The commands stop
-unless the guest's build pin and
+unless the guest's boot, build pin and
 `/opt/canaveral-lab-managed/mesh.json` match that receipt and the mesh
 ownership marker still exists. `prepare` then adds only the owned routes whose
 exact /32 is absent. Do not add or replace routes by hand.
@@ -255,7 +260,8 @@ exact /32 is absent. Do not add or replace routes by hand.
 ```sh
 receipt=deploy.json
 guest=cnv-lab-c1
-pin=$(jq -er .build_sha256 "$receipt")
+pin=$(jq -er 'select(.status=="deployed") | .build_sha256' "$receipt")
+boot=$(jq -er --arg guest "$guest" '.guests[] | select(.guest==$guest) | .boot_id' "$receipt")
 expected=$(jq -ecS --arg guest "$guest" '
   . as $deploy | .guests[] | select(.guest == $guest) as $own |
   {installation: $deploy.installation_id, node: $own.node_id, endpoint: $own.mesh.endpoint,
@@ -264,6 +270,7 @@ expected=$(jq -ecS --arg guest "$guest" '
 restore() {
   tools/lab/lab run "$guest" --root -- bash -euc '
     base=/opt/canaveral-lab-managed
+    test "$(cat /proc/sys/kernel/random/boot_id)" = "$4"
     test "$(jq -er .build_sha256 "$base/owner")" = "$2"
     test "$(jq -ecS ".peers |= sort" "$base/mesh.json")" = "$1"
     test -f /run/canaveral-mesh/cnv-mesh
@@ -275,7 +282,7 @@ restore() {
     peers=$(jq -er ".peers[]" "$base/mesh.json")
     while IFS= read -r peer; do args+=(--peer "$peer"); done <<<"$peers"
     bash "$base/provision-linux.sh" prepare "$3" "${args[@]}"
-  ' bash "$expected" "$pin" "$1"
+  ' bash "$expected" "$pin" "$1" "$boot"
 }
 restore --dry-run
 ```

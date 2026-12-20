@@ -24,14 +24,14 @@ fi
 # networking here: the files apply when networkd next starts.
 if [[ $profile == phase1 ]]; then
   die() { printf 'lab provisioning: %s\n' "$*" >&2; exit 1; }
-  network=/run/systemd/network/10-netplan-eth0.network
+  network="/run/systemd/network/10-netplan-eth0.network"
   active=$(LC_ALL=C networkctl status eth0 --no-pager | sed -n 's/^ *Network File: //p') ||
     die 'cannot inspect the eth0 network file'
   [[ -f $network && ! -L $network && $active == "$network" ]] || die "eth0 does not use the expected $network"
   dropins=(
-    /etc/systemd/networkd.conf.d/canaveral-mesh.conf
+    "/etc/systemd/networkd.conf.d/canaveral-mesh.conf"
     $'[Network]\nManageForeignRoutes=no\nManageForeignRoutingPolicyRules=no'
-    /etc/systemd/network/10-netplan-eth0.network.d/keep-dhcp.conf
+    "/etc/systemd/network/10-netplan-eth0.network.d/keep-dhcp.conf"
     $'[Network]\nKeepConfiguration=dhcp'
   )
   # Check both targets before writing either. Only an identical file is ours.

@@ -4242,6 +4242,7 @@ test('phase1 provisioning adds owned networkd drop-ins and refuses foreign files
   for (const [name, expected] of Object.entries(content)) {
     assert.equal(read(fresh.path(name)), expected);
     assert.equal(statSync(fresh.path(name)).mode & 0o777, 0o644);
+    assert.deepEqual(readdirSync(dirname(fresh.path(name))).filter(entry => entry.startsWith('.canaveral-mesh.')), []);
     if (name === manager) assert.equal(readlinkSync(fresh.path(name + '.new')), 'foreign.conf');
     else assert.ok(!existsSync(fresh.path(name + '.new')));
   }
