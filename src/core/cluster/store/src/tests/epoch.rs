@@ -2,7 +2,7 @@ use super::*;
 use canaveral_domain::persistence::{installation_epoch, Transaction};
 use canaveral_domain::{StoreError, INITIAL_EPOCH};
 
-fn set_fixture_epoch(path: &Path, marker: u64, committed: Option<u64>) {
+pub(super) fn set_fixture_epoch(path: &Path, marker: u64, committed: Option<u64>) {
     let mut db = Connection::open(path).unwrap();
     let tx = db.transaction().unwrap();
     tx.execute(
@@ -12,6 +12,20 @@ fn set_fixture_epoch(path: &Path, marker: u64, committed: Option<u64>) {
     .unwrap();
     write_fixture_epoch(&tx, committed);
     tx.commit().unwrap();
+}
+
+/// Record the entry that opened the fixture's second epoch, as publication
+/// does: the applied roster's position.
+fn record_recovery_base(path: &Path) -> serde_json::Value {
+    let db = Connection::open(path).unwrap();
+    let membership: crate::raft::Membership = database::raft_state(&db, crate::raft::MEMBERSHIP)
+        .unwrap()
+        .unwrap();
+    let base = crate::replication::LogPosition::from_log_id(membership.log_id().as_ref().unwrap());
+    let mut state = crate::replication::control_state(&db).unwrap();
+    state.recovery_bases = vec![base];
+    crate::replication::save_control_state(&db, &state).unwrap();
+    serde_json::to_value(base).unwrap()
 }
 
 fn write_fixture_epoch(db: &Connection, committed: Option<u64>) {
@@ -125,10 +139,14 @@ async fn snapshot_epoch_matches_record_identity_and_local_marker() {
     };
     let limits = SnapshotLimits::default();
     let mut old = snapshot::build(&store.database).await.unwrap();
-    let mut absent =
-        snapshot::rewrite_test_header(&mut old.snapshot, initial, |h| h["epoch"] = 2.into());
     store.shutdown().await.unwrap();
     set_fixture_epoch(&path, 2, Some(2));
+    // An epoch after the initial one names the entry that opened it.
+    let base = record_recovery_base(&path);
+    let mut absent = snapshot::rewrite_test_header(&mut old.snapshot, initial, |h| {
+        h["epoch"] = 2.into();
+        h["control"]["recovery_bases"] = serde_json::json!([base]);
+    });
     let reopen_next = || Database::open(path.clone(), OpenMode::Existing(next.into()), false);
     let receiver = reopen_next().unwrap();
     let mut current = snapshot::build(&receiver).await.unwrap();
@@ -149,7 +167,11 @@ async fn snapshot_epoch_matches_record_identity_and_local_marker() {
         "snapshot belongs to another installation or epoch",
     );
     let mut ahead = snapshot::rewrite_test_header(&mut current.snapshot, next, |h| {
-        h["epoch"] = INITIAL_EPOCH.into()
+        h["epoch"] = INITIAL_EPOCH.into();
+        h["control"]
+            .as_object_mut()
+            .unwrap()
+            .remove("recovery_bases");
     });
     assert_eq!(
         snapshot::validate(&mut ahead, initial, limits)

@@ -1,8 +1,8 @@
-# Three-guest Linux cluster rehearsal results
+# Cluster and Apple VM rehearsal results
 
-This log records prior runs of the [cluster recipe](cluster.md). Each
-section names the ref it ran on. None was rerun since, so none is evidence
-for a later ref.
+Each section names the revision under test. See the [cluster recipe](cluster.md)
+and [Apple VM instructions](../../docs/lab.md#rehearsal-map) for scope.
+Repeating an assessment on a saved receipt does not exercise a new build.
 
 ## Result at 021928ad (single-machine rehearsal)
 
@@ -831,6 +831,19 @@ margin. A 10 s cut plus up to 3 s of report cadence can therefore reach
 the edge before the first report after the path returns lands. A 10 s
 cut therefore does not always keep the names published.
 
+Follow-up, from a local model and not rehearsed on the guests: the
+member loop reproduces the gaps. Requests during the cut hang at the 4 s
+connect bound. A failed poll then waited the full 2 s pause, and the scan
+resumed where it had stopped, so work before that point waited a further
+pause. The model's replicas went up to 14.75 s without an accepted report.
+The loop now catches up at the 250 ms step, for up to 56 lost requests
+before it returns to the 2 s pause (see [the container
+guide](../../src/core/compute/backends/container/guide.md#service-readiness-timing)).
+A 10 s cut stays within that bound.
+In the model the worst gap fell to 14.25 s. The remainder is the wait for
+the next SYN retransmission, so a 10 s cut can still withdraw a name
+briefly.
+
 100 s cut. The kernel's live set elements expired at +84.18 and +86.18
 s. The `meta time` cutoffs were +86.0 and +88.0 s, 1.8 s later. c3's
 client query timed out at +84.56 s. The two `attachment_deadline` lines
@@ -875,3 +888,2252 @@ inactive `/opt/canaveral-lab/target` directory when no `cargo` or
 `rustc` process is running; removing only `debug/incremental` left too
 little space to link the mesh wire test and the daemon in one target.
 Move a kept binary out of the target with `mv` rather than copying it.
+
+## Fault and placement rehearsal at 18541b1b
+
+On 19–20 December 2026 UTC, six Linux ARM64 guests on a single Apple
+silicon Mac exercised fault injection, KVM watchdogs and placement.
+The evidence class is `linux-arm64-vm`. The control and host guests shared
+the Mac's CPU, clocks, power and physical network.
+
+| Input | Value |
+| --- | --- |
+| Supervised daemon and probes | `18541b1b44e590ebf21abfc5b38069e89e3663ae` |
+| Build manifest SHA-256 | `e7534eb3a58c0879c1dbceafae890ef57f9313777bf0a1f7d80bbf28ddad6a77` |
+| Platform | Lima 2.3.1, Linux `6.8.0-147-generic`, QEMU `1:8.2.2+ds-0ubuntu1.20` |
+| Boot kernel SHA-256 | `84b9c190bb4589c4a9527e3191fec051f9f115e88f0a3e8afae96ba0dfb4dfef` |
+| Static BusyBox SHA-256 | `61781806ad3650b0b9d2b3fc6971e2bffdca967af1a95375abd0578bafff14fb` |
+
+### Single-command faults
+
+The [phase 1 harness](../../docs/lab.md) included the provisioned Node
+path for QMP from `698a413c9`. The table identifies the lab script
+revisions separately from the deployed binaries. The binaries throughout
+this section predate the independent renewal fix in `a346b6b3b`.
+
+| Runs | Harness source |
+| --- | --- |
+| VM pause | `a346b6b3b` |
+| Two packet partitions | `53e54883f` with the shared-link change to `fault-guest.sh` subsequently committed as `6cef2c717` |
+| Guest power-off, boot and renewal probes | `a434dad90` |
+| Move probe | `0bc3f36ba` |
+| Daemon pause and kill | `fa6634523` |
+| Group cuts and early heal | `765141055` |
+| Five-minute impairment | `305f146b8` |
+
+A first partition attempt
+refused the single-interface layout before applying any rule. On these
+guests SSH used the same interface as guest traffic. The corrected harness
+validated the management gateway and excluded it from fault targets.
+
+Run `tools/lab/lab fault ACTOR PEER MODE NEW_DIR [SECONDS]` in the
+phase1 profile. Prefix the two slot names with `cnv-lab-`. Each actor used
+the other host as its peer. Omit the seconds argument where marked with a
+dash. Both sides recorded UTC independently. Times below are truncated
+to milliseconds on 19 December. The actor endpoints are application and
+cleanup, except for power-off, where they are scheduling and the host's
+observation of the stopped guest. The peer endpoints are ready and finished.
+
+| Mode | Actor | Duration | Actor UTC | Peer UTC | Observed result |
+| --- | --- | --- | --- | --- | --- |
+| `vm-pause` | h1 | 12 s | 23:29:10.600–23:29:22.677 | 23:29:10.424–23:29:22.899 | QMP reported running, paused and running again. |
+| `partition` | h1 | 10 s | 23:31:52.006–23:32:02.039 | 23:31:51.876–23:32:02.151 | Neither receiver got a datagram during the interior eight seconds. |
+| `partition-one-way` | h1 | 10 s | 23:32:16.380–23:32:26.402 | 23:32:16.154–23:32:26.520 | h1 received 76 datagrams in the sample interval and h2 received none. |
+| `guest-power-off` | h2 | — | 23:32:43.779–23:32:48.536 | 23:32:43.665–23:32:48.622 | Lima saw h2 stopped. It had a different boot ID after startup. |
+| `daemon-pause` | h1 | 12 s | 23:41:49.329–23:42:01.353 | 23:41:49.165–23:42:01.497 | The same service invocation froze and thawed. |
+| `daemon-kill` | h1 | — | 23:42:09.892–23:42:09.903 | 23:42:09.755–23:42:10.023 | systemd restarted the daemon under a new invocation at 23:42:12.295. |
+
+The pause targeted a standalone, headless KVM fixture called
+`canaveral-lab-fault`. Both network tests sent UDP in both directions
+at 100 ms intervals. Traffic arrived at both receivers before and after each
+cut. The daemon faults used the installed service before workload creation.
+These runs verify fault injection and recovery of the test harness. They
+do not establish workload fencing or failover.
+
+Two additional cuts ran with a protected VM. The first applied at
+23:59:06.099 UTC on 19 December, counted drops on the direct and
+WireGuard paths and cleaned up at 23:59:16.121. The second applied at
+00:00:55.056 on 20 December and cleaned up at 00:00:59.657 after an
+early heal. Both controllers reported cleanup and exit status zero.
+
+```bash
+tools/lab/lab fault-group cnv-lab-h1 cnv-lab-c2 paths "$RECEIPT" "$RUN/cut" 10
+tools/lab/lab fault-group cnv-lab-h1 cnv-lab-c2 paths-one-way "$RECEIPT" "$RUN/early" 45
+# In another terminal while the second cut is active
+tools/lab/lab fault-heal "$CUT_ID"
+```
+
+### Placement and watchdog observations
+
+Both hosts passed `boot-probe` and `renewal-probe` from 23:33:05 to
+23:36:52 UTC on 19 December. The renewed VM stopped 90.366 ms (h1) and
+109.182 ms (h2) after the renewed due time, leaving 2109.634 ms and
+2090.818 ms before the respective completion bounds. These are individual
+samples. They provide no certified worst-case bound.
+
+The [move probe](cluster.md#move-the-stateless-vm-between-workers) ran
+from 23:37:05.004 to 23:40:39.512. The latest possible source execution
+preceded the earliest possible destination start by 306,759,298 ns after
+clock uncertainty. The probe's four SQLite voters shared c1. A planned
+move on deployed voters requires separate evidence.
+
+```bash
+lab=tools/lab/lab
+for host in cnv-lab-h1 cnv-lab-h2; do
+  "$lab" boot-probe "$host" "$PIN" "$KERNEL" "$KERNEL_SHA" "$BUSYBOX" "$BUSYBOX_SHA"
+done
+for host in cnv-lab-h1 cnv-lab-h2; do
+  "$lab" renewal-probe "$host" "$PIN" "$KERNEL" "$KERNEL_SHA" "$BUSYBOX" "$BUSYBOX_SHA" "$MANIFEST"
+done
+"$lab" move-probe cnv-lab-c1 "$PIN" "$KERNEL" "$KERNEL_SHA" "$BUSYBOX" "$BUSYBOX_SHA" "$MANIFEST" "$RUN/move"
+"$lab" deploy "$PIN" "$MANIFEST" --ordinary-renewal --protected-host-failover --vm-media="$MEDIA"
+```
+
+The deployed cluster had four voters and two hosts. All 30 peer pings
+succeeded. An immediate leader restart check initially found the old
+term. Rechecking after election and refreshing the voters' renewal pins
+produced a consistent roster. The guest CLI created a protected VM on h1.
+Between 23:52:36.208 and 00:02:24.155 UTC the leader recorded 211 grants
+for one execution. The final process sample showed one QEMU on h1 and
+none on h2. The CLI still reported `observation_pending`. This is evidence
+of placement and renewal, with workload readiness still unverified.
+
+### First five-minute impairment
+
+The [six-guest soak](../../docs/lab.md#netem-soak) **failed** from
+00:05:03.002 to 00:10:03.311 UTC on 20 December. It used the deployment
+above, default lease timings and `home-jitter-v1` (30 ms delay, 20 ms
+normal jitter and 2% random loss). The workload selector was the replica
+reservation ID from the leader's grant.
+
+```bash
+tools/lab/lab soak cnv-lab-h1 "$RECEIPT" "$WORKLOAD_ID" "$RUN/soak" 300
+```
+
+| Observation | Result |
+| --- | --- |
+| Traffic | The six queues counted 138,354 sent packets and 2,783 drops. |
+| Renewal | The last grant was at 00:05:02.153 UTC. No grant was observed during impairment. The leader logged 366 Raft heartbeat warnings. |
+| Expiry | The supervisor recorded one stop at 2,464,389,926,282 ns on the host boot clock, 188,318,157 ns before its last applied deadline. The scope was empty from observation 6 onward. |
+| Failover | No recorded loss or replacement. The leader had reported suspicion and no qualified profile before the cut. The run did not establish whether an eligible replacement would have occurred. |
+| Recovery | The runner removed the rules and reported the original queues restored. A separate read found the original `fq_codel` root with handle `0:` on all six links. |
+
+The 17 stop entries in the result are repeated observations of one stopped
+VM. The earlier suspicion and blocked loss attempt preceded application by
+about 117 seconds and are excluded from the in-window count. The profile
+was not readable in local status on this revision.
+
+### Evidence digests
+
+The raw logs stay private. Each fault digest hashes `run.log`, `actor.log`
+and `peer.log` concatenated in that order. The group cuts use `run.log`,
+`cnv-lab-h1.log` and `cnv-lab-c2.log`. Other entries hash a single
+receipt or the filtered JSON Lines sample of heartbeat decisions.
+
+```text
+877dbf05946c02bb56c6dc0dade9164781c134085aeee1955f09ed8df30d32c6  vm-pause
+51dc8fff7250c99493143937c0e2186dcc6c52a2a62e286fe8ce547ccfd41703  partition
+b0cef0fec264f3189f2bfb413c227c6cf2b733b86a64fb97cf0999414142243d  partition-one-way
+a5c9132e08b3bbb11941844fb9f944f090de2f51e22531bca601d266dddff23c  guest-power-off
+50873226a16c4b2ffa33e0d1cc82391c386ab23942c88a9000b5b962a61f79e7  daemon-pause
+bc77ad6cf9541b571dbf9b05bbad13fd9740b2ac7faf9d6344de04828cbc6833  daemon-kill
+7dc2b92a0ddfb74e8149940e9c28cbf0d15d0d456d0c8c24ca5b151639976442  paths
+a76e4a307e894797c1a712e90d321af1d092f6295e17a958f041fc02303c4294  paths-one-way
+ef1dbf951a1e17fbffaa7d279e767e1048ec2278b3607a7909b7bd61bd489a40  boot-h1
+8dadd2013401b1546dcf2c312d00dd707cbac53802a82fc31233f77564fd2dd7  boot-h2
+49dc51d4e5f8a7f8c00f5a85e6d3ee416d227fa2cef8298f5398e6b9cc6d8eb7  renewal-h1
+8b19d2f4a3cb3ded29145f3373b65f7d5ee34e050e5da16f1c921d843fd785e6  renewal-h2
+aade1719a9f6331d16211151d132efa699348babb562e0e3d320da0f6560f48c  move-probe
+22820488c09516e38ab16a495b497e36f72b856bf565707701b359b578b043d6  deployment
+1bb79e8f9fb01c853f18d345b35477998be0b489ade5b2124ef95b3f550dea11  leader-sample
+6fce115fb54f9edacad1624a62c6471562d04caa055cd6b9703d626520980cca  soak.json
+```
+
+## Proof 4 at a76fe94e
+
+The [deposed-leader test](../../docs/lab.md#proof-4) **passed** on
+20 December 2026 UTC in six Linux ARM64 guests on one Mac. The evidence
+class is `linux-arm64-vm`. The machines and boot media were the same as
+in the [first rehearsal](#fault-and-placement-rehearsal-at-18541b1b).
+The earlier run at `d3f98017e` stopped the VM in time but recorded no
+heartbeat at the isolated leader. This build lets the host send ordinary
+heartbeats while a placement read is unavailable.
+
+| Input | Revision or SHA-256 |
+| --- | --- |
+| Supervised daemon and probes | `a76fe94e02d35c40736ce9c571a2a06a66eddba0` |
+| Build manifest | `38a7e3752a7e29468b57393eeedcb52dea8f7fe5a9c23cb6b5d14e4d6919254b` |
+| Deployment and leader restart harness | `0f50e5130` |
+| Workload helper | `f51243a24` |
+| Fault runner | `44cac67d689d0c97b1b4c58f73c085d6cd5d7173` |
+
+The four-voter deployment used ordinary renewal, protected host failover,
+default timings and `--prepare-renewal-pins`. It restarted unpinned
+followers c2, c3 and c4 one at a time. After a separate c1 daemon restart,
+`deploy --after` confirmed c4 in term 2, roster index 116 on all voters
+and 30 of 30 directed mesh pings. The workload helper set h1's budget,
+declared the VM and then prepared h2 using the same VM declaration.
+`proof4` selected the granted execution on h1 by its replica reservation ID.
+
+| UTC | Observation |
+| --- | --- |
+| 00:31:23.414 | h1 could reach only c4 for control traffic. |
+| 00:31:23.650 | The Raft cut isolated c4 from c1, c2 and c3. |
+| 00:31:25.255 | All three other voters reported c1 in term 3 by this time. |
+| 00:31:28.836–00:32:51.688 | c4 refused 22 heartbeats for the same execution strictly after the election observation, allowing for clock uncertainty. The reason was `trust_unavailable` each time. |
+
+All 23 heartbeats received by c4 during the cut were refused. The last
+grant applied on h1 expired at 424,504,961,524 ns on its boot clock.
+The supervisor confirmed the scope empty at 424,350,832,446 ns,
+**154.129078 ms early**. The calibrated stop interval fell wholly after
+the election. The host and voter fault rules counted 465 and 4,363
+packets respectively. Both cleanup calls succeeded. A separate read
+found neither fault table, and all four voters reported term 3, applied
+index 215, unchanged roster pins and open mesh gates.
+
+This run establishes refusal and halt only. The runtime predates the
+multi-voter running and stop report fix. The API still showed no running
+observation. No reassignment or host loss was required for this test.
+
+The private receipts have the following SHA-256 digests.
+
+```text
+49cb0abbd41eb53f9e334a8159d8f20d786329430d210d5a695045790f5e0576  deploy
+1321f0fad58682b77cb088ebf383fcab0bbb86c895ef5e74e50c8f5ac5610e27  deploy-after
+fecadec9f5bc8f798e84301598b397075065885056f1b4474226b47b5c691213  prepare-h1
+c4a6cf516e538ba646f72c6256ff692553bfba4bdccfa62cfa7bfdf317cc6fea  prepare-h2
+197f193653d4c9d1710a1d62a0528f6587259aef37613d74cc85742694d77b24  workload-status
+55f730de94dcf3581accb52f9333d40de3bf86acae0b607da2fd09968e4ec7d0  proof4.json
+```
+
+### Second five-minute impairment
+
+The [six-guest soak](../../docs/lab.md#netem-soak) **failed** again on a
+fresh deployment of the same `a76fe94e0` runtime. Harness `7a4cd89b9`
+ran `home-jitter-v1` for 300 seconds with default timings, from
+00:35:24.867 to 00:40:25.150 UTC on 20 December. Each guest delayed
+peer traffic by 30 ms with normal jitter of 20 ms and random loss of 2%.
+
+| Observation | Result |
+| --- | --- |
+| Traffic | The six queues counted 140,141 sent packets and 2,883 drops. |
+| Renewal | All voters received requests from h1. They refused 113 renewals, 111 with `trust_unavailable` and two with `not_leader`. Five exchanges were cancelled. No renewal grant arrived during impairment. |
+| Leader | c1's 29 refusals took 300.58–306.25 ms each on its boot clock. Its journal recorded 340 Raft heartbeat failure warnings. All voters reported term 1 after the test. |
+| VM | The supervisor confirmed the scope empty at 665,166,269,123 ns against the last applied deadline of 665,371,621,125 ns on h1, 205.352 ms early. Repeated empty-scope samples refer to that one halt. |
+| Failover | No loss or replacement was recorded. No qualified timing profile was active, so this run could not establish whether an eligible replacement would have been suppressed. |
+| Cleanup | The runner confirmed removal. A separate read found the original `fq_codel` root with handle `0:` on all six links. |
+
+SHA-256 digests of the private receipts follow.
+
+```text
+6e5ff6b66db680d35f918cc270bc0ab02adc56ce9c7a7c6ebd0a8dc5df2beded  deployment
+675f52c02791ca042fb0657ab9a295edf2f221c08cb8fb81d764a2919d6f32f5  soak.json
+```
+
+## Linux ARM64 upgrade from 0.10.0-rc.1 to 0f8659b33
+
+On 20 December 2026, from 00:58:19 to 00:58:58 UTC, a disposable ARM64
+guest ran the published RC1 daemon and a local supervised build of
+`0f8659b33`. The guest used systemd and Linux 6.8.0-147-generic. The RC1
+archive matched the signed release checksums. The installer for the new
+build came from the working branch and read an archive of the local
+binaries from a loopback mirror with `--checksum-only`. This exercises the
+upgrade path. The signed release candidate still needs its separate
+[installer trials](../../docs/releasing.md).
+
+| Step | Result |
+| --- | --- |
+| RC1 | Installed on an empty guest. The initial operator created an organisation and read it back through the API. |
+| Ordinary upgrade | Refused without `--allow-state-format-change`. The service PID, executable and installation journal stayed unchanged. The operator could still read the organisation. |
+| Explicit migration | Schema 50 became 55 and snapshot format CNVSNP42 became CNVSNP43. Raft format stayed at 47. The UID, GID, original `cnv-` group, account record and digest, database ownership and organisation survived. |
+| CLI and reboot | Two installs from the local mirror left the daemon PID unchanged. Both CLI names resolved to the expected executable. After a guest reboot, the original operator session read the same organisation with `cvl`. |
+| Removal | Removing the CLI left the service active. Purging the disposable installation removed its account, group and state. |
+
+This trial covered one control node. It did not exercise a running container,
+a failed start followed by rollback, or a mixed-version cluster.
+
+SHA-256 digests of the inputs and private receipts follow.
+
+```text
+7118ca46fa19a6d36b3b97cb50f5ef8147254f80316633517af7117ab91006c0  RC1 Linux ARM64 archive
+457bc744b79e8213d68ba562fe349279eb06a34c57e6f8144b07298b328af06f  phase1.json
+5e05cb9324fcc12486c60e6f4f4b877ccd4ee0ef95a31872433d5aabbfd5e2c7  install.sh
+aaa313a2c6264f81fa2141c6fa0837ff729e50c76cd64ab5541e2572e446cdb4  guest trial script
+246a7fc5743744466e7e4f26dd3b021695af59f51b4c4132717f229369e1052d  install and upgrade
+6299fb348d566f8d2bc8fb57039529a79993dd2acbe3d619d1968281dbd0f574  after reboot
+8f102b10d5ebdb21938cd05698b1e60ac0aaa0e8e191d21aec71b195ac459f91  removal
+```
+
+### Repeat from RC1 to schema 56 at e1a55cac6
+
+The same empty-guest trial ran again on 20 December 2026 from 01:22:52
+to 01:23:15 UTC. The RC1 archive, installer and guest trial script had the
+same digests as above. Without the migration flag the refusal left the
+service PID, binary, journal and organisation unchanged. With the opt-in,
+the service upgraded directly from schema 50 and `CNVSNP42` to schema 56
+and `CNVSNP44`, still on Raft format 47. Both CLI installs and both
+`cvl --help` checks passed. After a different guest boot the original
+session could still read the organisation with the same account, group
+and database ownership. CLI removal and service purge both succeeded.
+The same limits on rolling upgrades, containers and rollback apply.
+
+```text
+3fef0528c470dd0509598d05b0c1623fd863d31926f811677c0d1b4553351fde  phase1.json
+a003590b21065da77a2e5c4269561d2438c4d746cb29b2e4c1cb6aef2932c0d5  install and upgrade
+e60cca50f622aab45a8539d1b6dbb53533464f1a0f73c9a2bcf6d6efd3348435  after reboot
+3deea45e82d3ada4911751e06ddcbf95c2f183e626e3a8f6011e340f361f0579  removal
+```
+
+## Deployed VM moves and isolation at 0f8659b33
+
+On 20 December 2026 four independent voters and two Linux ARM64 VM hosts
+ran the supervised build `0f8659b33` on a single Mac. The deployment enabled
+ordinary renewal, protected host failover and the lab Raft hook. It used the
+default loss timing mode, with no measured profile. All 30 directed mesh
+checks passed. The deployment restarted c2, c3 and c4 one at a time after
+promotion. Every voter reported roster revision 119 and an open mesh gate.
+The operator declared one stateless Linux VM and observed a ready replica
+at generation 1 on h1.
+
+### Planned moves
+
+The operator drained each source and the reconciler moved the VM without a
+spec edit. The driver removed its own hold after every move. Each passing
+run observed the withdrawal, the supervisor's requested stop, the empty
+scope before the applied deadline and the API's confirmed exit. The
+destination ran a new execution at generation 1. No loss, revocation or
+replacement was reported.
+
+The intervals are lower bounds in seconds from the source's confirmed empty
+scope. They include clock uncertainty and are rounded down to milliseconds.
+
+| Start (UTC) | Harness | Source → destination | Permits | Before proposal | Before first authority request | Before launch dispatch | Verdict |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 01:01:57 | `e74082ed3` | h1 → h2 | 1 → 2 | — | — | — | Inconclusive |
+| 01:03:45 | `15ddf6d0` | h2 → h1 | 2 → 3 | 7.252 | 11.456 | 15.602 | Passed |
+| 01:05:22 | `0ae70d7c` | h1 → h2 | 3 → 4 | 7.750 | 10.653 | 14.717 | Passed |
+
+In the first run a renewal arrived after the final calibration sample and
+before the receipt read. The second run closed the clock brackets after
+collection. The third also required the source's spec read to begin after the
+drain command was sent. It began at least 853 ms later. The source scope was
+empty 71.903 s before the last applied deadline and the destination obtained
+12 renewal grants. Both hosts were then undrained, with the reservation on
+h2 alone.
+
+### Proof 4 after the moves
+
+Using the same deployment and harness `e1a55cac6`, the trial kept h2's
+control path to c1 and isolated c1 from its Raft peers. The other voters
+reported c4 in term 2 by 01:06:48.770 UTC. All 16 observed renewal requests
+to c1 during the cut arrived strictly after that election observation and
+were refused with `trust_unavailable`. The supervisor confirmed the scope
+empty at 533,536,305,452 ns on h2 against a deadline of 533,723,890,690 ns,
+187.585 ms early. Proof 4 passed.
+
+Both cuts healed. An independent check on h2 and c1 found no proof tables.
+All voters agreed on term 2 and roster revision 119 with open mesh gates.
+The API reported a ready replica on permit 5 after reconnection. The
+operator deleted the test VM, confirmed both hosts empty and reset the six
+guests. These runs show planned moves and isolation. A qualified host loss
+and replacement require a separate trial.
+
+SHA-256 digests of the private receipts follow.
+
+```text
+7f33d68200bf5b2395baa4daa11dd9b616065356cd394726a5c8ffbb2886a8dd  deployment
+e9f32942de14b98cadb6b2c707ed4f34f2165b20c127e1c2b432f161af20bc9a  move 1
+29b9022f2842d89b21710426600d02af2abcfefa186bbfb17f3d445c901f10f1  move 2
+d7274d20ed9e25e43a51db4f7b155a879e15b7d747d21747d9988f4e1b8d6736  move 3
+53ca0c75627dbdf7631b305dc7f884489c50f56a9a8261fee61bbf5b84d1520e  proof 4
+```
+
+## Measured host loss at e1a55cac6
+
+On 20 December 2026 three voters and two Linux ARM64 hosts ran the
+supervised build `e1a55cac6` in Lima on one Mac. The two hosts used nested
+KVM. The deployment enabled ordinary renewal, protected host failover,
+lab loss timing and both managed lab controls. All 20 directed mesh paths
+passed. Each voter reported the same settled renewal revision, 90.
+
+### Timing measurements
+
+The clock sampler ran for 300 seconds, starting at 01:26:01 UTC, and
+collected 301 samples on each guest. The first watchdog preflight refused
+because guest status omitted the identity. The corrected probe at
+`6ada9009e` checked each host's installation, node, boot and daemon
+before and after each run. Each row gives two upper bounds in host
+nanoseconds from expiry to observing the helper's halt record and the
+larger bound converted for initiation using that host's clock receipts.
+
+| Host | First stop | Second stop | Initiation upper bound (real ns) |
+| --- | ---: | ---: | ---: |
+| h1 | 69,900,691 | 67,223,473 | 91,682,285 |
+| h2 | 99,493,884 | 98,761,546 | 120,163,813 |
+
+These measurements cover four fixture runs on these boots. They give no
+guarantee about the tail beyond them or the clocks on physical hosts.
+The profile composer observed renewal grants increasing on h2 and used
+26 receipts for that execution and the mesh drain, excluding h1's four
+execution bounds. The harness at `8dda8b1f1` restarted c2, c3 and c1 in
+order. At 01:34:40 UTC all voters reported the same applied version 1 and
+digest, term 2 and the original roster pin. The API showed the VM ready
+at generation 1 on permit 1.
+
+### Proof 2 with the daemon running
+
+The trial ran from 01:35:01 to 01:37:31 UTC with harness `8dda8b1f1`.
+The guest cut isolated h2 from the other four guests over the direct
+and mesh paths. The original VM's scope was confirmed empty at
+755,238,724,276 ns on h2's boot clock. The leader recorded loss, revoked
+the old key, waited for mesh exclusion and placed the VM on h1. The
+latest possible empty-scope time preceded the earliest possible new
+authority request by **50.451 seconds** or more. The running observation
+fell between 140.277 and 145.560 seconds after the last heartbeat,
+including clock uncertainty.
+
+This variant passed. The driver confirmed cleanup and a separate check
+found no fault tables on any guest. The API showed permit 2 ready at
+generation 1, with one active scope on h1 and no scope on h2. The operator
+deleted the test VM, verified both hosts empty and reset the installation.
+The separate power-off trial has a predeclared limit of 120 seconds.
+
+SHA-256 digests of the private receipts follow.
+
+```text
+f4fb5249778878bb0c2afa24f9ec46c0648e6b8847a0297e10fcfd12ca1b3bf6  deployment
+ae4c80447cd26ab77b3833e867efce274d55396f0610781bb9fd4737cab1101b  clock samples
+82496b0e9dc846be07771d95363b527cdb8186423e6e10aaace6a3ee224f135b  h1 watchdog
+2b9a0178b75db0f5d9d24add1f90380efcd5db053139938f3eec69c274fee30b  h2 watchdog
+628a7b561c9a69d92b1a4e305277a83a0462d09fae6ea40253910895d8d2359f  measured profile
+ab61bf7ade0d0dff9f80e7169a4639886141309d56e3f03f18ac72450ad05c44  applied profile
+b8cefe10cd4a2b1fd6c07fca5dc3649993b8ae2950101beccf3af2f645d3324b  proof 2, daemon running
+```
+
+### Proof 2 with the daemon paused
+
+From 01:49:38 to 01:52:51 UTC on 20 December, the same Linux build ran
+on a fresh three-voter installation. A new 300-second clock series and
+two h1 watchdog samples yielded 26 bounds for the running execution and
+mesh. The initial profile check found grants and an earlier profile from
+the previous installation on the same boots. After matching the old host
+against the previous deployment and confirming all current voters had
+no applied profile, the operator limited the profile reader to the new
+installation's journal window. All three voters then reported the same
+version 2 and digest. The trial used the host-loss driver at `a4385d856`.
+
+The cut isolated h1 and its daemon stayed paused for 190 seconds. Its
+supervisor confirmed an empty VM scope at 1,649,850,381,230 ns on h1's
+boot clock. The earliest possible replacement authority request on h2
+followed at least **50.887 seconds** later. The leader recorded loss,
+revoked the key, waited for mesh exclusion and placed the VM on h2.
+Elapsed time from the final heartbeat to the running observation was
+140.660–145.368 seconds including clock uncertainty.
+
+This variant passed. Both fault helpers confirmed cleanup. A separate
+read found all five daemons active and unfrozen, no fault tables, and
+only h2 holding a VM scope. The API showed permit 2 ready at generation
+1. The operator deleted the VM, checked both hosts empty and reset the
+installation.
+
+SHA-256 digests of the private receipts follow.
+
+```text
+a529503755ba64dcde95e98fe2cbd6df3c8684912b76f91a028fdeb8e7f78af2  deployment
+88b02570cd2e6e1d25bbe88bdb0eae4ea414751a5dff773066425d65f301996d  clock samples
+ccbdc175d6c23e8d175dde89637d70252c51f9ec225c414a99563b6d56ba8ab8  h1 watchdog
+42375d745b528ca278c2550e043d6ca4fef06fc7dfd074810436ae6f822926e6  measured profile
+71036f00685cdad4e41d6a045e1b627dbb0fc54169e71fe48b9582334669d4d4  applied profile
+02867b77b3a268afe119f7ad67236fee9b6189daa4b322502ff4685373cb20ad  proof 2, daemon paused
+```
+
+### Proof 2 with the daemon killed
+
+From 02:01:00 to 02:03:30 UTC on 20 December, the operator killed h1's
+daemon during a network cut on a fresh three-voter Linux installation.
+The build was `e1a55cac6`. The timing profile used a new 300-second
+measurement and two h1 watchdog stops, with the same installation window
+check as the pause trial. All three voters reported version 3 and the
+same digest.
+
+The supervisor confirmed the original scope empty at 2,332,358,836,846 ns
+on h1's boot clock. The earliest replacement authority request on h2
+followed at least **48.283 seconds** later. The leader recorded loss,
+revocation, the mesh wait and placement. The time from the final heartbeat
+to observing the replacement running was 138.182–143.388 seconds.
+
+The original grader at `18c531b15` returned `inconclusive`. In the first
+round, the daemon was restarting and its status omitted the guest boot.
+The independent unit probe in that round recorded the expected boot,
+the unchanged supervisor invocation and systemd's automatic restart.
+The next round saw a new daemon invocation on the same boot. Reassessing
+the unchanged receipt with `573fe7a92` passed. The two records are kept
+separately. A conflicting boot in either source still prevents a pass.
+
+The fault helpers confirmed cleanup. A separate check found all five
+daemons active and unfrozen, no fault tables, one VM scope on h2 and
+permit 2 ready at generation 1. The operator deleted the VM, checked
+both hosts empty and reset the installation. None of the three cut
+trials demonstrates the 120-second power-off bound.
+
+SHA-256 digests of the private receipts follow.
+
+```text
+fd60ad76df07aa73e87f367972dfa98a6995211bc088d4b67c2964733366f52d  deployment
+443ecf4cd74c43e9bf33d2c9558903269812712c2aeba526e7538b38596eb2be  clock samples
+abfffc8ba893c889f9846e580775bd7698f09305f13e1ee5f3e51d802e36979e  h1 watchdog
+4334fad506bcb8fe76c71ecce7e5c4842ed6e7b9039e67cb1919dde4fca4aca0  measured profile
+a1d17fd4693bff1786281c3df7f013d46f33f4e615da7332ac744e660cb105ab  applied profile
+316294c713cb5b3c0115e58466fd21b8f82ee769e366ece4df157190550f50a8  original, daemon killed
+f7cfbfa93c948d5cc9afbd646d5c684c59175a435e36fd573c6faff60d390558  independent regrade
+```
+
+### Third five-minute impairment with measured loss timing
+
+The [six-guest soak](../../docs/lab.md#netem-soak) **failed** from
+02:11:51.670 to 02:16:51.947 UTC on 20 December. Runtime `e1a55cac6`
+included the 200 ms Raft heartbeat and append deadline. The harness
+used the current installation's logs (`a3c3ccb63`). All four voters
+confirmed the same version 4 timing profile for the original h1 execution
+before the run. The profile used 32 measurements from this deployment.
+All six links ran `home-jitter-v1` for 300 seconds.
+
+| Observation | Result |
+| --- | --- |
+| Traffic | The queues counted 123,123 sent packets and 2,555 drops. |
+| Renewal | The original execution received 7 grants and 103 refusals. Six grants came from c4 in term 2 and one from c3 in term 3. |
+| Leader | The first seven rounds agreed on c4 and the remaining thirteen on c3. For the original execution, c4 recorded 37 cancellations as leader and c3 recorded 23. Grant decisions took 418–527 ms on the leaders' boot clocks. |
+| VM | h1 reported a stop at 3,051,939,922,816 ns against the applied deadline of 3,052,131,479,312 ns, 191.556 ms early. A second execution received initial authority on h1. The service returned to ready on permit 2, generation 1. |
+| Loss | Suspicion and refused admission appeared, with no committed loss observed. The new execution had no bounds in profile 4. The runner correctly reported missing timing coverage as well as a failed continuity check. |
+| Cleanup | The runner removed the impairment. Independent inspection found the original `fq_codel` root on each link, all units active and unfrozen and one populated VM scope on h1. |
+
+SHA-256 digests of the private receipts follow.
+
+```text
+942166b5ea365ba91c75e8501f8929a810bd1f64b3b2f2adab4d34b15bd5fa1f  deployment
+3f13c197c15d4c4e45f7dfadd91260accbf402fc6800bf2699b26a5cbb4ef14d  clocks
+f150731405de8ddb79a510ff65c1dec84f34c7bde15b3fe9a18074df62107558  watchdog
+f8467acc042962f78d5240a6b185ac142fbcb922b818fca545f6db0767ea5e16  profile
+759142478d07d6b3dab46cb76fb63f35193003e2119ceef4cb6919d91b374024  application
+be72c4e2aed1fd6531acc59239c345ab111cfdf545ca029ef39531dd1ac27cce  soak.json
+```
+
+## One-way Raft cut through three leader changes on 20 December 2026
+
+Proof 5 passed between 02:37:01 and 02:38:20 UTC on four Linux ARM64
+voters and two hosts on one Mac. Runtime `e1a55cac6` used the measured
+version 5 profile for the h1 execution. Harness `91fbf05c` blocked requests
+from c1 to c2 while allowing replies. It blocked the deposed leader's
+remaining heartbeats until the successor reported its own higher-term
+quorum, then lifted that temporary cut before checking agreement.
+
+| Leader | Observations in the 35 rounds |
+| --- | --- |
+| c1, term 9 | After the write c2 remained at index 1845 while c1, c3 and c4 reached 1857. The trace counted 54 dropped Append requests after the write. |
+| c3, term 10 | All four confirmed c3. The previously lagging c2 applied through 1878. |
+| c2, term 11 | c2, c3 and c4 confirmed c2. While the split held, c1 applied through 1894 and c2 accepted nine suffix replies from c1. All four confirmed term 11 in round 23 after healing and before the next election. |
+| c1, term 12 | All four confirmed c1. The second write reached c2. The trace recorded 19 accepted suffix replies from c2 after healing. |
+
+Each successor renewed the original h1 execution. No replacement ran.
+All ten fault groups reported successful healing. A separate read found
+all four voters in term 12 at index 2107. No operator write was attempted
+under c2 during the split. Its own entries established reverse delivery.
+
+Three prior fault runs were inconclusive and healed. At `15a073052` the
+grader required a lagging voter's leader check across the split.
+At `b3c39f01c` steering blocked followers' barrier requests to the new
+leader. At `500c0622` a remaining heartbeat path prevented an election.
+
+SHA-256 digests of the private receipts follow.
+
+```text
+eca602431e9d799f98bc0e354becda9dcba2bd044e425eab70cb66027a936ac2  deployment
+1308842dc454ac2dc61277cf7d471f861a4795b70463c436d0ab30d88cf495f4  profile
+c1c5a07b062c1770d2b16b30fcad119526e028f9c98328de45d82aed8ba57d70  inconclusive split
+760fa752b29b16ae92b518b381c15a24d3fb2fb6074e2d09bef24090ea1068d6  inconclusive barrier
+419fda9e051366d1f7c1775dd3fe4101569f792291d40d1b5d589bb34d52147a  inconclusive handoff
+c7018a3074cb2ee8c92466837869c1a974877505c8b1ab8e2cfb43b5e7850ead  proof5.json
+```
+
+At harness `982d3cef7` the saved proof 5 receipt passed again, with no
+missing evidence or failed checks. The grader reconstructed the successors
+and terms from the raw reports and checked that each temporary cut ended
+between the successor's own quorum read and agreement on its term. It
+also checked the four-voter confirmation before the first regain cut.
+The SHA-256 of the second assessment was
+`76aeced6d36d52ad23d74375a0da95553e62a5754391c39315f6239a4cbd50e5`.
+
+At `74b5d6c74` the same recording was **inconclusive**. That grader
+requires the four raw status reads before the split and an agreement
+poll within 60 seconds of each confirmed deposition. This recording
+only kept a summary of the preflight leader. Without the four reads,
+the grader cannot establish the initial term or the sequence of
+successors. It recorded missing evidence and no failed checks. The
+SHA-256 of this assessment was
+`c69149197ff0a190a459351197a5cdf404696057f643f8baddb656117c92eb0c`.
+
+## Deposed leader after the one-way cut on 20 December 2026
+
+Proof 4 passed on the same six guests and measured profile at
+02:41:31–02:43:04 UTC. The runtime was `e1a55cac6` and the harness was
+`af79aaba1`. The old leader c1 in term 12 could still receive h1's
+heartbeats when c3 took term 13. All 21 refusals were `unavailable`.
+Each request's earliest possible arrival followed the latest possible
+election time. On h1's boot clock the supervisor reported a stop at
+4,764,512,808,896 ns against a grant deadline of 4,764,668,089,686 ns.
+The difference of 155.281 ms is relative to the grant deadline. This
+receipt did not measure the earlier watchdog due time.
+
+Both cuts healed. An independent read found the same six boots, the
+units active and unfrozen, no fault tables, and one populated scope on
+h1. The service returned to ready on permit 3 in generation 1. The VM
+was withdrawn before reset. The private proof 4 receipt has SHA-256
+`3ba4ab8a484b026cd23afe860bc51458c0cda6d3b7874143f5a862a166e7b8d6`.
+
+## Adding the fourth voter on 20 December 2026
+
+Proof 6 was inconclusive. The three-voter cluster on runtime `e1a55cac6`
+had two hosts and an empty c4 slot. Measured profile 6 covered c1–c3
+and the h1 execution. Applying that digest on c4 cannot establish the
+accuracy of c4's clock.
+
+| Attempt | What happened before any pause |
+| --- | --- |
+| 1 and 2, starting 02:52 UTC | Both reached committed learner admission but the installer returned `Unavailable` during its readiness probe. The harness reported `6fcd22af`, with local changes on the second attempt. |
+| Separate installation probes | With c2 leading, the join probe succeeded but c4 stopped advancing at applied index 7. Both installations rolled back after the health check. |
+| 3, 03:06 UTC, harness `6be1d15a7` | With c1 leading in term 10, c4 caught up and joined the voting set at revision 1390. Its first report as voter had no quorum-confirmed leader. The other three named c1. The runner stopped before the fault. |
+
+At 03:08 UTC all four voters reported c1 in term 10 and profile 6.
+The original VM was ready on h1 on permit 1. The six guests had no
+remaining fault table. The workload was deleted, both hosts were checked
+for remaining QEMU processes and all six guests were reset. This later
+agreement cannot supply the missing in-window election.
+
+```text
+48894e70e5ee4f4c3690827bb64c0f519852bbc8bc881f2d6ad12ec7a44e3021  profile
+57f776bcf82d7fe86c9cf24159c3bceea25eae6ea7c8320c21764028b9347d46  proof6 attempt 1
+67f908bdc768f49a6dd953d912d55ede5a398416ccba6decece6fd5010d350f7  proof6 attempt 2
+6df2e3e48229b7662aa100372c2a3b3784b4c04b7b1017ed2363cb7d70037b2c  proof6 attempt 3
+```
+
+## Apple helper on 20 December 2026
+
+At `18541b1b4`, all 17 VM-compatible checks passed first. They covered
+the harness, including readiness, receipt selection, disk planning and
+refusal before signing. From 03:12:39 to 03:15:32 UTC the native driver
+and development-signed helper then booted a Linux ARM64 guest on one
+Apple silicon Mac in each of four modes. The guests had no network
+interface. The first three exchanged bytes over the real vsock relay.
+The fourth booted without a socket device.
+
+| Mode | Launcher killed before the deadline | Framework stop observed after the deadline | Fresh driver's inventory before and after cleanup |
+| --- | ---: | ---: | --- |
+| Exchange | 1,974 ms | 42 ms | 1 → 0 |
+| Write half closed | 1,979 ms | 41 ms | 1 → 0 |
+| Relay closed late | 582 ms | 43 ms | 1 → 0 |
+| Control | 1,988 ms | 37 ms | 1 → 0 |
+
+All four cases passed. The driver checked the stop proof against the
+helper PID and generation, found a stopped guest and adopted no executing
+run. The checks found no remaining helper or runner. The harness removed
+its runtime directories, build and boot artifacts. A separate inventory
+found no other VM. No supplementary fence events appeared in Unified Log.
+
+The [retained receipt](apple-2026-12-20.json) records each offset and the
+SHA-256 digests of the run log and framework stop proof. Its SHA-256 is
+`66b83e7e3f2ebc0ed9a0ed26ccbc398b0aec851d405f681956ece93c2341248c`.
+This D104 single-host rehearsal covers launcher death while the Mac
+stayed awake. Physical sleep, macOS installation, live reattachment,
+networking and independent-machine timing require separate evidence.
+
+## Host power loss on 20 December 2026
+
+**Proof 1 passed.** The 120-second limit was set before the run. The
+replacement ran on h2 at most 115.581 seconds after a voter last received
+a heartbeat from h1. The lower bound was 110.458 seconds. Both bounds
+include uncertainty in matching the guest clocks to the Mac clock.
+
+Three Linux ARM64 voters and two nested KVM hosts ran build `538bcf759`
+on one Mac. The staged build digest was
+`f4f0c18c7548e22f5b565b95bbc7e2ed23596235a0d295f99ce4da852440fcf9`.
+All three voters reported the measured lab profile at version 7, term 2.
+The five-minute clock run and two h1 watchdog samples gave upper bounds of
+114,652,373 ns for completion on the host clock and 157,141,103 ns for
+initiation in real time. These numbers apply to this installation.
+
+Harness `0835a32ca` recorded the following UTC times.
+
+| Time | Observation |
+| --- | --- |
+| 03:49:19.562 | The fault helper started an abrupt power-off of h1 with the original VM running. |
+| 03:49:24.665 | Lima reported h1 stopped. |
+| 03:51:22.024 | The driver had observed a populated replacement scope on h2 and completed its final evidence reads. |
+
+The leader recorded one loss, revoked the old key, waited for mesh
+exclusion and placed the VM on h2. At least 108.645 seconds separated
+confirmed power-off from the earliest possible replacement authority.
+Reassessing the same 35 rounds reproduced both timing bounds and the pass.
+An independent check found generation 1 ready on permit 2, one QEMU
+process and one active scope on h2. The four surviving daemons were
+active and unfrozen, with no lab fault tables. After deletion at version 5,
+h2 emptied. Only h1 had a different boot ID after restart. Both hosts were
+empty and the lab reset all five installations. This is D106 evidence on
+one physical machine.
+
+SHA-256 digests of the private receipts follow.
+
+```text
+ccef837d3f1ce34dbf38b781c44a8aeb5932e71a23cd249d9b32ea206a4bc17d  deployment
+ffbeee001310c796dabdf928f99119378d6b0aec2d43f8bdced35e40a4e33f4e  clock samples
+7703acf57593164e0dd9ce8b248dbd71872fb17fd436dd996771ff08a9390f9b  h1 watchdog
+68dcfa00da0c63fad37aa668760da1c82372d44b59421045be6089424bf98c9a  measured profile
+fdff9e927bbe21570c75a6a83c7bdb88e1d103d91bb09705e10f8d73f5e0f518  applied profile
+1d381d2fc5b39ecc92300d7b7d104bb0338e8db8a8556f949d4cbbcf98724fd0  power loss
+d3049c79bb1ee17c70ec693d5b992ecc122e29a38deb56dd0a7ffbbdc90e5960  reassessment
+439e827d4fc43c9e1b7db151f6327b37c9caa602c7e06fa28925408a96e208b3  reset
+```
+
+## Ordinary expiry with one voter on 20 December 2026
+
+**The unplanned outage arm of proof 10 passed.** One Linux ARM64 voter
+and two nested KVM hosts ran build `538bcf759` with ordinary renewal and
+protected host failover. Lab loss timing, loss profiles and Raft fault
+hooks were off in the installation. Harness `c407e8f7` first refused to
+start a fault when a previous execution appeared in the two-minute
+journal window. The same check passed once those receipts aged out.
+
+The trial ran from 03:55:06 to 03:58:25 UTC. The voter daemon was frozen
+for a requested 180 seconds. At least 179.278 seconds were confirmed
+after accounting for uncertainty. The runner sampled 58 times during
+the outage and five times after the automatic thaw.
+
+| Observation | Result |
+| --- | --- |
+| h1 watchdog due on the boot clock | 232,900,000,000 ns |
+| Supervisor confirmed the scope empty | 232,968,475,624 ns, 68.475624 ms after the due time |
+| Ordinary grant deadline | 233,159,253,614 ns, 190.777990 ms after the stop |
+| New permit committed after the stop | At least 98.394 s later |
+| First request from the new execution | At least 101.411 s after the stop |
+| New execution running | h2, permit 2, same workload and generation, renewing |
+
+The supervisor reported an unrequested halt. No decision or new running
+scope appeared during the freeze. No loss was recorded. An independent
+read found the voter still leading in term 1, all units active and
+unfrozen, no fault tables, one QEMU and one populated scope on h2 and
+neither on h1. Reassessment reproduced the original verdict and bounds.
+This tests a frozen process. Planned maintenance and a crash before
+activation require separate runs.
+
+SHA-256 digests of the private receipts follow.
+
+```text
+ba88773f2ca911c32c6a7f69227edb199017a9dd2f46b56d12a112085470d838  deployment
+2d96c4f3a3acb20befa4043564b7aa39f0111564190682f8282cf73e1cc5b8f9  unplanned outage
+adf52803c2a4bfb1a80793580f5ae91a81b0e464799b14e6c9863df00aef1833  reassessment
+```
+
+## Linux VM pause past expiry on 20 December 2026
+
+**The Linux rehearsal of proof 3 passed.** The same installation as the
+[one-voter outage](#ordinary-expiry-with-one-voter-on-20-december-2026)
+ran a separate trial from 03:59:17.958 to 04:01:18.367 UTC. Harness
+`87a8a6e4b` cut h2 off from c1, verified stable deadlines and requested a
+pause of the protected execution on h2. Its unprivileged supervisor used
+the ordinary PrepareSleep and Wake path. Only the triggering request and
+evidence were lab features. Neither the host kernel nor the Mac slept.
+
+| Event | Time on h2's boot clock in ns |
+| --- | ---: |
+| Request written | 1,122,440,000,000 |
+| Paused, same QEMU | 1,122,822,297,139 |
+| Mesh lease expired | 1,129,667,342,946 |
+| Watchdog due | 1,201,400,000,000 |
+| Scope empty | 1,201,552,603,781 |
+| Ordinary grant deadline | 1,201,674,634,084 |
+| Wake, no resume | 1,211,452,761,474 |
+| Unrequested stop journaled | 1,211,467,091,862 |
+
+The watchdog emptied the scope within 152.604 ms of its due time. The
+run loop consumed the stop after wake. The empty scope, observed during
+the pause, establishes the timing. There were 29 observation rounds.
+
+| Replies to five pings | Before | Expired | After wake, before heal |
+| --- | ---: | ---: | ---: |
+| h2 to h1 on the mesh | 5 | 0 | 0 |
+| h1 to h2 on the mesh | 5 | 0 | 0 |
+| h2 to h1 directly | 5 | 5 | 5 |
+| h2 to c1 directly | 5 | 0 | 0 |
+
+Each host recorded the start and end of its five mesh probes in seconds
+since its own boot. Compare intervals only within a column.
+
+| Stage | h2 sending to h1 | h1 sending to h2 |
+| --- | ---: | ---: |
+| Before the cut | 1099.610–1100.460 | 385.870–386.710 |
+| After expiry | 1201.950–1205.650 | 491.100–492.930 |
+| After wake | 1213.570–1217.230 | 502.670–504.500 |
+
+Reassessment of the same observations also passed. The runner confirmed
+wake and cut cleanup and removed the request. A separate read after heal
+found h2 empty, both supervisors active, no request files and no fault
+tables. Control had placed a new execution of the desired workload on
+h1 under permit 3. The old execution stayed gone. The test VM was
+withdrawn, both hosts were checked empty and the installation was reset.
+No physical sleep window was used. Linux VM results cannot establish
+the behavior of an actual Mac entering or leaving sleep.
+
+```text
+186ed3beb464fc6ba3edb68adde81f193a1898dd8d4a38a273157d7afbc6cb80  pause and wake, SHA-256
+478dedf7420b143bc78594f915a622b701e55ff6c74840f33a6aa319c70e820f  reassessment, SHA-256
+```
+
+## Apple restore preflight on 20 December 2026
+
+The [Apple helper run](#apple-helper-on-20-december-2026) booted Linux.
+For the separate macOS restore, the framework selected a 25,967,679,363-byte
+image for macOS 27.3.0 build 26C62. The download and metadata check finished
+at 03:33:46 UTC. With all test guests stopped, the installer plan for four
+virtual CPUs and 8 GiB passed the CPU, memory and disk checks at 03:40 UTC.
+
+The [slot preflight](../../docs/lab.md#macos-restore-guests) at `2bcf0abf`
+refused the existing pair of legacy records. They agreed and listed no
+reservations, but lacked the journal and boot identifiers required to
+verify ownership. The helper cannot initialize over an existing journal.
+The records were preserved and the temporary restore image removed.
+Installation, first boot and the macOS guest lifecycle remain untested.
+
+```text
+4a7db30fe135832b8955753c21722894324640f6cf772a5cb7522cda31d9cb87  restore image, SHA-256
+ff90b5ef631bc0686a0ee767c604e7e08682f2dcdecda70206ef1cc8e8097959  installer plan, SHA-256
+```
+
+## Linux project DNS and ingress on 20 December 2026
+
+The ARM64 Linux guest ran the native fixtures from `538bcf759` in
+isolated network namespaces. The two sides of the routed path shared
+one kernel. A virtual Ethernet link stood in for the mesh. The ingress
+fixture used a local control driver. Neither trial crossed a real
+WireGuard link between machines.
+
+| Trial | Observation |
+| --- | --- |
+| Project network, 03:35:58 to 03:36:33 UTC | Passed all 30 packet checks. The local resolver answered unknown internal names with NXDOMAIN. Only public queries reached the test upstream. Clients outside the project got no answer. Fresh answers after cleanup used no hosts-file override. |
+| Routed DNS in the same fixture | Members saw local replicas first under both `.cvl` and `.cnv`. The resolver served members on its own slice. This build predates the enrolled host's classification of impossible names. |
+| Ingress expiry, two attempts | Both failed to read payload on an established stream at the positive probe 1.5 seconds before the mesh deadline. The runs ended after 23.96 and 23.54 seconds. Neither reached the expiry or recovery assertions. |
+
+The ingress packet gate and the project bridge enforce separate limits.
+The bridge reserves two seconds for dispatch and rounds down to seconds,
+so its ports can expire before that probe. Neither log recorded the live
+bridge port sets. The next fixture records those sets and probes five
+seconds before the earliest packet gate cutoff, outside that reserve. The
+post-expiry checks remain at the original mesh deadline.
+
+```text
+a41670e436526f3d096f24e7a2c0e518b3510b0cf3db4ba4e1108e2c7d3f9942  project network, SHA-256
+7fa9dbbf7f0bd9e06a65c53c33dcd466c147c7e028bf3207cb4da61959ef6b44  first ingress log, SHA-256
+d58273ad5f84e453af1692883d52d2acae299f7f2dd45414a8110faa6394f635  second ingress log, SHA-256
+```
+
+## Two-voter splits on 20 December 2026
+
+The [no-pin trial](cluster.md#rehearse-a-two-voter-split-proof-7)
+ran on two Linux control guests and two nested-KVM hosts on one Mac.
+Each no-pin cut had a 180-second automatic limit. The harness
+requested an earlier heal and checked cleanup. All runs used the
+`538bcf759` runtime. A signed reservation on a voter and its matching
+installation on the host are separate observations.
+
+### First deployment
+
+At 04:04:32.165 UTC harness `f24407c1` cut the voters with one protected VM
+on h1. Both voters reported no pin. Neither voter signed a reserved promise.
+The original execution stopped 170.833125 ms before the ordinary grant
+deadline. The cut was gone at 04:07:24.720. A new execution ran on h1
+under permit 2 after the heal. The result at 04:09:13.851 was **failed**.
+There was no evidence of an overlap. The original host was checked empty
+after withdrawal and the four guests were reset.
+
+The deployment lacked a qualifying timing profile. A voter needs measured
+bounds for the exact execution before it can sign a promise. The old
+harness missed this prerequisite. The revised preflight checks the
+measured file against both committed summaries and checks that every
+populated scope on both hosts has coverage.
+
+### Measured deployment
+
+The next deployment ran one protected VM on each host. Twenty clock
+receipts and one stop and one initiation bound from each host supplied
+profile 8. The first restart recovered c2 in 27.062 seconds. Before the
+next restart a host had only 70 seconds of lease remaining, so the
+command stopped before changing c1. A retry skipped the recovered
+voter. It found 87.750 seconds remaining, restarted c1 and recovered
+in 10.823 seconds. Both voters reported the same profile, no pins and
+a leader in term 2. Subsequent code at `811d405e0` waits for ordinary
+renewal when a lease is short. Both paths require at least 75 seconds.
+
+| Harness and UTC window | Direct observations | Assessment |
+| --- | --- | --- |
+| `3daf1145d`, 04:21:41 to 04:25:00 | Both scopes populated and no pin in all 47 rounds. All 53 installed continuations matched signed promises. Nine ordinary grants after heal. | Inconclusive. Two suspicions and refusals at 04:20:26 and 04:20:46 were still in the two-minute journal history. |
+| `811d405e0`, 04:25:57 to 04:29:13 | Both scopes populated and no pin in all 47 rounds. All 55 in-cut continuations verified. Eight ordinary grants after heal. | Inconclusive. Challenges 130 through 150 were also in the preceding trial. All 21 complete records matched that trial exactly, but the new clock samples could not place them. |
+
+Both assessments reproduced from the unmodified receipts. Both times
+each host still ran one QEMU and all four services were active after
+cleanup. No evidence was removed to change a verdict.
+
+```text
+1a6e9a1831b28c753263449e0eb4d3fe4c4c784b90efd4d0ba93d2e8dd81e060  first deployment, SHA-256
+892d58be048c5b3c26110dfdbe37dcd0ea7496622de59f03c2947466db60863d  unmeasured split, SHA-256
+c201010d036a76f2f55b7ea036c9253d26f4dbf9a6393ebad3a795da02b507c2  measured deployment, SHA-256
+36172af4132640d3299ebc91904cd77b9ae2f621c91839c588eed91c3854674f  profile 8, SHA-256
+1087f16ae7ac51e10f52d83b570e35b76adfe2dc790d99cede27937d59d8dce1  first application, SHA-256
+9dbb8c60fe0d7fcb555c4c841d0481abb4c0069b4a9b1a23605fac1c1b1a8da9  completed application, SHA-256
+edbbd1c2d7aa35d50563f4e9ebd447c9937ddd2c4ab2ba85834a8481f4a3ae74  first measured split, SHA-256
+90854e04af3fa1228c1e26fec533257ccee5b6108c9e83efd3a8999e6c8c20cc  second measured split, SHA-256
+```
+
+### Split with no pending loss pin
+
+**Passed** on the measured pair. The run started at 04:31:14.322 UTC
+and finished at 04:34:30.978. Harness `7184d204c` used the same two
+executions and profile 8. The guest clock showed the last continuation
+from the preceding run was outside the two-minute lookback before this
+one began. The confirmed split lasted 170.106882458 seconds.
+
+| Evidence | Observation |
+| --- | --- |
+| Status and execution | In all 47 rounds both voters gave fresh reports with no pin and both hosts still had their original execution populated. Thirteen rounds on each voter were past the ordinary lease and margin. |
+| Target h1 | The supervisor installed 58 verified continuations wholly inside the cut, challenges 289 to 346. Each matched its issuer's reserved promise and a heartbeat without an ordinary grant. Each voter issued 29. One further installation was outside the confirmed window and did not count. |
+| Network | Both directions between voters lost all five direct and all five mesh probes. The hosts reached both voters directly. The h1 mesh probes to both voters failed during the split. Three of the 94 voter samples still identified a leader. The result relies on the request and installation records. |
+| Heal | The cut exited cleanly at 04:34:06.677. Six ordinary grants followed in term 2. A first c1 to c2 mesh check lost all five probes, then independent checks reached both directions five times out of five. Each host still had one populated VM scope and one QEMU. |
+
+The saved receipt passed independent reassessment. Its SHA-256 was
+`cb5268bcab6489ab3d78489152ab292217f9707319ff2a03787b82667e897327`.
+This establishes continuation on the measured pair. Recovery by
+approval and return of the powered-off node require separate evidence.
+
+### First attempt with a pending loss pin
+
+**Inconclusive.** From 04:38:50.707 to 04:43:39.094 UTC, harness
+`b5ef3d072` used the same deployed pair and profile. Leader c2 pinned
+the h1 confirmation at index 2031. Its applied position was 2030.
+Follower c1 had applied 2025 and reported no pin.
+
+- The first promise from c1 answered challenge 449. h1 had sent it
+  83.191 seconds before installing the continuation, leaving 6.556
+  seconds until its watchdog was due. h1 stopped 70.720171 ms after
+  that due time, before the final split. The stop could not establish
+  what happens when h1 can reach only the pinned voter.
+- The bystander h2 stayed up on 29 verified continuations from c2 alone
+  through its ordinary deadline and margin.
+- Two probes with no replies began too close to the starts of the
+  respective cuts to place them wholly inside the calibrated windows.
+  Both mesh probes between voters immediately after healing still got
+  no replies. All four cuts confirmed cleanup. Both voters subsequently
+  agreed in term 2, with no pin and both mesh gates open. The API showed
+  h1 stopped under permit 1 and h2 ready under permit 2. After withdrawal
+  neither host had a running scope or QEMU, and all four guests reset.
+
+The receipt again graded inconclusive. Its SHA-256 was
+`50b5bfafd91b3c7dca8b90447bd93f89ed051e7f8d3fedb8bb5b8c032c9675df`.
+Harness `3a86fff28` waits for a new heartbeat after sampling the target
+clock inside the voter cut and leaves a second at the edges for clock
+uncertainty. It samples voter agreement and mesh gates before testing
+the healed paths. The original observation windows and halt checks
+still apply.
+
+### Split with a pending loss pin
+
+**Passed** on a fresh pair from 04:55:08.751 to 05:00:13.931 UTC.
+Harness `7379a7488` ran the [pinned trial](cluster.md#rehearse-the-two-voter-split-with-a-pin-proof-7)
+with `--split-at-s=58`. The two voters reported profile 9 for the two
+new executions, composed from 24 lab measurements. Each host had the
+budget for exactly one workload VM. Both VMs ran before the cut.
+
+| Phase | Observation |
+| --- | --- |
+| Silence | The harness isolated h1 from leader c2, then cut Raft requests in both directions between c2 and c1. The confirmed two-way voter cut lasted 15.133 s. Follower c1 signed a promise for a fresh heartbeat, challenge 50. The target installed its continuation with 84.812 s left before the watchdog was due. |
+| Heal between voters | The c2 to c1 direction reopened first. The harness took six samples during the one-way hold. After the other direction reopened both voters confirmed c2 in term 2. |
+| Pin | Both voters had applied 543. Leader c2 alone reported a pin at 544 for incarnation 1 of h1. The harness confirmed the cut separating c1 from c2 and both hosts before restoring h1 to c2. |
+| Final split | During the confirmed 151.135 s window, all 57 rounds showed the same pin on c2 and none on c1. Neither a committed loss nor a replacement was observed. The h1 supervisor stopped the target 65.678349 ms after the installed due, 208.877359 ms before the continuation's deadline. The h2 execution stayed up past its ordinary lease and margin on 29 verified continuations from c2 alone. |
+| Cleanup | All four cuts confirmed their heal. Both voters reported term 2 with no pin. Permit 1 was stopped on h1, with no scope or QEMU. Permit 2 was Ready on h2, with one scope and one QEMU. Both VMs were withdrawn. Both hosts were empty before reset. |
+
+The saved receipt passed reassessment. Sampling does not exclude a
+change between polls. The target could reach only c2, so the trial
+cannot isolate the pin as the cause of the stop. Neither host had
+room for a replacement. Recovery by approval and automatic rejoin
+remain untested on these guests.
+
+| Record | SHA-256 |
+| --- | --- |
+| Deployment | `d8efb9fb24b903df83bc6867612a2af9eb53d63d7bef7ccd42ba90b22ead33c7` |
+| Profile | `6a2bb2bc85b646fbec9b3f3e2218a62f6c3c85d4fe4f7551603afbf916c5aea8` |
+| Apply receipt | `d2b906dc5206009f3bda93795dad80864cc87cfb415f97c7012155e834272208` |
+| Trial | `a9b439b62277a6ba73dc900394a4a523f7446b06c09fd7caac0507345381f774` |
+
+## Bridge timers and routed DNS on 20 December 2026
+
+**Passed in the native fixtures.** The Linux ARM64 guest ran
+`931809d18` on kernel 6.8.0-147-generic. The 05:10:05 UTC ingress
+run repeated the [earlier failed probe](#linux-project-dns-and-ingress-on-20-december-2026)
+with the bridge observations in `82a042137`. The two sides used
+network namespaces on one kernel, with a virtual Ethernet link and a
+local control driver.
+
+| Guest boot time in seconds | Observation |
+| --- | --- |
+| 523.708372460 | The final control reply gave a mesh deadline of 543.708344000. The three installed gates carried admission cutoffs at 526.441 or 526.442 and flow cutoffs at 543.441 or 543.442. |
+| 538.476203838 | After admission had closed, the bridge still reported both listener ports live with two whole seconds remaining. |
+| 538.479566363 to 538.480099679 | Payload crossed both kernel paths and all three reactor paths. The probes finished inside both the measured port window and the earlier conservative bound. |
+| At the probe 1.5 s before the mesh deadline | Both listener ports had left the bridge's live set. The public reactor sockets were still open with no new bytes to read. This explains why the previous positive payload check could fail. |
+| At expiry and after catch-up | The clients closed and neither path delivered more payload. Only the retained backend reopened after fresh mesh and route evidence. |
+
+The expiry case took 29.63 s. The separate port admission and withdrawal
+case passed in 17.91 s. Both startup and cleanup checks passed. This
+exercises the combined limits on forwarding. It cannot attribute a
+particular packet drop to either the bridge or the ingress gate. Item 9
+still needs the integrated workload path and a control cut between guests.
+
+The 05:10:57 to 05:11:51 UTC network run passed all 32 packet checks.
+The routed fixture returned local addresses first in both zones over
+UDP and TCP, with zero TTL. It distinguished absent and unavailable
+names, observed three transit queries at the receiving host before
+filtering and repeated the member checks on a new generation after
+cleanup. A fixture publisher supplied the name classifications. The
+enrolled daemon's grammar and cross-host WireGuard discovery need
+separate evidence.
+
+| Log | SHA-256 |
+| --- | --- |
+| Missed revocation | `5d64b1467e9167c7bb826c7b395ee43a1ade1a679b9a4d79844147d6ae71d8ee` |
+| Exact ports and withdrawal | `ce977ecee4a23957f2b2e7d4c0220bf1ed40f573f7cef9c1b71580ef1c97af41` |
+| Startup and cleanup | `11471cde9ff7d82f590f10452ecf6ea349c6e3f214d305955263bc41edc31f8e` |
+| Project network | `6d9f3ec6d0b37cb9b464e0df36c41fd5cb0cc24067627ce49073c583686fea1e` |
+
+The repeat at 05:17:04 UTC passed the expiry case in 29.27 s and the
+port case in 17.90 s. Both startup and cleanup checks passed again.
+Live bridge ports were again present at the payload check and absent
+at the later probe. The repeated expiry and port logs had SHA-256
+`40089d9366bfebc71d1a32e2a2546c5b4334b1516bdb3ee7d98dbcf3f9678407`
+and `a19bcd2b583ecb5c46e21f6be3970c75cc45e15fe8824519929dbeea6d005172`
+respectively.
+
+## Enrolled container and watchdog on 20 December 2026
+
+**Passed in the native fixture.** On the same Linux ARM64 build
+`931809d18`, the guest ran the host executor against a private
+containerd and a separate loop-mounted cache. The test executable was
+the checked `native-host-fixture` binary from the lab build. Running
+the setup as root stopped at the isolation baseline with exit 20,
+before starting the test. The next invocation ran the setup under the
+guest account, using the fixture's own privileged steps. The test took
+246.81 s and ended at 05:16:54 UTC.
+
+| Observation | Result |
+| --- | --- |
+| Client on `.cvl` | 190 consecutive address answers. The client received HTTP 200 and verified the body. The last nine observer samples were silent during client teardown. |
+| Server on `.cnv` | All 238 samples got replies, including through client cleanup. There were 225 answers with the same address and 13 SERVFAIL answers at startup or while the server was deliberately unready. |
+| Containment | The server remained attached past its first certified horizon. When control grants ended, the watchdog froze and emptied the live cgroup while the executor was parked. The executor subsequently confirmed absence and removed the namespace pin. |
+| Cleanup | The fixture reported no remaining tasks, containers or managed snapshots. A separate check found no fixture directory, runtime processes or named network namespaces. |
+
+The log's SHA-256 was
+`0a1a651a37199e31c7c6901f9b5ceec416b0b650864de5779be55587d1071629`.
+The two observers shared a guest kernel. This run covers neither a
+cross-host control cut nor a running container's upgrade from RC1.
+
+## Promotion followed by a first election on 20 December 2026
+
+**Inconclusive.** The Linux ARM64 guests ran `931809d18` with
+measured-lab profile 10. Harness `e3173ceb7` recorded the proof 6
+window from 05:32:10 to 05:34:26 UTC. Earlier, while applying the
+profile, two guests had lost their mesh peer routes on a networkd
+restart. A dry run and rerun of the owned provisioner with the saved
+topology restored four missing routes on each. All three voters then
+reported the measured profile. Deploy and another independent round
+each verified all 20 directed mesh paths before the trial.
+
+| Observation | Result |
+| --- | --- |
+| Promotion | The learner caught up. Its first report as a voter showed an unknown leader. The second poll showed all four voters with c1 still leading in term 2, before the pause. |
+| Election | During the 20 s pause c4 won term 3. Promotion and election together spanned at most 9.535 s of one 90 s lease. |
+| Continuity | The original execution received 37 grants from the successor after both events. All 35 observation rounds completed. The pause healed, and an independent read showed all four voters naming the same leader, with permit 1 still Ready and no restart. |
+| Missing evidence | The profile measured controller clocks on c1, c2 and c3. It could not establish loss eligibility for c4 as leader. Also c3's clock frequency adjustment changed between the two calibration reads. |
+
+The unchanged receipt graded inconclusive again with both gaps and no
+failed checks. The VM was withdrawn, both hosts were empty and all
+six managed installations were reset.
+
+```text
+01e58108e821a2b1388bd7504a50e5e39c32d00a299e6c453a322136f72384f4  proof6.json
+d79f4af015aa4e4ae2bce8cd8d4d113733c6ba14d41d50c8acb613dc2446001e  assessment
+```
+
+## Guest updates during timing measurements on 20 December 2026
+
+**Refused, then measured again.** The next three-voter Linux ARM64
+deployment used the same `931809d18` runtime. With unattended upgrades
+active, h1's journal recorded four starts of the same transient KVM
+renewal probe between 05:38:04 and 05:42:04 UTC. The probe refused the
+observation count. The stop series produced no timing receipt. No
+promotion or pause was attempted on that data.
+
+The guests already had the two networkd drop-ins by the last restart.
+Four routes to peers were still missing on h1. The daemon reported an
+open mesh gate and zero verified direct paths. With the updates finished,
+a dry run showed the four missing /32 routes, and prepare restored them
+from the current deployment's topology. All 20 directed mesh paths then
+verified. The receipt-based dry run also succeeded on c1 and refused
+a mismatched boot.
+
+A fresh 300 s measurement from 05:47:41 UTC and a new pair of KVM
+probes on h1 produced stop upper bounds of 111.254064 and 66.009600 ms.
+Profile 11 used 26 measurements. All three voters reported that profile.
+The profile file's SHA-256 was
+`ac0d0955b2497d061264f118373794f02aea54d8301c220658c0549147c40ef0`.
+
+## Promotion with stable clock adjustments on 20 December 2026
+
+**Inconclusive.** From 05:56:38 to 05:58:55 UTC harness `b91d3d2b3`
+used the preceding profile 11. All 20 directed mesh paths verified before
+the trial. The first three voters agreed on c1 in term 6. The third poll
+after promotion confirmed all four on that leader before the pause.
+
+| Observation | Result |
+| --- | --- |
+| Promotion and election | c4 won term 7 during the 20 s pause. The upper bound for both changes was 8.787 s within one 90 s lease. |
+| Renewals | 86 grants in the record, 39 from the successor after both changes. The maximum gap was 28.000 s. The target stayed populated across 35 rounds. |
+| Coverage | All five calibrated guests kept the same clock adjustment. The only gap was controller timing on c4. Its boot was calibrated for ordering events, but the profile was measured before c4 joined and covered only c1 through c3 as controllers. |
+
+The independent assessment of the same raw file agreed. There were no
+failed checks. After the pause all four voters reported the same leader
+and profile. The original VM was Ready on permit 1 with no restart. After
+withdrawal both hosts were empty and all six managed installations reset.
+
+```text
+b58700e0d98ad04932b8bac9d93db746bbeebc228cfad99129db3c4ee61a48cb  proof6.json
+64f83ed2055b88450f5f9583fbaf0a387d1b8d5013bb9e20203a9e3ea2063673  assessment
+```
+
+## A third promotion under measured profile 12 on 20 December 2026
+
+**Inconclusive.** From 06:13:53 to 06:16:11 UTC the Linux ARM64 lab ran
+`931809d18` with harness `b640ac6ea`. All 20 mesh paths passed beforehand.
+Profile 12 used 26 measurements, including a stop bound of 63.161427 ms.
+Its SHA-256 was
+`2eab37a5a89782ea27a9f161692516ca94dda1a6841766351833a36be536d45d`.
+
+| Observation | Result |
+| --- | --- |
+| Promotion and election | On the third poll all four voters reported c1 at term 5. During the 20 s pause c4 won term 6. The upper bound for both changes was 10.152 s inside one 90 s lease. |
+| Workload | The scope stayed populated in all 35 rounds. Of 84 grants, 39 came from the successor after the two changes. The maximum gap was 28.050 s. |
+| Timing | c2's frequency adjustment changed from −211051 to −12469 in scaled ppm. The controller measurements in the applied profile covered c1 through c3. c4 led without that evidence. |
+
+Reassessment from the same raw polls found both gaps and no failed checks.
+The process exited in the same second as its final record. All four voters
+reported the same leader and profile after the pause. The original VM was
+Ready on permit 1 with no restart. Withdrawal left both hosts empty and
+all six installations reset.
+
+```text
+4225d5260194e43c65ad74aa842a5438db288f1c390b16d76c1ad3bbd03f8a4d  proof6.json
+b4b5535953352498897ff2955a885a67e00083f5bd54e231428b6a3c51153d9e  assessment
+```
+
+## Four raw preflight reads and three elections on 20 December 2026
+
+Proof 5 passed again from 06:31:31.656 to 06:32:51.243 UTC. This time
+the runner and a separate assessment of the saved polls both passed the
+stricter checks added in `74b5d6c74`. The [earlier
+recording](#one-way-raft-cut-through-three-leader-changes-on-20-december-2026)
+still lacks those reads. Runtime `931809d18` ran on four Linux ARM64 voters
+and two hosts on one Mac with the measured version 13 profile. The harness
+was at `d39885b96`. All four preflight reads and the first split poll
+identified c1 in term 6.
+
+The one-way cut suppressed requests from c1 to c2. After the write,
+c1 reached index 895 while c2 stayed at 881. The trace counted 63 dropped
+Append requests after the write. Each interval below runs from confirmation
+of the relevant fault through receipt of the agreement poll, including
+the heal. The limit was 60 seconds each.
+
+| Leader | Agreement round | Elapsed | Evidence |
+| --- | --- | --- | --- |
+| c3, term 7 | 9 | 5.833 s | c2 caught up through 917 in round 13. |
+| c2, term 8 | 17 | 6.163 s | c1 applied through 925. Seven suffix replies went through during the split. All four voters agreed again in round 26 after healing. |
+| c1, term 9 | 30 | 5.952 s | The second write reached c2. The trace counted 22 accepted suffix replies after healing. |
+
+The trace spans 37 rounds. Each successor renewed the original h1 execution.
+There was no replacement. Each of the ten fault groups and its heal exited
+successfully. A separate check found all six daemons active and unfrozen,
+no lab fault tables, all four voters on term 9 and the original VM Ready
+on permit 1 with zero restarts. A new deployment receipt confirmed all 30
+mesh paths. These are single-machine Linux VM observations.
+
+SHA-256 digests of the private receipts follow.
+
+```text
+be44e26abea9f0659bee53b8ccfdf092b60fe1eb0d81585cbe8c5618367172e6  deployment
+69ff6cf4653e9b55e45a7c8369420f2a18fe6a951e33e35782144bd9b99d9958  profile
+511243b28c8f01d99aa03d2f6d876407bde7b249c2f2046a3ecf7988ff4bdf08  trial
+52087edb0bb8a293e13d34a16252a80a0a46bf7d909d2ce6f05951f6f8c08104  reassessment
+```
+
+## Five minutes of jitter and loss with the original VM on 20 December 2026
+
+The [six-guest soak](../../docs/lab.md#netem-soak) **passed** from
+06:38:06.163 to 06:43:06.401 UTC. Runtime `931809d18` included the revised
+division of the 4.75 s renewal budget across endpoints after a leader
+reports Ready. Harness `19c8accd5` ran four voters and two Linux ARM64 VM
+hosts on one Mac after the three-election trial. All voters confirmed the
+same measured version 13 loss profile throughout. It covered the original
+h1 execution with 32 measurements. The ordinary lease remained 90 seconds.
+
+| Observation | Result |
+| --- | --- |
+| Traffic | The six `home-jitter-v1` queues each ran for 300 seconds with 30 ms delay, 20 ms normal jitter and 2% random loss. They recorded 121,407 sent packets and 2,563 drops. |
+| Renewal | 83 grants and 83 refusals. The longest gap between grants recorded on c1 was 21.856 seconds. All observed leaders were c1 in term 9. |
+| Loss | c1 reported two suspicions and two refused loss admissions. No loss, stop or replacement was recorded. |
+| VM | All 20 rounds and the final check found the original scope populated. A separate API read found permit 1 Ready with zero restarts. |
+| Cleanup | The runner restored all six queues. A separate inspection found the original `fq_codel` roots and six unfrozen daemons. All 30 directed mesh pings succeeded. Both hosts were empty after withdrawal and all six installations reset. |
+
+The saved evidence passed reassessment. The [third
+run](#third-five-minute-impairment-with-measured-loss-timing) had failed
+with seven renewal grants and a stop. The profile, build and deployment
+changed between runs, so this comparison cannot isolate the cause.
+A measured profile on one Mac does not qualify production loss timings
+or establish item 11 on a physical home network.
+
+SHA-256 digests of the private receipts follow.
+
+```text
+bd24dcd9b390688d746732775e0dcfbb36cfa44a7d6c80ec8751d80330df8b4d  deployment
+69ff6cf4653e9b55e45a7c8369420f2a18fe6a951e33e35782144bd9b99d9958  profile
+14967dce12a34afb5bec2ec1165a24075cb27e88c72f47cd0774d5beba6bbf6a  trial
+a21f25dda6f45e8d420ee00db30eabf22a01b7e4da06e29043264758a052e14a  reassessment
+```
+
+## The measured fourth voter wins on 20 December 2026
+
+[Proof 6](cluster.md#prove-a-leader-and-membership-change-proof-6)
+**passed** from 07:03:55.095 to 07:06:12.574 UTC. Runtime `931809d18`
+ran on six Linux ARM64 guests on one Mac. The runner at `c4870aa2e`
+and a separate assessment of the saved data both passed with no missing
+or failed checks. The [previous run](#a-third-promotion-under-measured-profile-12-on-20-december-2026)
+lacked c4's measurements.
+
+We began with three voters and a protected VM running on h1. After two
+KVM stop measurements and a five-minute clock sample, all three voters
+applied version 14. We enrolled c4 with `--stage-only` and left it as a
+caught-up learner. We then measured all six guests for another five
+minutes, including the four controller and observer bounds on c4. We
+reassessed the same two h1 stop records on the same boot with the new
+clock bounds. Version 15 used 30 receipts.
+
+The first composition stopped before any change. All three voters named
+c1 in term 2 and all four stores had applied index 815, but a learner
+cannot establish a quorum read. Its local leader report was unknown with
+reason `quorum_unavailable`. The [corrected check](../../docs/lab.md#cover-a-staged-spare-learner)
+verified c4's live learner role and applied position after sampling the
+voters. Only c2, c3 and c1 restarted to apply the profile, in that order.
+All four stores confirmed version 15. We restarted the term 3 leader c3
+before the trial so c1 could submit the membership request.
+
+| Observation | Result |
+| --- | --- |
+| Promotion | The membership entry at index 1169 added c4 as a voter. On the third poll all four voters reported c1 in term 4. |
+| Election | During the 20 s pause of c1, c4 won term 5. The upper bound from the request to promote c4 through the election was 10.122 s, within the 90 s lease. |
+| Coverage | The profile covered all four voters on their measured boots. The five clock calibrations covered the four voters and h1. No clock discipline changed between the two reads. |
+| Renewal | 85 grants in the record, including 39 from c4 after both changes. The maximum gap was 27.981 s. The original h1 scope was populated in all 35 rounds. |
+| Loss | The measured loss path remained enabled. c4 suspected the host twice and Raft refused loss admission twice. No node was recorded lost. |
+| Cleanup | The pause command exited successfully. Afterward all six services were active and unfrozen, with no remaining fault tables. All four voters reported the same term 5 leader and profile. A separate API read found the original VM Ready on permit 1 with zero restarts. We withdrew it, verified both hosts empty, reset the six installations and stopped the six guests. |
+
+These observations apply to the measured lab profile. The test did not
+exercise independent physical clocks, power or network links.
+
+SHA-256 digests of the private receipts follow.
+
+```text
+55d5d094fef3a87d6d8e23e862e982788b0883d7af7f9380fbaf794b5893237f  three-voter deployment
+678c90bf5f3f1d4abc98e22465e86140e0afda174e789ab557e1668646a049df  staged learner
+4e9c87a005204de3b53f4af096384d7f3ff1ddfdf6d17ec3329f46c0d006aebf  profile
+7066a073057a16de299cba73e6e770d447db7f209596368634071cbc57ca74c8  application
+48b69d243fc078f68430c5719055127e4e42cddae2c62e3643d153bdebb55b55  trial
+07c635225360e238f63bee56d18cfa0d10658d172ef2cf930b12be6e9e19fc27  reassessment
+```
+
+## Relay loss on either side of maintenance activation on 20 December 2026
+
+Both [maintenance probes](../../docs/lab.md#lab-maintenance-probe) passed
+on the same boot of h1, a Linux ARM64 VM on one Mac. Each ran a new
+nested KVM guest under a separate supervisor. The h1 kernel was
+`6.8.0-155-generic`, the QEMU package was `1:8.2.2+ds-0ubuntu1.20`,
+the supervised build was `c4870aa2e` and the lab command was `0f4a20894`.
+Times in the first column are UTC. The other times come from h1's boot
+clock, independently for each VM.
+
+| Run | At relay loss | Observation with supervisor ticks withheld |
+| --- | --- | --- |
+| 07:21:49–07:23:33 | One of two acknowledgements was missing. The client proposed no activation. The durable deadline and live arm still held the ordinary renewal. | The VM ran past its first deadline. Its halt record appeared 68.770 ms after ordinary due and it was observed stopped 69.644 ms after due. |
+| 07:23:39–07:25:51 | The single host confirmed the committed activation. The durable record and watchdog agreed on the installed extension. | The VM was running 26.169 ms past the ordinary completion bound. The halt record appeared 122.033 ms after extended due and it was observed stopped 123.174 ms after due. |
+
+Both stops fell within the respective 2.2 s completion bounds. Both
+runs confirmed expiry and an empty scope before the store released the
+reservation. Separate checks after each run found no remaining QEMU
+process or transient maintenance unit.
+
+The relay was killed in each test. Control and the supervisor outlived
+it. The tests used a synthetic clock bound, direct calls to the supervisor
+binding and a test solicitation for installation. Proof 10 still needs a
+planned control shutdown and return with the real delivery path. The
+[unplanned outage](#ordinary-expiry-with-one-voter-on-20-december-2026)
+was a separate deployment.
+
+SHA-256 digests of the two private receipts follow.
+
+```text
+f42957388385fa52d6dbdd21afa72a7a8629787caaaffc4a1a56b2a5f5bd26cd  pre-ack
+348d8a71da8a75c2d68705648d5d80b9ed8644776d67e5053321f5951f5588c0  extension
+```
+
+## Detached recovery on 20 December 2026
+
+The [offline rehearsal driver](../../docs/testing.md#time-seeds-and-flakes)
+ran on copies from two disposable deployments on one Mac. Each had
+two enrolled hosts and no running workload. The Linux ARM64 runtime
+and store test binary came from `c4870aa2e`. All daemons were stopped
+cleanly. The lab powered off the excluded voters before copying any
+surviving store. The driver ran as an unprivileged user in c1 with no
+network access. No store was copied to the Mac.
+
+Each installation had a stable voter set, an applied log with no
+replay tail, no active holds and a revision 1 public key mirrored
+on its survivors. The
+offline CLI signed a separate three-minute approval for each candidate
+after every manifest field was checked against the deployment. Each
+stage used a new private working copy. Publication repeated intake.
+
+| Voters left | Membership at the cut | Intake and immutable readback |
+| --- | --- | --- |
+| Two of four, 13:24 UTC | Term 1, index 100. Six node rows. | Both survivors pledged to themselves. The higher ID converted once to the lower one and replay of its old approval recorded one refusal. The candidate collected two receipts. Both surrendered copies refused an ordinary open. Publication revoked the two lost mesh keys. |
+| One of two, 13:26 UTC | Term 1, index 62. Four node rows. | The survivor returned the same receipt on retry, collected one receipt and refused the old epoch. Publication revoked the other voter's mesh key. |
+
+In each case repeating publication returned the same receipt. Readback
+found the approved candidate as the only voter in epoch 2, no learners,
+the same recovery key and candidate CA, and the same node IDs,
+incarnations and mesh keys. The old dispatch record was retained.
+There was no new epoch dispatch authority or claim. The driver found
+no retained renewal history on these deployments.
+
+The lab compared the SHA-256 digests of the surviving original stores
+and identities before and after the rehearsal. They matched. It removed
+the copies, approvals, manifests and test binary before resetting the
+deployments.
+
+These runs cover the store operations on real deployment data. The
+entry point was test-only, peer authentication was assumed, and the
+clock, wait and domain effect used test substitutes. One driver called
+the survivors in sequence. Neither run started a published store,
+rejoined a returning node or tested concurrent recovery processes.
+Recovery by approval stays disabled in the shipping build.
+
+SHA-256 digests of the private stage logs follow.
+
+```text
+149285488e1ae5b0fbc59682ababede68a856581d451d299cf0bab73d80b666f  two of four, derive
+c87be185cb8c999a9b673b01c0666627363ec3169a7d74108df38cd6d259f960  two of four, intake
+1ab6b9ef90420d653ac15a0c9d6d8513f7c70a7ed040bfb099e0fcff8ed2ac29  two of four, publication
+5b46728eb8cd6e854201f6b1e0a74ce01084e14041922406e727e7e882868233  one of two, derive
+28c1bc24e80f4e5c693be94cd152015133cda86792e76cbd06bd5c04445853f8  one of two, intake
+8da04f43ac5cc436f2af04221b368c21bccda3c946ef22955fd6ad3339aa939d  one of two, publication
+```
+
+## Live container Service upgrade on 20 December 2026
+
+**All 25 checks passed on the second run.** The [upgrade
+rehearsal](service-upgrade.md) used the signed Linux ARM64 release
+`0.10.0-rc.1` (`620fd775c`) and a local build at `c4870aa2e`. Each
+run used a fresh disposable guest with one voter and one container
+host on the same Mac. Lima had no port forwards to the Mac. A guest
+forward chain dropped transit traffic before the mesh was prepared.
+
+The first run at 13:30 UTC passed 24 checks. The old permit vanished
+between polls, so the stop remained inconclusive. A separate restart
+showed two committed stop observations at resource versions 12 and 13
+before version 14 cleared the old permit. That observation came from a
+different restart and gives the first run no credit.
+
+The second run used harness `608c7cfc` with a Service watch checkpoint
+before the executor stopped. Times are UTC.
+
+| Phase | Observed |
+| --- | --- |
+| RC1 at 13:51:20 | Permit 1 was Ready. Its task used the `cnv-` prefix and `search cnv`. The old name answered and HTTP worked. The journal was `CNVREPL4`. |
+| Daemon upgrade, 13:51:38–40 | Three samples and the new snapshot showed the same task, executor, containerd and mesh worker. The task kept its PID, start time, cgroup and address. HTTP and the old name worked in the snapshot. |
+| Executor replacement, 13:52:00–21 | One of 11 polls and two committed watch observations showed permit 1 stopped with `absence_confirmed` and zero exits. The watch reached its checkpoint. Permit 2 reached Ready at the same generation. |
+| Replacement at 13:52:22 | The new task used `cvl-` and `search cvl`. Both zones answered with its address and HTTP worked. The journal was `CNVREPL5`. |
+
+Regrading the five files gave the identical result. In memory, removing
+the old permit from the polls still passed on the watch alone. An
+incomplete watch then gave an inconclusive result, and changing the
+watched exit count failed. Neither check altered the saved evidence.
+
+Cleanup stopped the units and removed the namespace. A separate check
+found two project tables (bridge and inet) that the original cleanup
+listing missed, alongside the trial's own transit filter. The lab
+destroyed both guests. The grade covers the upgrade, with no claim of
+an empty firewall, continuous reachability between samples, a mesh
+worker upgrade, a second host or an installed service upgrade.
+
+SHA-256 digests of the private grades follow.
+
+```text
+87e41b63f339907894497587eca2ddfcf7bfbcaf1391e42ebbcbfd543ff883cb  first run, inconclusive
+6d9c89726317da3c6192d1be4eae5b7a258476a4177ce1424e8cd48f64b1a51e  second run, passed
+```
+
+## Isolated first start on 20 December 2026
+
+The [detached recovery rehearsal](#detached-recovery-on-20-december-2026)
+was repeated on four fresh Linux ARM64 deployments. The runtime stayed at
+`c4870aa2e`. With test driver `277053c39` at 13:43 and 13:48 UTC, both
+roster sizes passed approval intake and publication readback, then
+refused the first isolated start. The first deployment had previously
+run a VM and the second had none.
+
+The default store options opt out of durable admission. A store with a
+pinned renewal roster refuses to open in that mode. A regression took
+a pin through the running store and reproduced the refusal. Driver
+`3c6b59b2d` supplied the grant fixture's durable gate for both opens.
+The test still requires an open without durable admission to fail.
+No production guard changed.
+
+The corrected Linux driver passed eight regular tests. Two new
+deployments then used the same private copy controls and three-minute
+CLI approvals. The driver verified publication before opening each
+published image twice, with a clean shutdown between opens and another
+after the second. Each open had its own in-process network with only the
+candidate attached.
+
+| Survivors | Deployment and recovered store |
+| --- | --- |
+| Two of four, 14:00 UTC | Term 1, index 101. Before the cut, the protected VM reached Ready with zero restarts. The leader recorded ten renewal grants. The lab deleted the VM and checked both hosts were empty. Both survivor copies carried a roster pin and a floor. Two old-epoch opens were refused. Publication revoked two lost mesh keys. The new voter kept the floor and pin. One copied clock sample was present at readback and absent after both opens. |
+| One of two, 14:01 UTC | Term 1, index 60. No VM ran. The survivor had a pin and no floor. The old-epoch open was refused. Publication revoked one lost mesh key. The new voter kept the pin. No clock sample was present to clear. |
+
+Both runs reported `first_start=verified` and `restart=verified`.
+The sole voter kept its approved identity in epoch 2, its control CA
+and the mirrored recovery key. Neither image held retained renewal
+grants or active holds. Readback found the inherited dispatch record
+and no dispatch authority for epoch 2. Original hashes matched after
+each rehearsal. The lab removed the private copies, manifests and
+approvals and reset the deployments.
+
+The two-survivor driver called the candidates in sequence. These runs
+show store startup only. They do not prove an authenticated recovery
+exchange, live rejoin, signing, dispatch, a qualified recovery wait or
+duplicate-free workload restart.
+
+SHA-256 digests of the private stage logs follow.
+
+```text
+5088448dfefed8c1382d15bfa4f7601eac9e9a9bcae645dabe9b46f9e40bc409  two of four, derive
+e7ded6b1b966974f84d18bca3a5db6cdbd3d3b41721657e45f95c98ced880bad  two of four, intake
+170cc8fad5ef24da1523c88ff94b338fd6e68cf08ea37e2e3fa546ac848a6db7  two of four, restart
+b3b9bdfab82c13ca63abfb863b6e1b63573a83417d2c10b9869f2c57ab62ae13  one of two, derive
+b9290836d3d625c61fbc88d4e33b2ed222dae8a4130942b7baab1b82eddbb779  one of two, intake
+38149adf07f89cc8b90bbc73b0fade6018824ea151b3f9260d8bc294f0e5790e  one of two, restart
+```
+
+## Service names during ten control cuts on 20 December 2026
+
+The [three-guest recipe](cluster.md#container-names-across-hosts) ran with
+Linux ARM64 build `c4870aa2e` and probe `43b646fd1`, on one Mac. The guests
+used the pinned build binaries, containerd 2.4.2 and runc 1.5.3. c1 was the
+sole voter. c2 and c3 each ran one nginx replica and a separate BusyBox
+client in distinct project /26s inside the same /20. The project links
+had no IPv6 addresses. Service diagnostics ran on the daemons and both
+executors. c2 also had the ingress role and executor switch, with no route
+published during these cuts.
+
+The first live probe had refused the real task names. The old lab pattern
+allowed at most 59 characters after the prefix. The corrected probe checks
+all 64 lowercase digest characters under either prefix. The four tasks
+passed 44 full samples between them, 12 per replica and 10 per client.
+All 396 DNS checks and 88 HTTP requests passed. The two zones gave local
+first, TTL zero, with the expected ordinal, AAAA and negative responses.
+The WireGuard interface saw six client-to-remote-nginx SYNs in each
+direction in the capture.
+
+From 14:15 to 14:30 UTC, a temporary filter dropped only c3's TCP
+connection to the enrolment listener on c1, in both directions. The mesh
+and c2's control path stayed connected at the network layer. Each cut
+had a positive drop counter and a time limit. The [rapid set](service-probe.md)
+ran every 250 ms on both clients with direct HTTP to both addresses.
+Each short run had 256 samples per worker, each long one 376. The same
+client tasks supplied all 6,320 samples, with no skipped slots. There
+were 22,815 NOERROR and 2,465 SERVFAIL replies and no silence. Of 12,640
+HTTP attempts, 11,654 returned 200. All 986 failures were cross-host.
+
+**Short cuts.** The local nginx ordinal on c3 stayed available during
+all five 10.07–10.08 s cuts. After reconnection the executor logged
+`row_absent` while a task kept running in three of five runs. Twice only
+the client Service lost its name, and once only nginx did. In that run
+three nginx ordinal checks failed. The first success was bounded between
+0.920 and 1.185 s after the heal. All direct HTTP checks passed. The
+remote nginx ordinal disappeared on c3 in all five runs, and on c2 in
+two. The log shows the missing row, but does not establish that the
+14-second freshness interval alone caused it.
+
+**Long cuts.** c3's local nginx ordinal stayed available during all five
+40.06–40.07 s cuts. Both local names were withdrawn just after each heal.
+Each time a stale report was followed by resynchronisation for the same
+nginx permit and sequence. The executor logged the unprobed client's name
+back 2.13–3.17 s after the heal. The health-checked nginx replica used a
+five-second interval and a two-pass threshold.
+
+| Run | Packets dropped | Local nginx ordinal | Remote nginx ordinal | Remote HTTP |
+| --- | ---: | ---: | ---: | ---: |
+| A | 306 | 11.23–11.51 s | 8.98–9.26 s | 5.73–6.00 s |
+| B | 282 | 11.45–11.72 s | 9.95–10.21 s | 0.95–1.22 s |
+| C | 296 | 8.28–8.57 s | 9.78–10.07 s | 0.28–0.56 s |
+| D | 292 | 7.61–7.88 s | 7.85–8.12 s | 0.61–0.88 s |
+| E | 287 | 10.40–10.69 s | 8.66–8.93 s | 2.16–2.51 s |
+
+The intervals bound recovery between the last failure and the end of
+the first success on c3, relative to its pre-heal stamp, rounded out.
+The analysis uses that guest's boot clock and a 10 ms timestamp step.
+No recovered check failed again in these recordings. c2 contributes
+whole-run counts only. There is no cross-guest clock comparison, and
+samples cannot rule out interruptions between them. The ten complete
+reports establish coverage of the interruptions. The name gaps remain
+open, as do the freshness and health policy decisions.
+
+SHA-256 of the private checksum list in short A–E then long A–E order
+(cut, c2 and c3 probe streams, c3 analysis, c3 filtered journal per run)
+was `ad7bae3397e52f34f5f9f70c60d1062abdef4324a88ff358f6c5ca664b0761cd`.
+
+## TCP ingress across Linux guests on 20 December 2026
+
+**Both missed withdrawals stopped forwarding. One backend was missing
+before the cut.** The [Service lab](#service-names-during-ten-control-cuts-on-20-december-2026)
+used the same two nginx replicas. The owner published a TCP route on c2,
+bound to its guest IPv4 address on port 9000. The backend was the named
+HTTP port. Only the two worker addresses could reach this lab listener.
+The clients ran unprivileged in the host namespaces of c2 and c3. Each
+made five fresh requests per second and sent a separate stream of HTTP
+requests over a single connection, checking socket reuse. Each trial
+lasted 90 seconds, with a 40-second interruption of c2's control path.
+
+| Route during cut | Dropped packets | First new connection refused | Last held response | Held EOF | First new 200 after heal |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Kept A | 334 | 2.80 s | 16.41 s | Client timeout | 10.34 s |
+| Kept B | 330 | 1.88 s | 11.88 s | 14.77 s | 10.60 s |
+| Withdrew claim 1 | 334 | 2.18 s | 12.38 s | 15.13 s | None in 37.50 s |
+| Withdrew claim 2 | 338 | 2.05 s | 14.25 s | 16.87 s | None in 37.77 s |
+
+These are c2 observations on its boot clock at 10 ms resolution. The
+first three times are relative to the post-install stamp rounded up one
+step. The last column uses the pre-heal stamp. No clocks are compared
+between guests. The first held client abandoned its request after 650 ms.
+Subsequent runs used 30 seconds and saw the socket end on both clients
+with a request outstanding. The last successful held response preceded
+the installed flow cutoff in every run. Delivery of EOF to user space
+does not measure the last forwarded packet.
+
+Control reported each withdrawal within 0.51 s of the cut and was still
+waiting for confirmation about 30 s in. After the heal each claim was
+inert by the next observation around 43 s. Each client had 378 then 380
+consecutive refusals after its last 200 in the respective withdrawal
+runs. c2's mesh gate expired and reopened in both. The listener stayed
+closed. On the two retained runs new requests succeeded again.
+
+**Local backend gap.** Only the remote address appeared in the ingress
+namespace's backend set. With the second publication serving and no
+fault, five more observations paired the two Ready permits on control
+with the matching network journal and packet gate on c2. The local
+replica was `Attached` each time. It passed all 24 full project probe
+samples, including DNS and HTTP. The old gate required a separate
+`Ready` mark that the native fixture set but the executor never issued.
+This run demonstrates missed route withdrawal with a remote backend.
+It does not demonstrate balancing, isolate the ingress timer from mesh
+expiry, or cover relay, TLS termination or physical failures.
+
+SHA-256 of the private checksum list in table order (cut, c2 and c3
+streams, sorted gate snapshots, sorted JSON state reads per trial) was
+`5adb07d562d1863aa98937a89533fa3dd4cb3cfa54116314a1c6999643df7e70`.
+
+## Service placement and route recovery on 20 December 2026
+
+These runs continued the [three-guest Service trial](#service-names-during-ten-control-cuts-on-20-december-2026)
+on `c4870aa2e` with the `43b646fd1` probe. All guests shared one Mac.
+Operator reads, DNS, HTTP and runtime observations are separate evidence.
+
+### Isolation and scale
+
+A BusyBox task in a second project on c2 and a client in the first
+project queried both names. In each direction, over UDP and TCP and in
+both `.cvl` and `.cnv`, the local project name resolved with TTL zero.
+All eight cross-project lookups returned SERVFAIL and no answers. The
+first client reached both nginx addresses. The second project could
+reach neither over HTTP. Its bridge disappeared after deleting the
+canary. Route checks also found no path from the tasks to the tested
+management and mesh addresses. This does not cover every host port.
+
+Scaling nginx from two replicas to one kept generation 1 and permit 1.
+Both clients sampled 220 times at 250 ms intervals with no skipped slots.
+The first 37 samples on each host still saw both addresses. Each of the
+remaining 183 saw only replica 0 in both zones and SERVFAIL for the
+removed replica's own name. Direct HTTP to replica 1 still succeeded for
+14 more samples, then failed on all remaining attempts. All 440 requests
+to replica 0 returned 200.
+
+We bracketed each guest's uptime read with the Mac's monotonic clock
+before and after the edit, allowing for 10 ms uptime steps. The edit
+itself took 111 ms. Using the last positive and first negative samples,
+the observed DNS change fell about 0.26–0.77 s after the edit on c2 and
+0.26–0.76 s on c3. Direct HTTP changed about 3.76–4.27 s after the edit.
+These estimates assume a stable clock offset over those few seconds.
+They do not date the commit or a particular packet. Scaling back to two
+gave c3 a new permit, 6, at the same address.
+
+### Crash and restart policy
+
+Each SIGKILL targeted the running nginx task on c3 after matching the
+Service, generation, node, permit, replica, container, process and
+network namespace. The other task on c3 was the client. The CPU totals
+below include its 125 millicores.
+
+| Event | Control and placement | What followed |
+| --- | --- | --- |
+| Generation 1, `never`, permit 6 killed | `control_restart_policy_held`, cleanup only | One exit, `absence_confirmed`, pending slot, 375 → 125 millicores reserved. No new start in 56 polls. |
+| Changed the policy to `on_failure` | Generation 2 | Two Ready replicas on permits 7 and 8. |
+| Permit 8 killed | One exit, `control_restart_backoff_held` then `control_restart_backoff_released` after 10,038 ms | Start with `reservation=kept`. All 120 CPU samples showed 375 millicores. Permit 9 reached Ready next to permit 7. |
+| Stopped the c3 executor for 30.03 s and started it again | Control logged the cleanup and start offers for replica 1 only 5.067 ms apart, with the reservation kept | Permit 10 replaced 9. Both replicas reached Ready. |
+
+During the executor stop and recovery, the c2 probe completed 480 samples
+without skipping a slot. It lost the remote answer for 191 samples and
+failed 45 direct remote HTTP requests. Every local HTTP request succeeded.
+The short gap between offers is consistent with offering a replacement
+in the cleanup pass. The logs do not identify individual passes.
+
+### Mesh and networkd
+
+The rapid probe checked four names and two HTTP targets every 250 ms.
+Each cell counts samples that lacked the expected Service answer, then
+samples that failed remote HTTP. All local HTTP requests succeeded. Both
+probes passed again at the end of every run.
+
+| Disturbance | Samples per host | c2 DNS / HTTP | c3 DNS / HTTP |
+| --- | ---: | ---: | ---: |
+| Deleted c2's exact route to c3's /26 through WireGuard | 212 | 19 / 18 | 0 / 18 |
+| Restarted networkd on c2 with no drop-ins | 212 | 69 / 44 | 0 / 44 |
+| First restart with the old two settings | 212 | 0 / 0 | 0 / 0 |
+| Second restart with the same settings | 212 | 91 / 91 | 32 / 91 |
+| Declared both peer /32s, still ignoring foreign routes | 212 | 0 / 0 | 0 / 0 |
+| Declared the peer /32s and managed foreign routes | 212 | 0 / 0 | 0 / 0 |
+| Paused c3's mesh worker for 20 s | 288 | 25 / 18 | 76 / 18 |
+
+After deleting the routed project prefix, c2 logged
+`mesh_enforcement_diverged` and `mesh_enforcement_repaired`. The route
+was back by the next observation, 290 ms later. The mesh gate was closed
+in 16 of 36 readings. During the separate mesh worker pause, c3 reported
+`mesh_unavailable` and a closed gate in 10 of 46 one-second readings.
+The same worker resumed and both direct paths returned.
+
+The networkd results qualify the [earlier one-restart result](#historical-mesh-and-container-rehearsal-at-28c086b9).
+Without the drop-ins the two underlay routes vanished while the mesh
+gate stayed open. The journal showed `mesh_underlay_route_missing` and,
+after the owned prepare operation, `mesh_underlay_route_restored`.
+With `KeepConfiguration=dhcp` and `ManageForeignRoutes=no` we saw the
+same loss on a later restart. An address monitor showed networkd dropping
+the uplink address. Declaring both routes alone still left one of 36
+readings without them, although no probe request failed.
+
+On Ubuntu 24.04 with systemd 255, using the default
+`ManageForeignRoutes=yes` with the two explicit protocol-99 peer routes
+and `KeepConfiguration=dhcp` survived four monitored restarts with no
+recorded route or address deletion. The following probe run saw both
+routes in all 36 readings. The managed lab's publisher also ran twice
+against the same ownership marker. After another restart, networkd still
+listed the loaded file after unlink. Reload removed its routes and
+repeating the original prepare restored them. These checks used one
+disposable guest and the extracted deployment functions. They do not
+establish behaviour across a package upgrade or a reboot.
+
+## Competing survivors and a lost reply on 20 December 2026
+
+At 15:20–15:21 UTC two survivors of a fresh four-voter deployment
+converged on one candidate even after the process that converted its
+pledge died. This extends the [sequential rehearsal](#isolated-first-start-on-20-december-2026).
+The exercise used private copies and the store test entry. Live recovery
+remained disabled.
+
+The six Linux guests shared one Mac. Runtime `c4870aa2e` committed a
+four-voter roster in term 1 at index 100. We stopped the daemons, powered
+off two voters and copied the other two stores and their public identity
+markers. Both logs were applied through the tail. Each had a pinned
+renewal roster, no active holds and no copied renewal clock samples.
+There was no workload. The CLI signed two three-minute approvals against
+manifests derived from these stores.
+
+Linux ARM64 test driver `aae9fab53` passed 14 focused tests. We ran each
+[offline stage](../../docs/testing.md) on fresh working copies as an
+unprivileged user in isolation, using the same two approvals.
+
+| Stage | Observation |
+| --- | --- |
+| Intake | A repeated intake returned the same receipt. Both ordinary opens refused the surrendered epoch. |
+| Compete | Two tasks met before pledging to themselves. Both incomplete sets refused publication. The lower-ID candidate refused the higher claim, then collected both receipts after conversion. The other survivor could not publish. |
+| Crash | On another pair of copies the converting child was killed after replying and before the candidate recorded the receipt. The conversion was already durable. Neither survivor could publish at that point. Replay returned the identical receipt and only the lower-ID candidate could publish. |
+
+Both winning images passed readback, first start and a second start as
+the sole voter in the next epoch. Each carried two lost-voter mesh
+revocations, the old dispatch record and no new-epoch dispatch or claim.
+The starts used separate in-memory networks. Both original file hashes
+per survivor matched after the runs. We removed the private copies,
+approvals, manifests and test binary, then reset all six guests.
+
+The two self-pledges ran in one process. No measurement shows overlapping
+SQLite transactions. Peer authentication, the renewal gate and recovery
+timing were test substitutes. This tests reply loss after a committed
+conversion. A mid-transaction failure, power loss, real daemon exchange,
+rejoin and duplicate-free restart of a workload remain untested.
+
+SHA-256 digests of the private stage logs follow.
+
+```text
+882b8f58dfc9e2367c269eccebbd21996a5933662de8cf68210d10b9f29a1dfa  derive
+770a1bfe1d370020f66cdbec0ff4884dcb16c21e050079f67d09a9b1e9ef6286  intake
+738891b9631017219ddccc489ce397e4e73c75c1e34af934b176c9f37b71080b  compete
+84e00e8ef15f1144b70fd844e9748c931e9c5082c10b95358b69d0b0af1eb0de  crash
+```
+
+## Service survival past the worker deadline on 20 December 2026
+
+The surviving replica answered requests from its own network namespace
+during both 110 s cuts. We did not test a separate client reaching it
+during those cuts. No replacement appeared on the surviving worker
+while the other was isolated. This extends the
+[shorter control cuts](#service-names-during-ten-control-cuts-on-20-december-2026)
+on the same three Linux guests, runtime `c4870aa2e`.
+
+At 15:05 and 15:09 UTC we blocked c3's TCP connection to control on
+port 18443. Both cuts measured 110.07 s on c3's boot clock. We sampled
+inside the original nginx network namespaces at 250 ms intervals.
+All 1,608 samples on c2 returned its own address in the Service A
+answer and HTTP 200 on that address.
+
+| Observation | First cut | Repeat |
+| --- | ---: | ---: |
+| Packets dropped | 733 | 747 |
+| c2 samples missing c3 in the Service A answer, out of 804 | 524 | 526 |
+| c2 failed HTTP checks to c3, out of 804 | 451 | 458 |
+| First observation of zero containerd tasks on c3 after the cut | 89.27 s | 88.28 s |
+| First observation of one task on c3 after reconnection | 15.85 s | 13.80 s |
+| First observation of both tasks on c3 after reconnection | 19.90 s | 19.87 s |
+| c3 nginx permit before and after the interruption | 10 → 13 | 13 → 15 |
+
+The first c3 recording stopped at sample 405 without a summary. A
+failed UDP connect had left the probe sending on an unconnected socket.
+Probe `1108804d4` recorded the transport error on the repeat. It captured
+all 804 samples without skipping a slot. The original process was gone
+in the last 409 samples, of which 407 had an unreachable DNS check. We
+gave no credit to a replacement in that namespace. Fresh probes of the
+new tasks passed on both hosts.
+
+Each run had 91 control polls. The API still showed Ready after the
+worker had lost its tasks. The surviving permit stayed at 7 and c3 kept
+375 millicores reserved. Control recorded `absence_confirmed` for the
+old permit before showing a replacement. Across both runs it reported
+two suspected host losses and twice lacked a qualified timing profile.
+The experiment shows service from the surviving replica and recovery
+after reconnection. It leaves replacement while the host stays lost open.
+
+### Removing the last workload
+
+Before deleting the two Services we saw two containers and two tasks,
+one bridge, two veth ports, two project filter tables, four project
+routes and the other worker's /26 in WireGuard on each worker. We counted
+970 matching IPv4 conntrack entries on c2 and 233 on c3. After deleting
+the clients and then nginx, the 15:13:55 UTC checks found zero of each
+on both workers. Both nodes reported zero permanent reservations.
+
+One separate control record remained. Both TCP claims had been withdrawn.
+The listener was gone, the permission was false, the address list and
+delegation were empty, and ingress reported the Route as inert. The
+Route resource still showed `deleting` with `removal_unconfirmed` at
+the last read. We did not observe final removal before destroying the
+three disposable guests.
+
+SHA-256 digests of the repeat's private probe records follow.
+
+```text
+89c1b21aab02e1b12a15fce93b95fa51e1a41d4e51e1f0dae6de15e5a84823d5  c2
+cbc630e13de7f1da52ce36c5d4d869fe9c9c80733b5a87c35d1c1fd68ac297e8  c3
+```
+
+## Local ingress readiness and cleanup on 20 December 2026
+
+Both Linux ingress tests passed at `19d66fa14`, using one ARM64 guest
+on kernel 6.8.0-147-generic. They ran the release test binary with
+`native-host-fixture` in isolated network namespaces. The [earlier
+TCP trial](#tcp-ingress-across-linux-guests-on-20-december-2026)
+had shown only the remote backend in the kernel gate. The host executor
+supplies a separate readiness observation and leaves the attachment
+`Attached`. The old fixture had also marked it `Ready`.
+
+| Run (UTC) | What the probes showed |
+| --- | --- |
+| 15:38:40–15:39:22, 42.36 s | With an `Attached` endpoint, the exact local publication admitted a connection. Withdrawing evidence, changing the port owner or losing the handle excluded it. Moving the admission cutoff earlier during a skipped refresh let a new connection through before that cutoff and refused another afterwards. The existing stream stayed open and the remote backend still accepted connections. |
+| 15:39:33–15:40:02, 28.74 s | When refreshes stopped, the packet and proxy checks refused traffic after expiry. Only the retained backend reopened after catch-up. All three new probes started inside the admission window, with over 1.15 s left on the last one. |
+
+The first run also exercised failures before and after the firewall
+update, a failed read-back and a failed detach. The second fixture had
+previously spent three successive 300 ms intervals checking idle listeners.
+One attempt then started 6.65 ms after the admission cutoff. The checks
+now run together for 300 ms each and the next probe requires a fresh
+window. The production deadlines stayed the same.
+
+These tests supply the publication and control observations. They cover
+the [local gate](../../docs/testing.md#local-ingress-backend-evidence)
+and the reactor inside one guest. They leave the source of the
+observation, deployed forwarding and a separate relay to other trials.
+
+The SHA-256 digests below identify the test logs in table order.
+
+```text
+bdd64b017d562b5dea7cb854d152fd871a2b9909798409e25923dc5f90c758ac
+efe6d52355c41ccd533becc1a2b06baef49d61ebd18959827c8933ccf68fac5a
+```
+
+The supervised build at `bb1382993` repeated both tests in that guest.
+At 16:08 UTC the missed revocation case passed in 28.80 s and the port
+and address reuse case passed in 40.92 s. The SHA-256 digests of the
+two logs follow in that order.
+
+```text
+0d69800d183566f34690477c295f61247ca3daa2a8fa219d706eda1665bf5418
+8452c720883ec8b4903a4d38f6c24d7e38845810adf2dae56eb466196c467730
+```
+
+## Linux mesh wire checks on 20 December 2026
+
+The ARM64 builder guest ran the Linux network library and mesh wire
+fixtures from `bb1382993` on kernel 6.8.0-147-generic. The network library
+passed 76 tests as an unprivileged user. The [mesh
+fixture](mesh/test-linux.sh) used new namespaces inside the guest.
+
+During ten renewals five seconds apart, each direction delivered all
+251 packets. The shortest observed renewal took 433 µs and the longest
+2,170 µs. The checks included peer removal and rotation, repair of
+missing host and project routes, packet handling across expiry, a stopped
+daemon, a killed process, restart and interrupted cleanup.
+
+The first command's 450 s time limit expired after the complete
+baseline and ten of the fourteen mutations. After checking that no test
+process or namespace remained, we ran the remaining cases individually
+with the same binary and the suite's mutation selector. A case counted
+only if it failed at its own wire assertion. The remaining cases were
+`relay-deadline`, `killed`, `restart` and `missing-pin`. Each of the
+fourteen mutations failed where expected.
+
+The SHA-256 digests cover the baseline with its first ten mutations,
+then the four remaining checks.
+
+```text
+6e2eb8447afdd476f5d293a48fa12168633bb69d7323d7b3a370d144d53fd12f
+dc78080cebae35dbd26cc92be72d2d960ad7995604ebebd8308b12841a1eb28a
+```
+
+### Enrolled daemons on the same Linux build
+
+The [daemon wire fixture](mesh/test-daemon-linux.sh) passed its nine
+checkpoints between 16:07:18 and 16:07:53 UTC. The builder checked both
+the CLI and daemon against the supervised `bb1382993` build manifest.
+The two hosts here were network namespaces inside that one ARM64 guest.
+
+Traffic passed between the enrolled peers. The worker repaired a deleted
+IPv6 peer route. The daemon reported restoration of the underlay route.
+When control was paused, the member's authority expired and its overlay
+ping failed. Traffic returned after control resumed. Removing the member
+then withdrew the peer and blocked the ping in the other direction.
+
+Teardown refused a conflicting route and kept the owned endpoint route.
+It then succeeded with a peer route missing on one host and an endpoint
+route missing on the other. A second teardown succeeded and the original
+management routes matched. The wrapper found no named namespaces or
+scratch files left behind.
+
+The SHA-256 digest of the log is
+`370ec758eed169e62c138e7c8dc56d09013717c5da19970f028acc0abb4674c3`.
+
+## A returning survivor on detached Linux stores on 20 December 2026
+
+**Rejoin stopped at learner admission.** The returning survivor passed
+cleanup and became active. Publication had removed the control role,
+and neither joining nor promotion restored it.
+
+At 17:12–17:13 UTC, four control guests and two hosts shared one Mac.
+They ran Linux ARM64 build `a14c69cae`. No workload ran. The initial
+deployment stopped for missing renewal pins on the three former learners.
+Rerunning with `--prepare-renewal-pins` restarted those followers in turn.
+All four voters reported the pin for term 1, index 103. After a clean stop,
+two control guests were powered off. The remaining stores had no unapplied
+entries, retained grants or active holds.
+
+The [detached-copy driver](../../src/core/cluster/store/src/recovery/deployed_copy_tests.rs) at
+`d1957ea5c` ran unprivileged in a fresh network namespace, with two
+approvals signed by the operator CLI. Each stage used fresh private copies.
+The competing intakes again yielded one publisher. In a separate run the
+converting process died after committing and replying. Both incomplete
+sets blocked publication, and replay returned the identical receipt.
+
+| Check on the copied stores | Observation |
+| --- | --- |
+| First start and restart of the winner | One voter in the next epoch. The other copy refused an ordinary replicated open with `RecoverySurrendered` both times. A higher-term vote and an append from the old identity were each refused twice. The winner's vote did not change. |
+| Returning incarnation | Wrong enrolment refused. The node joined in quarantine and stayed there across a restart. Early learner admission failed. The absent role would itself have prevented admission. |
+| Cleanup | A different sender, a stale revocation watermark and a wrong enrolment key each failed and left the domain records unchanged. An exact empty report and a full drain on the test clock closed only this node's revocation. |
+| After promotion | The domain rule refused this incarnation. On a copy of the row, changing only the control role made it eligible. The stage reported `incomplete:control-role-not-restored`. The old copy stayed excluded. |
+
+A separate synthetic fixture granted control explicitly through
+`ConfigureNode`. An empty learner installed a snapshot, retained an
+installation edit through restart of both stores, and persisted another
+edit. The test verifies both committed resources on disk because a refused
+edit also advances the applied index. This passed on macOS and Linux.
+The deployed copies received no such grant.
+
+The old requests went to the request handler directly. Survivor identity,
+certificate data, timing and cleanup evidence used test stand-ins. There was
+no real transport, no automatic rejoin and no check for duplicate workloads.
+The original file hashes matched after the runs and all private copies were
+removed. All six guests were reset and stopped by 17:14 UTC.
+
+The Linux test log digests are recorded below.
+
+| Stage | SHA-256 |
+| --- | --- |
+| Competing intakes | `f5d1559a0e3fc05765852576da6a4ca727426a8419e97edb5106cfa974b7c483` |
+| Process death and replay | `5be7645dcc51d41e81b6c1eb9f49fef7f26ea85381c13cf5bdf7954051938efb` |
+| Return through cleanup | `aa300666acc5f33db1f8d864b5773173b061983c307c8975d8c48fa472d8ee23` |
+
+## Two ingress backends and selective withdrawal on 20 December 2026
+
+**The local replica served traffic again.** Three fresh Linux ARM64 guests
+on one Mac used runtime `a14c69cae` and lab harness `6863710f9`. The control
+voter c1 had no host role. Each worker hosted one ready nginx replica and
+one separate client container. This time c2 was the ingress node and ran
+replica 1 (permit 2), and c3 ran replica 0 (permit 1). The listener on c2
+was reachable only from those two guests.
+
+### Matching the local publication
+
+Before the fault, both client containers passed 12 full project probe
+samples apiece. Five subsequent observations on c2 matched both ready
+permits on control with the executor's network journal and its two packet
+sets, while a separate 24-sample project probe passed. As in the
+[earlier run](#tcp-ingress-across-linux-guests-on-20-december-2026), the
+local attachment was `Attached`. Now both permit addresses were present
+for admission and established traffic on port 8080.
+
+In another check an unprivileged client on c2 opened 88 successive TCP
+connections over 18.23 s. It kept each HTTP HEAD connection open after
+receiving status 200 until the observer checked the single established
+frontend socket and the backend socket in the ingress namespace. No other
+client used the listener. All 88 requests succeeded. The peer alternated
+every time, 44 local and 44 remote. Both packet sets had two entries on all
+88 reads. The SHA-256 of that trace is
+`693d69111ace8b9baa38d58720598f3d8754389eeec3f98b79d30b87aaaa01fc`.
+
+### Missing a withdrawal
+
+From 17:21 UTC each trial dropped only TCP between the ingress worker
+and c1's control port 18443 in both directions. The two clients ran on
+the worker hosts. Each made 450 new connections at 200 ms intervals and
+sent requests on a separate persistent connection. In both single-listener
+withdrawal trials, a read on control showed the pending withdrawal within
+0.49 s of the cut. In each trial c2's mesh revision stayed unchanged
+through the 39 s sample. At 24 and 30 s the mesh grant had expired and
+the listener was gone.
+
+| Port 9000 on c2 | Dropped packets | Last new HTTP 200 | First new refusal | Last HTTP 200 on held stream | Mesh deadline | After reconnection |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Claim 1 retained | 356 | 2.49 s | 2.69 s | 13.49 s | 15.68 s | First HTTP 200 at +9.42 s |
+| Claim 1 withdrawn | 335 | 2.71 s | 2.90 s | 11.90 s | 15.01 s | No HTTP 200 through +37.63 s |
+| Claim 2 withdrawn | 322 | 2.21 s | 2.40 s | 12.20 s | 19.48 s | No HTTP 200 through +37.73 s |
+
+Times are relative to the start of the cut on c2's boot clock, except in
+the final column. Each cut lasted 40.07 s. Client samples are observations
+at a 200 ms cadence, with boot times truncated to 10 ms. The two clients
+saw the same sequence of new connection refusals each time. The held streams
+ended in resets. The reported state on control for both withdrawals was
+`withdrawing` at 30 s and `inert` at 43 s. The mesh reported a newer
+replicated revision by the 43 s sample in all three runs.
+
+### Keeping one of two Routes
+
+A fourth run published two Routes to the same Service on c2. Both
+listeners had both backends. During a 40.06 s cut (324 packets dropped)
+the operator withdrew claim 4 on port 9000. A read on control showed the
+withdrawal within 0.51 s. Claim 3 on port 9001 stayed published. Each of
+the two clients tested both ports.
+
+| Port | New connections before refusal per client | Requests on each held connection | Failed new connections per client | Successful new connections after the gap per client |
+| --- | ---: | ---: | ---: | ---: |
+| 9000, withdrawn | 72 | 120 | 378 | 0 |
+| 9001, retained | 72 | 120 | 239 | 139 |
+
+On c2 both held connections delivered their last HTTP 200 at +11.67 s
+and ended by +14.22 s. The mesh deadline was +19.38 s. At 24 and 30 s
+both listeners were down and both packet sets were empty in each
+namespace. The replicated mesh revision stayed at 4343 through the
+39 s sample and reached 4563 by 43 s. Port 9001 served HTTP again
+10.02 s after reconnection. Port 9000 did not serve again in the
+remaining observation window, 37.61 s from reconnection. At 68 s
+only port 9001 was listening and both backends were present there.
+
+### Deletion on the replicated control node
+
+A Route that was never published disappeared within 1.04 s of requesting
+deletion. An attempt while claim 1 was serving returned
+`ingress_withdrawal_pending` and left the Route at version 1. After the
+paired trial and withdrawal of the retained claim, both Routes were
+inert. From the first poll after each delete request, the two checks
+took 1.83 s and 0.52 s respectively to see `not_found` and absence from
+the Route list. Neither listener remained. The final list was empty,
+the address and port delegations were empty, and the executor had not
+restarted.
+
+These are TCP Service observations. They distinguish claims on two
+listeners. They do not show selective removal of one replica from a
+retained listener or prove message ordering during catch-up. The
+deadlines overlapped, so these runs cannot isolate the effect of the
+mesh timeout. A protected VM on the workload network and a functioning
+relay are still outside this evidence.
+
+The SHA-256 of the private checksum list for the four cuts is
+`1a211ee1053b41843d025aeab40179d23f0dec05062893991e8b610c324dbbb4`.
+It covers 121 files, sorted by name within each trial in the order
+above, including the cut receipt, streams, gate snapshots, state
+reads and clock bounds.
+
+## Local DNS after ten more control interruptions, 20 December 2026
+
+On three fresh ARM64 Linux guests on one Mac, c1 ran control and c2 and c3
+each ran an nginx replica and a separate BusyBox client. The build was
+`a14c69cae`, with the lab tools at `6863710f9`. On this deployment c3
+had nginx ordinal 0, permit 1. Its client's permit was 3. We cut only
+control traffic between c3 and c1 on TCP 18443. Both clients sampled
+the two Service names, both ordinal names and both direct HTTP addresses
+every 250 ms, with a 210 ms timeout. All ten cut counters advanced.
+Neither client changed task, process or network namespace.
+
+| Observation | Five short cuts | Five long cuts |
+| --- | ---: | ---: |
+| Measured intervals | 10.07–10.08 s | 40.06–40.08 s |
+| Dropped packets | 385 | 1,457 |
+| c3 local nginx ordinal failures | 16 in 1,280 samples | 152 in 1,880 samples |
+| c3 nginx local withdrawal warnings | 4 expired | 5 absent |
+| c3 client local withdrawal warnings | 3 expired | 5 absent |
+| First local nginx ordinal recovery on c3, upper bound after healing (rounded up) | 1.298–2.253 s in the four affected runs | 3.192–11.465 s |
+| Direct HTTP failures across the two clients | 0 in 5,120 attempts | 938 in 7,520 attempts, all cross-host |
+
+The four short-cut nginx withdrawals first appeared 0.252–1.583 s
+after healing. The page still named the same permit. Its remaining
+lifetime no longer covered the executor's freshness margin. After the
+long cuts the new page omitted the row. The same `row_absent` warning
+previously covered both cases. No transition reported `other_permit`.
+These observations distinguish what the executor saw. They do not
+establish the order of the report commits and page reads at control.
+
+In 6,320 paired DNS and HTTP samples there were no skipped slots.
+All 25,280 DNS queries received an answer or SERVFAIL. The c2 local
+ordinal never failed. On c3 in the fifth short cut, each Service spelling
+failed three more times after first recovery. The last 20 samples on
+both clients passed in every run. Direct HTTP returned 200 with a body
+11,702 times. There were four placement report resynchronisations on
+c3 in the long runs. No freshness interval, retry rule or readiness
+threshold changed for this trial.
+
+The private checksum list covers ten cut records, ten sets of executor
+events, ten c3 analyses and twenty probe streams. Its SHA-256 is
+`14a84a7e57ccfa15565d54698558ab8767df3fb60b8d4ba42eb7ca6b03e7c51d`.
+
+## A returning TCP listener with one eligible backend, 20 December 2026
+
+On the same three guests (`a14c69cae`, harness `6863710f9`), a new TCP
+Route on c2 served the two nginx replicas. The listener stayed on claim
+generation 5. We repeated the 40 s interruption between c2 and c1 twice.
+About half a second into each cut we made the c3 replica's own TCP
+health check fail for 90 s. A rule in that task's network namespace
+reset only new connections from its address to its own port 8080 over
+loopback. All 520 direct HTTP requests in each run, from the separate
+client on c3, returned 200 with a body. The rule counted 18 rejected
+probes in each run.
+
+We sampled the applied Service on c1 and the listener and both packet
+sets on c2. Separate counters on both nginx attachments matched only
+the ingress source and the server's own address and port. The counters
+measure packets. A SYN can be retransmitted and packet counts need not
+equal client attempts.
+
+| Observation | First cut | Second cut |
+| --- | ---: | ---: |
+| Cut interval on c2 | 40.07 s | 40.07 s |
+| Dropped packets | 330 | 332 |
+| New requests per client, c2 and c3 | 525 | 650 |
+| Consecutive refusals per client | 238 | 234 |
+| First HTTP 200 after healing, later client | about 8.96 s | about 8.98 s |
+| New HTTP 200 responses per client from 55 to 84 s after cut start | 145 | 145 |
+| Ingress SYNs received by c2 in that interval | 290 | 288 |
+| Ingress SYNs, inbound or reply packets at c3 in that interval | 0 | 0 |
+
+Both held streams ended in each cut. The 24, 30 and 39 s samples showed
+an expired mesh grant, no listener and empty admission and backend sets.
+Control briefly showed neither replica ready. Then only c2 was ready.
+The 60, 68, 75, 84 and 89 s samples showed a newer mesh revision and
+only c2 in both sets. Both replicas were present again at 110 s.
+
+The first request stream ended before c3 became ready again. In the
+second run we continued both streams. In the interval from 104 to 114 s
+both replicas received 50 ingress SYNs each and sent replies. Neither
+execution changed permit or generation in the 199 and 189 control
+observations. The probe and ingress samples used different guest clocks.
+The intervals describe the observations and do not order events within
+a sampling gap.
+
+Withdrawal returned the claim to inert. After deleting the Route, the
+individual read returned `not_found` and the list omitted it 1.81 s
+after polling started. We removed the grant, address and port delegation,
+checked both listeners were absent and found no temporary counter or
+cut tables. This tests Service readiness on a retained claim. It leaves
+the protected VM and relay cases of item 1.9 open.
+
+The private checksum list for the 102 trial files has SHA-256
+`c4a05da6058f65429ff0d1a748209093f98d498c414310e6bd02c91dc435b092`.
+
+## A separate client during a 110 s interruption, 20 December 2026
+
+This repeats the earlier 110 s control-link trial with the two BusyBox
+clients on `a14c69cae`. We cut TCP 18443 between c3 and c1 for 110.07 s
+and counted 737 drops. The c2 client at 10.128.0.67 and nginx at
+10.128.0.66 had different tasks and private network namespaces. In
+804 samples at 250 ms intervals on c2 the client stayed alive. Both
+Service spellings and the local ordinal always included 10.128.0.66
+with TTL 0. All 804 direct HTTP requests to that address returned 200
+with a body. Only 359 of 804 requests to c3 succeeded. Both complete
+probe verdicts were failures because the checks also required the
+other worker.
+
+The c3 executor logged two lease expiries. We sampled no tasks there
+34 times, first 89.31 s into the cut. The c3 client disappeared after
+404 samples. The remaining 400 samples from its probe do not demonstrate
+reachability from a live client. The first sample with one task came
+13.82 s after healing, and the first with both came 17.89 s after
+healing. These are task counts, independent of the readiness checks.
+
+Control reported a suspect host and no qualified timing profile. In
+90 control reads the c3 reservation stayed at 375 millicores and the
+c2 replica stayed ready under permit 2. We saw c3 permit 1 stopped with
+`absence_confirmed` before permit 6 appeared for that ordinal. The last
+read had two ready replicas. This shows a separate client could use the
+surviving replica. It leaves replacement while the other worker stays
+unreachable unproved.
+
+We deleted the client Service and then nginx. Both workers reported zero
+permanent resource usage. No tasks, containers, project links, tables,
+routes, allowed project prefixes or project conntrack entries remained.
+We destroyed the three disposable guests. The SHA-256 of the private
+checksum list for the cut, both probe streams, the task and control
+observations and both cleanup inventories is
+`cc6bcda94547e435fa15775eb1485fa1752ccac35beb26e1d5435210463cf93b`.
+
+## Native KVM session and the shutdown gate on 20 December 2026
+
+The [session probe](../../docs/lab.md#live-session-and-the-planned-shutdown-gate)
+passed once on each of two ARM64 Linux guests on the same Mac. We ran
+them one at a time. Both used kernel `6.8.0-155-generic`, QEMU package
+`1:8.2.2+ds-0ubuntu1.20`, build `add2c0292` and harness `c577b5c5f`.
+The build manifest had SHA-256
+`a9e9816cd1ad526f1b7dcdc5bb949e3ff095f1bb7e5a03a2cd44bb274f2a0f9c`.
+These runs used the original lab names before retiring those guests.
+
+| Guest and host UTC interval | Running after ordinary completion bound | Last execution upper bound after extended due time | Stopped observed after extended due time |
+| --- | ---: | ---: | ---: |
+| `cnv-lab-h1`, 17:57:09–17:59:10 | 21.791 ms | 96.740 ms | 147.194 ms |
+| `cnv-lab-h2`, 17:59:32–18:01:33 | 31.128 ms | 87.762 ms | 129.117 ms |
+
+The store committed an offer and activation in each run. Its shutdown
+gate counted the installed confirmation from the supervisor's Unix
+socket and refused shutdown with `NoQualifiedTiming`. We withheld
+further control messages. The session and QMP still reported the same
+generation running past ordinary completion. The session kept ticking,
+so the observations cannot distinguish a supervisor stop from a native
+watchdog stop or give the exact last instruction time.
+
+We checked each guest's unchanged boot, the helper, media and supervisor
+pins, and a passing test summary after cleanup. We independently
+recomputed both deadlines from each receipt. The ordinary deadline
+subtracts 250 ms from 90 s, the extension subtracts 1 s from 120 s, and
+both round down to a 25 ms boundary on the guest boot clock. Both
+execution bounds fell inside the 8.5005 s completion allowance. The
+stopped observations also came within that window. The unprivileged
+transient units and QEMU processes were gone after both runs.
+
+The single-process fixture supplies the initial signed grant, admission,
+mesh read-back and maintenance timing. It relays the messages itself.
+No guest workload boot marker or independent cgroup check was required.
+There was no deployed control shutdown or return. Item 1.10 still needs
+authenticated delivery, qualified timing and a planned outage.
+
+The private receipt SHA-256 digests, in table order, are
+
+```text
+be7d7c6328e7628336738da19bc3c394a4ebbb7bbf9aaf62aa52753522d8fd09
+6ae3a399a88ff7be9afdc8b5f6b43b953ef9c283a35f872d58a5dd80bfcedb3b
+```
+
+## Losing two voters with a running VM on 20 December 2026
+
+At 18:12 UTC we shut down the c3 and c4 Linux guests in succession
+while a protected stateless VM ran on h1. The two remaining voters,
+c1 and c2, lost quorum. The h1 supervisor confirmed an unrequested stop
+124.309 ms after its armed deadline and 146.718 ms before the grant
+deadline. Both deadlines and the stop came from the same host boot.
+The supervisor and grant records agreed on the last execution.
+
+We used six fresh ARM64 Linux guests on one Mac. The managed lab at
+`9c543b540` staged build `add2c0292` and deployed four control voters
+and two hosts with ordinary renewal and protected failover. Lab timing
+was enabled, with no measured profile installed. This was the first
+six-slot run here under the new `cvl-lab-` names.
+
+| Observation | Result |
+| --- | --- |
+| Mesh after deployment | All six guests used `cvl-mesh` and `cvl-mesh-host` with `cnvwg0`. All 30 directed overlay pings returned. |
+| Four restarts of systemd-networkd on c2 before losing quorum | At each check two seconds after restart, all five routes matched the recorded next hops, all five direct paths were verified and all five overlay pings returned. The gateway route, daemon and mesh worker stayed the same. The VM reported Ready and zero restarts before and after the series. |
+| Supervisor on h1 | The journal had one launch, 65 deadline records matching the grants, 65 arms and one stop. Permit 1 was committed at index 130. |
+| Hosts after both voters were off | Over 115.234 s we took 54 paired samples. The original scope was populated on h1 in the first 38. The remaining 16 found no populated scope. No sample found one on h2. Its supervisor logged no placement event. |
+
+We stopped the remaining daemons cleanly after checking the scopes
+were empty. Both survivor logs were fully applied. Both had the roster
+pin, renewal floor and one keyed renewal confirmation. Neither had a
+maintenance offer, activation, loss pin or promise reservation.
+
+The [detached driver](../../src/core/cluster/store/src/recovery/deployed_copy_tests.rs) at
+`d1957ea5c` ran as an unprivileged user in a separate network namespace.
+The two short-lived CLI approvals named different candidates. The
+`compete` and `crash` stages each recorded both initial pledges, refused
+the higher claim, collected both receipts for the lower candidate and
+refused both old-epoch opens. In the crash case the child died after
+returning its durable conversion. Both incomplete publications were
+blocked, and replay returned the identical receipt.
+
+In both runs the driver reported `seed=skipped:holds-present` and
+skipped publication and restart. An old renewal confirmation remains
+on disk even after the host has stopped. This is the driver's conservative
+rule. It does not show that the store would refuse publication. We
+rechecked the input hashes and removed the temporary copies, approvals
+and driver. There was no live change of epoch or automatic rejoin.
+The scope samples cannot rule out events between reads.
+
+The SHA-256 of the private manifest covering the 135 inputs and
+observations was
+`eb135e86534340bd563cfd15b62e6de6e9afc732449cd09c08845a91c4c6abe0`.

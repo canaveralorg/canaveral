@@ -74,6 +74,13 @@ state and run `sudo ./canaverald install --allow-state-format-change`
 from the verified new archive. A rollback to the installer's saved copy
 discards writes accepted after that copy was made.
 
+Do not roll this change out one voter at a time. The new replication
+protocol cannot communicate with voters on the previous version.
+
+The published RC1 script installs only the daemon. The command-line client
+ships in the archive as `canaveral`. The installer in this source tree also
+links `canaveral` and its short form `cvl` in `/usr/local/bin`.
+
 ## Build and check
 
 You need the Rust toolchain pinned in `rust-toolchain.toml`. The repository

@@ -280,3 +280,56 @@ fn joint_promises_count_each_signer_once_and_only_in_its_list() {
         Some(Instant(140))
     );
 }
+
+#[test]
+fn issuers_name_only_verified_signers_of_the_outstanding_heartbeat() {
+    let joint = Fixture::new(&[&[1, 2], &[2, 3]]);
+    let attestations = joint.attestations();
+    let roster = joint.verify(&attestations).unwrap();
+    let heartbeat = joint.heartbeat;
+    let (old, new) = {
+        let mut requests = roster.requests(heartbeat).unwrap();
+        (requests.next().unwrap(), requests.next().unwrap())
+    };
+    let ids =
+        |ids: &[usize]| -> BTreeSet<Uuid> { ids.iter().map(|&i| joint.signing[i].0).collect() };
+    let mut other = old;
+    other.heartbeat.request.challenge += 1;
+    let mut tampered = joint.sign(0, Statement::Reserved(new));
+    tampered.issuer = joint.signing[2].0;
+    // A signer outside the request's list, a reply for another challenge, a
+    // reply under another issuer and a roster attestation all count nowhere.
+    let ignored = [
+        joint.sign(2, Statement::Reserved(old)),
+        joint.sign(1, Statement::Reserved(other)),
+        tampered,
+        attestations[0].clone(),
+    ];
+    assert!(roster.issuers(heartbeat, &ignored).is_empty());
+    let replies = [
+        ignored.to_vec(),
+        vec![
+            joint.sign(0, Statement::Reserved(old)),
+            joint.sign(1, Statement::Reserved(new)),
+            joint.sign(1, Statement::Reserved(new)),
+        ],
+    ]
+    .concat();
+    // The set names whoever signed, even without the majorities that
+    // continuation needs in each list.
+    assert_eq!(roster.issuers(heartbeat, &replies), ids(&[0, 1]));
+    assert!(roster.continuation(heartbeat, &replies).is_none());
+    let replies = [
+        replies,
+        vec![
+            joint.sign(1, Statement::Reserved(old)),
+            joint.sign(2, Statement::Reserved(new)),
+        ],
+    ]
+    .concat();
+    assert_eq!(roster.issuers(heartbeat, &replies), ids(&[0, 1, 2]));
+    assert!(roster.continuation(heartbeat, &replies).is_some());
+    let mut foreign = heartbeat;
+    foreign.request.challenge = 0;
+    assert!(roster.issuers(foreign, &replies).is_empty());
+}

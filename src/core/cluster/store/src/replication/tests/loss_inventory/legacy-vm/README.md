@@ -1,6 +1,6 @@
 # Pre-dispatch VM replay fixture
 
-The replay test reads `before.cnvsnp43`. The original `before.cnvsnp42` is retained as the capture; the v43 copy has the updated snapshot framing and the same logical contents.
+The replay test reads `before.cnvsnp43` and reseals it under the current marker, as the schema 56 upgrade reseals a stored image. The original `before.cnvsnp42` is retained as the capture; the v43 copy has the updated snapshot framing and the same logical contents.
 
 Captured with unmodified store and domain code from `86b597bbc2512b5d2ff2c98474adfbc8b0b8a1c0` (the parent of the first PR commit). Only synthetic test data is included. The snapshot precedes the host and VM commands. The suffix contains the real committed Raft entries, including legacy create, assignment, permit and admission. Keep the fixture on the parent revision when regenerating it.
 

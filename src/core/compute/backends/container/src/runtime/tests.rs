@@ -19,18 +19,36 @@ fn retained_exit_survives_missing_task_without_faking_stop_proof() {
 fn containment_exit_is_excluded_by_membership_and_not_by_status_code() {
     let execution = req(1).execution;
     let members = replica().containers;
-    let live = BTreeSet::from([execution.object(&members[1].name)]);
+    let live = BTreeSet::from([execution.object(ObjectPrefix::CURRENT, &members[1].name)]);
     let exited = |first, second| vec![EngineMember::Exited(first), EngineMember::Exited(second)];
     assert_eq!(
-        natural_exits_at_cutoff(execution, &members, exited(0, 137), &live),
+        natural_exits_at_cutoff(
+            execution,
+            ObjectPrefix::CURRENT,
+            &members,
+            exited(0, 137),
+            &live
+        ),
         vec![(0, 0)],
     );
     assert_eq!(
-        natural_exits_at_cutoff(execution, &members, exited(137, 137), &live),
+        natural_exits_at_cutoff(
+            execution,
+            ObjectPrefix::CURRENT,
+            &members,
+            exited(137, 137),
+            &live
+        ),
         vec![(0, 137)],
     );
     assert_eq!(
-        natural_exits_at_cutoff(execution, &members, exited(0, 17), &BTreeSet::new()),
+        natural_exits_at_cutoff(
+            execution,
+            ObjectPrefix::CURRENT,
+            &members,
+            exited(0, 17),
+            &BTreeSet::new()
+        ),
         vec![(0, 0), (1, 17)],
     );
 }
@@ -101,7 +119,15 @@ impl Engine for Fake {
             .containers
             .iter()
             .map(|member| {
-                let name = target.execution.object(&member.name);
+                let name = target.object(&member.name);
+                // As native: the same digest under the other prefix makes
+                // the member ambiguous.
+                if fixture
+                    .objects
+                    .contains_key(&target.other_object(&member.name))
+                {
+                    return EngineMember::Foreign;
+                }
                 match fixture.objects.get(&name) {
                     None if fixture.removed.contains(&name) => EngineMember::Removed,
                     None => EngineMember::Missing,
@@ -207,7 +233,7 @@ impl Engine for Fake {
             .spec
             .containers
             .iter()
-            .map(|member| target.execution.object(&member.name))
+            .map(|member| target.object(&member.name))
             .collect();
         if ids.iter().any(|id| {
             fixture.objects.get(id).is_some_and(|object| {
@@ -261,7 +287,7 @@ impl Engine for Fake {
             .spec
             .containers
             .iter()
-            .map(|member| target.execution.object(&member.name))
+            .map(|member| target.object(&member.name))
             .collect();
         for id in &ids {
             let eligible = match (fixture.objects.get(id), prior, effect) {
@@ -759,7 +785,9 @@ fn matching_object_stamp_is_required_to_clear_a_hold() {
         driver.start(req(2), &AuthorityFloors::empty()).unwrap(),
         Outcome::Held
     );
-    let id = req(2).execution.object(&replica().containers[0].name);
+    let id = req(2)
+        .execution
+        .object(ObjectPrefix::CURRENT, &replica().containers[0].name);
     let actual = fake.0.lock().unwrap().objects[&id].clone();
     fake.0.lock().unwrap().objects.get_mut(&id).unwrap().stamp = Uuid::nil();
     drop(driver);
@@ -784,7 +812,9 @@ fn matching_object_stamp_is_required_to_clear_a_hold() {
 fn ownership_substitutions_and_foreign_objects_are_never_mutated() {
     let (_dir, fake, mut driver) = fixture();
     advance(&mut driver, 1);
-    let id = req(1).execution.object(&replica().containers[0].name);
+    let id = req(1)
+        .execution
+        .object(ObjectPrefix::CURRENT, &replica().containers[0].name);
     let root = driver.root;
     fake.0.lock().unwrap().objects.get_mut(&id).unwrap().root = Uuid::nil();
     fake.0.lock().unwrap().objects.insert(
@@ -819,9 +849,13 @@ fn restart_evidence_is_monotonic_and_readiness_only_reports() {
         observe(&mut driver, 11, Readiness::Unready).replica,
         Lifecycle::Running
     );
-    let id = req(1).execution.object(&replica().containers[0].name);
+    let id = req(1)
+        .execution
+        .object(ObjectPrefix::CURRENT, &replica().containers[0].name);
     fake.0.lock().unwrap().objects.get_mut(&id).unwrap().state = EngineMember::Exited(17);
-    let sibling = req(1).execution.object(&replica().containers[1].name);
+    let sibling = req(1)
+        .execution
+        .object(ObjectPrefix::CURRENT, &replica().containers[1].name);
     fake.0
         .lock()
         .unwrap()
@@ -1076,7 +1110,9 @@ fn reviewed_restore_cannot_reopen_committed_seal() {
 fn reviewed_exited_member_does_not_report_replica_exit() {
     let (_dir, fake, mut driver) = fixture();
     advance(&mut driver, 2);
-    let id = req(1).execution.object(&replica().containers[0].name);
+    let id = req(1)
+        .execution
+        .object(ObjectPrefix::CURRENT, &replica().containers[0].name);
     fake.0.lock().unwrap().objects.get_mut(&id).unwrap().state = EngineMember::Exited(11);
     let observed = observe(&mut driver, 3, Readiness::Ready);
     assert_eq!(observed.replica, Lifecycle::Degraded);
@@ -1088,7 +1124,7 @@ fn replica_exit_status_is_the_maximum_in_either_member_order() {
         let (_dir, fake, mut driver) = fixture();
         advance(&mut driver, 2);
         for (member, status) in replica().containers.iter().zip(statuses) {
-            let id = req(1).execution.object(&member.name);
+            let id = req(1).execution.object(ObjectPrefix::CURRENT, &member.name);
             fake.0.lock().unwrap().objects.get_mut(&id).unwrap().state =
                 EngineMember::Exited(status);
         }
@@ -1499,7 +1535,9 @@ fn already_stopped_tasks_need_complete_cgroup_witness() {
     fake.0.lock().unwrap().lose_reply = true;
     let floors = AuthorityFloors::empty();
     assert_eq!(driver.stop(req(3), &floors).unwrap(), Outcome::Held);
-    let id = req(3).execution.object(&replica().containers[0].name);
+    let id = req(3)
+        .execution
+        .object(ObjectPrefix::CURRENT, &replica().containers[0].name);
     fake.0.lock().unwrap().objects.get_mut(&id).unwrap().state = EngineMember::Unknown;
     drop(driver);
     let mut driver = reopen(&dir, &fake);
@@ -2041,4 +2079,464 @@ fn an_emptied_namespace_is_retired_only_after_the_last_destroy() {
     );
     assert_eq!(driver.state.namespace_owner, Some(next.execution));
     assert_eq!(fake.0.lock().unwrap().namespace, Some(driver.root));
+}
+
+/// Rewrites the journal and engine as the release before `cvl` left them:
+/// entries without a recorded prefix, and member objects named `cnv-`.
+/// Rewrites the journal as 0.10.0-rc.1 left it: a `CNVREPL4` envelope whose
+/// entries record no prefix, with the engine objects under `cnv-` names.
+fn journal_before_cvl(dir: &tempfile::TempDir, fake: &Fake) {
+    let mut journal = Journal::open(&dir.path().canonicalize().unwrap()).unwrap();
+    let mut state = journal.load(serde_json::Value::Null, Ok).unwrap();
+    for entry in state["replicas"].as_array_mut().unwrap() {
+        let recorded = entry.as_object_mut().unwrap().remove("prefix");
+        assert_eq!(recorded, Some(serde_json::json!("cvl")));
+    }
+    journal.store_previous(&state).unwrap();
+    drop(journal);
+    assert_eq!(journal_magic(dir), *b"CNVREPL4");
+    let legacy = |name: String| match name.strip_prefix("cvl-") {
+        Some(digest) => format!("cnv-{digest}"),
+        None => name,
+    };
+    let mut fixture = fake.0.lock().unwrap();
+    fixture.objects = std::mem::take(&mut fixture.objects)
+        .into_iter()
+        .map(|(name, object)| (legacy(name), object))
+        .collect();
+    fixture.removed = std::mem::take(&mut fixture.removed)
+        .into_iter()
+        .map(legacy)
+        .collect();
+}
+
+fn member_objects(execution: Execution, prefix: ObjectPrefix) -> Vec<String> {
+    replica()
+        .containers
+        .iter()
+        .map(|member| execution.object(prefix, &member.name))
+        .collect()
+}
+
+fn journal_text(dir: &tempfile::TempDir) -> String {
+    let bytes = std::fs::read(dir.path().join(crate::journal::NAME)).unwrap();
+    String::from_utf8(bytes[8 + 32..].to_vec()).unwrap()
+}
+
+fn journal_magic(dir: &tempfile::TempDir) -> [u8; 8] {
+    let bytes = std::fs::read(dir.path().join(crate::journal::NAME)).unwrap();
+    bytes[..8].try_into().unwrap()
+}
+
+#[test]
+fn object_names_carry_the_replica_prefix_over_one_digest() {
+    let execution = req(1).execution;
+    let member = &replica().containers[0].name;
+    let current = execution.object(ObjectPrefix::Cvl, member);
+    let legacy = execution.object(ObjectPrefix::Cnv, member);
+    assert_eq!(ObjectPrefix::CURRENT, ObjectPrefix::Cvl);
+    assert_eq!(ObjectPrefix::journaled_before_cvl(), ObjectPrefix::Cnv);
+    assert_eq!(ObjectPrefix::Cvl.other(), ObjectPrefix::Cnv);
+    assert_eq!(ObjectPrefix::Cnv.other(), ObjectPrefix::Cvl);
+    assert_eq!(current.len(), 4 + 64);
+    assert_eq!(current.strip_prefix("cvl-"), legacy.strip_prefix("cnv-"));
+    assert_ne!(
+        current,
+        execution.object(ObjectPrefix::Cvl, &replica().containers[1].name)
+    );
+}
+
+#[test]
+fn containment_exit_cutoff_matches_the_replica_prefix() {
+    let execution = req(1).execution;
+    let members = replica().containers;
+    let exited = vec![EngineMember::Exited(0), EngineMember::Exited(0)];
+    let live = BTreeSet::from([execution.object(ObjectPrefix::Cnv, &members[0].name)]);
+    // A legacy replica's live `cnv-` group excludes its member.
+    assert_eq!(
+        natural_exits_at_cutoff(
+            execution,
+            ObjectPrefix::Cnv,
+            &members,
+            exited.clone(),
+            &live
+        ),
+        vec![(1, 0)],
+    );
+    // The same digest under the other prefix is not this replica's group.
+    assert_eq!(
+        natural_exits_at_cutoff(execution, ObjectPrefix::Cvl, &members, exited, &live),
+        vec![(0, 0), (1, 0)],
+    );
+}
+
+#[test]
+fn replicas_journaled_before_cvl_keep_their_cnv_objects_after_upgrade() {
+    let (dir, fake, mut driver) = fixture();
+    advance(&mut driver, 2);
+    assert!(journal_text(&dir).contains(r#""prefix":"cvl""#));
+    drop(driver);
+    journal_before_cvl(&dir, &fake);
+    let legacy = member_objects(req(1).execution, ObjectPrefix::Cnv);
+    assert_eq!(
+        fake.0
+            .lock()
+            .unwrap()
+            .objects
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>(),
+        legacy
+            .iter()
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+    );
+    assert!(!journal_text(&dir).contains("prefix"));
+
+    // The upgraded runtime discovers the running replica under its issued
+    // names: no hold, no foreign inventory and no second set of objects.
+    let mut driver = reopen(&dir, &fake);
+    assert_eq!(driver.state.replicas[0].prefix, ObjectPrefix::Cnv);
+    // Opening alone writes nothing: the previous release could still open it.
+    assert_eq!(journal_magic(&dir), *b"CNVREPL4");
+    let observed = observe(&mut driver, 10, Readiness::Ready);
+    assert_eq!(observed.replica, Lifecycle::Running);
+    assert!(!observed.held);
+    assert!(observed.foreign.is_empty());
+    // Its next checkpoint records the prefix it already used, in the
+    // envelope the previous release refuses to open.
+    assert!(journal_text(&dir).contains(r#""prefix":"cnv""#));
+    assert_eq!(journal_magic(&dir), *b"CNVREPL5");
+    drop(driver);
+    let mut driver = reopen(&dir, &fake);
+    assert_eq!(driver.state.replicas[0].prefix, ObjectPrefix::Cnv);
+
+    // Stop and destroy reap exactly the `cnv-` objects.
+    assert_eq!(
+        driver.stop(req(11), &AuthorityFloors::empty()).unwrap(),
+        Outcome::Applied(Effect::Stop)
+    );
+    assert_eq!(
+        driver.destroy(req(12), &AuthorityFloors::empty()).unwrap(),
+        Outcome::Applied(Effect::Destroy)
+    );
+    {
+        let fixture = fake.0.lock().unwrap();
+        assert!(fixture.objects.is_empty());
+        assert_eq!(
+            fixture.removed,
+            legacy.iter().cloned().collect::<BTreeSet<_>>()
+        );
+        assert_eq!(
+            fixture.calls,
+            [Effect::Create, Effect::Start, Effect::Stop, Effect::Destroy]
+        );
+    }
+
+    // A new replica in the same slot uses `cvl-`, next to the old entry.
+    let mut next = req(13);
+    next.execution.generation = NonZeroU64::new(2).unwrap();
+    assert_eq!(
+        run(&mut driver, Effect::Create, next).unwrap(),
+        Outcome::Applied(Effect::Create)
+    );
+    assert_eq!(
+        fake.0
+            .lock()
+            .unwrap()
+            .objects
+            .keys()
+            .cloned()
+            .collect::<BTreeSet<_>>(),
+        member_objects(next.execution, ObjectPrefix::Cvl)
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+    );
+    drop(driver);
+    let driver = reopen(&dir, &fake);
+    let prefixes: Vec<_> = driver
+        .state
+        .replicas
+        .iter()
+        .map(|entry| (entry.execution.generation.get(), entry.prefix))
+        .collect();
+    assert_eq!(prefixes, [(1, ObjectPrefix::Cnv), (2, ObjectPrefix::Cvl)]);
+}
+
+#[test]
+fn a_member_named_under_both_prefixes_is_held_and_never_mutated() {
+    for before_cvl in [false, true] {
+        let (dir, fake, mut driver) = fixture();
+        advance(&mut driver, 1);
+        let own = if before_cvl {
+            drop(driver);
+            journal_before_cvl(&dir, &fake);
+            driver = reopen(&dir, &fake);
+            ObjectPrefix::Cnv
+        } else {
+            ObjectPrefix::Cvl
+        };
+        let member = &replica().containers[0].name;
+        let tracked = req(1).execution.object(own, member);
+        let stray = req(1).execution.object(own.other(), member);
+        {
+            let mut fixture = fake.0.lock().unwrap();
+            let copy = fixture.objects[&tracked].clone();
+            fixture.objects.insert(stray.clone(), copy);
+        }
+        let observed = observe(&mut driver, 5, Readiness::Ready);
+        assert!(observed.held, "before_cvl={before_cvl}");
+        assert_eq!(observed.replica, Lifecycle::Unknown);
+        let mut expected = vec![tracked.clone(), stray.clone()];
+        expected.sort();
+        assert_eq!(observed.foreign, expected);
+        for (operation, effect) in [(6, Effect::Start), (7, Effect::Stop)] {
+            assert_eq!(
+                run(&mut driver, effect, req(operation)).unwrap(),
+                Outcome::Refused(Refusal::Ownership),
+                "{effect:?} before_cvl={before_cvl}"
+            );
+        }
+        {
+            let fixture = fake.0.lock().unwrap();
+            assert_eq!(fixture.calls, [Effect::Create]);
+            assert!(fixture.objects.contains_key(&tracked));
+            assert!(fixture.objects.contains_key(&stray));
+        }
+        // Removing the stray out of band lets the replica be managed again.
+        fake.0.lock().unwrap().objects.remove(&stray);
+        let observed = observe(&mut driver, 8, Readiness::Ready);
+        assert!(observed.foreign.is_empty());
+        assert_eq!(
+            run(&mut driver, Effect::Start, req(9)).unwrap(),
+            Outcome::Applied(Effect::Start)
+        );
+        assert!(fake.0.lock().unwrap().objects.contains_key(&tracked));
+    }
+}
+
+#[test]
+fn an_object_under_either_prefix_refuses_create_without_effect() {
+    for prefix in [ObjectPrefix::Cnv, ObjectPrefix::Cvl] {
+        let (_dir, fake, mut driver) = fixture();
+        let name = req(1)
+            .execution
+            .object(prefix, &replica().containers[1].name);
+        fake.0.lock().unwrap().objects.insert(
+            name.clone(),
+            Object {
+                root: driver.root,
+                owner: req(1).execution,
+                stamp: Uuid::nil(),
+                state: EngineMember::Stopped,
+                image: replica().containers[1].image.clone(),
+            },
+        );
+        assert_eq!(
+            run(&mut driver, Effect::Create, req(1)).unwrap(),
+            Outcome::Refused(Refusal::Ownership),
+            "{prefix:?}"
+        );
+        let fixture = fake.0.lock().unwrap();
+        assert!(fixture.calls.is_empty());
+        assert_eq!(fixture.objects.keys().cloned().collect::<Vec<_>>(), [name]);
+    }
+}
+
+#[test]
+fn an_unknown_recorded_prefix_refuses_to_open() {
+    for previous in [false, true] {
+        let (dir, _fake, mut driver) = fixture();
+        advance(&mut driver, 1);
+        drop(driver);
+        rewrite_entry(&dir, previous, |entry| {
+            entry.insert("prefix".into(), serde_json::json!("cvx"));
+        });
+        assert!(
+            matches!(build(&dir), Err(Error::Journal)),
+            "previous={previous}"
+        );
+    }
+}
+
+#[test]
+fn a_current_entry_without_a_recorded_prefix_refuses_to_open() {
+    let (dir, _fake, mut driver) = fixture();
+    advance(&mut driver, 1);
+    drop(driver);
+    rewrite_entry(&dir, false, |entry| {
+        entry.remove("prefix");
+    });
+    assert_eq!(journal_magic(&dir), *b"CNVREPL5");
+    assert!(matches!(build(&dir), Err(Error::Journal)));
+}
+
+#[test]
+fn a_previous_journal_upgrades_each_entry_and_keeps_a_recorded_prefix() {
+    let entry = |prefix: Option<&str>| {
+        let mut entry = serde_json::json!({"phase": "Started"});
+        if let Some(prefix) = prefix {
+            entry["prefix"] = serde_json::json!(prefix);
+        }
+        entry
+    };
+    let state = serde_json::json!({
+        "organisation": "x",
+        "replicas": [entry(None), entry(Some("cvl")), entry(Some("cnv"))],
+    });
+    let upgraded = upgrade_previous(state.clone()).unwrap();
+    let prefixes: Vec<_> = upgraded["replicas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["prefix"].as_str().unwrap())
+        .collect();
+    assert_eq!(prefixes, ["cnv", "cvl", "cnv"]);
+    assert_eq!(upgraded["organisation"], state["organisation"]);
+    assert_eq!(
+        upgrade_previous(serde_json::json!({"replicas": []})).unwrap(),
+        serde_json::json!({"replicas": []})
+    );
+    for malformed in [
+        serde_json::Value::Null,
+        serde_json::json!({}),
+        serde_json::json!({"replicas": {}}),
+        serde_json::json!({"replicas": [1]}),
+    ] {
+        assert!(
+            matches!(upgrade_previous(malformed.clone()), Err(Error::Journal)),
+            "{malformed}"
+        );
+    }
+}
+
+/// Upgrade, a failed start and the installer's restore of the previous
+/// binary: the container journal is not rolled back with it.
+#[test]
+fn an_upgraded_journal_is_closed_to_the_previous_release() {
+    let (dir, fake, mut driver) = fixture();
+    advance(&mut driver, 2);
+    drop(driver);
+    journal_before_cvl(&dir, &fake);
+    let previous = std::fs::read(dir.path().join(crate::journal::NAME)).unwrap();
+
+    // The upgraded runtime creates a `cvl-` replica in another slot next to
+    // the running `cnv-` one.
+    let mut driver = reopen(&dir, &fake);
+    let mut next = req(13);
+    next.execution.slot = 1;
+    assert_eq!(
+        run(&mut driver, Effect::Create, next).unwrap(),
+        Outcome::Applied(Effect::Create)
+    );
+    drop(driver);
+    let upgraded = std::fs::read(dir.path().join(crate::journal::NAME)).unwrap();
+    assert!(upgraded.starts_with(b"CNVREPL5"));
+    assert!(previous.starts_with(b"CNVREPL4"));
+    // The previous release reads only `CNVREPL4` and refuses the journal
+    // rather than ignoring the recorded prefixes and creating `cnv-`
+    // objects for a replica that owns `cvl-` ones.
+    assert!(upgraded.strip_prefix(b"CNVREPL4".as_slice()).is_none());
+    assert!(journal_text(&dir).contains(r#""prefix":"cvl""#));
+    // Reinstalling this release opens it again with both prefixes.
+    let driver = reopen(&dir, &fake);
+    let prefixes: Vec<_> = driver
+        .state
+        .replicas
+        .iter()
+        .map(|entry| entry.prefix)
+        .collect();
+    assert_eq!(prefixes, [ObjectPrefix::Cnv, ObjectPrefix::Cvl]);
+}
+
+#[test]
+fn alternate_collisions_name_the_conflicting_object() {
+    let spec = replica();
+    let execution = req(1).execution;
+    let target = Target {
+        root: Uuid::from_u128(1),
+        execution,
+        namespace_owner: None,
+        spec: &spec,
+        network: None,
+        stamp: Uuid::nil(),
+        images: None,
+        #[cfg(target_os = "linux")]
+        watchdog: None,
+        prefix: ObjectPrefix::Cvl,
+    };
+    let [web, sidecar] = [&spec.containers[0], &spec.containers[1]]
+        .map(|member| execution.object(ObjectPrefix::Cnv, &member.name));
+    let hold = |other: &mut Vec<String>, committed: &BTreeSet<String>, groups: &[&String]| {
+        let mut states = vec![EngineMember::Running; 2];
+        target
+            .hold_alternates(&mut states, other, committed, |member| {
+                Ok(groups.contains(&&execution.object(ObjectPrefix::Cnv, &member.name)))
+            })
+            .unwrap();
+        states
+    };
+    use EngineMember::{Foreign, Running};
+
+    // No alternate: nothing changes.
+    let mut other = vec!["unrelated".to_owned()];
+    assert_eq!(hold(&mut other, &BTreeSet::new(), &[]), [Running, Running]);
+    assert_eq!(other, ["unrelated"]);
+
+    // A listed alternate is held and not listed twice.
+    let mut other = vec![web.clone()];
+    assert_eq!(hold(&mut other, &BTreeSet::new(), &[]), [Foreign, Running]);
+    assert_eq!(other, [web.as_str()]);
+
+    // A committed snapshot is absent from the listing; the probe names it.
+    let mut other = Vec::new();
+    let committed = BTreeSet::from([sidecar.clone()]);
+    assert_eq!(hold(&mut other, &committed, &[]), [Running, Foreign]);
+    assert_eq!(other, [sidecar.as_str()]);
+
+    // So is a member cgroup under the other prefix.
+    let mut other = Vec::new();
+    assert_eq!(
+        hold(&mut other, &BTreeSet::new(), &[&web]),
+        [Foreign, Running]
+    );
+    assert_eq!(other, [web.as_str()]);
+
+    // A failed cgroup read fails the probe.
+    let mut states = vec![Running; 2];
+    assert!(matches!(
+        target.hold_alternates(&mut states, &mut Vec::new(), &BTreeSet::new(), |_| {
+            Err(Error::EngineUnavailable)
+        }),
+        Err(Error::EngineUnavailable)
+    ));
+}
+
+fn build(dir: &tempfile::TempDir) -> Result<Runtime, Error> {
+    Runtime::build(
+        &dir.path().canonicalize().unwrap(),
+        req(1).execution.organisation,
+        &AuthorityFloors::empty(),
+        Box::new(Fake::default()),
+        None,
+    )
+}
+
+/// Edits the first replica entry and stores the state again, in the
+/// previous envelope or the current one.
+fn rewrite_entry(
+    dir: &tempfile::TempDir,
+    previous: bool,
+    edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>),
+) {
+    let mut journal = Journal::open(&dir.path().canonicalize().unwrap()).unwrap();
+    let mut state = journal.load(serde_json::Value::Null, Ok).unwrap();
+    edit(state["replicas"][0].as_object_mut().unwrap());
+    if previous {
+        journal.store_previous(&state).unwrap();
+    } else {
+        journal.store(&state).unwrap();
+    }
 }

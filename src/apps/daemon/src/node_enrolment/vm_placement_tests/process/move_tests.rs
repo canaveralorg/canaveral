@@ -65,7 +65,7 @@ fn separate_supervisors_move_only_after_a_committed_halt() {
     rt.block_on(async {
         let _cluster = CLUSTER.lock().await;
         let directory = tempfile::Builder::new()
-            .prefix("cnv-move-")
+            .prefix("cvl-move-")
             .permissions(std::fs::Permissions::from_mode(0o700))
             .tempdir_in("/tmp")
             .unwrap();
@@ -209,7 +209,11 @@ fn owner<G: Guest>(rt: &Runtime) {
         assert_eq!(echo, session);
         (stream, setup)
     });
-    let trust = HostRenewalTrust::from_verified_checkpoint(&setup.checkpoint).unwrap();
+    let trust = HostRenewalTrust::from_verified_checkpoint(
+        &setup.checkpoint,
+        canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+    )
+    .unwrap();
     let report = run_guest::<G>(rt, &mut stream, setup, trust, Some(session));
     rt.block_on(send(&mut stream, &report));
 }
@@ -436,7 +440,11 @@ impl ControlLink<'_> {
         assert_eq!(admission.execution, report.execution);
         assert_eq!(admission.permit_id, report.work.permit.id);
         let authority = self.store.leader_command_authority().await.unwrap();
-        let roster = roster_from_verified_checkpoint(self.checkpoint).unwrap();
+        let roster = roster_from_verified_checkpoint(
+            self.checkpoint,
+            canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+        )
+        .unwrap();
         let command = renewal::prepare(heartbeat, &roster, admission, authority).unwrap();
         let receipt = self
             .store

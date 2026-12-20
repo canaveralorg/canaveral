@@ -2470,6 +2470,21 @@ pub type SetNodeDefaultsRequest = NodeDefaultsPatch;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetNodePlacementParams {
+    pub node_id: Id,
+}
+
+impl Validate for SetNodePlacementParams {
+    fn validate(&self) -> Result<(), Invalid> {
+        self.node_id.validate().map_err(|e| e.within("nodeId"))?;
+        Ok(())
+    }
+}
+
+pub type SetNodePlacementRequest = NodePlacementPut;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SetOrganisationEphemeralCeilingParams {
     pub organisation_id: Id,
 }
@@ -3405,6 +3420,29 @@ impl SetIngressAddressesResponse {
     pub fn to_json(&self) -> Result<Option<Vec<u8>>, serde_json::Error> {
         match self {
             Self::NoContent => Ok(None),
+        }
+    }
+}
+
+/// The successes of `setNodePlacement`, one variant per status.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SetNodePlacementResponse {
+    /// 200
+    Ok(Node),
+}
+
+impl SetNodePlacementResponse {
+    /// The HTTP status.
+    pub fn status(&self) -> u16 {
+        match self {
+            Self::Ok(_) => 200,
+        }
+    }
+
+    /// The JSON body, or `None` for a status without one.
+    pub fn to_json(&self) -> Result<Option<Vec<u8>>, serde_json::Error> {
+        match self {
+            Self::Ok(body) => serde_json::to_vec(body).map(Some),
         }
     }
 }

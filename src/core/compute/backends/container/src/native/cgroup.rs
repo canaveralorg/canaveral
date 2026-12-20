@@ -145,7 +145,8 @@ fn live_members(group: &File) -> Result<BTreeSet<String>, Error> {
             .file_name()
             .to_str()
             .map_err(|_| Error::EngineUnavailable)?;
-        if !name.starts_with("cnv-") {
+        // Both prefixes: a replica journaled before `cvl` keeps `cnv-` groups.
+        if !crate::ObjectPrefix::names_member(name) {
             continue;
         }
         if let Some(member) = open(group, name)? {
@@ -442,8 +443,13 @@ fn containment_requests_kill_even_when_freeze_fails() {
 
     std::fs::write(directory.path().join("cgroup.freeze"), "0").unwrap();
     for (name, value) in [
+        ("cvl-natural", "populated 0"),
+        ("cvl-killed", "populated 1"),
+        // A replica journaled before `cvl` keeps its `cnv-` member groups.
         ("cnv-natural", "populated 0"),
         ("cnv-killed", "populated 1"),
+        // Not a member group, even when populated.
+        ("other-killed", "populated 1"),
     ] {
         let member = directory.path().join(name);
         std::fs::create_dir(&member).unwrap();
@@ -451,7 +457,10 @@ fn containment_requests_kill_even_when_freeze_fails() {
     }
     let (result, live) = contain_with_exit_cutoff(&group);
     result.unwrap();
-    assert_eq!(live.unwrap(), BTreeSet::from(["cnv-killed".to_owned()]));
+    assert_eq!(
+        live.unwrap(),
+        BTreeSet::from(["cnv-killed".to_owned(), "cvl-killed".to_owned()])
+    );
     // Replaying the fence cannot classify already killed members as natural.
     let (result, live) = contain_with_exit_cutoff(&group);
     result.unwrap();

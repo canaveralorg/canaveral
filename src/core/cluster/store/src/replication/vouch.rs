@@ -24,6 +24,15 @@
 //! authority over a member that has not stored that proposal itself; Raft
 //! still lets a voter that did store it lead and commit it.
 //!
+//! An answer counts only while it is newer than the asker's own committed
+//! configuration. An asker whose committed configuration has reached the
+//! responder's is not behind that responder: its own roster is the newer
+//! committed evidence, and an older roster can name a voter the newer one
+//! removed. Such an answer is dropped when it arrives, and a list learned
+//! while the asker was behind stops counting once the asker's committed
+//! configuration catches up, even when its effective configuration does not
+//! change, as when a final configuration it already stored commits.
+//!
 //! What a member learns this way admits Raft traffic and channels only. It
 //! never gives client authority, which stays with the member's own committed
 //! and effective configurations. It lasts only while the member's effective
@@ -55,37 +64,57 @@ pub(super) struct Vouched {
 
 impl Vouched {
     /// Whether `peer`, with its incarnation, was vouched for while this
-    /// member's effective configuration is `basis`.
-    pub(super) fn admits(&self, basis: Option<LogId>, peer: PeerIdentity) -> bool {
-        basis.is_some()
-            && self.basis == basis
+    /// member's effective configuration is `basis`, by a committed
+    /// configuration newer than this member's `committed` one.
+    pub(super) fn admits(
+        &self,
+        basis: Option<LogId>,
+        committed: Option<LogId>,
+        peer: PeerIdentity,
+    ) -> bool {
+        self.current(basis, committed)
             && self
                 .voters
                 .get(&peer.node_id)
                 .is_some_and(|vouched| vouched.identity == peer)
     }
 
-    pub(super) fn peer(&self, basis: Option<LogId>, id: Uuid) -> Option<Peer> {
-        (basis.is_some() && self.basis == basis)
+    pub(super) fn peer(
+        &self,
+        basis: Option<LogId>,
+        committed: Option<LogId>,
+        id: Uuid,
+    ) -> Option<Peer> {
+        self.current(basis, committed)
             .then(|| self.voters.get(&id).cloned())
             .flatten()
     }
 
-    fn peers(&self, basis: Option<LogId>) -> Vec<Peer> {
-        if self.basis == basis {
+    fn peers(&self, basis: Option<LogId>, committed: Option<LogId>) -> Vec<Peer> {
+        if self.current(basis, committed) {
             self.voters.values().cloned().collect()
         } else {
             Vec::new()
         }
     }
 
+    /// Whether the list was learned under the effective configuration
+    /// `basis` from a committed configuration newer than this member's own
+    /// `committed` one. Committed configurations lie on one chain, so an
+    /// older or equal one can only repeat or contradict this member's own.
+    fn current(&self, basis: Option<LogId>, committed: Option<LogId>) -> bool {
+        basis.is_some() && self.basis == basis && self.source > committed
+    }
+
     /// Keeps the list from the responder with the latest committed
     /// configuration, and the union of lists from responders at that same
-    /// one, which are the same configuration.
+    /// one, which are the same configuration. An answer no newer than this
+    /// member's own `committed` configuration counts for nothing.
     pub(super) fn merge(
         &mut self,
         local: PeerIdentity,
         basis: Option<LogId>,
+        committed: Option<LogId>,
         source: Option<LogId>,
         voters: Vec<Peer>,
     ) {
@@ -95,7 +124,9 @@ impl Vouched {
                 ..Self::default()
             };
         }
-        if source.is_none()
+        // `None` sorts first, so this also drops an answer that names no
+        // committed configuration.
+        if source <= committed
             || voters.len() > MAX_PEERS
             || voters
                 .iter()
@@ -149,7 +180,7 @@ impl Replication {
         let Ok(node) = self.node() else {
             return;
         };
-        let Ok((basis, mut peers)) = node
+        let Ok((basis, committed, mut peers)) = node
             .with_raft_state(move |state| {
                 let (committed, effective) = memberships(state);
                 let mut peers = BTreeMap::new();
@@ -163,7 +194,7 @@ impl Replication {
                         }
                     }
                 }
-                (*effective.log_id(), peers)
+                (*effective.log_id(), *committed.log_id(), peers)
             })
             .await
         else {
@@ -172,7 +203,7 @@ impl Replication {
         if basis.is_none() {
             return;
         }
-        for peer in self.vouched.lock().unwrap().peers(basis) {
+        for peer in self.vouched.lock().unwrap().peers(basis, committed) {
             peers.entry(peer.identity.node_id).or_insert(peer);
         }
         let asks = peers.into_values().map(|peer| async move {
@@ -188,7 +219,7 @@ impl Replication {
                 voters,
             } = answer
             {
-                vouched.merge(local, basis, source, voters);
+                vouched.merge(local, basis, committed, source, voters);
             }
         }
     }

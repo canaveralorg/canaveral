@@ -176,8 +176,8 @@ for module in wireguard sch_netem; do
 done
 scratch=$(mktemp -d)
 pins="$scratch/bpffs"
-a="cnv-mesh-a-$$"
-b="cnv-mesh-b-$$"
+a="cvl-mesh-a-$$"
+b="cvl-mesh-b-$$"
 pida='' pidb='' capture='' far_capture='' flow_a='' flow_b='' mounted=''
 assertion='preflight'
 failure=''

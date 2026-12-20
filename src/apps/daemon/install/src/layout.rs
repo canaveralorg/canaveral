@@ -120,7 +120,14 @@ impl Layout {
         args
     }
 
+    #[cfg(test)]
     pub(crate) fn definition(self, default_network: bool) -> String {
+        self.definition_with(default_network, false)
+    }
+
+    /// The exact service definition. A lab deployment that opts into Raft
+    /// message cuts adds one fixed environment line to the Linux unit.
+    pub(crate) fn definition_with(self, default_network: bool, lab_raft_cuts: bool) -> String {
         match self.platform {
             Platform::Linux => {
                 let network = if default_network {
@@ -128,9 +135,14 @@ impl Layout {
                 } else {
                     "Wants=network-online.target\nAfter=network-online.target"
                 };
+                let lab = if lab_raft_cuts {
+                    "Environment=CANAVERAL_LAB_RAFT_CUTS=1\n"
+                } else {
+                    ""
+                };
                 format!(
                 "[Unit]\nDescription=Canaveral Core\n{network}\n\n\
-                 [Service]\nType=exec\nUser={}\nExecStart={}\nRestart=on-failure\nRestartSec=2s\n\
+                 [Service]\nType=exec\nUser={}\n{lab}ExecStart={}\nRestart=on-failure\nRestartSec=2s\n\
                  UMask=0077\nStateDirectory=canaveral-core\nStateDirectoryMode=0700\n\
                  RuntimeDirectory=canaveral-core\nRuntimeDirectoryMode=0700\n\
                  NoNewPrivileges=yes\nProtectSystem=strict\nProtectHome=yes\nPrivateTmp=yes\n\

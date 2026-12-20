@@ -121,6 +121,7 @@ impl ServiceCommand {
                         allow_state_format_change: args.allow_state_format_change,
                         deployment,
                         stage: args.stage,
+                        lab_hooks: cfg!(feature = "lab-raft-faults"),
                     },
                 )?;
                 let change = match report.change {
@@ -251,6 +252,8 @@ mod tests {
             .run_with(
                 |_, options| {
                     assert!(options.stage);
+                    // Only a build with the lab Raft fault hook may install lab settings.
+                    assert_eq!(options.lab_hooks, cfg!(feature = "lab-raft-faults"));
                     let deployment = options.deployment.unwrap();
                     assert_eq!(deployment.mode, canaveral_install::InstallMode::ControlJoin);
                     assert_eq!(

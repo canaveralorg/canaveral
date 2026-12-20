@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     raft::{Backend, LogId, Prepared},
-    tests::operator,
+    tests::{command, operator},
 };
 use canaveral_domain::{
     testing::compute::{vm_object, VmExecutionPlan},
@@ -42,6 +42,40 @@ pub(in crate::replication) fn clustered_create(leader: PeerIdentity) -> Command 
     Command::V2(body)
 }
 
+/// The operator drain for planned VM moves postdates rc.1: a legacy peer
+/// must never receive it, so it waits for the same committed VM dispatch
+/// support as the other new protected VM commands.
+pub(in crate::replication) fn operator_drain(leader: PeerIdentity) -> Command {
+    command(
+        operator(),
+        60_004,
+        Some(1),
+        Mutation::SetNodeDraining {
+            node: NodeActor {
+                node_id: leader.node_id,
+                incarnation: leader.incarnation,
+            },
+            draining: true,
+        },
+    )
+}
+
+#[test]
+fn the_operator_drain_is_a_gated_vm_dispatch_entry() {
+    let peer = PeerIdentity {
+        installation_id: Uuid::from_u128(1),
+        node_id: Uuid::from_u128(2),
+        incarnation: 1,
+        epoch: 1,
+    };
+    let drain = operator_drain(peer);
+    assert!(super::super::vm_dispatch::new_command(&drain));
+    assert!(super::super::wire::Request::Propose(drain.clone()).requires_vm_dispatch());
+    assert!(super::super::vm_dispatch::dispatch_command(
+        &Prepared::local(drain)
+    ));
+}
+
 #[tokio::test(start_paused = true)]
 async fn all_voters_must_upgrade_before_a_new_entry_can_be_emitted() {
     let mut group = Group::start_config_in(
@@ -61,6 +95,10 @@ async fn all_voters_must_upgrade_before_a_new_entry_can_be_emitted() {
 
     let new = clustered_create(group.identities[0]);
     assert!(store.propose(new.clone()).await.is_err());
+    assert!(store
+        .propose(operator_drain(group.identities[0]))
+        .await
+        .is_err());
     let mut log = Backend(store.database.clone());
     assert!(!log
         .try_get_log_entries(..)

@@ -15,6 +15,8 @@ const UNKNOWN: DriverError = DriverError::OutcomeUnknown(DriverCode::RunContainm
 pub(super) struct ContainerDriver {
     pub(super) instance: InstanceHandle,
     pub(super) generation: Uuid,
+    /// The verified checkpoint epoch that also fixed the roster and placement.
+    pub(super) epoch: ExecutorEpoch,
     pub(super) execution: containers::Execution,
     pub(super) clock: BootClock,
     pub(super) runtime: Arc<Mutex<containers::Runtime>>,
@@ -318,7 +320,7 @@ impl Driver for Binding<'_> {
         epoch: u64,
     ) -> canaveral_vm::Result<()> {
         self.exact(run)?;
-        if epoch != EPOCH {
+        if !self.0.epoch.admits(epoch) {
             return Err(UNSUPPORTED);
         }
         let deadline = u64::try_from(instant.elapsed().as_nanos()).map_err(|_| UNSUPPORTED)?;

@@ -215,6 +215,7 @@ test('replication traits, limits, membership and gate changes are derived from R
     'assigned_configuration',
     'historical_loss_pins',
     'oldest_historical_loss_pin',
+    'loss_pin_summary',
     'loss_commit_evidence',
     'lookup_loss_outcome',
     'oldest_retained_loss_slot',

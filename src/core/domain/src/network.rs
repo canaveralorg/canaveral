@@ -24,6 +24,7 @@ pub(crate) use canaveral_domain_network::project::{
 pub(crate) use endpoints::endpoint_snapshot;
 pub use endpoints::{EndpointCandidate, ProjectEndpoint, ProjectEndpointSnapshot};
 pub use mesh::MeshPlacementAdmission;
+pub use route::admit_hostnames;
 
 /// Prefixes visible to one host: routed, nonempty slices of the projects in
 /// which that exact incarnation has an active slice.

@@ -312,6 +312,54 @@ pub(super) fn resolve<H>(
     Some((local, remote))
 }
 
+/// The service, and for a replica name its replica, that a project DNS name
+/// denotes. Control issues exactly two shapes: `svc-<service ID>` for a
+/// service and `svc-<service ID>-<replica>` for one of its replicas, with the
+/// ID as a lowercase hyphenated UUID and the replica in decimal without
+/// leading zeros, below [`MAX_SERVICE_REPLICAS`]. The resolver has already
+/// lowercased the label and stripped either zone. `None` means no
+/// installation can ever publish a record under this name. Any other ID,
+/// another project's or one never issued, is a possible name.
+pub(super) fn dns_target(name: &str) -> Option<(Uuid, Option<u16>)> {
+    let (id, suffix) = name.strip_prefix("svc-")?.split_at_checked(36)?;
+    let service = Uuid::try_parse(id).ok()?;
+    if service.hyphenated().to_string() != id {
+        return None;
+    }
+    if suffix.is_empty() {
+        return Some((service, None));
+    }
+    let ordinal = suffix.strip_prefix('-')?;
+    let replica: u16 = ordinal.parse().ok()?;
+    (replica < MAX_SERVICE_REPLICAS && ordinal == replica.to_string())
+        .then_some((service, Some(replica)))
+}
+
+/// The resolver's answer for one project name. A name control can never
+/// issue is NXDOMAIN without consulting `records`, so it stays NXDOMAIN
+/// while control is unreachable or the evidence has lapsed. For any other
+/// name `records` answers as [`resolve`] does, and `None` stays SERVFAIL.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(super) fn dns_answer(
+    name: &str,
+    records: impl FnOnce(
+        Uuid,
+        Option<u16>,
+    ) -> Option<(
+        Vec<canaveral_network::AttachmentHandle>,
+        Vec<std::net::Ipv4Addr>,
+    )>,
+) -> canaveral_network::ProjectAnswer {
+    use canaveral_network::ProjectAnswer;
+    let Some((service, replica)) = dns_target(name) else {
+        return ProjectAnswer::Absent;
+    };
+    match records(service, replica) {
+        Some((handles, remote)) => ProjectAnswer::Records(handles, remote),
+        None => ProjectAnswer::Unavailable,
+    }
+}
+
 /// The lapse to log once the attachment's kernel deadline has passed. The
 /// resolver already stops there, because the local bound never runs past
 /// it; this only names the end.
@@ -342,6 +390,24 @@ pub(super) fn local_name(
         rows(page, work.object.id, Some(work.replica)).any(listed)
     };
     present.then_some(()).ok_or(Lapse::RowAbsent)
+}
+
+/// What the page [`local_name`] judged holds for a replica it refused as
+/// [`Lapse::RowAbsent`]: `absent` (no row for the replica), `expired` (its
+/// row, past the consumer margin on a current page) or `other_permit`.
+/// It only describes the withdrawal in its log line and decides nothing.
+pub(super) fn missing_row(
+    evidence: &Evidence,
+    now: Instant,
+    work: PermanentWork,
+) -> Option<&'static str> {
+    let page = evidence.snapshot(now).or_else(|| evidence.cut_off(now))?;
+    let row = rows(page, work.object.id, Some(work.replica)).next();
+    Some(match row {
+        None => "absent",
+        Some(row) if row.permit == work.permit.id => "expired",
+        Some(_) => "other_permit",
+    })
 }
 
 /// The wire result is authenticated by placement TLS and nonce. Keep the
@@ -648,6 +714,161 @@ mod tests {
         }
     }
 
+    /// Exactly the names control issues are possible: both shapes, for
+    /// every ID and every replica below the bound. Nothing else is, even
+    /// where the label would parse loosely.
+    #[test]
+    fn a_dns_name_is_possible_only_in_the_shapes_control_issues() {
+        let id = Uuid::from_u128(0x0123_4567_0123_4567_89ab_0123_4567_89ab);
+        for service in [
+            id,
+            Uuid::nil(),
+            Uuid::from_u128(u128::MAX),
+            Uuid::from_u128(3),
+            Uuid::new_v4(),
+        ] {
+            // The formats the worker attaches and the domain publishes.
+            assert_eq!(dns_target(&format!("svc-{service}")), Some((service, None)));
+            for replica in 0..MAX_SERVICE_REPLICAS {
+                assert_eq!(
+                    dns_target(&format!("svc-{service}-{replica}")),
+                    Some((service, Some(replica)))
+                );
+            }
+        }
+        let hyphenated = id.to_string();
+        let moved_hyphen = format!(
+            "{}-{}",
+            &hyphenated[..7],
+            hyphenated[7..].replacen('-', "", 1)
+        );
+        assert_eq!(moved_hyphen.len(), 36);
+        for name in [
+            String::new(),
+            "web".into(),
+            "svc".into(),
+            "svc-".into(),
+            "svc-web".into(),
+            "canaveral-ingress".into(),
+            format!("ingress-{}", id.simple()),
+            format!("svc-{}", id.simple()),
+            format!("svc-{}0000", id.simple()),
+            format!("svc-{}", hyphenated.to_uppercase()),
+            format!("svc-{moved_hyphen}"),
+            format!("svc-{}", &hyphenated[..35]),
+            format!("svc-{}g", &hyphenated[..35]),
+            format!("svc-{}", hyphenated.replace('-', "x")),
+            format!("svc-{id}-"),
+            format!("svc-{id}-{MAX_SERVICE_REPLICAS}"),
+            format!("svc-{id}-65535"),
+            format!("svc-{id}-65536"),
+            format!("svc-{id}-00"),
+            format!("svc-{id}-01"),
+            format!("svc-{id}-+1"),
+            format!("svc-{id}--1"),
+            format!("svc-{id}-1-2"),
+            format!("svc-{id}-1a"),
+            format!("svc-{id}x"),
+            format!("svc-{id}0"),
+            format!("svc-svc-{id}"),
+            format!("x-svc-{id}"),
+            format!("{id}"),
+        ] {
+            assert_eq!(dns_target(&name), None, "{name}");
+        }
+    }
+
+    /// A name control can never issue is NXDOMAIN without consulting the
+    /// evidence, so control being unreachable, a lapsed or refused read and
+    /// a cut-off page all leave it NXDOMAIN. A possible name, including a
+    /// foreign ID current evidence does not list, keeps the answer it had:
+    /// records, `Records` with nothing in them (which the resolver answers
+    /// SERVFAIL) or `Unavailable`.
+    #[test]
+    fn only_an_impossible_name_is_absent_whatever_the_evidence() {
+        use canaveral_network::{AttachmentHandle, ProjectAnswer};
+        let service = Uuid::from_u128(3);
+        let foreign = Uuid::from_u128(9);
+        let remote = Ipv4Addr::new(10, 128, 0, 66);
+        let impossible = [
+            "web".to_owned(),
+            "canaveral-ingress".to_owned(),
+            format!("svc-{service}-{MAX_SERVICE_REPLICAS}"),
+            format!("svc-{service}-01"),
+        ];
+        let answer = |evidence: Option<&Evidence>, now: Instant, name: &str| {
+            dns_answer(name, |service, replica| {
+                resolve(
+                    evidence?,
+                    now,
+                    OWN,
+                    service,
+                    replica,
+                    |_| None::<AttachmentHandle>,
+                    |_| true,
+                )
+            })
+        };
+        let records = |remote: &[Ipv4Addr]| ProjectAnswer::Records(Vec::new(), remote.to_vec());
+        for name in &impossible {
+            assert_eq!(
+                dns_answer(name, |_, _| unreachable!("{name} needs no evidence")),
+                ProjectAnswer::Absent
+            );
+        }
+        assert_eq!(
+            dns_answer(&format!("svc-{service}-1"), |found, replica| {
+                assert_eq!((found, replica), (service, Some(1)));
+                None
+            }),
+            ProjectAnswer::Unavailable
+        );
+
+        // Control never reached: no evidence at all.
+        for name in [format!("svc-{service}"), format!("svc-{foreign}")] {
+            assert_eq!(answer(None, time(0), &name), ProjectAnswer::Unavailable);
+        }
+        // Current evidence answers the remote replica; anything it does not
+        // list is still only possible, never absent.
+        let mut current = Evidence::default();
+        current.set(shared(10, 1, false), time(0), time(1));
+        current.set(shared(11, 2, false), time(700), time(701));
+        let now = time(800);
+        for name in [format!("svc-{service}"), format!("svc-{service}-1")] {
+            assert_eq!(answer(Some(&current), now, &name), records(&[remote]));
+        }
+        for name in [
+            format!("svc-{service}-0"),
+            format!("svc-{service}-31"),
+            format!("svc-{foreign}"),
+            format!("svc-{foreign}-0"),
+        ] {
+            assert_eq!(answer(Some(&current), now, &name), records(&[]), "{name}");
+        }
+        // Cut off: the page answers only this host's own replicas.
+        let cut = cut_off_at_one_second();
+        assert_eq!(
+            answer(Some(&cut), time(30_000), &format!("svc-{service}")),
+            records(&[])
+        );
+        // Control answered with a refusal: the evidence has lapsed.
+        let mut refused = cut_off_at_one_second();
+        refused.failed(time(60_200), &Failure::Api(ErrorCode::NotFound));
+        assert_eq!(
+            answer(Some(&refused), time(60_300), &format!("svc-{service}")),
+            ProjectAnswer::Unavailable
+        );
+        for evidence in [None, Some(&current), Some(&cut), Some(&refused)] {
+            for name in &impossible {
+                assert_eq!(
+                    answer(evidence, time(30_000), name),
+                    ProjectAnswer::Absent,
+                    "{name}"
+                );
+            }
+        }
+    }
+
     /// The live cut: control's address dropped both ways. Reads go to a
     /// loopback listener that is bound but never accepts, so the kernel
     /// completes TCP and nothing ever answers. Each read runs on the real
@@ -879,6 +1100,82 @@ mod tests {
             answer(&evidence, time(65_000), running).unwrap().0,
             [0u64; 0]
         );
+    }
+
+    /// The own name across a 10 s cut, from the evidence alone. The last
+    /// running report before the cut committed at clock 100, so its row is
+    /// valid until 125, and an accepted sample leaves a consumer 14 s of it.
+    /// Control's clock ticks once a second and reads go out every 700 ms;
+    /// those sent during the cut fail in transit. During the cut the page
+    /// cut off at 2 s answers the own replica whatever the row's lifetime.
+    /// Once control answers, the row's lifetime governs again: without a
+    /// newer report the name ends 14 s after the last one, as on every
+    /// other host (`row_absent`), and a report that commits in time keeps
+    /// it without a gap. The withdrawal after a short cut is therefore the
+    /// freshness rule; only reporting sooner after the path returns avoids
+    /// it.
+    #[test]
+    fn after_a_cut_the_own_name_lasts_fourteen_seconds_from_the_last_report() {
+        let (cut, restored) = (2_000, 12_000);
+        // When control commits the next report, if it does: until then the
+        // row keeps the lifetime of the report at clock 100.
+        for next_report in [None, Some(12_400)] {
+            let mut evidence = Evidence::default();
+            // The name is first answered once a second read proves the
+            // clock advances, before the cut.
+            let mut answered = None;
+            let mut withdrawn = None;
+            for now in (0..20_000).step_by(100) {
+                if now % 700 == 0 {
+                    if (cut..restored).contains(&now) {
+                        evidence.failed(time(now), &Failure::Network);
+                    } else {
+                        let clock = 100 + now / 1_000;
+                        let reported = next_report.is_some_and(|at| now >= at);
+                        let valid_until = if reported { 137 } else { 125 };
+                        evidence.set(page(clock, clock, valid_until), time(now), time(now + 1));
+                    }
+                }
+                let running = Some(time(now + SUPERVISION_MS));
+                let name = local_name(Some(&evidence), time(now), work(), running);
+                if answered.is_none() && name.is_ok() {
+                    answered = Some(now);
+                } else if answered.is_some() && withdrawn.is_none() && name.is_err() {
+                    withdrawn = Some((now, name));
+                }
+            }
+            assert_eq!(answered, Some(1_400));
+            match next_report {
+                None => assert_eq!(withdrawn, Some((14_000, Err(Lapse::RowAbsent)))),
+                Some(_) => assert_eq!(withdrawn, None),
+            }
+        }
+    }
+
+    #[test]
+    fn an_absent_row_is_told_apart_from_an_expired_or_replaced_one() {
+        let running = Some(time(1_400 + SUPERVISION_MS));
+        let mut replaced = page(11, 2, 1000);
+        replaced.endpoints[0].permit = 4;
+        let mut absent = page(11, 2, 1000);
+        absent.endpoints.clear();
+        // At clock 11 a row valid until 21 has nothing left after the margin.
+        for (second, row) in [
+            (absent, "absent"),
+            (page(11, 2, 21), "expired"),
+            (replaced, "other_permit"),
+        ] {
+            let mut evidence = Evidence::default();
+            evidence.set(page(10, 1, 1000), time(0), time(1));
+            evidence.set(second, time(700), time(701));
+            let now = time(1_400);
+            assert_eq!(
+                local_name(Some(&evidence), now, work(), running),
+                Err(Lapse::RowAbsent),
+                "{row}"
+            );
+            assert_eq!(missing_row(&evidence, now, work()), Some(row));
+        }
     }
 
     #[test]

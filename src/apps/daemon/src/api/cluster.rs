@@ -41,6 +41,7 @@ pub(super) const BINDINGS: &[Binding] = &[
     (OperationId::RegisterRecoveryKey, Endpoint::RecoveryKey),
     (OperationId::RotateRecoveryKey, Endpoint::RecoveryKey),
     (OperationId::RotateNodeIdentity, Endpoint::NodeIdentity),
+    (OperationId::SetNodePlacement, Endpoint::NodePlacement),
     (OperationId::ListJoinTokens, Endpoint::JoinTokens),
     (OperationId::CreateJoinToken, Endpoint::JoinToken),
     (OperationId::RevokeJoinToken, Endpoint::JoinToken),
@@ -49,6 +50,7 @@ pub(super) const BINDINGS: &[Binding] = &[
 /// Endpoints that answer an anonymous caller with 404 instead of 401.
 pub(super) const HIDES_UNAUTHENTICATED: &[Endpoint] = &[
     Endpoint::NodeIdentity,
+    Endpoint::NodePlacement,
     Endpoint::NodeUsage,
     Endpoint::JoinMaterial,
     Endpoint::NodeDefaults,
@@ -69,6 +71,12 @@ pub(super) const HIDES_AUTHENTICATION_FAILURE: &[Endpoint] = &[
 /// through `require_membership_operator` and `manage_membership`.
 #[cfg(test)]
 pub(super) const SPECIAL: &[Endpoint] = &[Endpoint::ControlMembership];
+
+/// Cluster's PUT endpoints that replace part of an existing resource and
+/// answer 200 with it, not 201.
+pub(super) fn replies_ok(endpoint: Endpoint) -> bool {
+    matches!(endpoint, Endpoint::NodePlacement)
+}
 
 /// Cluster's reads. `None` for an endpoint Cluster does not read.
 pub(super) async fn query<S: Store>(
@@ -189,7 +197,7 @@ pub(super) async fn node<S: Store>(
 ) -> ApiResult<Option<Node>> {
     if !matches!(
         endpoint,
-        Endpoint::Node | Endpoint::NodeIdentity | Endpoint::RemoveNode
+        Endpoint::Node | Endpoint::NodeIdentity | Endpoint::NodePlacement | Endpoint::RemoveNode
     ) {
         return Ok(None);
     }
@@ -217,6 +225,7 @@ input!(NodeDefaultsPatch {
     budgets: NodeBudgets
 });
 input!(NodeIdentityPatch { mesh_public_key: String, endpoints: Vec<String> });
+input!(NodePlacementPut { draining: bool });
 input!(JoinTokenPut { token: String, ttl_seconds: Option<u32>, name: Option<String>, roles: Option<NodeRoles> });
 input!(RecoveryKeyPut { public_key: String });
 input!(RecoveryKeyPatch {
@@ -254,7 +263,7 @@ pub(super) async fn mutation(
     match (endpoint, method) {
         (RemoveNode | JoinToken, &Method::DELETE)
         | (Installation | Node | NodeDefaults | NodeIdentity, &Method::PATCH)
-        | (JoinToken | RecoveryKey, &Method::PUT)
+        | (JoinToken | RecoveryKey | NodePlacement, &Method::PUT)
         | (RecoveryKey, &Method::PATCH) => Ok(decode(endpoint, method, ids, node, request).await),
         _ => Err(Box::new(request)),
     }
@@ -330,6 +339,13 @@ async fn decode(
                     certificate_issuer: prior.certificate_issuer,
                     revision: 0,
                 },
+            }
+        }
+        (NodePlacement, &Method::PUT) => {
+            let NodePlacementPut { draining } = body(request).await?;
+            Mutation::SetNodeDraining {
+                node: node_actor()?,
+                draining,
             }
         }
         (RecoveryKey, &Method::PUT) => {

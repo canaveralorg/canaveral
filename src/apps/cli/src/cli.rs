@@ -562,6 +562,11 @@ pub async fn run(args: Args) -> Result<Option<Value>, Failure> {
         mcp::run(api, options).await?;
         return Ok(None);
     }
+    if let Operation::RecoveryKey { command } = &args.command {
+        if let Some(result) = command.run_offline() {
+            return result.map(Some);
+        }
+    }
     let (store, url, signing) = match (args.session_file, args.profile) {
         (Some(file), _) => (SessionStore::new(file), args.api, None),
         (None, named) => {

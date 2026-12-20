@@ -7,6 +7,7 @@ mode=boot
 executable=qemu-native
 test_name=real_qemu_kvm_boot
 runtime_limit=90s
+test_options=(--ignored)
 if [[ ${1:-} == renewal ]]; then
   mode=renewal
   expected_commit=${2:-}
@@ -15,6 +16,34 @@ if [[ ${1:-} == renewal ]]; then
   test_name=node_enrolment::control::renewal_tests::vm_placement_tests::process::separate_supervisor_confirms_real_kvm_watchdog_halt
   # Control has 287 seconds and its child can use 120 more for cleanup.
   runtime_limit=420s
+elif [[ ${1:-} == maintenance ]]; then
+  # Only the ignored maintenance tests, chosen by a fixed case
+  # name. Nothing else from the caller reaches the test program.
+  mode=maintenance
+  case_name=${2:-}
+  expected_commit=${3:-}
+  shift 3
+  executable=vm-supervisor
+  process=node_enrolment::control::renewal_tests::vm_placement_tests::process
+  case $case_name in
+    pre-ack)
+      test_name=$process::pre_ack::real_kvm_keeps_the_ordinary_lease_when_the_relay_dies_before_the_last_acknowledgement
+      # Control has 287 seconds and the supervisor can use 120 more.
+      runtime_limit=420s
+      ;;
+    extension)
+      test_name=$process::extension::real_kvm_outlives_the_ordinary_deadline_on_an_installed_extension_without_control
+      # Control has 317 seconds and the supervisor can use 150 more.
+      runtime_limit=480s
+      ;;
+    session)
+      test_name=node_enrolment::supervisor::sessions::live::tests::maintenance::socket::kvm::a_native_session_installs_a_store_activation_and_outlives_its_ordinary_lease_without_control
+      # This case emits its observations from the test process itself.
+      test_options=(--nocapture --ignored)
+      runtime_limit=420s
+      ;;
+    *) printf 'lab maintenance-probe: unknown case\n' >&2; exit 1 ;;
+  esac
 fi
 die() { printf 'lab %s-probe: %s\n' "$mode" "$1" >&2; exit 1; }
 
@@ -44,7 +73,7 @@ manifest=$runtime/phase1.json
 verify "$manifest" "$2"
 commit=$(jq -er 'select(.target == "linux-arm64") | .commit' "$manifest")
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || die 'unexpected runtime commit'
-if [[ $mode == renewal ]]; then
+if [[ $mode != boot ]]; then
   [[ $commit == "$expected_commit" ]] || die 'unexpected supervised build commit'
 fi
 for program in qemu-helper "$executable"; do
@@ -63,7 +92,7 @@ cleanup() {
   fi
   if [[ -n $worker_tmp ]]; then
     rmdir -- "$worker_tmp" 2>/dev/null ||
-      printf 'lab renewal-probe: retained private worker state at %s\n' "$worker_tmp" >&2
+      printf 'lab %s-probe: retained private worker state at %s\n' "$mode" "$worker_tmp" >&2
   fi
   rm -rf -- "$media"
 }
@@ -92,10 +121,10 @@ kernel_release=$(uname -r)
 qemu_package=$(dpkg-query -W -f='${Version}' qemu-system-arm)
 started=$(date +%s)
 tmp_property=PrivateTmp=yes
-if [[ $mode == renewal ]]; then
+if [[ $mode != boot ]]; then
   # A failed supervisor deliberately retains its launch and halt evidence.
   # Give the service a private /tmp that survives service teardown if nonempty.
-  worker_tmp=$(mktemp -d "$PWD/.renewal-$1.XXXXXXXX")
+  worker_tmp=$(mktemp -d "$PWD/.$mode-$1.XXXXXXXX")
   tmp_property="BindPaths=$worker_tmp:/tmp"
 fi
 run_probe() {
@@ -107,7 +136,7 @@ run_probe() {
     CNV_QEMU_HELPER="$runtime/qemu-helper" CNV_QEMU_BASE="$media/base.raw" CNV_QEMU_BASE_SHA256="$5" \
     CNV_QEMU_KERNEL="$media/Image" CNV_QEMU_INITRD="$media/initrd" CNV_QEMU_SERIAL_MARKER="$6" \
     'CNV_QEMU_CMDLINE=console=ttyAMA0 rdinit=/init panic=-1' \
-    "$runtime/$executable" --ignored --exact "$test_name" --test-threads=1 --color never
+    "$runtime/$executable" "${test_options[@]}" --exact "$test_name" --test-threads=1 --color never
 }
 pending=true
 if ! run_probe "$@" </dev/null > "$media/report" 2> "$media/diagnostics"; then
@@ -134,6 +163,45 @@ if [[ $mode == renewal ]]; then
     {observations: ($diagnostics | split("\n") | map(select(startswith("QEMU run ") or startswith("run ")))),
      helper_sha256: $hash["qemu-helper"], supervisor_sha256: $hash["vm-supervisor"]}
     | select(.observations | length == 4)
+  ' "$manifest") || die 'missing or repeated KVM observations'
+elif [[ $mode == maintenance && $case_name == session ]]; then
+  # One live session in this process. A printed observation alone cannot
+  # establish that the worker stopped and the private slot was cleaned up.
+  if [[ $passes != 1 || $(grep -c '^test result:' "$media/report") != 1 ]] ||
+     ! grep -Fxq -- "test $test_name ... ok" "$media/report"; then
+    die 'expected one passing live session test'
+  fi
+  extra=$(jq -ce --rawfile diagnostics "$media/diagnostics" --rawfile report "$media/report" '
+    (.binaries | map({key: .name, value: .sha256}) | from_entries) as $hash |
+    {case: "session",
+     observations: ($diagnostics | split("\n") | map(select(startswith("live session QEMU ")))),
+     libtest: ($report | split("\n") | map(select(startswith("test ") or . == "ok"))),
+     helper_sha256: $hash["qemu-helper"], supervisor_sha256: $hash["vm-supervisor"]}
+    | select((.observations | length == 1) and (.libtest | length == 2))
+  ' "$manifest") || die 'missing or repeated session observation or summary'
+elif [[ $mode == maintenance ]]; then
+  # Control runs the test, the supervisor and relay children run it again
+  # with --nocapture, and all three share this output. Control kills the
+  # relay, so only Control and the supervisor finish. Their start lines can
+  # interleave, so count them: three starts, one child ok after the last
+  # one, one ok of Control on its own line and two passing summaries.
+  start="test $test_name ... "
+  starts=$(grep -Fo -- "$start" "$media/report" | wc -l || true)
+  finished=$(grep -Fo -- "${start}ok" "$media/report" | wc -l || true)
+  if [[ $passes != 2 || $(grep -c '^test result:' "$media/report") != 2 ||
+        $((starts)) != 3 || $((finished)) != 1 || $(grep -cx 'ok' "$media/report") != 1 ]] ||
+     ! grep -Fxq -- "$start" "$media/report"; then
+    die 'expected passing supervisor child and Control tests'
+  fi
+  # Forward the four observations and the libtest lines. The Mac matches
+  # them again against the case's formats, run UUIDs and boot-clock bounds.
+  extra=$(jq -ce --rawfile diagnostics "$media/diagnostics" --rawfile report "$media/report" --arg case "$case_name" '
+    (.binaries | map({key: .name, value: .sha256}) | from_entries) as $hash |
+    {case: $case,
+     observations: ($diagnostics | split("\n") | map(select(startswith("QEMU run ") or startswith("run ")))),
+     libtest: ($report | split("\n") | map(select(startswith("test ") or . == "ok"))),
+     helper_sha256: $hash["qemu-helper"], supervisor_sha256: $hash["vm-supervisor"]}
+    | select((.observations | length == 4) and (.libtest | length <= 8))
   ' "$manifest") || die 'missing or repeated KVM observations'
 elif [[ $passes != 1 ]] || ! grep -Fxq 'test real_qemu_kvm_boot ... ok' "$media/report"; then
   die 'expected one passing KVM boot test'

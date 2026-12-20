@@ -17,8 +17,12 @@
 //!   its exact incarnation, a Raft voter of its own committed or effective
 //!   configuration, or one that such a voter vouched for, from its own
 //!   committed configuration only, while that configuration is unchanged
-//!   (see `vouch`). An empty learner admits only
-//!   its explicit seeds. A learner therefore cannot campaign, lead or vouch,
+//!   and newer than this member's committed one (see `vouch`). An empty
+//!   learner admits only its explicit seeds. A learner whose transport
+//!   reports the verified admission it pinned them from
+//!   (`Transport::seed_revision`) keeps admitting them until its committed
+//!   configuration reaches that admission: replayed configurations are older
+//!   and can list none of the voters that now lead it. A learner therefore cannot campaign, lead or vouch,
 //!   and cannot write the log. Like any authenticated member, it can open a
 //!   channel, ask a voter for the voter list every member holds, forward its
 //!   own node's commands and grant its vote.
@@ -67,8 +71,13 @@ pub(crate) mod maintenance;
 pub use loss_detector::ProtectedHostObservation;
 pub(crate) use loss_inventory::clock_rates;
 pub use loss_inventory::LossTiming;
-pub use maintenance::{CommittedMaintenanceOffer, MaintenanceHostRequests, MaintenanceProposal};
+pub use maintenance::{
+    AuthenticatedMaintenanceAcknowledgement, CommittedMaintenanceActivation,
+    CommittedMaintenanceOffer, MaintenanceAcknowledgement, MaintenanceAcknowledgementError,
+    MaintenanceAcknowledgements, MaintenanceHostRequests, MaintenanceProposal,
+};
 pub(crate) mod loss_retention;
+mod planned_shutdown;
 pub(crate) use leader_command::{
     confirmed, pending, pending_survives, rejected as rejected_leader_command, save_pending, stage,
     LeaderCommand, PendingLeaderCommand,
@@ -78,15 +87,26 @@ pub use leader_command::{
 };
 pub use loss_history::{
     AssignedConfiguration, EntryIdentity, HistoricalLossPin, LossAdmission, LossApplyEvidence,
-    LossCommitEvidence, LossSubject,
+    LossCommitEvidence, LossPinSlot, LossPinSummary, LossSubject, LOSS_PIN_SUMMARY_LIMIT,
 };
 pub use loss_retention::{LossRetentionHealth, LossRetentionLimits};
+pub use planned_shutdown::{
+    AppliedMaintenance, AuthenticatedMaintenanceConfirmation, ConfirmationSolicitation,
+    ConfirmedExecution, HostDeadline, InstalledMaintenanceConfirmation,
+    MaintenanceConfirmationError, PlannedShutdownBlock, PlannedShutdownClearance,
+    PlannedShutdownConfirmations, PlannedShutdownTiming, SolicitationId, SupervisorOrigin,
+};
 mod membership;
 pub(crate) mod membership_seal;
 pub(crate) mod mesh_fencing;
+pub(crate) mod rejoin;
 mod replacement;
 pub use canaveral_domain::MeshDrainBounds;
 pub use mesh_fencing::{MeshExclusion, MESH_LEASE_DURATION};
+pub use rejoin::{
+    AuthenticatedRejoin, AuthenticatedRejoinCleanup, IssuedRejoinCertificate,
+    RejoinPromotionObservation, RejoinPromotionStep,
+};
 pub use replacement::{ReplacementObservation, ReplacementStep};
 
 pub(crate) use control::{
@@ -94,8 +114,8 @@ pub(crate) use control::{
     node_write_rejection, MembershipEffect,
 };
 pub(crate) use control::{
-    applied_departure, control_state, save_control_state, valid_control_endpoints, valid_pin,
-    ControlState,
+    applied_departure, control_state, rebase_for_recovery, save_control_state,
+    valid_control_endpoints, valid_pin, ControlState,
 };
 pub use control::{
     AppliedTrust, CommittedTrustEvidence, ControlEndpoints, DepartingVoter, MembershipChange,
@@ -118,6 +138,10 @@ mod wire;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::forwarded_by;
+#[cfg(test)]
+pub(crate) use tests::mesh_fencing::assert_ordinary_reenrolment;
 
 pub use membership::{
     Configuration, ControlSnapshot, LeaderBarrier, LeaderBarrierError, MembershipError,
@@ -208,8 +232,13 @@ impl PeerIdentity {
         self.epoch > 0 && self.incarnation > 0
     }
 
+    /// `self` is the local identity, whose epoch is the store marker's, and
+    /// `peer` a claim. Epoch zero names no epoch, so it is invalid, not old.
     fn refuse_old_epoch(self, peer: Self) -> io::Result<()> {
-        if self.installation_id == peer.installation_id && peer.epoch < self.epoch {
+        if self.installation_id == peer.installation_id
+            && peer.epoch != 0
+            && peer.epoch < self.epoch
+        {
             tracing::warn!(
                 cause = "old_epoch",
                 peer_epoch = peer.epoch,
@@ -348,6 +377,21 @@ pub trait ConsensusGate: Send + Sync {
         &self,
         _command: &Command,
         _admission: &canaveral_domain::LeaseAdmission,
+        _rows: &dyn canaveral_domain::persistence::Reader,
+    ) -> StorageResult<Option<LossTiming>> {
+        Ok(None)
+    }
+
+    /// Supply limits qualified over a maintenance interval of `duration_nanos`
+    /// for `host`, which a committed activation names. Its `lost_host_ns` must
+    /// come from a recorded qualification over that whole interval, never from
+    /// the ordinary lease bound. None refuses fresh loss of every incarnation
+    /// of that node, without expiry. Called in the timed check's transaction.
+    fn maintenance_loss_timing(
+        &self,
+        _command: &Command,
+        _host: canaveral_domain::NodeActor,
+        _duration_nanos: u64,
         _rows: &dyn canaveral_domain::persistence::Reader,
     ) -> StorageResult<Option<LossTiming>> {
         Ok(None)
@@ -776,7 +820,8 @@ impl Replication {
             .now()
             .saturating_duration_since(*self.last_contact.lock().unwrap())
             >= election_age;
-        let (campaign, leader, basis, is_leader) = node
+        let seed = self.options.transport.seed_revision();
+        let (campaign, leader, basis, committed_id, is_leader, behind) = node
             .with_raft_state(move |state| {
                 let (committed, effective) = memberships(state);
                 let local_voter = consensus_voter(local, state);
@@ -797,17 +842,34 @@ impl Replication {
                     campaign,
                     leader,
                     *effective.log_id(),
+                    *committed.log_id(),
                     is_leader && local_voter,
+                    behind_seed(seed, committed),
                 )
             })
             .await
             .map_err(|_| unavailable())?;
         let established = basis.is_some();
-        // A leader this node's own configurations do not list, which a
-        // trusted voter vouched for.
+        // A leader this node's own configurations do not list: a seed while
+        // they are older than the verified admission, or one a trusted voter
+        // vouched for.
         let leader = leader.and_then(|leader| {
             leader
-                .or_else(|id| self.vouched.lock().unwrap().peer(basis, id).ok_or(()))
+                .or_else(|id| {
+                    self.options
+                        .seed_peers
+                        .iter()
+                        .find(|seed| behind && seed.identity.node_id == id)
+                        .cloned()
+                        .ok_or(id)
+                })
+                .or_else(|id| {
+                    self.vouched
+                        .lock()
+                        .unwrap()
+                        .peer(basis, committed_id, id)
+                        .ok_or(())
+                })
                 .ok()
         });
 
@@ -831,7 +893,7 @@ impl Replication {
         }
         if let Some(leader) = leader {
             let _ = self.sessions.connect(self, &leader).await;
-        } else if !established && !self.options.seed_peers.is_empty() {
+        } else if (!established || behind) && !self.options.seed_peers.is_empty() {
             let index = tick as usize % self.options.seed_peers.len();
             let _ = self
                 .sessions
@@ -855,13 +917,19 @@ impl Replication {
             .seed_peers
             .iter()
             .any(|seed| seed.identity == peer);
-        let (allowed, basis) = self
+        let seed = self.options.transport.seed_revision();
+        let (allowed, basis, committed) = self
             .node()?
             .with_raft_state(move |state| {
                 let (committed, effective) = memberships(state);
                 let allowed = match role {
                     PeerRole::Connection | PeerRole::Consensus if effective.log_id().is_none() => {
                         seeded
+                    }
+                    PeerRole::Connection | PeerRole::Consensus
+                        if seeded && behind_seed(seed, committed) =>
+                    {
+                        true
                     }
                     PeerRole::Connection => {
                         admission::member(peer, effective) || admission::member(peer, committed)
@@ -872,7 +940,7 @@ impl Replication {
                     }
                     PeerRole::Control => voter_authority(peer, state),
                 };
-                (allowed, *effective.log_id())
+                (allowed, *effective.log_id(), *committed.log_id())
             })
             .await
             .map_err(|_| unavailable())?;
@@ -883,7 +951,7 @@ impl Replication {
         // trusts vouched for the peer while this node's configuration is
         // behind. See `Vouched`.
         if matches!(role, PeerRole::Connection | PeerRole::Consensus) && basis.is_some() {
-            if self.vouched.lock().unwrap().admits(basis, peer) {
+            if self.vouched.lock().unwrap().admits(basis, committed, peer) {
                 return Ok(());
             }
             self.refused_peer.store(true, Ordering::Release);
@@ -2276,6 +2344,15 @@ fn consensus_voter(peer: PeerIdentity, state: &openraft::RaftState<Types>) -> bo
     raft_voter(peer, effective) || raft_voter(peer, committed)
 }
 
+/// Whether `committed` precedes the verified admission checkpoint `seed`.
+/// Committed configurations of all members lie on one chain, so one with a
+/// lower index is older than the checkpoint, whose voters are the seeds.
+/// Until then those seeds keep the Raft admission an empty learner gives
+/// them. Once it reaches the checkpoint, its own configuration governs.
+fn behind_seed(seed: Option<Revision>, committed: &crate::raft::Membership) -> bool {
+    seed.is_some_and(|seed| committed.log_id().is_none_or(|id| id.index < seed.index))
+}
+
 fn voter_authority(peer: PeerIdentity, state: &openraft::RaftState<Types>) -> bool {
     let (committed, effective) = memberships(state);
     admission::voter(peer, committed) && admission::voter(peer, effective)
@@ -2317,42 +2394,63 @@ pub(crate) async fn assert_old_epoch_vote_and_append(
     store: &crate::SqliteStore,
     peer: PeerIdentity,
 ) {
-    let lane = store.replication.as_ref().unwrap();
-    let node = lane.node().unwrap();
+    assert_eq!(check_old_epoch_vote_and_append(store, peer).await, Ok(()));
+}
+
+/// Offer `store` a higher-term vote and an append from `peer`, and require
+/// the old-epoch refusal for both with the vote left unchanged. A failure
+/// names only the check, never an identity or a vote.
+#[cfg(test)]
+pub(crate) async fn check_old_epoch_vote_and_append(
+    store: &crate::SqliteStore,
+    peer: PeerIdentity,
+) -> Result<(), &'static str> {
+    const UNREADABLE: &str = "the Raft state could not be read";
+    let lane = store.replication.as_ref().ok_or(UNREADABLE)?;
+    let node = lane.node().map_err(|_| UNREADABLE)?;
     let before = node
         .with_raft_state(|state| *state.vote_ref())
         .await
-        .unwrap();
+        .map_err(|_| UNREADABLE)?;
     let term = before.leader_id().term() + 10;
-    for request in [
-        Request::Vote {
-            request: VoteRequest {
-                vote: Vote::new(term, peer.node_id),
-                last_log_id: None,
-                leadership_transfer_from: None,
+    for (request, failure) in [
+        (
+            Request::Vote {
+                request: VoteRequest {
+                    vote: Vote::new(term, peer.node_id),
+                    last_log_id: None,
+                    leadership_transfer_from: None,
+                },
+                pre_vote: false,
             },
-            pre_vote: false,
-        },
-        Request::Append(
-            openraft::raft::AppendEntriesRequest {
-                vote: Vote::new_committed(term, peer.node_id),
-                prev_log_id: None,
-                entries: vec![],
-                leader_commit: None,
-            },
-            false,
+            "the old-epoch vote was not refused as old",
+        ),
+        (
+            Request::Append(
+                openraft::raft::AppendEntriesRequest {
+                    vote: Vote::new_committed(term, peer.node_id),
+                    prev_log_id: None,
+                    entries: vec![],
+                    leader_commit: None,
+                },
+                false,
+            ),
+            "the old-epoch append was not refused as old",
         ),
     ] {
-        let refusal = lane.dispatch(peer, request, &mut None).await.err().unwrap();
-        assert_eq!(
-            refusal.to_string(),
-            "old recovery epoch; rejoin is required"
-        );
+        let refusal = lane.dispatch(peer, request, &mut None).await.err();
+        if refusal.map(|error| error.to_string()).as_deref()
+            != Some("old recovery epoch; rejoin is required")
+        {
+            return Err(failure);
+        }
     }
-    assert_eq!(
-        node.with_raft_state(|state| *state.vote_ref())
-            .await
-            .unwrap(),
-        before
-    );
+    let after = node
+        .with_raft_state(|state| *state.vote_ref())
+        .await
+        .map_err(|_| UNREADABLE)?;
+    if after != before {
+        return Err("an old-epoch request changed the vote");
+    }
+    Ok(())
 }

@@ -449,7 +449,9 @@ fn create(
     let RouteListener::Https { hostname } = spec.listener else {
         return Err(ErrorCode::HostnameInvalid.into());
     };
-    let hostname = canonical_hostname(&hostname)?;
+    // Frozen at 0.10.0-rc.1, so a claim committed on a route under a zone
+    // reserved since then has the same outcome on every voter.
+    let hostname = replay_canonical_hostname(&hostname)?;
     if row.state != PermanentState::Desired
         || spec.audience != RouteAudience::Public
         || !ingress::backend_exists(grants, project, &spec.backend)?

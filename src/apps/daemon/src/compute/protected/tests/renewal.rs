@@ -268,12 +268,28 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 async fn attaching_older_trust_preserves_the_active_pin_and_mailbox() {
     let control = Control::new();
     let handoff = control.handoff().await;
-    let verified = handoff.verify().unwrap();
+    let verified = handoff
+        .verify(crate::control_renewal::AuthorityEpoch::BOOTSTRAP)
+        .unwrap();
     let rig = pinned(&control);
     rig.prepare_renewable(&control).unwrap();
     rig.supervise(|binding| {
         let live = rig.launch_renewable(binding, &control);
-        ProtectedVmHost::activate_roster(binding, &verified, None).unwrap();
+        // The policy pin has no epoch: a host in another epoch still refuses.
+        let pin = binding.pinned_renewal_policy();
+        let other = crate::control_renewal::AuthorityEpoch::new(2).unwrap();
+        assert_eq!(
+            ProtectedVmHost::activate_roster(binding, &verified, None, other),
+            Err(Outcome::WrongRenewalPolicy)
+        );
+        assert_eq!(binding.pinned_renewal_policy(), pin);
+        ProtectedVmHost::activate_roster(
+            binding,
+            &verified,
+            None,
+            crate::control_renewal::AuthorityEpoch::BOOTSTRAP,
+        )
+        .unwrap();
         let before = binding.pinned_renewal_policy().unwrap();
         let arm = binding.report().inventory.armed().unwrap();
         assert_eq!(
@@ -300,7 +316,11 @@ async fn attaching_older_trust_preserves_the_active_pin_and_mailbox() {
 async fn restarted_transport_can_activate_newer_trust_without_disabling_renewal() {
     let control = Arc::new(Control::new());
     let handoff = control.handoff().await;
-    let latest = HostRenewalTrust::from_verified_checkpoint(&handoff.steps[1].checkpoint).unwrap();
+    let latest = HostRenewalTrust::from_verified_checkpoint(
+        &handoff.steps[1].checkpoint,
+        crate::control_renewal::AuthorityEpoch::BOOTSTRAP,
+    )
+    .unwrap();
     let config = latest.configuration();
     let policy = config.roster.policy(config.duration);
     let rig = Arc::new(pinned(&control));
@@ -331,7 +351,12 @@ async fn restarted_transport_can_activate_newer_trust_without_disabling_renewal(
         let mut incomplete = handoff.clone();
         incomplete.steps.truncate(1);
         assert_eq!(
-            transport.activate_roster(&incomplete).await,
+            transport
+                .activate_roster(
+                    &incomplete,
+                    crate::control_renewal::AuthorityEpoch::BOOTSTRAP
+                )
+                .await,
             Some(Err(Outcome::WrongRenewalPolicy))
         );
         assert_eq!(
@@ -340,10 +365,20 @@ async fn restarted_transport_can_activate_newer_trust_without_disabling_renewal(
         );
         // The first refusal leaves the final roster required on retry.
         assert_eq!(
-            transport.activate_roster(&incomplete).await,
+            transport
+                .activate_roster(
+                    &incomplete,
+                    crate::control_renewal::AuthorityEpoch::BOOTSTRAP
+                )
+                .await,
             Some(Err(Outcome::WrongRenewalPolicy))
         );
-        assert_eq!(transport.activate_roster(&handoff).await, Some(Ok(())));
+        assert_eq!(
+            transport
+                .activate_roster(&handoff, crate::control_renewal::AuthorityEpoch::BOOTSTRAP)
+                .await,
+            Some(Ok(()))
+        );
         let heartbeat = transport.record_request(None).await.unwrap().unwrap();
         assert_eq!(heartbeat.policy, policy);
         drop(transport);
@@ -396,7 +431,9 @@ async fn authenticated_mailbox_handoff_activates_joint_then_final_at_the_existin
         let mut forged = handoff.clone();
         forged.steps[1].signatures.clear();
         assert_eq!(
-            transport.activate_roster(&forged).await,
+            transport
+                .activate_roster(&forged, crate::control_renewal::AuthorityEpoch::BOOTSTRAP)
+                .await,
             Some(Err(Outcome::WrongRenewalPolicy))
         );
         assert_eq!(
@@ -407,7 +444,12 @@ async fn authenticated_mailbox_handoff_activates_joint_then_final_at_the_existin
         );
         let mut joint = handoff.clone();
         joint.steps.truncate(1);
-        assert_eq!(transport.activate_roster(&joint).await, Some(Ok(())));
+        assert_eq!(
+            transport
+                .activate_roster(&joint, crate::control_renewal::AuthorityEpoch::BOOTSTRAP)
+                .await,
+            Some(Ok(()))
+        );
         assert_eq!(
             transport
                 .record_request(Some(initial.request.challenge))
@@ -417,9 +459,16 @@ async fn authenticated_mailbox_handoff_activates_joint_then_final_at_the_existin
         let current = transport.record_request(None).await.unwrap().unwrap();
         assert_eq!(current.policy.roster.index, 3);
         assert_eq!(current.term_floor, 3);
-        assert_eq!(transport.activate_roster(&handoff).await, Some(Ok(())));
         assert_eq!(
-            transport.activate_roster(&joint).await,
+            transport
+                .activate_roster(&handoff, crate::control_renewal::AuthorityEpoch::BOOTSTRAP)
+                .await,
+            Some(Ok(()))
+        );
+        assert_eq!(
+            transport
+                .activate_roster(&joint, crate::control_renewal::AuthorityEpoch::BOOTSTRAP)
+                .await,
             Some(Err(Outcome::WrongRenewalPolicy))
         );
         let current = transport.record_request(None).await.unwrap().unwrap();

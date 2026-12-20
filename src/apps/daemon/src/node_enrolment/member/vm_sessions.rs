@@ -18,11 +18,72 @@ const SCAN: Duration = Duration::from_secs(2);
 const ATTESTATION_RETRY: Duration = Duration::from_secs(30);
 const CONCURRENT_SESSIONS: usize = 8;
 
+/// Renewal state for one running execution.
 #[derive(Default)]
-struct SessionWorker {
+struct RenewalWorker {
     heartbeat: HeartbeatWorker,
-    reported_running: bool,
     continuation_blocked: bool,
+}
+
+/// Inventory state for one execution.
+#[derive(Default)]
+struct InventoryWorker {
+    reported_running: bool,
+}
+
+/// Workers of one sweep by slot, each with the exact execution it serves.
+type Workers<W> = BTreeMap<Slot, (Exact, W)>;
+
+/// Executions an authenticated control definitively refused in placement.
+/// The inventory sweep requests their stop, and the renewal sweep stops
+/// asking for more time for them. Unavailable placement is not a refusal.
+///
+/// Each entry names one exact execution. Another execution in the same slot
+/// is not withdrawn by it. Renewal holds a read guard from its withdrawal
+/// check until `Record`, `Deliver` or `Continue` completes or times out.
+/// Withdrawal takes the write guard before sending Stop. No new exchange
+/// starts for the execution. A timed-out frame may still be processed on
+/// another connection, but cannot undo the supervisor's stopping flag.
+#[derive(Default)]
+struct Withdrawn(tokio::sync::RwLock<BTreeMap<Slot, Exact>>);
+
+impl Withdrawn {
+    async fn insert(&self, exact: Exact) {
+        self.0.write().await.insert(exact.key.slot(), exact);
+    }
+
+    async fn contains(&self, exact: Exact) -> bool {
+        Self::names(&*self.0.read().await, exact)
+    }
+
+    fn names(withdrawn: &BTreeMap<Slot, Exact>, exact: Exact) -> bool {
+        withdrawn.get(&exact.key.slot()) == Some(&exact)
+    }
+
+    /// Forget executions that a complete listing no longer reports. An
+    /// incomplete listing must not reach here: it proves no absence.
+    async fn retain(&self, listed: &BTreeMap<Slot, Exact>) {
+        self.0
+            .write()
+            .await
+            .retain(|slot, exact| listed.get(slot) == Some(exact));
+    }
+
+    /// Run a renewal effect for an execution that is not withdrawn, holding
+    /// withdrawal off until the effect completes. `None` if withdrawn.
+    async fn unless<T>(
+        &self,
+        exact: Exact,
+        effect: impl std::future::Future<Output = T>,
+    ) -> Option<T> {
+        let withdrawn = self.0.read().await;
+        if Self::names(&withdrawn, exact) {
+            return None;
+        }
+        let result = effect.await;
+        drop(withdrawn);
+        Some(result)
+    }
 }
 
 struct Host<'a> {
@@ -30,10 +91,12 @@ struct Host<'a> {
     key: &'a KeyPair,
     probe: &'a mesh::Probe,
     subject: SubjectId,
+    epoch: AuthorityEpoch,
     supervisor: &'a Client,
     clock: Option<&'a BootClock>,
     promises: Option<VerifiedRoster<'a>>,
     attestations: &'a [Signed],
+    withdrawn: &'a Withdrawn,
 }
 
 pub(in crate::node_enrolment) async fn drive(
@@ -54,65 +117,182 @@ pub(in crate::node_enrolment) async fn drive_with<F>(
 ) where
     F: std::future::Future<Output = Result<Client, Failure>> + Send,
 {
+    // Renewal and inventory run side by side. A placement read, offer page
+    // or mesh probe that waits on unreachable controls must not hold back the
+    // heartbeat that a reachable control can still answer, grant or refuse.
+    // The saved member state the lane starts from fixes its epoch, and only
+    // the bootstrap epoch runs.
+    let pin = state.borrow().operating_epoch();
+    let Ok(epoch) = pin else {
+        tracing::error!(
+            condition = "member_vm_sessions_disabled",
+            "VM sessions run only in the bootstrap epoch"
+        );
+        return;
+    };
     let clock = BootClock::open();
-    let mut scans = tokio::time::interval(SCAN);
-    scans.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut supervisor = None;
-    let mut cursor = None;
-    let mut renewal_workers = BTreeMap::new();
-    let mut attestations = Vec::new();
-    let mut refresh_after = tokio::time::Instant::now();
-    loop {
-        scans.tick().await;
-        if supervisor.is_none() {
-            supervisor = connect_supervisor().await.ok();
-        }
-        let Some(client) = supervisor.as_ref() else {
-            continue;
-        };
-        let latest = state.borrow().clone();
-        let roster = latest
-            .checkpoint
-            .as_ref()
-            .and_then(renewal_roster_from_verified_checkpoint)
-            .filter(|roster| matches!(roster.voter_sets.as_slice(), [pair] if pair.len() == 2));
-        let duration = LeaseDuration(LEASE_DURATION_NS);
-        let promises = roster
-            .as_ref()
-            .and_then(|roster| VerifiedRoster::verify(roster, duration, &attestations));
-        let needs_attestations = roster.is_some() && promises.is_none();
-        let host = Host {
-            state: &latest,
-            key,
-            probe: &probe,
-            subject,
-            supervisor: client,
-            clock: clock.as_ref(),
+    let withdrawn = Withdrawn::default();
+    let drivers = Drivers {
+        state: &state,
+        key,
+        subject,
+        epoch,
+        probe: &probe,
+        clock: clock.as_ref(),
+        withdrawn: &withdrawn,
+    };
+    tokio::join!(
+        drivers.renewals(&connect_supervisor),
+        drivers.inventory(&connect_supervisor),
+    );
+}
+
+#[derive(Clone, Copy)]
+struct Drivers<'a> {
+    state: &'a tokio::sync::watch::Receiver<MemberState>,
+    key: &'a KeyPair,
+    subject: SubjectId,
+    epoch: AuthorityEpoch,
+    probe: &'a mesh::Probe,
+    clock: Option<&'a BootClock>,
+    withdrawn: &'a Withdrawn,
+}
+
+impl Drivers<'_> {
+    fn host<'b>(
+        &'b self,
+        latest: &'b MemberState,
+        supervisor: &'b Client,
+        promises: Option<VerifiedRoster<'b>>,
+        attestations: &'b [Signed],
+    ) -> Host<'b> {
+        Host {
+            state: latest,
+            key: self.key,
+            probe: self.probe,
+            subject: self.subject,
+            epoch: self.epoch,
+            supervisor,
+            clock: self.clock,
             promises,
-            attestations: &attestations,
-        };
-        if host.recover_sessions(&mut renewal_workers).await.is_err() {
-            // A failed exchange says nothing about an operation's effect.
-            // Re-negotiate, then start again with the durable inventory.
-            supervisor = None;
-            continue;
+            attestations,
+            withdrawn: self.withdrawn,
         }
-        match host.offer_page(cursor).await {
-            Ok(next) => cursor = next,
-            Err(error) => tracing::debug!(?error, "VM offer scan deferred"),
-        }
-        if let Some(roster) = roster.as_ref().filter(|_| needs_attestations) {
-            if tokio::time::Instant::now() >= refresh_after {
-                attestations = refresh_attestations(&latest, key, roster, duration).await;
-                refresh_after = tokio::time::Instant::now() + ATTESTATION_RETRY;
+    }
+
+    /// Reports results, requests stops and pages offers. Its control reads
+    /// can wait on every enrolment endpoint without delaying renewal.
+    async fn inventory<F>(self, connect_supervisor: &impl Fn() -> F)
+    where
+        F: std::future::Future<Output = Result<Client, Failure>> + Send,
+    {
+        let mut scans = tokio::time::interval(SCAN);
+        scans.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut supervisor = None;
+        let mut cursor = None;
+        let mut workers = BTreeMap::new();
+        loop {
+            scans.tick().await;
+            if supervisor.is_none() {
+                supervisor = connect_supervisor().await.ok();
             }
-        } else {
-            refresh_after = tokio::time::Instant::now();
+            let Some(client) = supervisor.as_ref() else {
+                continue;
+            };
+            let Ok(latest) = pinned_state(self.state, self.epoch) else {
+                continue;
+            };
+            let host = self.host(&latest, client, None, &[]);
+            if host.reconcile_sessions(&mut workers).await.is_err() {
+                // A failed exchange says nothing about an operation's effect.
+                // Re-negotiate, then start again with the durable inventory.
+                supervisor = None;
+                continue;
+            }
+            match host.offer_page(cursor).await {
+                Ok(next) => cursor = next,
+                Err(error) => tracing::debug!(?error, "VM offer scan deferred"),
+            }
+        }
+    }
+
+    /// Ordinary heartbeats for every running execution, then continuation
+    /// where control allows it. Each round starts from the supervisor's list.
+    async fn renewals<F>(self, connect_supervisor: &impl Fn() -> F)
+    where
+        F: std::future::Future<Output = Result<Client, Failure>> + Send,
+    {
+        let mut scans = tokio::time::interval(SCAN);
+        scans.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut supervisor = None;
+        let mut workers = BTreeMap::new();
+        let mut attestations = Vec::new();
+        let mut refresh_after = tokio::time::Instant::now();
+        loop {
+            scans.tick().await;
+            if supervisor.is_none() {
+                supervisor = connect_supervisor().await.ok();
+            }
+            let Some(client) = supervisor.as_ref() else {
+                continue;
+            };
+            // A state of another epoch renews nothing, so leases run out.
+            let Ok(latest) = pinned_state(self.state, self.epoch) else {
+                continue;
+            };
+            let roster = latest
+                .checkpoint
+                .as_ref()
+                .and_then(verified_renewal_roster)
+                .filter(|roster| matches!(roster.voter_sets.as_slice(), [pair] if pair.len() == 2));
+            let duration = LeaseDuration(LEASE_DURATION_NS);
+            let promises = roster
+                .as_ref()
+                .and_then(|roster| VerifiedRoster::verify(roster, duration, &attestations));
+            let needs_attestations = roster.is_some() && promises.is_none();
+            let host = self.host(&latest, client, promises, &attestations);
+            if host.renew_sessions(&mut workers).await.is_err() {
+                supervisor = None;
+                continue;
+            }
+            self.refresh(
+                &latest,
+                roster.as_ref().filter(|_| needs_attestations),
+                &mut attestations,
+                &mut refresh_after,
+            )
+            .await;
             if roster.is_none() {
                 attestations.clear();
             }
         }
     }
+
+    async fn refresh(
+        &self,
+        latest: &MemberState,
+        roster: Option<&Roster>,
+        attestations: &mut Vec<Signed>,
+        refresh_after: &mut tokio::time::Instant,
+    ) {
+        let duration = LeaseDuration(LEASE_DURATION_NS);
+        if let Some(roster) = roster {
+            if tokio::time::Instant::now() >= *refresh_after {
+                *attestations = refresh_attestations(latest, self.key, roster, duration).await;
+                *refresh_after = tokio::time::Instant::now() + ATTESTATION_RETRY;
+            }
+        } else {
+            *refresh_after = tokio::time::Instant::now();
+        }
+    }
+}
+
+/// An execution of this member in its pinned epoch.
+fn local_execution(subject: SubjectId, epoch: AuthorityEpoch, exact: Exact) -> bool {
+    exact.key.installation == subject.installation_id
+        && epoch.admits(exact.key.epoch)
+        && exact.key.work.node() == subject.actor()
+        && exact.execution.node == subject.actor()
 }
 
 fn concurrent_sessions<S, F, T, E>(
@@ -131,16 +311,23 @@ impl Host<'_> {
     }
 
     fn exact_local(&self, exact: Exact) -> bool {
-        exact.key.installation == self.subject.installation_id
-            && exact.key.epoch == EPOCH
-            && exact.key.work.node() == self.subject.actor()
-            && exact.execution.node == self.subject.actor()
+        local_execution(self.subject, self.epoch, exact)
     }
 
-    async fn recover_sessions(
+    /// Visit every listed local session with its worker. A visit that
+    /// returns `true` keeps its worker for the next sweep. A worker kept for
+    /// one execution is never handed to another execution in its slot.
+    /// Returns every local session of a complete listing.
+    async fn sweep<W, V, R>(
         &self,
-        workers: &mut BTreeMap<Slot, SessionWorker>,
-    ) -> Result<(), Failure> {
+        workers: &mut Workers<W>,
+        visit: V,
+    ) -> Result<BTreeMap<Slot, Exact>, Failure>
+    where
+        W: Default + Send,
+        V: Fn(SessionView, W) -> R + Sync,
+        R: std::future::Future<Output = (bool, W)> + Send,
+    {
         let pages = stream::try_unfold(Some(None), |cursor| async move {
             let Some(after) = cursor else {
                 return Ok(None);
@@ -150,19 +337,28 @@ impl Host<'_> {
             Ok(Some((page, next.map(Some))))
         });
         let mut updated = BTreeMap::new();
+        let mut listed = BTreeMap::new();
         let mut result = Ok(());
         {
-            // Pull another page as capacity opens, even while a renewal from
+            let visit = &visit;
+            // Pull another page as capacity opens, even while a session from
             // an earlier page is still waiting for its own reply.
             let mut outcomes = concurrent_sessions(pages.try_flatten().map_ok(|session| {
-                let worker = self.exact_local(session.exact).then(|| {
+                let exact = session.exact;
+                let slot = exact.key.slot();
+                let worker = self.exact_local(exact).then(|| {
+                    listed.insert(slot, exact);
+                    // A reused slot starts afresh: a pending challenge, a
+                    // continuation block or a running report belongs to
+                    // the execution it was learned for.
                     workers
-                        .remove(&session.exact.key.slot())
-                        .unwrap_or_default()
+                        .remove(&slot)
+                        .filter(|(kept, _)| *kept == exact)
+                        .map_or_else(W::default, |(_, worker)| worker)
                 });
                 async move {
                     Ok(match worker {
-                        Some(worker) => Some(self.recover_one(session, worker).await),
+                        Some(worker) => Some((slot, exact, visit(session, worker).await)),
                         None => None,
                     })
                 }
@@ -170,8 +366,8 @@ impl Host<'_> {
             .boxed();
             while let Some(outcome) = outcomes.next().await {
                 match outcome {
-                    Ok(Some((slot, true, worker))) => {
-                        updated.insert(slot, worker);
+                    Ok(Some((slot, exact, (true, worker)))) => {
+                        updated.insert(slot, (exact, worker));
                     }
                     Ok(_) => {}
                     Err(error) => result = Err(error),
@@ -184,7 +380,33 @@ impl Host<'_> {
             // Keep workers from unread pages when the inventory was incomplete.
             workers.append(&mut updated);
         }
-        result
+        result.map(|()| listed)
+    }
+
+    /// Renew every running local execution that control has not withdrawn.
+    /// This needs only the supervisor's list and the heartbeat path.
+    async fn renew_sessions(&self, workers: &mut Workers<RenewalWorker>) -> Result<(), Failure> {
+        self.sweep(workers, |session, mut worker| async move {
+            let renewing =
+                session.state == State::Running && self.renew(session.exact, &mut worker).await;
+            (renewing, worker)
+        })
+        .await
+        .map(drop)
+    }
+
+    async fn reconcile_sessions(
+        &self,
+        workers: &mut Workers<InventoryWorker>,
+    ) -> Result<(), Failure> {
+        let listed = self
+            .sweep(workers, |session, mut worker| async move {
+                let running = self.reconcile(session, &mut worker).await;
+                (running, worker)
+            })
+            .await?;
+        self.withdrawn.retain(&listed).await;
+        Ok(())
     }
 
     async fn list_sessions(
@@ -205,16 +427,9 @@ impl Host<'_> {
         Ok((sessions, next))
     }
 
-    async fn recover_one(
-        &self,
-        session: SessionView,
-        mut worker: SessionWorker,
-    ) -> (Slot, bool, SessionWorker) {
-        let active = self.recover_session(session, &mut worker).await;
-        (session.exact.key.slot(), active, worker)
-    }
-
-    async fn recover_session(&self, session: SessionView, worker: &mut SessionWorker) -> bool {
+    /// Report terminal results, stop work control has withdrawn and report
+    /// running work. Renewal does not wait for any of this.
+    async fn reconcile(&self, session: SessionView, worker: &mut InventoryWorker) -> bool {
         let exact = session.exact;
         let observed = self
             .supervisor
@@ -233,6 +448,7 @@ impl Host<'_> {
                 let _ = self.report_terminal(updated).await;
             }
             State::Running | State::Prepared | State::Uncertain => {
+                let asked = self.clock.and_then(BootClock::sample_non_decreasing);
                 match self
                     .control(placement::Request::VmSpec {
                         nonce: Uuid::new_v4(),
@@ -241,28 +457,35 @@ impl Host<'_> {
                     .await
                 {
                     Err(Failure::Api(
-                        ErrorCode::PermanentReportAuthority | ErrorCode::NotFound,
+                        refusal @ (ErrorCode::PermanentReportAuthority | ErrorCode::NotFound),
                     )) => {
+                        // Withdraw renewal before asking for the stop. This
+                        // waits for a renewal exchange already under way.
+                        let first = !self.withdrawn.contains(exact).await;
+                        if first {
+                            self.withdrawn.insert(exact).await;
+                        }
+                        if first {
+                            if let (Some(asked), Some(requested)) =
+                                (asked, self.clock.and_then(BootClock::sample_non_decreasing))
+                            {
+                                record_withdrawal(exact, updated.state, refusal, asked, requested);
+                            }
+                        }
                         let _ = self.supervisor.call(SessionOperation::Stop { exact }).await;
                     }
-                    Ok(placement::Reply::VmSpec { .. }) if updated.state == State::Running => {
-                        self.renew(exact, worker, true).await;
-                        if !worker.reported_running {
-                            worker.reported_running = matches!(
-                                self.control(placement::Request::ReportVmRunning {
-                                    nonce: Uuid::new_v4(),
-                                    work: exact.key.work,
-                                    execution: exact.execution,
-                                })
-                                .await,
-                                Ok(placement::Reply::VmRunning { .. })
-                            );
-                        }
-                    }
-                    Err(Failure::Network | Failure::Api(ErrorCode::Unavailable))
-                        if updated.state == State::Running =>
+                    Ok(placement::Reply::VmSpec { .. })
+                        if updated.state == State::Running && !worker.reported_running =>
                     {
-                        self.renew(exact, worker, false).await;
+                        worker.reported_running = matches!(
+                            self.control(placement::Request::ReportVmRunning {
+                                nonce: Uuid::new_v4(),
+                                work: exact.key.work,
+                                execution: exact.execution,
+                            })
+                            .await,
+                            Ok(placement::Reply::VmRunning { .. })
+                        );
                     }
                     _ => {}
                 }
@@ -341,9 +564,25 @@ impl Host<'_> {
         }
     }
 
-    async fn renew(&self, exact: Exact, worker: &mut SessionWorker, ordinary: bool) {
-        if !ordinary && (self.promises.is_none() || worker.continuation_blocked) {
-            return;
+    /// Offer the outstanding heartbeat to control first. Only a transient
+    /// failure or a `NotLeader` reply can lead to durable promises. Placement
+    /// availability does not decide whether control sees the heartbeat.
+    /// Returns `false` once the exact execution is withdrawn: its worker
+    /// goes, and no reply reaches the supervisor for it.
+    async fn renew(&self, exact: Exact, worker: &mut RenewalWorker) -> bool {
+        if self.withdrawn.contains(exact).await {
+            return false;
+        }
+        // Without a verified renewal roster no control can answer, and a pair
+        // roster for promises is itself a renewal roster.
+        if self
+            .state
+            .checkpoint
+            .as_ref()
+            .and_then(verified_renewal_roster)
+            .is_none()
+        {
+            return true;
         }
         let heartbeat = &mut worker.heartbeat;
         if let Some(handoff) = &self.state.renewal_handoff {
@@ -356,71 +595,97 @@ impl Host<'_> {
                 .await;
         }
         let retry = heartbeat.pending.challenge;
-        let request = match self
-            .supervisor
-            .call(SessionOperation::Record { exact, retry })
+        let Some(recorded) = self
+            .withdrawn
+            .unless(
+                exact,
+                self.supervisor
+                    .call(SessionOperation::Record { exact, retry }),
+            )
             .await
-        {
+        else {
+            return false;
+        };
+        let request = match recorded {
             Ok(SessionReply::Heartbeat(heartbeat)) => *heartbeat,
             _ => {
                 heartbeat.pending = PendingHeartbeat::default();
-                return;
+                return true;
             }
         };
         if renewal::execution(request) != exact.execution {
-            return;
+            return true;
         }
         heartbeat.pending.challenge = Some(request.request.challenge);
-        if ordinary {
-            match submit_heartbeat_wire(self.state, self.key, request, self.clock, heartbeat).await
-            {
-                Ok(reply) => {
-                    let message = reply.verified.message();
-                    let delivered = self
-                        .supervisor
-                        .call(SessionOperation::Deliver {
+        match submit_heartbeat_wire(self.state, self.key, request, self.clock, heartbeat).await {
+            Ok(reply) => {
+                let message = reply.verified.message();
+                // The reply may have been in flight while inventory withdrew
+                // the execution. Check again, right before delivery.
+                let Some(delivered) = self
+                    .withdrawn
+                    .unless(
+                        exact,
+                        self.supervisor.call(SessionOperation::Deliver {
                             exact,
                             signed: reply.signed,
-                        })
-                        .await;
-                    match message {
-                        Message::Grant(_) => {
-                            if matches!(delivered, Ok(SessionReply::Delivered)) {
-                                worker.continuation_blocked = false;
-                                heartbeat.pending = PendingHeartbeat::default();
-                            }
-                            return;
+                        }),
+                    )
+                    .await
+                else {
+                    return false;
+                };
+                match message {
+                    Message::Grant(_) => {
+                        if matches!(delivered, Ok(SessionReply::Delivered)) {
+                            worker.continuation_blocked = false;
+                            heartbeat.pending = PendingHeartbeat::default();
                         }
-                        Message::Refusal(reply) if reply.reason == RefusalReason::NotLeader => {}
-                        _ => {
-                            worker.continuation_blocked = true;
-                            return;
-                        }
+                        return true;
+                    }
+                    Message::Refusal(reply) if reply.reason == RefusalReason::NotLeader => {}
+                    _ => {
+                        worker.continuation_blocked = true;
+                        return true;
                     }
                 }
-                Err(failure) if failure.allows_continuation() => {}
-                Err(failure) if failure.blocks_future_continuation() => {
-                    worker.continuation_blocked = true;
-                    return;
-                }
-                Err(_) => return,
             }
+            Err(failure) if failure.allows_continuation() => {}
+            Err(failure) if failure.blocks_future_continuation() => {
+                worker.continuation_blocked = true;
+                return true;
+            }
+            Err(_) => return true,
         }
-        if !worker.continuation_blocked && self.continue_session(exact, request).await {
-            heartbeat.pending = PendingHeartbeat::default();
+        if worker.continuation_blocked {
+            return true;
         }
+        match self.continue_session(exact, request).await {
+            Some(true) => heartbeat.pending = PendingHeartbeat::default(),
+            Some(false) => {}
+            None => return false,
+        }
+        true
     }
 
-    async fn continue_session(&self, exact: Exact, heartbeat: Heartbeat) -> bool {
+    /// Gather durable promises and hand them to the supervisor. `Some(true)`
+    /// when it accepted them, `None` when the execution was withdrawn
+    /// before they could be handed over.
+    async fn continue_session(&self, exact: Exact, heartbeat: Heartbeat) -> Option<bool> {
         let Some(roster) = &self.promises else {
-            return false;
+            return Some(false);
         };
+        // An ordinary renewal can fail after inventory requested Stop.
+        // Avoid reserving authority for a known withdrawn execution.
+        if self.withdrawn.contains(exact).await {
+            return None;
+        }
         let Some(requests) = roster.requests(heartbeat) else {
             tracing::debug!(
                 permit = exact.key.work.permit.id,
                 "VM heartbeat does not match the promise roster"
             );
-            return false;
+            return Some(false);
         };
         let mut pending = FuturesUnordered::new();
         for request in requests {
@@ -440,17 +705,21 @@ impl Host<'_> {
             if let Some(reply) = reply {
                 replies.push(reply);
                 if roster.continuation(heartbeat, &replies).is_some() {
+                    // Promises can take longer to gather than a withdrawal.
                     let result = self
-                        .supervisor
-                        .call(SessionOperation::Continue {
+                        .withdrawn
+                        .unless(
                             exact,
-                            evidence: Box::new(ContinuationEvidence {
-                                heartbeat,
-                                attestations: self.attestations.to_vec(),
-                                replies,
+                            self.supervisor.call(SessionOperation::Continue {
+                                exact,
+                                evidence: Box::new(ContinuationEvidence {
+                                    heartbeat,
+                                    attestations: self.attestations.to_vec(),
+                                    replies,
+                                }),
                             }),
-                        })
-                        .await;
+                        )
+                        .await?;
                     let delivered = matches!(result, Ok(SessionReply::Delivered));
                     if !delivered {
                         tracing::debug!(
@@ -459,7 +728,7 @@ impl Host<'_> {
                             "VM supervisor did not accept continuation"
                         );
                     }
-                    return delivered;
+                    return Some(delivered);
                 }
             }
         }
@@ -468,7 +737,7 @@ impl Host<'_> {
             replies = replies.len(),
             "VM promise threshold unavailable"
         );
-        false
+        Some(false)
     }
 
     async fn offer_page(&self, after: Option<Uuid>) -> Result<Option<Uuid>, Failure> {
@@ -552,7 +821,7 @@ impl Host<'_> {
             .state
             .checkpoint
             .as_ref()
-            .and_then(renewal_roster_from_verified_checkpoint)
+            .and_then(verified_renewal_roster)
             .is_some_and(|roster| roster.policy(heartbeat.policy.duration) == heartbeat.policy);
         if clock.0 != heartbeat.request.origin.boot
             || age.is_none_or(|age| age >= heartbeat.policy.duration.0)
@@ -604,6 +873,48 @@ impl Host<'_> {
         tracing::debug!(permit = key.work.permit.id, ?response, "VM start reply");
         Ok(())
     }
+}
+
+/// The first time this daemon withdraws an exact execution: control
+/// refused the permit's specification read (asked at `asked_ns`), renewal
+/// was withdrawn, and the supervisor `Stop` is sent right after `boot_ns`.
+/// Both samples are this host's CLOCK_BOOTTIME on `boot`; a refusal that
+/// crosses a boot records nothing.
+fn record_withdrawal(
+    exact: Exact,
+    state: State,
+    refusal: ErrorCode,
+    (asked_boot, asked): (Uuid, BootInstant),
+    (boot, requested): (Uuid, BootInstant),
+) {
+    if asked_boot != boot {
+        return;
+    }
+    let refusal = match refusal {
+        ErrorCode::PermanentReportAuthority => "permanent_report_authority",
+        ErrorCode::NotFound => "not_found",
+        _ => return,
+    };
+    let state = match state {
+        State::Running => "running",
+        State::Prepared => "prepared",
+        State::Uncertain => "uncertain",
+        _ => return,
+    };
+    tracing::info!(
+        target: "canaveral::vm_withdrawal_evidence",
+        event = "withdrawal",
+        node = %exact.execution.node.node_id,
+        incarnation = %exact.execution.node.incarnation,
+        execution = %exact.execution.execution_generation,
+        permit = %exact.key.work.permit.id,
+        boot = %boot,
+        asked_ns = %asked.0,
+        boot_ns = %requested.0,
+        refusal,
+        state,
+        "protected VM execution withdrawn; stop requested"
+    );
 }
 
 async fn refresh_attestations(
@@ -703,7 +1014,7 @@ mod tests {
     use crate::node_enrolment::supervisor::sessions::tests::fixture;
 
     #[tokio::test]
-    async fn slow_renewal_does_not_delay_a_ready_session_past_its_deadline() {
+    async fn a_slow_session_does_not_hold_back_the_next_page() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::{net::UnixListener, task::JoinSet};
 
@@ -804,10 +1115,12 @@ mod tests {
                 key: &tls.key,
                 probe: &probe,
                 subject,
+                epoch: AuthorityEpoch::BOOTSTRAP,
                 supervisor: &supervisor,
                 clock: None,
                 promises: None,
                 attestations: &[],
+                withdrawn: &Withdrawn::default(),
             };
             let mut workers = BTreeMap::new();
             let check = async {
@@ -818,7 +1131,7 @@ mod tests {
                 assert_eq!(peak.load(Ordering::SeqCst), 8);
                 release.send(()).unwrap();
             };
-            let (result, ()) = tokio::join!(host.recover_sessions(&mut workers), check);
+            let (result, ()) = tokio::join!(host.reconcile_sessions(&mut workers), check);
             result.unwrap();
             assert_eq!(workers.len(), 9);
         };
@@ -826,6 +1139,284 @@ mod tests {
             () = test => {},
             () = service => unreachable!(),
         }
+    }
+
+    /// An execution is local only in the member's pinned epoch: another
+    /// epoch in the supervisor's key, or a pin other than the key's, is never
+    /// renewed, reported or started.
+    #[test]
+    fn a_local_execution_names_the_pinned_epoch() {
+        let entry = fixture(1, Uuid::new_v4(), State::Running);
+        let exact = entry.exact;
+        let subject = SubjectId {
+            installation_id: exact.key.installation,
+            node_id: exact.execution.node.node_id,
+            incarnation: exact.execution.node.incarnation,
+        };
+        let bootstrap = AuthorityEpoch::BOOTSTRAP;
+        assert_eq!(exact.key.epoch, bootstrap.get());
+        assert!(local_execution(subject, bootstrap, exact));
+        assert!(!local_execution(
+            subject,
+            AuthorityEpoch::new(2).unwrap(),
+            exact
+        ));
+        for epoch in [0, 2, u64::MAX] {
+            let mut other = exact;
+            other.key.epoch = epoch;
+            assert!(!local_execution(subject, bootstrap, other), "epoch {epoch}");
+        }
+    }
+
+    /// The same permit slot under another execution: a reused slot.
+    fn successor(entry: &crate::node_enrolment::supervisor::sessions::Entry) -> Exact {
+        let mut exact = entry.exact;
+        exact.execution.execution_generation = Uuid::from_u128(999);
+        assert_ne!(exact, entry.exact);
+        assert_eq!(exact.key.slot(), entry.exact.key.slot());
+        exact
+    }
+
+    #[tokio::test]
+    async fn withdrawal_names_one_exact_execution() {
+        let boot = Uuid::new_v4();
+        let first = fixture(1, boot, State::Running).exact;
+        let reused = successor(&fixture(1, boot, State::Running));
+        let other = fixture(2, boot, State::Running).exact;
+        let withdrawn = Withdrawn::default();
+        withdrawn.insert(first).await;
+        assert!(withdrawn.contains(first).await);
+        assert!(!withdrawn.contains(reused).await);
+        assert!(!withdrawn.contains(other).await);
+        assert_eq!(withdrawn.unless(first, async {}).await, None);
+        assert_eq!(withdrawn.unless(reused, async { 7 }).await, Some(7));
+        assert_eq!(withdrawn.unless(other, async { 8 }).await, Some(8));
+        // A later withdrawal in the slot replaces the earlier one.
+        withdrawn.insert(reused).await;
+        assert!(withdrawn.contains(reused).await);
+        assert!(!withdrawn.contains(first).await);
+    }
+
+    #[tokio::test]
+    async fn withdrawal_waits_for_a_renewal_exchange_under_way() {
+        let exact = fixture(1, Uuid::new_v4(), State::Running).exact;
+        let withdrawn = Withdrawn::default();
+        let (entered, mut inside) = tokio::sync::oneshot::channel();
+        let (release, held) = tokio::sync::oneshot::channel::<()>();
+        let order = std::sync::Mutex::new(Vec::new());
+        let exchange = withdrawn.unless(exact, async {
+            entered.send(()).unwrap();
+            held.await.unwrap();
+            order.lock().unwrap().push("delivered");
+        });
+        let withdraw = async {
+            (&mut inside).await.unwrap();
+            let insert = withdrawn.insert(exact);
+            tokio::pin!(insert);
+            // The write guard cannot be taken while the exchange holds its
+            // read guard.
+            assert!(tokio::time::timeout(Duration::from_millis(50), &mut insert)
+                .await
+                .is_err());
+            release.send(()).unwrap();
+            insert.await;
+            order.lock().unwrap().push("withdrawn");
+        };
+        let (delivered, ()) = tokio::join!(exchange, withdraw);
+        assert_eq!(delivered, Some(()));
+        assert_eq!(*order.lock().unwrap(), ["delivered", "withdrawn"]);
+        assert_eq!(withdrawn.unless(exact, async {}).await, None);
+    }
+
+    /// A loopback supervisor that lists one session per page and observes
+    /// every session as uncertain. A broken listing fails after its first
+    /// page, as when the supervisor socket drops mid-sweep.
+    #[derive(Clone, Default)]
+    struct Listing(Arc<std::sync::Mutex<(Vec<SessionView>, bool)>>);
+
+    impl Listing {
+        fn set(&self, sessions: Vec<SessionView>, broken: bool) {
+            *self.0.lock().unwrap() = (sessions, broken);
+        }
+
+        async fn serve(self, listener: tokio::net::UnixListener) {
+            let mut replies = tokio::task::JoinSet::new();
+            loop {
+                tokio::select! {
+                    accepted = listener.accept() => {
+                        let (mut socket, _) = accepted.unwrap();
+                        let listing = self.clone();
+                        replies.spawn(async move {
+                            let frame: serde_json::Value = read_frame(&mut socket, 1 << 20).await.unwrap();
+                            let id = frame["request"].clone();
+                            let reply = if id.is_null() {
+                                SessionReply::Hello
+                            } else {
+                                match serde_json::from_value::<SessionOperation>(frame["operation"].clone()).unwrap() {
+                                    SessionOperation::List { after } => {
+                                        let (sessions, broken) = listing.0.lock().unwrap().clone();
+                                        if broken && after.is_some() {
+                                            return;
+                                        }
+                                        let mut rest = sessions
+                                            .into_iter()
+                                            .filter(|session| after.is_none_or(|after| session.exact.key.slot() > after));
+                                        let page: Vec<_> = rest.next().into_iter().collect();
+                                        let next = rest.next().and(page.first()).map(|session| session.exact.key.slot());
+                                        SessionReply::Sessions { sessions: page, next }
+                                    }
+                                    SessionOperation::Observe { .. } => SessionReply::Uncertain,
+                                    _ => panic!("unexpected supervisor operation"),
+                                }
+                            };
+                            let response = serde_json::json!({ "version": 2, "request": id, "reply": reply });
+                            write_frame(&mut socket, &response, 1 << 20).await.unwrap();
+                        });
+                    }
+                    Some(reply) = replies.join_next(), if !replies.is_empty() => reply.unwrap(),
+                }
+            }
+        }
+    }
+
+    /// A supervisor serving a listing, and what a host needs besides.
+    struct Parts {
+        supervisor: Client,
+        tls: crate::node_enrolment::control::renewal_tests::HeartbeatTls,
+        state: MemberState,
+        probe: mesh::Probe,
+        service: tokio::task::JoinHandle<()>,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Parts {
+        async fn serving(listing: &Listing) -> Self {
+            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            let path = dir.path().join("renewal.sock");
+            let listener = tokio::net::UnixListener::bind(&path).unwrap();
+            let service = tokio::spawn(listing.clone().serve(listener));
+            let supervisor = Client::connect(path, rustix::process::geteuid().as_raw())
+                .await
+                .unwrap();
+            let tls = heartbeat_tls().await;
+            let state = MemberState::placement_fixture(
+                tls.listener.local_addr().unwrap(),
+                tls.checkpoint.authorities.values().next().unwrap().clone(),
+                tls.issued.clone(),
+            );
+            let (probe, _requests) = mesh::probe_channel();
+            Self {
+                supervisor,
+                tls,
+                state,
+                probe,
+                service,
+                _dir: dir,
+            }
+        }
+
+        fn host<'a>(&'a self, subject: SubjectId, withdrawn: &'a Withdrawn) -> Host<'a> {
+            Host {
+                state: &self.state,
+                key: &self.tls.key,
+                probe: &self.probe,
+                subject,
+                epoch: AuthorityEpoch::BOOTSTRAP,
+                supervisor: &self.supervisor,
+                clock: None,
+                promises: None,
+                attestations: &[],
+                withdrawn,
+            }
+        }
+    }
+
+    impl Drop for Parts {
+        fn drop(&mut self) {
+            self.service.abort();
+        }
+    }
+
+    fn subject_of(exact: Exact) -> SubjectId {
+        SubjectId {
+            installation_id: exact.key.installation,
+            node_id: exact.execution.node.node_id,
+            incarnation: exact.execution.node.incarnation,
+        }
+    }
+
+    #[tokio::test]
+    async fn withdrawal_outlives_a_partial_listing_and_ends_with_a_complete_one() {
+        let boot = Uuid::new_v4();
+        let kept = SessionView::from(&fixture(1, boot, State::Running));
+        let entry = fixture(2, boot, State::Running);
+        let refused = SessionView::from(&entry);
+        let reused = SessionView {
+            exact: successor(&entry),
+            ..refused
+        };
+        let listing = Listing::default();
+        let withdrawn = Withdrawn::default();
+        withdrawn.insert(refused.exact).await;
+        let parts = Parts::serving(&listing).await;
+        let host = parts.host(subject_of(kept.exact), &withdrawn);
+        let mut workers = BTreeMap::new();
+        // The listing breaks before the withdrawn session's page: an
+        // incomplete listing proves no absence.
+        listing.set(vec![kept, refused], true);
+        assert!(host.reconcile_sessions(&mut workers).await.is_err());
+        assert!(host.withdrawn.contains(refused.exact).await);
+        // A complete listing that still holds it keeps it withdrawn.
+        listing.set(vec![kept, refused], false);
+        host.reconcile_sessions(&mut workers).await.unwrap();
+        assert!(host.withdrawn.contains(refused.exact).await);
+        // A complete listing with another execution in the slot ends
+        // the withdrawal, and that execution was never withdrawn.
+        listing.set(vec![kept, reused], false);
+        host.reconcile_sessions(&mut workers).await.unwrap();
+        assert!(!host.withdrawn.contains(refused.exact).await);
+        assert!(!host.withdrawn.contains(reused.exact).await);
+        // A complete listing without it ends the withdrawal too.
+        host.withdrawn.insert(reused.exact).await;
+        listing.set(vec![kept], false);
+        host.reconcile_sessions(&mut workers).await.unwrap();
+        assert!(!host.withdrawn.contains(reused.exact).await);
+    }
+
+    #[tokio::test]
+    async fn a_reused_slot_starts_with_a_fresh_worker() {
+        let boot = Uuid::new_v4();
+        let entry = fixture(1, boot, State::Running);
+        let first = SessionView::from(&entry);
+        let reused = SessionView {
+            exact: successor(&entry),
+            ..first
+        };
+        let later = SessionView::from(&fixture(2, boot, State::Running));
+        let slot = first.exact.key.slot();
+        let listing = Listing::default();
+        let parts = Parts::serving(&listing).await;
+        let withdrawn = Withdrawn::default();
+        let host = parts.host(subject_of(first.exact), &withdrawn);
+        let count = |_, visits: u32| async move { (true, visits + 1) };
+        let mut workers: Workers<u32> = BTreeMap::new();
+        listing.set(vec![first], false);
+        host.sweep(&mut workers, count).await.unwrap();
+        host.sweep(&mut workers, count).await.unwrap();
+        assert_eq!(workers[&slot], (first.exact, 2));
+        // A partial listing keeps the workers of unread pages.
+        workers.insert(later.exact.key.slot(), (later.exact, 5));
+        listing.set(vec![first, later], true);
+        assert!(host.sweep(&mut workers, count).await.is_err());
+        assert_eq!(workers[&slot], (first.exact, 3));
+        assert_eq!(workers[&later.exact.key.slot()], (later.exact, 5));
+        // Another execution in the slot gets nothing kept for the
+        // first, and a complete listing drops unlisted workers.
+        listing.set(vec![reused], false);
+        let listed = host.sweep(&mut workers, count).await.unwrap();
+        assert_eq!(workers.len(), 1);
+        assert_eq!(workers[&slot], (reused.exact, 1));
+        assert_eq!(listed, BTreeMap::from([(slot, reused.exact)]));
     }
 
     #[test]
@@ -867,5 +1458,88 @@ mod tests {
             assert!(read_back(exact, challenge, stale, 19).is_none());
         }
         assert!(read_back(exact, challenge, sample, 0).is_none());
+    }
+
+    #[test]
+    fn a_withdrawal_records_the_exact_execution_and_its_refusal_bracket() {
+        use tracing_subscriber::{filter::filter_fn, prelude::*};
+
+        #[derive(Clone, Default)]
+        struct Buffer(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Buffer {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let buffer = Buffer::default();
+        let writer = buffer.clone();
+        let layer = tracing_subscriber::fmt::layer()
+            .json()
+            .with_writer(move || writer.clone())
+            .with_filter(filter_fn(|metadata| {
+                metadata.target() == "canaveral::vm_withdrawal_evidence"
+            }));
+        let boot = Uuid::new_v4();
+        let exact = fixture(4, boot, State::Running).exact;
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+            let at = |ns| (boot, BootInstant(ns));
+            record_withdrawal(
+                exact,
+                State::Running,
+                ErrorCode::PermanentReportAuthority,
+                at(10),
+                at(20),
+            );
+            record_withdrawal(exact, State::Uncertain, ErrorCode::NotFound, at(30), at(40));
+            // A refusal across a boot, another code or a terminal session
+            // claims nothing.
+            record_withdrawal(
+                exact,
+                State::Running,
+                ErrorCode::NotFound,
+                (Uuid::new_v4(), BootInstant(5)),
+                at(50),
+            );
+            record_withdrawal(
+                exact,
+                State::Running,
+                ErrorCode::Unavailable,
+                at(60),
+                at(70),
+            );
+            record_withdrawal(exact, State::Stopped, ErrorCode::NotFound, at(80), at(90));
+        });
+        let text = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+        let records: Vec<serde_json::Value> = text
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()["fields"].clone())
+            .collect();
+        assert_eq!(records.len(), 2, "{records:?}");
+        for (record, (refusal, state, asked, requested)) in records.iter().zip([
+            ("permanent_report_authority", "running", "10", "20"),
+            ("not_found", "uncertain", "30", "40"),
+        ]) {
+            assert_eq!(record["event"], "withdrawal");
+            assert_eq!(record["node"], exact.execution.node.node_id.to_string());
+            assert_eq!(
+                record["incarnation"],
+                exact.execution.node.incarnation.to_string()
+            );
+            assert_eq!(
+                record["execution"],
+                exact.execution.execution_generation.to_string()
+            );
+            assert_eq!(record["permit"], exact.key.work.permit.id.to_string());
+            assert_eq!(record["boot"], boot.to_string());
+            assert_eq!(record["refusal"], refusal);
+            assert_eq!(record["state"], state);
+            assert_eq!(record["asked_ns"], asked);
+            assert_eq!(record["boot_ns"], requested);
+        }
     }
 }

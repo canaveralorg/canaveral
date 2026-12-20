@@ -2,10 +2,12 @@ use super::*;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 
-const FIRST: &str = "cnv-host-a";
-const SECOND: &str = "cnv-host-b";
+const FIRST: &str = "cvl-host-a";
+const SECOND: &str = "cvl-host-b";
 const LINK: &str = "mesh-fixture";
 const TRANSIT: &str = "mesh-transit";
+/// A service name in the shape control issues, with no evidence here.
+const SERVICE: &str = "svc-01234567-0123-4567-89ab-0123456789ab";
 
 pub(super) fn listen_tcp(address: &str) {
     let listener = TcpListener::bind((address, UDP)).unwrap();
@@ -32,6 +34,19 @@ pub(super) fn try_tcp(address: &str) {
 }
 
 pub(super) fn tcp_dns(gateway: &str, name: &str) {
+    let (question, response) = tcp_exchange(gateway, name);
+    assert_eq!(&response[..2], &question[..2]);
+    assert_eq!(&response[6..8], &[0, 32]);
+}
+
+/// The TCP counterpart of `--dns`: prints the answer to one query.
+pub(super) fn tcp_dns_answer(gateway: &str, name: &str) {
+    let (question, response) = tcp_exchange(gateway, name);
+    assert_eq!(&response[..2], &question[..2]);
+    println!("{}", answer(&response, question.len(), name));
+}
+
+fn tcp_exchange(gateway: &str, name: &str) -> (Vec<u8>, Vec<u8>) {
     let mut stream = TcpStream::connect((gateway, DNS)).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(1)))
@@ -46,8 +61,321 @@ pub(super) fn tcp_dns(gateway: &str, name: &str) {
     assert!(size <= 800);
     let mut response = vec![0; size];
     stream.read_exact(&mut response).unwrap();
-    assert_eq!(&response[..2], &question[..2]);
-    assert_eq!(&response[6..8], &[0, 32]);
+    (question, response)
+}
+
+/// Runs a fixture client in `guest` while `poll` serves the resolver.
+/// Returns what the client printed.
+fn routed_client(guest: &Guest, args: &[&str], mut poll: impl FnMut()) -> String {
+    let mut client = guest
+        .command(&std::env::current_exe().unwrap())
+        .args(args)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        poll();
+        if client.try_wait().unwrap().is_some() {
+            break;
+        }
+        if Instant::now() >= deadline {
+            let _ = client.kill();
+            let _ = client.wait();
+            panic!("routed DNS client timed out: {args:?}");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(client.wait().unwrap().success());
+    let mut output = String::new();
+    client
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut output)
+        .unwrap();
+    output.trim().into()
+}
+
+/// Runs the UDP DNS client in `guest` for `name` while `resolver` polls with
+/// a committed projection that holds only the `routed` service: the local
+/// replica `local` and the remote addresses `remote`. Other names have no
+/// evidence. Returns what the client printed.
+fn routed_udp_query(
+    resolver: &DnsServer,
+    guest: &Guest,
+    gateway: Ipv4Addr,
+    name: &str,
+    local: AttachmentHandle,
+    remote: &[Ipv4Addr],
+) -> String {
+    routed_client(guest, &["--dns", &gateway.to_string(), name], || {
+        resolver
+            .poll_project(|_, service, _| {
+                (service.as_str() == "routed").then(|| (vec![local], remote.to_vec()))
+            })
+            .unwrap();
+    })
+}
+
+/// A routed workload resolves its project's service through its own host's
+/// gateway: the local replica first, then the remote replicas in rotation,
+/// in either zone spelling. A name of the zone's wrong shape is NXDOMAIN, a
+/// name without committed evidence is SERVFAIL, and a public name is
+/// refused without an upstream. A same-project member on the other host,
+/// routed to this host's gateway over the mesh, gets no answer from it.
+fn routed_udp_dns(
+    resolver: &DnsServer,
+    client: &Guest,
+    remote_member: &Guest,
+    gateway: Ipv4Addr,
+    local: AttachmentHandle,
+    local_address: Ipv4Addr,
+    remote_address: Ipv4Addr,
+) {
+    let extra = Ipv4Addr::new(10, 128, 0, 67);
+    let remote = [remote_address, extra];
+    let query = |name: &str| routed_udp_query(resolver, client, gateway, name, local, &remote);
+    assert_eq!(
+        query("routed.cvl"),
+        format!("{local_address} {remote_address} {extra}")
+    );
+    assert_eq!(
+        query("routed.cnv"),
+        format!("{local_address} {extra} {remote_address}")
+    );
+    assert_eq!(query("a.routed.cvl"), "rcode 3");
+    assert_eq!(query("cnv"), "rcode 3");
+    assert_eq!(query("missing.cvl"), "rcode 2");
+    assert_eq!(query("missing.cnv"), "rcode 2");
+    assert_eq!(query("external.invalid"), "rcode 5");
+    println!(
+        "native packet proof: routed project DNS answers local replicas first in both zones and never guesses NXDOMAIN"
+    );
+    let attempt = remote_member
+        .command(&std::env::current_exe().unwrap())
+        .args([
+            "--dns-from",
+            &gateway.to_string(),
+            "routed.cvl",
+            &remote_address.to_string(),
+        ])
+        .status()
+        .unwrap();
+    assert!(attempt.success());
+    let until = Instant::now() + Duration::from_millis(150);
+    while Instant::now() < until {
+        assert_eq!(
+            resolver
+                .poll_project(|_, _, _| Some((vec![local], remote.to_vec())))
+                .unwrap(),
+            0,
+            "a host's resolver answered a member on another host"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    println!("native packet proof: a host's resolver answers only members on its own slice");
+}
+
+/// The same routed member through `poll_project_answers`, the enrolled
+/// executor's entry point. The publisher holds records for `routed`, no
+/// evidence for [`SERVICE`] and calls every other name absent; the grammar
+/// that decides this on an enrolled host is the executor's, not this crate's.
+/// `dead` is a handle with no live attachment on this host.
+///
+/// The routed engine accepts no upstream, so a query the resolver chose to
+/// forward would get no reply. Each reply here is the resolver's own.
+#[allow(clippy::too_many_arguments)]
+fn routed_project_answers(
+    resolver: &DnsServer,
+    client: &Guest,
+    project: Network,
+    gateway: Ipv4Addr,
+    local: AttachmentHandle,
+    local_address: Ipv4Addr,
+    remote_address: Ipv4Addr,
+    dead: AttachmentHandle,
+) {
+    let extra = Ipv4Addr::new(10, 128, 0, 67);
+    let remote = [remote_address, extra];
+    // The client's output and the names the resolver asked the publisher for.
+    let ask = |mode: &str, name: &str, handle: AttachmentHandle, remote: &[Ipv4Addr]| {
+        let mut asked = Vec::new();
+        let output = routed_client(client, &[mode, &gateway.to_string(), name], || {
+            resolver
+                .poll_project_answers(|network, service, _| {
+                    assert_eq!(network, project);
+                    asked.push(service.as_str().to_owned());
+                    match service.as_str() {
+                        "routed" => ProjectAnswer::Records(vec![handle], remote.to_vec()),
+                        SERVICE => ProjectAnswer::Unavailable,
+                        _ => ProjectAnswer::Absent,
+                    }
+                })
+                .unwrap();
+        });
+        (output, asked)
+    };
+    let check = |mode: &str, label: &str, zone: &str, expected: &str| {
+        let name = format!("{label}.{zone}");
+        assert_eq!(
+            ask(mode, &name, local, &remote),
+            (expected.to_owned(), vec![label.to_owned()]),
+            "{mode} {name}"
+        );
+    };
+    let over_limit = format!("{SERVICE}-32");
+    let leading_zero = format!("{SERVICE}-01");
+    for zone in ["cvl", "cnv"] {
+        for label in ["web", &over_limit, &leading_zero] {
+            check("--dns", label, zone, "rcode 3");
+        }
+        check("--dns", SERVICE, zone, "rcode 2");
+    }
+    check("--routed-tcp-answer", "web", "cvl", "rcode 3");
+    check("--routed-tcp-answer", &over_limit, "cnv", "rcode 3");
+    check("--routed-tcp-answer", SERVICE, "cvl", "rcode 2");
+
+    // The local replica stays first while the two remote ones alternate.
+    // Earlier lookups decide which remote one leads.
+    let mut ordered = [
+        format!("{local_address} {remote_address} {extra}"),
+        format!("{local_address} {extra} {remote_address}"),
+    ];
+    ordered.sort();
+    for mode in ["--dns", "--routed-tcp-answer"] {
+        let mut answers = ["routed.cvl", "routed.cnv"].map(|name| {
+            let (output, asked) = ask(mode, name, local, &remote);
+            assert_eq!(asked, ["routed"], "{mode} {name}");
+            output
+        });
+        answers.sort();
+        assert_eq!(answers, ordered, "{mode}");
+    }
+    // Committed records with nothing live on this host are unavailable.
+    assert_eq!(
+        ask("--dns", "routed.cvl", dead, &[]),
+        ("rcode 2".to_owned(), vec!["routed".to_owned()])
+    );
+    // A public name is refused without asking the publisher.
+    assert_eq!(
+        ask("--dns", "external.invalid", local, &remote),
+        ("rcode 5".to_owned(), Vec::new())
+    );
+}
+
+/// The routed stack refuses an unassigned address, a member on the other
+/// host and a transit host. The sender's own output rule would stop the
+/// second host before the receiving boundary, so use a separate namespace
+/// for the third case and count its packets before the receiving guard.
+/// These probes test the combined network and resolver policy.
+fn routed_answers_refuse_other_sources(
+    resolver: &DnsServer,
+    client: &Guest,
+    remote_member: &Guest,
+    receiver: &Guest,
+    gateway: Ipv4Addr,
+    remote_address: Ipv4Addr,
+) {
+    let transit = Guest::new("cvl-dns-transit");
+    let source = "198.18.1.4";
+    connect_transit(&transit, "dns", "198.18.1.4/29");
+    ip(&[
+        "-n",
+        transit.0,
+        "route",
+        "add",
+        &format!("{gateway}/32"),
+        "via",
+        "198.18.1.1",
+        "dev",
+        LINK,
+    ]);
+    nft(receiver, &["add", "table", "inet", "fixture_receive"]);
+    nft(
+        receiver,
+        &[
+            "add",
+            "chain",
+            "inet",
+            "fixture_receive",
+            "dns",
+            "{ type filter hook prerouting priority -301; policy accept; }",
+        ],
+    );
+    nft(
+        receiver,
+        &[
+            "add",
+            "rule",
+            "inet",
+            "fixture_receive",
+            "dns",
+            "iifname",
+            &format!("\"{LINK}\""),
+            "ip",
+            "saddr",
+            source,
+            "ip",
+            "daddr",
+            &gateway.to_string(),
+            "udp",
+            "dport",
+            &DNS.to_string(),
+            "counter",
+        ],
+    );
+    let unassigned = "10.128.0.9";
+    let (link, _) = client.interface();
+    let address = format!("{unassigned}/32");
+    ip(&["-n", client.0, "addr", "add", &address, "dev", &link]);
+    let executable = std::env::current_exe().unwrap();
+    let remote_address = remote_address.to_string();
+    for (guest, source) in [
+        (client, unassigned),
+        (remote_member, remote_address.as_str()),
+        (&transit, source),
+    ] {
+        for name in [
+            "routed.cvl".to_owned(),
+            "web.cnv".to_owned(),
+            format!("{SERVICE}.cvl"),
+        ] {
+            let attempt = guest
+                .command(&executable)
+                .args(["--dns-from", &gateway.to_string(), &name, source])
+                .status()
+                .unwrap();
+            assert!(attempt.success(), "{source} could not send {name}");
+        }
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while ingress_counters(receiver, "dns") != [3] {
+        assert!(
+            Instant::now() < deadline,
+            "transit DNS probes did not reach the gateway"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let until = Instant::now() + Duration::from_millis(150);
+    while Instant::now() < until {
+        assert_eq!(
+            resolver
+                .poll_project_answers(|_, name, _| {
+                    panic!(
+                        "an unauthorized source reached the publisher: {}",
+                        name.as_str()
+                    )
+                })
+                .unwrap(),
+            0,
+            "the resolver answered an unauthorized source"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    nft(receiver, &["delete", "table", "inet", "fixture_receive"]);
+    ip(&["link", "del", "transit-dns"]);
+    ip(&["-n", client.0, "addr", "del", &address, "dev", &link]);
 }
 
 /// Runs the mesh worker's own route check in this process's namespace.
@@ -159,7 +487,7 @@ fn ingress_counters(host: &Guest, chain: &str) -> Vec<u64> {
 /// show that only the P packet passes it, so a later forward drop cannot
 /// hide a missing ingress check, and the P packet reaches the replica.
 fn verify_mesh_ingress(second: &Guest, server: &Guest, destination: Ipv4Addr) {
-    let injector = Guest::new("cnv-routed-inject");
+    let injector = Guest::new("cvl-routed-inject");
     let host_source = Ipv4Addr::new(198, 18, 1, 3);
     let foreign_source = Ipv4Addr::new(10, 128, 16, 67);
     let project_source = Ipv4Addr::new(10, 128, 0, 8);
@@ -478,9 +806,9 @@ pub(super) fn run() {
         b.run(Command::EnsureRouted(other, other_slice)),
         Outcome::Ensured(other_slice)
     );
-    let client = Guest::new("cnv-routed-src");
-    let server = Guest::new("cnv-routed-dst");
-    let foreign = Guest::new("cnv-routed-foreign");
+    let client = Guest::new("cvl-routed-src");
+    let server = Guest::new("cvl-routed-dst");
+    let foreign = Guest::new("cvl-routed-foreign");
     let a_address = Ipv4Addr::new(10, 128, 0, 2);
     let b_address = Ipv4Addr::new(10, 128, 0, 66);
     let q_address = Ipv4Addr::new(10, 128, 16, 2);
@@ -574,7 +902,16 @@ pub(super) fn run() {
     verify_mesh_ingress(&second, &server, b_address);
 
     let resolver = a.driver.dns_server();
-    let name = "routed.cnv";
+    routed_udp_dns(
+        &resolver,
+        &client,
+        &server,
+        a_slice.gateway(),
+        a_handle,
+        a_address,
+        b_address,
+    );
+    let name = "routed.cvl";
     let mut query = client
         .command(&executable)
         .args(["--routed-tcp-dns", &a_slice.gateway().to_string(), name])
@@ -603,6 +940,25 @@ pub(super) fn run() {
         }
         std::thread::sleep(Duration::from_millis(5));
     }
+    routed_project_answers(
+        &resolver,
+        &client,
+        project,
+        a_slice.gateway(),
+        a_handle,
+        a_address,
+        b_address,
+        b_handle,
+    );
+    routed_answers_refuse_other_sources(
+        &resolver,
+        &client,
+        &server,
+        &first,
+        a_slice.gateway(),
+        b_address,
+    );
+    println!("native packet proof: routed project answers separate absent, unavailable and recorded names, local first, for members only");
     assert!(!a
         .driver
         .cleanup_slice(project, a_slice, Some(a_address), &a.floors)
@@ -640,5 +996,38 @@ pub(super) fn run() {
         .driver
         .cleanup_slice(other, other_slice, None, &b.floors)
         .unwrap());
+
+    // A newer generation on the same resolver: the same three outcomes, and
+    // the removed generation's handle is not an address.
+    let again = Network {
+        generation: n(2),
+        ..project
+    };
+    assert_eq!(
+        a.run(Command::EnsureRouted(again, a_slice)),
+        Outcome::Ensured(a_slice)
+    );
+    let again_handle = attach(&mut a, again, &client, 204, a_address);
+    routed_project_answers(
+        &resolver,
+        &client,
+        again,
+        a_slice.gateway(),
+        again_handle,
+        a_address,
+        b_address,
+        a_handle,
+    );
+    a.detach(again_handle);
+    assert_no_project_routes(&client);
+    assert!(a
+        .driver
+        .cleanup_slice(again, a_slice, Some(a_address), &a.floors)
+        .unwrap());
+    assert!(a
+        .driver
+        .cleanup_slice(again, a_slice, None, &a.floors)
+        .unwrap());
+    println!("native packet proof: routed project answers hold after cleanup in a new generation");
     ip(&["link", "del", TRANSIT]);
 }

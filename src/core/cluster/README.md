@@ -175,6 +175,26 @@ node does not establish exclusion. A draining hold preserves reservations.
 Role, tenancy and budget changes and reports that change physical capacity
 also invalidate earlier revisions.
 
+An operator drains a node for planned moves with `SetNodeDraining`, served as
+`PUT /nodes/{nodeId}/placement` (`canaveral node drain` and `node undrain`).
+It is an operator credential command authorised at apply with
+`manage_cluster`, never a control-node actor. It names the node and
+incarnation the caller read, takes the node's version as `If-Match`, and runs
+the same `SetPlacementHold` transition at the ledger revision current when it
+applies, so a concurrent scheduler hold changes the node's version and the
+operator's command is refused. It sets only the draining flag: the fence is
+kept, and a fenced node returns `node_fenced`, so an operator cannot clear a
+fence. A removed node returns `node_not_active` and a changed incarnation
+`stale_incarnation`. In phase 1 the command deliberately accepts only a node
+whose roles are exactly the VM host role, with no other host role and no
+control role (`no_role`). That is narrower than D116 and the cluster VM
+planner, which place and move VMs on any enrolled host-only node with the VM
+role, so a host-only node that also has the container role can hold a
+cluster VM that this command does not drain in phase 1. Setting the current
+value writes nothing and returns the node. The store forwards the command
+only after the committed VM dispatch gate, so a voter that predates it never
+receives one.
+
 Cluster does not read Environment's hold records. It defines the
 `PlacementHolds` port (allow a placement on a held node, take and consume the
 hold an assignment is for, fence leases with the node, and tell whether a

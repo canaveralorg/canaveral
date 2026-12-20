@@ -15,7 +15,7 @@ use openraft::storage::RaftStateMachine;
 use std::io;
 use std::{io::Read, path::PathBuf, sync::Arc};
 
-const SEED: &str = "recovery_seed";
+pub(super) const SEED: &str = "recovery_seed";
 const CHUNK_BYTES: usize = 1024 * 1024;
 
 /// Apply policy for the selected replica. Used without a network, live Raft
@@ -112,7 +112,10 @@ impl ConsensusGate for UnsignedReplayGate {
 pub struct SeedReceipt {
     pub selected: Receipt,
     pub epoch: u64,
-    /// Identity already present in the staged SQLite image.
+    /// The node ID the recovery epoch boots under: always the approved
+    /// candidate, even when another survivor supplied the selected image
+    /// (D123). The staged image keeps the selected survivor's identity
+    /// until [`super::publish`] rewrites it.
     pub boot_node_id: Uuid,
     pub chunks: u64,
 }
@@ -258,7 +261,7 @@ impl PreparedSeed {
                 let prior: SeedReceipt = raft_state(&tx, SEED)?.ok_or(StoreError::Corrupt)?;
                 if prior.selected != selected
                     || prior.epoch != epoch
-                    || prior.boot_node_id != selected.local.node_id
+                    || prior.boot_node_id != candidate.node_id
                 {
                     return Err(StoreError::Corrupt);
                 }
@@ -320,7 +323,7 @@ impl PreparedSeed {
                 chunks += 1;
             }
             let receipt = SeedReceipt {
-                boot_node_id: selected.local.node_id,
+                boot_node_id: candidate.node_id,
                 selected,
                 epoch,
                 chunks,

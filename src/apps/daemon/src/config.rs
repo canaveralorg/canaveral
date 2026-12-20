@@ -19,6 +19,8 @@ use std::{
 
 #[path = "config/compose/serve.rs"]
 mod compose;
+#[path = "config/lab_profile.rs"]
+mod lab_profile;
 
 const CORE: &str = "canaveral-core";
 
@@ -148,6 +150,14 @@ pub struct Settings {
     #[cfg_attr(feature = "lab-raft-faults", arg(long, env = "CANAVERAL_CORE_LOSS_TIMING_LAB", action = clap::ArgAction::Set))]
     #[cfg_attr(not(feature = "lab-raft-faults"), arg(skip))]
     pub loss_timing_lab: Option<bool>,
+    /// Installer-owned lab opt-in. The managed unit sets the Raft cut hook's
+    /// environment; the daemon only checks that the build and role allow it.
+    #[arg(skip)]
+    pub lab_raft_cuts: Option<bool>,
+    /// Installer-owned lab opt-in: read a measured-lab timing profile from
+    /// the fixed guest path, when present, at startup.
+    #[arg(skip)]
+    pub lab_loss_timing_profile: Option<bool>,
     #[arg(long, env = "CANAVERAL_CORE_HOST", action = clap::ArgAction::Set)]
     pub host: Option<bool>,
     #[arg(long, env = "CANAVERAL_CORE_INSTALLATION_NAME")]

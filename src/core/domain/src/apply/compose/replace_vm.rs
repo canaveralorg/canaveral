@@ -306,7 +306,7 @@ fn fence_and_release(
     Ok(())
 }
 
-fn write_plan(tx: &mut impl Transaction, plan: Plan) -> StorageResult<()> {
+pub(super) fn write_plan(tx: &mut impl Transaction, plan: Plan) -> StorageResult<()> {
     for (key, row) in plan.writes {
         tx.put(key, row)?;
     }

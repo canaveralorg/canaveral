@@ -178,6 +178,99 @@ async fn signing_with_one_stopped_voter_survives_repeated_reply_cuts() {
     group.close().await;
 }
 
+/// Every follower's round trip is longer than Openraft's 50 ms default call
+/// deadline, as on a routed network with jitter. Under that default no
+/// heartbeat or append was acknowledged, so the leader kept its term but
+/// could neither confirm ReadIndex nor commit and sign a renewal.
+#[tokio::test(start_paused = true)]
+async fn delayed_links_keep_fresh_read_index_and_renewal_then_an_isolated_leader_refuses() {
+    let voters = 4;
+    let (group, authority) = make_loss_group_of(322, voters, tempfile::tempdir().unwrap()).await;
+    let store = group.node(0);
+    let lane = store.replication.as_ref().unwrap();
+    let leader = group.id(0);
+    // One-way delays of 30, 45 and 60 ms give round trips of 60, 90 and
+    // 120 ms. The quorum of three needs the 90 ms follower.
+    let distance = |node: usize| Duration::from_millis([0, 30, 45, 60][node]);
+    for from in 0..voters {
+        for to in (0..voters).filter(|&to| to != from) {
+            let one_way = distance(from) + distance(to);
+            group
+                .network
+                .set_latency(group.id(from), group.id(to), one_way);
+        }
+    }
+    // Calls sent before the delays took effect have finished.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let losses = || {
+        lane.renewal_peer_losses
+            .lock()
+            .unwrap()
+            .values()
+            .sum::<u64>()
+    };
+    let lease = Duration::from_millis(crate::raft::LEADER_LEASE_MS);
+
+    group.gates[0]
+        .renewal_clock_step
+        .store(1, Ordering::Release);
+    let before = losses();
+    for round in 0..3 {
+        let started = tokio::time::Instant::now();
+        let barrier = store.leader_barrier().await.expect("fresh ReadIndex");
+        assert_eq!(barrier.leader, authority.leader);
+        assert!(started.elapsed() < lease, "round {round}: slow ReadIndex");
+        let grant = store
+            .propose_leader_command(
+                authority,
+                heartbeat_fixture(store, 9_560 + round, "Delayed links"),
+            )
+            .await
+            .expect("renewal commits over delayed links");
+        let evidence = store
+            .sign_renewal(&grant, |evidence, _| evidence)
+            .await
+            .expect("renewal signs with a fresh majority over delayed links");
+        assert_eq!(evidence.confirmation, grant.applied);
+        assert_eq!(evidence.committing_term, authority.term);
+        assert_eq!(evidence.issuer, authority.leader);
+    }
+    // Every heartbeat and append was answered within its deadline.
+    assert_eq!(losses(), before);
+    let grant = store
+        .propose_leader_command(
+            authority,
+            heartbeat_fixture(store, 9_570, "Isolated leader"),
+        )
+        .await
+        .unwrap();
+
+    for follower in 1..voters {
+        group.network.cut(leader, group.id(follower), true);
+        group.network.cut(group.id(follower), leader, true);
+    }
+    // An isolated leader refuses well within a host's wait for one control
+    // endpoint, and signs nothing.
+    let refusal = lease + Duration::from_millis(100);
+    let started = tokio::time::Instant::now();
+    assert!(store.leader_barrier().await.is_err());
+    assert!(started.elapsed() <= refusal, "{:?}", started.elapsed());
+    let started = tokio::time::Instant::now();
+    assert!(store
+        .sign_renewal(&grant, |_, _| panic!("no acknowledging majority"))
+        .await
+        .is_err());
+    assert!(started.elapsed() <= refusal, "{:?}", started.elapsed());
+    assert!(store
+        .propose_leader_command(
+            authority,
+            heartbeat_fixture(store, 9_571, "Isolated renewal"),
+        )
+        .await
+        .is_err());
+    group.close().await;
+}
+
 async fn assert_loss_wait(group: &Group, voter: usize, cutoff: RenewalCutoff, start: u64) {
     let store = group.node(voter);
     let gate = &group.gates[voter];

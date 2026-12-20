@@ -147,6 +147,12 @@ Expect the first upgrade to preserve the account, installation and acknowledged 
 
 Rollback restores the binary and service definition. For the rollback above, confirm all three binaries report the same line with `--state-format-version`. The line names the SQLite schema, the Raft log format and the snapshot format.
 
+The container replica journal is separate from the SQLite backup. On a
+container host, also check whether the newer daemon wrote `CNVREPL5`.
+RC1 refuses that journal. Preserve it and reinstall a compatible daemon
+to regain management of the running replicas. See the
+[RC1 upgrade checks](../../../../docs/releasing.md#public-alpha-release-plan).
+
 To test the compatibility gate, prepare a fourth higher-version binary that reports a different format as `./canaverald-format-change`. Run the following against the working installation.
 
 ```sh

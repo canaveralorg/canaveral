@@ -876,6 +876,13 @@ fn samples() -> Golden {
             },
         ),
         (
+            Actor::Session(verifier),
+            Mutation::SetNodeDraining {
+                node,
+                draining: true,
+            },
+        ),
+        (
             Actor::Node(node),
             Mutation::Unassign {
                 node,
@@ -1145,7 +1152,7 @@ fn samples() -> Golden {
                     args: Some(vec![
                         "-q".into(),
                         "-O-".into(),
-                        "http://svc.cnv:8080/".into(),
+                        "http://svc.cvl:8080/".into(),
                     ]),
                 },
             ],

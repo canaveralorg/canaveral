@@ -39,6 +39,8 @@ struct FakeState {
     commands: Vec<Vec<String>>,
     account: bool,
     group: bool,
+    /// The service group is named with the prefix of 0.10.0-rc.1.
+    legacy_group: bool,
     supervisor_account: bool,
     supervisor_group: bool,
     supervisor_loaded: bool,
@@ -118,10 +120,38 @@ impl Fake {
     }
 
     fn account(&self) -> Account {
+        self.account_with(self.state.borrow().legacy_group)
+    }
+
+    fn account_with(&self, legacy_group: bool) -> Account {
         Account {
             uid: self.uid(),
             gid: self.gid(),
             marker: MARKER.into(),
+            group_prefix: if legacy_group {
+                account::GroupPrefix::Legacy
+            } else {
+                account::GroupPrefix::Current
+            },
+        }
+    }
+
+    /// Turn the installed account into one 0.10.0-rc.1 provisioned: the group
+    /// is named `cnv-<marker>` and the manifest does not record the prefix.
+    #[cfg(test)]
+    fn make_legacy(&self) {
+        self.state.borrow_mut().legacy_group = true;
+        let installer = self.installer();
+        let mut manifest = installer.load().unwrap().unwrap();
+        manifest.account = self.account();
+        manifest.account_sha256 = account_hash(&manifest.account).unwrap();
+        installer.save(&manifest).unwrap();
+        for group in [false, true] {
+            let path = account::import_path(self.layout, group);
+            if self.entry(&path).unwrap().is_some() {
+                let document = account::import_document(self.layout, &manifest.account, group);
+                self.file(&path, document.as_bytes(), 0o600, 0, 0);
+            }
         }
     }
 
@@ -470,7 +500,8 @@ impl Host for Fake {
         let comment = format!("Canaveral Core {marker}");
         let record = format!("/Users/{account}");
         let import = format!("{}/account.import", self.layout.assets);
-        let group = self.account().group();
+        let fake_account = self.account_with(state.legacy_group);
+        let group = fake_account.group();
         let group_record = format!("/Groups/{group}");
         let group_import = format!("{}/group.import", self.layout.assets);
         let supervisor = self.layout.supervisor();
@@ -478,6 +509,7 @@ impl Host for Fake {
             uid: 601,
             gid: 601,
             marker: SUPERVISOR_MARKER.into(),
+            group_prefix: account::GroupPrefix::Current,
         };
         let supervisor_group = supervisor_account.group();
         match (program, args) {
@@ -602,7 +634,7 @@ impl Host for Fake {
                     0,
                     serde_json::to_vec(&serde_json::json!({
                         "dsAttrTypeStandard:RecordName": [group],
-                        "dsAttrTypeStandard:GeneratedUID": [self.account().group_marker()],
+                        "dsAttrTypeStandard:GeneratedUID": [fake_account.group_marker()],
                         "dsAttrTypeStandard:PrimaryGroupID": [gid],
                         "dsAttrTypeStandard:GroupMembers": [],
                     }))
@@ -692,7 +724,7 @@ impl Host for Fake {
                 let file = fs::read_to_string(self.path(path)).unwrap();
                 assert_eq!(
                     file,
-                    account::import_document(self.layout, &self.account(), false)
+                    account::import_document(self.layout, &fake_account, false)
                 );
                 assert!(!present && state.group);
                 state.account = true;
@@ -701,7 +733,7 @@ impl Host for Fake {
                 let file = fs::read_to_string(self.path(path)).unwrap();
                 assert_eq!(
                     file,
-                    account::import_document(self.layout, &self.account(), true)
+                    account::import_document(self.layout, &fake_account, true)
                 );
                 assert!(!state.group);
                 state.group = true;
@@ -848,6 +880,22 @@ impl Host for Fake {
                 drop(state);
                 self.stop();
                 self.failed()?;
+                return Ok(output(0, ""));
+            }
+            // A service group name with the other prefix does not exist.
+            ("/usr/bin/getent", ["group", name])
+                if name.starts_with("cnv-") || name.starts_with("cvl-") =>
+            {
+                return Ok(output(2, ""));
+            }
+            ("/usr/bin/dscl", ["-plist", "/Local/Default", "-read", path])
+                if path.starts_with("/Groups/cnv-") || path.starts_with("/Groups/cvl-") =>
+            {
+                return Ok(output(185, "DS Error: -14136 (eDSRecordNotFound)"));
+            }
+            ("/usr/bin/dscacheutil", ["-q", "group", "-a", "name", name])
+                if name.starts_with("cnv-") || name.starts_with("cvl-") =>
+            {
                 return Ok(output(0, ""));
             }
             _ => panic!("unexpected OS command {program} {args:?}"),
@@ -1656,6 +1704,160 @@ fn managed_bootstrap_validates_and_writes_renewal_and_loss_policy() {
 }
 
 #[test]
+fn lab_settings_validate_only_on_replicated_control() {
+    let seed = || Network {
+        replication_bind: Some("192.0.2.10:8081".parse().unwrap()),
+        enrolment_bind: Some("192.0.2.10:8082".parse().unwrap()),
+        ..Network::default()
+    };
+    for network in [
+        Network {
+            lab_raft_cuts: Some(true),
+            ..seed()
+        },
+        Network {
+            lab_loss_timing_profile: Some(true),
+            ..seed()
+        },
+    ] {
+        for mode in [InstallMode::Bootstrap, InstallMode::ControlJoin] {
+            Deployment {
+                mode,
+                network: network.clone(),
+            }
+            .validate()
+            .unwrap();
+        }
+        for (mode, network, reason) in [
+            (
+                InstallMode::Bootstrap,
+                Network {
+                    replication_bind: None,
+                    enrolment_bind: None,
+                    ..network.clone()
+                },
+                "lab settings require replicated control",
+            ),
+            (
+                InstallMode::HostJoin,
+                Network {
+                    lab_raft_cuts: network.lab_raft_cuts,
+                    lab_loss_timing_profile: network.lab_loss_timing_profile,
+                    ..Network::default()
+                },
+                "lab settings require replicated control",
+            ),
+            (
+                InstallMode::Bootstrap,
+                Network {
+                    lab_raft_cuts: network.lab_raft_cuts.map(|_| false),
+                    lab_loss_timing_profile: network.lab_loss_timing_profile.map(|_| false),
+                    ..network.clone()
+                },
+                "lab settings accept only true",
+            ),
+        ] {
+            let deployment = Deployment { mode, network };
+            assert!(
+                matches!(deployment.validate(), Err(Error::Invalid(found)) if found == reason),
+                "{deployment:?}"
+            );
+        }
+    }
+    // The lab profile never implies the bootstrap's cluster lab timing mode.
+    let deployment = Deployment {
+        mode: InstallMode::Bootstrap,
+        network: Network {
+            lab_loss_timing_profile: Some(true),
+            ..seed()
+        },
+    };
+    let config: serde_json::Value = serde_json::from_slice(&deployment.config().unwrap()).unwrap();
+    assert_eq!(config["lab_loss_timing_profile"], true);
+    assert!(config.get("loss_timing_lab").is_none() && config.get("lab_raft_cuts").is_none());
+}
+
+#[test]
+fn only_a_linux_lab_build_installs_lab_settings_into_the_exact_unit() {
+    let lab = Deployment {
+        mode: InstallMode::Bootstrap,
+        network: Network {
+            replication_bind: Some("192.0.2.10:8081".parse().unwrap()),
+            enrolment_bind: Some("192.0.2.10:8082".parse().unwrap()),
+            lab_raft_cuts: Some(true),
+            lab_loss_timing_profile: Some(true),
+            ..Network::default()
+        },
+    };
+    let options = |lab_hooks| InstallOptions {
+        deployment: Some(lab.clone()),
+        lab_hooks,
+        ..InstallOptions::default()
+    };
+    let refused = |result: Result<InstallReport>| matches!(result, Err(Error::Invalid(reason)) if reason == "lab settings require a Linux lab build");
+    // A production build and macOS refuse before claiming anything.
+    for (platform, lab_hooks) in [
+        (Platform::Linux, false),
+        (Platform::MacOs, true),
+        (Platform::MacOs, false),
+    ] {
+        let host = Fake::new(platform);
+        assert!(refused(
+            host.installer()
+                .install_with_options("1.0.0", options(lab_hooks))
+        ));
+        assert!(host.entry(host.layout.manifest).unwrap().is_none());
+    }
+
+    let host = Fake::new(Platform::Linux);
+    let installer = host.installer();
+    installer
+        .install_with_options("1.0.0", options(true))
+        .unwrap();
+    let unit = fs::read_to_string(host.path(host.layout.definition)).unwrap();
+    let ordinary = host.layout.definition_with(false, false);
+    assert_eq!(
+        unit,
+        ordinary.replacen(
+            "\nExecStart=",
+            "\nEnvironment=CANAVERAL_LAB_RAFT_CUTS=1\nExecStart=",
+            1
+        )
+    );
+    assert_eq!(unit.matches("Environment=").count(), 1);
+    assert_eq!(
+        host.read(host.layout.config, DOCUMENT_LIMIT).unwrap(),
+        br#"{"control":true,"enrolment_bind":"192.0.2.10:8082","host":false,"installed_join":false,"lab_loss_timing_profile":true,"lab_raft_cuts":true,"replication_bind":"192.0.2.10:8081"}"#,
+    );
+
+    // A journaled lab deployment upgrades only with another lab build, to
+    // the same unit bytes.
+    host.offer(NEW, Some(format(1)));
+    assert!(refused(
+        installer.install_with_options("1.1.0", InstallOptions::default())
+    ));
+    assert_eq!(
+        installer
+            .install_with_options(
+                "1.1.0",
+                InstallOptions {
+                    lab_hooks: true,
+                    ..InstallOptions::default()
+                }
+            )
+            .unwrap()
+            .change,
+        InstallChange::Upgraded
+    );
+    assert_eq!(
+        fs::read_to_string(host.path(host.layout.definition)).unwrap(),
+        unit
+    );
+    // Removal needs no lab build.
+    installer.uninstall(Removal::KeepState).unwrap();
+}
+
+#[test]
 fn distributed_bootstrap_writes_config_and_waits_for_network() {
     let host = Fake::new(Platform::Linux);
     host.installer()
@@ -1709,6 +1911,9 @@ fn verifies_release_with_literal_0_10_0_manifest() {
         StateFormat::parse("schema=50 raft=47 snapshot=CNVSNP42");
     let installer = host.installer();
     installer.install("0.10.0").unwrap();
+    // The literal manifest records no group prefix, as 0.10.0-rc.1 wrote it,
+    // and that installer named the group cnv-<marker>.
+    host.state.borrow_mut().legacy_group = true;
     let fixture = include_bytes!("../fixtures/manifest-0.10.0.json");
     host.file(host.layout.manifest, fixture, 0o600, 0, 0);
     assert_eq!(
@@ -2507,6 +2712,580 @@ fn dedicated_group_is_retained_with_state_and_purged_after_account() {
         assert!(host.state.borrow().account && host.state.borrow().group);
         installer.uninstall(Removal::DeleteAllState).unwrap();
         assert!(!host.state.borrow().account && !host.state.borrow().group);
+    }
+}
+
+/// Every OS command argument that names a service group.
+#[cfg(test)]
+fn group_names(host: &Fake) -> Vec<String> {
+    host.state
+        .borrow()
+        .commands
+        .iter()
+        .flatten()
+        .map(|arg| arg.trim_start_matches("/Groups/").to_owned())
+        .filter(|arg| arg.starts_with("cnv-") || arg.starts_with("cvl-"))
+        .collect()
+}
+
+/// Commands that create, change or delete an account or group record.
+#[cfg(test)]
+fn account_mutations(host: &Fake) -> Vec<Vec<String>> {
+    host.state
+        .borrow()
+        .commands
+        .iter()
+        .filter(|command| {
+            matches!(
+                command[0].as_str(),
+                "/usr/sbin/groupadd"
+                    | "/usr/sbin/groupdel"
+                    | "/usr/sbin/groupmod"
+                    | "/usr/sbin/useradd"
+                    | "/usr/sbin/userdel"
+                    | "/usr/sbin/usermod"
+                    | "/usr/bin/dsimport"
+            ) || (command[0] == "/usr/bin/dscl" && !command.iter().any(|arg| arg == "-read"))
+        })
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn new_installs_name_the_group_cvl_and_record_the_prefix() {
+    for platform in PLATFORMS {
+        let host = Fake::new(platform);
+        let installer = host.installer();
+        installer.install("1.0.0").unwrap();
+        let manifest = installer.load().unwrap().unwrap();
+        assert_eq!(manifest.account.group_prefix, account::GroupPrefix::Current);
+        let group = manifest.account.group();
+        assert_eq!(group, "cvl-1e1394fc1558478a939c457a9c");
+        assert!(group.len() <= 32, "{group} exceeds the group name limit");
+        let names = group_names(&host);
+        assert!(names.contains(&group), "{platform:?}: {names:?}");
+        assert!(names.iter().all(|name| name == &group), "{names:?}");
+        let text =
+            String::from_utf8(host.read(host.layout.manifest, DOCUMENT_LIMIT).unwrap()).unwrap();
+        assert!(text.contains("\"group_prefix\": \"cvl\""), "{text}");
+        // Installing the same release again verifies the recorded group.
+        assert_eq!(
+            installer.install("1.0.0").unwrap().change,
+            InstallChange::Verified
+        );
+    }
+}
+
+#[test]
+fn upgrade_keeps_the_legacy_group_and_ownership_of_an_rc1_install() {
+    for platform in PLATFORMS {
+        let host = install_previous_release(platform);
+        host.make_legacy();
+        let installer = host.installer();
+        let before = installer.load().unwrap().unwrap();
+        assert_eq!(before.account.group(), "cnv-1e1394fc1558478a939c457a9c");
+        let text =
+            String::from_utf8(host.read(host.layout.manifest, DOCUMENT_LIMIT).unwrap()).unwrap();
+        assert!(!text.contains("group_prefix"), "{text}");
+        host.state.borrow_mut().commands.clear();
+
+        host.offer(NEW, Some(format(1)));
+        assert_eq!(
+            installer.install("1.1.0").unwrap().change,
+            InstallChange::Upgraded
+        );
+        let after = installer.load().unwrap().unwrap();
+        assert_eq!(after.account, before.account, "{platform:?}");
+        assert_eq!(after.account_sha256, before.account_sha256);
+        assert!(after.release.as_ref().unwrap().version == "1.1.0");
+        let text =
+            String::from_utf8(host.read(host.layout.manifest, DOCUMENT_LIMIT).unwrap()).unwrap();
+        assert!(!text.contains("group_prefix"), "{text}");
+        assert_eq!(account_mutations(&host), Vec::<Vec<String>>::new());
+        let names = group_names(&host);
+        assert!(!names.is_empty() && names.iter().all(|name| name.starts_with("cnv-")));
+        let state = host.state.borrow();
+        assert!(state.account && state.group && state.running);
+        drop(state);
+
+        // A retry of the same release is a verified no-op.
+        assert_eq!(
+            installer.install("1.1.0").unwrap().change,
+            InstallChange::Verified
+        );
+        assert_eq!(account_mutations(&host), Vec::<Vec<String>>::new());
+
+        // Uninstall keeps the legacy account and group with the state, and a
+        // purge removes the group by its legacy name.
+        installer.uninstall(Removal::KeepState).unwrap();
+        assert!(host.state.borrow().account && host.state.borrow().group);
+        installer.uninstall(Removal::DeleteAllState).unwrap();
+        assert!(!host.state.borrow().account && !host.state.borrow().group);
+        assert!(account_mutations(&host)
+            .iter()
+            .flatten()
+            .filter(|arg| arg.contains("cnv-") || arg.contains("cvl-"))
+            .all(|arg| arg.contains("cnv-1e1394fc1558478a939c457a9c")));
+        installer.uninstall(Removal::DeleteAllState).unwrap();
+
+        // The next fresh install uses the current prefix.
+        host.state.borrow_mut().legacy_group = false;
+        installer.install("1.1.0").unwrap();
+        assert_eq!(
+            installer.load().unwrap().unwrap().account.group(),
+            "cvl-1e1394fc1558478a939c457a9c"
+        );
+    }
+}
+
+#[test]
+fn the_recorded_group_prefix_is_authoritative() {
+    for platform in PLATFORMS {
+        // The manifest records cvl but the group on disk is named cnv: the
+        // installer neither guesses between prefixes nor renames the group.
+        let host = Fake::new(platform);
+        let installer = host.installer();
+        installer.install("1.0.0").unwrap();
+        host.state.borrow_mut().legacy_group = true;
+        host.state.borrow_mut().commands.clear();
+        let mutations = host.state.borrow().mutations;
+        assert!(matches!(installer.install("1.0.0"), Err(Error::Foreign(_))));
+        assert!(matches!(
+            installer.uninstall(Removal::DeleteAllState),
+            Err(Error::Foreign(_))
+        ));
+        assert_eq!(account_mutations(&host), Vec::<Vec<String>>::new());
+        assert_eq!(host.state.borrow().mutations, mutations);
+
+        // The reverse: a legacy manifest whose group was named cvl.
+        let host = Fake::new(platform);
+        let installer = host.installer();
+        installer.install("1.0.0").unwrap();
+        host.make_legacy();
+        host.state.borrow_mut().legacy_group = false;
+        host.state.borrow_mut().commands.clear();
+        assert!(matches!(installer.install("1.0.0"), Err(Error::Foreign(_))));
+        assert_eq!(account_mutations(&host), Vec::<Vec<String>>::new());
+    }
+}
+
+#[test]
+fn group_prefix_values_are_checked_apart_from_the_account_digest() {
+    let account = |prefix: &str| {
+        format!(r#"{{"uid":600,"gid":600,"marker":"{MARKER}","group_prefix":"{prefix}"}}"#)
+    };
+    let host = Fake::new(Platform::Linux);
+    let installer = host.installer();
+    installer.install("1.0.0").unwrap();
+    let current: serde_json::Value =
+        serde_json::from_slice(&host.read(host.layout.manifest, DOCUMENT_LIMIT).unwrap()).unwrap();
+    // The control: a digest over this text is the one the installer records.
+    assert_eq!(current["account_sha256"], hash(account("cvl").as_bytes()));
+
+    // An unrecognised value is refused even when the digest covers it.
+    for prefix in ["CVL", "CNV", "abc", ""] {
+        let error = serde_json::from_str::<Account>(&account(prefix)).unwrap_err();
+        assert!(error.to_string().contains("unknown variant"), "{error}");
+        let mut edited = current.clone();
+        edited["account"]["group_prefix"] = prefix.into();
+        edited["account_sha256"] = hash(account(prefix).as_bytes()).into();
+        let bytes = serde_json::to_vec(&edited).unwrap();
+        host.file(host.layout.manifest, &bytes, 0o600, 0, 0);
+        host.state.borrow_mut().commands.clear();
+        let mutations = host.state.borrow().mutations;
+        assert!(
+            matches!(installer.load(), Err(Error::Foreign(_))),
+            "{prefix}"
+        );
+        assert!(matches!(installer.install("1.0.0"), Err(Error::Foreign(_))));
+        assert!(matches!(
+            installer.uninstall(Removal::DeleteAllState),
+            Err(Error::Foreign(_))
+        ));
+        assert_eq!(account_mutations(&host), Vec::<Vec<String>>::new());
+        assert_eq!(host.state.borrow().mutations, mutations);
+    }
+
+    // An explicit legacy value means what an absent one does. Its digest is
+    // the legacy account's, which never encodes the field, and the next
+    // manifest write drops it.
+    for platform in PLATFORMS {
+        let host = install_previous_release(platform);
+        host.make_legacy();
+        let installer = host.installer();
+        let before = installer.load().unwrap().unwrap();
+        let mut explicit: serde_json::Value =
+            serde_json::from_slice(&host.read(host.layout.manifest, DOCUMENT_LIMIT).unwrap())
+                .unwrap();
+        explicit["account"]["group_prefix"] = "cnv".into();
+        let bytes = serde_json::to_vec(&explicit).unwrap();
+        host.file(host.layout.manifest, &bytes, 0o600, 0, 0);
+        let loaded = installer.load().unwrap().unwrap();
+        assert_eq!(loaded.account, before.account, "{platform:?}");
+        assert_eq!(loaded.account_sha256, before.account_sha256);
+        host.state.borrow_mut().commands.clear();
+        host.offer(NEW, Some(format(1)));
+        assert_eq!(
+            installer.install("1.1.0").unwrap().change,
+            InstallChange::Upgraded
+        );
+        assert_legacy_only(&host, &format!("{platform:?}"));
+        assert_eq!(account_mutations(&host), Vec::<Vec<String>>::new());
+        assert_eq!(
+            installer.load().unwrap().unwrap().account_sha256,
+            before.account_sha256
+        );
+    }
+}
+
+/// The migration guarantee for the `cnv-` groups that 0.10.0-rc.1 created
+/// (CVRL-205). The one-release compatibility policy requires 0.10 to keep
+/// them. A later release may stop only by replacing this test with a
+/// migration: rename the group in place (same GID, new name) or refuse it with
+/// instructions, then remove `GroupPrefix::Legacy`.
+#[test]
+fn rc1_legacy_groups_stay_supported_until_a_migration_replaces_them() {
+    let rc1 = format!(r#"{{"uid":600,"gid":600,"marker":"{MARKER}"}}"#);
+    let legacy: Account = serde_json::from_str(&rc1).unwrap();
+    assert_eq!(legacy.group_prefix, account::GroupPrefix::Legacy);
+    assert_eq!(legacy.group(), "cnv-1e1394fc1558478a939c457a9c");
+    assert_eq!(serde_json::to_string(&legacy).unwrap(), rc1);
+    assert_eq!(account_hash(&legacy).unwrap(), hash(rc1.as_bytes()));
+
+    for platform in PLATFORMS {
+        let host = Fake::new(platform);
+        let installer = host.installer();
+        installer.install("0.10.0-rc.1").unwrap();
+        host.make_legacy();
+        let before = installer.load().unwrap().unwrap();
+        host.state.borrow_mut().commands.clear();
+        host.offer(NEW, Some(format(1)));
+        assert_eq!(
+            installer.install("0.10.0").unwrap().change,
+            InstallChange::Upgraded
+        );
+        let after = installer.load().unwrap().unwrap();
+        assert_eq!(after.account, before.account, "{platform:?}");
+        assert_eq!(after.account_sha256, before.account_sha256);
+        assert_legacy_only(&host, &format!("{platform:?}"));
+        assert_eq!(account_mutations(&host), Vec::<Vec<String>>::new());
+    }
+}
+
+/// No command named a current-prefix group, and no manifest records a prefix.
+#[cfg(test)]
+fn assert_legacy_only(host: &Fake, context: &str) {
+    let names = group_names(host);
+    assert!(
+        names.iter().all(|name| name.starts_with("cnv-")),
+        "{context}: {names:?}"
+    );
+    if host.entry(host.layout.manifest).unwrap().is_some() {
+        let bytes = host.read(host.layout.manifest, DOCUMENT_LIMIT).unwrap();
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(!text.contains("group_prefix"), "{context}: {text}");
+    }
+}
+
+/// A host 0.10.0-rc.1 installed, with the commands of that setup forgotten.
+#[cfg(test)]
+fn rc1_install(platform: Platform) -> Fake {
+    let host = install_previous_release(platform);
+    host.make_legacy();
+    host.state.borrow_mut().commands.clear();
+    host
+}
+
+/// Turn an interrupted fresh install into the one 0.10.0-rc.1 would have left:
+/// the same journal and records under the legacy prefix. Returns false when the
+/// interruption came before the first manifest write, which leaves nothing
+/// that names a prefix.
+#[cfg(test)]
+fn journaled_by_rc1(host: &Fake) -> bool {
+    if host.installer().load().unwrap().is_none() {
+        return false;
+    }
+    host.make_legacy();
+    host.state.borrow_mut().commands.clear();
+    true
+}
+
+/// The files and account records an operation leaves.
+#[cfg(test)]
+type Outcome = (
+    (BTreeMap<String, Entry>, BTreeMap<String, Vec<u8>>),
+    (bool, bool),
+);
+
+#[cfg(test)]
+fn outcome(host: &Fake) -> Outcome {
+    let snapshot = host.snapshot();
+    let state = host.state.borrow();
+    (snapshot, (state.account, state.group))
+}
+
+/// Interrupt `run` after every effect, retry it, and require the result of an
+/// uninterrupted run. `interrupted` sees each interrupted host.
+#[cfg(test)]
+fn retry_after_every_effect(
+    context: &str,
+    setup: impl Fn() -> Fake,
+    run: impl Fn(&Fake) -> Result<()>,
+    mut interrupted: impl FnMut(&Fake),
+) {
+    let baseline = setup();
+    let start = baseline.state.borrow().mutations;
+    let healthy = run(&baseline).is_ok();
+    let expected = outcome(&baseline);
+    for step in 1..=baseline.state.borrow().mutations - start {
+        let context = format!("{context}, effect {step}");
+        let host = setup();
+        host.state.borrow_mut().fail_after = Some(start + step);
+        assert!(run(&host).is_err(), "{context}");
+        assert_legacy_only(&host, &context);
+        interrupted(&host);
+        match run(&host) {
+            Ok(()) => assert!(healthy, "{context}"),
+            Err(Error::RolledBack) => assert!(!healthy, "{context}"),
+            Err(error) => panic!("{context}: {error}"),
+        }
+        assert_legacy_only(&host, &context);
+        assert!(outcome(&host) == expected, "{context} did not converge");
+    }
+}
+
+#[test]
+fn interrupted_rc1_fresh_install_retries_under_the_legacy_prefix() {
+    for platform in PLATFORMS {
+        let baseline = Fake::new(platform);
+        baseline.installer().install("1.0.0").unwrap();
+        let steps = baseline.state.borrow().mutations;
+        baseline.make_legacy();
+        let expected = outcome(&baseline);
+        let (mut prepare, mut start, mut without_group) = (false, false, false);
+        for step in 1..=steps {
+            let context = format!("{platform:?}, effect {step}");
+            let host = Fake::new(platform);
+            host.state.borrow_mut().fail_after = Some(step);
+            assert!(
+                matches!(host.installer().install("1.0.0"), Err(Error::Io(_))),
+                "{context}"
+            );
+            if !journaled_by_rc1(&host) {
+                continue;
+            }
+            match host.installer().load().unwrap().unwrap().operation {
+                Some(Operation::Install { phase, .. }) => {
+                    prepare |= matches!(phase, Phase::Prepare);
+                    start |= matches!(phase, Phase::Start);
+                    without_group |= !host.state.borrow().group;
+                }
+                Some(Operation::Remove { .. }) => panic!("{context}: unexpected removal"),
+                None => {}
+            }
+            host.installer().install("1.0.0").unwrap();
+            assert_legacy_only(&host, &context);
+            assert!(host.state.borrow().running, "{context}");
+            assert!(outcome(&host) == expected, "{context} did not converge");
+        }
+        assert!(prepare && start && without_group, "{platform:?}");
+    }
+}
+
+#[test]
+fn interrupted_rc1_upgrade_and_rollback_keep_the_legacy_group() {
+    let allow = InstallOptions {
+        allow_state_format_change: true,
+        ..InstallOptions::default()
+    };
+    for platform in PLATFORMS {
+        for healthy in [true, false] {
+            let setup = || {
+                let host = rc1_install(platform);
+                host.offer(NEW, Some(format(if healthy { 1 } else { 2 })));
+                if !healthy {
+                    host.state.borrow_mut().fail_health = NEW.into();
+                }
+                host
+            };
+            let mut phases = (false, false, false);
+            retry_after_every_effect(
+                &format!("{platform:?}, healthy={healthy}"),
+                setup,
+                |host| {
+                    let result = host
+                        .installer()
+                        .install_with_options("1.1.0", allow.clone());
+                    assert_eq!(account_mutations(host), Vec::<Vec<String>>::new());
+                    result.map(drop)
+                },
+                |host| {
+                    let journal = host.installer().load().unwrap().unwrap();
+                    if let Some(Operation::Install { phase, .. }) = journal.operation {
+                        phases.0 |= matches!(phase, Phase::Prepare);
+                        phases.1 |= matches!(phase, Phase::Start);
+                        phases.2 |= matches!(phase, Phase::Restore | Phase::RestoreStart);
+                    }
+                },
+            );
+            assert_eq!(phases, (true, true, !healthy), "{platform:?}");
+        }
+    }
+}
+
+#[test]
+fn interrupted_rc1_removal_retries_under_the_legacy_prefix() {
+    for platform in PLATFORMS {
+        for removal in [Removal::KeepState, Removal::DeleteAllState] {
+            let purge = removal == Removal::DeleteAllState;
+            let (mut journaled, mut without_group) = (false, false);
+            retry_after_every_effect(
+                &format!("{platform:?}, {removal:?}"),
+                || rc1_install(platform),
+                |host| host.installer().uninstall(removal),
+                |host| {
+                    if let Some(manifest) = host.installer().load().unwrap() {
+                        journaled |= matches!(manifest.operation, Some(Operation::Remove { .. }));
+                        without_group |= !host.state.borrow().group;
+                    }
+                },
+            );
+            assert!(journaled, "{platform:?}");
+            assert_eq!(without_group, purge, "{platform:?}");
+        }
+    }
+}
+
+/// An rc.1 install interrupted before it created the group.
+#[cfg(test)]
+fn rc1_install_without_its_group(platform: Platform) -> Fake {
+    for step in 1.. {
+        let host = Fake::new(platform);
+        host.state.borrow_mut().fail_after = Some(step);
+        assert!(host.installer().install("1.0.0").is_err());
+        let journaled =
+            host.installer().load().unwrap().is_some_and(|manifest| {
+                matches!(manifest.operation, Some(Operation::Install { .. }))
+            });
+        if journaled && !host.state.borrow().group {
+            assert!(journaled_by_rc1(&host));
+            return host;
+        }
+    }
+    unreachable!("the journal precedes the group")
+}
+
+#[test]
+fn removal_of_an_interrupted_rc1_install_without_a_group_creates_none() {
+    for platform in PLATFORMS {
+        for removal in [Removal::KeepState, Removal::DeleteAllState] {
+            retry_after_every_effect(
+                &format!("{platform:?}, {removal:?}"),
+                || rc1_install_without_its_group(platform),
+                |host| {
+                    let result = host.installer().uninstall(removal);
+                    assert_eq!(account_mutations(host), Vec::<Vec<String>>::new());
+                    result
+                },
+                |_| {},
+            );
+        }
+    }
+}
+
+#[test]
+fn an_interrupted_rc1_operation_refuses_an_installed_group_that_vanished() {
+    for platform in PLATFORMS {
+        for upgrade in [true, false] {
+            let run = |host: &Fake| {
+                if upgrade {
+                    host.installer().install("1.1.0").map(drop)
+                } else {
+                    host.installer().uninstall(Removal::DeleteAllState)
+                }
+            };
+            let host = (1..)
+                .find_map(|step| {
+                    let host = rc1_install(platform);
+                    host.offer(NEW, Some(format(1)));
+                    let start = host.state.borrow().mutations;
+                    host.state.borrow_mut().fail_after = Some(start + step);
+                    assert!(run(&host).is_err());
+                    let journal = host.installer().load().unwrap().unwrap();
+                    journal.operation.is_some().then_some(host)
+                })
+                .unwrap();
+            host.state.borrow_mut().group = false;
+            host.state.borrow_mut().commands.clear();
+            let mutations = host.state.borrow().mutations;
+            assert!(
+                matches!(run(&host), Err(Error::Foreign(_))),
+                "{platform:?}, upgrade={upgrade}"
+            );
+            assert_eq!(account_mutations(&host), Vec::<Vec<String>>::new());
+            assert_eq!(host.state.borrow().mutations, mutations);
+        }
+    }
+}
+
+/// An rc.1 install whose `dsimport` of the group or the user stopped midway.
+#[cfg(test)]
+fn rc1_partial_import(group: bool) -> Fake {
+    let host = Fake::new(Platform::MacOs);
+    host.state.borrow_mut().interrupt_import = Some(group);
+    assert!(matches!(
+        host.installer().install("1.0.0"),
+        Err(Error::Io(_))
+    ));
+    assert!(journaled_by_rc1(&host));
+    assert_eq!(host.state.borrow().partial_group, group);
+    assert_eq!(host.state.borrow().partial_user, !group);
+    host
+}
+
+#[test]
+fn interrupted_rc1_directory_import_is_finished_under_the_legacy_prefix() {
+    for group in [true, false] {
+        retry_after_every_effect(
+            &format!("partial group={group}"),
+            || rc1_partial_import(group),
+            |host| host.installer().install("1.0.0").map(drop),
+            |_| {},
+        );
+        let host = rc1_partial_import(group);
+        host.installer().install("1.0.0").unwrap();
+        let state = host.state.borrow();
+        assert!(state.running && !state.partial_group && !state.partial_user);
+    }
+}
+
+#[test]
+fn removal_recovers_an_interrupted_rc1_directory_import() {
+    for group in [true, false] {
+        for removal in [Removal::KeepState, Removal::DeleteAllState] {
+            let context = format!("partial group={group}, {removal:?}");
+            retry_after_every_effect(
+                &context,
+                || rc1_partial_import(group),
+                |host| host.installer().uninstall(removal),
+                |_| {},
+            );
+            let host = rc1_partial_import(group);
+            let installer = host.installer();
+            installer.uninstall(removal).unwrap();
+            if removal == Removal::KeepState {
+                // The kept record is still recognisably ours.
+                installer.install("1.0.0").unwrap();
+                assert!(host.state.borrow().running, "{context}");
+                assert_legacy_only(&host, &context);
+                installer.uninstall(Removal::DeleteAllState).unwrap();
+            }
+            let state = host.state.borrow();
+            assert!(!state.account && !state.group, "{context}");
+            drop(state);
+            assert!(host.entry(host.layout.assets).unwrap().is_none());
+            assert!(host.entry(host.layout.manifest).unwrap().is_none());
+        }
     }
 }
 

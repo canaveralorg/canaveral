@@ -55,11 +55,11 @@ async fn change_bounds(store: &SqliteStore) -> (Cursor, Cursor) {
 
 #[test]
 fn golden_formats_are_the_first_release_formats() {
-    assert_eq!(crate::format::SCHEMA_VERSION, SCHEMA + 4);
+    assert_eq!(crate::format::SCHEMA_VERSION, SCHEMA + 6);
     assert_eq!(crate::format::RAFT_FORMAT, RAFT);
-    assert_eq!(crate::format::SNAPSHOT_FORMAT, "CNVSNP43");
+    assert_eq!(crate::format::SNAPSHOT_FORMAT, "CNVSNP44");
     assert_eq!(crate::format::FRAME_MAGIC, b"CNVV");
-    assert_eq!(crate::format::ALPN, b"canaveral-store/31");
+    assert_eq!(crate::format::ALPN, b"canaveral-store/32");
 }
 
 /// The SQLite store reaches the memory store's transcript, keeps its state
@@ -192,45 +192,73 @@ fn crc64(bytes: &[u8]) -> u64 {
     crc
 }
 
+/// Opening reseals a stored snapshot under the current marker, in the same
+/// transaction as the schema: the 0.10.0-rc.1 image at schema 52 and the
+/// same body under `CNVSNP43` at schema 55, the last format before the
+/// old-reader gate.
 #[tokio::test]
 async fn schema_upgrade_reseals_the_first_release_snapshot() {
-    let directory = tempdir().unwrap();
-    let path = directory.path().join("store.db");
-    let (store, _) = first_release_store(&path).await;
-    snapshot::build(&store.database).await.unwrap();
-    store.shutdown().await.unwrap();
-
     let legacy = fs::read(golden("first-release.snapshot")).unwrap();
     assert_eq!(&legacy[..8], SNAPSHOT.as_bytes());
-    let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch(
-        "DROP TABLE recovery_public_key;
-         DROP TABLE recovery_seed_chunks;
-         DELETE FROM snapshot_chunks;
-         PRAGMA user_version = 52;",
-    )
-    .unwrap();
-    for (position, chunk) in legacy.chunks(64 * 1024).enumerate() {
-        db.execute(
-            "INSERT INTO snapshot_chunks (position, data) VALUES (?1, ?2)",
-            rusqlite::params![i64::try_from(position).unwrap(), chunk],
-        )
+    let mut before_gate = legacy[..legacy.len() - 16].to_vec();
+    before_gate[..8].copy_from_slice(crate::format::before_gate::SNAPSHOT_FORMAT.as_bytes());
+    let mut sealed_before_gate = Vec::new();
+    sealed(&before_gate)
+        .read_to_end(&mut sealed_before_gate)
         .unwrap();
-    }
-    drop(db);
+    for (schema, dropped, image) in [
+        (
+            52,
+            "DROP TABLE recovery_approval; DROP TABLE recovery_approval_refusal;
+             DROP TABLE recovery_public_key;
+             DROP TABLE recovery_seed_chunks;",
+            &legacy,
+        ),
+        (
+            crate::format::before_gate::SCHEMA_VERSION,
+            "",
+            &sealed_before_gate,
+        ),
+    ] {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("store.db");
+        let (store, _) = first_release_store(&path).await;
+        snapshot::build(&store.database).await.unwrap();
+        store.shutdown().await.unwrap();
 
-    let reopened = SqliteStore::open(&path, options()).await.unwrap();
-    let mut snapshot = snapshot::current(&reopened.database)
-        .await
-        .unwrap()
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(&format!(
+            "{dropped} DELETE FROM snapshot_chunks; PRAGMA user_version = {schema};"
+        ))
         .unwrap();
-    let mut migrated = Vec::new();
-    snapshot.snapshot.read_to_end(&mut migrated).unwrap();
-    assert_eq!(
-        migrated,
-        fs::read(golden("recovery-format.snapshot")).unwrap()
-    );
-    reopened.shutdown().await.unwrap();
+        for (position, chunk) in image.chunks(64 * 1024).enumerate() {
+            db.execute(
+                "INSERT INTO snapshot_chunks (position, data) VALUES (?1, ?2)",
+                rusqlite::params![i64::try_from(position).unwrap(), chunk],
+            )
+            .unwrap();
+        }
+        drop(db);
+
+        let reopened = SqliteStore::open(&path, options()).await.unwrap();
+        let mut snapshot = snapshot::current(&reopened.database)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut migrated = Vec::new();
+        snapshot.snapshot.read_to_end(&mut migrated).unwrap();
+        assert_eq!(
+            migrated,
+            fs::read(golden("recovery-format.snapshot")).unwrap(),
+            "schema {schema}"
+        );
+        reopened.shutdown().await.unwrap();
+        let version: u32 = rusqlite::Connection::open(&path)
+            .unwrap()
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, crate::format::SCHEMA_VERSION);
+    }
 }
 
 /// `body` with a valid length and checksum footer.
@@ -287,7 +315,13 @@ async fn first_release_snapshot_is_byte_stable() {
         "unsupported snapshot format"
     );
     // Older snapshot formats are refused by their magic alone.
-    for older in [b"CNVSNP42", b"CNVSNP41", b"CNVSNP40", b"CNVSNP27"] {
+    for older in [
+        b"CNVSNP43",
+        b"CNVSNP42",
+        b"CNVSNP41",
+        b"CNVSNP40",
+        b"CNVSNP27",
+    ] {
         let mut legacy = body.to_vec();
         legacy[..8].copy_from_slice(older);
         assert_eq!(

@@ -341,8 +341,167 @@ node tools/ci/check-coverage.mjs
 | Model property | Runtime evidence |
 | --- | --- |
 | `LeaseUnchanged` through `NoCrashBeforeCommit` | A leader appends an offer without a quorum, then stops. Its successor retains the same ordinary grants and cut-off, and the original leader truncates the offer when it rejoins. |
-| `LeaseUnchanged` before `NoCrashBeforeAck` | A committed offer for two hosts survives restart and snapshot installation with the same ordinary grants. A supervisor persists and replays its preparation while the ordinary watchdog still stops the VM at its original bound. The model witness includes one acknowledgement delivered to control, which needs the authenticated transport. |
-| `SafePlannedShutdown` | The model covers missing and expired installation confirmations. Runtime evidence requires the shutdown gate and fresh confirmation from every named host. |
+| `LeaseUnchanged` before `NoCrashBeforeAck` | A committed offer for two hosts survives restart and snapshot installation with the same ordinary grants. A supervisor persists and replays its preparation while the ordinary watchdog still stops the VM at its original bound. One of two acknowledgements appends nothing. An activation the leader appended without a quorum disappears when it stops, and the successor activates the inherited offer with the same set. The authenticated acknowledgement transport is still open. |
+| `ExactInstallation` in the store | An acknowledgement for a replaced offer, another position, sender or incarnation, or a different challenge set does not count, and a repeat counts once. Apply refuses a stale roster, term or leader, a changed host, a staged loss intent and a second activation. Activations survive a successor offer, restart and snapshot installation, and snapshot validation rejects a mismatched set. |
+| `ExactInstallation` on a host | The [supervisor tests](../src/core/compute/supervisor/tests/supervision/maintenance.rs) apply an activation to a running fixture. A missing or insufficient clock bound, a replaced offer, a different challenge list or a changed execution cannot extend the arm. A successful retry returns a fresh sample of the same installed deadline. |
+| `NoCrashBeforeAck` on a host | [`one_acknowledgement_follows_every_pinned_execution_preparing_the_same_offer`](../src/apps/daemon/src/node_enrolment/supervisor/sessions/live/tests/maintenance/coordinator.rs) runs the host coordinator over the real session socket for two live sessions on one host and a real committed offer. A stale pin, an offer that misses or adds a challenge or names another incarnation, a bound that does not cover the duration and the missing bound produce nothing. Forged, lost and delayed preparation replies, a session that turns uncertain and a duplicated list entry yield no acknowledgement while the durable preparations stay; the retry returns exactly one acknowledgement, which the store counts once and activates, and each execution installs on its own solicitation. [`concurrent_rounds_and_a_session_lost_midway_yield_no_acknowledgement`](../src/apps/daemon/src/node_enrolment/supervisor/sessions/live/tests/maintenance/coordinator.rs) covers a replacing second round, extra and other-incarnation sessions, a lost reply and a session stopped before the retry. [`a_pin_derived_from_the_applied_snapshot_names_exactly_the_committed_execution`](../src/apps/daemon/src/node_enrolment/supervisor/sessions/live/tests/maintenance/coordinator.rs) derives the pin from one applied maintenance snapshot of a real replicated store and the live session list: a placement still in flight, another host incarnation or epoch, and listings that drop, stop, reboot, rekey or add to the committed execution pin nothing, and the derived pin carries a round to an acknowledgement whose activation covers the applied inventory at the planned shutdown gate. [`a_derived_pin_maps_every_committed_execution_of_the_host_exactly`](../src/apps/daemon/src/node_enrolment/supervisor/sessions/coordinator/tests.rs) checks each refusal of the mapping on its own. [`a_vm_pin_requires_the_admitted_permit_and_a_vm_binding`](../src/apps/daemon/src/node_enrolment/supervisor/sessions/coordinator/tests.rs) rejects a different permit or a container binding even when every execution field matches. The socket test also changes the permit alone. A pin permits nothing. The default gate collects nothing. [`two_hosts_activate_only_after_both_acknowledge_and_clear_only_when_both_confirm`](../src/apps/daemon/src/node_enrolment/supervisor/sessions/live/tests/maintenance/coordinator/hosts.rs) names two distinct enrolled hosts in one committed offer, each with its own live session, session worker and socket, and both protected executions applied in the same store. Each host pins only its own execution. Host B's supervisor prepares durably but its reply is lost; the retry's acknowledgement is then lost in the relay, and the controller restarts its collection. Until both acknowledgements count, nothing activates, no gate collection begins, and both hosts keep their ordinary deadline and arm. The same rounds then repeat their acknowledgements without sending, the store activates, and each host installs for its own execution on its own solicitation. The gate refuses a reply relayed under the other host's identity and a solicitation or answer for the other host's request, reports host B missing while only A has confirmed, still refuses without a qualified timing, and clears with a synthetic unit-rate timing only once both executions have confirmed. The test relays every message in place of the authenticated channel, which does not exist yet. |
+| Crash during installation | Interrupt the supervisor after it saves the record, with and without the new arm in effect. Neither case produces a confirmation. Restart fences the run and rejects the old activation. An arm failure or a late reply also stops the run. |
+| `Guarantee` with maintenance at the loss gate | `loss_waits_through_the_activated_hold_despite_renewals_and_a_successor` keeps fresh loss of an activated host refused after later short renewals and a successor offer until the whole hold passes, and without a bound qualified over the interval. `maintenance_hold_starts_again_without_a_sample_or_after_a_break_restart_or_new_leader` restarts the whole hold from a new installation. Apply refuses an activation after a committed loss closed a named incarnation. Recovery keeps every retained offer's hold and refuses one without a certified stop allowance unless every holder is powered off. |
+| `SafePlannedShutdown` | The model covers missing and expired installation confirmations. The supervisor fixture confirms one execution after it reads back the armed deadline, sampled after the solicitation whose ID it binds. [`the_store_gate_counts_a_live_confirmation_only_for_its_own_solicitation`](../src/apps/daemon/src/node_enrolment/supervisor/sessions/live/tests/maintenance/planned_shutdown.rs) carries a live session's confirmation into the store's planned shutdown gate on a replicated store that applied the same protected execution, offer and activation: the gate counts it and refuses stale, unsolicited, cached, wrong-sender and wrong-execution replies. (../src/apps/daemon/src/node_enrolment/supervisor/sessions/live/tests/maintenance/socket.rs) takes the request, preparation and confirmation over the real private session socket through lost replies, refuses every mismatch before the record or arm moves, and the gate counts that reply; [`a_closed_gate_answers_every_socket_phase_with_closed`](../src/apps/daemon/src/node_enrolment/supervisor/sessions/live/tests/maintenance/socket.rs) shows the default gate refusing all three. An honest, authenticated relay between host daemon and controller and qualified shutdown timing are still needed, so no shutdown clears. |
+
+These fixtures supply a synthetic bound for time lost during maintenance.
+No deployed clock profile qualifies an extended interval. The tests do
+not authorise a planned shutdown.
+
+## Ingress revocation catch-up evidence
+
+[Proof 9](../tools/lab/cluster.md#phase-1-proof-9-ingress-expiry-and-catch-up)
+needs a message-level fixture beside the live cut. The
+[catch-up fixture](../src/apps/daemon/src/node_enrolment/ingress/catch_up_tests.rs)
+composes the mesh worker's revision state machine and in-memory data plane
+with the production ingress driver and forwarding reactor. Loopback TCP
+clients and backends carry tagged traffic. The test holds back, drops or
+delivers control and mesh replies and moves both boot clocks by hand.
+
+| Proof 9 assertion | Fixture evidence |
+| --- | --- |
+| A worker that misses a revocation stops at its own deadline | With control cut, established streams to both hosts still relay 1 ms before the mesh deadline. New admissions have already stopped at the snapshot age. At the deadline every stream closes at both ends and the mesh drops both peers. No message arrives. The late mesh renewal is refused. |
+| A stale snapshot cannot reopen forwarding | The mesh accepts revision 12 on a fresh challenge. Then the ingress snapshot committed at index 11 arrives. The driver probes the new grant but prepares no gate and binds no listener. Neither backend receives a connection. |
+| Only complete catch-up reopens retained routes | The snapshot at index 12 gates only the retained host's permit. New connections reach only the retained backend. The route whose only backend sits on the revoked host stays closed. |
+
+Every snapshot in the fixture still lists the revoked host's permits.
+The fixture platform gates a remote backend only while the live mesh
+plan names its host. This copies the Linux adapter's prefix check, which
+runs only in the Linux executor fixture job. The fixture does not replace
+the live trial. It has no real packet gate, WireGuard peer, partition or
+second machine.
+
+The [Linux executor fixture](../src/apps/daemon/src/node_enrolment/executor/worker/ingress/native.rs)
+repeats the sequence on the real adapter, in real time. The
+production driver runs on the host boot clock against `LinuxPlatform`,
+which installs nftables gates in isolated namespaces and dials a remote
+backend across a veth link standing in for the mesh. The same mesh state
+machine supplies the grant. The refresh thread reads the delivered plan's
+prefixes, which change only when a plan arrives. A stalled refresh clears
+them within one second. With control cut, new admissions stop at the
+snapshot age in the reactor and the kernel. The fixture checks established
+reactor and kernel-only streams five seconds before the earliest installed
+gate cutoff, which can precede the final mesh deadline by about a second.
+The project bridge reserves two seconds for dispatch and rounds its
+remaining timeout down to whole seconds. A port can therefore close up to
+three seconds before its own attachment deadline. The fixture checks the
+remaining timeout of both listener ports before probing. It samples them
+again 1.5 seconds before the mesh deadline and checks that the public
+client connections are still open. It checks that all streams have
+stopped by the deadline.
+This checks the combined path and cannot isolate which filter stopped a
+packet. The
+snapshot at index 11 prepares no gate after the mesh catches up. At index 12
+only the local retained backend is gated. The host keys are fixtures,
+not enrolment. The revocation is a plan the test delivers. There is no
+WireGuard, VM network or second machine.
+
+
+## Local ingress backend evidence
+
+The host executor never issues `Command::Ready`, so a local replica's
+attachment stays `Attached`. Ingress admits it only when control lists it
+as a backend, this host's own probes pass for that exact network generation
+and permit, and the network layer finds the live routed attachment at that
+address with its port up.
+
+Portable [network tests](../src/core/networking/workloads/src/tests.rs) check
+the attachment half. An `Attached` routed attachment qualifies. A wrong
+handle, address holder or network generation, an expired deadline, a fence or
+a local bridge does not. They use a fake engine, so they inspect no port.
+
+A local backend's observation carries its exact cutoff. The packet gate and
+the reactor admit no new connection to that backend after it, while open
+streams and remote backends keep their own cutoffs. Every refresh rechecks
+the evidence, including for a publication outside the update batch or whose
+update fails, and deletes the kernel tuple it no longer covers without
+renewing anything. If the same attachment's observation now ends before the
+installed admission, that refresh replaces the backend's admission member
+with one that expires at the new cutoff and leaves its flow member alone.
+
+New connections also require a live member of an admission set. The
+kernel timeout bounds admission if the wall clock moves backwards. It
+starts when the change commits, so its expiry can lag the requested boot
+deadline by the time taken to apply the change. The reactor uses the
+earlier of the boot deadline and the rounded wall deadline. Withdrawal
+checks the requested timer even if that reactor window has already ended.
+The native test probes both sides of a narrowed deadline and keeps an
+established stream open across it.
+
+A gate update that fails before it changes anything keeps the cached gate,
+which still describes the kernel. A failure from the change onwards may
+follow a commit. The daemon then drops every cached tuple, remote ones
+included, and its dial targets, and the network layer replaces the gate with
+one that admits nothing, or empties its sets, and reads it back. Until a read
+back confirms the closure, the attachment stays marked, nothing is installed
+in it, and each pass tries again. The fixture also denies access to the
+network controller during revocation and detach. A pinned namespace must
+remain tracked through that failure and be closed after access returns.
+A conflicting source address during replacement must leave no cached
+local or remote target, even when the network controller refuses detach.
+The unconfirmed gate admits at most what
+its earlier installations allowed, up to their own cutoffs. A foreign table
+of the same name is never touched.
+
+The [Linux executor fixture](../src/apps/daemon/src/node_enrolment/executor/worker/ingress/native.rs)
+never marks an attachment ready. With control still listing the local
+backend, it starts from a healthy local gate and then removes the host's
+observation, replaces it with one that is expired, refused or for another
+permit, generation or attachment, or relabels the attachment's port. It
+tries the next update normally, skips it and injects a failure before any
+change. With a foreign port alias, renewal can fail before nft runs, so
+the fixture fails the first controller access. A skipped or failed update
+must preserve the remote backend's exact previous window.
+Each time the remote backend still accepts a connection and the local backend
+accepts none. It also gives the local observation a short cutoff, with the
+update running and with it skipped, and checks that the kernel itself then
+refuses new local connections while an open local stream and the remote
+backend continue. Its nft wrapper lives in a root-only directory under
+`/opt`. It injects failures before a valid update, after the replacement
+commits and on readback. After a possible commit no backend is reported and neither is
+reachable, and while the read back keeps failing nothing is reported or
+installed until a closure is confirmed. The fixture supplies the
+observations. It runs no executor loop or probes, and no observation expires
+between the daemon's read and the installation.
+
+The missed-revocation test checks all three backend listeners for silence
+concurrently. After catch-up it also checks the admission deadline at the
+next request. An earlier listening report alone cannot show that the
+retained listener is still open.
+
+A portable [reactor test](../src/apps/daemon/src/ingress/tests.rs) checks
+that one backend's earlier admission cutoff closes neither its flows nor its
+sibling's admission.
+
+## Route removal evidence
+
+The control scan confirms the removal of a deleted route. Two
+`remote_placement::routes` tests drive the scan itself: one on a local store,
+and one on a one-voter replicated store with ordinary renewal enabled and no
+host role. The second exists because the confirmation is an ordinary
+replicated write; sent down the leader-proof path it was refused on every pass
+and the route stayed `removal_unconfirmed`. Neither test publishes the route
+or withdraws claims first, and neither is a lab result.
+
+## Mesh read-back timing evidence
+
+A daemon sends its enforced mesh position with its next plan fetch, normally
+five seconds after the last. When a newer plan opens a replicated grant that
+drops a host, the daemon starts that next round at once. One regular round
+can bring forward only one round.
+
+The [mesh tests](../src/apps/daemon/src/node_enrolment/mesh/tests.rs) run the
+daemon's contact rounds on a paused clock against the worker's revision state
+machine over its local socket protocol. They check that the early fetch
+carries the read-back only after enforcement, that a late plan or a failed
+fetch keeps the five-second cadence, and that consecutive exclusions cannot
+chain fetches. Control, TLS and the Linux worker are not in the fixture, so
+it measures no live replacement time.
 
 ## Time, seeds and flakes
 
@@ -366,9 +525,495 @@ command and refusal of a moved roster to the local input of
 selection and require the exact valid survivor set.
 `recovery_conversion_guards` and
 `recovery_replays_conversion_after_crash_before_reply` exercise D120.
+The [conversion crash test](../src/core/cluster/store/src/recovery/conversion_crash_tests.rs)
+covers the proof 8 process boundary on two survivors of four. Both survivors
+take in their own signed approval and self-pledge. The higher survivor then
+converts in a child process. The parent reads that child's durable reply and
+kills only that child, through its `Child` handle, before the candidate
+records the reply. The child takes no path: it opens a fixed store file in
+its working directory, a temporary directory holding a fresh token for that
+one child. The request and reply travel over pipes, not in arguments or the
+environment. Both old voters' ordinary entry then refuses with
+`RecoverySurrendered` and leaves the store unchanged. The competing intent is
+refused on both survivors. The restarted survivor replays the same receipt,
+and the lower candidate collects, seeds, publishes once and restarts as sole
+voter. The child enters recovery only through the test-only `Enabled` entry,
+with in-memory transports in one process tree. Real machines, the daemon and the TLS transport are not part of
+this test.
+That test and the other recovery fixtures plant the frozen roster, the old
+node rows and the recovery key. The
+[two-store approval test](../src/core/cluster/store/src/replication/tests/two_store_approval.rs)
+plants none of them. Four replicated stores grow from one bootstrap in the
+daemon's order. The bootstrap control node publishes its control CA, and
+each joining control node enrols with a join token and is activated with its
+own CA. Only then does the managed learner admission accept it, under a
+control-eligibility effect that refuses a node not yet activated. One managed
+transition makes four voters. The operator registers the recovery key through
+an ordinary command forwarded by a follower, and each store mirrors it.
+Raft stops cleanly on the four separate store files. Each of the four reads
+its own committed configuration, node rows and key, all identical. The
+approval manifests come from the two survivors' committed configurations,
+and each of the four mirrored keys verifies both signed approvals offline
+and refuses an altered one. Each survivor takes in its own approval, and the
+higher survivor converts to the lower candidate and replays the reply. Both
+old voters refuse the ordinary entry. The competing intent is refused, and
+the candidate collects once, seeds from its own equal log and publishes once.
+The published marker, seed and restarted store all carry the approved
+candidate's node ID. Only the candidate keeps a control role and CA, both
+lost voters' enrolled mesh keys are revoked at the one cut, and the sole
+voter restarts twice with the key intact. The fixture signing key, control
+CAs, leaf pins, mesh keys, the seed's clock samples and caller-asserted
+survivor authentication remain stand-ins, with the in-memory network and
+test gate, in one process. Without the CA publication and enrolment, the
+managed admission alone records a CA that no node row carries, and
+publication refuses with `CandidateAuthorityInconsistent`.
+The ignored `two_of_four_stores_approve_one_candidate_signed_by_the_cli`
+runs the same proof on Unix with the approvals signed by
+`canaveral recovery-key approve` from an explicitly provided CLI build,
+with a disposable key generated for the run and the survivors' wall clock.
+It never looks the CLI up on `PATH`: it refuses unless `CANAVERAL_TEST_CLI`
+is an absolute path to an executable that reports this checkout's version.
+The key file, manifests and CLI output stay in a private temporary
+directory, the key file is removed once both approvals are signed, each run
+has an empty environment and a 30-second limit, and a failing test kills
+and reaps only its own child. Test output contains no key material or
+approval signatures. Run it with
+`cargo build --locked -p canaveral-cli`, then
+`CANAVERAL_TEST_CLI="$PWD/target/debug/canaveral" cargo test --locked -p canaveral-store --lib two_store_approval -- --ignored`.
 `recovery_records_authenticated_receipts_idempotently` verifies that the
-candidate retains one immutable receipt per peer. Replay and re-enrolment
-remain to be tested across control nodes.
+candidate retains one immutable receipt per peer.
+
+The [offline rehearsal driver](../src/core/cluster/store/src/recovery/deployed_copy_tests.rs)
+is the ignored test `offline_rehearsal_on_detached_copies`. It serves a
+disposable Linux rehearsal on detached copies of one survivor of two or two
+of four stopped phase 1 stores, and it is not an end-to-end pass. Stop each
+daemon cleanly, then place the copies in `canaveral-offline-rehearsal`,
+directly inside a fresh, private `TMPDIR` on a disposable guest. Export
+`TMPDIR` before running the test. The input directory must be mode 0700 and
+owned by the test's user. Use mode 0600 for each file. The driver requires
+single-link regular files with the same owner and no group or other access.
+
+- `REHEARSAL`, holding exactly `canaveral disposable offline rehearsal copies v1`
+  and a newline;
+- `survivor-0.identity.json` and `survivor-0.state.sqlite3`, copies of a
+  survivor's `identity.json` and `store/state.sqlite3`, and the same pair
+  numbered 1 for a second survivor. The daemon marker must include the
+  installation, node, epoch and `replicated: true`. The identity must match
+  the stored marker.
+- `approval-0.json` and, for two survivors, `approval-1.json`, the output of
+  `canaveral recovery-key approve` for the manifest with the same number, for
+  the intake, publish, restart, compete, crash and
+  rejoin stages;
+- `SHA256SUMS`, in `sha256sum` text format, for every other file.
+
+Any other file, link or SQLite sidecar is refused. Run one stage per
+invocation. Set `CANAVERAL_OFFLINE_REHEARSAL_STAGE` to `derive`, `intake`,
+`publish`, `restart`, `compete`, `crash` or `rejoin`:
+
+```sh
+CANAVERAL_OFFLINE_REHEARSAL=disposable-copies-only \
+CANAVERAL_OFFLINE_REHEARSAL_STAGE=derive \
+CANAVERAL_OFFLINE_REHEARSAL_SUMS_SHA256="$(sha256sum "$TMPDIR/canaveral-offline-rehearsal/SHA256SUMS" | cut -d' ' -f1)" \
+cargo test --locked --offline -p canaveral-store --lib -- --exact --ignored --nocapture \
+  recovery::tests::publish::deployed_copy::offline_rehearsal_on_detached_copies
+```
+
+Without the opt-in the test does nothing and says so. Each invocation
+verifies the marker, the allowlist and every digest. It then copies the
+inputs, without opening them for writing, into a fresh private work
+directory (mode 0700, copies mode 0600), works only on those copies and
+removes them before it reports. It rechecks the input names, file identities,
+sizes and modification times at the end. Seeding also uses a temporary SQLite
+image under `TMPDIR` that a killed process may leave behind. Remove this
+private temporary directory after the run, including any interrupted run.
+It prints `REHEARSAL key=value` counters and outcomes only, never an ID,
+key, signature, receipt, record body or hash.
+
+`derive` runs the store's recovery open on each copy and requires exactly
+this build's schema and Raft format. It requires one installation and the
+initial epoch in every identity, installation record and committed epoch,
+and one stable, non-joint, activated roster on every survivor. When the
+roster trusts a survivor's CA, the survivor's own node row must carry that
+control role, CA and incarnation, as publication requires.
+Each survivor needs a mirrored recovery key equal to its applied record,
+the same on every survivor, and must have no recovery state, bootstrap,
+membership change, seal, leader command or learner admission in flight.
+Each survivor's frozen state must admit the manifest for each candidate,
+as intake checks it. `derive` reports, per survivor, whether its log tail
+is applied, its unapplied entries, its snapshot base, its key revision, its
+trusted voters, other members' rows that no longer match the roster,
+learners, node rows and host-only nodes, and its maintenance offers and
+activations, active renewal confirmations, loss pins and promise reservations.
+It also reports which survivor's log the selection rule would choose.
+It writes `manifest-<i>.json` per candidate in the format of
+[`recovery_approval.rs`](../src/apps/cli/src/cluster/recovery_approval.rs),
+with an empty `lostHosts`, into a new `canaveral-offline-rehearsal-manifests`
+directory beside the input directory, and refuses if that directory exists.
+
+`intake` takes in the candidate's approval twice and requires the same
+receipt. With two survivors, the lower node ID is the candidate. The higher
+survivor takes in its own approval and then converts to the candidate's
+(D120). The driver requires the same frozen frontier and the same receipt
+on a repeat, and requires that its own approval is now refused as a replay.
+The candidate then records the converted receipt twice, collects the
+complete set and selects the predicted source. Every copy's ordinary open
+must refuse with `RecoverySurrendered`. Intake checks the approval window
+against this machine's wall clock. `publish` runs `intake` and then seeds
+and publishes only when the selected log has no unapplied entry and no
+survivor has an outstanding offer, activation, active renewal confirmation,
+loss pin or promise reservation. It reports retained renewal history, the
+local renewal floor and the initial dispatch capability separately. These
+can outlive an active grant. Their presence alone does not block the
+attempt. Publication still checks the inherited history. If the driver
+finds a pending hold or an unapplied tail it reports
+`seed=skipped:<reason>` and stops after intake. A second publication must
+confirm the same receipt.
+
+After a confirmed publication the driver reads the published store back
+read-only, without starting it, and refuses unless every check below holds.
+It compares the store with the derived cut, the confirmed receipt and the
+selected survivor's frozen state, never with the store itself:
+
+- the candidate's identity, installation record and committed epoch on the
+  next epoch, with no surrender, approval, refusal, seed or old snapshot
+  left and the confirmed receipt recorded;
+- exactly one log entry, the sole-voter membership, applied and durable,
+  one index past the selected log in a fresh term the candidate leads, with
+  the selected log purged;
+- the candidate as the only voter and member, with no learner. Its roster
+  member is the frozen one, including its CA. The trust is that CA alone,
+  and the candidate's node row carries the control role, that CA and
+  incarnation. No other row keeps the role or a CA;
+- the frozen recovery key, applied and mirrored;
+- one revocation per lost voter row at the publication entry, in node ID
+  order, under the key and incarnation the frozen row records. Every frozen
+  revocation and read-back stays as it was. The complete node ID set and
+  each node's incarnation and mesh key must match the selected survivor.
+  Every node outside the lost set keeps its mesh authority;
+- the epoch's one recovery base and no change in flight. No offer,
+  activation, active renewal confirmation, loss pin or promise reservation.
+  The initial dispatch capability is unchanged and certifies only old-epoch
+  identities. No dispatch capability of the new epoch exists. The control
+  state passes the store's own snapshot validity check;
+- the retained renewal history and local renewal floor unchanged. Every
+  grant names the old epoch, and the history passes the store's own validity
+  and restore checks for the new epoch.
+
+It then reports `readback=verified` and counters: `readback_voters`,
+`readback_learners`, `readback_epoch_step`, lost voter revocations that are
+new, already present or without a row, retained renewals, whether the floor
+and the dispatch capability were carried, and `readback_new_epoch_dispatch`,
+`readback_new_epoch_claims` and `readback_active_holds`, which are always 0
+because any other value refuses.
+
+The counters fall into three groups. The publish gate permits seeding only
+when `unapplied_entries` and every hold counter are zero. Retained renewals,
+the renewal floor and the dispatch capability do not block, but they permit
+no claim on their own: the readback grants only what it verifies, that
+they were carried unchanged and pass the store's own checks for the new
+epoch. The rest are information only. `snapshot_base` does not permit
+anything, because publication drops the old snapshot and the readback
+requires it gone. The readback never builds or installs a snapshot of the
+new epoch. Its control state and history check is the one a joining
+member's snapshot validation uses, run on the published state.
+
+The opt-in `restart` stage starts from fresh copies and runs the same
+publication and independent read-only readback. When publication is skipped,
+it reports `restart=skipped:publication-skipped` and starts nothing. After
+`readback=verified`, it opens only the newly published work image, shuts
+it down, then opens and shuts down that same image again. Each open uses a
+fresh in-process `MemoryNetwork` with only the candidate attached. Open,
+checks and shutdown have bounded timeouts. `first_start=verified` and
+`restart=verified` each require a clean shutdown and a running store that
+showed the candidate's installation, node and next epoch as sole voter,
+with its carried CA as sole issuer and its mirrored recovery key intact.
+`copied_renewal_samples` counts the cutoff and watermark present at readback.
+Both starts check that the renewal floor and any old roster pin are unchanged,
+and that both samples are absent without a qualified renewal clock.
+The `survivor_N_renewal_roster_pinned` field reports the pin before intake.
+The driver uses the store grant tests' renewal gate for durable admission.
+That gate cannot sign for a host. Preserving an old pin does not qualify it
+for granting leases in the new epoch.
+
+With two of four, `restart`, `compete`, `crash` and `rejoin` check the other
+survivor on both starts of the winning candidate. That survivor must be a
+voter of the selected frozen roster. Its copy, opened replicated under its
+original marker, must refuse with exactly `RecoverySurrendered`. A higher-term
+vote and an append from its old-epoch identity, with its frozen incarnation,
+must each be refused as old and leave the leader's vote unchanged.
+`fenced_open_refusals`, `fenced_vote_refusals` and `fenced_append_refusals`
+count the starts that showed this. One of two, a skipped publication and the
+`publish` stage report none. The requests go straight to the leader's request
+handler without a transport. At this point the recovered group has only
+its sole voter, so there is no second accepted peer for comparison.
+
+The opt-in `rejoin` stage takes the same inputs and runs as `restart`. Then,
+with two of four, it starts the published work image again under a test clock
+and tries to take the other survivor back as its next incarnation, through
+the store's `Join`, promotion and membership paths. It takes the enrolment key
+from the committed node row only, and reports `rejoin=skipped:<reason>` and no
+rejoin counter when there is nothing to try: `publication-skipped`,
+`no-other-survivor`, `no-committed-enrolment`,
+`enrolment-is-not-a-leaf-key`, `stale-incarnation`, `incarnation-exhausted`,
+`node-not-active` or `node-has-volume-copies` (the driver cannot report what
+a real node holds).
+`node-has-demands`, when the store refuses `Join` for reservations or host
+network slices, and `test-timing-profile-refused` follow the counters already
+reported.
+
+The store refuses a wrong enrolment key (`rejoin_wrong_enrolment`) and learner
+admission before `Join` (`rejoin_early_admission`). Both leave the domain
+records unchanged. Refused admissions also preserve the roster revision. `Join`
+leaves the node `Joining`, without the control role or mesh admission, across
+a restart (`rejoin_join`, `rejoin_quarantine_restart`,
+`rejoin_quarantine_admission`). The missing control role
+described below would refuse those admissions by itself, so they do not isolate
+the quarantine. A report from another sender, a stale
+revocation watermark and a wrong enrolment key leave the domain records unchanged
+(`rejoin_wrong_cleanup_refusals=3`). An exact, empty report and the full mesh
+drain then promote it, closing only its own revocation (`rejoin_promotion`,
+`rejoin_other_revocations`).
+
+After promotion the stage checks that the membership request actually reaches
+the domain's learner rule for this incarnation (`rejoin_admission_rule=refused`).
+It uses the lease-aware membership mode of a deployment running ordinary
+renewal. Otherwise a retained roster pin can block the request before that
+rule runs. The test repeats the predicate on an in-memory copy of the row
+with only its control role restored. Only that copy qualifies. Publication
+removed the role and neither `Join` nor promotion restores it.
+
+The stage ends at `rejoin=incomplete:control-role-not-restored`. It grants
+no role, adds no learner and shows no snapshot install or catch-up. The
+detached copy of the surrendered survivor still refuses its old epoch
+(`rejoin_original_image`).
+
+A separate synthetic test,
+`operator_configured_control_admits_the_rejoined_survivor_as_a_learner_across_restart`,
+carries on from that refusal on a private published fixture image. The
+fixture operator grants the control role with the ordinary `ConfigureNode`
+mutation at the node's current version and incarnation, keeping its host
+roles. The domain's learner rule then admits the enrolled key with a fresh CA,
+and an empty learner installs a snapshot. The test edits the installation
+using its current version and checks the committed name and version on the
+learner's disk. It restarts both stores, checks that the first edit survived
+and repeats the check with a second edit. The learner stays a learner and
+the surrendered copy stays refused. This shows what an operator's
+configuration allows on in-memory transport and a test clock.
+Recovery does not restore the role by itself, the rehearsal on copied data
+never grants it, and the test claims no runtime authority.
+
+The stage's stand-ins are an in-memory network, the test clock, a synthetic
+timing profile committed to the work image, a synthetic mesh key, certificate
+fingerprint and disposable P-256 CA, the empty cleanup report and
+caller-asserted authentication of the returning node.
+
+The opt-in `compete` stage requires two survivors of four and uses the two
+existing CLI-signed approvals, one naming each survivor. Two tasks in the
+same test process wait at a bounded rendezvous and then independently take in
+their own approvals on separate private copies. Both durable self-pledges
+must finish before either claim is delivered. The rendezvous makes both
+intakes eligible to run concurrently, with no requirement that their SQLite
+transactions overlap or commit in any particular order. Collection and
+publication on both copies must first refuse because each has only its own
+receipt. The driver then supplies the higher candidate's approval and
+self-pledge to the lower survivor, which must refuse it. It delivers the
+lower candidate's approval and self-pledge to the higher survivor, which must
+convert. Those deliveries run in that order. The driver asserts the sending
+peer's identity from the copy that returned each durable receipt.
+
+`competing_self_pledges=2` and `competing_incomplete_sets=2` record the
+self-pledges and their collection and publication refusals. The driver
+reports `competing_higher_claim=refused`, requires the lower candidate to
+collect both receipts, and verifies `competing_loser_publish=refused` after
+the converted survivor fails both collection and publication and leaves no
+published store. The lower candidate then follows the same eligibility
+checks, readback and two isolated starts as `restart`. Fresh approvals are
+checked against the invocation's real wall clock, as in `intake`.
+
+The opt-in `crash` stage rehearses proof 8's acknowledger crash. It takes the
+same inputs and the same path as `compete`, except for the higher survivor's
+conversion. That runs in a child of the test executable, the one the
+conversion crash test uses, on the driver's own work copy. The child is
+authorized by a fresh token in that private copy's directory and receives the
+approval, the candidate's receipt and the invocation's time over a pipe. The
+driver allows ten seconds in total to send the request and receive the
+reply. The envelope allows for both copies of the signed lists. Either end
+refuses an oversized request. Even on a timeout the driver kills and
+reaps that one child through its `Child` handle before the candidate records
+the reply. It checks that the converted survivor's journal already holds
+the receipt and that both copies refuse collection and publication.
+Only then does it replay the same claim against the reopened copy, which must
+return the identical receipt. The reply read before the kill is used for
+these comparisons and is never recorded.
+
+`competing_self_pledges` counts the self-pledges, `crash_child_deaths=1` the
+process killed before the receipt was recorded,
+`crash_conversion_durable=1` the journal check,
+`crash_blocked_publications=2` the two refusals to publish,
+`crash_replay_identical=1` the replay and `crash_winner_restart=verified` the
+published candidate's two isolated starts. A replay tail or hold still skips
+publication, and then there is no `crash_winner_restart`. Only the
+acknowledging process dies, and only after its transaction committed and it
+replied. A kill during the transaction, loss of the candidate, power or disk
+failure and a relaunched daemon are not covered. The replay reopens the store
+in the driver's own process.
+
+The rehearsal uses the test-only `Enabled` entry, the default replay policy,
+the seed timing and two test clock samples, caller-asserted survivor
+authentication and a domain effect that applies the domain's own
+`remove_control_authority` under the version the frozen log records (or a
+placeholder when no retained entry records one). The restart evidence is
+local store startup only. Production recovery, daemon startup, real
+transports and TLS, replication, a completed rejoin, signing or dispatch authority,
+host fencing, replaying a tail, draining holds, and wait timing on a
+qualified clock remain untested here. Twelve regular tests use fixture stores.
+The competition fixture puts the higher-ID survivor first and gives it the
+selected log. The lower candidate still publishes and starts twice. With
+an unapplied tail on the selected log, the same competition converges and
+skips seeding, publication and both starts. Another runs `crash` on both of
+those fixtures.
+One gives the selected survivor a fully applied log
+with two offers and an activation. Intake succeeds and the driver reports
+`seed=skipped:holds-present` and `publish=skipped`. The restart stage
+also stops on that fixture and on a fixture with an unapplied tail. A
+positive restart fixture carries a sampled renewal cutoff into publication
+and checks that it is absent after both opens. A separate fixture pins a
+roster through the running store before a membership change. Opening its
+published image without durable admission is refused. The driver starts
+and restarts a fresh publication with the test gate. Another gives the survivor a
+retained renewal grant with no active confirmation, the initial dispatch
+capability and a renewal floor, but no hold. The driver publishes, and the
+readback reports them carried. A further test runs the same pipeline on a
+private copy. It then alters copies of the published store: an extra log
+entry, an extra voter, a lost voter's control role, a changed host mesh key,
+a missing host row, the recovery key, a missing revocation, dispatch of the
+new epoch, a dropped dispatch capability,
+an active renewal confirmation, a retagged renewal and a dropped floor. The
+readback refuses each with its own reason.
+
+The
+[signed intake tests](../src/core/cluster/store/src/recovery/intake_tests.rs)
+cover D124 on each survivor. They refuse a forged, altered,
+other-key, rotated-out-key or other-context signature without recording
+anything. They refuse an approval that is expired, misdated, bound to
+another installation, epoch, roster, candidate or lost list, or that loses
+two of three, and record each refusal. Taking in the exact approval again
+returns the same receipt, even after a restart or expiry. Another approval
+with a taken nonce, or the original approval after a D120 conversion, is
+refused and recorded as a replay. A schema 54 store upgrades with its key and
+pledge intact. The disabled entry point refuses before opening the store.
+Replay and re-enrolment remain to be tested across control nodes.
+The [publication tests](../src/core/cluster/store/src/recovery/publish_tests.rs)
+also publish an image carrying old-epoch renewal confirmations, maintenance
+offers and an activation, start the recovery epoch and install its snapshot
+on a member of that epoch, which then holds the same obligations. They
+refuse forged images with a missing, extra or misplaced recovery base, an
+old claim retagged as one of the new epoch or bound to the new roster, and
+an initial-epoch image carrying a base. Publication refuses replayed holds
+that no new member could install and leaves no store.
+`an_empty_learner_takes_the_recovery_epoch_only_from_its_snapshot`
+provisions a genuinely empty learner of the recovery epoch and refuses,
+before writing anything, the disabled entry point, the ordinary empty-member
+path, the initial epoch, a missing, stale or foreign seed and a transport of
+another epoch. The pending learner refuses a start without a seed,
+standalone, under another installation, node or epoch, as a bootstrap or
+for recovery, and a tampered marker, identity or log. It stores and applies
+no epoch-1 entry, and refuses an older, newer or foreign image and one that
+lacks the epoch record, staying pending. The epoch's hold-carrying snapshot
+then gives it the epoch and every inherited hold, it applies the log that
+follows and refuses an older image, and after a restart it is a learner
+that refuses old-epoch votes and appends, reads nothing locally, never
+campaigns and cannot bootstrap or publish an epoch.
+`an_empty_learner_joins_the_recovery_epoch_through_raft_and_restarts` adds
+such a learner to a running recovery epoch, which sends it the snapshot and
+log through Raft; it restarts, catches up again and does not campaign once
+the leader stops. That join uses the hold-carrying image, whose inherited
+dispatch capability names only an old-epoch identity: the sole voter
+negotiates and commits support of its own epoch before adding the learner,
+which then holds every inherited hold exactly.
+`a_recovery_epoch_certifies_a_learner_again_before_promoting_it` refuses to
+promote a learner that cannot carry dispatch on a fresh channel and then
+promotes it into the epoch's own capability.
+The [dispatch tests](../src/core/cluster/store/src/recovery/dispatch_tests.rs)
+publish a lone survivor's own log carrying a real keyed protected grant and
+a real dispatch activation. Publication compacts that log, so the gated
+sole voter, which cannot use the inherited capability and is refused while
+its own transport cannot carry dispatch, commits support for its own
+identity and adds a genuinely empty, gated learner through Raft. The learner
+restores the keyed grant, keeps the renewal history and the inherited
+capability exactly, and restarts. Images that relabel the grant or either
+capability, file one under the wrong epoch or place the epoch's own before
+its base are refused.
+
+The first [store integration test](../src/core/cluster/store/src/recovery/store_integration_tests.rs)
+uses a publication without VM dispatch history. Two survivors of four
+revoke both lost voters at one cut. The lost voter in slot 1
+returns through `Join` and stays quarantined across a leader restart. The
+managed membership path refuses it as a learner both before the join and
+while it is quarantined. Before the join, a promotion is stale. A cleanup
+report older than the cut, and a proof for slot 0's revocation, are
+refused and write nothing. It is promoted only after exact cleanup, under a
+qualified profile committed as an ordinary Raft entry, with a full drain on
+the leader's clock. Then `create_learner` provisions an empty store under
+the same node ID, which the leader admits. That store installs the epoch's
+snapshot, applies the log and catches up across a restart of both nodes.
+Slot 0's revocation stays open throughout. It uses the test-only
+`Enabled` gate and the fixture key, rows, domain effect, in-memory network
+and clock gate as stand-ins.
+A second test runs the same cut from a selected image that is the other
+survivor's own installation, with a real keyed protected grant and a real
+dispatch activation for that survivor's exact voter. The candidate replays
+it under the renewal policy, and leads under that policy with lease-aware
+membership. Slot 1 rejoins and is promoted. The inherited capability
+certifies no voter. If the sole voter's transport cannot carry dispatch,
+the prepared intent stays pending and the refused apply commits no
+membership or capability. Retrying the same operation first certifies
+exactly the voter of the new epoch.
+The gated, empty learner restores the grant and holds both capabilities and
+both cut slots exactly, across a restart of both nodes.
+Once that learner holds the snapshot, and again after the restart, the test
+covers proof 8's command to the earlier incarnation. It compares the same
+commands for incarnation 2 and incarnation 3, with leader, epoch, roster and
+learner role unchanged. The leader's receive path refuses the node's own
+inventory report, forwarded as incarnation 2 at the current epoch, and the
+rejoined learner cannot forward it as its predecessor. Committed as leader
+entries, the report, the scheduler's `SetPlacementHold` and an operator's
+`ConfigureNode` for incarnation 2 apply as `StaleIncarnation`. None of them
+writes a record. The same commands for incarnation 3 apply on both
+replicas. The report also succeeds through the learner's own forwarding.
+The sender
+identity handed to the receive path stands in for TLS authentication; the
+old machine itself, its epoch-1 store and the daemon's routing of a late
+command are not part of the test.
+
+The [keyed grant tests](../src/core/cluster/store/src/recovery/grant_tests.rs)
+confirm a real protected renewal through the leader-command path, publish
+it, and install the recovery epoch's snapshot on a gated member, which
+restores the keyed grant against the inventory and ledger at the old
+epoch. Publication refuses a keyed grant whose old leader renews an
+execution of the new epoch, whose committing term the ledger never
+recorded, or that is filed under another execution, and leaves no store;
+snapshot validation refuses the first.
+
+The [old-reader tests](../src/core/cluster/store/src/tests/old_readers.rs)
+pin the gate that keeps a store of a new epoch, and maintenance
+activations, away from earlier binaries. Schema 56, `CNVSNP44` and
+`canaveral-store/32` change together. A store moved to epoch 2 is at schema
+56, which a binary with schema 55 refuses at open, and its snapshot carries
+a marker that binary does not install. Neither current ALPN negotiates with
+it. `schema_upgrade_reseals_the_first_release_snapshot` upgrades the
+0.10.0-rc.1 image from schema 52 and a `CNVSNP43` image from schema 55 to
+the same resealed golden, and the earlier markers and ALPNs are refused.
+
+The [clock tests](../src/core/cluster/store/src/recovery/clock_tests.rs)
+cover gate 3 of recovery. They publish another survivor's image and a lone
+survivor's own image, each carrying a renewal floor, a promise reservation
+and a loss anchor measured on the source's clock, and start the result on a
+controlled clock. Under another origin, and under a reused origin ahead of
+or behind the copied reading, the first sample stamps a fresh cutoff and
+restarts the reservation's full hold, a restart on the same clock keeps the
+fresh cutoff and a reboot restarts it. The copied loss anchor names the old
+epoch and is gone after start.
 
 Use logical or injected clocks for expiry, backoff and retries. For
 multi-process tests, wait for a readiness line, acknowledgement, socket

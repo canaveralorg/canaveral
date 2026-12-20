@@ -54,7 +54,7 @@ pub(crate) struct ReplacementCommand {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-enum MeshProof {
+pub(crate) enum MeshProof {
     Acknowledged,
     Drained {
         start: RenewalInstant,
@@ -62,7 +62,7 @@ enum MeshProof {
     },
 }
 
-fn qualified_profile(rows: &Rows<'_>) -> StorageResult<Option<LossTimingProfile>> {
+pub(super) fn qualified_profile(rows: &Rows<'_>) -> StorageResult<Option<LossTimingProfile>> {
     let lab = lab_loss_timing(rows)?;
     Ok(loss_timing_profile(rows)?.filter(|profile| profile.provenance.qualifies(lab)))
 }
@@ -128,9 +128,8 @@ pub(crate) fn apply(
     };
     let fences = mesh_fences(&rows)?;
     if !fences
-        .revocations
-        .get(&revocation)
-        .is_some_and(|fence| fence.target == target)
+        .at(revocation)
+        .any(|(_, fence)| fence.target == target)
     {
         return Ok(rejected(ErrorCode::VersionConflict));
     }
@@ -289,11 +288,12 @@ impl SqliteStore {
         let Some((source, release_only)) = source else {
             return Ok(ReplacementStep::Complete);
         };
-        let Some((&revocation, _)) = snapshot
+        let Some(revocation) = snapshot
             .mesh_fences
             .revocations
             .iter()
             .find(|(_, fence)| fence.target == target)
+            .map(|(revision, _)| revision.index)
         else {
             let command = mesh_fencing::MeshFenceCommand::RevokeLost {
                 target,

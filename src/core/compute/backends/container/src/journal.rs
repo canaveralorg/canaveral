@@ -9,7 +9,14 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path};
 use uuid::Uuid;
 
-const MAGIC: &[u8] = b"CNVREPL4";
+/// The envelope this release writes. Its replica entries record their
+/// object prefix (CVRL-205).
+const MAGIC: &[u8; 8] = b"CNVREPL5";
+/// The envelope 0.10.0-rc.1 wrote, read for one release through the
+/// caller's upgrade. Every checkpoint is written as [`MAGIC`], so once this
+/// release stores the journal a binary that knows only `CNVREPL4` refuses
+/// to open it instead of misreading entries it cannot interpret.
+const PREVIOUS: &[u8; 8] = b"CNVREPL4";
 pub(crate) const NAME: &str = ".replicas";
 const STAGING: &str = ".replicas-next";
 const ANCHOR: &str = "user.canaveral.replica-v2";
@@ -210,7 +217,15 @@ impl Journal {
         Ok(Some(bytes))
     }
 
-    pub(crate) fn load<T: DeserializeOwned + Serialize>(&mut self, initial: T) -> Result<T, Error> {
+    /// Loads the published checkpoint, or stores and returns `initial` in a
+    /// fresh root. A `CNVREPL4` payload passes through `upgrade` before it
+    /// is decoded; any other envelope refuses with [`Error::Journal`]. The
+    /// upgraded state is written as `CNVREPL5` at the next store.
+    pub(crate) fn load<T: DeserializeOwned + Serialize>(
+        &mut self,
+        initial: T,
+        upgrade: impl FnOnce(serde_json::Value) -> Result<serde_json::Value, Error>,
+    ) -> Result<T, Error> {
         let current = self.read(NAME)?;
         let Some(anchor) = &self.anchor else {
             if current.is_some() {
@@ -242,14 +257,19 @@ impl Journal {
             self.anchor.as_mut().ok_or(Error::Journal)?.initializing = false;
             self.pin()?;
         }
-        let payload = bytes
-            .strip_prefix(MAGIC)
-            .and_then(|bytes| bytes.split_at_checked(32))
-            .ok_or(Error::Journal)?;
-        if payload.0 != digest(payload.1) {
+        let (magic, framed) = bytes.split_at_checked(MAGIC.len()).ok_or(Error::Journal)?;
+        let (checksum, payload) = framed.split_at_checked(32).ok_or(Error::Journal)?;
+        if checksum != digest(payload) {
             return Err(Error::Journal);
         }
-        serde_json::from_slice(payload.1).map_err(|_| Error::Journal)
+        if magic == MAGIC {
+            serde_json::from_slice(payload).map_err(|_| Error::Journal)
+        } else if magic == PREVIOUS {
+            let previous = serde_json::from_slice(payload).map_err(|_| Error::Journal)?;
+            serde_json::from_value(upgrade(previous)?).map_err(|_| Error::Journal)
+        } else {
+            Err(Error::Journal)
+        }
     }
 
     pub(crate) fn healthy(&self) -> Result<(), Error> {
@@ -291,10 +311,7 @@ impl Journal {
         if !private_file(&staged)? {
             return Err(Error::Journal);
         }
-        let mut bytes = Vec::with_capacity(MAGIC.len() + 32 + payload.len());
-        bytes.extend(MAGIC);
-        bytes.extend(digest(&payload));
-        bytes.extend(payload);
+        let bytes = frame(MAGIC, payload);
         staged.set_len(0)?;
         staged.write_all(&bytes)?;
         self.sync_file(&staged)?;
@@ -372,6 +389,31 @@ fn digest(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
 
+/// The envelope: magic, the SHA-256 of the payload, then the payload.
+fn frame(magic: &[u8; 8], payload: Vec<u8>) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(magic.len() + 32 + payload.len());
+    bytes.extend(magic);
+    bytes.extend(digest(&payload));
+    bytes.extend(payload);
+    bytes
+}
+
+#[cfg(test)]
+impl Journal {
+    /// Writes `data` in the `CNVREPL4` envelope 0.10.0-rc.1 wrote, as the
+    /// state an upgrade finds. Only tests write the previous envelope.
+    pub(crate) fn store_previous(&mut self, data: &impl Serialize) -> Result<(), Error> {
+        let payload = serde_json::to_vec(data).map_err(|_| Error::Journal)?;
+        let image = frame(PREVIOUS, payload);
+        self.anchor.as_mut().ok_or(Error::Journal)?.digest = digest(&image);
+        self.pin()?;
+        let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::CLOEXEC;
+        let file = fs::openat(&self.directory, NAME, flags, Mode::RUSR | Mode::WUSR)?;
+        File::from(file).write_all(&image)?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -386,11 +428,12 @@ mod tests {
         sequence: u64,
     }
 
-    /// Pins the bytes of the replica journal file `.replicas`: magic
-    /// `CNVREPL4`, the SHA-256 of the payload, then the JSON payload; and
-    /// the JSON shape of the directory anchor that vouches for it. Changing
-    /// them needs a new magic and a migration, never an edit of this
-    /// constant alone.
+    /// Pins the bytes 0.10.0-rc.1 wrote to the replica journal file
+    /// `.replicas`: magic `CNVREPL4`, the SHA-256 of the payload, then the
+    /// JSON payload; and the JSON shape of the directory anchor that vouches
+    /// for it. The constants are frozen. This release still opens the image
+    /// through the caller's upgrade and writes its next checkpoint as
+    /// `CNVREPL5`, which a `CNVREPL4` reader refuses.
     #[test]
     fn cnvrepl4_golden() {
         // golden:begin container-cnvrepl4
@@ -403,43 +446,147 @@ mod tests {
         const PAYLOAD: &str = r#"{"organisation":"00000000-0000-0000-0000-000000000011","replicas":["web","sidecar"],"floor":4,"sequence":9}"#;
         const ANCHOR_JSON: &str = r#"{"root":"00000000-0000-0000-0000-000000000021","device":7,"inode":8,"digest":[161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161],"initializing":false}"#;
         // golden:end container-cnvrepl4
-        let sample = Sample {
+        let dir = private_root();
+        let path = dir.path().canonicalize().unwrap();
+        let file = path.join(NAME);
+        let golden = image(HEADER, PAYLOAD);
+        assert_eq!(&golden[..8], PREVIOUS);
+        assert_eq!(frame(PREVIOUS, PAYLOAD.as_bytes().to_vec()), golden);
+        pins_anchor_shape(ANCHOR_JSON);
+
+        // The previous envelope reaches the decoder only through the upgrade.
+        let mut upgraded = Vec::new();
+        let loaded = vouch_and_load(&path, &golden, |previous| {
+            upgraded.push(previous.clone());
+            Ok(previous)
+        })
+        .unwrap();
+        assert_eq!(loaded, sample());
+        assert_eq!(
+            upgraded,
+            [serde_json::from_str::<serde_json::Value>(PAYLOAD).unwrap()]
+        );
+        // A refused upgrade refuses the open.
+        assert!(matches!(
+            vouch_and_load(&path, &golden, |_| Err(Error::Journal)),
+            Err(Error::Journal)
+        ));
+        let mut tampered = golden.clone();
+        *tampered.last_mut().unwrap() ^= 1;
+        assert!(matches!(
+            vouch_and_load(&path, &tampered, |_| panic!("upgraded a corrupt payload")),
+            Err(Error::Journal)
+        ));
+
+        // The next checkpoint is written in the current envelope, which the
+        // previous release refuses: its reader strips `CNVREPL4` only.
+        assert_eq!(vouch_and_load(&path, &golden, Ok).unwrap(), sample());
+        let mut journal = Journal::open(&path).unwrap();
+        let state: Sample = journal.load(initial(), Ok).unwrap();
+        journal.store(&state).unwrap();
+        drop(journal);
+        let written = std::fs::read(&file).unwrap();
+        assert_eq!(&written[..8], MAGIC);
+        assert!(written.strip_prefix(PREVIOUS.as_slice()).is_none());
+        assert_eq!(
+            Journal::open(&path)
+                .unwrap()
+                .load(initial(), |_| panic!("upgraded the current envelope"))
+                .unwrap(),
+            sample()
+        );
+    }
+
+    /// Pins the bytes of the replica journal file `.replicas`: magic
+    /// `CNVREPL5`, the SHA-256 of the payload, then the JSON payload. The
+    /// anchor keeps the shape `container-cnvrepl4` pins. Changing them needs
+    /// a new magic and a migration, never an edit of this constant alone.
+    #[test]
+    fn cnvrepl5_golden() {
+        // golden:begin container-cnvrepl5
+        const HEADER: &str = concat!(
+            // CNVREPL5
+            "434e565245504c35",
+            // SHA-256 of the payload
+            "68ffd763fbcbcfe9faf3dcdc3a59237e9f2e513b4675861a19f84587f669e425",
+        );
+        const PAYLOAD: &str = r#"{"organisation":"00000000-0000-0000-0000-000000000011","replicas":["web","sidecar"],"floor":4,"sequence":9}"#;
+        // golden:end container-cnvrepl5
+        let dir = private_root();
+        let path = dir.path().canonicalize().unwrap();
+        let file = path.join(NAME);
+
+        let mut journal = Journal::open(&path).unwrap();
+        let fresh = journal.load(initial(), |_| panic!("upgraded a fresh journal"));
+        assert_eq!(fresh.unwrap(), initial());
+        journal.store(&sample()).unwrap();
+        drop(journal);
+        let encoded = std::fs::read(&file).unwrap();
+        let golden = image(HEADER, PAYLOAD);
+        assert_eq!(encoded, golden);
+        let loaded = vouch_and_load(&path, &golden, |_| panic!("upgraded the current envelope"));
+        assert_eq!(loaded.unwrap(), sample());
+
+        // Neither an older nor a newer envelope opens, nor a truncated one.
+        for magic in [b"CNVREPL3", b"CNVREPL6", b"CNVREPL0"] {
+            let mut other = golden.clone();
+            other[..8].copy_from_slice(magic);
+            assert!(
+                matches!(vouch_and_load(&path, &other, Ok), Err(Error::Journal)),
+                "{} opened",
+                String::from_utf8_lossy(magic)
+            );
+        }
+        for length in [0, 7, 8, 39, 40, golden.len() - 1] {
+            assert!(
+                matches!(
+                    vouch_and_load(&path, &golden[..length], Ok),
+                    Err(Error::Journal)
+                ),
+                "a journal truncated to {length} bytes loaded"
+            );
+        }
+    }
+
+    fn sample() -> Sample {
+        Sample {
             organisation: Uuid::from_u128(0x11),
             replicas: vec!["web".into(), "sidecar".into()],
             floor: Some(4),
             sequence: 9,
-        };
-        let initial = || Sample {
+        }
+    }
+
+    fn initial() -> Sample {
+        Sample {
             organisation: Uuid::from_u128(0x11),
             replicas: Vec::new(),
             floor: None,
             sequence: 0,
-        };
+        }
+    }
+
+    /// An initialized private root.
+    fn private_root() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().canonicalize().unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let file = path.join(".replicas");
-
         let mut journal = Journal::open(&path).unwrap();
-        assert_eq!(journal.load(initial()).unwrap(), initial());
-        journal.store(&sample).unwrap();
-        drop(journal);
-        let encoded = std::fs::read(&file).unwrap();
-        let header: String = encoded[..8 + 32]
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        assert_eq!(header, HEADER);
-        assert_eq!(std::str::from_utf8(&encoded[8 + 32..]).unwrap(), PAYLOAD);
+        journal.load(initial(), Ok).unwrap();
+        dir
+    }
 
-        let header: Vec<u8> = (0..HEADER.len())
+    fn image(header: &str, payload: &str) -> Vec<u8> {
+        let header: Vec<u8> = (0..header.len())
             .step_by(2)
-            .map(|at| u8::from_str_radix(&HEADER[at..at + 2], 16).unwrap())
+            .map(|at| u8::from_str_radix(&header[at..at + 2], 16).unwrap())
             .collect();
-        let golden = [header, PAYLOAD.as_bytes().to_vec()].concat();
+        [header, payload.as_bytes().to_vec()].concat()
+    }
 
-        // The anchor is pinned with fixed identities; a live one names the
-        // real lock file and a random root.
+    /// The anchor is pinned with fixed identities; a live one names the
+    /// real lock file and a random root.
+    fn pins_anchor_shape(json: &str) {
         let anchor = Anchor {
             root: Uuid::from_u128(0x21),
             device: 7,
@@ -447,34 +594,27 @@ mod tests {
             digest: [0xa1; 32],
             initializing: false,
         };
-        assert_eq!(serde_json::to_string(&anchor).unwrap(), ANCHOR_JSON);
-        let decoded: Anchor = serde_json::from_str(ANCHOR_JSON).unwrap();
+        assert_eq!(serde_json::to_string(&anchor).unwrap(), json);
+        let decoded: Anchor = serde_json::from_str(json).unwrap();
         assert_eq!(
             (decoded.root, decoded.device, decoded.inode, decoded.digest),
             (anchor.root, anchor.device, anchor.inode, anchor.digest)
         );
         assert!(!decoded.initializing);
+    }
 
-        // Write an image and make the anchor vouch for it, so that only the
-        // envelope check stands between the image and a load.
-        let vouch_and_load = |image: &[u8]| {
-            let mut journal = Journal::open(&path).unwrap();
-            journal.anchor.as_mut().unwrap().digest = digest(image);
-            journal.pin().unwrap();
-            drop(journal);
-            std::fs::write(&file, image).unwrap();
-            Journal::open(&path).unwrap().load(initial())
-        };
-        assert_eq!(vouch_and_load(&golden).unwrap(), sample);
-
-        let mut predecessor = golden.clone();
-        predecessor[..8].copy_from_slice(b"CNVREPL3");
-        assert!(matches!(vouch_and_load(&predecessor), Err(Error::Journal)));
-        for length in [0, 7, 8, 39, 40, golden.len() - 1] {
-            assert!(
-                matches!(vouch_and_load(&golden[..length]), Err(Error::Journal)),
-                "a journal truncated to {length} bytes loaded"
-            );
-        }
+    /// Writes an image and makes the anchor vouch for it, so that only the
+    /// envelope check stands between the image and a load.
+    fn vouch_and_load(
+        path: &Path,
+        image: &[u8],
+        upgrade: impl FnOnce(serde_json::Value) -> Result<serde_json::Value, Error>,
+    ) -> Result<Sample, Error> {
+        let mut journal = Journal::open(path).unwrap();
+        journal.anchor.as_mut().unwrap().digest = digest(image);
+        journal.pin().unwrap();
+        drop(journal);
+        std::fs::write(path.join(NAME), image).unwrap();
+        Journal::open(path).unwrap().load(initial(), upgrade)
     }
 }

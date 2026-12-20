@@ -7,7 +7,7 @@ use canaveral_supervisor::{
 #[cfg(test)]
 use canaverald::control_renewal::roster_from_verified_checkpoint;
 use canaverald::control_renewal::{
-    renewal_roster_from_verified_checkpoint, HostHeartbeats, RosterHandoff,
+    renewal_roster_from_verified_checkpoint, AuthorityEpoch, HostHeartbeats, RosterHandoff,
 };
 use clap::Args;
 use rustls::pki_types::ServerName;
@@ -57,6 +57,10 @@ pub(crate) struct Join {
 #[serde(deny_unknown_fields)]
 pub(crate) struct MemberState {
     installation_id: Uuid,
+    // Pin the epoch before contacting any voter. D122 assigns legacy
+    // enrolments to the initial epoch, whose file stays byte-identical.
+    #[serde(default = "initial_epoch", skip_serializing_if = "is_initial_epoch")]
+    epoch: u64,
     node_id: Uuid,
     endpoints: Vec<SocketAddr>,
     authorities: Vec<PublicControlCa>,
@@ -87,7 +91,32 @@ enum Phase {
     },
 }
 
+fn initial_epoch() -> u64 {
+    AuthorityEpoch::BOOTSTRAP.get()
+}
+
+fn is_initial_epoch(epoch: &u64) -> bool {
+    *epoch == initial_epoch()
+}
+
 impl MemberState {
+    fn accepts_epoch(&self, epoch: Option<u64>) -> bool {
+        AuthorityEpoch::new(self.epoch).is_some_and(|pin| pin.admits_offer(epoch))
+    }
+
+    fn accepts_checkpoint(&self, checkpoint: &Checkpoint) -> bool {
+        self.accepts_epoch(Some(checkpoint.epoch))
+    }
+
+    /// The epoch this member's lanes run in, from its saved pin. Recovery by
+    /// approval is disabled, so only the bootstrap epoch runs: a pin of a
+    /// later epoch, authentic or edited, starts no lane.
+    pub(super) fn operating_epoch(&self) -> Result<AuthorityEpoch, Failure> {
+        AuthorityEpoch::new(self.epoch)
+            .filter(|pin| *pin == AuthorityEpoch::BOOTSTRAP)
+            .ok_or_else(|| local("member operations run only in the bootstrap epoch"))
+    }
+
     #[cfg(test)]
     pub(super) fn placement_fixture(
         endpoint: SocketAddr,
@@ -99,6 +128,7 @@ impl MemberState {
             node_id: certificate.subject.node_id,
             endpoints: vec![endpoint],
             authorities: vec![ca],
+            epoch: initial_epoch(),
             _bundle_revision: 0,
             checkpoint: None,
             renewal_handoff: None,
@@ -142,8 +172,46 @@ impl MemberState {
         state.with_placement_checkpoint(checkpoint.clone())
     }
 
+    /// An enrolled member pinned to `checkpoint`, contacting `endpoints` in
+    /// that order, saved in `directory` as `join` leaves it.
+    #[cfg(test)]
+    pub(super) fn enrolled_fixture(
+        directory: &Path,
+        key: &KeyPair,
+        certificate: Issued,
+        checkpoint: &Checkpoint,
+        endpoints: Vec<SocketAddr>,
+    ) -> Self {
+        let mut state = Self::vm_pair_fixture(certificate, checkpoint, endpoints);
+        state.private_key = STANDARD.encode(key.serialize_der());
+        state.write(directory, false).unwrap();
+        state
+    }
+
+    /// The persisted checkpoint and certificate.
+    #[cfg(test)]
+    pub(super) fn pins(&self) -> (Option<&Checkpoint>, Option<&Issued>) {
+        let certificate = match &self.phase {
+            Phase::Active { certificate } => Some(certificate),
+            Phase::Pending { .. } => None,
+        };
+        (self.checkpoint.as_ref(), certificate)
+    }
+
     pub fn read(directory: &Path) -> Result<Option<Self>, Failure> {
-        load(&directory.join(FILE))
+        let state: Option<Self> = load(&directory.join(FILE))?;
+        if state.as_ref().is_some_and(|state| {
+            state.epoch == 0
+                || state
+                    .checkpoint
+                    .as_ref()
+                    .is_some_and(|pin| !state.accepts_checkpoint(pin))
+        }) {
+            return Err(local(
+                "member checkpoint does not match the enrolment epoch",
+            ));
+        }
+        Ok(state)
     }
 
     pub(crate) fn vm_placement(directory: &Path) -> Result<serde_json::Value, Failure> {
@@ -173,6 +241,13 @@ impl MemberState {
         trust: Trust,
         replace: bool,
     ) -> Result<(), Failure> {
+        if trust
+            .checkpoint
+            .as_ref()
+            .is_some_and(|pin| !self.accepts_checkpoint(pin))
+        {
+            return Err(local("initial checkpoint differs from the enrolment epoch"));
+        }
         self.update_trust(trust, Some(&certificate))?;
         mesh::IdentityFile::open_or_create(directory, subject, self.pending_mesh_key.take())?;
         self.phase = Phase::Active { certificate };
@@ -188,7 +263,10 @@ impl MemberState {
         let key = key_from_base64(private_key)?;
         if let Some(state) = Self::read(directory)? {
             let (enrolled, saved_key) = state.local_identity()?;
-            if enrolled != subject || public_key(&saved_key) != public_key(&key) {
+            if enrolled != subject
+                || public_key(&saved_key) != public_key(&key)
+                || !state.accepts_checkpoint(&checkpoint)
+            {
                 return Err(local("member enrolment does not match the first voter").into());
             }
             return Ok(state);
@@ -221,6 +299,7 @@ impl MemberState {
             node_id: subject.node_id,
             endpoints,
             authorities,
+            epoch: checkpoint.epoch,
             _bundle_revision: 0,
             checkpoint: None,
             renewal_handoff: None,
@@ -330,6 +409,7 @@ pub(crate) async fn join(args: Join) -> Result<serde_json::Value, Failure> {
     let mut state = match MemberState::read(&directory)? {
         Some(state) => {
             if state.installation_id != offer.installation_id
+                || !state.accepts_epoch(offer.epoch)
                 || args.node_id.is_some_and(|node_id| state.node_id != node_id)
                 || matches!(state.phase, Phase::Active { .. })
             {
@@ -345,6 +425,7 @@ pub(crate) async fn join(args: Join) -> Result<serde_json::Value, Failure> {
                 node_id: args.node_id.unwrap_or_else(Uuid::new_v4),
                 endpoints: offer.endpoints.clone(),
                 authorities: offer.authorities.clone(),
+                epoch: offer.epoch.unwrap_or_else(initial_epoch),
                 _bundle_revision: 0,
                 checkpoint: None,
                 renewal_handoff: None,
@@ -467,8 +548,9 @@ impl MemberState {
                 && (trust.endpoints.is_empty() || same_members(&trust.endpoints, &self.endpoints))
                 && trust.checkpoint.as_ref().is_none_or(|checkpoint| {
                     // The initial anchor has no signed predecessor. It may only
-                    // describe the existing stable voter pins and addresses.
-                    checkpoint.voter_sets.len() == 1
+                    // describe the pinned epoch, stable voters and addresses.
+                    self.accepts_checkpoint(checkpoint)
+                        && checkpoint.voter_sets.len() == 1
                         && checkpoint.validates_pins(self.installation_id, &self.authorities)
                         && same_members(&checkpoint.enrolment_material().0, &self.endpoints)
                         && checkpoint
@@ -505,6 +587,9 @@ impl MemberState {
         checkpoint: Checkpoint,
         issued: Option<&Issued>,
     ) -> Result<bool, Failure> {
+        if !self.accepts_checkpoint(&checkpoint) {
+            return Err(local("control checkpoint differs from the enrolment epoch"));
+        }
         let (endpoints, authorities) = checkpoint.enrolment_material();
         if endpoints.is_empty() {
             return Err(Failure::Api(ErrorCode::EnrolmentUnavailable));
@@ -776,6 +861,20 @@ pub(crate) struct MemberServices {
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(super) mod vm_sessions;
 
+/// The latest watched member state, only while it keeps the lane's startup
+/// pin. A state naming another epoch is refused, never adopted.
+pub(super) fn pinned_state(
+    latest: &tokio::sync::watch::Receiver<MemberState>,
+    epoch: AuthorityEpoch,
+) -> Result<MemberState, Failure> {
+    let state = latest.borrow().clone();
+    if epoch.admits(state.epoch) {
+        Ok(state)
+    } else {
+        Err(local("member state changed epoch while running"))
+    }
+}
+
 pub(crate) async fn run_member(
     mut state: MemberState,
     directory: &Path,
@@ -790,6 +889,7 @@ pub(crate) async fn run_member(
             "node enrolment is pending; repeat join with the original join string",
         ));
     }
+    let epoch = state.operating_epoch()?;
     let key = key_from_base64(&state.private_key)?;
     let subject = state.local_identity()?.0;
     let (observed, latest) = tokio::sync::watch::channel(state.clone());
@@ -819,13 +919,13 @@ pub(crate) async fn run_member(
     tokio::select! {
         _ = shutdown => Ok(()),
         _ = report_inventory(&mut state, directory, key, renew_before, observed) => Ok(()),
-        _ = mesh::drive(mesh.config, directory, runtime, subject, Some(mesh.requests), |request| {
-            let state = mesh_latest.borrow().clone();
-            async move { contact_mesh(&state, key, request).await }
+        _ = mesh::drive_pinned(mesh.config, directory, runtime, subject, epoch, Some(mesh.requests), |request| {
+            let state = pinned_state(&mesh_latest, epoch);
+            async move { contact_mesh(&state?, key, request).await }
         }) => Ok(()),
-        _ = super::placement::run_member(directory, subject, mesh.probe, executor, |request, probe| {
-            let state = placement_latest.borrow().clone();
-            async move { contact_placement(&state, key, request, probe).await }
+        _ = super::placement::run_member(directory, subject, epoch, mesh.probe, executor, |request, probe| {
+            let state = pinned_state(&placement_latest, epoch);
+            async move { contact_placement(&state?, key, request, probe).await }
         }) => Ok(()),
         _ = async {
             #[cfg(target_os = "linux")]
@@ -838,13 +938,13 @@ pub(crate) async fn run_member(
             directory, subject, services.ingress,
             |controller| mesh::probe_live_grant(&ingress_probe, controller),
             |request| {
-                let state = ingress_latest.borrow().clone();
-                async move { contact_ingress(&state, key, request).await }
+                let state = pinned_state(&ingress_latest, epoch);
+                async move { contact_ingress(&state?, key, request).await }
             },
         ) => Ok(()),
         _ = async {
             if let Some(execution) = services.protected_execution {
-                drive_heartbeats(execution, latest, key).await;
+                drive_heartbeats(execution, latest, key, epoch).await;
             } else {
                 std::future::pending::<()>().await;
             }
@@ -930,6 +1030,7 @@ async fn drive_heartbeats(
     execution: HostHeartbeats,
     latest: tokio::sync::watch::Receiver<MemberState>,
     key: &KeyPair,
+    epoch: AuthorityEpoch,
 ) {
     let mut heartbeat = tokio::time::interval(HEARTBEAT_INTERVAL);
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -937,7 +1038,9 @@ async fn drive_heartbeats(
     let clock = BootClock::open();
     loop {
         heartbeat.tick().await;
-        let state = latest.borrow().clone();
+        let Ok(state) = pinned_state(&latest, epoch) else {
+            continue;
+        };
         if tokio::time::timeout(
             HEARTBEAT_INTERVAL,
             renewal_tick(&execution, &state, key, clock.as_ref(), &mut worker),
@@ -1055,12 +1158,23 @@ async fn renewal_tick(
         .zip(state.renewal_handoff.as_ref())
     {
         if worker.activated != Some(checkpoint.position) {
-            if handoff
-                .steps
-                .last()
-                .is_none_or(|step| step.checkpoint != *checkpoint)
-                || !matches!(execution.activate_roster(handoff).await, Some(Ok(())))
-            {
+            // The member's own verified chain fixes the epoch it activates in.
+            let epoch = AuthorityEpoch::of_verified_checkpoint(checkpoint);
+            let activated = match epoch {
+                Some(epoch)
+                    if handoff
+                        .steps
+                        .last()
+                        .is_some_and(|step| step.checkpoint == *checkpoint) =>
+                {
+                    matches!(
+                        execution.activate_roster(handoff, epoch).await,
+                        Some(Ok(()))
+                    )
+                }
+                _ => false,
+            };
+            if !activated {
                 worker.condition(ContactFailure::SupervisorUnavailable);
                 return;
             }
@@ -1116,6 +1230,17 @@ pub(super) async fn submit_heartbeat(
     )
 }
 
+/// The member's renewal roster. Its locally verified chain fixes the epoch:
+/// every step of that chain stays in the epoch of its anchor.
+fn verified_renewal_roster(
+    checkpoint: &Checkpoint,
+) -> Option<canaveral_supervisor::renewal::Roster> {
+    renewal_roster_from_verified_checkpoint(
+        checkpoint,
+        AuthorityEpoch::of_verified_checkpoint(checkpoint)?,
+    )
+}
+
 struct HeartbeatReply {
     verified: VerifiedEnvelope,
     #[cfg(any(target_os = "linux", test))]
@@ -1134,7 +1259,7 @@ async fn submit_heartbeat_wire(
             return None;
         };
         let checkpoint = state.checkpoint.as_ref()?;
-        let roster = renewal_roster_from_verified_checkpoint(checkpoint)?;
+        let roster = verified_renewal_roster(checkpoint)?;
         let roots = roster
             .keys
             .keys()
@@ -1167,9 +1292,13 @@ async fn submit_heartbeat_wire(
     {
         endpoints[..=index].rotate_right(1);
     }
-    let budget = renewal::contact_budget() / count as u32;
+    let budget = renewal::contact_budget();
+    let schedule = ContactSchedule::new(tokio::time::Instant::now(), budget, count);
     let mut last_failure = ContactFailure::Timeout;
-    for endpoint in endpoints {
+    // This scheduling hint includes a leader even if its second connection
+    // never completed. Only pending.submitted_term records submissions.
+    let mut highest_ready = None;
+    for (tried, endpoint) in endpoints.into_iter().enumerate() {
         let Some((origin, now)) = clock.and_then(BootClock::sample_non_decreasing) else {
             worker.condition(ContactFailure::ClockUnavailable);
             return Err(last_failure.prefer(ContactFailure::ClockUnavailable));
@@ -1183,14 +1312,25 @@ async fn submit_heartbeat_wire(
             worker.condition(ContactFailure::ClockUnavailable);
             return Err(last_failure.prefer(ContactFailure::ClockUnavailable));
         };
-        let deadline = tokio::time::Instant::now() + budget.min(Duration::from_nanos(remaining));
+        let Some(window) = schedule.window(
+            tokio::time::Instant::now(),
+            tried,
+            Duration::from_nanos(remaining),
+        ) else {
+            // The overall contact budget is spent. Untried endpoints wait
+            // for the next round rather than extend this one.
+            break;
+        };
+        // The attempt bounds its own discovery and submission; this only
+        // backs up the round's deadline.
         let result = tokio::time::timeout_at(
-            deadline,
+            window.end,
             contact.attempt(
                 endpoint,
-                deadline,
+                window,
                 &mut worker.pending,
                 &mut worker.preferred,
+                &mut highest_ready,
             ),
         )
         .await;
@@ -1229,6 +1369,102 @@ async fn submit_heartbeat_wire(
     Err(last_failure)
 }
 
+/// How one heartbeat round spends its single contact budget.
+///
+/// The round ends at one deadline. Each endpoint first gets a fair share of
+/// what is left for discovery: the probe, and one hinted probe of the leader
+/// it names. A probe that returns `RenewalReady` for an acceptable term is
+/// a contact authenticated over TLS as the leader of that term. Its
+/// submission may then run until the round's deadline, less one equal share
+/// that stays for the endpoints not yet tried, so a dead or deposed leader
+/// still leaves time to find its successor. That fallback share belongs to
+/// the successor: a leader that answers `RenewalReady` for a term above every
+/// acceptable Ready term seen this round may use the rest of the round
+/// once keeping the share back would leave it less than a share of its own.
+/// Discovery at each endpoint stays bounded by its equal part of what is
+/// left, so a stalled probe never takes the other endpoints' time. Nothing
+/// here extends the lease, the round or any control-side check: every window
+/// ends at the earlier of the round's deadline and the heartbeat's own lease
+/// deadline.
+#[derive(Clone, Copy, Debug)]
+struct ContactSchedule {
+    end: tokio::time::Instant,
+    share: Duration,
+    count: usize,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct ContactWindow {
+    discovery: tokio::time::Instant,
+    submission: tokio::time::Instant,
+    /// The round's deadline, capped by the heartbeat's lease deadline.
+    end: tokio::time::Instant,
+    share: Duration,
+}
+
+impl ContactWindow {
+    /// When the submission to a leader that answered `RenewalReady` for
+    /// `term` at `ready` must end. `superseded` is the highest acceptable
+    /// Ready term seen so far in this round. Only a higher term is a newly
+    /// confirmed successor; the same leader reached again keeps the ordinary
+    /// window.
+    fn submission_deadline(
+        &self,
+        ready: tokio::time::Instant,
+        term: u64,
+        superseded: Option<u64>,
+    ) -> tokio::time::Instant {
+        let successor = superseded.is_some_and(|previous| term > previous);
+        if successor && self.end.saturating_duration_since(ready) <= self.share.saturating_mul(2) {
+            self.end
+        } else {
+            self.submission
+        }
+    }
+}
+
+impl ContactSchedule {
+    fn new(start: tokio::time::Instant, budget: Duration, count: usize) -> Self {
+        let count = count.max(1);
+        Self {
+            end: start + budget,
+            share: budget / u32::try_from(count).unwrap_or(u32::MAX),
+            count,
+        }
+    }
+
+    /// The window for the endpoint at position `tried`, or `None` once the
+    /// round's budget or the lease is spent.
+    fn window(
+        &self,
+        now: tokio::time::Instant,
+        tried: usize,
+        lease_remaining: Duration,
+    ) -> Option<ContactWindow> {
+        let end = self.end.min(now + lease_remaining);
+        let left = end
+            .checked_duration_since(now)
+            .filter(|left| !left.is_zero())?;
+        let untried = self.count.saturating_sub(tried).max(1);
+        let discovery = now + left / u32::try_from(untried).unwrap_or(u32::MAX);
+        let reserve = if untried > 1 {
+            self.share
+        } else {
+            Duration::ZERO
+        };
+        let submission = end
+            .checked_sub(reserve)
+            .map_or(discovery, |latest| latest.max(discovery))
+            .min(end);
+        Some(ContactWindow {
+            discovery,
+            submission,
+            end,
+            share: self.share,
+        })
+    }
+}
+
 fn renewal_connect_failure(failure: Failure) -> ContactFailure {
     match failure {
         Failure::Local(CONTROL_ENDPOINT_UNREACHABLE | CONTROL_TLS_INCOMPLETE) => {
@@ -1242,29 +1478,40 @@ impl HeartbeatContact<'_> {
     async fn attempt(
         &self,
         mut endpoint: SocketAddr,
-        deadline: tokio::time::Instant,
+        window: ContactWindow,
         pending: &mut PendingHeartbeat,
         preferred: &mut Option<SocketAddr>,
+        highest_ready: &mut Option<u64>,
     ) -> Result<HeartbeatReply, ContactFailure> {
         let probe = Request::Heartbeat {
             envelope: self.envelope.clone(),
             attempt: None,
         };
         let mut roots = self.roots.as_slice();
-        let mut reply = self.exchange(endpoint, roots, &probe).await?;
-        *preferred = Some(endpoint);
-        if let Reply::RenewalRefused {
-            reason: renewal::Refused::NotLeader,
-            leader: Some(leader),
-            ..
-        } = reply
-        {
-            let authority = self.hint(&leader)?;
-            roots = std::slice::from_ref(authority);
-            endpoint = leader.address;
-            reply = self.exchange(endpoint, roots, &probe).await?;
+        // What was preferred before the leader answered, restored if the
+        // leader's submission times out.
+        let mut prior = *preferred;
+        let discovery = async {
+            let mut reply = self.exchange(endpoint, roots, &probe).await?;
             *preferred = Some(endpoint);
-        }
+            if let Reply::RenewalRefused {
+                reason: renewal::Refused::NotLeader,
+                leader: Some(leader),
+                ..
+            } = reply
+            {
+                let authority = self.hint(&leader)?;
+                roots = std::slice::from_ref(authority);
+                endpoint = leader.address;
+                reply = self.exchange(endpoint, roots, &probe).await?;
+                prior = *preferred;
+                *preferred = Some(endpoint);
+            }
+            Ok(reply)
+        };
+        let reply = tokio::time::timeout_at(window.discovery, discovery)
+            .await
+            .map_err(|_| ContactFailure::Timeout)??;
         let Reply::RenewalReady { term } = reply else {
             return Err(reply_failure(reply));
         };
@@ -1275,9 +1522,24 @@ impl HeartbeatContact<'_> {
         {
             return Err(ContactFailure::StaleTerm);
         }
-        let mut stream = connect(&[endpoint], roots, Some(self.identity))
-            .await
-            .map_err(renewal_connect_failure)?;
+        let deadline =
+            window.submission_deadline(tokio::time::Instant::now(), term, *highest_ready);
+        *highest_ready = (*highest_ready).max(Some(term));
+        // A leader whose submission times out may have died after
+        // `RenewalReady`, so the next round must not start with it again.
+        let timed_out = |preferred: &mut Option<SocketAddr>| {
+            if *preferred == Some(endpoint) {
+                *preferred = prior.filter(|address| *address != endpoint);
+            }
+            ContactFailure::Timeout
+        };
+        let connected =
+            tokio::time::timeout_at(deadline, connect(&[endpoint], roots, Some(self.identity)))
+                .await;
+        let mut stream = match connected {
+            Ok(connected) => connected.map_err(renewal_connect_failure)?,
+            Err(_) => return Err(timed_out(preferred)),
+        };
         let previous = pending.submitted_term;
         // Reserve time for the response and carry only a relative work budget.
         // The sender's boot clock is not comparable across nodes.
@@ -1290,15 +1552,15 @@ impl HeartbeatContact<'_> {
         let attempt = renewal::Attempt::with_budget(term, previous == Some(term), budget);
         // A cancelled or failed write can still reach the leader.
         pending.submitted_term = Some(term);
-        let reply = exchange_heartbeat(
-            &mut stream,
-            &Request::Heartbeat {
-                envelope: self.envelope.clone(),
-                attempt: Some(attempt),
-            },
-        )
-        .await
-        .map_err(exchange_failure)?;
+        let request = Request::Heartbeat {
+            envelope: self.envelope.clone(),
+            attempt: Some(attempt),
+        };
+        let exchange = exchange_heartbeat(&mut stream, &request);
+        let reply = match tokio::time::timeout_at(deadline, exchange).await {
+            Ok(reply) => reply.map_err(exchange_failure)?,
+            Err(_) => return Err(timed_out(preferred)),
+        };
         if matches!(
             reply,
             Reply::RenewalRefused {
@@ -1575,6 +1837,31 @@ pub(super) async fn contact_ingress(
     })
     .await
     .map_err(|_| local("ingress exchange timed out"))?
+}
+
+/// Requests of the protected cluster VM lane. Each control applies the same
+/// checks to them at any voter count, so the host verifies the pinned voter
+/// of the current roster instead of requiring a sole legacy placement server.
+fn cluster_vm_request(request: &placement::Request) -> bool {
+    match request {
+        placement::Request::AuthorizeVm { .. }
+        | placement::Request::VmSpec { .. }
+        | placement::Request::VmOffers { .. }
+        | placement::Request::ReportVmRunning { .. } => true,
+        placement::Request::ReportVmStop { stop, .. } => {
+            stop.work.permit.protection == PermanentProtection::FailoverProtected
+        }
+        _ => false,
+    }
+}
+
+/// Fixture builds also send local VM stops and abandonment to a voter.
+fn fixture_vm_request(request: &placement::Request) -> bool {
+    match request {
+        #[cfg(any(test, feature = "native-host-fixture"))]
+        placement::Request::ReportVmStop { .. } | placement::Request::AbandonVmStart { .. } => true,
+        _ => false,
+    }
 }
 
 pub(super) fn placement_server(
@@ -1900,16 +2187,7 @@ async fn exchange_placement(
             placement::Request::VmSpec { nonce, work } => Some((*nonce, *work)),
             _ => None,
         };
-        let vm = match &request {
-            placement::Request::AuthorizeVm { .. }
-            | placement::Request::VmSpec { .. }
-            | placement::Request::VmOffers { .. } => true,
-            #[cfg(any(test, feature = "native-host-fixture"))]
-            placement::Request::ReportVmStop { .. } | placement::Request::AbandonVmStart { .. } => {
-                true
-            }
-            _ => false,
-        };
+        let vm = cluster_vm_request(&request) || fixture_vm_request(&request);
         let verify_voter = if vm {
             placement_voter
         } else {
@@ -2258,6 +2536,7 @@ pub(super) async fn recover_fixture(
         node_id: subject.node_id,
         endpoints: vec![endpoint],
         authorities,
+        epoch: initial_epoch(),
         _bundle_revision: 0,
         checkpoint: None,
         renewal_handoff: None,
@@ -2284,9 +2563,61 @@ pub(super) async fn recover_fixture(
 }
 
 #[cfg(test)]
+mod renewal_schedule_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use canaverald::control_renewal::SupervisorHeartbeat;
+
+    /// Release builds have no fixture arm. Protected running and stop
+    /// reports must still reach a voter of a multi-voter roster, where the
+    /// legacy placement server check refuses before anything is sent.
+    #[test]
+    fn protected_vm_reports_verify_a_roster_voter_in_every_build() {
+        use crate::node_enrolment::supervisor::sessions::{tests::fixture, State};
+
+        let exact = fixture(1, Uuid::new_v4(), State::Running).exact;
+        let work = exact.key.work;
+        let running = placement::Request::ReportVmRunning {
+            nonce: Uuid::new_v4(),
+            work,
+            execution: exact.execution,
+        };
+        let stop = |protection| placement::Request::ReportVmStop {
+            nonce: Uuid::new_v4(),
+            stop: Box::new(placement::VmStop {
+                work: PermanentWork {
+                    permit: ReportPermit {
+                        protection,
+                        ..work.permit
+                    },
+                    ..work
+                },
+                execution: exact.execution,
+                report: ReplicaReport {
+                    permit_id: work.permit.id,
+                    replica: work.replica,
+                    generation: work.generation(),
+                    sequence: 2,
+                    state: ReplicaState::Stopped,
+                    exits: 0,
+                    restarts: 0,
+                    stop_evidence: Some(StopEvidence::ExitConfirmed),
+                },
+            }),
+        };
+        assert!(cluster_vm_request(&running));
+        assert!(cluster_vm_request(&stop(
+            PermanentProtection::FailoverProtected
+        )));
+        // A local VM stop and container progress keep the sole-server check.
+        assert!(!cluster_vm_request(&stop(PermanentProtection::Local)));
+        assert!(!cluster_vm_request(&placement::Request::Poll {
+            nonce: Uuid::new_v4(),
+            after: None,
+        }));
+    }
 
     #[tokio::test(start_paused = true)]
     async fn vm_placement_retries_a_follower_or_lost_reply_but_preserves_a_refusal() {
@@ -2490,6 +2821,7 @@ mod tests {
             node_id: old.node_id,
             endpoints: vec![],
             authorities: vec![],
+            epoch: initial_epoch(),
             _bundle_revision: 0,
             checkpoint: Some(checkpoint.clone()),
             renewal_handoff: None,
@@ -2624,6 +2956,7 @@ mod tests {
                 endpoint,
             ],
             authorities: checkpoint.authorities.values().cloned().collect(),
+            epoch: initial_epoch(),
             _bundle_revision: 0,
             checkpoint: Some(checkpoint),
             renewal_handoff: None,
@@ -2638,7 +2971,9 @@ mod tests {
         let (_observed, latest) = tokio::sync::watch::channel(state);
         let (host, mut supervisor) = HostHeartbeats::channel();
         let start = tokio::time::Instant::now();
-        let worker = tokio::spawn(async move { drive_heartbeats(host, latest, &key).await });
+        let worker = tokio::spawn(async move {
+            drive_heartbeats(host, latest, &key, AuthorityEpoch::BOOTSTRAP).await
+        });
         let server = async {
             for round in 0..4 {
                 for submitted in [false, true] {
@@ -2664,7 +2999,17 @@ mod tests {
                     assert_eq!(attempt.term, term);
                     assert_eq!(attempt.retry, round > 1);
                     assert!(!attempt.budget().is_zero());
-                    assert!(attempt.budget() < Duration::from_millis(1584));
+                    // The first round reaches this control last, within the
+                    // third of the budget the stalled ones left. Later rounds
+                    // start with it and, after its `RenewalReady`, may
+                    // submit until a third before the round's end.
+                    let share = renewal::contact_budget() / 3;
+                    if round == 0 {
+                        assert!(attempt.budget() < share);
+                    } else {
+                        assert!(attempt.budget() > share);
+                        assert!(attempt.budget() < renewal::contact_budget() - share);
+                    }
                     if round == 0 {
                         write_frame(
                             &mut stream,
@@ -2757,6 +3102,7 @@ mod tests {
             node_id: subject.node_id,
             endpoints: vec![listener.local_addr().unwrap()],
             authorities: checkpoint.authorities.values().cloned().collect(),
+            epoch: initial_epoch(),
             _bundle_revision: 0,
             checkpoint: Some(checkpoint),
             renewal_handoff: None,
@@ -2838,7 +3184,11 @@ mod tests {
     async fn heartbeat_rejects_a_valid_signature_from_the_wrong_term() {
         use canaveral_supervisor::renewal::{LogId, RenewalGrant};
         let fixture = super::super::control::renewal_tests::heartbeat_tls().await;
-        let roster = roster_from_verified_checkpoint(&fixture.checkpoint).unwrap();
+        let roster = roster_from_verified_checkpoint(
+            &fixture.checkpoint,
+            canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+        )
+        .unwrap();
         let heartbeat = fixture.heartbeat;
         let peer = fixture.issued.subject.node_id;
         let sent_term = heartbeat.term_floor.max(1) + 1;
@@ -2886,7 +3236,11 @@ mod tests {
         let address = fixture.listener.local_addr().unwrap();
         checkpoint.endpoints.insert(nonvoter, vec![address]);
         checkpoint.authorities.insert(nonvoter, authority());
-        let roster = roster_from_verified_checkpoint(&checkpoint).unwrap();
+        let roster = roster_from_verified_checkpoint(
+            &checkpoint,
+            canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+        )
+        .unwrap();
         let contact = HeartbeatContact {
             identity: (&fixture.key, &fixture.issued),
             checkpoint: &checkpoint,
@@ -2921,6 +3275,7 @@ mod tests {
             node_id: Uuid::nil(),
             endpoints,
             authorities,
+            epoch: initial_epoch(),
             _bundle_revision: 0,
             checkpoint: None,
             renewal_handoff: None,
@@ -3014,6 +3369,119 @@ mod tests {
         assert!(state.update_trust(proposal(checkpoint), None).unwrap());
     }
 
+    /// The first anchor a control offers must be in the member's own epoch,
+    /// the initial one. An otherwise matching anchor at epoch zero or a
+    /// newer epoch leaves the member unanchored with its pins.
+    #[tokio::test]
+    async fn first_checkpoint_must_name_the_members_epoch() {
+        let ca = authority();
+        let endpoint = "127.0.0.1:10100".parse().unwrap();
+        let mut state = pinned_member(vec![ca.clone()], vec![endpoint]).await;
+        let before = serde_json::to_value(&state).unwrap();
+        let voter = Uuid::from_u128(1);
+        let installation_id = state.installation_id;
+        let at = |epoch| Trust {
+            revision: 1,
+            authorities: vec![ca.clone()],
+            endpoints: vec![endpoint],
+            checkpoint: Some(Checkpoint {
+                installation_id,
+                epoch,
+                position: canaverald::control_proof::Position {
+                    index: 1,
+                    term: 1,
+                    leader: voter,
+                },
+                predecessor: None,
+                voter_sets: vec![[voter].into()],
+                authorities: [(voter, ca.clone())].into(),
+                endpoints: [(voter, vec![endpoint])].into(),
+                api_endpoints: Default::default(),
+                peers: Default::default(),
+                leaf_pins: Default::default(),
+                alternate_leaf_pins: Default::default(),
+                final_disposition: None,
+            }),
+        };
+        for epoch in [0, EPOCH + 1, u64::MAX] {
+            let proposal = at(epoch);
+            assert_eq!(
+                state.check_trust(&proposal, None).unwrap(),
+                TrustView::Refused,
+                "epoch {epoch}"
+            );
+            assert!(
+                !state.update_trust(proposal, None).unwrap(),
+                "epoch {epoch}"
+            );
+            assert_eq!(serde_json::to_value(&state).unwrap(), before);
+        }
+        let current = at(EPOCH);
+        assert_eq!(
+            state.check_trust(&current, None).unwrap(),
+            TrustView::Pinned
+        );
+        assert!(state.update_trust(current, None).unwrap());
+        assert_eq!(state.checkpoint.as_ref().unwrap().epoch, EPOCH);
+    }
+
+    #[tokio::test]
+    async fn first_checkpoint_must_match_the_persisted_offer_epoch_in_both_directions() {
+        let ca = authority();
+        let endpoint = "127.0.0.1:10100".parse().unwrap();
+        let voter = Uuid::from_u128(1);
+        for offer_epoch in [None, Some(1), Some(2)] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut state = pinned_member(vec![ca.clone()], vec![endpoint]).await;
+            state.epoch = offer_epoch.unwrap_or_else(initial_epoch);
+            let epoch = state.epoch;
+            state.write(directory.path(), false).unwrap();
+            // The first reply can arrive after a crash. Only noninitial
+            // epochs add a field to the existing private state file.
+            let mut state = MemberState::read(directory.path()).unwrap().unwrap();
+            assert_eq!(
+                serde_json::to_value(&state).unwrap().get("epoch").is_some(),
+                epoch != 1
+            );
+            assert!(state.accepts_epoch(offer_epoch));
+            assert_eq!(state.accepts_epoch(None), epoch == 1);
+            let proposal = |epoch| Trust {
+                revision: 1,
+                authorities: vec![ca.clone()],
+                endpoints: vec![endpoint],
+                checkpoint: Some(Checkpoint {
+                    installation_id: Uuid::nil(),
+                    epoch,
+                    position: canaverald::control_proof::Position {
+                        index: 1,
+                        term: 1,
+                        leader: voter,
+                    },
+                    predecessor: None,
+                    voter_sets: vec![[voter].into()],
+                    authorities: [(voter, ca.clone())].into(),
+                    endpoints: [(voter, vec![endpoint])].into(),
+                    api_endpoints: Default::default(),
+                    peers: Default::default(),
+                    leaf_pins: Default::default(),
+                    alternate_leaf_pins: Default::default(),
+                    final_disposition: None,
+                }),
+            };
+            let other = if epoch == 1 { 2 } else { 1 };
+            assert!(!state.accepts_epoch(Some(other)));
+            assert!(!state.update_trust(proposal(other), None).unwrap());
+            assert!(state.checkpoint.is_none());
+            assert!(state.update_trust(proposal(epoch), None).unwrap());
+            state.write(directory.path(), true).unwrap();
+            let mut state = MemberState::read(directory.path()).unwrap().unwrap();
+            assert_eq!(state.checkpoint.as_ref().unwrap().epoch, epoch);
+            state.checkpoint.as_mut().unwrap().epoch = other;
+            state.write(directory.path(), true).unwrap();
+            assert!(MemberState::read(directory.path()).is_err());
+        }
+    }
+
     #[tokio::test]
     async fn member_accepts_the_committed_view_that_matches_its_pins() {
         let first = authority();
@@ -3032,5 +3500,118 @@ mod tests {
                 TrustView::Pinned
             );
         }
+    }
+
+    /// Member operations run only in the bootstrap epoch in this build. An
+    /// authentic or edited pin of a later epoch opens no lane and leaves no
+    /// dispatch journal behind.
+    #[tokio::test]
+    async fn a_member_pinned_outside_the_bootstrap_epoch_starts_nothing() {
+        let fixture = super::super::control::renewal_tests::heartbeat_tls().await;
+        let ca = fixture
+            .checkpoint
+            .authorities
+            .values()
+            .next()
+            .unwrap()
+            .clone();
+        let unused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = unused.local_addr().unwrap();
+        drop(unused);
+        let mut state = MemberState::placement_fixture(endpoint, ca, fixture.issued);
+        state.private_key = STANDARD.encode(fixture.key.serialize_der());
+        assert_eq!(state.operating_epoch().unwrap(), AuthorityEpoch::BOOTSTRAP);
+        for epoch in [2, 3, u64::MAX] {
+            let mut edited = state.clone();
+            edited.epoch = epoch;
+            assert!(edited.operating_epoch().is_err(), "epoch {epoch}");
+            let directory = tempfile::tempdir().unwrap();
+            let runtime = tempfile::tempdir().unwrap();
+            let mesh = mesh::Config {
+                advertise: None,
+                listen_port: 0,
+                interface: "cvltest".into(),
+                socket: runtime.path().join("mesh.sock"),
+            };
+            let result = tokio::time::timeout(
+                Duration::from_secs(2),
+                run_member(
+                    edited,
+                    directory.path(),
+                    runtime.path(),
+                    RENEW_BEFORE_SECONDS,
+                    mesh.member(),
+                    MemberServices::default(),
+                    std::future::pending(),
+                ),
+            )
+            .await;
+            assert!(matches!(result, Ok(Err(_))), "epoch {epoch}");
+            assert!(!directory.path().join("remote-dispatch.json").exists());
+        }
+    }
+
+    // Even the heartbeat worker that forwards requests directly to control
+    // must keep its startup pin. A crossed epoch gets no supervisor contact.
+    #[tokio::test(start_paused = true)]
+    async fn a_watched_epoch_change_skips_heartbeat_requests_until_the_pin_matches() {
+        let fixture = super::super::control::renewal_tests::heartbeat_tls().await;
+        let mut state = MemberState::placement_fixture(
+            fixture.listener.local_addr().unwrap(),
+            fixture
+                .checkpoint
+                .authorities
+                .values()
+                .next()
+                .unwrap()
+                .clone(),
+            fixture.issued,
+        );
+        let pin = state.operating_epoch().unwrap();
+        state.epoch = 2;
+        let (watched, latest) = tokio::sync::watch::channel(state);
+        let (host, mut supervisor) = HostHeartbeats::channel();
+        let worker = tokio::spawn(async move {
+            drive_heartbeats(host, latest, &fixture.key, pin).await;
+        });
+        assert!(
+            tokio::time::timeout(HEARTBEAT_INTERVAL * 2, supervisor.recv())
+                .await
+                .is_err()
+        );
+        watched.send_modify(|current| current.epoch = initial_epoch());
+        assert!(matches!(
+            tokio::time::timeout(HEARTBEAT_INTERVAL * 2, supervisor.recv()).await,
+            Ok(Some(SupervisorHeartbeat::Record { retry: None, .. }))
+        ));
+        worker.abort();
+        assert!(worker.await.unwrap_err().is_cancelled());
+    }
+
+    /// Every lane reads the watched member state through its startup pin. A
+    /// watched state that names another epoch is refused, never adopted.
+    #[tokio::test]
+    async fn lanes_refuse_a_watched_state_that_changed_epoch() {
+        let fixture = super::super::control::renewal_tests::heartbeat_tls().await;
+        let ca = fixture
+            .checkpoint
+            .authorities
+            .values()
+            .next()
+            .unwrap()
+            .clone();
+        let endpoint = fixture.listener.local_addr().unwrap();
+        let state = MemberState::placement_fixture(endpoint, ca, fixture.issued);
+        let (watched, latest) = tokio::sync::watch::channel(state.clone());
+        let pin = AuthorityEpoch::BOOTSTRAP;
+        assert!(pinned_state(&latest, pin).is_ok());
+        for epoch in [0, 2, u64::MAX] {
+            let mut changed = state.clone();
+            changed.epoch = epoch;
+            watched.send_replace(changed);
+            assert!(pinned_state(&latest, pin).is_err(), "epoch {epoch}");
+        }
+        watched.send_replace(state);
+        assert!(pinned_state(&latest, pin).is_ok());
     }
 }

@@ -84,6 +84,21 @@ loss timing, set `"loss_timing_lab": true` at replicated bootstrap with a
 `lab-raft-faults` build. Loss requires a separate qualified timing profile before
 it can trigger failover.
 
+Two further settings are lab-only and accept only `true`. They apply to the
+replicated seed and to control joins, never to a host or a standalone
+node. Only a Linux daemon built with `lab-raft-faults` installs or
+upgrades a deployment that carries them. A production build or macOS
+refuses before claiming anything, and removal needs no lab build.
+
+| Setting | Effect |
+| --- | --- |
+| `lab_raft_cuts` | The installer adds one fixed line, `Environment=CANAVERAL_LAB_RAFT_CUTS=1`, to its exact Linux unit. The Raft cut hook still requires the guest's `/etc/canaveral-lab-guest` marker. |
+| `lab_loss_timing_profile` | At each start the control daemon reads `/run/canaveral-lab/loss-timing.json` when it is present. See [protected execution heartbeats](../README.md#protected-execution-heartbeats). It does not set `loss_timing_lab`, which stays a separate choice at the seed. |
+
+Both settings are written to the managed configuration file and fixed in
+the journal like the other network settings, so upgrades keep the same
+unit and configuration bytes. Deployments without them are unchanged.
+
 Linux host activation also starts `canaveral-supervisor.service`. It uses
 cgroup v2 with `cgroup.kill`, Linux 6.5+ and systemd 255+. The renewal socket
 under `/run/canaveral-supervisor` uses mode 0660 and the daemon account's

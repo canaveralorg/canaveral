@@ -83,15 +83,7 @@ impl Guest for Kvm {
             "aarch64" => Architecture::Aarch64,
             _ => panic!("unsupported Linux test architecture"),
         };
-        let sha256 = env::var("CNV_QEMU_BASE_SHA256").expect("set CNV_QEMU_BASE_SHA256");
-        assert!(
-            sha256.len() == 64 && sha256.bytes().all(|byte| byte.is_ascii_hexdigit()),
-            "CNV_QEMU_BASE_SHA256 must contain 64 hex digits"
-        );
-        let mut checksum = [0; 32];
-        for (index, byte) in checksum.iter_mut().enumerate() {
-            *byte = u8::from_str_radix(&sha256[index * 2..index * 2 + 2], 16).unwrap();
-        }
+        let checksum = base_checksum();
         let spec = VmSpec {
             architecture,
             vcpus: 1,
@@ -223,43 +215,7 @@ impl Guest for Kvm {
             run.generation, running.0, first.due.0, renewed.due.0
         );
 
-        // Poll the watchdog's atomic halt record directly to leave the driver
-        // lock free for the watchdog during the expiry window.
-        let halt = driver.instance_directory(run.instance.id).join("halt.json");
-        let halt_observed = loop {
-            assert!(
-                self.now() <= renewed.complete_by,
-                "halt record missed completion bound"
-            );
-            let recorded = match fs::read(&halt) {
-                Ok(bytes) => Some(serde_json::from_slice::<Uuid>(&bytes).expect("read halt UUID")),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-                Err(error) => panic!("cannot read QEMU halt record: {error}"),
-            };
-            let now = self.now();
-            assert!(
-                now <= renewed.complete_by,
-                "halt record missed completion bound"
-            );
-            if let Some(generation) = recorded {
-                assert_eq!(
-                    generation, run.generation,
-                    "halt record names a different run"
-                );
-                assert!(
-                    now >= renewed.due,
-                    "halt record observed before renewed deadline"
-                );
-                break now;
-            }
-            poll_pause(now, renewed.complete_by);
-        };
-        let observation = driver
-            .observe(&run.instance)
-            .expect("observe the halted QEMU instance");
-        let stopped_observed = self.now();
-        assert_eq!(observation.generation, Some(run.generation));
-        assert_eq!(observation.state, VmState::Stopped);
+        let (halt_observed, stopped_observed) = self.watchdog_halt(driver, run, renewed);
         eprintln!(
             "QEMU run {} halt record observed at boot-clock {} ns (renewed completion bound {} ns); Stopped observed at {} ns",
             run.generation, halt_observed.0, renewed.complete_by.0, stopped_observed.0
@@ -270,15 +226,153 @@ impl Guest for Kvm {
             stopped_ns: stopped_observed.0,
         })
     }
+
+    fn after_extension(
+        &self,
+        driver: &Self::Backend,
+        run: &RunRef,
+        ordinary: Deadline,
+        extended: Deadline,
+        observe: impl Fn() -> Observation,
+    ) -> Option<NativeHalt> {
+        assert!(
+            extended.due > ordinary.complete_by,
+            "the extension does not pass the ordinary completion bound"
+        );
+        assert!(self.now() < ordinary.due, "ordinary lease already expired");
+        // Wait past the whole ordinary window, completion bound included.
+        loop {
+            let now = self.now();
+            assert!(now < extended.due, "missed live observation window");
+            if now > ordinary.complete_by {
+                break;
+            }
+            poll_pause(now, ordinary.complete_by);
+        }
+        // QMP status through the token-scoped driver, as after a renewal.
+        assert_eq!(
+            observe(),
+            Observation::new(VmState::Running, Some(run.generation))
+        );
+        let running = self.now();
+        assert!(
+            running > ordinary.complete_by && running < extended.due,
+            "status observation fell outside the extended window"
+        );
+        eprintln!(
+            "QEMU run {} reported Running at boot-clock {} ns past the ordinary completion bound {} ns (ordinary due {} ns, extended due {} ns)",
+            run.generation, running.0, ordinary.complete_by.0, ordinary.due.0, extended.due.0
+        );
+        let (halt_observed, stopped_observed) = self.watchdog_halt(driver, run, extended);
+        eprintln!(
+            "QEMU run {} halt record observed at boot-clock {} ns (extended due {} ns, extended completion bound {} ns); Stopped observed at {} ns",
+            run.generation,
+            halt_observed.0,
+            extended.due.0,
+            extended.complete_by.0,
+            stopped_observed.0
+        );
+        Some(NativeHalt {
+            running_ns: running.0,
+            halt_record_ns: halt_observed.0,
+            stopped_ns: stopped_observed.0,
+        })
+    }
 }
 
 impl Kvm {
+    /// Wait for the watchdog's halt record of `run` between `armed.due` and
+    /// `armed.complete_by`, then observe `Stopped`. Returns both boot-clock
+    /// observation times.
+    fn watchdog_halt(
+        &self,
+        driver: &QemuDriver,
+        run: &RunRef,
+        armed: Deadline,
+    ) -> (BootInstant, BootInstant) {
+        // Poll the watchdog's atomic halt record directly to leave the driver
+        // lock free for the watchdog during the expiry window.
+        let halt = driver.instance_directory(run.instance.id).join("halt.json");
+        let halt_observed = loop {
+            assert!(
+                self.now() <= armed.complete_by,
+                "halt record missed completion bound"
+            );
+            let recorded = match fs::read(&halt) {
+                Ok(bytes) => Some(serde_json::from_slice::<Uuid>(&bytes).expect("read halt UUID")),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => panic!("cannot read QEMU halt record: {error}"),
+            };
+            let now = self.now();
+            assert!(
+                now <= armed.complete_by,
+                "halt record missed completion bound"
+            );
+            if let Some(generation) = recorded {
+                assert_eq!(
+                    generation, run.generation,
+                    "halt record names a different run"
+                );
+                assert!(
+                    now >= armed.due,
+                    "halt record observed before the armed deadline"
+                );
+                break now;
+            }
+            poll_pause(now, armed.complete_by);
+        };
+        let observation = driver
+            .observe(&run.instance)
+            .expect("observe the halted QEMU instance");
+        let stopped_observed = self.now();
+        assert_eq!(observation.generation, Some(run.generation));
+        assert_eq!(observation.state, VmState::Stopped);
+        (halt_observed, stopped_observed)
+    }
+
     fn now(&self) -> BootInstant {
         self.clock
             .sample_non_decreasing()
             .expect("sample Linux boot clock")
             .1
     }
+}
+
+/// The native QEMU driver for one supervisor live session slot at `root`,
+/// configured, checked and probed exactly as for these tests.
+pub(in crate::node_enrolment) fn session_driver(root: &Path, installation: Uuid) -> QemuDriver {
+    Kvm::setup(root, installation).1
+}
+
+/// The same inputs, pinned as a live session's placement manifest image. The
+/// base keeps the operator's digest. The kernel and initramfs are pinned to
+/// the bytes read here; the session copies and checks them again.
+pub(in crate::node_enrolment) fn session_media() -> serde_json::Value {
+    let pin = |name| {
+        let path = required_path(name);
+        let digest = ring::digest::digest(&ring::digest::SHA256, &fs::read(&path).unwrap());
+        serde_json::json!({ "path": path, "digest": digest.as_ref() })
+    };
+    serde_json::json!({
+        "architecture": env::consts::ARCH,
+        "disk": { "path": required_path("CNV_QEMU_BASE"), "digest": base_checksum() },
+        "kernel": pin("CNV_QEMU_KERNEL"),
+        "initrd": pin("CNV_QEMU_INITRD"),
+        "command_line": env::var("CNV_QEMU_CMDLINE").expect("set CNV_QEMU_CMDLINE"),
+    })
+}
+
+fn base_checksum() -> [u8; 32] {
+    let sha256 = env::var("CNV_QEMU_BASE_SHA256").expect("set CNV_QEMU_BASE_SHA256");
+    assert!(
+        sha256.len() == 64 && sha256.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "CNV_QEMU_BASE_SHA256 must contain 64 hex digits"
+    );
+    let mut checksum = [0; 32];
+    for (index, byte) in checksum.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&sha256[index * 2..index * 2 + 2], 16).unwrap();
+    }
+    checksum
 }
 
 fn required_path(name: &str) -> PathBuf {

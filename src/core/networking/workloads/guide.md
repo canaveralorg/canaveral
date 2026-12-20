@@ -15,7 +15,7 @@ re-exports it at `canaveral_domain::network` and keeps the records.
 | Ensure routed | Install the exact committed /26 and verify the host and mesh ranges before adding the bridge. |
 | Attach | Reserve an address and return a handle bound to the project, assignment and attachment. The Linux consumer supplies an open descriptor for a network namespace that contains only loopback. Outbound attachments need an uplink and timed attachments need at least four seconds remaining at admission. |
 | Attach routed | Install the exact reserved address on the routed slice. The workload namespace routes the project's /20 through the slice gateway, whatever its egress, so it reaches the project's slices on other hosts; only `Egress::Outbound` adds a default route. This path requires an attachment deadline and permits project traffic only. |
-| Ready | Add or withdraw the service and replica name from the project's `cnv` DNS zone. |
+| Ready | Add or withdraw the service and replica name from the project's `cvl` DNS zone. |
 | Renew deadline | Replace a live attachment's cutoff with a strictly later certified deadline in the same boot. The exact handle and previously installed cutoff bind the change. |
 | Fence | Withdraw all endpoints of the assignment and block their traffic. An optional deadline also fences the endpoints in the kernel. |
 | Detach | Require retirement proof for the exact handle, withdraw its rules and verify its veth and tracked flows are absent before releasing the address. The workload namespace may already be gone. |
@@ -123,13 +123,22 @@ a placement reason for hosts without it, is an [open owner
 decision](../../../../docs/architecture.md#open-decisions) and a format change.
 
 Configure the denied list with all additional node, mesh and control-plane
-destinations reachable through the uplink. The threat model includes malformed
+destinations reachable through the uplink. Without an uplink the filter names
+the placeholder interface `cvl-no-uplink`. Filters the previous release
+installed name `cnv-no-uplink`; their owner signature is computed apart from
+the placeholder, so they stay owned and the next rules change replaces them.
+Both names are reserved for one release: neither can be configured as the
+uplink, and while any link carries either name the engine refuses to install
+or trust a filter. The threat model includes malformed
 DNS and forged Ethernet, IPv4 and ARP source addresses from a workload.
 A privileged host process can change its kernel, firewall or persistent state
 and is part of the trusted host boundary.
 
 Each resolver listens on its project gateway and the firewall admits queries
-only through the matching project bridge. It serves ready service and
+only through the matching project bridge. The project zone is `cvl`: a
+service answers as `<name>.cvl`, and only names of exactly that shape are
+endpoints. See [the project zone](#the-project-zone) for the previous `cnv`
+zone. It serves ready service and
 replica names with TTL zero, including multi-replica A records. It handles one
 IN question per UDP packet, up to 512 bytes, and accepts a single EDNS(0)
 OPT record. It ignores query AD and CD flags and returns FORMERR on invalid
@@ -208,8 +217,15 @@ For a name of a service the host runs, the answer is its current addresses
 or SERVFAIL. It is never NXDOMAIN: clients treat NXDOMAIN as final, stop
 retrying and may cache it, while an unready replica, lapsed evidence, a
 fenced attachment or an unavailable projection can recover within seconds.
-`poll_dns` without the committed projection keeps answering NXDOMAIN for an
-empty local result. A cached local address still requires a live local
+The same holds for every name control could issue, including another
+project's service ID or one never issued, because missing evidence cannot
+prove it absent. Only a name control can never issue is NXDOMAIN, decided
+from the name alone before any evidence is read, so it stays NXDOMAIN while
+control is unreachable (see [zones and names](#zones-and-names)). The
+executor passes these three outcomes through `poll_project_answers` as
+`ProjectAnswer::Records`, `Unavailable` and `Absent`; `poll_project` keeps
+its two. `poll_dns` without the committed projection keeps answering
+NXDOMAIN for an empty local result. A cached local address still requires a live local
 attachment. All addresses expire on the host boot clock. The worker shares
 one committed endpoint snapshot per project across its executions. A snapshot holds one address per ready replica regardless of
 named port count. Control admits at most eight slices per node and a separate
@@ -251,6 +267,147 @@ resolver polling cadence. Installing or tightening a deadline requires an
 admitted local operation. The kernel applies installed deadlines with the
 controller idle.
 
+## The project zone
+
+`cvl` is the project DNS zone (`PROJECT_ZONE`). The release before it served
+`cnv`, and for one release the resolver answers `cnv` exactly like `cvl`
+(`LEGACY_PROJECT_ZONE`). The two zones share one name space: `web.cvl` and
+`web.cnv` return the same records and the same response code, a question in
+either zone is never forwarded upstream, and names other than
+`<name>.<zone>` are NXDOMAIN in both.
+
+| What was written before the upgrade | What happens on an upgraded host |
+| -- | -- |
+| A service spec that names `svc-<id>.cnv` or `<name>.cnv` | Resolves as before. Change it to `.cvl` within the release. |
+| A running replica's resolver file with `search cnv` | Kept and still verified by the container runtime, so the replica keeps running and short names still resolve. |
+| A new attachment | Gets `search cvl`. |
+| A route or hostname claim under `.cvl` | New routes, edits and claims are refused before proposal, like `.cnv`. One committed before the upgrade replays unchanged, stays on record and inert on ingress nodes, and can still be withdrawn or deleted. See [names reserved after they were committed](../ingress/README.md#names-reserved-after-they-were-committed). |
+
+Each host's resolver answers for itself, so while a cluster is upgraded host
+by host, a workload on a host still running the previous release resolves
+only `cnv`. Use short names or `.cnv` until every host runs this release. The
+release after this one stops answering `cnv` and the container runtime stops
+accepting `search cnv`; both labels stay reserved for ingress hostnames.
+
+## Client resolution
+
+What a project member's resolver answers depends on who asks and what the
+question names. These rules apply to both supported client networks, a
+local project bridge and a routed project slice, because both use the same
+resolver on the member's own gateway.
+
+### Zones and names
+
+The resolver is authoritative for `cvl` and, for one release, `cnv`. A name
+in either zone is an endpoint only in the form `<name>.<zone>`, where
+`<name>` is a service name or a replica name. On an enrolled host these
+names are `svc-<service ID>` for the service and `svc-<service ID>-<ordinal>`
+for one replica, for example `svc-01234567-0123-4567-89ab-0123456789ab-2`.
+Labels compare without regard to case. The service ID is a hyphenated UUID,
+and the ordinal is a decimal replica number without leading zeros, below the
+32-replica bound. An enrolled host answers no other name: `web.cvl`,
+`svc-<ID>-32.cvl`, `svc-<ID>-01.cvl` or an ID with its hyphens moved can
+never have a record there, so they are NXDOMAIN.
+
+### Where the records come from
+
+| Resolver | Source of records | `<name>.<zone>` with no current record |
+| --- | --- | --- |
+| `poll_dns` (local operation and the native fixture) | The controller's published view. Members of that network generation that are Ready under that service or replica name, in attachment order. | NXDOMAIN |
+| `poll_project_answers` (the enrolled host executor) | The committed project endpoint snapshot. Local replicas need their exact live attachment, and remote replicas need a verified mesh path. Local replicas come first, in replica order. | SERVFAIL for a name control could issue, because missing evidence is not proof that the name is absent. NXDOMAIN for any other name, with or without evidence |
+
+Both resolvers rotate each group of replicas, per querier and name. A
+SERVFAIL, and an NXDOMAIN for a name control can never issue, takes no
+rotation turn and no slot in the querier's 64-name table. Every
+record has TTL zero. Neither resolver reads `/etc/hosts`, and Canaveral
+writes no hosts entries.
+
+### Answers
+
+| Question | Outbound member, upstream configured | Any other member |
+| --- | --- | --- |
+| A for a project name with records | The ready addresses | The ready addresses |
+| AAAA or another type for a project name with records | NOERROR with no records | NOERROR with no records |
+| A project name with no records | See the table above | See the table above |
+| The zone apex, or a deeper name such as `a.web.cvl` | NXDOMAIN | NXDOMAIN |
+| A or AAAA for a public name | Sent to the upstream, and its reply relayed unchanged while the member keeps outbound authority | REFUSED |
+| Any other type for a public name | REFUSED | REFUSED |
+
+A name in either zone is never sent upstream. A query gets no reply at all
+when its source is not a live member of that exact network generation. That
+covers a member of another project, an address on the uplink, a same-project
+member on another host, and a detached, fenced or expired member. Ask the
+resolver on your own host's gateway.
+
+Replies echo the question and its RD bit. They set neither AA nor RA, so
+`dig` reports that recursion is not available. Stub resolvers accept the
+reply.
+
+### Client setup
+
+The container runtime writes each replica's resolver file with
+`nameserver <gateway>` and `search cvl`. A replica started by the previous
+release keeps `search cnv`. A workload can ask for `web.cvl`, or for `web`
+through the search list. A client that skips the system resolver must send
+its queries to the gateway, and a client with its own cache must honour the
+zero TTL, or it keeps an address after the replica has left.
+
+### Limitations
+
+- There is one configured upstream and no fallback. A lost or late upstream
+  reply (64 requests in flight, 300 ms each) leaves the client to retry.
+- Project names have IPv4 records only.
+- UDP replies stop at 512 bytes and set TC beyond that. TCP carries up to
+  32 addresses.
+- Each host answers only for its own members. During a rolling upgrade a
+  host on the previous release answers only `cnv`.
+- An enrolled host answers SERVFAIL, not NXDOMAIN, for an unknown name in
+  the zone that control could issue, so a client retries it instead of
+  treating it as final. Only names outside that grammar are NXDOMAIN.
+
+### Native evidence
+
+The packet fixture checks these rules against real kernels. Run it on a
+disposable Linux machine or VM with passwordless `sudo`, the iproute2,
+nftables, conntrack and iputils packages, and the
+[pinned Rust toolchain](../../../../rust-toolchain.toml):
+
+```sh
+CNV_NETWORK_FIXTURE=1 CARGO_BUILD_JOBS=1 \
+  cargo test -p canaveral-network --features native-fixture \
+  --test project_network_native --locked
+```
+
+The fixture re-runs itself under `sudo -n unshare --mount --net` and
+creates namespaces, bridges and nftables tables only inside that private
+network namespace. Its clients write DNS packets directly to the
+gateway, so no hosts file or system resolver can supply an answer, and the
+fixture upstream is a process on a synthetic uplink. It needs no external
+network. Each check prints a `native packet proof:` line. For DNS it checks
+that:
+
+- names resolve in both zones to the expected member addresses, including
+  two rotating replicas and a replica name, and local replicas come before
+  remote ones on a routed slice;
+- unknown names, deeper names and the apex return NXDOMAIN, and names
+  without committed evidence return SERVFAIL, while the fixture upstream
+  receives only the public question and its answer reaches the client;
+- no reply goes to an uplink source, to a member of another project, or to
+  a same-project member on the other host;
+- the network can be removed and recreated twice with no stale names.
+
+The unit test `project_dns_answers_by_querier_zone_and_name` runs the same
+rules on every platform without the kernel. The unit test
+`project_answers_keep_possible_names_unavailable_and_impossible_ones_absent`
+runs the enrolled resolver's three outcomes over UDP and TCP in both zones,
+with rotation and wrong sources. The native fixture sends them through
+`poll_project_answers` on the routed Linux adapter, again after cleanup in a
+newer generation. Its publisher stands in for the executor's name grammar.
+The fixture checks the zero TTL on project addresses and counts three UDP
+queries from a separate transit host before the receiving mesh guard. The
+refusal checks cover the network and resolver together. They cannot
+identify which layer dropped a query.
+
 ## Integration seams
 
 - The container integration needs to supply an owned, empty Linux network
@@ -263,12 +420,14 @@ controller idle.
   checks prepared tasks' namespace and resolver inodes before releasing
   them. Keep the sources visible to the
   private containerd and runc until stop and detach finish. Configure the
-  resolver source with `nameserver <gateway>` and `search cnv` and the
+  resolver source with `nameserver <gateway>` and `search cvl` and the
   network engine with DNS port 53. The local zone resolves only qualified
-  `name.cnv` names. Supply each controller's committed
-  authority floors independently, use explicit readiness for DNS, and
-  prove retirement of the exact handle before detach. A `Degraded` replica
-  observation supplies neither readiness nor retirement proof.
+  `name.cvl` names. A resolver source written by the previous release with
+  `search cnv` is still accepted; see [the project zone](#the-project-zone).
+  Supply each controller's committed authority floors independently, use
+  explicit readiness for DNS, and prove retirement of the exact handle before
+  detach. A `Degraded` replica observation supplies neither readiness nor
+  retirement proof.
 - `canaveral-vm` needs a driver-owned namespace or a future TAP adapter that
   binds the virtual NIC to the attachment. Keep the identity with the VM
   generation and drain the attachment before releasing the driver resource.

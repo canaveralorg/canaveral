@@ -1,5 +1,8 @@
 use super::*;
 
+mod maintenance;
+mod rehearsal;
+
 #[test]
 fn an_exited_qemu_with_a_process_in_the_scope_remains_uncertain() {
     assert_eq!(terminal_state(true, false, true, || true), None);
@@ -157,6 +160,28 @@ impl Lifecycle {
         peer: Option<(Uuid, &rcgen::KeyPair)>,
         driver: Option<canaverald::compute::protected::session_device::MemoryDriver>,
     ) -> Self {
+        Self::with_key(peer, driver, None)
+    }
+
+    /// `key` replaces the fixture's work, for a session whose placement a
+    /// real store holds.
+    fn with_key(
+        peer: Option<(Uuid, &rcgen::KeyPair)>,
+        driver: Option<canaverald::compute::protected::session_device::MemoryDriver>,
+        key: Option<Key>,
+    ) -> Self {
+        Self::with_options(peer, driver, key, None)
+    }
+
+    /// With a rehearsal, the run's clock is the driver's own clock on the
+    /// fixture boot, as both are CLOCK_BOOTTIME in an installed supervisor.
+    /// It reads as missing while the rehearsal's flag is set.
+    fn with_options(
+        peer: Option<(Uuid, &rcgen::KeyPair)>,
+        driver: Option<canaverald::compute::protected::session_device::MemoryDriver>,
+        key: Option<Key>,
+        rehearsal: Option<(sleep_rehearsal::Guard, Arc<std::sync::atomic::AtomicBool>)>,
+    ) -> Self {
         use base64::{engine::general_purpose::STANDARD, Engine};
         use canaveral_domain::PublicControlCa;
         use std::{os::unix::fs::PermissionsExt, sync::atomic::Ordering};
@@ -166,7 +191,7 @@ impl Lifecycle {
             .unwrap();
         let boot = Uuid::new_v4();
         let fixture = super::super::tests::fixture(6, boot, State::Prepared);
-        let key = fixture.exact.key;
+        let key = key.unwrap_or(fixture.exact.key);
         let leader = Uuid::new_v4();
         let signer = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let ca = |key| {
@@ -250,6 +275,24 @@ impl Lifecycle {
         live.new_run = Box::new(move |key, generation, spec, trust, root, scope_empty| {
             let reads = reads.clone();
             let driver = driver.clone();
+            let (clock, guard): (SampleClock, _) = match (&rehearsal, &driver) {
+                (Some((guard, missing)), Some(driver)) => {
+                    use canaverald::compute::protected::session_device::Driver as _;
+                    let (driver, missing) = (driver.clone(), missing.clone());
+                    let clock = Arc::new(move || {
+                        if missing.load(Ordering::Acquire) {
+                            return None;
+                        }
+                        let now = driver.continuous_now().ok()?.elapsed().as_nanos();
+                        Some((boot, Instant(u64::try_from(now).ok()?)))
+                    });
+                    (clock, Some(guard.clone()))
+                }
+                _ => (
+                    Arc::new(move || Some((boot, Instant(reads.fetch_add(1, Ordering::AcqRel))))),
+                    None,
+                ),
+            };
             spawn_run(
                 key,
                 generation,
@@ -257,10 +300,9 @@ impl Lifecycle {
                 trust,
                 root,
                 LaunchRuntime {
-                    clock: Arc::new(move || {
-                        Some((boot, Instant(reads.fetch_add(1, Ordering::AcqRel))))
-                    }),
+                    clock,
                     scope_empty,
+                    rehearsal: guard,
                 },
                 |root, applied, spec, trust| {
                     Device::prepare_with(
@@ -750,43 +792,295 @@ fn live_session_applies_only_a_verified_promise_for_an_outstanding_heartbeat() {
 }
 
 #[test]
-fn placement_evidence_uses_the_supervisor_json_log_contract() {
+fn continuation_evidence_names_verified_issuers_only_once_installed() {
+    use canaveral_supervisor::promise::{ActivationProof, Request, Signed, Statement};
+    use canaverald::compute::protected::session_device::MemoryDriver;
+    use rcgen::SigningKey;
+
     let log = tempfile::NamedTempFile::new().unwrap();
     let writer = log.reopen().unwrap();
-    let (execution, boot, deadline) =
+    let continuations = || -> Vec<serde_json::Value> {
+        placement_records(log.path())
+            .into_iter()
+            .filter(|record| record["event"] == "continuation")
+            .collect()
+    };
+    let (exact, heartbeat, installed, peer) =
         tracing::subscriber::with_default(crate::supervisor_logger(writer), || {
-            use std::sync::atomic::Ordering;
-
-            let mut trial = Lifecycle::new();
-            let (exact, heartbeat) = trial.prepare(None);
-            let start = trial.start(exact, heartbeat, 5, 1_000);
+            let peer = Uuid::new_v4();
+            let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+            let driver = MemoryDriver::new(Uuid::nil());
+            let mut trial = Lifecycle::with_peer(Some((peer, &key)), Some(driver.clone()));
+            let (exact, first) = trial.prepare(None);
+            let start = trial.start(exact, first, 5, 1_000);
             trial.live.apply(start).unwrap();
             trial.observe_until(exact, State::Running);
+            let deadline = |trial: &mut Lifecycle| {
+                let Reply::Live {
+                    deadline: Some(deadline),
+                    ..
+                } = trial.live.apply(Operation::Observe { exact }).unwrap()
+                else {
+                    panic!("expected a live deadline");
+                };
+                deadline
+            };
+            let old = deadline(&mut trial);
+            driver.advance(Duration::from_secs(1));
+            let Reply::Heartbeat(heartbeat) = trial
+                .live
+                .apply(Operation::Record { exact, retry: None })
+                .unwrap()
+            else {
+                panic!("expected an outstanding heartbeat");
+            };
+            let heartbeat = *heartbeat;
+            let activation = heartbeat.policy.roster;
+            let sign = |issuer, key: &rcgen::KeyPair, statement| Signed {
+                issuer,
+                signature: key
+                    .sign(&Signed::signing_bytes(issuer, &statement).unwrap())
+                    .unwrap(),
+                statement,
+            };
+            let proof = Statement::Roster(ActivationProof {
+                installation: exact.key.installation,
+                epoch: exact.key.epoch,
+                policy: heartbeat.policy,
+                activations: vec![activation],
+            });
+            let attestations = vec![
+                sign(activation.leader, &trial.signer, proof.clone()),
+                sign(peer, &key, proof),
+            ];
+            let reserved = |heartbeat| {
+                Statement::Reserved(Request {
+                    heartbeat,
+                    list: 0,
+                    activation,
+                })
+            };
+            let valid = sign(peer, &key, reserved(heartbeat));
+            // The peer's signature under the other voter's name.
+            let mut forged = valid.clone();
+            forged.issuer = activation.leader;
+            let mut other = heartbeat;
+            other.request.challenge += 1;
+            let mut deliver = |heartbeat, attestations: &[Signed], replies: Vec<Signed>| {
+                trial
+                    .live
+                    .apply(Operation::Continue {
+                        exact,
+                        evidence: Box::new(ContinuationEvidence {
+                            heartbeat,
+                            attestations: attestations.to_vec(),
+                            replies,
+                        }),
+                    })
+                    .unwrap()
+            };
+            let refused = [
+                deliver(heartbeat, &attestations[..1], vec![valid.clone()]),
+                deliver(
+                    other,
+                    &attestations,
+                    vec![sign(peer, &key, reserved(other))],
+                ),
+                deliver(heartbeat, &attestations, vec![forged.clone()]),
+            ];
+            for reply in refused {
+                assert!(matches!(reply, Reply::Refused(Refusal::InvalidGrant)));
+            }
+            assert!(continuations().is_empty(), "{:?}", continuations());
             assert!(matches!(
-                trial.live.apply(Operation::Stop { exact }),
-                Ok(Reply::Uncertain)
+                deliver(
+                    heartbeat,
+                    &attestations,
+                    vec![forged.clone(), valid.clone()]
+                ),
+                Reply::Delivered
             ));
-            trial.scope.store(2, Ordering::Release);
-            trial.observe_until(exact, State::Stopped);
-            (
-                exact.execution.execution_generation,
-                heartbeat.request.origin.boot,
-                heartbeat.request.sent.0 + heartbeat.policy.duration.0,
-            )
+            // The replay is delivered again but installs nothing new.
+            assert!(matches!(
+                deliver(heartbeat, &attestations, vec![valid]),
+                Reply::Delivered
+            ));
+            drop(deliver);
+            let installed = deadline(&mut trial);
+            assert!(installed.due > old.due);
+            (exact, heartbeat, installed, peer)
         });
-    let content = fs::read_to_string(log.path()).unwrap();
-    let events: Vec<serde_json::Value> = content
+    let records = continuations();
+    assert_eq!(records.len(), 1, "{records:?}");
+    let record = &records[0];
+    let (execution, request) = (heartbeat.execution, heartbeat.request);
+    let text = |value: &dyn ToString| serde_json::json!(value.to_string());
+    let expected = serde_json::json!({
+        "message": "protected VM continuation installed",
+        "event": "continuation",
+        "execution": text(&exact.execution.execution_generation),
+        "boot": text(&request.origin.boot),
+        "permit": text(&exact.key.work.permit.id),
+        "installation": text(&execution.target.installation),
+        "host": text(&execution.target.host),
+        "workload": text(&execution.target.workload),
+        "epoch": text(&execution.placement.epoch),
+        "incarnation": text(&execution.placement.incarnation),
+        "generation": text(&execution.placement.generation),
+        "supervisor": text(&request.origin.supervisor),
+        "challenge": text(&request.challenge),
+        "sent_ns": text(&request.sent.0),
+        "duration_ns": text(&heartbeat.policy.duration.0),
+        "deadline_ns": text(&(request.sent.0 + heartbeat.policy.duration.0)),
+        "due_ns": text(&installed.due.0),
+        "issuers": text(&peer),
+        "installed_ns": record["installed_ns"],
+    });
+    assert_eq!(record, &expected);
+    assert_eq!(execution.generation, exact.execution.execution_generation);
+    // The fixture clock counts reads, so only the sample itself is checked.
+    ns(record, "installed_ns");
+}
+
+/// The placement evidence records `run` writes, read back as the JSON the
+/// supervisor journal carries. The subscriber is this thread's scoped
+/// default; each run thread inherits it from `spawn_run`.
+fn placement_evidence<T>(run: impl FnOnce() -> T) -> (T, Vec<serde_json::Value>) {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let writer = log.reopen().unwrap();
+    let value = tracing::subscriber::with_default(crate::supervisor_logger(writer), run);
+    (value, placement_records(log.path()))
+}
+
+fn placement_records(path: &std::path::Path) -> Vec<serde_json::Value> {
+    fs::read_to_string(path)
+        .unwrap()
         .lines()
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
         .filter(|event| event["target"] == "canaveral::vm_placement_evidence")
-        .collect();
-    assert_eq!(events.len(), 2);
+        .map(|event| event["fields"].clone())
+        .collect()
+}
+
+fn evidence_event<'a>(records: &'a [serde_json::Value], event: &str) -> &'a serde_json::Value {
+    let mut matching = records.iter().filter(|record| record["event"] == event);
+    let record = matching
+        .next()
+        .unwrap_or_else(|| panic!("no {event} record: {records:?}"));
+    assert!(matching.next().is_none(), "more than one {event} record");
+    record
+}
+
+fn ns(record: &serde_json::Value, key: &str) -> u64 {
+    record[key].as_str().unwrap().parse().unwrap()
+}
+
+#[test]
+fn placement_evidence_uses_the_supervisor_json_log_contract() {
+    let ((exact, boot, deadline), events) = placement_evidence(|| {
+        use std::sync::atomic::Ordering;
+
+        let mut trial = Lifecycle::new();
+        let (exact, heartbeat) = trial.prepare(None);
+        let start = trial.start(exact, heartbeat, 5, 1_000);
+        trial.live.apply(start).unwrap();
+        trial.observe_until(exact, State::Running);
+        assert!(matches!(
+            trial.live.apply(Operation::Stop { exact }),
+            Ok(Reply::Uncertain)
+        ));
+        trial.scope.store(2, Ordering::Release);
+        trial.observe_until(exact, State::Stopped);
+        (
+            exact,
+            heartbeat.request.origin.boot,
+            heartbeat.request.sent.0 + heartbeat.policy.duration.0,
+        )
+    });
+    assert_eq!(events.len(), 3, "{events:?}");
     for event in &events {
-        assert_eq!(event["target"], "canaveral::vm_placement_evidence");
-        assert_eq!(event["fields"]["execution"], execution.to_string());
-        assert_eq!(event["fields"]["boot"], boot.to_string());
+        assert_eq!(
+            event["execution"],
+            exact.execution.execution_generation.to_string()
+        );
+        assert_eq!(event["boot"], boot.to_string());
     }
-    assert_eq!(events[0]["fields"]["deadline_ns"], deadline.to_string());
-    let stopped = events[1]["fields"]["stopped_ns"].as_str().unwrap();
-    assert!(stopped.parse::<u64>().unwrap() <= deadline);
+    let permit = exact.key.work.permit.id.to_string();
+    let launch = evidence_event(&events, "launch");
+    assert_eq!(launch["permit"], permit);
+    assert_eq!(launch["state"], "running");
+    assert!(ns(launch, "dispatched_ns") < ns(launch, "returned_ns"));
+    let applied = evidence_event(&events, "deadline");
+    assert_eq!(ns(applied, "deadline_ns"), deadline);
+    let stop = evidence_event(&events, "stop");
+    assert_eq!(stop["permit"], permit);
+    assert_eq!(stop["cause"], "requested");
+    assert_eq!(ns(stop, "deadline_ns"), deadline);
+    let (requested, stopped) = (ns(stop, "requested_ns"), ns(stop, "stopped_ns"));
+    assert!(ns(launch, "returned_ns") < requested && requested < stopped);
+    assert!(stopped <= deadline);
+}
+
+#[test]
+fn a_stop_nobody_asked_for_is_recorded_as_unrequested() {
+    use canaverald::compute::protected::session_device::MemoryDriver;
+    use std::sync::atomic::Ordering;
+
+    let ((exact, deadline), events) = placement_evidence(|| {
+        let driver = MemoryDriver::new(Uuid::nil());
+        let mut trial = Lifecycle::with_peer(None, Some(driver.clone()));
+        let (exact, heartbeat) = trial.prepare(None);
+        let start = trial.start(exact, heartbeat, 5, 1_000);
+        trial.live.apply(start).unwrap();
+        trial.observe_until(exact, State::Running);
+        // The supervisor's own deadline ends the run without a Stop.
+        driver.advance(Duration::from_nanos(heartbeat.policy.duration.0 + 1));
+        trial.scope.store(2, Ordering::Release);
+        trial.observe_until(exact, State::Stopped);
+        (
+            exact,
+            heartbeat.request.sent.0 + heartbeat.policy.duration.0,
+        )
+    });
+    let stop = evidence_event(&events, "stop");
+    assert_eq!(stop["permit"], exact.key.work.permit.id.to_string());
+    assert_eq!(stop["cause"], "unrequested");
+    assert!(stop.get("requested_ns").is_none(), "{stop}");
+    assert_eq!(ns(stop, "deadline_ns"), deadline);
+}
+
+#[test]
+fn a_run_its_session_drops_records_its_stop_as_released() {
+    use std::sync::atomic::Ordering;
+
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let writer = log.reopen().unwrap();
+    let (exact, stop) = tracing::subscriber::with_default(crate::supervisor_logger(writer), || {
+        let mut trial = Lifecycle::new();
+        let (exact, heartbeat) = trial.prepare(None);
+        let start = trial.start(exact, heartbeat, 5, 1_000);
+        trial.live.apply(start).unwrap();
+        trial.observe_until(exact, State::Running);
+        trial.scope.store(2, Ordering::Release);
+        // Dropping the session's runs disconnects the run loop's inbox.
+        trial.live.runs.clear();
+        let until = std::time::Instant::now() + Duration::from_secs(4);
+        loop {
+            let records = placement_records(log.path());
+            if let Some(stop) = records.iter().find(|record| record["event"] == "stop") {
+                break (exact, stop.clone());
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "no stop record: {records:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    });
+    assert_eq!(
+        stop["execution"],
+        exact.execution.execution_generation.to_string()
+    );
+    assert_eq!(stop["cause"], "released");
+    assert!(ns(&stop, "requested_ns") < ns(&stop, "stopped_ns"));
 }

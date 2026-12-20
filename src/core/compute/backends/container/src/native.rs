@@ -22,7 +22,7 @@ use crate::{
 };
 use prost::Message;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, Seek};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
@@ -703,6 +703,22 @@ impl Native {
             .any(|line| line.strip_prefix("0::") == Some(&path)))
     }
 
+    /// Whether the replica holds a member cgroup under the other prefix.
+    fn other_group_present(
+        &self,
+        target: &Target<'_>,
+        member: &ContainerSpec,
+    ) -> Result<bool, Error> {
+        Ok(self
+            .cgroups
+            .member(
+                target.root,
+                target.execution,
+                &target.other_object(&member.name),
+            )?
+            .is_some())
+    }
+
     fn cgroup_empty(&self, target: &Target<'_>, id: &str) -> Result<bool, Error> {
         let Some(group) = self.cgroups.member(target.root, target.execution, id)? else {
             return Ok(true);
@@ -779,22 +795,28 @@ impl Native {
             let mut states = Vec::new();
             for member in &target.spec.containers {
                 states.push(
-                    if self.cgroup_empty(target, &target.execution.object(&member.name))? {
+                    if self.cgroup_empty(target, &target.object(&member.name))? {
                         Missing
                     } else {
                         Unknown
                     },
                 );
             }
+            // Without a namespace only a member cgroup can name the other
+            // prefix; the probe reports that group's name.
+            let mut other = Vec::new();
+            target.hold_alternates(&mut states, &mut other, &BTreeSet::new(), |member| {
+                self.other_group_present(target, member)
+            })?;
             return Ok(Probe {
                 states,
-                other: Vec::new(),
+                other,
                 owned_artifacts: false,
             });
         }
         let mut states = Vec::new();
         for member in &target.spec.containers {
-            let id = target.execution.object(&member.name);
+            let id = target.object(&member.name);
             let container = self.container(&org, &id).await?;
             let snapshot = self.snapshot(&org, &id).await?;
             if container.is_none() && snapshot.is_none() {
@@ -899,12 +921,22 @@ impl Native {
         )?;
         // Committed layers belong to the immutable image cache. All active
         // snapshots and views are independently visible to the ownership gate.
+        let mut committed = BTreeSet::new();
         for snapshot in snapshots.into_iter().flat_map(|batch| batch.infos) {
             owned_artifacts |= has(&snapshot.labels, &wanted);
             if snapshot.kind != 3 {
                 other.push(snapshot.name);
+            } else {
+                committed.insert(snapshot.name);
             }
         }
+        // A member whose digest also names an object under the other prefix
+        // is ambiguous: neither set is adopted, reaped or recreated. A
+        // committed snapshot or member cgroup under that name is not in the
+        // listing, so the probe names it as the conflicting object.
+        target.hold_alternates(&mut states, &mut other, &committed, |member| {
+            self.other_group_present(target, member)
+        })?;
         Ok(Probe {
             states,
             other,
@@ -981,7 +1013,7 @@ impl Native {
             }
         }
         for member in &target.spec.containers {
-            let id = target.execution.object(&member.name);
+            let id = target.object(&member.name);
             let chain = images
                 .get(member.image.as_str())
                 .ok_or(Error::EngineUnavailable)?;
@@ -1328,7 +1360,7 @@ impl Native {
         let mut containers = Vec::new();
         let prior = prior.to_string();
         for member in &target.spec.containers {
-            let id = target.execution.object(&member.name);
+            let id = target.object(&member.name);
             let container = require_predecessor(self.container(&org, &id).await, |container| {
                 Ok(container.labels.get(STAMP) == Some(&prior)
                     && self.owns_container(target, member, &id, container)?)
@@ -1358,7 +1390,7 @@ impl Native {
         let stamps = [preceding.to_string(), target.stamp.to_string()];
         let mut objects = Vec::new();
         for member in &target.spec.containers {
-            let id = target.execution.object(&member.name);
+            let id = target.object(&member.name);
             let container = self.container(&org, &id).await?;
             let snapshot = self.snapshot(&org, &id).await?;
             if let Some(container) = &container {

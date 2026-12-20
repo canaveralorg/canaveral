@@ -6,7 +6,7 @@ use crate::*;
 use uuid::Uuid;
 
 mod hostname;
-pub use hostname::{hostname_conformance, hostname_project_fixture};
+pub use hostname::{hostname_conformance, hostname_project_fixture, hostname_replay_transcript};
 mod ingress;
 pub use ingress::{ingress_conformance, ingress_conformance_at_checkpoint};
 pub mod compute;
@@ -3251,6 +3251,26 @@ mod tests {
             10,
             async |_, _| {},
         ));
+    }
+
+    #[test]
+    fn memory_store_replays_a_committed_cvl_route_edit_claim_and_projection_unchanged() {
+        // `cvl` was an ordinary public name in 0.10.0-rc.1. Entries committed
+        // then must reach the same state on a voter that applies them late.
+        let legacy = block_on(hostname_replay_transcript(
+            &MemoryStore::default(),
+            10,
+            "web.cvl",
+            "app.cvl",
+        ));
+        let public = block_on(hostname_replay_transcript(
+            &MemoryStore::default(),
+            10,
+            "web.example.net",
+            "app.example.net",
+        ));
+        assert_eq!(legacy, public);
+        assert_eq!(legacy.len(), 8, "{legacy:?}");
     }
 
     #[test]

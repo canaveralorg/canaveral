@@ -6794,6 +6794,19 @@ impl Validate for NodePatch {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NodePlacementPut {
+    pub draining: bool,
+}
+
+impl Validate for NodePlacementPut {
+    fn validate(&self) -> Result<(), Invalid> {
+        self.draining.validate().map_err(|e| e.within("draining"))?;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NodeRoles {
     pub control: bool,
     pub host: Vec<HostRoleV1>,

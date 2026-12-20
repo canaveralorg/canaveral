@@ -87,6 +87,13 @@ pub trait Transport: Send + Sync {
     fn apply_trust(&self, _trust: &super::AppliedTrust) -> io::Result<()> {
         Ok(())
     }
+    /// The revision of the verified admission checkpoint an empty learner
+    /// pinned its seed issuers from. Until its own committed configuration
+    /// reaches that revision, its replayed history is older than the
+    /// checkpoint, so the lane keeps admitting the seeds for Raft traffic.
+    fn seed_revision(&self) -> Option<super::Revision> {
+        None
+    }
     fn open<'a>(&'a self, peer: &'a Peer) -> Task<'a, io::Result<Channel>>;
     fn accept(&self) -> Task<'_, io::Result<Channel>>;
 }

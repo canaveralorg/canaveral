@@ -20,6 +20,9 @@ use uuid::Uuid;
 const ROTATION_CONTEXT: &[u8] = b"canaveral recovery key rotation v1\0";
 const PRIVATE_KEY_LINE: &str = "private-key: ";
 
+#[path = "recovery_approval.rs"]
+mod approval;
+
 #[derive(Subcommand)]
 pub(super) enum RecoveryKey {
     /// Generate the installation recovery key on this machine and register
@@ -45,6 +48,19 @@ pub(super) enum RecoveryKey {
     },
     /// Print the fingerprint of the registered recovery key.
     Show,
+    /// Sign a recovery approval offline on Unix. This build's daemon
+    /// does not accept approvals or start a recovery.
+    Approve {
+        /// The private key file. A symlink is never followed.
+        #[arg(long)]
+        key_file: PathBuf,
+        /// The recovery manifest to approve, as JSON.
+        #[arg(long)]
+        manifest: PathBuf,
+        /// Minutes until survivors refuse the approval, at most 60.
+        #[arg(long, default_value_t = 15)]
+        expires_in_minutes: u64,
+    },
     /// Check that a key file holds the registered recovery key, recomputing
     /// the public key from the private key in it. Unix only.
     Verify {
@@ -62,6 +78,20 @@ pub(super) enum RecoveryKey {
 }
 
 impl RecoveryKey {
+    /// Run a subcommand that needs no installation, before any profile,
+    /// session or connection is opened: signing an approval happens on the
+    /// operator's offline machine. `None` for every other subcommand.
+    pub(super) fn run_offline(&self) -> Option<Result<Value, Failure>> {
+        match self {
+            Self::Approve {
+                key_file,
+                manifest,
+                expires_in_minutes,
+            } => Some(approval::approve(key_file, manifest, *expires_in_minutes)),
+            _ => None,
+        }
+    }
+
     pub(super) async fn run(self, api: &Api) -> Result<Value, Failure> {
         match self {
             Self::Create {
@@ -87,6 +117,11 @@ impl RecoveryKey {
                     .ok_or(Failure::Network)?;
                 Ok(json!({ "fingerprint": fingerprint }))
             }
+            Self::Approve {
+                key_file,
+                manifest,
+                expires_in_minutes,
+            } => approval::approve(&key_file, &manifest, expires_in_minutes),
             Self::Verify {
                 key_file,
                 fingerprint,
@@ -302,8 +337,13 @@ const KEY_FILE_LIMIT: u64 = 64 * 1024;
 /// 0600 through that same descriptor before reading it. Nothing here acts
 /// on the path again after the open, so a concurrent swap of the entry can
 /// only make the check fail, never redirect it to another file.
-#[cfg(unix)]
 fn open_key_file(path: &Path, take_ownership: bool) -> Result<SigningKey, Failure> {
+    parse_key(&open_key_text(path, take_ownership)?)
+}
+
+/// The text of a key file, opened as [`open_key_file`] describes.
+#[cfg(unix)]
+fn open_key_text(path: &Path, take_ownership: bool) -> Result<String, Failure> {
     use rustix::fs::{Mode, OFlags};
     use std::io::Read;
     let unreadable = || local("could not read the recovery key file");
@@ -328,7 +368,7 @@ fn open_key_file(path: &Path, take_ownership: bool) -> Result<SigningKey, Failur
     if text.len() as u64 > KEY_FILE_LIMIT {
         return Err(local("the recovery key file is too large"));
     }
-    parse_key(&text)
+    Ok(text)
 }
 
 #[cfg(unix)]
@@ -346,9 +386,9 @@ fn claim(file: &std::fs::File) -> Result<(), Failure> {
 /// count its links, so verification and taking ownership are refused before
 /// the path is touched.
 #[cfg(not(unix))]
-fn open_key_file(_path: &Path, _take_ownership: bool) -> Result<SigningKey, Failure> {
+fn open_key_text(_path: &Path, _take_ownership: bool) -> Result<String, Failure> {
     Err(local(
-        "verifying a recovery key file is supported only on Unix",
+        "reading a recovery key file safely is supported only on Unix",
     ))
 }
 

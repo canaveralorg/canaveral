@@ -111,13 +111,17 @@ async fn answer(
             }
         }
         (Some(session), Request::Activate(handoff)) => {
-            let next = handoff
-                .steps
-                .last()
-                .and_then(|step| HostRenewalTrust::from_verified_checkpoint(&step.checkpoint));
+            // A handoff never moves the session into another epoch.
+            let epoch = session.trust.epoch();
+            let next = handoff.steps.last().and_then(|step| {
+                HostRenewalTrust::from_verified_checkpoint(&step.checkpoint, epoch)
+            });
             match next {
                 Some(next)
-                    if matches!(session.owner.activate_roster(&handoff).await, Some(Ok(()))) =>
+                    if matches!(
+                        session.owner.activate_roster(&handoff, epoch).await,
+                        Some(Ok(()))
+                    ) =>
                 {
                     *session.trust = next;
                     Reply::Activated

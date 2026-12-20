@@ -44,6 +44,8 @@ struct Links {
     active_leaf_pins: HashMap<Uuid, Vec<u8>>,
     #[cfg(test)]
     replay_append_prefix: HashMap<Direction, Vec<crate::raft::Entry>>,
+    #[cfg(test)]
+    latency: HashMap<Direction, Duration>,
 }
 
 #[cfg(test)]
@@ -84,7 +86,7 @@ impl MemoryNetwork {
     }
 
     #[cfg(test)]
-    pub(super) fn set_legacy_vm_peer(&self, node: Uuid, legacy: bool) {
+    pub(crate) fn set_legacy_vm_peer(&self, node: Uuid, legacy: bool) {
         let mut network = self.0.network.lock().unwrap();
         if legacy {
             network.legacy.insert(node);
@@ -177,6 +179,19 @@ impl MemoryNetwork {
     pub(super) fn observed(&self) -> FaultCounts {
         self.0.network.lock().unwrap().observed
     }
+
+    /// Delivers every later frame from `from` to `to` `latency` after it is
+    /// sent, in order and without holding back the frames behind it, like a
+    /// link with a fixed one-way delay. A cut still drops a frame at send.
+    #[cfg(test)]
+    pub(super) fn set_latency(&self, from: Uuid, to: Uuid, latency: Duration) {
+        self.0
+            .network
+            .lock()
+            .unwrap()
+            .latency
+            .insert((from, to), latency);
+    }
 }
 
 struct Endpoint {
@@ -195,6 +210,10 @@ impl Drop for Endpoint {
             .retain(|(source, target)| *source != node && *target != node);
         network
             .rules
+            .retain(|(source, target), _| *source != node && *target != node);
+        #[cfg(test)]
+        network
+            .latency
             .retain(|(source, target), _| *source != node && *target != node);
     }
 }
@@ -248,6 +267,8 @@ impl Transport for Endpoint {
                     ordinal: 0,
                     held: None,
                     vm_dispatch,
+                    #[cfg(test)]
+                    delayed: None,
                 }),
                 receive: Box::new(ReceiveMemory(receiver)),
             };
@@ -277,6 +298,8 @@ struct SendMemory {
     sender: mpsc::Sender<Vec<u8>>,
     ordinal: u64,
     held: Option<Vec<u8>>,
+    #[cfg(test)]
+    delayed: Option<mpsc::UnboundedSender<(std::time::Instant, Vec<u8>)>>,
 }
 
 impl SendMemory {
@@ -366,8 +389,46 @@ impl SendMemory {
         frame
     }
 
-    async fn transmit(&self, frame: Vec<u8>) -> io::Result<()> {
+    async fn transmit(&mut self, frame: Vec<u8>) -> io::Result<()> {
+        #[cfg(test)]
+        {
+            let latency = self
+                .network
+                .0
+                .network
+                .lock()
+                .unwrap()
+                .latency
+                .get(&self.direction)
+                .copied();
+            // Once frames are in flight, later ones queue behind them.
+            if latency.is_some() || self.delayed.is_some() {
+                return self.deliver_after(latency.unwrap_or_default(), frame);
+            }
+        }
         self.sender.send(frame).await.map_err(|_| unavailable())
+    }
+
+    #[cfg(test)]
+    fn deliver_after(&mut self, latency: Duration, frame: Vec<u8>) -> io::Result<()> {
+        let clock = self.network.0.clock.clone();
+        let due = clock.now() + latency;
+        let sender = self.sender.clone();
+        let in_flight = self.delayed.get_or_insert_with(|| {
+            let (queue, mut frames) = mpsc::unbounded_channel::<(std::time::Instant, Vec<u8>)>();
+            tokio::spawn(async move {
+                while let Some((due, frame)) = frames.recv().await {
+                    clock
+                        .sleep(due.saturating_duration_since(clock.now()))
+                        .await;
+                    if sender.send(frame).await.is_err() {
+                        return;
+                    }
+                }
+            });
+            queue
+        });
+        in_flight.send((due, frame)).map_err(|_| unavailable())
     }
 }
 
@@ -523,6 +584,7 @@ mod tests {
                 ordinal: 0,
                 held: None,
                 sender: mpsc::channel(1).0,
+                delayed: None,
             };
             (0..256).map(|_| sender.fault(&[0])).collect::<Vec<_>>()
         };

@@ -1308,7 +1308,7 @@ mod tests {
 
     #[test]
     fn encodes_exclusive_owned_link_and_validates_frames() {
-        let body = create_link("cnv0", 0x5eed_0001);
+        let body = create_link("cvl0", 0x5eed_0001);
         let frame = request(NEW_LINK, ACK | CREATE_EXCLUSIVE, 9, &body);
         let reply = messages(&frame).unwrap();
         assert_eq!(reply[0].kind, NEW_LINK);
@@ -1317,7 +1317,7 @@ mod tests {
         let link = link(reply[0].data).unwrap();
         assert_eq!(
             (link.name.as_str(), link.kind.as_str(), link.owner.as_str()),
-            ("cnv0", "wireguard", "")
+            ("cvl0", "wireguard", "")
         );
         assert_eq!(link.group, Some(0x5eed_0001));
         let alias = super::link(&set_link_alias(7, "canaveral/fixture")).unwrap();

@@ -83,11 +83,12 @@ fn committed_revocation_reaches_peers_and_a_reachable_stale_peer_expires() {
     let delayed = issue_mesh(&cluster, isolated, &request).unwrap();
     cluster.mesh_revision = 11;
     cluster.mesh_fences.revocations.insert(
-        11,
+        11.into(),
         MeshRevocation {
             target: old.actor(),
             public_key: STANDARD.encode(old_key),
             cleaned: None,
+            recovery_incarnation: None,
         },
     );
     let request = live_peer.request(survivor_key, survivor_addr);
@@ -142,7 +143,7 @@ fn committed_revocation_reaches_peers_and_a_reachable_stale_peer_expires() {
     cluster
         .mesh_fences
         .revocations
-        .get_mut(&11)
+        .get_mut(&11.into())
         .unwrap()
         .cleaned = Some(returning.actor());
     cluster.mesh_revision = 13;

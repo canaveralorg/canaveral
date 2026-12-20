@@ -55,6 +55,26 @@ pub struct HistoricalLossPin {
     pub assigned: AssignedConfiguration,
 }
 
+/// Most unresolved pins a [`LossPinSummary`] lists.
+pub const LOSS_PIN_SUMMARY_LIMIT: usize = 8;
+
+/// One unresolved local slot: the log index and the host it would declare
+/// lost. It omits the assigned configuration and the entry digest.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LossPinSlot {
+    pub index: u64,
+    pub subject: LossSubject,
+}
+
+/// This replica's unresolved historical loss pins, read in one statement.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct LossPinSummary {
+    /// Every unresolved pin, including overwritten entries at one index.
+    pub count: u64,
+    /// The oldest pins by index then digest, at most [`LOSS_PIN_SUMMARY_LIMIT`].
+    pub oldest: Vec<LossPinSlot>,
+}
+
 /// Origin-local data for checking the complete protected inventory and its
 /// conservative elapsed bound. The clock samples never travel in Raft entries.
 pub struct LossAdmission<'a> {
@@ -163,6 +183,42 @@ pub(super) fn anchor(tx: &Connection) -> StorageResult<Option<Anchor>> {
 
 pub(super) fn save_anchor(tx: &Connection, anchor: Option<Anchor>) -> StorageResult<()> {
     save_raft_state(tx, ANCHOR, &anchor)
+}
+
+/// Test fixture: a loss installation anchored at `at` by `authority`.
+#[cfg(test)]
+pub(crate) fn save_test_anchor(
+    tx: &Connection,
+    authority: LeaderCommandAuthority,
+    at: RenewalInstant,
+) -> StorageResult<()> {
+    save_anchor(
+        tx,
+        Some(Anchor {
+            authority,
+            installation: at,
+            observed: at,
+            barrier: LogPosition {
+                term: authority.term,
+                leader: authority.leader.node_id,
+                index: authority.membership.index,
+            },
+            cutoff_revision: 0,
+            admitted: None,
+        }),
+    )
+}
+
+/// Test access: the installation sample of the durable loss anchor, if any.
+#[cfg(test)]
+pub(crate) fn anchored_installation(tx: &Connection) -> StorageResult<Option<RenewalInstant>> {
+    Ok(anchor(tx)?.map(|anchor| anchor.installation))
+}
+
+/// Test access: the authority of the durable loss anchor, if any.
+#[cfg(test)]
+pub(crate) fn anchored_authority(tx: &Connection) -> StorageResult<Option<LeaderCommandAuthority>> {
+    Ok(anchor(tx)?.map(|anchor| anchor.authority))
 }
 
 pub(super) fn save_preflight(
@@ -299,6 +355,64 @@ impl Replication {
         }
         Ok(())
     }
+
+    /// An intact installation needs only a local clock sample. Installing
+    /// a missing or invalid anchor, like the first half of a loss, takes
+    /// the same authority check, membership lock and store budget as
+    /// `execute_leader_command`, and a failure invalidates the anchor just
+    /// as a failed admission does. Contention on the membership lock returns
+    /// before the barrier and leaves the anchor as it was.
+    pub(super) async fn prepare_loss_wait(
+        &self,
+        authority: LeaderCommandAuthority,
+    ) -> StorageResult<()> {
+        if self.database.gate().is_none()
+            || super::timeout(self, self.command_authority()).await? != authority
+        {
+            return Err(StoreError::Unavailable);
+        }
+        // Probing the wait grants no authority. A healthy repeat does not
+        // take the membership lane or run another quorum round. Even if the
+        // term or clock changes after this read, a real loss must still pass
+        // its own barrier and validate the anchor under the membership lock.
+        let db = self.database.clone();
+        let installed = self
+            .database
+            .run(move |handle| {
+                let Some(prior) =
+                    anchor(&handle.connection)?.filter(|prior| prior.authority == authority)
+                else {
+                    return Ok(false);
+                };
+                let gate = db.gate().ok_or(StoreError::Unavailable)?.1.as_ref();
+                let observation = db.renewal_clock().sample(gate);
+                Ok(observation.installed
+                    && observation
+                        .now
+                        .is_some_and(|now| continuous(prior.observed, now)))
+            })
+            .await?;
+        if installed {
+            return Ok(());
+        }
+        let _membership = self
+            .membership_operation
+            .try_lock()
+            .map_err(|_| StoreError::Unavailable)?;
+        let prepared = super::transport::deadline(
+            self.clock(),
+            super::RPC_TIMEOUT,
+            self.prepare_loss(authority, None),
+        )
+        .await;
+        if prepared.is_err() {
+            self.database
+                .run(|handle| save_anchor(&handle.connection, None))
+                .await?;
+            return Err(StoreError::Unavailable);
+        }
+        Ok(())
+    }
 }
 
 fn timed_admission(
@@ -362,6 +476,13 @@ fn timed_admission(
         grant_cutoff: cutoff,
     };
     if !super::loss_inventory::drained(tx, &rows, gate, &admission, request.command())?
+        || !super::loss_inventory::maintenance_drained(
+            tx,
+            &rows,
+            gate,
+            &admission,
+            request.command(),
+        )?
         || !gate.authorize_timed_loss(&admission, request.command(), &rows)
     {
         return Ok(None);
@@ -805,6 +926,50 @@ impl SqliteStore {
                 position
                     .map(|index| u64::try_from(index).map_err(|_| StoreError::Corrupt))
                     .transpose()
+            })
+            .await
+    }
+
+    /// Summarize this replica's unresolved historical loss pins for local
+    /// diagnostics. One statement reads the durable table on the writer, so
+    /// the count and the listed slots agree. It needs no quorum, applied view
+    /// or leader, and confers no authority.
+    pub async fn loss_pin_summary(&self) -> StorageResult<LossPinSummary> {
+        self.database
+            .run(|handle| {
+                let mut query = handle
+                    .connection
+                    .prepare(
+                        "SELECT position, evidence, count(*) OVER () FROM loss_pins \
+                         ORDER BY position, digest LIMIT ?1",
+                    )
+                    .map_err(sql_error)?;
+                let limit =
+                    i64::try_from(LOSS_PIN_SUMMARY_LIMIT).map_err(|_| StoreError::Corrupt)?;
+                let rows = query
+                    .query_map([limit], |row| {
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, Vec<u8>>(1)?,
+                            row.get::<_, i64>(2)?,
+                        ))
+                    })
+                    .map_err(sql_error)?;
+                let mut summary = LossPinSummary::default();
+                for row in rows {
+                    let (position, evidence, count) = row.map_err(sql_error)?;
+                    let index = u64::try_from(position).map_err(|_| StoreError::Corrupt)?;
+                    let pin: HistoricalLossPin = decode(&evidence)?;
+                    if pin.assigned.entry.position.index != index {
+                        return Err(StoreError::Corrupt);
+                    }
+                    summary.count = u64::try_from(count).map_err(|_| StoreError::Corrupt)?;
+                    summary.oldest.push(LossPinSlot {
+                        index,
+                        subject: pin.subject,
+                    });
+                }
+                Ok(summary)
             })
             .await
     }

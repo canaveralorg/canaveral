@@ -47,7 +47,14 @@ impl RouteRetries {
         result: Result<(), AuthorityError>,
     ) {
         match result {
-            Err(AuthorityError::Unavailable | AuthorityError::Uncertain) => {
+            // A name that is not exactly canonical, such as one reserved after
+            // its claim was committed, is refused before any request. Back off
+            // as for an outage rather than retrying on every tick.
+            Err(
+                AuthorityError::Unavailable
+                | AuthorityError::Uncertain
+                | AuthorityError::InvalidHostname,
+            ) => {
                 let delay = self
                     .0
                     .get(&route)
@@ -463,7 +470,9 @@ impl<C: OrderControl> Scheduler<'_, C> {
                 self.record_locator(claim, order.attempt_id, expected_revision, locator)
                     .await
             }
-            Err(AuthorityError::Rejected) => {
+            // The local hostname check refuses before any request, so the
+            // authority holds no order for this attempt: fail it as refused.
+            Err(AuthorityError::Rejected | AuthorityError::InvalidHostname) => {
                 let mut dispatched = order.clone();
                 dispatched.revision = expected_revision;
                 self.update(

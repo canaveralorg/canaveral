@@ -1,5 +1,5 @@
 use super::*;
-use canaveral_domain::{canonical_hostname, HostnameCertificate, HostnameHttpsGrant};
+use canaveral_domain::{projected_hostname, HostnameCertificate, HostnameHttpsGrant};
 use std::net::{IpAddr, Shutdown};
 use tokio::task::JoinSet;
 
@@ -122,6 +122,7 @@ impl Table {
             .flat_map(|publication| publication.addresses.iter().copied())
             .collect();
         let mut routes = BTreeSet::new();
+        let mut hostnames = BTreeSet::new();
         for row in &projection.hostname_https {
             let project = project(row.listener.route).ok_or_else(invalid)?;
             let expiry = row
@@ -134,7 +135,13 @@ impl Table {
             let certificate_until = horizon.sent_nanos.saturating_add(nanos(Duration::from_secs(
                 expiry.saturating_sub(INGRESS_ACTIVATION_MARGIN_SECONDS),
             )));
-            if canonical_hostname(&row.hostname).as_deref() != Ok(&row.hostname)
+            // A row committed before its name was reserved, such as one under
+            // `cvl`, is checked like any other and then left inert, so the
+            // other names keep serving.
+            let Some(served) = projected_hostname(&row.hostname) else {
+                return Err(invalid());
+            };
+            if !hostnames.insert(row.hostname.as_str())
                 || row.listener.generation == 0
                 || !routes.insert(row.listener.route)
                 || projection.withdrawals.contains(&row.listener)
@@ -151,6 +158,9 @@ impl Table {
                     .is_some_and(|share| share != row.project_connections)
             {
                 return Err(invalid());
+            }
+            if !served {
+                continue;
             }
             if grants
                 .insert(

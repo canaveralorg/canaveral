@@ -46,6 +46,7 @@ pub(super) fn append_relay(payload: &Payload) -> AppendRelay {
             | Prepared::LeaderConfirmation { .. }
             | Prepared::MeshFence(_)
             | Prepared::MaintenanceOffer(_)
+            | Prepared::MaintenanceActivation(_)
             | Prepared::ReleaseLossRetention(_)
             | Prepared::VmDispatchSupport(_),
         )
@@ -210,6 +211,7 @@ mod tests {
             | "set_ephemeral_ceiling"
             | "set_ephemeral_policy"
             | "set_node_defaults"
+            | "set_node_draining"
             | "sign_out"
             | "submit_ephemeral" => Some(Relay::Credential),
             _ => panic!("missing relay class for {kind}"),
@@ -489,7 +491,7 @@ mod tests {
         let learner = peer(3, 1);
         let commands = fixtures();
         let kinds: BTreeSet<_> = commands.iter().map(|(kind, _)| kind.as_str()).collect();
-        assert_eq!(kinds.len(), 105, "the fixture names every mutation kind");
+        assert_eq!(kinds.len(), 106, "the fixture names every mutation kind");
         for (kind, command) in &commands {
             let Command::V2(envelope) = command;
             let control_only = matches!(

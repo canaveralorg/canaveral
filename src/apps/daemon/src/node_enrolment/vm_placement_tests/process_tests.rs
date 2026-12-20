@@ -13,10 +13,16 @@ use tokio::runtime::Runtime;
 
 #[cfg(all(target_os = "linux", feature = "native-host-fixture"))]
 #[path = "process/kvm_tests.rs"]
-mod kvm;
+pub(in crate::node_enrolment) mod kvm;
 
 #[path = "process/move_tests.rs"]
 mod handoff;
+
+#[path = "process/pre_ack_tests.rs"]
+mod pre_ack;
+
+#[path = "process/extension_tests.rs"]
+mod extension;
 
 const CHILD: &str = "CNV_TEST_VM_SUPERVISOR_CHILD";
 const SETUP: Duration = Duration::from_secs(45);
@@ -61,6 +67,18 @@ trait Guest {
         first: Deadline,
         renewed: Deadline,
         observe: impl FnOnce() -> Observation,
+    ) -> Option<NativeHalt>;
+    /// With every supervisor tick withheld, pass `ordinary.complete_by`,
+    /// observe the same generation `Running` through the scoped handle, and
+    /// return only once the driver's own watchdog has halted it at
+    /// `extended`, the installed maintenance deadline.
+    fn after_extension(
+        &self,
+        driver: &Self::Backend,
+        run: &RunRef,
+        ordinary: Deadline,
+        extended: Deadline,
+        observe: impl Fn() -> Observation,
     ) -> Option<NativeHalt>;
 }
 
@@ -117,6 +135,38 @@ impl Guest for Portable {
         driver.advance(Duration::from_nanos(1));
         None
     }
+
+    fn after_extension(
+        &self,
+        driver: &MemoryDriver,
+        run: &RunRef,
+        ordinary: Deadline,
+        extended: Deadline,
+        observe: impl Fn() -> Observation,
+    ) -> Option<NativeHalt> {
+        let now = || driver.continuous_now().unwrap().elapsed().as_nanos() as u64;
+        let live = || {
+            assert_eq!(
+                observe(),
+                Observation::new(VmState::Running, Some(run.generation))
+            );
+            // A live protected run redacts its state on the unscoped handle.
+            assert_eq!(
+                driver.observe(&run.instance).unwrap(),
+                Observation::new(VmState::Unknown, Some(run.generation))
+            );
+        };
+        assert!(now() < ordinary.due.0);
+        assert!(ordinary.complete_by.0 + 1 < extended.due.0);
+        // One nanosecond past the whole ordinary window, completion included.
+        driver.advance(Duration::from_nanos(ordinary.complete_by.0 + 1 - now()));
+        live();
+        driver.advance(Duration::from_nanos(extended.due.0 - 1 - now()));
+        live();
+        driver.advance(Duration::from_nanos(1));
+        assert_eq!(now(), extended.due.0);
+        None
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -144,7 +194,11 @@ fn exercise<G: Guest>(case: &str, native: bool) {
                 .expect("Control setup timed out")
                 .unwrap()
         });
-        let trust = HostRenewalTrust::from_verified_checkpoint(&setup.checkpoint).unwrap();
+        let trust = HostRenewalTrust::from_verified_checkpoint(
+            &setup.checkpoint,
+            canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+        )
+        .unwrap();
         let stop = run_guest::<G>(&rt, &mut channel, setup, trust, None);
         rt.block_on(send(&mut channel, &stop));
         return;
@@ -357,7 +411,7 @@ fn run_guest<G: Guest>(
     } = setup;
     assert_eq!(work.node(), subject.actor());
     let root = tempfile::Builder::new()
-        .prefix("cnv-vm-")
+        .prefix("cvl-vm-")
         .permissions(std::fs::Permissions::from_mode(0o700))
         .tempdir_in("/tmp")
         .unwrap();
@@ -376,6 +430,7 @@ fn run_guest<G: Guest>(
     let host = ProtectedVmHost::new(
         subject.installation_id,
         subject.node_id,
+        canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
         root.path(),
         boot,
         timing,

@@ -50,6 +50,8 @@ struct Fixture {
     stall: Option<(std::time::Duration, std::sync::mpsc::Sender<()>)>,
     /// A routed engine: slices are routed over the mesh namespace.
     routed: bool,
+    /// The boot clock reading, when a test moves it past the first tick.
+    tick: Option<u64>,
     /// Addresses whose tracked flows were drained.
     drained: Vec<Ipv4Addr>,
 }
@@ -66,8 +68,9 @@ impl Engine for Fake {
         })
     }
     fn now(&self) -> Result<Deadline, Error> {
-        let mut clock = now(1);
-        if let Some(boot) = self.0.lock().unwrap().boot {
+        let engine = self.0.lock().unwrap();
+        let mut clock = now(engine.tick.unwrap_or(1));
+        if let Some(boot) = engine.boot {
             clock.clock = boot;
         }
         Ok(clock)
@@ -754,7 +757,7 @@ fn inputs_and_limits_fail_closed() {
     let fake = Fake::default();
     let path = dir.path().canonicalize().unwrap();
     assert!(ProjectId::try_from(Uuid::nil()).is_err());
-    for name in ["", "-edge", "A", "escaped.cnv", "with/slash", "trailing-"] {
+    for name in ["", "-edge", "A", "escaped.cvl", "with/slash", "trailing-"] {
         assert!(EndpointName::try_from(name.to_owned()).is_err());
     }
     assert!(matches!(
@@ -1581,7 +1584,7 @@ fn dns_answers_from_the_published_view_while_a_renewal_holds_the_controller() {
     // A project /30 holds one member, which asks for its own service.
     let client_address = server_address;
     let snapshot = driver.dns();
-    let query = dns_query(&["web", "cnv"]);
+    let query = dns_query(&["web", "cvl"]);
     let answer = |at: u64| match snapshot.view().serve(
         network,
         client_address,
@@ -1872,7 +1875,7 @@ fn member_fences_and_operations_silence_only_their_member() {
     let (a, a_address) = attach(&mut driver, 3, spec(project, 11));
     run(&mut driver, 4, Command::Ready(b, true));
     run(&mut driver, 5, Command::Ready(a, true));
-    let query = |name: &str| dns_query(&[name, "cnv"]);
+    let query = |name: &str| dns_query(&[name, "cvl"]);
     // What one name resolves to, from the published view and from lookup,
     // which must agree.
     let names = |driver: &ProjectNetworks<Fake>, name: &EndpointName| {
@@ -2081,6 +2084,515 @@ fn the_filtered_view_is_cached_until_a_publish_or_fence_change() {
     assert!(snapshot.fenced().is_empty());
 }
 
+/// What one resolver poll does with a query.
+#[derive(Debug, PartialEq)]
+enum Answered {
+    /// A reply: its response code and A records, in order.
+    Reply(u8, Vec<Ipv4Addr>),
+    /// Sent to the configured upstream for this querier's attachment.
+    Forwarded(AttachmentHandle),
+    /// No reply at all.
+    Dropped,
+}
+
+/// The whole project zone policy as a member sees it, on the resolver path
+/// `poll_dns` uses: the querier's network, address and egress select the
+/// answer, the name and type select its records. Project names answer from
+/// that project only, in `cvl` and the one-release `cnv` alike. Every other
+/// name inside either zone is NXDOMAIN and is never forwarded. Only a public
+/// A or AAAA question from an outbound member reaches the upstream. A source
+/// that is not a live member of that exact network generation gets nothing,
+/// and after cleanup a new generation answers afresh with no stale name.
+#[test]
+fn project_dns_answers_by_querier_zone_and_name() {
+    let dir = directory();
+    let engine = Fake::default();
+    let mut driver = ProjectNetworks::open(
+        &dir.path().canonicalize().unwrap(),
+        Range {
+            project_prefix: 28,
+            ..RANGE
+        },
+        &AuthorityFloors::empty(),
+        engine.clone(),
+    )
+    .unwrap();
+    const A: u16 = 1;
+    const TXT: u16 = 16;
+    const AAAA: u16 = 28;
+    let member = |network, number, service: &str, egress| AttachmentSpec {
+        service: service.to_owned().try_into().unwrap(),
+        replica: format!("{service}-01").try_into().unwrap(),
+        egress,
+        ..spec(network, number)
+    };
+    let ask = |driver: &ProjectNetworks<Fake>,
+               network: Network,
+               source: Ipv4Addr,
+               name: &str,
+               kind: u16,
+               upstream: bool| {
+        let mut query = dns_query(&name.split('.').collect::<Vec<_>>());
+        let end = query.len();
+        query[end - 4..end - 2].copy_from_slice(&kind.to_be_bytes());
+        match driver.dns().view().serve(
+            network,
+            source,
+            &query,
+            now(1),
+            upstream,
+            |view, network, name, now| Some(view.ready(network, name, now)),
+        ) {
+            DnsServe::Reply(reply, _) => {
+                assert_eq!(reply[..2], query[..2], "{name}: reply id");
+                // A response to a standard query that echoes RD; AA and RA stay clear.
+                assert_eq!(reply[2] & 0xfe, 0x80, "{name}: response flags");
+                assert_eq!(reply[3] & 0xf0, 0, "{name}: RA and Z clear");
+                assert_eq!(reply[12..end], query[12..], "{name}: echoed question");
+                let records = u16::from_be_bytes([reply[6], reply[7]]);
+                let addresses: Vec<_> = reply[end..]
+                    .as_chunks::<16>()
+                    .0
+                    .iter()
+                    .map(|record| {
+                        assert_eq!(record[..12], [0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 0, 0, 4]);
+                        Ipv4Addr::from(<[u8; 4]>::try_from(&record[12..]).unwrap())
+                    })
+                    .collect();
+                assert_eq!(usize::from(records), addresses.len(), "{name}");
+                Answered::Reply(reply[3] & 15, addresses)
+            }
+            DnsServe::Forward(handle) => Answered::Forwarded(handle),
+            DnsServe::Drop => Answered::Dropped,
+        }
+    };
+    let (a, b) = (network(1), network(2));
+    let Outcome::Ensured(a_subnet) = run(&mut driver, 1, Command::Ensure(a)) else {
+        panic!("ensure a");
+    };
+    let Outcome::Ensured(b_subnet) = run(&mut driver, 2, Command::Ensure(b)) else {
+        panic!("ensure b");
+    };
+    assert_ne!(a_subnet, b_subnet);
+    let (client, client_address) =
+        attach(&mut driver, 3, member(a, 11, "client", Egress::Outbound));
+    let (worker, worker_address) = attach(&mut driver, 4, member(a, 12, "worker", Egress::None));
+    let (web, web_address) = attach(&mut driver, 5, member(a, 13, "web", Egress::None));
+    let (b_web, b_web_address) = attach(&mut driver, 6, member(b, 21, "web", Egress::None));
+    let (billing, billing_address) = attach(&mut driver, 7, member(b, 22, "billing", Egress::None));
+    for (index, handle) in [(8, web), (9, b_web), (10, billing)] {
+        assert_eq!(
+            run(&mut driver, index, Command::Ready(handle, true)),
+            Outcome::Updated
+        );
+    }
+    let reply = |code, addresses: &[Ipv4Addr]| Answered::Reply(code, addresses.to_vec());
+    let nxdomain = reply(3, &[]);
+    let refused = reply(5, &[]);
+
+    // Each project's own records, in either zone spelling and any case.
+    for name in ["web.cvl", "web.cnv", "WeB.CvL", "web.CNV"] {
+        for (source, upstream) in [(client_address, true), (worker_address, false)] {
+            assert_eq!(
+                ask(&driver, a, source, name, A, upstream),
+                reply(0, &[web_address]),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            ask(&driver, b, b_web_address, name, A, true),
+            reply(0, &[b_web_address]),
+            "{name}"
+        );
+    }
+    assert_ne!(web_address, b_web_address);
+    assert_eq!(
+        ask(&driver, b, b_web_address, "billing.cvl", A, true),
+        reply(0, &[billing_address])
+    );
+    // AAAA in the zone: the name exists and has no IPv6 record.
+    assert_eq!(
+        ask(&driver, a, client_address, "web.cvl", AAAA, true),
+        reply(0, &[])
+    );
+
+    // Unknown internal names, including another project's service, the zone
+    // apex and deeper names, are NXDOMAIN for an outbound member and are
+    // never forwarded.
+    for name in [
+        "billing.cvl",
+        "billing.cnv",
+        "missing.cvl",
+        "missing.cnv",
+        "a.web.cvl",
+        "a.web.cnv",
+        "cvl",
+        "cnv",
+    ] {
+        for kind in [A, AAAA, TXT] {
+            assert_eq!(
+                ask(&driver, a, client_address, name, kind, true),
+                nxdomain,
+                "{name} type {kind}"
+            );
+        }
+    }
+
+    // A public A or AAAA question goes upstream only for an outbound member
+    // with an upstream configured; any other public question is refused.
+    for kind in [A, AAAA] {
+        assert_eq!(
+            ask(&driver, a, client_address, "example.com", kind, true),
+            Answered::Forwarded(client)
+        );
+        assert_eq!(
+            ask(&driver, a, client_address, "example.com", kind, false),
+            refused
+        );
+        assert_eq!(
+            ask(&driver, a, worker_address, "example.com", kind, true),
+            refused
+        );
+        assert_eq!(
+            ask(
+                &driver,
+                a,
+                worker_address,
+                "web.cvl.example.com",
+                kind,
+                true
+            ),
+            refused
+        );
+    }
+    assert_eq!(
+        ask(&driver, a, client_address, "example.com", TXT, true),
+        refused
+    );
+
+    // Sources that are not live members of this exact network generation.
+    let unassigned = Ipv4Addr::from(u32::from(a_subnet.base) + 14);
+    assert!(![client_address, worker_address, web_address].contains(&unassigned));
+    for (network, source) in [
+        (a, b_web_address),
+        (b, client_address),
+        (a, a_subnet.gateway()),
+        (a, unassigned),
+        (
+            Network {
+                generation: n(2),
+                ..a
+            },
+            client_address,
+        ),
+    ] {
+        for name in ["web.cvl", "example.com"] {
+            assert_eq!(
+                ask(&driver, network, source, name, A, true),
+                Answered::Dropped,
+                "{source} on {network:?} for {name}"
+            );
+        }
+    }
+
+    // A withdrawn replica leaves the zone; a detached member gets nothing.
+    assert_eq!(
+        run(&mut driver, 11, Command::Ready(web, false)),
+        Outcome::Updated
+    );
+    assert_eq!(
+        ask(&driver, a, client_address, "web.cvl", A, true),
+        nxdomain
+    );
+    assert_eq!(detach(&mut driver, 12, client), Outcome::Detached);
+    for name in ["web.cvl", "example.com"] {
+        assert_eq!(
+            ask(&driver, a, client_address, name, A, true),
+            Answered::Dropped
+        );
+    }
+
+    // Clean up the whole network twice over; each new generation answers
+    // only its own members, and the old generation answers nobody.
+    let mut index = 12;
+    let mut old = a;
+    let mut members = vec![worker, web];
+    for (round, generation) in [(0, 2), (1, 3)] {
+        for handle in members.drain(..) {
+            index += 1;
+            assert_eq!(detach(&mut driver, index, handle), Outcome::Detached);
+        }
+        index += 1;
+        assert_eq!(
+            run(&mut driver, index, Command::Remove(old)),
+            Outcome::Removed
+        );
+        let next = Network {
+            generation: n(generation),
+            ..a
+        };
+        index += 1;
+        assert!(matches!(
+            run(&mut driver, index, Command::Ensure(next)),
+            Outcome::Ensured(_)
+        ));
+        index += 1;
+        let (client, client_address) = attach(
+            &mut driver,
+            index,
+            member(next, 30 + round * 2, "client", Egress::Outbound),
+        );
+        index += 1;
+        let (web, web_address) = attach(
+            &mut driver,
+            index,
+            member(next, 31 + round * 2, "web", Egress::None),
+        );
+        index += 1;
+        assert_eq!(
+            run(&mut driver, index, Command::Ready(web, true)),
+            Outcome::Updated
+        );
+        assert_eq!(
+            ask(&driver, next, client_address, "web.cvl", A, true),
+            reply(0, &[web_address])
+        );
+        assert_eq!(
+            ask(&driver, next, client_address, "web.cnv", A, true),
+            reply(0, &[web_address])
+        );
+        for name in ["worker.cvl", "billing.cvl", "missing.cvl"] {
+            assert_eq!(
+                ask(&driver, next, client_address, name, A, true),
+                nxdomain,
+                "{name}"
+            );
+        }
+        assert_eq!(
+            ask(&driver, next, client_address, "example.com", A, true),
+            Answered::Forwarded(client)
+        );
+        assert_eq!(
+            ask(&driver, old, client_address, "web.cvl", A, true),
+            Answered::Dropped
+        );
+        // The other project kept answering throughout.
+        assert_eq!(
+            ask(&driver, b, b_web_address, "web.cvl", A, true),
+            reply(0, &[b_web_address])
+        );
+        old = next;
+        members = vec![client, web];
+    }
+}
+
+/// The enrolled resolver's three outcomes, on the path
+/// `poll_project_answers` composes, over UDP and over TCP. Records answer
+/// with local replicas first. A name whose evidence is missing, expired or
+/// untrusted, or whose records are no longer live, is SERVFAIL, including a
+/// name current evidence does not list, such as another project's service.
+/// Only a name the caller proves can never exist is NXDOMAIN, in both zones
+/// and any case, and it takes no rotation turn. A source that is not a live
+/// member of the network generation gets no reply whatever it asks. The
+/// local resolver, `poll_dns`, still answers NXDOMAIN for any empty name.
+#[test]
+fn project_answers_keep_possible_names_unavailable_and_impossible_ones_absent() {
+    use crate::resolver::{resolve_tcp, AddressGroups, Lookup, Rotation, NAMES_PER_CLIENT};
+    use std::cell::RefCell;
+    let dir = directory();
+    let engine = Fake::default();
+    let mut driver = ProjectNetworks::open(
+        &dir.path().canonicalize().unwrap(),
+        Range {
+            project_prefix: 28,
+            ..RANGE
+        },
+        &AuthorityFloors::empty(),
+        engine.clone(),
+    )
+    .unwrap();
+    let network = network(1);
+    let Outcome::Ensured(subnet) = run(&mut driver, 1, Command::Ensure(network)) else {
+        panic!("ensure");
+    };
+    let member = |number, service: &str, replica: &str| AttachmentSpec {
+        service: service.to_owned().try_into().unwrap(),
+        replica: replica.to_owned().try_into().unwrap(),
+        deadline: Some(now(8_000)),
+        ..spec(network, number)
+    };
+    let (_, client_address) = attach(&mut driver, 2, member(11, "svc-q", "svc-q-0"));
+    let (server, server_address) = attach(&mut driver, 3, member(12, "svc-a", "svc-a-0"));
+    assert_eq!(
+        run(&mut driver, 4, Command::Ready(server, true)),
+        Outcome::Updated
+    );
+    let remote = [
+        Ipv4Addr::new(10, 128, 0, 66),
+        Ipv4Addr::new(10, 128, 0, 130),
+    ];
+    // What the enrolled host executor knows about each name.
+    let published = |name: &EndpointName| match name.as_str() {
+        "svc-a" => ProjectAnswer::Records(vec![server], remote.to_vec()),
+        "svc-a-0" => ProjectAnswer::Records(vec![server], Vec::new()),
+        // Committed, but no listed attachment is live under this name.
+        "svc-b" => ProjectAnswer::Records(vec![server], Vec::new()),
+        // Current evidence that lists no row, as for a foreign ID.
+        "svc-c" => ProjectAnswer::Records(Vec::new(), Vec::new()),
+        "svc-lapsed" => ProjectAnswer::Unavailable,
+        _ => ProjectAnswer::Absent,
+    };
+    let snapshot = driver.dns();
+    let rotation = RefCell::new(Rotation::default());
+    let lookup = |view: &DnsView, network, name: &EndpointName, now, local: bool| {
+        if local {
+            Lookup::Groups(AddressGroups {
+                local: view.ready(network, name, now),
+                remote: Vec::new(),
+            })
+        } else {
+            published(name).lookup(|handles| {
+                view.committed(network, name, now, handles)
+                    .unwrap_or_default()
+            })
+        }
+    };
+    // The response code and A records, or `None` for no reply at all.
+    let decode = |query: &[u8], reply: Vec<u8>| {
+        assert_eq!(reply[12..query.len()], query[12..], "echoed question");
+        let records: Vec<_> = reply[query.len()..]
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .map(|record| Ipv4Addr::from(<[u8; 4]>::try_from(&record[12..]).unwrap()))
+            .collect();
+        assert_eq!(
+            usize::from(u16::from_be_bytes([reply[6], reply[7]])),
+            records.len()
+        );
+        (reply[3] & 15, records)
+    };
+    let ask = |source: Ipv4Addr, name: &str, tcp: bool, local: bool| {
+        let query = dns_query(&name.split('.').collect::<Vec<_>>());
+        let view = snapshot.view();
+        let querier = view
+            .endpoint(network, source, now(1))
+            .map(|endpoint| endpoint.handle.attachment());
+        let answer = |view: &DnsView, network, name: &EndpointName, now| {
+            let querier = querier.expect("only a live member is looked up");
+            let found = lookup(view, network, name, now, local);
+            rotation.borrow_mut().answer(querier, name, found)
+        };
+        if tcp {
+            querier?;
+            match resolve_tcp(&query, |name| answer(&view, network, name, now(1))) {
+                DnsAction::Reply(reply) => Some(decode(&query, reply)),
+                other => panic!("{name} over TCP: {other:?}"),
+            }
+        } else {
+            match view.serve(network, source, &query, now(1), false, answer) {
+                DnsServe::Reply(reply, _) => Some(decode(&query, reply)),
+                DnsServe::Drop => None,
+                DnsServe::Forward(_) => panic!("{name} was forwarded"),
+            }
+        }
+    };
+    let servfail = Some((2, Vec::new()));
+    let nxdomain = Some((3, Vec::new()));
+    for tcp in [false, true] {
+        for zone in ["cvl", "cnv", "CVL", "Cnv"] {
+            let name = |label: &str| format!("{label}.{zone}");
+            assert_eq!(
+                ask(client_address, &name("svc-a-0"), tcp, false),
+                Some((0, vec![server_address])),
+                "{zone}"
+            );
+            for label in ["svc-b", "SVC-B", "svc-c", "svc-lapsed"] {
+                assert_eq!(
+                    ask(client_address, &name(label), tcp, false),
+                    servfail,
+                    "{label}.{zone} over TCP {tcp}"
+                );
+            }
+            // Impossible names, and names that are no endpoint name at all.
+            for label in ["web", "canaveral-ingress", "svc-x-32", "1svc", "svc-"] {
+                assert_eq!(
+                    ask(client_address, &name(label), tcp, false),
+                    nxdomain,
+                    "{label}.{zone} over TCP {tcp}"
+                );
+            }
+            // Locally the same empty names are NXDOMAIN, as before.
+            assert_eq!(
+                ask(client_address, &name("svc-a"), tcp, true),
+                Some((0, vec![server_address]))
+            );
+            for label in ["svc-b", "svc-lapsed", "web"] {
+                assert_eq!(
+                    ask(client_address, &name(label), tcp, true),
+                    nxdomain,
+                    "local {label}.{zone}"
+                );
+            }
+        }
+    }
+
+    // Local replicas first, remote ones rotating. NXDOMAIN and SERVFAIL
+    // take no turn, so a stream of impossible names cannot evict the turn
+    // of a name that exists, over either transport.
+    rotation.replace(Rotation::default());
+    let mut rotated = remote.to_vec();
+    for turn in 0..4 {
+        let mut expected = vec![server_address];
+        expected.extend(&rotated);
+        assert_eq!(
+            ask(client_address, "svc-a.cvl", turn % 2 == 1, false),
+            Some((0, expected)),
+            "turn {turn}"
+        );
+        rotated.rotate_left(1);
+        for index in 0..=NAMES_PER_CLIENT {
+            let impossible = format!("web-{index}.cvl");
+            assert_eq!(
+                ask(client_address, &impossible, index % 2 == 0, false),
+                nxdomain
+            );
+            assert_eq!(
+                ask(client_address, "svc-lapsed.cnv", index % 2 == 1, false),
+                servfail
+            );
+        }
+    }
+
+    // Wrong sources get nothing, whatever the name and transport.
+    let unassigned = Ipv4Addr::from(u32::from(subnet.base) + 9);
+    assert!(![client_address, server_address].contains(&unassigned));
+    for source in [unassigned, subnet.gateway(), remote[0]] {
+        for name in ["svc-a.cvl", "svc-lapsed.cvl", "web.cvl", "web.cnv"] {
+            for tcp in [false, true] {
+                assert_eq!(ask(source, name, tcp, false), None, "{source} {name}");
+            }
+        }
+    }
+    let other = Network {
+        generation: n(2),
+        ..network
+    };
+    for name in ["svc-a.cvl", "web.cvl"] {
+        assert!(matches!(
+            snapshot.view().serve(
+                other,
+                client_address,
+                &dns_query(&name.split('.').collect::<Vec<_>>()),
+                now(1),
+                false,
+                |_, _, _, _| unreachable!("another generation's member is never looked up"),
+            ),
+            DnsServe::Drop
+        ));
+    }
+}
+
 /// Switching a host between local and routed project networks is safe only
 /// once it is drained: a journal holding networks of the other mode is
 /// refused before recovery, naming them, in both directions.
@@ -2287,4 +2799,97 @@ fn a_local_removal_is_acknowledged_after_a_switch_to_routed() {
     assert!(driver
         .cleanup_slice(generation(1, 4), retired, None, &floors)
         .unwrap());
+}
+
+#[test]
+fn routed_attachments_are_reachable_without_a_ready_mark() {
+    let dir = directory();
+    let engine = Fake::default();
+    engine.0.lock().unwrap().routed = true;
+    let mut driver = opened(&dir, &engine, &AuthorityFloors::empty());
+    let a = network(1);
+    let slice = Subnet {
+        base: Ipv4Addr::new(10, 128, 0, 0),
+        prefix: 26,
+    };
+    run(&mut driver, 1, Command::EnsureRouted(a, slice));
+    let mut attach_routed = |index: u64, number: u128, address: Ipv4Addr| {
+        let mut spec = spec(a, number);
+        spec.deadline = Some(now(8));
+        let floors = AuthorityFloors::empty();
+        let command = Command::AttachRouted(spec, address);
+        let outcome = driver.execute(n(index), command, Some(&index), &floors);
+        let Outcome::Attached(handle, _) = outcome.unwrap() else {
+            panic!("attachment was not created")
+        };
+        handle
+    };
+    let address = Ipv4Addr::new(10, 128, 0, 3);
+    let sibling_address = Ipv4Addr::new(10, 128, 0, 4);
+    let handle = attach_routed(2, 11, address);
+    let sibling = attach_routed(3, 12, sibling_address);
+
+    let floors = AuthorityFloors::empty();
+    let reachable = |driver: &mut ProjectNetworks<Fake>,
+                     network: Network,
+                     handle: AttachmentHandle,
+                     floors: &AuthorityFloors| {
+        driver
+            .routed_attachment(network, handle, address, floors)
+            .unwrap()
+            .map(|endpoint| endpoint.state)
+    };
+    assert_eq!(
+        reachable(&mut driver, a, handle, &floors),
+        Some(EndpointState::Attached)
+    );
+    // Reachable is not ready: the resolver still has no member to name.
+    let name = "web".to_owned().try_into().unwrap();
+    assert!(driver.lookup(a, &name, now(2)).is_empty());
+
+    let forged = AttachmentHandle {
+        token: Uuid::new_v4(),
+        ..handle
+    };
+    assert_eq!(reachable(&mut driver, a, forged, &floors), None);
+    assert_eq!(reachable(&mut driver, a, sibling, &floors), None);
+    assert_eq!(reachable(&mut driver, network(2), handle, &floors), None);
+    let next_generation = Network {
+        generation: n(2),
+        ..a
+    };
+    assert_eq!(
+        reachable(&mut driver, next_generation, handle, &floors),
+        None
+    );
+
+    engine.0.lock().unwrap().tick = Some(8);
+    assert_eq!(reachable(&mut driver, a, handle, &floors), None);
+    engine.0.lock().unwrap().tick = None;
+
+    let mut fenced = AuthorityFloors::empty();
+    fenced.fenced_assignments.insert(handle.assignment);
+    assert_eq!(reachable(&mut driver, a, handle, &fenced), None);
+    assert!(reachable(&mut driver, a, handle, &floors).is_some());
+
+    run(&mut driver, 4, Command::Fence(a, handle.assignment));
+    assert_eq!(reachable(&mut driver, a, handle, &floors), None);
+}
+
+#[test]
+fn local_bridge_attachments_are_not_routed_backends() {
+    let dir = directory();
+    let engine = Fake::default();
+    let mut driver = opened(&dir, &engine, &AuthorityFloors::empty());
+    let a = network(1);
+    run(&mut driver, 1, Command::Ensure(a));
+    let mut first = spec(a, 11);
+    first.deadline = Some(now(8));
+    let (handle, address) = attach(&mut driver, 2, first);
+    assert_eq!(
+        driver
+            .routed_attachment(a, handle, address, &AuthorityFloors::empty())
+            .unwrap(),
+        None
+    );
 }

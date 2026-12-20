@@ -1,5 +1,6 @@
 use super::super::renewal_replication_tests::{
-    connect_heartbeat, elected, four_vm_voters, renew_over_mtls, send_heartbeat, TestVoter, CLUSTER,
+    connect_heartbeat, elected, four_vm_voters, four_vm_voters_with, renew_over_mtls,
+    send_heartbeat, TestVoter, CLUSTER,
 };
 use super::*;
 use crate::node_enrolment::{first_placement::VmClaim, member};
@@ -12,11 +13,17 @@ use canaverald::{
     control_renewal::{HostHeartbeats, HostRenewalTrust},
 };
 
+#[path = "vm_placement_tests/cooperative_move.rs"]
+mod cooperative_move;
 #[path = "vm_placement_tests/installed.rs"]
 mod installed;
+#[path = "vm_placement_tests/operator_drain.rs"]
+mod operator_drain;
 
 #[path = "vm_placement_tests/process_tests.rs"]
-mod process;
+pub(in crate::node_enrolment) mod process;
+#[path = "vm_placement_tests/running.rs"]
+mod running;
 #[path = "vm_placement_tests/turnover.rs"]
 mod turnover;
 
@@ -86,7 +93,11 @@ async fn control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mt
     // Exercise the local node command and its durable retirement. The
     // two-host test below sends the report over the placement connection.
     let authority = store.leader_command_authority().await.unwrap();
-    let roster = roster_from_verified_checkpoint(&checkpoint).unwrap();
+    let roster = roster_from_verified_checkpoint(
+        &checkpoint,
+        canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+    )
+    .unwrap();
     let command = renewal::prepare(next, &roster, admission, authority).unwrap();
     let receipt = store
         .lookup_renewal_confirmation(authority.term, &command)
@@ -167,7 +178,10 @@ async fn control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mt
         .unwrap();
 
     let mut options = ReplicationOptions::new(peers);
-    options.gate = Arc::new(ControlRenewalGate::new(OrdinaryRenewal::FixedEpoch));
+    options.gate = Arc::new(ControlRenewalGate::new(
+        OrdinaryRenewal::FixedEpoch,
+        canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+    ));
     options.membership_domain_effect = Some(Arc::new(ControlDomainEffect));
     let reopened =
         SqliteStore::open_replicated(directory.path().join("store.sqlite3"), marker, options)
@@ -235,6 +249,7 @@ async fn a_lost_vm_start_grant_can_be_abandoned_after_supervisor_restart() {
         ProtectedVmHost::new(
             subject.installation_id,
             subject.node_id,
+            canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
             directory.path(),
             boot,
             timing,
@@ -242,7 +257,11 @@ async fn a_lost_vm_start_grant_can_be_abandoned_after_supervisor_restart() {
         )
         .unwrap(),
     );
-    let trust = HostRenewalTrust::from_verified_checkpoint(&checkpoint).unwrap();
+    let trust = HostRenewalTrust::from_verified_checkpoint(
+        &checkpoint,
+        canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+    )
+    .unwrap();
     let driver = Arc::new(MemoryDriver::new(subject.installation_id));
     driver.advance(Duration::from_nanos(initial.0));
     let spec = VmSpec {
@@ -297,7 +316,11 @@ async fn a_lost_vm_start_grant_can_be_abandoned_after_supervisor_restart() {
     assert!(client.authorize(other).await.is_err());
     drop(release);
     runner.join().unwrap().unwrap();
-    let trust = HostRenewalTrust::from_verified_checkpoint(&checkpoint).unwrap();
+    let trust = HostRenewalTrust::from_verified_checkpoint(
+        &checkpoint,
+        canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+    )
+    .unwrap();
     host.supervise(driver, work, |binding| {
         assert!(host
             .confirmed_stop(binding, work, &admission, None)
@@ -699,6 +722,7 @@ async fn supervise_during(
         ProtectedVmHost::new(
             subject.installation_id,
             subject.node_id,
+            canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
             directory.path(),
             boot,
             timing,
@@ -706,7 +730,11 @@ async fn supervise_during(
         )
         .unwrap(),
     );
-    let trust = HostRenewalTrust::from_verified_checkpoint(checkpoint).unwrap();
+    let trust = HostRenewalTrust::from_verified_checkpoint(
+        checkpoint,
+        canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+    )
+    .unwrap();
     let driver = Arc::new(MemoryDriver::new(subject.installation_id));
     driver.advance(Duration::from_nanos(initial.0));
     let spec = VmSpec {
@@ -1072,7 +1100,11 @@ async fn drained_vm_moves_between_enrolled_hosts_only_after_the_exact_remote_sto
     let (first, renewed, admitted, first_claim) =
         supervise(&store, &source, &checkpoint, work, true).await;
     let authority = store.leader_command_authority().await.unwrap();
-    let roster = roster_from_verified_checkpoint(&checkpoint).unwrap();
+    let roster = roster_from_verified_checkpoint(
+        &checkpoint,
+        canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+    )
+    .unwrap();
     let command = renewal::prepare(renewed, &roster, admitted, authority).unwrap();
     let receipt = store
         .lookup_renewal_confirmation(authority.term, &command)
@@ -1676,18 +1708,34 @@ struct FourVoterLab {
     listeners: Vec<VmListener>,
     lanes: Vec<Arc<renewal::Lane>>,
     addresses: Vec<SocketAddr>,
+    operator: Actor,
 }
 
 // The caller holds CLUSTER through listener and store shutdown.
 async fn start_four_voter_lab() -> FourVoterLab {
-    let (mut voters, stores, network, operator) = four_vm_voters().await;
+    start_four_voter_lab_with(false).await
+}
+
+/// With `protected`, the installation enables host failover and the source
+/// VM is a failover-protected cluster VM, as the CLI creates in the lab.
+async fn start_four_voter_lab_with(protected: bool) -> FourVoterLab {
+    let (mut voters, stores, network, operator) = four_vm_voters_with(protected).await;
     let old = elected(&voters, &stores, None).await;
     let checkpoint = control_proof::current(&stores[old]).await.unwrap();
-    let roster = roster_from_verified_checkpoint(&checkpoint).unwrap();
+    let roster = roster_from_verified_checkpoint(
+        &checkpoint,
+        canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+    )
+    .unwrap();
     let store = &stores[old];
     assert!(store.promise_roster().await.unwrap().is_none());
-    let mut changed =
-        std::array::from_fn::<_, 6, _>(|_| roster_from_verified_checkpoint(&checkpoint).unwrap());
+    let mut changed = std::array::from_fn::<_, 6, _>(|_| {
+        roster_from_verified_checkpoint(
+            &checkpoint,
+            canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+        )
+        .unwrap()
+    });
     changed[0].keys.values_mut().next().unwrap()[1] ^= 1;
     changed[1].id.index += 1;
     changed[2].id.term += 1;
@@ -1708,9 +1756,15 @@ async fn start_four_voter_lab() -> FourVoterLab {
     .await
     .into_iter();
     let (key, issued) = peers.next().unwrap();
-    let work = place_host_vm(store, operator, issued.subject, 0)
-        .await
-        .work();
+    let work = if protected {
+        let enabled = store.enable_vm_dispatch().await;
+        assert!(matches!(enabled, Ok(true)), "{enabled:?}");
+        place_cluster_vm(store, operator, issued.subject, true).await
+    } else {
+        place_host_vm(store, operator, issued.subject, 0)
+            .await
+            .work()
+    };
     let (other_key, other) = peers.next().unwrap();
     let revision = ensure_vm_capacity(store, operator, other.subject).await;
     let mut listeners = Vec::new();
@@ -1764,6 +1818,56 @@ async fn start_four_voter_lab() -> FourVoterLab {
         listeners,
         lanes,
         addresses,
+        operator,
+    }
+}
+
+/// Creates the fixture VM as a protected cluster VM and places replica 0
+/// on `subject` through the controller's assignment and permit. Only the
+/// first placement on a store creates the shared fixture project.
+pub(super) async fn place_cluster_vm(
+    store: &SqliteStore,
+    operator: Actor,
+    subject: SubjectId,
+    create_project: bool,
+) -> PermanentWork {
+    let host = fixture_node(store, subject.node_id).await;
+    let plan = canaveral_domain::testing::compute::VmExecutionPlan {
+        object: host_vm(subject, 0),
+        owner: operator,
+        controller: store_controller(store).await,
+        node: subject.actor(),
+        architecture: host.inventory.architecture.clone(),
+        at: now(),
+    };
+    if create_project {
+        for command in plan.tenant() {
+            let applied = settle(store, command).await;
+            assert!(matches!(applied, Applied::Resource(_)), "{applied:?}");
+        }
+    }
+    ensure_vm_capacity(store, operator, subject).await;
+    let Command::V2(mut create) = plan.create();
+    create.mutation = Mutation::CreateClusterVm {
+        object: plan.object,
+        spec: Box::new(canaveral_domain::testing::compute::vm_spec(
+            &plan.architecture,
+        )),
+        manager: PermanentManager::Direct,
+    };
+    let applied = settle(store, Command::V2(create)).await;
+    assert!(matches!(applied, Applied::Resource(_)), "{applied:?}");
+    let revision = vm_host_revision(store, subject).await;
+    let applied = settle(store, plan.assign(revision)).await;
+    assert!(matches!(applied, Applied::Resource(_)), "{applied:?}");
+    let Applied::PermanentPermit(permit) = settle(store, plan.permit()).await else {
+        panic!("no protected VM permit");
+    };
+    assert_eq!(permit.protection, PermanentProtection::FailoverProtected);
+    PermanentWork {
+        object: plan.object,
+        replica: 0,
+        permit,
     }
 }
 
@@ -1784,9 +1888,14 @@ async fn four_voter_move(cut: Cut) {
         listeners,
         lanes,
         addresses,
+        operator: _,
     } = start_four_voter_lab().await;
     let store = &stores[old];
-    let roster = roster_from_verified_checkpoint(&checkpoint).unwrap();
+    let roster = roster_from_verified_checkpoint(
+        &checkpoint,
+        canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+    )
+    .unwrap();
     let authority = store.leader_command_authority().await.unwrap();
     let mut partition = Partition {
         old,

@@ -13,10 +13,12 @@ pub(super) use cluster::{
 };
 // Cluster's typed view: peers read nodes and ledgers through it.
 pub(super) use cluster::view as cluster_view;
+// Cluster's half of a survivor's return after recovery (D32).
+pub(super) use cluster::rejoin as cluster_rejoin;
 // Cluster's reservation port for Environment, with `cluster_view::node_at`,
 // `assignment_reserved` and `compose::cluster`'s assignment handoff.
 pub(super) use cluster::{
-    could_ever_place, expect_ledger_revision, fence_vm_permit, placement_nodes,
+    could_ever_place, drain_target, expect_ledger_revision, fence_vm_permit, placement_nodes,
     replacement_reservation,
 };
 // Only `compose::cluster` calls Cluster's own command handler.
@@ -320,6 +322,11 @@ pub(super) fn mutation_access(mutation: &Mutation) -> Decision<Access> {
         ),
         RemoveNode { node, .. } => (
             route(OperationId::RemoveNode),
+            Target::Installation,
+            &[node.node_id],
+        ),
+        SetNodeDraining { node, .. } => (
+            route(OperationId::SetNodePlacement),
             Target::Installation,
             &[node.node_id],
         ),

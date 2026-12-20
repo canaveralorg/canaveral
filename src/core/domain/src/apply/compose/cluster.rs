@@ -16,6 +16,7 @@ fn composes(mutation: &Mutation) -> bool {
         Mutation::AssignPermanent { .. }
             | Mutation::Assign { .. }
             | Mutation::SetPlacementHold { .. }
+            | Mutation::SetNodeDraining { .. }
             | Mutation::Unassign { .. }
             | Mutation::WithdrawUnadmittedVm { .. }
             | Mutation::RemoveNode { .. }
@@ -125,6 +126,9 @@ pub(in crate::apply) fn prepare(
             expected_revision,
             hold,
         } => set_placement_hold(reader, holds, *node, *expected_revision, *hold, at),
+        Mutation::SetNodeDraining { node, draining } => {
+            set_node_draining(reader, holds, *node, *draining, command.if_match, at)
+        }
         Mutation::WithdrawUnadmittedVm { work } => withdraw_unadmitted_vm(reader, *work, at),
         Mutation::Unassign {
             node,
@@ -285,6 +289,29 @@ fn set_placement_hold(
         fence(&mut plan, reader, holds, &exclusion)?;
     }
     Ok(plan)
+}
+
+/// An operator's drain or undrain: the committed `SetPlacementHold`
+/// transition at the ledger revision current when the command applies, with
+/// the fence kept. Cluster checks the node's version, standing and phase 1
+/// role first. Setting the current value writes nothing and returns the node.
+fn set_node_draining(
+    reader: &impl Reader,
+    holds: &impl PlacementHolds,
+    node: NodeActor,
+    draining: bool,
+    version: Option<Version>,
+    at: Timestamp,
+) -> Decision<Plan> {
+    let (current, revision) = mutation::drain_target(reader, node, version)?;
+    if current.cluster.placement.draining == draining {
+        return Ok(Plan::new(Applied::Resource(Resource::Node(current))));
+    }
+    let hold = PlacementHold {
+        fenced: false,
+        draining,
+    };
+    set_placement_hold(reader, holds, node, revision, hold, at)
 }
 
 /// Carries a committed fence to every owner that holds state on the node.

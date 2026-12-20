@@ -135,8 +135,12 @@ LossReplaySafety inv:ExactCommit inv:Guarantee spec:ReplaySpec
 LossTurnover inv:Assigned inv:ExactCommit inv:ExactCredits inv:FreshRequiresContact inv:GrantRequestExact inv:Guarantee inv:InstallationWait inv:LocalCutoffWait inv:OriginalDeadline inv:PinsExact inv:PrefixAgreement inv:RecordsExact spec:TurnoverSpec
 LossSample inv:Bound inv:Eligible inv:Stopped spec:Spec
 LossSampleStop inv:Stopped spec:Spec
+MaintenanceFreeze inv:ClearanceStable inv:SafePlannedShutdown spec:Spec
+MaintenanceFreezeSafety spec:Spec
 MaintenanceInstall inv:Guarantee inv:LeaseUnchanged inv:SafePlannedShutdown spec:Spec
 MaintenanceRaftTiming inv:ExactInstallation inv:Guarantee inv:SafePlannedShutdown spec:Spec
+MaintenanceWire inv:ActivationAcknowledged inv:ExactInstallation inv:Guarantee inv:LeaseUnchanged inv:SafePlannedShutdown spec:Spec
+MaintenanceWireSafety spec:Spec
 MajorityDrain inv:Guarantee spec:Spec
 MajoritySilence inv:Guarantee spec:Spec
 MembershipTurnover inv:FinalEvidence inv:Guarantee inv:JointEvidence inv:JointStorage inv:LocalWait inv:SealDrain inv:SealPersistence spec:Spec
@@ -479,6 +483,42 @@ proofs() {
     check MaintenanceRaftTiming MaintenanceRaftTiming replay-ack ExactInstallation
     for target in NoInheritedActivation NoReplayedOffer; do
         check MaintenanceRaftTiming MaintenanceRaftTiming none "$target" "$target"
+    done
+    check MaintenanceWire MaintenanceWire none pass
+    while read -r mutation invariant; do
+        check MaintenanceWireSafety MaintenanceWire "$mutation" "$invariant" "$invariant"
+    done <<'MUTATIONS'
+partial-ack ActivationAcknowledged
+any-offer-ack ActivationAcknowledged
+install-on-prepare LeaseUnchanged
+install-any-prepared ExactInstallation
+forget-follower-hold Guarantee
+restart-forgets-hold Guarantee
+skip-barrier Guarantee
+install-time-anchor Guarantee
+missing-confirmation SafePlannedShutdown
+unaged-confirmation SafePlannedShutdown
+uncharged-delay SafePlannedShutdown
+unbounded-delay SafePlannedShutdown
+MUTATIONS
+    for target in NoInheritedActivation NoReplacedActivation NoSplitInstall NoPlannedShutdown \
+            NoPlannedAfterHandover NoLossAfterMaintenance NoRestartedHoldLoss; do
+        check MaintenanceWire MaintenanceWire none "$target" "$target"
+    done
+    check MaintenanceFreeze MaintenanceFreeze none pass
+    while read -r mutation; do
+        check MaintenanceFreezeSafety MaintenanceFreeze "$mutation" SafePlannedShutdown SafePlannedShutdown
+    done <<'MUTATIONS'
+no-freeze
+uncommitted-freeze
+volatile-freeze
+append-time-only
+ignore-pending-release
+release-while-cleared
+MUTATIONS
+    for target in NoPlannedShutdown NoShutdownAfterHandover NoShutdownAfterRestart NoRefusedRace \
+            NoAdmissionAheadOfFreeze NoAdmissionAfterRelease; do
+        check MaintenanceFreeze MaintenanceFreeze none "$target" "$target"
     done
     check LossDrain LossDrain none pass
     check LossDrainTurnover LossDrain none pass

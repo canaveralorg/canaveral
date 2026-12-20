@@ -427,6 +427,39 @@ async fn shared_https_binds_after_delivery_and_hands_off_exact_unmodified_hello(
 }
 
 #[tokio::test]
+async fn shared_https_keeps_a_name_reserved_after_commit_inert_and_serves_the_rest() {
+    // A claim committed under `cvl` by 0.10.0-rc.1 is still projected with
+    // its certificate. The node accepts the projection, starts no worker
+    // for that name and refuses its handshakes, and keeps serving the others.
+    let fixture = Fixture::new(true, &[(APP, 5), ("legacy.cvl", 5)], 8);
+    fixture.apply().await;
+    let legacy = fixture.projection.hostname_https[1].listener;
+    let app = fixture.admitted(APP).await;
+    closed_stream(&mut fixture.request(&hello("legacy.cvl", true)).await).await;
+    let status = fixture.engine.https_status().await.unwrap();
+    assert!(status.hostnames[APP].listening);
+    assert_eq!(status.hostnames[APP].admitted, 1);
+    assert!(!status.hostnames.contains_key("legacy.cvl"));
+    assert!(!fixture.events.lock().unwrap().iter().any(|event| matches!(
+        event,
+        WorkerEvent::Start(listener, _) | WorkerEvent::Handoff(listener, _) if *listener == legacy
+    )));
+    drop(app);
+
+    // A row without the exact canonical shape still refuses the projection.
+    for malformed in ["Legacy.cvl", "legacy.cnv"] {
+        let bad = Fixture::new(true, &[(APP, 5), (malformed, 5)], 8);
+        assert!(
+            bad.engine
+                .reconcile(bad.horizon(), bad.projection.clone(), Vec::new())
+                .await
+                .is_err(),
+            "{malformed}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn shared_https_budgets_are_shared_by_scope_and_release_on_close() {
     let fixture = Fixture::new(true, &[(APP, 5), (API, 5), (WEB, 5), (OTHER, 6)], 3);
     fixture.apply().await;

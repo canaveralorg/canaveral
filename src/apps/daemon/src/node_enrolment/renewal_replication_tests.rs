@@ -21,6 +21,8 @@ use std::{
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
+#[path = "renewal_replication_tests/learner_staging.rs"]
+mod learner_staging;
 #[path = "renewal_replication_tests/promise.rs"]
 mod promise;
 
@@ -219,7 +221,10 @@ impl TestVoter {
         let mut options = ReplicationOptions::new(transport);
         options.timing_seed = SEED;
         options.membership_domain_effect = Some(Arc::new(ControlDomainEffect));
-        options.gate = Arc::new(ControlRenewalGate::new(feature));
+        options.gate = Arc::new(ControlRenewalGate::new(
+            feature,
+            canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+        ));
         options.bootstrap_ca = Some(self.ca.certificate.clone());
         options.bootstrap_leaf_spki = Some(self.leaf_key.subject_public_key_info());
         options.bootstrap_control_endpoints = vec![self.address()];
@@ -491,8 +496,21 @@ async fn three_fixed_voters_with_clock(
 
 pub(super) async fn four_vm_voters() -> (Vec<TestVoter>, Vec<Arc<SqliteStore>>, MemoryNetwork, Actor)
 {
+    four_vm_voters_with(false).await
+}
+
+/// Four voters whose installation bootstrap commits protected host
+/// failover, so cluster VMs can be created and dispatched.
+pub(super) async fn four_failover_vm_voters(
+) -> (Vec<TestVoter>, Vec<Arc<SqliteStore>>, MemoryNetwork, Actor) {
+    four_vm_voters_with(true).await
+}
+
+pub(super) async fn four_vm_voters_with(
+    failover: bool,
+) -> (Vec<TestVoter>, Vec<Arc<SqliteStore>>, MemoryNetwork, Actor) {
     let (voters, stores, network, checkpoint, operator) = fixed_voters_with_clock(
-        VoterFixture::VmMove,
+        VoterFixture::VmMove { failover },
         Arc::new(TokioClock),
         tempfile::tempdir,
     )
@@ -527,14 +545,17 @@ impl LossVoters {
 
     fn gate_with(&self, index: usize, feature: OrdinaryRenewal) -> ControlRenewalGate {
         let clock = self.now[index].clone();
-        ControlRenewalGate::new(feature)
-            .with_simulated_clock(move || {
-                Some(canaveral_store::replication::RenewalInstant {
-                    origin: Uuid::from_u128(880 + index as u128),
-                    elapsed_nanos: clock.load(Ordering::Acquire),
-                })
+        ControlRenewalGate::new(
+            feature,
+            canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+        )
+        .with_simulated_clock(move || {
+            Some(canaveral_store::replication::RenewalInstant {
+                origin: Uuid::from_u128(880 + index as u128),
+                elapsed_nanos: clock.load(Ordering::Acquire),
             })
-            .with_deferred_loss_confirmation(self.defer_confirmation[index].clone())
+        })
+        .with_deferred_loss_confirmation(self.defer_confirmation[index].clone())
     }
 
     pub(super) async fn start(
@@ -559,9 +580,13 @@ enum VoterFixture {
     Renewal,
     /// Three voters that keep renewal disabled, so membership can change.
     Membership,
-    VmMove,
+    VmMove {
+        failover: bool,
+    },
     Loss(Arc<LossVoters>),
     PromisePair(Arc<LossVoters>),
+    /// Three voters with lease-aware ordinary renewal, as `serve` runs it.
+    LeaseAware(Arc<LossVoters>),
 }
 
 async fn fixed_voters_with_clock(
@@ -576,8 +601,11 @@ async fn fixed_voters_with_clock(
     Actor,
 ) {
     let ids = match fixture {
-        VoterFixture::Renewal | VoterFixture::Membership | VoterFixture::Loss(_) => 78..=80,
-        VoterFixture::VmMove => 78..=81,
+        VoterFixture::Renewal
+        | VoterFixture::Membership
+        | VoterFixture::Loss(_)
+        | VoterFixture::LeaseAware(_) => 78..=80,
+        VoterFixture::VmMove { .. } => 78..=81,
         VoterFixture::PromisePair(_) => 78..=79,
     };
     let mut voters = Vec::new();
@@ -612,8 +640,12 @@ async fn fixed_voters_with_clock(
         &leader,
         first.directory.path(),
         canaverald::LossBootstrap {
-            lab_timing: matches!(fixture, VoterFixture::Loss(_) | VoterFixture::PromisePair(_)),
-            failover: matches!(&fixture, VoterFixture::Loss(simulation) | VoterFixture::PromisePair(simulation) if simulation.failover),
+            lab_timing: matches!(
+                fixture,
+                VoterFixture::Loss(_) | VoterFixture::PromisePair(_) | VoterFixture::LeaseAware(_)
+            ),
+            failover: matches!(&fixture, VoterFixture::Loss(simulation) | VoterFixture::PromisePair(simulation) | VoterFixture::LeaseAware(simulation) if simulation.failover)
+                || matches!(fixture, VoterFixture::VmMove { failover: true }),
         },
     )
     .await;
@@ -741,6 +773,9 @@ async fn fixed_voters_with_clock(
             VoterFixture::Loss(simulation) => options.gate = Arc::new(simulation.gate(index)),
             VoterFixture::PromisePair(simulation) => {
                 options.renewal_freshness = Duration::from_secs(5);
+                options.gate = Arc::new(simulation.gate_with(index, OrdinaryRenewal::LeaseAware));
+            }
+            VoterFixture::LeaseAware(simulation) => {
                 options.gate = Arc::new(simulation.gate_with(index, OrdinaryRenewal::LeaseAware));
             }
             _ => {}
@@ -1110,7 +1145,11 @@ async fn follower_and_deposed_leader_refuse_and_successor_keeps_send_stamp() {
     let View::LeaseAdmission(Some(admission)) = stored.value else {
         panic!("seed {SEED}: missing applied admission");
     };
-    let roster = canaverald::control_renewal::roster_from_verified_checkpoint(&checkpoint).unwrap();
+    let roster = canaverald::control_renewal::roster_from_verified_checkpoint(
+        &checkpoint,
+        canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+    )
+    .unwrap();
     let command = renewal::prepare(heartbeat, &roster, admission, old_authority).unwrap();
     let old_receipt = stores[old]
         .lookup_renewal_confirmation(old_authority.term, &command)

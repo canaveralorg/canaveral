@@ -35,7 +35,7 @@ fn path(name: &str) -> PathBuf {
 #[ignore = "requires an operator-approved Linux KVM host and pinned boot artifacts"]
 fn real_qemu_kvm_boot() {
     let root = tempfile::Builder::new()
-        .prefix("cnv-kvm-")
+        .prefix("cvl-kvm-")
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in("/tmp")
         .unwrap();

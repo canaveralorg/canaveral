@@ -1807,6 +1807,7 @@ enum AccessCase {
     Unassign,
     Hold,
     EditNode,
+    Drain,
 }
 
 fn access_case(mutation: &Mutation) -> Option<AccessCase> {
@@ -1828,6 +1829,7 @@ fn access_case(mutation: &Mutation) -> Option<AccessCase> {
         Mutation::Unassign { .. } => Unassign,
         Mutation::SetPlacementHold { .. } => Hold,
         Mutation::EditNode { .. } => EditNode,
+        Mutation::SetNodeDraining { .. } => Drain,
         Mutation::ObserveHost { .. }
         | Mutation::AdmitProtectedExecution { .. }
         | Mutation::RenewProtectedExecution { .. }
@@ -2107,7 +2109,8 @@ fn expected(case: AccessCase, who: Who) -> Result<(), ErrorCode> {
             | AccessCase::RevokeToken
             | AccessCase::Remove
             | AccessCase::Rotate
-            | AccessCase::EditNode,
+            | AccessCase::EditNode
+            | AccessCase::Drain,
             Who::Operator,
         ) => Ok(()),
         (AccessCase::Report | AccessCase::Rotate | AccessCase::ConfirmSet, Who::StaleNode) => {
@@ -2154,7 +2157,8 @@ fn expected(case: AccessCase, who: Who) -> Result<(), ErrorCode> {
             | AccessCase::RevokeToken
             | AccessCase::Remove
             | AccessCase::Rotate
-            | AccessCase::EditNode,
+            | AccessCase::EditNode
+            | AccessCase::Drain,
             _,
         ) => Err(http_denial(who)),
     }
@@ -2294,6 +2298,13 @@ fn command_rows() -> Vec<(Mutation, Option<u64>)> {
             },
             Some(1),
         ),
+        (
+            Mutation::SetNodeDraining {
+                node,
+                draining: true,
+            },
+            Some(1),
+        ),
     ]
 }
 
@@ -2319,7 +2330,7 @@ fn cluster_authority_matrix_and_indistinguishable_node_errors() {
             .filter_map(|(mutation, _)| access_case(mutation))
             .collect::<BTreeSet<_>>()
             .len(),
-        16
+        17
     );
     let forbidden = serde_json::to_vec(&Problem::from(ErrorCode::NotFound)).unwrap();
     for (who, actor) in actors {
@@ -6271,4 +6282,156 @@ fn assignment_is_deterministic_exhausts_and_refuses_a_concurrent_reservation() {
         run(&mut tx, exhausted),
         Applied::Rejected(ErrorCode::InsufficientCpu)
     );
+}
+
+fn drained(outcome: Applied) -> Node {
+    match outcome {
+        Applied::Resource(Resource::Node(node)) => node,
+        other => panic!("expected the current node, got {other:?}"),
+    }
+}
+
+/// An operator drain sets only the draining flag through the committed hold
+/// transition, at the current ledger revision, guarded by the node's
+/// version and incarnation. It replays by operation, records the drain
+/// watermark and blocks new placements; undrain clears only that flag.
+#[test]
+fn operator_drain_sets_only_the_draining_flag_of_a_vm_host() {
+    let (mut tx, operator) = fixture();
+    let drain = |draining| Mutation::SetNodeDraining {
+        node: HOST,
+        draining,
+    };
+    assert_eq!(
+        run(&mut tx, command(operator, 1, None, drain(true))),
+        Applied::Rejected(ErrorCode::PreconditionRequired)
+    );
+    assert_eq!(
+        run(&mut tx, command(operator, 2, Some(7), drain(true))),
+        Applied::Rejected(ErrorCode::VersionConflict)
+    );
+    let stale = Mutation::SetNodeDraining {
+        node: NodeActor {
+            incarnation: 2,
+            ..HOST
+        },
+        draining: true,
+    };
+    assert_eq!(
+        run(&mut tx, command(operator, 3, Some(1), stale)),
+        Applied::Rejected(ErrorCode::StaleIncarnation)
+    );
+    assert_eq!(
+        tx.get(&RecordKey::PermanentDrain(HOST)).unwrap(),
+        None,
+        "a refused drain writes nothing"
+    );
+
+    let first = command(operator, 4, Some(1), drain(true));
+    let node = drained(run(&mut tx, first.clone()));
+    assert_eq!(
+        node.cluster.placement,
+        PlacementHold {
+            fenced: false,
+            draining: true
+        }
+    );
+    assert_eq!(node.version, 2);
+    assert_eq!(node.cluster.ledger_revision, 2);
+    assert!(tx.get(&RecordKey::PermanentDrain(HOST)).unwrap().is_some());
+    assert_eq!(fixture_node(&tx, HOST), node);
+    // A retry of the same operation replays the committed node.
+    assert_eq!(drained(run(&mut tx, first)), node);
+    let placement = Mutation::Assign {
+        node: HOST,
+        expected_revision: 2,
+        workload_id: id(820),
+        request: placement_request(),
+        slot: None,
+    };
+    assert_eq!(
+        run(&mut tx, command(Actor::Node(CONTROL), 5, None, placement)),
+        Applied::Rejected(ErrorCode::NodeDraining)
+    );
+
+    // Setting the current value writes nothing and returns the node.
+    assert_eq!(
+        drained(run(&mut tx, command(operator, 6, Some(2), drain(true)))),
+        node
+    );
+    let undrained = drained(run(&mut tx, command(operator, 7, Some(2), drain(false))));
+    assert_eq!(undrained.cluster.placement, PlacementHold::default());
+    assert_eq!(undrained.version, 3);
+    assert_eq!(undrained.cluster.ledger_revision, 3);
+
+    // A scheduler hold that advances the ledger also advances the node, so an
+    // operator command read before it no longer matches.
+    let hold = Mutation::SetPlacementHold {
+        node: HOST,
+        expected_revision: 3,
+        hold: PlacementHold {
+            fenced: false,
+            draining: true,
+        },
+    };
+    assert!(matches!(
+        run(&mut tx, command(Actor::Node(CONTROL), 8, None, hold)),
+        Applied::Resource(_)
+    ));
+    assert_eq!(
+        run(&mut tx, command(operator, 9, Some(3), drain(false))),
+        Applied::Rejected(ErrorCode::VersionConflict)
+    );
+}
+
+/// Phase 1 drains only an active, unfenced node whose single role is the VM
+/// host role. An operator command never touches a fenced or removed node,
+/// so it cannot clear a fence.
+#[test]
+fn operator_drain_refuses_fenced_removed_and_other_role_nodes() {
+    let (base, operator) = fixture();
+    let drain = |node, draining| Mutation::SetNodeDraining { node, draining };
+    let refused = |tx: &mut MemoryTransaction, node: NodeActor, draining, code| {
+        let before = fixture_node(tx, node);
+        assert_eq!(
+            run(
+                tx,
+                command(operator, 1, Some(before.version), drain(node, draining))
+            ),
+            Applied::Rejected(code),
+            "{:?}",
+            before.cluster
+        );
+        assert_eq!(fixture_node(tx, node), before);
+    };
+
+    let mut tx = base.clone();
+    let mut fenced = fixture_node(&tx, HOST);
+    fenced.cluster.placement = PlacementHold {
+        fenced: true,
+        draining: true,
+    };
+    put_node(&mut tx, fenced);
+    refused(&mut tx, HOST, false, ErrorCode::NodeFenced);
+    refused(&mut tx, HOST, true, ErrorCode::NodeFenced);
+
+    let mut tx = base.clone();
+    let mut removed = fixture_node(&tx, HOST);
+    removed.cluster.state = NodeState::Removed;
+    put_node(&mut tx, removed);
+    refused(&mut tx, HOST, true, ErrorCode::NodeNotActive);
+
+    let mut tx = base.clone();
+    refused(&mut tx, CONTROL, true, ErrorCode::NoRole);
+    for host in [
+        BTreeSet::from([HostRole::Container]),
+        BTreeSet::from([HostRole::Vm, HostRole::Container]),
+        BTreeSet::new(),
+    ] {
+        let mut tx = base.clone();
+        let mut other = fixture_node(&tx, SECOND);
+        other.cluster.roles.host = host;
+        put_node(&mut tx, other);
+        refused(&mut tx, SECOND, true, ErrorCode::NoRole);
+    }
 }

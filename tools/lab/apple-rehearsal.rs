@@ -116,7 +116,7 @@ impl Trial {
                         "initrd"
                     })),
                     command_line: if self.mode.has_vsock() {
-                        "root=LABEL=cloudimg-rootfs ro console=hvc0 rdinit=/cnv-lab-init"
+                        "root=LABEL=cloudimg-rootfs ro console=hvc0 rdinit=/cvl-lab-init"
                     } else {
                         "root=LABEL=cloudimg-rootfs ro console=hvc0"
                     }

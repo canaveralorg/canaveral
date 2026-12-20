@@ -407,6 +407,64 @@ fn room_for_reply(
     Ok(count.saturating_sub(stale.len() as i64) < limit as i64)
 }
 
+/// Forget the clock of a copied journal (gate 3). Every reservation keeps
+/// its full original hold; as after any loss of continuity, the first
+/// qualified sample restarts each hold in full and earlier time, including
+/// time catching up to a watermark, never counts.
+pub(super) fn forget_copied_clock(tx: &Connection) -> StorageResult<()> {
+    let Some(mut journal) = raft_state::<Journal>(tx, KEY)? else {
+        return Ok(());
+    };
+    journal.watermark = None;
+    journal.clock_generation = None;
+    journal.uncertain = true;
+    save_raft_state(tx, KEY, &journal)
+}
+
+/// The journal's clock: each reservation's start and hold, the watermark
+/// and whether the clock is uncertain.
+#[cfg(test)]
+pub(crate) type OriginBoundJournal = (Vec<(u64, u64)>, Option<RenewalInstant>, bool);
+
+/// Test access to the journal's clock.
+#[cfg(test)]
+pub(crate) fn origin_bound_journal(tx: &Connection) -> StorageResult<OriginBoundJournal> {
+    let journal = Journal::read(tx)?;
+    Ok((
+        journal
+            .reservations
+            .iter()
+            .map(|hold| (hold.started_at, hold.hold_nanos))
+            .collect(),
+        journal.watermark,
+        journal.uncertain,
+    ))
+}
+
+/// Test fixture: one reservation measured on a survivor's clock. Without
+/// `generation` the journal predates clock sessions.
+#[cfg(test)]
+pub(crate) fn save_origin_bound_journal(
+    tx: &Connection,
+    request: PromiseRequest,
+    started_at: u64,
+    hold_nanos: u64,
+    watermark: RenewalInstant,
+    generation: Option<(Uuid, u64)>,
+) -> StorageResult<()> {
+    let journal = Journal {
+        reservations: vec![Reservation {
+            request,
+            started_at,
+            hold_nanos,
+        }],
+        watermark: Some(watermark),
+        uncertain: false,
+        clock_generation: generation,
+    };
+    save_raft_state(tx, KEY, &journal)
+}
+
 pub(super) fn activation_hold(tx: &Connection) -> StorageResult<Option<LossSubject>> {
     Ok(Journal::read(tx)?
         .reservations

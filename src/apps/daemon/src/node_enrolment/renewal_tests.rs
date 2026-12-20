@@ -30,7 +30,10 @@ struct TestSigningClock {
 impl TestSigningClock {
     fn new() -> Arc<Self> {
         Arc::new(Self {
-            policy: ControlRenewalGate::new(OrdinaryRenewal::FixedEpoch),
+            policy: ControlRenewalGate::new(
+                OrdinaryRenewal::FixedEpoch,
+                canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+            ),
             elapsed: AtomicU64::new(120_000_000_000),
             post_quorum: AtomicBool::new(false),
         })
@@ -198,7 +201,10 @@ impl RenewalFixture {
             if let Some(gate) = fixed_gate.as_ref().filter(|_| feature.enabled()) {
                 options.gate = gate.clone();
             } else {
-                options.gate = Arc::new(ControlRenewalGate::new(feature));
+                options.gate = Arc::new(ControlRenewalGate::new(
+                    feature,
+                    canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+                ));
             }
             options
         };
@@ -443,7 +449,11 @@ async fn store_controller(store: &SqliteStore) -> NodeActor {
 }
 
 pub(super) fn heartbeat_for(subject: SubjectId, checkpoint: &Checkpoint) -> Heartbeat {
-    let roster = roster_from_verified_checkpoint(checkpoint).unwrap();
+    let roster = roster_from_verified_checkpoint(
+        checkpoint,
+        canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+    )
+    .unwrap();
     Heartbeat {
         execution: Execution {
             target: LeaseTarget {
@@ -473,7 +483,11 @@ pub(super) fn heartbeat_for(subject: SubjectId, checkpoint: &Checkpoint) -> Hear
 
 /// Admits `heartbeat` for the current permit of the host's VM slot 0, which
 /// [`place_host_vm`] placed during fixture setup.
-pub(super) async fn admit_heartbeat(store: &SqliteStore, subject: SubjectId, heartbeat: Heartbeat) {
+pub(in crate::node_enrolment) async fn admit_heartbeat(
+    store: &SqliteStore,
+    subject: SubjectId,
+    heartbeat: Heartbeat,
+) {
     let View::PermanentExecution(view) = read_settled(store, || Query {
         actor: Actor::Node(subject.actor()),
         at: now(),
@@ -489,6 +503,68 @@ pub(super) async fn admit_heartbeat(store: &SqliteStore, subject: SubjectId, hea
     };
     let permit = view.permit.expect("the heartbeat's VM holds no permit");
     admit_with_permit(store, subject, heartbeat, permit.id).await;
+}
+
+/// A single-voter replicated control store with protected host failover and
+/// VM dispatch enabled, and one enrolled VM host holding VM slot 0 as a
+/// failover-protected cluster VM, placed and permitted but not admitted: the
+/// store's directory, the store, the host and the placed work. For a test
+/// outside this module that needs real applied lease and maintenance state;
+/// admit with [`admit_heartbeat`].
+pub(in crate::node_enrolment) async fn placed_cluster_vm_store() -> (
+    tempfile::TempDir,
+    Arc<SqliteStore>,
+    SubjectId,
+    PermanentWork,
+) {
+    let (directory, store, mut hosts) = placed_cluster_vm_hosts(1).await;
+    let (host, work) = hosts.pop().unwrap();
+    (directory, store, host, work)
+}
+
+/// The store of [`placed_cluster_vm_store`] with `count` enrolled VM hosts,
+/// each with its own node ID and credential and each holding its own VM slot
+/// 0 as a failover-protected cluster VM, placed and permitted but not
+/// admitted, in enrolment order.
+pub(in crate::node_enrolment) async fn placed_cluster_vm_hosts(
+    count: u128,
+) -> (
+    tempfile::TempDir,
+    Arc<SqliteStore>,
+    Vec<(SubjectId, PermanentWork)>,
+) {
+    let fixture = RenewalFixture::start_with_policy(
+        CompactionOptions::default(),
+        None,
+        false,
+        canaverald::LossBootstrap {
+            lab_timing: false,
+            failover: true,
+        },
+    )
+    .await;
+    assert!(fixture.store.enable_vm_dispatch().await.unwrap());
+    let enrolled = enrol_vm_hosts(
+        &fixture.store,
+        fixture.operator,
+        &fixture.authority,
+        fixture.directory.path(),
+        count,
+    )
+    .await;
+    let mut hosts = Vec::with_capacity(enrolled.len());
+    for (_, issued) in enrolled {
+        let host = issued.subject;
+        let work = vm_placement_tests::place_cluster_vm(
+            &fixture.store,
+            fixture.operator,
+            host,
+            hosts.is_empty(),
+        )
+        .await;
+        hosts.push((host, work));
+    }
+    (fixture.directory, fixture.store, hosts)
 }
 
 pub(super) async fn admit_with_permit(
@@ -568,7 +644,11 @@ pub(super) fn verified_grant(reply: Reply, checkpoint: &Checkpoint) -> RenewalGr
             reply.get("reason").unwrap_or(&serde_json::Value::Null)
         );
     };
-    let roster = roster_from_verified_checkpoint(checkpoint).unwrap();
+    let roster = roster_from_verified_checkpoint(
+        checkpoint,
+        canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+    )
+    .unwrap();
     let verified = VerifiedEnvelope::verify(
         &STANDARD.decode(envelope).unwrap(),
         &STANDARD.decode(signature).unwrap(),
@@ -726,7 +806,11 @@ async fn applied_confirmation_produces_a_grant_from_the_committed_voter_key() {
     };
     let envelope = STANDARD.decode(envelope).unwrap();
     let signature = STANDARD.decode(signature).unwrap();
-    let mut roster = roster_from_verified_checkpoint(&fixture.checkpoint).unwrap();
+    let mut roster = roster_from_verified_checkpoint(
+        &fixture.checkpoint,
+        canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+    )
+    .unwrap();
     let verified = VerifiedEnvelope::verify(&envelope, &signature, &roster).unwrap();
     let Message::Grant(grant) = verified.message() else {
         panic!("grant missing");
@@ -756,7 +840,10 @@ async fn applied_confirmation_produces_a_grant_from_the_committed_voter_key() {
         .unwrap();
     let mut options = ReplicationOptions::new(fixture.transport);
     options.membership_domain_effect = Some(Arc::new(ControlDomainEffect));
-    options.gate = Arc::new(ControlRenewalGate::new(OrdinaryRenewal::FixedEpoch));
+    options.gate = Arc::new(ControlRenewalGate::new(
+        OrdinaryRenewal::FixedEpoch,
+        canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+    ));
     let reopened = SqliteStore::open_replicated(
         fixture.directory.path().join("store.sqlite3"),
         marker,
@@ -1305,7 +1392,10 @@ async fn same_term_retry_over_mtls_survives_queue_cancellation_and_reply_loss() 
         .await
         .unwrap();
     let mut options = ReplicationOptions::new(transport);
-    options.gate = Arc::new(ControlRenewalGate::new(OrdinaryRenewal::FixedEpoch));
+    options.gate = Arc::new(ControlRenewalGate::new(
+        OrdinaryRenewal::FixedEpoch,
+        canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+    ));
     options.membership_domain_effect = Some(Arc::new(ControlDomainEffect));
     let reopened = Arc::new(
         SqliteStore::open_replicated(directory.path().join("store.sqlite3"), marker, options)
@@ -1391,7 +1481,11 @@ async fn saturated_store_queue_refuses_without_submitting_over_mtls() {
     else {
         panic!("missing committed admission")
     };
-    let roster = roster_from_verified_checkpoint(&fixture.checkpoint).unwrap();
+    let roster = roster_from_verified_checkpoint(
+        &fixture.checkpoint,
+        canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+    )
+    .unwrap();
     let command = renewal::prepare(first, &roster, admission, authority).unwrap();
     let receipt = store
         .lookup_renewal_confirmation(attempt.term, &command)
@@ -1914,7 +2008,11 @@ async fn signing_rechecks_retired_admission_after_confirmation() {
     let View::LeaseAdmission(Some(admission)) = read.value else {
         panic!("missing committed admission");
     };
-    let roster = roster_from_verified_checkpoint(&fixture.checkpoint).unwrap();
+    let roster = roster_from_verified_checkpoint(
+        &fixture.checkpoint,
+        canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+    )
+    .unwrap();
     let command = renewal::prepare(request, &roster, admission, authority).unwrap();
     let receipt = store
         .propose_leader_command(authority, command.clone())
@@ -2227,4 +2325,86 @@ async fn ingress_snapshot_uses_authenticated_ingress_node_over_mtls() {
 mod hostname_challenge_tests;
 
 #[path = "vm_placement_tests.rs"]
-mod vm_placement_tests;
+pub(in crate::node_enrolment) mod vm_placement_tests;
+
+#[tokio::test]
+async fn a_lane_serves_only_the_exact_epoch_of_its_store() {
+    use canaverald::control_renewal::AuthorityEpoch;
+
+    let fixture = RenewalFixture::start().await;
+    let store = &fixture.store;
+    let request = heartbeat_for(fixture.subject, &fixture.checkpoint);
+    admit_heartbeat(store, fixture.subject, request).await;
+    let pinned = renewal::Lane::for_fixed_roster(store).await.unwrap();
+    // The lane takes its epoch from the store marker, never from a request.
+    assert_eq!(pinned.authority_epoch(store), Ok(AuthorityEpoch::BOOTSTRAP));
+    let credentials = (
+        &fixture.authority.certificate,
+        fixture.authority.private_key.as_str(),
+    );
+    let cutoff = store.renewal_cutoff().await.unwrap();
+    let answer = async |lane: Arc<renewal::Lane>, request: Heartbeat, attempt| {
+        let envelope = STANDARD.encode(Message::Request(request).encode().unwrap());
+        renewal::answer(
+            store,
+            (OrdinaryRenewal::FixedEpoch, &lane),
+            Some(&fixture.checkpoint),
+            fixture.subject,
+            credentials,
+            &envelope,
+            attempt,
+        )
+        .await
+    };
+    let attempt = first_attempt(store).await;
+    // A lane pinned to another epoch than its store refuses before any write.
+    for epoch in [2, 3] {
+        let crossed = Arc::new(
+            renewal::Lane::for_fixed_roster(store)
+                .await
+                .unwrap()
+                .with_pinned_epoch(AuthorityEpoch::new(epoch).unwrap()),
+        );
+        assert_eq!(
+            crossed.authority_epoch(store),
+            Err(renewal::Refused::RenewalMembershipChanged)
+        );
+        for attempt in [None, Some(attempt)] {
+            assert!(matches!(
+                answer(crossed.clone(), request, attempt).await,
+                Reply::RenewalRefused {
+                    reason: renewal::Refused::RenewalMembershipChanged,
+                    ..
+                }
+            ));
+        }
+        // A request naming another epoch is refused even when it matches
+        // the epoch the lane was wrongly pinned to.
+        let mut named = request;
+        named.execution.placement.epoch = epoch;
+        assert!(matches!(
+            answer(
+                Arc::new(renewal::Lane::new(OrdinaryRenewal::FixedEpoch)),
+                named,
+                Some(attempt)
+            )
+            .await,
+            Reply::RenewalRefused {
+                reason: renewal::Refused::UnsupportedEpoch,
+                ..
+            }
+        ));
+    }
+    assert_eq!(store.renewal_cutoff().await.unwrap(), cutoff);
+    // The lane at the store's own epoch still grants.
+    assert!(matches!(
+        answer(Arc::new(pinned), request, Some(attempt)).await,
+        Reply::Renewal { .. }
+    ));
+    Arc::try_unwrap(fixture.store)
+        .ok()
+        .unwrap()
+        .shutdown()
+        .await
+        .unwrap();
+}

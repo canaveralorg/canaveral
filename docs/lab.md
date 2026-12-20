@@ -55,11 +55,24 @@ an empty 0700 directory that you own. The harness refuses a home that:
   other than Lima's generated `user` and `user.pub` and the harness's
   pinned `networks.yaml`;
 - has a pending journal (`.canaveral-lab-pending`) that is not a private
-  directory.
+  directory;
+- holds a guest, an operation lock or a pending create named with the
+  previous `cnv-lab-` prefix (D125). The harness also refuses a
+  `cnv-lab-` name and a receipt or topology with a `cnv-lab-` name in any
+  value, such as `UUID=cnv-lab-h1` or `lima-cnv-lab-c1`. It never adopts,
+  renames, lists or skips them and changes nothing; finish and clean them
+  up with the older checkout that created them, and use a separate empty
+  home for `cvl-lab-` guests. The lifecycle lock (`.canaveral-lab-lock`),
+  the probe reservation (`.canaveral-lab-active-probe`), the partition
+  guard (`.canaveral-lab-partitions`) and group cut reservations, whose
+  pair list drops the guest prefix, name no guest and have the same names
+  in older checkouts. They still exclude each other's operations but do
+  not show which checkout took them. This checkout labels its cuts `cvl`,
+  and `fault-heal` signals no cut without that label.
 
 The harness resolves the home's parent once, following symlinks such as
 macOS's `/tmp` and `/var`, checks every directory on the physical path
-and passes only that path to Lima. The default `~/.lima-canaveral` and
+and passes only that path to Lima. The default `~/.lima-cvl` and
 homes below `/tmp` or `$TMPDIR` pass these checks.
 They use POSIX ownership and mode bits; access control lists are not read.
 
@@ -117,16 +130,16 @@ open `/dev/kvm` before running a KVM test.
 
 | Command | Effect |
 | --- | --- |
-| `tools/lab/lab create cnv-lab-a` | Create, boot and provision a new guest. |
-| `tools/lab/lab sync cnv-lab-a /path/to/worktree` | Copy tracked files and unignored edits from the worktree. |
-| `tools/lab/lab sync cnv-lab-a /path/to/worktree COMMIT` | Copy the committed tree at a ref or SHA. |
-| `tools/lab/lab run cnv-lab-a -- cargo test --locked -p canaverald` | Run in the guest source directory as the Lima user. |
-| `tools/lab/lab run cnv-lab-a --root -- sh -ec 'test -c /dev/kvm; exec 3<>/dev/kvm'` | Verify root can open nested KVM inside the guest. |
-| `tools/lab/lab stop cnv-lab-a` | Shut down the guest and retain its disk. |
-| `tools/lab/lab start cnv-lab-a` | Boot the retained guest and retry provisioning if it did not finish. |
-| `tools/lab/lab destroy cnv-lab-a` | Delete a stopped guest and its disk. |
+| `tools/lab/lab create cvl-lab-a` | Create, boot and provision a new guest. |
+| `tools/lab/lab sync cvl-lab-a /path/to/worktree` | Copy tracked files and unignored edits from the worktree. |
+| `tools/lab/lab sync cvl-lab-a /path/to/worktree COMMIT` | Copy the committed tree at a ref or SHA. |
+| `tools/lab/lab run cvl-lab-a -- cargo test --locked -p canaverald` | Run in the guest source directory as the Lima user. |
+| `tools/lab/lab run cvl-lab-a --root -- sh -ec 'test -c /dev/kvm; exec 3<>/dev/kvm'` | Verify root can open nested KVM inside the guest. |
+| `tools/lab/lab stop cvl-lab-a` | Shut down the guest and retain its disk. |
+| `tools/lab/lab start cvl-lab-a` | Boot the retained guest and retry provisioning if it did not finish. |
+| `tools/lab/lab destroy cvl-lab-a` | Delete a stopped guest and its disk. |
 | `tools/lab/lab list` | Show lab guests, their recovery states and unfinished creates. |
-| `tools/lab/lab clean cnv-lab-a` | Remove an unfinished create, or a stopped guest that never became ready. |
+| `tools/lab/lab clean cvl-lab-a` | Remove an unfinished create, or a stopped guest that never became ready. |
 | `tools/lab/lab --help` | Show syntax and valid names. |
 
 The template pins Ubuntu 24.04 Server ARM64 release `20261017` at
@@ -141,10 +154,13 @@ fixture. APT resolves package updates
 through Ubuntu's signed repositories, so record the actual package and
 kernel versions with each trial.
 
-The lab uses its own Lima home at `~/.lima-canaveral`. Override it with
+The lab uses its own Lima home at `~/.lima-cvl`. Override it with
 an absolute `CANAVERAL_LAB_HOME` naming a directory that does not exist
 yet in an existing parent; the harness creates it. Keep that path short
-for macOS's Unix socket limit. Instance names begin with `cnv-lab-`.
+for macOS's Unix socket limit. Instance names begin with `cvl-lab-`. Guests
+from before D125 used `cnv-lab-` and the default home `~/.lima-canaveral`,
+which this checkout leaves alone; keep them in their own home and manage
+them with the checkout that created them.
 Lima caches the downloaded image in its usual download cache. Each guest
 has 4 vCPUs, 6 GiB of RAM and a 30 GiB sparse disk.
 
@@ -177,11 +193,13 @@ use their homes. Every slot requires nested virtualisation.
 
 | Slots | Intended role | vCPUs each | RAM each | Sparse disk each |
 | --- | --- | --- | --- | --- |
-| `cnv-lab-c1` through `cnv-lab-c4` | Control voter | 1 | 2 GiB | 16 GiB |
-| `cnv-lab-h1`, `cnv-lab-h2` | Host only | 2 | 4 GiB | 16 GiB |
+| `cvl-lab-c1` through `cvl-lab-c4` | Control voter | 1 | 2 GiB | 16 GiB |
+| `cvl-lab-h1`, `cvl-lab-h2` | Host only | 2 | 4 GiB | 16 GiB |
 
-These shapes are unmeasured. Provisioning includes QEMU and network
-tools and skips the Node and Rust downloads. Use prebuilt Linux ARM64 binaries and keep
+The [six-guest rehearsal](../tools/lab/cluster-results.md#fault-and-placement-rehearsal-at-18541b1b)
+used these shapes. Sustained capacity remains unmeasured. Provisioning
+installs QEMU, the distribution's Node package and network tools. Use
+prebuilt Linux ARM64 binaries and keep
 builds outside these guests. Role metadata identifies each slot for the
 harness. Runtime setup must enrol each guest in its intended role.
 
@@ -215,18 +233,121 @@ and `projectId`, an `image` UUID, a raw ARM64 `kernel` path and static ARM64
 `busybox` path, and their `kernel_sha256` and `busybox_sha256` digests.
 Deploy verifies the inputs, creates the boot initramfs and provisions the
 same image on both VM hosts. Each host reports its own supervisor placement
-status in the deployment receipt.
+status in the deployment receipt. Then
+[`lab workload`](../tools/lab/cluster.md#declare-the-lab-vm) declares the
+protected Linux VM in that project and image through the operator session
+on c1, and `lab workload-status` reads it back.
+
+### Phase 1 mesh routes and networkd
+
+A `systemd-networkd` restart, for example by unattended upgrades, can drop the
+DHCP address of `eth0` and with it the mesh peer /32 routes. Provisioning a
+new phase 1 guest adds two static settings, and upgrades stay enabled. The
+earlier `ManageForeignRoutes=no` setting did not protect the routes: restarts
+after the first one removed the address and every peer route. The settings are:
+
+- `/etc/systemd/networkd.conf.d/canaveral-mesh.conf`:
+  `ManageForeignRoutes=yes` (the default) and
+  `ManageForeignRoutingPolicyRules=no`
+- `/etc/systemd/network/10-netplan-eth0.network.d/keep-dhcp.conf`:
+  `KeepConfiguration=dhcp`
+
+It refuses when `eth0` does not use
+`/run/systemd/network/10-netplan-eth0.network`, or when either path holds
+anything else, including the earlier `ManageForeignRoutes=no` file. Reset and
+recreate such a guest.
+
+On a guest with both settings, the mesh worker writes one route per mesh peer,
+after it has prepared the mesh, to
+`/run/systemd/network/10-netplan-eth0.network.d/90-cvl-peer-routes.conf`.
+It checks the mesh ownership marker against the deployed topology, verifies
+that the same netplan file still manages `eth0` and checks that every next
+hop is directly reachable on it. It never replaces a file that differs.
+A boot clears the file and
+the next mesh worker start writes it again. Other guests, and deployments made
+before this change, get no such file until they are reset and deployed again.
+
+Neither provisioning nor deployment reloads or restarts networking, so the
+files apply when `networkd` next starts. A `networkd` that was already
+running when the static settings were written keeps its old ones for that
+first restart. To apply them while nothing runs in the guest, run `lab stop`
+and then `lab start` on each new guest before its first deployment. Do not
+reboot a deployed guest for this: a new boot no longer matches the deployment
+receipt. Check every mesh path after package updates, before starting a trial.
+
+`lab reset` refuses a route file it did not write. Teardown accepts a
+missing route when the ownership marker and links still match. It checks
+every remaining route before removing any. After teardown, reset removes
+the owned file and runs `networkctl reload` if `networkd` still has it
+loaded. Reset can repeat that check after an interrupted reload.
+
+#### Restore routes on a deployed guest
+
+Guests provisioned without these settings still lack them after a
+restart. If a guest rebooted, rebuild the deployment before running a new
+trial. When a deployed guest on its original boot has lost its peer routes,
+restore them with the provisioner that the deployment installed. Start from
+the pinned receipt of the current deployment and use its
+`CANAVERAL_LAB_HOME` and `CANAVERAL_LAB_PROFILE=phase1`. The commands stop
+unless the guest's boot, build pin and
+`/opt/canaveral-lab-managed/mesh.json` match that receipt and the mesh
+ownership marker still exists. `prepare` then adds only the owned routes whose
+exact /32 is absent. Do not add or replace routes by hand.
+
+```sh
+receipt=deploy.json
+guest=cvl-lab-c1
+pin=$(jq -er 'select(.status=="deployed") | .build_sha256' "$receipt")
+boot=$(jq -er --arg guest "$guest" '.guests[] | select(.guest==$guest) | .boot_id' "$receipt")
+expected=$(jq -ecS --arg guest "$guest" '
+  . as $deploy | .guests[] | select(.guest == $guest) as $own |
+  {installation: $deploy.installation_id, node: $own.node_id, endpoint: $own.mesh.endpoint,
+   peers: ([$deploy.guests[] | select(.guest != $guest) |
+     "\(.mesh.endpoint)=\(.management_ipv4)"] | sort)}' "$receipt")
+restore() {
+  tools/lab/lab run "$guest" --root -- bash -euc '
+    base=/opt/canaveral-lab-managed
+    test "$(cat /proc/sys/kernel/random/boot_id)" = "$4"
+    test "$(jq -er .build_sha256 "$base/owner")" = "$2"
+    test "$(jq -ecS ".peers |= sort" "$base/mesh.json")" = "$1"
+    test -f /run/canaveral-mesh/cvl-mesh
+    args=(--namespace cvl-mesh --host-link cvl-mesh-host --gateway 169.254.241.1)
+    for field in installation node endpoint; do
+      value=$(jq -er ".$field" "$base/mesh.json")
+      args+=("--$field" "$value")
+    done
+    peers=$(jq -er ".peers[]" "$base/mesh.json")
+    while IFS= read -r peer; do args+=(--peer "$peer"); done <<<"$peers"
+    bash "$base/provision-linux.sh" prepare "$3" "${args[@]}"
+  ' bash "$expected" "$pin" "$1" "$boot"
+}
+restore --dry-run
+```
+
+The dry run prints the routes it would add. Review them and the guest's
+forwarding policy, then apply them and check the result:
+
+```sh
+restore --acknowledge-host-forwarding
+tools/lab/lab run "$guest" --root -- ip -4 route show proto 99
+```
+
+Repeat for each guest in the receipt. On a guest without the settings above,
+the routes can disappear again at the next `networkd` restart.
 
 ### Proof 4
 
 Deploy with ordinary renewal and protected host failover enabled. Restart
 the current leader and verify the new term with `lab deploy --after RECEIPT`.
 Start the protected stateless VM using the pinned project and image. Once it
-has renewed, run the proof with the VM resource UUID, the current deployment
-receipt and a new evidence directory.
+has renewed, use the replica-zero reservation UUID (`workloadId`) from the
+heartbeat receipt. Verify the sender and execution against the source
+supervisor. The VM's resource UUID (`vmId`) identifies the API object and
+cannot select these receipts. The [lab helper](../tools/lab/phase1-workload-id.mjs)
+derives the reservation from the organisation, project and VM resource UUIDs.
 
 ```sh
-tools/lab/lab proof4 cnv-lab-h1 DEPLOY_RECEIPT VM_UUID EVIDENCE_DIR
+tools/lab/lab proof4 cvl-lab-h1 DEPLOY_RECEIPT WORKLOAD_ID EVIDENCE_DIR
 ```
 
 By design the selected host's control and renewal traffic is constrained
@@ -270,6 +391,646 @@ after clock uncertainty. The [move recipe](../tools/lab/cluster.md#move-the-stat
 describes the clock bounds and inconclusive runs. Independent voter guests
 and host-loss failover still require separate runs.
 
+### Lab maintenance probe
+
+On a supervised build that contains the selected ignored test,
+`lab maintenance-probe` runs it on an owned host slot in the same way
+as `lab renewal-probe`.
+
+```sh
+CANAVERAL_LAB_PROFILE=phase1 tools/lab/lab maintenance-probe cvl-lab-h1 \
+  BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256 PHASE1_JSON CASE
+```
+
+| `CASE` | Fixed test | Unit limit |
+| --- | --- | --- |
+| `pre-ack` | [Crash before the last acknowledgement](#crash-before-the-last-maintenance-acknowledgement) | 420 s |
+| `extension` | Installed extension that outlives the ordinary deadline | 480 s |
+| `session` | [Live session and the planned shutdown gate](#live-session-and-the-planned-shutdown-gate) | 420 s |
+
+The caller supplies no other test name, filter or option. The probe takes
+the same build pin, media digests, probe lock and private, unprivileged
+transient unit as the renewal probe.
+
+For the first two cases the guest requires three libtest start lines, from
+Control, the supervisor and the relay. Exactly two runs must pass, the
+supervisor child and then Control; the relay is killed before it can
+finish. The Mac then matches the four raw observations of the case. They
+must name one run generation. The renewal must fall inside the first
+lease, and the stop must come at the deadline that the case arms and by
+its 2.2-second completion bound. For `pre-ack` that is the renewed
+deadline, with the prepared deadline later and never armed. For
+`extension` it is the installed deadline: the run reports `Running` past
+the ordinary completion bound first. They use direct binding calls and
+the extension uses a fixture solicitation.
+
+The `session` case runs in one test process with the supervisor worker
+and its Unix socket. It requires a passing test summary, one confirmation
+counted by the store and a shutdown refusal of `no_qualified_timing`.
+The Mac recomputes both deadlines from the boot-clock request times.
+It checks the 25 ms rounding, the 8.5005 s completion allowance,
+the running observation, the durable upper bound on execution and the
+stop observation within one further six-second driver call. The test
+checks the generation internally. This receipt omits the generation.
+
+The receipt has `kind: "lab-maintenance-probe"`, the case and its times
+under `maintenance_boot_clock_ns`. The loss stop measurement and other
+renewal-probe readers refuse it. All three fixtures use a test clock
+bound. None proves planned shutdown, qualified maintenance timing or
+permission to run with maintenance open.
+
+### Lab loss stop measurement
+
+The loss stop measurement turns repeated renewal probe expiries on one
+deployed host into `stopHostNs` and `initiationRealNs` measurement
+receipts for a `measured-lab` loss timing profile. Deploy a supervised
+build, then run it with that build's pin and the renewal probe inputs:
+
+```sh
+CANAVERAL_LAB_HOME=~/.lima-cvl node tools/lab/loss-stop.mjs run \
+  DEPLOY_RECEIPT HOST RUNS OUT_DIR PIN IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256 PHASE1_JSON
+node tools/lab/loss-stop.mjs assess DEPLOY_RECEIPT HOST OUT_DIR \
+  [SLOW_HOST_PPM_RECEIPT LOST_HOST_NS_RECEIPT]
+```
+
+`run` takes 1 to 50 runs in sequence through `lab renewal-probe`. It reads
+the host's managed daemon status before and after each probe and requires
+the deployed boot, installation and node every time. It writes each run to
+`OUT_DIR/run-NNN.json` and stops at the first failure. `assess` reads those
+records again offline.
+
+Every time is on the host's `CLOCK_BOOTTIME`, the domain of the watchdog
+timer and the daemon's deadlines. The watchdog cannot start a stop before
+the renewed deadline. It writes its halt record only after QEMU has exited
+and its process group is empty. Each run's upper bound is the first halt
+record poll minus the deadline. The 50 ms poll can only overstate it. The
+probe logs no stop initiation, so the same bound also covers initiation.
+The `stopHostNs` receipt holds the largest bound over all the runs. It
+gives no tail bound beyond those runs.
+
+`initiationRealNs` is real time. It is written only with this host's
+`slowHostPpm` and `lostHostNs` receipts for the same deployment and boot,
+as `ceil((bound + lostHostNs) * 10^6 / slowHostPpm)`. Without them,
+`assess` exits 3 with status `partial`. Any failed run refuses every
+receipt with exit 1. The probe aborts a stop that takes longer than 2.2
+seconds, so dropping a failed run could hide the slowest stop. Receipts
+are written to `OUT_DIR/<bound>-<host>.json` and never replaced with
+different contents.
+
+### Cooperative drain
+
+The [drain move](../tools/lab/cluster.md#planned-drain-move) uses the same
+six managed guests. It takes the VM resource UUID and derives its
+reservation from the media descriptor. If the installed CLI lacks the
+drain operations, the command exits with status 4 before making a change.
+The same status applies when VM dispatch is unavailable and the source is
+confirmed undrained. The runner compares the source stop with the destination
+permit proposal, first authority request and launch on calibrated clocks.
+
+```sh
+tools/lab/lab drain-move cvl-lab-h1 DEPLOY_RECEIPT DESCRIPTOR VM_UUID EVIDENCE_DIR
+```
+
+### Netem soak
+
+The soak checks that a jittery, lossy network on its own does not make the
+managed cluster record a loss, replace or stop a live protected VM under the
+default timings. It is a VM rehearsal on one Mac. The guests share its CPU,
+clocks, uplink and power, so the soak does not show
+[phase 1 item 11](architecture.md#what-phase-1-must-prove), which needs real
+machines on an ordinary home network.
+
+Deploy with ordinary renewal and protected host failover. Choose the loss
+timing mode below. Start the protected stateless VM on a host and wait
+until it has renewed. Then run the soak with the [reservation UUID](#proof-4), the
+current deployment receipt, a new evidence directory and, optionally, a
+duration from 300 to 3600 seconds. The default is 1800 seconds, twenty
+lease periods.
+
+```sh
+tools/lab/lab soak cvl-lab-h1 DEPLOY_RECEIPT WORKLOAD_ID EVIDENCE_DIR [SECONDS [LOSS_PROFILE]]
+```
+
+The soak holds the lifecycle lock, so no fault, probe or lifecycle command
+runs at the same time. It refuses to start, before changing anything, unless
+all of these hold:
+
+- The receipt describes the six-guest deployment with renewal and failover
+  enabled. Without a profile, use a deployment with lab loss timing off.
+  This measures continuity, but cannot prove the absence of false failover.
+  For a run that can pass, use the same default lease duration and heartbeat
+  intervals with `--lab-loss-timing` and provide an applied, measured lab
+  profile. Its bounds must include this execution and mesh drain. The
+  preflight checks the version, provenance and digest on all four voters
+  before applying any impairment. Every round checks them again.
+- Every slot is owned, ready, running and has its template configuration.
+  Each guest still has the receipt's boot ID and an active daemon, and the
+  four voters agree on one leader.
+- Each guest's managed owner record names that slot, its management address
+  and the receipt's build. That address is on exactly one interface, the
+  guest observes one of the two link layouts below, the link's root qdisc
+  is a kernel default (handle `0:`), no earlier soak is recorded and
+  `sch_netem` is available.
+- The leader holds a renewal grant for the VM from the selected host, the
+  host's supervisor has a live deadline and the VM's scope is populated.
+
+Each guest reports which layout it observes, and the soak never impairs
+that layout's gateway:
+
+| Layout | Observed in the guest | Gateway |
+| --- | --- | --- |
+| Dedicated | The SSH client and server are outside 192.168.104.0/24 and the route to the client avoids the user-v2 link. Guests use .2 to .254. | `192.168.104.1` |
+| Shared (Lima 2.3.1) | SSH runs over the sole user-v2 link, `eth0`. The SSH client is `192.168.104.2`, the server is the guest's management address on port 22, and the guest's only default route uses `eth0` through that client with the server as its source. Guests use .1 and .3 to .254. | `192.168.104.2` |
+
+The guest refuses any other layout, a management address equal to the
+gateway, and a peer that is the gateway or the SSH client, before changing
+anything. The runner accepts a receipt whose addresses hold .1 or .2 but
+not both, and accepts a guest's layout only if no guest's address or soak
+target is its gateway. Peers are bare addresses without leading zeros, at
+most ten, with no duplicates or masks.
+
+On each of the six guests the soak changes only egress on the user-v2 link.
+It adds a root `prio` qdisc with handle `c5a1:`, a `netem` child with handle
+`c5a2:` and one `u32` filter for each of the other five guests' management
+addresses and WireGuard endpoints. Only packets to those addresses pass
+through the fixed profile `home-jitter-v1`:
+
+```text
+delay 30ms 20ms distribution normal loss 2% limit 10000
+```
+
+Each direction of a cluster path is impaired once, by its sender. The
+filters match destinations only, and SSH replies leave for the SSH client,
+so on the shared link SSH stays in the default bands with all other
+traffic. No priority maps to the netem band. Ingress, other interfaces and
+the Mac's own network are left alone.
+
+After applying the change the guest reads it back. It requires the `prio`
+root with four bands and no priority mapped to band 4, a single `netem` in
+band 4, nothing else outside bands 1 to 3, and exactly one u32 filter per
+peer that matches the whole destination address and sends it to band 4. A
+filter that matches the gateway or SSH client, a mask, another offset or
+another class fails the check. A failed `tc` batch or check is rolled back
+at once; the timer is stopped only if the rollback is confirmed. Netem draws delay and loss at random, so repeated runs share the
+distribution, not the packet sequence. Jitter can reorder packets.
+
+Before its first `tc` change, each guest registers a transient systemd timer,
+`canaveral-lab-soak-ID.timer`, that removes the soak qdiscs 90 seconds after
+the requested duration even if SSH or the Mac goes away. The command removes
+them from every guest it sent a start to when the soak ends, when a step
+fails and on SIGINT or SIGTERM. Removal deletes only a `prio` root with handle
+`c5a1:` recorded for that soak ID, then checks that the kernel restored a
+default root. Every removal, by heal, the timer or a rollback, records in
+`/run/canaveral-lab-soak/recovery` who removed it and whether the qdiscs
+match those saved before the start. The next heal with that soak ID
+reports the record and clears it; until then no new soak starts on that
+guest. Heal stops the timer only after it has confirmed removal. A guest
+reboot also clears the impairment, and heal then reports the new boot ID.
+If the command cannot confirm removal, it exits 1 and names the timer
+deadline. To remove it sooner, check `tc qdisc show dev IFACE` in the guest
+for `prio c5a1:`, delete that root and remove `/run/canaveral-lab-soak`.
+
+Every 15 seconds the soak reads daemon status on all six guests and the VM's
+scope on the host. After removing the impairment it reads the final scope,
+the host's supervisor records, heartbeat receipts on all four voters, daemon
+loss, replacement and suspicion conditions on every guest, supervisor
+records on both hosts, and clock calibrations of the host and voters taken
+before and after.
+
+`soak.json` in the evidence directory records the receipt identity, the
+profile, each guest's preflight qdiscs and netem counters, and every
+observation round. Each start and removal carries the guest's boot ID, boot
+clock and UTC time, with Mac monotonic timestamps on both sides of the call.
+The calibrations map each impaired interval onto the Mac's timeline.
+
+| Result | Meaning | Exit |
+| --- | --- | --- |
+| `passed` | All voters confirmed the measured profile throughout. Every observation is present. No loss was recorded, nothing replaced the VM, it never stopped, and every guest kept its boot and daemon. | 0 |
+| `failed` | A loss was recorded, a heartbeat for the VM came from another host or execution, a replacement condition was logged, the VM's scope was empty or its supervisor recorded a stop, or a guest's boot or daemon changed. | 1 |
+| `inconclusive` | Evidence is missing: the soak was interrupted, an observation failed, an impairment was not confirmed from start to end, a start receipt differed from the preflight link, targets or qdiscs, netem saw no packets, removal did not restore the original qdiscs, no renewal grant or deadline covered the soak, or a clock calibration failed. | 3 |
+
+A refusal records `refused` and exits 1. Suspicion alone is listed separately.
+Blocked loss attempts appear under `blocked_loss`. Raft can refuse a loss
+as soon as the node becomes suspect, while the required wait is still
+running. That refusal alone does not affect the verdict. Missing, incomplete
+or ineligible timing evidence makes the run inconclusive unless a definite
+failure was observed.
+In the [first run](../tools/lab/cluster-results.md#first-five-minute-impairment)
+and the [repeat after the heartbeat fix](../tools/lab/cluster-results.md#second-five-minute-impairment)
+the VM stopped without a recorded loss. Neither run had a qualified profile.
+The [third trial](../tools/lab/cluster-results.md#third-five-minute-impairment-with-measured-loss-timing)
+had a measured profile and still stopped the VM. The [fourth
+trial](../tools/lab/cluster-results.md#five-minutes-of-jitter-and-loss-with-the-original-vm-on-20-december-2026)
+kept the same VM running through 300 seconds of impairment with 83 grants
+and no recorded loss or replacement. This is single-Mac Linux VM evidence.
+
+### Lab loss timing profile
+
+The loss timing plan checks whether a `measured-lab`
+[loss timing profile](../src/apps/daemon/README.md) qualifies for the
+running managed deployment. It is read-only and does not apply the profile;
+[apply a qualified profile](#apply-a-lab-loss-timing-profile) separately.
+The plan checks committed versions but does not confirm that this profile
+is committed, so it always records the commitment as unverified.
+
+Deploy with `--lab-loss-timing` and start the protected executions. Then
+run the plan with the deploy receipt, the profile, its version and one
+receipt for each measurement:
+
+```sh
+CANAVERAL_LAB_HOME=~/.lima-cvl node tools/lab/loss-timing.mjs plan \
+  DEPLOY_RECEIPT PROFILE_JSON VERSION [MEASUREMENT_RECEIPT...]
+```
+
+The plan refuses the profile, exits 1 and changes nothing when any of these
+is true:
+
+- The receipt is not the managed topology with lab loss timing and ordinary
+  renewal.
+- A guest's boot or identity differs from the receipt, or its daemon is not
+  the managed unit.
+- The voters do not agree on one leader that reports lab mode.
+- The profile does not have every bound as an exact integer, or has
+  `measured-native`, `unqualified` or any other provenance.
+- The version differs from VERSION, or is not newer than one a voter holds
+  or has logged since its daemon last started.
+- A voter's status does not report `lossTiming`, reports it in an unknown
+  shape, or two voters name different profiles with one version.
+- An execution key was not granted a renewal for an owned host on its
+  deployed boot and recorded by that host's supervisor.
+- A measurement is fixture data, comes from another build or names a guest
+  outside the deployment.
+- A profile value is tighter than a measurement.
+- The profile `evidence` does not contain the reported `measurement_set`.
+
+It exits 3 with a `missing` list when a bound has no measurement for a
+subject, or when a live execution is uncovered or lacks a granted renewal.
+It exits 0 with status `qualified` when nothing is missing. Its stdout also
+records the safe rolling order for a later application: followers first,
+the leader last. The order keeps a majority only with three or more voters.
+The two-voter pair has its own
+[apply command](#apply-a-profile-to-the-two-voter-pair).
+
+#### Evidence after a reset
+
+A reset and a fresh deployment can keep the guests' boots, and each boot's
+journal still holds the earlier installation's lines. They do not count:
+
+- The committed version comes from the `lossTiming` of each voter's
+  `status --local`, which reads the current installation's store. A new
+  installation reports `absent`, so its versions start again at 1. A voter
+  may lag at an older version. The plan reports what each voter holds as
+  `committed_profiles`.
+- Renewal receipts and supervisor records are read only from the time the
+  current state directory, `/var/lib/canaveral-core`, was created. A reset
+  removes that directory. A daemon restart keeps it, so earlier records of
+  the same installation still count.
+- Loss timing log conditions are read only from the running daemon
+  invocation. `logged_profile_version` comes from these.
+
+A guest that cannot tell when its installation began, or has no invocation
+ID, reports nothing and the command refuses. The time boundary uses the
+guest's wall clock. If that clock was set back between a reset and the new
+deployment, old records can count again. They can only make a command refuse
+or report missing evidence; reboot the guests and deploy again.
+
+A measurement receipt is JSON with
+`kind` `canaveral-lab-loss-timing-measurement`, `schema` 1, `provenance`
+`measured-lab`, the deployment's `installation_id`, `build_sha256` and
+`commit`, one `bound`, a `subject` with the guest's `node_id` and `boot_id`,
+a decimal `conservative_value`, a positive `samples` count and a short
+`method`. The conservative value is the worst observed value widened by the
+measurement's own uncertainty. Each bound needs these receipts:
+
+| Bound | Measured on | What to measure | Profile value |
+| --- | --- | --- | --- |
+| `slowHostPpm` | The host of each execution | Slowest rate of its suspend-counting clock against the Mac's monotonic clock, from calibration brackets over long idle, loaded and paused intervals | At most the measurement |
+| `stopHostNs` | The host of each execution | Host time from a lease deadline to a physically empty VM scope, over repeated watchdog expiries | At least the measurement |
+| `lostHostNs` | The host of each execution | Largest cumulative host clock time missing over one lease hold, such as guest pauses and steal | At least the measurement |
+| `initiationRealNs` | The host of each execution | Real time from a deadline to the supervisor starting the stop | At least the measurement |
+| `fastControllerPpm` | Every voter | Fastest rate of its suspend-counting clock against the Mac's monotonic clock | At least the measurement |
+| `controllerErrorNs` | Every voter | Largest wake error and timer quantization of the loss detector's interval | At least the measurement |
+| `meshDrain` survivor bounds | Every guest | `slowSurvivorPpm`, slowest clock rate; `survivorClockLossNs`, largest missing clock time | As above |
+| `meshDrain` observer bounds | Every voter | `fastObserverPpm`, fastest clock rate; `observerErrorNs`, largest observation error | As above |
+
+A guest reboot invalidates its measurements. Never take a value from an
+example or a test.
+
+To write a profile from the receipts alone, name each execution's host:
+
+```sh
+node tools/lab/loss-timing.mjs profile DEPLOY_RECEIPT VERSION EVIDENCE \
+  [--mesh-drain] EXECUTION=cvl-lab-hN... -- MEASUREMENT_RECEIPT... > PROFILE_JSON
+```
+
+It reads only local files. Each bound is exactly the conservative value of
+its receipts: the slowest for `slowHostPpm` and `slowSurvivorPpm`, the
+largest for every other bound. It exits 1 and writes nothing when a
+receipt is missing, when a receipt is not used by any bound, or when a
+value is outside the daemon's range, such as a host clock faster than
+nominal for `slowHostPpm`. It never clamps or rounds. It appends the
+`measurement_set` reference to EVIDENCE. The plan still checks that each
+execution is actual on the named host.
+
+### Compose a profile from the running executions
+
+The composer writes a profile for what runs now, so you do not name
+executions or pick receipts. It only reads guests and applies nothing.
+
+```sh
+CANAVERAL_LAB_HOME=~/.lima-cvl node tools/lab/loss-profile-compose.mjs \
+  DEPLOY_RECEIPT VERSION NEW_PROFILE_JSON MEASUREMENT...
+```
+
+Each MEASUREMENT is a receipt, or a directory whose every `.json` file is a
+receipt, such as the clock measurement's `receipts` directory. Give the two
+stop receipts as files unless you collected them into such a directory.
+
+It reads the current installation's [renewals and supervisor
+records](#evidence-after-a-reset) from every guest twice, 15 seconds
+apart. It covers each running execution, and each needs a voter's grant count
+to grow in between. The profile always has `meshDrain`. Its bounds are those
+of the `profile` command above. Its evidence names only the receipts that a
+bound uses.
+
+The file holds the compact bytes in the daemon's field order, so its SHA-256
+is the digest the daemon reports for the applied profile. It is written only
+when the loss timing plan qualifies it, once, with mode 0600. It never
+replaces a file.
+
+It prints one JSON line. `apply_receipts` lists exactly the receipts that the
+profile uses. `unused_measurements` lists the others, such as the stop
+receipts of a host that runs nothing. Give the apply command the first list
+and none of the second, or its plan refuses the profile's evidence:
+
+```sh
+tools/lab/lab apply-timing DEPLOY_RECEIPT NEW_PROFILE_JSON VERSION APPLY_RECEIPT...
+```
+
+It exits 3 with a `missing` list when a receipt or a recent grant is missing.
+It exits 1 when no execution is running, a guest differs from the deployment
+receipt, a grant arrives for an unknown host or boot, or the plan refuses the
+profile.
+
+### Apply a lab loss timing profile
+
+The apply command places a qualified `measured-lab` profile where each
+voter's daemon reads it at startup, restarts the voters one at a time and
+confirms that every voter reports the profile as committed. Deploy a build
+that reports `lossTiming` in `status --local`, with at least three
+voters (the two-voter pair has
+[its own command](#apply-a-profile-to-the-two-voter-pair)), ordinary renewal, protected host failover, `--lab-loss-timing`
+and `--lab-loss-profile`. The receipt then records
+`lab_controls.lossTimingProfile` as `true`, and each voter is installed
+with [`lab_loss_timing_profile`](../src/apps/daemon/install/INTEGRATION.md#install-a-member-into-an-existing-cluster).
+Start the protected executions the profile covers, then run:
+
+```sh
+tools/lab/lab apply-timing DEPLOY_RECEIPT PROFILE_JSON VERSION MEASUREMENT_RECEIPT...
+```
+
+It holds the lifecycle lock. It runs the [plan](#lab-loss-timing-profile)
+first and exits 3 with the plan's `missing` list, changing nothing, unless
+the profile qualifies. It also refuses, exits 1 and changes nothing when
+any of these is true:
+
+- The receipt lacks the control, has fewer than three voters or no
+  failover, or the profile has no `meshDrain` bounds.
+- No execution the profile covers is live, or a voter granted renewal to a
+  node that is not one of the receipt's hosts.
+- A voter has a profile from its configuration or environment.
+- A guest is not ready, or the voters do not hold one leader for three
+  polls in a row.
+- A voter's status does not report `lossTiming`, or reports a newer
+  version or a different profile with the same version. Only the current
+  installation's [evidence](#evidence-after-a-reset) counts.
+- A voter's guest is not the receipt's slot, boot and replica, its active
+  managed installation is not opted in, or `/run/canaveral-lab` or
+  `loss-timing.json` is foreign. The directory must be root's own, mode
+  0755 and not a link. An existing file must be root's own, mode 0644, a
+  single link and an envelope for this installation with an older version,
+  or one for another installation, which the daemon ignores. Anything else
+  is never replaced.
+
+The guest writes the canonical envelope,
+`{"installationId":…,"profile":…}` in the daemon's field order, to a
+temporary file in the same directory and renames it over
+`/run/canaveral-lab/loss-timing.json`, root-owned with mode 0644. It
+creates the directory when it is absent. The followers go first and the
+leader last. Each restart applies only to the daemon instance the Mac
+inspected, and waits until the new instance logs
+`lab_loss_timing_profile_loaded` with this version and digest. Between
+restarts every guest must be ready again, with an active daemon, a running
+Raft store, its renewal pin, an open mesh gate and verified paths. The
+voters must hold the same leader and term for three polls. After the
+leader restarts, a new term must hold the same way. The leader commits the
+profile it loaded, so the command then waits until every voter reports the
+profile's exact `lossTiming` summary: `status` `applied`, the decimal
+`version`, `provenance` `measured-lab`, the `sha256` of the canonical
+profile and `meshDrain` `true`. It prints that summary from each voter
+and exits 0.
+
+A reboot, a changed renewal pin, a leader change between follower
+restarts, a failed restart or a guest that is not ready within 180 seconds
+stops the command. It exits 2 with status `aborted`, the steps it
+completed and the error. It exits 2 with status `unconfirmed` when the
+voters do not report the committed profile within 120 seconds. Placed
+files and restarted voters stay as they are, and `/run` is cleared at the
+next reboot. Rerun the same command to continue. It skips a voter whose
+file is in place and whose daemon already loaded the profile, and exits 0
+without any change when every voter already reports it. The output holds
+versions and digests only, never the profile's evidence.
+
+If a restarted voter's daemon does not stay active or never reports the
+profile, a rerun refuses because the unit is not active. Leave the other
+voters running, and do not reboot the guest: a new boot no longer matches
+the deployment receipt. With the deployment's `CANAVERAL_LAB_HOME` and
+`CANAVERAL_LAB_PROFILE=phase1`, read why it stopped, then remove the lab
+file and start the installer-managed unit without it:
+
+```sh
+tools/lab/lab run cvl-lab-cN --root -- journalctl -b -u canaveral-core.service -o cat -n 50
+tools/lab/lab run cvl-lab-cN --root -- rm -f /run/canaveral-lab/loss-timing.json
+tools/lab/lab run cvl-lab-cN --root -- systemctl reset-failed canaveral-core.service
+tools/lab/lab run cvl-lab-cN --root -- systemctl restart canaveral-core.service
+tools/lab/lab run cvl-lab-cN --root -- systemctl is-active canaveral-core.service
+```
+
+When the unit stays active, fix what the journal named and rerun the same
+apply, which places the file and restarts that voter again. When it still
+cannot start, the lab file is not the cause. Save the journal, then
+[reset the managed deployment](../tools/lab/cluster.md#reset-the-managed-deployment)
+and deploy and measure again. A daemon that stays active but logs
+`lab_loss_timing_profile_stale` ignored the file because it names another
+installation. Check that the receipt is the current deployment's.
+
+### Cover a staged spare learner
+
+Proof 6 promotes the spare `cvl-lab-c4` to a fourth voter, which may then
+lead. A profile composed on the three-voter deployment bounds controller and
+observer error on c1 to c3 only, so a run in which c4 leads is
+inconclusive. With an explicit opt-in, the loss tools also measure and
+cover c4 while it is a staged, caught-up learner of the same deployment.
+The voters, hosts, deployment receipt, boots, lab controls, quorum and
+rolling order stay as they are, and so does every production policy.
+
+Stage c4 with [proof 6](../tools/lab/cluster.md#prove-a-leader-and-membership-change-proof-6)
+using `--stage-only`. Then give
+`--spare=cvl-lab-c4` to each step, with the same three-voter receipt:
+
+```sh
+node tools/lab/loss-clock-measure.mjs measure --spare=cvl-lab-c4 DEPLOY_RECEIPT OUTPUT_DIR [SECONDS ...]
+node tools/lab/loss-profile-compose.mjs --spare=cvl-lab-c4 DEPLOY_RECEIPT VERSION NEW_PROFILE_JSON MEASUREMENT...
+tools/lab/lab apply-timing --spare=cvl-lab-c4 DEPLOY_RECEIPT NEW_PROFILE_JSON VERSION APPLY_RECEIPT...
+```
+
+Use the deployment's `CANAVERAL_LAB_HOME` and `CANAVERAL_LAB_PROFILE=phase1`.
+The apply command locks the lab and checks ownership of the five deployed
+guests and c4 before contacting the learner. Each step reads c4 with
+the read-only `inspect` operation and refuses unless it holds the receipt's
+staged build, this installation's replicated control store under a node ID
+of its own, an active service with the receipt's lab control settings, no
+mesh, nothing pending and a spare address. The recorded node and boot are
+the candidate. The measurement samples c4 after the other guests and writes
+receipts for the four voter bounds only (`fastControllerPpm`,
+`controllerErrorNs`, `fastObserverPpm`, `observerErrorNs`). c4 has no mesh,
+so the survivor bounds still come from the five mesh guests. With the
+opt-in, every voter bound needs c4's receipt as well, and a profile value
+below c4's measurement is refused.
+
+The plan, composition and apply also need c4's `status --local` to show
+the same boot, node and installation, a running replicated store,
+`controlJoinRole` `learner`, lab loss timing and no newer or conflicting
+profile. The three voters must agree on one leader and term. Only voters
+can establish a quorum read, so c4 must report `raftLeader` unknown with
+reason `quorum_unavailable`. Its learner role requires a matching applied
+membership and leader contact within five seconds. The plan reads c4
+after the voters and checks that it has applied at least the position
+sampled on the leader. Apply repeats that check when confirming the profile.
+Apply places no file on c4 and never restarts it. It reads c4 again before
+any change and refuses a different build, boot, node or address. It then
+waits until c4 reports the committed summary too. A c4 that reboots,
+changes identity or reports `voter` while apply confirms stops it with
+status `aborted`. The plan and apply report `measured_voters` as null
+when evidence is missing. To resume proof 6, pass the new profile and
+one `--measurement=PATH` per file in `apply_receipts`. Keep those files
+for reassessment.
+
+Without `--spare`, a receipt measured on c4 is outside the deployment and
+refused, as before. The pure functions take the same opt-in as a
+`{ candidate }` option: `proof6Candidate(receipt, inspection)` in
+`loss-timing.mjs` returns it, and `profileCoverage` checks offline which
+voters a profile's voter bounds cover.
+
+### Apply a profile to the two-voter pair
+
+`apply-timing` refuses two voters and always will, because restarting
+either voter leaves the other without a majority. The pin repeat of
+[proof 7](../tools/lab/cluster.md#rehearse-a-two-voter-split-proof-7) needs
+the disposable two-voter pair to hold a committed profile, so a separate,
+explicit verb applies one there and nowhere else:
+
+```sh
+tools/lab/lab apply-pair-timing DEPLOY_RECEIPT PROFILE_JSON VERSION MEASUREMENT_RECEIPT...
+```
+
+Deploy the pair with `--voters=2 --ordinary-renewal
+--protected-host-failover --lab-loss-timing --lab-loss-profile` and
+`--prepare-renewal-pins`. Start a protected execution on each host, measure
+both hosts and both voters, and compose the profile from the running
+executions. The wrapper refuses any receipt that does not record two
+voters, and `apply-timing` still refuses one that does.
+
+While one voter restarts, the other cannot commit, so ordinary grants pause
+and each host runs on the lease it already holds. The command therefore
+restarts a voter only when nothing can be lost in that gap. It changes
+nothing and exits 1 unless all of these hold, and exits 3 with the plan's
+`missing` list when the evidence is incomplete:
+
+- The receipt is the pair: exactly `cvl-lab-c1` and `cvl-lab-c2` in one
+  voter set, both settled renewal roster pins, ordinary renewal, protected
+  host failover, lab loss timing and `lab_controls.lossTimingProfile`.
+- Every guest runs the receipt's build: `phase1-deploy-guest inspect`
+  reports the same build with no build change in progress, the receipt's
+  boot, slot, installation and node, and the receipt's lab control settings.
+  That script also checks the installed daemon's digest against the build.
+- The [plan](#lab-loss-timing-profile) qualifies the profile from
+  `measured-lab` receipts of this build, and both hosts run at least one live
+  protected execution that the profile covers.
+- Both voters are ready under the plan's leader for three polls, report
+  the receipt's renewal roster pin, and report `lossPins` as
+  `{"status":"none"}`. A voter that does not report `lossPins` is never
+  restarted.
+- Each host's `drain-move-guest host` shows exactly its live executions
+  populated and its VM supervisor active, and its supervisor records show
+  no stop of them.
+
+It then takes the follower first and the leader last, as `apply-timing`
+does, and uses the same guest script to place the same envelope and restart
+the same daemon instance it inspected. Immediately before each placement and
+restart it checks again that both voters are ready under the same leader and
+term with no pin, that every guest still runs the receipt's build, and that
+the hosts run the same executions under the same supervisors. It reads each
+execution's latest lease deadline from the host's supervisor records and
+compares it with the host's boot clock. No voter may have granted renewal to
+an execution that held none before. Every lease must outlast 60 seconds of
+recovery plus the 15-second loss margin.
+
+A shorter lease does not allow the restart. The command waits for ordinary
+grants to refresh it, for up to 60 seconds from the first short read. It
+takes a new sample every few seconds, and each one repeats every check
+above with fresh reads, ending with the leases. It also requires the same
+inspection receipt for the voter it is about to restart, and no newer,
+conflicting or unreadable committed profile. Any changed state stops the
+command at once, and so does a lease that has run out. A round that starts
+inside the 60 seconds may finish after them. If the lease is still short, the
+command stops and asks you to wait for ordinary grants. Each restarted step
+records the time spent as `lease_waited_ms`, zero when the first sample was
+long enough. This bound is a harness limit, not a measurement.
+
+The 60 seconds of recovery start before the placement, after any wait. In
+that time the restarted daemon must load the profile, both voters must be
+ready under one leader for three polls, and every live execution must receive
+a new ordinary grant, read as growth in the voters' granted heartbeat
+receipts. Only a leader with a
+committing quorum grants, so the growth shows that the pair is back. A
+restarted leader comes back as a follower, so the leader's step needs a
+higher term. A follower's restart may also raise the term, because the
+restarted voter can start an election before the leader reaches it. The
+command accepts that higher term only within that voter's own recovery and
+records it in the step as `term_change` with its `justification`. A lower
+term, another leader in the same term, or any term change outside a
+restart's recovery stops the command. After the grants it checks once more
+that the leader and term hold, that neither voter has a pin and that the
+hosts run the same executions.
+
+Finally it waits up to 60 seconds for both voters to report the profile's
+exact `lossTiming` summary with no pin under the same leader, checks the
+builds and executions again and requires that no voter granted renewal to
+an execution that held none before. It prints each voter's `lossTiming` and
+`lossPins` and exits 0.
+
+A recovery that misses its bound, a lease that stays short, a pin, a
+stopped, missing or new execution, a restarted supervisor, a changed renewal
+roster pin or an unjustified leader change stops the command. It exits 2 with
+status `aborted`, the steps it completed and the error, or with `unconfirmed` when
+the profile is not committed in time. Placed files and restarted voters stay
+as they are. Check that both protected executions still run and that no
+voter holds a pin, then rerun the same command: it skips a voter that
+already loaded the profile. The [recovery steps](#apply-a-lab-loss-timing-profile)
+for a voter whose daemon does not stay active apply unchanged.
+
+The command does not inject faults, write to any store or ask a voter to
+lead. Three things it cannot show or do:
+
+- Ordinary renewal cannot continue while one of two voters restarts. Only
+  the held lease, read from the hosts, covers the gap.
+- The term cannot be held across a two-voter restart, so a recorded
+  higher term is expected, not a fault.
+- `lossPins` is a two-second sample. A pin stored and released between
+  two samples is not seen, although without a committing quorum a stored
+  pin cannot be released.
+
 ### Recovery states
 
 The harness records each lab guest's state in the instance directory.
@@ -296,7 +1057,11 @@ are in its [results log](../tools/lab/cluster-results.md).
 Its project checks use `tools/lab/project-probe.sh` for DNS and HTTP
 from inside a task's network namespace. They use
 `tools/lab/capture-http.sh` for a DNS and HTTP capture on the project
-bridge. Both accept `--help`.
+bridge. Both accept `--help`. The read-only
+[service probe](../tools/lab/service-probe.md) checks a two-replica service
+across hosts from a client task, streamed through `run`. Its offline
+[analyser](../tools/lab/service-probe.md#analyse-an-interruption) reports one
+probe file around a recorded 10 s or 40 s cut.
 
 Guests share Lima's unprivileged `user-v2` network. Use
 `ip -br -4 addr show` in each guest to confirm its address before a
@@ -327,6 +1092,61 @@ the harness against a stubbed `limactl` with
 `node --test tools/lab/lab.test.mjs`, which the required `core/lab-linux`
 and `core/lab-macos` jobs also run.
 
+### Lab loss clock measurement
+
+The clock measurement records the guest clock bounds of a `measured-lab`
+loss timing profile on the managed deployment. It changes no guest. Each
+guest runs a read-only sampler as `nobody`, and the Mac stamps every request
+just before sending it and when its reply arrives. These are VM values on one
+Mac. The guests share its counter, CPU and power. They never certify native
+hardware, and production profiles still need `measured-native` trials.
+
+Deploy with `--lab-loss-timing`. Then give the deployment receipt, a new
+output directory and, optionally, a duration from 300 to 14400 seconds
+(default 1800), a sample interval from 250 to 10000 ms (default 1000) and a
+short condition label such as `idle` or `loaded`. The tool neither loads nor
+pauses a guest. It only records the label.
+
+```sh
+CANAVERAL_LAB_HOME=~/.lima-cvl node tools/lab/loss-clock-measure.mjs measure \
+  DEPLOY_RECEIPT OUTPUT_DIR [SECONDS [INTERVAL_MS [CONDITION]]]
+```
+
+It writes three things to `OUTPUT_DIR`:
+
+- `evidence.json` holds every raw sample and the derivation for each guest,
+  with the stated assumptions.
+- `receipts/GUEST.BOUND.json` holds one measurement receipt for each bound
+  and guest whose window passed every check. Each receipt's `method` names
+  the evidence digest.
+- `index.json` lists every digest and a `missing` entry for each bound
+  without a receipt. The same index is printed to stdout.
+
+Hosts get `slowHostPpm`, `lostHostNs`, `slowSurvivorPpm` and
+`survivorClockLossNs`. Voters get `fastControllerPpm`, `controllerErrorNs`,
+`fastObserverPpm`, `observerErrorNs` and both survivor bounds.
+`stopHostNs` and `initiationRealNs` are not clock bounds, so this tool
+leaves them to the stop latency observation. Pass the receipts to the loss
+timing plan as they are.
+
+The slow rate is the whole window's lower bound, capped at 1000000 ppm.
+The missing time is the largest shortfall against that rate over any pair
+of samples, with both brackets counted. The fast rate is the upper bound,
+at least 1000000 ppm. The observer error is the largest gain over that rate,
+plus any boot offset growth the centisecond `/proc/uptime` readings cannot
+rule out. The controller error adds the largest deviation of a five-second
+userspace timer. That timer stands in for the daemon's own timers, which
+the tool does not instrument. Each rate and its allowance are a pair. A
+profile may use a looser rate with the same allowance.
+
+A window gets no receipts if any of these happens: the guest boot changes,
+its boot clock moves against its monotonic clock, the Mac sleeps or steps
+its clock, brackets overlap, a reply is late or out of sequence, or the
+window is shorter than 270 seconds. A dropped timer event withholds only
+`controllerErrorNs`. The tool exits 0 when every receipt was written, 3
+with a partial set, and 1 when it refuses or is interrupted. An interrupted
+run writes evidence and no receipts.
+
 ## Inject faults in two Linux guests
 
 Run `tools/lab/lab fault NAME PEER MODE EVIDENCE_DIR [SECONDS]` for two
@@ -336,10 +1156,10 @@ timestamps. Use a new evidence directory, with an existing parent outside
 the source tree. Partitions and pauses require a duration of 1–300 seconds.
 The host uses Node.js for millisecond timestamps. Both guests need the
 `/etc/canaveral-lab-guest` marker that the current provisioner installs.
-This command drops packets from `cnv-lab-a` to `cnv-lab-b` for 45 seconds.
+This command drops packets from `cvl-lab-a` to `cvl-lab-b` for 45 seconds.
 
 ```sh
-tools/lab/lab fault cnv-lab-a cnv-lab-b partition-one-way "$TMPDIR/fault-a-to-b" 45
+tools/lab/lab fault cvl-lab-a cvl-lab-b partition-one-way "$TMPDIR/fault-a-to-b" 45
 ```
 
 | Mode | Effect |
@@ -352,8 +1172,11 @@ tools/lab/lab fault cnv-lab-a cnv-lab-b partition-one-way "$TMPDIR/fault-a-to-b"
 | `vm-pause` | Pause and resume a dedicated nested KVM/QEMU fixture through its private QMP monitor. |
 
 Partitions require `nftables` in `NAME`. The command discovers both addresses
-and checks direct routes. It refuses a cut if management SSH uses that subnet
-or either guest routes other endpoints through its peer. This excludes the
+and checks direct routes. If management SSH shares the user-v2 link, the
+guest must confirm that the SSH client is its sole default gateway
+(`192.168.104.2`) and that the server address belongs to `eth0`. The
+gateway cannot be a fault target. The command refuses other shared-link
+layouts and peers that route additional endpoints. This excludes the
 routed mesh topology in the three-guest recipe. Its own nftables table
 matches only the selected interfaces and IPv4 address pair. A timed set
 element expires in the guest kernel if table cleanup is interrupted.
@@ -373,7 +1196,7 @@ the Mac. Use `CANAVERAL_LAB_PROFILE=phase1` with the dedicated
 ```sh
 CANAVERAL_LAB_FAULT_DAEMON_UNIT=phase1-control.service \
 CANAVERAL_LAB_FAULT_DAEMON_BINARY="/opt/canaveral-lab/runtimes/$PIN/canaverald" \
-  tools/lab/lab fault cnv-lab-c1 cnv-lab-h1 daemon-pause "$TMPDIR/pause-c1" 45
+  tools/lab/lab fault cvl-lab-c1 cvl-lab-h1 daemon-pause "$TMPDIR/pause-c1" 45
 ```
 
 Run cuts on different ordered pairs in parallel, even when they share an actor.
@@ -390,8 +1213,12 @@ If cleanup fails, the actor log reports the retained state directory. After
 checking the fixture identity, retry cleanup inside that guest with
 `sudo bash "$state/worker" restore`, using that directory as `state`.
 
-For `vm-pause`, provide the lab Node executable at
-`/opt/canaveral-lab/bin/node` in the actor guest. Start a standalone
+For `vm-pause`, the provisioner supplies `/opt/canaveral-lab/bin/node` in
+the actor guest. Phase 1 links that path to Ubuntu's `/usr/bin/node`.
+Check that link before using an older phase 1 guest. An already provisioned
+guest skips this step on restart. Recreate an empty disposable guest with
+the current provisioner if the helper is missing.
+Start a standalone
 disposable QEMU fixture with KVM and add
 the following arguments to its launch command inside `NAME`. Create
 `/run/canaveral-lab-qemu` as a root-owned directory with mode `0700`, and
@@ -405,7 +1232,11 @@ rehearsal operator's exclusive control until cleanup finishes.
 The command checks the fixture name, KVM and run state, and resumes only
 through the same socket. The fixture runs independently of the Canaveral
 supervisor's workload VM. Proofs of supervisor fencing, Linux node suspend
-and macOS sleep need their own workload and timing evidence.
+and macOS sleep need their own workload and timing evidence. Do not pause
+the supervisor's workload VM through QMP: the supervisor fences a VM it did
+not pause as unexpected execution. The
+[VM pause past expiry rehearsal](../tools/lab/cluster.md#rehearse-a-vm-pause-past-expiry)
+pauses it through the supervisor's own sleep path instead.
 
 The directory holds `run.log` with the run ID, host timestamps and final
 status, `actor.log` with the affected guest's events, and `peer.log` with
@@ -430,7 +1261,7 @@ transactions. Use the UTC events in each guest log to find the interval
 when all sides of the cut were active.
 
 ```bash
-tools/lab/lab fault-group cnv-lab-c1,cnv-lab-c2 cnv-lab-c3,cnv-lab-c4,cnv-lab-h1 \
+tools/lab/lab fault-group cvl-lab-c1,cvl-lab-c2 cvl-lab-c3,cvl-lab-c4,cvl-lab-h1 \
   paths "$RUN/fault-topology.json" "$RUN/split" 60
 ```
 
@@ -453,10 +1284,14 @@ WireGuard carry the permitted traffic under their usual rules.
 
 Use a phase1 build that includes `lab-raft-faults` for the message cut.
 Set `CANAVERAL_LAB_RAFT_CUTS=1` in the control daemon units before starting
-them. The guest checks the running executable and the opt-in. The marker
-for each target expires against guest uptime, including when a worker
-cannot remove it. For packet cuts the kernel expires the set entries.
-The transient units remove only their own rules or markers.
+them. For a managed unit, install the seed and each control join with
+`"lab_raft_cuts": true` in the network settings, as described in
+[the lab-only settings](../src/apps/daemon/install/INTEGRATION.md#install-a-member-into-an-existing-cluster).
+The installer then writes that line into the unit it owns. The guest
+checks the running executable and the opt-in. The marker for each target
+expires against guest uptime, including when a worker cannot remove it.
+For packet cuts the kernel expires the set entries. The transient units
+remove only their own rules or markers.
 
 Use the cut ID printed by the command to request early recovery from a
 second terminal with the same lab profile and home. The command waits for
@@ -495,7 +1330,7 @@ including `BPF_PROG_RUN`. They obtain `CAP_NET_ADMIN` and `CAP_BPF` inside
 the guest, mount private bpffs and use private lock directories.
 
 ```sh
-tools/lab/lab mesh-native cnv-lab-c1 /path/to/mesh-worktree REF
+tools/lab/lab mesh-native cvl-lab-c1 /path/to/mesh-worktree REF
 ```
 
 For the hosted **Project network packets (Ubuntu)** fixture, use a running
@@ -506,7 +1341,7 @@ with a Git archive, reuses the guest-only Cargo cache and lets the fixture
 enter its privileged namespaces inside the guest.
 
 ```sh
-tools/lab/lab networks-native cnv-lab-c1 /path/to/networks-worktree REF
+tools/lab/lab networks-native cvl-lab-c1 /path/to/networks-worktree REF
 ```
 
 For the hosted **Enrolled Linux container executor (Ubuntu)** fixture,
@@ -516,7 +1351,7 @@ test daemons, and a disposable network namespace. The harness archives the
 trusted ref and supplies guest scratch space for the fixture.
 
 ```sh
-tools/lab/lab executor-native cnv-lab-c1 /path/to/executor-worktree REF
+tools/lab/lab executor-native cvl-lab-c1 /path/to/executor-worktree REF
 ```
 
 The harness does not check refs for the QEMU and installer trials. For
@@ -741,6 +1576,32 @@ The external volume holds the
 public inputs and unsigned build output. Copy the helper and runner back
 to private scratch before signing and running them.
 
+Before provisioning, you can check the shape of the slot files of the
+account you are logged in as.
+
+```sh
+tools/lab/apple-host slot-preflight
+```
+
+The check is opt-in and read-only. It looks under `$HOME` for the journal
+`.canaveral-macos-slots/slots.json` and, in
+`.canaveral-macos-slots.ownership`, the anchor `owners.json` and the
+`lock` file. It prints no record contents. It reports entries that are
+missing, unreadable, symlinked, of the wrong type, owned by another account
+or open to other accounts, and records that are invalid, lack `journalID`
+or `boot`, disagree or hold reservations. Matching legacy records with no
+reservations still fail, because the helper refuses them.
+
+Exit status 0 means only that the files are eligible for helper
+verification, 1 that they are not and 2 that the check could not run. The
+check takes no lock, so a helper writing at the same time can make it fail.
+It reads no kernel watermark, host or boot identity or process list, and it
+does not repeat the helper's open-time protection against replaced files.
+An empty file or reservation list grants nothing. The helper finds the home
+directory from the account record, so run the check with `HOME` unchanged.
+The check repairs nothing. See
+[macOS install and slot recovery](../src/core/compute/backends/vm/providers/apple/macos-guests.md).
+
 To provision slots, set `CNV_APPLE_INIT_MACOS_SLOTS=1` after accounting for
 all local guests and disk writers. Set `CNV_APPLE_MACOS_ROOTS_FILE` to a
 private JSON file with `{"roots": [...]}` containing the absolute paths of
@@ -904,6 +1765,155 @@ does not exercise a daemon crash, network partition, replacement host or
 platform timing qualification. The phase 1 trials still need timestamps
 from both sides.
 
+### Crash before the last maintenance acknowledgement
+
+A second ignored Linux test reuses this harness for the
+[D118](architecture.md#decision-log) boundary. Run it on the same kind of
+worker, with the same inputs and build, as a separate run.
+
+```sh
+cargo test --locked -p canaverald --features native-host-fixture --bin canaverald \
+  node_enrolment::control::renewal_tests::vm_placement_tests::process::pre_ack::real_kvm_keeps_the_ordinary_lease_when_the_relay_dies_before_the_last_acknowledgement \
+  -- --ignored --exact --nocapture --test-threads=1
+```
+
+The test starts two child processes: the supervisor, and a relay that
+carries every frame between it and Control. After the renewal, the
+supervisor durably prepares the deadline of an offer that Control commits
+in its replicated store. The offer names this host and a second enrolled
+host. With that host's acknowledgement missing, the store client declines
+to propose activation. Control then kills the relay with `SIGKILL`. The
+supervisor must see its channel close, keep the renewed deadline in its
+durable record and its arm, and let the QEMU watchdog halt the run within
+the same window as the renewal test, long before the prepared deadline. It
+confirms the expiry and an empty scope. Control keeps the reservation
+until it commits that report and sees no activation.
+
+The native output includes the QEMU observations and the prepared and
+armed deadlines. A portable test runs the same relay crash with the
+in-memory driver. In both tests the supervisor and control processes
+outlive the relay. Each uses a synthetic bound and calls the supervisor binding's
+maintenance operations directly, without the session worker, its socket
+or its gate. No supervisor runs for the second host. The relay only
+copies bytes. The supervisor writes its stop report to a private file,
+which Control reads after the supervisor exits. Nothing here opens
+maintenance in a shipping build.
+
+### Installed extension without control
+
+A third ignored Linux test reuses the same three processes for the other
+side of phase 1 item 10: a committed maintenance extension keeps the same
+guest running with Control unreachable for longer than the ordinary lease.
+Run it on the same kind of worker, with the same inputs and build, as a
+separate run.
+
+```sh
+cargo test --locked -p canaverald --features native-host-fixture --bin canaverald \
+  node_enrolment::control::renewal_tests::vm_placement_tests::process::extension::real_kvm_outlives_the_ordinary_deadline_on_an_installed_extension_without_control \
+  -- --ignored --exact --nocapture --test-threads=1
+```
+
+Control enrols one host and commits an offer naming only that host's
+maintenance request, for 120 seconds. After the renewal the supervisor
+durably prepares the offer and returns its acknowledgement. That one
+acknowledgement completes the offer, so the store commits the activation.
+Control relays it with a fresh solicitation ID, and the supervisor
+installs it. The supervisor's confirmation must name the committed offer
+and activation, the request and the prepared deadline. Its authority,
+confirmed arm and durable record must all carry that deadline before
+Control kills the relay with `SIGKILL`.
+
+Here, unavailable control means the relay is gone. It was the
+supervisor's only channel to Control, so no renewal, offer, activation or
+solicitation can arrive, and Control sends nothing more. Control's store
+keeps running only to hold the reservation and to take the stop report
+after the supervisor exits.
+
+Both deadlines are on the supervisor's continuous clock. The ordinary
+lease lasts 90 seconds from the renewal's send. The extension runs 120
+seconds from the maintenance request, less the synthetic one-second bound
+for lost time. Its due time therefore falls about 27 seconds past the
+ordinary completion bound, which is the ordinary deadline plus 2.2
+seconds. Supervisor ticks are withheld. Once the ordinary completion bound
+has passed, the child must see QEMU report `Running` for the same
+generation. It then waits for the watchdog's halt record for that
+generation. The record must appear no earlier than the extended due time
+and no later than the extended due time plus 2.2 seconds. The child must
+then observe `Stopped` before the next tick. The supervisor confirms the
+expiry and an empty scope. Control keeps the reservation until it commits
+that report, and it still sees the one activation. A run lasts about three
+minutes on the worker. The timestamps record observations on the worker's
+boot clock, not the last guest instruction.
+
+The extension is kept short so that the run can wait it out. The stop at
+the new cutoff comes from the watchdog. It is not a normal stop requested
+during the extension. A portable test runs the same sequence with the
+in-memory driver:
+
+```sh
+cargo test --locked -p canaverald --bin canaverald \
+  node_enrolment::control::renewal_tests::vm_placement_tests::process::extension::separate_supervisor_outlives_the_ordinary_deadline_on_an_installed_extension_without_control \
+  -- --exact --nocapture --test-threads=1
+```
+
+The stand-ins from the previous test apply here too. The supervisor
+rebuilds the verified offer and activation from the relayed fields itself,
+without the session worker, its socket, its gate or the host coordinator.
+The solicitation ID is a fresh UUID, not one issued by the store's planned
+shutdown gate, and nothing counts the confirmation at that gate. These
+tests do not show a planned shutdown, qualified maintenance timing or
+permission to run with maintenance open. They do not cover a daemon crash
+or the return of Control.
+
+### Live session and the planned shutdown gate
+
+A fourth ignored Linux test exercises the live session's run loop, worker
+thread and private Unix socket with the native QEMU driver. Run it
+separately on the same kind of worker, with the same inputs and build.
+
+```sh
+cargo test --locked -p canaverald --features native-host-fixture --bin canaverald \
+  node_enrolment::supervisor::sessions::live::tests::maintenance::socket::kvm::a_native_session_installs_a_store_activation_and_outlives_its_ordinary_lease_without_control \
+  -- --ignored --exact --nocapture --test-threads=1
+```
+
+The test runs in one process. The session's placement manifest pins the
+same base, kernel and initramfs. The base keeps its exported digest. The
+kernel and initramfs are pinned to the bytes read at the start. The
+session opens the driver on the worker's boot clock, as the separate
+supervisor tests do, and launches the exact execution the replicated store
+admitted, under the signed initial grant. Over the socket, the session
+then returns a maintenance request and prepares the store's committed
+120-second offer. The store commits the activation and issues a planned
+shutdown solicitation. The session installs the deadline through its
+confirmed arm and answers. The store's gate counts that answer. It still
+refuses to clear because no qualified shutdown timing exists.
+
+Control then sends nothing more. Past the ordinary completion bound, the
+session and QEMU status through the token-scoped driver must both report
+`Running` for the same generation. Every subsequent sample before the
+installed due time must still report `Running`. A `Stopped` observation
+for that execution must arrive between the due time and six seconds
+after the installed completion bound. The extra six seconds allow for
+the driver's response. The durable upper bound on last execution must
+fall inside the original stop window. Neither the samples nor the upper
+bound establish the exact instant QEMU stopped. The session's own ticks
+continue, so either the supervisor or the QEMU watchdog may end the run.
+The test prints a count and boot-clock times. It ends the socket worker
+and waits for the run to release its slot before disposing of any instance
+through that slot's supervisor token. If that fails, it keeps the private
+directory and reports its location.
+
+The fixture signs the initial grant, constructs the launch admission and
+supplies mesh read-back. It also supplies the maintenance clock bound,
+controller clock samples and the relay between the session and the store.
+It does not authenticate that relay. The VM has no serial log, so no boot
+marker is read. With `CNV_QEMU_CGROUP` exported, the scope check reads the
+launch's own cgroup. Without it, the unscoped fixture has no scope, and
+the check accepts the driver's `Stopped` report for that generation. This
+does not enable maintenance in a shipping build. It shows no planned
+shutdown, qualified timing, daemon crash or return of Control.
+
 ## Move between separate VM supervisors
 
 Run the portable test on a development machine with loopback available.
@@ -995,43 +2005,42 @@ the exact workload and timing requirements.
 | Proof | Lab | Components | Topology and remaining gap | Evidence row |
 | --- | --- | --- | --- | --- |
 | 0. Single-node install | Partly | `canaveral-install` | A fresh Linux guest runs both roles under systemd. The guest CLI creates an organisation, project and key and checks them after a cold boot. For release evidence use the [Linux x86-64 and arm64](#phase-0-linux-installer-trial) or [macOS](#phase-0-macos-installer-trial) installer trial. | [`installer`](evidence.md#matrix), [`daemon`](evidence.md#matrix) |
-| 1.1 Three voters, host power loss | Partly | `canaveral-store`, `canaveral-domain` scheduler, `canaverald` heartbeats, `canaveral-vm` | Guest A holds three separate voter processes and a replacement host, guest B the original KVM VM. Stop B abruptly. Voters share a physical failure domain. | [`cluster`](evidence.md#matrix), [`vm-qemu`](evidence.md#matrix) |
-| 1.2 Live partition, then paused and killed daemon | Partly | `canaveral-mesh`, `canaverald` heartbeats, `canaveral-vm` | Guest A holds control and the replacement host, B the original host and its QEMU watchdog. Drop only the link inside B, then repeat with B's daemon frozen and then killed in separate runs. The Mac-native command separately tests the Apple helper's deadline after its launcher dies. End-to-end fencing before replacement needs integration. | [`lease`](evidence.md#matrix), [`mesh`](evidence.md#matrix) |
-| 1.3 Sleep past deadline and wake | Partly | `canaveral-supervisor`, `canaveral-vm`, `canaveral-mesh` | Guest A holds control, B the VM. Exercise overdue resume with B's workload frozen and authority withdrawn. Real sleep, pre-sleep pause hooks, elapsed-time semantics and mesh re-admission need native suspend and integrated wiring. | [`lease`](evidence.md#matrix) |
-| 1.4 Deposed leader still receives heartbeats | Partly | `canaveral-store`, `canaverald` heartbeats, `canaveral-supervisor` | The [local tests](#check-a-planned-vm-move-locally) check refusal and simulated expiry. Repeat with a real VM. Put the old voter and host in B, two voters in A. Cut quorum traffic while keeping host-to-old-leader traffic. Record the last grant and confirmed halt on both sides. | [`cluster`](evidence.md#matrix), [`lease`](evidence.md#matrix) |
-| 1.5 Sequential leader losses and one-way split | Partly | `canaverald`, `canaveral-store`, `src/core/cluster/models/lease`, `canaveral-mesh` | The [local tests](#check-a-planned-vm-move-locally) cover successive elections and a separate one-way cut with a simulated VM. Repeat with at least three voter processes across A and B. Rotate the isolated voter, then drop selected directions at guest namespace boundaries. Show the real source stopped before its replacement ran. | [`cluster`](evidence.md#matrix) |
-| 1.6 Leader and membership change within one lease | Partly | `canaveral-store` replication and membership, `canaverald` heartbeats | The local VM tests pin one roster and refuse changes. This proof needs a membership transition. Replace a voter and transfer leadership while the host holds a lease. Record the last grant and show that no node is declared lost early. | [`cluster`](evidence.md#matrix) |
-| 1.7 Two-node recovery with approval | Partly | `src/core/cluster/models/lease`, `canaveral-store`, `canaveral-supervisor` | One voter and host per guest. Block both directions, power off B, approve recovery in A and boot B. The exact two-node guest layout fits, but operator recovery, return cleanup and duplicate-free workload restart need a complete end-to-end path. | [`cluster`](evidence.md#matrix) |
-| 1.8 Two of four voters lost; concurrent recovery | Partly | `src/core/cluster/models/lease`, `canaveral-store` replication and membership | Two voter processes per guest. Kill one per guest, exercise concurrent recovery in the survivors and crash an acknowledger. Old epoch, cleanup acknowledgement and incarnation checks can be rehearsed in the model. The lab cannot independently power off four machines, and the full recovery path needs integration. | [`cluster`](evidence.md#matrix) |
-| 1.9 Relay misses a revocation | Partly | `canaveral-mesh`, `canaverald` mesh control, `canaverald` heartbeats | Run relay in a guest namespace in B and peers across A and B. Block the control link delivering revocations to B, leave the data path up and test expiry then re-admission. The wire suite checks the closed relay boundary. A real control-plane revocation replay before forwarding needs integrated roles. | [`mesh`](evidence.md#matrix) |
-| 1.10 Planned and unplanned single-control maintenance | Partly | `src/core/cluster/models/lease`, `canaverald` heartbeats, `canaveral-supervisor` | Control in A, protected VM and supervisor in B. Stop A after acknowledged maintenance, at each pre-acknowledgement point and without warning beyond the lease. The model and supervisor cover slices. Full control maintenance issuance, propagation and restart need integration. | [`lease`](evidence.md#matrix) |
+| 1.1 Three voters, host power loss | Yes | `canaveral-store`, `canaveral-domain` scheduler, `canaverald` heartbeats, `canaveral-vm` | The [abrupt power-off trial](../tools/lab/cluster-results.md#host-power-loss-on-20-december-2026) showed the replacement running within 115.581 s of the last heartbeat, inside the stated 120 s bound. The guests share a physical failure domain. | [`cluster`](evidence.md#matrix), [`vm-qemu`](evidence.md#matrix) |
+| 1.2 Live partition, then paused and killed daemon | Yes | `canaveral-mesh`, `canaverald` heartbeats, `canaveral-vm` | [Three voters and two hosts](../tools/lab/cluster-results.md#measured-host-loss-at-e1a55cac6) showed the supervisor stopped the original VM before replacement authority in all three cases. The kill case used a corrected assessment of the same receipt. | [`lease`](evidence.md#matrix), [`mesh`](evidence.md#matrix) |
+| 1.3 Sleep past deadline and wake | Partly | `canaveral-supervisor`, `canaveral-vm`, `canaveral-mesh` | The [native Apple helper](../tools/lab/cluster-results.md#apple-helper-on-20-december-2026) fenced after launcher death with the Mac awake. The [Linux VM pause](../tools/lab/cluster-results.md#linux-vm-pause-past-expiry-on-20-december-2026) ended with an empty scope at expiry and no mesh access at wake. Physical sleep and clock behavior across suspend need separate observations. | [`lease`](evidence.md#matrix) |
+| 1.4 Deposed leader still receives heartbeats | Yes | `canaveral-store`, `canaverald` heartbeats, `canaveral-supervisor` | The [four-voter run](../tools/lab/cluster-results.md#proof-4-at-a76fe94e) recorded 22 refusals strictly after the election and confirmed the VM stopped 154.129 ms before expiry. | [`cluster`](evidence.md#matrix), [`lease`](evidence.md#matrix) |
+| 1.5 Sequential leader losses and one-way split | Yes | `canaverald`, `canaveral-store`, `src/core/cluster/models/lease`, `canaveral-mesh` | The [new single-Mac Linux VM run](../tools/lab/cluster-results.md#four-raw-preflight-reads-and-three-elections-on-20-december-2026) recorded all four preflight reads. Three elections completed within 6.2 seconds each. The same execution renewed under each successor and no replacement ran. The saved polls passed a separate assessment. | [`cluster`](evidence.md#matrix) |
+| 1.6 Leader and membership change within one lease | Yes | `canaveral-store` replication and membership, `canaverald` heartbeats | The [measured fourth voter](../tools/lab/cluster-results.md#the-measured-fourth-voter-wins-on-20-december-2026) won the election after promotion. Both changes took at most 10.122 s. The same execution renewed 39 times under c4 after both changes. Two loss admissions were refused and no loss was recorded. The single-Mac Linux VM evidence passed reassessment. | [`cluster`](evidence.md#matrix) |
+| 1.7 Two-node recovery with approval | Partly | `src/core/cluster/models/lease`, `canaveral-store`, `canaveral-supervisor` | The [measured split](../tools/lab/cluster-results.md#split-with-no-pending-loss-pin) kept both VMs running. In the [pinned split](../tools/lab/cluster-results.md#split-with-a-pending-loss-pin) only the target stopped. The other VM stayed up on 29 verified continuations. [One survivor](../tools/lab/cluster-results.md#detached-recovery-on-20-december-2026) published a verified copy under the test gate. The [isolated voter started twice](../tools/lab/cluster-results.md#isolated-first-start-on-20-december-2026) with its original roster pin. Live recovery, rejoin and duplicate-free restart remain open. | [`cluster`](evidence.md#matrix) |
+| 1.8 Two of four voters lost; concurrent recovery | Partly | `src/core/cluster/models/lease`, `canaveral-store` replication and membership | Two of four deployed voters powered off after a clean stop. [Competing approvals](../tools/lab/cluster-results.md#detached-recovery-on-20-december-2026) on the surviving copies converged on one candidate and both copies refused the old epoch. The driver called them in sequence. The [isolated voter](../tools/lab/cluster-results.md#isolated-first-start-on-20-december-2026) kept its renewal floor and cleared one copied clock sample. On [fresh copies](../tools/lab/cluster-results.md#competing-survivors-and-a-lost-reply-on-20-december-2026), two tasks each pledged before claims were exchanged. After a process death, replay returned the same receipt and only one survivor could publish. A [returning survivor](../tools/lab/cluster-results.md#a-returning-survivor-on-detached-linux-stores-on-20-december-2026) passed cleanup on private copies. It still lacked the control role and could not join as a learner. With [a VM running at voter loss](../tools/lab/cluster-results.md#losing-two-voters-with-a-running-vm-on-20-december-2026), both copies retained a renewal confirmation and the driver skipped seeding. Concurrent recovery between authenticated daemons and duplicate-free rejoin remain open. | [`cluster`](evidence.md#matrix) |
+| 1.9 Relay misses a revocation | Partly | `canaveral-mesh`, `canaverald` mesh control, `canaverald` heartbeats | The [native gate](../tools/lab/cluster-results.md#local-ingress-readiness-and-cleanup-on-20-december-2026) enforced a shorter local admission deadline and reopened only retained backends. The [deployed TCP Route](../tools/lab/cluster-results.md#tcp-ingress-across-linux-guests-on-20-december-2026) missed two withdrawals and closed during the cuts. Only the remote backend appeared in that run. The [repeat with both backends](../tools/lab/cluster-results.md#two-ingress-backends-and-selective-withdrawal-on-20-december-2026) alternated 88 requests and reopened only the retained listener. The [single-listener trial](../tools/lab/cluster-results.md#a-returning-tcp-listener-with-one-eligible-backend-20-december-2026) sent traffic only to the healthy replica after reconnection. These trials served a container Service. A protected VM on the workload network is still required. The [wire suite](../tools/lab/cluster-results.md#linux-mesh-wire-checks-on-20-december-2026) checks the relay boundary. A working relay and independent enforcement of its own deadline remain open. | [`mesh`](evidence.md#matrix) |
+| 1.10 Planned and unplanned single-control maintenance | Partly | `src/core/cluster/models/lease`, `canaverald` heartbeats, `canaveral-supervisor` | The [three-minute outage](../tools/lab/cluster-results.md#ordinary-expiry-with-one-voter-on-20-december-2026) stopped the VM at ordinary expiry. A new execution launched after control returned. [Two KVM tests](../tools/lab/cluster-results.md#relay-loss-on-either-side-of-maintenance-activation-on-20-december-2026) showed the ordinary and extended deadlines after relay loss. [Two live KVM sessions](../tools/lab/cluster-results.md#native-kvm-session-and-the-shutdown-gate-on-20-december-2026) each installed a store activation through the supervisor socket. The store counted the confirmation and refused shutdown without qualified timing. Planned shutdown and return with authenticated delivery and qualified timing remain open. | [`lease`](evidence.md#matrix) |
 | 1.11 Default timing home-network soak | No | The integrated core | Two guests can soak traffic and leases over user-mode networking. Shared CPU, clocks, uplink and power cannot exercise an ordinary home network across independent machines. | [`cluster`](evidence.md#matrix), [`mesh`](evidence.md#matrix) |
 | 2. Linux sandboxes | Partly | `canaveral-domain` ephemeral apply, `canaveral-capability`, `canaveral-vm` Firecracker driver | Linux guest can host a nested KVM microVM if the device and Firecracker kernel work. Agent lease, isolated guest access and cleanup need the Firecracker driver and end-to-end queue integration. | [`firecracker`](evidence.md#matrix) |
 | 2. Mobile devices | No | `canaveral-domain` ephemeral apply, `canaveral-capability`, `canaveral-mobile` | iOS needs Xcode and a bootable macOS guest with compatible Simulator. Android needs a compatible emulator and acceleration. Neither is provisioned or integrated by this Linux lab. | [`mobile`](evidence.md#matrix) |
 | 2. Full desktops | Partly | `canaveral-vm` QEMU and macOS guests, `canaveral-capability` | Nested QEMU and the signed Apple helper can boot Linux. The macOS restore rehearsal targets framework installation, lifecycle and admission. Desktop setup, display and guest-agent wiring still need integration. | [`vm-qemu`](evidence.md#matrix), [`apple`](evidence.md#matrix) |
 | 2. Browser sessions | Partly | `canaveral-domain` ephemeral apply, `canaveral-capability`; browser driver pending | A Linux guest can run an isolated browser process. The browser driver, leased target and capability integration are needed to rehearse the agent-facing proof. | [`capability`](evidence.md#matrix) |
 
-A macOS rehearsal would need a separate, provisioned Apple-silicon macOS
-guest booted via Virtualization.framework, a compatible restore image,
-and an operator-approved path for signing and entitling the Apple helper
-and running the system installer and userspace mesh tunnel and route
-operations inside that guest. Confirm separately whether the guest can
-run Apple virtualisation workloads and Simulator. The Linux harness
-does not provision that guest or use Mac host privileges.
+The native Apple rehearsal ran the driver and helper on the Mac and
+booted Linux via Virtualization.framework. The [macOS restore preflight](../tools/lab/cluster-results.md#apple-restore-preflight-on-20-december-2026)
+verified the image and the resource plan, then refused the legacy slot
+records. The [installer and lifecycle](#macos-restore-guests) still need
+a verified slot journal. Running the installer, mesh tunnel and route operations
+inside that guest, or hosting Simulator there, needs a provisioned OS.
 
 ### Recorded rehearsals
 
-Each rehearsal recorded in this repository, the revision it ran and the rows
-of the [evidence matrix](evidence.md#matrix) it informs. All ran in the
-three-guest cluster profile on one Mac, so none is a trial record on real
-hardware or separate-machine acceptance; the matrix lists each as
-`fixture only` in its linux-arm64 column. The matrix cites the records marked
-**cited**; the others are earlier or narrower runs of the same rows. The Apple
-and macOS restore rehearsals above have no recorded result here; their row is
-`apple`.
+The [evidence matrix](evidence.md#matrix) lists which capabilities each
+record informs. The Linux guest clusters and native Apple helper all ran on
+one Mac. They count as lab evidence under D104. They cannot establish
+independent-machine behavior. **Cited** marks a record the matrix uses.
 
 | Record | Revision | Evidence rows |
 | --- | --- | --- |
+| [Native Apple helper, four modes](../tools/lab/cluster-results.md#apple-helper-on-20-december-2026) | `18541b1b4` | `apple` |
+| [Voter promotion, inconclusive](../tools/lab/cluster-results.md#adding-the-fourth-voter-on-20-december-2026) | `e1a55cac6` | `cluster`, `lease` |
+| [One-way cut and leader changes](../tools/lab/cluster-results.md#one-way-raft-cut-through-three-leader-changes-on-20-december-2026) | `e1a55cac6` | `cluster`, `lease` |
+| [Measured host loss](../tools/lab/cluster-results.md#measured-host-loss-at-e1a55cac6) | `e1a55cac6` | `cluster`, `lease`, `mesh` |
 | [Result at 021928ad](../tools/lab/cluster-results.md#result-at-021928ad-single-machine-rehearsal) | `021928ad` | `cluster`, `container`, `project-network` |
 | [Result at e9c6a447](../tools/lab/cluster-results.md#result-at-e9c6a447-single-machine-rehearsal), **cited** | `e9c6a447` | `cluster`, `container`, `project-network` |
 | [Result at f66dacc4](../tools/lab/cluster-results.md#result-at-f66dacc4-single-machine-rehearsal) | `f66dacc4` | `cluster`, `container`, `project-network` |

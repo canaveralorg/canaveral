@@ -1135,6 +1135,693 @@ async fn empty_learner_uses_the_admitted_issuers_and_voter_pins() {
     assert_eq!(outbound.unwrap().peer, learner);
 }
 
+/// A learner replaying history from before its verified admission keeps the
+/// admitted issuers until its applied configuration reaches that admission,
+/// then follows applied trust, and pins again from the admission on restart.
+#[tokio::test]
+async fn learner_keeps_admitted_issuers_until_replay_reaches_its_admission() {
+    use canaveral_domain::PublicControlCa;
+    let fixture = Fixture::new();
+    let [founder, leader, learner] = fixture.identities;
+    let (founder_ca, leader_ca, learner_ca) = (
+        named_issuer("founder"),
+        named_issuer("leader"),
+        named_issuer("learner"),
+    );
+    let public =
+        |issuer: &CertifiedIssuer<'_, KeyPair>| PublicControlCa::from_der(issuer.der()).unwrap();
+    let spki = |leaf: &CertificateDer<'_>| {
+        let (_, parsed) = x509_parser::parse_x509_certificate(leaf).unwrap();
+        parsed.public_key().raw.to_vec()
+    };
+    let (learner_leaf, learner_key) = certificate(&learner_ca, learner);
+    let (leader_leaf, leader_key) = certificate(&leader_ca, leader);
+    let (founder_leaf, _) = certificate(&founder_ca, founder);
+    let peer = |identity| Peer {
+        identity,
+        addresses: Vec::new(),
+    };
+    let admitted = Revision {
+        index: 90,
+        term: 3,
+        leader: leader.node_id,
+    };
+    let admission = Configuration {
+        revision: Some(admitted),
+        voter_sets: vec![BTreeSet::from([leader.node_id])],
+        learners: [(learner.node_id, peer(learner))].into_iter().collect(),
+        peers: [
+            (leader.node_id, peer(leader)),
+            (learner.node_id, peer(learner)),
+        ]
+        .into_iter()
+        .collect(),
+        leaf_pins: [
+            (leader.node_id, spki(&leader_leaf)),
+            (learner.node_id, spki(&learner_leaf)),
+        ]
+        .into_iter()
+        .collect(),
+        alternate_leaf_pins: Default::default(),
+        endpoints: Default::default(),
+        api_endpoints: Default::default(),
+    };
+    let authorities = [
+        (leader.node_id, public(&leader_ca)),
+        (learner.node_id, public(&learner_ca)),
+    ]
+    .into_iter()
+    .collect();
+    // Applied trust at a replayed position: only the founder issues.
+    let applied = |revision: Option<Revision>,
+                   issuers: &[(PeerIdentity, PublicControlCa, Vec<u8>)]| {
+        AppliedTrust {
+            revision,
+            issuers: issuers
+                .iter()
+                .map(|(identity, ca, _)| (identity.node_id, (*identity, ca.clone())))
+                .collect(),
+            pending_learner: None,
+            endpoints: Default::default(),
+            leaf_pins: issuers
+                .iter()
+                .map(|(identity, _, pin)| (identity.node_id, pin.clone()))
+                .chain([(learner.node_id, spki(&learner_leaf))])
+                .collect(),
+            alternate_leaf_pins: Default::default(),
+            staged_key: None,
+        }
+    };
+    let founder_only = [(founder, public(&founder_ca), spki(&founder_leaf))];
+    let with_leader = [
+        (leader, public(&leader_ca), spki(&leader_leaf)),
+        (learner, public(&learner_ca), spki(&learner_leaf)),
+    ];
+    let replayed = |index| {
+        Some(Revision {
+            index,
+            term: 1,
+            leader: founder.node_id,
+        })
+    };
+    let connector = TlsTransport::bind(
+        "127.0.0.1:0".parse().unwrap(),
+        roots(learner_ca.der().clone()),
+        vec![leader_leaf.clone()],
+        leader_key.clone_key(),
+    )
+    .await
+    .unwrap();
+    let start = || async {
+        let transport = TlsTransport::bind_enrolled(
+            "127.0.0.1:0".parse().unwrap(),
+            roots(learner_ca.der().clone()),
+            learner_leaf.clone(),
+            learner_key.clone_key(),
+            EnrolledPeers::new(),
+        )
+        .await
+        .unwrap();
+        transport
+            .pin_seed_issuers(&admission, &authorities)
+            .unwrap();
+        transport
+    };
+    let reaches = async |transport: &TlsTransport| {
+        let destination = Peer {
+            identity: learner,
+            addresses: vec![transport.local_addr().unwrap()],
+        };
+        let (inbound, outbound) = tokio::time::timeout(TEST_TIMEOUT, async {
+            tokio::join!(transport.accept(), connector.open(&destination))
+        })
+        .await
+        .unwrap();
+        match (inbound, outbound) {
+            (Ok(inbound), Ok(_)) => inbound.peer == leader,
+            _ => false,
+        }
+    };
+
+    let transport = start().await;
+    assert!(reaches(&transport).await);
+    // Replayed trust from before the admission narrows nothing.
+    for index in [1, 7, admitted.index - 1] {
+        transport
+            .apply_trust(&applied(replayed(index), &founder_only))
+            .unwrap();
+        assert!(reaches(&transport).await, "replayed trust at {index}");
+    }
+    transport.apply_trust(&applied(None, &[])).unwrap();
+    assert!(reaches(&transport).await);
+    // A different entry at the admitted position is another history.
+    let forked = Revision {
+        term: admitted.term + 1,
+        ..admitted
+    };
+    assert!(transport
+        .apply_trust(&applied(Some(forked), &with_leader))
+        .is_err());
+    assert!(reaches(&transport).await);
+    // At the admission, applied trust governs, here dropping the leader.
+    transport
+        .apply_trust(&applied(Some(admitted), &founder_only))
+        .unwrap();
+    assert!(!reaches(&transport).await, "applied trust at the admission");
+    // The floor is spent: no replayed state brings the seed back.
+    transport
+        .apply_trust(&applied(replayed(7), &with_leader))
+        .unwrap();
+    assert!(reaches(&transport).await);
+    transport
+        .apply_trust(&applied(replayed(8), &founder_only))
+        .unwrap();
+    assert!(!reaches(&transport).await);
+    drop(transport);
+
+    // Restart behind the admission: the daemon pins it again first.
+    let transport = start().await;
+    transport
+        .apply_trust(&applied(replayed(7), &founder_only))
+        .unwrap();
+    assert!(reaches(&transport).await, "restart behind the admission");
+    drop(transport);
+    // Restart past the admission: stored applied trust governs at once.
+    let transport = start().await;
+    let later = Revision {
+        index: admitted.index + 5,
+        ..admitted
+    };
+    transport
+        .apply_trust(&applied(Some(later), &founder_only))
+        .unwrap();
+    assert!(!reaches(&transport).await, "restart past the admission");
+    transport
+        .apply_trust(&applied(replayed(7), &with_leader))
+        .unwrap();
+    assert!(reaches(&transport).await);
+}
+
+/// One in-process member of `tls_learner_catches_up_through_its_pinned_admission`
+/// over its own loopback TLS listener.
+struct TlsMember {
+    transport: Arc<TlsTransport>,
+    gate: Arc<TestGate>,
+    store: Option<SqliteStore>,
+}
+
+impl TlsMember {
+    fn peer(&self) -> Peer {
+        Peer {
+            identity: self.transport.identity(),
+            addresses: vec![self.transport.local_addr().unwrap()],
+        }
+    }
+
+    fn store(&self) -> &SqliteStore {
+        self.store.as_ref().unwrap()
+    }
+
+    /// Start the store: the founder bootstraps with `founder` as its control
+    /// CA and leaf pin; any other member starts as an empty learner.
+    async fn start(
+        &mut self,
+        path: &Path,
+        seeds: Vec<Peer>,
+        founder: Option<(canaveral_domain::PublicControlCa, Vec<u8>)>,
+    ) {
+        let identity = self.transport.identity();
+        let mut options = ReplicationOptions::new(self.transport.clone());
+        options.timing_seed = timing_seed();
+        options.advertised_addresses = vec![self.transport.local_addr().unwrap()];
+        options.seed_peers = seeds;
+        options.gate = self.gate.clone();
+        let compaction = CompactionOptions {
+            entries: None,
+            bytes: None,
+            retained_entries: 0,
+        };
+        std::fs::create_dir_all(path).unwrap();
+        let db = path.join("store.db");
+        let store = if let Some((ca, pin)) = founder {
+            options.bootstrap_ca = Some(ca);
+            options.bootstrap_leaf_spki = Some(pin);
+            SqliteStore::create_replicated(
+                db,
+                StartupOptions {
+                    identity: OpenOptions::default(),
+                    compaction,
+                },
+                options,
+            )
+            .await
+        } else {
+            let marker = StoreMarker {
+                installation_id: identity.installation_id,
+                node_id: identity.node_id,
+                epoch: identity.epoch,
+            };
+            SqliteStore::create_replicated_learner(
+                db,
+                StartupOptions {
+                    identity: marker,
+                    compaction,
+                },
+                options,
+            )
+            .await
+        };
+        self.store = Some(store.unwrap_or_else(|error| {
+            panic!("seed {SEED}: TLS member {}: {error}", identity.node_id)
+        }));
+    }
+}
+
+async fn applied_through(store: &SqliteStore, index: u64) {
+    store
+        .raft
+        .wait(Some(LIMIT))
+        .applied_index_at_least(Some(index), "TLS learner catch-up")
+        .await
+        .unwrap_or_else(|error| panic!("seed {SEED}: applied through {index}: {error}"));
+}
+
+/// The voter among `candidates` that leads with a current lease. Under load
+/// the lease can lapse and leadership can move, so callers ask again before
+/// each write instead of keeping an earlier answer.
+async fn tls_leader(members: &[TlsMember], candidates: [usize; 2]) -> usize {
+    tokio::time::timeout(LIMIT, async {
+        loop {
+            for index in candidates {
+                let store = members[index].store();
+                let local = members[index].transport.identity();
+                if store
+                    .leader_barrier()
+                    .await
+                    .is_ok_and(|barrier| barrier.leader == local)
+                {
+                    return index;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("seed {SEED}: no leader among {candidates:?}"))
+}
+
+/// A learner admitted by a non-founder leader from a verified checkpoint,
+/// over authenticated loopback TLS. Its pinned seed issuers and the lane's
+/// seed floor together carry it through replayed history that lists only
+/// the departed founder: an exact voter seed keeps Raft admission there,
+/// never member or control authority. Past the admission, its own applied
+/// configuration governs, so a seed the cluster later removes is refused by
+/// both the lane and the transport.
+#[tokio::test]
+async fn tls_learner_catches_up_through_its_pinned_admission() {
+    use canaveral_domain::PublicControlCa;
+    use PeerRole::{Connection, Consensus, Control, Member};
+    let raft = [("connection", Connection), ("consensus", Consensus)];
+    let authority = [("member", Member), ("control", Control)];
+    let roles = [raft[0], raft[1], authority[0], authority[1]];
+    let directory = tempfile::tempdir().unwrap();
+    let identities: [PeerIdentity; 4] = std::array::from_fn(|index| PeerIdentity {
+        installation_id: Uuid::from_u128(66_000 + u128::from(SEED)),
+        node_id: Uuid::from_u128(300 + index as u128),
+        epoch: 1,
+        incarnation: 1,
+    });
+    let [founder_id, _, _, learner_id] = identities;
+    // Each member's control CA issues its TLS leaf. The control fixture keys
+    // also sign the trust checkpoints that removing a voter requires.
+    let issuers: Vec<_> = (0..4)
+        .map(|index| {
+            let key = KeyPair::try_from(control_fixture_keys()[index].as_slice()).unwrap();
+            let mut params = CertificateParams::default();
+            params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+            CertifiedIssuer::self_signed(params, key).unwrap()
+        })
+        .collect();
+    let authorities: Vec<_> = issuers
+        .iter()
+        .map(|issuer| PublicControlCa::from_der(issuer.der()).unwrap())
+        .collect();
+    let leaves: Vec<_> = (0..4)
+        .map(|index| certificate(&issuers[index], identities[index]))
+        .collect();
+    let pins: Vec<Vec<u8>> = leaves
+        .iter()
+        .map(|(leaf, _)| {
+            let (_, parsed) = x509_parser::parse_x509_certificate(leaf).unwrap();
+            parsed.public_key().raw.to_vec()
+        })
+        .collect();
+    let mut every_ca = RootCertStore::empty();
+    for issuer in &issuers {
+        every_ca.add(issuer.der().clone()).unwrap();
+    }
+    let mut members = Vec::new();
+    for (index, (leaf, key)) in leaves.iter().enumerate() {
+        // Voters check chains only; the store's lane admits peers. The
+        // learner is enrolled, so applied trust narrows its transport.
+        let transport = if index == 3 {
+            TlsTransport::bind_enrolled(
+                "127.0.0.1:0".parse().unwrap(),
+                roots(issuers[3].der().clone()),
+                leaf.clone(),
+                key.clone_key(),
+                EnrolledPeers::new(),
+            )
+            .await
+        } else {
+            TlsTransport::bind(
+                "127.0.0.1:0".parse().unwrap(),
+                every_ca.clone(),
+                vec![leaf.clone()],
+                key.clone_key(),
+            )
+            .await
+        };
+        members.push(TlsMember {
+            transport: Arc::new(transport.unwrap()),
+            gate: Arc::new(TestGate::default()),
+            store: None,
+        });
+    }
+    let path = |index: usize| directory.path().join(index.to_string());
+    let add_learner = |index: usize, revision: Revision, peer: Peer| MembershipIntent {
+        operation_id: Uuid::from_u128(9_400 + index as u128),
+        expected_revision: revision,
+        change: MembershipChange::AddLearner {
+            peer,
+            ca: authorities[index].clone(),
+            endpoints: vec![format!("127.0.0.1:87{index}").parse().unwrap()],
+            leaf_spki: Some(pins[index].clone()),
+        },
+    };
+
+    // The founder writes more than one append batch alone, then admits the
+    // voters that will lead the learner.
+    members[0]
+        .start(
+            &path(0),
+            Vec::new(),
+            Some((authorities[0].clone(), pins[0].clone())),
+        )
+        .await;
+    bootstrap(members[0].store()).await;
+    for sequence in 1..=(MAX_APPEND_ENTRIES as u64 + 8) {
+        members[0].store().propose(edit(sequence)).await.unwrap();
+    }
+    let mut first_voter_added = None;
+    for index in 1..3 {
+        let founder = members[0].peer();
+        members[index]
+            .start(&path(index), vec![founder], None)
+            .await;
+        let revision = members[0]
+            .store()
+            .view()
+            .await
+            .unwrap()
+            .effective
+            .revision
+            .unwrap();
+        let added = commit_test_membership(
+            members[0].store(),
+            add_learner(index, revision, members[index].peer()),
+        )
+        .await
+        .position
+        .index;
+        first_voter_added.get_or_insert(added);
+        applied_through(members[index].store(), added).await;
+    }
+    let first_voter_added = first_voter_added.unwrap();
+    assert!(first_voter_added > MAX_APPEND_ENTRIES as u64);
+    let revision = members[0].store().view().await.unwrap().committed.revision;
+    let promoted = commit_test_membership(
+        members[0].store(),
+        MembershipIntent {
+            operation_id: Uuid::from_u128(9_410),
+            expected_revision: revision.unwrap(),
+            change: MembershipChange::Transition {
+                voters: BTreeSet::from([
+                    identities[0].node_id,
+                    identities[1].node_id,
+                    identities[2].node_id,
+                ]),
+                departing: Default::default(),
+            },
+        },
+    )
+    .await
+    .position
+    .index;
+    for member in &members[1..3] {
+        applied_through(member.store(), promoted).await;
+    }
+
+    // The founder stops; a remaining voter leads and removes it.
+    members[0].store.take().unwrap().shutdown().await.unwrap();
+    let leader = tls_leader(&members, [1, 2]).await;
+    let other = 3 - leader;
+    let revision = members[leader]
+        .store()
+        .view()
+        .await
+        .unwrap()
+        .committed
+        .revision;
+    let removed = commit_test_membership(
+        members[leader].store(),
+        MembershipIntent {
+            operation_id: Uuid::from_u128(9_411),
+            expected_revision: revision.unwrap(),
+            change: MembershipChange::Transition {
+                voters: BTreeSet::from([identities[1].node_id, identities[2].node_id]),
+                departing: [(founder_id.node_id, DepartingVoter::Remove)].into(),
+            },
+        },
+    )
+    .await;
+    applied_through(members[other].store(), removed.position.index).await;
+
+    // The non-founder leader admits the learner. The daemon pins the seed
+    // issuers from that verified checkpoint before it opens the store.
+    let leader = tls_leader(&members, [1, 2]).await;
+    let revision = members[leader]
+        .store()
+        .view()
+        .await
+        .unwrap()
+        .effective
+        .revision;
+    let admitted = commit_test_membership(
+        members[leader].store(),
+        add_learner(3, revision.unwrap(), members[3].peer()),
+    )
+    .await
+    .position;
+    let admission = members[leader].store().view().await.unwrap().committed;
+    let admitted = Revision {
+        term: admitted.term,
+        leader: admitted.leader,
+        index: admitted.index,
+    };
+    assert_eq!(admission.revision, Some(admitted));
+    assert!(admission.learners.contains_key(&learner_id.node_id));
+    let seed_authorities = [1, 2]
+        .into_iter()
+        .map(|index| (identities[index].node_id, authorities[index].clone()))
+        .collect();
+    members[3]
+        .transport
+        .pin_seed_issuers(&admission, &seed_authorities)
+        .unwrap();
+    assert_eq!(members[3].transport.seed_revision(), Some(admitted));
+
+    // The learner first holds history only up to the founder-only era: no
+    // durable append may reach the entry that added the first voter.
+    members[3]
+        .gate
+        .refuse_appends
+        .store(true, Ordering::Release);
+    let mut founder_seed = members[0].peer();
+    founder_seed.addresses.clear();
+    let seeds = vec![members[1].peer(), members[2].peer(), founder_seed];
+    let learner_path = path(3);
+    members[3].start(&learner_path, seeds, None).await;
+    members[3]
+        .store()
+        .update_gate_state(move |state| state.put("hold-suffix", &first_voter_added.to_be_bytes()))
+        .await
+        .unwrap();
+    members[3]
+        .gate
+        .refuse_appends
+        .store(false, Ordering::Release);
+    applied_through(members[3].store(), 1).await;
+    let lane = members[3].store().replication.as_ref().unwrap();
+    let (committed, effective) = lane.memberships(false).await.unwrap();
+    for membership in [&committed, &effective] {
+        assert!(
+            membership
+                .log_id()
+                .is_some_and(|id| id.index < first_voter_added),
+            "seed {SEED}: learner holds {membership:?}"
+        );
+        assert_eq!(
+            membership.get_joint_config().as_slice(),
+            [BTreeSet::from([founder_id.node_id])],
+            "seed {SEED}"
+        );
+    }
+    for (index, seed) in identities.into_iter().enumerate().take(3).skip(1) {
+        assert!(
+            !committed.nodes().any(|(id, _)| *id == seed.node_id),
+            "seed {SEED}: replayed history already lists seed {index}"
+        );
+        // The floor admits the exact voter seed for Raft traffic only.
+        for (name, role) in raft {
+            assert!(
+                lane.authorize_role(seed, role).await.is_ok(),
+                "seed {SEED}: seed {index} refused for {name} behind the admission"
+            );
+        }
+        for (name, role) in authority {
+            assert!(
+                lane.authorize_role(seed, role).await.is_err(),
+                "seed {SEED}: the floor gave seed {index} {name} authority"
+            );
+        }
+        // Only the exact incarnation and epoch the seed names.
+        for variant in [
+            PeerIdentity {
+                incarnation: seed.incarnation + 1,
+                ..seed
+            },
+            PeerIdentity {
+                epoch: seed.epoch + 1,
+                ..seed
+            },
+        ] {
+            for (name, role) in roles {
+                assert!(
+                    lane.authorize_role(variant, role).await.is_err(),
+                    "seed {SEED}: {variant:?} admitted for {name}"
+                );
+            }
+        }
+    }
+
+    // Replayed founder-only trust left the pinned seed issuers in place.
+    for index in 1..3 {
+        assert!(
+            members[3]
+                .transport
+                .open(&members[index].peer())
+                .await
+                .is_ok(),
+            "seed {SEED}: replayed trust cut the learner off from seed {index}"
+        );
+    }
+
+    // Released, the learner catches up from the leader through the floor.
+    members[3]
+        .store()
+        .update_gate_state(|state| state.remove("hold-suffix"))
+        .await
+        .unwrap();
+    applied_through(members[3].store(), admitted.index).await;
+    let lane = members[3].store().replication.as_ref().unwrap();
+    let (committed, _) = lane.memberships(false).await.unwrap();
+    assert!(committed
+        .log_id()
+        .is_some_and(|id| id.index >= admitted.index));
+    // The departed founder, though still a configured seed, is refused.
+    for (name, role) in roles {
+        assert!(
+            lane.authorize_role(founder_id, role).await.is_err(),
+            "seed {SEED}: removed founder admitted for {name}"
+        );
+    }
+    // Trust stays current past the admission.
+    let edit_index = tokio::time::timeout(LIMIT, async {
+        loop {
+            let store = members[tls_leader(&members, [1, 2]).await].store();
+            if store.propose(edit(500)).await.is_ok() {
+                break store.health().await.unwrap().last_applied.unwrap();
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("seed {SEED}: no leader applied the edit"));
+    applied_through(members[3].store(), edit_index).await;
+
+    // Leave vouching enabled through the transition. A delayed answer from
+    // a voter still in the joint configuration cannot restore the removed
+    // seed once the final configuration has committed here.
+    let leader = tls_leader(&members, [1, 2]).await;
+    let other = 3 - leader;
+    let revision = members[leader]
+        .store()
+        .view()
+        .await
+        .unwrap()
+        .committed
+        .revision;
+    let replaced = commit_test_membership(
+        members[leader].store(),
+        MembershipIntent {
+            operation_id: Uuid::from_u128(9_412),
+            expected_revision: revision.unwrap(),
+            change: MembershipChange::Transition {
+                voters: BTreeSet::from([identities[leader].node_id, learner_id.node_id]),
+                departing: [(identities[other].node_id, DepartingVoter::Remove)].into(),
+            },
+        },
+    )
+    .await;
+    applied_through(members[3].store(), replaced.position.index).await;
+    let view = members[3].store().view().await.unwrap();
+    assert_eq!(
+        view.committed.voter_sets,
+        vec![BTreeSet::from([
+            identities[leader].node_id,
+            learner_id.node_id
+        ])],
+        "seed {SEED}"
+    );
+    let lane = members[3].store().replication.as_ref().unwrap();
+    for (name, role) in roles {
+        assert!(
+            lane.authorize_role(identities[other], role).await.is_err(),
+            "seed {SEED}: removed seed {other} admitted for {name}"
+        );
+        assert!(
+            lane.authorize_role(identities[leader], role).await.is_ok(),
+            "seed {SEED}: voter {leader} refused for {name}"
+        );
+    }
+    // Applied trust, not the seed, now governs the learner's transport.
+    assert!(members[3]
+        .transport
+        .open(&members[other].peer())
+        .await
+        .is_err());
+    assert!(members[3]
+        .transport
+        .open(&members[leader].peer())
+        .await
+        .is_ok());
+    for member in members.iter_mut().rev() {
+        if let Some(store) = member.store.take() {
+            store.shutdown().await.unwrap();
+        }
+    }
+}
+
 #[tokio::test]
 async fn trust_bundle_replacement_disconnects_removed_authority() {
     let seed = 193;
@@ -1621,6 +2308,97 @@ async fn control_membership_sigkill_preserves_atomic_trust() {
     }
 }
 
+/// Both TLS handlers take a peer's epoch only from its authenticated leaf and
+/// admit exactly the local epoch, the one the transport's own leaf names. An
+/// inbound peer one epoch older gets the old-epoch refusal. A newer one, or a
+/// leaf at epoch zero, gets the plain refusal. Outbound, a server leaf of an
+/// older epoch than the dialer's is refused as old and a newer one as not the
+/// expected peer.
+#[tokio::test]
+async fn tls_admits_only_the_local_epoch() {
+    use rustls::{pki_types::ServerName, ClientConfig};
+    use tokio::net::TcpStream;
+    let ca = issuer();
+    let identity = |node, epoch| PeerIdentity {
+        installation_id: Uuid::from_u128(241),
+        node_id: Uuid::from_u128(node),
+        incarnation: 1,
+        epoch,
+    };
+    let bind = |identity| {
+        let (leaf, key) = certificate(&ca, identity);
+        TlsTransport::bind(
+            "127.0.0.1:0".parse().unwrap(),
+            roots(ca.der().clone()),
+            vec![leaf],
+            key,
+        )
+    };
+    const OLD: &str = "old recovery epoch; rejoin is required";
+
+    let server = bind(identity(1, 2)).await.unwrap();
+    let address = server.local_addr().unwrap();
+    for (epoch, refusal) in [
+        (1, Some(OLD)),
+        (3, Some(REFUSED)),
+        (u64::MAX, Some(REFUSED)),
+        (0, Some(REFUSED)),
+        (2, None),
+    ] {
+        let (leaf, key) = certificate(&ca, identity(2, epoch));
+        let mut config =
+            ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .unwrap()
+                .with_root_certificates(roots(ca.der().clone()))
+                .with_client_auth_cert(vec![leaf], key)
+                .unwrap();
+        config.alpn_protocols = vec![crate::format::ALPN.to_vec()];
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
+        let client = async {
+            let socket = TcpStream::connect(address).await.unwrap();
+            let name = ServerName::try_from(server.identity().certificate_dns_name()).unwrap();
+            connector.connect(name, socket).await
+        };
+        let (accepted, _client) = tokio::time::timeout(TEST_TIMEOUT, async {
+            tokio::join!(server.accept(), client)
+        })
+        .await
+        .unwrap();
+        match refusal {
+            Some(message) => assert_eq!(
+                accepted.err().unwrap().to_string(),
+                message,
+                "inbound epoch {epoch}"
+            ),
+            None => assert_eq!(accepted.unwrap().peer, identity(2, 2)),
+        }
+    }
+
+    let dialer = bind(identity(3, 2)).await.unwrap();
+    for (epoch, refusal) in [(1, Some(OLD)), (3, Some(REFUSED)), (2, None)] {
+        let target = bind(identity(4, epoch)).await.unwrap();
+        // The dialer expects the target at its own epoch.
+        let peer = Peer {
+            identity: identity(4, 2),
+            addresses: vec![target.local_addr().unwrap()],
+        };
+        let (_, opened) = tokio::time::timeout(TEST_TIMEOUT, async {
+            tokio::join!(target.accept(), dialer.open(&peer))
+        })
+        .await
+        .unwrap();
+        match refusal {
+            Some(message) => assert_eq!(
+                opened.err().unwrap().to_string(),
+                message,
+                "outbound epoch {epoch}"
+            ),
+            None => assert_eq!(opened.unwrap().peer, identity(4, 2)),
+        }
+    }
+}
+
 #[tokio::test]
 async fn obsolete_alpn_is_refused_as_a_version_mismatch() {
     use rustls::{pki_types::ServerName, server::WebPkiClientVerifier, ClientConfig, ServerConfig};
@@ -1661,6 +2439,10 @@ async fn obsolete_alpn_is_refused_as_a_version_mismatch() {
         b"canaveral-store/27",
         b"canaveral-store/28",
         b"canaveral-store/29",
+        // 0.10.0-rc.1, and the builds before the old-reader gate.
+        b"canaveral-store/30",
+        crate::format::before_gate::ALPN,
+        crate::format::before_gate::VM_DISPATCH_ALPN,
     ] {
         let (leaf, key) = certificate(&fixture.issuer, fixture.identities[1]);
         let mut old =
@@ -2172,8 +2954,8 @@ async fn authenticated_legacy_alpn_never_claims_dispatch_support() {
             )
             .with_single_cert(vec![leaf], key)
             .unwrap();
-    // This is the protocol the preceding binary advertises.
-    legacy.alpn_protocols = vec![b"canaveral-store/31".to_vec()];
+    // A peer that advertises only the base protocol of this format.
+    legacy.alpn_protocols = vec![crate::format::ALPN.to_vec()];
     let legacy = tokio_rustls::TlsAcceptor::from(Arc::new(legacy));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let peer = Peer {

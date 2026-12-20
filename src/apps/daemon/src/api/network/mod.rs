@@ -190,6 +190,45 @@ pub(super) async fn verify_hostname<S: Store>(
     })
 }
 
+/// Refuse a new route, edit or claim whose hostname new work may no longer
+/// use, before it is proposed. Replicated apply keeps the hostname rules frozen
+/// at `0.10.0-rc.1` so that committed entries replay unchanged on every voter;
+/// the stricter rules of this release, which also reserve `cvl`, apply here.
+/// An edit or a claim is judged against the route as this node last applied
+/// it. The caller still answers a retry of an operation that already committed
+/// with its receipt.
+pub(super) async fn admit<S: Store>(
+    state: &State<S>,
+    command: &CommandV2,
+) -> Result<(), ErrorCode> {
+    let target = match &command.mutation {
+        Mutation::EditPermanent { object, .. } | Mutation::ClaimHostname { route: object, .. }
+            if matches!(
+                object.collection,
+                Collection::Permanent {
+                    resource_kind: PermanentKind::Route,
+                    ..
+                }
+            ) =>
+        {
+            Some(*object)
+        }
+        _ => None,
+    };
+    let current = match target {
+        Some(object) => match state
+            .read(command.actor, QueryKind::Get(Subject::Object(object)))
+            .await
+            .map(|read| read.value)
+        {
+            Ok(View::Resource(Resource::Permanent(row))) => Some(row),
+            _ => None,
+        },
+        None => None,
+    };
+    canaveral_domain::network::admit_hostnames(command, current.as_deref())
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct IngressAddressInput {

@@ -237,6 +237,219 @@ async fn hostname_claim_verifies_replays_hides_and_withdraws_via_http() {
     assert_eq!(stale.json()["verification"]["result"], "token_missing");
 }
 
+#[tokio::test]
+async fn http_refuses_new_cvl_names_before_proposal_and_keeps_committed_ones() {
+    let f = Fixture::build_with_ingress(true).await;
+    ingress_cases::seed_hostnames(&f, false).await;
+    let owner_actor = session_actor(f.auth("project_owner"));
+    let route = |n| Object {
+        collection: Collection::Permanent {
+            project: f.project,
+            resource_kind: PermanentKind::Route,
+        },
+        id: id(n),
+    };
+    let spec = |hostname: &str| PermanentSpec {
+        schema_version: 1,
+        name: "fixture".into(),
+        workload: PermanentConfig::Route(RouteSpec {
+            listener: RouteListener::Https {
+                hostname: hostname.into(),
+            },
+            backend: RouteBackend::Service {
+                service_id: id(991),
+                port: "http".into(),
+            },
+            audience: RouteAudience::Public,
+        }),
+    };
+    // Commands committed by 0.10.0-rc.1, which did not reserve `cvl`: a
+    // create with the operation and fingerprint the API gives the same
+    // request, a second route, and a pending claim on the first.
+    let legacy = route(998);
+    let create = Mutation::CreatePermanent {
+        object: legacy,
+        spec: Box::new(spec("legacy.cvl")),
+        manager: PermanentManager::Direct,
+    };
+    let committed = Uuid::new_v4();
+    let Outcome::V1(Applied::Resource(_)) =
+        f.s.propose(Command::V2(CommandV2 {
+            actor: owner_actor,
+            at: time(),
+            operation: Some(Operation {
+                id: committed,
+                fingerprint: Fingerprint::of(&serde_json::to_vec(&(None::<u64>, &create)).unwrap()),
+            }),
+            if_match: None,
+            mutation: create,
+        }))
+        .await
+        .unwrap()
+    else {
+        panic!("the committed legacy route did not apply")
+    };
+    proposal(
+        &f.s,
+        owner_actor,
+        Mutation::CreatePermanent {
+            object: route(999),
+            spec: Box::new(spec("other.cvl")),
+            manager: PermanentManager::Direct,
+        },
+        None,
+        time(),
+    )
+    .await;
+    let Applied::HostnameStatus(legacy_claim) = proposal(
+        &f.s,
+        owner_actor,
+        Mutation::ClaimHostname {
+            route: legacy,
+            route_generation: 1,
+            nodes: vec![f.node],
+        },
+        None,
+        time(),
+    )
+    .await
+    else {
+        panic!("the committed legacy claim did not apply")
+    };
+    assert_eq!(legacy_claim.hostname, "legacy.cvl");
+
+    let server = f.serve().await;
+    let owner = f.auth("project_owner");
+    let routes = format!("{}/routes", f.project_path());
+    let path = |n: u128| format!("{routes}/{}", id(n));
+    let body = |hostname: &str| json!({ "spec": spec(hostname) });
+    let claim = json!({"routeGeneration": 1, "nodes": [f.node]});
+
+    // New routes in the project zone, its apex and the legacy zone.
+    for hostname in ["web.cvl", "CVL.", "a.b.Cvl.", "web.cnv"] {
+        server
+            .send(Method::PUT, &path(1001), owner, Some(body(hostname)), None)
+            .await
+            .code(ErrorCode::HostnameReserved);
+    }
+    server
+        .send(Method::GET, &path(1001), owner, None, None)
+        .await
+        .code(ErrorCode::NotFound);
+    // A retry of the committed create still gets its receipt.
+    let replayed = server
+        .send_id(
+            Method::PUT,
+            &path(998),
+            owner,
+            Some(body("legacy.cvl")),
+            None,
+            committed,
+        )
+        .await;
+    replayed.assert_status(201);
+    assert_eq!(
+        replayed.json()["spec"]["workload"]["config"]["listener"]["hostname"],
+        "legacy.cvl"
+    );
+    // A normal name is still created, and one that only contains the label.
+    for (n, hostname) in [(1002, "web.example.com"), (1003, "cvl.example.com")] {
+        server
+            .send(Method::PUT, &path(n), owner, Some(body(hostname)), None)
+            .await
+            .assert_status(201);
+    }
+
+    // Edits into the zone, and edits that keep a legacy name, are refused.
+    let version = |reply: Reply| {
+        reply.assert_status(200);
+        reply.json()["version"].as_u64().unwrap()
+    };
+    let public = version(
+        server
+            .send(Method::GET, &path(995), owner, None, None)
+            .await,
+    );
+    server
+        .send(
+            Method::PATCH,
+            &path(995),
+            owner,
+            Some(json!({"spec": {"workload": {"config": {"listener": {"hostname": "api.cvl"}}}}})),
+            Some(public),
+        )
+        .await
+        .code(ErrorCode::HostnameReserved);
+    let kept = version(
+        server
+            .send(Method::GET, &path(999), owner, None, None)
+            .await,
+    );
+    server
+        .send(
+            Method::PATCH,
+            &path(999),
+            owner,
+            Some(json!({"spec": {"workload": {"config": {"audience": "mesh_only"}}}})),
+            Some(kept),
+        )
+        .await
+        .code(ErrorCode::HostnameReserved);
+    // A new claim on a legacy route is refused; a normal claim goes ahead.
+    server
+        .send(
+            Method::PUT,
+            &format!("{}/hostname", path(999)),
+            owner,
+            Some(claim.clone()),
+            None,
+        )
+        .await
+        .code(ErrorCode::HostnameReserved);
+    let served = server
+        .send(
+            Method::PUT,
+            &format!("{}/hostname", path(995)),
+            owner,
+            Some(claim),
+            None,
+        )
+        .await;
+    served.assert_status(200);
+    assert_eq!(served.json()["hostname"], "app-995.example.com");
+    assert_eq!(served.json()["state"], "pending");
+    // Moving a legacy route to a public name is allowed.
+    server
+        .send(
+            Method::PATCH,
+            &path(999),
+            owner,
+            Some(json!({"spec": {"workload": {"config": {"listener": {"hostname": "other.example.com"}}}}})),
+            Some(kept),
+        )
+        .await
+        .assert_status(200);
+
+    // The committed legacy claim can still be withdrawn.
+    let legacy_hostname = format!("{}/hostname", path(998));
+    server
+        .send(
+            Method::DELETE,
+            &legacy_hostname,
+            owner,
+            None,
+            Some(legacy_claim.generation),
+        )
+        .await
+        .assert_status(204);
+    let released = server
+        .send(Method::GET, &legacy_hostname, owner, None, None)
+        .await;
+    released.assert_status(200);
+    assert_eq!(released.json()["state"], "released");
+    assert_eq!(released.json()["hostname"], "legacy.cvl");
+}
+
 struct InProcess(hyper_util::service::TowerToHyperService<axum::Router>);
 
 impl InProcess {

@@ -2065,3 +2065,6 @@ fn a_discarded_copy_releases_its_charge_exactly_once() {
     assert_eq!(f.tx.change_bounds().unwrap(), bounds);
     assert_eq!(f.ledger(HOST), released);
 }
+
+#[path = "rejoin_tests.rs"]
+mod rejoin_tests;

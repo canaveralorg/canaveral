@@ -58,7 +58,7 @@ mod linux {
     impl FixtureState {
         fn new() -> Self {
             let temp = tempfile::Builder::new()
-                .prefix("cnv-")
+                .prefix("cvl-")
                 .tempdir_in("/tmp")
                 .unwrap();
             fs::create_dir(temp.path().join("vms")).unwrap();

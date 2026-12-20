@@ -74,6 +74,12 @@
       "sha256": "6c7af487185af0616200c83c3b9cc6b811463627887b45de1f4ae47c70b0c135"
     },
     {
+      "name": "container-cnvrepl5",
+      "path": "src/core/compute/backends/container/src/journal.rs",
+      "marker": "container-cnvrepl5",
+      "sha256": "9b0bd47b85862c6495a9697ea19c9045cfaed3ca70341ffe16b73f64a2a98f06"
+    },
+    {
       "name": "supervisor-cnvs-header",
       "path": "src/core/compute/supervisor/src/record.rs",
       "marker": "supervisor-cnvs-header",

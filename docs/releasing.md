@@ -110,6 +110,23 @@ run `sudo ./canaverald install --allow-state-format-change` from the verified
 candidate archive. The public installer cannot pass this flag through.
 Check the account and acknowledged state again after reboot.
 
+Include two more checks for upgrades from RC1, and publish the results
+with the upgrade instructions.
+
+- On a container host, check existing replicas before and after the
+  first checkpoint. Opening an RC1 journal leaves it at `CNVREPL4`.
+  The first write upgrades it to `CNVREPL5` and preserves each replica's
+  object names. The installer restores the earlier binary and SQLite
+  state on a failed start. It does not roll back this separate journal.
+  RC1 refuses format 5. Containers may keep running without management
+  until a build that reads format 5 is installed again. Retain the
+  journal and verify that the recovered host manages the same replicas.
+- Inventory ingress hostnames ending in `.cvl` before updating ingress.
+  Move them to public names. RC1 can serve these names and still accepts
+  new claims. Updated ingress nodes leave existing claims on record but
+  stop serving them. Within a project, use short names or `.cnv` until
+  every host answers in the new `.cvl` zone.
+
 In the clean macOS guest, run this script from the extracted archive
 directory with network access. For both binaries, inspect the output for
 `Authority=Developer ID Application: …`, the expected `TeamIdentifier`,
@@ -138,7 +155,9 @@ credentials. Verify the tag identity, compare the digest of `SHA256SUMS`
 with the tag's `Candidate-Digest` and check the release's immutable and
 prerelease status. Repeat fresh installations with the [public installer](#the-install-script).
 Repeat the separate upgrade and macOS checks using the verified published
-archives. Record the results, then update the README,
+archives. Include the verified-archive upgrade command, state format opt-in
+and rollback limits in the release notes for RC1 users. Record the results,
+then update the README,
 [support](../.github/SUPPORT.md) and [security](../.github/SECURITY.md) pages.
 
 If verification fails after publication, suspend the announcement and warn
@@ -551,7 +570,7 @@ gh workflow run release.yaml --ref main -f tag=v0.10.0-rc.1   # a dry run of a p
 | `sign` | both | Downloads the verified `release-inputs` and checks the `SHA256SUMS` digest against the resolved digest. Installs cosign with `sigstore/cosign-installer`, runs `cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS`, checks the bundle with `cosign verify-blob` against the identity `https://github.com/<repository>/.github/workflows/release.yaml@<ref>` and the issuer `https://token.actions.githubusercontent.com`, and uploads it as `release-signature` |
 | `publish-dry-run` | dispatch | Downloads the same `release-inputs` used for signing, checks the record again, puts the signature beside `SHA256SUMS` and runs `cli.mjs publish --destination dir` with the notes into the runner's temporary directory, then uploads the would-be release as `release-dry-run-<version>` |
 | `publish` | tag push | Downloads `release-inputs` and `release-signature` from the same run, checks the record against the tag's digest again, puts the signature beside `SHA256SUMS` and runs `cli.mjs publish --destination github` with the notes. The [publisher](#publish-a-release) marks a candidate as a prerelease; GitHub marks only a final release as the latest |
-| `postcheck` | tag push | On `ubuntu-24.04`, `ubuntu-24.04-arm` and `macos-15`: installs cosign, downloads the published `install.sh` without a token, runs `sh install.sh --version <version>`, checks that the installed `canaverald --version` and the archive's `canaveral --version` print the version, then runs `canaverald uninstall --purge-all-state-without-confirmation` |
+| `postcheck` | tag push | On `ubuntu-24.04`, `ubuntu-24.04-arm` and `macos-15`, installs cosign, downloads the published `install.sh` without a token and runs `sh install.sh --version <version>`. Checks the daemon and both installed CLI names against the release version, runs `cvl --help`, compares the installed CLI with the archive, then removes the CLI and uninstalls the service with `--purge-all-state-without-confirmation`. |
 
 Only `publish` may write, and only `contents: write`. `sign` may mint the OIDC
 token (`id-token: write`) that the keyless signature needs; every other job
@@ -649,7 +668,9 @@ only. An administrator's release tag is enough to publish: the
 
 [`install.sh`](../tools/release/install.sh) is published with every
 release and covered by `SHA256SUMS`. It is POSIX `sh` and passes
-ShellCheck. It embeds no version, so the same bytes serve every release.
+ShellCheck. It embeds no version. Each tag carries the script from its own
+source revision. The published 0.10.0-rc.1 script below installs only the
+daemon. Its CLI remains in the archive.
 
 ```sh
 version=0.10.0-rc.1
@@ -665,7 +686,44 @@ release workflow at tag `v<version>`, before it downloads the archive. It
 refuses the archive unless its SHA-256 matches the one line that lists it, and
 runs
 `canaverald install` from the archive with `sudo` unless it runs as root.
-It installs the daemon only; the `canaveral` CLI stays in the archive.
+
+The script in the current source tree adds CLI installation after a successful
+daemon install. It copies the archive's `canaveral` CLI unchanged to
+`PREFIX/lib/canaveral-cli/canaveral` and links `PREFIX/bin/canaveral`
+and the short form `PREFIX/bin/cvl` to it, so `cvl --help` runs the same
+program. `PREFIX` is `/usr/local` unless `--prefix` or
+`CANAVERAL_PREFIX` names another absolute directory. An upgrade replaces the
+binary and keeps the links; a rerun of the same release changes nothing.
+
+The script never replaces a path it did not install. Permissions alone do not
+make a path its own: the directory carries a marker,
+`PREFIX/lib/canaveral-cli/.canaveral-install-sh`, whose first line is
+`canaveral-install-sh 1` and whose other lines give the SHA-256 of the binary
+it installed, and of the next one while an upgrade is under way. The directory
+is the script's only when it is a real directory owned by the installing
+account, writable by no one else, without an access control list, and holds
+nothing but the marker, a binary the marker names and their staged copies,
+each a private regular file. A link is the script's only when it points at
+exactly that binary and the directory is not someone else's. Anything that
+cannot be listed, read or checked counts as someone else's. If
+`PREFIX/bin/canaveral`, `PREFIX/bin/cvl` or the directory holds anything
+else, or `PREFIX/bin` or `PREFIX/lib` is a symbolic link, the script stops
+before downloading or changing anything and names the path.
+
+The script creates each missing directory with mode 0755 whatever the umask of
+`sudo`, and checks the CLI directory again after creating it, before it sets a
+mode or copies into it. On macOS it removes an access control list the new
+directory inherits; elsewhere it uses `setfacl -b` when it is installed. It
+stages the binary in that private directory, writes the marker naming it
+before the copy and renames the copy into place, so a run stopped at any step
+leaves a directory that a rerun finishes and `--uninstall-cli` removes. An
+empty directory, or one holding only the staged marker, is what a stopped first
+run leaves, and counts as the script's. `sh install.sh --uninstall-cli` removes
+the links, the binary, the marker last and the directory, leaves anything else
+in place with a warning and needs no download. It leaves the service, which
+`canaverald uninstall` removes. The checks guard against what was already
+there; they do not stop another account that can write to `PREFIX/bin` or
+`PREFIX/lib` from racing the script while it runs.
 `CANAVERAL_RELEASES_URL` replaces the releases address, and
 `CANAVERAL_SUDO` the command that gains root (empty for none).
 

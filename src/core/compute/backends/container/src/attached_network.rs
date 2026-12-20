@@ -33,6 +33,70 @@ impl AttachedNetwork {
     }
 }
 
+/// Search domains the node executor may write into a resolver file. It writes
+/// the `cvl` project zone. A replica attached by the previous release keeps
+/// its `cnv` resolver file, which this release still verifies, so the replica
+/// keeps running across the upgrade; the project resolver answers both zones
+/// for that release. Drop `cnv` in the release after.
+#[cfg(any(target_os = "linux", test))]
+const RESOLVER_SEARCH: [&str; 2] = ["cvl", "cnv"];
+
+/// The one exact resolver file body the node executor writes for each search
+/// domain, and nothing else.
+#[cfg(any(target_os = "linux", test))]
+fn resolver_body(gateway: Ipv4Addr, actual: &[u8]) -> bool {
+    RESOLVER_SEARCH
+        .iter()
+        .any(|zone| actual == format!("nameserver {gateway}\nsearch {zone}\n").as_bytes())
+}
+
+/// Read one byte past the longest accepted body, so a longer file is refused.
+#[cfg(any(target_os = "linux", test))]
+fn resolver_limit(gateway: Ipv4Addr) -> u64 {
+    let longest = RESOLVER_SEARCH
+        .iter()
+        .map(|zone| zone.len())
+        .max()
+        .unwrap_or(0);
+    (format!("nameserver {gateway}\nsearch \n").len() + longest + 1) as u64
+}
+
+#[test]
+fn resolver_file_accepts_the_project_zone_and_the_legacy_zone_only() {
+    let gateway = Ipv4Addr::new(192, 168, 10, 1);
+    assert!(resolver_body(
+        gateway,
+        b"nameserver 192.168.10.1\nsearch cvl\n"
+    ));
+    // Written by the previous release before an upgrade.
+    assert!(resolver_body(
+        gateway,
+        b"nameserver 192.168.10.1\nsearch cnv\n"
+    ));
+    for refused in [
+        &b"nameserver 192.168.10.1\nsearch cvl cnv\n"[..],
+        b"nameserver 192.168.10.1\nsearch cvl",
+        b"nameserver 192.168.10.1\nsearch cvl\n\n",
+        b"nameserver 192.168.10.1\nsearch CVL\n",
+        b"nameserver 192.168.10.1\nsearch example\n",
+        b"nameserver 192.168.10.2\nsearch cvl\n",
+        b"nameserver 192.168.10.1\n",
+        b"",
+    ] {
+        assert!(
+            !resolver_body(gateway, refused),
+            "{}",
+            String::from_utf8_lossy(refused)
+        );
+    }
+    // The read limit leaves room for one trailing byte, which the exact
+    // comparison then refuses.
+    assert_eq!(
+        resolver_limit(gateway),
+        b"nameserver 192.168.10.1\nsearch cvl\n".len() as u64 + 1
+    );
+}
+
 #[cfg(test)]
 pub(crate) fn fixture_network(project: Id, execution: Execution, inode: u64) -> AttachedNetwork {
     AttachedNetwork {
@@ -187,12 +251,11 @@ mod linux {
         {
             return Err(Error::PrivateDirectory);
         }
-        let expected = format!("nameserver {gateway}\nsearch cnv\n");
         let mut actual = Vec::new();
         (&mut resolver)
-            .take(expected.len() as u64 + 1)
+            .take(resolver_limit(gateway))
             .read_to_end(&mut actual)?;
-        if actual != expected.as_bytes() {
+        if !resolver_body(gateway, &actual) {
             return Err(Error::PrivateDirectory);
         }
         Ok((namespace, resolver))

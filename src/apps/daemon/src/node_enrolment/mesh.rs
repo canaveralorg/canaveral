@@ -7,6 +7,7 @@ use canaveral_mesh::{
     RevisionStore,
 };
 use canaveral_mesh::{Scope, MAX_PEERS};
+use canaverald::control_renewal::AuthorityEpoch;
 #[cfg(any(test, target_os = "linux"))]
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -367,10 +368,17 @@ impl Plan {
         Ok(())
     }
 
-    fn check_binding(&self, subject: SubjectId, nonce: Uuid) -> Result<(), Failure> {
+    /// `epoch` is the local pin: the member's saved epoch, or the worker's
+    /// bootstrap scope. A plan of any other epoch is refused.
+    fn check_binding(
+        &self,
+        subject: SubjectId,
+        epoch: AuthorityEpoch,
+        nonce: Uuid,
+    ) -> Result<(), Failure> {
         if self.recipient != subject
             || self.scope.installation != subject.installation_id
-            || self.scope.epoch != EPOCH
+            || !epoch.admits(self.scope.epoch)
             || self.revision == 0
             || self.nonce != nonce
             || self.peers.len() > MAX_PEERS
@@ -384,7 +392,8 @@ impl Plan {
 
     #[cfg(any(test, target_os = "linux"))]
     fn for_request(self, subject: SubjectId, nonce: Uuid) -> Result<PeerPlan, Failure> {
-        self.check_binding(subject, nonce)?;
+        // The worker's scope is fixed at the bootstrap epoch.
+        self.check_binding(subject, AuthorityEpoch::BOOTSTRAP, nonce)?;
         let mut peers = BTreeMap::new();
         for peer in self.peers {
             if peer.node.is_nil() || peer.incarnation == 0 || !valid_mesh_endpoint(peer.endpoint) {
@@ -1198,13 +1207,68 @@ async fn mesh_fetch_answers_both_probes_before_the_plan_arrives() {
     assert_eq!(result.unwrap().unwrap(), 42);
 }
 
+/// The revision and hosts of the last confirmed enforcement, to recognise a
+/// plan that newly excludes a host. Control waits for that read-back before
+/// it confirms mesh exclusion (D110).
+#[derive(Default)]
+struct Enforced(Option<(u64, std::collections::BTreeSet<(Uuid, u64)>)>);
+
+impl Enforced {
+    /// Records the status an applied plan left. True when the worker holds an
+    /// open grant for a newer replicated plan that drops a host.
+    fn newly_excludes(&mut self, status: &Status) -> bool {
+        let Status {
+            condition: Condition::MeshEnforced,
+            gate: GateState::Open,
+            grant_replicated: true,
+            grant_revision: Some(revision),
+            peers,
+            ..
+        } = status
+        else {
+            return false;
+        };
+        if self.0.as_ref().is_some_and(|(last, _)| revision <= last) {
+            return false;
+        }
+        let peers = peers
+            .iter()
+            .map(|peer| (peer.node_id, peer.node_incarnation))
+            .collect();
+        let excluded = self
+            .0
+            .as_ref()
+            .is_some_and(|(_, last)| !last.is_subset(&peers));
+        self.0 = Some((*revision, peers));
+        excluded
+    }
+}
+
+/// Control's local mesh, which keeps the bootstrap epoch.
 pub(super) async fn drive<F, Fut>(
     config: Config,
     directory: &Path,
     runtime: &Path,
     subject: SubjectId,
-    mut probes: Option<tokio::sync::mpsc::Receiver<ProbeRequest>>,
-    mut fetch: F,
+    probes: Option<tokio::sync::mpsc::Receiver<ProbeRequest>>,
+    fetch: F,
+) where
+    F: FnMut(Request) -> Fut,
+    Fut: std::future::Future<Output = Result<Plan, Failure>>,
+{
+    let epoch = AuthorityEpoch::BOOTSTRAP;
+    drive_pinned(config, directory, runtime, subject, epoch, probes, fetch).await;
+}
+
+/// A mesh whose plans must name `epoch`, the member's pin.
+pub(super) async fn drive_pinned<F, Fut>(
+    config: Config,
+    directory: &Path,
+    runtime: &Path,
+    subject: SubjectId,
+    epoch: AuthorityEpoch,
+    probes: Option<tokio::sync::mpsc::Receiver<ProbeRequest>>,
+    fetch: F,
 ) where
     F: FnMut(Request) -> Fut,
     Fut: std::future::Future<Output = Result<Plan, Failure>>,
@@ -1213,6 +1277,23 @@ pub(super) async fn drive<F, Fut>(
         std::future::pending::<()>().await;
         return;
     };
+    let pin = (subject, epoch);
+    contact(config, endpoint, directory, runtime, pin, probes, fetch).await;
+}
+
+/// The contact rounds of a host that can run the native worker.
+async fn contact<F, Fut>(
+    config: Config,
+    endpoint: SocketAddr,
+    directory: &Path,
+    runtime: &Path,
+    (subject, epoch): (SubjectId, AuthorityEpoch),
+    mut probes: Option<tokio::sync::mpsc::Receiver<ProbeRequest>>,
+    mut fetch: F,
+) where
+    F: FnMut(Request) -> Fut,
+    Fut: std::future::Future<Output = Result<Plan, Failure>>,
+{
     let Ok(mut identity) = IdentityFile::open_or_create(directory, subject, None) else {
         tracing::warn!("mesh_unavailable: could not open local mesh identity");
         std::future::pending::<()>().await;
@@ -1231,6 +1312,10 @@ pub(super) async fn drive<F, Fut>(
     let mut underlay = Underlay::default();
     let mut unavailable_logged = false;
     let mut previous_fetch_error = None;
+    let mut enforced = Enforced::default();
+    // The coming round was started early to report an exclusion. It cannot
+    // start another one, so at most one extra fetch follows a regular round.
+    let mut brought_forward = false;
     loop {
         tokio::select! {
             _ = interval.tick() => {}
@@ -1259,6 +1344,7 @@ pub(super) async fn drive<F, Fut>(
                 continue;
             }
         }
+        let mut excluded = false;
         let update = async {
             if client.is_none() {
                 client = Some(worker::Client::open(&config, &identity, &canonical_state).await?);
@@ -1314,12 +1400,14 @@ pub(super) async fn drive<F, Fut>(
             }
             match result {
                 Ok(Ok(plan)) => {
-                    plan.check_binding(subject, turn.nonce)
+                    plan.check_binding(subject, epoch, turn.nonce)
                         .inspect_err(|error| tracing::warn!(%error, "mesh plan binding failed"))?;
                     // Burn the provisioning permission before any revision
                     // can be reserved in the local journal.
                     identity.published(directory)?;
-                    lane.apply(plan, turn).await
+                    let status = lane.apply(plan, turn).await?;
+                    excluded = enforced.newly_excludes(&status);
+                    Ok(status)
                 }
                 Ok(Err(Failure::Api(ErrorCode::InvalidCredentials))) => lane.fence().await,
                 _ => lane.status().await,
@@ -1335,6 +1423,12 @@ pub(super) async fn drive<F, Fut>(
         }
         unavailable_logged = status.condition == Condition::MeshUnavailable;
         write_report(runtime, &canonical_state, status, &mut underlay, endpoint);
+        // The next round is an ordinary one, so its fetch carries only what
+        // the worker itself then reports as enforced.
+        brought_forward = excluded && !brought_forward;
+        if brought_forward {
+            interval.reset_immediately();
+        }
     }
 }
 

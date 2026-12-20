@@ -25,7 +25,16 @@ Drain callers before invoking `shutdown()`. The file is created with mode
 ## Disk format
 
 The SQLite application ID identifies Canaveral. Schema 51 adds the local
-recovery surrender journal. Opening a schema 50 database with Raft format 47
+recovery surrender journal. Schema 54 keeps a local copy of the applied
+installation recovery public key. Schema 55 records the signed recovery
+approvals a survivor took in and its refusals of authentic ones (D124).
+Schema 56 is the old-reader gate: a noninitial committed epoch and
+replicated maintenance activations exist only from this schema, with
+`CNVSNP44` and ALPN `canaveral-store/32`, so every earlier binary refuses
+the store, its snapshots and its peers instead of ignoring the epoch record
+or dropping activations. Its tables are unchanged; the upgrade reseals the
+stored snapshot under `CNVSNP44`.
+Opening a schema 50 database with Raft format 47
 migrates it in place. Raft format 47 is unchanged. Schema 50 added hostname
 claims and certificate orders. Formats 49, 46 and `CNVSNP41` persist ingress delegations, claims and attachments. Formats 48, 45 and `CNVSNP40` persist project network
 allocations. Formats 47 and 44 bound container admissions
@@ -54,7 +63,10 @@ in schemas 3 and 4.
 | `identity` | Installation UUID, node UUID, epoch, Raft format, bootstrap flag and replication mode |
 | `raft_log` | Encoded Raft entries by log position |
 | `recovery_surrender` | Local approval and frozen log and snapshot positions. A receipt is committed before the offline operation replies and blocks normal Raft startup. |
-| `raft_state` | Vote, applied log ID and membership, snapshot metadata, size and boundary entry identity, purge boundary, committed control state, the pending leader-command intent, replicated `renewal_history`, local `renewal` cutoff and commit attribution, local loss anchor and committed frontier, and the replicated loss prefix hold |
+| `recovery_public_key` | Local copy of the applied installation recovery public key and its revision, read without quorum to verify approvals |
+| `recovery_approval` | Each signed approval taken in, by nonce, committed with its receipt. The identical approval returns the same receipt; any other use of the nonce is refused as a replay. |
+| `recovery_approval_refusal` | Refusals of approvals with a valid signature, one row per nonce and reason with the first refused approval, first and last local time and a saturating count. Unauthenticated approvals are not recorded. |
+| `raft_state` | Vote, applied log ID and membership, snapshot metadata, size and boundary entry identity, purge boundary, committed control state, the pending leader-command intent, replicated `renewal_history`, local `renewal` cutoff and commit attribution, local loss anchor and committed frontier, the replicated loss prefix hold, a frozen candidate's `recovery_seed` receipt and a published store's `recovery_publication` receipt and `recovery_copied_clocks_forgotten` first-start marker |
 | `loss_positions` | Exact append evidence, origin-local timing and local leader commit attribution for retained loss entries |
 | `loss_pins` | Replica-local historical voter pins by index and entry digest |
 | `renewal_confirmations` | Latest exact renewal confirmation by active execution ID |
@@ -99,7 +111,9 @@ Older WAL frames may retain prior page images until checkpoint and reuse.
 
 ## Snapshots and compaction
 
-Snapshot install requires the exact marker `CNVSNP43` and Raft format 47.
+Snapshot install requires the exact marker `CNVSNP44` and Raft format 47.
+`CNVSNP44` has the body of `CNVSNP43` and `CNVSNP42`; opening an older store
+reseals its stored image under the new marker.
 The header includes committed control membership state. `CNVSNP37` adds
 remote placement progress. `CNVSNP36` adds
 protected execution ledgers to `CNVSNP35`, which added
@@ -185,6 +199,165 @@ append. Replies remain per command and depend on that command being
 committed and applied. A lost reply can be retried with its original
 operation ID.
 
+## Recovery publication
+
+`recovery::publish` turns a recovery candidate's durable seed into the
+store that boots the recovery epoch (D123). It is offline, refuses while
+`RECOVERY_ENTRY` is disabled and has no production caller. It reads the
+candidate's frozen store under its ownership lock and never writes it. It
+sends no Raft message, signs nothing and replies to no one.
+
+It needs the candidate's own pledge taken in from a signed approval that
+verifies under its durable recovery key, a receipt from every survivor and
+the seed journal written after the full drain. The seed journal names the
+candidate as the boot node ID even when another survivor supplied the
+image. The image must still be exactly the selected survivor's frozen log
+and snapshot base, replayed, at the seeded epoch. It must hold an
+installation record, which every store after the initial epoch needs to
+open, and one stable roster that names the candidate. A membership change,
+its seal or a leader command in flight is refused. Each missing premise
+refuses with a named error and leaves no store.
+
+Publication preserves the replayed state and its obligations, including
+loss pins, renewal ledgers, promise reservations, activated maintenance
+holds and revocations. On first start the candidate discards the copied
+renewal cutoff and restarts the full waits from its own first usable
+clock sample. A missing clock or nil boot ID gives no credit for elapsed
+time, even when the candidate supplied the selected image.
+
+The new epoch starts with the following changes.
+
+- The identity is the candidate's node ID in the new epoch.
+- One membership entry in a fresh term, above every vote and entry in the
+  image and led by the candidate, is appended and applied with a matching
+  committed vote. The candidate is the sole voter and keeps its member
+  metadata from the old roster.
+- The control state starts a trust chain of the new epoch at that entry and
+  keeps endpoint and pin overrides only for the candidate.
+- The old epoch's snapshot is dropped. When the log was purged, Raft
+  rebuilds a snapshot from the replayed state at start.
+- The selected survivor's local surrender, seed, approvals and refusals are
+  left in its frozen store.
+
+The candidate publishes to `recovery-publication/store.db` in its own
+directory. It syncs a staged witness alongside the target directory
+before renaming the prepared image, then verifies the installed store and
+syncs the published witness before returning. A retry can finish an
+interrupted publication. Once the witness records success, the candidate
+refuses a missing or substituted target. If the file was moved, move the
+original back. Do not edit the witness or roll back the files. A storage
+snapshot can restore matching file identities while losing acknowledged
+writes.
+
+Start only after successful publication with `open_replicated` and the
+returned marker. The [lease refinement](../models/lease/refinement.md#recovery)
+lists the remaining gates and storage assumptions.
+
+## Recovery-epoch learners
+
+A node joins a recovery epoch as a new member with an empty store (D32).
+`recovery::create_learner` provisions one for an epoch after the initial
+one. Like publication it refuses while `RECOVERY_ENTRY` is disabled, and it
+refuses before writing anything for the initial epoch, without a seed peer,
+for a transport whose identity is not exactly the marker, and for a seed of
+another installation or epoch. The ordinary creation paths still refuse
+every epoch but 1, and `create_replicated` still bootstraps only epoch 1.
+
+Such a learner holds its marker, also as a `recovery_learner` row in
+`raft_state` written in the creating transaction, and nothing else: no
+installation or epoch record, log, applied position, roster or snapshot.
+Reopen it with `open_replicated`, the same marker and a seed peer. Any other
+open is refused: standalone, under another installation, node or epoch, as
+a bootstrap, for recovery, or when the row and the state are not exactly
+what provisioning wrote. It stores no log entry and applies none while its
+committed epoch differs from its marker, so a log alone, including one of
+epoch 1, can never give it the epoch. Its first snapshot must carry its
+installation and epoch, and an installation record; that install writes the
+epoch record and removes the row in one transaction. It then catches up
+from the log like any learner, holds the old epoch's renewal confirmations,
+offers and activations exactly as their leaders wrote them, and is no voter
+and never campaigns until it is promoted.
+
+Publication compacts the replayed log through its last entry, as it drops
+the old snapshot: those positions are the old epoch's. Raft therefore starts
+every new member of the recovery epoch from a snapshot, also when a lone
+survivor publishes its own log, instead of sending old entries the learner
+refuses.
+
+VM dispatch support is per epoch. `vm_dispatch` in the control state is the
+initial epoch's capability; a recovery epoch keeps it exactly as inherited
+and never counts it, because it names identities of the old epoch only.
+Each recovery epoch records its own capability under `recovery_dispatch`,
+keyed by epoch, from fresh negotiation under its own leadership: before its
+first membership entry the leader certifies each current voter the epoch has
+not certified, and promotion certifies each new voter while it is a learner,
+as in the initial epoch. An offer or activation applies only under its own
+epoch's capability. Snapshot validation places each capability at the epoch
+that wrote it: an inherited capability relabelled to the new epoch, one filed
+as a recovery epoch's own, one before its epoch's base, or one for the
+initial epoch or an epoch not yet entered is refused. A store of the initial
+epoch never writes `recovery_dispatch`, so its format and behaviour are
+unchanged.
+
+## Survivor rejoin
+
+`SqliteStore::rejoin_survivor` and `SqliteStore::advance_rejoin_promotion`
+commit the domain's `Join` and `Promote` (D32) through Raft. They have no
+production caller, and no store they could act on exists while
+`RECOVERY_ENTRY` keeps publication refused. A store of the initial epoch
+refuses both without proposing anything, and apply refuses either entry
+there, so initial-epoch logs, snapshots and formats are unchanged.
+
+Both are leader-local. Each entry carries the leader's command authority
+and travels in the existing mesh fence entry wrapper as a new variant.
+Apply refuses it with `Forbidden` unless:
+
+- the store is in an epoch a recovery started, its committed epoch and
+  recovery bases match its marker and the entry lies in that epoch
+- the installation record and the authority name the store's installation
+  and epoch
+- the committing entry's leader and term are the authority's
+- the authority is a voter of the exact applied roster, which is stable and
+  has no membership operation pending
+- the returning node is not a Raft member.
+
+`Join` revokes the earlier incarnation's key at the committing entry's
+own position. Promotion carries one exclusion proof for each open
+revocation of the node's earlier incarnations: its position, incarnation
+and key, plus committed read-back or a full drain. Apply recomputes that set
+from the committed journal and refuses with `VersionConflict` a missing,
+extra, reordered or rebound proof. It accepts read-back only as the mesh
+gate computes it from the committed rows. Any recorded incarnation above
+one rules that out, so a returning node always needs a drain. It accepts a
+drain only under the mesh drain bounds of the committed timing profile that
+qualifies for the deployment, at the version the entry names. Without
+that profile apply refuses with `PreconditionRequired`, and there are no
+default bounds. The driver samples the drain start on the leader's
+suspend-counting clock after a linearizable read of the revocations. Only
+that start is volatile: a new leader, process, clock origin or revocation
+set starts the drain again. The certificate's issuer must be the committing
+leader, with its recorded CA. The domain step runs under its own savepoint,
+so a refusal writes nothing.
+
+The daemon owner keeps these contracts:
+
+- `AuthenticatedRejoin::from_authenticated` requires proof, over the
+  authenticated join path, of the enrolment and fresh mesh keys.
+- `AuthenticatedRejoinCleanup::from_authenticated` requires the report's
+  sender to be authenticated as the exact returning incarnation.
+- `IssuedRejoinCertificate::from_issued` requires a certificate the local
+  control CA issued for that incarnation and key, held back until promotion
+  commits.
+
+The local transport, the control API endpoint and certificate issuance stay
+outside the store.
+
+A binary without these variants cannot decode such an entry, and a decode
+failure stops apply. Every member of a recovery epoch must therefore run a
+build that has them, and enabling recovery must gate on that. The proof
+list is a list, not a map, because the log's untagged entry wrapper cannot
+decode integer map keys.
+
 ## Replication
 
 Use `create_replicated` to bootstrap the first voter, `create_replicated_learner`
@@ -209,7 +382,8 @@ socket's existing address, so a port can be handed over without a
 release-and-rebind gap.
 
 Each TLS connection uses TLS 1.3, client and server certificate validation,
-and ALPN `canaveral-store/31`. Version 2 carried the membership entries and
+and ALPN `canaveral-store/32`, or `canaveral-store/32-vm-dispatch` from a
+peer that supports protected VM dispatch. Version 2 carried the membership entries and
 reports applied positions in append replies. Version 3 adds leaf pins,
 endpoint updates, trust archives and the `ActiveLeafPin` query. Its single leaf needs the URI SAN
 `urn:canaveral:store:<installation>:<node>:<incarnation>:<epoch>` and the
@@ -292,7 +466,7 @@ encoding; forwarded entries wrap it with the member's identity.
 
 | Mutation | Who may forward it | What the leader verifies | What a learner can do |
 | --- | --- | --- | --- |
-| `EnrolNode`, `ConfigureNode`, `SetNodeDefaults`, `SetEphemeralCeiling`, `SetEphemeralPolicy`, `SubmitEphemeral`, `CancelEphemeral`, `RenewEphemeral`, `ReleaseEphemeral`, `IssueLeaseKey`, `CreateJoinToken`, `RevokeJoinToken`, `RemoveNode`, `EditInstallation`, `EditNode`, `CreateOrganisation`, `EditOrganisation`, `CreateOrganisationMember`, `EditOrganisationMember`, `IssueSetup`, `IssueFirstOwnerSetup`, `CreateProject`, `EditProject`, `CreateProjectMember`, `EditProjectMember`, `CreateProjectKey`, `Delete`, `EditMe`, `RedeemSetup`, `AcceptSetup`, `SignOut` | A voter, with a session, project key, setup or join credential | The member is a voter; the domain checks the credential | Nothing: refused, because its replica holds every verifier |
+| `EnrolNode`, `ConfigureNode`, `SetNodeDraining`, `SetNodeDefaults`, `SetEphemeralCeiling`, `SetEphemeralPolicy`, `SubmitEphemeral`, `CancelEphemeral`, `RenewEphemeral`, `ReleaseEphemeral`, `IssueLeaseKey`, `CreateJoinToken`, `RevokeJoinToken`, `RemoveNode`, `EditInstallation`, `EditNode`, `CreateOrganisation`, `EditOrganisation`, `CreateOrganisationMember`, `EditOrganisationMember`, `IssueSetup`, `IssueFirstOwnerSetup`, `CreateProject`, `EditProject`, `CreateProjectMember`, `EditProjectMember`, `CreateProjectKey`, `Delete`, `EditMe`, `RedeemSetup`, `AcceptSetup`, `SignOut` | A voter, with a session, project key, setup or join credential | The member is a voter; the domain checks the credential | Nothing: refused, because its replica holds every verifier |
 | `RotateNodeIdentity` with an operator session | A voter | The member is a voter; the domain checks the session | Nothing: refused |
 | `RotateNodeIdentity` as a node | The member's own node | The node and incarnation are the member's own | Rotate its own node's identity |
 | Conditional mesh publication relayed | A voter for a nonmember | Exact node and incarnation, version and mesh endpoint required. The domain preserves other endpoints and certificate identity. | Nothing: refused |
@@ -395,6 +569,10 @@ and the union of the voter sets for eligibility.
 | `host_project_networks` | Local host reconciliation | Reads committed networks and the optional exact work address from one snapshot | `project_endpoint_read_checks_applied_single_voter_and_refuses_a_learner` |
 | `read_project_endpoints` | Single-voter leader | Checks the membership revision, caller and consumer before returning endpoints | `project_endpoint_read_checks_applied_single_voter_and_refuses_a_learner` |
 | `ingress_limits` | Local admission | Reads the committed refresh limits in one snapshot | `sqlite_store_ingress_conforms` |
+| `commit_maintenance_offer` | Raft leader with committed protected VM support | Commits an inert offer for exact active host incarnations under the current leadership and voter roster. Changes no grant | `committed_offer_survives_restart_and_snapshot_without_changing_grants` |
+| `commit_maintenance_activation` | Raft leader holding a complete set of authenticated host acknowledgements | Commits once for the current offer and its voter roster, the exact acknowledgement set and active host incarnations, no committed loss that closed a named incarnation's authority, and no staged loss intent. Changes no grant | `activation_counts_only_exact_authenticated_acknowledgements`, `activation_apply_rejects_stale_authority_offer_hosts_and_unresolved_loss` |
+| `applied_maintenance_offer`, `applied_maintenance_activations` | Local process | Reads the applied offer and every applied activation. Grants no authority | `activation_survives_replacement_restart_and_snapshot` |
+| `applied_maintenance` | Local process | Reads the applied offer, the latest applied activation, the applied position and roster and whether every named host is still its active incarnation, in one transaction. Grants no authority; feeds the [planned shutdown gate](#planned-shutdown-gate) | `planned_shutdown_reads_applied_coverage_and_recollects_under_a_new_leader` |
 | `ingress_fence_maintenance_issue` | Local diagnostics | Reports a refused fence release without granting authority | `committed_clock_releases_fenced_ingress_claims_only_after_each_grant` |
 | `ephemeral_clock_available` | Local clock driver, including learners | Requires stable single-voter membership and a current applied revision on a replica, or the sole voter on a standalone store (see [command time](#command-time)) | `replicated_clock_ticks_stay_closed_until_term_evidence_exists`, `clock_proposals_are_local_to_standalone_until_term_provenance_exists` |
 | `protected_vm_dispatch_available` | Local API placement classifier | Requires failover-enabled replication and a leader read barrier before reading the committed dispatch gate | `create_selects_cluster_placement_only_for_eligible_vms_after_activation`, `all_voters_must_upgrade_before_a_new_entry_can_be_emitted` |
@@ -410,11 +588,11 @@ for domain operations and has no replicated membership API.
 | Transport entry point | Who may call | What is checked and where | Regression test |
 | --- | --- | --- | --- |
 | `Vote` / `PreVote` | Raft voter the receiver lists or a voter vouched for | `request_policy`, bound candidate, the receiver itself a member with its own incarnation, whatever its role, durable history and gate admission in `dispatch` | `learner_transport_admits_only_its_own_proposals`, `stale_voter_cannot_elect_with_a_wiped_incarnation`, `durable_hold_defers_duplicate_vote`, `disjoint_transition_finishes_when_the_leader_stops_before_followers_learn_the_joint_commit`, `a_member_that_missed_the_joint_entry_votes_for_the_next_leader` |
-| `Append` (including heartbeat) | Raft voter the receiver lists, a voter vouched for, or configured seed before enrollment | `request_policy`, authenticated leader vote, history or learner bootstrap, valid membership and gate admission in `dispatch` | `learner_transport_admits_only_its_own_proposals`, `idle_learner_receives_only_paced_heartbeats`, `authenticated_leader_is_gated_and_failed_preflight_cannot_change_vote`, `a_replaced_voter_that_returns_admits_the_new_leader_through_a_voter_it_lists` |
-| `SnapshotBegin` | Raft voter the receiver lists, a voter vouched for, or configured seed before enrollment | `request_policy`, authenticated leader vote, history or learner bootstrap, limits and gate admission | `learner_transport_admits_only_its_own_proposals`, `durable_hold_defers_already_covered_snapshot_at_finish` |
+| `Append` (including heartbeat) | Raft voter the receiver lists, a voter vouched for, or configured seed before enrollment or before its committed configuration reaches the verified admission | `request_policy`, authenticated leader vote, history or learner bootstrap, valid membership and gate admission in `dispatch` | `learner_transport_admits_only_its_own_proposals`, `idle_learner_receives_only_paced_heartbeats`, `authenticated_leader_is_gated_and_failed_preflight_cannot_change_vote`, `a_replaced_voter_that_returns_admits_the_new_leader_through_a_voter_it_lists`, `tls_learner_catches_up_through_its_pinned_admission` |
+| `SnapshotBegin` | Raft voter the receiver lists, a voter vouched for, or configured seed before enrollment or before its committed configuration reaches the verified admission | `request_policy`, authenticated leader vote, history or learner bootstrap, limits and gate admission | `learner_transport_admits_only_its_own_proposals`, `durable_hold_defers_already_covered_snapshot_at_finish` |
 | `SnapshotChunk` | Same peer as the snapshot begin, still admitted for Raft | `request_policy`, active per-session transfer, exact offset and size | `learner_transport_admits_only_its_own_proposals`, `lagging_member_restarts_cut_snapshot_stream` |
 | `SnapshotFinish` | Same peer as the snapshot begin, still admitted for Raft | `request_policy`, snapshot validation, membership recheck, vote, committed position and gate before install | `learner_transport_admits_only_its_own_proposals`, `slow_snapshot_install_keeps_channel_live_and_rechecks_removed_peer` |
-| `Voters` | Current member, or a voter vouched for | `request_policy`. The responder reports only the Raft voters of its committed configuration and that configuration's log ID, never an uncommitted proposal. The asker believes the answer only from a Raft voter it lists or already vouched for. | `only_a_listed_voter_vouches_and_only_for_voters`, `a_replaced_voter_that_returns_admits_the_new_leader_through_a_voter_it_lists`, `an_abandoned_promotion_never_vouches_for_its_voter` |
+| `Voters` | Current member, or a voter vouched for | `request_policy`. The responder reports only the Raft voters of its committed configuration and that configuration's log ID, never an uncommitted proposal. The asker believes the answer only from a Raft voter it lists or already vouched for. | `only_a_listed_voter_vouches_and_only_for_voters`, `a_replaced_voter_that_returns_admits_the_new_leader_through_a_voter_it_lists`, `an_abandoned_promotion_never_vouches_for_its_voter`, `an_older_committed_roster_never_vouches_for_a_removed_voter` |
 | `Progress` | Control voter | `request_policy` checks committed and effective voter authority. The receiver reports only its own applied position. | `learner_transport_admits_only_its_own_proposals`, `rejects_lagging_promotion_and_serializes_leader_removal` |
 | `ActiveLeafPin` | Control voter | `request_policy` checks committed and effective voter authority. The receiver reports only the SPKI of the leaf its own transport serves. | `leaf_rotation_waits_for_offline_learner_to_apply_overlap` |
 | `Barrier` | Control voter | `request_policy` and post-ReadIndex recheck for the sender. The leader checks its own voter authority before and after the barrier. | `learner_transport_admits_only_its_own_proposals`, `joint_leader_in_only_one_set_cannot_serve_clients` |
@@ -619,7 +797,11 @@ configuration follows only its committed joint configuration.
 - It admits votes, appends and snapshots only from a sender that is, with
   its exact incarnation, a Raft voter of its committed or effective
   configuration, or that such a voter vouched for while that configuration
-  is unchanged. An empty learner admits only its explicit seeds.
+  is unchanged and older than the voucher's committed one. An empty
+  learner admits only its explicit seeds. A learner whose transport pinned
+  them from a verified admission checkpoint keeps admitting them, and dials
+  them as its leader, until its committed configuration reaches that
+  checkpoint.
 - A learner cannot campaign, lead or vouch, so it cannot write the log.
   Like any authenticated member it can open a channel, ask a voter for the
   voter list that every member holds, forward its own node's commands and
@@ -652,6 +834,15 @@ admits sends that configuration first. A voter it lists could already lead
 it and write any entry, so believing that voter's list widens nothing such
 a voter could not do. Vouched voters are admitted for Raft traffic and
 channels only (`only_a_listed_voter_vouches_and_only_for_voters`).
+
+An answer counts only while it is newer than the asker's own committed
+configuration. An asker that has committed the same or a later
+configuration is not behind the responder, and an older roster can name a
+voter that the newer one removed. Such an answer is dropped when it
+arrives, and a list learned while the asker was behind stops counting once
+the asker's committed configuration catches up, even if its effective
+configuration stays the same, as when a final configuration it already
+stored commits (`an_older_committed_roster_never_vouches_for_a_removed_voter`).
 
 Only committed authority crosses members. A responder never reports its
 effective configuration while that is an uncommitted proposal: a later
@@ -905,6 +1096,21 @@ leader can repair its endpoint while its address is absent. A forwarding
 daemon needs a remote leader's address and handles its absence separately
 from failure to establish a quorum.
 
+A learner whose TLS transport was configured with
+`TlsTransport::pin_seed_issuers` treats the verified admission checkpoint's
+revision as a floor. Catch-up replays configurations older than that
+checkpoint, whose issuers can omit the voters that now lead the learner.
+Applied trust below the floor is not installed, because the newer
+checkpoint already reflects every change it records. Applied trust at the
+floor's index from a different entry is refused as another history. The
+first applied trust at or past the floor replaces the seed issuers for
+good, including any withdrawal or revocation it records. On every start
+with saved admission, the daemon pins the checkpoint again. It reconciles
+stored trust before starting replication, so a restart behind the floor
+keeps the seed and a restart at or past it drops the seed at once.
+`Transport::seed_revision` reports the floor to the lane for seed admission.
+Transports without one report none.
+
 Managed control CAs use ECDSA P-256 for checkpoint signatures. The final
 joint step reports `CheckpointRequired(position)` until the cluster holds a
 verified archive for every retained predecessor edge through the joint
@@ -961,6 +1167,21 @@ of 60–960 ms plus up to 79 ms of seeded jitter. The normal call deadline is
 5 seconds, further limited by Openraft for vote and append calls. A partial frame
 has a 15-second deadline. Idle sessions send a keepalive every five seconds.
 Snapshots have a 180-second deadline.
+
+`raft::config` sets Openraft's timings explicitly, because the lane drives
+heartbeats and elections and Openraft's defaults assume a local network:
+
+| Setting | Value | Role on this lane |
+| --- | --- | --- |
+| `heartbeat_interval` | 200 ms | Deadline of each heartbeat and append call. A reply after it counts as a lost call, also for renewal signing. Openraft's 50 ms default is below the round trip of a routed network, which left every heartbeat unanswered. |
+| `election_timeout_min` | 300 ms | Deadline of vote, pre-vote and transfer calls. |
+| `election_timeout_max` | 400 ms | Leader lease: how long ReadIndex waits for a quorum to acknowledge a heartbeat sent after the read began, how long a leader accepts proposals after its last quorum acknowledgement, and how long a follower refuses votes after it last heard its leader. |
+
+The lease leaves a read one lost heartbeat and the next lane heartbeat
+within its wait, stays below the 500 ms election wait so that a campaign is
+never refused by a lease that outlived its leader, and bounds how soon an
+isolated leader refuses reads and renewals. The calls tolerate round trips
+of up to about 200 ms; a longer one needs these values raised together.
 
 ### Leader-proven internal commands
 
@@ -1099,6 +1320,44 @@ the clock lock through invocation and must never reenter the store.
 
 The next fresh loss proposal needs a new barrier and a full wait after
 a discontinuity. The clock must remain continuous across that barrier.
+
+`prepare_loss_wait(authority)` lets the leader install that wait before it
+has a loss to propose, so the first proposal does not start the wait
+itself. It runs the installation step of a loss admission without a command:
+the same authority check, the membership lock taken without waiting, a fresh
+own-term ReadIndex in the pinned roster applied locally, and one store RPC
+budget. It records the installation sample and keeps sampling grants applied
+after it. A repeat under the same authority with an unbroken clock keeps the
+original installation time. This check uses the local clock and durable
+anchor without taking the membership lock or repeating ReadIndex. A new
+term or membership revision, restart, snapshot installation or clock break
+still starts a full wait, and a failed barrier or refused clock drops the
+anchor. Contention on the membership lock during installation returns
+`Unavailable` and leaves the anchor untouched. The call appends nothing and admits nothing. Each loss still
+passes the full timed admission, the inventory and maintenance checks and the
+gate. It cannot shorten a wait, so the earliest fresh loss stays the later of
+installation and the last applied grant plus the conservative wait.
+
+#### Maintenance hold
+
+Each committed maintenance activation holds fresh loss of every incarnation
+of each node it names. The hold runs for the offer's full duration plus the
+stop and clock allowances, from the later of the leader's installation and
+the activation's local apply. Grants, a successor offer and other cut-offs
+never shorten it. Supply `maintenance_loss_timing` with limits qualified over
+the whole offered interval. The default refuses without expiry, as does an
+interval the limits do not cover or a zero stop bound. Canaveral ships no
+qualified value, so no production loss can follow an activation yet.
+
+The writer samples an activation applied after installation in the same
+temporary table set as grant samples. Without a sample from the installed
+interval it drops the anchor, so the next proposal installs again. A new
+leader, restart, snapshot installation or clock break also waits the whole
+hold from its new installation. Loss appends only after the exact applied
+predecessor, so every activation earlier in the log has applied and counts.
+A staged loss intent refuses a later activation. A committed conflict frees
+the slot for one; a valid earlier activation is never revoked. Recovery
+still holds every retained offer, activated or not.
 The store keeps the last good reading through missing or lower readings
 from the same origin, so catching up earns no elapsed time.
 A valid read advances the clock watermark without moving
@@ -1141,6 +1400,14 @@ A snapshot ending before every unresolved pin can install and preserves
 the pins. A snapshot crossing a pin is refused until the slot can be
 resolved by log apply or a future exact snapshot resolution proof is
 available. Pins have no elapsed expiry.
+
+`loss_pin_summary` reads every unresolved local pin in one statement on the
+writer: the total count and up to `LOSS_PIN_SUMMARY_LIMIT` (eight) of the
+oldest, each with its index and loss subject, in index and then digest
+order. It omits the assigned configuration and digest, needs no quorum or
+leader, and refuses a listed pin whose evidence names another index as
+corrupt. Only the listed rows are decoded.
+The daemon reports it as `lossPins` in local status.
 
 Applying a loss intent holds compaction before the intent on every replica.
 A leader can append a release only after verifying a durable match and
@@ -1219,6 +1486,138 @@ The required foundation job covers these loss mutations:
 `probe-acks-loss`, `stale-retry`, `serialize-probe`, `ignore-grant-cutoff`,
 `reuse-clock-origin`, `ignore-cutoff-revision`, and `follower-sign`.
 
+#### Planned shutdown gate
+
+`PlannedShutdownConfirmations` is the controller side of
+[D118](../../../../docs/architecture.md#decision-log) for phase 1 item 10:
+a control node may stop for planned maintenance only while the latest
+applied activation covers every live protected execution, each of them has
+confirmed its installed deadline in reply to this controller's
+solicitation, and every confirmation still covers the stop tail and the
+whole outage. It is a library gate. Nothing calls it, nothing is persisted
+and Canaveral ships no qualified timing, so no planned shutdown is cleared
+yet.
+
+`applied_maintenance` reads, in one transaction, the applied offer and
+latest activation, the applied position and roster, whether the named hosts
+are still active, every live (not retired) lease ledger of the
+installation's epoch, and the placements still in flight: hosts of
+permanent permits with a reservation revision whose permit ID no ledger,
+live or retired, holds. The admission check refuses a permit without a
+reservation revision, so only these can still become protected executions.
+This is conservative: a placement that is never admitted, including an
+unprotected workload whose permit has a reservation revision, blocks every
+planned shutdown until it is admitted and covered or its permit is replaced
+or released.
+
+`new` takes the leadership from `leader_command_authority` and that state.
+It refuses unless the leader has applied an entry of its own term, which
+commits and applies an inherited activation, the applied roster and the
+offer's and activation's rosters are the leadership's, and the latest
+applied activation is for the applied offer. It also refuses while any
+placement is in flight, and unless the offer names exactly the hosts with
+live protected executions, each at their incarnation and with one request
+per execution.
+
+`solicit` issues a `ConfirmationSolicitation` for one named request: a
+random, never nil `SolicitationId` with the leadership, host incarnation,
+request and the offer and activation positions. The caller takes the
+controller sample `issued` before calling it, so the ID did not exist
+before that sample. The latest four solicitations per request stay
+outstanding.
+
+`record` counts one `InstalledMaintenanceConfirmation`, a field-for-field
+copy of the supervisor's `MaintenanceConfirmation` including the
+solicitation ID the supervisor bound into it, from the host
+incarnation the caller authenticated, with the echoed solicitation and the
+controller sample taken at receipt. It counts only the exact offer and
+activation positions, a request in that host's challenge list, the
+supervisor's digest of the whole list, the local installation and epoch, an
+execution that is exactly a live protected execution of the collection's
+inventory (host incarnation, workload, placement and driver generations and
+supervisor clock origin), a deadline for the offered duration, and a
+sample at or after the deadline's `sent` and before its due time. The
+gate checks only the deadline's shape: `sent` before `due`, `due` at most
+the duration after `sent` and no later than `initiate_by`, which is before
+`complete_by`. That `sent` is the original request sample, and that
+`initiate_by` and `complete_by` follow the host's timing, rest on the
+supervisor's anchoring, which the gate has no record to check. The echo
+must be an outstanding solicitation issued to that host, identical in
+every field including the term, for the same request; each is answered
+once. The confirmation must be bound to the echoed ID: the supervisor binds
+the ID its install call carried into a sample taken after the call arrived,
+so a confirmation sampled for an earlier solicitation, cached or delayed,
+cannot be relabelled as the reply to a later one (`OtherSolicitation`), and
+a missing or wrong binding uses the echoed solicitation up. An unsolicited,
+crossed or repeated reply, or a receipt on another controller clock origin
+or before the solicitation, does not count.
+
+A reply replaces the counted one for its request only when it was both
+solicited and sampled later; a reconfirmation for a new solicitation keeps
+every field of the installation, including its deadline, and changes only
+the solicitation and the sample. A reply to a solicitation issued strictly
+after an earlier reply from the same host boot arrived must carry a later
+host sample; otherwise the host did not sample after the solicitation, and
+its requests stay blocked as stale. A different installation, clock origin
+or deadline for the same request, one execution for two requests, or two
+host boots for one host leaves those requests ambiguous for the rest of the
+collection.
+
+`decide` clears an outage only under the same leadership, applied roster,
+offer and activation, with every named host still active, no placement in
+flight, the offer still covering the applied protected executions, the same
+protected executions as when the collection began, and every request
+confirmed by a distinct one of them. `PlannedShutdownTiming` must be
+qualified and its stop tail positive; without it the gate refuses. For each
+confirmation the usable real time is `floor((due - sampled) / fast_host)`,
+less `ceil((now - issued) / slow_controller)`, the stop tail and the outage;
+it must stay positive. Because the host sample follows the solicitation,
+the age from `issued` bounds the sample's real age, including delivery both
+ways, so no delivery bound is assumed and a first reply after any delay is
+charged in full. The arithmetic is widened to `u128`. A changed or
+reversed controller clock origin blocks.
+
+A new leader, a restarted controller, a successor offer or activation, or a
+changed protected set starts a new collection, which needs every
+solicitation and confirmation again. The maintenance hold above is
+unchanged: a lost confirmation leaves the loss gate holding through the
+deadline and stop tail.
+
+The supervisor samples after each solicitation: its install call binds the
+solicitation's ID into a confirmation sampled after the call arrived. The
+host daemon's session bridge, `answer_solicitation` in the
+[session worker](../../../apps/daemon/src/node_enrolment/supervisor/sessions/live/maintenance.rs),
+refuses a solicitation for another host incarnation or request, passes the
+ID to that call, refuses a confirmation bound to another ID or positions,
+and converts it field for field into `InstalledMaintenanceConfirmation`.
+`the_store_gate_counts_a_live_confirmation_only_for_its_own_solicitation`
+carries that confirmation from a live session's confirmed watchdog arm into
+this gate on a replicated store that applied the session's exact protected
+execution, offer and activation, and shows the gate counting it and
+refusing stale, unsolicited, cached, wrong-sender and wrong-execution
+replies. The test relays each message itself with test-only controller
+samples. Between the host daemon and its supervisor, the private session
+socket now carries the request, prepare and install calls: the daemon's
+`Client::answer_solicitation` sends the solicitation's ID, host incarnation,
+request and positions with the committed activation, the supervisor refuses
+any mismatch before installing and binds the ID untouched, and the client
+returns this store's solicitation unchanged with the converted
+confirmation.
+`the_socket_carries_each_phase_through_lost_replies_into_the_store_gate`
+shows this gate counting a reply taken over that socket after a lost install
+reply. Nothing in a shipping build calls it. No channel yet relays a
+solicitation from the controller to the host daemon or its reply back, so an
+honest, authenticated relay is still needed, and the gate
+stays closed without qualified timing. The binding makes the first reply of
+a collection checkable too: a confirmation bound to this solicitation was
+sampled after it was issued. It rests on the daemon relaying the
+supervisor's confirmation unchanged; nothing authenticates the supervisor
+to the controller, so a daemon that rewrote the binding and sample could
+still forge freshness. The stale check above stays as a second check. The store also has no record
+binding a request to an execution, so the one-to-one match between requests
+and executions comes from the confirmations, checked against the applied
+inventory.
+
 ### Durable promise reservations
 
 A durable gate may implement `authorize_promise` for an authenticated
@@ -1273,6 +1672,12 @@ A fresh loss in a new term needs a new installation sample, even with an
 applied cutoff from a previous view. Inherited loss commitments use their
 stored exact-prefix admission. The membership command waits for the
 preceding log suffix to apply before it can introduce a new quorum.
+
+`applied_loss_timing_profile` reads the replica's applied loss timing
+profile for local diagnostics. It reads one record on the reader connection,
+takes no Raft barrier and never holds the writer. It separates no profile
+(`None`) from an invalid record (`Corrupt`). It grants no loss authority:
+the detector and apply path read the profile themselves.
 
 ### Signing renewals in a fixed epoch
 

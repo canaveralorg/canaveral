@@ -167,16 +167,7 @@ impl<'a> VerifiedRoster<'a> {
         self.requests(heartbeat)?
             .all(|request| {
                 let voters = &self.roster.voter_sets[usize::from(request.list)];
-                let count = replies
-                    .iter()
-                    .filter(|reply| {
-                        reply.statement == Statement::Reserved(request)
-                            && voters.contains(&reply.issuer)
-                            && reply.verifies(self.roster)
-                    })
-                    .map(|reply| reply.issuer)
-                    .collect::<BTreeSet<_>>()
-                    .len();
+                let count = self.signers(request, replies).len();
                 if stable {
                     count >= 1
                 } else {
@@ -187,6 +178,31 @@ impl<'a> VerifiedRoster<'a> {
                 heartbeat,
                 trust: self.roster.identity(heartbeat.policy.duration),
             })
+    }
+
+    /// The issuers whose verified reserved promises for `heartbeat` count in
+    /// some list, for evidence only. Authority still comes from
+    /// [`Self::continuation`], which needs the majorities this set may lack.
+    pub fn issuers(&self, heartbeat: Heartbeat, replies: &[Signed]) -> BTreeSet<Uuid> {
+        self.requests(heartbeat)
+            .into_iter()
+            .flatten()
+            .flat_map(|request| self.signers(request, replies))
+            .collect()
+    }
+
+    /// The distinct voters of the request's own list that signed exactly it.
+    fn signers(&self, request: Request, replies: &[Signed]) -> BTreeSet<Uuid> {
+        let voters = &self.roster.voter_sets[usize::from(request.list)];
+        replies
+            .iter()
+            .filter(|reply| {
+                reply.statement == Statement::Reserved(request)
+                    && voters.contains(&reply.issuer)
+                    && reply.verifies(self.roster)
+            })
+            .map(|reply| reply.issuer)
+            .collect()
     }
 }
 

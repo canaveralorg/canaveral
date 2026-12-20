@@ -44,7 +44,11 @@ impl Control {
             alternate_leaf_pins: Default::default(),
         };
         assert!(checkpoint.validates_pins(INSTALLATION, &[authority]));
-        let trust = HostRenewalTrust::from_verified_checkpoint(&checkpoint).unwrap();
+        let trust = HostRenewalTrust::from_verified_checkpoint(
+            &checkpoint,
+            crate::control_renewal::AuthorityEpoch::BOOTSTRAP,
+        )
+        .unwrap();
         Self {
             trust,
             checkpoint,

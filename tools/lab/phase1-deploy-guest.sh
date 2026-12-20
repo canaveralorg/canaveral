@@ -14,9 +14,22 @@ daemon=/usr/lib/canaveral-core/canaverald
 unit=canaveral-core.service
 worker=canaveral-lab-mesh.service
 account=canaveral-core
-namespace=cnv-mesh
+namespace=cvl-mesh
 pins=/run/canaveral-lab-mesh-bpf
 mesh_marker="/run/canaveral-mesh/$namespace"
+config=/etc/canaveral-core/config.json
+lab_marker=/etc/canaveral-lab-guest
+# The daemon reads a lab timing profile from this fixed path. The lab never
+# writes it here; reset removes only a profile for the installation it purges.
+lab_profile_dir=/run/canaveral-lab
+lab_profile="$lab_profile_dir/loss-timing.json"
+# The two static settings that provisioning gives a new phase1 guest, the
+# netplan file they extend, and the boot-scoped routes of the deployed mesh.
+networkd_settings=/etc/systemd/networkd.conf.d/canaveral-mesh.conf
+networkd_uplink=/etc/systemd/network/10-netplan-eth0.network.d/keep-dhcp.conf
+uplink_network=/run/systemd/network/10-netplan-eth0.network
+peer_routes_dir="$uplink_network.d"
+peer_routes="$peer_routes_dir/90-cvl-peer-routes.conf"
 as_daemon() { runuser -u "$account" -- "$@"; }
 daemon_group() { id -g "$account"; }
 
@@ -27,11 +40,111 @@ provision_mesh() {
   node=$(jq -er .node "$topology") || die 'invalid mesh node'
   mesh_endpoint=$(jq -er .endpoint "$topology") || die 'invalid mesh endpoint'
   peers=$(jq -er '.peers[]' "$topology") || die 'invalid mesh peers'
-  route=(--namespace "$namespace" --host-link cnv-mesh-host --gateway 169.254.241.1
+  route=(--namespace "$namespace" --host-link cvl-mesh-host --gateway 169.254.241.1
     --installation "$installation" --node "$node" --endpoint "$mesh_endpoint")
   while IFS= read -r peer; do route+=(--peer "$peer"); done <<< "$peers"
   if [[ $mode == prepare ]]; then route+=(--acknowledge-host-forwarding); fi
   bash "$base/provision-linux.sh" "$mode" "${route[@]}"
+}
+
+exists() { [[ -e $1 || -L $1 ]]; }
+lab_marker_present() {
+  [[ -f $lab_marker && ! -L $lab_marker && $(stat -c '%u:%a' -- "$lab_marker") == 0:* ]]
+}
+holds() { [[ -f $1 && ! -L $1 && $(cat "$1") == "$2" ]]; }
+# Guests of other profiles, and guests provisioned before these settings, never
+# get peer routes.
+peer_route_guest() {
+  lab_marker_present &&
+    holds "$networkd_settings" $'[Network]\nManageForeignRoutes=yes\nManageForeignRoutingPolicyRules=no' &&
+    holds "$networkd_uplink" $'[Network]\nKeepConfiguration=dhcp' &&
+    [[ -f $uplink_network && ! -L $uplink_network ]]
+}
+# Prints the networkd routes of the deployed mesh peers. Every value matches a
+# closed pattern first, so no other text from mesh.json reaches the file.
+render_peer_routes() {
+  local topology="$base/mesh.json" installation node own peers peer
+  local uuid='^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+  local pair='^198\.18\.124\.[1-6]=192\.168\.104\.([1-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-4])$'
+  [[ -f $topology && ! -L $topology ]] || return 1
+  installation=$(jq -er '.installation | strings' "$topology") || return 1
+  node=$(jq -er '.node | strings' "$topology") || return 1
+  own=$(jq -er '.endpoint | strings' "$topology") || return 1
+  peers=$(jq -er '.peers[]' "$topology" | sort) || return 1
+  [[ $installation =~ $uuid && $node =~ $uuid && $own =~ ^198\.18\.124\.[1-6]$ ]] || return 1
+  printf '# canaveral-lab phase1 peer routes; owner canaveral/%s/%s\n' "$installation" "$node"
+  while IFS= read -r peer; do
+    [[ $peer =~ $pair && ${peer%%=*} != "$own" ]] || return 1
+    printf '[Route]\nDestination=%s/32\nGateway=%s\nProtocol=99\n' "${peer%%=*}" "${peer#*=}"
+  done <<< "$peers"
+}
+# Whether the published file is exactly the root-owned one rendered in $1.
+owned_peer_routes() {
+  [[ -d $peer_routes_dir && ! -L $peer_routes_dir && $(stat -c '%u:%a' -- "$peer_routes_dir") == 0:755 &&
+    -f $peer_routes && ! -L $peer_routes && $(stat -c '%u:%a' -- "$peer_routes") == 0:644 ]] &&
+    printf '%s\n' "$1" | cmp -s - "$peer_routes"
+}
+# Lets the next networkd start keep the mesh peer routes. Nothing here reloads
+# or restarts networkd.
+publish_peer_routes() (
+  local content expected active hop hops parent="${peer_routes_dir%/*}"
+  local root_only='^0:[0-7]?[0-7][0145][0145]$'
+  if ! peer_route_guest; then
+    printf 'lab deploy: no persistent peer routes without the phase1 networkd settings\n' >&2
+    return 0
+  fi
+  content=$(render_peer_routes) || die 'invalid mesh peer route topology'
+  # The same lines the provisioner records in its ownership marker.
+  expected=$(jq -er '"canaveral/\(.installation)/\(.node)", "cvl-mesh-host", .endpoint,
+    "169.254.241.1", (.peers | sort[])' "$base/mesh.json") || die 'invalid mesh peer route topology'
+  [[ -f $mesh_marker && ! -L $mesh_marker && $(stat -c '%u:%a' -- "$mesh_marker") == 0:600 &&
+    $(cat "$mesh_marker") == "$expected" ]] || die 'peer routes require the owned mesh marker'
+  # Provisioning can precede deployment by days. Make sure networkd still
+  # manages the interface the routes use with exactly this netplan file.
+  active=$(networkctl status eth0 --no-pager --full --lines=0 | sed -n 's/^ *Network File: //p') ||
+    die 'cannot inspect the current eth0 network file'
+  [[ $active == "$uplink_network" ]] || die 'eth0 network file changed since provisioning'
+  hops=$(jq -er '.peers[] | split("=")[1]' "$base/mesh.json") || die 'cannot read peer next hops'
+  while IFS= read -r hop; do
+    ip -j -4 route get "$hop" |
+      jq -e 'length == 1 and (.[0] | .dev == "eth0" and .gateway == null and (.type // "unicast") == "unicast")' >/dev/null ||
+      die 'mesh peer next hop is not directly reachable on eth0'
+  done <<< "$hops"
+  [[ -d $parent && ! -L $parent && $(stat -c '%u:%a' -- "$parent") =~ $root_only ]] ||
+    die 'unexpected networkd runtime directory'
+  if ! exists "$peer_routes_dir"; then mkdir -m 0755 -- "$peer_routes_dir"; fi
+  [[ -d $peer_routes_dir && ! -L $peer_routes_dir && $(stat -c '%u:%a' -- "$peer_routes_dir") == 0:755 ]] ||
+    die 'unexpected peer route directory'
+  if exists "$peer_routes"; then
+    owned_peer_routes "$content" || die 'refusing to replace foreign peer routes'
+    return 0
+  fi
+  # networkd reads only *.conf, so it never sees the temporary file. The link
+  # publishes a complete file and never replaces one.
+  temporary=$(mktemp "$peer_routes_dir/.cvl-peer-routes.XXXXXXXX")
+  trap 'rm -f -- "$temporary"' EXIT
+  printf '%s\n' "$content" > "$temporary"
+  chmod 0644 "$temporary"
+  ln -T "$temporary" "$peer_routes"
+)
+check_peer_routes() {
+  local content
+  { content=$(render_peer_routes) && owned_peer_routes "$content"; } ||
+    die 'reset refuses foreign peer routes'
+}
+# Only reset calls this, after mesh teardown: a reload drops the peer routes
+# that networkd configured. A retry can find the file gone but still loaded.
+forget_peer_routes() {
+  local status
+  if exists "$peer_routes"; then
+    check_peer_routes
+    rm -f -- "$peer_routes"
+    routes_removed=true
+  fi
+  status=$(networkctl status eth0 --no-pager --full --lines=0) || die 'cannot inspect eth0'
+  if [[ $status == *"$peer_routes"* ]]; then
+    networkctl reload || die 'networkd did not forget the peer routes'
+  fi
 }
 
 mesh_worker() {
@@ -39,6 +152,7 @@ mesh_worker() {
   # Only the disposable lab guest forwards traffic here.
   sysctl -qw net.ipv4.ip_forward=1
   provision_mesh prepare
+  publish_peer_routes
   group=$(daemon_group)
   install -d -m 0700 -o "$account" -g "$group" "$state/mesh-adapter" "$pins"
   mountpoint -q "$pins" || mount -t bpf -o mode=0700 bpf "$pins"
@@ -52,11 +166,19 @@ mesh_worker() {
 if [[ $# == 1 && $1 == mesh-worker && $EUID == 0 ]]; then mesh_worker; fi
 privileged=false
 if [[ ${1:-} == --privileged && $EUID == 0 ]]; then privileged=true; shift; fi
-[[ $# -ge 4 && $1 =~ ^[0-9a-f]{64}$ && $2 =~ ^cnv-lab-(c[1-4]|h[12])$ &&
+[[ $# -ge 4 && $1 =~ ^[0-9a-f]{64}$ && $2 =~ ^cvl-lab-(c[1-4]|h[12])$ &&
   $3 =~ ^198\.18\.124\.[1-6]$ ]] || die 'expected a build digest and phase1 slot'
 [[ $(uname -s) == Linux && $(uname -m) == aarch64 ]] || die 'requires a Linux ARM64 guest'
 pin=$1 name=$2 endpoint=$3 operation=$4
 shift 4
+# Each slot keeps its mesh endpoint in every topology: c1..c4 use .1 to .4,
+# h1 uses .5 and h2 uses .6.
+case $name in
+  cvl-lab-c?) slot_endpoint=198.18.124.${name#cvl-lab-c} ;;
+  cvl-lab-h1) slot_endpoint=198.18.124.5 ;;
+  cvl-lab-h2) slot_endpoint=198.18.124.6 ;;
+esac
+[[ $endpoint == "$slot_endpoint" ]] || die 'the mesh endpoint differs from the slot'
 runtime="$PWD/runtimes/$pin"
 manifest="$runtime/phase1.json"
 
@@ -104,18 +226,32 @@ fi
 ordinary_renewal=false
 protected_host_failover=false
 loss_timing_lab=false
+lab_raft_cuts=false
+lab_loss_timing_profile=false
 while [[ ${1:-} == --* ]]; do
   case "$1" in
-    --ordinary-renewal) [[ $name == cnv-lab-c[1-4] ]] || die 'renewal requires control'; ordinary_renewal=true ;;
-    --protected-host-failover) [[ $name == cnv-lab-c1 ]] || die 'failover requires the seed'; protected_host_failover=true ;;
-    --lab-loss-timing) [[ $name == cnv-lab-c1 ]] || die 'lab loss timing requires the seed'; loss_timing_lab=true ;;
+    --ordinary-renewal) [[ $name == cvl-lab-c[1-4] ]] || die 'renewal requires control'; ordinary_renewal=true ;;
+    --protected-host-failover) [[ $name == cvl-lab-c1 ]] || die 'failover requires the seed'; protected_host_failover=true ;;
+    --lab-loss-timing) [[ $name == cvl-lab-c1 ]] || die 'lab loss timing requires the seed'; loss_timing_lab=true ;;
+    --lab-raft-cuts) [[ $name == cvl-lab-c[1-4] ]] || die 'lab Raft cuts require control'; lab_raft_cuts=true ;;
+    --lab-loss-profile)
+      [[ $name == cvl-lab-c[1-4] ]] || die 'the lab loss timing profile requires control'
+      lab_loss_timing_profile=true
+      ;;
     *) die 'unknown deployment option' ;;
   esac
   shift
 done
+# Every control service reads the profile; only the seed commits the policy
+# that lets a measured-lab profile authorize loss.
+if $lab_loss_timing_profile; then
+  $ordinary_renewal || die 'the lab loss timing profile requires ordinary renewal'
+  if [[ $name == cvl-lab-c1 ]] && ! { $loss_timing_lab && $protected_host_failover; }; then
+    die 'the lab loss timing profile requires lab loss timing and protected host failover'
+  fi
+fi
 
 jq_object() { jq -cn "$@"; }
-exists() { [[ -e $1 || -L $1 ]]; }
 
 read_management_address() {
   address=$(ip -j -4 addr show scope global | jq -er '
@@ -147,13 +283,30 @@ remove_build_scratch() {
   done
 }
 
+# Whether the transient lab timing profile belongs to the installation that
+# reset purges: a root-owned regular file, not a link, in the root-owned lab
+# directory, neither writable by group or other, that names the replicated
+# installation still recorded in this guest's control store. A file for any
+# other installation, or one reset cannot attribute, stays where it is.
+owned_lab_profile() {
+  local installation size private='^0:[0-7]?[0-7][0145][0145]$'
+  [[ -f $state/identity.json && ! -L $state/identity.json ]] || return 1
+  installation=$(jq -er 'select(.replicated == true) | .installationId | strings' "$state/identity.json" 2>/dev/null) ||
+    return 1
+  [[ -d $lab_profile_dir && ! -L $lab_profile_dir && $(stat -c '%u:%a' -- "$lab_profile_dir") =~ $private &&
+    -f $lab_profile && ! -L $lab_profile && $(stat -c '%u:%a' -- "$lab_profile") =~ $private ]] || return 1
+  size=$(stat -c %s -- "$lab_profile") || return 1
+  [[ $size =~ ^[0-9]+$ && $size -le 1048576 ]] || return 1
+  jq -e --arg installation "$installation" '.installationId == $installation' "$lab_profile" >/dev/null 2>&1
+}
+
 reset_deployment() (
   local unit_path="/etc/systemd/system/$worker" enabled_path="/etc/systemd/system/$unit.wants/$worker"
-  local build reset_manifest size expected path address actual
+  local build reset_manifest size expected path address actual routes_removed=false
   local removed=()
   [[ $# == 0 ]] || die 'reset takes no guest arguments'
   if ! exists "$base"; then
-    for path in "$mesh_marker" "$state" "$daemon" /etc/canaveral-core /var/lib/.canaveral-core-install.json       "/etc/systemd/system/$unit" "$unit_path" "$enabled_path"; do
+    for path in "$mesh_marker" "$state" "$daemon" /etc/canaveral-core /var/lib/.canaveral-core-install.json       "/etc/systemd/system/$unit" "$unit_path" "$enabled_path" "$peer_routes"; do
       ! exists "$path" || die 'reset refuses an unmanaged installation'
     done
     remove_build_scratch
@@ -202,12 +355,20 @@ reset_deployment() (
       die 'unexpected mesh worker enablement'
     removed+=("$enabled_path")
   fi
+  # Refuse a foreign route file before anything changes.
+  if exists "$peer_routes"; then check_peer_routes; fi
 
   expected=$(jq -er '.binaries[] | select(.name == "canaverald").sha256' "$temp/phase1.json")
   [[ $expected =~ ^[0-9a-f]{64}$ && -f ${reset_manifest%/*}/canaverald ]] || die 'missing staged reset installer'
   cp -- "${reset_manifest%/*}/canaverald" "$temp/canaverald"
   [[ $(sha256sum -- "$temp/canaverald") == "$expected "* ]] || die 'staged reset installer digest differs'
   chmod 700 "$temp/canaverald"
+  # Remove the installation's own profile while its identity still names it,
+  # so a retry after a failed purge cannot leave it behind unattributed.
+  if owned_lab_profile; then
+    rm -f -- "$lab_profile"
+    removed+=("$lab_profile")
+  fi
   if exists "$unit_path"; then systemctl stop "$worker"; fi
   if exists "$mesh_marker"; then
     # The systemd stop drains the worker cgroup. The provisioner validates
@@ -218,8 +379,14 @@ reset_deployment() (
     done
     provision_mesh teardown >&2
   fi
+  # A retry may have unlinked the file just before a failed reload.
+  # Older guests never published one and need no networkctl inspection.
+  if [[ -f $base/mesh.json ]] && { exists "$peer_routes" || peer_route_guest; }; then
+    forget_peer_routes
+  fi
   "$temp/canaverald" uninstall --purge-all-state-without-confirmation >&2
   rm -f -- "${removed[@]}"
+  if $routes_removed; then removed+=("$peer_routes"); fi
   rmdir -- "$base"
   remove_build_scratch
   systemctl daemon-reload
@@ -230,13 +397,25 @@ if [[ $operation == reset ]]; then
   reset_deployment "$@"
   exit
 fi
+# A spare control slot outside the requested topology. Report whether it
+# holds anything a deployment or an installer would have left.
+if [[ $operation == vacant ]]; then
+  [[ $# == 0 && $name == cvl-lab-c[2-4] ]] || die 'vacancy applies only to a spare control slot'
+  vacant=true
+  for path in "$base" "$mesh_marker" "$state" "$daemon" /etc/canaveral-core /var/lib/.canaveral-core-install.json \
+    "/etc/systemd/system/$unit" "/etc/systemd/system/$worker"; do
+    if exists "$path"; then vacant=false; fi
+  done
+  jq_object --argjson vacant "$vacant" '{vacant:$vacant}'
+  exit
+fi
 read_management_address
 api="127.0.0.1:740${endpoint##*.}"
 raft="$address:7101"
 enrolment="$address:7444"
 mode=host-join
-if [[ $name == cnv-lab-c1 ]]; then mode=bootstrap
-elif [[ $name == cnv-lab-c* ]]; then mode=control-join
+if [[ $name == cvl-lab-c1 ]]; then mode=bootstrap
+elif [[ $name == cvl-lab-c* ]]; then mode=control-join
 fi
 owner_stamp() {
   jq_object --arg pin "$1" --arg name "$name" --arg address "$address" \
@@ -289,12 +468,38 @@ fi
 network=$(jq_object --arg mesh "$endpoint:51820" --arg mode "$mode" --arg api "$api" \
   --arg raft "$raft" --arg enrolment "$enrolment" \
   --argjson renewal "$ordinary_renewal" --argjson failover "$protected_host_failover" \
-  --argjson lab "$loss_timing_lab" '
+  --argjson lab "$loss_timing_lab" --argjson cuts "$lab_raft_cuts" --argjson profile "$lab_loss_timing_profile" '
   {mesh_advertise:$mesh} + if $mode == "host-join" then {}
     else {bind:$api,replication_bind:$raft,enrolment_bind:$enrolment} end
   + (if $renewal then {ordinary_renewal:true} else {} end)
   + (if $failover then {protected_host_failover:true} else {} end)
-  + (if $lab then {loss_timing_lab:true} else {} end)')
+  + (if $lab then {loss_timing_lab:true} else {} end)
+  + (if $cuts then {lab_raft_cuts:true} else {} end)
+  + (if $profile then {lab_loss_timing_profile:true} else {} end)')
+requested_lab=$(jq_object --argjson cuts "$lab_raft_cuts" --argjson profile "$lab_loss_timing_profile" \
+  '{lab_raft_cuts:$cuts,lab_loss_timing_profile:$profile}')
+# The lab control settings an installed configuration records. The installer
+# accepts only true, so anything else is refused rather than read as false.
+installed_lab_settings() {
+  jq -ce 'objects as $config | ["lab_raft_cuts", "lab_loss_timing_profile"] |
+    select(all(.[]; . as $key | ($config | has($key) | not) or $config[$key] == true)) |
+    map(. as $key | {key: $key, value: ($config | has($key))}) | from_entries' \
+    "$config" 2>/dev/null || die 'invalid managed lab control settings'
+}
+# Other lab tools inspect a deployment without its options, so only stage and
+# install refuse here. Deploy compares the inspected settings before any change.
+# The installer fixes the settings, and an upgrade or retry must keep them.
+check_lab_settings() {
+  local settings
+  if { $lab_raft_cuts || $lab_loss_timing_profile; } && ! lab_marker_present; then
+    die 'lab control settings require the lab guest marker'
+  fi
+  if ! exists "$config"; then return; fi
+  settings=$(installed_lab_settings)
+  if [[ $settings != "$requested_lab" ]]; then
+    die 'managed lab control settings differ from the deployment; deploy with the settings it was installed with or reset first'
+  fi
+}
 installed() {
   local active fragment pid
   active=$(systemctl show -p ActiveState --value "$unit")
@@ -304,7 +509,7 @@ installed() {
     [[ $fragment == "/etc/systemd/system/$unit" && $(readlink "/proc/$pid/exe") == "$daemon" ]] ||
       die 'unexpected active daemon unit or executable'
     jq -e --argjson expected "$network" '. as $config | all($expected | to_entries[]; $config[.key] == .value)' \
-      /etc/canaveral-core/config.json >/dev/null || die 'managed network settings differ from the lab topology'
+      "$config" >/dev/null || die 'managed network settings differ from the lab topology'
   fi
   printf '%s\n' "$active"
 }
@@ -315,8 +520,9 @@ claim() {
   fi
 }
 install_daemon() (
+  check_lab_settings
   swap_cli=false
-  if $replacing_build && [[ $name == cnv-lab-c1 ]] && exists "$base/canaveral"; then
+  if $replacing_build && [[ $name == cvl-lab-c1 ]] && exists "$base/canaveral"; then
     [[ $(sha256sum -- "$manifest") == "$pin "* ]] || die 'staged manifest digest differs'
     verify_installed_cli "$base/canaveral" "$previous_manifest" "$manifest"
     swap_cli=true
@@ -393,8 +599,10 @@ operator_setup() (
   if [[ -f $setup ]]; then
     # Even a failed command may have committed the redemption. Test sign-in.
     # Setup registers the public key; its warnings stay visible.
+    # A base64url public key can begin with a dash. Keep it attached to
+    # the option on both registration paths so clap never parses it as a flag.
     cli setup --credential-file "$setup" --password-file "$password" \
-      --display-name "Phase 1 lab operator" --recovery-public-key "$1" >/dev/null || true
+      --display-name "Phase 1 lab operator" --recovery-public-key="$1" >/dev/null || true
   fi
   cli login "$id" --password-file "$password" >/dev/null 2>&1 ||
     die 'could not sign in as the lab operator'
@@ -406,7 +614,7 @@ operator_setup() (
 operator_recovery_key() {
   local registered
   if ! registered=$(cli recovery-key show 2>/dev/null | jq -er .fingerprint); then
-    cli recovery-key create --public-key "$1" >/dev/null ||
+    cli recovery-key create --public-key="$1" >/dev/null ||
       die 'could not register the installation recovery key'
     registered=$(cli recovery-key show | jq -er .fingerprint) ||
       die 'the installation recovery key is not registered'
@@ -430,7 +638,7 @@ cli_error() {
 provision_vm_placement() (
   local supervisor=canaveral-supervisor directory=/var/lib/canaveral-supervisor
   local service=canaveral-supervisor.service kernel initrd media file group changed=false
-  [[ $name == cnv-lab-h[12] && $(installed) == active ]] ||
+  [[ $name == cvl-lab-h[12] && $(installed) == active ]] ||
     die 'VM placement requires an active VM host'
   [[ -d $directory && ! -L $directory && $(stat -c '%U:%a' "$directory") == "$supervisor:700" ]] ||
     die 'expected the private supervisor state directory'
@@ -486,6 +694,76 @@ provision_vm_placement() (
   jq -ce '{host,image_pins,roster_loaded}' "$directory/placement-status.json"
 )
 
+# A control voter that started as a learner holds no renewal roster pin. Its
+# daemon pins the settled roster only at startup, so restart the managed
+# service once, and only while this voter has no pin, follows a known leader
+# that is not itself, and nothing here could hold a workload.
+renewal_restart() {
+  local status node decision service
+  if [[ $name != cvl-lab-c[1-4] ]] || ! $ordinary_renewal; then
+    die 'renewal pin preparation requires a control voter with ordinary renewal'
+  fi
+  [[ $(installed) == active ]] || die 'renewal pin preparation requires the active managed service'
+  jq -e '.replicated == true' <<< "$replica" >/dev/null 2>&1 ||
+    die 'renewal pin preparation requires a replicated control store'
+  node=$(jq -er .node_id <<< "$replica") || die 'invalid control identity'
+  for service in canaveral-supervisor.service canaveral-host-executor.service; do
+    ! systemctl is-active --quiet "$service" || die 'refusing to restart a guest that runs a workload service'
+  done
+  if [[ -f /sys/fs/cgroup/canaveral.slice/cgroup.events ]] &&
+    grep -Fxq 'populated 1' /sys/fs/cgroup/canaveral.slice/cgroup.events; then
+    die 'refusing to restart a guest that holds workloads'
+  fi
+  status=$(local_status) || die 'could not read the local control status'
+  decision=$(jq -er --arg node "$node" '
+    if .renewalRosterPin != null then "pinned"
+    elif .raftLeader.status != "known" then "leaderless"
+    elif .raftLeader.nodeId == $node then "leader"
+    else "restart" end' <<< "$status") || die 'invalid local control status'
+  case $decision in
+    pinned) jq_object '{restarted:false}' ;;
+    leaderless) die 'refusing to restart a voter without a known leader' ;;
+    leader) die 'refusing to restart the Raft leader' ;;
+    restart)
+      systemctl restart "$unit"
+      systemctl is-active --quiet "$unit" || die 'the restarted service is not active'
+      jq_object '{restarted:true}'
+      ;;
+  esac
+}
+
+# Reports the lab control settings the running managed service actually has.
+# The Raft cut setting must agree in the configuration, the unit file, the
+# loaded unit and the running daemon's environment; the profile setting lives
+# only in the configuration. Only the two booleans leave the guest, never the
+# unit environment or any other value.
+lab_controls() {
+  local settings cuts pid environment unit_file="/etc/systemd/system/$unit" mentions exact loaded=false running=false
+  [[ $# == 0 ]] || die 'lab-controls takes no arguments'
+  [[ $(installed) == active ]] || die 'lab control verification requires the active managed service'
+  settings=$(installed_lab_settings)
+  cuts=$(jq -r .lab_raft_cuts <<< "$settings")
+  [[ -f $unit_file && ! -L $unit_file ]] || die 'unexpected managed unit file'
+  mentions=$(grep -c CANAVERAL_LAB_RAFT_CUTS -- "$unit_file" || true)
+  exact=$(grep -Fxc Environment=CANAVERAL_LAB_RAFT_CUTS=1 -- "$unit_file" || true)
+  environment=$(systemctl show -p Environment --value "$unit") || die 'could not read the managed unit environment'
+  if grep -Fxq CANAVERAL_LAB_RAFT_CUTS=1 <<< "${environment// /$'\n'}"; then loaded=true; fi
+  pid=$(systemctl show -p MainPID --value "$unit")
+  [[ $pid =~ ^[1-9][0-9]*$ ]] || die 'unexpected managed daemon process'
+  if grep -zFxq CANAVERAL_LAB_RAFT_CUTS=1 -- "/proc/$pid/environ"; then running=true; fi
+  if [[ $cuts == true ]]; then
+    if ! [[ $mentions == 1 && $exact == 1 && $loaded == true && $running == true ]]; then
+      die 'the managed service does not run with the installed lab Raft cut setting'
+    fi
+  elif [[ $mentions != 0 || $loaded == true || $running == true ]]; then
+    die 'the managed service runs with a lab Raft cut setting the installation does not record'
+  fi
+  if [[ $settings != '{"lab_raft_cuts":false,"lab_loss_timing_profile":false}' ]] && ! lab_marker_present; then
+    die 'lab control settings require the lab guest marker'
+  fi
+  printf '%s\n' "$settings"
+}
+
 proof4_clock() {
   local settings tick frequency daemons
   settings=$(adjtimex --print)
@@ -514,8 +792,8 @@ proof4_cut() (
   shift 2
   [[ $id =~ ^[0-9a-f]{32}$ ]] || die 'invalid proof 4 fault ID'
   case $mode in
-    host) [[ $name == cnv-lab-h[12] && $# == 1 ]] || die 'expected one retained host control endpoint' ;;
-    raft) [[ $name == cnv-lab-c[1-4] && $# == 3 ]] || die 'expected three Raft peers' ;;
+    host) [[ $name == cvl-lab-h[12] && $# == 1 ]] || die 'expected one retained host control endpoint' ;;
+    raft) [[ $name == cvl-lab-c[1-4] && $# == 3 ]] || die 'expected three Raft peers' ;;
     *) die 'unknown proof 4 cut' ;;
   esac
   for peer in "$@"; do
@@ -552,21 +830,67 @@ proof4_cut() (
   jq_object --argjson before "$before" --argjson after "$after" '{before:$before,after:$after}'
 )
 
+# Read-only systemd identity of one managed unit for the host-loss proofs.
+# Only these validated properties leave the guest: no environment, command
+# line or journal text.
+host_loss_unit() {
+  systemctl show --property=ActiveState,SubState,InvocationID,MainPID,NRestarts,FreezerState,ExecMainStartTimestampMonotonic \
+    -- "$1" | jq -Rsce '
+    [split("\n")[] | select(length > 0) | capture("^(?<key>[A-Za-z]+)=(?<value>.*)$")] | from_entries |
+    {active: (.ActiveState | select(type == "string" and test("^[a-z-]{1,32}$"))),
+     sub: (.SubState | select(type == "string" and test("^[a-z-]{1,32}$"))),
+     invocation: (.InvocationID | select(type == "string") |
+       if . == "" then null else select(test("^[0-9a-f]{32}$")) end),
+     main_pid: (.MainPID | select(type == "string" and test("^[0-9]{1,10}$")) | tonumber),
+     restarts: (.NRestarts | select(type == "string" and test("^[0-9]{1,10}$")) | tonumber),
+     freezer: (.FreezerState | select(type == "string" and test("^[a-z-]{1,32}$"))),
+     started_monotonic_us: (.ExecMainStartTimestampMonotonic | select(type == "string" and test("^[0-9]{1,20}$")))}'
+}
+
 case "$operation" in
+  host-loss-units)
+    [[ $# == 0 ]] || die 'host-loss-units takes no arguments'
+    core=$(host_loss_unit "$unit") || die 'unexpected daemon unit properties'
+    supervisor=null
+    if [[ $name == cvl-lab-h[12] ]]; then
+      supervisor=$(host_loss_unit canaveral-supervisor.service) || die 'unexpected supervisor unit properties'
+    fi
+    realtime=$(date -u +%s%N)
+    [[ $realtime =~ ^[1-9][0-9]{18}$ ]] || die 'unexpected guest wall clock'
+    jq_object --arg boot "$(cat /proc/sys/kernel/random/boot_id)" --arg realtime "$realtime" \
+      --argjson core "$core" --argjson supervisor "$supervisor" \
+      '{boot_id:$boot, realtime_ns:$realtime, core:$core, supervisor:$supervisor}'
+    ;;
   inspect)
     service=$(installed)
+    # The peer endpoints of a provisioned mesh, so the Mac can refuse a
+    # different topology before it changes membership.
+    mesh_endpoints=null
+    if exists "$base/mesh.json"; then
+      mesh_endpoints=$(jq -ce '[.peers[] | split("=")[0]] | sort' "$base/mesh.json") ||
+        die 'invalid deployed mesh topology'
+    fi
+    # The lab control settings of an installed configuration, so the Mac can
+    # refuse a deployment that requests others before it changes anything.
+    lab_settings=null
+    if exists "$config"; then lab_settings=$(installed_lab_settings); fi
+    lab_guest=false
+    if lab_marker_present; then lab_guest=true; fi
     jq_object --arg pin "$pin" --arg address "$address" --arg boot "$(cat /proc/sys/kernel/random/boot_id)" \
       --arg active "$service" --argjson replica "$replica" --argjson member "$member" \
-      --argjson replacing "$replacing_build" '
+      --argjson replacing "$replacing_build" --argjson mesh "$mesh_endpoints" --argjson lab "$lab_settings" \
+      --argjson guest "$lab_guest" '
       {build_sha256:$pin,address:$address,boot_id:$boot,active:($active == "active"),
        identity:($replica // $member),replicated:($replica != null),pending:($member.phase == "pending"),
-       replacing_build:$replacing}'
+       replacing_build:$replacing,mesh_endpoints:$mesh,lab_settings:$lab,lab_guest:$guest}'
     ;;
   status)
     service=$(installed)
     if [[ $service == active ]]; then
       local_status | jq -c --arg service "$service" --arg boot "$(cat /proc/sys/kernel/random/boot_id)" \
-        '. + {service_state:$service,boot_id:$boot}'
+        --argjson replica "$replica" --argjson member "$member" \
+        '. + {service_state:$service,boot_id:$boot,
+              identity:(($replica // $member) | if . then {installation_id,node_id} else null end)}'
     else
       jq_object --arg service "$service" '{service_state:$service}'
     fi
@@ -574,6 +898,8 @@ case "$operation" in
   stage) install_daemon --stage; echo '{}' ;;
   install) install_daemon; echo '{}' ;;
   vm-placement) provision_vm_placement ;;
+  lab-controls) lab_controls "$@" ;;
+  renewal-restart) [[ $# == 0 ]] || die 'renewal pin preparation takes no arguments'; renewal_restart ;;
   proof4-clock) proof4_clock ;;
   proof4-cut) proof4_cut "$@" ;;
   proof4-rules)
@@ -610,7 +936,7 @@ case "$operation" in
         .fields | select(.execution == $execution) | {execution, boot, deadline_ns, stopped_ns}]'
     ;;
   proof4-scope)
-    [[ $name == cnv-lab-h[12] && $1 =~ ^[0-9a-f-]{36}$ ]] || die 'invalid execution scope'
+    [[ $name == cvl-lab-h[12] && $1 =~ ^[0-9a-f-]{36}$ ]] || die 'invalid execution scope'
     scope="/sys/fs/cgroup/canaveral.slice/canaveral-vm.slice/canaveral-vm-$1.scope"
     if [[ -f $scope/cgroup.events ]] && grep -Fxq 'populated 1' "$scope/cgroup.events"; then
       echo '{"populated":true}'
@@ -624,7 +950,7 @@ case "$operation" in
     operator_setup "$recovery_public_key"
     ;;
   offer)
-    jq_object --arg guest "$1" '{control:false,host:(if $guest | startswith("cnv-lab-h") then ["vm"] else [] end)}' |
+    jq_object --arg guest "$1" '{control:false,host:(if $guest | startswith("cvl-lab-h") then ["vm"] else [] end)}' |
       with_request join-token create --name "$1" --roles-file 2>/dev/null | jq -ce '{joinString}' ||
       die 'could not issue an enrolment offer'
     ;;
@@ -687,7 +1013,17 @@ case "$operation" in
   mesh)
     [[ -f $base/owner ]] || die 'install the managed daemon before preparing mesh'
     mesh_input=$(cat)
-    topology=$(jq -ce --arg endpoint "$endpoint" 'del(.scripts) + {endpoint:$endpoint}' <<< "$mesh_input")
+    # The peers and this slot must form one lab topology: c1..cN and both
+    # hosts, each at its own endpoint, with distinct management addresses.
+    topology=$(jq -ce --arg endpoint "$endpoint" '
+      select((.peers | type) == "array" and all(.peers[]; type == "string" and
+        test("^198\\.18\\.124\\.[1-6]=192\\.168\\.104\\.[0-9]{1,3}$"))) |
+      ([.peers[] | split("=")[0]] + [$endpoint] | map(ltrimstr("198.18.124.") | tonumber) | sort) as $slots |
+      select(($slots | length) >= 3 and ($slots | length) <= 6 and ($slots | unique | length) == ($slots | length) and
+        $slots == [range(1; ($slots | length) - 1)] + [5, 6]) |
+      select(([.peers[] | split("=")[1]] | unique | length) == (.peers | length)) |
+      del(.scripts) + {endpoint:$endpoint}' <<< "$mesh_input") ||
+      die 'mesh peers do not form a lab topology'
     if exists "$base/mesh.json"; then
       [[ $(cat "$base/mesh.json") == "$topology" ]] || die 'mesh topology differs from the deployed guest'
     else
@@ -718,12 +1054,15 @@ EOF
     echo '{}'
     ;;
   ping)
-    addresses=$(jq -er 'select(length == 5 and all(.[];test("^[0-9a-f:]+$"))) | .[]')
+    # One overlay address for each peer in this guest's deployed topology.
+    peers=$(jq -er '.peers | length' "$base/mesh.json") || die 'ping requires a deployed mesh topology'
+    addresses=$(jq -er --argjson peers "$peers" '
+      select(length == $peers and (unique | length) == $peers and all(.[]; test("^[0-9a-f:]+$"))) | .[]') ||
+      die 'expected one overlay address per mesh peer'
     while read -r peer; do
       ip netns exec "$namespace" ping -6 -n -I cnvwg0 -c 1 -W 2 "$peer" >/dev/null
     done <<< "$addresses"
-    mapfile -t reachable <<< "$addresses"
-    jq_object --args '{reachable:$ARGS.positional}' "${reachable[@]}"
+    jq -Rnc '{reachable:[inputs]}' <<< "$addresses"
     ;;
   *) die 'unknown deploy operation' ;;
 esac

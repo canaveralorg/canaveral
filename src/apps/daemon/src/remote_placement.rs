@@ -266,6 +266,51 @@ pub(crate) struct PlacementReconciler {
     /// Slots and generations this controller reserved a host for and has
     /// not yet offered a permit, for the offer milestone only.
     reserved: BTreeSet<(Object, u16, Version)>,
+    /// CLOCK_BOOTTIME for permit evidence; `None` records nothing.
+    evidence_clock: EvidenceClock,
+}
+
+type EvidenceClock = std::sync::Arc<dyn Fn() -> Option<PlacementTime> + Send + Sync>;
+
+/// The protected VM permit this controller's own proposal created, with the
+/// proposal bracket on its CLOCK_BOOTTIME. The entry that created the permit
+/// was appended after `proposed`, so its commit is no earlier; the outcome
+/// came back after it was committed and applied here, so the commit is no
+/// later than `returned`. Recorded only for an `Applied::PermanentPermit`
+/// outcome of this exact proposal: a timed-out, retried, replayed or
+/// rejected proposal, or a permit another leader created, records nothing.
+/// See docs/vm-dispatch.md.
+fn record_permit(
+    requested: (Object, u16, Version, NodeActor),
+    permit: ReportPermit,
+    index: u64,
+    proposed: PlacementTime,
+    returned: PlacementTime,
+) {
+    let (object, replica, generation, node) = requested;
+    if replica != 0
+        || permit.node != node
+        || permit.generation != generation
+        || permit.protection != PermanentProtection::FailoverProtected
+        || proposed.boot != returned.boot
+        || proposed.elapsed_nanos > returned.elapsed_nanos
+    {
+        return;
+    }
+    tracing::info!(
+        target: "canaveral::vm_permit_evidence",
+        event = "permit_committed",
+        workload = %permanent_assignment(object, replica),
+        permit = %permit.id,
+        node = %permit.node.node_id,
+        incarnation = %permit.node.incarnation,
+        generation = %permit.generation,
+        boot = %proposed.boot,
+        boot_ns = %proposed.elapsed_nanos,
+        committed_by_ns = %returned.elapsed_nanos,
+        index,
+        "protected VM permit committed by this controller's proposal"
+    );
 }
 
 impl PlacementReconciler {
@@ -279,7 +324,17 @@ impl PlacementReconciler {
             images: ImageResolutions::default(),
             #[cfg(test)]
             test_time: None,
+            evidence_clock: std::sync::Arc::new(|| boot_time().ok()),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_evidence_clock(
+        mut self,
+        clock: impl Fn() -> Option<PlacementTime> + Send + Sync + 'static,
+    ) -> Self {
+        self.evidence_clock = std::sync::Arc::new(clock);
+        self
     }
 
     #[cfg(test)]
@@ -434,7 +489,7 @@ impl PlacementReconciler {
                     }
                 )
             }) {
-                self.confirm_route_removal(store, replicated, signal, item.object)
+                self.confirm_route_removal(store, signal, item.object)
                     .await?;
             }
             if let Some(item) = items.first().filter(|item| {
@@ -646,7 +701,18 @@ impl PlacementReconciler {
         mutation: Mutation,
     ) -> Result<Applied, Failure> {
         let id = Uuid::new_v4();
-        let (_, Outcome::V1(applied)) = store
+        let permit = match &mutation {
+            Mutation::PermitPermanentReport {
+                object,
+                replica,
+                generation,
+                node,
+            } => Some((*object, *replica, *generation, *node)),
+            _ => None,
+        };
+        // Sampled last before the proposal: no earlier commit is possible.
+        let proposed = permit.and_then(|_| (self.evidence_clock)());
+        let (index, Outcome::V1(applied)) = store
             .propose_local_with_index(Command::V2(CommandV2 {
                 actor: Actor::Node(self.controller),
                 at: 0,
@@ -659,6 +725,13 @@ impl PlacementReconciler {
             }))
             .await
             .map_err(|_| Failure::Network)?;
+        if let (Some(requested), Some(proposed), Applied::PermanentPermit(created)) =
+            (permit, proposed, &applied)
+        {
+            if let Some(returned) = (self.evidence_clock)() {
+                record_permit(requested, *created, index, proposed, returned);
+            }
+        }
         if !matches!(applied, Applied::Rejected(_)) {
             if let Some(signal) = signal {
                 signal.notify();
@@ -1149,7 +1222,10 @@ mod tests {
 
     #[test]
     fn imports_are_private_scoped_and_digest_pinned() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
         let file = directory.path().join("imports.json");
         let project = ProjectScope {
             organisation_id: Uuid::from_u128(5),
@@ -1168,6 +1244,10 @@ mod tests {
         let imports = ImportCatalogue::open(&file, directory.path()).unwrap();
         assert!(imports.imports.contains_key(&(project, image)));
         assert!(!imports.imports.contains_key(&(other, image)));
+        // The resolution directory must have a trusted parent even if it already exists.
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o770)).unwrap();
+        assert!(ImportCatalogue::open(&file, directory.path()).is_err());
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
         assert!(ImportCatalogue::open(&file, directory.path()).is_err());
         write(vec![row(&digest), row(&digest)]);

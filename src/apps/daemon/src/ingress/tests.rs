@@ -586,6 +586,22 @@ mod readiness {
     }
 
     #[test]
+    fn a_shorter_admission_cutoff_leaves_flows_and_siblings() {
+        let (node, route, clock, horizon, projection) = ready();
+        let backends = projection.publications[0].backends.clone();
+        let mut policy = Policy::validated(node, clock.as_ref(), horizon, &projection).unwrap();
+        let gate = |accept_seconds| GateWindow {
+            accept_until: BEGIN + accept_seconds * SECOND,
+            flow_until: BEGIN + 5 * SECOND,
+        };
+        policy.gates = Some([((route, 1), gate(1)), ((route, 2), gate(2))].into());
+        clock.time.store(BEGIN + SECOND, Ordering::Relaxed);
+        assert!(!policy.gate_live(clock.as_ref(), route, 1, true));
+        assert!(policy.gate_live(clock.as_ref(), route, 2, true));
+        assert_eq!(admitted(&policy, &clock, route, &backends), [1, 2]);
+    }
+
+    #[test]
     fn an_unready_backend_leaves_with_the_next_projection() {
         let (node, route, clock, horizon, mut projection) = ready();
         let backends = projection.publications[0].backends.clone();

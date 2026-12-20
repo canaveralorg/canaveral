@@ -505,6 +505,27 @@ impl PermanentSpec {
     }
 }
 
+/// Apply a JSON merge patch (RFC 7396) to `value`. An edit's patch is merged
+/// into the stored spec this way, both when it is applied and when it is
+/// checked before proposal.
+pub(crate) fn merge_patch(value: &mut serde_json::Value, patch: &serde_json::Value) {
+    let Some(fields) = patch.as_object() else {
+        *value = patch.clone();
+        return;
+    };
+    if !value.is_object() {
+        *value = serde_json::json!({});
+    }
+    let target = value.as_object_mut().expect("merge target object");
+    for (name, value) in fields {
+        if value.is_null() {
+            target.remove(name);
+        } else {
+            merge_patch(target.entry(name).or_insert(serde_json::Value::Null), value);
+        }
+    }
+}
+
 /// Whether `workload_id` has the shape of a permanent slot identity.
 pub(crate) fn is_permanent_slot(workload_id: Uuid) -> bool {
     workload_id.get_version_num() == 8

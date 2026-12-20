@@ -435,11 +435,12 @@ fn envelope(
     if header.boundary.position != crate::replication::LogPosition::from_log_id(&id) {
         return Err(invalid("invalid snapshot boundary identity"));
     }
-    if !header.renewals.valid(identity, id) {
-        return Err(invalid("invalid snapshot renewal history"));
-    }
     if !header.control.valid_snapshot(identity, id, membership) {
         return Err(invalid("invalid snapshot control state"));
+    }
+    // The validated recovery bases say which epoch wrote each grant.
+    if !header.renewals.valid(identity, header.control.epochs(), id) {
+        return Err(invalid("invalid snapshot renewal history"));
     }
     Ok((header, body))
 }
@@ -673,6 +674,8 @@ fn read_stored_chunks(tx: &Connection, file: &mut File) -> io::Result<u64> {
 /// Upgrade the stored image in the same transaction as the schema. The
 /// snapshot checksum covers the magic, so changing only the first chunk
 /// would leave a compacted store without a valid snapshot to serve.
+/// `CNVSNP42` (0.10.0-rc.1) and `CNVSNP43` share the current body, so
+/// both are resealed under the current marker.
 pub(crate) fn migrate_recovery_format(
     tx: &Connection,
     directory: &std::path::Path,
@@ -695,7 +698,7 @@ pub(crate) fn migrate_recovery_format(
     if &magic == MAGIC {
         return Ok(());
     }
-    if &magic != b"CNVSNP42" {
+    if &magic != b"CNVSNP42" && &magic != b"CNVSNP43" {
         return Err(invalid("unsupported snapshot format"));
     }
     let checksum_before = checksum(&mut file, body, || Ok(()))?;
@@ -780,7 +783,11 @@ pub(crate) async fn install(
                 #[cfg(test)]
                 None,
             );
-            if installation_epoch(&rows).map_err(io_error)? != identity.epoch {
+            // A recovery-epoch learner holds no epoch record until its
+            // first snapshot, which must be of exactly its provisioned epoch.
+            let learner = crate::database::pending_recovery_learner(&tx, identity)
+                .map_err(|_| invalid("invalid recovery learner state"))?;
+            if !learner && installation_epoch(&rows).map_err(io_error)? != identity.epoch {
                 return Err(invalid("committed epoch does not match local store marker"));
             }
             let current = last_applied(&tx).map_err(io_error)?;
@@ -830,6 +837,23 @@ pub(crate) async fn install(
                 )
                 .map_err(sql)?;
                 tx.execute("DELETE FROM changes", []).map_err(sql)?;
+            }
+            if learner {
+                // The image was verified to carry this epoch and installation;
+                // the restore refuses it otherwise and rolls this back.
+                tx.execute(
+                    "INSERT INTO records (key, data) VALUES (?1, ?2)",
+                    params![
+                        encode(&RecordKey::InstallationEpoch).map_err(io_error)?,
+                        encode(&Record::InstallationEpoch(identity.epoch)).map_err(io_error)?
+                    ],
+                )
+                .map_err(sql)?;
+                tx.execute(
+                    "DELETE FROM raft_state WHERE key = ?1",
+                    [crate::database::RECOVERY_LEARNER],
+                )
+                .map_err(sql)?;
             }
             #[cfg(test)]
             if let Some(fault) = &handle.fault {
@@ -1037,6 +1061,8 @@ fn format_version_is_checked_independently_of_checksum() {
         b"CNVSNP39",
         b"CNVSNP40",
         b"CNVSNP41",
+        b"CNVSNP42",
+        b"CNVSNP43",
         b"CNVSNP06",
         b"CNVSNP07",
         b"CNVSNP08",
@@ -1347,6 +1373,8 @@ async fn install_refuses_an_image_in_the_earlier_format() {
         b"CNVSNP39",
         b"CNVSNP40",
         b"CNVSNP41",
+        b"CNVSNP42",
+        b"CNVSNP43",
     ] {
         let earlier = reframe(&mut built.snapshot, magic);
         let error = install(&receiver.database, built.meta.clone(), earlier)
@@ -2203,7 +2231,7 @@ async fn permanent_snapshot_round_trips_observations_permits_and_tombstones() {
     let mut magic = [0; 8];
     image.snapshot.rewind().unwrap();
     image.snapshot.read_exact(&mut magic).unwrap();
-    assert_eq!(&magic, b"CNVSNP43");
+    assert_eq!(&magic, b"CNVSNP44");
     let limits = crate::SnapshotLimits::default();
     let (header, bytes) = envelope(&mut image.snapshot, source.marker(), limits).unwrap();
     assert_eq!(header.raft_format, crate::database::RAFT_FORMAT);
@@ -2853,6 +2881,17 @@ pub(crate) fn rewrite_test_header(
     marker: crate::StoreMarker,
     edit: impl FnOnce(&mut serde_json::Value),
 ) -> File {
+    rewrite_test_rows(image, marker, edit, |_| true)
+}
+
+/// [`rewrite_test_header`] that also drops the records `keep` refuses.
+#[cfg(test)]
+pub(crate) fn rewrite_test_rows(
+    image: &mut SnapshotFile,
+    marker: crate::StoreMarker,
+    edit: impl FnOnce(&mut serde_json::Value),
+    mut keep: impl FnMut(&RecordKey) -> bool,
+) -> File {
     let limits = crate::SnapshotLimits::default();
     let (header, bytes) = envelope(image, marker, limits).unwrap();
     let mut modified = serde_json::to_value(&header).unwrap();
@@ -2861,9 +2900,26 @@ pub(crate) fn rewrite_test_header(
     out.write_all(MAGIC).unwrap();
     write_frame(&mut out, &[&encode(&modified).unwrap()]).unwrap();
     visit(&header, image, bytes, limits.frame_bytes, |row| {
+        if matches!(&row, Row::Record { key, .. } if !keep(key)) {
+            return Ok(());
+        }
         write_frame(&mut out, &[&encode(&row).unwrap()])
     })
     .unwrap();
     finish(&mut out, || Ok(())).unwrap();
+    out
+}
+
+/// `image` resealed under the current marker, as opening a store at schema
+/// 56 reseals a stored `CNVSNP43` image. Earlier markers never arrive over
+/// the wire, because their binaries speak an earlier ALPN.
+#[cfg(test)]
+pub(crate) fn reseal_test_image(image: &[u8]) -> File {
+    let body = image.len() as u64 - FOOTER;
+    let mut out = tempfile::tempfile().unwrap();
+    out.write_all(MAGIC).unwrap();
+    out.write_all(&image[MAGIC.len()..body as usize]).unwrap();
+    finish(&mut out, || Ok(())).unwrap();
+    out.rewind().unwrap();
     out
 }

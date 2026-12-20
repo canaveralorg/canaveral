@@ -6,7 +6,7 @@
 //! services remotely and never runs the local reconciler. Virtual machines
 //! are not touched here; the local reconciler confirms their removal.
 
-use super::{propose_command, PlacementReconciler};
+use super::PlacementReconciler;
 use crate::local_cli::Failure;
 use canaveral_domain::*;
 use canaveral_store::SqliteStore;
@@ -54,10 +54,14 @@ impl PlacementReconciler {
     /// Confirm the removal of a route that is `Deleting`. A route that is
     /// not deleting, still busy or still claimed by Network is left for a
     /// later pass.
+    ///
+    /// The confirmation is an ordinary write under this node's identity,
+    /// replicated or not, like a VM's removal. The leader-proof path of
+    /// `propose_command` admits only internal commands that need a proof, so
+    /// it would refuse this one on every pass.
     pub(super) async fn confirm_route_removal(
         &self,
         store: &SqliteStore,
-        replicated: bool,
         signal: Option<&ChangeSignal>,
         object: Object,
     ) -> Result<(), Failure> {
@@ -71,7 +75,10 @@ impl PlacementReconciler {
             return Ok(());
         }
         let command = confirmation(self.controller, object);
-        let Outcome::V1(applied) = propose_command(store, replicated, command).await?;
+        let Outcome::V1(applied) = store
+            .propose(command)
+            .await
+            .map_err(|_| Failure::Api(ErrorCode::Unavailable))?;
         if settle(applied)? {
             if let Some(signal) = signal {
                 signal.notify();
@@ -84,6 +91,13 @@ impl PlacementReconciler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use canaveral_store::replication::{
+        MemoryNetwork, PeerIdentity, ReplicationOptions, TokioClock,
+    };
+    use canaverald::{
+        control_features::OrdinaryRenewal,
+        control_renewal::{AuthorityEpoch, ControlRenewalGate},
+    };
     use uuid::Uuid;
 
     #[test]
@@ -165,6 +179,52 @@ mod tests {
         )
         .await
         .unwrap();
+        populate(store, directory).await
+    }
+
+    /// The same fixture on a one-voter replicated store with ordinary
+    /// renewal enabled, as a control-only node runs it.
+    async fn replicated_fixture(
+        directory: &std::path::Path,
+    ) -> (SqliteStore, Actor, NodeActor, Object) {
+        let identity = PeerIdentity {
+            installation_id: Uuid::from_u128(10),
+            node_id: Uuid::from_u128(11),
+            incarnation: 1,
+            epoch: 1,
+        };
+        let network = MemoryNetwork::new(7, std::sync::Arc::new(TokioClock));
+        let mut options = ReplicationOptions::new(network.attach(identity).unwrap());
+        options.gate = std::sync::Arc::new(ControlRenewalGate::new(
+            OrdinaryRenewal::LeaseAware,
+            AuthorityEpoch::BOOTSTRAP,
+        ));
+        options.membership_domain_effect =
+            Some(std::sync::Arc::new(canaverald::ControlDomainEffect));
+        let store = SqliteStore::create_replicated(
+            directory.join("store"),
+            canaveral_store::OpenOptions {
+                installation_id: Some(identity.installation_id),
+                node_id: Some(identity.node_id),
+            },
+            options,
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(8), async {
+            while store.leader_command_authority().await.is_err() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("sole voter leads");
+        populate(store, directory).await
+    }
+
+    async fn populate(
+        store: SqliteStore,
+        directory: &std::path::Path,
+    ) -> (SqliteStore, Actor, NodeActor, Object) {
         let loaded =
             canaverald::initialise_durable(&store, directory, "Fixture", "Control", false, |_| {
                 Ok(())
@@ -321,7 +381,7 @@ mod tests {
         };
         assert_ne!(stranger, controller);
         let outcome = PlacementReconciler::new(stranger)
-            .confirm_route_removal(&store, false, None, route)
+            .confirm_route_removal(&store, None, route)
             .await;
         assert!(
             matches!(outcome, Err(Failure::Api(ErrorCode::StaleIncarnation))),
@@ -333,7 +393,7 @@ mod tests {
         ));
         // The real controller still removes it on its pass.
         PlacementReconciler::new(controller)
-            .confirm_route_removal(&store, false, None, route)
+            .confirm_route_removal(&store, None, route)
             .await
             .unwrap();
         assert!(route_row(&store, operator, route).await.is_none());
@@ -347,7 +407,7 @@ mod tests {
         let mut reconciler = PlacementReconciler::new(controller);
         // A live route is left alone.
         reconciler
-            .confirm_route_removal(&store, false, None, route)
+            .confirm_route_removal(&store, None, route)
             .await
             .unwrap();
         assert!(matches!(
@@ -358,6 +418,26 @@ mod tests {
         // The scan itself reaches the route and confirms its removal.
         while reconciler
             .step_with_resolver(&store, false, None, |_, _| {
+                None::<std::future::Ready<Option<ServiceImages>>>
+            })
+            .await
+            .unwrap()
+        {}
+        assert!(route_row(&store, operator, route).await.is_none());
+        store.shutdown().await.unwrap();
+    }
+
+    /// A replicated control node with no host role removes a deleted route
+    /// through the same scan. The confirmation is an ordinary replicated
+    /// write by the node, not a leader-proof command.
+    #[tokio::test]
+    async fn deleted_route_is_removed_by_the_replicated_control_scan() {
+        let directory = tempfile::tempdir().unwrap();
+        let (store, operator, controller, route) = replicated_fixture(directory.path()).await;
+        delete(&store, operator, route).await;
+        let mut reconciler = PlacementReconciler::new(controller);
+        while reconciler
+            .step_with_resolver(&store, true, None, |_, _| {
                 None::<std::future::Ready<Option<ServiceImages>>>
             })
             .await

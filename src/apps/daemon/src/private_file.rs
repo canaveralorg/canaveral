@@ -193,7 +193,10 @@ mod tests {
 
     #[test]
     fn node_state_directory_rejects_unsafe_ancestors_and_leaf() {
-        let parent = tempfile::tempdir().unwrap();
+        let parent = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
         let controlled = parent.path().join("controlled");
         let state = controlled.join("state");
         private_state_dir(&state).unwrap();

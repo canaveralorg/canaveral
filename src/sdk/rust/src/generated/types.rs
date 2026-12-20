@@ -4359,6 +4359,19 @@ impl Fits for NodePatch {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NodePlacementPut {
+    #[serde(rename = "draining")]
+    pub draining: bool,
+}
+
+impl Fits for NodePlacementPut {
+    fn fits(&self) -> bool {
+        true
+            && self.draining.fits()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NodeRoles {
     #[serde(rename = "control")]
     pub control: bool,
@@ -7645,6 +7658,7 @@ pub fn round_trip(
         "NodeInventoryVirtualisation" => again::<NodeInventoryVirtualisation>(value),
         "NodePage" => again::<NodePage>(value),
         "NodePatch" => again::<NodePatch>(value),
+        "NodePlacementPut" => again::<NodePlacementPut>(value),
         "NodeRoles" => again::<NodeRoles>(value),
         "NodeState" => again::<NodeState>(value),
         "NodeTenancy" => again::<NodeTenancy>(value),

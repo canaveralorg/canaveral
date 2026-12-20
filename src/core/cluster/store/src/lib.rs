@@ -482,6 +482,19 @@ impl SqliteStore {
                 eprintln!("test fixture parked after durable store identity");
                 std::future::pending::<()>().await;
             }
+            // A recovery-epoch learner still waiting for its first snapshot
+            // trusts only its seed peers, so it needs one on every start.
+            if replication
+                .as_ref()
+                .is_none_or(|options| options.seed_peers.is_empty())
+                && database
+                    .recovery_learner_pending()
+                    .await
+                    .map_err(OpenError::Storage)?
+            {
+                let _ = database.close().await;
+                return Err(OpenError::RaftStartup);
+            }
             let marker = database.marker();
             if let Some(options) = &replication {
                 if let Some(effect) = &options.membership_domain_effect {
@@ -774,6 +787,17 @@ impl SqliteStore {
     pub async fn ingress_limits(&self) -> StorageResult<canaveral_domain::IngressLimits> {
         self.database
             .snapshot(|rows| canaveral_domain::ingress_limits(rows))
+            .await
+    }
+
+    /// Read the loss timing profile this replica has applied, for local
+    /// diagnostics. It reads one record on the reader connection, takes no
+    /// Raft barrier and never holds the writer. An invalid record is corrupt.
+    pub async fn applied_loss_timing_profile(
+        &self,
+    ) -> StorageResult<Option<canaveral_domain::LossTimingProfile>> {
+        self.database
+            .snapshot(|rows| canaveral_domain::persistence::loss_timing_profile(rows))
             .await
     }
 }

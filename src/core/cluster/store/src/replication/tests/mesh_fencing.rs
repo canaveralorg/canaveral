@@ -348,7 +348,7 @@ async fn mesh_fence_capacity_preserves_tombstones_and_existing_read_back() {
     let revocations = (1..=MeshFences::MAX_REVOCATIONS as u64)
         .map(|index| {
             (
-                index,
+                index.into(),
                 MeshRevocation {
                     target: NodeActor {
                         node_id: Uuid::from_u128(10_000 + u128::from(index)),
@@ -356,6 +356,7 @@ async fn mesh_fence_capacity_preserves_tombstones_and_existing_read_back() {
                     },
                     public_key: format!("retired-key-{index}"),
                     cleaned: None,
+                    recovery_incarnation: None,
                 },
             )
         })
@@ -413,7 +414,7 @@ async fn mesh_fence_capacity_preserves_tombstones_and_existing_read_back() {
     assert_eq!(fences.read_back.len(), MeshFences::MAX_READ_BACK);
     assert!(fences.acknowledged(current, 2));
     assert!(!fences.acknowledged(voter, 2));
-    assert!(!fences.allows(full.revocations[&1].target, "retired-key-1"));
+    assert!(!fences.allows(full.revocations[&1.into()].target, "retired-key-1"));
     group.close().await;
 }
 
@@ -521,7 +522,11 @@ async fn mesh_fence_survives_election_and_waits_for_ack_or_deadline() {
 #[tokio::test(start_paused = true)]
 async fn mesh_fence_requires_cleanup_of_a_new_incarnation_and_key() {
     let group = Group::start(403, 1).await;
-    let store = group.node(0);
+    assert_ordinary_reenrolment(group.node(0)).await;
+    group.close().await;
+}
+
+pub(crate) async fn assert_ordinary_reenrolment(store: &SqliteStore) {
     let target = enrol_host(store, 74, 1, "retired-key").await;
     assert_eq!(
         store.revoke_mesh(target).await.unwrap(),
@@ -574,7 +579,6 @@ async fn mesh_fence_requires_cleanup_of_a_new_incarnation_and_key() {
     assert!(fences.allows(successor, "fresh-key"));
     assert!(!fences.allows(successor, "retired-key"));
     assert!(!fences.allows(target, "fresh-key"));
-    group.close().await;
 }
 
 #[test]
