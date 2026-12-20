@@ -21,6 +21,39 @@ pub struct TimingLimits {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct InvalidTiming;
 
+/// A missing-host-time bound qualified over a maintenance interval.
+///
+/// `TimingLimits::lost_host_ns` is qualified only over the ordinary lease
+/// hold. Maintenance deadlines never fall back to it: preparation and
+/// installation require this separate bound and refuse when it is absent,
+/// shorter than the offered duration, or smaller than the ordinary bound.
+/// Canaveral ships no qualified value; a host may supply one only from a
+/// recorded qualification of its own clock over `interval_ns`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MaintenanceClockBound {
+    lost_host_ns: u64,
+    interval_ns: u64,
+}
+
+impl MaintenanceClockBound {
+    /// The caller asserts that the host loses at most `lost_host_ns` of
+    /// continuous-clock time over any interval up to `interval_ns`.
+    pub const fn qualified(lost_host_ns: u64, interval_ns: u64) -> Self {
+        Self {
+            lost_host_ns,
+            interval_ns,
+        }
+    }
+
+    pub const fn lost_host_ns(self) -> u64 {
+        self.lost_host_ns
+    }
+
+    pub const fn interval_ns(self) -> u64 {
+        self.interval_ns
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Timing {
     limits: TimingLimits,
@@ -85,11 +118,36 @@ impl Timing {
     }
 
     pub fn deadline(self, sent: Instant, duration_ns: u64) -> Option<Deadline> {
-        self.deadline_with_limit(sent, duration_ns, self.limits.max_duration_ns)
+        self.deadline_with_limit(
+            sent,
+            duration_ns,
+            self.limits.max_duration_ns,
+            self.limits.lost_host_ns,
+        )
     }
 
-    pub(crate) fn maintenance_deadline(self, sent: Instant, duration_ns: u64) -> Option<Deadline> {
-        self.deadline_with_limit(sent, duration_ns, MAX_MAINTENANCE_DURATION_NS)
+    /// A maintenance deadline charged with the qualified maintenance bound.
+    /// It refuses a bound that does not cover the duration or that is below
+    /// the ordinary bound.
+    pub fn maintenance_deadline(
+        self,
+        sent: Instant,
+        duration_ns: u64,
+        bound: MaintenanceClockBound,
+    ) -> Option<Deadline> {
+        if !self.covers(bound, duration_ns) {
+            return None;
+        }
+        self.deadline_with_limit(
+            sent,
+            duration_ns,
+            MAX_MAINTENANCE_DURATION_NS,
+            bound.lost_host_ns,
+        )
+    }
+
+    pub(crate) fn covers(self, bound: MaintenanceClockBound, duration_ns: u64) -> bool {
+        bound.interval_ns >= duration_ns && bound.lost_host_ns >= self.limits.lost_host_ns
     }
 
     fn deadline_with_limit(
@@ -97,11 +155,12 @@ impl Timing {
         sent: Instant,
         duration_ns: u64,
         max_duration_ns: u64,
+        lost_host_ns: u64,
     ) -> Option<Deadline> {
         if duration_ns > max_duration_ns {
             return None;
         }
-        let usable = duration_ns.checked_sub(self.limits.lost_host_ns)?;
+        let usable = duration_ns.checked_sub(lost_host_ns)?;
         let unrounded = sent.0.checked_add(usable)?;
         let due = unrounded - unrounded % self.limits.timer_quantum_ns;
         if due <= sent.0 {

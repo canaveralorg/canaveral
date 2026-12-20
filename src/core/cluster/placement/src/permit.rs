@@ -212,3 +212,27 @@ pub struct PermanentReservation {
     pub generation: Version,
     pub node: NodeActor,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Collection, PermanentKind, ProjectScope};
+
+    #[test]
+    fn vm_reservation_matches_the_phase1_evidence_selector() {
+        let object = Object {
+            collection: Collection::Permanent {
+                project: ProjectScope {
+                    organisation_id: Uuid::from_u128(1),
+                    project_id: Uuid::from_u128(2),
+                },
+                resource_kind: PermanentKind::Vm,
+            },
+            id: Uuid::from_u128(3),
+        };
+        assert_eq!(
+            permanent_assignment(object, 0).to_string(),
+            "1043aab4-5602-8f4d-b139-8d0258f454fa"
+        );
+    }
+}

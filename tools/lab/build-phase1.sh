@@ -25,9 +25,13 @@ cargo_home=${CARGO_HOME:-$HOME/.cargo}
 CARGO_ENCODED_RUSTFLAGS=$(printf '%s\037%s' "--remap-path-prefix=$cargo_home=/cargo" "--remap-path-prefix=$PWD=/canaveral")
 export CARGO_ENCODED_RUSTFLAGS
 export CFLAGS="-ffile-prefix-map=$cargo_home=/cargo -ffile-prefix-map=$PWD=/canaveral"
-cargo build --locked --release -p canaverald -p canaveral-cli --features canaverald/lab-raft-faults
+# The daemon has a dev dependency on its own package. A qualified feature
+# can select that dependency and leave the release binary without the hook.
+# lab-sleep-rehearsal lets the supervisor rehearse a planned host sleep on
+# request; see docs/vm-dispatch.md. No other build turns it on.
+cargo build --locked --release -p canaverald -p canaveral-cli --features lab-raft-faults,lab-sleep-rehearsal
 cargo build --locked --release -p canaveral-vm --example qemu-helper
-cargo test --locked --release -p canaveral-vm --test native --no-run --message-format=json > "$build/artifacts.jsonl"
+cargo test --locked --release -p canaveral-vm --test native --no-run --message-format=json,json-render-diagnostics > "$build/artifacts.jsonl"
 native=$(jq -ser '
   [.[] | select(.reason == "compiler-artifact" and .target.name == "native" and
                  .target.kind == ["test"] and .executable != null) | .executable]
@@ -37,7 +41,7 @@ cp "$native" "$out/qemu-native"
 lab_binaries=("$out/qemu-helper" "$out/qemu-native")
 if [[ ${2:-} == --supervised ]]; then
   cargo test --locked --release -p canaverald --bin canaverald --features native-host-fixture \
-    --no-run --message-format=json > "$build/supervisor-artifacts.jsonl"
+    --no-run --message-format=json,json-render-diagnostics > "$build/supervisor-artifacts.jsonl"
   supervisor=$(jq -ser '
     [.[] | select(.reason == "compiler-artifact" and .target.name == "canaverald" and
                    .target.kind == ["bin"] and .profile.test == true and
@@ -63,6 +67,15 @@ done
 node tools/release/cli.mjs describe --build "$out" --target linux-arm64 >/dev/null
 cd "$out"
 ./canaverald --openapi | cmp - "$OLDPWD/src/core/api/openapi.json"
+if ! ./canaverald serve --help | grep -F -- '--loss-timing-lab' >/dev/null ||
+   ! LC_ALL=C grep -aFq 'lab dropped outbound Raft request' ./canaverald; then
+  echo 'phase 1 daemon lacks the lab timing option or the Raft fault hook' >&2
+  exit 1
+fi
+if ! LC_ALL=C grep -aFq 'canaveral::lab_sleep_evidence' ./canaverald; then
+  echo 'phase 1 daemon lacks the lab sleep rehearsal' >&2
+  exit 1
+fi
 ./qemu-native --list | grep -Fx 'real_qemu_kvm_boot: test'
 sha() { sha256sum "$1" | cut -d' ' -f1; }
 supervisor_record='[]'

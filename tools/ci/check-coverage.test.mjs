@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import {
   assertFixtureRequiresSetup, checkRegistry, checkRunners, checkSkippedTests, configLimits, deriveCapabilities, leaseInventories,
-  parseLeaseInventory, registeredRunners, replicationCapabilities, repositoryWorkflows, rustInventory, rustMembers, rustRuns,
+  jobCommands, parseLeaseInventory, registeredRunners, replicationCapabilities, repositoryWorkflows, rustInventory, rustMembers, rustRuns,
   selectRustTests, swiftTestNames, triggerIssues, workloadCapabilities,
 } from './check-coverage.mjs';
 
@@ -137,6 +137,20 @@ test('pinned hosted evidence rejects omitted capabilities and unrelated tests', 
   checkRegistry(setup);
 });
 
+test('the lab jobs run each Node suite once and check native ACLs on macOS', () => {
+  const core = parse(readFileSync(new URL('../../.github/workflows/core.yaml', import.meta.url), 'utf8'));
+  const commands = jobCommands({ jobs: {} }, core);
+  for (const [id, runner] of [['lab-linux', 'ubuntu-24.04'], ['lab-macos', 'macos-15']]) {
+    const job = `core/${id}`;
+    const check = `node tools/ci/check-coverage.mjs --job ${job}`;
+    assert.deepEqual(registeredRunners[job], [runner]);
+    assert.equal(core.jobs[id].steps.at(-1).run, check);
+    const suites = ['node --test tools/lab/lab.test.mjs'];
+    if (id === 'lab-macos') suites.push('node --test tools/release/install.test.mjs');
+    assert.deepEqual(commands[job].filter(command => command.startsWith('node ')), [check, ...suites]);
+  }
+});
+
 test('a registered platform job must keep every runner in its matrix', () => {
   assert.deepEqual(registeredRunners['core/installer'], ['ubuntu-24.04', 'macos-15']);
   const core = parse(readFileSync(new URL('../../.github/workflows/core.yaml', import.meta.url), 'utf8'));
@@ -215,6 +229,7 @@ test('replication traits, limits, membership and gate changes are derived from R
     'assigned_configuration',
     'historical_loss_pins',
     'oldest_historical_loss_pin',
+    'loss_pin_summary',
     'loss_commit_evidence',
     'lookup_loss_outcome',
     'oldest_retained_loss_slot',

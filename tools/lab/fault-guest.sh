@@ -2,6 +2,9 @@
 # Streamed into an owned Linux guest. Mutations run in a transient systemd unit.
 set -euo pipefail
 
+# Each transient worker keeps the exact table name it must remove.
+fault_table_prefix=cvl_lab_fault_
+
 refuse() { printf 'fault: %s\n' "$*" >&2; exit 1; }
 event() {
   local uptime
@@ -10,24 +13,54 @@ event() {
 }
 
 lab_ip() {
-  [[ $1 =~ ^192\.168\.104\.([1-9][0-9]{0,2})$ ]] && (( BASH_REMATCH[1] >= 2 && BASH_REMATCH[1] <= 254 ))
+  [[ $1 =~ ^192\.168\.104\.([1-9][0-9]{0,2})$ ]] && (( BASH_REMATCH[1] <= 254 )) || return 1
+  # With SSH on user-v2, Lima assigns .1 to a guest and uses .2 for
+  # the gateway. Never accept the SSH gateway as either side of a cut.
+  if [[ ${SSH_CONNECTION:-} == '192.168.104.2 '* ]]; then
+    [[ $1 != 192.168.104.2 ]]
+  else
+    [[ $1 != 192.168.104.1 ]]
+  fi
+}
+
+fault_link() {
+  local iface=$1 client client_port server server_port extra
+  [[ $iface =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$ ]] || refuse 'invalid user-v2 interface'
+  read -r client client_port server server_port extra <<< "${SSH_CONNECTION:-}"
+  [[ -n $client && -n $server && $client_port =~ ^[1-9][0-9]{0,4}$ && $client_port -le 65535 &&
+     $server_port == 22 && -z $extra && $SSH_CONNECTION == "$client $client_port $server $server_port" ]] ||
+    refuse 'cannot verify SSH endpoints'
+  if [[ $client == *192.168.104.* || $server == *192.168.104.* ]]; then
+    # Lima 2.3.1 can report lima0 in its configuration but expose the
+    # sole user-v2 link as eth0. Only its directly observed SSH gateway
+    # can use that layout. Never infer the interface from the peer.
+    if [[ $client != 192.168.104.2 || ( $iface != lima0 && $iface != eth0 ) ]] || ! lab_ip "$server" ||
+      ! ip -j -4 route show default | jq -se --arg client "$client" --arg server "$server" '
+        length == 1 and (.[0] | length == 1 and (.[0] |
+          .dev == "eth0" and .gateway == $client and .prefsrc == $server))' >/dev/null; then
+      refuse 'cannot verify the user-v2 SSH gateway'
+    fi
+    iface=eth0
+  fi
+  printf '%s\n' "$iface"
 }
 
 address() {
-  local iface=$1 ip client client_port server server_port
-  [[ $iface =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$ ]] || refuse 'invalid user-v2 interface'
-  read -r client client_port server server_port <<< "${SSH_CONNECTION:-}"
-  [[ -n $client && -n $client_port && -n $server && -n $server_port &&
-     $client != *192.168.104.* && $server != *192.168.104.* ]] || refuse 'cannot verify SSH is separate from the fault link'
+  local iface ip
+  iface=$(fault_link "$1") || exit 1
   ip=$(ip -j -4 address show dev "$iface" scope global | jq -er '
     [.[].addr_info[] | select(.prefixlen == 24 and .scope == "global") | .local] |
     select(length == 1) | .[0]') || refuse 'expected one global /24 address on user-v2'
   lab_ip "$ip" || refuse 'address is outside the pinned user-v2 guest range'
+  if [[ ${SSH_CONNECTION:-} == '192.168.104.2 '* && $SSH_CONNECTION != *" $ip 22" ]]; then
+    refuse 'SSH server does not match the user-v2 address'
+  fi
   printf '%s\n' "$ip"
 }
 
 route_to_peer() {
   local iface=$1 own=$2 peer=$3 current
+  iface=$(fault_link "$iface") || exit 1
   lab_ip "$own" && lab_ip "$peer" && [[ $own != "$peer" ]] || refuse 'invalid fault address pair'
   current=$(address "$iface") || exit 1
   [[ $current == "$own" ]] || refuse 'user-v2 address changed'
@@ -211,7 +244,7 @@ write_worker() {
 
 run_service() {
   local unit="canaveral-lab-fault-$id" state status=0 log
-  local table="cnv_lab_fault_$id"
+  local table="$fault_table_prefix$id"
   state=$(mktemp -d /run/canaveral-lab-fault.XXXXXXXX)
   # Keep the worker independent of SSH. It removes its private state in
   # ExecStopPost, which runs even when systemd terminates its main process.
@@ -237,6 +270,7 @@ apply_fault() {
   case $mode in
     partition|partition-one-way)
       command -v nft >/dev/null || refuse 'install nftables in the guest before partitioning'
+      iface=$(fault_link "$iface") || exit 1
       route_to_peer "$iface" "$own" "$peer"
       ;;
     vm-pause)
@@ -437,12 +471,13 @@ group_restore() {
 
 group_start() {
   local mode=$1 seconds=$2 iface=$3 installation=$4 plan=$5
-  local state unit="canaveral-lab-cut-$id.service" table="cnv_lab_fault_$id" i
+  local state unit="canaveral-lab-cut-$id.service" table="$fault_table_prefix$id" i
   local local_direct local_raft mesh_link local_mesh local_port namespace wireguard
   local -a peer_nodes=() peer_direct=() peer_raft=() peer_mesh=() peer_ports=() rules=()
   [[ $mode == paths || $mode == paths-one-way || $mode == raft-requests-one-way ]] || refuse 'invalid cut mode'
   [[ $seconds =~ ^[1-9][0-9]{0,2}$ && $seconds -le 300 ]] || refuse 'invalid cut duration'
   group_uuid "$installation" || refuse 'invalid installation'
+  iface=$(fault_link "$iface") || exit 1
   group_plan "$plan"
   verify_group_routes
   state=$(mktemp -d /run/canaveral-lab-cut.XXXXXXXX)
@@ -503,6 +538,7 @@ group_routes() {
   local local_direct local_raft mesh_link local_mesh local_port namespace wireguard
   local -a peer_nodes=() peer_direct=() peer_raft=() peer_mesh=() peer_ports=()
   group_uuid "$installation" || refuse 'invalid installation'
+  iface=$(fault_link "$iface") || exit 1
   group_plan "$plan"
   verify_group_routes
 }

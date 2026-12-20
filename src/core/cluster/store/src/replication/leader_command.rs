@@ -66,6 +66,11 @@ pub(crate) struct PendingLeaderCommand {
 }
 
 impl PendingLeaderCommand {
+    /// The staged command that still waits for its confirmation entry.
+    pub(crate) fn command(&self) -> &Command {
+        &self.request.command
+    }
+
     pub(crate) fn valid(
         &self,
         marker: crate::StoreMarker,
@@ -193,6 +198,29 @@ impl SqliteStore {
             .as_ref()
             .ok_or(LeaderCommandError::Unavailable)?;
         lane.write_leader_command(authority, command, guard).await
+    }
+
+    /// Start, or keep, this leadership's local wait for a fresh loss before
+    /// any loss is proposed, so that the first proposal need not install it.
+    ///
+    /// The call checks that `authority` is the local current-term leader
+    /// token. An intact wait needs only a local clock check. Installation
+    /// takes the membership lock without waiting, establishes a fresh own-term
+    /// ReadIndex in the pinned roster, waits for it to apply and records the
+    /// sample within one store RPC budget.
+    /// A repeat under the same authority with an unbroken clock keeps the
+    /// original installation time. A new term, membership revision, restart,
+    /// snapshot installation or clock break starts a full new wait. A failed
+    /// barrier or refused clock drops the anchor, so the next call installs
+    /// again. Contention during installation returns `Unavailable` with the
+    /// anchor unchanged. The call appends nothing and grants no authority:
+    /// every loss still passes its own timed admission. Dropping the future
+    /// cannot skip the invalidation of a failed attempt.
+    pub async fn prepare_loss_wait(&self, authority: LeaderCommandAuthority) -> StorageResult<()> {
+        let lane = self.replication.clone().ok_or(StoreError::Unavailable)?;
+        tokio::spawn(async move { lane.prepare_loss_wait(authority).await })
+            .await
+            .map_err(|_| StoreError::Unavailable)?
     }
 }
 

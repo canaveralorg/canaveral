@@ -40,10 +40,16 @@ ran_exactly() {
 run_fixture() {
   local name=$1 mutation=${2:-} label=${3:-}
   local log="$logs/$name${mutation:+-$mutation}.log" status=0 captured
+  printf 'FIXTURE_START fixture=%s mutation=%s\n' "$name" "${mutation:-none}"
   # Keep the diagnostics readable by the runner account after the privileged test.
   # shellcheck disable=SC2024
   sudo -n /usr/bin/env MESH_MACOS_HOSTED=1 ${mutation:+MESH_MACOS_MUTATION=$mutation} "$fixture" \
     --exact "macos::native::qualification::$name" --ignored --nocapture >"$log" 2>&1 || status=$?
+  if ((status == 124)); then
+    cat "$log" >&2
+    printf 'FAILED: %s (%s) timed out before fixture teardown completed\n' "$name" "${mutation:-no mutation}" >&2
+    exit 124
+  fi
   if [[ -n $mutation ]]; then
     captured=$(sed -nE "s/^.*WIRE_ASSERT_FAIL $label captured=([1-9][0-9]*)$/\1/p" "$log" | head -n 1)
     if ((status != 0)) && ran_exactly "$log" failed && grep -qx "MUTATION $mutation" "$log" &&

@@ -26,14 +26,16 @@ use crate::{
 use uuid::Uuid;
 
 pub use crate::apply::compose::{
-    lost_vm_needs_release, release_lost_vm, replace_stateless_vm, replacement_receipt,
+    lost_vm_needs_release, promote_rejoined_node, rejoin_node, release_lost_vm,
+    replace_stateless_vm, replacement_receipt, RejoinCertificate, RejoinCleanup, RejoinRequest,
 };
 pub use crate::apply::{
     PruneTarget, Reader, ReceiptBudget, ReceiptKey, ReceiptPrincipal, Record, RecordKey,
     SetupRecord, Transaction,
 };
 pub use crate::cluster_records::{
-    check_inventory_grant, lease_inventory_row, loss_timing_profile, protected_host_liveness,
+    check_inventory_grant, check_inventory_grant_in, lease_inventory_row, loss_timing_profile,
+    protected_host_liveness,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -104,7 +106,9 @@ pub fn node_row(reader: &dyn Reader, id: Uuid) -> StorageResult<Option<Node>> {
 
 pub fn mesh_fences(reader: &dyn Reader) -> StorageResult<MeshFences> {
     match reader.get(&RecordKey::MeshFences)? {
-        Some(Record::MeshFences(fences)) => Ok(fences),
+        // Gate live reads with the same checks as snapshot installation.
+        // A malformed successor must never disable recovery quarantine.
+        Some(Record::MeshFences(fences)) if fences.valid() => Ok(fences),
         None => Ok(MeshFences::default()),
         _ => Err(StoreError::Corrupt),
     }

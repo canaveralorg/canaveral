@@ -3,7 +3,7 @@ mod routed;
 
 use crate::link::Link;
 use crate::policy::{self, Filter, Port};
-use crate::resolver::{AddressGroups, Rotation};
+use crate::resolver::{AddressGroups, Lookup, Rotation};
 use crate::*;
 use std::ffi::{c_int, c_ulong};
 use std::fs::File;
@@ -293,10 +293,12 @@ impl Linux {
     pub fn new(config: LinuxConfig) -> Result<Self, Error> {
         if config.dns_port == 0
             || config.denied.len() > 256
-            || config
-                .uplink
-                .as_ref()
-                .is_some_and(|name| !name_ok(name) || name.starts_with("cb") || name == "lo")
+            || config.uplink.as_ref().is_some_and(|name| {
+                !name_ok(name)
+                    || name.starts_with("cb")
+                    || name == "lo"
+                    || policy::reserved_uplink(name)
+            })
             || config.upstream.is_some_and(|address| {
                 address.port() == 0
                     || !policy::public(*address.ip())
@@ -555,6 +557,9 @@ impl Linux {
             .iter()
             .map(|endpoint| names.port(endpoint))
             .collect();
+        if !self.uplink_placeholder_free()? {
+            return Err(Error::Engine);
+        }
         let signature = self.signature(names, inventory)?;
         let mut content = String::new();
         for family in tables.keys() {
@@ -565,7 +570,7 @@ impl Linux {
                 name: &names.bridge,
                 owner: &signature,
                 subnet: inventory.subnet,
-                uplink: self.config.uplink.as_deref().unwrap_or("cnv-no-uplink"),
+                uplink: self.config.uplink.as_deref().unwrap_or(policy::NO_UPLINK),
                 denied: &self.config.denied,
                 dns_port: self.config.dns_port,
                 mesh: self.mesh_interface(inventory.subnet)?,
@@ -592,7 +597,26 @@ impl Linux {
         }
     }
 
+    /// Whether no link carries a missing-uplink placeholder, or the engine has
+    /// a real uplink and so names none (see [`policy::uplink_placeholder_taken`]).
+    fn uplink_placeholder_free(&self) -> Result<bool, Error> {
+        if self.config.uplink.is_some() {
+            return Ok(true);
+        }
+        let links = self.links()?;
+        if policy::uplink_placeholder_taken(links.iter().map(|link| link.ifname.as_str())) {
+            fixture_note(format_args!(
+                "a link carries a missing-uplink placeholder name; project filters are refused"
+            ));
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
     fn rules_match(&self, names: &Names, inventory: &Inventory) -> Result<bool, Error> {
+        if !self.uplink_placeholder_free()? {
+            return Ok(false);
+        }
         let tables = self.tables(names)?;
         let signature = self.signature(names, inventory)?;
         let verified = tables.len() == 2 && tables.values().all(|actual| actual == &signature);
@@ -1382,7 +1406,7 @@ impl ProjectNetworks<Linux> {
     pub fn poll_dns(&mut self, floors: &AuthorityFloors) -> Result<usize, Error> {
         self.refresh(floors)?;
         self.dns_server().poll_using(|view, network, name, now| {
-            Some(AddressGroups {
+            Lookup::Groups(AddressGroups {
                 local: view.ready(network, name, now),
                 remote: Vec::new(),
             })
@@ -1417,6 +1441,7 @@ impl DnsServer {
 
     /// The caller supplies committed addresses in replica order. A local
     /// address requires its exact live attachment in the network view.
+    /// `None`, like an answer with nothing live, is SERVFAIL.
     pub fn poll_project(
         &self,
         mut published: impl FnMut(
@@ -1425,21 +1450,29 @@ impl DnsServer {
             Deadline,
         ) -> Option<(Vec<AttachmentHandle>, Vec<Ipv4Addr>)>,
     ) -> Result<usize, Error> {
+        self.poll_project_answers(|network, name, now| match published(network, name, now) {
+            Some((handles, remote)) => ProjectAnswer::Records(handles, remote),
+            None => ProjectAnswer::Unavailable,
+        })
+    }
+
+    /// [`Self::poll_project`] for a caller that can also prove a name
+    /// absent: [`ProjectAnswer::Absent`] is NXDOMAIN.
+    pub fn poll_project_answers(
+        &self,
+        mut published: impl FnMut(Network, &EndpointName, Deadline) -> ProjectAnswer,
+    ) -> Result<usize, Error> {
         self.poll_using(|view, network, name, now| {
-            let (handles, remote) = published(network, name, now)?;
-            let local = view
-                .committed(network, name, now, &handles)
-                .unwrap_or_default();
-            if local.is_empty() && remote.is_empty() {
-                return None;
-            }
-            Some(AddressGroups { local, remote })
+            published(network, name, now).lookup(|handles| {
+                view.committed(network, name, now, handles)
+                    .unwrap_or_default()
+            })
         })
     }
 
     fn poll_using(
         &self,
-        mut lookup: impl FnMut(&DnsView, Network, &EndpointName, Deadline) -> Option<AddressGroups>,
+        mut lookup: impl FnMut(&DnsView, Network, &EndpointName, Deadline) -> Lookup,
     ) -> Result<usize, Error> {
         let mut sockets = self.sockets.lock().map_err(|_| Error::Engine)?;
         let Sockets {
@@ -1479,11 +1512,11 @@ impl DnsServer {
                         return None;
                     }
                     match crate::resolver::resolve_tcp(query, |name| {
-                        Some(rotation.order(
+                        rotation.answer(
                             handle.attachment(),
                             name,
-                            lookup(&view, *network, name, clock)?,
-                        ))
+                            lookup(&view, *network, name, clock),
+                        )
                     }) {
                         DnsAction::Reply(reply) => Some(reply),
                         _ => None,
@@ -1526,7 +1559,7 @@ impl DnsServer {
                     now,
                     self.upstream.is_some(),
                     |view, network, name, clock| {
-                        Some(rotation.order(client, name, lookup(view, network, name, clock)?))
+                        rotation.answer(client, name, lookup(view, network, name, clock))
                     },
                 ) {
                     DnsServe::Reply(reply, deadline) => {

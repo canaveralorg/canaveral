@@ -32,6 +32,9 @@ impl<H: Host> Installer<'_, H> {
             serde_json::from_slice(&self.host.read(self.layout.manifest, DOCUMENT_LIMIT)?)
                 .map_err(|_| foreign())?;
         manifest.deployment.validate().map_err(|_| foreign())?;
+        if manifest.deployment.lab_hooks() && self.layout.platform != Platform::Linux {
+            return Err(foreign());
+        }
         if manifest.schema != SCHEMA
             || manifest.paths != self.layout.into()
             || manifest.config_sha256 != hash(&manifest.deployment.config().map_err(|_| foreign())?)
@@ -153,10 +156,19 @@ impl<H: Host> Installer<'_, H> {
         Ok(())
     }
 
-    pub(super) fn prune_assets(&self, manifest: &Manifest, keep: Option<&Release>) -> Result<()> {
+    /// Remove every asset except those of `keep` and, with `keep_imports`, the
+    /// `dsimport` documents.
+    pub(super) fn prune_assets(
+        &self,
+        manifest: &Manifest,
+        keep: Option<&Release>,
+        keep_imports: bool,
+    ) -> Result<()> {
         self.check_assets(manifest)?;
         for name in self.host.children(self.layout.assets)? {
-            if keep.is_some_and(|release| release.assets().any(|digest| *digest == name)) {
+            if keep_imports && matches!(name.as_str(), "account.import" | "group.import")
+                || keep.is_some_and(|release| release.assets().any(|digest| *digest == name))
+            {
                 continue;
             }
             if name == STATE_BACKUP {
@@ -171,7 +183,7 @@ impl<H: Host> Installer<'_, H> {
     pub(super) fn finish_cleanup(&self, manifest: &mut Manifest) -> Result<()> {
         if manifest.cleanup {
             let keep = manifest.release.as_ref();
-            self.prune_assets(manifest, keep)?;
+            self.prune_assets(manifest, keep, false)?;
             manifest.blobs.retain(|name| {
                 keep.is_some_and(|release| release.assets().any(|digest| digest == name))
             });

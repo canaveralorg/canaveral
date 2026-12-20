@@ -13,6 +13,7 @@ pub mod network;
 mod operation;
 mod permanent;
 pub mod persistence;
+mod recovery_approval;
 mod recovery_key;
 mod remote_service;
 mod store;
@@ -66,21 +67,22 @@ pub use canaveral_domain_identity::{
     OPERATOR_ORGANISATION_FIELDS,
 };
 pub use canaveral_domain_network::{
-    canonical_hostname, AcmeEnvironment, HostnameAcmeAccount, HostnameAcmeAccountUpdate,
-    HostnameCertificate, HostnameCertificateLifetime, HostnameCertificateMaterial,
-    HostnameCertificateState, HostnameCertificateStatus, HostnameChallengeGrant,
-    HostnameChallengeResponse, HostnameClaim, HostnameHttpGrant, HostnameHttpsGrant,
-    HostnameLimits, HostnameOrder, HostnameOrderFailure, HostnameOrderState, HostnameOrderUpdate,
-    HostnameProofResult, HostnameQuery, HostnameState, HostnameStatus, HostnameVerification,
-    HostnameWrappingKeyCheck, HostnameWrappingKeyIssue, HostnameWrappingKeyStatus, IngressBackend,
-    IngressBind, IngressLimits, IngressObservations, IngressPortRange, IngressPreparation,
-    IngressProjection, IngressPublication, IngressQuery, IngressReason, IngressRetirement,
-    IngressRuntimeState, IngressState, IngressStatus, SharedWebListeners, WrappedHostnameKey,
-    HOSTNAME_CHALLENGE_FRESH_SECONDS, HOSTNAME_FAILED_PROOF_INTERVAL, HOSTNAME_ORDER_RETRY_SECONDS,
-    HOSTNAME_PROOF_MAX_AGE, INGRESS_ACK_BUDGET_MILLIS, INGRESS_ACTIVATION_MARGIN_SECONDS,
-    INGRESS_FASTEST_REFRESH_MILLIS, INGRESS_GRANT_SECONDS, INGRESS_PROJECTION_VERSION,
-    INGRESS_REFRESH_WINDOW_MILLIS, MAX_HOSTNAME_CHAIN_BYTES, MAX_HOSTNAME_ORDERS_PER_DAY,
-    MAX_HOSTNAME_PRIVATE_KEY_BYTES, MAX_INGRESS_BINDS, MAX_INGRESS_LISTENERS_PER_NODE,
+    canonical_hostname, projected_hostname, replay_canonical_hostname, AcmeEnvironment,
+    HostnameAcmeAccount, HostnameAcmeAccountUpdate, HostnameCertificate,
+    HostnameCertificateLifetime, HostnameCertificateMaterial, HostnameCertificateState,
+    HostnameCertificateStatus, HostnameChallengeGrant, HostnameChallengeResponse, HostnameClaim,
+    HostnameHttpGrant, HostnameHttpsGrant, HostnameLimits, HostnameOrder, HostnameOrderFailure,
+    HostnameOrderState, HostnameOrderUpdate, HostnameProofResult, HostnameQuery, HostnameState,
+    HostnameStatus, HostnameVerification, HostnameWrappingKeyCheck, HostnameWrappingKeyIssue,
+    HostnameWrappingKeyStatus, IngressBackend, IngressBind, IngressLimits, IngressObservations,
+    IngressPortRange, IngressPreparation, IngressProjection, IngressPublication, IngressQuery,
+    IngressReason, IngressRetirement, IngressRuntimeState, IngressState, IngressStatus,
+    SharedWebListeners, WrappedHostnameKey, HOSTNAME_CHALLENGE_FRESH_SECONDS,
+    HOSTNAME_FAILED_PROOF_INTERVAL, HOSTNAME_ORDER_RETRY_SECONDS, HOSTNAME_PROOF_MAX_AGE,
+    INGRESS_ACK_BUDGET_MILLIS, INGRESS_ACTIVATION_MARGIN_SECONDS, INGRESS_FASTEST_REFRESH_MILLIS,
+    INGRESS_GRANT_SECONDS, INGRESS_PROJECTION_VERSION, INGRESS_REFRESH_WINDOW_MILLIS,
+    MAX_HOSTNAME_CHAIN_BYTES, MAX_HOSTNAME_ORDERS_PER_DAY, MAX_HOSTNAME_PRIVATE_KEY_BYTES,
+    MAX_INGRESS_BINDS, MAX_INGRESS_LISTENERS_PER_NODE,
 };
 pub use canaveral_domain_storage::{
     volume_engine_id, volume_object, Volume, VolumeAccess, VolumeCondition, VolumeDispatch,
@@ -102,7 +104,7 @@ pub use container::{
     ServiceSpec, VisitAction, VisitPlacement, MAX_SERVICE_CONTAINERS, MAX_SERVICE_REPLICAS,
     SERVICE_ENDPOINT_CONSUMER_MARGIN_SECONDS, SERVICE_OBSERVATION_STALE_SECONDS,
 };
-pub use mesh_authority::{MeshFences, MeshReadBack, MeshRevocation};
+pub use mesh_authority::{MeshFences, MeshReadBack, MeshRevision, MeshRevocation};
 pub use model::{
     issuer_deadline, Applied, Collection, Command, CommandV2, ErrorCode, Fingerprint, Mutation,
     Object, Operation, Outcome, Problem, ProjectScope, Resource, Timestamp, Version,
@@ -116,6 +118,12 @@ pub use permanent::{
     PermanentSpec, PermanentState, PlacementBlockReason, RemotePlacementStep, ReplicaReport,
     ReplicaState, ReplicaSteps, RouteAudience, RouteBackend, RouteListener, RouteSpec, SecretRef,
     StopEvidence, VolumeRef,
+};
+pub use recovery_approval::{
+    approval_message, verify_approval, ApprovalFormatError, ApprovalWindow, RecoveryApproval,
+    RecoveryLogPosition, SignedRecoveryApproval, MAX_RECOVERY_APPROVAL_BYTES,
+    MAX_RECOVERY_APPROVAL_LIFETIME_SECS, RECOVERY_APPROVAL_CLOCK_SKEW_SECS,
+    RECOVERY_APPROVAL_CONTEXT,
 };
 pub use recovery_key::{
     recovery_key_fingerprint, rotation_message, valid_recovery_public_key, verify_rotation,

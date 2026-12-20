@@ -1,5 +1,6 @@
 use super::*;
 use canaveral_domain::network::{HostProjectNetwork, ProjectEndpointSnapshot};
+use canaverald::control_renewal::AuthorityEpoch;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 
@@ -18,6 +19,13 @@ const SCAN_PAUSE: Duration = Duration::from_secs(2);
 /// consumer 14 s, so that keeps 7 s of slack. One request per step keeps
 /// the loop within 20 of a node's 32 placement requests per five seconds.
 const SCAN_STEP: Duration = Duration::from_millis(250);
+/// The requests lost for want of a connection for which the member still
+/// retries and catches up at the scan step. Refused and reset connections
+/// fail at once, and these then span the 14 s a running sample leaves a
+/// consumer. Later retries cannot keep a name published when the path was
+/// lost, so the member returns to its ordinary pace until a scan runs
+/// without a loss.
+const CATCH_UP_REQUESTS: u32 = 56;
 /// A poll needs a mesh grant: an open gate, a verified direct path to the
 /// controller and at least 10 s left. Without one the member withholds the
 /// poll, so no new work is dispatched, but it keeps observing and reporting
@@ -264,6 +272,8 @@ struct Journal {
 
 pub(super) struct Member {
     journal: Journal,
+    /// The member's pinned epoch. Every dispatch must name it exactly.
+    epoch: AuthorityEpoch,
     file: std::path::PathBuf,
     after: Option<Uuid>,
     poll_failed: bool,
@@ -290,14 +300,33 @@ pub(super) struct Member {
     /// When each launch this member has not yet seen running was
     /// received, for the launch milestones only.
     launches: BTreeMap<u64, std::time::Instant>,
-    /// Whether the pending report last failed for want of a connection to
-    /// control. It is retried at the next scan step, so it reaches control
-    /// within a step of the path coming back rather than after a full pause.
-    report_unreached: bool,
+    /// Whether the last poll or report failed for want of a connection to
+    /// control. A pending report, or a poll while work is executing, is
+    /// retried at the next scan step, so it reaches control within a step of
+    /// the path coming back rather than after a full pause.
+    unreached: bool,
+    /// A poll or report failed for want of a connection during the scan
+    /// under way. The work before the point where it stopped has not
+    /// reported since, so the next scan starts at the next step instead of
+    /// after the full pause.
+    catch_up: bool,
+    /// The requests lost for want of a connection since the last scan that
+    /// ran without losing one. Past `CATCH_UP_REQUESTS` neither retries nor
+    /// scans are hurried.
+    lost: u32,
 }
 
 impl Member {
+    #[cfg(test)]
     pub(super) fn open(directory: &Path, subject: SubjectId) -> Result<Self, Failure> {
+        Self::open_at(directory, subject, AuthorityEpoch::BOOTSTRAP)
+    }
+
+    pub(super) fn open_at(
+        directory: &Path,
+        subject: SubjectId,
+        epoch: AuthorityEpoch,
+    ) -> Result<Self, Failure> {
         let file = directory.join(JOURNAL);
         let journal = load::<Journal>(&file)?;
         let journal = match journal {
@@ -315,6 +344,7 @@ impl Member {
         };
         Ok(Self {
             journal,
+            epoch,
             file,
             after: None,
             poll_failed: false,
@@ -328,26 +358,40 @@ impl Member {
             out_of_sequence: BTreeSet::new(),
             resync: None,
             launches: BTreeMap::new(),
-            report_unreached: false,
+            unreached: false,
+            catch_up: false,
+            lost: 0,
         })
     }
 
     /// How long to wait before the next pass: a short step while a scan is
     /// under way (a report to send, more dispatches to poll or more executing
-    /// work to observe while polls are withheld, or a pending report that
-    /// last failed for want of a connection), otherwise and after any other
-    /// failure a full pause.
+    /// work to observe while polls are withheld, or a scan to catch up after
+    /// a lost connection), or after a pending report or a poll with work
+    /// executing that failed for want of a connection; otherwise and after
+    /// any other failure a full pause. A sustained loss of connections ends
+    /// the catching up and the retries (`CATCH_UP_REQUESTS`).
     pub(super) fn next_pause(&self, passed: bool) -> Duration {
         let report = matches!(self.journal.active, Some(Stage::Report { .. }));
+        let hurry = self.lost <= CATCH_UP_REQUESTS;
         let mid_scan = self.after.is_some()
             || self.resync.is_some()
             || (self.withheld && self.sweep.is_some())
-            || report;
-        if (passed && mid_scan) || (!passed && report && self.report_unreached) {
+            || report
+            || (hurry && self.catch_up);
+        let retry = hurry && self.unreached && (report || !self.executing.is_empty());
+        if (passed && mid_scan) || (!passed && retry) {
             SCAN_STEP
         } else {
             SCAN_PAUSE
         }
+    }
+
+    /// Record whether a poll or report reached control.
+    fn record_contact(&mut self, error: Option<&Failure>) {
+        self.unreached = matches!(error, Some(Failure::Network));
+        self.catch_up |= self.unreached;
+        self.lost = self.lost.saturating_add(u32::from(self.unreached));
     }
 
     fn set(&mut self, journal: Journal) -> Result<(), Failure> {
@@ -421,7 +465,7 @@ impl Member {
         let subject = self.journal.subject;
         if let Some(Stage::Report { progress }) = self.journal.active {
             let sent = send_report(subject, progress, probe, exchange).await;
-            self.report_unreached = matches!(sent, Err(Failure::Network));
+            self.record_contact(sent.as_ref().err());
             match sent {
                 Ok(()) => {
                     if let Some(executor) = executor {
@@ -479,7 +523,12 @@ impl Member {
         }
         if self.after.is_none() {
             // A new scan. A complete previous one shows which executing work
-            // control still delivers.
+            // control still delivers. It visits all executing work, so it
+            // also catches up after a lost connection. A previous scan
+            // without a loss restores the fast retry.
+            if !std::mem::take(&mut self.catch_up) {
+                self.lost = 0;
+            }
             let scanned = std::mem::take(&mut self.scanned);
             if std::mem::take(&mut self.scan_complete) {
                 self.executing.retain(|permit, _| scanned.contains(permit));
@@ -510,7 +559,7 @@ impl Member {
             };
             if recipient != subject
                 || echoed != nonce
-                || epoch != EPOCH
+                || !self.epoch.admits(epoch)
                 || revision < self.journal.revision
             {
                 return Err(local("stale or foreign placement reply"));
@@ -529,6 +578,7 @@ impl Member {
             Ok((controller, revision, dispatch, next_after))
         }
         .await;
+        self.record_contact(polled.as_ref().err());
         let (controller, revision, dispatch, next_after) = match polled {
             Ok(reply) => reply,
             Err(Failure::Local(reason)) if reason == POLL_WITHHELD => {
@@ -911,6 +961,7 @@ where
 pub(super) async fn run_member<F, Fut>(
     directory: &Path,
     subject: SubjectId,
+    epoch: AuthorityEpoch,
     probe: mesh::Probe,
     executor: Option<&dyn Executor>,
     mut exchange: F,
@@ -918,7 +969,7 @@ pub(super) async fn run_member<F, Fut>(
     F: FnMut(Request, mesh::Probe) -> Fut,
     Fut: Future<Output = Result<Reply, Failure>>,
 {
-    let Ok(mut member) = Member::open(directory, subject) else {
+    let Ok(mut member) = Member::open_at(directory, subject, epoch) else {
         tracing::error!("remote dispatch journal unavailable");
         std::future::pending::<()>().await;
         return;
@@ -1573,10 +1624,11 @@ mod tests {
     }
 
     /// A report that fails for want of a connection to control is retried
-    /// at the next scan step, so after a cut it reaches control within a
-    /// step of the path coming back instead of up to a full pause later.
-    /// An answer from control, such as unavailable or rate limited, still
-    /// waits a full pause, and no step sends more than one request.
+    /// at the next scan step, so after a short cut it reaches control within
+    /// a step of the path coming back instead of up to a full pause later.
+    /// After `CATCH_UP_REQUESTS` lost requests it is retried once per full
+    /// pause. An answer from control, such as unavailable or rate limited,
+    /// always waits a full pause, and no step sends more than one request.
     #[tokio::test]
     async fn an_unreached_report_is_retried_at_the_next_scan_step() {
         let directory = tempfile::tempdir().unwrap();
@@ -1600,43 +1652,53 @@ mod tests {
             assert_eq!(member.next_pause(false), SCAN_PAUSE);
         }
 
-        // Control is unreachable until 40 s, then accepts the report.
-        let clock = Cell::new(Duration::ZERO);
-        let restored = Duration::from_secs(40);
-        let attempts = RefCell::new(Vec::new());
-        let mut exchange = |request, _: mesh::Probe| {
-            let Request::Report {
-                nonce,
-                progress: sent,
-            } = request
-            else {
-                panic!("a pending report goes first");
-            };
-            assert_eq!(sent, progress);
-            attempts.borrow_mut().push(clock.get());
-            ready(if clock.get() < restored {
-                Err(Failure::Network)
-            } else {
-                Ok(Reply::Reported {
-                    nonce,
-                    recipient: subject,
-                    progress,
+        // Control is unreachable until it accepts the report, within the
+        // fast retries or well past them.
+        for (seconds, within, sent_requests) in [(10, SCAN_STEP, 41), (40, SCAN_PAUSE, 70)] {
+            member
+                .set(Journal {
+                    active: Some(Stage::Report { progress }),
+                    ..member.journal
                 })
-            })
-        };
-        while member.journal.active.is_some() {
-            let passed = member.pass(&probe, None, &mut exchange).await.is_ok();
-            assert!(passed || matches!(member.journal.active, Some(Stage::Report { .. })));
-            clock.set(clock.get() + member.next_pause(passed));
+                .unwrap();
+            member.lost = 0;
+            let clock = Cell::new(Duration::ZERO);
+            let restored = Duration::from_secs(seconds);
+            let attempts = RefCell::new(Vec::new());
+            let mut exchange = |request, _: mesh::Probe| {
+                let Request::Report {
+                    nonce,
+                    progress: sent,
+                } = request
+                else {
+                    panic!("a pending report goes first");
+                };
+                assert_eq!(sent, progress);
+                attempts.borrow_mut().push(clock.get());
+                ready(if clock.get() < restored {
+                    Err(Failure::Network)
+                } else {
+                    Ok(Reply::Reported {
+                        nonce,
+                        recipient: subject,
+                        progress,
+                    })
+                })
+            };
+            while member.journal.active.is_some() {
+                let passed = member.pass(&probe, None, &mut exchange).await.is_ok();
+                assert!(passed || matches!(member.journal.active, Some(Stage::Report { .. })));
+                clock.set(clock.get() + member.next_pause(passed));
+            }
+            let attempts = attempts.into_inner();
+            let accepted = *attempts.last().unwrap();
+            assert!(accepted >= restored && accepted < restored + within);
+            for (index, pair) in attempts.windows(2).enumerate() {
+                let fast = index < CATCH_UP_REQUESTS as usize;
+                assert_eq!(pair[1] - pair[0], if fast { SCAN_STEP } else { SCAN_PAUSE });
+            }
+            assert_eq!(attempts.len(), sent_requests);
         }
-        let attempts = attempts.into_inner();
-        let accepted = *attempts.last().unwrap();
-        assert!(accepted >= restored && accepted < restored + SCAN_STEP);
-        assert!(attempts
-            .windows(2)
-            .all(|pair| pair[1] - pair[0] == SCAN_STEP));
-        // Twenty requests per five seconds, within a node's placement limit.
-        assert_eq!(attempts.len(), 161);
     }
 
     #[tokio::test]
@@ -1864,6 +1926,47 @@ mod tests {
         }
     }
 
+    /// A dispatch must name the member's pinned epoch. The check follows the
+    /// pin rather than the bootstrap epoch: a member pinned elsewhere refuses
+    /// bootstrap replies, and a bootstrap member refuses every other epoch.
+    #[tokio::test]
+    async fn dispatch_must_name_the_members_pinned_epoch() {
+        let subject = subject();
+        let valid = dispatch();
+        let (probe, _) = mesh::probe_channel();
+        let later = canaverald::control_renewal::AuthorityEpoch::new(2).unwrap();
+        for (pin, replied) in [
+            (later, EPOCH),
+            (later, 3),
+            (canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP, 2),
+            (canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP, 0),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut member = Member::open_at(directory.path(), subject, pin).unwrap();
+            let mut exchange = |request, _: mesh::Probe| {
+                let Request::Poll { nonce, .. } = request else {
+                    panic!("a dispatch of another epoch was acknowledged");
+                };
+                ready(Ok(Reply::Dispatch {
+                    nonce,
+                    recipient: subject,
+                    controller: control(),
+                    epoch: replied,
+                    revision: 10,
+                    dispatch: Some(Box::new(valid.clone())),
+                    next_after: None,
+                }))
+            };
+            assert!(
+                member.pass(&probe, None, &mut exchange).await.is_err(),
+                "pin {} reply {replied}",
+                pin.get()
+            );
+            assert!(member.journal.active.is_none());
+            assert_eq!(member.journal.revision, 0);
+        }
+    }
+
     /// A withheld poll (no mesh grant) dispatches nothing new, while the work
     /// already executing keeps reporting at the scan cadence, and an exit
     /// seen during the outage is reported once and acknowledged.
@@ -1983,6 +2086,269 @@ mod tests {
         assert_eq!(exited.acknowledgements.load(Ordering::SeqCst), 1);
         assert_eq!(exited.starts.load(Ordering::SeqCst), 0);
         assert!(member.executing.is_empty());
+    }
+
+    /// The serving time an accepted running sample leaves a consumer of the
+    /// endpoint page: the 25 s running grant less the 11 s consumer margin.
+    const RUNNING_SERVING: Duration = Duration::from_secs(14);
+
+    /// The member loop across a control cut of `length` from `cut`, on a
+    /// host running two replicas. Without `blackhole` a request during the
+    /// cut fails at once, as when control refuses or cannot route it. With
+    /// it the path drops packets: a connection attempt made during the cut
+    /// retransmits its SYN after 1 s and 3 s and gives up at the 4 s connect
+    /// bound, so it completes at the first retransmission after the path
+    /// returns, if there is one. The
+    /// mesh grant ends 16 s into the cut and is renewed 1 s after the path
+    /// returns, so a poll with less than 10 s of grant left is withheld
+    /// meanwhile. Requests take no time otherwise. Returns, for each permit,
+    /// when control accepted its reports.
+    async fn reports_across_a_cut(
+        cut: Duration,
+        length: Duration,
+        blackhole: bool,
+    ) -> Vec<Vec<Duration>> {
+        let restored = cut + length;
+        let run = member_across(cut..restored, restored + Duration::from_secs(8), |sent| {
+            if sent < cut || sent >= restored {
+                Ok(sent)
+            } else if !blackhole {
+                Err(Duration::ZERO)
+            } else {
+                [1, 3]
+                    .map(|after| sent + Duration::from_secs(after))
+                    .into_iter()
+                    .find(|retransmit| *retransmit >= restored)
+                    .ok_or(Duration::from_secs(4))
+            }
+        })
+        .await;
+        run.accepted
+    }
+
+    /// When the member sent each request, and for each permit when control
+    /// accepted its reports.
+    struct MemberRun {
+        requests: Vec<Duration>,
+        accepted: Vec<Vec<Duration>>,
+    }
+
+    /// The member loop on a host running two replicas until `until`. `path`
+    /// says, for a request sent at a time, when it reaches control, or how
+    /// long it takes to fail for want of a connection. The mesh grant ends
+    /// 16 s into `grant_outage` and is renewed 1 s after it.
+    async fn member_across(
+        grant_outage: std::ops::Range<Duration>,
+        until: Duration,
+        mut path: impl FnMut(Duration) -> Result<Duration, Duration>,
+    ) -> MemberRun {
+        let directory = tempfile::tempdir().unwrap();
+        let subject = subject();
+        let mut works = Vec::new();
+        for replica in 0..2 {
+            let mut dispatch = dispatch();
+            dispatch.work.replica = replica;
+            dispatch.work.permit.id = 8 + u64::from(replica);
+            dispatch.assignment_id = permanent_assignment(dispatch.work.object, replica);
+            dispatch.progress = Some(RemoteProgress {
+                work: dispatch.work,
+                sequence: 2,
+                result: RemoteResult::Started,
+            });
+            works.push(dispatch);
+        }
+        let executor = FakeExecutor::new(RemoteResult::Started);
+        let mut member = Member::open(directory.path(), subject).unwrap();
+        let (probe, _probes) = mesh::probe_channel();
+        let clock = Cell::new(Duration::ZERO);
+        let committed = RefCell::new(
+            works
+                .iter()
+                .map(|dispatch| dispatch.progress)
+                .collect::<Vec<_>>(),
+        );
+        let accepted = RefCell::new(vec![Vec::new(); works.len()]);
+        let mut requests = Vec::new();
+        let mut exchange = |request, _: mesh::Probe| {
+            let sent = clock.get();
+            requests.push(sent);
+            let at = match path(sent) {
+                Ok(at) => at,
+                Err(spent) => {
+                    clock.set(sent + spent);
+                    return ready(Err(Failure::Network));
+                }
+            };
+            clock.set(at);
+            let granted = at >= grant_outage.end + Duration::from_secs(1)
+                || (grant_outage.start + Duration::from_secs(16)).saturating_sub(at)
+                    >= Duration::from_secs(10);
+            ready(match request {
+                Request::Poll { .. } if !granted => Err(Failure::Local(POLL_WITHHELD)),
+                Request::Poll { nonce, after } => {
+                    let index = usize::from(after.is_some());
+                    let mut dispatch = works[index].clone();
+                    dispatch.progress = committed.borrow()[index];
+                    Ok(Reply::Dispatch {
+                        nonce,
+                        controller: control(),
+                        recipient: subject,
+                        epoch: EPOCH,
+                        revision: 10,
+                        dispatch: Some(Box::new(dispatch)),
+                        next_after: after.is_none().then(|| Uuid::from_u128(1)),
+                    })
+                }
+                Request::Report { nonce, progress } => {
+                    let index = usize::from(progress.work.replica);
+                    committed.borrow_mut()[index] = Some(progress);
+                    accepted.borrow_mut()[index].push(at);
+                    Ok(Reply::Reported {
+                        nonce,
+                        recipient: subject,
+                        progress,
+                    })
+                }
+                _ => panic!("member loop sent an executor request"),
+            })
+        };
+        while clock.get() < until {
+            let passed = member
+                .pass(&probe, Some(&executor), &mut exchange)
+                .await
+                .is_ok();
+            clock.set(clock.get() + member.next_pause(passed));
+        }
+        MemberRun {
+            requests,
+            accepted: accepted.into_inner(),
+        }
+    }
+
+    /// Refused and reset connections and broken handshakes fail at once, so
+    /// without a bound a member would send a request every scan step for as
+    /// long as control stays that way. After the running serving time of
+    /// lost requests it returns to its ordinary pace, also when some
+    /// requests get through but no scan is free of losses. A clean scan
+    /// restores the fast retry.
+    #[tokio::test]
+    async fn sustained_immediate_refusals_return_the_member_to_its_ordinary_pace() {
+        let second = Duration::from_secs(1);
+        // Every request is refused for two minutes, or one request in three
+        // is, which takes longer to use up the fast retries.
+        for flapping in [false, true] {
+            let length = 120 * second;
+            let (cut, restored) = (8 * second, 8 * second + length);
+            let mut sent = 0;
+            // A lossy path leaves the mesh grant alone.
+            let outage = if flapping {
+                Duration::ZERO..Duration::ZERO
+            } else {
+                cut..restored
+            };
+            let run = member_across(outage, restored + 8 * second, |at| {
+                sent += 1;
+                if (cut..restored).contains(&at) && (!flapping || sent % 3 == 0) {
+                    Err(Duration::ZERO)
+                } else {
+                    Ok(at)
+                }
+            })
+            .await;
+            // Past the fast window: at most the ordinary requests of two
+            // replicas, four in each scan of 2.75 s.
+            let late = run
+                .requests
+                .iter()
+                .filter(|at| (restored - 30 * second..restored).contains(*at))
+                .count();
+            assert!(late <= 44, "flapping {flapping}: {late} requests in 30 s");
+            // Each replica reports soon after the path returns, one
+            // ordinary pause for the retry and one before the next scan.
+            for times in &run.accepted {
+                let first = *times.iter().find(|at| **at >= restored).unwrap();
+                assert!(
+                    first - restored <= 2 * SCAN_PAUSE + 5 * SCAN_STEP,
+                    "flapping {flapping}: {:?}",
+                    first - restored
+                );
+            }
+        }
+        // A second cut, after clean scans, is retried at the step again.
+        let again = 40 * second..50 * second;
+        let run = member_across(8 * second..30 * second, 58 * second, |at| {
+            if (8 * second..30 * second).contains(&at) || again.contains(&at) {
+                Err(Duration::ZERO)
+            } else {
+                Ok(at)
+            }
+        })
+        .await;
+        for times in &run.accepted {
+            let first = *times.iter().find(|at| **at >= again.end).unwrap();
+            assert!(first - again.end <= 5 * SCAN_STEP);
+        }
+    }
+
+    /// For each permit, the longest time without an accepted report, and
+    /// how long after the path returned control accepted its first report.
+    fn across(reports: &[Vec<Duration>], restored: Duration) -> Vec<(Duration, Duration)> {
+        reports
+            .iter()
+            .map(|times| {
+                let silence = times.windows(2).map(|pair| pair[1] - pair[0]).max();
+                let first = times.iter().find(|at| **at >= restored);
+                (silence.unwrap(), *first.unwrap() - restored)
+            })
+            .collect()
+    }
+
+    /// A 10 s control cut on a host running two replicas, at every phase of
+    /// the member's 2.75 s scan. An accepted running sample leaves a
+    /// consumer 14 s, so a replica whose reports stop for longer loses its
+    /// name on every host, its own host included (`row_absent`), however
+    /// healthy it is.
+    ///
+    /// Where control refuses or cannot route a connection, every replica
+    /// reports within that time. Where the cut drops packets, a request made
+    /// during it hangs until its 4 s connect bound. The member then waited
+    /// the full 2 s pause after a failed poll, and resumed its scan where it
+    /// had stopped, so the work before that point waited for the next scan
+    /// after another pause: replicas went up to 14.75 s without a report,
+    /// and their first report after the path returned came up to 4.7 s
+    /// late. Now a poll that fails for want of a connection while work is
+    /// executing is retried at the next step, and the scan after one that
+    /// lost the connection starts at the next step. Each replica reports
+    /// within 2.75 s of the path returning: the 2 s the attempt under way
+    /// can wait for its next SYN retransmission, plus three steps. That
+    /// wait belongs to the connection, and in some phases it still costs up
+    /// to one step past the serving time: a 2.75 s cadence leaves 11.25 s
+    /// of a running sample for the cut, so a 10 s cut is at the edge where
+    /// freshness, not the loop, decides.
+    #[tokio::test]
+    async fn after_a_ten_second_cut_each_replica_reports_within_a_retransmission_and_three_steps() {
+        let length = Duration::from_secs(10);
+        for blackhole in [false, true] {
+            for phase in 0..11 {
+                let cut = Duration::from_secs(8) + SCAN_STEP * phase;
+                let reports = reports_across_a_cut(cut, length, blackhole).await;
+                for (silence, first) in across(&reports, cut + length) {
+                    let (silence_bound, first_bound) = if blackhole {
+                        (
+                            RUNNING_SERVING + SCAN_STEP,
+                            Duration::from_secs(2) + 3 * SCAN_STEP,
+                        )
+                    } else {
+                        (RUNNING_SERVING - SCAN_STEP, 5 * SCAN_STEP)
+                    };
+                    assert!(
+                        silence <= silence_bound && first <= first_bound,
+                        "blackhole {blackhole}, phase {phase}: {silence:?} without a report, \
+                         the first {first:?} after the path returned"
+                    );
+                }
+            }
+        }
     }
 
     /// Follows the host executor's rule in `probes::observed`: it reports a

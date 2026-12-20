@@ -167,6 +167,7 @@ test('input discovery requires explicit sharing for Rust, script, workflow and f
   const actual = repositoryInputs(root);
   assert.ok(actual.get('src/core/compute/backends/vm/providers/apple/mod.rs').size);
   assert.ok(actual.get('src/core/api/openapi.yaml').size);
+  assert.ok(actual.get('src/apps/daemon/tests/fixtures/lab-loss-timing.json').has('tools/lab/loss-apply.test.mjs'));
   assert.deepEqual(undeclaredInputs(actual, config.sharedInputs, scopedPath), []);
   const edges = discoverInputs(new Map([
     ['crates/a/src/main.rs', ['#[path = "../../../fixtures/module.rs"]',
@@ -722,6 +723,9 @@ test('core jobs from main run only when their own inputs change', () => {
   assert.deepEqual(jobsFor(['src/core/compute/backends/vm/providers/apple/helper/Sources/CanaveralVMHelper/Wire.swift']), ['apple-helper', 'swift-package', 'tools', 'vm-driver', 'vm-firecracker', 'vm-linux']);
   assert.deepEqual(jobsFor(['src/core/cluster/models/lease/RaftLease.tla']), ['lease-joint-composition', 'lease-joint-signing', 'lease-loss-composition', 'lease-mutations', 'lease-projection', 'lease-proofs', 'lease-witnesses']);
   assert.deepEqual(jobsFor(['tools/lab/lab']), ['lab-linux', 'lab-macos']);
+  for (const path of ['tools/release/install.sh', 'tools/release/install.test.mjs']) {
+    assert.deepEqual(jobsFor([path]), ['lab-macos', 'tools']);
+  }
   assert.deepEqual(jobsFor(['tools/release/package.mjs']), ['tools']);
   assert.deepEqual(jobsFor(['tools/lab/image-trial/guest.sh']), ['linux-agent', 'tools']);
   // The Console is another workspace: nothing in the core reads it. It builds

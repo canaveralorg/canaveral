@@ -144,6 +144,31 @@ pub(in crate::apply) fn mark_node_copies_stale(
     Ok(())
 }
 
+/// The copies among `copies` that `node` still holds as current copies. A
+/// copy already marked stale, such as one an earlier incarnation kept, stays
+/// as it is.
+pub(in crate::apply) fn live_node_copies(
+    reader: &impl Reader,
+    node: NodeActor,
+    copies: &[Uuid],
+) -> Decision<Vec<Uuid>> {
+    let mut live = Vec::new();
+    for &copy_id in copies {
+        let Some(CopyOwner::Live(object)) = view(reader).get(&CopyIdentityKey::new(copy_id))?
+        else {
+            return Err(StoreError::Corrupt.into());
+        };
+        let copy = copy(reader, object)?.ok_or(StoreError::Corrupt)?;
+        if copy.id != copy_id || (!copy.stale && copy.node != node) {
+            return Err(StoreError::Corrupt.into());
+        }
+        if !copy.stale {
+            live.push(copy_id);
+        }
+    }
+    Ok(live)
+}
+
 fn row(reader: &impl Reader, object: Object) -> Decision<Volume> {
     scope(object)?;
     match required(reader, object)? {

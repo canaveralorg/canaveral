@@ -530,6 +530,11 @@ impl BootstrapReplica {
             .collect())
     }
 
+    /// The installation this replica was provisioned for.
+    pub(crate) fn installation_id(&self) -> Uuid {
+        self.provision.marker.installation_id
+    }
+
     pub(crate) fn reopened_identity(&self) -> Option<canaverald::NodeIdentity> {
         (self.provision.ready || self.provision.admission.is_some())
             .then(|| canaverald::NodeIdentity::from_local_replica(self.authority.node))
@@ -733,10 +738,15 @@ impl BootstrapReplica {
             );
         }
         let seal_key = Arc::new(key_from_base64(&self.authority.private_key)?);
+        // The gate holds authority only in the epoch of the marker this store
+        // is opened and checked against. Its durable checks compare the
+        // store's own identity too, so a mismatched store gains nothing.
+        let epoch = canaverald::control_renewal::AuthorityEpoch::from_marker(marker)
+            .ok_or_else(|| local("replica store marker has no valid epoch"))?;
         let options = || {
             let mut options = ReplicationOptions::new(transport.clone());
             options.gate = Arc::new(
-                canaverald::control_renewal::ControlRenewalGate::new(self.ordinary_renewal)
+                canaverald::control_renewal::ControlRenewalGate::new(self.ordinary_renewal, epoch)
                     .with_seal_key(seal_key.clone()),
             );
             if self.provision.bind.port() != 0 {
@@ -939,7 +949,7 @@ mod tests {
 
     #[tokio::test]
     async fn ca_cleanup_waits_for_applied_trust_to_release_the_local_issuer() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::node_enrolment::private_scratch();
         let path = directory.path();
         let database = path.join("store/state.sqlite3");
         let mut replica =
@@ -1004,7 +1014,7 @@ mod tests {
 
     #[tokio::test]
     async fn learner_reinstalls_seed_pins_on_restart_before_catch_up() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::node_enrolment::private_scratch();
         let path = directory.path();
         let database = path.join("store/state.sqlite3");
         let installation_id = Uuid::from_u128(40);

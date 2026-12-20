@@ -359,8 +359,14 @@ export function jobCommands(validate, core) {
     const directory = step['working-directory'] ?? job.defaults?.run?.['working-directory'];
     return [directory ? `cd ${directory}\n` + step.run : step.run];
   });
-  return Object.fromEntries([...Object.entries(validate.jobs).map(([id, job]) => [id, runs(job)]),
+  const commands = Object.fromEntries([...Object.entries(validate.jobs).map(([id, job]) => [id, runs(job)]),
     ...Object.entries(core.jobs).map(([id, job]) => ['core/' + id, runs(job)])]);
+  // The final job check runs these files directly with node:test. Give the
+  // scope checker the same inputs it sees for a standalone node --test step.
+  for (const { job, localCheck, files } of nodeRuns) {
+    if (localCheck) commands[job]?.push(`node --test ${files.join(' ')}`);
+  }
+  return commands;
 }
 
 export function checkScopes(validate, core, scopes = config, workflows = repositoryWorkflows(), files = repositoryFiles()) {
@@ -662,19 +668,23 @@ export function rustInventory({ targets, command, inventoryCommand = command, su
   return { names, skipped };
 }
 
-async function nodeInventory({ files, target, cwd = '.' }) {
+async function nodeInventory({ files, target, cwd = '.', timeout = 30_000, localCheck = false }) {
   const names = new Set();
   const skipped = new Set();
   const original = process.cwd();
   try {
     process.chdir(resolve(root, cwd));
-    const stream = run({ files: files.map(file => resolve(root, file)), timeout: 30_000 });
+    const stream = run({ files: files.map(file => resolve(root, file)), timeout });
     for await (const { type, data } of stream) {
       if (type !== 'test:pass' && type !== 'test:fail') continue;
       const name = `${target}::${data.name}`;
       if (data.skip || data.todo) skipped.add(name);
       else if (type === 'test:pass') names.add(name);
-      else throw new Error(`JavaScript inventory failed in ${data.name}`, { cause: data.details?.error });
+      else {
+        if (localCheck) console.error(data.details?.error);
+        throw new Error(`JavaScript inventory failed in ${data.name}`, { cause: data.details?.error });
+      }
+      if (localCheck) console.log(`${data.skip || data.todo ? 'Skipped' : 'Passed'} ${name} (${Math.round(data.details.duration_ms)} ms)`);
     }
   } finally {
     process.chdir(original);
@@ -736,7 +746,9 @@ async function main() {
     for (const spec of runs) {
       const { job, command, cwd = '.', platformJob = false, localCheck = false } = spec;
       const suite = inventories[job] ??= { commands: [], tests: new Set(), deferred: platformJob, localCheck };
-      suite.commands.push({ command, cwd });
+      // A runner-local Node inventory executes the tests itself. checkRegistry
+      // requires that exact --job command as the last unconditional step.
+      if (inventoryFor !== nodeInventory || !localCheck || !platformJob) suite.commands.push({ command, cwd });
       if (sourceOnly) continue;
       if (selectedJob ? job !== selectedJob : platformJob) {
         suite.deferred = true;

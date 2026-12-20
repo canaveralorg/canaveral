@@ -190,17 +190,43 @@ struct Journal {
 struct Live {
     namespace: Arc<network::NetNamespace>,
     activated: bool,
+    /// What the kernel gate admits, as last installed or narrowed. `None`
+    /// once a change may have committed something else.
     gate: Option<InstalledGate>,
+    /// A change may have committed and no read back has shown the gate
+    /// closed since. Nothing is installed until one does.
+    closing: bool,
 }
+
+/// A failed gate change and what it left in the kernel, as
+/// `ProjectNetworks::gate_ingress` reports it.
+type GateError = (io::Error, Option<network::Confirmation>);
 
 struct InstalledGate {
-    backends: Vec<IngressBackend>,
-    window: GateWindow,
+    backends: Vec<InstalledBackend>,
+    flow_until: u64,
 }
 
-impl InstalledGate {
-    fn retains(&self, backend: &IngressBackend, now: u64) -> bool {
-        now < self.window.flow_until && self.backends.iter().any(|old| same_backend(old, backend))
+#[derive(Clone, Copy)]
+struct InstalledBackend {
+    backend: IngressBackend,
+    /// The attachment a local backend was verified on.
+    attachment: Option<network::AttachmentHandle>,
+    /// Boot deadline requested for the admission set. The reactor's
+    /// wall-clamped deadline can precede this by almost a second.
+    timer_until: u64,
+    accept_until: u64,
+}
+
+/// A backend that is eligible now, with a local backend's observation.
+type Current = (IngressBackend, Option<Observation>);
+
+impl InstalledBackend {
+    fn matches<'a>(&self, current: &'a [Current]) -> Option<&'a Current> {
+        current.iter().find(|(backend, observed)| {
+            same_backend(&self.backend, backend)
+                && self.attachment == observed.map(|observed| observed.handle)
+        })
     }
 }
 
@@ -253,7 +279,46 @@ impl State {
     }
 }
 
-type LocalBackends = BTreeMap<(network::Network, Version), network::AttachmentHandle>;
+/// This host's passing observation of one replica, and when it stops holding.
+#[derive(Clone, Copy)]
+struct Observation {
+    handle: network::AttachmentHandle,
+    until: Instant,
+}
+
+type LocalBackends = BTreeMap<(network::Network, Version), Observation>;
+
+/// A replica this host runs, as its execution loop last published it.
+#[derive(Clone, Copy)]
+struct LocalReplica {
+    network: network::Network,
+    permit: Version,
+    handle: network::AttachmentHandle,
+    consumer_refused: bool,
+    /// Until when the last passing observation of its task and probes holds.
+    local_until: Option<Instant>,
+}
+
+/// The replicas whose own observation still passes at `observed_at`, by exact
+/// network generation and permit. This is this host's half of a local
+/// backend's readiness. Control's projection is the other, and the network
+/// layer separately checks the attachment behind the handle.
+fn observed_backends(
+    replicas: impl Iterator<Item = LocalReplica>,
+    observed_at: Instant,
+) -> LocalBackends {
+    replicas
+        .filter(|replica| !replica.consumer_refused)
+        .filter_map(|replica| {
+            let until = replica.local_until.filter(|until| observed_at < *until)?;
+            let handle = replica.handle;
+            Some((
+                (replica.network, replica.permit),
+                Observation { handle, until },
+            ))
+        })
+        .collect()
+}
 
 trait IngressHost: Send + Sync {
     fn queue(&self) -> &Queue;
@@ -285,16 +350,15 @@ impl IngressHost for Host {
     }
 
     fn local_backends(&self, observed_at: Instant) -> io::Result<LocalBackends> {
-        Ok(self
-            .publications()
-            .map_err(|_| unavailable())?
-            .values()
-            .filter(|entry| {
-                !entry.consumer_refused
-                    && entry.local_until.is_some_and(|until| observed_at < until)
-            })
-            .map(|entry| ((entry.network, entry.work.permit.id), entry.handle))
-            .collect())
+        let publications = self.publications().map_err(|_| unavailable())?;
+        let replicas = publications.values().map(|entry| LocalReplica {
+            network: entry.network,
+            permit: entry.work.permit.id,
+            handle: entry.handle,
+            consumer_refused: entry.consumer_refused,
+            local_until: entry.local_until,
+        });
+        Ok(observed_backends(replicas, observed_at))
     }
 
     fn activate_ingress(&self, row: Row) -> io::Result<()> {
@@ -344,6 +408,28 @@ impl IngressHost for Host {
         }
         Ok(())
     }
+}
+
+/// The observation behind a local backend, only while the network layer also
+/// finds its exact live attachment.
+fn attached(
+    network: &mut Networks,
+    row: Row,
+    backend: IngressBackend,
+    observed: &LocalBackends,
+) -> Option<Observation> {
+    let observation = *observed.get(&(row.network, backend.permit))?;
+    let Networks { controller, floors } = network;
+    matches!(
+        controller.ingress_local_attachment(
+            row.network,
+            observation.handle,
+            backend.address,
+            floors,
+        ),
+        Ok(true)
+    )
+    .then_some(observation)
 }
 
 #[derive(Clone)]
@@ -450,8 +536,6 @@ impl LinuxPlatform {
         let mut address_in_use = BTreeSet::new();
         let mut targets = BTreeMap::new();
         let remote = self.host.remote_prefixes();
-        let observed_at = self.host.queue().sample().ok_or_else(unavailable)?.1;
-        let local = self.host.local_backends(observed_at)?;
         // Batch a bounded number of namespace transactions per snapshot. A
         // visit is independent of whether the rest of the batch admits flows.
         let batch = usize::from(projection.limits.node_listeners);
@@ -468,6 +552,7 @@ impl LinuxPlatform {
                 visited += 1;
             }
             let row = Row::from(publication)?;
+            let observed = self.observe(horizon.boot);
             let eligible: Vec<_> = publication
                 .backends
                 .iter()
@@ -484,7 +569,7 @@ impl LinuxPlatform {
                         && if backend.node == projection.node {
                             subnet == row.subnet
                                 && backend.slice_generation == row.network.generation.get()
-                                && local.contains_key(&(row.network, backend.permit))
+                                && observed.contains_key(&(row.network, backend.permit))
                         } else {
                             canaveral_mesh::ProjectPrefix::try_from(backend.slice_base)
                                 .is_ok_and(|prefix| remote.contains(&(backend.node, prefix)))
@@ -492,31 +577,31 @@ impl LinuxPlatform {
                 })
                 .collect();
             let row_key = key(row.retirement);
-            if eligible.is_empty() || publication.project_connections == 0 {
-                if let Some(live) = state.live.get_mut(&row_key) {
-                    if live
-                        .gate
-                        .as_ref()
-                        .is_some_and(|gate| !gate.backends.is_empty())
-                    {
-                        match self.gate(row, live, &[], &local, gate_deadline, attachment_deadline)
-                        {
-                            Ok(_) => live.gate = None,
-                            Err(error) => {
-                                tracing::debug!(kind = ?error.kind(), "ingress empty gate update deferred")
-                            }
-                        }
+            let connections = publication.project_connections;
+            // A gate whose contents became unknown has no cached tuples and
+            // no dial targets. Try to confirm it closed on every pass, and
+            // install nothing in it until that succeeds.
+            if let Some(live) = state.live.get_mut(&row_key).filter(|live| live.closing) {
+                let namespace = live.namespace.clone();
+                match self.host.networks().and_then(|mut network| {
+                    network
+                        .controller
+                        .close_ingress(&namespace)
+                        .map_err(network_error)
+                }) {
+                    Ok(()) => live.closing = false,
+                    Err(error) => {
+                        tracing::debug!(kind = ?error.kind(), "ingress packet gate closure unconfirmed")
                     }
                 }
-                continue;
             }
-            if may_update {
+            let closing = state.live.get(&row_key).is_some_and(|live| live.closing);
+            if may_update && !closing && connections != 0 && !eligible.is_empty() {
                 // All backend tuples for this namespace are replaced together.
                 if let Err(error) = self.refresh_gate(
                     &mut state,
                     row,
                     &eligible,
-                    &local,
                     projection.clock,
                     horizon,
                     attachment_deadline,
@@ -525,25 +610,50 @@ impl LinuxPlatform {
                     tracing::debug!(kind = ?error.kind(), "ingress packet gate update deferred");
                 }
             }
+            // A skipped or failed update leaves older tuples. Check the
+            // evidence again and close whatever it no longer covers.
+            let mut current = if connections == 0 {
+                Vec::new()
+            } else {
+                self.current(row, &eligible, horizon.boot)
+            };
+            let sample = self
+                .host
+                .queue()
+                .sample()
+                .filter(|(boot, _)| *boot == horizon.boot);
+            current.retain(|(_, observed)| {
+                sample.is_some_and(|(_, now)| observed.is_none_or(|observed| now < observed.until))
+            });
+            self.withdraw_obsolete(&mut state, row, &current, horizon.boot);
+            let Some((_, now)) = sample else {
+                continue;
+            };
             let Some(live) = state.live.get(&row_key) else {
                 continue;
             };
             let Some(installed) = live.gate.as_ref() else {
                 continue;
             };
-            let Some((boot, now)) = self.host.queue().sample() else {
-                continue;
-            };
-            if boot != horizon.boot || publication.project_connections == 0 {
+            if now.0 >= installed.flow_until {
                 continue;
             }
             let mut admitting = false;
-            for backend in eligible
-                .into_iter()
-                .filter(|backend| installed.retains(backend, now.0))
-            {
-                gates.insert((publication.route, backend.permit), installed.window);
-                if now.0 < installed.window.accept_until {
+            for entry in &installed.backends {
+                let Some((backend, observed)) = entry.matches(&current).copied() else {
+                    continue;
+                };
+                let accept_until = observed.map_or(entry.accept_until, |observed| {
+                    entry.accept_until.min(observed.until.0)
+                });
+                gates.insert(
+                    (publication.route, backend.permit),
+                    GateWindow {
+                        accept_until,
+                        flow_until: installed.flow_until,
+                    },
+                );
+                if now.0 < accept_until {
                     admitting = true;
                     targets.insert(
                         (row_key, backend.permit),
@@ -599,16 +709,17 @@ impl LinuxPlatform {
         state: &mut State,
         row: Row,
         eligible: &[IngressBackend],
-        local: &LocalBackends,
         clock: Timestamp,
         horizon: Horizon,
         attachment: network::Deadline,
         admission: network::Deadline,
     ) -> io::Result<()> {
         self.prepare_attachment(state, row, attachment)?;
+        let row_key = key(row.retirement);
         let live = state
             .live
-            .get_mut(&key(row.retirement))
+            .get_mut(&row_key)
+            .filter(|live| !live.closing)
             .ok_or_else(invalid)?;
         let through = eligible
             .iter()
@@ -629,21 +740,35 @@ impl LinuxPlatform {
             ..admission
         };
         let started = std::time::Instant::now();
-        let backends = self.gate(row, live, eligible, local, fresh, deadline);
+        let installed = self.gate(row, live, eligible, fresh, deadline);
         tracing::debug!(
             elapsed_ms = started.elapsed().as_millis() as u64,
-            installed = backends.is_ok(),
+            installed = installed.is_ok(),
             "ingress packet gate installation finished"
         );
-        let (backends, fresh, deadline) = backends?;
-        live.gate = Some(InstalledGate {
-            backends,
-            window: GateWindow {
-                accept_until: fresh.millis.get().saturating_mul(1_000_000),
-                flow_until: deadline.millis.get().saturating_mul(1_000_000),
-            },
-        });
-        Ok(())
+        match installed {
+            Ok(installed) => {
+                live.gate = Some(installed);
+                Ok(())
+            }
+            // Nothing changed, so the cached gate still says what the kernel
+            // admits. Stale tuples in it are withdrawn after this.
+            Err((error, None)) => Err(error),
+            Err((error, outcome)) => {
+                // The change may have committed. Forget every cached tuple,
+                // remote ones included, and stop dialling through this
+                // namespace. Unless a read back showed the gate closed, keep
+                // closing it before anything is installed again.
+                live.gate = None;
+                live.closing = outcome != Some(network::Confirmation::Absent);
+                self.dialer
+                    .targets
+                    .lock()
+                    .map_err(|_| unavailable())?
+                    .retain(|(candidate, _), _| *candidate != row_key);
+                Err(error)
+            }
+        }
     }
 
     fn prepare_attachment(
@@ -655,6 +780,9 @@ impl LinuxPlatform {
         let started = std::time::Instant::now();
         state.remember(row)?;
         let row_key = key(row.retirement);
+        if state.live.get(&row_key).is_some_and(|live| live.closing) {
+            return Err(unavailable());
+        }
         {
             let mut network = self.host.networks()?;
             let Networks { controller, floors } = &mut *network;
@@ -685,13 +813,9 @@ impl LinuxPlatform {
                     return Err(unavailable());
                 }
             } else {
-                state.live.remove(&row_key);
-                if endpoint.is_some()
-                    && !controller
-                        .detach_ingress(row.network, row.subnet, row.assignment, row.source, floors)
-                        .map_err(network_error)?
-                {
-                    return Err(unavailable());
+                if live || endpoint.is_some() {
+                    self.discard_gate(state, row_key)?;
+                    Self::detach(state, row, controller, floors)?;
                 }
                 controller
                     .ensure_ingress(row.network, row.subnet, floors)
@@ -723,6 +847,7 @@ impl LinuxPlatform {
                         namespace,
                         activated: false,
                         gate: None,
+                        closing: false,
                     },
                 );
             }
@@ -739,45 +864,174 @@ impl LinuxPlatform {
         Ok(())
     }
 
+    /// This host's observations on the lease's boot clock. No observation
+    /// counts if they cannot be read or the clock is another boot's.
+    fn observe(&self, boot: Uuid) -> LocalBackends {
+        self.host
+            .queue()
+            .sample()
+            .filter(|(current, _)| *current == boot)
+            .and_then(|(_, now)| self.host.local_backends(now).ok())
+            .unwrap_or_default()
+    }
+
+    /// The candidates that hold now. A local one needs a passing observation
+    /// and the exact live attachment behind it.
+    fn current(&self, row: Row, candidates: &[IngressBackend], boot: Uuid) -> Vec<Current> {
+        let observed = self.observe(boot);
+        let mut current = Vec::new();
+        for &backend in candidates {
+            if backend.node != self.host.queue().subject.actor() {
+                current.push((backend, None));
+                continue;
+            }
+            let Ok(mut network) = self.host.networks() else {
+                continue;
+            };
+            if let Some(observation) = attached(&mut network, row, backend, &observed) {
+                current.push((backend, Some(observation)));
+            }
+        }
+        current
+    }
+
+    /// Delete the kernel tuples of cached backends that no longer hold, and
+    /// end new admission to a local backend at its observation's cutoff once
+    /// that comes before the installed one. Its established flows keep their
+    /// cutoff. This runs on every pass, whether or not a gate update runs,
+    /// and renews nothing. If the change fails, the whole attachment goes.
+    fn withdraw_obsolete(&self, state: &mut State, row: Row, current: &[Current], boot: Uuid) {
+        let Some(live) = state.live.get_mut(&key(row.retirement)) else {
+            return;
+        };
+        let Some(gate) = live.gate.as_mut() else {
+            return;
+        };
+        let address =
+            |entry: &InstalledBackend| SocketAddrV4::new(entry.backend.address, entry.backend.port);
+        let mut kept = Vec::new();
+        let mut obsolete = Vec::new();
+        // Per destination: the admission installed, and the latest one its
+        // current evidence still supports.
+        let mut admission = BTreeMap::<SocketAddrV4, (u64, u64)>::new();
+        for entry in gate.backends.drain(..) {
+            let Some((_, observed)) = entry.matches(current) else {
+                obsolete.push(entry);
+                continue;
+            };
+            let supported = observed.map_or(entry.timer_until, |observed| {
+                entry.timer_until.min(observed.until.0)
+            });
+            let (installed, held) = admission.entry(address(&entry)).or_default();
+            *installed = (*installed).max(entry.timer_until);
+            *held = (*held).max(supported);
+            kept.push(entry);
+        }
+        let stale: BTreeSet<_> = obsolete
+            .iter()
+            .map(address)
+            .filter(|destination| !admission.contains_key(destination))
+            .collect();
+        let narrowed: BTreeMap<_, _> = admission
+            .into_iter()
+            .filter(|(_, (installed, held))| held < installed)
+            .map(|(destination, (_, held))| (destination, held))
+            .collect();
+        // Record the narrower admission first. If the kernel change fails,
+        // the attachment goes anyway.
+        for entry in &mut kept {
+            if let Some(held) = narrowed.get(&address(entry)) {
+                entry.timer_until = entry.timer_until.min(*held);
+                entry.accept_until = entry.accept_until.min(*held);
+            }
+        }
+        gate.backends = kept;
+        // A wall-clock step can make even an apparently elapsed rule
+        // effective again until the corresponding kernel member expires.
+        if stale.is_empty() && narrowed.is_empty() {
+            return;
+        }
+        // Round down. The kernel timer starts when the change commits, so it
+        // can run past this only by that short preparation.
+        let narrowed: BTreeMap<_, _> = narrowed
+            .into_iter()
+            .map(|(destination, held)| {
+                let millis = NonZeroU64::new(held / 1_000_000).unwrap_or(NonZeroU64::MIN);
+                (
+                    destination,
+                    network::Deadline {
+                        clock: boot,
+                        millis,
+                    },
+                )
+            })
+            .collect();
+        let namespace = live.namespace.clone();
+        let revoked = self.host.networks().and_then(|mut network| {
+            network
+                .controller
+                .revoke_ingress(&namespace, &stale, &narrowed)
+                .map_err(network_error)
+        });
+        if let Err(error) = revoked {
+            tracing::debug!(kind = ?error.kind(), "ingress tuple withdrawal failed; detaching");
+            if let Err(error) = self.remove_attachment(state, row) {
+                tracing::debug!(kind = ?error.kind(), "ingress detach deferred");
+            }
+        }
+    }
+
     fn gate(
         &self,
         row: Row,
         live: &Live,
         eligible: &[IngressBackend],
-        local: &LocalBackends,
         fresh: network::Deadline,
         deadline: network::Deadline,
-    ) -> io::Result<(Vec<IngressBackend>, network::Deadline, network::Deadline)> {
-        let mut network = self.host.networks()?;
-        let Networks { controller, floors } = &mut *network;
-        let endpoint = controller
-            .ingress_endpoint(row.network, row.assignment, floors)
-            .map_err(network_error)?
-            .ok_or_else(unavailable)?;
+    ) -> Result<InstalledGate, GateError> {
+        // Nothing changes the kernel gate before `gate_ingress`.
+        let unchanged = |error: io::Error| -> GateError { (error, None) };
+        // Observe after attachment preparation, which can be slow, and before
+        // taking the network lock.
+        let observed = self.observe(deadline.clock);
+        let mut network = self.host.networks().map_err(unchanged)?;
+        let endpoint = {
+            let Networks { controller, floors } = &mut *network;
+            controller
+                .ingress_endpoint(row.network, row.assignment, floors)
+                .map_err(network_error)
+                .and_then(|endpoint| endpoint.ok_or_else(unavailable))
+                .map_err(unchanged)?
+        };
         let mut admitted = Vec::new();
-        let mut destinations = BTreeSet::new();
-        for backend in eligible {
-            if backend.node == self.host.queue().subject.actor()
-                && !controller
-                    .ingress_local_backend(
-                        row.network,
-                        local[&(row.network, backend.permit)],
-                        backend.address,
-                        floors,
-                    )
-                    .map_err(network_error)?
-            {
-                continue;
+        let mut destinations = BTreeMap::new();
+        for &backend in eligible {
+            let mut attachment = None;
+            let mut own = None;
+            if backend.node == self.host.queue().subject.actor() {
+                let Some(observation) = attached(&mut network, row, backend, &observed) else {
+                    continue;
+                };
+                let Some(millis) = NonZeroU64::new(observation.until.0 / 1_000_000) else {
+                    continue;
+                };
+                attachment = Some(observation.handle);
+                own = Some(network::Deadline { millis, ..deadline });
             }
-            admitted.push(*backend);
-            destinations.insert(SocketAddrV4::new(backend.address, backend.port));
+            let destination = SocketAddrV4::new(backend.address, backend.port);
+            admitted.push((backend, attachment, destination));
+            destinations.insert(destination, own);
         }
         let deadline = if destinations.is_empty() {
-            endpoint.spec.deadline.ok_or_else(unavailable)?
+            endpoint
+                .spec
+                .deadline
+                .ok_or_else(|| unchanged(unavailable()))?
         } else {
             deadline
         };
-        let (fresh, deadline) = controller
+        let Networks { controller, floors } = &mut *network;
+        let (installed, flow) = controller
             .gate_ingress(
                 &endpoint,
                 &live.namespace,
@@ -786,8 +1040,24 @@ impl LinuxPlatform {
                 deadline,
                 floors,
             )
-            .map_err(network_error)?;
-        Ok((admitted, fresh, deadline))
+            .map_err(|(error, outcome)| (network_error(error), outcome))?;
+        Ok(InstalledGate {
+            backends: admitted
+                .into_iter()
+                .filter_map(|(backend, attachment, destination)| {
+                    let accept = installed.get(&destination)?;
+                    let timer = destinations[&destination]
+                        .map_or(fresh.millis, |own| own.millis.min(fresh.millis));
+                    Some(InstalledBackend {
+                        backend,
+                        attachment,
+                        timer_until: timer.get().saturating_mul(1_000_000),
+                        accept_until: accept.millis.get().saturating_mul(1_000_000),
+                    })
+                })
+                .collect(),
+            flow_until: flow.millis.get().saturating_mul(1_000_000),
+        })
     }
 
     fn retire_blocking(&self, retirement: IngressRetirement) -> io::Result<()> {
@@ -805,23 +1075,50 @@ impl LinuxPlatform {
         self.remove_attachment(&mut state, row)
     }
 
-    fn remove_attachment(&self, state: &mut State, row: Row) -> io::Result<()> {
-        let row_key = key(row.retirement);
+    // Both replacement and removal must stop publishing the previous
+    // targets before any fallible part of detach. Keep the namespace to
+    // retry closure even if the network controller becomes unavailable.
+    fn discard_gate(&self, state: &mut State, row_key: Key) -> io::Result<()> {
+        if let Some(live) = state.live.get_mut(&row_key) {
+            live.gate = None;
+            live.closing = true;
+        }
         self.dialer
             .targets
             .lock()
             .map_err(|_| unavailable())?
             .retain(|(candidate, _), _| *candidate != row_key);
+        Ok(())
+    }
+
+    fn detach(
+        state: &mut State,
+        row: Row,
+        controller: &mut network::ProjectNetworks<network::Linux>,
+        floors: &network::AuthorityFloors,
+    ) -> io::Result<()> {
+        let row_key = key(row.retirement);
+        if let Some(live) = state.live.get(&row_key) {
+            // A confirmed detach isolates the namespace even if its
+            // packet filter cannot be read back.
+            let _ = controller.close_ingress(&live.namespace);
+        }
+        if !controller
+            .detach_ingress(row.network, row.subnet, row.assignment, row.source, floors)
+            .map_err(network_error)?
+        {
+            return Err(unavailable());
+        }
         state.live.remove(&row_key);
+        Ok(())
+    }
+
+    fn remove_attachment(&self, state: &mut State, row: Row) -> io::Result<()> {
+        self.discard_gate(state, key(row.retirement))?;
         {
             let mut network = self.host.networks()?;
             let Networks { controller, floors } = &mut *network;
-            if !controller
-                .detach_ingress(row.network, row.subnet, row.assignment, row.source, floors)
-                .map_err(network_error)?
-            {
-                return Err(unavailable());
-            }
+            Self::detach(state, row, controller, floors)?;
         }
         state.remove(row)
     }

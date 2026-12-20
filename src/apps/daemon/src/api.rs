@@ -190,6 +190,7 @@ enum Endpoint {
     JoinMaterial,
     RemoveNode,
     NodeIdentity,
+    NodePlacement,
     NodeDefaults,
     RecoveryKey,
     JoinTokens,
@@ -719,7 +720,7 @@ async fn dispatch<S: Store + 'static>(
     }
     let if_match = if matches!(
         endpoint,
-        Endpoint::PermanentManagement(_) | Endpoint::HostnameVerification
+        Endpoint::PermanentManagement(_) | Endpoint::HostnameVerification | Endpoint::NodePlacement
     ) || expected == Method::PATCH
         || (expected == Method::DELETE && !matches!(endpoint, Endpoint::Logout))
     {
@@ -760,6 +761,10 @@ async fn dispatch<S: Store + 'static>(
             .replay(command)
             .await?
             .ok_or(ErrorCode::EphemeralClockUnavailable)?
+    } else if let Err(refused) = network::admit(&state, &command).await {
+        // A retry of an operation committed before its hostname was reserved
+        // still gets its receipt; only new work is refused.
+        state.replay(command).await?.ok_or(refused)?
     } else {
         state.propose(command).await?
     };
@@ -797,6 +802,7 @@ async fn dispatch<S: Store + 'static>(
         Applied::Resource(resource) => {
             let status = if expected == Method::PUT
                 && !(environment::replies_ok(endpoint)
+                    || cluster::replies_ok(endpoint)
                     || matches!(endpoint, Endpoint::PermanentManagement(_)))
             {
                 StatusCode::CREATED

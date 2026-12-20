@@ -253,6 +253,8 @@ components:
                   - node_identity_in_use
                   - role_has_reservations
                   - node_not_active
+                  - node_fenced
+                  - no_role
                   - failover_reserve_occupied
                   - lease_key_already_issued
                   - conflict
@@ -3761,6 +3763,15 @@ components:
           $ref: '#/components/schemas/NodeTenancy'
           description: A node dedicated to one organisation runs that organisation's containers directly. It can become shared only once no such direct reservation remains, otherwise the change returns node_has_direct_reservations; drain the node first. It cannot be dedicated to another organisation while any reservation of a different organisation remains (node_has_reservations).
       required: []
+      type: object
+    NodePlacementPut:
+      additionalProperties: false
+      properties:
+        draining:
+          description: True to drain the node, false to let it take placements again.
+          type: boolean
+      required:
+      - draining
       type: object
     NodeRoles:
       additionalProperties: false
@@ -7719,6 +7730,78 @@ paths:
         - operator
         scope: installation
       x-domain-binding: Mutation::SetIngressAddresses
+  /nodes/{nodeId}/placement:
+    parameters:
+    - $ref: '#/components/parameters/nodeId'
+    put:
+      description: |
+        Sets the node's placement drain flag. A draining node takes no new
+        placements, and control moves its cluster VMs to other nodes. The
+        node's fence is never changed here. In phase 1 only an active,
+        unfenced node whose single role is the VM host role can be drained:
+        any other role set returns no_role, a fenced node returns node_fenced
+        and a removed node returns node_not_active. A changed incarnation
+        returns stale_incarnation. Setting the current value returns the node
+        unchanged. A replicated installation refuses the command with
+        unavailable until control commits VM dispatch support.
+      operationId: setNodePlacement
+      parameters:
+      - $ref: '#/components/parameters/OperationId'
+      - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NodePlacementPut'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Node'
+          description: The current node
+          headers:
+            ETag:
+              schema:
+                pattern: ^"[1-9][0-9]*"$
+                type: string
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '408':
+          $ref: '#/components/responses/Problem408'
+        '409':
+          $ref: '#/components/responses/Problem409'
+        '412':
+          $ref: '#/components/responses/Problem412'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '428':
+          $ref: '#/components/responses/Problem428'
+        '429':
+          $ref: '#/components/responses/Problem429'
+        '500':
+          $ref: '#/components/responses/Problem500'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      security:
+      - sessionCookie: []
+      - sessionBearer: []
+      summary: Drain or undrain a node for planned moves
+      x-authorization:
+      - action: manage_cluster
+        actors:
+        - operator
+        scope: installation
+      x-domain-binding: Mutation::SetNodeDraining
   /nodes/{nodeId}/shared-web-listeners:
     get:
       operationId: getSharedWebListeners

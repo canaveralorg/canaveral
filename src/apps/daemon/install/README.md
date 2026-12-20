@@ -2,6 +2,8 @@
 
 This crate installs the running daemon executable as a launchd job on Apple silicon macOS or a systemd unit on Linux. It provisions an unprivileged user and dedicated primary group, records ownership, and reconciles interrupted changes. The daemon CLI integration is described in [INTEGRATION.md](INTEGRATION.md).
 
+The dedicated group is named `cvl-` and 26 hexadecimal digits of the installation's account marker. 0.10.0-rc.1 named it `cnv-` and the same digits. The manifest records the prefix with the account (`"group_prefix": "cvl"`); an rc.1 manifest has no such field and means `cnv`. An upgrade, repair or uninstall keeps the recorded prefix: it never renames the group or changes its GID, so the user, group and file ownership stay as provisioned. An rc.1 manifest's account object and `account_sha256` stay as written; the rest of the manifest changes with the release. The installer never guesses between prefixes: a group under the other name is refused as foreign. A fresh install after a purge uses `cvl`. Every 0.10 release accepts `cnv`. A later release keeps accepting it until it ships a migration: renaming the group in place with the same GID, or refusing it with instructions.
+
 A same-version install verifies or repairs the service. Joining modes stage the account, managed configuration and executable before the service definition. The existing enrolment and learner admission commands run under that account. See [the joining procedure](INTEGRATION.md#install-a-member-into-an-existing-cluster). An upgrade verifies health for the journaled role before committing. A failed upgrade restores the previous executable and service definition.
 
 On Linux, `host-join` also provisions the dedicated `canaveral-supervisor`
@@ -22,6 +24,16 @@ Upgrades compare the state formats of both releases: the SQLite schema, the Raft
 The daemon keeps SQLite and its sidecars in the private `store/` subdirectory of the state directory. Uninstall keeps state and its account. Run `uninstall --purge` to remove state after confirming the installation name from the live daemon, or `uninstall --purge-all-state-without-confirmation` to remove it without prompting. The lock directory and its mode-0600 file remain to coordinate subsequent installer invocations.
 
 Run the portable installer tests with `cargo test -p canaveral-install --locked`. The [native trial](TRIAL.md) checks service startup, OS account provisioning, privileges, logging, rollback and power-loss recovery on disposable machines.
+
+### Replicated installations
+
+The move from `canaveral-store/31` to `canaveral-store/32` changes the
+replication protocol, including its VM dispatch variant. Old and new
+voters cannot replicate with each other. A rolling upgrade across this
+boundary is unsupported. Plan for loss of quorum. The installer's
+`--allow-state-format-change` flag permits a local state change only.
+It cannot make a mixed group available or coordinate rollback across
+nodes.
 
 ## Invariants
 
@@ -84,7 +96,7 @@ After a state-format upgrade saves its backup, keep-state uninstall refuses whil
 | Rollback | Previous executable or definition written | Previous files | The previous release, or nothing until the definition is written | Repeats the restore of files, then starts the previous release |
 | Rollback | `restore_start` | Previous release running | The previous release | Starts, checks health and reports the rollback |
 | Uninstall | Journal `remove`, service stopped or disabled | Files present | The installed release until the definition is removed | Continues the removal |
-| Uninstall | Definition removed | Executable, assets | Nothing | Removes the executable, logs and assets, then marks the journal inactive |
+| Uninstall | Definition removed | Executable, assets | Nothing | Removes the executable, logs and release assets, then marks the journal inactive. A `dsimport` document from an interrupted install stays until the record it identifies is completed or purged |
 | Purge | Any uninstall step | As above | As above | Continues |
 | Purge | Deleting state | State partly deleted | Nothing | Walks the state again from the top |
 | Purge | User deleted, group not | Group record only | Nothing | Deletes the group |

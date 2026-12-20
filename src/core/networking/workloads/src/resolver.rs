@@ -1,5 +1,19 @@
-use crate::EndpointName;
+use crate::{AttachmentHandle, EndpointName};
 use std::net::Ipv4Addr;
+
+/// The project DNS zone. Workloads find each other as `<name>.cvl`, and new
+/// resolver files search it.
+pub const PROJECT_ZONE: &str = "cvl";
+/// The zone the previous release served. For one release the resolver
+/// answers it exactly like [`PROJECT_ZONE`], so names in existing specs and
+/// resolver files written before an upgrade keep resolving. Remove it in the
+/// release after the one that introduced `cvl`.
+pub const LEGACY_PROJECT_ZONE: &str = "cnv";
+
+/// Whether a lowercased last label names the project zone in either spelling.
+fn project_zone(label: &[u8]) -> bool {
+    label == PROJECT_ZONE.as_bytes() || label == LEGACY_PROJECT_ZONE.as_bytes()
+}
 
 const HEADER: usize = 12;
 pub(crate) const MAX_QUERY: usize = 512;
@@ -55,7 +69,7 @@ impl DnsQuestion {
             _ => return None,
         }
         let r#type = u16::from_be_bytes(query[position..position + 2].try_into().ok()?);
-        let project_zone = labels.last().is_some_and(|label| label == b"cnv");
+        let project_zone = labels.last().is_some_and(|label| project_zone(label));
         let name = if project_zone && labels.len() == 2 {
             String::from_utf8(labels.remove(0)).ok()?.try_into().ok()
         } else {
@@ -87,6 +101,57 @@ fn valid_opt(opt: &[u8]) -> bool {
         options = next;
     }
     options.is_empty()
+}
+
+/// What the caller of a project resolver knows about one name in the zone.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ProjectAnswer {
+    /// Committed records: handles of this host's own replicas and addresses
+    /// of other hosts' replicas, in replica order. When none of them is
+    /// still live the name exists but is unavailable, and answers SERVFAIL.
+    Records(Vec<AttachmentHandle>, Vec<Ipv4Addr>),
+    /// Missing, expired or untrusted evidence: SERVFAIL, so the client
+    /// retries a name that may recover within seconds.
+    Unavailable,
+    /// A name that can never have a record, whatever the evidence says:
+    /// NXDOMAIN, which clients treat as final.
+    Absent,
+}
+
+/// What the resolver answers for one project name.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) enum Lookup {
+    /// Records in canonical replica order. An empty set is NXDOMAIN and
+    /// still takes a rotation turn, as `poll_dns` always has.
+    Groups(AddressGroups),
+    /// SERVFAIL.
+    Unavailable,
+    /// NXDOMAIN without a rotation turn, so a stream of impossible names
+    /// cannot evict the turn of a name that exists.
+    Absent,
+}
+
+#[cfg(any(target_os = "linux", test))]
+impl ProjectAnswer {
+    /// `committed` returns the addresses of the handles whose exact
+    /// attachment is still live in the network view.
+    pub(crate) fn lookup(
+        self,
+        committed: impl FnOnce(&[AttachmentHandle]) -> Vec<Ipv4Addr>,
+    ) -> Lookup {
+        match self {
+            Self::Records(handles, remote) => {
+                let local = committed(&handles);
+                if local.is_empty() && remote.is_empty() {
+                    Lookup::Unavailable
+                } else {
+                    Lookup::Groups(AddressGroups { local, remote })
+                }
+            }
+            Self::Unavailable => Lookup::Unavailable,
+            Self::Absent => Lookup::Absent,
+        }
+    }
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -207,7 +272,7 @@ mod tests {
 
     #[test]
     fn large_service_answers_use_tcp_for_all_32_addresses() {
-        let query = query(&["svc-01234567-0123-4567-89ab-0123456789ab", "cnv"], 1);
+        let query = query(&["svc-01234567-0123-4567-89ab-0123456789ab", "cvl"], 1);
         let addresses: Vec<_> = (2..34)
             .map(|host| Ipv4Addr::new(10, 128, 0, host))
             .collect();
@@ -231,7 +296,7 @@ mod tests {
 
     #[test]
     fn project_queries_are_scoped_authoritative_and_never_forwarded() {
-        let request = query(&["WeB", "CnV"], 1);
+        let request = query(&["WeB", "CvL"], 1);
         let address = Ipv4Addr::new(10, 1, 2, 3);
         let DnsAction::Reply(reply) = resolve(&request, true, |name| {
             assert_eq!(name.as_str(), "web");
@@ -259,7 +324,7 @@ mod tests {
 
     #[test]
     fn unavailable_project_evidence_is_distinct_from_an_empty_answer() {
-        let request = query(&["web", "cnv"], 1);
+        let request = query(&["web", "cvl"], 1);
         let DnsAction::Reply(stale) = resolve_checked(&request, false, |_| None) else {
             panic!("expected SERVFAIL");
         };
@@ -273,7 +338,7 @@ mod tests {
 
     #[test]
     fn stub_flags_edns_and_format_errors() {
-        let request = query(&["web", "cnv"], 1);
+        let request = query(&["web", "cvl"], 1);
         let mut edns = request.clone();
         edns[3] = 0x30;
         edns[11] = 1;
@@ -292,7 +357,7 @@ mod tests {
 
     #[test]
     fn rejects_non_query_flags() {
-        let request = query(&["web", "cnv"], 1);
+        let request = query(&["web", "cvl"], 1);
         for (byte, bit) in [(2, 0x02), (3, 0x80)] {
             let mut invalid = request.clone();
             invalid[byte] |= bit;
@@ -313,7 +378,7 @@ mod tests {
             state ^= state << 17;
             state
         };
-        let valid = query(&["web", "cnv"], 1);
+        let valid = query(&["web", "cvl"], 1);
         for case in 0..10_000 {
             let input: Vec<u8> = if case % 2 == 0 {
                 (0..random() % 600).map(|_| random() as u8).collect()
@@ -335,6 +400,55 @@ mod tests {
             resolve(&compressed, true, |_| unreachable!()),
             DnsAction::Reply(vec![1, 2, 0x81, 1, 0, 0, 0, 0, 0, 0, 0, 0])
         );
+    }
+
+    #[test]
+    fn legacy_project_zone_answers_like_the_project_zone_for_one_release() {
+        let address = Ipv4Addr::new(10, 1, 2, 3);
+        // The reply after the echoed question: one A record for `address`.
+        let answer = |zone: &str, outbound: bool| {
+            let request = query(&["WeB", zone], 1);
+            let DnsAction::Reply(reply) = resolve(&request, outbound, |name| {
+                assert_eq!(name.as_str(), "web");
+                vec![address]
+            }) else {
+                panic!("{zone} is a project zone and is never forwarded");
+            };
+            assert_eq!((reply[2], reply[3]), (0x81, 0), "{zone}");
+            assert_eq!(reply[12..request.len()], request[12..], "{zone}");
+            (reply[6..8].to_vec(), reply[request.len()..].to_vec())
+        };
+        for outbound in [false, true] {
+            let canonical = answer(PROJECT_ZONE, outbound);
+            assert_eq!(canonical.0, [0, 1]);
+            assert_eq!(answer(LEGACY_PROJECT_ZONE, outbound), canonical);
+            assert_eq!(answer("CNV", outbound), canonical);
+            assert_eq!(answer("Cvl", outbound), canonical);
+        }
+        for zone in [PROJECT_ZONE, LEGACY_PROJECT_ZONE] {
+            let missing = query(&["web", zone], 1);
+            let DnsAction::Reply(missing) = resolve(&missing, true, |_| Vec::new()) else {
+                panic!("expected NXDOMAIN in {zone}");
+            };
+            assert_eq!(missing[3], 3);
+            // Only `<name>.<zone>` names an endpoint. The zone apex and deeper
+            // names are answered NXDOMAIN, never forwarded upstream.
+            for labels in [&[zone][..], &["a", "web", zone]] {
+                let DnsAction::Reply(reply) = resolve(&query(labels, 1), true, |_| unreachable!())
+                else {
+                    panic!("expected NXDOMAIN for {labels:?}");
+                };
+                assert_eq!(reply[3], 3, "{labels:?}");
+            }
+        }
+        // Neighbouring labels are ordinary public names.
+        for zone in ["cv", "cvll", "xcvl", "cnvl", "cnv-", "cvl-"] {
+            assert_eq!(
+                resolve(&query(&["web", zone], 1), true, |_| unreachable!()),
+                DnsAction::Forward,
+                "{zone}"
+            );
+        }
     }
 }
 
@@ -384,6 +498,21 @@ mod rotation {
             addresses.local.extend(addresses.remote);
             addresses.local
         }
+
+        /// The ordered answer for `lookup`. `None` is SERVFAIL; an empty
+        /// answer is NXDOMAIN.
+        pub(crate) fn answer(
+            &mut self,
+            client: AttachmentId,
+            name: &EndpointName,
+            lookup: Lookup,
+        ) -> Option<Vec<Ipv4Addr>> {
+            match lookup {
+                Lookup::Groups(groups) => Some(self.order(client, name, groups)),
+                Lookup::Absent => Some(Vec::new()),
+                Lookup::Unavailable => None,
+            }
+        }
     }
 
     #[test]
@@ -423,5 +552,7 @@ mod rotation {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 pub(crate) use rotation::Rotation;
+#[cfg(test)]
+pub(crate) use rotation::NAMES_PER_CLIENT;

@@ -41,6 +41,8 @@ pub(super) struct ResolvedServe {
     renewal_freshness: Duration,
     loss_timing_profile: Option<PathBuf>,
     loss_timing_lab: bool,
+    /// Read the measured-lab timing profile from the fixed guest path.
+    lab_loss_timing_profile: bool,
     api_advertise: Option<SocketAddr>,
     host: bool,
     state: PathBuf,
@@ -204,6 +206,27 @@ impl ResolvedServe {
         if loss_timing_lab && !control {
             return Err(local("lab_loss_timing_requires_replicated_control"));
         }
+        // Lab capabilities come only from the installer-owned file, never a flag
+        // or the environment, and never imply the bootstrap's lab timing mode.
+        let lab_raft_cuts = file.lab_raft_cuts.unwrap_or(false);
+        let lab_loss_timing_profile = file.lab_loss_timing_profile.unwrap_or(false);
+        let loss_timing_profile = flags.loss_timing_profile.or(file.loss_timing_profile);
+        if lab_raft_cuts || lab_loss_timing_profile {
+            if !cfg!(feature = "lab-raft-faults") {
+                return Err(local("lab_settings_require_lab_build"));
+            }
+            if !cfg!(target_os = "linux") {
+                return Err(local("lab_settings_require_linux"));
+            }
+            if !control || replication_bind.is_none() {
+                return Err(local("lab_settings_require_replicated_control"));
+            }
+        }
+        if lab_loss_timing_profile && loss_timing_profile.is_some() {
+            return Err(local(
+                "lab_loss_timing_profile_conflicts_with_loss_timing_profile",
+            ));
+        }
         Ok(Self {
             installed_join: file.installed_join,
             snapshot_limits,
@@ -214,8 +237,9 @@ impl ResolvedServe {
             ordinary_renewal,
             protected_host_failover,
             renewal_freshness,
-            loss_timing_profile: flags.loss_timing_profile.or(file.loss_timing_profile),
+            loss_timing_profile,
             loss_timing_lab,
+            lab_loss_timing_profile,
             api_advertise,
             host,
             state,
@@ -336,6 +360,7 @@ pub(super) struct Control {
     protected_host_failover: Option<bool>,
     loss_timing_profile: Option<LossTimingProfile>,
     loss_timing_lab: bool,
+    lab_loss_timing_profile: bool,
     host: bool,
     state: PathBuf,
     runtime: PathBuf,
@@ -372,6 +397,7 @@ pub(super) async fn compose(
         renewal_freshness,
         loss_timing_profile,
         loss_timing_lab,
+        lab_loss_timing_profile,
         api_advertise,
         host,
         state,
@@ -524,6 +550,26 @@ pub(super) async fn compose(
             Ok(profile)
         })
         .transpose()?;
+    // Resolution refused a configured profile path alongside the lab profile.
+    let loss_timing_profile = match (lab_loss_timing_profile, &replica) {
+        (false, _) => loss_timing_profile,
+        (true, Some(replica)) if replication.is_some() => {
+            let profile = super::lab_profile::read(
+                &super::lab_profile::Source::guest(),
+                replica.installation_id(),
+            )?;
+            match &profile {
+                Some(profile) => tracing::info!(
+                    condition = "lab_loss_timing_profile_loaded",
+                    version = profile.version,
+                    digest = %node_enrolment::loss_detector::digest(profile),
+                ),
+                None => tracing::info!(condition = "lab_loss_timing_profile_absent"),
+            }
+            profile
+        }
+        (true, _) => return Err(local("lab_settings_require_replicated_control")),
+    };
     Ok(Composition::Control(Box::new(Control {
         state_lock,
         signals,
@@ -535,6 +581,7 @@ pub(super) async fn compose(
         protected_host_failover,
         loss_timing_profile,
         loss_timing_lab,
+        lab_loss_timing_profile,
         host,
         state,
         runtime,
@@ -600,6 +647,7 @@ async fn run_control(role: Control, launch: Launch) -> Result<(), Failure> {
         protected_host_failover,
         loss_timing_profile,
         loss_timing_lab,
+        lab_loss_timing_profile,
         host,
         state,
         runtime,
@@ -851,7 +899,7 @@ async fn run_control(role: Control, launch: Launch) -> Result<(), Failure> {
                     if control && replication.is_some() && acme_enabled => Err(local("hostname order worker stopped")),
                 () = crate::remote_placement::activate_vm_dispatch(&store),
                     if control && replication.is_some() && ordinary_renewal.enabled() => Err(local("protected VM dispatch activation stopped")),
-                () = node_enrolment::loss_detector::run(&store, loss_timing_profile.as_ref(), ordinary_renewal.enabled()),
+                () = node_enrolment::loss_detector::run(&store, loss_timing_profile.as_ref(), ordinary_renewal.enabled(), lab_loss_timing_profile),
                     if control && replication.is_some() => Err(local("protected host detector stopped")),
                 () = drive_clock(&store, replication.is_some(), change_signal.as_ref()), if control => Err(local("clock driver stopped")),
             };
@@ -1019,6 +1067,90 @@ mod tests {
             assert_eq!(error.to_string(), expected);
             assert_eq!(error.exit_code(), 2);
         }
+    }
+
+    #[test]
+    fn lab_settings_come_only_from_the_file_of_a_linux_lab_control_replica() {
+        let replicated = || Settings {
+            replication_bind: address("192.0.2.10:8081"),
+            ..Settings::default()
+        };
+        // No flag or environment variable sets either lab capability.
+        let parsed = <Settings as clap::FromArgMatches>::from_arg_matches(
+            &<Settings as clap::Args>::augment_args(clap::Command::new("serve"))
+                .try_get_matches_from(["serve"])
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(parsed.lab_raft_cuts.is_none() && parsed.lab_loss_timing_profile.is_none());
+        let file: Settings = serde_json::from_value(serde_json::json!({
+            "replication_bind": "192.0.2.10:8081",
+            "lab_raft_cuts": true,
+            "lab_loss_timing_profile": true,
+        }))
+        .unwrap();
+        let lab = cfg!(all(feature = "lab-raft-faults", target_os = "linux"));
+        match resolve(Settings::default(), file) {
+            // The lab profile does not turn on the bootstrap's lab timing mode.
+            Ok(resolved) => {
+                assert!(lab);
+                assert!(resolved.lab_loss_timing_profile && !resolved.loss_timing_lab);
+            }
+            Err(error) => {
+                assert!(!lab);
+                let expected = if cfg!(feature = "lab-raft-faults") {
+                    "lab_settings_require_linux"
+                } else {
+                    "lab_settings_require_lab_build"
+                };
+                assert_eq!(error.to_string(), expected);
+            }
+        }
+        for (file, expected) in [
+            (
+                Settings {
+                    lab_raft_cuts: Some(true),
+                    ..Settings::default()
+                },
+                "lab_settings_require_replicated_control",
+            ),
+            (
+                Settings {
+                    control: Some(false),
+                    lab_loss_timing_profile: Some(true),
+                    ..replicated()
+                },
+                "lab_settings_require_replicated_control",
+            ),
+            (
+                Settings {
+                    lab_loss_timing_profile: Some(true),
+                    loss_timing_profile: Some(PathBuf::from("/nonexistent/profile.json")),
+                    ..replicated()
+                },
+                "lab_loss_timing_profile_conflicts_with_loss_timing_profile",
+            ),
+        ] {
+            let expected = if !cfg!(feature = "lab-raft-faults") {
+                "lab_settings_require_lab_build"
+            } else if !cfg!(target_os = "linux") {
+                "lab_settings_require_linux"
+            } else {
+                expected
+            };
+            assert_eq!(message(resolve(Settings::default(), file)), expected);
+        }
+        // Explicit false is the ordinary deployment in every build.
+        let off = Settings {
+            lab_raft_cuts: Some(false),
+            lab_loss_timing_profile: Some(false),
+            ..Settings::default()
+        };
+        assert!(
+            !resolve(Settings::default(), off)
+                .unwrap()
+                .lab_loss_timing_profile
+        );
     }
 
     #[test]

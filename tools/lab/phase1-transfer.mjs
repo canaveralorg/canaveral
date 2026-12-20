@@ -23,6 +23,27 @@ export function read(path, limit) {
   }
 }
 
+// One listener per signal serves every in-flight transfer, however many a
+// sampling round starts. It goes when the last one finishes.
+const inFlight = new Set();
+function cancelInFlight() {
+  for (const cancel of inFlight) cancel();
+}
+function own(cancel) {
+  inFlight.add(cancel);
+  for (const signal of ['SIGTERM', 'SIGINT']) {
+    // once: a repeated signal keeps its default action. A later transfer
+    // registers the listener again.
+    if (!process.listeners(signal).includes(cancelInFlight)) process.once(signal, cancelInFlight);
+  }
+  return () => {
+    inFlight.delete(cancel);
+    if (inFlight.size) return;
+    process.off('SIGTERM', cancelInFlight);
+    process.off('SIGINT', cancelInFlight);
+  };
+}
+
 // Keep the verified bytes in memory until the guest has received them.
 export async function transfer(guest, receiverName, args, files, timeoutMs = 180_000, outputLimit = 4096) {
   const receiver = readFileSync(new URL(`./${receiverName}.sh`, import.meta.url), 'utf8');
@@ -44,8 +65,7 @@ export async function transfer(guest, receiverName, args, files, timeoutMs = 180
       catch (error) { if (error.code !== 'ESRCH') throw error; }
     }
   }
-  process.once('SIGTERM', cancel);
-  process.once('SIGINT', cancel);
+  const release = own(cancel);
   const timer = setTimeout(cancel, timeoutMs);
   let output = '';
   child.stdout.setEncoding('utf8');
@@ -60,8 +80,7 @@ export async function transfer(guest, receiverName, args, files, timeoutMs = 180
     }
   } finally {
     clearTimeout(timer);
-    process.off('SIGTERM', cancel);
-    process.off('SIGINT', cancel);
+    release();
   }
   try { return JSON.parse(output); }
   catch { throw new Error('Guest returned an invalid receipt.'); }

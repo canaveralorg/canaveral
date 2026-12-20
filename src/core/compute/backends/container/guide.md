@@ -52,7 +52,7 @@ Ports are declarations with no host listener or publication.
 
 ## Ownership and recovery
 
-One exclusive owner holds the root's journal lock. Each CNVREPL4 journal
+One exclusive owner holds the root's journal lock. Each CNVREPL5 journal
 checkpoint carries a payload checksum. Its independent directory attribute pins
 the successor digest and the journal lock identity. Publication flushes the
 staged file and its directory entry, durably pins the successor, renames it and
@@ -60,8 +60,26 @@ flushes the directory again before dispatch. Recovery can publish the exact
 pinned stage. It refuses an older checkpoint or a missing journal in an
 initialized root. A privileged restore can replay the marker and journal
 together. The committed floors prevent sealed operations and destroyed
-executions from being replayed in that case. An old journal format refuses to
-open. Reprovisioning requires confirmed exclusion of its workloads.
+executions from being replayed in that case. Reprovisioning requires
+confirmed exclusion of its workloads.
+
+The journal opens two envelopes. CNVREPL5 is the one this release writes.
+CNVREPL4, the envelope 0.10.0-rc.1 wrote, opens for one release through an
+upgrade that records the `cnv` prefix on each replica entry; opening alone
+writes nothing. Every checkpoint is written as CNVREPL5, so the journal
+becomes CNVREPL5 at the first store after an upgrade, before any effect
+that store precedes. Any other envelope, including CNVREPL3 and a newer
+one, refuses to open with `Journal`, as does a CNVREPL5 entry without a
+recorded prefix.
+
+A failed start after an upgrade restores the previous binary and the
+control state but not the container journal. A 0.10.0-rc.1 binary reads
+only CNVREPL4, so it refuses a journal this release has stored with
+`Journal` and adopts, reaps or recreates nothing: it never ignores the
+recorded prefixes and creates `cnv-` objects for a replica that owns `cvl-`
+ones. Its containers stay unmanaged until this release is installed again
+and opens the journal unchanged. A journal this release only opened stays
+CNVREPL4 and still opens under the previous binary.
 
 The private root is initialized for one organisation and checks that binding
 on open and on requests. The organisation namespace records the journal UUID
@@ -69,6 +87,23 @@ and its founding execution. Container and active snapshot labels identify the
 full execution. Tasks inherit their owned container association and OCI
 ownership annotation. An owned container label distinguishes a fresh isolated
 namespace from an execution bound to a project attachment.
+
+Each member's container ID, snapshot key, task ID and member cgroup share one
+name: a prefix and the SHA-256 of its execution and member name. A replica's
+journal entry records the prefix when the entry is created. New replicas use
+`cvl-`. An entry the previous release journaled has no recorded prefix and
+keeps the `cnv-` names it already issued, so an upgraded host keeps managing
+its running replicas and never creates a second set of objects for them. The
+upgrade records `cnv` on the entry, and the next checkpoint stores it. A
+member whose digest also names an object, a committed snapshot or a member
+cgroup under the other prefix is ambiguous: the replica is held, create
+refuses with `Ownership`, and neither set is changed until an operator
+removes the stray one. The observation's foreign inventory names that
+alternate object, also when it is a committed snapshot or a member cgroup
+that the engine listing does not show. An unknown recorded prefix refuses
+to open the journal. Containment cutoffs count member cgroups under both prefixes.
+The `cnv-` names are accepted for one release; a replica that still has them
+must be replaced by a new execution before the release that drops them.
 
 A journal never adopts a namespace labelled with another journal's UUID. A
 host removed and joined again opens a fresh journal, so a namespace its
@@ -416,7 +451,7 @@ desired at that generation.
 
 ### Placement status
 
-A single service read (`GET` on the service, `cnv permanent ... service show`) carries
+A single service read (`GET` on the service, `cvl permanent ... service show`) carries
 `replicaSteps`: one entry per desired replica slot with its
 `remotePlacement` step. Control computes it from committed state when the
 service is read and never stores it, so every control node at the same
@@ -740,7 +775,9 @@ traffic stays allowed until the kernel attachment deadline, at most one
 executor reports again.
 The stub publishes IPv4 A records. An AAAA query for an existing ready
 service returns an empty answer. While no endpoint of an existing service is
-current, both return SERVFAIL, never NXDOMAIN.
+current, both return SERVFAIL, never NXDOMAIN. Only a name outside the
+`svc-<service ID>[-<replica>]` shape, which no service can have, is NXDOMAIN;
+see [zones and names](../../../networking/workloads/guide.md#zones-and-names).
 
 ### Service readiness timing
 
@@ -816,11 +853,32 @@ accepted drops the work from the member's memory until a poll delivers it
 with control's progress, as before.
 
 A pending report that fails for want of a connection to control is retried
-at the next scan step, 250 ms later, instead of after the 2 s pause. It
-therefore reaches control within a step of the path returning. An answer
+at the next scan step, 250 ms later, instead of after the 2 s pause. So is a
+poll while the host has work executing. After a scan in which a request
+failed that way, the next scan also starts at the next step: the work
+before the point where the scan stopped has not reported either. An answer
 from control, such as `unavailable` or a rate limit, still waits the full
 pause. Each step sends one request, which stays within the placement
 allowance.
+
+This fast retry is bounded. A refused or reset connection and a broken
+handshake fail at once, so after 56 lost requests, which then span the 14 s
+a running sample leaves a consumer, the loop returns to the 2 s pause for
+both retries and the next scan. A scan that runs without a loss restores the
+fast retry. A path that loses only some requests takes longer to reach the
+bound. After a longer cut, the first request reaches control up to 2 s after
+the path returns and the replicas not yet reported follow one more pause
+later.
+
+On a path that drops packets, a request made during a cut waits for its
+4 s connect bound. When the path returns, the request under way completes
+at its next SYN retransmission, up to 2 s later, and each executing replica
+reports within about three steps more. A short cut is near the freshness
+limit: with two executions, the cadence of about 2.75 s leaves about 11 s of
+a running sample's 14 s for the cut. After a 10 s cut a replica's name can
+therefore still lapse briefly with cause `row_absent`, on its own host too,
+until its next report commits and a read sees it. That is the running grant
+working as specified, not the cut-off page.
 
 Known bound and open owner question: after a control cut longer than the
 observation deadline, control resets a health-checked replica's probe
@@ -903,6 +961,13 @@ already stops answering at the deadline itself; the line only names it.
 The host logs `host_executor_local_name_restored` at info when answers
 resume.
 
+A `row_absent` line also carries `row`, read from the page that refused the
+name: `absent` (no row for the replica), `expired` (the replica's row under
+this permit, with no lifetime left after the consumer margin) or
+`other_permit`. A page held through a cut ignores row lifetimes, so it never
+yields `expired`. The field describes that one line: a later change of `row`
+under the same cause logs nothing.
+
 The kernel continues to enforce the installed network deadline while the
 supervisor is dead. Its in-process cgroup watchdog dies with it. Restart the
 supervisor independently of the daemon. Restart freezes and kills surviving
@@ -918,7 +983,7 @@ kernel confirms containment. The full host crash-cut matrix is pending.
 Use node 1 as the sole Raft voter and control enrolment endpoint. It can
 also report host inventory. Service placement uses a remote enrolled host.
 Dedicate node 2 to the test organisation. Leave node 3 enrolled and shared
-so both workloads land on node 2. Project networking and `.cnv` DNS cover
+so both workloads land on node 2. Project networking and `.cvl` DNS cover
 attachments on the same host. Follow the [Linux mesh setup](../../../../apps/daemon/README.md#linux-mesh)
 for all three nodes and confirm `directPathVerified: true` from node 2 to
 node 1. For a fresh host, create its offer with `join-token create` and pass
@@ -939,7 +1004,7 @@ Use a private working directory for the commands below.
 
 ~~~bash
 umask 077
-cnv() { canaveral --api "$API" --session-file "$SESSION" --output json "$@"; }
+cvl() { canaveral --api "$API" --session-file "$SESSION" --output json "$@"; }
 auth() { jq -r '"header = \"Authorization: Bearer " + .token + "\""' "$SESSION"; }
 curl_ca=()
 if [[ -n ${CANAVERAL_CORE_CA_CERT:-} ]]; then curl_ca=(--cacert "$CANAVERAL_CORE_CA_CERT"); fi
@@ -952,9 +1017,9 @@ CLIENT=$(id)
 SERVER_IMAGE=$(id)
 CLIENT_IMAGE=$(id)
 
-cnv org create hello-lab --id "$ORG" --self-owner
-cnv project --organisation "$ORG" create hello --id "$PROJECT"
-cnv key --organisation "$ORG" --project "$PROJECT" create hello \
+cvl org create hello-lab --id "$ORG" --self-owner
+cvl project --organisation "$ORG" create hello --id "$PROJECT"
+cvl key --organisation "$ORG" --project "$PROJECT" create hello \
   --project-read --permanent-write > hello-key.json
 base="$API/api/v1/organisations/$ORG/projects/$PROJECT"
 request "$base/ephemeral-policy" |
@@ -975,22 +1040,22 @@ Hub use `registry-1.docker.io`, for example
 Control allows eight seconds to resolve the images for a service generation. The
 project API key provides API access only.
 
-Set `NODE2` to the enrolled host's node ID from `cnv node list`. Configure its
+Set `NODE2` to the enrolled host's node ID from `cvl node list`. Configure its
 container role, tenancy and permanent budget using the existing node
 revision. Permanent budgets start at zero. Inspect node 2 with
-`cnv node usage "$NODE2"` and set a permanent budget that covers both
+`cvl node usage "$NODE2"` and set a permanent budget that covers both
 containers and fits within inventory. The example uses 1000 millicores
 on a 2-vCPU node. Keep node 3 shared.
 
 ~~~bash
-version=$(cnv node show "$NODE2" | jq -er .version)
+version=$(cvl node show "$NODE2" | jq -er .version)
 printf '%s\n' '{"control":false,"host":["container"]}' > roles.json
 jq -n --arg org "$ORG" '{kind:"dedicated",organisationId:$org}' > tenancy.json
 jq -n '
   {cpuMillicores:0,memoryBytes:0,diskBytes:0,gpuMemoryBytes:0} as $zero |
   {permanent:($zero + {cpuMillicores:1000,memoryBytes:1073741824,diskBytes:536870912}),
    ephemeral:$zero,headroom:$zero,failoverReserve:null}' > budgets.json
-cnv node update "$NODE2" --version "$version" --roles-file roles.json \
+cvl node update "$NODE2" --version "$version" --roles-file roles.json \
   --tenancy-file tenancy.json --budgets-file budgets.json
 ~~~
 
@@ -1159,28 +1224,28 @@ jq -n --arg arch "$ARCH" --arg image "$SERVER_IMAGE" '
    ports:[{name:"http",port:8080}],healthCheck:{port:"http",intervalSeconds:5,
    timeoutSeconds:1,successThreshold:2,failureThreshold:1},
    restartPolicy:"never",volumes:[],secrets:[]}]}}}' > server.json
-cnv permanent --organisation "$ORG" --project "$PROJECT" service create "$SERVER" --spec server.json
+cvl permanent --organisation "$ORG" --project "$PROJECT" service create "$SERVER" --spec server.json
 for attempt in {1..45}; do
-  if cnv permanent --organisation "$ORG" --project "$PROJECT" service show "$SERVER" |
+  if cvl permanent --organisation "$ORG" --project "$PROJECT" service show "$SERVER" |
     jq -e '.observed[] | select(.state == "ready")'; then
     break
   fi
   sleep 2
 done
-cnv permanent --organisation "$ORG" --project "$PROJECT" service show "$SERVER" |
+cvl permanent --organisation "$ORG" --project "$PROJECT" service show "$SERVER" |
   jq -e '.observed[] | select(.state == "ready")' || exit 1
 
-jq --arg image "$CLIENT_IMAGE" --arg url "http://svc-$SERVER.cnv:8080/" '
+jq --arg image "$CLIENT_IMAGE" --arg url "http://svc-$SERVER.cvl:8080/" '
   .name = "hello-client" | .workload.config.containers[0] |=
   (.name = "fetch" | .image.id = $image | .ports = [] | .healthCheck = null |
    .command = ["/bin/wget"] | .args = ["-q", "-O-", $url])' \
   server.json > client.json
-cnv permanent --organisation "$ORG" --project "$PROJECT" service create "$CLIENT" --spec client.json
+cvl permanent --organisation "$ORG" --project "$PROJECT" service create "$CLIENT" --spec client.json
 ~~~
 
 The declared `command` replaces the image's empty `Entrypoint` and drops
 its `Cmd`, and `args` supplies the arguments, so the client runs
-`/bin/wget -q -O- http://svc-<SERVER UUID>.cnv:8080/`. It resolves the
+`/bin/wget -q -O- http://svc-<SERVER UUID>.cvl:8080/`. It resolves the
 server's project name and exits zero after an HTTP 2xx response. On node 1,
 search the control service journal
 for `committed remote container exit` with the client service ID and an
@@ -1199,7 +1264,7 @@ the replica.
 
 ### Container output
 
-`cnv permanent --organisation ORG --project PROJECT service show SERVICE`
+`cvl permanent --organisation ORG --project PROJECT service show SERVICE`
 requests `?output=last_exit` on the single-service read. A plain GET omits
 `replicaOutput` and skips the host relay. When the caller requests output,
 each desired replica slot has its ordinal and one of the following states.
@@ -1346,8 +1411,8 @@ The replacement uses a fresh permit and the edited generation's pinned
 image and launch settings.
 
 ~~~bash
-version=$(cnv permanent --organisation "$ORG" --project "$PROJECT" service show "$CLIENT" | jq -er .version)
-cnv permanent --organisation "$ORG" --project "$PROJECT" service delete "$CLIENT" --version "$version"
+version=$(cvl permanent --organisation "$ORG" --project "$PROJECT" service show "$CLIENT" | jq -er .version)
+cvl permanent --organisation "$ORG" --project "$PROJECT" service delete "$CLIENT" --version "$version"
 ~~~
 
 If a replica stops being ready or leaves the endpoint list, read the host

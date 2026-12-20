@@ -560,7 +560,7 @@ mod tests {
                 "volumes":[reference],"secrets":[reference]}]}});
         let mut client = service.clone();
         client["config"]["containers"][0]["command"] = json!(["/bin/wget"]);
-        client["config"]["containers"][0]["args"] = json!(["-q", "-O-", "http://svc.cnv:8080/"]);
+        client["config"]["containers"][0]["args"] = json!(["-q", "-O-", "http://svc.cvl:8080/"]);
         let route = |listener, backend| {
             json!({"kind":"route","config":{
             "listener":listener,"backend":backend,"audience":"mesh_only"}})

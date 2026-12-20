@@ -1,13 +1,17 @@
 use super::*;
 mod grant_recovery;
+mod learner_catch_up;
 mod liveness;
 mod loss_inventory;
+mod loss_wait;
 mod maintenance;
 mod membership_seals;
-mod mesh_fencing;
+pub(super) mod mesh_fencing;
+mod planned_shutdown;
 mod promises;
 mod recovery_key;
 mod tls_processes;
+mod two_store_approval;
 pub(super) mod vm_dispatch;
 use crate::{
     tests::{bootstrap, edit, leader_test_command, read_installation, sign_in_command},
@@ -306,6 +310,8 @@ struct TestGate {
     record_loss_evidence: AtomicBool,
     loss_bounds: StateLock<Option<[Option<u64>; 3]>>,
     protected_bounds: StateLock<Vec<(canaveral_domain::LeaseAdmission, LossTiming)>>,
+    /// Synthetic maintenance-qualified limits with their interval ceiling.
+    maintenance_bound: StateLock<Option<(u64, LossTiming)>>,
     withdraw_bound_after_preflight: AtomicBool,
     last_loss_cutoff: StateLock<Option<RenewalCutoff>>,
     loss_clock_after_preflight: StateLock<Option<RenewalInstant>>,
@@ -454,6 +460,21 @@ impl ConsensusGate for TestGate {
             .unwrap()
             .iter()
             .find_map(|(known, limits)| (known == admission).then_some(*limits)))
+    }
+
+    fn maintenance_loss_timing(
+        &self,
+        _: &Command,
+        _: canaveral_domain::NodeActor,
+        duration_nanos: u64,
+        _: &dyn canaveral_domain::persistence::Reader,
+    ) -> StorageResult<Option<LossTiming>> {
+        Ok(self
+            .maintenance_bound
+            .lock()
+            .unwrap()
+            .filter(|(interval, _)| duration_nanos <= *interval)
+            .map(|(_, timing)| timing))
     }
 
     fn authorize_promise(
@@ -2826,6 +2847,8 @@ async fn only_a_listed_voter_vouches_and_only_for_voters() {
         .leader_id()
         .to_committed();
     let config = |index: u64| Some(crate::raft::LogId::new(leader, index));
+    // The asker's own committed configuration, older than every answer.
+    let held = config(3);
     let outsider = PeerIdentity {
         node_id: Uuid::from_u128(999),
         ..group.identities[3]
@@ -2834,30 +2857,32 @@ async fn only_a_listed_voter_vouches_and_only_for_voters() {
     vouched.merge(
         local,
         config(5),
+        held,
         config(9),
         vec![Peer {
             identity: outsider,
             addresses: Vec::new(),
         }],
     );
-    assert!(vouched.admits(config(5), outsider));
-    assert!(!vouched.admits(config(6), outsider));
+    assert!(vouched.admits(config(5), held, outsider));
+    assert!(!vouched.admits(config(6), held, outsider));
     assert!(!vouched.admits(
         config(5),
+        held,
         PeerIdentity {
             incarnation: 2,
             ..outsider
         }
     ));
-    vouched.merge(local, config(5), config(7), vec![group.peer(3)]);
+    vouched.merge(local, config(5), held, config(7), vec![group.peer(3)]);
     assert!(
-        !vouched.admits(config(5), group.identities[3]),
+        !vouched.admits(config(5), held, group.identities[3]),
         "an older answer"
     );
-    vouched.merge(local, config(5), config(10), vec![group.peer(3)]);
-    assert!(vouched.admits(config(5), group.identities[3]));
+    vouched.merge(local, config(5), held, config(10), vec![group.peer(3)]);
+    assert!(vouched.admits(config(5), held, group.identities[3]));
     assert!(
-        !vouched.admits(config(5), outsider),
+        !vouched.admits(config(5), held, outsider),
         "a later answer replaces"
     );
     let foreign = Peer {
@@ -2867,14 +2892,20 @@ async fn only_a_listed_voter_vouches_and_only_for_voters() {
         },
         addresses: Vec::new(),
     };
-    vouched.merge(local, config(5), config(11), vec![group.peer(1), foreign]);
+    vouched.merge(
+        local,
+        config(5),
+        held,
+        config(11),
+        vec![group.peer(1), foreign],
+    );
     assert!(
-        vouched.admits(config(5), group.identities[3]),
+        vouched.admits(config(5), held, group.identities[3]),
         "a malformed answer"
     );
-    vouched.merge(local, config(6), config(11), vec![group.peer(1)]);
-    assert!(!vouched.admits(config(6), group.identities[3]));
-    assert!(vouched.admits(config(6), group.identities[1]));
+    vouched.merge(local, config(6), held, config(11), vec![group.peer(1)]);
+    assert!(!vouched.admits(config(6), held, group.identities[3]));
+    assert!(vouched.admits(config(6), held, group.identities[1]));
     group.close().await;
 }
 
@@ -2961,6 +2992,84 @@ async fn an_abandoned_promotion_never_vouches_for_its_voter() {
     assert!(refuses(lane.clone()).await, "seed {seed}: after rollback");
     drop(lane);
     group.serves_clients(&[0, 1, 2]).await;
+    group.close().await;
+}
+
+/// An older committed roster never vouches for a voter it removed. Voters 0
+/// to 3 move to nodes 0 to 2; learner node 4 asks node 1 for its voters while
+/// the joint configuration is node 1's committed one, so the answer still
+/// names node 3. The final configuration then commits and reaches node 4.
+/// That late answer, from a voter node 4 still lists, is older than node 4's
+/// own committed configuration: node 4 keeps refusing node 3 as a Raft
+/// sender. While node 4 is genuinely behind, the same answer still counts.
+#[tokio::test(start_paused = true)]
+async fn an_older_committed_roster_never_vouches_for_a_removed_voter() {
+    let seed = 333;
+    let group = Group::start_members(seed, 5, 4, GateMode::Test).await;
+    // Only the answers below reach node 4's vouched list.
+    group.vouch_disabled[4].store(true, Ordering::Release);
+    group.converge(0).await;
+    let removed = group.identities[3];
+    let target = group.ids(&[0, 1, 2]);
+    let (initial, _) = configurations(group.node(4)).await;
+    let joint = interrupt(&group, &target).await;
+    let lane = group.node(4).replication.as_ref().unwrap().clone();
+    let local = group.identities[4];
+    let Ok(Response::Voters {
+        basis: source,
+        voters,
+    }) = lane.rpc(&group.peer(1), Request::Voters, RPC_TIMEOUT).await
+    else {
+        panic!("seed {seed}: node 1 answers");
+    };
+    assert_eq!(source.map(membership::Revision::from_log_id), Some(joint));
+    assert!(
+        voters.iter().any(|peer| peer.identity == removed),
+        "seed {seed}: the joint roster still names node 3"
+    );
+
+    group.gates[0]
+        .postpone_uniform
+        .store(false, Ordering::Release);
+    group.resume(&target, joint).await;
+    group.await_configuration(4, &target).await;
+    let (committed, effective) = configurations(group.node(4)).await;
+    assert_eq!(committed, effective, "seed {seed}");
+    assert!(source < committed, "seed {seed}: node 4 is ahead of node 1");
+    assert!(
+        lane.authorize_role(removed, PeerRole::Consensus)
+            .await
+            .is_err(),
+        "seed {seed}: node 4's own roster refuses node 3"
+    );
+    lane.vouched
+        .lock()
+        .unwrap()
+        .merge(local, effective, committed, source, voters.clone());
+    assert!(
+        lane.authorize_role(removed, PeerRole::Consensus)
+            .await
+            .is_err(),
+        "seed {seed}: an older roster cannot vouch for a removed voter"
+    );
+
+    // A member genuinely behind, whose committed configuration precedes the
+    // joint one, still learns from the same answer, but only until its own
+    // committed configuration catches up, even under the same effective one.
+    assert!(initial < source, "seed {seed}");
+    let mut behind = Vouched::default();
+    behind.merge(local, effective, initial, source, voters.clone());
+    assert!(behind.admits(effective, initial, removed), "seed {seed}");
+    assert!(
+        !behind.admits(effective, committed, removed),
+        "seed {seed}: the final configuration committed under the same basis"
+    );
+    assert!(behind.peer(effective, committed, removed.node_id).is_none());
+    // An answer at the asker's own committed configuration adds nothing.
+    let mut level = Vouched::default();
+    level.merge(local, effective, source, source, voters);
+    assert!(!level.admits(effective, initial, removed), "seed {seed}");
+    drop(lane);
     group.close().await;
 }
 
@@ -3197,6 +3306,82 @@ async fn frame_and_membership_identity_are_checked_before_dispatch() {
     group.close().await;
 }
 
+/// The request handlers admit a member only at exactly the local epoch. A
+/// sender at epoch zero or a newer epoch gets the plain refusal, not the
+/// old-epoch one meant for a node that must rejoin, and changes no Raft
+/// state. The same member at the local epoch is answered.
+#[tokio::test(start_paused = true)]
+async fn dispatch_admits_only_the_local_epoch() {
+    let seed = 241;
+    let group = Group::start(seed, 3).await;
+    let lane = group.node(0).replication.as_ref().unwrap();
+    let node = lane.node().unwrap();
+    let sender = group.identities[1];
+    assert_eq!(sender.epoch, lane.local.epoch);
+    let state = || async {
+        node.with_raft_state(|state| (*state.vote_ref(), state.log_ids.last().copied()))
+            .await
+            .unwrap()
+    };
+    let before = state().await;
+    let term = before.0.leader_id().term() + 10;
+    for epoch in [0, lane.local.epoch + 1, u64::MAX] {
+        let peer = PeerIdentity { epoch, ..sender };
+        let requests = [
+            Request::Vote {
+                request: VoteRequest {
+                    vote: Vote::new(term, peer.node_id),
+                    last_log_id: None,
+                    leadership_transfer_from: None,
+                },
+                pre_vote: false,
+            },
+            Request::Append(
+                openraft::raft::AppendEntriesRequest {
+                    vote: Vote::new_committed(term, peer.node_id),
+                    prev_log_id: None,
+                    entries: vec![],
+                    leader_commit: None,
+                },
+                false,
+            ),
+            Request::Barrier,
+            Request::Progress,
+            Request::ActiveLeafPin,
+            Request::Voters,
+            Request::Propose(edit(1)),
+        ];
+        for request in requests {
+            let error = lane.dispatch(peer, request, &mut None).await.err();
+            assert_eq!(
+                error.map(|error| error.to_string()).as_deref(),
+                Some(REFUSED),
+                "seed {seed}: epoch {epoch}"
+            );
+        }
+        let frame = wire::Envelope::keepalive(peer, lane.local);
+        assert_eq!(
+            wire::Envelope::parse(&frame)
+                .unwrap()
+                .check(sender, lane.local)
+                .unwrap_err()
+                .to_string(),
+            REFUSED,
+            "seed {seed}: epoch {epoch}"
+        );
+    }
+    assert_eq!(
+        state().await,
+        before,
+        "seed {seed}: refused peer moved Raft"
+    );
+    assert!(matches!(
+        lane.dispatch(sender, Request::Voters, &mut None).await,
+        Ok(wire::Response::Voters { .. })
+    ));
+    group.close().await;
+}
+
 #[tokio::test]
 async fn snapshot_receiver_refuses_a_sender_from_another_epoch() {
     let dir = tempfile::tempdir().unwrap();
@@ -3267,6 +3452,25 @@ fn report(actor: canaveral_domain::Actor, node: canaveral_domain::NodeActor, at:
             },
         },
     })
+}
+
+/// What `leader`'s receive path answers when `from`, as its transport
+/// authenticated it, forwards `command`: the request a member's `propose`
+/// sends on `ProposalRoute::Forward`. Lets a test elsewhere in the crate
+/// hold the sender's identity fixed, down to its incarnation and epoch.
+pub(crate) async fn forwarded_by(
+    leader: &SqliteStore,
+    from: PeerIdentity,
+    command: Command,
+) -> io::Result<Outcome> {
+    let lane = leader.replication.as_ref().expect("a replicated store");
+    match lane
+        .dispatch(from, Request::Propose(command), &mut None)
+        .await?
+    {
+        Response::Outcome(outcome) => Ok(outcome),
+        _ => Err(invalid()),
+    }
 }
 
 /// The golden command of `kind`, acting as and naming `node`.
@@ -3903,6 +4107,30 @@ async fn joint_leader_in_only_one_set_cannot_serve_clients() {
         Ok(Outcome::V1(Applied::Resource(_)))
     ));
     group.close().await;
+}
+
+#[test]
+fn raft_timing_fits_the_lane_heartbeat_and_election_wait() {
+    let config = crate::raft::config(CompactionOptions {
+        entries: None,
+        bytes: None,
+        retained_entries: 0,
+    })
+    .validate()
+    .unwrap();
+    let call = Duration::from_millis(config.heartbeat_interval);
+    let vote = Duration::from_millis(config.election_timeout_min);
+    let lease = Duration::from_millis(config.election_timeout_max);
+    // Openraft's own defaults: a 50 ms call deadline and a 300 ms lease.
+    assert!(call > Duration::from_millis(50) && lease > Duration::from_millis(300));
+    // A vote call waits at least as long as an append call.
+    assert!(vote > call && lease > vote);
+    // A read whose fresh heartbeat is lost still has its deadline and one
+    // more lane heartbeat to reach a quorum.
+    assert!(lease >= call + HEARTBEAT);
+    // A campaign started after the shortest election wait finds the lease of
+    // every peer that last heard the same leader expired.
+    assert!(lease < ELECTION_MIN);
 }
 
 #[tokio::test(start_paused = true)]
@@ -10767,9 +10995,19 @@ async fn make_loss_group(
     seed: u64,
     directory: tempfile::TempDir,
 ) -> (Group, LeaderCommandAuthority) {
-    let group = Group::start_config_in(seed, 3, 3, GateMode::Test, false, true, directory).await;
+    make_loss_group_of(seed, 3, directory).await
+}
+
+/// A loss group of `voters` voters led by node 0, whose followers do not campaign.
+async fn make_loss_group_of(
+    seed: u64,
+    voters: usize,
+    directory: tempfile::TempDir,
+) -> (Group, LeaderCommandAuthority) {
+    let group =
+        Group::start_config_in(seed, voters, voters, GateMode::Test, false, true, directory).await;
     let authority = group.node(0).leader_command_authority().await.unwrap();
-    for replica in 0..3 {
+    for replica in 0..voters {
         *group.gates[replica].loss_subject.lock().unwrap() = Some(LossSubject {
             node_id: Uuid::from_u128(99_400),
             incarnation: 2,
@@ -10874,9 +11112,19 @@ async fn loss_deferral_keeps_prefix_probes_independent_and_requires_durable_retr
                     .unwrap(),
                 None
             );
+            assert_eq!(
+                group.node(replica).loss_pin_summary().await.unwrap(),
+                pin_summary(0, &[])
+            );
         }
         let held = leader.oldest_historical_loss_pin().await.unwrap().unwrap();
         assert!(leader.health().await.unwrap().last_applied < Some(held));
+        // Without a committing majority the leader still reports its own pin.
+        let subject = group.gates[0].loss_subject.lock().unwrap().unwrap();
+        assert_eq!(
+            leader.loss_pin_summary().await.unwrap(),
+            pin_summary(1, &[(held, subject)])
+        );
         hold_loss(group.node(1), false).await;
         held
     };
@@ -10914,6 +11162,12 @@ async fn loss_deferral_keeps_prefix_probes_independent_and_requires_durable_retr
         group.node(2).lookup_loss_outcome(command).await.unwrap(),
         Some(receipt.outcome)
     );
+    for replica in 0..3 {
+        assert_eq!(
+            group.node(replica).loss_pin_summary().await.unwrap(),
+            pin_summary(0, &[])
+        );
+    }
     group.close().await;
 }
 
@@ -12761,6 +13015,16 @@ async fn loss_history_binds_both_assigned_phases_and_refuses_overwritten_evidenc
     group.close().await;
 }
 
+fn pin_summary(count: u64, slots: &[(u64, LossSubject)]) -> LossPinSummary {
+    LossPinSummary {
+        count,
+        oldest: slots
+            .iter()
+            .map(|&(index, subject)| LossPinSlot { index, subject })
+            .collect(),
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn loss_history_retires_only_committed_slot_and_rolls_back_on_apply_error() {
     use openraft::storage::{IOFlushed, RaftLogStorage, RaftStateMachine};
@@ -12786,6 +13050,10 @@ async fn loss_history_retires_only_committed_slot_and_rolls_back_on_apply_error(
     let follower = group.node(1);
     let applied = group.node(0).health().await.unwrap().last_applied.unwrap();
     group.applied(1, applied).await;
+    assert_eq!(
+        follower.loss_pin_summary().await.unwrap(),
+        pin_summary(0, &[])
+    );
     let mut backend = crate::raft::Backend(follower.database.clone());
     let base = backend
         .try_get_log_entries(applied..=applied)
@@ -12818,6 +13086,15 @@ async fn loss_history_retires_only_committed_slot_and_rolls_back_on_apply_error(
             .unwrap()
             .len(),
         1
+    );
+    // The durable append alone pins the slot, before commit or local apply.
+    assert_eq!(
+        follower.health().await.unwrap().last_applied,
+        Some(intent.index)
+    );
+    assert_eq!(
+        follower.loss_pin_summary().await.unwrap(),
+        pin_summary(1, &[(first.index, subject)])
     );
     // Consecutive unresolved slots cannot arise with the applied-predecessor
     // restriction. Inject a neighboring pin to exercise exact retirement.
@@ -12856,6 +13133,83 @@ async fn loss_history_retires_only_committed_slot_and_rolls_back_on_apply_error(
             .len(),
         1
     );
+    let both = pin_summary(2, &[(first.index, subject), (neighbor.index, subject)]);
+    assert_eq!(follower.loss_pin_summary().await.unwrap(), both);
+    // The listing is bounded and ordered by index, then digest; the count is not.
+    let far = neighbor.index + 1_000;
+    let limit = LOSS_PIN_SUMMARY_LIMIT as u64;
+    let template = follower
+        .historical_loss_pins(first.index)
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    let inject = move |index: u64, named: u64, digests: Vec<u64>| {
+        let template = template.clone();
+        move |handle: &mut crate::database::Handle| {
+            for incarnation in digests {
+                let mut pin = template.clone();
+                pin.assigned.entry.position.index = named;
+                pin.subject.incarnation = incarnation;
+                handle
+                    .connection
+                    .execute(
+                        "INSERT INTO loss_pins VALUES (?1, ?2, ?3)",
+                        rusqlite::params![
+                            crate::database::sql_index(index)?,
+                            [incarnation as u8; 32].as_slice(),
+                            crate::database::encode(&pin)?
+                        ],
+                    )
+                    .map_err(crate::database::sql_error)?;
+            }
+            Ok(())
+        }
+    };
+    follower
+        .database
+        .run(inject(far, far, (1..=limit).rev().collect()))
+        .await
+        .unwrap();
+    let mut listed = vec![(first.index, subject), (neighbor.index, subject)];
+    listed.extend((1..=limit - 2).map(|incarnation| {
+        (
+            far,
+            LossSubject {
+                incarnation,
+                ..subject
+            },
+        )
+    }));
+    assert_eq!(
+        follower.loss_pin_summary().await.unwrap(),
+        pin_summary(limit + 2, &listed)
+    );
+    // Listed evidence that names another index is corrupt, never an absent pin.
+    follower
+        .database
+        .run(inject(neighbor.index + 1, far, vec![1]))
+        .await
+        .unwrap();
+    assert!(matches!(
+        follower.loss_pin_summary().await,
+        Err(StoreError::Corrupt)
+    ));
+    follower
+        .database
+        .run(move |handle| {
+            handle
+                .connection
+                .execute(
+                    "DELETE FROM loss_pins WHERE position > ?1",
+                    [crate::database::sql_index(neighbor.index)?],
+                )
+                .map_err(crate::database::sql_error)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(follower.loss_pin_summary().await.unwrap(), both);
     let before = snapshot::build(&follower.database).await;
     assert!(matches!(before, Err(error) if error.kind() == io::ErrorKind::WouldBlock));
     backend.truncate_after(Some(intent)).await.unwrap();
@@ -12863,6 +13217,8 @@ async fn loss_history_retires_only_committed_slot_and_rolls_back_on_apply_error(
     group.stop(1).await;
     group.restart(1).await;
     let follower = group.node(1);
+    // A suffix overwrite and the startup path keep both pins.
+    assert_eq!(follower.loss_pin_summary().await.unwrap(), both);
     assert_eq!(
         follower
             .historical_loss_pins(first.index)
@@ -12907,6 +13263,7 @@ async fn loss_history_retires_only_committed_slot_and_rolls_back_on_apply_error(
             .await
             .is_err()
     );
+    assert_eq!(follower.loss_pin_summary().await.unwrap(), both);
     assert_eq!(
         follower.health().await.unwrap().last_applied,
         Some(intent.index)
@@ -12926,6 +13283,8 @@ async fn loss_history_retires_only_committed_slot_and_rolls_back_on_apply_error(
         .await
         .unwrap()
         .is_empty());
+    let neighbor_only = pin_summary(1, &[(neighbor.index, subject)]);
+    assert_eq!(follower.loss_pin_summary().await.unwrap(), neighbor_only);
     assert_eq!(
         follower
             .historical_loss_pins(neighbor.index)
@@ -12956,6 +13315,7 @@ async fn loss_history_retires_only_committed_slot_and_rolls_back_on_apply_error(
         follower.health().await.unwrap().last_applied,
         Some(first.index)
     );
+    assert_eq!(follower.loss_pin_summary().await.unwrap(), neighbor_only);
 
     backend
         .apply(futures_util::stream::iter([Ok((
@@ -12969,6 +13329,10 @@ async fn loss_history_retires_only_committed_slot_and_rolls_back_on_apply_error(
         .await
         .unwrap()
         .is_empty());
+    assert_eq!(
+        follower.loss_pin_summary().await.unwrap(),
+        pin_summary(0, &[])
+    );
     let crossed = snapshot::build(&group.node(0).database).await.unwrap();
     snapshot::install(&follower.database, crossed.meta, crossed.snapshot)
         .await

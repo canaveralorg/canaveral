@@ -282,9 +282,17 @@ const LOCAL_NAME_RESTORED: &str = "host_executor_local_name_restored";
 impl Publication {
     /// Logs when the resolver stops or resumes answering for this replica
     /// while its own task still runs. Nothing is logged before the first
-    /// answer.
-    fn record_local_name(&mut self, now: Result<(), project_endpoints::Lapse>) {
+    /// answer. `row` is read only for `row_absent`, and logged with that
+    /// cause's own line.
+    fn record_local_name(
+        &mut self,
+        now: Result<(), project_endpoints::Lapse>,
+        row: impl FnOnce() -> Option<&'static str>,
+    ) {
         let permit = self.work.permit.id;
+        let row = (now == Err(project_endpoints::Lapse::RowAbsent))
+            .then(row)
+            .flatten();
         match (self.local_name, now) {
             (Some(Err(_)), Ok(())) => {
                 tracing::info!(
@@ -296,12 +304,14 @@ impl Publication {
             (Some(Ok(())), Err(lapse)) => tracing::warn!(
                 condition = LOCAL_NAME_WITHDRAWN,
                 cause = lapse.cause(),
+                row,
                 permit,
                 "local name withdrawn while the task runs"
             ),
             (Some(Err(before)), Err(lapse)) if before != lapse => tracing::warn!(
                 condition = LOCAL_NAME_WITHDRAWN,
                 cause = lapse.cause(),
+                row,
                 permit,
                 "local name still withdrawn for another cause"
             ),
@@ -316,7 +326,7 @@ impl Publication {
     /// passed. Nothing else in the loop runs after it.
     fn record_deadline(&mut self, now: Instant) {
         if let Some(lapse) = project_endpoints::past_deadline(self.deadline, now) {
-            self.record_local_name(Err(lapse));
+            self.record_local_name(Err(lapse), || None);
         }
     }
 }
@@ -377,30 +387,19 @@ impl Networks {
     }
 }
 
-/// Local results also require a live observation of their own task.
+/// The records for the service, or one replica of it, that a project name
+/// denotes (see [`project_endpoints::dns_target`]). Local results also
+/// require a live observation of their own task. `None` is SERVFAIL.
 fn published_dns(
     publications: &BTreeMap<Uuid, Publication>,
     projects: &project_endpoints::Projects,
     installed: &BTreeSet<(NodeActor, canaveral_mesh::ProjectPrefix)>,
     node: NodeActor,
     network: network::Network,
-    name: &network::EndpointName,
+    (service, replica): (Uuid, Option<u16>),
     clock: network::Deadline,
 ) -> Option<(Vec<network::AttachmentHandle>, Vec<Ipv4Addr>)> {
     let now = Instant(clock.millis.get().saturating_mul(1_000_000));
-    let name = name.as_str().strip_prefix("svc-")?;
-    let (service, suffix) = name.split_at_checked(36)?;
-    let service = Uuid::parse_str(service).ok()?;
-    let replica = if suffix.is_empty() {
-        None
-    } else {
-        let ordinal = suffix.strip_prefix('-')?;
-        let replica: u16 = ordinal.parse().ok()?;
-        if ordinal != replica.to_string() {
-            return None;
-        }
-        Some(replica)
-    };
     let project = publications
         .values()
         .find(|entry| entry.network == network)?
@@ -450,20 +449,22 @@ fn start_dns(
     let failing = std::sync::atomic::AtomicBool::new(false);
     threads::Polling::start(&threads::DNS, move || {
         use std::sync::atomic::Ordering;
-        let served = dns.poll_project(|network, name, clock| {
-            let publications = publications.lock().ok()?;
-            let project_reads = project_reads.lock().ok()?;
-            let none = routed::Prefixes::new();
-            mesh_prefixes.read(std::time::Instant::now(), |installed| {
-                published_dns(
-                    &publications,
-                    &project_reads,
-                    installed.unwrap_or(&none),
-                    node,
-                    network,
-                    name,
-                    clock,
-                )
+        let served = dns.poll_project_answers(|network, name, clock| {
+            project_endpoints::dns_answer(name.as_str(), |service, replica| {
+                let publications = publications.lock().ok()?;
+                let project_reads = project_reads.lock().ok()?;
+                let none = routed::Prefixes::new();
+                mesh_prefixes.read(std::time::Instant::now(), |installed| {
+                    published_dns(
+                        &publications,
+                        &project_reads,
+                        installed.unwrap_or(&none),
+                        node,
+                        network,
+                        (service, replica),
+                        clock,
+                    )
+                })
             })
         });
         match served {
@@ -1281,7 +1282,7 @@ impl Host {
             }
             let checkpoint = member.verified_checkpoint()?;
             // Before any control contact, which would only answer unavailable.
-            let (control, roster) = sole_control_voter(checkpoint)?;
+            let (control, roster, epoch) = sole_control_voter(checkpoint)?;
             self.refresh_floor(vec![intent.generation])?;
             if self
                 .networks()?
@@ -1302,7 +1303,7 @@ impl Host {
                 workload: intent.dispatch.assignment_id,
             };
             let placement = ss::Placement {
-                epoch: EPOCH,
+                epoch: epoch.get(),
                 incarnation: subject.incarnation,
                 generation: work.generation(),
             };
@@ -1328,6 +1329,7 @@ impl Host {
             let driver = Arc::new(ContainerDriver {
                 instance: instance.clone(),
                 generation: intent.generation,
+                epoch,
                 execution,
                 clock: BootClock::open().ok_or_else(crypto_error)?,
                 runtime: Arc::clone(&self.runtime),
@@ -1826,12 +1828,11 @@ impl Host {
                 let project = publication.work.object.collection.project();
                 let projects = self.project_reads.lock().map_err(engine_unavailable)?;
                 let evidence = project.and_then(|project| projects.by_project.get(&project));
-                publication.record_local_name(project_endpoints::local_name(
-                    evidence,
-                    now,
-                    publication.work,
-                    local_until,
-                ));
+                let work = publication.work;
+                let answered = project_endpoints::local_name(evidence, now, work, local_until);
+                publication.record_local_name(answered, || {
+                    project_endpoints::missing_row(evidence?, now, work)
+                });
             }
             // The publication outlives this loop, so its reads cannot have ended:
             // without them the replica would serve SERVFAIL until withdrawn.
@@ -2028,7 +2029,10 @@ impl Host {
             .join()
             .map_err(engine_unavailable)?
             .map_err(|_| local("host_executor_namespace_unavailable"))?;
-        let resolver_body = format!("nameserver {gateway}\nsearch cnv\n");
+        // New attachments search the `cvl` project zone. Resolver files written
+        // by the previous release keep `search cnv`, which the project resolver
+        // and the container runtime still accept for one release.
+        let resolver_body = format!("nameserver {gateway}\nsearch {}\n", network::PROJECT_ZONE);
         private_file::write_durable(resolver, resolver_body.as_bytes(), false)
             .map_err(engine_unavailable)?;
         fs::set_permissions(resolver, fs::Permissions::from_mode(0o444))

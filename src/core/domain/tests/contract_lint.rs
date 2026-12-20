@@ -132,6 +132,10 @@ fn string_set(value: &Value) -> BTreeSet<&str> {
         .collect()
 }
 
+/// Codes only internal protocols return. `node_not_active`, `node_fenced`
+/// and `no_role` are placement refusals too, but public routes also return
+/// them (`setNodePlacement` refuses a fenced or non-VM node), so they stay in
+/// the public `Problem409`.
 fn internal_problem(code: ErrorCode) -> Option<&'static str> {
     match code {
         ErrorCode::UntrustedCertificateIssuer => Some("EnrolmentProblem"),
@@ -144,9 +148,7 @@ fn internal_problem(code: ErrorCode) -> Option<&'static str> {
         | ErrorCode::NoEligibleNode
         | ErrorCode::NodeAffinityMismatch
         | ErrorCode::NodeExcluded
-        | ErrorCode::NodeFenced
         | ErrorCode::NodeDraining
-        | ErrorCode::NoRole
         | ErrorCode::ArchitectureMismatch
         | ErrorCode::InsufficientCpu
         | ErrorCode::InsufficientMemory
@@ -287,6 +289,7 @@ fn contract_lint() {
                         | "getNodeDefaults"
                         | "setNodeDefaults"
                         | "rotateNodeIdentity"
+                        | "setNodePlacement"
                         | "removeNode"
                         | "listJoinTokens"
                         | "createJoinToken"
@@ -333,7 +336,11 @@ fn contract_lint() {
                     || (method == "delete" && id != "signOut")
                     || matches!(
                         id,
-                        "manageVm" | "manageService" | "manageRoute" | "verifyHostname"
+                        "manageVm"
+                            | "manageService"
+                            | "manageRoute"
+                            | "verifyHostname"
+                            | "setNodePlacement"
                     ),
                 "{id}"
             );

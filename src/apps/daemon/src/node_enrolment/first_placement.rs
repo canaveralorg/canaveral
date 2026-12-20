@@ -5,7 +5,8 @@ use canaveral_supervisor::{
     Admission, AppliedPlacement, Grant as SupervisorGrant, PlacementAuthority,
 };
 use canaverald::{
-    compute::spec::vm_launch_digest, control_renewal::roster_from_verified_checkpoint,
+    compute::spec::vm_launch_digest,
+    control_renewal::{roster_from_verified_checkpoint, AuthorityEpoch},
 };
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -117,7 +118,15 @@ impl Start {
         self.check_vm_permit(&view)
     }
 
-    fn validate(self, subject: SubjectId) -> Result<(), Failure> {
+    /// Refuses a malformed claim before asking `local_epoch`, then requires
+    /// the execution to carry exactly the epoch that source returns. The
+    /// source is the caller's own trusted pin for the decision, never an
+    /// epoch the claim or its reply names.
+    fn validate(
+        self,
+        subject: SubjectId,
+        local_epoch: impl FnOnce() -> Result<AuthorityEpoch, Failure>,
+    ) -> Result<AuthorityEpoch, Failure> {
         let execution = renewal::execution(self.heartbeat);
         if self.binding == LeaseBinding::Vm
             && (!matches!(
@@ -139,7 +148,6 @@ impl Start {
             || self.work.node() != subject.actor()
             || execution.node != subject.actor()
             || execution.installation_id != subject.installation_id
-            || execution.epoch != EPOCH
             || execution.workload_id != permanent_assignment(self.work.object, self.work.replica)
             || execution.generation != self.work.generation()
             || execution.execution_generation.is_nil()
@@ -148,7 +156,11 @@ impl Start {
         {
             return Err(Failure::Api(ErrorCode::PermanentReportAuthority));
         }
-        Ok(())
+        let epoch = local_epoch()?;
+        if !epoch.admits(execution.epoch) {
+            return Err(Failure::Api(ErrorCode::PermanentReportAuthority));
+        }
+        Ok(epoch)
     }
 
     fn matches(self, admission: LeaseAdmission) -> bool {
@@ -234,8 +246,11 @@ impl Grant {
         issuer: NodeActor,
         checkpoint: &Checkpoint,
     ) -> Result<VerifiedEnvelope, Failure> {
-        claim.validate(subject)?;
-        let roster = roster_from_verified_checkpoint(checkpoint).ok_or_else(crypto_error)?;
+        // The member's own verified chain fixes the epoch it accepts grants in.
+        let epoch = claim.validate(subject, || {
+            AuthorityEpoch::of_verified_checkpoint(checkpoint).ok_or_else(crypto_error)
+        })?;
+        let roster = roster_from_verified_checkpoint(checkpoint, epoch).ok_or_else(crypto_error)?;
         let decode = |value: &str| STANDARD.decode(value).map_err(|_| crypto_error());
         let verified =
             VerifiedEnvelope::verify(&decode(&self.envelope)?, &decode(&self.signature)?, &roster)
@@ -344,11 +359,24 @@ pub(super) async fn issue(
     claim: impl Into<Start>,
 ) -> Result<Grant, Failure> {
     let claim = claim.into();
-    claim.validate(subject)?;
-    lane.check_membership(store)
+    // The lane's pin, which its store marker must still match, is the only
+    // epoch this control serves placements in.
+    let epoch = claim.validate(subject, || {
+        lane.authority_epoch(store)
+            .map_err(|reason| store_unavailable("check_fixed_renewal_roster", reason))
+    })?;
+    if lane
+        .check_membership(store)
         .await
-        .map_err(|reason| store_unavailable("check_fixed_renewal_roster", reason))?;
-    let roster = roster_from_verified_checkpoint(checkpoint).ok_or_else(crypto_error)?;
+        .map_err(|reason| store_unavailable("check_fixed_renewal_roster", reason))?
+        != epoch
+    {
+        return Err(store_unavailable(
+            "check_fixed_renewal_roster",
+            "lane epoch changed",
+        ));
+    }
+    let roster = roster_from_verified_checkpoint(checkpoint, epoch).ok_or_else(crypto_error)?;
     let authority = store
         .leader_command_authority()
         .await
@@ -519,6 +547,10 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     fn checkpoint_for(subject: SubjectId) -> (NodeActor, KeyPair, Checkpoint) {
+        checkpoint_at(subject, EPOCH)
+    }
+
+    fn checkpoint_at(subject: SubjectId, epoch: u64) -> (NodeActor, KeyPair, Checkpoint) {
         let issuer = NodeActor {
             node_id: Uuid::from_u128(55),
             incarnation: 1,
@@ -530,7 +562,7 @@ mod tests {
         let public = PublicControlCa::from_base64(&STANDARD.encode(ca.der())).unwrap();
         let checkpoint = Checkpoint {
             installation_id: subject.installation_id,
-            epoch: EPOCH,
+            epoch,
             position: Position {
                 term: 1,
                 index: 10,
@@ -553,7 +585,11 @@ mod tests {
     fn first_placement_checks_signed_horizon_and_full_committed_binding() {
         let (subject, dispatch) = super::super::executor::tests::fixture();
         let (issuer, key, checkpoint) = checkpoint_for(subject);
-        let roster = roster_from_verified_checkpoint(&checkpoint).unwrap();
+        let roster = roster_from_verified_checkpoint(
+            &checkpoint,
+            canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+        )
+        .unwrap();
         let work = dispatch.work;
         let heartbeat = Heartbeat {
             execution: Execution {
@@ -715,7 +751,11 @@ mod tests {
         };
         let launch = vm_launch_digest(vm);
         let (issuer, key, checkpoint) = checkpoint_for(subject);
-        let roster = roster_from_verified_checkpoint(&checkpoint).unwrap();
+        let roster = roster_from_verified_checkpoint(
+            &checkpoint,
+            canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+        )
+        .unwrap();
         let heartbeat = Heartbeat {
             execution: Execution {
                 target: canaveral_supervisor::Target {
@@ -780,13 +820,14 @@ mod tests {
             },
             restart_due: false,
         };
-        assert!(start.validate(subject).is_ok());
+        let bootstrap = || Ok(AuthorityEpoch::BOOTSTRAP);
+        assert!(start.validate(subject, bootstrap).is_ok());
         assert!(start.check_vm_permit(&view).is_ok());
         assert!(Start::from(VmClaim {
             launch: None,
             ..claim
         })
-        .validate(subject)
+        .validate(subject, bootstrap)
         .is_err());
         let PermanentConfig::Vm(vm) = &mut view.resource.spec.workload else {
             unreachable!();
@@ -842,5 +883,169 @@ mod tests {
                 .verified_vm(claim, subject, issuer, &checkpoint)
                 .is_err());
         }
+    }
+
+    /// The member accepts a grant only for an execution of the epoch its own
+    /// verified checkpoint fixes. The claim's epoch never selects it.
+    #[test]
+    fn first_placement_verifies_the_epoch_of_the_local_checkpoint() {
+        let (subject, dispatch) = super::super::executor::tests::fixture();
+        let work = dispatch.work;
+        let attempt = |local: u64, claimed: u64| {
+            let (issuer, key, checkpoint) = checkpoint_at(subject, local);
+            let roster =
+                roster_from_verified_checkpoint(&checkpoint, AuthorityEpoch::new(local).unwrap())
+                    .unwrap();
+            let heartbeat = Heartbeat {
+                execution: Execution {
+                    target: canaveral_supervisor::Target {
+                        installation: subject.installation_id,
+                        host: subject.node_id,
+                        workload: dispatch.assignment_id,
+                    },
+                    placement: canaveral_supervisor::Placement {
+                        epoch: claimed,
+                        incarnation: subject.incarnation,
+                        generation: work.generation(),
+                    },
+                    generation: Uuid::from_u128(9),
+                },
+                request: Request {
+                    origin: ClockOrigin {
+                        boot: Uuid::from_u128(19),
+                        supervisor: 1,
+                    },
+                    challenge: 11,
+                    sent: Instant(500),
+                },
+                policy: roster.policy(LeaseDuration(LEASE_DURATION_NS)),
+                term_floor: 1,
+            };
+            let claim = Claim {
+                nonce: Uuid::from_u128(10),
+                work,
+                launch: container_launch_digest(&dispatch.spec, &dispatch.images),
+                heartbeat,
+                retry: false,
+            };
+            let signed = Message::Grant(RenewalGrant {
+                heartbeat,
+                issuer: issuer.node_id,
+                renewal: LogId {
+                    index: 15,
+                    ..roster.id
+                },
+                required_revocation: 0,
+            })
+            .encode()
+            .unwrap();
+            let grant = Grant {
+                nonce: claim.nonce,
+                recipient: subject,
+                admission: LeaseAdmission {
+                    execution: renewal::execution(heartbeat),
+                    binding: LeaseBinding::Container {
+                        work,
+                        launch: claim.launch,
+                    },
+                    permit_id: work.permit.id,
+                    admission: LeasePosition {
+                        index: 11,
+                        ..position(roster.id)
+                    },
+                    required_revocation: 0,
+                    roster: position(roster.id),
+                    voter_keys_digest: heartbeat.policy.voter_keys_digest,
+                },
+                envelope: STANDARD.encode(&signed),
+                signature: STANDARD.encode(key.sign(&Message::signing_bytes(&signed)).unwrap()),
+            };
+            grant.verify(claim, subject, issuer, &checkpoint).map(drop)
+        };
+        for local in [1, 2, 3] {
+            assert!(attempt(local, local).is_ok(), "epoch {local}");
+        }
+        for (local, claimed) in [(1, 2), (2, 1), (2, 3), (3, 2)] {
+            assert!(
+                matches!(
+                    attempt(local, claimed),
+                    Err(Failure::Api(ErrorCode::PermanentReportAuthority))
+                ),
+                "local {local}, claimed {claimed}"
+            );
+        }
+    }
+
+    /// Validation compares with the epoch its caller trusts, and asks for it
+    /// only after the claim is well formed: a malformed claim is refused as
+    /// such even while the local epoch is unavailable.
+    #[test]
+    fn claim_validation_takes_the_epoch_from_its_caller_after_the_shape() {
+        let (subject, dispatch) = super::super::executor::tests::fixture();
+        let (_, _, checkpoint) = checkpoint_for(subject);
+        let roster =
+            roster_from_verified_checkpoint(&checkpoint, AuthorityEpoch::BOOTSTRAP).unwrap();
+        let claim = |claimed: u64, nonce: u128| {
+            Start::from(Claim {
+                nonce: Uuid::from_u128(nonce),
+                work: dispatch.work,
+                launch: container_launch_digest(&dispatch.spec, &dispatch.images),
+                heartbeat: Heartbeat {
+                    execution: Execution {
+                        target: canaveral_supervisor::Target {
+                            installation: subject.installation_id,
+                            host: subject.node_id,
+                            workload: dispatch.assignment_id,
+                        },
+                        placement: canaveral_supervisor::Placement {
+                            epoch: claimed,
+                            incarnation: subject.incarnation,
+                            generation: dispatch.work.generation(),
+                        },
+                        generation: Uuid::from_u128(9),
+                    },
+                    request: Request {
+                        origin: ClockOrigin {
+                            boot: Uuid::from_u128(19),
+                            supervisor: 1,
+                        },
+                        challenge: 11,
+                        sent: Instant(500),
+                    },
+                    policy: roster.policy(LeaseDuration(LEASE_DURATION_NS)),
+                    term_floor: 1,
+                },
+                retry: false,
+            })
+        };
+        let at = |epoch| move || Ok(AuthorityEpoch::new(epoch).unwrap());
+        assert_eq!(
+            claim(2, 10).validate(subject, at(2)).ok(),
+            AuthorityEpoch::new(2)
+        );
+        assert!(matches!(
+            claim(1, 10).validate(subject, at(2)),
+            Err(Failure::Api(ErrorCode::PermanentReportAuthority))
+        ));
+        assert!(matches!(
+            claim(2, 10).validate(subject, at(1)),
+            Err(Failure::Api(ErrorCode::PermanentReportAuthority))
+        ));
+        // An unavailable local epoch keeps its own refusal for a sound claim.
+        let unavailable = || Err(Failure::Api(ErrorCode::Unavailable));
+        assert!(matches!(
+            claim(1, 10).validate(subject, unavailable),
+            Err(Failure::Api(ErrorCode::Unavailable))
+        ));
+        // A malformed claim is refused before the source is asked.
+        let asked = std::cell::Cell::new(false);
+        assert!(matches!(
+            claim(1, 0).validate(subject, || {
+                asked.set(true);
+                Err(Failure::Api(ErrorCode::Unavailable))
+            }),
+            Err(Failure::Api(ErrorCode::PermanentReportAuthority))
+        ));
+        assert!(!asked.get());
     }
 }

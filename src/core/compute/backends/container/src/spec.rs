@@ -56,17 +56,67 @@ impl Execution {
             self.permit.0
         )
     }
-    pub(crate) fn object(self, member: &MemberName) -> String {
+    /// The engine object name of `member`: its container ID, snapshot key,
+    /// task ID and member cgroup.
+    pub(crate) fn object(self, prefix: ObjectPrefix, member: &MemberName) -> String {
         let mut digest = Sha256::new();
         digest.update(self.owner());
         digest.update(b":");
         digest.update(member.as_str());
-        format!("cnv-{:x}", digest.finalize())
+        format!("{}{:x}", prefix.as_str(), digest.finalize())
     }
     pub(crate) fn same_slot(self, other: Self) -> bool {
         self.organisation == other.organisation
             && self.workload == other.workload
             && self.slot == other.slot
+    }
+}
+
+/// The prefix of a replica's engine object names, fixed when its journal
+/// entry is created. New replicas use `cvl-`. A replica journaled by the
+/// previous release keeps the `cnv-` names it already issued, so an upgrade
+/// keeps managing it instead of creating a second set of objects. `Cnv` is
+/// a one-release compatibility measure (CVRL-205).
+#[cfg(any(target_os = "linux", test))]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) enum ObjectPrefix {
+    #[serde(rename = "cnv")]
+    Cnv,
+    #[serde(rename = "cvl")]
+    Cvl,
+}
+
+#[cfg(any(target_os = "linux", test))]
+impl ObjectPrefix {
+    pub(crate) const CURRENT: Self = Self::Cvl;
+
+    /// What a journal entry without a recorded prefix used.
+    pub(crate) fn journaled_before_cvl() -> Self {
+        Self::Cnv
+    }
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Cnv => "cnv-",
+            Self::Cvl => "cvl-",
+        }
+    }
+
+    /// The other prefix. An object under it with the same digest is never
+    /// this replica's, and its presence holds the replica.
+    pub(crate) fn other(self) -> Self {
+        match self {
+            Self::Cnv => Self::Cvl,
+            Self::Cvl => Self::Cnv,
+        }
+    }
+
+    /// Whether `name` is a member object under either prefix.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn names_member(name: &str) -> bool {
+        [Self::Cnv, Self::Cvl]
+            .into_iter()
+            .any(|prefix| name.starts_with(prefix.as_str()))
     }
 }
 

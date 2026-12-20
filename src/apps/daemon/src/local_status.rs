@@ -1,7 +1,11 @@
 use crate::{local, local_cli::Failure, private_file};
-use canaveral_domain::{Actor, CredentialKind, Query, QueryKind, Store, View};
+use canaveral_domain::{
+    Actor, CredentialKind, LossTimingProfile, LossTimingProvenance, Query, QueryKind, Store, View,
+};
 use canaveral_store::{
-    replication::{ControlSnapshot, PeerIdentity, RenewalRosterPin},
+    replication::{
+        ControlSnapshot, LossPinSummary, PeerIdentity, RenewalRosterPin, LOSS_PIN_SUMMARY_LIMIT,
+    },
     SqliteStore,
 };
 use serde::{Deserialize, Serialize};
@@ -42,6 +46,141 @@ struct Report {
     control_join_role: Option<ControlJoinRole>,
     #[serde(skip_serializing_if = "Option::is_none")]
     installation_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    loss_timing: Option<LossTiming>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    loss_pins: Option<LossPins>,
+}
+
+/// This replica's unresolved historical loss pins. Each is a loss
+/// confirmation it durably appended as a voter and has not yet passed in
+/// committed local apply. While a pin names a host, this voter promises
+/// nothing to that host. Only the log index and the host are reported.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+enum LossPins {
+    /// A successful read of the durable pin table found no row.
+    #[serde(rename = "none")]
+    NoPins,
+    Pinned {
+        /// Every unresolved pin, including overwritten entries at one index.
+        count: u64,
+        /// The oldest pins by index, at most `LOSS_PIN_SUMMARY_LIMIT`.
+        oldest: Vec<LossPin>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LossPin {
+    index: u64,
+    node_id: Uuid,
+    incarnation: u64,
+}
+
+impl LossPins {
+    /// An inconsistent summary reports nothing rather than no pin.
+    fn from_summary(summary: LossPinSummary) -> Option<Self> {
+        let listed = u64::try_from(summary.oldest.len()).ok()?;
+        let limit = u64::try_from(LOSS_PIN_SUMMARY_LIMIT).ok()?;
+        if listed != summary.count.min(limit) {
+            return None;
+        }
+        if summary.count == 0 {
+            return Some(Self::NoPins);
+        }
+        Some(Self::Pinned {
+            count: summary.count,
+            oldest: summary
+                .oldest
+                .into_iter()
+                .map(|slot| LossPin {
+                    index: slot.index,
+                    node_id: slot.subject.node_id,
+                    incarnation: slot.subject.incarnation,
+                })
+                .collect(),
+        })
+    }
+}
+
+/// One bounded local read per sample. It needs no quorum, leader or applied
+/// view. A failed or late read reports nothing.
+async fn observe_loss_pins(store: &SqliteStore) -> Option<LossPins> {
+    let summary = tokio::time::timeout(Duration::from_secs(1), store.loss_pin_summary())
+        .await
+        .ok()?
+        .ok()?;
+    LossPins::from_summary(summary)
+}
+
+/// Metadata of the loss timing profile this replica has applied. It names
+/// the exact profile by digest without its evidence or execution bounds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+enum LossTiming {
+    Absent,
+    Applied {
+        /// Decimal, so JSON readers keep every u64 exactly.
+        version: String,
+        provenance: LossTimingProvenance,
+        /// Lowercase hex SHA-256 of the profile's `serde_json::to_vec` bytes.
+        sha256: String,
+        #[serde(rename = "meshDrain")]
+        mesh_drain: bool,
+    },
+}
+
+impl LossTiming {
+    fn from_profile(profile: Option<&LossTimingProfile>) -> Option<Self> {
+        let Some(profile) = profile else {
+            return Some(Self::Absent);
+        };
+        let bytes = serde_json::to_vec(profile).ok()?;
+        let digest = ring::digest::digest(&ring::digest::SHA256, &bytes);
+        Some(Self::Applied {
+            version: profile.version.to_string(),
+            provenance: profile.provenance,
+            sha256: digest
+                .as_ref()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+            mesh_drain: profile.mesh_drain.is_some(),
+        })
+    }
+}
+
+/// Reads the applied profile at most once per applied index. A failed or
+/// late read reports nothing and is retried on the next sample.
+#[derive(Default)]
+struct LossTimingSampler {
+    applied: Option<(u64, LossTiming)>,
+}
+
+impl LossTimingSampler {
+    async fn sample(
+        &mut self,
+        store: &SqliteStore,
+        last_applied: Option<u64>,
+    ) -> Option<LossTiming> {
+        if let Some((index, value)) = &self.applied {
+            if last_applied == Some(*index) {
+                return Some(value.clone());
+            }
+        }
+        self.applied = None;
+        let profile =
+            tokio::time::timeout(Duration::from_secs(1), store.applied_loss_timing_profile())
+                .await
+                .ok()?
+                .ok()?;
+        let value = LossTiming::from_profile(profile.as_ref())?;
+        // The read is at least as new as the index sampled before it, so a
+        // later apply always changes the key and forces a new read.
+        self.applied = last_applied.map(|index| (index, value.clone()));
+        Some(value)
+    }
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -180,6 +319,7 @@ impl Monitor {
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut stopped_logged = false;
         let mut failed_logged = false;
+        let mut loss_timing_sampler = LossTimingSampler::default();
         loop {
             timer.tick().await;
             let health = store.health().await.ok();
@@ -188,7 +328,7 @@ impl Monitor {
                 tracing::error!("local Raft has stopped");
                 stopped_logged = true;
             }
-            let (installation_name, control_join_role, raft_leader, renewal_roster_pin) = tokio::join!(
+            let (installation_name, control_join_role, raft_leader, renewal_roster_pin, loss_pins) = tokio::join!(
                 async {
                     if running == Some(true) {
                         installation_status(store, setup_file).await
@@ -222,7 +362,24 @@ impl Monitor {
                         None
                     }
                 },
+                async {
+                    if replicated {
+                        observe_loss_pins(store).await
+                    } else {
+                        None
+                    }
+                },
             );
+            let loss_timing = if replicated {
+                loss_timing_sampler
+                    .sample(
+                        store,
+                        health.as_ref().and_then(|health| health.last_applied),
+                    )
+                    .await
+            } else {
+                None
+            };
             let bootstrap_options = if replicated {
                 let (failover, lab_timing) =
                     tokio::join!(store.protected_host_failover(), store.lab_loss_timing());
@@ -252,6 +409,8 @@ impl Monitor {
                 member: false,
                 control_join_role,
                 installation_name,
+                loss_timing,
+                loss_pins,
             };
             if self.write_report(&report).is_err() && !failed_logged {
                 tracing::warn!("could not update the local store status report");
@@ -279,6 +438,8 @@ impl Monitor {
             member: true,
             control_join_role: None,
             installation_name: None,
+            loss_timing: None,
+            loss_pins: None,
         };
         loop {
             timer.tick().await;
@@ -424,6 +585,20 @@ pub(crate) fn inspect(state: &Path, runtime: &Path) -> Result<Value, Failure> {
     {
         status["bootstrapOptions"] = json!(options);
     }
+    if let Some(loss_timing) = report
+        .as_ref()
+        .filter(|_| live)
+        .and_then(|report| report.loss_timing.as_ref())
+    {
+        status["lossTiming"] = json!(loss_timing);
+    }
+    if let Some(loss_pins) = report
+        .as_ref()
+        .filter(|_| live)
+        .and_then(|report| report.loss_pins.as_ref())
+    {
+        status["lossPins"] = json!(loss_pins);
+    }
     if live && report.as_ref().is_some_and(|report| report.member) {
         status["memberRunning"] = json!(true);
     }
@@ -483,8 +658,297 @@ fn now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use canaveral_domain::Cursor;
+    use canaveral_domain::{Cursor, ExecutionLossBounds, MeshDrainBounds};
     use canaveral_store::replication::{Peer, Revision};
+
+    const LAB_PROFILE_JSON: &str = include_str!("../tests/fixtures/lab-loss-timing.json");
+    // SHA-256 of the compact JSON without the fixture's trailing line ending.
+    const LAB_PROFILE_SHA256: &str =
+        "cf64fbf387e078c8c270dc6fc2ccd02e962804aefb24364c122a0ec249f7ca29";
+
+    fn lab_profile() -> LossTimingProfile {
+        LossTimingProfile {
+            version: u64::MAX,
+            provenance: LossTimingProvenance::MeasuredLab,
+            evidence: "lab run 7".into(),
+            executions: [(
+                Uuid::from_u128(9),
+                ExecutionLossBounds {
+                    slow_host_ppm: 999_999,
+                    fast_controller_ppm: 1_000_001,
+                    stop_host_ns: 2,
+                    lost_host_ns: 3,
+                    initiation_real_ns: 4,
+                    controller_error_ns: 5,
+                },
+            )]
+            .into_iter()
+            .collect(),
+            mesh_drain: Some(MeshDrainBounds {
+                slow_survivor_ppm: 999_998,
+                fast_observer_ppm: 1_000_002,
+                survivor_clock_loss_ns: 6,
+                observer_error_ns: 7,
+            }),
+        }
+    }
+
+    #[test]
+    fn loss_timing_reports_profile_metadata_without_evidence_or_bounds() {
+        assert_eq!(
+            json!(LossTiming::from_profile(None).unwrap()),
+            json!({"status": "absent"})
+        );
+        let profile = lab_profile();
+        assert!(profile.valid());
+        assert_eq!(
+            serde_json::to_string(&profile).unwrap(),
+            LAB_PROFILE_JSON.trim_end()
+        );
+        let applied = LossTiming::from_profile(Some(&profile)).unwrap();
+        let reported = serde_json::to_string(&applied).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&reported).unwrap(),
+            json!({
+                "status": "applied",
+                "version": "18446744073709551615",
+                "provenance": "measured-lab",
+                "sha256": LAB_PROFILE_SHA256,
+                "meshDrain": true,
+            })
+        );
+        for withheld in ["lab run 7", "00000000-0000-0000-0000-000000000009", "Ppm"] {
+            assert!(!reported.contains(withheld), "{withheld} reported");
+        }
+        let unqualified = LossTimingProfile {
+            version: 1,
+            provenance: LossTimingProvenance::Unqualified,
+            executions: Default::default(),
+            mesh_drain: None,
+            ..profile.clone()
+        };
+        assert!(unqualified.valid());
+        let LossTiming::Applied {
+            version,
+            provenance,
+            sha256,
+            mesh_drain,
+        } = LossTiming::from_profile(Some(&unqualified)).unwrap()
+        else {
+            panic!("profile reported absent");
+        };
+        assert_eq!(
+            (version.as_str(), provenance, mesh_drain),
+            ("1", LossTimingProvenance::Unqualified, false)
+        );
+        assert_ne!(sha256, LAB_PROFILE_SHA256);
+        assert_eq!(sha256.len(), 64);
+        assert!(sha256
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')));
+        let mut native = profile;
+        native.provenance = LossTimingProvenance::MeasuredNative;
+        assert_eq!(
+            json!(LossTiming::from_profile(Some(&native)).unwrap())["provenance"],
+            "measured-native"
+        );
+    }
+
+    #[test]
+    fn local_status_reports_loss_timing_only_from_a_live_report() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = directory.path().join("state");
+        let runtime = directory.path().join("run");
+        private_file::private_dir(&state.join("store")).unwrap();
+        private_file::write(&state.join("store").join(STORE_FILE), b"store", true).unwrap();
+        private_file::private_dir(&runtime).unwrap();
+        let applied = LossTiming::from_profile(Some(&lab_profile())).unwrap();
+        let write = |loss_timing: Option<LossTiming>, age: u64| {
+            let report = Report {
+                state_directory: state.canonicalize().unwrap(),
+                reported_at: now() - age,
+                schema_version: None,
+                last_applied: Some(4),
+                snapshot_build_failures: None,
+                snapshot_last_index: None,
+                raft_running: Some(true),
+                raft_leader: None,
+                renewal_roster_pin: None,
+                bootstrap_options: None,
+                member: false,
+                control_join_role: None,
+                installation_name: None,
+                loss_timing,
+                loss_pins: None,
+            };
+            private_file::write(
+                &runtime.join(REPORT_FILE),
+                &serde_json::to_vec(&report).unwrap(),
+                true,
+            )
+            .unwrap();
+        };
+        let loss_timing = || {
+            inspect(&state, &runtime)
+                .unwrap()
+                .get("lossTiming")
+                .cloned()
+        };
+        let lock = private_file::open_private(&runtime.join(LOCK_FILE), true).unwrap();
+        lock.try_lock().unwrap();
+
+        write(Some(applied.clone()), 0);
+        assert_eq!(loss_timing(), Some(json!(applied)));
+        write(Some(LossTiming::Absent), 0);
+        assert_eq!(loss_timing(), Some(json!({"status": "absent"})));
+        // A failed read and a stale report both leave the field out.
+        write(None, 0);
+        assert_eq!(loss_timing(), None);
+        write(Some(applied.clone()), 60);
+        assert_eq!(loss_timing(), None);
+        write(Some(applied), 0);
+        drop(lock);
+        assert_eq!(loss_timing(), None);
+    }
+
+    #[tokio::test]
+    async fn loss_pins_report_only_index_and_host_and_never_no_pin_on_doubt() {
+        use canaveral_store::replication::{LossPinSlot, LossSubject};
+        let directory = tempfile::tempdir().unwrap();
+        let store = SqliteStore::create(
+            directory.path().join("state.sqlite3"),
+            canaveral_store::OpenOptions::default(),
+        )
+        .await
+        .unwrap();
+        // A successful read of an empty pin table is the only "none".
+        assert_eq!(
+            json!(observe_loss_pins(&store).await.unwrap()),
+            json!({"status": "none"})
+        );
+        store.shutdown().await.unwrap();
+
+        let host = Uuid::from_u128(0x99);
+        let slot = |index, incarnation| LossPinSlot {
+            index,
+            subject: LossSubject {
+                node_id: host,
+                incarnation,
+            },
+        };
+        let pinned = LossPins::from_summary(LossPinSummary {
+            count: 2,
+            oldest: vec![slot(17, 2), slot(17, 3)],
+        })
+        .unwrap();
+        let reported = serde_json::to_string(&pinned).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&reported).unwrap(),
+            json!({
+                "status": "pinned",
+                "count": 2,
+                "oldest": [
+                    {"index": 17, "nodeId": host, "incarnation": 2},
+                    {"index": 17, "nodeId": host, "incarnation": 3},
+                ],
+            })
+        );
+        for withheld in [
+            "digest",
+            "configuration",
+            "installation",
+            "epoch",
+            "address",
+        ] {
+            assert!(!reported.contains(withheld), "{withheld} reported");
+        }
+        // Past the limit the count stays exact and the listing stops.
+        let many: Vec<_> = (1..=8).map(|index| slot(index, 1)).collect();
+        let Some(LossPins::Pinned { count, oldest }) = LossPins::from_summary(LossPinSummary {
+            count: 30,
+            oldest: many,
+        }) else {
+            panic!("bounded summary refused");
+        };
+        assert_eq!((count, oldest.len(), oldest[7].index), (30, 8, 8));
+        // A summary that contradicts itself reports nothing, never no pin.
+        for (count, oldest) in [
+            (0, vec![slot(4, 1)]),
+            (3, vec![]),
+            (1, vec![slot(4, 1), slot(5, 1)]),
+            (9, vec![slot(4, 1), slot(5, 1)]),
+        ] {
+            assert_eq!(
+                LossPins::from_summary(LossPinSummary { count, oldest }),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn local_status_reports_loss_pins_only_from_a_live_report() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = directory.path().join("state");
+        let runtime = directory.path().join("run");
+        private_file::private_dir(&state.join("store")).unwrap();
+        private_file::write(&state.join("store").join(STORE_FILE), b"store", true).unwrap();
+        private_file::private_dir(&runtime).unwrap();
+        let pinned = LossPins::Pinned {
+            count: 1,
+            oldest: vec![LossPin {
+                index: 12,
+                node_id: Uuid::from_u128(7),
+                incarnation: 1,
+            }],
+        };
+        let write = |loss_pins: Option<LossPins>, leader: RaftLeader, age: u64| {
+            let report = Report {
+                state_directory: state.canonicalize().unwrap(),
+                reported_at: now() - age,
+                schema_version: None,
+                last_applied: Some(11),
+                snapshot_build_failures: None,
+                snapshot_last_index: None,
+                raft_running: Some(true),
+                raft_leader: Some(leader),
+                renewal_roster_pin: None,
+                bootstrap_options: None,
+                member: false,
+                control_join_role: None,
+                installation_name: None,
+                loss_timing: None,
+                loss_pins,
+            };
+            private_file::write(
+                &runtime.join(REPORT_FILE),
+                &serde_json::to_vec(&report).unwrap(),
+                true,
+            )
+            .unwrap();
+        };
+        let no_quorum = || RaftLeader::Unknown {
+            reason: LeaderUnknown::QuorumUnavailable,
+        };
+        let loss_pins = || inspect(&state, &runtime).unwrap().get("lossPins").cloned();
+        let lock = private_file::open_private(&runtime.join(LOCK_FILE), true).unwrap();
+        lock.try_lock().unwrap();
+
+        // A local pin, and its absence, are reported without a quorum.
+        write(Some(pinned.clone()), no_quorum(), 0);
+        let status = inspect(&state, &runtime).unwrap();
+        assert_eq!(status["raftLeader"]["reason"], "quorum_unavailable");
+        assert_eq!(status["lossPins"], json!(pinned));
+        write(Some(LossPins::NoPins), no_quorum(), 0);
+        assert_eq!(loss_pins(), Some(json!({"status": "none"})));
+        // A failed read, a stale report and a stopped daemon leave it out.
+        write(None, no_quorum(), 0);
+        assert_eq!(loss_pins(), None);
+        write(Some(LossPins::NoPins), no_quorum(), 60);
+        assert_eq!(loss_pins(), None);
+        write(Some(LossPins::NoPins), no_quorum(), 0);
+        drop(lock);
+        assert_eq!(loss_pins(), None);
+    }
 
     #[test]
     fn control_join_role_requires_matching_applied_membership_and_live_replication() {

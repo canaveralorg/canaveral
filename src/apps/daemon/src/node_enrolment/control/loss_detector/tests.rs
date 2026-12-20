@@ -8,6 +8,45 @@ use canaveral_domain::{
 use canaveral_store::replication::MemoryNetwork;
 use std::sync::Arc;
 
+/// The replicated fixtures share stores, so the tests pass them as they are.
+impl Control for Arc<SqliteStore> {
+    async fn failover(&self) -> bool {
+        <SqliteStore as Control>::failover(self).await
+    }
+
+    async fn authority(&self) -> Option<LeaderCommandAuthority> {
+        <SqliteStore as Control>::authority(self).await
+    }
+
+    async fn barrier(&self, authority: LeaderCommandAuthority) -> bool {
+        <SqliteStore as Control>::barrier(self, authority).await
+    }
+
+    async fn prepare_wait(&self, authority: LeaderCommandAuthority) {
+        <SqliteStore as Control>::prepare_wait(self, authority).await
+    }
+
+    async fn state(&self) -> Option<DetectorState> {
+        <SqliteStore as Control>::state(self).await
+    }
+
+    async fn propose(&self, authority: LeaderCommandAuthority, command: Command) -> bool {
+        <SqliteStore as Control>::propose(self, authority, command).await
+    }
+
+    async fn loss_applied(&self, command: Command) -> bool {
+        <SqliteStore as Control>::loss_applied(self, command).await
+    }
+
+    async fn advance(
+        &self,
+        node: NodeActor,
+        observation: &mut ReplacementObservation,
+    ) -> ReplacementStep {
+        <SqliteStore as Control>::advance(self, node, observation).await
+    }
+}
+
 pub(super) const SECOND: u64 = 1_000_000_000;
 pub(super) const ORIGIN: Uuid = Uuid::from_u128(871);
 
@@ -118,8 +157,11 @@ async fn protected_suspicion_survives_election_and_committed_renewal_clears_it()
     };
     let LeaseAdmission { roster, .. } = admission;
     let checkpoint = canaverald::control_proof::current(store).await.unwrap();
-    let roster_keys =
-        canaverald::control_renewal::roster_from_verified_checkpoint(&checkpoint).unwrap();
+    let roster_keys = canaverald::control_renewal::roster_from_verified_checkpoint(
+        &checkpoint,
+        canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+    )
+    .unwrap();
     let authority = store.leader_command_authority().await.unwrap();
     assert_eq!(authority.membership.index, roster.index);
     store
@@ -147,4 +189,37 @@ async fn protected_suspicion_survives_election_and_committed_renewal_clears_it()
             .await
             .unwrap();
     }
+}
+
+#[test]
+fn the_leader_reports_a_committed_profile_version_and_digest_only_on_change() {
+    let mut profile = LossTimingProfile {
+        mesh_drain: None,
+        version: 1,
+        provenance: LossTimingProvenance::MeasuredLab,
+        evidence: "private lab evidence".into(),
+        executions: Default::default(),
+    };
+    let mut reported = CommittedProfile::default();
+    assert!(reported.change(None).is_none());
+    let first = reported.change(Some(&profile)).unwrap();
+    assert_eq!(
+        (first.version, first.provenance),
+        (1, LossTimingProvenance::MeasuredLab)
+    );
+    assert!(first.digest.starts_with("sha256:") && first.digest.len() == 71);
+    assert_eq!(first.digest, digest(&profile));
+    // The same committed profile, or none, is not reported again.
+    assert!(reported.change(Some(&profile)).is_none());
+    assert!(reported.change(None).is_none());
+    // A conflicting profile at the same version has another digest.
+    profile.evidence = "other lab evidence".into();
+    let conflict = reported.change(Some(&profile)).unwrap();
+    assert_eq!(conflict.version, 1);
+    assert_ne!(conflict.digest, first.digest);
+    profile.version = 2;
+    assert_eq!(reported.change(Some(&profile)).unwrap().version, 2);
+    // After leadership moves, the next elected term reports it again.
+    reported = CommittedProfile::default();
+    assert_eq!(reported.change(Some(&profile)).unwrap().version, 2);
 }

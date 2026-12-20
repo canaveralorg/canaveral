@@ -36,6 +36,12 @@ separated Mac-timeline intervals for the source stop and the earliest
 possible destination launch. An `inconclusive` report supplies the intervals
 and gap for review and cannot substantiate the ordering.
 
+The [19–20 December fault and placement rehearsal](../tools/lab/cluster-results.md#fault-and-placement-rehearsal-at-18541b1b)
+records both guests' timestamps for each fault, the KVM watchdog results,
+the move probe's clock bounds and a separate four-voter deployment. The
+deployed VM received grants while its CLI observation remained pending.
+Independent-machine failover and release support remain unverified.
+
 A [mandatory proof](#mandatory-proof) row whose cell has neither a
 `trial record` nor the alternative the row names is a release blocker: the
 checker lists it, also in the job summary, and passes. With
@@ -195,7 +201,7 @@ and gated ones under `uncovered`. None is proven on any platform.
 | `linux-mesh` | `linux-mesh-physical-suspend`, `linux-mesh-downstream-nic-buffering`, `linux-mesh-integrated-trials` |
 | `macos-mesh` | `macos-mesh-physical-suspend`, `macos-mesh-downstream-buffering`, `macos-mesh-cross-host-interoperability-and-integrated-trials`, `macos-mesh-packet-filter-boot-provisioning`, `macos-mesh-packet-filter-real-interfaces-and-third-party-filters` |
 | `container` | `container-shared-host-and-macos-native` |
-| `vm-qemu` | `vm-native-kvm-boot`, `vm-native-kvm-supervised-move`, `vm-native-kvm-supervised-renewal`, `vm-native-firmware-tap-cgroup` |
+| `vm-qemu` | `vm-native-kvm-boot`, `vm-native-kvm-supervised-move`, `vm-native-kvm-supervised-renewal`, `vm-native-kvm-maintenance-pre-acknowledgement-crash`, `vm-native-kvm-maintenance-installed-extension`, `vm-native-kvm-maintenance-live-session-gate`, `vm-native-firmware-tap-cgroup` |
 | `firecracker` | `firecracker-native-arm64`, `firecracker-physical-host-reboot` |
 | `windows` | `vm-windows-native-install-and-reboot` |
 | `apple` | `vm-apple-native-macos-restore-and-fencing`, `vm-apple-native-boot-and-guest-relay`, `vm-apple-native-fencing-sleep-and-failover` |

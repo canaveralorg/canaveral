@@ -106,7 +106,8 @@ mod linux {
         let inventory = ctr(root, &["containers", "list", "--quiet"]);
         let members: Vec<_> = inventory
             .lines()
-            .filter(|row| row.starts_with("cnv-"))
+            // A fresh journal names every member object `cvl-`.
+            .filter(|row| row.starts_with("cvl-"))
             .collect();
         assert_eq!(members.len(), count);
         let snapshots = root.join("root/io.containerd.snapshotter.v1.overlayfs/snapshots");
@@ -612,7 +613,7 @@ mod linux {
             .unwrap();
         let namespace = PinnedNamespace::create(network_dir.path().join("namespace"));
         let resolver = network_dir.path().join("resolv.conf");
-        let contents = b"nameserver 192.168.10.1\nsearch cnv\n";
+        let contents = b"nameserver 192.168.10.1\nsearch cvl\n";
         let write_resolver = |path: &Path| {
             std::fs::write(path, contents).unwrap();
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o444)).unwrap();

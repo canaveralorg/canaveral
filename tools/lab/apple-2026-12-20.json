@@ -1,0 +1,30 @@
+[
+  {
+    "mode": "exchange",
+    "kill_lead_ms": 1974,
+    "stop_lag_ms": 42,
+    "run_sha256": "994e099eab1461a02181b6cb0c8825df603fec58e59b7197b568000e98405fd9",
+    "proof_sha256": "3db60cf7bda36b5ba86fb12f807fceaef739154422fb8471269676ec2f69bc09"
+  },
+  {
+    "mode": "half-close",
+    "kill_lead_ms": 1979,
+    "stop_lag_ms": 41,
+    "run_sha256": "ca3a54d760c4f9bcdb351eb45d06338668ee2a4bce3a0b8706f569aa987fb3e4",
+    "proof_sha256": "78de1e161ab65a92bcebbb659fcf167a393e152dab97f5d5b0d1b9f3ff10cd11"
+  },
+  {
+    "mode": "late-close",
+    "kill_lead_ms": 582,
+    "stop_lag_ms": 43,
+    "run_sha256": "ba68da29ea9f3fc983dcfc7472c813f1ca3e20543719596d629b4994d0cfe300",
+    "proof_sha256": "deb4ec4d33d8858b49d34340c0e0930ba847663984819fc2c81a87a88823be9f"
+  },
+  {
+    "mode": "control",
+    "kill_lead_ms": 1988,
+    "stop_lag_ms": 37,
+    "run_sha256": "0ad88dd3c136b1e90152cd5b854b1dd619140ee4d5a9729d06f1837382627641",
+    "proof_sha256": "55560b829357962aa2ca48da8ae756ad6afab455a48cf47f1e644c8565e51273"
+  }
+]

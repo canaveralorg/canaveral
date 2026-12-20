@@ -263,6 +263,7 @@ coverage:
       - feature:lab_macos_host_capacity
       - feature:lab_macos_installer_plan
       - feature:lab_macos_slot_root_inventory
+      - feature:lab_macos_slot_preflight
       - feature:lab_apple_lifecycle_evidence
       - feature:lab_linux_cluster_profile
       - feature:lab_linux_phase1_profile
@@ -270,6 +271,7 @@ coverage:
       - feature:lab_linux_phase1_managed_deploy
       - feature:lab-phase1-vm-placement-provisioning
       - feature:lab-phase1-deposed-leader-proof
+      - feature:lab-phase1-renewal-pin-readiness
       - feature:lab_linux_phase1_boot_probe
       - feature:lab_linux_phase1_renewal_probe
       - feature:lab_linux_phase1_move_probe
@@ -284,11 +286,14 @@ coverage:
       - feature:lab_executor_native_stubbed_dispatch
       - feature:lab_project_probe_stubbed_dispatch
       - feature:lab_http_capture_stubbed_evidence
+      - feature:lab-phase1-workload-helper
     checks:
       - job: core/lab-linux
         tests:
           - "lab::help and invalid arguments never invoke Lima"
           - "lab::instance operations reject unsafe names and unowned or edited guests"
+          - "lab::previous cnv-lab- names, guests, locks and pending creates are refused before Lima or any change"
+          - "lab::phase1 commands refuse a receipt or a phase1 home with previous cnv-lab- slots before any guest command"
           - "lab::lab home is created private and refused when Lima would merge other configuration"
           - "lab::lab home ancestry is refused when another account could replace it"
           - "lab::the user-v2 network is pinned to the verified Lima layout before Lima runs"
@@ -305,6 +310,7 @@ coverage:
           - "lab::native suites refuse a ref that lacks their files before syncing"
           - "lab::Apple rehearsal requires caller-provided signing before host operations"
           - "lab::Apple rehearsal refuses a ref without the VM driver types before building"
+          - "lab::Apple Linux boot names the executable init, vsock hook and echo helper in its overlay"
           - "lab::Apple readiness requires root mount followed by guest userspace"
           - "lab::Apple rehearsal validates relay modes before signing"
           - "lab::macOS rehearsal budgets the restore, guest disk and free-space floor"
@@ -318,15 +324,31 @@ coverage:
           - "lab::macOS installer disk copy reserves a full guest disk without staging another IPSW"
           - "lab::macOS installer plan fails closed when host inventory cannot be collected"
           - "lab::macOS slot provisioning keeps the full supplied root inventory"
+          - "lab::macOS slot preflight accepts a matching empty record only for helper verification"
+          - "lab::macOS slot preflight refuses legacy, disagreeing, invalid and reserved records"
+          - "lab::macOS slot preflight refuses missing, linked, shared and unreadable entries"
           - "lab::Apple evidence keeps only helper lifecycle events for the requested PID"
           - "lab::cluster profile sizes three guests and reserves host resources"
           - "lab::phase1 stage sends only a pinned build to a running owned slot and verifies the receipt"
           - "lab::phase1 stage interruption releases the lock and leaves a running guest ready"
           - "lab::phase1 stage rejects a wrong ref, digest, manifest, platform or binary before transfer"
-          - "lab::phase1 builder pins all four artifacts and refuses a different source or missing probe"
+          - "lab::phase1 builder pins the artifacts and refuses a different source, missing probe or absent fault hooks"
           - "lab::phase1 guest verifies all bytes before probing and publishes only a complete runtime"
           - "lab::phase1 deploy forms four voters and two hosts, then verifies a new leader without provisioning again"
           - "lab::phase1 deploy verifies opted-in renewal and committed loss policy"
+          - "lab::phase1 deploy requires the settled renewal pin on every voter and restarts unpinned followers only on request"
+          - "lab::phase1 deploy waits briefly for a voter to apply the settled roster and refuses lasting pin differences"
+          - "lab::phase1 deploy never restarts an unpinned leader or a settled two-voter set and stops when membership moves"
+          - "lab::phase1 deploy after a restart gives the voters a bounded chance to report the higher term"
+          - "lab::phase1 guest status binds the deployed host boot and identity for expiry probes"
+          - "lab::phase1 guest restarts only an unpinned follower voter that holds no workload"
+          - "lab::phase1 deploy forms 1 voter with both hosts at their own endpoints"
+          - "lab::phase1 deploy forms 2 voters with both hosts at their own endpoints"
+          - "lab::phase1 deploy forms 3 voters with both hosts at their own endpoints"
+          - "lab::phase1 deploy refuses a voter count outside one to four before any guest command"
+          - "lab::phase1 deploy never drops a deployed voter outside the requested topology"
+          - "lab::phase1 reset with fewer voters resets only active slots and keeps the key for a held spare"
+          - "lab::phase1 guest keeps slot endpoints, reports spare vacancy and checks mesh topology and pings"
           - "lab::phase1 deploy provisions verified placement media on both VM hosts"
           - "lab::phase1 proof 4 requires a late refusal and an on-time physical stop"
           - "lab::phase1 guest reset uses the owner pin with CLI present=true"
@@ -342,12 +364,13 @@ coverage:
           - "lab::phase1 deploy refuses interrupted enrolment and an inactive seed that cannot be repaired"
           - "lab::phase1 guest script refuses unmanaged state and an existing owner with a different build pin"
           - "lab::phase1 guest script recovers operator sign-in and keeps credential warnings out of receipts"
-          - "lab::phase1 guest registers only the lab recovery public key and reports the registered one"
+          - "lab::phase1 guest accepts a leading dash in the lab public key and reports the registered one"
           - "lab::phase1 deploy keeps the recovery private key on the Mac and sends guests only the public key"
           - "lab::phase1 deploy removes the scratch key file when writing or syncing it fails"
           - "lab::phase1 deploy refuses a recovery key file that is not the lab key"
           - "lab::phase1 reset removes only the lab recovery key it owns, after every guest is reset"
           - "lab::phase1 deploy refuses a different cluster or missing quorum before forming membership"
+          - "lab::phase1 deploy identifies a stalled guest and its missing mesh path without printing raw status"
           - "lab::phase1 deploy checks all six guests before reading staged files and refuses altered bytes"
           - "lab::phase1 deploy refuses stopped, unready, non-loopback, wrong-role and missing guests"
           - "lab::phase1 deploy refuses a staged runtime directory with unsafe permissions or a symlink"
@@ -377,6 +400,8 @@ coverage:
           - "lab::phase1 clocks refuse reverse ordering and touching intervals"
           - "lab::phase1 is opt-in and creates only its six nested role slots"
           - "lab::phase1 provisions a runtime without downloading build tools"
+          - "lab::phase1 provisioning adds owned networkd drop-ins and refuses foreign files"
+          - "lab::phase1 mesh worker publishes owned peer routes and reset forgets them after teardown"
           - "lab::phase1 reserves the full six guests from the first create"
           - "lab::phase1 accounts for active role sizes and other Lima homes"
           - "lab::phase1 credits allocated disk blocks and refuses unreadable inventories"
@@ -389,10 +414,20 @@ coverage:
           - "lab::executor-native dispatches the enrolled host fixture command with guest scratch space"
           - "lab::project probe validates arguments before Lima and runs only in an owned guest"
           - "lab::HTTP capture requires DNS, GET and 200 and never overwrites evidence"
+          - "lab::phase1 workload derives the VM workload ID and checks receipts, slots and budgets"
+          - "lab::phase1 workload validates arguments, profile and receipt topology before any guest command"
+          - "lab::phase1 workload checks ownership, readiness and running configuration of every receipt slot"
+          - "lab::phase1 workload prepares one host budget, declares the VM through c1 and keeps the session there"
+          - "lab::phase1 workload refuses unbudgeted hosts, a nonzero budget and a different existing VM"
+          - "lab::phase1 workload guest verifies the managed c1 deployment before it uses the session"
+          - "lab::phase1 workload maps only an API 404 to not found and never prints CLI error text"
+          - "lab::phase1 workload-status reports host roles, actual usage and replica observations without claiming readiness"
       - job: core/lab-macos
         tests:
           - "lab::help and invalid arguments never invoke Lima"
           - "lab::instance operations reject unsafe names and unowned or edited guests"
+          - "lab::previous cnv-lab- names, guests, locks and pending creates are refused before Lima or any change"
+          - "lab::phase1 commands refuse a receipt or a phase1 home with previous cnv-lab- slots before any guest command"
           - "lab::lab home is created private and refused when Lima would merge other configuration"
           - "lab::lab home ancestry is refused when another account could replace it"
           - "lab::the user-v2 network is pinned to the verified Lima layout before Lima runs"
@@ -409,6 +444,7 @@ coverage:
           - "lab::native suites refuse a ref that lacks their files before syncing"
           - "lab::Apple rehearsal requires caller-provided signing before host operations"
           - "lab::Apple rehearsal refuses a ref without the VM driver types before building"
+          - "lab::Apple Linux boot names the executable init, vsock hook and echo helper in its overlay"
           - "lab::Apple readiness requires root mount followed by guest userspace"
           - "lab::Apple rehearsal validates relay modes before signing"
           - "lab::macOS rehearsal budgets the restore, guest disk and free-space floor"
@@ -422,15 +458,31 @@ coverage:
           - "lab::macOS installer disk copy reserves a full guest disk without staging another IPSW"
           - "lab::macOS installer plan fails closed when host inventory cannot be collected"
           - "lab::macOS slot provisioning keeps the full supplied root inventory"
+          - "lab::macOS slot preflight accepts a matching empty record only for helper verification"
+          - "lab::macOS slot preflight refuses legacy, disagreeing, invalid and reserved records"
+          - "lab::macOS slot preflight refuses missing, linked, shared and unreadable entries"
           - "lab::Apple evidence keeps only helper lifecycle events for the requested PID"
           - "lab::cluster profile sizes three guests and reserves host resources"
           - "lab::phase1 stage sends only a pinned build to a running owned slot and verifies the receipt"
           - "lab::phase1 stage interruption releases the lock and leaves a running guest ready"
           - "lab::phase1 stage rejects a wrong ref, digest, manifest, platform or binary before transfer"
-          - "lab::phase1 builder pins all four artifacts and refuses a different source or missing probe"
+          - "lab::phase1 builder pins the artifacts and refuses a different source, missing probe or absent fault hooks"
           - "lab::phase1 guest verifies all bytes before probing and publishes only a complete runtime"
           - "lab::phase1 deploy forms four voters and two hosts, then verifies a new leader without provisioning again"
           - "lab::phase1 deploy verifies opted-in renewal and committed loss policy"
+          - "lab::phase1 deploy requires the settled renewal pin on every voter and restarts unpinned followers only on request"
+          - "lab::phase1 deploy waits briefly for a voter to apply the settled roster and refuses lasting pin differences"
+          - "lab::phase1 deploy never restarts an unpinned leader or a settled two-voter set and stops when membership moves"
+          - "lab::phase1 deploy after a restart gives the voters a bounded chance to report the higher term"
+          - "lab::phase1 guest status binds the deployed host boot and identity for expiry probes"
+          - "lab::phase1 guest restarts only an unpinned follower voter that holds no workload"
+          - "lab::phase1 deploy forms 1 voter with both hosts at their own endpoints"
+          - "lab::phase1 deploy forms 2 voters with both hosts at their own endpoints"
+          - "lab::phase1 deploy forms 3 voters with both hosts at their own endpoints"
+          - "lab::phase1 deploy refuses a voter count outside one to four before any guest command"
+          - "lab::phase1 deploy never drops a deployed voter outside the requested topology"
+          - "lab::phase1 reset with fewer voters resets only active slots and keeps the key for a held spare"
+          - "lab::phase1 guest keeps slot endpoints, reports spare vacancy and checks mesh topology and pings"
           - "lab::phase1 guest reset uses the owner pin with CLI present=true"
           - "lab::phase1 guest reset uses the owner pin with CLI present=false"
           - "lab::phase1 guest reset checks the owned mesh marker"
@@ -444,12 +496,13 @@ coverage:
           - "lab::phase1 deploy refuses interrupted enrolment and an inactive seed that cannot be repaired"
           - "lab::phase1 guest script refuses unmanaged state and an existing owner with a different build pin"
           - "lab::phase1 guest script recovers operator sign-in and keeps credential warnings out of receipts"
-          - "lab::phase1 guest registers only the lab recovery public key and reports the registered one"
+          - "lab::phase1 guest accepts a leading dash in the lab public key and reports the registered one"
           - "lab::phase1 deploy keeps the recovery private key on the Mac and sends guests only the public key"
           - "lab::phase1 deploy removes the scratch key file when writing or syncing it fails"
           - "lab::phase1 deploy refuses a recovery key file that is not the lab key"
           - "lab::phase1 reset removes only the lab recovery key it owns, after every guest is reset"
           - "lab::phase1 deploy refuses a different cluster or missing quorum before forming membership"
+          - "lab::phase1 deploy identifies a stalled guest and its missing mesh path without printing raw status"
           - "lab::phase1 deploy checks all six guests before reading staged files and refuses altered bytes"
           - "lab::phase1 deploy refuses stopped, unready, non-loopback, wrong-role and missing guests"
           - "lab::phase1 deploy refuses a staged runtime directory with unsafe permissions or a symlink"
@@ -479,6 +532,8 @@ coverage:
           - "lab::phase1 clocks refuse reverse ordering and touching intervals"
           - "lab::phase1 is opt-in and creates only its six nested role slots"
           - "lab::phase1 provisions a runtime without downloading build tools"
+          - "lab::phase1 provisioning adds owned networkd drop-ins and refuses foreign files"
+          - "lab::phase1 mesh worker publishes owned peer routes and reset forgets them after teardown"
           - "lab::phase1 reserves the full six guests from the first create"
           - "lab::phase1 accounts for active role sizes and other Lima homes"
           - "lab::phase1 credits allocated disk blocks and refuses unreadable inventories"
@@ -491,6 +546,32 @@ coverage:
           - "lab::executor-native dispatches the enrolled host fixture command with guest scratch space"
           - "lab::project probe validates arguments before Lima and runs only in an owned guest"
           - "lab::HTTP capture requires DNS, GET and 200 and never overwrites evidence"
+          - "lab::phase1 workload derives the VM workload ID and checks receipts, slots and budgets"
+          - "lab::phase1 workload validates arguments, profile and receipt topology before any guest command"
+          - "lab::phase1 workload checks ownership, readiness and running configuration of every receipt slot"
+          - "lab::phase1 workload prepares one host budget, declares the VM through c1 and keeps the session there"
+          - "lab::phase1 workload refuses unbudgeted hosts, a nonzero budget and a different existing VM"
+          - "lab::phase1 workload guest verifies the managed c1 deployment before it uses the session"
+          - "lab::phase1 workload maps only an API 404 to not found and never prints CLI error text"
+          - "lab::phase1 workload-status reports host roles, actual usage and replica observations without claiming readiness"
+  - capabilities:
+      - feature:lab-phase1-managed-lab-control-switches
+      - feature:lab-phase1-reset-owned-lab-timing-profile
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 deploy installs lab Raft cuts on every voter and verifies them apart from bootstrap options"
+          - "lab::phase1 deploy installs the lab loss timing profile only with its prerequisites and the lab marker"
+          - "lab::phase1 guest installs lab control settings only on control and keeps ordinary network bytes"
+          - "lab::phase1 guest reports lab controls only when the unit, its environment and the configuration agree"
+          - "lab::phase1 guest reset removes only the lab timing profile of the installation it purges"
+      - job: core/lab-macos
+        tests:
+          - "lab::phase1 deploy installs lab Raft cuts on every voter and verifies them apart from bootstrap options"
+          - "lab::phase1 deploy installs the lab loss timing profile only with its prerequisites and the lab marker"
+          - "lab::phase1 guest installs lab control settings only on control and keeps ordinary network bytes"
+          - "lab::phase1 guest reports lab controls only when the unit, its environment and the configuration agree"
+          - "lab::phase1 guest reset removes only the lab timing profile of the installation it purges"
   - capabilities:
       - feature:lab_fault_stubbed_dispatch_and_evidence
       - feature:lab_fault_guest_partition_scope_and_expiry
@@ -506,12 +587,14 @@ coverage:
           - "lab::faults accept phase1 control and host slots and refuse a mismatched slot shape"
           - "lab::overlapping cuts share guests with a probe and exclude lifecycle changes"
           - "lab::group cuts reserve every cross pair and heal only the selected cut"
+          - "lab::group cuts refuse an embedded cnv-lab- topology name and never heal an unlabelled cut"
           - "lab::group cut interruption stops submitted guest workers and releases every reservation"
           - "lab::group interruption times out a hung start and still releases the reservation"
           - "lab::group firewall covers the Raft listener and routed WireGuard endpoints with timed sets"
           - "lab::guest power-off schedules a double-force systemctl request and records the method"
           - "lab::guest daemon faults require the configured unit and executable to match"
           - "lab::guest partition rules bind to the selected pair and expire independently of SSH"
+          - "lab::shared user-v2 links exclude the verified SSH gateway from faults"
           - "lab::guest service freeze thaws after a restart and preserves failed cleanup state"
           - "lab::nested QMP pause and cleanup use only the named KVM fixture and same socket"
       - job: core/lab-macos
@@ -522,14 +605,743 @@ coverage:
           - "lab::faults accept phase1 control and host slots and refuse a mismatched slot shape"
           - "lab::overlapping cuts share guests with a probe and exclude lifecycle changes"
           - "lab::group cuts reserve every cross pair and heal only the selected cut"
+          - "lab::group cuts refuse an embedded cnv-lab- topology name and never heal an unlabelled cut"
           - "lab::group cut interruption stops submitted guest workers and releases every reservation"
           - "lab::group interruption times out a hung start and still releases the reservation"
           - "lab::group firewall covers the Raft listener and routed WireGuard endpoints with timed sets"
           - "lab::guest power-off schedules a double-force systemctl request and records the method"
           - "lab::guest daemon faults require the configured unit and executable to match"
           - "lab::guest partition rules bind to the selected pair and expire independently of SSH"
+          - "lab::shared user-v2 links exclude the verified SSH gateway from faults"
           - "lab::guest service freeze thaws after a restart and preserves failed cleanup state"
           - "lab::nested QMP pause and cleanup use only the named KVM fixture and same socket"
+  - capabilities:
+      - feature:lab_linux_phase1_netem_soak
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 soak wrapper validates the host, duration and profile before dispatch"
+          - "lab::phase1 soak plan requires default timings, a placed host and a bounded duration"
+          - "lab::phase1 soak plan accepts the shared-link addresses and refuses malformed or gateway-ambiguous ones"
+          - "lab::phase1 soak runner checks every guest before impairing and records both ends of a full run"
+          - "lab::phase1 soak runner reports false loss, replacement and stop as failures"
+          - "lab::phase1 soak binds each round to a measured loss profile for the running execution"
+          - "lab::phase1 soak runner removes the impairment when interrupted or when a start fails"
+          - "lab::phase1 soak runner refuses before any change without a live protected execution or default timings"
+          - "lab::phase1 soak runner accepts only a known link whose gateway no start can impair"
+          - "lab::phase1 soak assessment needs every observation for a pass"
+          - "lab::phase1 soak guest registers its timer first and impairs only cluster peers on a default root"
+          - "lab::phase1 soak guest refuses unowned slots, other root qdiscs, SSH on the link and invalid peers"
+          - "lab::phase1 soak guest on a shared user-v2 link never impairs the observed SSH gateway"
+          - "lab::phase1 soak guest refuses tc errors and unexpected qdisc or filter shapes"
+          - "lab::phase1 soak guest cleanup removes only its own root and heal reports netem counters"
+          - "lab::phase1 soak guest records every recovery of the original qdiscs"
+          - "lab::phase1 soak guest reads loss, replacement and suspicion conditions from the daemon journal"
+      - job: core/lab-macos
+        tests:
+          - "lab::phase1 soak wrapper validates the host, duration and profile before dispatch"
+          - "lab::phase1 soak plan requires default timings, a placed host and a bounded duration"
+          - "lab::phase1 soak plan accepts the shared-link addresses and refuses malformed or gateway-ambiguous ones"
+          - "lab::phase1 soak runner checks every guest before impairing and records both ends of a full run"
+          - "lab::phase1 soak runner reports false loss, replacement and stop as failures"
+          - "lab::phase1 soak binds each round to a measured loss profile for the running execution"
+          - "lab::phase1 soak runner removes the impairment when interrupted or when a start fails"
+          - "lab::phase1 soak runner refuses before any change without a live protected execution or default timings"
+          - "lab::phase1 soak runner accepts only a known link whose gateway no start can impair"
+          - "lab::phase1 soak assessment needs every observation for a pass"
+          - "lab::phase1 soak guest registers its timer first and impairs only cluster peers on a default root"
+          - "lab::phase1 soak guest refuses unowned slots, other root qdiscs, SSH on the link and invalid peers"
+          - "lab::phase1 soak guest on a shared user-v2 link never impairs the observed SSH gateway"
+          - "lab::phase1 soak guest refuses tc errors and unexpected qdisc or filter shapes"
+          - "lab::phase1 soak guest cleanup removes only its own root and heal reports netem counters"
+          - "lab::phase1 soak guest records every recovery of the original qdiscs"
+          - "lab::phase1 soak guest reads loss, replacement and suspicion conditions from the daemon journal"
+  - capabilities:
+      - feature:lab_linux_phase1_loss_timing_plan
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 loss timing deployment requires lab loss timing, renewal and the managed slots"
+          - "lab::phase1 loss timing profile refuses missing bounds, native or unqualified provenance and the wrong version"
+          - "lab::phase1 loss timing measurements refuse fixtures, other builds and ineligible subjects"
+          - "lab::phase1 loss timing plan qualifies only actual executions with every bound measured and applies nothing"
+          - "lab::phase1 loss timing plan reports missing measurements and uncovered live executions"
+          - "lab::phase1 loss timing plan refuses unknown executions, tighter bounds, stale versions and changed guests"
+          - "lab::phase1 loss timing plan takes committed versions from every voter and never from another installation"
+          - "lab::phase1 loss timing command validates its arguments and the lab home before any guest call"
+          - "lab::phase1 loss timing guest reports identity, unit, renewals and conditions without changing anything"
+          - "lab::phase1 loss timing guest reads supervisor records on hosts and refuses unowned slots"
+          - "lab::phase1 loss timing guest reads only what the current installation logged on an unchanged boot"
+          - "lab::phase1 loss timing profile command writes each bound exactly from the receipts and refuses gaps"
+      - job: core/lab-macos
+        tests:
+          - "lab::phase1 loss timing deployment requires lab loss timing, renewal and the managed slots"
+          - "lab::phase1 loss timing profile refuses missing bounds, native or unqualified provenance and the wrong version"
+          - "lab::phase1 loss timing measurements refuse fixtures, other builds and ineligible subjects"
+          - "lab::phase1 loss timing plan qualifies only actual executions with every bound measured and applies nothing"
+          - "lab::phase1 loss timing plan reports missing measurements and uncovered live executions"
+          - "lab::phase1 loss timing plan refuses unknown executions, tighter bounds, stale versions and changed guests"
+          - "lab::phase1 loss timing plan takes committed versions from every voter and never from another installation"
+          - "lab::phase1 loss timing command validates its arguments and the lab home before any guest call"
+          - "lab::phase1 loss timing guest reports identity, unit, renewals and conditions without changing anything"
+          - "lab::phase1 loss timing guest reads supervisor records on hosts and refuses unowned slots"
+          - "lab::phase1 loss timing guest reads only what the current installation logged on an unchanged boot"
+          - "lab::phase1 loss timing profile command writes each bound exactly from the receipts and refuses gaps"
+  - capabilities:
+      - feature:lab_linux_phase1_loss_timing_apply
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 loss timing apply restarts followers before the leader and confirms every voter"
+          - "lab::phase1 loss timing apply is idempotent and continues a partial application"
+          - "lab::phase1 loss timing apply refuses before any change"
+          - "lab::phase1 loss timing apply aborts at the first change and reports partial work"
+          - "lab::phase1 loss timing apply classifies the status summary exactly"
+          - "lab::phase1 loss timing apply serializes and digests a profile as the daemon does"
+          - "lab::phase1 loss timing apply command validates its arguments and the lab home before any guest call"
+          - "lab::phase1 apply-timing checks inputs and locks the exact managed voter topology"
+          - "lab::phase1 loss timing apply guest places the canonical envelope atomically in a trusted directory"
+          - "lab::phase1 loss timing apply guest refuses foreign files, unmanaged installs and unexpected restarts"
+      - job: core/lab-macos
+        tests:
+          - "lab::phase1 loss timing apply restarts followers before the leader and confirms every voter"
+          - "lab::phase1 loss timing apply is idempotent and continues a partial application"
+          - "lab::phase1 loss timing apply refuses before any change"
+          - "lab::phase1 loss timing apply aborts at the first change and reports partial work"
+          - "lab::phase1 loss timing apply classifies the status summary exactly"
+          - "lab::phase1 loss timing apply serializes and digests a profile as the daemon does"
+          - "lab::phase1 loss timing apply command validates its arguments and the lab home before any guest call"
+          - "lab::phase1 apply-timing checks inputs and locks the exact managed voter topology"
+          - "lab::phase1 loss timing apply guest places the canonical envelope atomically in a trusted directory"
+          - "lab::phase1 loss timing apply guest refuses foreign files, unmanaged installs and unexpected restarts"
+  - capabilities:
+      - feature:lab_linux_phase1_loss_timing_pair_apply
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 pair apply restarts the follower then the leader inside the live lease and confirms both voters"
+          - "lab::phase1 pair apply accepts a higher term after a follower restart only with its recorded justification"
+          - "lab::phase1 pair apply refuses before any change"
+          - "lab::phase1 pair apply waits for a short lease to refresh and rechecks every gate before restarting"
+          - "lab::phase1 pair apply never restarts on a lease that stays short or has run out"
+          - "lab::phase1 pair apply stops a lease wait when a gate fails or the state changes"
+          - "lab::phase1 pair apply aborts when recovery outlasts its bound, a pin appears, grants stop or the executions change"
+          - "lab::phase1 pair apply is idempotent and continues a partial application"
+          - "lab::phase1 pair apply checks the pair receipt exactly"
+          - "lab::phase1 pair apply command validates its arguments and the lab home before any guest call"
+          - "lab::phase1 apply-pair-timing checks inputs and locks exactly the two-voter pair"
+      - job: core/lab-macos
+        tests:
+          - "lab::phase1 pair apply restarts the follower then the leader inside the live lease and confirms both voters"
+          - "lab::phase1 pair apply accepts a higher term after a follower restart only with its recorded justification"
+          - "lab::phase1 pair apply refuses before any change"
+          - "lab::phase1 pair apply waits for a short lease to refresh and rechecks every gate before restarting"
+          - "lab::phase1 pair apply never restarts on a lease that stays short or has run out"
+          - "lab::phase1 pair apply stops a lease wait when a gate fails or the state changes"
+          - "lab::phase1 pair apply aborts when recovery outlasts its bound, a pin appears, grants stop or the executions change"
+          - "lab::phase1 pair apply is idempotent and continues a partial application"
+          - "lab::phase1 pair apply checks the pair receipt exactly"
+          - "lab::phase1 pair apply command validates its arguments and the lab home before any guest call"
+          - "lab::phase1 apply-pair-timing checks inputs and locks exactly the two-voter pair"
+  - capabilities:
+      - feature:lab_linux_phase1_loss_profile_composition
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 loss profile composes the conservative edges of real clock and stop receipts once"
+          - "lab::phase1 loss profile leaves out an idle host's receipts and passes the application preflight"
+          - "lab::phase1 loss profile starts again at version one unless a voter holds that version"
+          - "lab::phase1 loss profile writes nothing without complete, matching and current evidence"
+      - job: core/lab-macos
+        tests:
+          - "lab::phase1 loss profile composes the conservative edges of real clock and stop receipts once"
+          - "lab::phase1 loss profile leaves out an idle host's receipts and passes the application preflight"
+          - "lab::phase1 loss profile starts again at version one unless a voter holds that version"
+          - "lab::phase1 loss profile writes nothing without complete, matching and current evidence"
+  - capabilities:
+      - feature:lab_linux_phase1_loss_spare_learner
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 loss timing candidate is the spare learner from a matching live inspection, by opt-in only"
+          - "lab::phase1 loss timing candidate receipts count only by opt-in and in every voter bound"
+          - "lab::phase1 loss timing plan with a candidate confirms the same learner and keeps the voters, order and quorum"
+          - "lab::phase1 loss clock run samples an opted-in spare learner for the voter bounds only"
+          - "lab::phase1 loss profile with a spare learner covers it in every voter bound through the apply preflight"
+          - "lab::phase1 loss timing apply with a candidate learner confirms it before and after and never restarts it"
+          - "lab::phase1 apply-timing with --spare reads the candidate from the live spare"
+          - "lab::phase1 spare commands reject an old deployment before inspecting the new guest"
+      - job: core/lab-macos
+        tests:
+          - "lab::phase1 loss timing candidate is the spare learner from a matching live inspection, by opt-in only"
+          - "lab::phase1 loss timing candidate receipts count only by opt-in and in every voter bound"
+          - "lab::phase1 loss timing plan with a candidate confirms the same learner and keeps the voters, order and quorum"
+          - "lab::phase1 loss clock run samples an opted-in spare learner for the voter bounds only"
+          - "lab::phase1 loss profile with a spare learner covers it in every voter bound through the apply preflight"
+          - "lab::phase1 loss timing apply with a candidate learner confirms it before and after and never restarts it"
+          - "lab::phase1 apply-timing with --spare reads the candidate from the live spare"
+          - "lab::phase1 spare commands reject an old deployment before inspecting the new guest"
+  - capabilities:
+      - feature:lab_linux_phase1_host_loss_proofs
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 host loss arguments name a proof, variant, slots, witness, profile and new evidence directory"
+          - "lab::phase1 host loss plan requires the three-voter deployment, placed hosts, a witness and a qualified profile"
+          - "lab::phase1 host loss checks harness ownership of all five slots and parses fault run logs"
+          - "lab::phase1 host loss refuses before any fault without an owned live deployment, execution or profile coverage"
+          - "lab::phase1 host loss requires matching applied timing on every voter throughout the fault"
+          - "lab::phase1 host loss proof 1 powers off the target through lab fault and passes only within the stated bound"
+          - "lab::phase1 host loss proof 2 cuts the target with lab fault-group and needs its supervisor stop before the replacement"
+          - "lab::phase1 host loss pause and kill variants pass only with the daemon fault observed"
+          - "lab::phase1 host loss checks the guest boot independently during daemon auto-restart"
+          - "lab::phase1 host loss fails a second or misplaced replacement or a false loss and never passes on missing evidence"
+          - "lab::phase1 host loss heals the cut and records an interruption as inconclusive"
+          - "lab::phase1 host loss leaves no heal or child drain timer pending after success"
+          - "lab::phase1 guest reports only validated daemon and supervisor unit identities"
+          - "lab::phase1 host loss entry point refuses without the phase1 lab profile or owned slots before any guest call"
+      - job: core/lab-macos
+        tests:
+          - "lab::phase1 host loss arguments name a proof, variant, slots, witness, profile and new evidence directory"
+          - "lab::phase1 host loss plan requires the three-voter deployment, placed hosts, a witness and a qualified profile"
+          - "lab::phase1 host loss checks harness ownership of all five slots and parses fault run logs"
+          - "lab::phase1 host loss refuses before any fault without an owned live deployment, execution or profile coverage"
+          - "lab::phase1 host loss requires matching applied timing on every voter throughout the fault"
+          - "lab::phase1 host loss proof 1 powers off the target through lab fault and passes only within the stated bound"
+          - "lab::phase1 host loss proof 2 cuts the target with lab fault-group and needs its supervisor stop before the replacement"
+          - "lab::phase1 host loss pause and kill variants pass only with the daemon fault observed"
+          - "lab::phase1 host loss checks the guest boot independently during daemon auto-restart"
+          - "lab::phase1 host loss fails a second or misplaced replacement or a false loss and never passes on missing evidence"
+          - "lab::phase1 host loss heals the cut and records an interruption as inconclusive"
+          - "lab::phase1 host loss leaves no heal or child drain timer pending after success"
+          - "lab::phase1 guest reports only validated daemon and supervisor unit identities"
+          - "lab::phase1 host loss entry point refuses without the phase1 lab profile or owned slots before any guest call"
+  - capabilities:
+      - feature:lab_phase1_guest_transfer_ownership
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 guest transfers share one listener per signal across more than eleven in flight"
+          - "lab::phase1 guest transfers are all cancelled by SIGTERM or SIGINT and register again afterwards"
+      - job: core/lab-macos
+        tests:
+          - "lab::phase1 guest transfers share one listener per signal across more than eleven in flight"
+          - "lab::phase1 guest transfers are all cancelled by SIGTERM or SIGINT and register again afterwards"
+  - capabilities:
+      - feature:lab_linux_phase1_loss_stop_measurement
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 loss stop deployment requires a managed host slot with its node, boot and endpoint"
+          - "lab::phase1 loss stop assessment bounds stop from the deadline to the halt record and emits a plan receipt"
+          - "lab::phase1 loss stop converts the initiation bound to real time only with this host rate and lost time"
+          - "lab::phase1 loss stop refuses failed runs, gaps, other boots, builds, media and inconsistent times"
+          - "lab::phase1 loss stop series brackets every probe with the deployed boot and stops at the first failure"
+          - "lab::phase1 loss stop command validates arguments and the lab home before any guest call"
+      - job: core/lab-macos
+        tests:
+          - "lab::phase1 loss stop deployment requires a managed host slot with its node, boot and endpoint"
+          - "lab::phase1 loss stop assessment bounds stop from the deadline to the halt record and emits a plan receipt"
+          - "lab::phase1 loss stop converts the initiation bound to real time only with this host rate and lost time"
+          - "lab::phase1 loss stop refuses failed runs, gaps, other boots, builds, media and inconsistent times"
+          - "lab::phase1 loss stop series brackets every probe with the deployed boot and stops at the first failure"
+          - "lab::phase1 loss stop command validates arguments and the lab home before any guest call"
+  # The maintenance probe runs one of two fixed ignored maintenance process
+  # tests on an owned host slot. These tests check its arguments, the guest's
+  # libtest and observation checks and a receipt no renewal-probe reader
+  # accepts, with stubbed guests: not Lima, KVM or a maintenance run.
+  - capabilities:
+      - feature:lab_linux_phase1_maintenance_probe
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 maintenance probe accepts only its fixed ignored tests"
+          - "lab::phase1 maintenance probe checks both rounded session deadlines and the shutdown refusal"
+          - "lab::phase1 maintenance probe pre-ack receipt keeps the ordinary deadline and never arms the prepared one"
+          - "lab::phase1 maintenance probe extension receipt runs past the ordinary bound to the installed deadline"
+          - "lab::phase1 maintenance probe requires a passing supervisor child and Control in one output"
+          - "lab::phase1 maintenance probe refuses a reply for another case, test or binary pin"
+          - "lab::phase1 maintenance probe receipts are never read as renewal probe measurements"
+          - "lab::phase1 maintenance probe takes only a fixed case on an owned host slot before any guest call"
+          - "lab::phase1 maintenance probe verifies all three receipts under the shared probe lock"
+          - "lab::phase1 guest boot verifies streams and executables and requires one passing lifecycle"
+      - job: core/lab-macos
+        tests:
+          - "lab::phase1 maintenance probe accepts only its fixed ignored tests"
+          - "lab::phase1 maintenance probe checks both rounded session deadlines and the shutdown refusal"
+          - "lab::phase1 maintenance probe pre-ack receipt keeps the ordinary deadline and never arms the prepared one"
+          - "lab::phase1 maintenance probe extension receipt runs past the ordinary bound to the installed deadline"
+          - "lab::phase1 maintenance probe requires a passing supervisor child and Control in one output"
+          - "lab::phase1 maintenance probe refuses a reply for another case, test or binary pin"
+          - "lab::phase1 maintenance probe receipts are never read as renewal probe measurements"
+          - "lab::phase1 maintenance probe takes only a fixed case on an owned host slot before any guest call"
+          - "lab::phase1 maintenance probe verifies all three receipts under the shared probe lock"
+          - "lab::phase1 guest boot verifies streams and executables and requires one passing lifecycle"
+  - capabilities:
+      - feature:lab_linux_phase1_drain_move
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 drain move wrapper checks the source, media, VM and profile before dispatch"
+          - "lab::phase1 drain move plan requires default timings, both placed hosts and the descriptor"
+          - "lab::phase1 drain move undoes only its own drain on the same incarnation without other changes"
+          - "lab::phase1 drain move drains once from c1, records both clocks and undoes its own drain"
+          - "lab::phase1 drain move passes only with a permit record after the cooperative stop"
+          - "lab::phase1 drain move binds withdrawal, stop, permit bracket and launch to one move"
+          - "lab::phase1 drain move reports overlap, deadline stops, loss, spec changes and the same host as failures"
+          - "lab::phase1 drain move refuses before any change without support, a free destination or a lone workload"
+          - "lab::phase1 drain move keeps a refused drain error and retries an unknown outcome with one operation ID"
+          - "lab::phase1 drain move keeps the hold after another change and undoes it when interrupted"
+          - "lab::phase1 drain move fails a definite scope overlap and is inconclusive on an uncertain double-populated round"
+          - "lab::phase1 drain move requires an explicit cooperative stop cause on the old execution"
+          - "lab::phase1 drain move treats an unavailable VM dispatch gate as unsupported, not a refused drain"
+          - "lab::phase1 drain move rereads and retries the undrain once after a version conflict"
+          - "lab::phase1 drain move guest refuses another deployment, an inactive daemon and the CLI off c1"
+          - "lab::phase1 drain move guest detects drain support and keeps typed CLI errors without raw output"
+          - "lab::phase1 drain move guest reads host scopes, supervisor records and workload receipts"
+      - job: core/lab-macos
+        tests:
+          - "lab::phase1 drain move wrapper checks the source, media, VM and profile before dispatch"
+          - "lab::phase1 drain move plan requires default timings, both placed hosts and the descriptor"
+          - "lab::phase1 drain move undoes only its own drain on the same incarnation without other changes"
+          - "lab::phase1 drain move drains once from c1, records both clocks and undoes its own drain"
+          - "lab::phase1 drain move passes only with a permit record after the cooperative stop"
+          - "lab::phase1 drain move binds withdrawal, stop, permit bracket and launch to one move"
+          - "lab::phase1 drain move reports overlap, deadline stops, loss, spec changes and the same host as failures"
+          - "lab::phase1 drain move refuses before any change without support, a free destination or a lone workload"
+          - "lab::phase1 drain move keeps a refused drain error and retries an unknown outcome with one operation ID"
+          - "lab::phase1 drain move keeps the hold after another change and undoes it when interrupted"
+          - "lab::phase1 drain move fails a definite scope overlap and is inconclusive on an uncertain double-populated round"
+          - "lab::phase1 drain move requires an explicit cooperative stop cause on the old execution"
+          - "lab::phase1 drain move treats an unavailable VM dispatch gate as unsupported, not a refused drain"
+          - "lab::phase1 drain move rereads and retries the undrain once after a version conflict"
+          - "lab::phase1 drain move guest refuses another deployment, an inactive daemon and the CLI off c1"
+          - "lab::phase1 drain move guest detects drain support and keeps typed CLI errors without raw output"
+          - "lab::phase1 drain move guest reads host scopes, supervisor records and workload receipts"
+  - capabilities:
+      - feature:lab_linux_phase1_leader_membership_proof
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 proof 6 arguments name the receipt, workload, profile, witness and a new evidence directory"
+          - "lab::phase1 proof 6 plan requires the three-voter deployment with failover, a spare c4 and a matching loss reference"
+          - "lab::phase1 proof 6 refuses before any membership change or fault without c1 leading, a spare c4 or a live execution"
+          - "lab::phase1 proof 6 refuses before any change unless every voter shows the exact applied profile and loss settings"
+          - "lab::phase1 proof 6 checks the c4 descriptor and lab controls before any change, also after an interruption"
+          - "lab::phase1 proof 6 stages c4 as a learner, promotes it and pauses the leader inside one lease"
+          - "lab::phase1 proof 6 can stop at a verified learner without promoting or pausing"
+          - "lab::phase1 proof 6 waits for all four voters to confirm the initial leader and term before the pause"
+          - "lab::phase1 proof 6 pauses c1 only inside the confirmation budget and the lease"
+          - "lab::phase1 proof 6 rederives the confirmation from the raw polls and rejects evidence that disagrees"
+          - "lab::phase1 proof 6 resumes from a caught-up c4 learner without enrolling it again"
+          - "lab::phase1 proof 6 is never positive when the loss path is disabled or unshown"
+          - "lab::phase1 proof 6 fails an early loss, a stopped execution or a second execution"
+          - "lab::phase1 proof 6 is inconclusive without a distinct election, activation, renewal or full observation"
+          - "lab::phase1 proof 6 entry point refuses without the phase1 lab profile or owned slots before any guest call"
+          - "lab::phase1 proof 6 credits a measured learner elected on its original boot only with the bound receipts"
+          - "lab::phase1 proof 6 refuses incomplete or mismatched learner measurements before a promotion or a pause"
+          - "lab::phase1 proof 6 is inconclusive with the loss path unshown when the unmeasured c4 is elected or seen leading"
+          - "lab::phase1 proof 6 records the harness revision and marks the reset hint before the first staging change, also when it fails"
+          - "lab::phase1 proof 6 leaves no pause or child drain timer pending once the child work settles"
+      - job: core/lab-macos
+        tests:
+          - "lab::phase1 proof 6 arguments name the receipt, workload, profile, witness and a new evidence directory"
+          - "lab::phase1 proof 6 plan requires the three-voter deployment with failover, a spare c4 and a matching loss reference"
+          - "lab::phase1 proof 6 refuses before any membership change or fault without c1 leading, a spare c4 or a live execution"
+          - "lab::phase1 proof 6 refuses before any change unless every voter shows the exact applied profile and loss settings"
+          - "lab::phase1 proof 6 checks the c4 descriptor and lab controls before any change, also after an interruption"
+          - "lab::phase1 proof 6 stages c4 as a learner, promotes it and pauses the leader inside one lease"
+          - "lab::phase1 proof 6 can stop at a verified learner without promoting or pausing"
+          - "lab::phase1 proof 6 waits for all four voters to confirm the initial leader and term before the pause"
+          - "lab::phase1 proof 6 pauses c1 only inside the confirmation budget and the lease"
+          - "lab::phase1 proof 6 rederives the confirmation from the raw polls and rejects evidence that disagrees"
+          - "lab::phase1 proof 6 resumes from a caught-up c4 learner without enrolling it again"
+          - "lab::phase1 proof 6 is never positive when the loss path is disabled or unshown"
+          - "lab::phase1 proof 6 fails an early loss, a stopped execution or a second execution"
+          - "lab::phase1 proof 6 is inconclusive without a distinct election, activation, renewal or full observation"
+          - "lab::phase1 proof 6 entry point refuses without the phase1 lab profile or owned slots before any guest call"
+          - "lab::phase1 proof 6 credits a measured learner elected on its original boot only with the bound receipts"
+          - "lab::phase1 proof 6 refuses incomplete or mismatched learner measurements before a promotion or a pause"
+          - "lab::phase1 proof 6 is inconclusive with the loss path unshown when the unmeasured c4 is elected or seen leading"
+          - "lab::phase1 proof 6 records the harness revision and marks the reset hint before the first staging change, also when it fails"
+          - "lab::phase1 proof 6 leaves no pause or child drain timer pending once the child work settles"
+  - capabilities:
+      - feature:lab_linux_phase1_leader_churn_one_way_split_proof
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 proof 5 arguments name the receipt, workload reservation and a new evidence directory"
+          - "lab::phase1 proof 5 accepts either Lima gateway layout but never both gateway addresses as guests"
+          - "lab::phase1 proof 5 plan requires the four-voter deployment, placed hosts and a reservation workload"
+          - "lab::phase1 proof 5 refuses before any fault without an owned live deployment led by c1 and a placed workload"
+          - "lab::phase1 proof 5 requires a fresh split majority and permits only the cut peer to report quorum unavailable"
+          - "lab::phase1 proof 5 preserves a barrier path through steering and confirms the reverse term on all voters after heal"
+          - "lab::phase1 proof 5 rederives elections, confirmation and catch-up from the voters' own status reads"
+          - "lab::phase1 proof 5 steers leaders in turn under a one-way split and passes only with positive Raft evidence"
+          - "lab::phase1 proof 5 grades refused cuts, unobserved or unsteered transitions and missing writes as inconclusive and heals every group"
+          - "lab::phase1 proof 5 fails a reversed cut or a forbidden frame and never passes on incomplete histories"
+          - "lab::phase1 proof 5 checks hosts keep no replaced workload with exact supervisor and receipt records"
+          - "lab::phase1 proof 5 requires an eligible measured lab timing profile on every voter in every round"
+          - "lab::phase1 proof 5 orders the original empty-scope mark before the first replacement authority request on calibrated clocks"
+          - "lab::phase1 proof 5 requires a live renewal grant at each new leader's term for the current execution"
+          - "lab::phase1 proof 5 requires each election's agreement poll to finish within 60 s of its confirmed deposition, heal included"
+          - "lab::phase1 proof 5 binds the split's term to all four voters' own preflight status reads"
+          - "lab::phase1 proof 5 confirms applied progress only from fresh status reports written after each action"
+          - "lab::phase1 proof 5 heals every group and grades an interruption or unconfirmed cleanup honestly"
+          - "lab::phase1 proof 5 guest reads only validated lab Raft fault events from this boot"
+          - "lab::phase1 proof 5 guest writes one marker organisation through the c1 operator session only"
+          - "lab::phase1 proof 5 guest reads fresh local control status with the guest sample time"
+          - "lab::phase1 proof 5 entry point refuses without the phase1 lab profile or owned slots before any guest call"
+      - job: core/lab-macos
+        tests:
+          - "lab::phase1 proof 5 arguments name the receipt, workload reservation and a new evidence directory"
+          - "lab::phase1 proof 5 accepts either Lima gateway layout but never both gateway addresses as guests"
+          - "lab::phase1 proof 5 plan requires the four-voter deployment, placed hosts and a reservation workload"
+          - "lab::phase1 proof 5 refuses before any fault without an owned live deployment led by c1 and a placed workload"
+          - "lab::phase1 proof 5 requires a fresh split majority and permits only the cut peer to report quorum unavailable"
+          - "lab::phase1 proof 5 preserves a barrier path through steering and confirms the reverse term on all voters after heal"
+          - "lab::phase1 proof 5 rederives elections, confirmation and catch-up from the voters' own status reads"
+          - "lab::phase1 proof 5 steers leaders in turn under a one-way split and passes only with positive Raft evidence"
+          - "lab::phase1 proof 5 grades refused cuts, unobserved or unsteered transitions and missing writes as inconclusive and heals every group"
+          - "lab::phase1 proof 5 fails a reversed cut or a forbidden frame and never passes on incomplete histories"
+          - "lab::phase1 proof 5 checks hosts keep no replaced workload with exact supervisor and receipt records"
+          - "lab::phase1 proof 5 requires an eligible measured lab timing profile on every voter in every round"
+          - "lab::phase1 proof 5 orders the original empty-scope mark before the first replacement authority request on calibrated clocks"
+          - "lab::phase1 proof 5 requires a live renewal grant at each new leader's term for the current execution"
+          - "lab::phase1 proof 5 requires each election's agreement poll to finish within 60 s of its confirmed deposition, heal included"
+          - "lab::phase1 proof 5 binds the split's term to all four voters' own preflight status reads"
+          - "lab::phase1 proof 5 confirms applied progress only from fresh status reports written after each action"
+          - "lab::phase1 proof 5 heals every group and grades an interruption or unconfirmed cleanup honestly"
+          - "lab::phase1 proof 5 guest reads only validated lab Raft fault events from this boot"
+          - "lab::phase1 proof 5 guest writes one marker organisation through the c1 operator session only"
+          - "lab::phase1 proof 5 guest reads fresh local control status with the guest sample time"
+          - "lab::phase1 proof 5 entry point refuses without the phase1 lab profile or owned slots before any guest call"
+  - capabilities:
+      - feature:lab_linux_phase1_vm_pause_expiry_rehearsal
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 pause expiry arguments name the receipt, workload reservation, target host and a new evidence directory"
+          - "lab::phase1 pause expiry plan cuts every voter, keeps the other host as data peer and bounds the cut"
+          - "lab::phase1 pause expiry binds the protected execution's QEMU and armed launch permit and deadline or refuses them"
+          - "lab::phase1 pause expiry refuses before any fault without a bound VM, armed launch, live execution, open mesh or pre-test data"
+          - "lab::phase1 pause expiry passes on the supervisor's paused, empty and woke records with the cut first and no mesh after expiry"
+          - "lab::phase1 pause expiry fails a QEMU in the scope after the deadline or wake, a replacement while paused or mesh after expiry"
+          - "lab::phase1 pause expiry is inconclusive on a refusal, failure, helper-only scope, wrong timing, leaked cut or unconfirmed cleanup"
+          - "lab::phase1 pause expiry grades missing evidence as inconclusive and never passes on a partial record"
+          - "lab::phase1 pause expiry requests the armed due rather than the grant deadline and grades the stop the supervisor writes after the wake"
+          - "lab::phase1 pause expiry heals the cut and removes its request on interruption and grades the run inconclusive"
+          - "lab::phase1 pause expiry guest reads the execution scope, its QEMU and the supervisor's placement and sleep records"
+          - "lab::phase1 pause expiry guest writes one exact private sleep request only for the bound live VM and armed deadline"
+          - "lab::phase1 pause expiry guest removes only the request its nonce wrote, idempotently and after an interrupted create"
+          - "lab::phase1 pause expiry guest reads the mesh kernel deadline and classifies pings without their text"
+          - "lab::phase1 pause expiry entry point refuses without the phase1 lab profile or owned slots before any guest call"
+      - job: core/lab-macos
+        tests:
+          - "lab::phase1 pause expiry arguments name the receipt, workload reservation, target host and a new evidence directory"
+          - "lab::phase1 pause expiry plan cuts every voter, keeps the other host as data peer and bounds the cut"
+          - "lab::phase1 pause expiry binds the protected execution's QEMU and armed launch permit and deadline or refuses them"
+          - "lab::phase1 pause expiry refuses before any fault without a bound VM, armed launch, live execution, open mesh or pre-test data"
+          - "lab::phase1 pause expiry passes on the supervisor's paused, empty and woke records with the cut first and no mesh after expiry"
+          - "lab::phase1 pause expiry fails a QEMU in the scope after the deadline or wake, a replacement while paused or mesh after expiry"
+          - "lab::phase1 pause expiry is inconclusive on a refusal, failure, helper-only scope, wrong timing, leaked cut or unconfirmed cleanup"
+          - "lab::phase1 pause expiry grades missing evidence as inconclusive and never passes on a partial record"
+          - "lab::phase1 pause expiry requests the armed due rather than the grant deadline and grades the stop the supervisor writes after the wake"
+          - "lab::phase1 pause expiry heals the cut and removes its request on interruption and grades the run inconclusive"
+          - "lab::phase1 pause expiry guest reads the execution scope, its QEMU and the supervisor's placement and sleep records"
+          - "lab::phase1 pause expiry guest writes one exact private sleep request only for the bound live VM and armed deadline"
+          - "lab::phase1 pause expiry guest removes only the request its nonce wrote, idempotently and after an interrupted create"
+          - "lab::phase1 pause expiry guest reads the mesh kernel deadline and classifies pings without their text"
+          - "lab::phase1 pause expiry entry point refuses without the phase1 lab profile or owned slots before any guest call"
+  # The service upgrade rehearsal runs tools/lab/service-upgrade-guest.sh against
+  # a fake guest and grades its evidence. It proves the helper and the grader,
+  # not a guest, containerd, the registry or either release.
+  - capabilities:
+      - feature:lab_linux_service_upgrade_guest_guard
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::service upgrade guest refuses before any change without the marker, a VM, the guest hostname or ARM64 Linux"
+          - "lab::service upgrade preflight refuses unmanaged state and missing runtime prerequisites"
+          - "lab::service upgrade stage claims the guest, verifies both binaries and refuses a second claim"
+          - "lab::service upgrade stage refuses a digest, build or version that differs from the inputs"
+          - "lab::service upgrade guest refuses an upgrade step that would start from the wrong state"
+          - "lab::service upgrade test fake runs on an allowlisted PATH and rewrites every guest system path"
+          - "lab::service upgrade mesh-up requires a reviewed dry run and acknowledgement, enables forwarding before the provisioner and cleanup restores what it changed"
+      - job: core/lab-macos
+        tests:
+          - "lab::service upgrade guest refuses before any change without the marker, a VM, the guest hostname or ARM64 Linux"
+          - "lab::service upgrade preflight refuses unmanaged state and missing runtime prerequisites"
+          - "lab::service upgrade stage claims the guest, verifies both binaries and refuses a second claim"
+          - "lab::service upgrade stage refuses a digest, build or version that differs from the inputs"
+          - "lab::service upgrade guest refuses an upgrade step that would start from the wrong state"
+          - "lab::service upgrade test fake runs on an allowlisted PATH and rewrites every guest system path"
+          - "lab::service upgrade mesh-up requires a reviewed dry run and acknowledgement, enables forwarding before the provisioner and cleanup restores what it changed"
+  - capabilities:
+      - feature:lab_linux_service_upgrade_rehearsal
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::service upgrade guest runs the RC1 sole voter, mesh worker and executor with the documented flags"
+          - "lab::service upgrade guest snapshots identity, PID, cgroup, DNS and the journal without credentials"
+          - "lab::service upgrade daemon step replaces serve only and samples the task, executor, containerd and mesh worker throughout"
+          - "lab::service upgrade executor step fences the cnv- replica and waits for a Ready cvl- replacement"
+          - "lab::service upgrade executor step reads a stop no poll saw from the changes committed after its checkpoint"
+          - "lab::service upgrade guest sends every operator command through the staged canaveral CLI of the serving release, never canaverald"
+          - "lab::service upgrade snapshot records an unreadable containerd list as unknown and uses nslookup -type=a only where BusyBox supports it"
+      - job: core/lab-macos
+        tests:
+          - "lab::service upgrade guest runs the RC1 sole voter, mesh worker and executor with the documented flags"
+          - "lab::service upgrade guest snapshots identity, PID, cgroup, DNS and the journal without credentials"
+          - "lab::service upgrade daemon step replaces serve only and samples the task, executor, containerd and mesh worker throughout"
+          - "lab::service upgrade executor step fences the cnv- replica and waits for a Ready cvl- replacement"
+          - "lab::service upgrade executor step reads a stop no poll saw from the changes committed after its checkpoint"
+          - "lab::service upgrade guest sends every operator command through the staged canaveral CLI of the serving release, never canaverald"
+          - "lab::service upgrade snapshot records an unreadable containerd list as unknown and uses nslookup -type=a only where BusyBox supports it"
+  - capabilities:
+      - feature:lab_linux_service_upgrade_cleanup
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::service upgrade cleanup keeps its root and fails while a mount or workload cgroup stays"
+          - "lab::service upgrade cleanup after a reboot still runs while every other step refuses"
+          - "lab::service upgrade cleanup reports project links and tables and removes only what the helper owns"
+      - job: core/lab-macos
+        tests:
+          - "lab::service upgrade cleanup keeps its root and fails while a mount or workload cgroup stays"
+          - "lab::service upgrade cleanup after a reboot still runs while every other step refuses"
+          - "lab::service upgrade cleanup reports project links and tables and removes only what the helper owns"
+  - capabilities:
+      - feature:lab_linux_service_upgrade_grading
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::service upgrade grading passes the expected upgrade and claims no PID continuity through the executor restart"
+          - "lab::service upgrade grading fails a changed task PID, a restarted executor or an exit at the daemon upgrade"
+          - "lab::service upgrade grading fails leftover cnv- objects, an unanswered zone or an unchanged journal after the executor restart"
+          - "lab::service upgrade grading is inconclusive on missing evidence or an unseen fence"
+          - "lab::service upgrade grading credits a watched stop only when it binds the old permit and the watch was read to its checkpoint"
+          - "lab::service upgrade grading fails evidence that carries credentials"
+      - job: core/lab-macos
+        tests:
+          - "lab::service upgrade grading passes the expected upgrade and claims no PID continuity through the executor restart"
+          - "lab::service upgrade grading fails a changed task PID, a restarted executor or an exit at the daemon upgrade"
+          - "lab::service upgrade grading fails leftover cnv- objects, an unanswered zone or an unchanged journal after the executor restart"
+          - "lab::service upgrade grading is inconclusive on missing evidence or an unseen fence"
+          - "lab::service upgrade grading credits a watched stop only when it binds the old permit and the watch was read to its checkpoint"
+          - "lab::service upgrade grading fails evidence that carries credentials"
+  # The cross-host service probe loads the client embedded in
+  # tools/lab/service-probe-guest.sh into the test process and drives it with a
+  # virtual clock and fake transports. It proves the guards, checks, records and
+  # summary, not a guest, containerd, the resolver or the mesh.
+  - capabilities:
+      - feature:lab_linux_service_probe_guard
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::service probe guest script guards the guest before reading the task and runs the client unprivileged in the task namespace"
+          - "lab::service probe guest script stays read-only: no writes, signals, units, rules, sysctls or child processes in the client"
+          - "lab::service probe identity fields are validated before the client runs"
+          - "lab::service probe verifies the routed project gateway without a default route"
+      - job: core/lab-macos
+        tests:
+          - "lab::service probe guest script guards the guest before reading the task and runs the client unprivileged in the task namespace"
+          - "lab::service probe guest script stays read-only: no writes, signals, units, rules, sysctls or child processes in the client"
+          - "lab::service probe identity fields are validated before the client runs"
+          - "lab::service probe verifies the routed project gateway without a default route"
+  - capabilities:
+      - feature:lab_linux_service_probe_arguments
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::service probe accepts only complete engine task names under both prefixes"
+          - "lab::service probe arguments accept the documented forms and refuse every malformed one"
+          - "lab::service probe arguments keep the resolver below its query meter and bound the run"
+          - "lab::service probe asks only project-zone names: service, both ordinals, both zones, AAAA, a bad label and an unknown name"
+      - job: core/lab-macos
+        tests:
+          - "lab::service probe accepts only complete engine task names under both prefixes"
+          - "lab::service probe arguments accept the documented forms and refuse every malformed one"
+          - "lab::service probe arguments keep the resolver below its query meter and bound the run"
+          - "lab::service probe asks only project-zone names: service, both ordinals, both zones, AAAA, a bad label and an unknown name"
+  - capabilities:
+      - feature:lab_linux_service_probe_dns
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::service probe encodes a standard query and refuses malformed, looping or overlong replies"
+          - "lab::service probe matches replies by ID and question and ignores strays"
+          - "lab::service probe classifies local-first answers with TTL 0 and fails order, missing, extra and nonzero TTL"
+          - "lab::service probe tells NXDOMAIN of a bad label, SERVFAIL, an empty AAAA, an unknown rcode and transport failures apart"
+      - job: core/lab-macos
+        tests:
+          - "lab::service probe encodes a standard query and refuses malformed, looping or overlong replies"
+          - "lab::service probe matches replies by ID and question and ignores strays"
+          - "lab::service probe classifies local-first answers with TTL 0 and fails order, missing, extra and nonzero TTL"
+          - "lab::service probe tells NXDOMAIN of a bad label, SERVFAIL, an empty AAAA, an unknown rcode and transport failures apart"
+  - capabilities:
+      - feature:lab_linux_service_probe_sampling
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::service probe HTTP records keep the status code and byte count and never a body or header"
+          - "lab::service probe reads the start time from /proc stat text with spaces and parentheses in the name"
+          - "lab::service probe samples on a fixed schedule, skips overrun slots and summarises the longest failed run"
+          - "lab::service probe passes a single healthy iteration with every full check and exits 0"
+          - "lab::service probe handles a failed or late UDP connect after the task loses its network"
+          - "lab::service probe records a gone or replaced client and an interruption, and still writes the summary"
+      - job: core/lab-macos
+        tests:
+          - "lab::service probe HTTP records keep the status code and byte count and never a body or header"
+          - "lab::service probe reads the start time from /proc stat text with spaces and parentheses in the name"
+          - "lab::service probe samples on a fixed schedule, skips overrun slots and summarises the longest failed run"
+          - "lab::service probe passes a single healthy iteration with every full check and exits 0"
+          - "lab::service probe handles a failed or late UDP connect after the task loses its network"
+          - "lab::service probe records a gone or replaced client and an interruption, and still writes the summary"
+  # The offline service probe analysis reads JSONL that the embedded probe
+  # client writes under a virtual clock. It proves the parsing, windows,
+  # classification and evidence checks, not a guest, a cut or a heal.
+  - capabilities:
+      - feature:lab_linux_service_probe_outage_analysis
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::service probe analysis splits a full-set 40 s cut into baseline, during and after windows and keeps the remote answer apart from the local name"
+          - "lab::service probe analysis reports first recovery and the longest failing run with bounds the rapid sampling allows"
+          - "lab::service probe analysis tells resolver silence from SERVFAIL and a lost local name"
+          - "lab::service probe analysis classes the windows by boot clock and flags thin coverage against the run guidance"
+      - job: core/lab-macos
+        tests:
+          - "lab::service probe analysis splits a full-set 40 s cut into baseline, during and after windows and keeps the remote answer apart from the local name"
+          - "lab::service probe analysis reports first recovery and the longest failing run with bounds the rapid sampling allows"
+          - "lab::service probe analysis tells resolver silence from SERVFAIL and a lost local name"
+          - "lab::service probe analysis classes the windows by boot clock and flags thin coverage against the run guidance"
+  - capabilities:
+      - feature:lab_linux_service_probe_evidence_validation
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::service probe analysis reports skipped, late and overrunning samples and infers no pass across the gap"
+          - "lab::service probe analysis reports a missing summary, a cut-off line, an interruption and a changed client"
+          - "lab::service probe analysis refuses a changed boot or guest and accepts a guest of any name"
+          - "lab::service probe analysis refuses malformed or inconsistent evidence"
+          - "lab::service probe analysis arguments bind the outage to one boot and a scoped cut"
+          - "lab::service probe analysis command reads one local regular file and prints one report with documented exit codes"
+      - job: core/lab-macos
+        tests:
+          - "lab::service probe analysis reports skipped, late and overrunning samples and infers no pass across the gap"
+          - "lab::service probe analysis reports a missing summary, a cut-off line, an interruption and a changed client"
+          - "lab::service probe analysis refuses a changed boot or guest and accepts a guest of any name"
+          - "lab::service probe analysis refuses malformed or inconsistent evidence"
+          - "lab::service probe analysis arguments bind the outage to one boot and a scoped cut"
+          - "lab::service probe analysis command reads one local regular file and prints one report with documented exit codes"
+  - capabilities:
+      - feature:lab_linux_phase1_two_voter_split_rehearsal
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 proof 7 split arguments name the receipt, workload reservation and a new evidence directory"
+          - "lab::phase1 proof 7 split plan requires the two-voter deployment with ordinary renewal, protected failover and renewal pins"
+          - "lab::phase1 proof 7 split refuses before any cut without an agreed leader, settled pins, a live execution or open paths"
+          - "lab::phase1 proof 7 split passes only with verified continuations past the lease, no pin in any window, both controls running and renewed grants after the heal"
+          - "lab::phase1 proof 7 split fails a stopped execution, a replacement, a loss, a changed authority or a grant during the split"
+          - "lab::phase1 proof 7 split is inconclusive without continuation evidence, a held cut, both hosts' paths or renewal after the heal"
+          - "lab::phase1 proof 7 split refuses before any cut when a voter reports a loss pin or no fresh lossPins none"
+          - "lab::phase1 proof 7 split binds the applied measured-lab profile and needs the lab loss timing and lab timing profile opt-ins"
+          - "lab::phase1 proof 7 split refuses before any cut unless both voters report the bound profile covering the execution and every populated scope"
+          - "lab::phase1 proof 7 split keeps the bound profile on both voters throughout and watches every baseline scope"
+          - "lab::phase1 proof 7 split shows the no-pin premise only from fresh lossPins none before, inside and after the split"
+          - "lab::phase1 proof 7 split shows continuation only from supervisor records cross-checked with each issuer's promise inside the split"
+          - "lab::phase1 proof 7 split heals the cut on interruption and reports unconfirmed cleanup"
+          - "lab::phase1 proof 7 split leaves no heal or child drain timer pending after success"
+          - "lab::phase1 proof 7 split entry point refuses without the phase1 lab profile or owned slots before any guest call"
+          - "lab::phase1 proof 7 split guest reads voter status with lossPins and only validated promise and continuation records of this boot"
+      - job: core/lab-macos
+        tests:
+          - "lab::phase1 proof 7 split arguments name the receipt, workload reservation and a new evidence directory"
+          - "lab::phase1 proof 7 split plan requires the two-voter deployment with ordinary renewal, protected failover and renewal pins"
+          - "lab::phase1 proof 7 split refuses before any cut without an agreed leader, settled pins, a live execution or open paths"
+          - "lab::phase1 proof 7 split passes only with verified continuations past the lease, no pin in any window, both controls running and renewed grants after the heal"
+          - "lab::phase1 proof 7 split fails a stopped execution, a replacement, a loss, a changed authority or a grant during the split"
+          - "lab::phase1 proof 7 split is inconclusive without continuation evidence, a held cut, both hosts' paths or renewal after the heal"
+          - "lab::phase1 proof 7 split refuses before any cut when a voter reports a loss pin or no fresh lossPins none"
+          - "lab::phase1 proof 7 split binds the applied measured-lab profile and needs the lab loss timing and lab timing profile opt-ins"
+          - "lab::phase1 proof 7 split refuses before any cut unless both voters report the bound profile covering the execution and every populated scope"
+          - "lab::phase1 proof 7 split keeps the bound profile on both voters throughout and watches every baseline scope"
+          - "lab::phase1 proof 7 split shows the no-pin premise only from fresh lossPins none before, inside and after the split"
+          - "lab::phase1 proof 7 split shows continuation only from supervisor records cross-checked with each issuer's promise inside the split"
+          - "lab::phase1 proof 7 split heals the cut on interruption and reports unconfirmed cleanup"
+          - "lab::phase1 proof 7 split leaves no heal or child drain timer pending after success"
+          - "lab::phase1 proof 7 split entry point refuses without the phase1 lab profile or owned slots before any guest call"
+          - "lab::phase1 proof 7 split guest reads voter status with lossPins and only validated promise and continuation records of this boot"
+  - capabilities:
+      - feature:lab_linux_phase1_two_voter_split_with_pin_rehearsal
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 proof 7 pin arguments name the receipt, both workloads, the split and final times and a new evidence directory"
+          - "lab::phase1 proof 7 pin plan requires the two-voter pair with lab loss timing, the lab timing profile and two workloads"
+          - "lab::phase1 proof 7 pin refuses before any cut on an existing pin, no measured profile, one host for both workloads or no agreed leader"
+          - "lab::phase1 proof 7 pin passes only with A's exact pin, B unpinned, the target's deadline halt and the bystander continuing on A alone"
+          - "lab::phase1 proof 7 pin waits for a new heartbeat after an old challenge is finally answered"
+          - "lab::phase1 proof 7 pin leaves room for calibrated cut probes and waits for the healed mesh"
+          - "lab::phase1 proof 7 pin heals A to B first under the lab Raft cut and holds B to A cut for 10 s before healing it"
+          - "lab::phase1 proof 7 pin aborts the one-way hold on another term, a pin on B or an unconfirmed A to B heal"
+          - "lab::phase1 proof 7 pin grades the target halt against the installed due, not the grant deadline"
+          - "lab::phase1 proof 7 pin fails a committed loss, a pinned promise, a late halt, a stopped bystander or a new execution"
+          - "lab::phase1 proof 7 pin is inconclusive without a reservation, a pin, a stable leader or a held final topology"
+          - "lab::phase1 proof 7 pin heals every cut on interruption and reports unconfirmed cleanup"
+          - "lab::phase1 proof 7 pin never credits missing evidence in the assessment"
+          - "lab::phase1 proof 7 pin leaves no heal or child drain timer pending after success"
+          - "lab::phase1 proof 7 pin entry point refuses without the phase1 lab profile or owned slots before any guest call"
+      - job: core/lab-macos
+        tests:
+          - "lab::phase1 proof 7 pin arguments name the receipt, both workloads, the split and final times and a new evidence directory"
+          - "lab::phase1 proof 7 pin plan requires the two-voter pair with lab loss timing, the lab timing profile and two workloads"
+          - "lab::phase1 proof 7 pin refuses before any cut on an existing pin, no measured profile, one host for both workloads or no agreed leader"
+          - "lab::phase1 proof 7 pin passes only with A's exact pin, B unpinned, the target's deadline halt and the bystander continuing on A alone"
+          - "lab::phase1 proof 7 pin waits for a new heartbeat after an old challenge is finally answered"
+          - "lab::phase1 proof 7 pin leaves room for calibrated cut probes and waits for the healed mesh"
+          - "lab::phase1 proof 7 pin heals A to B first under the lab Raft cut and holds B to A cut for 10 s before healing it"
+          - "lab::phase1 proof 7 pin aborts the one-way hold on another term, a pin on B or an unconfirmed A to B heal"
+          - "lab::phase1 proof 7 pin grades the target halt against the installed due, not the grant deadline"
+          - "lab::phase1 proof 7 pin fails a committed loss, a pinned promise, a late halt, a stopped bystander or a new execution"
+          - "lab::phase1 proof 7 pin is inconclusive without a reservation, a pin, a stable leader or a held final topology"
+          - "lab::phase1 proof 7 pin heals every cut on interruption and reports unconfirmed cleanup"
+          - "lab::phase1 proof 7 pin never credits missing evidence in the assessment"
+          - "lab::phase1 proof 7 pin leaves no heal or child drain timer pending after success"
+          - "lab::phase1 proof 7 pin entry point refuses without the phase1 lab profile or owned slots before any guest call"
+  - capabilities:
+      - feature:lab_linux_phase1_one_voter_outage_rehearsal
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 proof 10 outage arguments name the receipt, workload, target, witness and a new evidence directory"
+          - "lab::phase1 proof 10 outage plan requires the one-voter deployment with ordinary renewal, failover and production timing"
+          - "lab::phase1 proof 10 outage reads the voter status and host scopes in their real field shapes"
+          - "lab::phase1 proof 10 outage refuses before any fault on a deviating voter, an ambiguous target or no live execution"
+          - "lab::phase1 proof 10 outage passes only with the deadline halt while control is absent and one restart after its return"
+          - "lab::phase1 proof 10 outage fails a late halt, a start while frozen, overlap, a second restart or a recorded loss"
+          - "lab::phase1 proof 10 outage is inconclusive without a restart, a deadline halt, the outage or an unchanged voter"
+          - "lab::phase1 proof 10 outage never credits missing evidence in the assessment"
+          - "lab::phase1 proof 10 outage times the halt from the armed deadline, not the later grant deadline"
+          - "lab::phase1 proof 10 outage guest reads only validated lab sleep records of this boot for one execution"
+          - "lab::phase1 proof 10 outage waits for the self-healing thaw on interruption and reports unconfirmed cleanup"
+          - "lab::phase1 proof 10 outage entry point refuses without the phase1 lab profile or owned slots before any guest call"
+      - job: core/lab-macos
+        tests:
+          - "lab::phase1 proof 10 outage arguments name the receipt, workload, target, witness and a new evidence directory"
+          - "lab::phase1 proof 10 outage plan requires the one-voter deployment with ordinary renewal, failover and production timing"
+          - "lab::phase1 proof 10 outage reads the voter status and host scopes in their real field shapes"
+          - "lab::phase1 proof 10 outage refuses before any fault on a deviating voter, an ambiguous target or no live execution"
+          - "lab::phase1 proof 10 outage passes only with the deadline halt while control is absent and one restart after its return"
+          - "lab::phase1 proof 10 outage fails a late halt, a start while frozen, overlap, a second restart or a recorded loss"
+          - "lab::phase1 proof 10 outage is inconclusive without a restart, a deadline halt, the outage or an unchanged voter"
+          - "lab::phase1 proof 10 outage never credits missing evidence in the assessment"
+          - "lab::phase1 proof 10 outage times the halt from the armed deadline, not the later grant deadline"
+          - "lab::phase1 proof 10 outage guest reads only validated lab sleep records of this boot for one execution"
+          - "lab::phase1 proof 10 outage waits for the self-healing thaw on interruption and reports unconfirmed cleanup"
+          - "lab::phase1 proof 10 outage entry point refuses without the phase1 lab profile or owned slots before any guest call"
   - capabilities:
       - feature:lab_macos_restore_clone
     checks:
@@ -542,6 +1354,27 @@ coverage:
       - job: core/lab-linux
         tests:
           - "lab::macOS restore rehearsal is refused off macOS before host operations"
+  - capabilities:
+      - feature:lab_linux_phase1_loss_clock_measurement
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 loss clock bounds derive a coupled rate and allowance from brackets"
+          - "lab::phase1 loss clock bounds refuse reboots, suspend, Mac sleep, overlapping brackets and short windows"
+          - "lab::phase1 loss clock run emits matching receipts per role with auditable evidence"
+          - "lab::phase1 loss clock run withholds receipts for refused, rebooted or interrupted windows"
+          - "lab::phase1 loss clock command validates its arguments, output and lab home before any guest call"
+          - "lab::phase1 loss clock session frames replies, stamps arrival and times out a silent guest"
+          - "lab::phase1 loss clock guest checks its slot and answers read-only clock samples as nobody"
+      - job: core/lab-macos
+        tests:
+          - "lab::phase1 loss clock bounds derive a coupled rate and allowance from brackets"
+          - "lab::phase1 loss clock bounds refuse reboots, suspend, Mac sleep, overlapping brackets and short windows"
+          - "lab::phase1 loss clock run emits matching receipts per role with auditable evidence"
+          - "lab::phase1 loss clock run withholds receipts for refused, rebooted or interrupted windows"
+          - "lab::phase1 loss clock command validates its arguments, output and lab home before any guest call"
+          - "lab::phase1 loss clock session frames replies, stamps arrival and times out a silent guest"
+          - "lab::phase1 loss clock guest checks its slot and answers read-only clock samples as nobody"
   - capabilities:
       - mcp-tool:environment_request
       - mcp-tool:environment_status
@@ -1241,6 +2074,16 @@ coverage:
           - canaveral_store::replication::renewal::snapshot_renewal_history_checks_epoch_and_full_leadership
           - canaveral_store::replication::renewal::snapshot_retains_identical_renewals_from_two_same_term_leaders
   - capabilities:
+      - feature:old-reader-gate
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::tests::old_readers::the_formats_change_together_at_the_old_reader_gate
+          - canaveral_store::tests::old_readers::an_earlier_binary_refuses_a_store_and_snapshot_of_a_new_epoch
+          - canaveral_store::tests::replay::schema_upgrade_reseals_the_first_release_snapshot
+          - canaveral_store::replication::tests::tls_processes::obsolete_alpn_is_refused_as_a_version_mismatch
+          - canaveral_store::snapshot::format_version_is_checked_independently_of_checksum
+  - capabilities:
       - feature:first-release-transcript
     checks:
       - job: core/foundation-store
@@ -1393,7 +2236,60 @@ coverage:
           - canaveral_store::recovery::tests::recovery_conversion_guards
           - canaveral_store::recovery::tests::seeded_self_pledge_refuses_conversion
           - canaveral_store::recovery::tests::recovery_replays_conversion_after_crash_before_reply
+          - canaveral_store::recovery::tests::publish::conversion_crash::conversion_request_fits_both_signed_lists_and_refuses_a_truncated_envelope
+          - canaveral_store::recovery::tests::publish::conversion_crash::conversion_deadline_covers_a_full_request_pipe_and_an_unanswered_request
+          - canaveral_store::recovery::tests::publish::conversion_crash::a_converted_survivor_killed_after_its_durable_reply_never_rejoins_the_old_epoch
+          - canaveral_store::replication::tests::two_store_approval::two_of_four_stores_from_real_admissions_approve_one_candidate
+          - canaveral_store::recovery::tests::publish::deployed_copy::the_driver_takes_two_of_four_through_conversion_and_publication_on_copies
+          - canaveral_store::recovery::tests::publish::deployed_copy::the_driver_converges_competing_approvals_and_only_starts_the_winner
+          - canaveral_store::recovery::tests::publish::deployed_copy::the_driver_replays_a_conversion_whose_process_died_before_the_receipt_was_recorded
+          - canaveral_store::recovery::tests::publish::deployed_copy::the_driver_takes_one_of_two_to_publication_and_stops_before_a_replay_tail
+          - canaveral_store::recovery::tests::publish::deployed_copy::the_driver_refuses_unsafe_inputs_and_preserves_every_original
+          - canaveral_store::recovery::tests::publish::deployed_copy::the_driver_stops_after_intake_when_the_applied_image_has_maintenance_holds
+          - canaveral_store::recovery::tests::publish::deployed_copy::the_driver_reads_back_a_publication_that_carries_retained_renewals_and_dispatch
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::the_driver_quarantines_and_promotes_the_losing_survivor_but_admits_no_learner
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::the_driver_skips_a_rejoin_it_cannot_rehearse_from_committed_state
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::control::operator_configured_control_admits_the_rejoined_survivor_as_a_learner_across_restart
+          - canaveral_store::recovery::tests::publish::deployed_copy::the_read_back_refuses_a_published_store_that_departs_from_the_approved_cut
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_grant::the_held_grant_stage_carries_keyed_confirmations_through_a_lost_reply_and_both_starts
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_grant::the_held_read_back_requires_each_keyed_confirmation_exactly_as_the_source_held_it
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_grant::the_held_grant_stage_refuses_forged_source_grants_and_leaves_no_publication
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_grant::the_held_grant_stage_validates_the_other_survivor_before_intake
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_grant::the_held_grant_stage_skips_or_refuses_what_it_cannot_rehearse
           - canaveral_store::recovery::tests::recovery_records_authenticated_receipts_idempotently
+  - capabilities:
+      - cli:recovery-key approve
+      - feature:lease-recovery-signed-approval-intake
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::recovery::tests::intake::intake_records_a_verified_approval_and_changes_nothing_else
+          - canaveral_store::recovery::tests::intake::intake_refuses_unauthenticated_approvals_and_records_nothing
+          - canaveral_store::recovery::tests::intake::intake_refuses_an_approval_signed_with_a_rotated_out_key
+          - canaveral_store::recovery::tests::intake::intake_refuses_each_wrong_binding
+          - canaveral_store::recovery::tests::intake::intake_refuses_two_of_three_lost
+          - canaveral_store::recovery::tests::intake::intake_refuses_and_records_expired_and_misdated_approvals
+          - canaveral_store::recovery::tests::intake::a_refusal_count_saturates_and_its_last_time_never_moves_back
+          - canaveral_store::recovery::tests::intake::a_retry_of_the_taken_approval_returns_its_receipt_after_restart
+          - canaveral_store::recovery::tests::intake::intake_refuses_and_records_another_approval_with_a_taken_nonce
+          - canaveral_store::recovery::tests::intake::a_converted_survivor_refuses_its_original_approval_as_a_replay
+          - canaveral_store::recovery::tests::intake::intake_refuses_without_a_registered_key
+          - canaveral_store::recovery::tests::intake::the_disabled_entry_point_refuses_before_reading_the_store
+          - canaveral_store::recovery::tests::intake::a_survivor_acknowledges_only_the_candidates_identical_signed_approval
+          - canaveral_store::recovery::tests::intake::a_schema_54_store_upgrades_to_signed_intake
+          - canaveral_store::recovery::tests::intake::a_schema_54_pledge_survives_the_upgrade_and_refuses_another_approval
+          - canaveral_domain::recovery_approval::tests::every_signed_field_changes_the_message
+          - canaveral_domain::recovery_approval::tests::approvals_verify_only_under_the_signing_key
+          - canaveral_domain::recovery_approval::tests::a_signature_from_another_context_does_not_verify
+          - canaveral_domain::recovery_approval::tests::only_the_exact_json_form_parses
+          - canaveral_domain::recovery_approval::tests::the_window_refuses_expired_future_and_overlong_approvals
+      - job: core/foundation
+        tests:
+          - canaveral-bin::cli::recovery_key::approval::tests::approval_bytes_match_the_survivors
+          - canaveral-bin::cli::recovery_key::approval::tests::approve_signs_the_manifest_for_every_survivor_to_verify
+          - canaveral-bin::cli::recovery_key::approval::tests::approve_bounds_the_printed_document_for_survivors
+          - canaveral-bin::cli::recovery_key::approval::tests::approve_refuses_what_no_survivor_would_accept
+          - client_binary::recovery_key_approve_signs_offline
   - capabilities:
       - feature:lease-recovery-seed-and-maintenance-drain
     checks:
@@ -1403,18 +2299,103 @@ coverage:
           - canaveral_store::recovery::tests::replay_gate_forwards_policy_without_signing
           - canaveral_store::recovery::tests::recovery_wait_restarts_and_seed_journals_atomically_across_crashes
   - capabilities:
+      - feature:lease-recovery-publish-and-start
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::recovery::tests::publish::deployed_copy::the_driver_starts_and_restarts_the_verified_publication
+          - canaveral_store::recovery::tests::publish::deployed_copy::the_driver_converges_competing_approvals_and_only_starts_the_winner
+          - canaveral_store::recovery::tests::publish::deployed_copy::the_driver_replays_a_conversion_whose_process_died_before_the_receipt_was_recorded
+          - canaveral_store::recovery::tests::publish::deployed_copy::the_driver_restarts_with_a_durable_renewal_roster_pin
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_grant::the_held_grant_stage_carries_keyed_confirmations_through_a_lost_reply_and_both_starts
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_grant::the_held_grant_stage_refuses_forged_source_grants_and_leaves_no_publication
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_grant::the_held_grant_stage_validates_the_other_survivor_before_intake
+          - canaveral_store::recovery::tests::publish::deployed_copy::the_driver_takes_one_of_two_to_publication_and_stops_before_a_replay_tail
+          - canaveral_store::recovery::tests::publish::deployed_copy::the_driver_stops_after_intake_when_the_applied_image_has_maintenance_holds
+          - canaveral_store::recovery::tests::publish::the_candidate_boots_another_survivors_image_under_its_own_id_as_sole_voter
+          - canaveral_store::recovery::tests::publish::a_lone_survivor_of_two_publishes_its_own_log
+          - canaveral_store::recovery::tests::publish::publication_completes_or_confirms_after_a_crash_and_after_start
+          - canaveral_store::recovery::tests::publish::publish_refuses_each_missing_premise_and_leaves_no_store
+          - canaveral_store::recovery::tests::publish::a_trusted_roster_starts_a_trust_chain_of_its_own_epoch
+          - canaveral_store::recovery::tests::publish::publication_takes_control_authority_from_every_old_issuer
+          - canaveral_store::recovery::tests::publish::a_demoted_founder_without_a_mesh_key_can_be_revoked_and_acknowledged
+          - canaveral_store::recovery::tests::publish::publication_refuses_when_an_old_issuer_would_keep_authority
+          - canaveral_store::recovery::tests::publish::publication_runs_the_domain_effect_version_the_old_epoch_recorded
+          - canaveral_store::recovery::tests::publish::the_rebase_keeps_old_membership_receipts_only_under_a_trusted_roster
+          - canaveral_store::recovery::tests::publish::one_frozen_candidate_publishes_to_one_fixed_target_through_every_alias
+          - canaveral_store::recovery::tests::publish::a_trusted_candidate_keeps_its_control_authority_or_publication_refuses
+          - canaveral_store::recovery::tests::publish::a_new_member_installs_the_recovery_epoch_with_every_inherited_hold
+          - canaveral_store::recovery::tests::publish::ordinary_snapshots_carry_no_recovery_base
+          - canaveral_store::recovery::tests::publish::publication_refuses_inherited_holds_no_new_member_could_install
+          - canaveral_store::recovery::tests::publish::an_empty_learner_takes_the_recovery_epoch_only_from_its_snapshot
+          - canaveral_store::recovery::tests::publish::an_empty_learner_joins_the_recovery_epoch_through_raft_and_restarts
+          - canaveral_store::recovery::tests::grant::a_real_keyed_protected_grant_survives_publication_and_installs_on_a_gated_member
+          - canaveral_store::recovery::tests::grant::publication_refuses_a_keyed_protected_grant_no_new_member_could_restore
+          - canaveral_store::recovery::tests::grant::dispatch::a_recovery_epoch_certifies_its_own_voters_before_an_empty_learner_joins
+          - canaveral_store::recovery::tests::publish::a_recovery_epoch_certifies_a_learner_again_before_promoting_it
+          - canaveral_store::recovery::tests::publish::a_started_publication_is_never_regenerated_once_lost_or_replaced
+          - canaveral_store::recovery::tests::publish::a_witness_binds_one_candidate_file_publication_and_epoch
+          - canaveral_store::recovery::tests::publish::publication_revokes_every_listed_mesh_key_at_the_sole_voter_entry
+          - canaveral_store::recovery::tests::publish::two_of_four_revokes_both_lost_voters_mesh_keys_at_one_cut
+          - canaveral_store::recovery::tests::publish::publication_fences_a_keyless_voter_and_acknowledges_every_slot_at_its_cut
+          - canaveral_store::recovery::tests::publish::publication_refuses_rather_than_skip_a_listed_mesh_key
+          - canaveral_domain::mesh_authority::tests::revocations_one_entry_commits_share_its_index_in_slots
+          - canaveral_domain::mesh_authority::tests::a_revision_has_one_key_and_slots_fill_in_order_for_distinct_nodes
+          - canaveral_store::recovery::tests::clock::a_copied_renewal_cutoff_restarts_in_full_on_the_candidates_clock
+          - canaveral_store::recovery::tests::clock::first_recovery_start_without_a_clock_origin_keeps_every_wait_unpaid
+          - canaveral_store::recovery::tests::clock::a_lone_survivors_own_cutoff_also_restarts_in_full
+          - canaveral_store::recovery::tests::clock::copied_promise_reservations_hold_in_full_from_the_candidates_first_sample
+          - canaveral_store::recovery::tests::clock::a_copied_loss_anchor_names_the_old_epoch_and_never_survives_start
+  - capabilities:
+      - feature:lease-recovery-survivor-rejoin
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::recovery::tests::publish::ordinary_reenrolment_after_recovery_can_activate_then_confirm_mesh_cleanup
+          - canaveral_store::recovery::tests::publish::rejoin::a_committed_rejoin_stays_quarantined_until_promotion_after_a_full_drain
+          - canaveral_store::recovery::tests::publish::rejoin::promotion_needs_exclusion_for_every_revocation_it_closes
+          - canaveral_store::recovery::tests::publish::rejoin::promotion_waits_for_qualified_bounds_and_a_continuous_clock
+          - canaveral_store::recovery::tests::publish::rejoin::stale_authority_epoch_actor_or_sender_is_refused
+          - canaveral_store::recovery::tests::publish::rejoin::an_initial_epoch_store_never_proposes_or_applies_a_rejoin
+          - canaveral_store::recovery::tests::publish::rejoin::store_integration::slot_1_of_a_two_of_four_cut_rejoins_is_promoted_then_learns_the_epoch_across_restart
+          - canaveral_store::recovery::tests::publish::rejoin::store_integration::slot_1_of_a_two_of_four_cut_learns_a_keyed_grant_under_fresh_dispatch_across_restart
+          - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::a_returning_survivor_rejoins_quarantined_and_keeps_stale_copies
+          - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::rejoin_marks_an_existing_revocation_and_binds_its_exact_successor
+          - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::rejoin_closes_only_its_own_fence_in_a_shared_recovery_cut
+          - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::rejoin_refuses_a_rotated_or_cleaned_fence_without_aborting_apply
+          - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::a_keyless_survivor_is_fenced_by_identity_until_cleanup
+          - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::commands_for_the_earlier_incarnation_or_before_cleanup_are_refused
+          - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::promotion_needs_exact_cleanup_at_the_current_revision
+          - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::a_cleanup_report_goes_stale_when_the_copies_change
+          - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::rejoin_refuses_without_a_recovery_proof_or_a_clean_ledger
+          - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::rejoin_and_promotion_need_an_epoch_a_recovery_started
+          - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::quarantine_survives_a_copy_of_the_records_and_corrupt_fences_fail_closed
+  - capabilities:
+      - feature:lease-recovery-earlier-incarnation-refusal
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::recovery::tests::publish::rejoin::store_integration::slot_1_of_a_two_of_four_cut_learns_a_keyed_grant_under_fresh_dispatch_across_restart
+          - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::commands_for_the_earlier_incarnation_or_before_cleanup_are_refused
+  - capabilities:
       - feature:lease-recovery-old-epoch-refusal
+      - feature:lease-recovery-exact-epoch-admission
     checks:
       - job: core/foundation-store
         tests:
           - canaveral_store::recovery::tests::restarted_epoch_refuses_stale_voter_and_append
           - canaveral_store::replication::tls::tests::store_certificate_requires_epoch
+          - canaveral_store::replication::tests::dispatch_admits_only_the_local_epoch
+          - canaveral_store::replication::tests::tls_processes::tls_admits_only_the_local_epoch
       - job: core/foundation
         tests:
           - canaverald-bin::node_enrolment::control::recovery_tests::enrolment_survives_sigkill_at_every_durable_boundary
           - canaverald-bin::node_enrolment::control::recovery_tests::epochless_offer_counts_as_initial_epoch
           - canaverald-bin::node_enrolment::control::recovery_tests::recovered_control_port_refuses_stale_and_epochless_requests
           - canaverald-bin::node_enrolment::control::recovery_tests::stale_and_epochless_enrolment_leave_join_tokens_unused
+          - canaverald-bin::node_enrolment::control::recovery_tests::control_admission_matches_the_local_epoch_exactly
+          - canaverald-bin::node_enrolment::control::recovery_tests::control_port_enrols_only_at_the_local_epoch
+          - canaverald-bin::node_enrolment::member::tests::first_checkpoint_must_name_the_members_epoch
   - capabilities:
       - feature:snapshot-build-backoff
     checks:
@@ -1642,6 +2623,17 @@ coverage:
           - canaveral_store::replication::tests::loss_history_retires_only_committed_slot_and_rolls_back_on_apply_error
           - canaveral_store::replication::tests::loss_history_survives_sigkill_on_either_side_of_durable_boundaries
   - capabilities:
+      - loss-history-op:loss_pin_summary
+      - feature:bounded-local-loss-pin-summary
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::loss_pin::follower_reservation_defers_a_real_confirmation_and_pins_only_the_leader
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::replication::tests::loss_history_retires_only_committed_slot_and_rolls_back_on_apply_error
+          - canaveral_store::replication::tests::loss_deferral_keeps_prefix_probes_independent_and_requires_durable_retry
+  - capabilities:
       - loss-history-op:oldest_retained_loss_slot
       - feature:loss-prefix-retention-until-all-pinned-voters-apply
     checks:
@@ -1716,6 +2708,16 @@ coverage:
           - canaveral_store::replication::tests::loss_inventory::replay::protected_loss_inherits_the_exact_confirmation_after_restart
           - canaveral_store::replication::tests::loss_inventory::replay::protected_loss_overwrites_then_retries_after_restart
   - capabilities:
+      - leader-command-op:prepare_loss_wait
+      - feature:loss-wait-early-installation
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::replication::tests::loss_wait::early_loss_wait_admits_at_the_last_applied_grant_plus_the_wait
+          - canaveral_store::replication::tests::loss_wait::late_initial_loss_wait_runs_from_its_installation
+          - canaveral_store::replication::tests::loss_wait::a_new_term_restarts_an_early_loss_wait_in_full
+          - canaveral_store::replication::tests::loss_wait::restart_and_clock_breaks_restart_an_early_loss_wait_in_full
+  - capabilities:
       - feature:loss-wait-after-grant-recovery
     checks:
       - job: core/foundation-store
@@ -1779,6 +2781,7 @@ coverage:
       - job: core/foundation
         tests:
           - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::authenticated_pair_promises_cross_a_voter_restart_heal_and_second_cut
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::loss_pin::follower_reservation_defers_a_real_confirmation_and_pins_only_the_leader
           - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::promise_wire_is_versioned_and_never_uses_ordinary_renewal
       - job: core/host-supervisor
         tests:
@@ -1812,6 +2815,13 @@ coverage:
           - canaveral_store::replication::tests::renewal_confirmation_survives_sigkill_before_signing_and_retries_in_new_term
           - canaveral_store::replication::tests::renewal_apply_failure_preserves_the_previous_cutoff
           - canaveral_store::replication::renewal::renewal_commit_evidence_refuses_another_leader_in_the_same_term
+  - capabilities:
+      - feature:raft-timing-tolerates-delayed-links
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::replication::tests::raft_timing_fits_the_lane_heartbeat_and_election_wait
+          - canaveral_store::replication::tests::grant_recovery::delayed_links_keep_fresh_read_index_and_renewal_then_an_isolated_leader_refuses
   - capabilities:
       - feature:raft-same-term-leader-turnover
     checks:
@@ -2045,6 +3055,7 @@ coverage:
         tests:
           - canaveral_store::replication::tests::an_abandoned_promotion_never_vouches_for_its_voter
           - canaveral_store::replication::tests::only_a_listed_voter_vouches_and_only_for_voters
+          - canaveral_store::replication::tests::an_older_committed_roster_never_vouches_for_a_removed_voter
   - capabilities:
       - feature:replication-membership-liveness
     checks:
@@ -3291,6 +4302,18 @@ coverage:
           - canaveral_domain::apply::cluster_tests::reserve_enforces_the_limit_and_the_claim_rule_without_the_scheduler
           - canaveral_domain::apply::cluster_tests::only_an_active_control_actor_assigns_failover_claims
   - capabilities:
+      - feature:phase1-vm-evidence-selector
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain_cluster::permit::tests::vm_reservation_matches_the_phase1_evidence_selector
+      - job: core/lab-linux
+        tests:
+          - lab::phase1 selects the same VM reservation as the Rust placement contract
+      - job: core/lab-macos
+        tests:
+          - lab::phase1 selects the same VM reservation as the Rust placement contract
+  - capabilities:
       - feature:reservation-limit-restore-and-fencing
     checks:
       - job: core/foundation-store
@@ -3329,6 +4352,34 @@ coverage:
         tests:
           - http::openapi_conformance
           - http::tenant_matrix
+  - capabilities:
+      - command:SetNodeDraining
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::apply::cluster_tests::operator_drain_sets_only_the_draining_flag_of_a_vm_host
+          - canaveral_domain::apply::cluster_tests::operator_drain_refuses_fenced_removed_and_other_role_nodes
+          - canaveral_domain::apply::cluster_tests::cluster_authority_matrix_and_indistinguishable_node_errors
+          - canaveral_store::replication::tests::vm_dispatch::the_operator_drain_is_a_gated_vm_dispatch_entry
+          - command_roundtrip::command_roundtrip
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::operator_drain::operator_drain_on_a_follower_moves_a_protected_vm_through_the_leader_reconciler
+  - capabilities:
+      - api:setNodePlacement
+    checks:
+      - job: core/foundation
+        tests:
+          - http::openapi_conformance
+          - http::tenant_matrix
+          - http::node_placement_drains_a_vm_host_through_the_committed_hold
+  - capabilities:
+      - cli:node drain
+      - cli:node undrain
+    checks:
+      - job: core/foundation
+        tests:
+          - client_binary::node_drain_and_undrain_send_the_versioned_placement_put
   - capabilities:
       - command:ReplaceNodeEnrolmentKey
     checks:
@@ -3424,7 +4475,14 @@ coverage:
         tests:
           - canaverald-bin::node_enrolment::member::tests::member_refuses_a_removed_control_trust_proposal
           - canaverald-bin::node_enrolment::member::tests::member_accepts_the_committed_view_that_matches_its_pins
+          - canaverald-bin::node_enrolment::member::tests::first_checkpoint_must_match_the_persisted_offer_epoch_in_both_directions
           - canaverald-bin::node_enrolment::control::tests::tls_enrolment_recovers_lost_reply_and_rejects_other_claims
+  - capabilities:
+      - feature:learner-staging-trust-from-any-voter
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::learner_staging::staged_learner_takes_its_admission_from_a_follower_or_the_leader
   - capabilities:
       - feature:enrolment-expired-token-recovery
     checks:
@@ -4079,6 +5137,69 @@ coverage:
           - lease-model::witnesses/MaintenanceRaftTiming/none/NoInheritedActivation/NoInheritedActivation
           - lease-model::witnesses/MaintenanceRaftTiming/none/NoReplayedOffer/NoReplayedOffer
   - capabilities:
+      - feature:lease-model-proof-maintenance-wire
+    checks:
+      - job: core/lease-proofs
+        tests:
+          - lease-model::proofs/MaintenanceWire/none/pass
+  - capabilities:
+      - feature:lease-model-mutation-maintenance-wire
+    checks:
+      - job: core/lease-mutations
+        tests:
+          - lease-model::mutations/MaintenanceWireSafety/partial-ack/ActivationAcknowledged/ActivationAcknowledged
+          - lease-model::mutations/MaintenanceWireSafety/any-offer-ack/ActivationAcknowledged/ActivationAcknowledged
+          - lease-model::mutations/MaintenanceWireSafety/install-on-prepare/LeaseUnchanged/LeaseUnchanged
+          - lease-model::mutations/MaintenanceWireSafety/install-any-prepared/ExactInstallation/ExactInstallation
+          - lease-model::mutations/MaintenanceWireSafety/forget-follower-hold/Guarantee/Guarantee
+          - lease-model::mutations/MaintenanceWireSafety/restart-forgets-hold/Guarantee/Guarantee
+          - lease-model::mutations/MaintenanceWireSafety/skip-barrier/Guarantee/Guarantee
+          - lease-model::mutations/MaintenanceWireSafety/install-time-anchor/Guarantee/Guarantee
+          - lease-model::mutations/MaintenanceWireSafety/missing-confirmation/SafePlannedShutdown/SafePlannedShutdown
+          - lease-model::mutations/MaintenanceWireSafety/unaged-confirmation/SafePlannedShutdown/SafePlannedShutdown
+          - lease-model::mutations/MaintenanceWireSafety/uncharged-delay/SafePlannedShutdown/SafePlannedShutdown
+          - lease-model::mutations/MaintenanceWireSafety/unbounded-delay/SafePlannedShutdown/SafePlannedShutdown
+  - capabilities:
+      - feature:lease-model-witness-maintenance-wire
+    checks:
+      - job: core/lease-witnesses
+        tests:
+          - lease-model::witnesses/MaintenanceWire/none/NoInheritedActivation/NoInheritedActivation
+          - lease-model::witnesses/MaintenanceWire/none/NoReplacedActivation/NoReplacedActivation
+          - lease-model::witnesses/MaintenanceWire/none/NoSplitInstall/NoSplitInstall
+          - lease-model::witnesses/MaintenanceWire/none/NoPlannedShutdown/NoPlannedShutdown
+          - lease-model::witnesses/MaintenanceWire/none/NoPlannedAfterHandover/NoPlannedAfterHandover
+          - lease-model::witnesses/MaintenanceWire/none/NoLossAfterMaintenance/NoLossAfterMaintenance
+          - lease-model::witnesses/MaintenanceWire/none/NoRestartedHoldLoss/NoRestartedHoldLoss
+  - capabilities:
+      - feature:lease-model-proof-maintenance-admission-freeze
+    checks:
+      - job: core/lease-proofs
+        tests:
+          - lease-model::proofs/MaintenanceFreeze/none/pass
+  - capabilities:
+      - feature:lease-model-mutation-maintenance-admission-freeze
+    checks:
+      - job: core/lease-mutations
+        tests:
+          - lease-model::mutations/MaintenanceFreezeSafety/no-freeze/SafePlannedShutdown/SafePlannedShutdown
+          - lease-model::mutations/MaintenanceFreezeSafety/uncommitted-freeze/SafePlannedShutdown/SafePlannedShutdown
+          - lease-model::mutations/MaintenanceFreezeSafety/volatile-freeze/SafePlannedShutdown/SafePlannedShutdown
+          - lease-model::mutations/MaintenanceFreezeSafety/append-time-only/SafePlannedShutdown/SafePlannedShutdown
+          - lease-model::mutations/MaintenanceFreezeSafety/ignore-pending-release/SafePlannedShutdown/SafePlannedShutdown
+          - lease-model::mutations/MaintenanceFreezeSafety/release-while-cleared/SafePlannedShutdown/SafePlannedShutdown
+  - capabilities:
+      - feature:lease-model-witness-maintenance-admission-freeze
+    checks:
+      - job: core/lease-witnesses
+        tests:
+          - lease-model::witnesses/MaintenanceFreeze/none/NoPlannedShutdown/NoPlannedShutdown
+          - lease-model::witnesses/MaintenanceFreeze/none/NoShutdownAfterHandover/NoShutdownAfterHandover
+          - lease-model::witnesses/MaintenanceFreeze/none/NoShutdownAfterRestart/NoShutdownAfterRestart
+          - lease-model::witnesses/MaintenanceFreeze/none/NoRefusedRace/NoRefusedRace
+          - lease-model::witnesses/MaintenanceFreeze/none/NoAdmissionAheadOfFreeze/NoAdmissionAheadOfFreeze
+          - lease-model::witnesses/MaintenanceFreeze/none/NoAdmissionAfterRelease/NoAdmissionAfterRelease
+  - capabilities:
       - feature:lease-model-proof-repeated-loss-drain
     checks:
       - job: core/lease-proofs
@@ -4160,12 +5281,156 @@ coverage:
           - canaveral_store::replication::tests::maintenance::uncommitted_offer_disappears_on_leader_stop_without_changing_grants
           - canaveral_store::replication::tests::maintenance::committed_offer_survives_restart_and_snapshot_without_changing_grants
   - capabilities:
+      - feature:lease-maintenance-replicated-activation
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::replication::tests::maintenance::activation_counts_only_exact_authenticated_acknowledgements
+          - canaveral_store::replication::tests::maintenance::activation_apply_rejects_stale_authority_offer_hosts_and_unresolved_loss
+          - canaveral_store::replication::tests::maintenance::staged_loss_intent_blocks_activation
+          - canaveral_store::replication::tests::maintenance::uncommitted_activation_disappears_and_a_new_leader_retries_it
+          - canaveral_store::replication::tests::maintenance::activation_survives_replacement_restart_and_snapshot
+  - capabilities:
+      - trait:ConsensusGate.maintenance_loss_timing
+      - feature:lease-maintenance-loss-hold
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::replication::tests::maintenance::loss_waits_through_the_activated_hold_despite_renewals_and_a_successor
+          - canaveral_store::replication::tests::maintenance::maintenance_hold_starts_again_without_a_sample_or_after_a_break_restart_or_new_leader
+          - canaveral_store::replication::tests::maintenance::activation_apply_rejects_stale_authority_offer_hosts_and_unresolved_loss
+          - canaveral_store::recovery::tests::maintenance_holds_extend_or_refuse_recovery
+  - capabilities:
+      - feature:lease-maintenance-planned-shutdown-gate
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::replication::tests::planned_shutdown::planned_shutdown_binds_the_supervisor_challenge_digest
+          - canaveral_store::replication::tests::planned_shutdown::planned_shutdown_counts_only_exact_authenticated_live_confirmations
+          - canaveral_store::replication::tests::planned_shutdown::planned_shutdown_accepts_only_solicited_correlated_replies
+          - canaveral_store::replication::tests::planned_shutdown::planned_shutdown_charges_rates_solicitation_age_stop_tail_and_outage
+          - canaveral_store::replication::tests::planned_shutdown::planned_shutdown_charges_a_delayed_first_reply_from_its_solicitation
+          - canaveral_store::replication::tests::planned_shutdown::planned_shutdown_counts_only_replies_bound_to_their_solicitation
+          - canaveral_store::replication::tests::planned_shutdown::planned_shutdown_blocks_conflicting_replayed_or_rebooted_confirmations
+          - canaveral_store::replication::tests::planned_shutdown::planned_shutdown_requires_the_exact_applied_protected_set
+          - canaveral_store::replication::tests::planned_shutdown::planned_shutdown_needs_qualification_leadership_barrier_roster_and_current_evidence
+          - canaveral_store::replication::tests::planned_shutdown::planned_shutdown_reads_applied_coverage_and_recollects_under_a_new_leader
+  - capabilities:
       - feature:lease-maintenance-supervisor-preparation
     checks:
       - job: core/host-supervisor
         tests:
           - supervision::maintenance_preparation_is_durable_and_leaves_the_watchdog_unchanged
           - supervision::maintenance_preparation_refuses_replaced_requests_and_replayed_offers
+          - supervision::maintenance::maintenance_activation_refuses_another_host_incarnation_or_generation
+          - supervision::maintenance::binding_begins_and_prepares_on_its_own_clock_without_moving_the_arm
+  - capabilities:
+      - supervisor-event:Maintenance
+      - feature:lease-maintenance-supervisor-activation
+    checks:
+      - job: core/host-supervisor
+        tests:
+          - supervision::maintenance::maintenance_activation_installs_the_prepared_deadline_and_confirms_it
+          - supervision::maintenance::maintenance_solicitation_ids_are_never_nil
+          - supervision::maintenance::maintenance_activation_refuses_stale_replaced_and_partial_offers
+          - supervision::maintenance::maintenance_activation_refuses_another_host_incarnation_or_generation
+          - supervision::maintenance::maintenance_activation_refuses_lost_continuity_and_expired_leases
+          - supervision::maintenance::maintenance_installation_keeps_ordinary_renewal_open
+          - supervision::maintenance::maintenance_crash_before_the_arm_is_confirmed_never_confirms_or_resurrects
+          - supervision::maintenance::maintenance_arm_failure_or_late_reply_fences_without_confirmation
+          - supervision::maintenance::installed_maintenance_survives_watermarks_and_fences_on_a_shorter_placement
+  - capabilities:
+      - feature:lease-maintenance-qualified-clock-bound
+    checks:
+      - job: core/host-supervisor
+        tests:
+          - supervision::maintenance_preparation_is_durable_and_leaves_the_watchdog_unchanged
+          - supervision::maintenance::maintenance_activation_requires_a_qualified_bound_covering_the_offer
+  # The session worker's maintenance bridge (docs/vm-dispatch.md), closed by default.
+  - capabilities:
+      - feature:lease-maintenance-session-bridge
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::a_closed_gate_collects_prepares_and_installs_nothing
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::the_bridge_installs_a_prepared_activation_and_confirms_it_through_the_watchdog
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::refusals_partial_offers_and_stop_leave_the_ordinary_arm
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::a_crash_after_preparation_leaves_the_ordinary_lease
+  # The session bridge's confirmation counted by the store's planned shutdown
+  # gate, with test-only controller samples and no qualified timing.
+  - capabilities:
+      - feature:lease-maintenance-session-shutdown-confirmation
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::planned_shutdown::the_store_gate_counts_a_live_confirmation_only_for_its_own_solicitation
+
+  # The lab sleep rehearsal (docs/vm-dispatch.md): a Linux lab-sleep-rehearsal
+  # build only, driving the supervisor's own PrepareSleep and Wake.
+  - capabilities:
+      - feature:lab-sleep-rehearsal
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::rehearsal::the_guard_reads_only_a_private_root_owned_request_with_the_exact_schema
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::rehearsal::only_a_lab_build_installs_a_guard
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::rehearsal::the_monotonic_bound_distrusts_a_slow_boot_clock
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::rehearsal::a_rehearsed_sleep_pauses_lets_the_watchdog_halt_and_wakes_after_the_deadline
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::rehearsal::a_stop_while_sleeping_is_served_and_the_supervisor_wakes_at_once
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::rehearsal::a_stalled_clock_ends_the_sleep_without_resuming_and_a_second_request_is_ignored
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::rehearsal::a_missing_clock_ends_the_sleep_without_resuming
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::rehearsal::a_refused_request_changes_nothing_and_uses_up_the_execution
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 builder pins the artifacts and refuses a different source, missing probe or absent fault hooks"
+  # The maintenance request, prepare and install calls on the private session
+  # socket, with the test-only bound, lost replies and the closed default gate.
+  - capabilities:
+      - feature:lease-maintenance-session-socket
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::socket::a_closed_gate_answers_every_socket_phase_with_closed
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::socket::the_socket_carries_each_phase_through_lost_replies_into_the_store_gate
+          - canaverald-bin::node_enrolment::supervisor::sessions::maintenance::tests::existing_session_operations_keep_their_encoding
+          - canaverald-bin::node_enrolment::supervisor::sessions::maintenance::tests::maintenance_operations_have_strict_tagged_encodings
+          - canaverald-bin::node_enrolment::supervisor::sessions::maintenance::tests::an_offer_must_be_bounded_and_name_the_exact_execution
+          - canaverald-bin::node_enrolment::supervisor::sessions::maintenance::tests::an_activation_must_follow_its_offer
+          - canaverald-bin::node_enrolment::supervisor::sessions::maintenance::tests::a_solicitation_must_name_exactly_the_call
+          - canaverald-bin::node_enrolment::supervisor::sessions::maintenance::tests::a_confirmation_counts_only_for_its_own_call
+  # The host maintenance coordinator: a pin derived from one applied
+  # snapshot or refused, and one acknowledgement only after every pinned
+  # execution prepared the same committed offer, over the real socket with
+  # live sessions, forged, lost and delayed replies and the closed default
+  # gate. Two distinct enrolled hosts on one offer activate only after both
+  # acknowledge, and the gate counts only both hosts' confirmations.
+  - capabilities:
+      - feature:lease-maintenance-host-coordinator
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::coordinator::a_closed_gate_collects_nothing_from_either_session
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::coordinator::one_acknowledgement_follows_every_pinned_execution_preparing_the_same_offer
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::coordinator::concurrent_rounds_and_a_session_lost_midway_yield_no_acknowledgement
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::coordinator::a_pin_derived_from_the_applied_snapshot_names_exactly_the_committed_execution
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::coordinator::hosts::two_hosts_activate_only_after_both_acknowledge_and_clear_only_when_both_confirm
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::pre_ack::separate_supervisor_keeps_its_ordinary_lease_when_the_relay_dies_before_the_last_acknowledgement
+          - canaverald-bin::node_enrolment::supervisor::sessions::coordinator::tests::a_pin_names_distinct_executions_of_one_host_incarnation
+          - canaverald-bin::node_enrolment::supervisor::sessions::coordinator::tests::a_derived_pin_maps_every_committed_execution_of_the_host_exactly
+          - canaverald-bin::node_enrolment::supervisor::sessions::coordinator::tests::a_vm_pin_requires_the_admitted_permit_and_a_vm_binding
+          - canaverald-bin::node_enrolment::supervisor::sessions::coordinator::tests::a_preparation_verifies_only_for_its_own_offer_request_list_and_charge
+          - canaverald-bin::node_enrolment::supervisor::sessions::coordinator::tests::the_challenge_digest_binds_the_whole_ordered_list
+  # An installed one-host maintenance extension, committed in the replicated
+  # store and installed by a separate supervisor process, keeps the same run
+  # past the ordinary completion bound after its relay to Control dies; the
+  # driver watchdog halts it at the extended deadline. Test bound, direct
+  # binding calls and a fixture solicitation: no planned shutdown.
+  - capabilities:
+      - feature:lease-maintenance-separate-supervisor-extension
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::extension::separate_supervisor_outlives_the_ordinary_deadline_on_an_installed_extension_without_control
   - capabilities:
       - feature:lease-model-mutation-ordinary-renewal-deadline
     checks:
@@ -4921,6 +6186,41 @@ coverage:
       - job: core/foundation
         tests:
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::placement_evidence_uses_the_supervisor_json_log_contract
+  # Planned move evidence (docs/vm-dispatch.md): the supervisor's launch
+  # bracket and stop cause, the host's withdrawal, and the leader's bracket
+  # around the proposal that committed the exact destination permit.
+  - capabilities:
+      - feature:supervisor-launch-and-stop-cause-evidence
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::placement_evidence_uses_the_supervisor_json_log_contract
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::a_stop_nobody_asked_for_is_recorded_as_unrequested
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::a_run_its_session_drops_records_its_stop_as_released
+  # Continuation evidence (docs/vm-dispatch.md): a voter's signed reserved
+  # promise and the supervisor's installed continuation with its issuers.
+  - capabilities:
+      - feature:vm-continuation-evidence
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::continuation_evidence_names_verified_issuers_only_once_installed
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::authenticated_pair_promises_cross_a_voter_restart_heal_and_second_cut
+      - job: core/host-supervisor
+        tests:
+          - canaveral_supervisor::promise::tests::issuers_name_only_verified_signers_of_the_outstanding_heartbeat
+  - capabilities:
+      - feature:host-vm-withdrawal-evidence
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::member::vm_sessions::tests::a_withdrawal_records_the_exact_execution_and_its_refusal_bracket
+  - capabilities:
+      - feature:vm-permit-commit-evidence
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::cooperative_move::cooperative_vm_move_survives_a_leader_change_between_its_steps
   - capabilities:
       - feature:installer-isolated-vm-supervisor
     checks:
@@ -5115,6 +6415,17 @@ coverage:
           - canaveral_install::tests::distributed_bootstrap_writes_config_and_waits_for_network
           - canaveral_install::tests::managed_bootstrap_validates_and_writes_renewal_and_loss_policy
           - canaveral_install::tests::verifies_release_with_literal_0_10_0_manifest
+  - capabilities:
+      - feature:installer-lab-control-capabilities
+    checks:
+      - job: core/installer
+        tests:
+          - canaveral_install::tests::lab_settings_validate_only_on_replicated_control
+          - canaveral_install::tests::only_a_linux_lab_build_installs_lab_settings_into_the_exact_unit
+          - canaverald-bin::install_cli::tests::install_dispatches_the_staged_role_and_network
+      - job: core/foundation
+        tests:
+          - canaverald-bin::config::compose::tests::lab_settings_come_only_from_the_file_of_a_linux_lab_control_replica
   - capabilities:
       - installer-error:Io
       - installer-phase:Prepare
@@ -5334,6 +6645,7 @@ coverage:
           - ci-scoping::an unscoped job in a merging core branch always runs
           - coverage-checker::a registered area flag is a sanctioned hosted job condition
           - coverage-checker::scoped jobs must have at least one known area
+          - coverage-checker::the lab jobs run each Node suite once and check native ACLs on macOS
           - ci-scoping::checker helpers and tests select inventory jobs and no product-only jobs
           - ci-scoping::coverage checker changes run the full suite
           - ci-scoping::member manifests select the workspace graph jobs
@@ -6321,6 +7633,45 @@ coverage:
           - release::reads first-parent commits between two revisions
           - release::the compatibility gate wants every format change explained
           - release::only the published image manifest precedes the first core state format
+  - capabilities:
+      - feature:installer-service-group-prefix
+    checks:
+      - job: core/installer
+        tests:
+          - canaveral_install::tests::new_installs_name_the_group_cvl_and_record_the_prefix
+          - canaveral_install::tests::upgrade_keeps_the_legacy_group_and_ownership_of_an_rc1_install
+          - canaveral_install::tests::the_recorded_group_prefix_is_authoritative
+          - canaveral_install::tests::rc1_legacy_groups_stay_supported_until_a_migration_replaces_them
+          - canaveral_install::tests::group_prefix_values_are_checked_apart_from_the_account_digest
+          - canaveral_install::tests::interrupted_rc1_fresh_install_retries_under_the_legacy_prefix
+          - canaveral_install::tests::interrupted_rc1_upgrade_and_rollback_keep_the_legacy_group
+          - canaveral_install::tests::interrupted_rc1_removal_retries_under_the_legacy_prefix
+          - canaveral_install::tests::removal_of_an_interrupted_rc1_install_without_a_group_creates_none
+          - canaveral_install::tests::an_interrupted_rc1_operation_refuses_an_installed_group_that_vanished
+          - canaveral_install::tests::interrupted_rc1_directory_import_is_finished_under_the_legacy_prefix
+          - canaveral_install::tests::removal_recovers_an_interrupted_rc1_directory_import
+          - canaveral_install::tests::verifies_release_with_literal_0_10_0_manifest
+  - capabilities:
+      - feature:release-install-script-cli
+      - feature:release-installed-cli-postcheck
+    checks:
+      - job: core/tools
+        tests:
+          - release::the install script installs the CLI with cvl as its short form
+          - release::the install script reinstalls and upgrades the CLI in place
+          - release::the install script removes only the CLI it installed
+          - release::the install script refuses a CLI path it did not install before any change
+          - release::the install script checks its CLI arguments and the archive
+          - release::the install script refuses a CLI directory or binary without its marker, and removal leaves it
+          - release::the install script installs only into real bin and lib directories
+          - release::the install script finishes or removes what an interrupted run left
+          - release::the install script leaves an unchanged CLI as it is
+          - release::the install script sets its modes under a strict umask in every POSIX shell here
+          - release::the release workflow publishes a resolved candidate on its tag and dispatches only a pinned dry run
+          - release::the install script checks the signature as the release workflow at the tag before installing
+      - job: core/lab-macos
+        tests:
+          - release::the install script keeps access control lists off its macOS staging directory
   - capabilities:
       - feature:ci-installer-trial-environment
     checks:
@@ -9183,6 +10534,21 @@ coverage:
           - canaveral_domain::apply::cluster_tests::permanent_tests::cluster_vm_planning_requires_recent_contact_and_linux_host_only_capacity
           - canaveral_store::replication::tests::loss_inventory::replacement::a_dispatched_permit_without_an_admission_can_be_withdrawn
           - canaveral_store::replication::tests::loss_inventory::replacement::legacy_vm_entries_and_snapshots_keep_local_placement
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::cooperative_move::cooperative_drain_moves_a_cluster_vm_through_the_leader_reconciler
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::cooperative_move::cooperative_vm_move_survives_a_leader_change_between_its_steps
+  # D116 planned move: a placement hold drains the source host, the exact
+  # remote stop releases the slot, and the leader's reconciler places a fresh
+  # permit on another host without loss, revocation or replacement receipt.
+  - capabilities:
+      - feature:cluster-vm-cooperative-move
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::cooperative_move::cooperative_drain_moves_a_cluster_vm_through_the_leader_reconciler
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::cooperative_move::cooperative_vm_move_survives_a_leader_change_between_its_steps
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::operator_drain::operator_drain_on_a_follower_moves_a_protected_vm_through_the_leader_reconciler
   - capabilities:
       - command:CreatePermanent
       - command:EditPermanent
@@ -9540,7 +10906,13 @@ coverage:
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::handoff::move_rejects_crossed_roles_and_stale_runs_before_placement
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::handoff::separate_supervisors_move_only_after_a_committed_halt
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::separate_supervisor_confirms_renewed_vm_halt_after_transport_closes
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::pre_ack::separate_supervisor_keeps_its_ordinary_lease_when_the_relay_dies_before_the_last_acknowledgement
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::extension::separate_supervisor_outlives_the_ordinary_deadline_on_an_installed_extension_without_control
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::vm_stop_acknowledgment_binds_the_host_request_and_controller
+          # A host-only node's running report reaches a multi-voter roster.
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::running::four_voters_record_the_running_report_of_the_exact_protected_vm
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::running::vm_running_acknowledgment_binds_the_host_request_and_controller
+          - canaverald-bin::node_enrolment::member::tests::protected_vm_reports_verify_a_roster_voter_in_every_build
           - canaverald::compute::protected::tests::renewal::a_pinned_start_requires_control_to_sign_the_reserved_generation_and_challenge
           - canaverald::compute::protected::tests::renewal::interrupted_prepare_cannot_change_or_drop_the_renewal_pin
           - canaverald::compute::protected::tests::renewal::only_the_admitted_live_generation_can_open_the_mailbox
@@ -10353,6 +11725,34 @@ coverage:
       - job: core/container
         tests: [canaveral_container::runtime::tests::ownership_substitutions_and_foreign_objects_are_never_mutated]
   - capabilities:
+      - feature:container-cvl-object-names-keep-journaled-cnv-replicas
+      - feature:container-object-name-ambiguity-and-collision-refusal
+    checks:
+      - job: core/container
+        tests:
+          - canaveral_container::runtime::tests::object_names_carry_the_replica_prefix_over_one_digest
+          - canaveral_container::runtime::tests::replicas_journaled_before_cvl_keep_their_cnv_objects_after_upgrade
+          - canaveral_container::runtime::tests::a_member_named_under_both_prefixes_is_held_and_never_mutated
+          - canaveral_container::runtime::tests::an_object_under_either_prefix_refuses_create_without_effect
+          - canaveral_container::runtime::tests::an_unknown_recorded_prefix_refuses_to_open
+          - canaveral_container::runtime::tests::containment_exit_cutoff_matches_the_replica_prefix
+          - canaveral_container::runtime::tests::alternate_collisions_name_the_conflicting_object
+      - job: core/container-native
+        tests:
+          - canaveral_container::native::cgroup::containment_requests_kill_even_when_freeze_fails
+          - containerd_native::pinned_containerd_replica_lifecycle
+  - capabilities:
+      - feature:container-journal-cnvrepl5-upgrade-and-previous-release-fence
+    checks:
+      - job: core/container
+        tests:
+          - canaveral_container::journal::tests::cnvrepl4_golden
+          - canaveral_container::journal::tests::cnvrepl5_golden
+          - canaveral_container::runtime::tests::a_previous_journal_upgrades_each_entry_and_keeps_a_recorded_prefix
+          - canaveral_container::runtime::tests::a_current_entry_without_a_recorded_prefix_refuses_to_open
+          - canaveral_container::runtime::tests::an_upgraded_journal_is_closed_to_the_previous_release
+          - canaveral_container::runtime::tests::replicas_journaled_before_cvl_keep_their_cnv_objects_after_upgrade
+  - capabilities:
       - container-outcome:Refused
       - container-refusal:InvalidSpec
       - container-refusal:UnsupportedInput
@@ -10978,6 +12378,51 @@ coverage:
       - job: core/project-network-native
         tests: [project_network_native::single_node_project_packets]
   - capabilities:
+      - feature:project-dns-cvl-zone-with-one-release-cnv-compatibility
+    checks:
+      - job: core/project-network
+        tests: [canaveral_network::resolver::tests::legacy_project_zone_answers_like_the_project_zone_for_one_release]
+      - job: core/project-network-native
+        tests: [project_network_native::single_node_project_packets]
+      - job: core/container
+        tests: [canaveral_container::attached_network::resolver_file_accepts_the_project_zone_and_the_legacy_zone_only]
+      - job: core/host-executor-native
+        tests: [canaverald-bin::node_enrolment::control::renewal_tests::host_executor_native::enrolled_container_stops_when_its_control_grants_end]
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain_network::hostname::tests::canonical_hostname_accepts_exact_names_and_refuses_non_dns_inputs
+          - canaveral_domain::network::route::tests::route_validation_table
+  - capabilities:
+      - feature:project-network-client-dns-by-querier-zone-and-name
+      - feature:project-network-unknown-internal-names-never-forwarded
+      - feature:project-network-dns-refuses-sources-outside-the-network
+      - feature:project-network-dns-answers-afresh-after-cleanup
+    checks:
+      - job: core/project-network
+        tests: [canaveral_network::tests::project_dns_answers_by_querier_zone_and_name]
+      - job: core/project-network-native
+        tests:
+          - project_network_native::single_node_project_packets
+          - project_network_native::two_host_project_packets
+  - capabilities:
+      - feature:hostnames-reserved-after-commit-replay-unchanged-and-stay-inert
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain_network::hostname::tests::replay_keeps_the_rc1_reserved_zones_and_new_work_also_refuses_cvl
+          - canaveral_domain::network::route::tests::route_validation_table
+          - canaveral_domain::network::route::tests::admission_refuses_new_cvl_routes_edits_and_claims_and_leaves_the_rest_to_apply
+          - canaveral_domain::testing::tests::memory_store_replays_a_committed_cvl_route_edit_claim_and_projection_unchanged
+      - job: core/foundation
+        tests:
+          - http::hostname_cases::http_refuses_new_cvl_names_before_proposal_and_keeps_committed_ones
+          - canaverald::ingress::http::tests::shared_http_keeps_a_name_reserved_after_commit_inert_and_serves_the_rest
+          - canaverald::ingress::https::tests::shared_https_keeps_a_name_reserved_after_commit_inert_and_serves_the_rest
+          - canaverald::acme::plan::tests::prepare_plans_every_claim_and_attempt
+          - canaverald::acme::worker::tests::worker_never_orders_a_name_reserved_after_its_claim_was_committed
+          - canaverald::acme::worker::tests::worker_fails_an_attempt_refused_for_its_hostname_once
+          - canaverald::acme::worker::tests::route_retries_back_off_a_refused_hostname
+  - capabilities:
       - network-error:Journal
       - network-error:Io
       - network-refusal:Retired
@@ -11032,6 +12477,11 @@ coverage:
           - canaveral_network::policy::tests::bridge_guards_bind_ingress_source_and_forward_destination
           - canaveral_network::policy::tests::routed_guards_allow_only_dns_and_explicit_public_egress
           - canaveral_network::policy::tests::kernel_deadlines_reserve_dispatch_time_and_drop_fenced_ports
+  - capabilities:
+      - feature:project-network-reserved-missing-uplink-placeholders
+    checks:
+      - job: core/project-network
+        tests: [canaveral_network::policy::tests::missing_uplink_placeholders_are_reserved_under_both_prefixes]
   - capabilities:
       - feature:project-network-recovery-after-kernel-loss
     checks:
@@ -11413,11 +12863,16 @@ coverage:
   - capabilities:
       - feature:managed-learner-rotation
       - feature:committed-learner-seed-pins
+      - trait:Transport.seed_revision
     checks:
       - job: core/foundation-store
         tests:
           - canaveral_store::replication::tests::managed_rotation_requires_resolving_unpromoted_learners
           - canaveral_store::replication::tests::tls_processes::empty_learner_uses_the_admitted_issuers_and_voter_pins
+          - canaveral_store::replication::tests::tls_processes::learner_keeps_admitted_issuers_until_replay_reaches_its_admission
+          - canaveral_store::replication::tests::learner_catch_up::learner_catches_up_and_joins_under_a_non_founder_leader_after_the_founder_left
+          - canaveral_store::replication::tests::learner_catch_up::learner_restarted_behind_its_admission_catches_up_from_the_pinned_seed
+          - canaveral_store::replication::tests::tls_processes::tls_learner_catches_up_through_its_pinned_admission
   - capabilities:
       - feature:committed-control-endpoints
     checks:
@@ -11579,6 +13034,7 @@ coverage:
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::handoff::move_rejects_crossed_roles_and_stale_runs_before_placement
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::handoff::separate_supervisors_move_only_after_a_committed_halt
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::separate_supervisor_confirms_renewed_vm_halt_after_transport_closes
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::pre_ack::separate_supervisor_keeps_its_ordinary_lease_when_the_relay_dies_before_the_last_acknowledgement
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::vm_stop_acknowledgment_binds_the_host_request_and_controller
       - job: core/foundation-store
         tests:
@@ -11625,9 +13081,20 @@ coverage:
       - job: core/foundation
         tests:
           - canaverald-bin::node_enrolment::control::loss_detector::tests::protected_suspicion_survives_election_and_committed_renewal_clears_it
+          - canaverald-bin::node_enrolment::control::loss_detector::cadence::a_renewal_inside_an_interval_cancels_only_that_interval
+  - capabilities:
+      - feature:lab-loss-timing-profile-guest-file
+      - feature:lease-loss-timing-profile-committed-event
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::config::lab_profile::tests::reads_only_a_trusted_measured_lab_profile_for_this_installation
+          - canaverald-bin::config::lab_profile::tests::startup_events_keep_the_json_fields_the_lab_guest_reads
+          - canaverald-bin::node_enrolment::control::loss_detector::tests::the_leader_reports_a_committed_profile_version_and_digest_only_on_change
   - capabilities:
       - command:DeclareProtectedHostLost
       - feature:lease-declare-loss
+      - feature:protected-host-loss-wait-before-suspicion
       - feature:lease-stateless-replacement
     checks:
       - job: core/foundation
@@ -11635,6 +13102,13 @@ coverage:
           - canaverald-bin::node_enrolment::control::loss_detector::turnover::timed_loss_refuses_missing_bounds_and_waits_out_pins_and_turnover
           - canaverald-bin::node_enrolment::control::loss_detector::replacement::silence_to_replacement_survives_turnover_and_reopen
           - canaverald-bin::node_enrolment::control::loss_detector::replacement::enablement::opted_out_installation_stays_disabled_when_successor_requests_failover
+          - canaverald-bin::node_enrolment::control::loss_detector::cadence::the_leader_records_loss_and_places_within_a_second_of_admission
+          - canaverald-bin::node_enrolment::control::loss_detector::cadence::only_the_opted_in_leader_prepares_the_wait_before_suspicion
+          - canaverald-bin::node_enrolment::control::loss_detector::cadence::a_slow_installation_counts_inside_the_silence_interval
+          - canaverald-bin::node_enrolment::control::loss_detector::cadence::lost_leadership_pauses_loss_and_replacement_until_it_returns
+          - canaverald-bin::node_enrolment::control::loss_detector::cadence::a_run_of_committed_steps_stops_at_the_budget
+          - canaverald-bin::node_enrolment::control::loss_detector::cadence::every_pass_schedules_the_next_one_in_the_future
+          - canaverald-bin::node_enrolment::control::loss_detector::cadence::committed_steps_continue_at_once_and_waits_are_bounded
           - canaverald::control_renewal::tests::loss_timing_gate_requires_committed_lab_mode_for_lab_bounds
       - job: core/foundation-store
         tests:
@@ -11657,6 +13131,8 @@ coverage:
           - canaveral_store::replication::tests::vm_dispatch::an_old_learner_cannot_enter_the_voter_set_after_activation
           - canaveral_store::replication::tests::vm_dispatch::certification_apply_checks_the_exact_authority_and_committed_voters
           - canaveral_store::replication::tests::vm_dispatch::failover_off_keeps_the_activation_out_of_the_log
+          - canaveral_store::recovery::tests::grant::dispatch::a_recovery_epoch_certifies_its_own_voters_before_an_empty_learner_joins
+          - canaveral_store::recovery::tests::publish::a_recovery_epoch_certifies_a_learner_again_before_promoting_it
           - canaveral_store::replication::session::legacy_channels_cannot_send_feature_entries_or_activated_snapshots
           - canaveral_store::replication::tests::tls_processes::authenticated_legacy_alpn_never_claims_dispatch_support
           - canaveral_store::replication::tests::loss_inventory::replacement::fenced_hold_preserves_protected_permits_until_their_exact_release
@@ -11693,6 +13169,27 @@ coverage:
           - canaverald::control_renewal::tests::proposal_switch_does_not_change_follower_admission
           - canaverald-bin::node_enrolment::control::renewal_replication_tests::disabled_voter_applies_renewal_and_refuses_heartbeat_authority
   - capabilities:
+      - feature:lease-control-exact-authority-epoch
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald::control_renewal::tests::authority_epoch_is_exact_and_an_epochless_offer_is_epoch_one
+          - canaverald::control_renewal::tests::the_gate_refuses_every_crossing_between_epochs
+          - canaverald::control_proof::tests::renewal_projection_pins_only_the_verified_stable_voters
+          - canaverald::control_proof::tests::renewal_handoff_authenticates_ordered_joint_and_final_checkpoints
+          - canaverald::compute::protected::tests::a_host_admits_and_issues_only_in_its_own_epoch
+          - canaverald::compute::protected::tests::renewal::attaching_older_trust_preserves_the_active_pin_and_mailbox
+          - canaverald-bin::node_enrolment::control::renewal_tests::a_lane_serves_only_the_exact_epoch_of_its_store
+          - canaverald-bin::node_enrolment::first_placement::tests::first_placement_verifies_the_epoch_of_the_local_checkpoint
+          - canaverald-bin::node_enrolment::first_placement::tests::claim_validation_takes_the_epoch_from_its_caller_after_the_shape
+          - canaverald-bin::node_enrolment::control::vm_stop::tests::terminal_reports_carry_the_trusted_local_epoch
+          - canaverald-bin::node_enrolment::member::tests::a_member_pinned_outside_the_bootstrap_epoch_starts_nothing
+          - canaverald-bin::node_enrolment::member::tests::lanes_refuse_a_watched_state_that_changed_epoch
+          - canaverald-bin::node_enrolment::member::tests::a_watched_epoch_change_skips_heartbeat_requests_until_the_pin_matches
+          - canaverald-bin::node_enrolment::placement::tests::dispatch_must_name_the_members_pinned_epoch
+          - canaverald-bin::node_enrolment::mesh::tests::member_plan_binding_follows_the_pinned_epoch
+          - canaverald-bin::node_enrolment::member::vm_sessions::tests::a_local_execution_names_the_pinned_epoch
+  - capabilities:
       - feature:lease-control-bounded-concurrent-renewal
       - feature:lease-control-store-queue-overflow-not-submitted
       - feature:lease-control-keyed-confirmation-retention
@@ -11714,6 +13211,19 @@ coverage:
           - canaverald-bin::node_enrolment::member::tests::heartbeat_worker_retries_at_five_seconds_with_the_original_request
           - canaverald-bin::node_enrolment::member::tests::heartbeat_ignores_hint_for_a_trusted_nonvoter
           - canaverald-bin::node_enrolment::member::tests::heartbeat_rejects_a_valid_signature_from_the_wrong_term
+          - canaverald-bin::node_enrolment::member::renewal_schedule_tests::four_voter_round_grants_when_the_leader_path_outlasts_an_equal_share
+          - canaverald-bin::node_enrolment::member::renewal_schedule_tests::a_leader_that_dies_after_ready_leaves_a_share_for_the_others
+          - canaverald-bin::node_enrolment::member::renewal_schedule_tests::deposed_and_unfresh_contacts_do_not_hold_the_round
+          - canaverald-bin::node_enrolment::member::renewal_schedule_tests::two_voters_without_a_majority_end_the_round_in_time_for_promises
+          - canaverald-bin::node_enrolment::member::renewal_schedule_tests::the_round_never_outlasts_its_contact_budget
+          - canaverald-bin::node_enrolment::member::renewal_schedule_tests::schedule_windows_stay_inside_the_round_and_the_lease
+          - canaverald-bin::node_enrolment::member::renewal_schedule_tests::the_connection_is_counted_once_without_shortening_control_work
+          - canaverald-bin::node_enrolment::member::renewal_schedule_tests::a_higher_term_successor_gets_the_fallback_share_after_the_leader_dies
+          - canaverald-bin::node_enrolment::member::renewal_schedule_tests::a_stalled_reconnect_after_ready_preserves_the_successor_share
+          - canaverald-bin::node_enrolment::member::renewal_schedule_tests::a_timed_out_submission_forgets_the_preferred_leader
+          - canaverald-bin::node_enrolment::member::renewal_schedule_tests::a_timed_out_hinted_leader_returns_the_preference_to_its_follower
+          - canaverald-bin::node_enrolment::member::renewal_schedule_tests::a_higher_term_claim_without_a_majority_still_ends_in_time_for_promises
+          - canaverald-bin::node_enrolment::member::renewal_schedule_tests::only_a_higher_term_successor_takes_the_fallback_share
   - capabilities:
       - renewal-op:sign_renewal_with_check
       - feature:lease-control-clock-progress-at-signing
@@ -11805,6 +13315,14 @@ coverage:
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::remote_exit_evidence_and_no_executor_refusals_are_durable
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::remote_dispatch_stops_serving_rededicated_reservation
   - capabilities:
+      - feature:daemon-mesh-prompt-revocation-read-back
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::mesh::tests::an_enforced_exclusion_is_read_back_at_once_and_only_once
+          - canaverald-bin::node_enrolment::mesh::tests::a_refused_plan_or_failed_read_back_keeps_the_normal_cadence
+          - canaverald-bin::node_enrolment::mesh::tests::only_a_confirmed_newer_grant_that_drops_a_host_prompts_read_back
+  - capabilities:
       - daemon:mesh-rotate-local
       - feature:daemon-mesh-durable-key
     checks:
@@ -11824,6 +13342,25 @@ coverage:
         tests:
           - canaverald-bin::node_enrolment::mesh::tests::mesh_settings_refuse_invalid_names_and_endpoints
           - durable::joined_daemon_reports_over_mtls_and_survives_restart
+  - capabilities:
+      - feature:daemon-local-status-loss-timing
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::local_status::tests::loss_timing_reports_profile_metadata_without_evidence_or_bounds
+          - canaverald-bin::local_status::tests::local_status_reports_loss_timing_only_from_a_live_report
+  - capabilities:
+      - feature:daemon-local-status-loss-pins
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::local_status::tests::loss_pins_report_only_index_and_host_and_never_no_pin_on_doubt
+          - canaverald-bin::local_status::tests::local_status_reports_loss_pins_only_from_a_live_report
+          - durable::three_daemons_grow_and_fence_lost_quorum
+          - durable::local_status_reports_the_applied_loss_timing_profile
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::tests::loss_timing::applied_loss_timing_profile_separates_absent_applied_and_corrupt
   - capabilities:
       - feature:daemon-mesh-mtls-membership-projection
       - feature:daemon-mesh-rotation-and-removal
@@ -11868,6 +13405,7 @@ coverage:
           - mesh_linux_wire::enrolled_daemons_enforce_mesh_on_the_wire
   - capabilities:
       - feature:linux-mesh-routed-host-provisioning
+      - feature:linux-mesh-partial-route-teardown
     checks:
       - job: core/linux-mesh-wire
         tests:
@@ -12086,7 +13624,11 @@ coverage:
           - canaverald-bin::node_enrolment::member::tests::heartbeat_preserves_not_admitted_after_busy
           - canaverald-bin::node_enrolment::member::tests::vm_placement_retries_a_follower_or_lost_reply_but_preserves_a_refusal
           - canaverald-bin::node_enrolment::member::vm_sessions::tests::host_forwards_only_fresh_replicated_mesh_evidence_for_the_exact_start
-          - canaverald-bin::node_enrolment::member::vm_sessions::tests::slow_renewal_does_not_delay_a_ready_session_past_its_deadline
+          - canaverald-bin::node_enrolment::member::vm_sessions::tests::a_slow_session_does_not_hold_back_the_next_page
+          - canaverald-bin::node_enrolment::member::vm_sessions::tests::withdrawal_names_one_exact_execution
+          - canaverald-bin::node_enrolment::member::vm_sessions::tests::withdrawal_waits_for_a_renewal_exchange_under_way
+          - canaverald-bin::node_enrolment::member::vm_sessions::tests::withdrawal_outlives_a_partial_listing_and_ends_with_a_complete_one
+          - canaverald-bin::node_enrolment::member::vm_sessions::tests::a_reused_slot_starts_with_a_fresh_worker
           - canaverald-bin::node_enrolment::supervisor::sessions::client::tests::supervisor_client_treats_a_lost_reply_and_wrong_request_as_uncertain
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::installed::installed_supervisor_creates_and_deletes_one_kvm_guest
           # The installed split runs explicitly with --ignored on the Linux
@@ -12095,6 +13637,11 @@ coverage:
           - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::driver::vm_driver_does_not_continue_with_a_joint_roster
           - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::driver::vm_driver_preserves_membership_change_after_busy
           - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::driver::vm_driver_preserves_not_admitted_after_disabled
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::driver::vm_driver_offers_heartbeats_to_the_reachable_voter_while_placement_waits
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::driver::vm_driver_withdraws_an_execution_control_does_not_find
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::driver::vm_driver_withdraws_an_execution_without_report_authority
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::driver::vm_driver_drops_a_grant_that_arrives_after_withdrawal
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::driver::vm_driver_drops_a_promise_that_arrives_after_withdrawal
           - canaverald-bin::node_enrolment::control::vm_stop::tests::protected_terminal_observation_preserves_the_exact_scope_evidence
           - canaverald::api::compute::tests::create_selects_cluster_placement_only_for_eligible_vms_after_activation
           - canaverald-bin::node_enrolment::executor::tests::proven_absence_is_terminal_and_bound_to_the_exact_intent
@@ -12310,6 +13857,7 @@ coverage:
       - job: core/foundation
         tests:
           - canaverald-bin::remote_placement::routes::tests::deleted_route_is_removed_by_the_control_scan
+          - canaverald-bin::remote_placement::routes::tests::deleted_route_is_removed_by_the_replicated_control_scan
           - canaverald-bin::remote_placement::routes::tests::only_busy_and_pending_withdrawal_refusals_wait_for_a_later_pass
           - canaverald-bin::remote_placement::routes::tests::the_confirmation_is_one_deterministic_operation_per_route
   - capabilities:
@@ -12422,6 +13970,13 @@ coverage:
       - job: core/foundation
         tests:
           - canaverald-bin::node_enrolment::executor::tests::a_second_control_voter_is_refused_by_name_before_contact
+  - capabilities:
+      - feature:host-executor-checkpoint-epoch-binding
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::executor::tests::placement_and_deadlines_take_the_roster_epoch_of_the_verified_checkpoint
+          - canaverald-bin::node_enrolment::executor::tests::a_checkpoint_outside_the_bootstrap_epoch_is_refused_and_widens_no_deadline
   - capabilities:
       - feature:host-executor-handoff-refused-only-without-intent
     checks:
@@ -12619,6 +14174,24 @@ coverage:
       - job: core/foundation
         tests:
           - canaverald-bin::node_enrolment::executor::endpoints::tests::an_existing_name_without_a_current_endpoint_is_unavailable_not_absent
+          - canaverald-bin::node_enrolment::executor::project_endpoints::tests::only_an_impossible_name_is_absent_whatever_the_evidence
+      - job: core/project-network
+        tests:
+          - canaveral_network::tests::project_answers_keep_possible_names_unavailable_and_impossible_ones_absent
+      - job: core/project-network-native
+        tests: [project_network_native::two_host_project_packets]
+  - capabilities:
+      - feature:project-dns-impossible-name-nxdomain
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::executor::project_endpoints::tests::a_dns_name_is_possible_only_in_the_shapes_control_issues
+          - canaverald-bin::node_enrolment::executor::project_endpoints::tests::only_an_impossible_name_is_absent_whatever_the_evidence
+      - job: core/project-network
+        tests:
+          - canaveral_network::tests::project_answers_keep_possible_names_unavailable_and_impossible_ones_absent
+      - job: core/project-network-native
+        tests: [project_network_native::two_host_project_packets]
   - capabilities:
       - feature:host-executor-probe-report-window
       - feature:host-executor-uncommitted-report-sends-running-sample
@@ -12940,6 +14513,16 @@ coverage:
         tests:
           - canaverald-bin::tests::raft_logs_from_warn_and_the_daemon_from_info
   - capabilities:
+      - feature:daemon-service-names-diagnostic-log
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::tests::raft_logs_from_warn_and_the_daemon_from_info
+          - canaverald-bin::tests::the_diagnostic_switch_accepts_only_service_names
+          - canaverald-bin::tests::service_names_adds_debug_for_its_modules_only
+          - canaverald-bin::tests::the_daemon_logger_writes_service_names_debug_only_when_switched_on
+          - canaverald-bin::tests::diagnostic_debug_lines_name_no_secret
+  - capabilities:
       - feature:raft-store-names-startup-timeout-and-tasks-outliving-shutdown
     checks:
       - job: core/foundation
@@ -12968,6 +14551,14 @@ coverage:
       - job: core/foundation
         tests:
           - canaverald-bin::node_enrolment::placement::tests::an_unreached_report_is_retried_at_the_next_scan_step
+  - capabilities:
+      - feature:host-member-catches-up-its-reports-after-a-control-cut
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::placement::tests::after_a_ten_second_cut_each_replica_reports_within_a_retransmission_and_three_steps
+          - canaverald-bin::node_enrolment::placement::tests::sustained_immediate_refusals_return_the_member_to_its_ordinary_pace
+          - canaverald-bin::node_enrolment::executor::project_endpoints::tests::after_a_cut_the_own_name_lasts_fourteen_seconds_from_the_last_report
   - capabilities:
       - feature:host-member-resynchronises-an-out-of-sequence-report-without-a-mesh-grant
     checks:
@@ -13012,6 +14603,7 @@ coverage:
         tests:
           - canaverald-bin::node_enrolment::executor::project_endpoints::tests::a_cut_off_host_keeps_its_own_running_replica_and_no_remote_one
           - canaverald-bin::node_enrolment::executor::project_endpoints::tests::a_withdrawal_committed_during_the_cut_governs_on_the_first_read
+          - canaverald-bin::node_enrolment::executor::project_endpoints::tests::an_absent_row_is_told_apart_from_an_expired_or_replaced_one
           - canaverald-bin::node_enrolment::executor::project_endpoints::tests::the_attachment_deadline_ends_a_cut_off_name
           - canaverald-bin::node_enrolment::executor::project_endpoints::tests::a_dead_supervision_loop_ends_a_cut_off_name_within_three_seconds
           - canaverald-bin::node_enrolment::executor::project_endpoints::tests::a_read_control_never_answers_keeps_the_own_name_past_the_page_window
@@ -13333,11 +14925,31 @@ coverage:
         tests:
           - canaverald-bin::node_enrolment::executor::worker::ingress::native::routed_ingress_admits_exact_ports_and_withdraws_before_address_reuse
   - capabilities:
+      - feature:ingress-native-revocation-expiry-and-catch-up
+    checks:
+      - job: core/host-executor-native
+        tests:
+          - canaverald-bin::node_enrolment::executor::worker::ingress::native::routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_backends
+  - capabilities:
       - feature:ingress-kernel-cutoff-rounding
     checks:
       - job: core/project-network
         tests:
           - canaveral_network::ingress_deadline::tests::ingress_cutoff_remains_live_after_a_readback_crosses_the_second_boundary
+  - capabilities:
+      - feature:ingress-local-backend-observed-readiness
+      - feature:ingress-admission-timer-and-closure-retry
+    checks:
+      - job: core/project-network
+        tests:
+          - canaveral_network::tests::routed_attachments_are_reachable_without_a_ready_mark
+          - canaveral_network::tests::local_bridge_attachments_are_not_routed_backends
+      - job: core/host-executor-native
+        tests:
+          - canaverald-bin::node_enrolment::executor::worker::ingress::native::routed_ingress_admits_exact_ports_and_withdraws_before_address_reuse
+      - job: core/foundation
+        tests:
+          - canaverald::ingress::tests::readiness::a_shorter_admission_cutoff_leaves_flows_and_siblings
   - capabilities:
       - feature:ingress-executor-retry-and-fair-cleanup
     checks:
@@ -13506,6 +15118,7 @@ coverage:
           - canaverald-bin::node_enrolment::mesh::tests::a_reversed_clock_refuses_the_outstanding_mesh_grant_and_closes_admission
           - canaverald-bin::node_enrolment::ingress::tests::ingress_renews_only_after_the_snapshot_covers_the_mesh_grant
           - canaverald-bin::node_enrolment::ingress::tests::ingress_driver_prepares_no_gate_while_revocation_is_held_back
+          - canaverald-bin::node_enrolment::ingress::catch_up_tests::ingress_forwards_only_retained_backends_after_expiry_and_complete_catch_up
           - canaverald-bin::node_enrolment::control::renewal_tests::ingress_snapshot_uses_authenticated_ingress_node_over_mtls
           - canaverald::ingress::tests::ingress_tcp_freshness_stops_new_connections_and_preserves_a_granted_stream
 
@@ -13722,6 +15335,12 @@ unhosted:
     reason: The real_kvm_move_between_supervisors test requires two approved KVM workers, private management relays and pinned stateless guest media
   - capability: vm-native-kvm-supervised-renewal
     reason: The separate_supervisor_confirms_real_kvm_watchdog_halt test requires an approved KVM worker and pinned stateless guest media
+  - capability: vm-native-kvm-maintenance-pre-acknowledgement-crash
+    reason: The real_kvm_keeps_the_ordinary_lease_when_the_relay_dies_before_the_last_acknowledgement test requires an approved KVM worker and pinned stateless guest media
+  - capability: vm-native-kvm-maintenance-installed-extension
+    reason: The real_kvm_outlives_the_ordinary_deadline_on_an_installed_extension_without_control test requires an approved KVM worker and pinned stateless guest media
+  - capability: vm-native-kvm-maintenance-live-session-gate
+    reason: The a_native_session_installs_a_store_activation_and_outlives_its_ordinary_lease_without_control test requires an approved KVM worker and pinned stateless guest media
   - capability: vm-native-firmware-tap-cgroup
     reason: Requires native firmware, networking and delegated cgroup trials on approved hosts
   - capability: linux-mesh-physical-suspend
@@ -13770,7 +15389,7 @@ uncovered:
   - capability: feature:lease-promises
     reason: Fixed two-voter mixed safety at fixed rate extremes and probe/retry progress from stabilization pass in the models. The authenticated follower-solicited proof, durable retry interface and three-voter and joint composition still need actual transport integration.
   - capability: feature:lease-maintenance-authority
-    reason: D118 requires every named host to prepare and acknowledge before activation. Fixed-roster models cover mixed authority and inherited activation. The store commits inert offers and the supervisor persists prospective deadlines. Host acknowledgement transport, repeated activation across actual Raft terms, the shutdown gate and native installation still need integration.
+    reason: D118 requires every named host to prepare and acknowledge before activation. Fixed-roster models cover mixed authority and inherited activation. The store commits inert offers and, from a complete authenticated acknowledgement set, a replicated activation, and the supervisor persists prospective deadlines. Host acknowledgement transport, the loss gate's maintenance hold, supervisor installation, the shutdown gate and native installation still need integration.
   - capability: feature:lease-control-membership
     reason: JointLease and in-memory Raft tests cover joint renewal and loss, seal resumption, and a recreated voter list. Native enforcement through the isolated VM service and the phase 1 stateless VM trial remain open.
   - capability: feature:lease-failover-execution

@@ -319,6 +319,16 @@ pub(crate) const SET_INGRESS_ADDRESSES: Route = Route {
     body: true,
 };
 
+/// `setNodePlacement`: `PUT /nodes/{nodeId}/placement`
+pub(crate) const SET_NODE_PLACEMENT: Route = Route {
+    operation_id: "setNodePlacement",
+    method: "PUT",
+    path: "/nodes/{nodeId}/placement",
+    query: &[],
+    versioned: true,
+    body: true,
+};
+
 /// `getSharedWebListeners`: `GET /nodes/{nodeId}/shared-web-listeners`
 pub(crate) const GET_SHARED_WEB_LISTENERS: Route = Route {
     operation_id: "getSharedWebListeners",
@@ -1232,6 +1242,7 @@ pub(crate) const ROUTES: &[Route] = &[
     ROTATE_NODE_IDENTITY,
     GET_INGRESS_ADDRESSES,
     SET_INGRESS_ADDRESSES,
+    SET_NODE_PLACEMENT,
     GET_SHARED_WEB_LISTENERS,
     SET_SHARED_WEB_LISTENERS,
     GET_NODE_USAGE,

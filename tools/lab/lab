@@ -29,7 +29,10 @@
 #      ownership stamp is written only after this invocation's
 #      limactl create succeeded and the new lima.yaml carries the token.
 #      Every command that touches an instance re-checks that the stamp and
-#      lima.yaml carry the same token.
+#      lima.yaml carry the same token. Lab guests are named cvl-lab-*. A home
+#      that holds a guest, lock or pending create of the previous cnv-lab-
+#      prefix, and a receipt naming one, are refused before anything is
+#      changed; they are never adopted, renamed or skipped (D125).
 # III. Capacity and recovery. Booting requires 8 GiB of free memory plus the
 #      memory of the guests about to boot, and a one-minute load below 12.
 #      The maximum disk sizes of all instances in the home plus the requested
@@ -55,12 +58,19 @@ Usage: tools/lab/lab create NAME [--no-nested]
        tools/lab/lab list
        tools/lab/lab clean NAME
        tools/lab/lab stage NAME BUILD_DIR COMMIT SHA256
-       tools/lab/lab deploy BUILD_SHA256 PHASE1_JSON [PREVIOUS_BUILD_SHA256] [--ordinary-renewal] [--protected-host-failover] [--lab-loss-timing] [--after RECEIPT]
-       tools/lab/lab reset --confirm
+       tools/lab/lab deploy BUILD_SHA256 PHASE1_JSON [PREVIOUS_BUILD_SHA256] [--voters=N] [--ordinary-renewal] [--protected-host-failover] [--lab-loss-timing] [--prepare-renewal-pins] [--lab-raft-cuts] [--lab-loss-profile] [--vm-media=FILE] [--after RECEIPT]
+       tools/lab/lab reset --confirm [--voters=N]
        tools/lab/lab boot-probe NAME BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256
        tools/lab/lab renewal-probe NAME BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256 PHASE1_JSON
+       tools/lab/lab maintenance-probe NAME BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256 PHASE1_JSON CASE
        tools/lab/lab move-probe CONTROL BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256 PHASE1_JSON EVIDENCE_DIR
+       tools/lab/lab drain-move HOST DEPLOY_RECEIPT DESCRIPTOR VM_UUID EVIDENCE_DIR
        tools/lab/lab proof4 HOST DEPLOY_RECEIPT WORKLOAD_ID EVIDENCE_DIR
+       tools/lab/lab soak HOST DEPLOY_RECEIPT WORKLOAD_ID EVIDENCE_DIR [SECONDS [LOSS_PROFILE]]
+       tools/lab/lab apply-timing [--spare=cvl-lab-c4] DEPLOY_RECEIPT PROFILE_JSON VERSION MEASUREMENT_RECEIPT...
+       tools/lab/lab apply-pair-timing DEPLOY_RECEIPT PROFILE_JSON VERSION MEASUREMENT_RECEIPT...
+       tools/lab/lab workload DEPLOY_RECEIPT DESCRIPTOR VM_UUID [--prepare-host=HOST]
+       tools/lab/lab workload-status DEPLOY_RECEIPT DESCRIPTOR VM_UUID
        tools/lab/lab sync NAME WORKTREE [REF]
        tools/lab/lab run NAME [--root] -- COMMAND [ARG...]
        tools/lab/lab forward NAME HOST_PORT GUEST_PORT
@@ -74,26 +84,59 @@ Usage: tools/lab/lab create NAME [--no-nested]
        tools/lab/lab cluster
        tools/lab/lab --help
 
-NAME is cnv-lab- followed by 1–24 lowercase letters, digits or hyphens
-(beginning and ending with a letter or digit). Create boots and provisions
+NAME is cvl-lab- followed by 1–24 lowercase letters, digits or hyphens
+(beginning and ending with a letter or digit). The harness refuses a name,
+receipt or Lima home with guests or pending creates of the previous
+cnv-lab- prefix and changes nothing: finish those with the older checkout
+that created them, and use a separate empty home. Create boots and provisions
 a new instance. Start retries any unfinished provisioning. Sync replaces
 the guest source snapshot, keeping the guest-local Cargo target directory.
 Stage verifies a phase1 build and streams it to a running phase1 guest.
 COMMIT is the full Git SHA and SHA256 pins the builder's phase1.json.
-Deploy verifies six staged phase1 runtimes, forms the managed cluster,
-and reports the live services, Raft roster and mesh paths.
+Deploy verifies the staged phase1 runtimes on cvl-lab-c1 through c<N>
+and both hosts, forms the managed cluster with N voters (1–4, default 4),
+and reports the live services, Raft roster and mesh paths. With ordinary
+renewal it also requires every voter to report the settled renewal roster
+pin; --prepare-renewal-pins restarts unpinned follower voters one at a time.
+--lab-raft-cuts and --lab-loss-profile install every control service with
+the lab Raft cut hook or the lab timing profile reader; the profile needs
+--lab-loss-timing, --ordinary-renewal and --protected-host-failover.
+Reset takes
+the same N. Both refuse a spare control slot that holds a deployment.
+Soak applies one fixed netem jitter and loss profile to the cluster paths of
+all six phase1 guests for SECONDS (300–3600, default 1800) while it watches
+the protected VM on HOST, then removes it. A guest timer also removes it.
+Apply-timing checks the measured profile against its receipts, restarts
+the three or four voters one at a time and verifies the applied digest.
+Apply-pair-timing does the same on the disposable two-voter pair, whose
+quorum each restart loses, only while both hosts run a covered protected
+execution, neither voter holds a loss pin and every lease outlasts the
+bounded recovery.
+Workload declares the lab's protected Linux VM in the project and image
+of the deploy's VM media DESCRIPTOR, through the operator session on
+cvl-lab-c1 of the deployment that DEPLOY_RECEIPT records. With
+--prepare-host=cvl-lab-h1 or cvl-lab-h2 it first sets the initial
+permanent budget on that host if the host has none. Workload-status reads
+the VM, the live host roles and their permanent usage. Neither claims that
+the VM runs.
+Maintenance-probe runs one of three fixed tests on a phase1 host.
+CASE pre-ack loses the relay before the last acknowledgement. CASE
+extension loses it after installation. CASE session exercises the live
+supervisor socket and verifies that the shutdown gate refuses unqualified
+timing. Keep these receipts separate from renewal-probe measurements.
 Run streams guest output and returns the command's status.
 List shows lab guests, their recovery state and interrupted creates.
 Clean removes an interrupted create, or a lab guest that never became
 ready once it is stopped.
 
 Use --no-nested on Macs without nested virtualisation.
-CANAVERAL_LAB_HOME overrides the lab-owned Lima home (~/.lima-canaveral).
+CANAVERAL_LAB_HOME overrides the lab-owned Lima home (~/.lima-cvl). Checkouts
+from before D125 default to ~/.lima-canaveral, which this one leaves alone.
 The harness creates that directory itself. Phase 1 can also initialise
 an empty, privately owned directory with mode 0700.
 CANAVERAL_LAB_PROFILE=cluster enables three smaller guests in a dedicated home.
 CANAVERAL_LAB_PROFILE=phase1 enables nested KVM in a fresh dedicated home:
-cnv-lab-c1 through cnv-lab-c4 are controls, cnv-lab-h1 and cnv-lab-h2 are hosts.
+cvl-lab-c1 through cvl-lab-c4 are controls, cvl-lab-h1 and cvl-lab-h2 are hosts.
 Forward runs until stopped and binds only to 127.0.0.1 on the Mac.
 Cluster prints the rehearsal recipe without creating guests.
 Networks-native, mesh-native and executor-native check that REF holds
@@ -130,9 +173,34 @@ fi
 case "$verb" in
   create|start|stop|destroy|list|clean|sync|run|forward|container-runtime|networks-native|mesh-native|executor-native|fault|fault-group|fault-heal)
     if [[ $# == 2 && $2 == --help ]]; then usage; exit 0; fi ;;
-  stage|boot-probe|renewal-probe|move-probe|proof4|deploy|reset) if [[ $# == 2 && $2 == --help ]]; then usage; exit 0; fi ;;
+  stage|boot-probe|renewal-probe|maintenance-probe|move-probe|proof4|soak|drain-move|deploy|reset|workload|workload-status|apply-timing|apply-pair-timing) if [[ $# == 2 && $2 == --help ]]; then usage; exit 0; fi ;;
   *) bad_usage "unknown verb: $verb" ;;
 esac
+# D125: guests named with the previous cnv-lab- prefix, their pending creates
+# and their receipts belong to the older checkout that created them. This
+# harness never adopts, renames, lists or skips them: it refuses before it
+# reads or changes the home, so the older checkout can still finish and
+# clean them up.
+legacy_name() {
+  local LC_ALL=C
+  [[ $1 =~ ^cnv-lab-[a-z0-9]([a-z0-9-]{0,22}[a-z0-9])?$ ]]
+}
+legacy_advice='Finish, stop and clean up cnv-lab- guests and pending creates with the older checkout that created them, in their own Lima home. This checkout creates and operates only cvl-lab- guests: use a separate empty CANAVERAL_LAB_HOME for them. Nothing was changed.'
+refuse_legacy() {
+  printf 'lab: %s\n' "$1" "$legacy_advice" >&2
+  exit 1
+}
+legacy_args=()
+case $verb in
+  list|deploy|reset|fault-heal|workload-status|apply-timing|apply-pair-timing) ;;
+  fault) legacy_args=("${2:-}" "${3:-}") ;;
+  fault-group) IFS=, read -r -a legacy_args <<< "${2:-},${3:-}" ;;
+  workload) legacy=${5:-}; legacy_args=("${legacy#--prepare-host=}") ;;
+  *) legacy_args=("${2:-}") ;;
+esac
+for legacy in ${legacy_args[@]+"${legacy_args[@]}"}; do
+  if legacy_name "$legacy"; then refuse_legacy "$legacy uses the previous cnv-lab- guest prefix."; fi
+done
 create_options=(--nested-virt=true)
 nested=true
 case "$verb" in
@@ -147,7 +215,10 @@ case "$verb" in
   list) [[ $# == 1 ]] || bad_usage 'list takes no arguments' ;;
   start|stop|destroy|clean|container-runtime) [[ $# == 2 ]] || bad_usage "$verb requires NAME" ;;
   reset)
-    [[ $# == 2 && $2 == --confirm ]] || bad_usage 'reset requires --confirm'
+    [[ ( $# == 2 || ( $# == 3 && $3 =~ ^--voters=[1-4]$ ) ) && $2 == --confirm ]] ||
+      bad_usage 'reset requires --confirm [--voters=N] with N from 1 to 4'
+    voters=4
+    if [[ $# == 3 ]]; then voters=${3#--voters=}; fi
     [[ ${CANAVERAL_LAB_PROFILE:-} == phase1 ]] || bad_usage 'reset requires the phase1 profile'
     ;;
   deploy)
@@ -159,7 +230,7 @@ case "$verb" in
     fi
     [[ $# -ge 3 && $2 =~ ^[0-9a-f]{64}$ && -f $3 ]] ||
       bad_usage 'deploy requires BUILD_SHA256 PHASE1_JSON [PREVIOUS_BUILD_SHA256] [OPTIONS]'
-    ordinary=false failover=false
+    ordinary=false failover=false prepare=false loss_timing=false loss_profile=false voters=
     deploy_options=("${@:4}")
     if [[ ${deploy_options[0]:-} =~ ^[0-9a-f]{64}$ && ${deploy_options[0]} != "$2" ]]; then
       deploy_options=("${deploy_options[@]:1}")
@@ -168,34 +239,90 @@ case "$verb" in
       case "$option" in
         --ordinary-renewal) ordinary=true ;;
         --protected-host-failover) failover=true ;;
-        --lab-loss-timing) ;;
+        --lab-loss-timing) loss_timing=true ;;
+        --prepare-renewal-pins) prepare=true ;;
+        --lab-raft-cuts) ;;
+        --lab-loss-profile) loss_profile=true ;;
+        --voters=*)
+          [[ -z $voters ]] || bad_usage 'deploy accepts one --voters option'
+          [[ $option =~ ^--voters=[1-4]$ ]] || bad_usage 'voters must be 1 to 4'
+          voters=${option#--voters=}
+          ;;
         --vm-media=*) [[ -f ${option#*=} ]] || bad_usage 'VM media descriptor not found' ;;
         *) bad_usage 'invalid deploy option' ;;
       esac
     done
+    voters=${voters:-4}
     if $failover && ! $ordinary; then bad_usage 'protected host failover requires ordinary renewal'; fi
+    if $prepare && ! $ordinary; then bad_usage 'renewal pin preparation requires ordinary renewal'; fi
+    if $loss_profile && ! { $loss_timing && $ordinary && $failover; }; then
+      bad_usage 'the lab loss timing profile requires --lab-loss-timing, --ordinary-renewal and --protected-host-failover'
+    fi
     [[ ${CANAVERAL_LAB_PROFILE:-} == phase1 ]] || bad_usage 'deploy requires the phase1 profile'
     ;;
   move-probe)
     [[ $# == 9 && -f $8 && -n $9 && $3 =~ ^[0-9a-f]{64}$ && $5 =~ ^[0-9a-f]{64}$ && $7 =~ ^[0-9a-f]{64}$ ]] ||
       bad_usage 'move-probe requires CONTROL BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256 PHASE1_JSON EVIDENCE_DIR'
-    [[ ${CANAVERAL_LAB_PROFILE:-} == phase1 && $2 == cnv-lab-c[1-4] ]] ||
+    [[ ${CANAVERAL_LAB_PROFILE:-} == phase1 && $2 == cvl-lab-c[1-4] ]] ||
       bad_usage 'move-probe requires a phase1 control slot'
     ;;
+  drain-move)
+    [[ $# == 6 && $2 == cvl-lab-h[12] && -f $3 && -f $4 && $5 =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ && -n $6 && $6 != -* ]] ||
+      bad_usage 'drain-move requires HOST DEPLOY_RECEIPT DESCRIPTOR VM_UUID EVIDENCE_DIR'
+    [[ ${CANAVERAL_LAB_PROFILE:-} == phase1 ]] || bad_usage 'drain-move requires the phase1 profile'
+    ;;
   proof4)
-    [[ $# == 5 && $2 == cnv-lab-h[12] && -f $3 && $4 =~ ^[0-9a-f-]{36}$ && -n $5 && $5 != -* ]] ||
+    [[ $# == 5 && $2 == cvl-lab-h[12] && -f $3 && $4 =~ ^[0-9a-f-]{36}$ && -n $5 && $5 != -* ]] ||
       bad_usage 'proof4 requires HOST DEPLOY_RECEIPT WORKLOAD_ID EVIDENCE_DIR'
     [[ ${CANAVERAL_LAB_PROFILE:-} == phase1 ]] || bad_usage 'proof4 requires the phase1 profile'
     ;;
-  boot-probe|renewal-probe)
-    if [[ $verb == renewal-probe ]]; then
+  soak)
+    [[ ( $# == 5 || ( ( $# == 6 || ( $# == 7 && -f $7 ) ) && $6 =~ ^[1-9][0-9]{2,3}$ && $6 -ge 300 && $6 -le 3600 ) ) &&
+       $2 == cvl-lab-h[12] && -f $3 && $4 =~ ^[0-9a-f-]{36}$ && -n $5 && $5 != -* ]] ||
+      bad_usage 'soak requires HOST DEPLOY_RECEIPT WORKLOAD_ID EVIDENCE_DIR [SECONDS [LOSS_PROFILE]], with SECONDS from 300 to 3600'
+    [[ ${CANAVERAL_LAB_PROFILE:-} == phase1 ]] || bad_usage 'soak requires the phase1 profile'
+    ;;
+  apply-timing|apply-pair-timing)
+    timing_options=()
+    if [[ ${2:-} == --spare* ]]; then
+      [[ $verb == apply-timing && $2 == --spare=cvl-lab-c4 ]] ||
+        bad_usage 'only apply-timing takes --spare=cvl-lab-c4'
+      timing_options=("$2")
+      set -- "$verb" "${@:3}"
+    fi
+    for argument in "${@:2}"; do
+      [[ $argument != --spare* ]] || bad_usage "$verb requires --spare only once, immediately after apply-timing"
+    done
+    [[ $# -ge 5 && -f $2 && -f $3 && $4 =~ ^[1-9][0-9]{0,14}$ ]] ||
+      bad_usage "$verb requires DEPLOY_RECEIPT PROFILE_JSON VERSION MEASUREMENT_RECEIPT..."
+    [[ ${CANAVERAL_LAB_PROFILE:-} == phase1 ]] || bad_usage "$verb requires the phase1 profile"
+    for measurement in "${@:5}"; do
+      [[ -f $measurement ]] || bad_usage "$verb requires a file for each measurement receipt"
+    done
+    ;;
+  workload|workload-status)
+    prepare_host=
+    if [[ $verb == workload && $# == 5 && $5 == --prepare-host=* ]]; then
+      [[ $5 =~ ^--prepare-host=cvl-lab-h[12]$ ]] || bad_usage '--prepare-host takes cvl-lab-h1 or cvl-lab-h2'
+      prepare_host=${5#--prepare-host=}
+      set -- "${@:1:4}"
+    fi
+    [[ $# == 4 && -f $2 && -f $3 && $4 =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] ||
+      bad_usage "$verb requires DEPLOY_RECEIPT DESCRIPTOR VM_UUID"
+    [[ ${CANAVERAL_LAB_PROFILE:-} == phase1 ]] || bad_usage "$verb requires the phase1 profile"
+    ;;
+  boot-probe|renewal-probe|maintenance-probe)
+    if [[ $verb == maintenance-probe ]]; then
+      [[ $# == 9 && -f $8 ]] || bad_usage 'maintenance-probe requires the pinned phase1.json and CASE after the media arguments'
+      [[ $9 == pre-ack || $9 == extension || $9 == session ]] || bad_usage 'maintenance-probe CASE must be pre-ack, extension or session'
+    elif [[ $verb == renewal-probe ]]; then
       [[ $# == 8 && -f $8 ]] || bad_usage 'renewal-probe requires the pinned phase1.json after the media arguments'
     else
       [[ $# == 7 ]] || bad_usage 'boot-probe requires NAME BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256'
     fi
     [[ $3 =~ ^[0-9a-f]{64}$ && $5 =~ ^[0-9a-f]{64}$ && $7 =~ ^[0-9a-f]{64}$ ]] ||
       bad_usage "$verb requires three SHA256 digests"
-    [[ ${CANAVERAL_LAB_PROFILE:-} == phase1 && $2 == cnv-lab-h[12] ]] ||
+    [[ ${CANAVERAL_LAB_PROFILE:-} == phase1 && $2 == cvl-lab-h[12] ]] ||
       bad_usage "$verb requires a phase1 host slot"
     ;;
   stage)
@@ -209,15 +336,15 @@ case "$verb" in
   forward) [[ $# == 4 ]] || bad_usage 'forward requires NAME HOST_PORT GUEST_PORT' ;;
   fault) [[ $# == 5 || $# == 6 ]] || bad_usage 'fault requires NAME PEER MODE EVIDENCE_DIR [SECONDS]' ;;
   fault-group)
-    [[ $# == 7 && $2 =~ ^cnv-lab-[ch][1-4](,cnv-lab-[ch][1-4])*$ &&
-       $3 =~ ^cnv-lab-[ch][1-4](,cnv-lab-[ch][1-4])*$ && $6 != -* && -n $6 &&
+    [[ $# == 7 && $2 =~ ^cvl-lab-[ch][1-4](,cvl-lab-[ch][1-4])*$ &&
+       $3 =~ ^cvl-lab-[ch][1-4](,cvl-lab-[ch][1-4])*$ && $6 != -* && -n $6 &&
        $7 =~ ^[1-9][0-9]{0,2}$ && $7 -le 300 ]] || bad_usage 'invalid fault-group arguments; see --help'
     case $4 in paths|paths-one-way|raft-requests-one-way) ;; *) bad_usage 'unknown fault-group mode' ;; esac
     ;;
   fault-heal) [[ $# == 2 && $2 =~ ^[0-9a-f]{32}$ ]] || bad_usage 'fault-heal requires a cut ID' ;;
 esac
 name=${2:-}
-if [[ $verb == deploy || $verb == reset ]]; then
+if [[ $verb == deploy || $verb == reset || $verb == workload || $verb == workload-status || $verb == apply-timing || $verb == apply-pair-timing ]]; then
   name=
   shift
 else
@@ -225,9 +352,10 @@ else
 fi
 valid_name() {
   local LC_ALL=C
-  [[ $1 =~ ^cnv-lab-[a-z0-9]([a-z0-9-]{0,22}[a-z0-9])?$ ]]
+  [[ $1 =~ ^cvl-lab-[a-z0-9]([a-z0-9-]{0,22}[a-z0-9])?$ ]]
 }
-if [[ $verb != list && $verb != deploy && $verb != reset && $verb != fault-group && $verb != fault-heal ]] && ! valid_name "$name"; then
+if [[ $verb != list && $verb != deploy && $verb != reset && $verb != fault-group && $verb != fault-heal &&
+  $verb != workload && $verb != workload-status && $verb != apply-timing && $verb != apply-pair-timing ]] && ! valid_name "$name"; then
   bad_usage 'invalid instance name'
 fi
 
@@ -260,11 +388,11 @@ fi
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 GiB=$((1024 * 1024 * 1024))
-phase1_slots=(cnv-lab-c{1,2,3,4} cnv-lab-h{1,2})
+phase1_slots=(cvl-lab-c{1,2,3,4} cvl-lab-h{1,2})
 phase1_role() {
   case $1 in
-    cnv-lab-c[1-4]) printf 'control\n' ;;
-    cnv-lab-h[1-2]) printf 'host\n' ;;
+    cvl-lab-c[1-4]) printf 'control\n' ;;
+    cvl-lab-h[1-2]) printf 'host\n' ;;
     *) return 1 ;;
   esac
 }
@@ -277,7 +405,9 @@ while IFS= read -r variable; do
   esac
 done < <(compgen -e)
 
-LIMA_HOME="${CANAVERAL_LAB_HOME:-$HOME/.lima-canaveral}"
+# D125: the default home is separate from ~/.lima-canaveral, the default of
+# the older checkouts, so their cnv-lab- guests are never in this one.
+LIMA_HOME="${CANAVERAL_LAB_HOME:-$HOME/.lima-cvl}"
 [[ $LIMA_HOME == /* ]] || die 'CANAVERAL_LAB_HOME must be absolute'
 profile=${CANAVERAL_LAB_PROFILE:-default}
 role=
@@ -294,8 +424,9 @@ case "$profile" in
     case $verb in
       networks-native|mesh-native|executor-native) die 'the phase1 profile uses prebuilt binaries; its guests are not build workers' ;;
     esac
-    if [[ $verb != list && $verb != deploy && $verb != reset && $verb != fault-group && $verb != fault-heal ]]; then
-      role=$(phase1_role "$name") || bad_usage 'phase1 uses only cnv-lab-c1..4 and cnv-lab-h1..2'
+    if [[ $verb != list && $verb != deploy && $verb != reset && $verb != fault-group && $verb != fault-heal &&
+      $verb != workload && $verb != workload-status && $verb != apply-timing && $verb != apply-pair-timing ]]; then
+      role=$(phase1_role "$name") || bad_usage 'phase1 uses only cvl-lab-c1..4 and cvl-lab-h1..2'
     fi
     ;;
   *) die 'unknown lab capacity profile' ;;
@@ -428,6 +559,52 @@ elif [[ $verb == list && ! -e $LIMA_HOME && ! -L $LIMA_HOME ]]; then
 else
   check_home
 fi
+
+# D125: refuse a home that holds anything of the previous cnv-lab- prefix (a
+# guest directory, an operation lock naming one, or a pending create), and a
+# receipt or descriptor that names one, before the networks pin, the journal
+# or any guest is touched. Capacity, ownership, inventory and fault checks
+# therefore never run over a legacy or mixed home. A receipt is refused when
+# any value embeds an old name, such as UUID=cnv-lab-h1 or lima-cnv-lab-c1.
+# The lifecycle lock, the probe reservation, the partition guard and group
+# cut reservations, whose pair list drops the guest prefix, carry no guest
+# name and have the same names in both checkouts. They still exclude each
+# other's operations, but their origin cannot be told, so they do not mark a
+# home as legacy; fault-heal signals only a cut labelled cvl (fault-group.sh).
+refuse_legacy_home() {
+  local entry journal="$LIMA_HOME/.canaveral-lab-pending" found=()
+  for entry in "$LIMA_HOME"/*cnv-lab-* "$LIMA_HOME"/.*cnv-lab-*; do
+    if [[ -e $entry || -L $entry ]]; then found+=("${entry##*/}"); fi
+  done
+  if [[ -d $journal && ! -L $journal ]]; then
+    [[ -r $journal && -x $journal ]] || die "cannot read the pending journal: $journal"
+    for entry in "$journal"/*cnv-lab-* "$journal"/.*cnv-lab-*; do
+      if [[ -e $entry || -L $entry ]]; then found+=("${journal##*/}/${entry##*/}"); fi
+    done
+  fi
+  if (( ${#found[@]} )); then
+    refuse_legacy "refusing Lima home $LIMA_HOME: it holds state of the previous cnv-lab- guest prefix: ${found[*]}."
+  fi
+}
+refuse_legacy_receipts() {
+  local file status
+  for file in "$@"; do
+    [[ -n $file && -f $file ]] || continue
+    status=0
+    grep -Eq -- 'cnv-lab-[a-z0-9]' "$file" || status=$?
+    case $status in
+      0) refuse_legacy "$file names guests of the previous cnv-lab- prefix." ;;
+      1) ;;
+      *) die "cannot read $file" ;;
+    esac
+  done
+}
+refuse_legacy_home
+case $verb in
+  deploy) refuse_legacy_receipts "${deploy_after:-}" ;;
+  fault-group) refuse_legacy_receipts "${3:-}" ;;
+  drain-move|proof4|soak|workload|workload-status|apply-timing|apply-pair-timing) refuse_legacy_receipts "$@" ;;
+esac
 if [[ $verb != reset ]]; then pin_networks; fi
 export LIMA_HOME
 pending_dir="$LIMA_HOME/.canaveral-lab-pending"
@@ -471,7 +648,7 @@ write_state() {
 }
 
 case $verb in
-  create|list|deploy|reset|fault-group|fault-heal) ;;
+  create|list|deploy|reset|fault-group|fault-heal|workload|workload-status|apply-timing|apply-pair-timing) ;;
   clean) [[ -e $pending || -L $pending ]] || check_owner ;;
   *) check_owner ;;
 esac
@@ -560,7 +737,7 @@ shape_json() {
       [[ $2 == true ]] || return 1
       jq -cn --argjson gib "$GiB" '
         $ARGS.positional | map(
-          (if startswith("cnv-lab-c") then 1 else 2 end) as $cpus |
+          (if startswith("cvl-lab-c") then 1 else 2 end) as $cpus |
           {key: ., value: {cpus: $cpus, memory: ($cpus * 2 * $gib), disk: (16 * $gib), nested: true}}
         ) | {slots: from_entries}
       ' --args "${phase1_slots[@]}"
@@ -626,7 +803,8 @@ validate_effective() {
     description=$(jq -ce -s --arg name "$name" --arg dir "$instance" '
       select(length == 1) | .[0] | select(.name == $name and .dir == $dir)
     ' <<< "$description") || die "cannot verify the effective Lima configuration of $name"
-    if [[ $verb == stage || $verb == boot-probe || $verb == renewal-probe || $verb == move-probe || $verb == deploy || $verb == reset || $verb == proof4 ]]; then
+    if [[ $verb == stage || $verb == boot-probe || $verb == renewal-probe || $verb == maintenance-probe || $verb == move-probe || $verb == deploy || $verb == reset || $verb == proof4 || $verb == soak || $verb == drain-move ||
+      $verb == workload || $verb == workload-status || $verb == apply-timing || $verb == apply-pair-timing ]]; then
       jq -e '.status == "Running" and .sshAddress == "127.0.0.1"' <<< "$description" >/dev/null ||
         die "$verb requires a running guest with loopback SSH: $name"
     fi
@@ -636,7 +814,8 @@ validate_effective() {
   violations=$(effective_violations "$expected" <<< "$description") ||
     die "cannot read the effective Lima configuration of $name"
   if [[ -n $violations ]]; then
-    if [[ $verb == stage || $verb == boot-probe || $verb == renewal-probe || $verb == move-probe || $verb == deploy || $verb == reset || $verb == proof4 ]]; then die "$verb refuses an altered guest configuration: $name"; fi
+    if [[ $verb == stage || $verb == boot-probe || $verb == renewal-probe || $verb == maintenance-probe || $verb == move-probe || $verb == deploy || $verb == reset || $verb == proof4 || $verb == soak || $verb == drain-move ||
+      $verb == workload || $verb == workload-status || $verb == apply-timing || $verb == apply-pair-timing ]]; then die "$verb refuses an altered guest configuration: $name"; fi
     write_state config-refused
     die "refusing to boot $name: its effective Lima configuration differs from the lab template in: ${violations//$'\n'/, }"
   fi
@@ -661,7 +840,7 @@ check_phase1_capacity() {
   # and refuse foreign or incomplete instances even when they are stopped.
   for other in "$LIMA_HOME"/*; do
     slot=${other##*/}
-    if [[ $slot != cnv-lab-* && ! -e $other/lima.yaml && ! -L $other/lima.yaml ]]; then continue; fi
+    if [[ $slot != cvl-lab-* && $slot != cnv-lab-* && ! -e $other/lima.yaml && ! -L $other/lima.yaml ]]; then continue; fi
     slot_role=$(phase1_role "$slot") || die "unexpected instance in the dedicated phase1 home: $slot"
     phase1_stamp "$other" "$slot_role" || die "invalid phase1 profile, role or ownership for $slot"
     disk_kib=$(jq -er --arg slot "$slot" '.[] | select(.name == $slot) | .disk / 1024' <<< "$listing") ||
@@ -740,7 +919,7 @@ check_capacity() {
   done
   local remaining=1
   if [[ $profile == cluster ]]; then
-    for other in "$LIMA_HOME"/cnv-lab-*; do
+    for other in "$LIMA_HOME"/cvl-lab-*; do
       [[ -d $other && ! -L $other ]] || continue
       { [[ $(field profile "$other/$owner_name") == cluster ]] && owned "$other"; } ||
         die 'the cluster profile requires a dedicated Lima home'
@@ -978,7 +1157,7 @@ case "$verb" in
   list)
     listing=$(limactl list --json 2>/dev/null) || listing=
     printf 'NAME\tOWNER\tSTATE\tSTATUS\n'
-    for other in "$LIMA_HOME"/cnv-lab-*/; do
+    for other in "$LIMA_HOME"/cvl-lab-*/; do
       other=${other%/}
       [[ -d $other && ! -L $other ]] || continue
       other_name=${other##*/}
@@ -991,7 +1170,7 @@ case "$verb" in
         printf '%s\tforeign\t-\t%s\n' "$other_name" "$status"
       fi
     done
-    for record in "$pending_dir"/cnv-lab-*; do
+    for record in "$pending_dir"/cvl-lab-*; do
       [[ -e $record || -L $record ]] || continue
       other_name=${record##*/}
       valid_name "$other_name" || continue
@@ -1002,17 +1181,47 @@ case "$verb" in
       printf '%s\tpending\t%s\tclean with lab clean %s\n' "$other_name" "$(field state "$record")" "$other_name"
     done
     ;;
-  move-probe|deploy|reset|proof4)
+  move-probe|deploy|reset|proof4|soak|drain-move|workload|workload-status|apply-timing|apply-pair-timing)
     lock_lifecycle
     proof_host=$name
     deploy_guests=()
-    if [[ $verb != move-probe ]]; then
+    spares=()
+    if [[ $verb == deploy || $verb == reset ]]; then
+      # Controls c1..cN and both hosts. A spare control slot that exists must
+      # pass the same checks, so the guest can show it holds no deployment.
+      slots=()
+      for slot in 1 2 3 4; do
+        if ((slot <= voters)); then
+          slots+=("cvl-lab-c$slot")
+        elif [[ -e $LIMA_HOME/cvl-lab-c$slot || -L $LIMA_HOME/cvl-lab-c$slot ]]; then
+          spares+=("cvl-lab-c$slot")
+        fi
+      done
+      slots+=(cvl-lab-h1 cvl-lab-h2)
+    elif [[ $verb == proof4 || $verb == soak || $verb == drain-move ]]; then
       slots=("${phase1_slots[@]}")
+    elif [[ $verb == workload || $verb == workload-status || $verb == apply-timing || $verb == apply-pair-timing ]]; then
+      # Exactly the slots of the receipt's topology: c1..cN and both hosts.
+      voters=$(jq -er '.voters | select(. == 1 or . == 2 or . == 3 or . == 4)' "$1" 2>/dev/null) ||
+        die "$verb requires a deployment receipt that records 1 to 4 voters"
+      if [[ $verb == apply-timing && $voters != 3 && $voters != 4 ]]; then
+        die 'apply-timing needs three or four voters to keep quorum during restarts'
+      fi
+      if [[ $verb == apply-timing && ${#timing_options[@]} -gt 0 ]]; then
+        [[ $voters == 3 ]] || die 'apply-timing with a spare requires three voters'
+        spares=(cvl-lab-c4)
+      fi
+      if [[ $verb == apply-pair-timing && $voters != 2 ]]; then
+        die 'apply-pair-timing applies only to the disposable two-voter pair; use apply-timing for three or four voters'
+      fi
+      slots=()
+      for ((slot = 1; slot <= voters; slot++)); do slots+=("cvl-lab-c$slot"); done
+      slots+=(cvl-lab-h1 cvl-lab-h2)
     else
       control=$name
-      slots=("$control" cnv-lab-h1 cnv-lab-h2)
+      slots=("$control" cvl-lab-h1 cvl-lab-h2)
     fi
-    for name in "${slots[@]}"; do
+    for name in "${slots[@]}" ${spares[@]+"${spares[@]}"}; do
       instance="$LIMA_HOME/$name"
       owner="$instance/$owner_name"
       role=$(phase1_role "$name")
@@ -1020,19 +1229,32 @@ case "$verb" in
       [[ $(state_of "$instance") == ready && -f $instance/$provisioned_name && ! -L $instance/$provisioned_name ]] ||
         die "$verb requires a provisioned, ready guest: $name"
       validate_effective
-      if [[ $verb == deploy ]]; then deploy_guests+=("$name:$role"); fi
+      if [[ " ${spares[*]-} " == *" $name "* ]]; then role=spare; fi
+      deploy_guests+=("$name:$role")
     done
     if [[ $verb == deploy ]]; then
       supervise node "$script_dir/phase1-deploy.mjs" "$@" --after "${deploy_after:-}" "${deploy_guests[@]}"
     elif [[ $verb == reset ]]; then
-      supervise node "$script_dir/phase1-deploy.mjs" reset "${slots[@]}"
+      supervise node "$script_dir/phase1-deploy.mjs" reset "--voters=$voters" "${deploy_guests[@]}"
+    elif [[ $verb == apply-timing ]]; then
+      supervise node "$script_dir/loss-apply.mjs" apply ${timing_options[@]+"${timing_options[@]}"} "$@"
+    elif [[ $verb == apply-pair-timing ]]; then
+      supervise node "$script_dir/loss-apply-pair.mjs" apply-pair "$@"
+    elif [[ $verb == drain-move ]]; then
+      supervise node "$script_dir/drain-move.mjs" "$1" "$proof_host" "$2" "$3" "$4"
     elif [[ $verb == proof4 ]]; then
       supervise node "$script_dir/proof4.mjs" "$1" "$proof_host" "$2" "$3"
+    elif [[ $verb == soak ]]; then
+      supervise node "$script_dir/soak.mjs" "$1" "$proof_host" "$2" "$3" ${4:+"$4"} ${5:+"$5"}
+    elif [[ $verb == workload || $verb == workload-status ]]; then
+      mode=create
+      if [[ $verb == workload-status ]]; then mode=status; fi
+      supervise node "$script_dir/phase1-workload.mjs" "$mode" "$1" "$2" "$3" "$prepare_host" "${deploy_guests[@]}"
     else
       supervise node "$script_dir/move-phase1.mjs" "$control" "$@"
     fi
     ;;
-  stage|boot-probe|renewal-probe)
+  stage|boot-probe|renewal-probe|maintenance-probe)
     lock_lifecycle
     check_owner
     [[ $(state_of "$instance") == ready && -f $instance/$provisioned_name && ! -L $instance/$provisioned_name ]] ||

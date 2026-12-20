@@ -585,6 +585,50 @@ paths:
         "429": {"$ref":"#/components/responses/Problem429"}
         "500": {"$ref":"#/components/responses/Problem500"}
         "503": {"$ref":"#/components/responses/Problem503"}
+  /nodes/{nodeId}/placement:
+    parameters: [{"$ref":"#/components/parameters/nodeId"}]
+    put:
+      operationId: "setNodePlacement"
+      summary: "Drain or undrain a node for planned moves"
+      description: |
+        Sets the node's placement drain flag. A draining node takes no new
+        placements, and control moves its cluster VMs to other nodes. The
+        node's fence is never changed here. In phase 1 only an active,
+        unfenced node whose single role is the VM host role can be drained:
+        any other role set returns no_role, a fenced node returns node_fenced
+        and a removed node returns node_not_active. A changed incarnation
+        returns stale_incarnation. Setting the current value returns the node
+        unchanged. A replicated installation refuses the command with
+        unavailable until control commits VM dispatch support.
+      x-domain-binding: "Mutation::SetNodeDraining"
+      x-authorization: [{"action":"manage_cluster","actors":["operator"],"scope":"installation"}]
+      security: [{"sessionCookie":[]},{"sessionBearer":[]}]
+      parameters: [{"$ref":"#/components/parameters/OperationId"},{"$ref":"#/components/parameters/IfMatch"}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"$ref":"#/components/schemas/NodePlacementPut"}
+      responses:
+        "200":
+          description: "The current node"
+          content:
+            application/json: {"schema":{"$ref":"#/components/schemas/Node"}}
+          headers:
+            ETag: {"schema":{"type":"string","pattern":"^\"[1-9][0-9]*\"$"}}
+        "400": {"$ref":"#/components/responses/Problem400"}
+        "403": {"$ref":"#/components/responses/Problem403"}
+        "404": {"$ref":"#/components/responses/Problem404"}
+        "405": {"$ref":"#/components/responses/Problem405"}
+        "408": {"$ref":"#/components/responses/Problem408"}
+        "409": {"$ref":"#/components/responses/Problem409"}
+        "412": {"$ref":"#/components/responses/Problem412"}
+        "413": {"$ref":"#/components/responses/Problem413"}
+        "415": {"$ref":"#/components/responses/Problem415"}
+        "428": {"$ref":"#/components/responses/Problem428"}
+        "429": {"$ref":"#/components/responses/Problem429"}
+        "500": {"$ref":"#/components/responses/Problem500"}
+        "503": {"$ref":"#/components/responses/Problem503"}
   /join-tokens:
     get:
       operationId: "listJoinTokens"
@@ -1117,6 +1161,14 @@ components:
           properties:
             kind: {const: dedicated}
             organisationId: {$ref: "#/components/schemas/Id"}
+    NodePlacementPut:
+      type: object
+      additionalProperties: false
+      required: [draining]
+      properties:
+        draining:
+          type: boolean
+          description: True to drain the node, false to let it take placements again.
     NodePatch:
       type: "object"
       additionalProperties: false

@@ -6,8 +6,8 @@ use crate::{
 };
 use canaveral_domain::{
     persistence::{mesh_fences, Record, RecordKey, Transaction},
-    Applied, ErrorCode, MeshDrainBounds, MeshFences, MeshReadBack, MeshRevocation, NodeActor,
-    NodeState, Outcome, StorageResult, StoreError,
+    Applied, ErrorCode, MeshDrainBounds, MeshFences, MeshReadBack, MeshRevision, MeshRevocation,
+    NodeActor, NodeState, Outcome, StorageResult, StoreError,
 };
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -41,12 +41,37 @@ pub(crate) enum MeshFenceCommand {
         successor: NodeActor,
         successor_key: String,
     },
+    /// D32 `Join` in an epoch a recovery started. Never proposed on a store
+    /// of the initial epoch, and refused there at apply.
+    Rejoin(Box<super::rejoin::RejoinCommand>),
+    /// D32 `Promote`, with mesh exclusion for every revocation it closes.
+    PromoteRejoined(Box<super::rejoin::PromoteCommand>),
 }
 
 fn actor(node: &canaveral_domain::Node) -> NodeActor {
     NodeActor {
         node_id: node.id,
         incarnation: node.cluster.incarnation,
+    }
+}
+
+/// Apply a committed mesh fence entry. Only the recovery rejoin commands
+/// read the store's marker, so the other commands apply exactly as before.
+pub(crate) fn apply_committed(
+    tx: &Connection,
+    rows: Rows<'_>,
+    marker: crate::StoreMarker,
+    position: LogId,
+    command: MeshFenceCommand,
+) -> StorageResult<Outcome> {
+    match command {
+        MeshFenceCommand::Rejoin(command) => {
+            super::rejoin::apply_join(tx, rows, marker, position, *command)
+        }
+        MeshFenceCommand::PromoteRejoined(command) => {
+            super::rejoin::apply_promote(tx, rows, marker, position, *command)
+        }
+        command => apply(tx, rows, position, command),
     }
 }
 
@@ -59,6 +84,8 @@ pub(crate) fn apply(
     let mut fences = mesh_fences(&rows)?;
     let refused = || Ok(Applied::Rejected(ErrorCode::Forbidden).into());
     match command {
+        // Without the store's marker there is no epoch to check.
+        MeshFenceCommand::Rejoin(_) | MeshFenceCommand::PromoteRejoined(_) => return refused(),
         MeshFenceCommand::RevokeLost { target, loss } => {
             if !canaveral_domain::persistence::protected_host_failover(&rows)? {
                 return refused();
@@ -131,11 +158,12 @@ pub(crate) fn apply(
                 }
             }
             fences.revocations.insert(
-                position.index,
+                MeshRevision::at(position.index),
                 MeshRevocation {
                     target,
                     public_key: node.cluster.identity.mesh_public_key.clone(),
                     cleaned: None,
+                    recovery_incarnation: None,
                 },
             );
         }
@@ -369,11 +397,12 @@ impl SqliteStore {
         let Some(snapshot) = self.read_control_snapshot().await? else {
             return Ok(None);
         };
-        let Some((&revision, _)) = snapshot
+        let Some(revision) = snapshot
             .mesh_fences
             .revocations
             .iter()
             .find(|(_, fence)| fence.target == target)
+            .map(|(revision, _)| revision.index)
         else {
             return Ok(None);
         };

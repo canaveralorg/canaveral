@@ -154,6 +154,7 @@ Notes on boundaries that the URL does not show:
 | PUT | `/installation/recovery-key` | `registerRecoveryKey` |
 | PATCH | `/installation/recovery-key` | `rotateRecoveryKey` |
 | PATCH | `/nodes/{nodeId}/identity` | `rotateNodeIdentity` |
+| PUT | `/nodes/{nodeId}/placement` | `setNodePlacement` |
 | GET | `/join-tokens` | `listJoinTokens` |
 | PUT | `/join-tokens/{joinTokenId}` | `createJoinToken` |
 | DELETE | `/join-tokens/{joinTokenId}` | `revokeJoinToken` |
@@ -300,7 +301,7 @@ Every component sits in its owner's fragment. The table names its sole editor.
 
 | Kind | Components |
 | --- | --- |
-| Schemas (46) | `BucketUsage`, `CaFingerprint`, `ControlCaIssuer`, `ControlEndpoints`, `ControlLeafSpki`, `ControlLogPosition`, `ControlMembershipChange`, `ControlMembershipReceipt`, `ControlMembershipRequest`, `ControlPeerIdentity`, `ControlSetConfirmation`, `ControlSetReport`, `EnrolmentProblem`, `HostRoleV1`, `Installation`, `InstallationDiagnostics`, `JoinMaterial`, `JoinToken`, `JoinTokenPage`, `JoinTokenPut`, `JoinTokenState`, `Node`, `NodeBudgets`, `NodeCluster`, `NodeDefaults`, `NodeDefaultsPatch`, `NodeIdentityPatch`, `NodeInventory`, `NodePage`, `NodePatch`, `NodeRoles`, `NodeState`, `NodeTenancy`, `NodeUsage`, `PlacementBlockReason`, `PlacementDecision`, `PlacementExplanation`, `PlacementNode`, `PlacementProblem`, `PublicControlCa`, `PublicNodeIdentity`, `RecoveryKeyRegistration`, `RecoveryKeyRotation`, `RecoveryKeyStatus`, `RecoveryPublicKey`, `RemotePlacementStep` |
+| Schemas (46) | `BucketUsage`, `CaFingerprint`, `ControlCaIssuer`, `ControlEndpoints`, `ControlLeafSpki`, `ControlLogPosition`, `ControlMembershipChange`, `ControlMembershipReceipt`, `ControlMembershipRequest`, `ControlPeerIdentity`, `ControlSetConfirmation`, `ControlSetReport`, `EnrolmentProblem`, `HostRoleV1`, `Installation`, `InstallationDiagnostics`, `JoinMaterial`, `JoinToken`, `JoinTokenPage`, `JoinTokenPut`, `JoinTokenState`, `Node`, `NodeBudgets`, `NodeCluster`, `NodeDefaults`, `NodeDefaultsPatch`, `NodeIdentityPatch`, `NodeInventory`, `NodePage`, `NodePatch`, `NodePlacementPut`, `NodeRoles`, `NodeState`, `NodeTenancy`, `NodeUsage`, `PlacementBlockReason`, `PlacementDecision`, `PlacementExplanation`, `PlacementNode`, `PlacementProblem`, `PublicControlCa`, `PublicNodeIdentity`, `RecoveryKeyRegistration`, `RecoveryKeyRotation`, `RecoveryKeyStatus`, `RecoveryPublicKey`, `RemotePlacementStep` |
 | Responses (1) | `JoinMaterialUnavailable` |
 | Parameters (1) | `nodeId` |
 

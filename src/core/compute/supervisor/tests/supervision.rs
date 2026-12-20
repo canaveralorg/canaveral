@@ -516,28 +516,50 @@ fn maintenance_preparation_is_durable_and_leaves_the_watchdog_unchanged() {
     assert!(timing
         .deadline(request.sent, MAX_MAINTENANCE_DURATION_NS)
         .is_none());
-    let offer =
-        VerifiedMaintenanceOffer::from_verified(position, request, MAX_MAINTENANCE_DURATION_NS);
+    let offer = maintenance::offer(position, request, MAX_MAINTENANCE_DURATION_NS);
     vm.advance(SECOND);
-    let oversized =
-        VerifiedMaintenanceOffer::from_verified(position, request, MAX_MAINTENANCE_DURATION_NS + 1);
+    let oversized = maintenance::offer(position, request, MAX_MAINTENANCE_DURATION_NS + 1);
+    // The ordinary bound is never charged over the maintenance interval.
+    for bound in [
+        None,
+        Some(MaintenanceClockBound::qualified(
+            SECOND,
+            MAX_MAINTENANCE_DURATION_NS - 1,
+        )),
+    ] {
+        assert_eq!(
+            store
+                .prepare_maintenance(offer, report.origin, vm.now(), timing, bound)
+                .unwrap(),
+            None
+        );
+    }
     assert_eq!(
         store
-            .prepare_maintenance(oversized, report.origin, vm.now(), timing)
+            .prepare_maintenance(
+                oversized,
+                report.origin,
+                vm.now(),
+                timing,
+                Some(maintenance::BOUND)
+            )
             .unwrap(),
         None
     );
     let prepared = store
-        .prepare_maintenance(offer, report.origin, vm.now(), timing)
+        .prepare_maintenance(
+            offer,
+            report.origin,
+            vm.now(),
+            timing,
+            Some(maintenance::BOUND),
+        )
         .unwrap()
         .unwrap();
     assert_eq!(prepared.position, position);
     assert_eq!(prepared.request, request);
     assert_eq!(prepared.deadline.sent, Instant(SECOND));
-    assert_eq!(
-        prepared.deadline.due,
-        Instant(SECOND + MAX_MAINTENANCE_DURATION_NS)
-    );
+    assert_eq!(prepared.deadline.due, Instant(MAX_MAINTENANCE_DURATION_NS));
     assert_eq!(std::fs::read(&path).unwrap(), initial);
 
     // Reopen only the store. A retry in the same supervisor clock origin
@@ -550,7 +572,13 @@ fn maintenance_preparation_is_durable_and_leaves_the_watchdog_unchanged() {
     );
     assert_eq!(
         reopened
-            .prepare_maintenance(offer, report.origin, vm.now(), timing)
+            .prepare_maintenance(
+                offer,
+                report.origin,
+                vm.now(),
+                timing,
+                Some(maintenance::BOUND)
+            )
             .unwrap(),
         Some(prepared)
     );
@@ -558,7 +586,13 @@ fn maintenance_preparation_is_durable_and_leaves_the_watchdog_unchanged() {
     vm.advance(2 * SECOND + PAD);
     assert_eq!(
         reopened
-            .prepare_maintenance(offer, report.origin, vm.now(), timing)
+            .prepare_maintenance(
+                offer,
+                report.origin,
+                vm.now(),
+                timing,
+                Some(maintenance::BOUND)
+            )
             .unwrap(),
         None
     );
@@ -602,9 +636,7 @@ fn maintenance_preparation_refuses_replaced_requests_and_replayed_offers() {
         index: 10,
         leader: TARGET.host,
     };
-    let offer = |position, request, duration| {
-        VerifiedMaintenanceOffer::from_verified(position, request, duration)
-    };
+    let offer = |position, request, duration| maintenance::offer(position, request, duration);
     let first_offer = offer(position, request, 10 * SECOND);
     for stale in [
         offer(position, abandoned, 10 * SECOND),
@@ -619,13 +651,25 @@ fn maintenance_preparation_refuses_replaced_requests_and_replayed_offers() {
     ] {
         assert_eq!(
             store
-                .prepare_maintenance(stale, report.origin, vm.now(), timing)
+                .prepare_maintenance(
+                    stale,
+                    report.origin,
+                    vm.now(),
+                    timing,
+                    Some(maintenance::BOUND)
+                )
                 .unwrap(),
             None
         );
     }
     let prepared = store
-        .prepare_maintenance(first_offer, report.origin, vm.now(), timing)
+        .prepare_maintenance(
+            first_offer,
+            report.origin,
+            vm.now(),
+            timing,
+            Some(maintenance::BOUND),
+        )
         .unwrap()
         .unwrap();
     let other_leader = renewal::LogId {
@@ -635,6 +679,12 @@ fn maintenance_preparation_refuses_replaced_requests_and_replayed_offers() {
     for conflicting in [
         offer(other_leader, request, 10 * SECOND),
         offer(position, request, 11 * SECOND),
+        maintenance::offer_listing(
+            position,
+            request,
+            10 * SECOND,
+            &[request.id, uuid::Uuid::max()],
+        ),
         offer(
             renewal::LogId {
                 index: 9,
@@ -655,14 +705,26 @@ fn maintenance_preparation_refuses_replaced_requests_and_replayed_offers() {
     ] {
         assert_eq!(
             store
-                .prepare_maintenance(conflicting, report.origin, vm.now(), timing)
+                .prepare_maintenance(
+                    conflicting,
+                    report.origin,
+                    vm.now(),
+                    timing,
+                    Some(maintenance::BOUND)
+                )
                 .unwrap(),
             None
         );
     }
     assert_eq!(
         store
-            .prepare_maintenance(first_offer, report.origin, vm.now(), timing)
+            .prepare_maintenance(
+                first_offer,
+                report.origin,
+                vm.now(),
+                timing,
+                Some(maintenance::BOUND)
+            )
             .unwrap(),
         Some(prepared)
     );
@@ -679,12 +741,24 @@ fn maintenance_preparation_refuses_replaced_requests_and_replayed_offers() {
     let successor_offer = offer(successor, request, 10 * SECOND);
     assert_eq!(
         store
-            .prepare_maintenance(successor_offer, origin(8, 2), vm.now(), timing)
+            .prepare_maintenance(
+                successor_offer,
+                origin(8, 2),
+                vm.now(),
+                timing,
+                Some(maintenance::BOUND)
+            )
             .unwrap(),
         None
     );
     let replacement = store
-        .prepare_maintenance(successor_offer, report.origin, vm.now(), timing)
+        .prepare_maintenance(
+            successor_offer,
+            report.origin,
+            vm.now(),
+            timing,
+            Some(maintenance::BOUND),
+        )
         .unwrap()
         .unwrap();
     assert_eq!(replacement.position, successor);
@@ -692,7 +766,13 @@ fn maintenance_preparation_refuses_replaced_requests_and_replayed_offers() {
     assert_eq!(replacement.deadline, prepared.deadline);
     assert_eq!(
         store
-            .prepare_maintenance(first_offer, report.origin, vm.now(), timing)
+            .prepare_maintenance(
+                first_offer,
+                report.origin,
+                vm.now(),
+                timing,
+                Some(maintenance::BOUND)
+            )
             .unwrap(),
         None
     );
@@ -762,9 +842,9 @@ fn maintenance_preparation_allows_retry_after_ordinary_authority_catches_up() {
         index: 10,
         leader: TARGET.host,
     };
-    let offer = VerifiedMaintenanceOffer::from_verified(position, request, 120 * SECOND);
+    let offer = maintenance::offer(position, request, 120 * SECOND);
     let prepared = maintenance
-        .prepare_maintenance(offer, origin, vm.now(), timing)
+        .prepare_maintenance(offer, origin, vm.now(), timing, Some(maintenance::BOUND))
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -773,7 +853,7 @@ fn maintenance_preparation_allows_retry_after_ordinary_authority_catches_up() {
     );
 
     vm.advance(30 * SECOND);
-    assert_eq!(renew().due, prepared.deadline.due);
+    assert!(renew().due >= prepared.deadline.due);
     let retry = maintenance
         .begin_maintenance(origin, vm.now())
         .unwrap()
@@ -785,9 +865,9 @@ fn maintenance_preparation_allows_retry_after_ordinary_authority_catches_up() {
         index: 11,
         ..position
     };
-    let offer = VerifiedMaintenanceOffer::from_verified(position, retry, 120 * SECOND);
+    let offer = maintenance::offer(position, retry, 120 * SECOND);
     let prepared = maintenance
-        .prepare_maintenance(offer, origin, vm.now(), timing)
+        .prepare_maintenance(offer, origin, vm.now(), timing, Some(maintenance::BOUND))
         .unwrap()
         .unwrap();
     for _ in 0..2 {
@@ -2850,6 +2930,9 @@ fn manual_reset_requires_both_files_removed_and_fresh_provisioning() {
     assert!(supervisor.report().superseded.is_empty());
     assert!(supervisor.record_placement_request().is_ok());
 }
+
+#[path = "supervision/maintenance.rs"]
+mod maintenance;
 
 #[path = "supervision/renewal.rs"]
 mod renewal_tests;

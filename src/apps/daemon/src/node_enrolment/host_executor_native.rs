@@ -780,7 +780,10 @@ async fn enrolled_container_stops_when_its_control_grants_end() {
         assert!(matches!(current.unwrap().as_slice(), [Tail::TailGone]));
         assert!(futures_util::poll!(other.as_mut()).is_pending());
     }
-    let roster = roster_from_verified_checkpoint(state.verified_checkpoint().unwrap()).unwrap();
+    let epoch = canaverald::control_renewal::AuthorityEpoch::new(fixture.store.marker().epoch)
+        .expect("fixture control epoch");
+    let roster =
+        roster_from_verified_checkpoint(state.verified_checkpoint().unwrap(), epoch).unwrap();
     let premature = crate::node_enrolment::first_placement::Claim {
         nonce: Uuid::new_v4(),
         work: dispatch.work,
@@ -1018,7 +1021,7 @@ async fn enrolled_container_stops_when_its_control_grants_end() {
                     command: Some(vec!["/hello".into()]),
                     args: Some(vec![
                         "steady".into(),
-                        format!("svc-{}.cnv", object.id),
+                        format!("svc-{}.{}", object.id, canaveral_network::PROJECT_ZONE),
                         STEADY_SECONDS.to_string(),
                     ]),
                 }],
@@ -1052,12 +1055,18 @@ async fn enrolled_container_stops_when_its_control_grants_end() {
     // A second watcher resolves the server's own name from the server's
     // namespace through the client's whole life and cleanup. An operation
     // or a fence for the client takes only the client out of project DNS,
-    // so the resolver must never go silent for the server.
+    // so the resolver must never go silent for the server. It asks in the
+    // previous release's `cnv` zone, which the resolver still answers, while
+    // the client uses the `cvl` project zone.
     let server_dns = local.path().join("server-dns.log");
     let server_watch = DnsWatch::start(
         &root,
         namespace_pin.parent().unwrap(),
-        &format!("svc-{}.cnv", object.id),
+        &format!(
+            "svc-{}.{}",
+            object.id,
+            canaveral_network::LEGACY_PROJECT_ZONE
+        ),
         "server-dns",
         "watch",
         STEADY_SECONDS + 300,
@@ -1147,7 +1156,7 @@ async fn enrolled_container_stops_when_its_control_grants_end() {
                         DnsWatch::start(
                             &root,
                             &local.path().join("queue").join(generation.to_string()),
-                            &format!("svc-{}.cnv", object.id),
+                            &format!("svc-{}.{}", object.id, canaveral_network::PROJECT_ZONE),
                             "client-dns",
                             "watch-attached",
                             STEADY_SECONDS + 30,

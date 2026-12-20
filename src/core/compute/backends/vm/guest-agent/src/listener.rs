@@ -287,7 +287,7 @@ mod tests {
     async fn with_agent<F: Future<Output = ()>>(client: impl FnOnce(std::path::PathBuf) -> F) {
         // A short path: a Unix socket name holds about 100 bytes.
         let directory = tempfile::Builder::new()
-            .prefix("cnv")
+            .prefix("cvl")
             .tempdir_in("/tmp")
             .unwrap();
         let socket = net::socket(AddressFamily::UNIX, SocketType::STREAM, None).unwrap();

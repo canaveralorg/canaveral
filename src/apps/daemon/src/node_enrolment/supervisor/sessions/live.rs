@@ -1,6 +1,64 @@
 //! The installed QEMU adapter. Socket cancellation never cancels a driver call.
 use super::*;
 mod directories;
+mod maintenance;
+// The lab sleep rehearsal exists only in a Linux `lab-sleep-rehearsal` build,
+// and in tests, where it has no installed guard.
+#[cfg(any(test, all(feature = "lab-sleep-rehearsal", target_os = "linux")))]
+mod sleep_rehearsal;
+#[cfg(not(any(test, all(feature = "lab-sleep-rehearsal", target_os = "linux"))))]
+mod sleep_rehearsal {
+    //! Every other build: no guard, so no request is ever read.
+    use super::{Binding, Driver, Exact, SampleClock, ScopeProbe, State};
+
+    pub(super) enum Guard {}
+
+    pub(super) fn installed() -> Option<Guard> {
+        None
+    }
+
+    #[allow(dead_code)]
+    pub(super) struct Facts<'a> {
+        pub(super) exact: Exact,
+        pub(super) boot: Uuid,
+        pub(super) clock: &'a SampleClock,
+        pub(super) scope_empty: &'a ScopeProbe,
+        pub(super) state: State,
+        pub(super) launched: bool,
+        pub(super) stopping: bool,
+        pub(super) report: &'a canaveral_supervisor::Report,
+    }
+
+    pub(super) struct Rehearsal;
+
+    impl Rehearsal {
+        pub(super) fn new(_: Option<Guard>) -> Self {
+            Self
+        }
+
+        pub(super) fn sleeping(&self) -> bool {
+            false
+        }
+
+        pub(super) fn step<D: Driver + Send + Sync + 'static>(
+            &mut self,
+            _: &mut Binding<'_, D>,
+            _: Facts<'_>,
+        ) -> bool {
+            false
+        }
+
+        pub(super) fn interrupt<D: Driver + Send + Sync + 'static>(
+            &mut self,
+            _: &mut Binding<'_, D>,
+            _: Facts<'_>,
+            _: &'static str,
+        ) {
+        }
+    }
+
+    use uuid::Uuid;
+}
 #[cfg(target_os = "linux")]
 use crate::node_enrolment::supervisor::linux::generation_scope_empty;
 use crate::node_enrolment::supervisor::SignedRenewal;
@@ -23,7 +81,7 @@ use canaverald::{
         Binding, Device, Driver, LinuxMedia, PreparedSpec, ReservedRun, VmState,
     },
     control_proof::Checkpoint,
-    control_renewal::HostRenewalTrust,
+    control_renewal::{AuthorityEpoch, HostRenewalTrust},
 };
 use std::{
     sync::{mpsc, Arc, Mutex},
@@ -144,6 +202,8 @@ struct Live {
     new_run: Box<RunFactory>,
     trust: Option<HostRenewalTrust>,
     roster_file: PathBuf,
+    /// Closed in production: no qualified maintenance clock bound exists.
+    maintenance: maintenance::Gate,
 }
 
 impl Live {
@@ -159,6 +219,8 @@ impl Live {
                 .and_then(|pin| serde_json::from_reader(pin.take(FRAME_LIMIT as u64)).ok());
         let roster_file = directory.join("verified-roster.json");
         let trust = manifest.as_ref().and_then(|manifest| {
+            // The provisioned manifest's verified checkpoint fixes the epoch.
+            let epoch = AuthorityEpoch::of_verified_checkpoint(&manifest.checkpoint)?;
             let checkpoint: Checkpoint = match read(&roster_file) {
                 Ok(checkpoint) => checkpoint,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -170,9 +232,9 @@ impl Live {
                 || checkpoint.epoch != manifest.checkpoint.epoch
                 || checkpoint.position.index < manifest.checkpoint.position.index
             {
-                return HostRenewalTrust::from_verified_checkpoint(&manifest.checkpoint);
+                return HostRenewalTrust::from_verified_checkpoint(&manifest.checkpoint, epoch);
             }
-            HostRenewalTrust::from_verified_checkpoint(&checkpoint)
+            HostRenewalTrust::from_verified_checkpoint(&checkpoint, epoch)
         });
         let status = PlacementStatus {
             host: manifest.as_ref().map(|manifest| manifest.host),
@@ -194,6 +256,7 @@ impl Live {
             trust,
             roster_file,
             runs: BTreeMap::new(),
+            maintenance: maintenance::Gate::default(),
             scope_empty: Arc::new(generation_scope_empty),
             new_run: Box::new(|key, generation, spec, trust, root, probe| {
                 let clock = Arc::new(BootClock::open().ok_or(io::ErrorKind::Unsupported)?);
@@ -206,6 +269,7 @@ impl Live {
                     LaunchRuntime {
                         clock: Arc::new(move || clock.sample_non_decreasing()),
                         scope_empty: probe,
+                        rehearsal: sleep_rehearsal::installed(),
                     },
                     Device::prepare,
                 )
@@ -303,6 +367,9 @@ impl Live {
                 }
                 self.journal.inventory(Operation::Stop { exact })?
             }
+            operation @ (Operation::MaintenanceRequest { .. }
+            | Operation::PrepareMaintenance { .. }
+            | Operation::InstallMaintenance { .. }) => self.answer_maintenance(operation),
             Operation::Observe { exact } => {
                 self.reconcile();
                 match self.journal.observe(exact) {
@@ -517,11 +584,16 @@ enum Action {
     Continue(Box<ContinuationEvidence>),
     Activate(Box<RosterHandoff>),
     Stop,
+    /// Answered on its own channel before the ordinary reply.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Maintenance(maintenance::Step, maintenance::Reply),
 }
 
 struct LaunchRuntime {
     clock: SampleClock,
     scope_empty: ScopeProbe,
+    /// Present only in a Linux `lab-sleep-rehearsal` build, or a test.
+    rehearsal: Option<sleep_rehearsal::Guard>,
 }
 
 fn spawn_run<D: Driver + Send + Sync + 'static>(
@@ -551,7 +623,11 @@ fn spawn_run<D: Driver + Send + Sync + 'static>(
         workload: permanent_assignment(key.work.object, key.work.replica),
     };
     let applied = AppliedPlacement { target, placement };
-    let LaunchRuntime { clock, scope_empty } = runtime;
+    let LaunchRuntime {
+        clock,
+        scope_empty,
+        rehearsal,
+    } = runtime;
     let (boot, _) = clock().ok_or(io::ErrorKind::Unsupported)?;
     let timing = Timing::new(TimingLimits {
         fast_rate_ppm: 1_001_000,
@@ -619,6 +695,8 @@ fn spawn_run<D: Driver + Send + Sync + 'static>(
                 exact,
                 heartbeat,
                 stopping: false,
+                stop_request: None,
+                sleep: sleep_rehearsal::Rehearsal::new(rehearsal),
             };
             tracing::dispatcher::with_default(&dispatch, || {
                 actor.drive(&mut binding, applied, || stop(&instance));
@@ -646,9 +724,42 @@ struct RunLoop {
     exact: Exact,
     heartbeat: Heartbeat,
     stopping: bool,
+    /// The first request to end a launched run, with its boot-clock sample.
+    stop_request: Option<(StopCause, Option<u64>)>,
+    /// The lab sleep rehearsal. Inert unless a guard is installed.
+    sleep: sleep_rehearsal::Rehearsal,
+}
+
+/// What the supervisor was asked before it confirmed a launched run's stop.
+/// It names the request, not why the guest exited.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StopCause {
+    /// An exact `Stop` operation from the host daemon.
+    Requested,
+    /// The session dropped the run without a `Stop` operation.
+    Released,
+    /// Nothing asked: the VM stopped by itself or under the supervisor's
+    /// own deadline enforcement.
+    Unrequested,
+}
+
+impl StopCause {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Requested => "requested",
+            Self::Released => "released",
+            Self::Unrequested => "unrequested",
+        }
+    }
 }
 
 impl RunLoop {
+    fn note_stop_request(&mut self, cause: StopCause) {
+        if self.stop_request.is_none() {
+            self.stop_request = Some((cause, (self.clock)().map(|(_, now)| now.0)));
+        }
+    }
+
     fn drive<D: Driver + Send + Sync + 'static>(
         &mut self,
         binding: &mut Binding<'_, D>,
@@ -659,28 +770,34 @@ impl RunLoop {
         let mut driver_halted = false;
         let mut last_deadline = None;
         loop {
-            let tick = binding.dispatch(Event::Tick);
+            // A verified planned sleep sends the supervisor no tick: it reads the
+            // unchanged report until the rehearsal wakes it.
+            let report = if self.sleep.sleeping() {
+                binding.report()
+            } else {
+                binding.dispatch(Event::Tick).report
+            };
             let state = if !launched && !self.stopping {
                 State::Prepared
             } else if let Some(terminal) = terminal_state(
                 launched,
                 driver_halted
-                    || (tick.report.inventory.generation()
+                    || (report.inventory.generation()
                         == Some(self.exact.execution.execution_generation)
                         && matches!(
-                            tick.report.inventory.state(),
+                            report.inventory.state(),
                             VmState::Stopped | VmState::ExitedUnverified
                         )),
                 binding.mutation_quiesced(),
                 || (self.scope_empty)(self.exact.execution.execution_generation).unwrap_or(false),
             ) {
                 terminal
-            } else if tick.report.inventory.state() == VmState::Running && !self.stopping {
+            } else if report.inventory.state() == VmState::Running && !self.stopping {
                 State::Running
             } else {
                 State::Uncertain
             };
-            let deadline = tick.report.inventory.armed().map(|arm| arm.deadline);
+            let deadline = report.inventory.armed().map(|arm| arm.deadline);
             if let Some(deadline) = deadline.filter(|deadline| Some(*deadline) != last_deadline) {
                 last_deadline = Some(deadline);
                 record_deadline(
@@ -691,7 +808,18 @@ impl RunLoop {
             }
             if state == State::Stopped {
                 if let Some((boot, now)) = (self.clock)() {
-                    record_stop(self.exact.execution.execution_generation, boot, now.0);
+                    let (cause, requested_ns) =
+                        self.stop_request.unwrap_or((StopCause::Unrequested, None));
+                    record_stop(StopRecord {
+                        execution: self.exact.execution.execution_generation,
+                        boot,
+                        permit: self.exact.key.work.permit.id,
+                        stopped_ns: now.0,
+                        cause,
+                        requested_ns,
+                        deadline_ns: last_deadline
+                            .map(|deadline| deadline.sent.0.saturating_add(deadline.duration_ns)),
+                    });
                 }
             }
             *self
@@ -701,6 +829,24 @@ impl RunLoop {
             if matches!(state, State::Stopped | State::NeverStarted) {
                 return;
             }
+            // Field by field, so the rehearsal can borrow the rest mutably.
+            macro_rules! facts {
+                () => {
+                    sleep_rehearsal::Facts {
+                        exact: self.exact,
+                        boot: self.heartbeat.request.origin.boot,
+                        clock: &self.clock,
+                        scope_empty: &self.scope_empty,
+                        state,
+                        launched,
+                        stopping: self.stopping,
+                        report: &report,
+                    }
+                };
+            }
+            if self.sleep.step(binding, facts!()) {
+                continue;
+            }
             let (action, reply) = match self.receiver.recv_timeout(POLL) {
                 Ok(call) => call,
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -708,8 +854,10 @@ impl RunLoop {
                     if !launched {
                         return;
                     }
+                    self.note_stop_request(StopCause::Released);
                     self.stopping = true;
                     driver_halted |= stop();
+                    self.sleep.interrupt(binding, facts!(), "released");
                     std::thread::sleep(POLL);
                     continue;
                 }
@@ -721,6 +869,7 @@ impl RunLoop {
                             mesh.current(self.exact, self.heartbeat.request, now, required)
                         }) {
                             launched = true;
+                            let from = (self.clock)();
                             let dispatch = binding.start_reserved(
                                 run,
                                 *grant,
@@ -739,6 +888,20 @@ impl RunLoop {
                                 state = ?dispatch.report.inventory.state(),
                                 "VM launch dispatch finished"
                             );
+                            if let (Some((boot, from)), Some((after, returned))) =
+                                (from, (self.clock)())
+                            {
+                                if boot == after {
+                                    record_launch(LaunchRecord {
+                                        execution: self.exact.execution.execution_generation,
+                                        boot,
+                                        permit: self.exact.key.work.permit.id,
+                                        dispatched_ns: from.0,
+                                        returned_ns: returned.0,
+                                        state: dispatch.report.inventory.state(),
+                                    });
+                                }
+                            }
                         } else {
                             self.stopping = true;
                         }
@@ -749,7 +912,10 @@ impl RunLoop {
                     self.stopping = true;
                     self.reserved = None;
                     if launched {
+                        self.note_stop_request(StopCause::Requested);
                         driver_halted |= stop();
+                        // Served like any stop, then a sleep wakes normally.
+                        self.sleep.interrupt(binding, facts!(), "stop_requested");
                     }
                     Reply::Uncertain
                 }
@@ -772,7 +938,7 @@ impl RunLoop {
                 }
                 Action::Continue(evidence) if state == State::Running => {
                     let config = self.trust.configuration();
-                    let proof =
+                    let roster =
                         matches!(config.roster.voter_sets.as_slice(), [pair] if pair.len() == 2)
                             .then(|| {
                                 canaveral_supervisor::promise::VerifiedRoster::verify(
@@ -781,22 +947,37 @@ impl RunLoop {
                                     &evidence.attestations,
                                 )
                             })
-                            .flatten()
-                            .and_then(|roster| {
-                                roster.continuation(evidence.heartbeat, &evidence.replies)
-                            });
-                    if proof.is_some_and(|proof| {
-                        matches!(
-                            binding.renewal_client().continue_with(&proof).outcome,
-                            Some(
-                                canaveral_supervisor::Outcome::Accepted(_)
-                                    | canaveral_supervisor::Outcome::Replay(_)
-                            ),
-                        )
-                    }) {
-                        Reply::Delivered
-                    } else {
-                        Reply::Refused(Refusal::InvalidGrant)
+                            .flatten();
+                    let dispatch = roster
+                        .as_ref()
+                        .and_then(|roster| {
+                            roster.continuation(evidence.heartbeat, &evidence.replies)
+                        })
+                        .map(|proof| binding.renewal_client().continue_with(&proof));
+                    match dispatch.as_ref().and_then(|dispatch| dispatch.outcome) {
+                        Some(canaveral_supervisor::Outcome::Accepted(deadline)) => {
+                            // Only a deadline the timer now holds for this
+                            // request is an installed continuation.
+                            let armed =
+                                dispatch.and_then(|dispatch| dispatch.report.inventory.armed());
+                            if let (Some(roster), Some(arm)) = (&roster, armed) {
+                                if arm.deadline == deadline
+                                    && arm.request == Some(evidence.heartbeat.request)
+                                {
+                                    record_continuation(ContinuationRecord {
+                                        heartbeat: evidence.heartbeat,
+                                        permit: self.exact.key.work.permit.id,
+                                        deadline,
+                                        issuers: roster
+                                            .issuers(evidence.heartbeat, &evidence.replies),
+                                        installed: (self.clock)(),
+                                    });
+                                }
+                            }
+                            Reply::Delivered
+                        }
+                        Some(canaveral_supervisor::Outcome::Replay(_)) => Reply::Delivered,
+                        _ => Reply::Refused(Refusal::InvalidGrant),
                     }
                 }
                 Action::Activate(handoff) if state == State::Running => {
@@ -805,6 +986,10 @@ impl RunLoop {
                     } else {
                         Reply::Refused(Refusal::InvalidGrant)
                     }
+                }
+                Action::Maintenance(step, answer) => {
+                    let _ = answer.try_send(step.apply(binding, state));
+                    Reply::Uncertain
                 }
                 _ => Reply::Uncertain,
             };
@@ -842,14 +1027,16 @@ fn anchored_successors(
     current: &HostRenewalTrust,
     handoff: &RosterHandoff,
 ) -> Option<Vec<HostRenewalTrust>> {
-    handoff.verify().ok()?;
+    // The session never leaves the epoch of its pinned trust.
+    let epoch = current.epoch();
+    handoff.verify(epoch).ok()?;
     let policy = |trust: &HostRenewalTrust| {
         let config = trust.configuration();
         config.roster.policy(config.duration)
     };
     let chain: Vec<_> = std::iter::once(&handoff.anchor)
         .chain(handoff.steps.iter().map(|step| &step.checkpoint))
-        .map(HostRenewalTrust::from_verified_checkpoint)
+        .map(|checkpoint| HostRenewalTrust::from_verified_checkpoint(checkpoint, epoch))
         .collect::<Option<_>>()?;
     let pinned = chain
         .iter()
@@ -857,20 +1044,116 @@ fn anchored_successors(
     Some(chain.into_iter().skip(pinned + 1).collect())
 }
 
+// Placement evidence: one JSON record per event on the supervisor's
+// CLOCK_BOOTTIME, as documented in docs/vm-dispatch.md. `event` names the
+// record; every nanosecond field is a decimal string on `boot`.
 fn record_deadline(execution: Uuid, boot: Uuid, deadline_ns: u64) {
     tracing::info!(
         target: "canaveral::vm_placement_evidence",
-        execution = %execution, boot = %boot, deadline_ns = %deadline_ns,
+        event = "deadline", execution = %execution, boot = %boot, deadline_ns = %deadline_ns,
         "protected VM deadline applied"
     );
 }
 
-fn record_stop(execution: Uuid, boot: Uuid, stopped_ns: u64) {
+struct ContinuationRecord {
+    heartbeat: Heartbeat,
+    permit: u64,
+    deadline: Deadline,
+    issuers: std::collections::BTreeSet<Uuid>,
+    installed: Option<(Uuid, Instant)>,
+}
+
+/// A continuation the supervisor verified from reserved promises and whose
+/// deadline its timer now holds. A replay or a refusal writes nothing.
+/// `deadline_ns` is the host's send time plus the signed duration, like a
+/// grant's; `due_ns` is the installed due after the loss and quantum charges.
+fn record_continuation(record: ContinuationRecord) {
+    let heartbeat = record.heartbeat;
+    let (execution, request) = (heartbeat.execution, heartbeat.request);
+    let issuers = record
+        .issuers
+        .iter()
+        .map(Uuid::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let installed_ns = record
+        .installed
+        .filter(|(boot, _)| *boot == request.origin.boot)
+        .map(|(_, now)| now.0);
     tracing::info!(
         target: "canaveral::vm_placement_evidence",
-        execution = %execution, boot = %boot, stopped_ns = %stopped_ns,
+        event = "continuation", execution = %execution.generation, boot = %request.origin.boot,
+        permit = %record.permit, installation = %execution.target.installation,
+        host = %execution.target.host, workload = %execution.target.workload,
+        epoch = %execution.placement.epoch, incarnation = %execution.placement.incarnation,
+        generation = %execution.placement.generation, supervisor = %request.origin.supervisor,
+        challenge = %request.challenge, sent_ns = %request.sent.0,
+        duration_ns = %record.deadline.duration_ns,
+        deadline_ns = %request.sent.0.saturating_add(record.deadline.duration_ns),
+        due_ns = %record.deadline.due.0, issuers = %issuers,
+        installed_ns = installed_ns.map(tracing::field::display),
+        "protected VM continuation installed"
+    );
+}
+
+struct StopRecord {
+    execution: Uuid,
+    boot: Uuid,
+    permit: u64,
+    stopped_ns: u64,
+    cause: StopCause,
+    requested_ns: Option<u64>,
+    deadline_ns: Option<u64>,
+}
+
+fn record_stop(record: StopRecord) {
+    tracing::info!(
+        target: "canaveral::vm_placement_evidence",
+        event = "stop", execution = %record.execution, boot = %record.boot,
+        permit = %record.permit, stopped_ns = %record.stopped_ns, cause = record.cause.as_str(),
+        requested_ns = record.requested_ns.map(tracing::field::display),
+        deadline_ns = record.deadline_ns.map(tracing::field::display),
         "protected VM scope confirmed empty"
     );
+}
+
+struct LaunchRecord {
+    execution: Uuid,
+    boot: Uuid,
+    permit: u64,
+    dispatched_ns: u64,
+    returned_ns: u64,
+    state: VmState,
+}
+
+/// The launch cannot precede `dispatched_ns`; `state` is the driver's
+/// inventory when the dispatch returned at `returned_ns`.
+fn record_launch(record: LaunchRecord) {
+    tracing::info!(
+        target: "canaveral::vm_placement_evidence",
+        event = "launch", execution = %record.execution, boot = %record.boot,
+        permit = %record.permit, dispatched_ns = %record.dispatched_ns,
+        returned_ns = %record.returned_ns, state = vm_state_name(record.state),
+        "protected VM launch dispatched"
+    );
+}
+
+fn vm_state_name(state: VmState) -> &'static str {
+    match state {
+        VmState::Stopped => "stopped",
+        VmState::Running => "running",
+        VmState::Paused => "paused",
+        VmState::Installing => "installing",
+        VmState::Installed => "installed",
+        VmState::InstallFailed => "install_failed",
+        VmState::InstallCancelled => "install_cancelled",
+        VmState::Suspended => "suspended",
+        VmState::LaunchUnknown => "launch_unknown",
+        VmState::ExitedUnverified => "exited_unverified",
+        VmState::NotOwned => "not_owned",
+        // A state this build cannot name is not guessed at.
+        _ => "unknown",
+    }
 }
 
 fn terminal_state(

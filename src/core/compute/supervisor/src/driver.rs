@@ -470,8 +470,10 @@ impl<'a, D: Driver + 'static, S: Store> DriverBinding<'a, D, S> {
     }
 
     fn dispatch_inner(&mut self, event: Event<'_>, reserved: Option<ReservedRun>) -> Dispatch {
-        if matches!(event, Event::Renewal(_) | Event::Continuation(_))
-            && self.report().inventory.state() == VmState::Running
+        if matches!(
+            event,
+            Event::Renewal(_) | Event::Continuation(_) | Event::Maintenance(_)
+        ) && self.report().inventory.state() == VmState::Running
         {
             let checked = self.dispatch(Event::Tick);
             if checked.outcome.is_some() {
@@ -1015,6 +1017,113 @@ impl<'a, D: Driver + 'static, S: Store> DriverBinding<'a, D, S> {
                 Err(Outcome::DriverTimedOut)
             }
         }
+    }
+}
+
+impl<D: Driver + 'static> DriverBinding<'_, D, crate::FileStore> {
+    /// Begin a maintenance request for this live execution on the
+    /// supervisor's own origin and continuous clock, after observing the run.
+    /// `None` means the execution is not live with its ordinary authority
+    /// and confirmed arm, or that a durable preparation for this execution
+    /// can still extend that authority. Nothing here moves the record's
+    /// deadline or the arm.
+    pub fn begin_maintenance(
+        &mut self,
+    ) -> Result<Option<crate::MaintenanceRequest>, crate::MaintenanceRefusal> {
+        let (origin, now) = self.maintenance_sample()?;
+        Ok(self.store.begin_maintenance(origin, now)?)
+    }
+
+    /// Durably prepare the deadline of a verified offer for this live
+    /// execution, on the supervisor's own clock and timing. Without a
+    /// qualified bound nothing is observed or written. `None` means the offer
+    /// does not match the pending request and live execution, or its
+    /// deadline would not extend ordinary authority. Preparation never moves
+    /// the record's deadline or the arm.
+    pub fn prepare_maintenance(
+        &mut self,
+        offer: crate::VerifiedMaintenanceOffer,
+        bound: Option<crate::MaintenanceClockBound>,
+    ) -> Result<Option<crate::PreparedMaintenance>, crate::MaintenanceRefusal> {
+        if bound.is_none() {
+            return Err(crate::MaintenanceRefusal::NoQualifiedBound);
+        }
+        let (origin, now) = self.maintenance_sample()?;
+        let timing = self.machine.timing();
+        Ok(self
+            .store
+            .prepare_maintenance(offer, origin, now, timing, bound)?)
+    }
+
+    /// Observe the run before trusting the saved report, then sample the
+    /// supervisor's own origin and continuous clock.
+    fn maintenance_sample(
+        &mut self,
+    ) -> Result<(crate::ClockOrigin, Instant), crate::MaintenanceRefusal> {
+        use crate::MaintenanceRefusal as Refusal;
+        let refused = |dispatch: Dispatch| {
+            Refusal::Supervisor(dispatch.outcome.unwrap_or(Outcome::StartRefused))
+        };
+        if let Some(outcome) = self.offline {
+            return Err(Refusal::Supervisor(outcome));
+        }
+        if !self.machine.managed() {
+            return Err(Refusal::Supervisor(Outcome::Unmanaged));
+        }
+        let observed = self.dispatch(Event::Tick);
+        if observed.outcome.is_some() {
+            return Err(refused(observed));
+        }
+        let origin = self.machine.report().origin;
+        let now = self
+            .clock()
+            .map_err(|outcome| refused(self.disable(outcome)))?;
+        Ok((origin, now))
+    }
+
+    /// Install an authenticated maintenance activation on this live
+    /// execution, then return the second confirmation read back from the
+    /// durable record and its confirmed arm, as the reply to `solicitation`.
+    /// The confirmation's sample is taken after this call arrives and
+    /// carries `solicitation`, so the controller can tell it from a cached
+    /// reply to an earlier solicitation.
+    ///
+    /// The activation must name the exact offer this supervisor durably
+    /// prepared, with the same challenge list, request and deadline. The
+    /// deadline is charged with `bound`, a missing-time bound qualified over
+    /// the offered duration; without one nothing is installed. Every refusal
+    /// leaves the record, the arm and the watchdog as they were. A retry of
+    /// an installed activation returns a fresh confirmation without moving
+    /// the arm or the installed deadline.
+    pub fn install_maintenance(
+        &mut self,
+        activation: crate::VerifiedMaintenanceActivation,
+        solicitation: crate::SolicitationId,
+        bound: Option<crate::MaintenanceClockBound>,
+    ) -> Result<crate::MaintenanceConfirmation, crate::MaintenanceRefusal> {
+        use crate::MaintenanceRefusal as Refusal;
+        let refused = |dispatch: Dispatch| {
+            Refusal::Supervisor(dispatch.outcome.unwrap_or(Outcome::StartRefused))
+        };
+        let (origin, now) = self.maintenance_sample()?;
+        let installation = self.store.maintenance_installation(
+            activation,
+            origin,
+            now,
+            self.machine.timing(),
+            bound,
+        )?;
+        let dispatch = self.dispatch(Event::Maintenance(&installation));
+        match dispatch.outcome {
+            Some(Outcome::Accepted(deadline) | Outcome::Replay(deadline))
+                if deadline == installation.installed.deadline => {}
+            _ => return Err(refused(dispatch)),
+        }
+        let now = self
+            .clock()
+            .map_err(|outcome| refused(self.disable(outcome)))?;
+        self.store
+            .maintenance_confirmation(installation, solicitation, now)
     }
 }
 

@@ -514,35 +514,12 @@ except `cargo run`.
 
 ## Plan
 
-Each step is one change, in this order.
-
-- [x] Workspace, window and tests
-- [x] Theme, shell and navigation
-- [x] Tokio bridge, a fake client and error text. This change also reads the
-  session of the command line tool and adds a read-only account screen.
-- [x] Profiles, sign-in, setup and sign-out
-- [x] Live-data entity and the account screen. The account screen reads once
-  and has its loading, empty, error and signed-out states. It does not follow
-  changes yet.
-- [x] Mutation and one-time credential dialogs, profile edit and invitations
-- [x] Installation, organisations and diagnostics
-- [x] Organisation members, invitations and audit
-- [x] Project, grants and keys
-- [x] Nodes, capacity and configuration
-- [x] Node defaults, control set, join tokens and placement
-- [x] Virtual machines
-- [x] Queue and routes. This reaches parity with the deleted web client, except
-  for what is listed below.
-- [ ] macOS bundle, signing and notarisation
-- [ ] Linux package and desktop entry
-
-Later:
-
-- [ ] Logs
-- [ ] Terminal, with `alacritty_terminal` and our own element
-- [ ] Live screen: verified PNG frames drawn with `paint_image`, which drops the
-  previous image each time
-- [ ] The block editor, as a separate project
+The Console includes sign-in, profiles, account setup, organisation and
+project administration, nodes, placement, virtual machines, the queue
+and routes. See the [original delivery checklist](https://github.com/seventwo-studio/canaveral/blob/18541b1b44e590ebf21abfc5b38069e89e3663ae/src/apps/console/guide.md#plan)
+for the order in which the screens landed. Maintainers track upcoming
+work separately. The [API gaps](#gaps-in-the-api) below describe this
+revision.
 
 **Platforms.** macOS is first, then Linux. Windows follows when the SDK's private
 storage supports it.

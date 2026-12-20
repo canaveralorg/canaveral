@@ -32,13 +32,19 @@ sudo -n env "CNV_CONTAINER_FIXTURE=$CNV_CONTAINER_FIXTURE" unshare --net -- sh -
 ' fixture "$test_bin" "$case_name"
 check_container_fixture_cleanup
 
-ingress_case=node_enrolment::executor::worker::ingress::native::routed_ingress_admits_exact_ports_and_withdraws_before_address_reuse
-sudo -n env CNV_INGRESS_FIXTURE=1 unshare --net -- sh -ec '
-  ip link set lo up
-  if test -f /proc/sys/net/bridge/bridge-nf-call-iptables; then
-    sysctl -qw net.bridge.bridge-nf-call-iptables=0
-  fi
-  exec "$1" --exact "$2" --ignored --nocapture
-' fixture "$test_bin" "$ingress_case"
+for ingress_case in \
+  node_enrolment::executor::worker::ingress::native::routed_ingress_admits_exact_ports_and_withdraws_before_address_reuse \
+  node_enrolment::executor::worker::ingress::native::routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_backends
+do
+  # The ingress driver refuses the default limits under a 1024 descriptor limit.
+  sudo -n env CNV_INGRESS_FIXTURE=1 unshare --net -- sh -ec '
+    ulimit -n 65536
+    ip link set lo up
+    if test -f /proc/sys/net/bridge/bridge-nf-call-iptables; then
+      sysctl -qw net.bridge.bridge-nf-call-iptables=0
+    fi
+    exec "$1" --exact "$2" --ignored --nocapture
+  ' fixture "$test_bin" "$ingress_case"
+done
 
 "$test_bin" node_enrolment::executor::worker::ingress::tests:: --ignored

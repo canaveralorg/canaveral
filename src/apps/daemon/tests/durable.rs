@@ -985,6 +985,65 @@ async fn managed_bootstrap_reports_committed_loss_policy_after_restart() {
 }
 
 #[tokio::test]
+async fn local_status_reports_the_applied_loss_timing_profile() {
+    let work = WorkingDirectory::new();
+    let profile = work.path().join("loss-timing.json");
+    // The digest covers the committed profile's canonical serialization, not
+    // the submitted file's layout or key order.
+    std::fs::write(
+        &profile,
+        r#"{
+  "meshDrain": {"observerErrorNs": 7, "survivorClockLossNs": 6,
+                "fastObserverPpm": 1000002, "slowSurvivorPpm": 999998},
+  "executions": {},
+  "evidence": "durable local status fixture",
+  "provenance": "unqualified",
+  "version": 12
+}"#,
+    )
+    .unwrap();
+    // printf '%s' '{"version":12,"provenance":"unqualified","evidence":"durable local status fixture","executions":{},"meshDrain":{"slowSurvivorPpm":999998,"fastObserverPpm":1000002,"survivorClockLossNs":6,"observerErrorNs":7}}' | shasum -a 256
+    let applied = json!({
+        "status": "applied",
+        "version": "12",
+        "provenance": "unqualified",
+        "sha256": "adf9223c5f7962900c3253f54c7441686fe0cbdb2c14b2f3c012b1c8eda062b9",
+        "meshDrain": true,
+    });
+    let raft = replication_address().to_string();
+    for (submitted, expected) in [
+        (None, json!({"status": "absent"})),
+        (Some(&profile), applied),
+    ] {
+        let mut settings = json!({"enrolment_bind": "127.0.0.1:0"});
+        if let Some(path) = submitted {
+            settings["loss_timing_profile"] = json!(path);
+        }
+        std::fs::write(&work.config, serde_json::to_vec(&settings).unwrap()).unwrap();
+        let process = Daemon::command(&work, 0)
+            .args(["--system", "--replication-bind", &raft])
+            .spawn()
+            .unwrap();
+        let daemon = Daemon::from_child(process).await;
+        let reported = timeout(TIMEOUT, async {
+            loop {
+                let status = work.local_status().await;
+                if status["lossTiming"] == expected {
+                    break status;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("local status did not report the loss timing profile");
+        let text = reported.to_string();
+        assert!(!text.contains("durable local status fixture"));
+        assert!(!text.contains("slowSurvivorPpm"));
+        daemon.stop("-TERM").await;
+    }
+}
+
+#[tokio::test]
 async fn restarted_daemon_warns_about_a_conflicting_failover_setting() {
     let work = WorkingDirectory::new();
     let mut initial = Daemon::start(&work, 0).await;
@@ -1362,9 +1421,9 @@ fn state_format_version_is_a_standalone_probe() {
         canaveral_store::STATE_FORMAT_VERSION,
         canaveral_store::RAFT_FORMAT_VERSION,
     );
-    assert_eq!((schema, raft), (54, 47));
+    assert_eq!((schema, raft), (56, 47));
     let snapshot = canaveral_store::SNAPSHOT_FORMAT;
-    assert_eq!(snapshot, "CNVSNP43");
+    assert_eq!(snapshot, "CNVSNP44");
     assert_eq!(
         output.stdout,
         format!("schema={schema} raft={raft} snapshot={snapshot}\n").as_bytes()
@@ -2561,6 +2620,22 @@ async fn three_daemons_grow_and_fence_lost_quorum() {
         *leader == json!({"status":"unknown","reason":"quorum_unavailable"})
     })
     .await;
+    // Without a quorum the survivor still reads its own pins. No loss was
+    // stored here, so a successful read reports none.
+    let pins = timeout(TIMEOUT, async {
+        loop {
+            let status = surviving_work.local_status().await;
+            if status["raftLeader"]["reason"] == "quorum_unavailable"
+                && !status["lossPins"].is_null()
+            {
+                break status["lossPins"].clone();
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("local status did not report loss pins without a quorum");
+    assert_eq!(pins, json!({"status": "none"}));
     second = Daemon::from_child(start(
         "restore quorum",
         host,
@@ -2913,6 +2988,7 @@ async fn open_fixture_replica(control: &WorkingDirectory) -> canaveral_store::Sq
     // applied, and only the durable-admission gate can apply it on reopen.
     options.gate = std::sync::Arc::new(canaverald::control_renewal::ControlRenewalGate::new(
         canaverald::control_features::OrdinaryRenewal::Disabled,
+        canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
     ));
     options.membership_domain_effect = Some(std::sync::Arc::new(canaverald::ControlDomainEffect));
     let store = SqliteStore::open_replicated(path.join("store/state.sqlite3"), local, options)

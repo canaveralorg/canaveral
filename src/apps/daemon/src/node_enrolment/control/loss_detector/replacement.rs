@@ -104,6 +104,23 @@ async fn silence_to_replacement_survives_turnover_and_reopen() {
         ReplacementStep::ControlMember
     );
 
+    // Start the leader's wait while the host is still healthy. No wall
+    // clock sample is needed here, the simulation below drives silence.
+    assert!(store.failover().await);
+    Detector::default()
+        .turn_interval(store, &None::<BootClock>, None, true, true)
+        .await;
+    assert!(!store
+        .loss_detector_state()
+        .await
+        .unwrap()
+        .0
+        .iter()
+        .find(|host| host.node == source)
+        .unwrap()
+        .liveness
+        .suspect());
+
     for tick in [0, 5, 10] {
         interval(store, tick * SECOND)
             .await
@@ -144,6 +161,9 @@ async fn silence_to_replacement_survives_turnover_and_reopen() {
         .find(|host| host.node == source)
         .unwrap();
     assert!(source_observation.liveness.suspect());
+    // First loss attempt, one nanosecond before the safety floor. The
+    // next attempt must succeed at the floor, without a new 105 s wait.
+    simulation.now[initial].store(105 * SECOND, Ordering::Release);
     assert_eq!(
         attempt_loss(
             store,

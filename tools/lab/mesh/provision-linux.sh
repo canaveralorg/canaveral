@@ -16,6 +16,7 @@ Endpoint and gateway addresses must be reserved for this mesh. Each peer
 address needs an on-link next hop in the current host namespace. The script
 adds exact IPv4 host routes and creates its own veth, bridges and namespace.
 Review the host firewall before acknowledging host forwarding for prepare.
+prepare needs IPv4 forwarding already enabled; its dry run only reports that.
 Run teardown with the same topology arguments after stopping the mesh worker.
 HELP
 }
@@ -122,7 +123,12 @@ describe_forwarding() {
 if [[ $mode == prepare || $dry_run == true ]]; then
   forwarding=$(sysctl -n net.ipv4.ip_forward) || fail 'cannot inspect host IPv4 forwarding'
   if [[ $dry_run == true ]]; then describe_forwarding "$forwarding"; fi
-  if [[ $mode == prepare && $forwarding != 1 ]]; then fail 'host IPv4 forwarding must already be enabled'; fi
+  # A dry run changes nothing, so it prints the plan for review and names the
+  # prerequisite that prepare itself still refuses on.
+  if [[ $mode == prepare && $forwarding != 1 ]]; then
+    [[ $dry_run == true ]] || fail 'host IPv4 forwarding must already be enabled'
+    printf 'Unmet prerequisite: host IPv4 forwarding must already be enabled. prepare refuses until it is.\n'
+  fi
 fi
 
 owner="canaveral/$installation/$node"
@@ -182,7 +188,8 @@ verify_links() {
 absent_route() {
   local found
   found=$(ip -N -j -4 route show table main exact "$1/32") || fail 'cannot inspect host routes'
-  jq -e 'length == 0' <<<"${found:-[]}" >/dev/null
+  # Empty or malformed output is not evidence that the route is gone.
+  jq -se 'length == 1 and .[0] == []' <<<"$found" >/dev/null
 }
 direct_hop() {
   mesh_run ip -j -4 route get "$1" |
@@ -208,10 +215,20 @@ restore_routes() {
     restored=true
   done
 }
+remove_endpoint=false
+remove_peers=()
 verify_routes() {
-  mesh_verify_ipv4_route "$endpoint" "$route_protocol" dev "$host_link" || fail 'endpoint route differs from the owned route'
+  local peer
+  # Teardown can resume after DHCP loss or a partial route deletion. Check
+  # every surviving route before deleting the first, and never recreate one.
+  if [[ $mode == prepare ]] || ! absent_route "$endpoint"; then
+    mesh_verify_ipv4_route "$endpoint" "$route_protocol" dev "$host_link" || fail 'endpoint route differs from the owned route'
+    remove_endpoint=true
+  fi
   for peer in $peers; do
+    if [[ $mode == teardown ]] && absent_route "${peer%%=*}"; then continue; fi
     mesh_verify_ipv4_route "${peer%%=*}" "$route_protocol" gateway "${peer#*=}" || fail "peer route differs for ${peer%%=*}"
+    remove_peers+=("$peer")
   done
 }
 
@@ -229,10 +246,10 @@ if [[ -e $marker || -L $marker ]]; then
   verify_routes
   processes=$(ip netns pids "$namespace") || fail 'cannot inspect namespace processes'
   [[ -z $processes ]] || fail 'stop the mesh worker and any other namespace processes before teardown'
-  for peer in $peers; do
+  for peer in ${remove_peers[@]+"${remove_peers[@]}"}; do
     run ip -4 route del "${peer%%=*}/32" via "${peer#*=}" proto "$route_protocol"
   done
-  run ip -4 route del "$endpoint/32" dev "$host_link" proto "$route_protocol"
+  if $remove_endpoint; then run ip -4 route del "$endpoint/32" dev "$host_link" proto "$route_protocol"; fi
   run ip link del "$host_link"
   run ip netns del "$namespace"
   run rm "$marker"

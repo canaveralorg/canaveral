@@ -62,6 +62,19 @@ pub(super) enum Node {
         #[arg(long)]
         endpoint: Vec<String>,
     },
+    /// Drain a VM host so control moves its cluster VMs elsewhere. Pass
+    /// --operation-id to retry the same drain safely.
+    Drain {
+        node_id: Uuid,
+        #[arg(long)]
+        version: u64,
+    },
+    /// Let a drained VM host take placements again.
+    Undrain {
+        node_id: Uuid,
+        #[arg(long)]
+        version: u64,
+    },
 }
 
 #[derive(Subcommand)]
@@ -217,6 +230,12 @@ impl Node {
                     .rotate_node_identity(node_id, version, Body::raw(body))
                     .untyped()
             }
+            Self::Drain { node_id, version } => client
+                .set_node_placement(node_id, version, Body::raw(json!({"draining": true})))
+                .untyped(),
+            Self::Undrain { node_id, version } => client
+                .set_node_placement(node_id, version, Body::raw(json!({"draining": false})))
+                .untyped(),
         };
         api.send(call).await
     }

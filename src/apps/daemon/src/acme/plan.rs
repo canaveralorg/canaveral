@@ -6,8 +6,8 @@
 
 use super::Phase;
 use canaveral_domain::{
-    HostnameClaim, HostnameOrder, HostnameOrderFailure as Failure, HostnameOrderState as State,
-    HostnameState, Timestamp,
+    canonical_hostname, HostnameClaim, HostnameOrder, HostnameOrderFailure as Failure,
+    HostnameOrderState as State, HostnameState, Timestamp,
 };
 
 /// What the worker does with a claim before any authority request.
@@ -51,8 +51,13 @@ pub(super) fn prepare(
     wrapping_ready: bool,
 ) -> PrepareAction {
     let Some(order) = active(claim, order) else {
+        // A claim committed before its name was reserved, such as one under
+        // `cvl`, stays on record but is never served, so it gets no new
+        // attempt: the authority would refuse the name, and every attempt
+        // spends the project's and the installation's daily orders.
         return if wrapping_ready
             && matches!(claim.state, HostnameState::Verified | HostnameState::Active)
+            && canonical_hostname(&claim.hostname).as_deref() == Ok(claim.hostname.as_str())
         {
             PrepareAction::BeginAfterProofRefresh
         } else {
@@ -166,6 +171,10 @@ mod tests {
         let published = |deadline| order(ATTEMPT, State::ChallengePublished, deadline);
         let creating = order(ATTEMPT, State::Creating, None);
         let stale = order(Uuid::from_u128(8), State::Creating, None);
+        let reserved = |state, order_attempt| HostnameClaim {
+            hostname: "app.cvl".into(),
+            ..claim(state, order_attempt)
+        };
         let cases: Vec<(
             HostnameClaim,
             Option<HostnameOrder>,
@@ -180,6 +189,24 @@ mod tests {
             (claim(Pending, None), None, 0, true, Idle),
             (claim(Withdrawing, None), None, 0, true, Idle),
             (claim(Released, None), None, 0, true, Idle),
+            // A name reserved after its claim was committed gets no new
+            // attempt, but its withdrawal still cancels an active one.
+            (reserved(Verified, None), None, 0, true, Idle),
+            (reserved(Active, None), None, 0, true, Idle),
+            (
+                reserved(Withdrawing, Some(ATTEMPT)),
+                Some(creating.clone()),
+                0,
+                true,
+                Cancel,
+            ),
+            (
+                reserved(Active, Some(ATTEMPT)),
+                Some(creating.clone()),
+                0,
+                true,
+                Step,
+            ),
             // A stored order from another attempt is not active.
             (
                 claim(Verified, Some(ATTEMPT)),

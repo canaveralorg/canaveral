@@ -102,11 +102,25 @@ pub fn check_inventory_grant(
     request: &LeaseRenewal,
     term: u64,
 ) -> StorageResult<()> {
+    check_inventory_grant_in(reader, request, term, installation_epoch(reader)?)
+}
+
+/// [`check_inventory_grant`] for a grant written in `epoch`, which a store
+/// after recovery keeps as a hold from an earlier epoch. The grant must name
+/// an execution of that epoch, never of a later one, and `epoch` may not be
+/// past the committed epoch.
+pub fn check_inventory_grant_in(
+    reader: &dyn Reader,
+    request: &LeaseRenewal,
+    term: u64,
+    epoch: u64,
+) -> StorageResult<()> {
     let key = RecordKey::LeaseAdmission(AdmissionId::new(request.execution.execution_generation));
     let entry = lease_inventory_row(reader, &key)?.ok_or(StoreError::Corrupt)?;
     if entry.retired()
         || entry.admission().execution != request.execution
-        || request.execution.epoch != installation_epoch(reader)?
+        || epoch > installation_epoch(reader)?
+        || request.execution.epoch != epoch
         || request.duration_nanos != LEASE_DURATION_NS
         || !matches!(entry.record(request, term)?, Err(ErrorCode::AlreadyExists))
     {
@@ -862,6 +876,15 @@ mod tests {
             check_inventory_grant(&tx, &renewal, 1),
             Err(StoreError::Corrupt)
         );
+        // Kept as a hold of the epoch that wrote it, the old grant restores
+        // only at that epoch, never as one of the current or a later epoch.
+        assert_eq!(check_inventory_grant_in(&tx, &renewal, 1, 1), Ok(()));
+        for epoch in [2, 3] {
+            assert_eq!(
+                check_inventory_grant_in(&tx, &renewal, 1, epoch),
+                Err(StoreError::Corrupt)
+            );
+        }
         assert_eq!(
             check_renewal(&tx, &renewal, &fact).unwrap(),
             Err(LeaseRefusal::UnsupportedEpoch)
@@ -879,6 +902,10 @@ mod tests {
         tx.put(key, Record::LeaseLedger(Box::new(current))).unwrap();
         assert!(tx.has_active_protected_execution(ACTOR).unwrap());
         assert_eq!(check_inventory_grant(&tx, &renewal, 1), Ok(()));
+        assert_eq!(
+            check_inventory_grant_in(&tx, &renewal, 1, 3),
+            Err(StoreError::Corrupt)
+        );
         assert_eq!(check_renewal(&tx, &renewal, &fact).unwrap(), Ok(()));
         assert_eq!(fact.asked.get(), 2);
     }

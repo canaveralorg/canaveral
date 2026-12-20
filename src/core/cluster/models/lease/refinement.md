@@ -143,8 +143,323 @@ The offline selector requires one matching receipt from every survivor.
 It orders the frozen frontiers by term, leader node ID, then index and
 breaks equal-log-ID ties by lowest survivor node ID. The selected receipt
 identifies both the log frontier and its own snapshot base.
-Authentication of the roster and approval, receipt exchange and
-conversion, the drain, and new-epoch startup still need runtime wiring.
+
+Two availability cases still need a decision before enabling intake.
+If the candidate pledges before expiry and another survivor first receives
+the approval after expiry, that survivor cannot accept it. A new nonce
+cannot replace the candidate's pledge. Also, survivors with different
+applied recovery keys may be unable to verify one common approval.
+In both cases the missing receipt prevents seeding. An operator must
+never clear a surrender to work around either refusal.
+
+The signed intake verifies the approval against the local copy of the
+installation recovery key and binds it to the survivor's frozen state (D124). It retries
+the identical approval idempotently, refuses any other use of a taken nonce
+and records refusals of authentic approvals. Its entry point is disabled in
+this build. Authentication of the roster, receipt exchange and conversion,
+the drain, and new-epoch startup still need runtime wiring.
+
+The offline [publication](../../store/src/recovery/publish.rs) covers
+`Publish` and `Start` for D123. It requires the candidate's pledge to come
+from a signed approval that verifies under its durable key, every
+survivor's receipt and the seed journal written after the drain, which
+records the candidate as the boot node ID. It checks that the image is
+still the selected frozen log and snapshot base, replayed, at the new
+epoch, with an installation record and one stable roster naming the
+candidate, and refuses a membership change, seal or leader command in
+flight. It boots the replayed state under the candidate's node ID with one
+membership entry in a fresh term that makes the candidate the sole voter,
+also when another survivor supplied the log. It keeps every replayed pin,
+hold, offer and revocation and never writes the frozen stores. It stages,
+syncs and renames the result, so a crash leaves no store or the complete
+one and a retry confirms the same receipt. A retry first removes the
+staging file with any write-ahead log, index or journal an interrupted
+attempt left beside it, because a stale log would replay into the fresh
+copy.
+
+The sole-voter roster drops every other old issuer's CA from the trust
+bundle, so the same transaction removes their control authority from the
+domain (D34), as an applied membership change does. The caller supplies
+the membership domain effect, which must be the version the last control
+entry of the frozen log recorded. It runs for every old voter and learner
+the new roster no longer trusts, then for any other node row that still
+carries the control role or a CA, such as a row of another incarnation or
+a node outside the old roster. The candidate's row is left as it is. If any
+other row still grants control authority afterwards, publication refuses
+and leaves no store, so mesh TLS, join material and report admission in
+the new epoch trust only the candidate. The candidate keeps its own
+authority: its row must leave the domain effect unchanged, and when the
+new roster trusts the candidate's CA, the row must carry the control
+role and that CA at the roster's incarnation. Otherwise publication
+refuses and leaves no store. Old membership receipts stay only
+under a trusted roster, whose snapshot can carry them.
+
+The same transaction revokes the mesh key of every node the verified
+approval lists, lost voters and host-only nodes alike, so the recovery
+epoch never runs with a listed key admitted. Each listed node row gets
+the revocation an ordinary lost host gets (D110): its current
+incarnation under the key the row records, uncleaned and without a
+recovery successor, so cleanup, rejoin and replacement treat it as they
+treat any revocation. A listed incarnation already revoked under that key
+keeps its revocation; one of an earlier incarnation does not stand in for
+the current key. Every replayed revocation and read-back stays. A mesh
+revision is the log index of the entry that committed it, and one entry,
+the sole-voter membership entry, commits all of these, so they share its
+index in consecutive slots by node ID. The first plan of the epoch has
+that revision and carries them together, one read-back through it covers
+them all, and no old-epoch read-back reaches it. The journal keys slot 0
+by the bare index as before and later slots as `index.slot`, which only
+publication writes. A listed node without a row has no mesh key in the
+replicated state. Publication refuses instead of skipping a listed key
+when an unlisted node holds the same key (`ListedMeshKeyShared`), when
+the listed incarnation is revoked under another key
+(`ListedMeshFenceConflict`) and when the journal lacks room
+(`MeshFenceCapacity`), and it checks that every unlisted node keeps
+exactly its mesh authority.
+
+A candidate store has one publication target, derived and never chosen
+by the caller: `recovery-publication/store.db` inside the frozen store's
+own physical directory, which holds no other store. Every retry, restart,
+symlink, redundant path or rename within that directory reaches the same
+target, finds the publication there and confirms it, so one frozen
+candidate never yields two stores of the recovery epoch. Publication
+refuses a frozen database file with a second hard link and a target
+directory that is a link or not a directory, and it creates the
+directory durably only after every premise holds. The binding needs no
+schema change and never writes the frozen store. A copy of the frozen
+store, or a database moved to another directory, is another file with a
+target of its own, so the runtime must not copy or move a frozen
+candidate store and must start the recovery epoch from
+`publication_target`.
+
+A target returned as usable may hold acknowledged writes of the recovery
+epoch, so it is never built again from the seed. A durable witness,
+`recovery-publication.witness` in the candidate's directory and outside
+the target directory, binds the frozen candidate file, the publication
+receipt, the new epoch and, once published, the target file. It is
+written under the candidate's ownership lock, through a synced
+temporary file and rename, as staged before the target is renamed into
+place and as published before publication returns, so Start must follow
+a successful `publish`. A retry after a crash at any step stages the
+same store again or confirms it. Afterwards a missing target or target
+directory refuses with `PublicationLost`, another file in its place, a
+target without a witness or a target changed under a staged witness
+with `PublicationReplaced`, and a damaged witness or one of another
+candidate file, publication or epoch with `PublicationWitnessInvalid`.
+The witness depends on the storage system preserving both identity and
+history. A file-by-file copy that changes the recorded device or inode
+numbers refuses. Device renumbering on reboot can also reject the original
+candidate or target. Keep the node offline, verify the original volume
+and its mount, and restore the original storage mapping before retrying.
+If that identity cannot be verified, leave the node fenced. There is no
+supported way to rebind a witness. Never delete or edit it to force a
+retry.
+
+A snapshot or block restore can roll back the witness and database while
+preserving both identities. Publication can then confirm an older store
+that has lost acknowledged writes. In-place rollback and inode reuse can
+also go undetected. Losing both witness and target can look like first
+publication. A staged witness restored without its target can look like
+an interrupted publication and permit restaging. Never start a recovered
+epoch from a rolled-back volume or a mixture of backup generations.
+
+The [tests](../../store/src/recovery/publish_tests.rs) cover a candidate
+booting the other survivor's image, the lone survivor, crashes before and
+after the rename with stale sidecars, a retry after start, each missing
+premise and byte-identical frozen stores. Crashes before and after the
+staged witness, after the rename and after the published witness
+converge, and a target never returned as usable is staged again even
+when its directory is gone. After start and a write, a moved, missing
+or replaced target, a missing target directory, a deleted or
+rolled-back witness and an aliased, torn, edited or rebound witness are
+refused without regenerating the target. They show one fixed target
+through a file link, a directory link, a redundant path and a rename,
+and refusal of a hard-linked store and of a linked or non-directory
+target. With a trusted roster they
+show removed voters, a learner, a row of a newer incarnation and a node
+outside the roster losing control authority in the publication, its
+snapshot, a restart and the join material, while the candidate keeps its
+own. A domain effect that removes nothing, fails, has another version or
+also strips the candidate is refused, and so is a trusted candidate row
+without the control role, with another CA or at another incarnation.
+For mesh keys they show two of four lost voters revoked at one cut, one
+under a newer incarnation, through start, the rebuilt snapshot and a
+restart; one of two with listed host-only nodes, an earlier
+incarnation's revocation, an already revoked host, a host without a row
+and the newest old read-back, through a retry and crashes before and
+after the rename; unlisted survivors, learners and hosts keeping their
+authority; and each refusal, and a read-back that would already reach
+the cut, leaving no store.
+
+The domain [rejoin transition](../../../domain/src/apply/compose/rejoin.rs)
+covers `Join`, `Clean` and `Promote` for a non-control survivor (D32). It
+refuses outside an epoch a recovery started, so it cannot run while
+`RECOVERY_ENTRY` keeps publication refused, and no command reaches it.
+`Join` takes an older-epoch offer (D122: an epochless one counts as epoch
+1) for the node's current incarnation, with its recorded enrolment key and
+a fresh mesh key that no node or revocation holds. It refuses a node that
+still has control authority, a reservation or a project network slice. In
+one write it makes the node the next incarnation in `Joining`, clears its
+certificate, bumps its ledger revision, revokes the earlier incarnation's
+mesh key, marks the copies that incarnation held stale while keeping their
+bytes charged, and drops its cleanup-run tracking. Commands for the earlier
+incarnation are refused as stale. `Join` marks the exact returning
+incarnation on the previous key's revocation, including one committed
+before the return. If the key has since rotated or that revocation is
+already cleaned, the request is refused without changing the journal.
+Only the marked successor is quarantined. Ordinary token enrolment after a
+loss still activates before confirming mesh cleanup. An operator can
+remove the quarantined incarnation, discard its copies and enrol a later
+incarnation with a new token. The mesh gate still requires cleanup.
+`Promote` checks the cleanup report against the current state in the same
+write that activates the node. It checks the incarnation and keys, the current
+ledger revision, a revocation journal at least as new as the committed one,
+no execution outside its assignments, no ephemeral leftover, no attached
+volume, exactly the charged copies kept stale, a new unique certificate
+fingerprint and an issuer that is an active control node's current CA. It
+then closes every open revocation of that node's earlier incarnations.
+The report covers the entire journal and stale-copy inventory. Leaving
+one open would still exclude the new key. The revoked keys stay barred.
+Both steps are idempotent, change nothing when refused and read only
+committed records, so a restart or snapshot keeps the quarantine.
+ The [tests](../../../domain/src/apply/rejoin_tests.rs)
+cover each refusal, stale commands, a copy discarded after the report,
+replay from the same records and corrupt fences.
+
+The store's [survivor rejoin](../../store/README.md#survivor-rejoin)
+commits both steps through leader-local Raft entries that apply only in a
+recovery epoch. Each entry is bound to its committing leader, term, exact
+roster, installation and epoch. Promotion needs mesh exclusion for every
+revocation it closes, bound to that revocation's position, incarnation and
+key. Exclusion means committed read-back or a full drain under the
+committed, qualified mesh drain bounds, and the certificate's issuer must be
+the committing leader. A store of the initial epoch never proposes either
+entry and refuses both at apply. The
+[tests](../../store/src/recovery/rejoin_tests.rs) publish an epoch from an
+initial-epoch store with an enrolled host, commit the join, keep the
+quarantine across restart and against ordinary activation, and refuse a
+dirty report. After the drain they promote and rerun. They also refuse
+forged authority of an old epoch, term, roster, leader, incarnation or
+installation, stale actors and senders, foreign issuers and missing,
+partial, short, rebound or reordered exclusion. They wait for qualified
+bounds and a continuous clock, and refuse everything on an initial-epoch
+store. The [store integration test](../../store/src/recovery/store_integration_tests.rs)
+uses a two-of-four cut without VM dispatch history. It keeps slot 1 in
+quarantine across a restart, refuses stale cleanup and a proof for slot 0,
+then promotes the returning node after a full drain. That node joins as an
+empty learner and catches up across another restart. Slot 0 stays open.
+A second run of that cut selects an image with a real keyed grant and
+dispatch activation; the learner joins only after the epoch certifies its
+own voter afresh, and keeps the grant and both slots across restart.
+There, before and after the restart, a report forwarded as the earlier
+incarnation is refused at the leader, and committed commands addressed to
+it apply as `StaleIncarnation`. The same commands for the rejoined
+incarnation apply on both nodes.
+
+The runtime must meet these requirements before enabling rejoin.
+
+- Call the store paths only after releasing or moving the earlier
+  incarnation's assignments and network slices.
+- Authenticate the enrolment key on the join path and the cleanup report
+  as the new incarnation, as the store's authenticated wrappers require.
+  Former control nodes without a recorded enrolment key need another
+  identity proof.
+- Issue the certificate from the leader's (the candidate's) CA and hand it
+  over only after promotion commits.
+- Run a build that decodes the rejoin entries on every member of the
+  recovery epoch.
+- Have the returning node discard its old store and persist its new
+  epoch and incarnation before taking commands. Restore any control role
+  through membership.
+- Exclude any interim reader or peer that would discard the quarantine
+  marker.
+
+These gates remain before recovery by approval can be enabled:
+
+1. **Old readers (met).** Publication writes the first noninitial epoch
+   with schema 56, `CNVSNP44` and ALPN `canaveral-store/32`, which
+   changed together. Every earlier binary refuses that store at open,
+   refuses its snapshots by marker and fails ALPN negotiation with its
+   peers, so none can open the new epoch or install its state. The
+   [old-reader tests](../../store/src/tests/old_readers.rs) pin those
+   checks. `RECOVERY_ENTRY` still keeps publication refused for the
+   remaining gates.
+2. **Snapshots for new members (met in the store).** The rebase keeps
+   every replayed renewal confirmation, maintenance offer, activation and
+   dispatch capability exactly as its old leader wrote it, and records the
+   sole-voter entry that opened the epoch as a recovery base in the
+   control state, one per recovery. Snapshot validation derives from the
+   bases the epoch that wrote each position. A claim stays valid only when
+   its leader is of that epoch, its position lies after the base that
+   opened the epoch and in a term below the base that closed it, and its
+   roster revision lies in the same epoch. An activation belongs to its
+   offer's epoch. A store of the initial epoch has no base and an
+   initial-epoch snapshot carrying one is refused, so ordinary acceptance is
+   unchanged. A new-epoch snapshot needs exactly one base per recovery. An
+   old claim retagged with the new epoch, an old claim on the new roster or
+   past the base, and a missing, extra or misplaced base are each refused.
+   Restoring a keyed protected confirmation checks its ledger at the epoch
+   that wrote it, never at a later one, and a confirmation must name an
+   execution of its own leader's epoch. Publication refuses with
+   `InheritedStateInvalid`, and leaves no store, when a replayed hold would
+   not stay valid in such a snapshot, or when a keyed protected
+   confirmation is not filed under its execution or would not restore
+   against the published inventory and ledger
+   ([keyed grant tests](../../store/src/recovery/grant_tests.rs)). The
+   [tests](../../store/src/recovery/publish_tests.rs) publish an image
+   carrying old-epoch holds, start the epoch, build its snapshot and install
+   it on a member of the new epoch, which then holds the same obligations.
+   The store also provisions a genuinely empty learner of a non-initial
+   epoch behind the disabled entry point (`recovery::create_learner`). It
+   holds no installation or epoch record, stores and applies no log before
+   its first snapshot, takes the epoch only from a snapshot of exactly its
+   installation and epoch, and then catches up, restarts and holds the same
+   obligations as a learner that cannot vote or campaign. Publication
+   compacts the replayed log, so Raft starts every new member from a
+   snapshot. VM dispatch support is per epoch: the inherited capability
+   stays exactly as the old leader wrote it and certifies only old-epoch
+   identities, so before its first membership entry the recovery epoch's
+   leader negotiates support afresh and commits a capability of its own,
+   and promotion certifies each new voter again. The
+   [dispatch tests](../../store/src/recovery/dispatch_tests.rs) add a
+   genuinely empty, gated learner through Raft to an epoch published from a
+   store with a real keyed protected grant and a real dispatch activation,
+   and the [publication tests](../../store/src/recovery/publish_tests.rs)
+   join and promote a learner on the hold-carrying image. The daemon still
+   has to create such a member (gate 4). Pruning inherited holds once they can no longer be used
+   stays with the activation-record work.
+3. **Holds bound to the old epoch (met).** The published store keeps the
+   source's renewal floor, promise reservations and loss anchor, but
+   their samples come from the source's clock. An origin names one boot
+   of one machine, and a cloned or restored machine can report another's
+   origin, so no sample of the candidate's clock is ever compared with a
+   copied one. The [first start](../../store/src/recovery/clock.rs) of a
+   publication forgets the copied renewal cutoff and watermark and marks
+   the promise journal uncertain, in the transaction that starts the
+   renewal state, and records that it did so. The floor, each
+   reservation's full original hold and every maintenance offer and
+   activation stay. The first qualified sample then stamps a fresh cutoff
+   and restarts each hold in full, so every wait ends no earlier than the
+   original. This also applies when the candidate publishes its own log.
+   Later starts keep the candidate's own samples under the ordinary
+   restart rules. The copied loss anchor names an
+   old-epoch leader, which no recovery-epoch authority matches, and every
+   startup discards it. The
+   [clock tests](../../store/src/recovery/clock_tests.rs) publish another
+   survivor's image and a lone survivor's own image. For the other
+   survivor's image they check a different clock origin and a reused
+   origin both ahead of and behind the copied reading. They check a
+   missing clock and a nil boot ID at first start, then a valid sample.
+   They also cover restart on the same clock, reboot and a lone survivor
+   reusing its own clock. Without the first-start rule, a reused origin
+   admits the copied cutoff and a journal from before clock sessions
+   drains a reservation early.
+4. **Runtime.** A production entry point, the fixed epochs listed below,
+   starting the recovery epoch from the candidate's fixed publication
+   target, the daemon's control domain effect passed to publication,
+   the runtime wiring of survivor rejoin listed above and acceptance on
+   real machines. Publication itself revokes the listed nodes' mesh keys;
+   serving and acknowledging the epoch's plans is the existing D110 path.
 
 The older `RecoveryProof` timing model assumes an approval-time
 anchor and covers a joint cut given independent authentication of both
@@ -162,22 +477,105 @@ a store marker at the initial epoch. Recovery must publish the first
 noninitial committed epoch with a matching marker and an incompatible
 durable format version in the same cut. Earlier binaries validate the
 marker but can ignore an unknown committed record at open. The format
-version must force those readers to refuse the recovered store. Change
-the snapshot format and replication ALPN together with the schema version
-so old peers receive an explicit refusal before installing state.
+version forces those readers to refuse the recovered store: schema 56,
+`CNVSNP44` and `canaveral-store/32` changed together, so old peers receive
+an explicit refusal before installing state.
 
-The later runtime steps must move the remaining fixed epochs. These are
-`LEASE_EPOCH` in the daemon's `control_renewal.rs`,
-`compute/protected.rs` and `node_enrolment/renewal.rs`, `EPOCH` in
-`node_enrolment.rs`, and the daemon's store open in `config.rs`, which
-refuses any marker outside epoch 1. In the store, these are the
-`create_replicated` bootstrap guard in `lib.rs` and the
-`OpenMode::EmptyMember` creation guard in `database.rs`.
+Renewal authority, roster selection and protected VM issuance in the
+daemon no longer use the fixed `LEASE_EPOCH`. They compare exactly against
+one `AuthorityEpoch` in `control_renewal.rs`, taken only from local
+evidence:
+
+- The consensus gate takes it from the store marker the replica opens.
+  It refuses campaign, vote and append requests from a peer of another
+  epoch, durable votes, appends and acknowledgements that name another
+  epoch, relays from a node of another epoch, and renewal, loss and
+  promise authority for an execution of another epoch, including at
+  signing.
+- The renewal lane takes it from the store marker and pins it at
+  startup. It requires the applied membership view and the roster
+  checkpoint to carry the same epoch. Renewal refuses a request of another
+  epoch. Renewal, first placement and VM stop project the roster only at
+  the lane's epoch. A lane whose store marker no longer matches its pin
+  refuses everything.
+- First placement and VM stop also require the execution to carry the
+  trusted local epoch of the decision, never one a claim, report or reply
+  names. Control takes the lane's pin when issuing a grant or accepting a
+  stop and its own store marker when checking running and withdrawn work.
+  A member verifying a grant takes its own verified checkpoint.
+  Each checks the claim's own shape first, so a malformed claim is still
+  refused as such before an unavailable lane. The
+  [first placement](../../../../apps/daemon/src/node_enrolment/first_placement.rs)
+  and [VM stop](../../../../apps/daemon/src/node_enrolment/control/vm_stop.rs)
+  tests cover matching and crossed epochs.
+- A joining member saves the offer's epoch before contacting a voter.
+  Older enrolment files and offers without an epoch mean epoch 1 (D122).
+  A retry, the first unsigned checkpoint and each subsequent checkpoint
+  must match the saved epoch. A first voter hosting workloads pins the
+  epoch of its own committed checkpoint. A roster handoff must carry the
+  verifier's epoch in its anchor and every step. The protected VM host
+  refuses admissions, rosters, records and handoffs of any other epoch.
+- A running member takes its epoch from its saved pin and starts only in
+  epoch 1, so an authentic or edited pin of a later epoch starts no lane.
+  Dispatch replies, the member's mesh plan binding and the local VM
+  sessions it renews, reports and starts must name that pin exactly.
+  The heartbeat worker checks the same pin before it asks the supervisor
+  to record a request. A lane that sees another epoch in the watched
+  member state skips that round.
+
+Epoch 1 stays the bootstrap epoch. Under D122 an epochless offer belongs
+to epoch 1 (`AuthorityEpoch::admits_offer`). A process never moves to
+another epoch: a recovered epoch starts a new process from the published
+store. The [tests](../../../../apps/daemon/src/control_renewal.rs) cover
+older, current and newer epochs for each of these paths.
+
+These fixed epochs remain, and each still refuses everything outside epoch
+1, so recovery by approval stays disabled:
+
+- `EPOCH` in the daemon's `node_enrolment.rs`. It gives the enrolment
+  subject's replication identity its epoch and fixes the epoch in control
+  request defaults and enrolment (`control.rs`), the container executor,
+  mesh scopes and plan projection, the mesh worker's scope, control's
+  local mesh, ingress control, the key a member VM session is prepared
+  under and replica provisioning (`replica.rs`).
+  The container executor takes its placement epoch and the epoch its
+  driver admits for each deadline from the verified checkpoint that
+  projects its roster. It refuses a checkpoint outside `EPOCH`, including
+  one a member reaches by editing its private state, before control
+  contact, and admits no deadline outside epoch 1
+  ([tests](../../../../apps/daemon/src/node_enrolment/executor.rs)).
+- The daemon's store open in `config.rs`, which refuses any marker outside
+  epoch 1.
+- In the store, the `create_replicated` bootstrap guard in `lib.rs` and
+  the `OpenMode::EmptyMember` creation guard in `database.rs`. Only
+  `recovery::create_learner`, which refuses while `RECOVERY_ENTRY` is
+  disabled, creates an empty learner of a later epoch.
+- `ProtectedVmHost::new` has no production caller yet. The host executor
+  must pass the host's verified epoch when it is wired.
 
 The enrolment certificate subject has no epoch. Rejoin must make old
 credentials ineligible and require a new incarnation and fresh key.
 Session admission must match the peer's epoch and admitted incarnation
 and key before allowing any Raft or execution authority.
+
+Admission compares each peer-supplied epoch with the local one and never
+takes it for the local one. The store's local epoch is its marker, which
+open matches with the committed epoch record and the transport's own leaf.
+Its TLS handlers, frame check and request handlers admit exactly that
+epoch. An older peer gets the structured old-epoch refusal, and zero or a
+newer one gets the plain refusal. The daemon's control port uses the
+store marker as its local epoch. It refuses an older request with the
+structured reply, as before. It refuses epoch zero as invalid and a
+newer request with the reply its handler gives an invalid one, before
+any handler runs. Enrolment requires the offer's epoch to equal the
+marker's. A member accepts its first checkpoint only at the offer's
+persisted epoch. Legacy files without a pin belong to epoch 1 (D122).
+Every later checkpoint keeps the anchor's epoch. The
+[store](../../store/src/replication/tests.rs),
+[TLS](../../store/src/replication/tests/tls_processes.rs),
+[control](../../../../apps/daemon/src/node_enrolment/recovery_tests.rs) and
+[member](../../../../apps/daemon/src/node_enrolment/member.rs) tests cover
+current, older, newer and zero epochs.
 
 ## Heartbeats and ordinary lease renewal
 
@@ -726,12 +1124,61 @@ Open implementation obligations:
   supervisor's `maintenance_deadline` subtracts `lost_host_ns`, certified at
   250 ms over the supported 90-second lease hold. Maintenance needs a separate
   bound or certification over `MAX_MAINTENANCE_DURATION_NS` (one hour).
-- Before daemon wiring, pass the offer's challenge set for the local host to
-  `VerifiedMaintenanceOffer::from_verified` so the supervisor can check that
-  the offer names its request.
+- Before enabling loss after maintenance, qualify a controller-side bound for
+  `maintenance_loss_timing` over the offered interval. The store refuses fresh
+  loss of an activated node until one is supplied.
+- The supervisor checks that the challenge list passed to
+  `VerifiedMaintenanceOffer::from_verified` names its request and binds
+  the list through installation. The daemon still has to authenticate
+  the committed offer, match its exact host incarnation and check the
+  list against every local protected execution. It may deliver only an
+  activation committed and applied for that offer.
+- Before delivering an activation, require a format or capability fence
+  that excludes readers which ignore or discard activations. Otherwise
+  an older leader could admit a fresh loss during a maintenance hold.
 - Gate any change to the one-hour cap on a cluster capability. The cap is
   consensus-relevant because both offer application and snapshot validation
   enforce it.
+- The store's planned shutdown gate (`PlannedShutdownConfirmations`)
+  charges each confirmation's age from a controller sample taken before
+  issuing an exact, single-use solicitation for that request, so the age
+  covers delivery both ways and the gate assumes no delivery bound. It
+  refuses unsolicited, crossed, mismatched and repeated replies, receipts
+  across a controller clock break, and a host whose reply to a later
+  solicitation is no fresher than its earlier reply. It also requires the
+  activation's offer to name exactly the live protected executions of the
+  applied lease inventory, one request each, refuses while a permit could
+  still be admitted, and refuses at the decision when that set changed.
+  The supervisor binds the solicitation's ID into the confirmation it
+  samples after the install call carrying it arrives, and the gate counts
+  a confirmation only as the reply to the solicitation it is bound to, so a
+  cached or delayed first reply cannot be relabelled as fresh. The daemon
+  still has to deliver solicitations and relay the confirmation and its
+  solicitation unchanged; nothing authenticates the supervisor to the
+  controller. A qualified host and controller rate,
+  a positive stop tail and a native outage remain open, and nothing calls
+  the gate.
+- The gate's clearance holds only at its decision. The stop comes later,
+  and nothing at HEAD prevents the leader from appending, committing and
+  binding a new protected permit before it. That execution has only
+  ordinary authority, which lapses during the outage. Before the gate
+  can authorize a stop, something must hold the cleared set until the
+  stop. `MaintenanceFreeze` checks one proposal, which nothing
+  implements and which is not part of this contract until the owner
+  settles the decisions below. The leader commits a freeze before the
+  clearance, and a permit that applies after the freeze in the log is
+  refused at apply. Clearance requires the freeze applied and no
+  release in the leader's log. Keep the existing store barrier as well.
+  The leader must have committed and applied an entry in its own term
+  before relying on its log, so a former leader's discarded release
+  cannot later commit. The freeze survives a restart and a handover
+  and ends only with a committed release, never on a timeout.
+  A release is appended only while no clearance is outstanding. Open
+  decisions: who may release, and how a pre-stop cancellation revokes
+  an issued clearance; whether a frozen placement is refused or queued;
+  whether a failover replacement may bypass the freeze; and whether the
+  freeze is cluster-wide or limited to the offer's hosts. See
+  [the admission freeze](README.md#admission-freeze-for-a-planned-shutdown-proposed-guard).
 
 What the models check of this, within their bounds:
 
@@ -756,10 +1203,31 @@ What the models check of this, within their bounds:
   inputs.
 - Both models check `SafePlannedShutdown`; `missing-shutdown-ack` and
   `expired-shutdown-ack` fail it.
+- `MaintenanceWire` (two hosts, two offers, one handover, one follower
+  restart, unit clocks, six ticks) composes this contract with
+  delayed, reordered, duplicated and undelivered acknowledgements,
+  offers, activations and confirmations. It checks
+  `ActivationAcknowledged`, `ExactInstallation`, `LeaseUnchanged`,
+  `Guarantee` and `SafePlannedShutdown`. Delivered acknowledgements
+  for a replaced offer cannot activate its successor (`any-offer-ack`).
+  The new leader holds committed activations through its own-term
+  barrier (`skip-barrier`, `forget-follower-hold`,
+  `restart-forgets-hold`). The host deadline is anchored at the
+  request sample (`install-time-anchor`), and shutdown needs every
+  exact, aged and delay-charged confirmation (`missing-confirmation`,
+  `unaged-confirmation`, `uncharged-delay`). Each of these mutations
+  fails its invariant. The confirmation delivery bound is assumed;
+  `unbounded-delay` shows the shutdown rule depends on it.
+- `MaintenanceFreeze` (three executions, one covered, one restart, one
+  handover, one outage, no clocks) checks the proposed admission freeze
+  above: `SafePlannedShutdown` and `ClearanceStable`. `no-freeze`, the
+  gate at HEAD, fails `SafePlannedShutdown`, as do `uncommitted-freeze`,
+  `volatile-freeze`, `append-time-only`, `ignore-pending-release` and
+  `release-while-cleared`.
 
-Actual wire production of the activation and acknowledgements,
-acknowledgement replay on the wire, repeated activation across real
-Raft terms and the native outage remain open for (e).
+Drifting clocks on the composed wire, a measured bound on confirmation
+delivery delay, multi-round activation across more than one handover
+and the native outage remain open for (e).
 The mixed check below includes ordinary renewals
 and promises during active maintenance.
 
@@ -785,6 +1253,54 @@ Raft position. A later offer for the same hosts has its own position.
 Offer submission requires committed protected VM support for the voters.
 The same capability blocks sending offer entries and their snapshots
 over connections negotiated with 0.10.0-rc.1 peers.
+
+The store also implements replicated activation. The leader collects
+acknowledgements in memory for the applied offer. The caller must
+authenticate each sender as the exact host incarnation the
+acknowledgement names. Each acknowledgement binds that incarnation, the
+offer's full Raft position and the host's exact challenge set. Each host
+counts once. An acknowledgement for a replaced offer, for another index
+or term, from another sender or incarnation, or with a partial or extra
+challenge set does not count. With a missing host the store appends
+nothing. Apply commits an activation only for the current offer, once,
+under the current leadership and the offer's voter roster. Every named
+host must still be the active host incarnation, and no loss intent may
+be staged unresolved at that prefix. An incoming leader can activate an
+inherited offer with the same exact set. Activations stay in the
+replicated control state after a successor offer, restart and snapshot
+install. Snapshot validation ties each activation to its retained offer
+before any successor. Activation changes no ordinary grant or cut-off,
+and recovery still treats every retained offer as a hold. The log entry
+uses the same capability gate as offers. Activations exist only from
+schema 56 and `CNVSNP44`, which builds without activations refuse, so
+none of them can open such a store or install such a snapshot and drop
+the activation history.
+No supervisor receives an activation from the store yet.
+
+The loss gate retains each activated hold separately from ordinary
+cut-offs and offers. A fresh loss of any incarnation of a named node waits
+the offer's full duration through the stop and clock allowances, from the
+later of the leader's installation and the activation's local apply. A
+short renewal, a successor offer, restart, leader change or clock break
+cannot shorten it; each of the last three restarts the whole hold from a
+new installation. The bound must be qualified over the offered interval.
+Without one, or with a zero stop bound, fresh loss of that node is refused
+without expiry. Canaveral ships no such bound. Loss appends only after its
+exact applied predecessor, so it sees every earlier activation, and a
+staged intent refuses a later one. Activation also refuses a named
+incarnation whose authority a committed loss already closed.
+
+Recovery keeps its hold on every retained offer, activated or not. Holding
+only activated offers would need the replayed image to report activations
+and a host path that installs only a committed, applied activation. The
+store format that a build without activations cannot open and silently
+strip is in place from schema 56.
+A zero maintenance stop allowance makes every retained offer count as
+beyond the certified bound, which refuses unless D121's power-off approval
+covers each holder. Since offers remain in history, this can require
+power-off evidence even for a host that never installed maintenance.
+Track that availability cost until recovery can prove which offers
+activated and safely discard the others.
 See the [runtime evidence map](../../../../../docs/testing.md#maintenance-lease-evidence)
 for the covered crash windows and the remaining installation steps.
 
@@ -792,13 +1308,22 @@ The supervisor journal stages an original request for one execution on the
 supervisor clock. Preparing a verified offer checks that exact request and
 the current execution, then persists its prospective deadline separately
 from ordinary authority. In the same live execution and clock origin, a
-retry can return the same preparation and beginning a new request is refused
-once preparation exists. A successor offer can prepare the same request at
+retry can return the same preparation. A new request must wait while a
+preparation can still extend the live deadline. A successor offer can prepare the same request at
 its own Raft position and supersedes preparation evidence for the old offer.
 A restarted supervisor needs a new request. The bounded `.maintenance`
 sidecar follows the authority record's retention so same-origin reopen can
 recover its preparation. An expired execution or a different clock origin
 cannot use the retained preparation.
+
+The supervisor can install an authenticated activation for the exact prepared
+offer, execution and challenge list. It requires a lost-time bound qualified
+for the offered interval. It persists the deadline and activation together
+before arming, then confirms only after reading back the installed arm.
+The [supervisor fixtures](../../../compute/supervisor/tests/supervision/maintenance.rs)
+exercise this boundary with a synthetic clock bound. A production profile
+still needs a qualified bound for the full interval.
+
 The host daemon still needs to collect preparation evidence across its
 protected executions and send a host acknowledgement for the exact offer.
 

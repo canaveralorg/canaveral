@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -211,9 +214,10 @@ test('failure footer identifies the assertion command status and stderr', () => 
   ].join('\n'));
 });
 
-function provisioning({ mode = 'prepare', probe = 'ready', dryRun = true, args = [] } = {}) {
+function provisioning({ mode = 'prepare', probe = 'ready', dryRun = true, args = [],
+  script = '' } = {}) {
   const values = [
-    '--namespace', 'cnv-fixture-ns', '--host-link', 'cnv-fixt-host',
+    '--namespace', 'cvl-fixture-ns', '--host-link', 'cvl-fixt-host',
     '--installation', '00000000-0000-0000-0000-000000000001',
     '--node', '00000000-0000-0000-0000-000000000002',
     '--endpoint', '198.18.124.1', '--gateway', '169.254.241.1',
@@ -223,9 +227,9 @@ function provisioning({ mode = 'prepare', probe = 'ready', dryRun = true, args =
   return spawnSync('bash', ['-c', String.raw`
     ip() {
       case "$*" in
-        'netns list') if [[ $PROBE == namespace ]]; then printf '%s\n' cnv-fixture-ns; fi ;;
+        'netns list') if [[ $PROBE == namespace ]]; then printf '%s\n' cvl-fixture-ns; fi ;;
         '-j link show')
-          if [[ $PROBE == link ]]; then printf '%s\n' '[{"ifname":"cnv-fixt-host"}]'
+          if [[ $PROBE == link ]]; then printf '%s\n' '[{"ifname":"cvl-fixt-host"}]'
           else printf '%s\n' '[{"ifname":"eth0"}]'; fi ;;
         '-j -4 route show table all')
           case "$PROBE" in
@@ -262,13 +266,33 @@ function provisioning({ mode = 'prepare', probe = 'ready', dryRun = true, args =
       printf '%s\n' '*filter' ':FORWARD ACCEPT [0:0]' 'COMMIT'
     }
     export -f ip ss sysctl nft iptables-legacy-save
+    if [[ -n $SCRIPT ]]; then exec bash "$SCRIPT" "$@"; fi
     exec bash tools/lab/mesh/provision-linux.sh "$@"
   `, 'fixture', mode, ...(dryRun ? ['--dry-run'] : []), ...values], {
     cwd: fileURLToPath(new URL('../..', import.meta.url)),
     encoding: 'utf8',
-    env: { ...process.env, PROBE: probe },
+    env: { ...process.env, PROBE: probe, SCRIPT: script },
     timeout: 5000,
   });
+}
+
+// The real prepare refuses a non-root caller before it reads forwarding, so
+// this runs a copy without that check, with its state beneath the copy.
+function preparePastRootCheck(probe) {
+  const directory = mkdtempSync(join(tmpdir(), 'cvl-mesh-prepare-'));
+  try {
+    let text = readFileSync(new URL('../lab/mesh/provision-linux.sh', import.meta.url), 'utf8');
+    for (const [from, to] of [['$EUID != 0', '0 != 0'], ['state_dir=/run/canaveral-mesh', `state_dir='${directory}/state'`]]) {
+      assert.equal(text.split(from).length, 2, from);
+      text = text.replace(from, () => to);
+    }
+    const script = join(directory, 'provision-linux.sh');
+    writeFileSync(script, text);
+    copyFileSync(new URL('../lab/mesh/linux-links.sh', import.meta.url), join(directory, 'linux-links.sh'));
+    return provisioning({ probe, dryRun: false, args: ['--acknowledge-host-forwarding'], script });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 }
 
 function linkWait(required, probe) {
@@ -299,20 +323,20 @@ test('mesh provisioning dry run plans only owned links and exact routes', () => 
   const dryRun = provisioning();
   assert.ifError(dryRun.error);
   assert.equal(dryRun.status, 0, dryRun.stderr);
-  assert.match(dryRun.stdout, /link add cnv-fixt-host type veth peer name uplink netns cnv-fixture-ns/);
+  assert.match(dryRun.stdout, /link add cvl-fixt-host type veth peer name uplink netns cvl-fixture-ns/);
   assert.match(dryRun.stdout, /route add 198\.18\.124\.2\/32 via 192\.0\.2\.2 proto 99/);
   assert.match(dryRun.stdout, /route add 198\.18\.124\.2\/32 via 169\.254\.241\.1 dev mesh-lan src 198\.18\.124\.1/);
   assert.doesNotMatch(dryRun.stdout, /link set (eth0|g-in up|g-out up)|route (replace|del|flush)|sysctl/);
   const steps = dryRun.stdout.trimEnd().split('\n').map((step) => step.trimEnd());
   const ordered = [
-    'ip link set cnv-fixt-host up',
-    'ip -n cnv-fixture-ns link set uplink up',
-    'mesh_wait_link carrier cnv-fixt-host',
-    'mesh_wait_link carrier uplink -n cnv-fixture-ns',
-    'mesh_wait_link carrier mesh-wan -n cnv-fixture-ns',
-    'mesh_wait_link admin mesh-lan -n cnv-fixture-ns',
-    'ip -n cnv-fixture-ns -4 route add 169.254.241.1/32 dev mesh-lan scope link src 198.18.124.1',
-    'ip -n cnv-fixture-ns -4 route add 198.18.124.2/32 via 169.254.241.1 dev mesh-lan src 198.18.124.1',
+    'ip link set cvl-fixt-host up',
+    'ip -n cvl-fixture-ns link set uplink up',
+    'mesh_wait_link carrier cvl-fixt-host',
+    'mesh_wait_link carrier uplink -n cvl-fixture-ns',
+    'mesh_wait_link carrier mesh-wan -n cvl-fixture-ns',
+    'mesh_wait_link admin mesh-lan -n cvl-fixture-ns',
+    'ip -n cvl-fixture-ns -4 route add 169.254.241.1/32 dev mesh-lan scope link src 198.18.124.1',
+    'ip -n cvl-fixture-ns -4 route add 198.18.124.2/32 via 169.254.241.1 dev mesh-lan src 198.18.124.1',
   ];
   let previous = -1;
   for (const step of ordered) {
@@ -334,11 +358,28 @@ test('mesh provisioning dry run plans only owned links and exact routes', () => 
   assert.doesNotMatch(noCarrier.stderr, routeFailure);
   assert.match(provisioning({mode: 'teardown'}).stdout, /mesh topology is already absent/);
   assert.match(dryRun.stdout, /Host IPv4 forwarding setting: 1/);
+  assert.doesNotMatch(dryRun.stdout, /Unmet prerequisite/);
+  const disabled = provisioning({ probe: 'disabled' });
+  assert.ifError(disabled.error);
+  assert.equal(disabled.status, 0, disabled.stderr);
+  assert.match(disabled.stdout, /Host IPv4 forwarding setting: 0/);
+  assert.match(disabled.stdout, /Unmet prerequisite: host IPv4 forwarding must already be enabled\. prepare refuses until it is\./);
+  assert.match(disabled.stdout, /route add 198\.18\.124\.2\/32 via 192\.0\.2\.2 proto 99/);
+  assert.doesNotMatch(disabled.stdout, /sysctl/);
   assert.match(dryRun.stdout, /"family":"inet","table":"host","chain":"transit","priority":0,"policy":"drop"/);
   assert.match(dryRun.stdout, /Legacy iptables IPv4 FORWARD policies: filter ACCEPT/);
   assert.doesNotMatch(dryRun.stdout, /"family":"ip6"|"chain":"inputs"/);
   assert.match(provisioning({probe: 'unfiltered'}).stdout, /nftables IPv4\/inet forward base chains: none/);
   assert.match(provisioning({probe: 'unknown'}).stdout, /nftables IPv4\/inet forward base chains: unknown/);
+  // The disposable wire fixtures name their own objects cvl-. The daemon's
+  // mesh interface is a product name and keeps the old prefix.
+  for (const [script, product] of [['test-linux.sh', []], ['test-daemon-linux.sh', ['cnvwg0']]]) {
+    const text = readFileSync(new URL(`../lab/mesh/${script}`, import.meta.url), 'utf8');
+    assert.deepEqual([...new Set(text.match(/cnv[\w-]*/gi))], product, script);
+    if (script === 'test-daemon-linux.sh') {
+      assert.match(text, /cli setup [^\n]*\\\n\s+--recovery-key-file "\$scratch\/recovery-key\.txt"/);
+    }
+  }
 });
 
 test('mesh provisioning rejects malformed and overlapping arguments', () => {
@@ -363,7 +404,6 @@ test('mesh provisioning refuses to replace management routes or foreign devices'
     ['endpoint', /overlaps the existing host route/],
     ['connected', /overlaps the existing host route/],
     ['socket', /is in use by a host socket/],
-    ['disabled', /forwarding must already be enabled/],
     ['indirect', /is not directly reachable/],
     ['namespace', /namespace exists without an ownership marker/],
     ['link', /host link already exists without an ownership marker/],
@@ -379,13 +419,18 @@ test('mesh provisioning refuses to replace management routes or foreign devices'
   assert.equal(missingAcknowledgement.status, 1, missingAcknowledgement.stderr);
   assert.match(missingAcknowledgement.stderr, /--acknowledge-host-forwarding/);
   assert.equal(missingAcknowledgement.stdout, '');
+  const disabledPrepare = preparePastRootCheck('disabled');
+  assert.ifError(disabledPrepare.error);
+  assert.equal(disabledPrepare.status, 1, disabledPrepare.stdout);
+  assert.match(disabledPrepare.stderr, /host IPv4 forwarding must already be enabled/);
+  assert.equal(disabledPrepare.stdout, '');
   const teardown = provisioning({ mode: 'teardown', probe: 'namespace' });
   assert.equal(teardown.status, 1);
   assert.match(teardown.stderr, /namespace exists without an ownership marker/);
 });
 
 test('mesh provisioning checks numeric route ownership and reports drift', () => {
-  function verify(routes, field = 'dev', value = 'cnv-fixt-host') {
+  function verify(routes, field = 'dev', value = 'cvl-fixt-host') {
     return spawnSync('bash', ['-c', String.raw`
       set -euo pipefail
       source tools/lab/mesh/linux-links.sh
@@ -402,7 +447,7 @@ test('mesh provisioning checks numeric route ownership and reports drift', () =>
     });
   }
 
-  const owned = { dst: '198.18.124.1', dev: 'cnv-fixt-host', protocol: '99', scope: '253', type: 'unicast' };
+  const owned = { dst: '198.18.124.1', dev: 'cvl-fixt-host', protocol: '99', scope: '253', type: 'unicast' };
   const variations = [
     verify([owned]),
     verify([{ metric: 20, ...owned, flags: ['onlink'], scope: 'link', type: 1,
@@ -429,7 +474,7 @@ test('mesh provisioning checks numeric route ownership and reports drift', () =>
     const result = verify(routes);
     assert.ifError(result.error);
     assert.equal(result.status, 1, result.stderr);
-    assert.match(result.stderr, /expected: one main-table unicast 198\.18\.124\.1\/32, protocol 99, dev cnv-fixt-host/);
+    assert.match(result.stderr, /expected: one main-table unicast 198\.18\.124\.1\/32, protocol 99, dev cvl-fixt-host/);
     assert.ok(result.stderr.includes('observed: ' + JSON.stringify(routes)), result.stderr);
   }
 

@@ -7,7 +7,11 @@ pub const HOSTNAME_PROOF_MAX_AGE: u64 = 30;
 pub const HOSTNAME_FAILED_PROOF_INTERVAL: u64 = 5;
 pub const HOSTNAME_PROOF_PREFIX: &str = "_canaveral.";
 pub const MAX_INGRESS_HOSTNAME_BYTES: usize = 253 - HOSTNAME_PROOF_PREFIX.len();
-const RESERVED_ZONES: &[&str] = &[
+/// Zones that replicated apply refuses, frozen at their `0.10.0-rc.1`
+/// meaning. Apply must give a committed entry the outcome it had when it was
+/// committed, also on a voter that applies it after an upgrade, so this list
+/// never changes. Reserve a new zone in [`NEWLY_RESERVED_ZONES`] instead.
+const COMMITTED_RESERVED_ZONES: &[&str] = &[
     "cnv",
     "localhost",
     "invalid",
@@ -20,10 +24,44 @@ const RESERVED_ZONES: &[&str] = &[
     "in-addr.arpa",
     "ip6.arpa",
 ];
+/// Zones reserved after `0.10.0-rc.1`: refused before a new route, edit or
+/// claim is proposed, and never served, but accepted when a committed entry is
+/// replayed. `cvl` is the project DNS zone. `cnv`, the previous release's
+/// zone, stays reserved in the frozen list at least as long as the project
+/// resolver still answers it.
+const NEWLY_RESERVED_ZONES: &[&str] = &["cvl"];
 pub const MAX_HOSTNAME_ORDERS_PER_DAY: u16 = 1024;
 
-/// DNS uses absolute names. The project resolver owns the entire .cnv zone.
+/// The canonical form of a hostname for new work and for serving. DNS uses
+/// absolute names. The project resolver owns the entire .cvl zone and, for one
+/// release, the legacy .cnv zone.
+///
+/// Replicated apply never calls this: it uses [`replay_canonical_hostname`],
+/// so a route, edit or claim committed before a zone was reserved keeps its
+/// outcome on a voter that applies it late. Callers check this one before
+/// proposal and at the serving boundary.
 pub fn canonical_hostname(name: &str) -> Result<String, ErrorCode> {
+    canonical(name, &[COMMITTED_RESERVED_ZONES, NEWLY_RESERVED_ZONES])
+}
+
+/// The canonical form of a hostname as replicated apply judges it, frozen at
+/// `0.10.0-rc.1`: a name under a zone reserved since then, such as `app.cvl`,
+/// is accepted. Use it only where a committed command or a projected row from
+/// committed state is checked; new work goes through [`canonical_hostname`].
+pub fn replay_canonical_hostname(name: &str) -> Result<String, ErrorCode> {
+    canonical(name, &[COMMITTED_RESERVED_ZONES])
+}
+
+/// Whether `name` is the exact canonical form a committed hostname row can
+/// carry, and whether it may be served. A row that is shaped correctly but
+/// not servable names a zone reserved after it was committed: keep it on
+/// record and inert, and keep serving the other names beside it.
+pub fn projected_hostname(name: &str) -> Option<bool> {
+    (replay_canonical_hostname(name).as_deref() == Ok(name))
+        .then(|| canonical_hostname(name).as_deref() == Ok(name))
+}
+
+fn canonical(name: &str, reserved: &[&[&str]]) -> Result<String, ErrorCode> {
     let invalid = ErrorCode::HostnameInvalid;
     if name.len() > 1024 {
         return Err(invalid);
@@ -38,7 +76,7 @@ pub fn canonical_hostname(name: &str) -> Result<String, ErrorCode> {
         )
         .map_err(|_| invalid)?;
     let name = ascii.strip_suffix('.').unwrap_or(&ascii);
-    if RESERVED_ZONES.iter().any(|zone| {
+    if reserved.iter().copied().flatten().any(|zone| {
         name == *zone
             || name
                 .strip_suffix(zone)
@@ -243,6 +281,12 @@ mod tests {
             ("bücher。example。com。", "xn--bcher-kva.example.com"),
             ("xn--bcher-kva.example.com", "xn--bcher-kva.example.com"),
             ("example.com", "example.com"),
+            // Only the project zone itself is reserved, not names that
+            // merely contain its label.
+            ("cvl.example.com", "cvl.example.com"),
+            ("cnv.example.com", "cnv.example.com"),
+            ("web.xcvl", "web.xcvl"),
+            ("web.cvl-app.dev", "web.cvl-app.dev"),
         ] {
             assert_eq!(canonical_hostname(input).unwrap(), expected);
         }
@@ -286,6 +330,11 @@ mod tests {
             "example",
             "1.in-addr.arpa",
             "1.ip6.arpa",
+            "cvl",
+            "a.cvl",
+            "svc-01234567-0123-4567-89ab-0123456789ab.cvl",
+            "a.b.CVL.",
+            "cnv",
             "a.cnv",
             "a.b.CNV.",
         ] {
@@ -304,5 +353,52 @@ mod tests {
         );
         assert!(canonical_hostname(&format!("{max}x")).is_err());
         assert!(canonical_hostname(&format!("{}.example", "x".repeat(64))).is_err());
+    }
+
+    #[test]
+    fn replay_keeps_the_rc1_reserved_zones_and_new_work_also_refuses_cvl() {
+        // Frozen at 0.10.0-rc.1: replicated apply accepted `cvl` then, so a
+        // committed route or claim under it replays to the same outcome.
+        for (input, expected) in [
+            ("app.cvl", Ok("app.cvl")),
+            ("A.B.CVL.", Ok("a.b.cvl")),
+            (
+                "svc-01234567-0123-4567-89ab-0123456789ab.cvl",
+                Ok("svc-01234567-0123-4567-89ab-0123456789ab.cvl"),
+            ),
+            ("app.example.com", Ok("app.example.com")),
+            ("cvl", Err(ErrorCode::HostnameInvalid)),
+            ("a.cnv", Err(ErrorCode::HostnameReserved)),
+            ("cnv", Err(ErrorCode::HostnameReserved)),
+            ("a.localhost", Err(ErrorCode::HostnameReserved)),
+            ("a.example", Err(ErrorCode::HostnameReserved)),
+            ("1.ip6.arpa", Err(ErrorCode::HostnameReserved)),
+            ("127.0.0.1", Err(ErrorCode::HostnameInvalid)),
+        ] {
+            assert_eq!(
+                replay_canonical_hostname(input),
+                expected.map(String::from),
+                "{input}"
+            );
+        }
+        for name in ["app.cvl", "a.b.cvl", "cvl"] {
+            assert_eq!(canonical_hostname(name), Err(ErrorCode::HostnameReserved));
+        }
+        // A projected row is either served, shaped correctly but inert, or
+        // malformed. Only the exact canonical spelling is a row at all.
+        for (name, expected) in [
+            ("app.example.com", Some(true)),
+            ("cvl.example.com", Some(true)),
+            ("app.cvl", Some(false)),
+            ("a.b.cvl", Some(false)),
+            ("app.cnv", None),
+            ("App.example.com", None),
+            ("app.example.com.", None),
+            ("App.cvl", None),
+            ("app.cvl.", None),
+            ("", None),
+        ] {
+            assert_eq!(projected_hostname(name), expected, "{name}");
+        }
     }
 }

@@ -9,7 +9,11 @@
 use super::*;
 
 pub(super) mod cluster;
+mod rejoin;
 mod replace_vm;
+pub use rejoin::{
+    promote_rejoined_node, rejoin_node, RejoinCertificate, RejoinCleanup, RejoinRequest,
+};
 pub use replace_vm::{
     lost_vm_needs_release, release_lost_vm, replace_stateless_vm, replacement_receipt,
     StatelessReplacement,

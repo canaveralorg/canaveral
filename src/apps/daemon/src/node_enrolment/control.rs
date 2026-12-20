@@ -1324,18 +1324,25 @@ struct Services<'a> {
     wrapping_key_file: &'a Path,
 }
 
-// Unversioned identities and request types belong to the initial epoch.
+// Unversioned identities and request types belong to the initial epoch (D122).
+// The result is the peer's claim, compared with the local epoch and never
+// taken for it.
 fn request_epoch(request: &Request) -> Result<u64, renewal::Refused> {
-    match request {
-        Request::Enrol { epoch, .. } => Ok(epoch.unwrap_or(EPOCH)),
+    let epoch = match request {
+        Request::Enrol { epoch, .. } => epoch.unwrap_or(EPOCH),
         Request::Heartbeat { envelope, .. } => match renewal::decode_message(envelope) {
             Ok(canaveral_supervisor::renewal::Message::Request(heartbeat)) => {
-                Ok(heartbeat.execution.placement.epoch)
+                heartbeat.execution.placement.epoch
             }
-            _ => Err(renewal::Refused::InvalidRequest),
+            _ => return Err(renewal::Refused::InvalidRequest),
         },
-        _ => Ok(EPOCH),
+        _ => EPOCH,
+    };
+    // Zero names no epoch: an epochless request is absent, not zero.
+    if epoch == 0 {
+        return Err(renewal::Refused::InvalidRequest);
     }
+    Ok(epoch)
 }
 
 fn refuse_old_epoch(local_epoch: u64, request_epoch: u64, request: &Request) -> Option<Reply> {
@@ -1357,6 +1364,49 @@ fn refuse_old_epoch(local_epoch: u64, request_epoch: u64, request: &Request) -> 
     } else {
         Reply::OldEpochV1
     })
+}
+
+/// Admit a request only at exactly the local epoch, before any handler runs.
+/// `local_epoch` is the store marker's, which open matched with the committed
+/// epoch record. An older request keeps the structured old-epoch refusal. A
+/// zero or newer one gets the refusal its handler would give an invalid
+/// request, so peers of every version can read it.
+fn epoch_refusal(local_epoch: u64, request: &Request) -> Option<(Reply, &'static str)> {
+    let heartbeat = matches!(request, Request::Heartbeat { .. });
+    let epoch = match request_epoch(request) {
+        Ok(epoch) => epoch,
+        Err(reason) if heartbeat => return Some((reason.reply(), "invalid_request")),
+        Err(_) => {
+            let reply = Reply::Rejected {
+                code: ErrorCode::InvalidCredentials,
+            };
+            return Some((reply, "invalid_request"));
+        }
+    };
+    if let Some(reply) = refuse_old_epoch(local_epoch, epoch, request) {
+        return Some((reply, "old_epoch"));
+    }
+    if epoch == local_epoch {
+        return None;
+    }
+    tracing::warn!(
+        cause = "newer_epoch",
+        request_epoch = epoch,
+        local_epoch,
+        "control request refused"
+    );
+    let reply = if heartbeat {
+        Reply::RenewalRefused {
+            reason: renewal::Refused::UnsupportedEpoch,
+            not_submitted: true,
+            leader: None,
+        }
+    } else {
+        Reply::Rejected {
+            code: ErrorCode::InvalidCredentials,
+        }
+    };
+    Some((reply, "newer_epoch"))
 }
 
 async fn connection(
@@ -1385,12 +1435,7 @@ async fn connection(
     let receipt = heartbeat_receipt::Pending::new(&request, peer.as_deref(), services);
     // Activation temporarily refuses survivor traffic too, until slice 6
     // provides cleanup-gated rejoin and new control credentials.
-    let refusal = match request_epoch(&request) {
-        Ok(epoch) => refuse_old_epoch(store.marker().epoch, epoch, &request)
-            .map(|reply| (reply, "old_epoch")),
-        Err(reason) => Some((reason.reply(), "invalid_request")),
-    };
-    if let Some((reply, cause)) = refusal {
+    if let Some((reply, cause)) = epoch_refusal(store.marker().epoch, &request) {
         if let Some(receipt) = receipt {
             receipt.finish(Some(&reply), "epoch_admission", Some(cause));
         }
@@ -2742,9 +2787,13 @@ async fn enrol(
     else {
         return Err(crypto_error());
     };
+    // The offer's epoch is the joining node's claim: it must name exactly the
+    // epoch of the local store. Enrolment stays in the initial epoch until
+    // rejoin is wired.
+    let local_epoch = store.marker().epoch;
     if installation_id != ca.installation
-        || epoch.unwrap_or(EPOCH) != EPOCH
-        || store.marker().epoch != EPOCH
+        || epoch.unwrap_or(EPOCH) != local_epoch
+        || local_epoch != EPOCH
     {
         return Err(crypto_error());
     }
@@ -2869,6 +2918,14 @@ async fn report(
     if !current.authorities().contains(&ca.certificate) {
         return Err(crypto_error());
     }
+    // A learner reports through its own replica and attests through Raft
+    // progress. The store lets no voter relay a report for a replication
+    // member, so a learner staging its replica gets only its trust here, the
+    // same reply from the leader as from a follower. A voter's report still
+    // proposes: the first voter's host role reports only over this path.
+    if replicated && admitted_learner(&current, subject) {
+        return renewed(ca, subject, &key, renew, lifetime);
+    }
     if let Some(position) = confirmed.filter(|_| replicated) {
         if let Ok(evidence) = store.committed_trust_evidence(position.into()).await {
             let confirmation = ControlSetConfirmation {
@@ -2938,13 +2995,37 @@ async fn report(
         None,
     )
     .await?;
-    if renew {
-        let der = STANDARD.decode(key).map_err(|_| crypto_error())?;
-        let key = rcgen::SubjectPublicKeyInfo::from_der(&der).map_err(|_| crypto_error())?;
-        Ok(Some(ca.issue(subject, &key, lifetime)?))
-    } else {
-        Ok(None)
+    renewed(ca, subject, &key, renew, lifetime)
+}
+
+/// Whether `subject` is exactly a learner of the verified committed roster:
+/// a peer with its replication identity that no voter set names.
+fn admitted_learner(current: &Cluster, subject: SubjectId) -> bool {
+    current.checkpoint.as_ref().is_some_and(|checkpoint| {
+        checkpoint
+            .peers
+            .get(&subject.node_id)
+            .is_some_and(|peer| peer.identity == subject.replication_identity())
+            && !checkpoint
+                .voter_sets
+                .iter()
+                .any(|voters| voters.contains(&subject.node_id))
+    })
+}
+
+fn renewed(
+    ca: &Authority,
+    subject: SubjectId,
+    key: &str,
+    renew: bool,
+    lifetime: u64,
+) -> Result<Option<Issued>, Failure> {
+    if !renew {
+        return Ok(None);
     }
+    let der = STANDARD.decode(key).map_err(|_| crypto_error())?;
+    let key = rcgen::SubjectPublicKeyInfo::from_der(&der).map_err(|_| crypto_error())?;
+    Ok(Some(ca.issue(subject, &key, lifetime)?))
 }
 
 #[cfg(test)]
@@ -4233,7 +4314,7 @@ mod tests {
         )
         .await;
         let state = MemberState::placement_fixture(endpoint, trusted[0].clone(), first.clone());
-        let path = tempfile::tempdir().unwrap();
+        let path = crate::node_enrolment::private_scratch();
         let mut host = placement::Member::open(path.path(), first.subject).unwrap();
         let executor =
             super::super::executor::Queue::test_queue(path.path().join("queue"), first.subject);

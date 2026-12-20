@@ -71,6 +71,33 @@ per minute. After 50 failed verifications across prefixes, the daemon
 paces subsequent verifications for that account at one every 1.2 seconds.
 Setup checks the credential before using its separate password hashing pool.
 
+### Diagnostic logging
+
+The daemon writes JSON lines to stderr: INFO and above, with `openraft`
+from WARN up, because Raft's INFO lines narrate every heartbeat. For a
+rehearsal, `CANAVERAL_CORE_DIAGNOSTIC_LOG=service-names` adds DEBUG lines
+from the modules that explain service names after an outage:
+
+| Module under `canaverald::node_enrolment` | DEBUG lines |
+| --- | --- |
+| `placement` | Held execution reports with the refused field and error code; committed service probes |
+| `executor::endpoints` | Endpoint evidence withdrawn or waiting, with page clock and read time |
+| `executor::probes` | Local service probe results and failed TCP probes |
+| `executor::worker`, except `ingress` and `driver` | Project DNS and network authority, attachment deadlines, lease renewal and network cleanup |
+
+The setting is read once at start, from the environment only. It is not a
+configuration file field and nothing persists it, so removing it and
+restarting restores the production filter. An empty value is the same as
+unset. Any other value is ignored, and the daemon logs
+`daemon_diagnostic_log_unrecognised` at WARN. While it is on, the daemon
+logs `daemon_diagnostic_log_enabled` at start. Raft, the API, identity,
+ingress and container output keep their production levels. The enabled
+lines carry permit, container and sequence numbers, clocks, deadlines and
+error codes; none names a request header or body, a token, a key or
+container output, and a unit test checks their call sites for such
+fields. The [cluster recipe](../../../tools/lab/cluster.md#diagnostic-logging-for-service-names)
+shows how to switch it on for one guest and back.
+
 ## Removed web dashboard
 
 The daemon serves no dashboard files. The desktop client is the
@@ -182,6 +209,40 @@ The same private report includes `renewalRosterPin`. On each control voter,
 its `revision` is the locally persisted pin and `membershipChanged` reports a
 latched refusal. The field is null without a pin or a live report. The pin
 read needs no quorum and reports only the daemon's own replica.
+
+On a replicated control node the same report includes `lossTiming`, the
+[loss timing profile](#protected-execution-heartbeats) this replica has applied.
+`{"status": "absent"}` means a successful read found no profile. An applied
+profile reports `status: "applied"`, its `version` as a decimal string,
+`provenance` (`measured-native`, `measured-lab` or `unqualified`),
+`meshDrain` (whether it carries mesh drain bounds) and `sha256`. The digest
+is the lowercase hex SHA-256 of `serde_json::to_vec` of the committed
+`LossTimingProfile`: fields in declaration order, executions in UUID order,
+no whitespace and no `meshDrain` key without mesh drain bounds. It names the
+exact profile without exposing the evidence reference or execution bounds.
+The field is absent when the read failed or exceeded one second, from a
+stale or missing report and on members and single-node stores. The daemon
+reads one record from its local snapshot without a barrier or the writer,
+and rereads it only after the last applied index changes.
+
+On a replicated control node the same report includes `lossPins`, this
+replica's unresolved historical loss pins. A voter pins a loss confirmation
+when it durably appends the entry, before the entry commits or applies, and
+only committed local apply through that index releases the pin. Time, a
+restart and a local log overwrite do not release it, and while a pin names a
+host this voter promises nothing to that host. `{"status": "none"}` means a
+successful read found no pin. Otherwise the field reports `status:
+"pinned"`, the total `count` and up to eight `oldest` pins in index order,
+each with its log `index` and the host's `nodeId` and `incarnation`. A
+suffix overwrite can leave more than one pin at one index. The field omits
+the assigned configuration and the entry digest. It is absent when the read
+failed, exceeded one second or returned an inconsistent summary, from a
+stale or missing report and on members and single-node stores. The read
+needs no quorum, leader or applied view, so a node without a quorum still
+reports it. Each two-second sample takes one bounded query on the writer
+connection. A sample is a point in time: a pin stored and released between
+two samples is not seen, although without a committing quorum a stored pin
+cannot be released.
 
 ## Tests
 
@@ -369,7 +430,12 @@ directory and advertised enrolment addresses. This writes the node's CA
 locally and returns the public `AddLearner` change. The operator then submits
 it as a membership intent. Start the learner with its committed
 `--replication-bind` after applying the intent. The learner verifies the
-admission against its enrolled pins before opening its store. Later starts
+admission against its enrolled pins before opening its store. It fetches
+that admission with an ordinary member report to any voter. A voter answers
+an admitted learner with the committed trust and any renewed certificate
+but writes no inventory, host contact or control-set confirmation for it:
+a learner reports through its own replica, and no voter may relay a report
+for a replication member. Later starts
 use the durable replica identity and require its database. If the process
 crashes after sealing `identity.json` and before creating the learner
 database, the operator must withdraw or remove that admission and enrol a
@@ -565,7 +631,9 @@ The mesh gate fences overlay traffic. The host firewall controls transit
 in the host namespace.
 
 The dry run reports the forwarding setting and visible nftables and
-legacy iptables forward-chain policies. Review the complete rules with
+legacy iptables forward-chain policies. With forwarding off, the `prepare`
+dry run still prints its plan and names the unmet prerequisite; `prepare`
+itself refuses. Review the complete rules with
 `sudo nft list ruleset` and `sudo iptables-legacy-save` where available. Pass
 `--acknowledge-host-forwarding` after reviewing the policy.
 The provisioner creates the named network namespace and its links. It
@@ -580,11 +648,11 @@ LAN=(unused 192.0.2.11 192.0.2.12 192.0.2.13)
 : "${STATE:?set the existing daemon state directory}"
 : "${RUNTIME:?set the existing daemon runtime directory}"
 
-MESH_NS=cnv-mesh
+MESH_NS=cvl-mesh
 PROJECT_GUARD="$RUNTIME/mesh-project/ready.json"
 endpoint="198.18.124.$THIS"
 provision=(
-  --namespace "$MESH_NS" --host-link cnv-mesh-host
+  --namespace "$MESH_NS" --host-link cvl-mesh-host
   --installation "$INSTALLATION" --node "$NODE"
   --endpoint "$endpoint" --gateway 169.254.241.1
 )
@@ -614,6 +682,11 @@ It accepts the project bridges and ports a routed host executor adds to
 the mesh namespace, and refuses any other link. It refuses to use an existing namespace
 or host link without a matching ownership marker.
 
+A topology provisioned earlier as `cnv-mesh` with host link `cnv-mesh-host`
+keeps those names. Use them in place of `cvl-mesh` and `cvl-mesh-host` in
+every command here and in the executor configuration. Do not prepare a second
+topology beside it.
+
 For a lab where the daemons run as root, run the following in a separate
 session on each guest. For a service-account daemon, run the worker under
 that same UID with the mesh capabilities and private paths described above.
@@ -642,7 +715,7 @@ API, Raft and enrolment addresses. Inspect each host with
 `canaverald --output json status --local --state-dir "$STATE" --runtime-dir "$RUNTIME"`.
 Wait for the gate to open and both other members to show
 `directPathVerified: true`. Test overlay traffic with
-`sudo ip netns exec cnv-mesh ping -6 PEER_OVERLAY_ADDRESS`, using the
+`sudo ip netns exec cvl-mesh ping -6 PEER_OVERLAY_ADDRESS`, using the
 peer address from local status.
 
 On a routed container host, add the following object to the existing host
@@ -685,12 +758,16 @@ It also sends a plan request through the visitor TLS lane without an
 enrolled client certificate and expects `invalid_credentials`.
 
 To remove the topology, stop the worker and any other process inside
-`cnv-mesh`, then run on the same host.
+`cvl-mesh`, then run on the same host.
 
 ~~~bash
 sudo bash tools/lab/mesh/provision-linux.sh teardown "${provision[@]}"
 sudo umount "$RUNTIME/mesh-bpffs"
 ~~~
+
+With the ownership marker and links intact, teardown accepts missing
+endpoint or peer routes. It checks every remaining route before removing
+any. A conflicting route stops teardown.
 
 Keep the node's state and mesh journal across a topology teardown or a
 reboot. Provision the same topology again before restarting the worker.
@@ -773,6 +850,14 @@ five-second intervals without an accepted renewal mark the incarnation
 suspect. An accepted renewal resets the intervals. Elections preserve
 completed intervals and sample unfinished intervals again.
 
+With protected host failover enabled, the leader starts its own loss wait
+while a protected host is still healthy. It checks again at the regular
+five-second interval, so a failed quorum read or a clock break can be
+retried. An uninterrupted term and clock preserve the first installation.
+The store still checks the current leadership, the timing profile and every
+hold on admission. The 105-second minimum runs from the later of the
+installation and the relevant grant's local application.
+
 Use `serve --loss-timing-profile PATH`, `CANAVERAL_CORE_LOSS_TIMING_PROFILE`
 or the `loss_timing_profile` configuration field to submit a JSON timing
 profile from a replicated control node. The leader commits newer versions.
@@ -790,9 +875,47 @@ loss. Production uses `measured-native` profiles. A missing, unqualified or inco
 leaves the host suspect and reports a refusal in the control log. The
 loss record carries its original provenance and evidence. See [the loss timing contract](../../core/cluster/models/lease/refinement.md#loss-declaration-and-revocation).
 
-Loss proposals are serialized before the next silence sample. A slow
-proposal can delay suspect detection. Only full intervals after a sample
-can count toward suspicion.
+When the leader sees a committed profile it has not yet reported, it logs
+`loss_timing_profile_committed` at info level. The event carries the
+version, provenance, Raft term and a `sha256:` digest of the profile's
+canonical JSON. It never includes the evidence. A leader reports again only
+when the committed version or digest changes, or after it has lost and
+regained leadership.
+
+A managed lab control unit installed with `lab_loss_timing_profile` reads
+a measured-lab profile at startup from `/run/canaveral-lab/loss-timing.json`.
+There is no flag or environment variable for this setting. It requires a
+Linux `lab-raft-faults` build, a replicated control role, the
+`/etc/canaveral-lab-guest` marker and no `loss_timing_profile`. The file is
+an object with the installation's `installationId` and the `profile`. Root
+must own the file and its directory, neither may be writable by group or
+other, and the file must not be a link. Only `measured-lab` profiles are
+accepted. A missing directory or file means no profile. If the file names
+another installation, the daemon logs `lab_loss_timing_profile_stale` and
+ignores it. Any other fault stops startup. `/run` is cleared at reboot, and
+the installation check prevents a file left over from a reset on the same
+boot from reaching a new cluster. The setting never turns on lab timing
+mode. A `measured-lab` profile authorizes loss only in an installation
+bootstrapped with `loss_timing_lab`.
+
+Only full five-second intervals after a sample count toward suspicion.
+The leader samples the start of each interval before it proposes any loss,
+and it completes the interval only after a full interval on the boot clock.
+A slow proposal can delay the next sample but cannot shorten an interval.
+
+Between interval boundaries the detector retries a loss that Raft has not
+admitted yet about once a second, from a fresh read behind a barrier in the
+leader's term. A missing, unqualified or incomplete profile is checked again
+only at the next interval. After a committed loss closes a host's authority,
+the leader starts mesh revocation in the same pass and asks for the next
+replacement step as soon as each step commits. While survivors have not
+acknowledged the revocation it reads them back every 250 ms. A run of
+committed steps for one host stops after eight and resumes after a
+readback. A step the store could not serve is retried after a second, and
+a rejected or settled step with the heartbeat. Calls never overlap, the
+loop sleeps at least 10 ms between passes, and every write still passes the
+store's lease, profile, quorum, membership and mesh exclusion checks. These
+intervals pace the detector only; they are not installation settings.
 
 For staged VM execution, `ProtectedVmHost::prepare_for_renewal` pins the
 verified placement roster and lease duration when it creates the
@@ -892,9 +1015,21 @@ a VM binding and activates the private socket transport. The installed
 listener rejects VM renewal requests while it has no binding.
 
 The host renews over the enrolled mutual-TLS connection on a five-second
-cadence. It divides the contact budget among the advertised endpoints,
-rotates the starting endpoint and prefers the most recent endpoint that
-answered over authenticated TLS. The worker counts failures by condition
+cadence. Each round has one 4.75-second contact budget and ends at one
+deadline. The host rotates the starting endpoint and prefers the most recent
+endpoint that answered over authenticated TLS. Each endpoint gets an equal
+share of the time still left for discovery: its probe and one hinted probe of
+the leader it names. Once a probe returns `RenewalReady` for an acceptable
+term, the submission to that leader may run until the round's deadline, less
+one equal share of the budget kept for the endpoints still to try.
+A higher-term `RenewalReady` can use that reserve once withholding it
+would leave the successor less than a share. The comparison uses the highest
+acceptable Ready term in the round, even if the second connection to that
+leader stalled before submission. Discovery still has to fit each endpoint's
+part of the time left. A timeout on reconnect or submission drops that
+leader as the preferred endpoint, falling back to the follower that named it.
+Every window also ends by the heartbeat's own lease
+deadline. The worker counts failures by condition
 and logs the first occurrence and subsequent powers of two. It checks
 follower hints against the verified voter roster and endpoints.
 
@@ -903,8 +1038,8 @@ heartbeat. The control listener queues up to 64 authenticated submissions in
 order of admission, including the active writer. A full lane returns `busy`
 and reserves no place.
 Waiting ends when the connection closes or the advertised budget expires.
-The host divides 4.75 seconds among its endpoints and sends the remaining
-time for the current endpoint, allowing time to receive the reply. A timed-out
+The host sends the time left in its submission window, less 50 ms to receive
+the reply. A timed-out
 submission may still finish committing and keeps its daemon turn until the
 store finishes. The store queues up to eight commands, including the active
 write. A full store queue returns `unavailable` with an explicit

@@ -80,6 +80,10 @@
     "lab": [
       "tools/lab/*"
     ],
+    "release-cli": [
+      "tools/release/install.sh",
+      "tools/release/install.test.mjs"
+    ],
     "tooling": [
       "renovate.json",
       "tools/ci/boundaries.json",
@@ -317,6 +321,7 @@
     ],
     "core/lab-macos": [
       "lab",
+      "release-cli",
       "foundation"
     ],
     "core/lease-proofs": [
@@ -404,6 +409,7 @@
     "core/tools": [
       "tooling",
       "release",
+      "release-cli",
       "swift",
       "foundation"
     ],
@@ -421,6 +427,7 @@
     ]
   },
   "sharedInputs": [
+    "src/apps/daemon/tests/fixtures/lab-loss-timing.json",
     "src/core/access/api/access.yaml",
     "src/core/access/identity/api/identity.yaml",
     "src/core/cluster/placement/api/cluster.yaml",
@@ -585,6 +592,12 @@
       ],
       "reason": "Runs, through sudo env and unshare --net sh -ec, the canaverald test binary that its literal Cargo command builds, with the fixture path in the environment. It starts no other Cargo command."
     },
+    "tools/ci/linux-mesh-fixture.test.mjs": {
+      "areas": [
+        "linux-mesh-wire"
+      ],
+      "reason": "Runs, by a path chosen at run time, a temporary copy of tools/lab/mesh/provision-linux.sh without its root check, to prove prepare still refuses with IPv4 forwarding off. It starts no Cargo command."
+    },
     "tools/ci/githooks.test.mjs": {
       "areas": [
         "tooling"
@@ -611,7 +624,7 @@
     },
     "tools/release/install.test.mjs": {
       "areas": [
-        "release"
+        "release-cli"
       ],
       "reason": "Runs tools/release/install.sh, resolved through the release asset table, with sh under a PATH whose uname, cosign and sudo are stubs in a temporary directory. It starts no Cargo command."
     },

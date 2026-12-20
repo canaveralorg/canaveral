@@ -160,5 +160,6 @@ sudo chmod 0600 "$socket"
 check_container_fixture_cleanup() {
   test -z "$(fixture_ctr tasks list --quiet)"
   test -z "$(fixture_ctr containers list --quiet)"
-  fixture_ctr snapshots ls | awk 'NR > 1 && $1 ~ /^cnv-/ { exit 1 }'
+  # Member snapshots are `cvl-`, or `cnv-` for a replica journaled before cvl.
+  fixture_ctr snapshots ls | awk 'NR > 1 && $1 ~ /^(cvl|cnv)-/ { exit 1 }'
 }

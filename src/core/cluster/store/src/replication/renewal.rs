@@ -123,8 +123,16 @@ pub(crate) struct History {
 }
 
 impl History {
-    pub(crate) fn valid(&self, marker: crate::StoreMarker, through: LogId) -> bool {
-        if self.recent.len() > RETAINED_CONFIRMATIONS
+    /// `epochs` says which epoch wrote each position. A grant replayed from
+    /// an earlier epoch stays valid only as its own leader wrote it there.
+    pub(crate) fn valid(
+        &self,
+        marker: crate::StoreMarker,
+        epochs: super::control::Epochs<'_>,
+        through: LogId,
+    ) -> bool {
+        if epochs.current() != marker.epoch
+            || self.recent.len() > RETAINED_CONFIRMATIONS
             || self.active.len() > MAX_ACTIVE_RENEWAL_CONFIRMATIONS
             || self.active.keys().any(Uuid::is_nil)
         {
@@ -159,8 +167,16 @@ impl History {
                 && position.term == grant.authority.term
                 && grant.intent.term == position.term
                 && grant.authority.leader.installation_id == marker.installation_id
-                && grant.authority.leader.epoch == marker.epoch
+                && grant.authority.leader.epoch <= marker.epoch
+                && epochs.wrote(grant.authority.leader.epoch, position)
+                && epochs.wrote(grant.authority.leader.epoch, grant.intent)
+                && epochs.at(grant.authority.membership.index) == grant.authority.leader.epoch
                 && grant.authority.leader.valid()
+                // A leader renews only executions of its own epoch, so an
+                // inherited grant keeps naming the epoch that wrote it.
+                && protected_renewal(&grant.command).is_none_or(|(renewal, _)| {
+                    renewal.execution.epoch == grant.authority.leader.epoch
+                })
                 && body.actor == Actor::Internal
                 && !matches!(grant.outcome, Outcome::V1(Applied::Rejected(_)))
                 && grant.bounded()
@@ -226,10 +242,30 @@ fn snapshot_renewal_history_checks_epoch_and_full_leadership() {
         }]),
         ..History::default()
     };
-    assert!(history.valid(marker, log(node_id, 3)));
-    assert!(!history.valid(marker, log(Uuid::from_u128(1), 4)));
-    assert!(!history.valid(marker, log(Uuid::from_u128(4), 3)));
-    assert!(!history.valid(crate::StoreMarker { epoch: 2, ..marker }, log(node_id, 3)));
+    let none = super::ControlState::default();
+    assert!(history.valid(marker, none.epochs(), log(node_id, 3)));
+    assert!(!history.valid(marker, none.epochs(), log(Uuid::from_u128(1), 4)));
+    assert!(!history.valid(marker, none.epochs(), log(Uuid::from_u128(4), 3)));
+    let next = crate::StoreMarker { epoch: 2, ..marker };
+    assert!(!history.valid(next, none.epochs(), log(node_id, 3)));
+    // After a recovery base the old grant stays valid only before it, in
+    // a lower term, and never retagged as a grant of the new epoch.
+    let based = |index, term| {
+        let mut state = super::ControlState::default();
+        state.recovery_bases = vec![LogPosition {
+            term,
+            leader: Uuid::from_u128(9),
+            index,
+        }];
+        state
+    };
+    assert!(history.valid(next, based(4, 8).epochs(), log(Uuid::from_u128(9), 4)));
+    assert!(!history.valid(next, based(3, 8).epochs(), log(Uuid::from_u128(9), 4)));
+    assert!(!history.valid(next, based(4, 7).epochs(), log(Uuid::from_u128(9), 4)));
+    let mut retagged = history.clone();
+    retagged.recent[0].authority.leader.epoch = 2;
+    assert!(!retagged.valid(next, based(4, 8).epochs(), log(Uuid::from_u128(9), 4)));
+    assert!(!retagged.valid(next, none.epochs(), log(node_id, 3)));
 }
 
 #[tokio::test]
@@ -716,7 +752,9 @@ impl ClockHistory {
 
 impl ClockState {
     fn sample(&mut self, gate: &dyn super::ConsensusGate) -> Observation {
-        let now = gate.renewal_clock();
+        // A missing boot ID cannot establish continuity, even on the first
+        // read of a published store. Never stamp a cutoff on that clock.
+        let now = gate.renewal_clock().filter(|now| !now.origin.is_nil());
         let valid = self.generation != u64::MAX
             && now.is_some_and(|sample| self.last.is_none_or(|last| continuous(last, sample)));
         if !valid {
@@ -836,6 +874,57 @@ pub(super) fn loss_cutoff(
     Ok((state.cutoff_revision, cutoff, state.floor.is_some()))
 }
 
+/// Forget the copied cutoff and watermark of a published store. The floor
+/// stays, so the first qualified sample of the starting clock stamps a fresh
+/// cutoff and every wait measured from it runs in full. A new revision
+/// invalidates any admission that read the copied cutoff.
+fn forget_copied_clock(tx: &Connection) -> StorageResult<()> {
+    let Some(mut state) = raft_state::<State>(tx, STATE)? else {
+        return Ok(());
+    };
+    state.cutoff = None;
+    state.pending_watermark = None;
+    state.cutoff_revision = state.cutoff_revision.saturating_add(1);
+    save_raft_state(tx, STATE, &state)
+}
+
+/// The origin-bound renewal state: floor, cutoff and watermark.
+#[cfg(test)]
+pub(crate) type OriginBoundCutoff = (
+    Option<LogPosition>,
+    Option<RenewalInstant>,
+    Option<RenewalInstant>,
+);
+
+/// Test access to the origin-bound renewal state.
+#[cfg(test)]
+pub(crate) fn origin_bound_cutoff(tx: &Connection) -> StorageResult<OriginBoundCutoff> {
+    let state = read(tx)?;
+    Ok((state.floor, state.cutoff, state.pending_watermark))
+}
+
+/// Test fixture: a renewal floor stamped at `cutoff` on a survivor's clock,
+/// with an optional same-origin watermark left by a clockless apply.
+#[cfg(test)]
+pub(crate) fn save_origin_bound_cutoff(
+    tx: &Connection,
+    floor: LogPosition,
+    cutoff: Option<RenewalInstant>,
+    watermark: Option<RenewalInstant>,
+) -> StorageResult<()> {
+    let mut state = read(tx)?;
+    state.floor = Some(floor);
+    state.cutoff = cutoff;
+    state.pending_watermark = watermark;
+    state.cutoff_revision = state.cutoff_revision.saturating_add(1);
+    save_raft_state(tx, STATE, &state)
+}
+
+#[cfg(test)]
+pub(crate) use super::promises::{
+    origin_bound_journal, save_origin_bound_journal, OriginBoundJournal,
+};
+
 pub(crate) fn lease_aware(db: &Database) -> bool {
     db.gate()
         .is_some_and(|(_, gate)| gate.lease_aware_membership())
@@ -858,6 +947,11 @@ pub(crate) async fn startup(db: &Database) -> StorageResult<()> {
     let database = db.clone();
     db.run(move |handle| {
         let tx = handle.connection.transaction().map_err(sql_error)?;
+        // Gate 3: a publication's copied samples belong to another clock.
+        if crate::recovery::forget_copied_clocks(&tx)? {
+            forget_copied_clock(&tx)?;
+            super::promises::forget_copied_clock(&tx)?;
+        }
         super::loss_history::startup(&tx, &database)?;
         if let Some(mut state) = raft_state::<State>(&tx, STATE)? {
             if state.pinned.is_some() && database.gate().is_none() {
@@ -1146,26 +1240,64 @@ pub(crate) fn installed(
         {
             return Err(StoreError::Corrupt);
         }
-        if let Command::V2(canaveral_domain::CommandV2 {
-            mutation:
-                canaveral_domain::Mutation::RenewProtectedExecution {
-                    renewal,
-                    committing_term,
-                },
-            ..
-        }) = &grant.command
-        {
-            let rows = Rows::new(
-                tx,
-                #[cfg(test)]
-                None,
-            );
-            canaveral_domain::persistence::check_inventory_grant(&rows, renewal, *committing_term)?;
-        }
+        restore_check(tx, grant)?;
         save_active(tx, *key, grant)?;
     }
     save_raft_state(tx, HISTORY, &history.recent)?;
     save_raft_state(tx, STATE, &state)
+}
+
+/// The protected renewal a grant confirms and the term that committed it.
+fn protected_renewal(command: &Command) -> Option<(&canaveral_domain::LeaseRenewal, u64)> {
+    let Command::V2(body) = command;
+    match &body.mutation {
+        canaveral_domain::Mutation::RenewProtectedExecution {
+            renewal,
+            committing_term,
+        } => Some((renewal, *committing_term)),
+        _ => None,
+    }
+}
+
+/// A keyed protected grant restores only when the inventory and ledger
+/// already hold it. The snapshot's validation bound the grant's leader to
+/// the epoch that wrote it; an inherited grant restores in that epoch.
+fn restore_check(tx: &Connection, grant: &Grant) -> StorageResult<()> {
+    let Some((renewal, committing_term)) = protected_renewal(&grant.command) else {
+        return Ok(());
+    };
+    canaveral_domain::persistence::check_inventory_grant_in(
+        &Rows::new(
+            tx,
+            #[cfg(test)]
+            None,
+        ),
+        renewal,
+        committing_term,
+        grant.authority.leader.epoch,
+    )
+}
+
+/// Whether a member that installs `history` over this state restores
+/// every keyed protected grant: each is keyed by its admission-ledger
+/// execution, as the gate keys a renewal, and the inventory and ledger
+/// accept it at the epoch that wrote it. Publication checks this before
+/// it publishes a store whose snapshot no member could install.
+pub(crate) fn restorable(tx: &Connection, history: &History) -> StorageResult<bool> {
+    for (key, grant) in &history.active {
+        let Some((renewal, _)) = protected_renewal(&grant.command) else {
+            continue;
+        };
+        if *key != renewal.execution.execution_generation {
+            return Ok(false);
+        }
+        match restore_check(tx, grant) {
+            Ok(()) => {}
+            Err(StoreError::Corrupt) => return Ok(false),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(true)
 }
 
 pub(crate) fn replay(

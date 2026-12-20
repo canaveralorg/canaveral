@@ -170,7 +170,11 @@ async fn timed_loss_refuses_missing_bounds_and_waits_out_pins_and_turnover() {
     else {
         panic!("no admitted host execution");
     };
-    let roster = canaverald::control_renewal::roster_from_verified_checkpoint(&checkpoint).unwrap();
+    let roster = canaverald::control_renewal::roster_from_verified_checkpoint(
+        &checkpoint,
+        canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+    )
+    .unwrap();
     let renewal =
         crate::node_enrolment::renewal::prepare(heartbeat, &roster, admission, authority).unwrap();
     simulation.now[old].store(40 * SECOND, Ordering::Release);

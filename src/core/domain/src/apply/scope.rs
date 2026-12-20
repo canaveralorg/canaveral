@@ -468,6 +468,7 @@ pub(crate) fn handler_owner(mutation: &Mutation) -> Owner {
         | M::WithdrawUnadmittedVm { .. }
         | M::Assign { .. }
         | M::SetPlacementHold { .. }
+        | M::SetNodeDraining { .. }
         | M::Unassign { .. }
         | M::EditInstallation { .. }
         | M::RegisterRecoveryKey { .. }

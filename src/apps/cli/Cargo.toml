@@ -31,7 +31,8 @@ rustix = { version = "1.1", features = ["fs", "process"] }
 
 [dev-dependencies]
 axum = "0.8"
-# Only to check the CLI's copy of the output escape against the host's.
+# Only to check the CLI's copies of host formats (the output escape and
+# recovery signatures) against the host's.
 canaveral-domain = { path = "../../core/domain" }
 canaveral-sdk = { path = "../../sdk/rust", features = ["stored-credentials", "testing"] }
 tempfile = "3"

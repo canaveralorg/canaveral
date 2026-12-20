@@ -325,21 +325,21 @@ mod tests {
             prefix: 26,
         };
         let known = BTreeMap::new();
-        let route = |routes| check_project_pool(slice, "cnvmesh", &[], &known, routes, b"[]");
-        assert!(route(br#"[{"dst":"10.128.0.64/26","dev":"cnvmesh","protocol":"99"}]"#).is_ok());
+        let route = |routes| check_project_pool(slice, "cvlmesh", &[], &known, routes, b"[]");
+        assert!(route(br#"[{"dst":"10.128.0.64/26","dev":"cvlmesh","protocol":"99"}]"#).is_ok());
         for unwanted in [
-            br#"[{"dst":"10.128.0.0/26","dev":"cnvmesh","protocol":"99"}]"#.as_slice(),
+            br#"[{"dst":"10.128.0.0/26","dev":"cvlmesh","protocol":"99"}]"#.as_slice(),
             br#"[{"dst":"10.128.0.64/26","dev":"eth0","protocol":"99"}]"#,
-            br#"[{"dst":"10.128.0.64/26","dev":"cnvmesh","protocol":"2"}]"#,
-            br#"[{"type":"6","dst":"10.128.0.64/26","dev":"cnvmesh","protocol":"99"}]"#,
-            br#"[{"dst":"10.128.0.0/16","dev":"cnvmesh","protocol":"99"}]"#,
+            br#"[{"dst":"10.128.0.64/26","dev":"cvlmesh","protocol":"2"}]"#,
+            br#"[{"type":"6","dst":"10.128.0.64/26","dev":"cvlmesh","protocol":"99"}]"#,
+            br#"[{"dst":"10.128.0.0/16","dev":"cvlmesh","protocol":"99"}]"#,
         ] {
             assert!(matches!(route(unwanted), Err(Error::InvalidRange)));
         }
         let ambiguous_overlay =
-            br#"[{"ifname":"cnvmesh","addr_info":[{"local":"10.128.1.1","prefixlen":32}]}]"#;
+            br#"[{"ifname":"cvlmesh","addr_info":[{"local":"10.128.1.1","prefixlen":32}]}]"#;
         assert!(matches!(
-            check_project_pool(slice, "cnvmesh", &[], &known, b"[]", ambiguous_overlay),
+            check_project_pool(slice, "cvlmesh", &[], &known, b"[]", ambiguous_overlay),
             Err(Error::InvalidRange)
         ));
     }

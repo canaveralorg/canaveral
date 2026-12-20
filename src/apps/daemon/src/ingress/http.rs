@@ -1,5 +1,5 @@
 use super::*;
-use canaveral_domain::{canonical_hostname, HostnameHttpGrant, Version};
+use canaveral_domain::{canonical_hostname, projected_hostname, HostnameHttpGrant, Version};
 use http_body_util::Full;
 use hyper::{
     body::{Bytes, Incoming},
@@ -65,26 +65,35 @@ impl Table {
             .checked_add(nanos(MAX_SNAPSHOT_AGE.min(Duration::from_secs(lifetime))))
             .ok_or_else(invalid)?
             .min(horizon.lease_deadline_nanos);
+        // Every projected row, and the ones this node serves. A row committed
+        // before its name was reserved, such as one under `cvl`, is accepted
+        // and kept inert so that the other names keep their grants.
+        let mut projected = BTreeMap::new();
         let mut names = BTreeMap::new();
         for grant in &projection.hostname_http {
-            if canonical_hostname(&grant.hostname).as_deref() != Ok(&grant.hostname)
-                || project(grant.listener.route).is_none()
+            let Some(served) = projected_hostname(&grant.hostname) else {
+                return Err(invalid());
+            };
+            if project(grant.listener.route).is_none()
                 || grant.listener.generation == 0
                 || projection.withdrawals.contains(&grant.listener)
                 || grant.addresses.is_empty()
                 || grant.addresses.len() > MAX_INGRESS_BINDS
-                || names
+                || projected
                     .insert(grant.hostname.clone(), grant.clone())
                     .is_some()
             {
                 return Err(invalid());
+            }
+            if served {
+                names.insert(grant.hostname.clone(), grant.clone());
             }
         }
         let challenges = projection
             .hostname_challenges
             .iter()
             .all(|challenge| {
-                names.get(&challenge.hostname).is_some_and(|grant| {
+                projected.get(&challenge.hostname).is_some_and(|grant| {
                     grant.listener == challenge.listener
                         && challenge
                             .addresses

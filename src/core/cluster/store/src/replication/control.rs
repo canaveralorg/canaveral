@@ -357,17 +357,176 @@ pub(crate) struct ControlState {
     pub(super) voter_activations: Vec<Revision>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub(super) seal_required: bool,
+    /// The initial epoch's VM dispatch capability. A recovery epoch keeps
+    /// it exactly as inherited: its identities are of an older epoch, so it
+    /// certifies no voter of the recovery epoch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) vm_dispatch: Option<super::vm_dispatch::Supported>,
+    /// The capability each recovery epoch committed for its own voters, by
+    /// epoch, from fresh negotiation under its own leadership. A store of
+    /// the initial epoch has none, so its format is unchanged.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) recovery_dispatch: BTreeMap<u64, super::vm_dispatch::Supported>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) maintenance_offer: Option<super::CommittedMaintenanceOffer>,
     // TODO(proof 10 activation): use durable activation records to narrow
     // recovery's holds and prune offers once their hosts can no longer use them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) prior_maintenance_offers: Vec<super::CommittedMaintenanceOffer>,
+    /// Every committed activation in log order. A successor offer leaves
+    /// them in place, so their conservative holds survive replacement.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) maintenance_activations: Vec<super::CommittedMaintenanceActivation>,
+    /// The sole-voter entry that opened each recovery epoch, in epoch
+    /// order: the first opened the epoch after the initial one. A store of
+    /// the initial epoch has none. Holds replayed from an earlier epoch stay
+    /// valid only before the entry that closed their epoch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) recovery_bases: Vec<LogPosition>,
+}
+
+/// The epoch in which each log position was written, from the recovery
+/// bases of one control state. Without bases every position belongs to
+/// the initial epoch, so a claim is valid exactly when its leader is of
+/// the store's own epoch, as before any recovery.
+#[derive(Clone, Copy)]
+pub(crate) struct Epochs<'a> {
+    bases: &'a [LogPosition],
+}
+
+impl Epochs<'_> {
+    /// The latest epoch the bases open: the store's own epoch when they are
+    /// complete.
+    pub(crate) fn current(self) -> u64 {
+        canaveral_domain::INITIAL_EPOCH + self.bases.len() as u64
+    }
+
+    /// The epoch the entry at `index` was written in.
+    pub(crate) fn at(self, index: u64) -> u64 {
+        let opened = self
+            .bases
+            .iter()
+            .take_while(|base| base.index <= index)
+            .count();
+        canaveral_domain::INITIAL_EPOCH + opened as u64
+    }
+
+    /// Whether a leader of `epoch` can have written `position`: the
+    /// position lies in that epoch, at or after the term of the entry that
+    /// opened it and in a term below the entry that closed it. An old
+    /// leader never owns a position of a later epoch, and a later leader
+    /// never owns a position before its epoch began.
+    pub(crate) fn wrote(self, epoch: u64, position: LogPosition) -> bool {
+        let at = self.at(position.index);
+        let Ok(offset) = usize::try_from(at - canaveral_domain::INITIAL_EPOCH) else {
+            return false;
+        };
+        epoch == at
+            && offset
+                .checked_sub(1)
+                .is_none_or(|opened| self.bases[opened].term <= position.term)
+            && self
+                .bases
+                .get(offset)
+                .is_none_or(|closed| position.term < closed.term)
+    }
 }
 
 impl ControlState {
+    pub(crate) fn epochs(&self) -> Epochs<'_> {
+        Epochs {
+            bases: &self.recovery_bases,
+        }
+    }
+
+    /// The VM dispatch capability committed in `epoch` itself, never one
+    /// inherited from an earlier epoch.
+    pub(super) fn dispatch_support(&self, epoch: u64) -> Option<&super::vm_dispatch::Supported> {
+        if epoch == canaveral_domain::INITIAL_EPOCH {
+            self.vm_dispatch.as_ref()
+        } else {
+            self.recovery_dispatch.get(&epoch)
+        }
+    }
+
+    /// Whether any epoch of the installation activated VM dispatch. New
+    /// entries and snapshots then need the new protocol on every channel.
+    pub(super) fn dispatch_history(&self) -> bool {
+        self.vm_dispatch.is_some() || !self.recovery_dispatch.is_empty()
+    }
+
+    /// The initial epoch's capability and each recovery epoch's own are
+    /// valid for the epoch that wrote them, and only for a recovery epoch
+    /// the store has entered.
+    fn dispatch_valid(&self, identity: StoreMarker, applied: LogId) -> bool {
+        self.vm_dispatch.as_ref().is_none_or(|gate| {
+            gate.valid_snapshot(
+                identity,
+                self.epochs(),
+                canaveral_domain::INITIAL_EPOCH,
+                applied,
+            )
+        }) && self.recovery_dispatch.iter().all(|(&epoch, gate)| {
+            epoch > canaveral_domain::INITIAL_EPOCH
+                && epoch <= identity.epoch
+                && gate.valid_snapshot(identity, self.epochs(), epoch, applied)
+        })
+    }
+
+    /// One base per recovery epoch the store has entered, in strictly
+    /// increasing positions and terms, none past the applied roster. The
+    /// initial epoch carries none, so ordinary snapshots are unchanged.
+    fn recovery_bases_valid(
+        &self,
+        identity: StoreMarker,
+        applied: LogId,
+        membership: &Membership,
+    ) -> bool {
+        self.epochs().current() == identity.epoch
+            && self
+                .recovery_bases
+                .windows(2)
+                .all(|pair| pair[0].index < pair[1].index && pair[0].term < pair[1].term)
+            && self.recovery_bases.last().is_none_or(|last| {
+                membership.log_id().is_some_and(|roster| {
+                    last.index <= roster.index
+                        && last.term <= roster.committed_leader_id().term
+                        && last.index <= applied.index
+                })
+            })
+    }
+
+    /// Each activation names a retained offer that was current when it
+    /// applied, with that offer's exact acknowledgement set, at most once.
+    fn maintenance_activations_valid(&self, identity: StoreMarker, applied: LogPosition) -> bool {
+        let offers: Vec<_> = self
+            .prior_maintenance_offers
+            .iter()
+            .chain(&self.maintenance_offer)
+            .collect();
+        self.maintenance_activations.iter().all(|activation| {
+            self.dispatch_support(activation.authority.leader.epoch)
+                .is_some()
+        }) && offers
+            .windows(2)
+            .all(|pair| pair[0].position.index < pair[1].position.index)
+            && self
+                .maintenance_activations
+                .windows(2)
+                .all(|pair| pair[0].offer.index < pair[1].offer.index)
+            && self.maintenance_activations.iter().all(|activation| {
+                offers
+                    .iter()
+                    .position(|offer| offer.position == activation.offer)
+                    .is_some_and(|at| {
+                        activation.valid_snapshot(identity, self.epochs(), applied, offers[at])
+                            && offers.get(at + 1).is_none_or(|successor| {
+                                activation.position.index < successor.position.index
+                            })
+                    })
+            })
+    }
+
     pub(crate) fn valid_snapshot(
         &self,
         identity: StoreMarker,
@@ -376,20 +535,28 @@ impl ControlState {
     ) -> bool {
         if self.evidence.len() > RETAINED_EVIDENCE
             || self.receipts.len() > RETAINED_RECEIPTS
-            || self
-                .vm_dispatch
-                .as_ref()
-                .is_some_and(|gate| !gate.valid_snapshot(identity, applied))
+            || !self.recovery_bases_valid(identity, applied, membership)
+            || !self.dispatch_valid(identity, applied)
             || self.prior_maintenance_offers.iter().any(|offer| {
                 self.maintenance_offer.as_ref().is_none_or(|latest| {
                     offer.position.index >= latest.position.index
-                        || !offer.valid_snapshot(identity, LogPosition::from_log_id(&applied))
+                        || !offer.valid_snapshot(
+                            identity,
+                            self.epochs(),
+                            LogPosition::from_log_id(&applied),
+                        )
                 })
             })
             || self.maintenance_offer.as_ref().is_some_and(|offer| {
-                self.vm_dispatch.is_none()
-                    || !offer.valid_snapshot(identity, LogPosition::from_log_id(&applied))
+                self.dispatch_support(offer.authority.leader.epoch)
+                    .is_none()
+                    || !offer.valid_snapshot(
+                        identity,
+                        self.epochs(),
+                        LogPosition::from_log_id(&applied),
+                    )
             })
+            || !self.maintenance_activations_valid(identity, LogPosition::from_log_id(&applied))
         {
             return false;
         }
@@ -1042,6 +1209,88 @@ impl ControlState {
         }
         Ok(())
     }
+}
+
+/// Rebase committed control state on the sole-voter roster that opens a
+/// recovery epoch (D123). Trust evidence belongs to one epoch, so the old
+/// epoch's chain stays in the frozen stores and the new epoch starts its own
+/// chain at `membership`. Overrides and pins are kept for the nodes the
+/// roster still names, as an applied membership change keeps them. Old
+/// membership receipts stay only under a trusted roster, which is the only
+/// one whose snapshot may carry them. The caller removes the dropped
+/// issuers' control authority from the domain in the same transaction.
+/// Maintenance offers, renewal and VM dispatch state are left untouched.
+/// Returns `false` and writes nothing while a membership change or its seal
+/// is in flight: the frozen cut is then not one stable roster.
+pub(crate) fn rebase_for_recovery(
+    tx: &Connection,
+    marker: StoreMarker,
+    membership: &Membership,
+) -> StorageResult<bool> {
+    let mut state = control_state(tx)?;
+    if state.pending.is_some() || state.seal_required {
+        return Ok(false);
+    }
+    let id = membership.log_id().ok_or(StoreError::Corrupt)?;
+    let position = LogPosition::from_log_id(&id);
+    let named = |node: &Uuid| membership.get_node(node).is_some();
+    state.retiring_leaf_pins.retain(|node, _| named(node));
+    state.pin_overrides.retain(|node, _| named(node));
+    state.endpoint_overrides.retain(|node, _| named(node));
+    state.revoked_learner_cas.retain(named);
+    if membership
+        .voter_ids()
+        .any(|voter| state.revoked_learner_cas.contains(&voter))
+    {
+        return Err(StoreError::Corrupt);
+    }
+    state.voter_activations = vec![Revision::from_log_id(id)];
+    // The sole-voter entry opens the epoch. Every replayed renewal, offer
+    // and activation stays as its old leader wrote it, owned by the epoch
+    // its position belongs to, so a new member's snapshot carries each
+    // hold unchanged and none of them becomes a claim of the new epoch.
+    if state
+        .recovery_bases
+        .last()
+        .is_some_and(|last| last.index >= position.index || last.term >= position.term)
+    {
+        return Err(StoreError::Corrupt);
+    }
+    state.recovery_bases.push(position);
+    if state.epochs().current() != marker.epoch {
+        return Err(StoreError::Corrupt);
+    }
+    state.evidence.clear();
+    // A receipt keeps answering a retried operation of the old epoch, whose
+    // effect is part of the replayed state. Only a trusted roster has the
+    // trust chain a snapshot needs to carry receipts, and only receipts
+    // that are well formed and precede the new roster are kept.
+    let trusted = trusted(membership);
+    state.receipts.retain(|index, (intent, prepared, receipt)| {
+        trusted
+            && *index == receipt.position.index
+            && *index < id.index
+            && prepared.index < *index
+            && intent.operation_id == receipt.operation_id
+    });
+    if trusted {
+        let local = PeerIdentity::from_marker(marker, 1);
+        let evidence = CommittedTrustEvidence {
+            installation_id: marker.installation_id,
+            epoch: marker.epoch,
+            position,
+            predecessor: None,
+            configuration: trust_configuration(local, membership, &state),
+            trust_bundle: trust_bundle(membership, &state.revoked_learner_cas),
+            predecessor_trust_bundle: None,
+            final_disposition: None,
+            predecessor_disposition: None,
+            archived_signatures: BTreeMap::new(),
+        };
+        state.evidence.insert(position.index, evidence);
+    }
+    save_control_state(tx, &state)?;
+    Ok(true)
 }
 
 pub(crate) fn apply_control_membership(

@@ -200,7 +200,62 @@ mod linux {
             std::io::Read::read_to_string(&mut stdout, &mut output).unwrap();
             output.trim().into()
         }
+
+        /// Sends a `web.cvl` query from `source` in `guest` to `gateway` and
+        /// checks that no resolver serves anything for 100 ms.
+        fn unanswered(&mut self, guest: &Guest, gateway: Ipv4Addr, source: Ipv4Addr, who: &str) {
+            let attempt = guest
+                .command(&std::env::current_exe().unwrap())
+                .args([
+                    "--dns-from",
+                    &gateway.to_string(),
+                    "web.cvl",
+                    &source.to_string(),
+                ])
+                .status()
+                .unwrap();
+            assert!(attempt.success());
+            let until = Instant::now() + Duration::from_millis(100);
+            while Instant::now() < until {
+                assert_eq!(
+                    self.driver.poll_dns(&self.floors).unwrap(),
+                    0,
+                    "DNS answered {who}"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        /// With the fixture upstream listening in `wan`, an outbound
+        /// `client` asks for names inside both project zones that no member
+        /// holds, then for a public name. The internal names answer
+        /// NXDOMAIN from the resolver itself. The upstream accepts only the
+        /// public question as its first packet, so a forwarded internal name
+        /// fails it, and its answer must come back to the client unchanged.
+        fn internal_and_public(&mut self, wan: &Guest, client: &Guest, gateway: Ipv4Addr) {
+            let mut upstream = listener(Some(wan), "--upstream", PUBLIC.parse().unwrap());
+            for name in UNKNOWN_INTERNAL {
+                assert_eq!(self.dns(client, gateway, name), "rcode 3", "{name}");
+            }
+            assert_eq!(self.dns(client, gateway, "external.invalid"), "192.0.2.1");
+            assert!(
+                upstream.wait().unwrap().success(),
+                "the upstream saw a question other than the public one"
+            );
+        }
     }
+
+    /// Names inside the project zones that no member of any fixture project
+    /// holds, in both spellings: an unknown service, a deeper name and the
+    /// zone apex.
+    const UNKNOWN_INTERNAL: [&str; 6] = [
+        "missing.cvl",
+        "missing.cnv",
+        "a.web.cvl",
+        "a.web.cnv",
+        "cvl",
+        "cnv",
+    ];
 
     fn dns_query(name: &str) -> Vec<u8> {
         let mut question = vec![0xde, 0xad, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
@@ -239,19 +294,40 @@ mod linux {
         let count = socket.recv(&mut reply).unwrap();
         assert!(count >= question_length);
         assert_eq!(reply[..2], question[..2]);
-        if reply[6..8] == [0, 1] {
-            println!(
-                "{}",
-                Ipv4Addr::new(
-                    reply[count - 4],
-                    reply[count - 3],
-                    reply[count - 2],
-                    reply[count - 1]
-                )
-            );
-        } else {
-            println!("rcode {}", reply[3] & 15);
+        println!("{}", answer(&reply[..count], question_length, name));
+    }
+
+    /// The A records of a reply to a question of `question_length` bytes, in
+    /// order and separated by spaces, or `rcode N` when it holds none.
+    fn answer(reply: &[u8], question_length: usize, name: &str) -> String {
+        let records = usize::from(u16::from_be_bytes([reply[6], reply[7]]));
+        if records == 0 {
+            return format!("rcode {}", reply[3] & 15);
         }
+        assert_eq!(reply[3] & 15, 0, "records with an error code");
+        let answers = &reply[question_length..];
+        assert_eq!(
+            answers.len(),
+            records * 16,
+            "only A records follow the question"
+        );
+        answers
+            .chunks(16)
+            .map(|record| {
+                assert_eq!(
+                    record[..4],
+                    [0xc0, 0x0c, 0, 1],
+                    "an A record for the question"
+                );
+                if let Some((_, zone)) = name.rsplit_once('.') {
+                    if zone.eq_ignore_ascii_case("cvl") || zone.eq_ignore_ascii_case("cnv") {
+                        assert_eq!(&record[6..10], &[0; 4], "{name} has a nonzero TTL");
+                    }
+                }
+                Ipv4Addr::new(record[12], record[13], record[14], record[15]).to_string()
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     /// A container's start-up burst: `lookups` parallel queries sent back to
@@ -663,6 +739,89 @@ mod linux {
         (journal, lab)
     }
 
+    /// No hosts-file entry can answer for a project zone. The fixture's
+    /// clients send DNS packets straight to the gateway and never consult
+    /// NSS, so this only keeps a retest that adds a libc lookup honest.
+    fn assert_no_hosts_override() {
+        let hosts = std::fs::read_to_string("/etc/hosts").unwrap_or_default();
+        for line in hosts.lines() {
+            let entry = line.split('#').next().unwrap_or_default();
+            for name in entry.split_whitespace().skip(1) {
+                let name = name.trim_end_matches('.').to_ascii_lowercase();
+                assert!(
+                    !["cvl", "cnv"]
+                        .iter()
+                        .any(|zone| name == *zone || name.ends_with(&format!(".{zone}"))),
+                    "/etc/hosts overrides the project zone with {name}"
+                );
+            }
+        }
+    }
+
+    /// The project's network is removed and the fixture creates it again,
+    /// twice, each time with a newer generation, two replicas of `web` and an
+    /// outbound client. Each round resolves only its own members, in both
+    /// zones, rotates the replicas, keeps internal names away from the
+    /// upstream and still forwards a public name. Nothing of an earlier
+    /// round answers, and each round tears down completely.
+    fn repeat_after_cleanup(lab: &mut Lab, wan: &Guest, project: Network) {
+        assert_no_hosts_override();
+        for (round, generation) in [(0u128, 2), (1, 3)] {
+            let network = Network {
+                generation: n(generation),
+                ..project
+            };
+            let subnet = probe(lab, network);
+            let client = Guest::new("fixture-again-client");
+            let first = Guest::new("fixture-again-web-1");
+            let second = Guest::new("fixture-again-web-2");
+            let base = 40 + round * 3;
+            let (client_handle, client_addr) = lab.attach(
+                attachment(network, base, "client", Egress::Outbound),
+                &client,
+            );
+            let (first_handle, first_addr) =
+                lab.attach(attachment(network, base + 1, "web", Egress::None), &first);
+            let mut spec = attachment(network, base + 2, "web", Egress::None);
+            spec.replica = "web-02".to_owned().try_into().unwrap();
+            let (second_handle, second_addr) = lab.attach(spec, &second);
+            for handle in [client_handle, first_handle, second_handle] {
+                assert_eq!(lab.run(Command::Ready(handle, true)), Outcome::Updated);
+            }
+            let gateway = subnet.gateway();
+            // Local answers list ready members in attachment order, and each
+            // lookup of the same name by the same querier rotates them, in
+            // either zone spelling.
+            let both = format!("{first_addr} {second_addr}");
+            let rotated = format!("{second_addr} {first_addr}");
+            assert_eq!(lab.dns(&client, gateway, "web.cvl"), both);
+            assert_eq!(lab.dns(&client, gateway, "web.cnv"), rotated);
+            assert_eq!(lab.dns(&client, gateway, "web.cvl"), both);
+            assert_eq!(
+                lab.dns(&client, gateway, "web-02.cvl"),
+                second_addr.to_string()
+            );
+            assert_eq!(
+                lab.dns(&first, gateway, "client.cnv"),
+                client_addr.to_string()
+            );
+            // The earlier rounds' and the first part's members are gone.
+            for name in ["replacement.cvl", "timed.cvl", "late.cnv", "peer.cvl"] {
+                assert_eq!(lab.dns(&client, gateway, name), "rcode 3", "{name}");
+            }
+            lab.internal_and_public(wan, &client, gateway);
+            assert!(client.ping(first_addr) && client.ping(second_addr));
+            for handle in [client_handle, first_handle, second_handle] {
+                lab.detach(handle);
+            }
+            assert_eq!(lab.run(Command::Remove(network)), Outcome::Removed);
+        }
+        assert_no_hosts_override();
+        println!(
+            "native packet proof: project DNS answers afresh after each cleanup, with no stale name and no hosts override"
+        );
+    }
+
     fn preflight() {
         let (_journal, mut lab) = open_lab(None);
         let network = network(3);
@@ -756,11 +915,13 @@ mod linux {
         assert_eq!(lab.run(Command::Ready(a_handle, true)), Outcome::Updated);
         assert_eq!(lab.run(Command::Ready(b_handle, true)), Outcome::Updated);
 
-        let resolved = lab.dns(&client, a_net.gateway(), "web.cnv");
+        let resolved = lab.dns(&client, a_net.gateway(), "web.cvl");
         assert_eq!(resolved, a_addr.to_string());
+        // The previous release's zone keeps answering for one release.
+        assert_eq!(lab.dns(&client, a_net.gateway(), "web.cnv"), resolved);
         assert!(client.ping(resolved));
         assert_eq!(
-            lab.dns(&b_web, b_net.gateway(), "web.cnv"),
+            lab.dns(&b_web, b_net.gateway(), "web.cvl"),
             b_addr.to_string()
         );
         println!(
@@ -785,7 +946,7 @@ mod linux {
             .args([
                 "--dns-flood",
                 &b_net.gateway().to_string(),
-                "web.cnv",
+                "web.cvl",
                 &FLOOD.to_string(),
             ])
             .status()
@@ -805,7 +966,7 @@ mod linux {
             "per-source DNS meter dropped {dropped} of {FLOOD}"
         );
         assert_eq!(
-            lab.dns_queued(&b_web, b_net.gateway(), "web.cnv"),
+            lab.dns_queued(&b_web, b_net.gateway(), "web.cvl"),
             b_addr.to_string(),
             "a flood from one member starved another on the same bridge"
         );
@@ -828,7 +989,7 @@ mod linux {
         assert_eq!(
             lab.client(
                 &b_burst,
-                &["--dns-burst", &gateway_b, "web.cnv", "12"],
+                &["--dns-burst", &gateway_b, "web.cvl", "12"],
                 true
             ),
             "24"
@@ -840,7 +1001,7 @@ mod linux {
         );
         println!("native packet proof: a same-bridge start-up burst passes the DNS meter");
         assert_eq!(
-            lab.client(&b_burst, &["--dns-tcp-pair", &gateway_b, "web.cnv"], true),
+            lab.client(&b_burst, &["--dns-tcp-pair", &gateway_b, "web.cvl"], true),
             "served"
         );
         println!(
@@ -859,7 +1020,7 @@ mod linux {
         let refused = full_set_refusals(&table);
         let sent = b_full
             .command(&std::env::current_exe().unwrap())
-            .args(["--dns-flood", &gateway_b, "web.cnv", "1"])
+            .args(["--dns-flood", &gateway_b, "web.cvl", "1"])
             .status()
             .unwrap();
         assert!(sent.success());
@@ -879,18 +1040,16 @@ mod linux {
         assert_eq!(lab.driver.poll_dns(&lab.floors).unwrap(), 0);
         nft(&["flush", "set", "inet", &table, "dns_queries"]);
         assert_eq!(
-            lab.dns(&b_full, b_net.gateway(), "web.cnv"),
+            lab.dns(&b_full, b_net.gateway(), "web.cvl"),
             b_addr.to_string()
         );
         lab.detach(full_handle);
         drop(b_full);
         println!("native packet proof: a full DNS meter set refuses new sources");
-        let mut upstream = listener(Some(&gateway), "--upstream", PUBLIC.parse().unwrap());
-        assert_eq!(
-            lab.dns(&client, a_net.gateway(), "external.invalid"),
-            "192.0.2.1"
+        lab.internal_and_public(&gateway, &client, a_net.gateway());
+        println!(
+            "native packet proof: unknown internal names are NXDOMAIN and only public names reach the upstream"
         );
-        assert!(upstream.wait().unwrap().success());
         ip(&[
             "-n",
             gateway.0,
@@ -909,26 +1068,7 @@ mod linux {
             "dev",
             "wanpeer",
         ]);
-        let attempt = gateway
-            .command(&std::env::current_exe().unwrap())
-            .args([
-                "--dns-from",
-                &a_net.gateway().to_string(),
-                "web.cnv",
-                &client_addr.to_string(),
-            ])
-            .status()
-            .unwrap();
-        assert!(attempt.success());
-        let until = Instant::now() + Duration::from_millis(100);
-        while Instant::now() < until {
-            assert_eq!(
-                lab.driver.poll_dns(&lab.floors).unwrap(),
-                0,
-                "DNS accepted a WAN packet"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        lab.unanswered(&gateway, a_net.gateway(), client_addr, "a WAN packet");
         ip(&[
             "-n",
             gateway.0,
@@ -941,6 +1081,18 @@ mod linux {
         println!(
             "native packet proof: DNS forwarding requires outbound authority and local ingress"
         );
+        // A member of another project, given a route to this project's
+        // gateway, still gets no answer from it: its packets enter through
+        // its own bridge, and this resolver knows no member at its address.
+        let (b_link, _) = b_web.interface();
+        let a_gateway = format!("{}/32", a_net.gateway());
+        let b_gateway = b_net.gateway().to_string();
+        ip(&[
+            "-n", b_web.0, "route", "add", &a_gateway, "via", &b_gateway, "dev", &b_link,
+        ]);
+        lab.unanswered(&b_web, a_net.gateway(), b_addr, "another project's member");
+        ip(&["-n", b_web.0, "route", "del", &a_gateway]);
+        println!("native packet proof: a resolver answers no source outside its own project");
         assert!(!client.ping(b_addr));
         println!("native packet proof: cross-project forwarding dropped");
         for namespace in [None, Some(client.0), Some(a_web.0), Some(b_web.0)] {
@@ -1077,7 +1229,7 @@ mod linux {
         );
 
         assert_eq!(lab.run(Command::Ready(a_handle, false)), Outcome::Updated);
-        assert_eq!(lab.dns(&client, a_net.gateway(), "web.cnv"), "rcode 3");
+        assert_eq!(lab.dns(&client, a_net.gateway(), "web.cvl"), "rcode 3");
         println!("native packet proof: not-ready endpoint withdrawn from DNS");
 
         let timed = Guest::new("fixture-timed");
@@ -1119,7 +1271,7 @@ mod linux {
 
         assert_eq!(lab.run(Command::Ready(a_handle, true)), Outcome::Updated);
         assert_eq!(
-            lab.dns(&client, a_net.gateway(), "web.cnv"),
+            lab.dns(&client, a_net.gateway(), "web.cvl"),
             a_addr.to_string()
         );
         let before_exit = host_veth_count();
@@ -1145,13 +1297,13 @@ mod linux {
             "the departed port's address is still reserved"
         );
         assert_eq!(
-            lab.dns(&late_guest, a_net.gateway(), "client.cnv"),
+            lab.dns(&late_guest, a_net.gateway(), "client.cvl"),
             client_addr.to_string()
         );
         println!("native packet proof: same-project Ready and Attach after another veth vanished");
         lab.detach(a_handle);
         lab.detach(late_handle);
-        assert_eq!(lab.dns(&client, a_net.gateway(), "web.cnv"), "rcode 3");
+        assert_eq!(lab.dns(&client, a_net.gateway(), "web.cvl"), "rcode 3");
         println!("native packet proof: port-53 EDNS and detach after guest namespace disappears");
 
         assert!(client.ping(PUBLIC));
@@ -1177,6 +1329,7 @@ mod linux {
         println!("native packet proof: conntrack drained before address reuse");
         assert_eq!(lab.run(Command::Remove(a)), Outcome::Removed);
         assert_eq!(lab.run(Command::Remove(b)), Outcome::Removed);
+        repeat_after_cleanup(&mut lab, &gateway, a);
 
         let lost = network(4);
         probe(&mut lab, lost);
@@ -1266,6 +1419,9 @@ mod linux {
             [mode, address] if mode == "--try-routed-tcp" => routed::try_tcp(address),
             [mode, underlay] if mode == "--mesh-route-check" => routed::mesh_route_check(underlay),
             [mode, gateway, name] if mode == "--routed-tcp-dns" => routed::tcp_dns(gateway, name),
+            [mode, gateway, name] if mode == "--routed-tcp-answer" => {
+                routed::tcp_dns_answer(gateway, name)
+            }
             [mode, address] if mode == "--upstream" => upstream_client(address),
             [mode, source, destination] if mode == "--send" => send_client(source, destination),
             [mode] if mode == "--privileged" => {

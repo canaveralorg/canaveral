@@ -12,7 +12,8 @@ was published on 16 December 2026. Its [release workflow](https://github.com/sev
 passed the installation checks on all three platforms. For this prerelease,
 pass `--version 0.10.0-rc.1` to the installer. The
 [runbook](#runbook-publish-a-candidate) lists the steps for another candidate. For the owner's remaining steps toward `0.10.0`, see the
-[owner checklist](#first-release-owner-checklist).
+[owner checklist](#first-release-owner-checklist). External users are covered by
+the [public alpha release plan](#public-alpha-release-plan).
 
 ## First release owner checklist
 
@@ -48,14 +49,122 @@ while any is outstanding.
 
 ### Other owner actions
 
-These are separate from the tag workflow.
+Maintainers track one-time account and organisation tasks separately.
+The repeatable checks are in [dependency updates](testing.md#dependency-updates)
+and the [release checklist](#first-release-owner-checklist). Record design
+decisions in the [decision log](architecture.md#decision-log) and keep
+unresolved items under [open decisions](architecture.md#open-decisions).
 
-| Who | Steps | Completion check |
+## Public alpha release plan
+
+**Proposal for owner review.** Here, public alpha means the first signed
+build announced for external testing. RC1 is already publicly downloadable.
+This plan adds clean guest trials on all three platforms and Developer ID
+signatures with accepted notarisation even for a prerelease. It leaves
+[D91 and D92](architecture.md#decision-log) and the existing workflow gates
+unchanged. The RC1 archives and trial records cover those bytes alone.
+
+### Signing and approvals
+
+The owner chooses a new `0.10.0-rc.N` prerelease or final `0.10.0`.
+Use a version that matches the workspace. A prerelease may carry ad-hoc macOS
+signatures, so check the signing mode explicitly. A final version also needs every
+[mandatory proof](evidence.md#mandatory-proof).
+
+The owner controls the Apple Developer account, Developer ID Application
+certificate, private key and notarisation API key. Repository administrators
+manage access to [the signing environment](#macos-signing-and-final-releases).
+The owner authorises credential setup and each signing run. The environment
+reviewer checks the candidate commit and workflow before allowing
+`sign-macos` to run on a GitHub-hosted `macos-15` runner. The job imports
+the certificate into a temporary keychain, signs the binaries and submits
+them to Apple. Require the job's acceptance message and `developer-id` in
+`release.json`. The script discards the submission record on exit. The
+credential holder can retrieve the submission ID with `xcrun notarytool
+history` and retain it with the candidate's acceptance record.
+
+### Candidate trials
+
+Pass the [promotion dry run](#promote-and-publish-a-candidate). Download
+`release-dry-run-<version>` and [verify it](#verify-a-download) using the
+dry run's `release.yaml@refs/heads/main` identity. The public installer
+accepts only a tag identity. For the dry run, use the verified archive's
+[`canaverald install` procedure](../src/apps/daemon/install/TRIAL.md#install-and-inspect)
+in disposable guests.
+
+| Target | Hosted trial | Clean guest trial |
 | --- | --- | --- |
-| Dependency maintainer | Check [Renovate access and its latest run](testing.md#dependency-updates). | The configuration loads and updates require review. |
-| Organisation owner | Inventory external `uses:` entries across affected repositories, including composite actions and called workflows. In organisation Settings → Actions → General, compare the selected actions and reusable workflows with that inventory. Remove only unused grants and keep SHA pinning. | Confirm candidate, release and validation dependencies remain allowed, including `sigstore/cosign-installer`. Check affected workflows for policy refusals on their next runs. |
-| Enterprise owner | Review the enterprise policy for secret scanning and push protection. Permit both for the organisation, then have an administrator enable scanning and push protection in the repository's security settings or its assigned security configuration. | Confirm both settings show enabled on this repository. |
-| Product owner | Review D61–D66 and D97–D104 in the [decision log](architecture.md#decision-log). Confirm or revise each, then accept, replace or defer each unresolved [open decision](architecture.md#open-decisions). Skip dashboard deployment, closed by D73. | Record accepted answers in the architecture with their rationale. Keep deferred questions open. |
+| Linux x86-64 | `ubuntu-24.04` | [Linux procedure](lab.md#phase-0-linux-installer-trial), x86-64 guest |
+| Linux arm64 | `ubuntu-24.04-arm` | [Linux procedure](lab.md#phase-0-linux-installer-trial), arm64 guest |
+| macOS arm64 | `macos-15` | [macOS procedure](lab.md#phase-0-macos-installer-trial), Apple silicon |
+
+For the alpha, require all three guest trials, including Linux arm64. Record
+the candidate digest and test environment for each. Check sign-in, state
+across a guest reboot and removal. Hosted trials omit the reboot.
+
+Exercise [upgrade and rollback](../src/apps/daemon/install/TRIAL.md#upgrade-rollback-and-recovery)
+from RC1 in a separate disposable guest for each target. The state format
+has changed since RC1. Expect the ordinary upgrade to refuse the change
+without altering state. After checking the migration and rollback procedure,
+run `sudo ./canaverald install --allow-state-format-change` from the verified
+candidate archive. The public installer cannot pass this flag through.
+Check the account and acknowledged state again after reboot.
+
+Include two more checks for upgrades from RC1, and publish the results
+with the upgrade instructions.
+
+- On a container host, check existing replicas before and after the
+  first checkpoint. Opening an RC1 journal leaves it at `CNVREPL4`.
+  The first write upgrades it to `CNVREPL5` and preserves each replica's
+  object names. The installer restores the earlier binary and SQLite
+  state on a failed start. It does not roll back this separate journal.
+  RC1 refuses format 5. Containers may keep running without management
+  until a build that reads format 5 is installed again. Retain the
+  journal and verify that the recovered host manages the same replicas.
+- Inventory ingress hostnames ending in `.cvl` before updating ingress.
+  Move them to public names. RC1 can serve these names and still accepts
+  new claims. Updated ingress nodes leave existing claims on record but
+  stop serving them. Within a project, use short names or `.cnv` until
+  every host answers in the new `.cvl` zone.
+
+In the clean macOS guest, run this script from the extracted archive
+directory with network access. For both binaries, inspect the output for
+`Authority=Developer ID Application: …`, the expected `TeamIdentifier`,
+the `runtime` flag and a secure `Timestamp`. A successful display command
+alone does not verify the signer's identity.
+
+```sh
+(
+set -e
+for binary in ./canaverald ./canaveral; do
+  codesign --verify --strict --verbose=2 "$binary" || exit 1
+  codesign -dv --verbose=4 "$binary" || exit 1
+  codesign --verify --check-notarization -R="notarized" "$binary" || exit 1
+done
+)
+```
+
+### Publication and recovery
+
+Stop before tagging if a check fails or remains unverified. Only after owner
+approval may an administrator push the candidate's annotated tag. That push
+starts publication. Require all three hosted `postcheck` jobs to pass.
+
+Before announcing the release, download the public files without repository
+credentials. Verify the tag identity, compare the digest of `SHA256SUMS`
+with the tag's `Candidate-Digest` and check the release's immutable and
+prerelease status. Repeat fresh installations with the [public installer](#the-install-script).
+Repeat the separate upgrade and macOS checks using the verified published
+archives. Include the verified-archive upgrade command, state format opt-in
+and rollback limits in the release notes for RC1 users. Record the results,
+then update the README,
+[support](../.github/SUPPORT.md) and [security](../.github/SECURITY.md) pages.
+
+If verification fails after publication, suspend the announcement and warn
+users through the release notes. Keep the tag and assets intact. Fix the
+cause and publish a new candidate or patch through the same checks.
+An upgrade that cannot start restores the previous release. The installer
+refuses a downgrade.
 
 ## What a release contains
 
@@ -309,6 +418,10 @@ first time a binary runs. The script prints no secret.
 
 1. In repository Settings → Environments, create or select `release-signing`.
    Restrict deployments to the `main` branch used by the candidate workflow.
+   For the proposed alpha, configure a required owner reviewer and verify
+   the approval rule before enabling signing. Use a separate dispatcher if
+   self-review is disabled. Naming the environment in the workflow alone
+   does not request a review.
 2. Add the five environment secrets below through GitHub's secret fields.
    Keep the values out of issues, logs and commits.
 
@@ -457,7 +570,7 @@ gh workflow run release.yaml --ref main -f tag=v0.10.0-rc.1   # a dry run of a p
 | `sign` | both | Downloads the verified `release-inputs` and checks the `SHA256SUMS` digest against the resolved digest. Installs cosign with `sigstore/cosign-installer`, runs `cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS`, checks the bundle with `cosign verify-blob` against the identity `https://github.com/<repository>/.github/workflows/release.yaml@<ref>` and the issuer `https://token.actions.githubusercontent.com`, and uploads it as `release-signature` |
 | `publish-dry-run` | dispatch | Downloads the same `release-inputs` used for signing, checks the record again, puts the signature beside `SHA256SUMS` and runs `cli.mjs publish --destination dir` with the notes into the runner's temporary directory, then uploads the would-be release as `release-dry-run-<version>` |
 | `publish` | tag push | Downloads `release-inputs` and `release-signature` from the same run, checks the record against the tag's digest again, puts the signature beside `SHA256SUMS` and runs `cli.mjs publish --destination github` with the notes. The [publisher](#publish-a-release) marks a candidate as a prerelease; GitHub marks only a final release as the latest |
-| `postcheck` | tag push | On `ubuntu-24.04`, `ubuntu-24.04-arm` and `macos-15`: installs cosign, downloads the published `install.sh` without a token, runs `sh install.sh --version <version>`, checks that the installed `canaverald --version` and the archive's `canaveral --version` print the version, then runs `canaverald uninstall --purge-all-state-without-confirmation` |
+| `postcheck` | tag push | On `ubuntu-24.04`, `ubuntu-24.04-arm` and `macos-15`, installs cosign, downloads the published `install.sh` without a token and runs `sh install.sh --version <version>`. Checks the daemon and both installed CLI names against the release version, runs `cvl --help`, compares the installed CLI with the archive, then removes the CLI and uninstalls the service with `--purge-all-state-without-confirmation`. |
 
 Only `publish` may write, and only `contents: write`. `sign` may mint the OIDC
 token (`id-token: write`) that the keyless signature needs; every other job
@@ -555,11 +668,14 @@ only. An administrator's release tag is enough to publish: the
 
 [`install.sh`](../tools/release/install.sh) is published with every
 release and covered by `SHA256SUMS`. It is POSIX `sh` and passes
-ShellCheck. It embeds no version, so the same bytes serve every release.
+ShellCheck. It embeds no version. Each tag carries the script from its own
+source revision. The published 0.10.0-rc.1 script below installs only the
+daemon. Its CLI remains in the archive.
 
 ```sh
-curl -fsSL https://github.com/seventwo-studio/canaveral/releases/latest/download/install.sh | sh
-sh install.sh --version 0.10.0-rc.1
+version=0.10.0-rc.1
+curl -fsSLo install.sh "https://github.com/seventwo-studio/canaveral/releases/download/v$version/install.sh" &&
+  sh install.sh --version "$version"
 ```
 
 It maps `uname` to `linux-x86_64`, `linux-arm64` or `macos-arm64` and
@@ -570,7 +686,44 @@ release workflow at tag `v<version>`, before it downloads the archive. It
 refuses the archive unless its SHA-256 matches the one line that lists it, and
 runs
 `canaverald install` from the archive with `sudo` unless it runs as root.
-It installs the daemon only; the `canaveral` CLI stays in the archive.
+
+The script in the current source tree adds CLI installation after a successful
+daemon install. It copies the archive's `canaveral` CLI unchanged to
+`PREFIX/lib/canaveral-cli/canaveral` and links `PREFIX/bin/canaveral`
+and the short form `PREFIX/bin/cvl` to it, so `cvl --help` runs the same
+program. `PREFIX` is `/usr/local` unless `--prefix` or
+`CANAVERAL_PREFIX` names another absolute directory. An upgrade replaces the
+binary and keeps the links; a rerun of the same release changes nothing.
+
+The script never replaces a path it did not install. Permissions alone do not
+make a path its own: the directory carries a marker,
+`PREFIX/lib/canaveral-cli/.canaveral-install-sh`, whose first line is
+`canaveral-install-sh 1` and whose other lines give the SHA-256 of the binary
+it installed, and of the next one while an upgrade is under way. The directory
+is the script's only when it is a real directory owned by the installing
+account, writable by no one else, without an access control list, and holds
+nothing but the marker, a binary the marker names and their staged copies,
+each a private regular file. A link is the script's only when it points at
+exactly that binary and the directory is not someone else's. Anything that
+cannot be listed, read or checked counts as someone else's. If
+`PREFIX/bin/canaveral`, `PREFIX/bin/cvl` or the directory holds anything
+else, or `PREFIX/bin` or `PREFIX/lib` is a symbolic link, the script stops
+before downloading or changing anything and names the path.
+
+The script creates each missing directory with mode 0755 whatever the umask of
+`sudo`, and checks the CLI directory again after creating it, before it sets a
+mode or copies into it. On macOS it removes an access control list the new
+directory inherits; elsewhere it uses `setfacl -b` when it is installed. It
+stages the binary in that private directory, writes the marker naming it
+before the copy and renames the copy into place, so a run stopped at any step
+leaves a directory that a rerun finishes and `--uninstall-cli` removes. An
+empty directory, or one holding only the staged marker, is what a stopped first
+run leaves, and counts as the script's. `sh install.sh --uninstall-cli` removes
+the links, the binary, the marker last and the directory, leaves anything else
+in place with a warning and needs no download. It leaves the service, which
+`canaverald uninstall` removes. The checks guard against what was already
+there; they do not stop another account that can write to `PREFIX/bin` or
+`PREFIX/lib` from racing the script while it runs.
 `CANAVERAL_RELEASES_URL` replaces the releases address, and
 `CANAVERAL_SUDO` the command that gains root (empty for none).
 
@@ -705,20 +858,21 @@ node tools/release/goldens.mjs freeze v0.10.0-rc.1                # after a clea
 
 ## Verify a download
 
-This applies once releases are published. A user, for release `0.10.0`:
+Use the tag of the release you downloaded. For the first release candidate,
+follow these steps in the directory containing the files.
 
-1. checks the signature in `SHA256SUMS.sigstore.json` over `SHA256SUMS`
+1. Check the signature in `SHA256SUMS.sigstore.json` over `SHA256SUMS`
    against the identity of the release workflow at the release tag. The
    install script runs the same command.
 
    ```sh
    cosign verify-blob --bundle SHA256SUMS.sigstore.json \
-     --certificate-identity https://github.com/seventwo-studio/canaveral/.github/workflows/release.yaml@refs/tags/v0.10.0 \
+     --certificate-identity https://github.com/seventwo-studio/canaveral/.github/workflows/release.yaml@refs/tags/v0.10.0-rc.1 \
      --certificate-oidc-issuer https://token.actions.githubusercontent.com \
      SHA256SUMS
    ```
 
-2. checks the downloaded files in their directory:
+2. Check the downloaded files against the signed checksums.
 
    ```sh
    sha256sum --check --ignore-missing SHA256SUMS        # Linux

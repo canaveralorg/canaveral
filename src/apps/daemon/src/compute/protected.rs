@@ -9,10 +9,12 @@
 //! placement authority comes from the control client through `authorize`.
 
 use super::journal;
-use crate::control_renewal::{HostRenewalTrust, SupervisorHeartbeat, VerifiedRosterHandoff};
+use crate::control_renewal::{
+    AuthorityEpoch, HostRenewalTrust, SupervisorHeartbeat, VerifiedRosterHandoff,
+};
 use canaveral_domain::{
     permanent_assignment, Collection, LeaseAdmission, LeaseBinding, PermanentKind,
-    PermanentProtection, PermanentWork, ReplicaReport, ReplicaState, StopEvidence, LEASE_EPOCH,
+    PermanentProtection, PermanentWork, ReplicaReport, ReplicaState, StopEvidence,
 };
 use canaveral_supervisor::{
     renewal::{ConfigurationInput, Heartbeat, Message, RenewalPolicy, VerifiedEnvelope},
@@ -88,6 +90,7 @@ struct ReservedStart {
 pub struct ProtectedVmHost {
     installation: Uuid,
     host: Uuid,
+    epoch: AuthorityEpoch,
     root: PathBuf,
     boot: Uuid,
     timing: Timing,
@@ -95,11 +98,14 @@ pub struct ProtectedVmHost {
 }
 
 impl ProtectedVmHost {
+    /// `epoch` is the host's own, from its locally verified control chain:
+    /// admissions, rosters and records of any other epoch are refused.
     /// `boot` identifies this host boot's continuous clock, `timing` the
     /// supervisor's limits and `timeout` the bound of each driver call.
     pub fn new(
         installation: Uuid,
         host: Uuid,
+        epoch: AuthorityEpoch,
         state_root: &Path,
         boot: Uuid,
         timing: Timing,
@@ -108,6 +114,7 @@ impl ProtectedVmHost {
         Ok(Self {
             installation,
             host,
+            epoch,
             root: std::path::absolute(state_root)?
                 .join("compute")
                 .join("protected"),
@@ -219,7 +226,7 @@ impl ProtectedVmHost {
     pub fn admits(&self, admission: &LeaseAdmission, work: PermanentWork) -> bool {
         let execution = admission.execution;
         self.accepts_work(work)
-            && execution.epoch == LEASE_EPOCH
+            && self.epoch.admits(execution.epoch)
             && !execution.execution_generation.is_nil()
             && !execution.boot_origin.is_nil()
             && execution.supervisor_origin != 0
@@ -266,7 +273,7 @@ impl ProtectedVmHost {
         let config = trust.configuration();
         if !self.accepts_work(work)
             || config.roster.installation != self.installation
-            || config.roster.epoch != LEASE_EPOCH
+            || !self.epoch.admits(config.roster.epoch)
         {
             return Err(ProtectedRefusal::AdmissionMismatch);
         }
@@ -335,7 +342,7 @@ impl ProtectedVmHost {
                 AppliedPlacement {
                     target,
                     placement: Placement {
-                        epoch: LEASE_EPOCH,
+                        epoch: self.epoch.get(),
                         incarnation: work.node().incarnation,
                         generation: work.generation(),
                     },
@@ -485,7 +492,7 @@ impl ProtectedVmHost {
         let _lock = self.lock_start(work)?;
         let (mut launches, instance) = self.stopped(binding, work, true)?;
         let config = trust.configuration();
-        if !self.accepts_work(work) {
+        if !self.accepts_work(work) || !self.epoch.admits(config.roster.epoch) {
             return Err(ProtectedRefusal::AdmissionMismatch);
         }
         if launches.reserved.is_some() || !launches.runs.is_empty() {
@@ -557,7 +564,7 @@ impl ProtectedVmHost {
         let expected = AppliedPlacement {
             target: self.target(work),
             placement: Placement {
-                epoch: LEASE_EPOCH,
+                epoch: self.epoch.get(),
                 incarnation: work.node().incarnation,
                 generation: work.generation(),
             },
@@ -640,9 +647,9 @@ impl ProtectedVmHost {
                 match receiver.try_recv() {
                     Ok(SupervisorHeartbeat::Activate { handoff, reply }) => {
                         let activated =
-                            Self::activate_roster(binding, &handoff, pending).and_then(|()| {
-                                binding.check_renewal_admission(admission.required_revocation)
-                            });
+                            Self::activate_roster(binding, &handoff, pending, self.epoch).and_then(
+                                |()| binding.check_renewal_admission(admission.required_revocation),
+                            );
                         if activated.is_ok() {
                             pending = None;
                         } else if pending.is_some() {
@@ -680,8 +687,9 @@ impl ProtectedVmHost {
         binding: &mut DriverBinding<'_, D, FileStore>,
         handoff: &VerifiedRosterHandoff,
         pending: Option<RenewalPolicy>,
+        epoch: AuthorityEpoch,
     ) -> Result<(), Outcome> {
-        let path = handoff.anchored_path(binding.pinned_renewal_policy())?;
+        let path = handoff.anchored_path(binding.pinned_renewal_policy(), epoch)?;
         let destination = path
             .last()
             .ok_or(Outcome::WrongRenewalPolicy)?
@@ -836,7 +844,7 @@ impl ProtectedVmHost {
             .map_err(|_| ProtectedRefusal::Storage)?;
         if !self.accepts_work(work)
             || owner.target != target
-            || owner.placement.epoch != LEASE_EPOCH
+            || !self.epoch.admits(owner.placement.epoch)
             || owner.placement.incarnation != work.node().incarnation
             || owner.placement.generation != work.generation()
         {
@@ -935,6 +943,7 @@ mod tests {
         let host = ProtectedVmHost::new(
             INSTALLATION,
             HOST,
+            crate::control_renewal::AuthorityEpoch::BOOTSTRAP,
             directory.path(),
             BOOT,
             timing,
@@ -1132,6 +1141,32 @@ mod tests {
             scoped.resume(&run),
             Err(DriverError::Refused(ErrorCode::InstanceIsStopped))
         );
+    }
+
+    #[test]
+    fn a_host_admits_and_issues_only_in_its_own_epoch() {
+        let mut rig = rig();
+        let mut admission = rig.admission;
+        assert!(rig.host.admits(&admission, rig.work));
+        for epoch in [0, 2] {
+            admission.execution.epoch = epoch;
+            assert!(!rig.host.admits(&admission, rig.work));
+        }
+        // After recovery the host serves epoch 2 and refuses epoch 1 authority.
+        rig.host.epoch = AuthorityEpoch::new(2).unwrap();
+        assert!(rig.host.admits(&admission, rig.work));
+        admission.execution.epoch = LEASE_EPOCH;
+        assert_eq!(
+            rig.host.place(&rig.memory, &admission, rig.work, &spec()),
+            Err(ProtectedRefusal::AdmissionMismatch)
+        );
+        let control = control::Control::new();
+        assert_eq!(
+            rig.host
+                .prepare_for_renewal(&rig.memory, rig.work, &spec(), &control.trust),
+            Err(ProtectedRefusal::AdmissionMismatch)
+        );
+        assert!(rig.host.runs(rig.work).unwrap().is_empty());
     }
 
     #[test]

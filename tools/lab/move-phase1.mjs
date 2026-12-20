@@ -189,7 +189,7 @@ async function launch(config, guests, kernel, initrd, save) {
 }
 
 async function move(control, pin, image, kernelPin, busybox, toolsPin, manifest, directory) {
-  const guests = { control, source: 'cnv-lab-h1', destination: 'cnv-lab-h2' };
+  const guests = { control, source: 'cvl-lab-h1', destination: 'cvl-lab-h2' };
   const build = supervisedBuild(manifest, pin);
   const { kernel, initrd, marker } = verifiedMedia(image, kernelPin, busybox, toolsPin);
   const base = digest(Buffer.alloc(1024 * 1024));

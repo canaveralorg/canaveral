@@ -382,8 +382,36 @@ pub(crate) const APPLIED: &str = "applied";
 pub(crate) const MEMBERSHIP: &str = "membership";
 pub(crate) const PURGED: &str = "purged";
 
+/// Openraft's deadline, in milliseconds, for each heartbeat and append call
+/// (`RPCOption::hard_ttl`). The replication lane drives heartbeat rounds and
+/// elections itself, so this sets no cadence: it is how long the leader waits
+/// for a follower's reply before it counts the call as lost. Openraft's 50 ms
+/// default is below the round trip of an ordinary routed network: at 30 ms
+/// each way with 20 ms of jitter nearly every reply arrived after it, no
+/// heartbeat was acknowledged, and ReadIndex and renewal signing failed while
+/// the leader kept its term. 200 ms is more than three such round trips and
+/// leaves room for the follower's flush of a non-empty append.
+pub(crate) const RPC_DEADLINE_MS: u64 = 200;
+
+/// Openraft's `election_timeout_min`. With elections driven by the lane, it
+/// is only the deadline of vote, pre-vote and transfer calls.
+pub(crate) const VOTE_DEADLINE_MS: u64 = 300;
+
+/// Openraft's `election_timeout_max`, which sets its leader lease: how long
+/// ReadIndex waits for a quorum to acknowledge a heartbeat sent after the
+/// read began, how long a leader accepts proposals after its last quorum
+/// acknowledgement, and how long a follower refuses votes after it last
+/// heard from its leader. It leaves a read room for one lost heartbeat and a
+/// retry on the next lane heartbeat, stays below the lane's shortest election
+/// wait so that a campaign is never refused by a lease that outlived the
+/// leader, and makes an isolated leader refuse within this time.
+pub(crate) const LEADER_LEASE_MS: u64 = 400;
+
 pub(crate) fn config(options: crate::CompactionOptions) -> Config {
     Config {
+        heartbeat_interval: RPC_DEADLINE_MS,
+        election_timeout_min: VOTE_DEADLINE_MS,
+        election_timeout_max: LEADER_LEASE_MS,
         snapshot_policy: options
             .entries
             .map_or(SnapshotPolicy::Never, SnapshotPolicy::LogsSinceLast),
@@ -710,6 +738,18 @@ impl RaftLogStorage<Types> for Backend {
                     fault.reach(crate::tests::Point::BeforeMembershipAppend);
                 }
                 let tx = handle.connection.transaction().map_err(sql_error)?;
+                // A recovery-epoch learner holds no epoch record until its
+                // first snapshot, so it stores no log before one: replaying
+                // a log alone can never give it the state of its epoch.
+                if !entries.is_empty()
+                    && canaveral_domain::persistence::installation_epoch(&Rows::new(
+                        &tx,
+                        #[cfg(test)]
+                        None,
+                    ))? != db.marker().epoch
+                {
+                    return Err(StoreError::Corrupt);
+                }
                 if crate::replication::membership_seal::admits(&db, &tx, &entries)?
                     != crate::replication::membership_seal::Admission::Allowed
                 {
@@ -1248,9 +1288,10 @@ impl RaftStateMachine<Types> for Backend {
                             Some(crate::replication::vm_dispatch::apply(&tx, marker, entry.log_id, *certification)?)
                         }
                         Payload::Normal(Prepared::MeshFence(command)) => {
-                            Some(crate::replication::mesh_fencing::apply(
+                            Some(crate::replication::mesh_fencing::apply_committed(
                                 &tx,
                                 Rows::new(&tx, #[cfg(test)] handle.fault.as_ref()),
+                                marker,
                                 entry.log_id,
                                 *command,
                             )?)
@@ -1263,6 +1304,24 @@ impl RaftStateMachine<Types> for Backend {
                                 entry.log_id,
                                 *request,
                             )?)
+                        }
+                        Payload::Normal(Prepared::MaintenanceActivation(request)) => {
+                            let unresolved_loss = crate::replication::maintenance::unresolved_loss(
+                                pending.as_ref(),
+                                database.gate().map(|(_, gate)| gate.as_ref()),
+                            );
+                            let outcome = crate::replication::maintenance::activate(
+                                &tx,
+                                Rows::new(&tx, #[cfg(test)] handle.fault.as_ref()),
+                                marker,
+                                entry.log_id,
+                                *request,
+                                unresolved_loss,
+                            )?;
+                            if outcome == Applied::Empty.into() {
+                                crate::replication::maintenance::record_applied(&tx, &database, entry.log_id)?;
+                            }
+                            Some(outcome)
                         }
                         Payload::Normal(Prepared::MembershipAbort {
                             operation_id,
@@ -1463,6 +1522,7 @@ pub(crate) enum Prepared {
     ReleaseLossRetention(Box<crate::replication::loss_retention::Release>),
     MeshFence(Box<crate::replication::mesh_fencing::MeshFenceCommand>),
     MaintenanceOffer(Box<crate::replication::maintenance::OfferRequest>),
+    MaintenanceActivation(Box<crate::replication::maintenance::ActivationRequest>),
     VmDispatchSupport(Box<crate::replication::vm_dispatch::Certification>),
     MembershipAbort {
         operation_id: Uuid,
@@ -1509,6 +1569,9 @@ enum EncodedCommand {
     MaintenanceOffer {
         maintenance_offer: Box<crate::replication::maintenance::OfferRequest>,
     },
+    MaintenanceActivation {
+        maintenance_activation: Box<crate::replication::maintenance::ActivationRequest>,
+    },
     VmDispatchSupport {
         vm_dispatch_support: Box<crate::replication::vm_dispatch::Certification>,
     },
@@ -1543,6 +1606,9 @@ impl From<EncodedCommand> for Prepared {
             EncodedCommand::MaintenanceOffer { maintenance_offer } => {
                 Self::MaintenanceOffer(maintenance_offer)
             }
+            EncodedCommand::MaintenanceActivation {
+                maintenance_activation,
+            } => Self::MaintenanceActivation(maintenance_activation),
             EncodedCommand::VmDispatchSupport {
                 vm_dispatch_support,
             } => Self::VmDispatchSupport(vm_dispatch_support),
@@ -1584,6 +1650,11 @@ impl From<Prepared> for EncodedCommand {
             Prepared::MeshFence(mesh_fence) => Self::MeshFence { mesh_fence },
             Prepared::MaintenanceOffer(maintenance_offer) => {
                 Self::MaintenanceOffer { maintenance_offer }
+            }
+            Prepared::MaintenanceActivation(maintenance_activation) => {
+                Self::MaintenanceActivation {
+                    maintenance_activation,
+                }
             }
             Prepared::VmDispatchSupport(vm_dispatch_support) => Self::VmDispatchSupport {
                 vm_dispatch_support,

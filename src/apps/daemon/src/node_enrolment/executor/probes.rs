@@ -435,7 +435,7 @@ mod tests {
             command: None,
             args: None,
         });
-        let path = tempfile::tempdir().unwrap();
+        let path = crate::node_enrolment::private_scratch();
         let queue = Queue::open_with_clock(path.path().join("queue"), subject, None).unwrap();
         queue.enqueue(&dispatch).unwrap();
         let intent = queue.intent(&dispatch).unwrap().unwrap();
@@ -549,7 +549,7 @@ mod tests {
             command: None,
             args: None,
         });
-        let path = tempfile::tempdir().unwrap();
+        let path = crate::node_enrolment::private_scratch();
         let queue = Queue::open_with_clock(path.path().join("queue"), subject, None).unwrap();
         queue.enqueue(&dispatch).unwrap();
         let intent = queue.intent(&dispatch).unwrap().unwrap();
@@ -639,7 +639,7 @@ mod tests {
                 args: None,
             });
         }
-        let path = tempfile::tempdir().unwrap();
+        let path = crate::node_enrolment::private_scratch();
         let queue = Queue::open_with_clock(path.path().join("queue"), subject, None).unwrap();
         queue.enqueue(&dispatch).unwrap();
         let intent = queue.intent(&dispatch).unwrap().unwrap();
