@@ -33,6 +33,12 @@ extended:
   - test: canaveral_store::recovery::tests::publish::deployed_copy::offline_rehearsal_on_detached_copies
     job: core/foundation-store
     reason: Operator-run disposable rehearsal driver on detached store copies; needs an explicit opt-in
+  - test: canaveral_store::recovery::tests::publish::peer_exchange_lab::lab_prepare
+    job: core/foundation-store
+    reason: Generates disposable survivor fixtures for two Linux guests in a fresh private directory
+  - test: canaveral_store::recovery::tests::publish::peer_exchange_lab::lab_worker
+    job: core/foundation-store
+    reason: Runs one side of the peer exchange with a bound private address and a coordinated process kill
   - test: durable::durable_request_latency
     job: core/foundation
     reason: Local release-mode measurement against SQLite

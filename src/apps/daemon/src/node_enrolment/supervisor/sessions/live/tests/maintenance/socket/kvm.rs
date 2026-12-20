@@ -232,7 +232,7 @@ fn launch(
     // session launches it under the signed initial grant.
     let (exact, heartbeat) = trial.prepare(None);
     assert_eq!(exact.execution.node, subject.actor());
-    runtime.block_on(admit_heartbeat(&store, subject, heartbeat));
+    runtime.block_on(admit_heartbeat(store, subject, heartbeat));
     let first_due = Instant(heartbeat.request.sent.0 + LEASE_DURATION_NS);
     let start = trial.start(exact, heartbeat, 5, first_due.0);
     trial.live.apply(start).unwrap();

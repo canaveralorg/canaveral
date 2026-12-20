@@ -1662,6 +1662,46 @@ from starting; it shows the pin directly in A's status. `proof7-pin.json`
 keeps every round, fault record, ping, record read and calibration, and the
 claim with what it does not prove.
 
+## Race two recovery claims (proof 8)
+
+Use two disposable, running default-profile ARM64 guests in a dedicated
+lab home. Create them once with `tools/lab/lab create cvl-lab-a` and
+`tools/lab/lab create cvl-lab-b`. Set `SOURCE` to this checkout and
+`REF` to the commit to test. Run from the checkout with no other lab
+operations in progress.
+
+```sh
+set -euo pipefail
+lab=tools/lab/lab
+"$lab" sync cvl-lab-b "$SOURCE" "$REF"
+store_test=$("$lab" run cvl-lab-b -- bash -ec '
+  set -o pipefail
+  export CARGO_BUILD_JOBS=1 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+  cargo test --locked -p canaveral-store --lib --no-run --message-format=json-render-diagnostics |
+    jq -ser "[.[] | select(.reason == \"compiler-artifact\" and
+      .target.name == \"canaveral_store\" and .profile.test and .executable != null)
+      | .executable] | select(length == 1) | first"
+')
+tools/lab/recovery-peers.sh "$store_test"
+```
+
+The [runner](recovery-peers.sh) generates two fresh stores with a
+four-voter roster in b. It transfers one private fixture to a, removes
+that copy from b and checks the test binary digest on each side.
+Both workers use unprivileged TCP port 21846 on the private lab network.
+Each worker initiates a claim and answers one using mutual TLS. The
+runner kills only a's worker after it reports a durable conversion and
+a lost reply. A cold export of that store travels over the lab management
+channel. Fresh workers replay the claim twice. Require a zero exit,
+`higher-cannot-publish` on a and `lower-published-verified` on b.
+Compare the boot times only within each guest. The runner groups the
+logs by guest within each phase and cleans up the private directories.
+
+The keys, approvals and database contents are test fixtures. Keep this
+trial separate from the [detached store checks](../../docs/testing.md#recovery-by-approval).
+It exercises process death and recovery messages between Linux guests.
+Live daemon recovery and a returning workload need their own evidence.
+
 ## Prove an unplanned control outage (proof 10)
 
 `tools/lab/proof10-outage.mjs` rehearses the last sentence of
@@ -1819,6 +1859,8 @@ test_bin=$("$lab" run "$worker" -- bash -ec '
   /opt/canaveral-lab/target/debug/examples/qemu-helper
 ```
 
+Use a fresh guest whose build user and tools you trust. The fixture
+runs the build user's test executable as root inside that guest.
 The [guest runner](ingress-vm/run.sh) uses the build guest's kernel,
 BusyBox and a static [probe](ingress-vm/echo.c). It records input hashes,
 runs the isolated network fixture in a bounded systemd unit and checks

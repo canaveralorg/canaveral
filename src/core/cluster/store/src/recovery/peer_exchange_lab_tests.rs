@@ -43,8 +43,8 @@
 //! - `CANAVERAL_LAB_PARK_SECS`: how long the higher side parks after the
 //!   marker, default 300, at most 900
 //!
-//! Both addresses must be loopback or in the Lima private lab networks
-//! (192.168.104.0/24 and 192.168.105.0/24), with a port of 1024 or more.
+//! Both addresses must be loopback or in the pinned Lima user-v2 network
+//! (192.168.104.0/24), with a port of 1024 or more.
 //! Every wait is bounded and every failure ends the process with a fixed
 //! code. Lines name the role, a fixed event, the boot clock and UTC time,
 //! never an identity, path, key, receipt or approval.
@@ -63,7 +63,7 @@ use rcgen::{
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use serde::{Deserialize, Serialize};
 use std::io::Write as _;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::net::{TcpListener, TcpStream};
@@ -150,8 +150,7 @@ fn lab_address(text: &str) -> Result<SocketAddr, &'static str> {
     let SocketAddr::V4(v4) = address else {
         return Err("address-not-ipv4");
     };
-    let [a, b, c, _] = v4.ip().octets();
-    let lab = a == 192 && b == 168 && (c == 104 || c == 105);
+    let lab = matches!(v4.ip().octets(), [192, 168, 104, 1..=254]);
     if !(v4.ip().is_loopback() || lab) {
         return Err("address-not-lab");
     }
@@ -424,11 +423,7 @@ async fn serve(endpoint: &Endpoint, fate: ReplyFate, deadline: Instant) -> Serve
 async fn assert_old_epoch_refused(fixture: &Fixture) {
     let before = dump(&fixture.store());
     let network = MemoryNetwork::new(1, Arc::new(TokioClock));
-    let options = ReplicationOptions::new(
-        network
-            .attach(PeerIdentity::from_marker(fixture.local(), 1))
-            .unwrap(),
-    );
+    let options = ReplicationOptions::new(network.attach(fixture.manifest.own).unwrap());
     let opened = SqliteStore::open_replicated(fixture.store(), fixture.local(), options).await;
     check(
         opened.err() == Some(OpenError::RecoverySurrendered),
@@ -457,24 +452,39 @@ fn bound(fixture_role: Role) -> (SocketAddr, SocketAddr) {
 
 async fn claim_phase(fixture: Fixture, bind: SocketAddr, peer: SocketAddr, deadline: Instant) {
     let role = fixture.role();
+    // A successful TCP probe can precede accept(). Keep the listener
+    // unbound until our own pledge is durable, then require the endpoint
+    // to recover exactly that pledge before either side handles a claim.
+    let own = must(
+        intake(
+            RecoveryEntry::Enabled,
+            fixture.store(),
+            fixture.local(),
+            fixture.approval.clone(),
+            None,
+            NOW,
+        )
+        .await,
+        "initial-pledge",
+    );
+    log(role, "pledged");
     let listener = must(TcpListener::bind(bind).await, "bind");
     let endpoint = fixture.endpoint(listener, peer);
     log(role, "listening");
 
-    // Both sides pledge to themselves, durably, before any claim leaves or
-    // is served.
     let pledge = must(endpoint.pledge(fixture.approval.clone()).await, "pledge");
     check(
-        pledge.local == fixture.local() && pledge.intent.candidate == fixture.local().node_id,
+        pledge == own
+            && pledge.local == fixture.local()
+            && pledge.intent.candidate == fixture.local().node_id,
         "pledge-shape",
     );
-    log(role, "pledged");
 
     let claim = async {
         wait_for_peer(peer, deadline).await;
         log(role, "claiming");
         let result = endpoint.claim().await;
-        log(role, "claim-answered");
+        log(role, "claim-finished");
         result
     };
     match role {
@@ -746,7 +756,7 @@ fn lab_address_policy() {
     for good in [
         "127.0.0.1:4000",
         "127.0.0.2:65535",
-        "192.168.105.2:1024",
+        "192.168.104.1:1024",
         "192.168.104.9:5000",
     ] {
         assert!(lab_address(good).is_ok(), "{good}");
@@ -755,6 +765,9 @@ fn lab_address_policy() {
         "0.0.0.0:4000",
         "10.0.0.1:4000",
         "8.8.8.8:4000",
+        "192.168.104.0:4000",
+        "192.168.104.255:4000",
+        "192.168.105.2:4000",
         "192.168.106.1:4000",
         "192.168.1.1:4000",
         "192.169.105.1:4000",
@@ -767,7 +780,6 @@ fn lab_address_policy() {
     ] {
         assert!(lab_address(bad).is_err(), "{bad}");
     }
-    assert_eq!(Ipv4Addr::LOCALHOST.octets(), [127, 0, 0, 1]);
 }
 
 fn free_ports() -> (u16, u16) {
@@ -782,7 +794,13 @@ fn free_ports() -> (u16, u16) {
 fn worker(directory: &Path, phase: &str, bind: u16, peer: u16) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
     command
-        .args(["--ignored", "--exact", WORKER_TEST, "--nocapture"])
+        .args([
+            "--ignored",
+            "--exact",
+            WORKER_TEST,
+            "--nocapture",
+            "--test-threads=2",
+        ])
         .env("CANAVERAL_LAB_DIR", directory)
         .env("CANAVERAL_LAB_BIND", format!("127.0.0.1:{bind}"))
         .env("CANAVERAL_LAB_PEER", format!("127.0.0.1:{peer}"))
@@ -906,18 +924,27 @@ async fn local_loopback_rehearsal_of_proof_eight() {
         [
             "endpoints",
             "start",
-            "listening",
             "pledged",
+            "listening",
             "claiming",
-            "claim-answered",
+            "claim-finished",
             "higher-claim-refused",
             "claim-unanswered-nothing-collected",
         ]
     );
-    let higher_events = events(&lab_lines(&higher_text));
-    for event in ["pledged", "claiming", "own-claim-refused", "converted"] {
-        assert!(higher_events.contains(&event), "{event}");
-    }
+    assert_eq!(
+        events(&lab_lines(&higher_text)),
+        [
+            "endpoints",
+            "start",
+            "pledged",
+            "listening",
+            "claiming",
+            "claim-finished",
+            "own-claim-refused",
+            "converted",
+        ]
+    );
     assert_eq!(higher_text.lines().last(), Some(MARKER));
 
     // The operator carries the converted store, exported by a cold higher

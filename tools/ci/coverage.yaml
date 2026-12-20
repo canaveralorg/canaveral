@@ -2238,6 +2238,8 @@ coverage:
           - canaveral_store::recovery::tests::publish::peer_exchange_race::only_the_pinned_issuer_key_and_exact_identity_reach_the_store
           - canaveral_store::recovery::tests::publish::peer_exchange_race::an_endpoint_refuses_an_identity_that_does_not_fit_its_survivor
           - canaveral_store::recovery::tests::publish::peer_exchange_race::the_authenticated_identity_carries_no_incarnation_into_the_store
+          - canaveral_store::recovery::tests::publish::peer_exchange_lab::lab_address_policy
+          - canaveral_store::recovery::tests::publish::peer_exchange_lab::local_loopback_rehearsal_of_proof_eight
   - capabilities:
       - feature:lease-recovery-approval-and-receipts
     checks:
