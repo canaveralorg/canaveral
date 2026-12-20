@@ -18,9 +18,11 @@ if [[ $profile == phase1 ]]; then
             qemu-system-arm qemu-utils busybox-static cpio e2fsprogs util-linux nodejs adjtimex procps)
 fi
 
-# A systemd-networkd restart, for example by unattended upgrades, drops eth0's
-# DHCP address and every mesh peer route through it. Give phase 1 guests both
-# documented drop-ins before any mesh exists. Never reload or restart
+# A systemd-networkd restart, for example by unattended upgrades, can drop
+# eth0's DHCP address and every mesh peer route through it. Give phase 1 guests
+# both static drop-ins before any mesh exists; the mesh worker adds the peer
+# routes. Foreign routes stay managed, the default: with that off, a later
+# restart still dropped the address and routes. Never reload or restart
 # networking here: the files apply when networkd next starts.
 if [[ $profile == phase1 ]]; then
   die() { printf 'lab provisioning: %s\n' "$*" >&2; exit 1; }
@@ -30,7 +32,7 @@ if [[ $profile == phase1 ]]; then
   [[ -f $network && ! -L $network && $active == "$network" ]] || die "eth0 does not use the expected $network"
   dropins=(
     "/etc/systemd/networkd.conf.d/canaveral-mesh.conf"
-    $'[Network]\nManageForeignRoutes=no\nManageForeignRoutingPolicyRules=no'
+    $'[Network]\nManageForeignRoutes=yes\nManageForeignRoutingPolicyRules=no'
     "/etc/systemd/network/10-netplan-eth0.network.d/keep-dhcp.conf"
     $'[Network]\nKeepConfiguration=dhcp'
   )

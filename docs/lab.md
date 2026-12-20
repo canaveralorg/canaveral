@@ -226,28 +226,44 @@ on c1, and `lab workload-status` reads it back.
 
 A `systemd-networkd` restart, for example by unattended upgrades, can drop the
 DHCP address of `eth0` and with it the mesh peer /32 routes. Provisioning a
-new phase 1 guest adds the two
-[documented drop-ins](../tools/lab/cluster.md#verify-guest-and-network-prerequisites):
-`/etc/systemd/networkd.conf.d/canaveral-mesh.conf` and
-`/etc/systemd/network/10-netplan-eth0.network.d/keep-dhcp.conf`. It refuses
-when `eth0` does not use `/run/systemd/network/10-netplan-eth0.network`, or
-when either path holds anything else. Upgrades stay enabled.
+new phase 1 guest adds two static settings, and upgrades stay enabled. The
+earlier `ManageForeignRoutes=no` setting did not protect the routes: restarts
+after the first one removed the address and every peer route. The settings are:
 
-Provisioning does not reload or restart networking, so the files apply when
-`networkd` next starts. The process already running keeps its old settings,
-and its first restart can still remove the routes. To apply the files while
-nothing runs in the guest, run `lab stop` and then `lab start` on each new
-guest before its first deployment. Do not reboot a deployed guest for this:
-a new boot no longer matches the deployment receipt.
+- `/etc/systemd/networkd.conf.d/canaveral-mesh.conf`:
+  `ManageForeignRoutes=yes` (the default) and
+  `ManageForeignRoutingPolicyRules=no`
+- `/etc/systemd/network/10-netplan-eth0.network.d/keep-dhcp.conf`:
+  `KeepConfiguration=dhcp`
 
-Check the routes again after package updates. On 20 December a guest that
-had already read the two drop-ins still lost its four peer routes during
-unattended upgrades. Wait for the update to finish and verify every mesh
-path before starting a trial.
+It refuses when `eth0` does not use
+`/run/systemd/network/10-netplan-eth0.network`, or when either path holds
+anything else, including the earlier `ManageForeignRoutes=no` file. Reset and
+recreate such a guest.
+
+On a guest with both settings, the mesh worker writes one route per mesh peer,
+after it has prepared the mesh, to
+`/run/systemd/network/10-netplan-eth0.network.d/90-cvl-peer-routes.conf`.
+It writes the file only when the mesh ownership marker matches the deployed
+topology, and never replaces a file that differs. A boot clears the file and
+the next mesh worker start writes it again. Other guests, and deployments made
+before this change, get no such file until they are reset and deployed again.
+
+Neither provisioning nor deployment reloads or restarts networking, so the
+files apply when `networkd` next starts. A `networkd` that was already
+running when the static settings were written keeps its old ones for that
+first restart. To apply them while nothing runs in the guest, run `lab stop`
+and then `lab start` on each new guest before its first deployment. Do not
+reboot a deployed guest for this: a new boot no longer matches the deployment
+receipt. Check every mesh path after package updates, before starting a trial.
+
+`lab reset` refuses a route file it did not write. After mesh teardown it
+removes its own file and, only if `networkd` had loaded it, runs
+`networkctl reload`.
 
 #### Restore routes on a deployed guest
 
-Guests provisioned without the two drop-ins still lack them after a
+Guests provisioned without these settings still lack them after a
 restart. If a guest rebooted, rebuild the deployment before running a new
 trial. When a deployed guest on its original boot has lost its peer routes,
 restore them with the provisioner that the deployment installed. Start from
@@ -296,8 +312,8 @@ restore --acknowledge-host-forwarding
 tools/lab/lab run "$guest" --root -- ip -4 route show proto 99
 ```
 
-Repeat for each guest in the receipt. The routes can disappear again at the
-next `networkd` restart.
+Repeat for each guest in the receipt. On a guest without the settings above,
+the routes can disappear again at the next `networkd` restart.
 
 ### Proof 4
 

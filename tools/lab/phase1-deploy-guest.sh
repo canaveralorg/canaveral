@@ -23,6 +23,13 @@ lab_marker=/etc/canaveral-lab-guest
 # writes it here; reset removes only a profile for the installation it purges.
 lab_profile_dir=/run/canaveral-lab
 lab_profile="$lab_profile_dir/loss-timing.json"
+# The two static settings that provisioning gives a new phase1 guest, the
+# netplan file they extend, and the boot-scoped routes of the deployed mesh.
+networkd_settings=/etc/systemd/networkd.conf.d/canaveral-mesh.conf
+networkd_uplink=/etc/systemd/network/10-netplan-eth0.network.d/keep-dhcp.conf
+uplink_network=/run/systemd/network/10-netplan-eth0.network
+peer_routes_dir="$uplink_network.d"
+peer_routes="$peer_routes_dir/90-cvl-peer-routes.conf"
 as_daemon() { runuser -u "$account" -- "$@"; }
 daemon_group() { id -g "$account"; }
 
@@ -40,11 +47,101 @@ provision_mesh() {
   bash "$base/provision-linux.sh" "$mode" "${route[@]}"
 }
 
+exists() { [[ -e $1 || -L $1 ]]; }
+lab_marker_present() {
+  [[ -f $lab_marker && ! -L $lab_marker && $(stat -c '%u:%a' -- "$lab_marker") == 0:* ]]
+}
+holds() { [[ -f $1 && ! -L $1 && $(cat "$1") == "$2" ]]; }
+# Guests of other profiles, and guests provisioned before these settings, never
+# get peer routes.
+peer_route_guest() {
+  lab_marker_present &&
+    holds "$networkd_settings" $'[Network]\nManageForeignRoutes=yes\nManageForeignRoutingPolicyRules=no' &&
+    holds "$networkd_uplink" $'[Network]\nKeepConfiguration=dhcp' &&
+    [[ -f $uplink_network && ! -L $uplink_network ]]
+}
+# Prints the networkd routes of the deployed mesh peers. Every value matches a
+# closed pattern first, so no other text from mesh.json reaches the file.
+render_peer_routes() {
+  local topology="$base/mesh.json" installation node own peers peer
+  local uuid='^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+  local pair='^198\.18\.124\.[1-6]=192\.168\.104\.([1-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-4])$'
+  [[ -f $topology && ! -L $topology ]] || return 1
+  installation=$(jq -er '.installation | strings' "$topology") || return 1
+  node=$(jq -er '.node | strings' "$topology") || return 1
+  own=$(jq -er '.endpoint | strings' "$topology") || return 1
+  peers=$(jq -er '.peers[]' "$topology" | sort) || return 1
+  [[ $installation =~ $uuid && $node =~ $uuid && $own =~ ^198\.18\.124\.[1-6]$ ]] || return 1
+  printf '# canaveral-lab phase1 peer routes; owner canaveral/%s/%s\n' "$installation" "$node"
+  while IFS= read -r peer; do
+    [[ $peer =~ $pair && ${peer%%=*} != "$own" ]] || return 1
+    printf '[Route]\nDestination=%s/32\nGateway=%s\nProtocol=99\n' "${peer%%=*}" "${peer#*=}"
+  done <<< "$peers"
+}
+# Whether the published file is exactly the root-owned one rendered in $1.
+owned_peer_routes() {
+  [[ -d $peer_routes_dir && ! -L $peer_routes_dir && $(stat -c '%u:%a' -- "$peer_routes_dir") == 0:755 &&
+    -f $peer_routes && ! -L $peer_routes && $(stat -c '%u:%a' -- "$peer_routes") == 0:644 ]] &&
+    printf '%s\n' "$1" | cmp -s - "$peer_routes"
+}
+# Lets the next networkd start keep the mesh peer routes. Nothing here reloads
+# or restarts networkd.
+publish_peer_routes() (
+  local content expected parent="${peer_routes_dir%/*}"
+  local root_only='^0:[0-7]?[0-7][0145][0145]$'
+  if ! peer_route_guest; then
+    printf 'lab deploy: no persistent peer routes without the phase1 networkd settings\n' >&2
+    return 0
+  fi
+  content=$(render_peer_routes) || die 'invalid mesh peer route topology'
+  # The same lines the provisioner records in its ownership marker.
+  expected=$(jq -er '"canaveral/\(.installation)/\(.node)", "cnv-mesh-host", .endpoint,
+    "169.254.241.1", (.peers | sort[])' "$base/mesh.json") || die 'invalid mesh peer route topology'
+  [[ -f $mesh_marker && ! -L $mesh_marker && $(stat -c '%u:%a' -- "$mesh_marker") == 0:600 &&
+    $(cat "$mesh_marker") == "$expected" ]] || die 'peer routes require the owned mesh marker'
+  [[ -d $parent && ! -L $parent && $(stat -c '%u:%a' -- "$parent") =~ $root_only ]] ||
+    die 'unexpected networkd runtime directory'
+  if ! exists "$peer_routes_dir"; then mkdir -m 0755 -- "$peer_routes_dir"; fi
+  [[ -d $peer_routes_dir && ! -L $peer_routes_dir && $(stat -c '%u:%a' -- "$peer_routes_dir") == 0:755 ]] ||
+    die 'unexpected peer route directory'
+  if exists "$peer_routes"; then
+    owned_peer_routes "$content" || die 'refusing to replace foreign peer routes'
+    return 0
+  fi
+  # networkd reads only *.conf, so it never sees the temporary file. The link
+  # publishes a complete file and never replaces one.
+  temporary=$(mktemp "$peer_routes_dir/.cvl-peer-routes.XXXXXXXX")
+  trap 'rm -f -- "$temporary"' EXIT
+  printf '%s\n' "$content" > "$temporary"
+  chmod 0644 "$temporary"
+  ln -T "$temporary" "$peer_routes"
+)
+check_peer_routes() {
+  local content
+  { content=$(render_peer_routes) && owned_peer_routes "$content"; } ||
+    die 'reset refuses foreign peer routes'
+}
+# Only reset calls this, after mesh teardown: a reload drops the peer routes
+# that networkd configured. A retry can find the file gone but still loaded.
+forget_peer_routes() {
+  local status
+  if exists "$peer_routes"; then
+    check_peer_routes
+    rm -f -- "$peer_routes"
+    routes_removed=true
+  fi
+  status=$(networkctl status eth0 --no-pager --full --lines=0) || die 'cannot inspect eth0'
+  if [[ $status == *"$peer_routes"* ]]; then
+    networkctl reload || die 'networkd did not forget the peer routes'
+  fi
+}
+
 mesh_worker() {
   local group
   # Only the disposable lab guest forwards traffic here.
   sysctl -qw net.ipv4.ip_forward=1
   provision_mesh prepare
+  publish_peer_routes
   group=$(daemon_group)
   install -d -m 0700 -o "$account" -g "$group" "$state/mesh-adapter" "$pins"
   mountpoint -q "$pins" || mount -t bpf -o mode=0700 bpf "$pins"
@@ -144,7 +241,6 @@ if $lab_loss_timing_profile; then
 fi
 
 jq_object() { jq -cn "$@"; }
-exists() { [[ -e $1 || -L $1 ]]; }
 
 read_management_address() {
   address=$(ip -j -4 addr show scope global | jq -er '
@@ -195,11 +291,11 @@ owned_lab_profile() {
 
 reset_deployment() (
   local unit_path="/etc/systemd/system/$worker" enabled_path="/etc/systemd/system/$unit.wants/$worker"
-  local build reset_manifest size expected path address actual
+  local build reset_manifest size expected path address actual routes_removed=false
   local removed=()
   [[ $# == 0 ]] || die 'reset takes no guest arguments'
   if ! exists "$base"; then
-    for path in "$mesh_marker" "$state" "$daemon" /etc/canaveral-core /var/lib/.canaveral-core-install.json       "/etc/systemd/system/$unit" "$unit_path" "$enabled_path"; do
+    for path in "$mesh_marker" "$state" "$daemon" /etc/canaveral-core /var/lib/.canaveral-core-install.json       "/etc/systemd/system/$unit" "$unit_path" "$enabled_path" "$peer_routes"; do
       ! exists "$path" || die 'reset refuses an unmanaged installation'
     done
     remove_build_scratch
@@ -248,6 +344,8 @@ reset_deployment() (
       die 'unexpected mesh worker enablement'
     removed+=("$enabled_path")
   fi
+  # Refuse a foreign route file before anything changes.
+  if exists "$peer_routes"; then check_peer_routes; fi
 
   expected=$(jq -er '.binaries[] | select(.name == "canaverald").sha256' "$temp/phase1.json")
   [[ $expected =~ ^[0-9a-f]{64}$ && -f ${reset_manifest%/*}/canaverald ]] || die 'missing staged reset installer'
@@ -270,8 +368,11 @@ reset_deployment() (
     done
     provision_mesh teardown >&2
   fi
+  # Without a deployed topology this guest never published peer routes.
+  if [[ -f $base/mesh.json ]]; then forget_peer_routes; fi
   "$temp/canaverald" uninstall --purge-all-state-without-confirmation >&2
   rm -f -- "${removed[@]}"
+  if $routes_removed; then removed+=("$peer_routes"); fi
   rmdir -- "$base"
   remove_build_scratch
   systemctl daemon-reload
@@ -370,9 +471,6 @@ installed_lab_settings() {
     select(all(.[]; . as $key | ($config | has($key) | not) or $config[$key] == true)) |
     map(. as $key | {key: $key, value: ($config | has($key))}) | from_entries' \
     "$config" 2>/dev/null || die 'invalid managed lab control settings'
-}
-lab_marker_present() {
-  [[ -f $lab_marker && ! -L $lab_marker && $(stat -c '%u:%a' -- "$lab_marker") == 0:* ]]
 }
 # Other lab tools inspect a deployment without its options, so only stage and
 # install refuse here. Deploy compares the inspected settings before any change.

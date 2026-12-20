@@ -2041,6 +2041,8 @@ esac
   lab.executable('mv', '#!/bin/sh\n[ "$1" = -T ] && shift\nexec /bin/mv "$@"\n');
   lab.executable('ip', '#!/bin/sh\necho \'[{"addr_info":[{"local":"192.168.104.11"}]}]\'\n');
   lab.executable('systemctl', '#!/bin/sh\n[ "$*" = "show -p ActiveState --value canaveral-core.service" ] && echo inactive\n');
+  // networkd has loaded no drop-in unless a test says otherwise.
+  lab.executable('networkctl', '#!/bin/sh\n[ "$1" = status ]\n');
 
   // Run the real privileged branch with guest paths confined to the fixture.
   const script = read(fileURLToPath(new URL('./phase1-deploy-guest.sh', import.meta.url)))
@@ -2055,11 +2057,15 @@ esac
     env: { ...process.env, PATH: join(lab.root, 'bin') + ':' + process.env.PATH, LAB_GUEST: guest,
       LAB_PUBLIC: labPublic, ...env },
   });
+  const worker = () => spawnSync('/bin/bash', ['-c', script, 'phase1-deploy-guest', 'mesh-worker'], {
+    cwd: guest, encoding: 'utf8',
+    env: { ...process.env, PATH: join(lab.root, 'bin') + ':' + process.env.PATH, LAB_GUEST: guest },
+  });
   const claim = (build = pin) => {
     mkdirSync(base, { recursive: true, mode: 0o755 });
     writeFileSync(join(base, 'owner'), JSON.stringify({ build_sha256: build, guest: 'cnv-lab-' + slot, address: '192.168.104.11' }));
   };
-  return { lab, run, claim, state, operator, path, daemon, labKey, labPublic };
+  return { lab, run, worker, claim, state, operator, path, daemon, labKey, labPublic };
 }
 
 test('phase1 guest script refuses unmanaged state and an existing owner with a different build pin', t => {
@@ -3166,6 +3172,124 @@ rm "${marker}"
   });
 
 }
+
+test('phase1 mesh worker publishes owned peer routes and reset forgets them after teardown', t => {
+  const { lab, run, worker, claim, path } = privilegedDeployFixture(t);
+  const installation = '10000000-0000-0000-0000-000000000001';
+  const node = '10000000-0000-0000-0000-000000000002';
+  const base = path('opt/canaveral-lab-managed');
+  const marker = path('run/canaveral-mesh/cnv-mesh');
+  const network = path('run/systemd/network/10-netplan-eth0.network');
+  const routes = join(network + '.d', '90-cvl-peer-routes.conf');
+  const manager = path('etc/systemd/networkd.conf.d/canaveral-mesh.conf');
+  const uplink = path('etc/systemd/network/10-netplan-eth0.network.d/keep-dhcp.conf');
+  const managed = '[Network]\nManageForeignRoutes=yes\nManageForeignRoutingPolicyRules=no\n';
+  const topology = { installation, node, endpoint: '198.18.124.1',
+    peers: ['198.18.124.5=192.168.104.15', '198.18.124.2=192.168.104.12'] };
+  const owned = [`canaveral/${installation}/${node}`, 'cnv-mesh-host', '198.18.124.1', '169.254.241.1',
+    '198.18.124.2=192.168.104.12', '198.18.124.5=192.168.104.15', ''].join('\n');
+  const expected = `# canaveral-lab phase1 peer routes; owner canaveral/${installation}/${node}\n` +
+    '[Route]\nDestination=198.18.124.2/32\nGateway=192.168.104.12\nProtocol=99\n' +
+    '[Route]\nDestination=198.18.124.5/32\nGateway=192.168.104.15\nProtocol=99\n';
+
+  const installer = '#!/bin/sh\n[ "$*" = "uninstall --purge-all-state-without-confirmation" ] || exit 2\n';
+  const manifest = JSON.stringify({ binaries: [{ name: 'canaverald', sha256: stageHash(installer) }] });
+  const pin = stageHash(manifest);
+  mkdirSync(path('runtimes', pin));
+  writeFileSync(path('runtimes', pin, 'phase1.json'), manifest);
+  writeFileSync(path('runtimes', pin, 'canaverald'), installer);
+  claim(pin);
+  for (const file of [marker, network, manager, uplink, path('etc/canaveral-lab-guest')]) {
+    mkdirSync(dirname(file), { recursive: true });
+  }
+  writeFileSync(network, '[Match]\nName=eth0\n');
+  writeFileSync(path('etc/canaveral-lab-guest'), '');
+  writeFileSync(uplink, '[Network]\nKeepConfiguration=dhcp\n');
+  writeFileSync(join(base, 'mesh.json'), JSON.stringify(topology));
+  writeFileSync(join(base, 'linux-links.sh'), '');
+  writeFileSync(join(base, 'provision-linux.sh'), `#!/bin/bash
+case $1 in
+  prepare) ;;
+  teardown) [[ -f "${routes}" ]] || exit 2; rm "${marker}" ;;
+  *) exit 2 ;;
+esac
+`);
+  writeFileSync(marker, owned);
+  lab.executable('sysctl', '#!/bin/sh\n');
+  lab.executable('mountpoint', '#!/bin/sh\n');
+  lab.executable('ln', '#!/bin/sh\n[ "$1" = -T ] && shift\n[ ! -d "$2" ] && exec /bin/ln "$@"\n');
+  const stat = join(lab.root, 'bin/stat');
+  writeFileSync(stat, read(stat).replace('*) echo 0:755;; esac;;',
+    '*/cnv-mesh|*/mesh.json|*/provision-linux.sh|*/linux-links.sh) echo 0:600;; ' +
+    '*90-cvl-peer-routes.conf) echo 0:644;; *) echo 0:755;; esac;;'));
+
+  // A guest without the current static settings gets no routes.
+  writeFileSync(manager, '[Network]\nManageForeignRoutes=no\nManageForeignRoutingPolicyRules=no\n');
+  let result = worker();
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(!existsSync(routes));
+  writeFileSync(manager, managed);
+
+  writeFileSync(marker, owned.replace('192.168.104.12', '192.168.104.13'));
+  assert.match(worker().stderr, /require the owned mesh marker/);
+  writeFileSync(marker, owned);
+  for (const peer of ['198.18.124.2=192.168.104.12 x', '198.18.124.1=192.168.104.12']) {
+    writeFileSync(join(base, 'mesh.json'), JSON.stringify({ ...topology, peers: [peer] }));
+    assert.match(worker().stderr, /invalid mesh peer route topology/, peer);
+  }
+  assert.ok(!existsSync(routes));
+  writeFileSync(join(base, 'mesh.json'), JSON.stringify(topology));
+
+  result = worker();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(read(routes), expected);
+  assert.equal(statSync(routes).mode & 0o777, 0o644);
+  assert.deepEqual(readdirSync(dirname(routes)), ['90-cvl-peer-routes.conf']);
+  result = worker();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(read(routes), expected);
+
+  lab.executable('systemctl', '#!/bin/sh\nprintf "%s\\n" "$*" >> "$LAB_GUEST/systemctl.log"\n');
+  lab.executable('networkctl', `#!/bin/sh
+case $1 in
+  status) if [ -f "$LAB_GUEST/loaded" ]; then cat "$LAB_GUEST/loaded"; fi ;;
+  reload)
+    [ ! -f "${marker}" ] && [ ! -e "${routes}" ] && [ ! -f "$LAB_GUEST/fail-reload" ] || exit 1
+    echo reload >> "$LAB_GUEST/reload.log"
+    rm "$LAB_GUEST/loaded"
+    ;;
+  *) exit 2 ;;
+esac
+`);
+  const reset = () => run('reset', [], undefined, {}, '0'.repeat(64));
+  const foreign = () => {
+    assert.match(worker().stderr, /refusing to replace foreign peer routes/);
+    assert.match(reset().stderr, /reset refuses foreign peer routes/);
+    assert.ok(existsSync(marker) && existsSync(base));
+    assert.ok(!existsSync(path('systemctl.log')));
+  };
+  writeFileSync(routes, expected + '# edited\n');
+  foreign();
+  assert.equal(read(routes), expected + '# edited\n');
+  unlinkSync(routes);
+  writeFileSync(path('elsewhere'), expected);
+  symlinkSync(path('elsewhere'), routes);
+  foreign();
+  assert.equal(read(path('elsewhere')), expected);
+  unlinkSync(routes);
+  writeFileSync(routes, expected, { mode: 0o644 });
+
+  // A failed reload leaves the file gone but loaded; the retry reloads.
+  writeFileSync(path('loaded'), `Network File: ${network}\n ${routes}\n`);
+  writeFileSync(path('fail-reload'), '');
+  assert.match(reset().stderr, /did not forget the peer routes/);
+  assert.ok(!existsSync(routes) && !existsSync(marker) && existsSync(base));
+  unlinkSync(path('fail-reload'));
+  result = reset();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(read(path('reload.log')), 'reload\n');
+  assert.ok(!existsSync(base));
+});
 
 test('phase1 reset requires confirmation, the dedicated home, all six owned slots and the lifecycle lock', t => {
   const { lab, env, guests, mock } = deployFixture(t);
@@ -4374,7 +4498,7 @@ test('phase1 provisioning adds owned networkd drop-ins and refuses foreign files
   const manager = 'networkd.conf.d/canaveral-mesh.conf';
   const uplink = 'network/10-netplan-eth0.network.d/keep-dhcp.conf';
   const content = {
-    [manager]: '[Network]\nManageForeignRoutes=no\nManageForeignRoutingPolicyRules=no\n',
+    [manager]: '[Network]\nManageForeignRoutes=yes\nManageForeignRoutingPolicyRules=no\n',
     [uplink]: '[Network]\nKeepConfiguration=dhcp\n',
   };
   const guest = () => phase1Provision(fixture(t));
