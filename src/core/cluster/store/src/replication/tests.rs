@@ -10927,9 +10927,19 @@ async fn loss_deferral_keeps_prefix_probes_independent_and_requires_durable_retr
                     .unwrap(),
                 None
             );
+            assert_eq!(
+                group.node(replica).loss_pin_summary().await.unwrap(),
+                pin_summary(0, &[])
+            );
         }
         let held = leader.oldest_historical_loss_pin().await.unwrap().unwrap();
         assert!(leader.health().await.unwrap().last_applied < Some(held));
+        // Without a committing majority the leader still reports its own pin.
+        let subject = group.gates[0].loss_subject.lock().unwrap().unwrap();
+        assert_eq!(
+            leader.loss_pin_summary().await.unwrap(),
+            pin_summary(1, &[(held, subject)])
+        );
         hold_loss(group.node(1), false).await;
         held
     };
@@ -10967,6 +10977,12 @@ async fn loss_deferral_keeps_prefix_probes_independent_and_requires_durable_retr
         group.node(2).lookup_loss_outcome(command).await.unwrap(),
         Some(receipt.outcome)
     );
+    for replica in 0..3 {
+        assert_eq!(
+            group.node(replica).loss_pin_summary().await.unwrap(),
+            pin_summary(0, &[])
+        );
+    }
     group.close().await;
 }
 
@@ -12814,6 +12830,16 @@ async fn loss_history_binds_both_assigned_phases_and_refuses_overwritten_evidenc
     group.close().await;
 }
 
+fn pin_summary(count: u64, slots: &[(u64, LossSubject)]) -> LossPinSummary {
+    LossPinSummary {
+        count,
+        oldest: slots
+            .iter()
+            .map(|&(index, subject)| LossPinSlot { index, subject })
+            .collect(),
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn loss_history_retires_only_committed_slot_and_rolls_back_on_apply_error() {
     use openraft::storage::{IOFlushed, RaftLogStorage, RaftStateMachine};
@@ -12839,6 +12865,10 @@ async fn loss_history_retires_only_committed_slot_and_rolls_back_on_apply_error(
     let follower = group.node(1);
     let applied = group.node(0).health().await.unwrap().last_applied.unwrap();
     group.applied(1, applied).await;
+    assert_eq!(
+        follower.loss_pin_summary().await.unwrap(),
+        pin_summary(0, &[])
+    );
     let mut backend = crate::raft::Backend(follower.database.clone());
     let base = backend
         .try_get_log_entries(applied..=applied)
@@ -12871,6 +12901,15 @@ async fn loss_history_retires_only_committed_slot_and_rolls_back_on_apply_error(
             .unwrap()
             .len(),
         1
+    );
+    // The durable append alone pins the slot, before commit or local apply.
+    assert_eq!(
+        follower.health().await.unwrap().last_applied,
+        Some(intent.index)
+    );
+    assert_eq!(
+        follower.loss_pin_summary().await.unwrap(),
+        pin_summary(1, &[(first.index, subject)])
     );
     // Consecutive unresolved slots cannot arise with the applied-predecessor
     // restriction. Inject a neighboring pin to exercise exact retirement.
@@ -12909,6 +12948,83 @@ async fn loss_history_retires_only_committed_slot_and_rolls_back_on_apply_error(
             .len(),
         1
     );
+    let both = pin_summary(2, &[(first.index, subject), (neighbor.index, subject)]);
+    assert_eq!(follower.loss_pin_summary().await.unwrap(), both);
+    // The listing is bounded and ordered by index, then digest; the count is not.
+    let far = neighbor.index + 1_000;
+    let limit = LOSS_PIN_SUMMARY_LIMIT as u64;
+    let template = follower
+        .historical_loss_pins(first.index)
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    let inject = move |index: u64, named: u64, digests: Vec<u64>| {
+        let template = template.clone();
+        move |handle: &mut crate::database::Handle| {
+            for incarnation in digests {
+                let mut pin = template.clone();
+                pin.assigned.entry.position.index = named;
+                pin.subject.incarnation = incarnation;
+                handle
+                    .connection
+                    .execute(
+                        "INSERT INTO loss_pins VALUES (?1, ?2, ?3)",
+                        rusqlite::params![
+                            crate::database::sql_index(index)?,
+                            [incarnation as u8; 32].as_slice(),
+                            crate::database::encode(&pin)?
+                        ],
+                    )
+                    .map_err(crate::database::sql_error)?;
+            }
+            Ok(())
+        }
+    };
+    follower
+        .database
+        .run(inject(far, far, (1..=limit).rev().collect()))
+        .await
+        .unwrap();
+    let mut listed = vec![(first.index, subject), (neighbor.index, subject)];
+    listed.extend((1..=limit - 2).map(|incarnation| {
+        (
+            far,
+            LossSubject {
+                incarnation,
+                ..subject
+            },
+        )
+    }));
+    assert_eq!(
+        follower.loss_pin_summary().await.unwrap(),
+        pin_summary(limit + 2, &listed)
+    );
+    // Listed evidence that names another index is corrupt, never an absent pin.
+    follower
+        .database
+        .run(inject(neighbor.index + 1, far, vec![1]))
+        .await
+        .unwrap();
+    assert!(matches!(
+        follower.loss_pin_summary().await,
+        Err(StoreError::Corrupt)
+    ));
+    follower
+        .database
+        .run(move |handle| {
+            handle
+                .connection
+                .execute(
+                    "DELETE FROM loss_pins WHERE position > ?1",
+                    [crate::database::sql_index(neighbor.index)?],
+                )
+                .map_err(crate::database::sql_error)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(follower.loss_pin_summary().await.unwrap(), both);
     let before = snapshot::build(&follower.database).await;
     assert!(matches!(before, Err(error) if error.kind() == io::ErrorKind::WouldBlock));
     backend.truncate_after(Some(intent)).await.unwrap();
@@ -12916,6 +13032,8 @@ async fn loss_history_retires_only_committed_slot_and_rolls_back_on_apply_error(
     group.stop(1).await;
     group.restart(1).await;
     let follower = group.node(1);
+    // A suffix overwrite and the startup path keep both pins.
+    assert_eq!(follower.loss_pin_summary().await.unwrap(), both);
     assert_eq!(
         follower
             .historical_loss_pins(first.index)
@@ -12960,6 +13078,7 @@ async fn loss_history_retires_only_committed_slot_and_rolls_back_on_apply_error(
             .await
             .is_err()
     );
+    assert_eq!(follower.loss_pin_summary().await.unwrap(), both);
     assert_eq!(
         follower.health().await.unwrap().last_applied,
         Some(intent.index)
@@ -12979,6 +13098,8 @@ async fn loss_history_retires_only_committed_slot_and_rolls_back_on_apply_error(
         .await
         .unwrap()
         .is_empty());
+    let neighbor_only = pin_summary(1, &[(neighbor.index, subject)]);
+    assert_eq!(follower.loss_pin_summary().await.unwrap(), neighbor_only);
     assert_eq!(
         follower
             .historical_loss_pins(neighbor.index)
@@ -13009,6 +13130,7 @@ async fn loss_history_retires_only_committed_slot_and_rolls_back_on_apply_error(
         follower.health().await.unwrap().last_applied,
         Some(first.index)
     );
+    assert_eq!(follower.loss_pin_summary().await.unwrap(), neighbor_only);
 
     backend
         .apply(futures_util::stream::iter([Ok((
@@ -13022,6 +13144,10 @@ async fn loss_history_retires_only_committed_slot_and_rolls_back_on_apply_error(
         .await
         .unwrap()
         .is_empty());
+    assert_eq!(
+        follower.loss_pin_summary().await.unwrap(),
+        pin_summary(0, &[])
+    );
     let crossed = snapshot::build(&group.node(0).database).await.unwrap();
     snapshot::install(&follower.database, crossed.meta, crossed.snapshot)
         .await

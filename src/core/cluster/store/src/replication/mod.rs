@@ -83,7 +83,7 @@ pub use leader_command::{
 };
 pub use loss_history::{
     AssignedConfiguration, EntryIdentity, HistoricalLossPin, LossAdmission, LossApplyEvidence,
-    LossCommitEvidence, LossSubject,
+    LossCommitEvidence, LossPinSlot, LossPinSummary, LossSubject, LOSS_PIN_SUMMARY_LIMIT,
 };
 pub use loss_retention::{LossRetentionHealth, LossRetentionLimits};
 pub use planned_shutdown::{

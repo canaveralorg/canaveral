@@ -55,6 +55,26 @@ pub struct HistoricalLossPin {
     pub assigned: AssignedConfiguration,
 }
 
+/// Most unresolved pins a [`LossPinSummary`] lists.
+pub const LOSS_PIN_SUMMARY_LIMIT: usize = 8;
+
+/// One unresolved local slot: the log index and the host it would declare
+/// lost. It omits the assigned configuration and the entry digest.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LossPinSlot {
+    pub index: u64,
+    pub subject: LossSubject,
+}
+
+/// This replica's unresolved historical loss pins, read in one statement.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct LossPinSummary {
+    /// Every unresolved pin, including overwritten entries at one index.
+    pub count: u64,
+    /// The oldest pins by index then digest, at most [`LOSS_PIN_SUMMARY_LIMIT`].
+    pub oldest: Vec<LossPinSlot>,
+}
+
 /// Origin-local data for checking the complete protected inventory and its
 /// conservative elapsed bound. The clock samples never travel in Raft entries.
 pub struct LossAdmission<'a> {
@@ -881,6 +901,50 @@ impl SqliteStore {
                 position
                     .map(|index| u64::try_from(index).map_err(|_| StoreError::Corrupt))
                     .transpose()
+            })
+            .await
+    }
+
+    /// Summarize this replica's unresolved historical loss pins for local
+    /// diagnostics. One statement reads the durable table on the writer, so
+    /// the count and the listed slots agree. It needs no quorum, applied view
+    /// or leader, and confers no authority.
+    pub async fn loss_pin_summary(&self) -> StorageResult<LossPinSummary> {
+        self.database
+            .run(|handle| {
+                let mut query = handle
+                    .connection
+                    .prepare(
+                        "SELECT position, evidence, count(*) OVER () FROM loss_pins \
+                         ORDER BY position, digest LIMIT ?1",
+                    )
+                    .map_err(sql_error)?;
+                let limit =
+                    i64::try_from(LOSS_PIN_SUMMARY_LIMIT).map_err(|_| StoreError::Corrupt)?;
+                let rows = query
+                    .query_map([limit], |row| {
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, Vec<u8>>(1)?,
+                            row.get::<_, i64>(2)?,
+                        ))
+                    })
+                    .map_err(sql_error)?;
+                let mut summary = LossPinSummary::default();
+                for row in rows {
+                    let (position, evidence, count) = row.map_err(sql_error)?;
+                    let index = u64::try_from(position).map_err(|_| StoreError::Corrupt)?;
+                    let pin: HistoricalLossPin = decode(&evidence)?;
+                    if pin.assigned.entry.position.index != index {
+                        return Err(StoreError::Corrupt);
+                    }
+                    summary.count = u64::try_from(count).map_err(|_| StoreError::Corrupt)?;
+                    summary.oldest.push(LossPinSlot {
+                        index,
+                        subject: pin.subject,
+                    });
+                }
+                Ok(summary)
             })
             .await
     }

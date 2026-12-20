@@ -2169,6 +2169,14 @@ coverage:
           - canaveral_store::replication::tests::loss_history_retires_only_committed_slot_and_rolls_back_on_apply_error
           - canaveral_store::replication::tests::loss_history_survives_sigkill_on_either_side_of_durable_boundaries
   - capabilities:
+      - loss-history-op:loss_pin_summary
+      - feature:bounded-local-loss-pin-summary
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::replication::tests::loss_history_retires_only_committed_slot_and_rolls_back_on_apply_error
+          - canaveral_store::replication::tests::loss_deferral_keeps_prefix_probes_independent_and_requires_durable_retry
+  - capabilities:
       - loss-history-op:oldest_retained_loss_slot
       - feature:loss-prefix-retention-until-all-pinned-voters-apply
     checks:
@@ -12717,6 +12725,14 @@ coverage:
         tests:
           - canaverald-bin::local_status::tests::loss_timing_reports_profile_metadata_without_evidence_or_bounds
           - canaverald-bin::local_status::tests::local_status_reports_loss_timing_only_from_a_live_report
+  - capabilities:
+      - feature:daemon-local-status-loss-pins
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::local_status::tests::loss_pins_report_only_index_and_host_and_never_no_pin_on_doubt
+          - canaverald-bin::local_status::tests::local_status_reports_loss_pins_only_from_a_live_report
+          - durable::three_daemons_grow_and_fence_lost_quorum
           - durable::local_status_reports_the_applied_loss_timing_profile
       - job: core/foundation-store
         tests:

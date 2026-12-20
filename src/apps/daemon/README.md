@@ -198,6 +198,25 @@ stale or missing report and on members and single-node stores. The daemon
 reads one record from its local snapshot without a barrier or the writer,
 and rereads it only after the last applied index changes.
 
+On a replicated control node the same report includes `lossPins`, this
+replica's unresolved historical loss pins. A voter pins a loss confirmation
+when it durably appends the entry, before the entry commits or applies, and
+only committed local apply through that index releases the pin. Time, a
+restart and a local log overwrite do not release it, and while a pin names a
+host this voter promises nothing to that host. `{"status": "none"}` means a
+successful read found no pin. Otherwise the field reports `status:
+"pinned"`, the total `count` and up to eight `oldest` pins in index order,
+each with its log `index` and the host's `nodeId` and `incarnation`. A
+suffix overwrite can leave more than one pin at one index. The field omits
+the assigned configuration and the entry digest. It is absent when the read
+failed, exceeded one second or returned an inconsistent summary, from a
+stale or missing report and on members and single-node stores. The read
+needs no quorum, leader or applied view, so a node without a quorum still
+reports it. Each two-second sample takes one bounded query on the writer
+connection. A sample is a point in time: a pin stored and released between
+two samples is not seen, although without a committing quorum a stored pin
+cannot be released.
+
 ## Tests
 
 `cargo test -p canaverald -p canaveral-cli --locked` exercises the HTTP API, WebSocket and CLI

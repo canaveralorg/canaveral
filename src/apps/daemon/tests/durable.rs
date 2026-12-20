@@ -2620,6 +2620,22 @@ async fn three_daemons_grow_and_fence_lost_quorum() {
         *leader == json!({"status":"unknown","reason":"quorum_unavailable"})
     })
     .await;
+    // Without a quorum the survivor still reads its own pins. No loss was
+    // stored here, so a successful read reports none.
+    let pins = timeout(TIMEOUT, async {
+        loop {
+            let status = surviving_work.local_status().await;
+            if status["raftLeader"]["reason"] == "quorum_unavailable"
+                && !status["lossPins"].is_null()
+            {
+                break status["lossPins"].clone();
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("local status did not report loss pins without a quorum");
+    assert_eq!(pins, json!({"status": "none"}));
     second = Daemon::from_child(start(
         "restore quorum",
         host,

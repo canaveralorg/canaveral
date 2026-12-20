@@ -1267,6 +1267,14 @@ the pins. A snapshot crossing a pin is refused until the slot can be
 resolved by log apply or a future exact snapshot resolution proof is
 available. Pins have no elapsed expiry.
 
+`loss_pin_summary` reads every unresolved local pin in one statement on the
+writer: the total count and up to `LOSS_PIN_SUMMARY_LIMIT` (eight) of the
+oldest, each with its index and loss subject, in index and then digest
+order. It omits the assigned configuration and digest, needs no quorum or
+leader, and refuses a listed pin whose evidence names another index as
+corrupt. Only the listed rows are decoded.
+The daemon reports it as `lossPins` in local status.
+
 Applying a loss intent holds compaction before the intent on every replica.
 A leader can append a release only after verifying a durable match and
 durable application through the last possible confirmation slot for every
