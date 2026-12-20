@@ -548,6 +548,7 @@ async fn routed_ingress_admits_exact_ports_and_withdraws_before_address_reuse() 
     let state = crate::node_enrolment::executor::tests::private_scratch();
     let host = Arc::new(FixtureHost {
         networks_offline: Default::default(),
+        fail_next_network_access: Default::default(),
         queue: Queue::test_queue(state.path().join("queue"), subject),
         networks: Mutex::new(Networks {
             controller: local,
@@ -745,6 +746,7 @@ async fn routed_ingress_admits_exact_ports_and_withdraws_before_address_reuse() 
                 prepared.gates.contains_key(&(route, local_backend.permit)),
                 "{case}: the healthy local backend has no gate"
             );
+            let previous_remote = prepared.gates[&(route, remote_backend.permit)];
             connects(local_target(&namespace()), &local_listen).await;
 
             *host.local.lock().unwrap() = replica.into_iter().collect();
@@ -756,6 +758,13 @@ async fn routed_ingress_admits_exact_ports_and_withdraws_before_address_reuse() 
                 Refresh::Runs => {}
                 // Under a second of admission is left, so no batch runs.
                 Refresh::Skipped => current.sent_nanos -= 2_500_000_000,
+                // A foreign veth alias may stop attachment renewal before
+                // nft is invoked. Fail the first controller access here.
+                // The following port check and withdrawal must still run.
+                Refresh::FailsUnchanged if fault == "failed port check" => {
+                    host.fail_next_network_access
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                }
                 // A valid update fails before it changes the kernel gate, so
                 // the cached remote tuple still describes it.
                 Refresh::FailsUnchanged => nft.fail("once", "preflight", &namespace()),
@@ -765,9 +774,22 @@ async fn routed_ingress_admits_exact_ports_and_withdraws_before_address_reuse() 
                 .unwrap();
             assert!(!nft.pending(), "{case}: the update did not run");
             assert!(
+                !host
+                    .fail_next_network_access
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                "{case}: the controller was never called"
+            );
+            assert!(
                 prepared.gates.contains_key(&(route, remote_backend.permit)),
                 "{case}: the remote backend lost its gate"
             );
+            if matches!(refresh, Refresh::Skipped | Refresh::FailsUnchanged) {
+                assert_eq!(
+                    prepared.gates[&(route, remote_backend.permit)],
+                    previous_remote,
+                    "{case}: the retained remote window changed"
+                );
+            }
             assert!(
                 !prepared.gates.contains_key(&(route, local_backend.permit)),
                 "{case}: the local backend was admitted"
@@ -1311,6 +1333,7 @@ async fn routed_ingress_admits_exact_ports_and_withdraws_before_address_reuse() 
 
 struct FixtureHost {
     networks_offline: std::sync::atomic::AtomicBool,
+    fail_next_network_access: std::sync::atomic::AtomicBool,
     queue: Queue,
     networks: Mutex<Networks>,
     remote: routed::Installed,
@@ -1340,6 +1363,9 @@ impl IngressHost for FixtureHost {
         if self
             .networks_offline
             .load(std::sync::atomic::Ordering::SeqCst)
+            || self
+                .fail_next_network_access
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
         {
             return Err(unavailable());
         }
@@ -1881,6 +1907,7 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
     let state = crate::node_enrolment::executor::tests::private_scratch();
     let host = Arc::new(FixtureHost {
         networks_offline: Default::default(),
+        fail_next_network_access: Default::default(),
         queue: Queue::test_queue(state.path().join("queue"), subject),
         networks: Mutex::new(Networks {
             controller: local,
@@ -2273,9 +2300,13 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
         assert!(tokio::net::TcpStream::connect(revoked_public)
             .await
             .is_err());
-        for backend in backends {
-            silent(backend).await;
-        }
+        // Probe all three for the same interval. The next request is
+        // already ageing while the fixture checks these listeners.
+        tokio::join!(
+            silent(backends[0]),
+            silent(backends[1]),
+            silent(backends[2])
+        );
 
         // Complete catch-up reopens only what current access allows.
         let only = BTreeSet::from([(retained, 1)]);
@@ -2318,6 +2349,9 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
             if gates
                 .as_ref()
                 .is_some_and(|gates| gates.keys().eq(only.iter()))
+                // Observations describe the last reconciliation. A
+                // listener can have closed before this request arrives.
+                && retained_window.is_some_and(|window| now < window.accept_until)
                 && observed(&request) == listening(&[1])
             {
                 break;
