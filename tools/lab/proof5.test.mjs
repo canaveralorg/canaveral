@@ -8,7 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { assessProof5, parseProof5Args, proof5Frames, proof5Messages, proof5Plan, runProof5 } from './proof5.mjs';
+import { assessProof5, parseProof5Args, proof5AppliedAfter, proof5Frames, proof5Messages, proof5Plan, proof5StatusFresh,
+  proof5StatusRecord, runProof5 } from './proof5.mjs';
 
 const names = ['c1', 'c2', 'c3', 'c4', 'h1', 'h2'].map(slot => 'cnv-lab-' + slot);
 const node = n => `10000000-0000-0000-0000-00000000000${n}`;
@@ -20,8 +21,9 @@ const second = 1_000_000_000n;
 const real0 = 1_766_000_000_000_000_000n;
 const frameLines = Object.entries(proof5Frames).map(([key, value]) => `${key}=${value}\n`).join('');
 
-function receipt(options = {}) {
+function receipt(options = {}, controls = {}) {
   return {
+    lab_controls: { raftCuts: true, lossTimingProfile: true, ...controls },
     status: 'deployed', voters: 4, build_sha256: 'a'.repeat(64), commit: 'b'.repeat(40),
     installation_id: '30000000-0000-0000-0000-000000000001',
     raft_leader: { status: 'known', nodeId: node(1), term: 3 },
@@ -37,20 +39,27 @@ function receipt(options = {}) {
   };
 }
 
+const bounds = { slowHostPpm: 999_000, fastControllerPpm: 1_001_000, stopHostNs: 2_000_000_000,
+  lostHostNs: 1_000_000_000, initiationRealNs: 1_000_000_000, controllerErrorNs: 1_000_000_000 };
+const profile = (extra = {}) => ({ version: 1, provenance: 'measured-lab', evidence: 'lab timing run 7',
+  meshDrain: { slowSurvivorPpm: 998_000, fastObserverPpm: 1_002_000,
+    survivorClockLossNs: 500_000_000, observerErrorNs: 100_000_000 },
+  executions: { [original]: { ...bounds }, [replacementId]: { ...bounds } }, ...extra });
 const plan = (overrides = {}, deployed = receipt()) =>
-  proof5Plan(deployed, { workload, receiptPath: '/lab/receipt.json', ...overrides });
+  proof5Plan(deployed, { workload, receiptPath: '/lab/receipt.json', profile: profile(), profileSha256: 'e'.repeat(64), ...overrides });
 
 test('phase1 proof 5 arguments name the receipt, workload reservation and a new evidence directory', () => {
-  const base = ['--receipt=r.json', `--workload=${workload}`];
+  const base = ['--receipt=r.json', `--workload=${workload}`, '--timing-profile=p.json'];
   const parsed = parseProof5Args([...base, '--peer=cnv-lab-c3', '--cut-s=280', '/tmp/run']);
-  assert.deepEqual(parsed, { receiptPath: 'r.json', workload, peer: 'cnv-lab-c3', cutS: 280, output: '/tmp/run' });
+  assert.deepEqual(parsed, { receiptPath: 'r.json', workload, profilePath: 'p.json', peer: 'cnv-lab-c3', cutS: 280, output: '/tmp/run' });
+  assert.throws(() => parseProof5Args(['--receipt=r.json', `--workload=${workload}`, '/tmp/run']), /--timing-profile is required/);
   assert.equal(parseProof5Args([...base, '/tmp/run']).cutS, undefined);
   assert.throws(() => parseProof5Args(base), /one new evidence directory/);
   assert.throws(() => parseProof5Args([...base, 'a', 'b']), /one new evidence directory/);
   assert.throws(() => parseProof5Args([...base, '--receipt=x', '/tmp/run']), /repeated/);
   assert.throws(() => parseProof5Args([...base, '--password=x', '/tmp/run']), /Unknown/);
   assert.throws(() => parseProof5Args([...base, '--session=x', '/tmp/run']), /Unknown/);
-  assert.throws(() => parseProof5Args(['--receipt=r.json', '/tmp/run']), /--workload is required/);
+  assert.throws(() => parseProof5Args(['--receipt=r.json', '--timing-profile=p.json', '/tmp/run']), /--workload is required/);
   assert.throws(() => parseProof5Args([...base, '--cut-s=4m', '/tmp/run']), /whole seconds/);
 });
 
@@ -104,6 +113,16 @@ function world(planned, scenario = {}) {
     repAt: scenario.replaceAt === undefined ? null : t0 + BigInt(scenario.replaceAt) * second,
     stopAt: scenario.stopAt === undefined ? null : t0 + BigInt(scenario.stopAt) * second };
   if (scenario.leader) state.leader = voters.find(slot => slot.guest === scenario.leader);
+  // Each voter's heartbeat receipts. Hosts renew every five seconds with the
+  // leader of the moment, which records its role and term.
+  const logs = Object.fromEntries(voters.map(slot => [slot.guest, []]));
+  const receiptRow = (leader, at, extra = {}) => ({ workloadId: workload, executionId: original, sender: { nodeId: node(5) },
+    hostBootId: boot(5), stage: 'renewal', outcome: 'granted', received: { boot_id: leader.boot_id, boot_ns: String(at) },
+    raftRoleSampledAfterDecision: 'leader', raftTermSampledAfterDecision: state.term,
+    grantDeadlineHostBootNs: String(at + 90n * second), ...extra });
+  for (let at = t0 - 60n * second; at <= t0; at += 5n * second) logs[state.leader.guest].push(receiptRow(state.leader, at));
+  state.nextRenewal = t0 + 5n * second;
+  state.repLogged = false;
   const advance = ns => {
     clock += ns;
     for (const timer of timers.splice(0)) {
@@ -130,6 +149,20 @@ function world(planned, scenario = {}) {
       state.candidate = null;
     }
     const leader = state.leader;
+    if (state.repAt !== null && !state.repLogged && clock >= state.repAt) {
+      state.repLogged = true;
+      logs[leader.guest].push(receiptRow(leader, state.repAt, { executionId: replacementId, sender: { nodeId: node(6) },
+        hostBootId: boot(6), stage: 'initial_authority' }));
+    }
+    for (; state.nextRenewal <= clock; state.nextRenewal += 5n * second) {
+      const at = state.nextRenewal;
+      if (scenario.noRenewal === leader.guest) continue;
+      const extra = scenario.staleTerm === leader.guest ? { raftTermSampledAfterDecision: state.term - 1 } : {};
+      if (state.repAt !== null && at >= state.repAt) {
+        logs[leader.guest].push(receiptRow(leader, at, { executionId: replacementId, sender: { nodeId: node(6) }, hostBootId: boot(6), ...extra }));
+      }
+      if (originalAt(at)) logs[leader.guest].push(receiptRow(leader, at, extra));
+    }
     for (const follower of voters) {
       if (follower === leader) continue;
       const cut = cutOf(leader, follower);
@@ -152,21 +185,23 @@ function world(planned, scenario = {}) {
     const base = String(names.indexOf(guest) + 1);
     return (scenario.restart === guest && clock > t0 + 60n * second ? '9' : base).repeat(32);
   };
-  const originalRunning = () => !(state.stopAt !== null && clock >= state.stopAt) || scenario.keepOriginal;
+  function originalAt(at) { return !(state.stopAt !== null && at >= state.stopAt) || scenario.keepOriginal; }
+  const originalRunning = () => originalAt(clock);
   const repRunning = () => state.repAt !== null && clock >= state.repAt;
-  const receipts = () => {
-    const rows = [];
-    const row = (at, extra = {}) => ({ workloadId: workload, executionId: original, sender: { nodeId: node(5) },
-      hostBootId: boot(5), stage: 'renewal', outcome: 'granted', received: { boot_id: boot(1), boot_ns: String(at) },
-      grantDeadlineHostBootNs: String(at + 90n * second), ...extra });
-    for (let at = t0 - 60n * second; at <= clock && (state.stopAt === null || at < state.stopAt); at += 5n * second) rows.push(row(at));
-    if (repRunning()) {
-      rows.push(row(state.repAt, { executionId: replacementId, sender: { nodeId: node(6) }, hostBootId: boot(6), stage: 'initial_authority' }));
-    }
-    return rows;
+  const status = slot => {
+    // A stale report: still within the daemon's live window at first, but
+    // never rewritten after the run starts.
+    const observed = scenario.staleStatus === slot.guest ? real0 + t0 : real0 + clock;
+    return { boot_id: slot.boot_id, service_state: 'active', daemonRunning: true,
+      raftRunning: scenario.raftStopped === slot.guest ? null : true, observedAt: Number(observed / second),
+      sampled_realtime_ns: String(real0 + clock), lastApplied: applied[slot.guest],
+      raftLeader: { status: 'known', nodeId: state.leader.node_id, term: state.term },
+      bootstrapOptions: { ordinaryRenewal: true, protectedHostFailover: true, labLossTiming: true },
+      lossTiming: scenario.mismatch === slot.guest && clock > t0 + (scenario.mismatchAfter ?? 0n) ?
+        { ...planned.profile.applied, sha256: '0'.repeat(64) } : planned.profile.applied };
   };
   const io = {
-    calls, signals, written, files, state, events, applied, groups,
+    calls, signals, written, files, state, events, applied, groups, logs,
     hrtime: () => (clock += 1000n),
     utc: () => new Date(Number(clock / 1_000_000n)).toISOString(),
     async sleep(ms, signal) {
@@ -187,13 +222,6 @@ function world(planned, scenario = {}) {
           return { build_sha256: 'a'.repeat(64), address: slot.management_ipv4, active: true, pending: false,
             replacing_build: false, boot_id: scenario.rebooted === slot.guest ? boot(9) : slot.boot_id,
             identity: { installation_id: '30000000-0000-0000-0000-000000000001', node_id: slot.node_id } };
-        case 'status':
-          if (slot === voters[0] && Object.keys(written).length === 0) {
-            state.rounds++;
-            if (state.rounds === scenario.interruptAtRound) signals.emit('SIGTERM');
-          }
-          return { boot_id: slot.boot_id, service_state: 'active', lastApplied: applied[slot.guest],
-            raftLeader: { status: 'known', nodeId: state.leader.node_id, term: state.term } };
         case 'host-loss-units': {
           const unit = id => ({ active: 'active', sub: 'running', invocation: id, main_pid: 100, restarts: 0,
             freezer: 'running', started_monotonic_us: '1000' });
@@ -205,7 +233,7 @@ function world(planned, scenario = {}) {
             monotonic_after_ns: String(clock + 1n), realtime_ns: String(real0 + clock),
             discipline: { tick_us: 10_000, frequency_scaled_ppm: 0, time_daemons: ['systemd-timesyncd'] } };
         case 'proof4-receipts':
-          return scenario.noGrant ? [] : receipts();
+          return scenario.noGrant ? [] : logs[slot.guest].slice();
         case 'proof4-supervisor':
           if (args[0] === original && slot.guest === 'cnv-lab-h1') {
             return [{ execution: original, boot: slot.boot_id, deadline_ns: String(t0 + 90n * second) },
@@ -231,6 +259,13 @@ function world(planned, scenario = {}) {
         return { status: 'created', id: args[0] };
       }
       if (operation === 'raft-events') return { boot: slot.boot_id, truncated: false, events: events[slot.guest].slice() };
+      if (operation === 'status') {
+        if (slot === voters[0] && Object.keys(written).length === 0) {
+          state.rounds++;
+          if (state.rounds === scenario.interruptAtRound) signals.emit('SIGTERM');
+        }
+        return status(slot);
+      }
       throw new Error('unexpected guest operation ' + operation);
     },
     lab(args, base) {
@@ -328,7 +363,7 @@ test('phase1 proof 5 steers leaders in turn under a one-way split and passes onl
   assert.ok(evidence.result.reverse.permitted_by_type['keepalive:Keepalive'] > 0);
   assert.ok(evidence.result.resumed.suffix_replies_after_heal > 0);
   assert.deepEqual(evidence.writes.map(entry => [entry.phase, entry.status]), [['split', 'created'], ['regain', 'created']]);
-  assert.ok(evidence.phases.split.progress.after['cnv-lab-c2'] < evidence.phases.split.progress.after['cnv-lab-c3']);
+  assert.ok(evidence.phases.split.progress.target_applied < evidence.phases.split.progress.applied['cnv-lab-c3']);
   assert.match(evidence.result.notes.join(' '), /No operator write was made under cnv-lab-c2/);
   assert.match(evidence.result.notes.join(' '), /kept running on cnv-lab-h1; nothing was replaced/);
   assert.equal(evidence.original.execution, original);
@@ -431,9 +466,183 @@ test('phase1 proof 5 checks hosts keep no replaced workload with exact superviso
   const unrecorded = await run({}, { stopAt: 40, replaceAt: 60, noStopRecord: true });
   assert.equal(unrecorded.evidence.status, 'inconclusive');
   assert.match(unrecorded.evidence.result.missing.join(' '), /recorded no stop of replaced execution/);
+  // A workload that simply stops, with nothing to replace it, did not
+  // survive the leader changes.
   const lapsed = await run({}, { stopAt: 40 });
-  assert.equal(lapsed.evidence.status, 'passed');
-  assert.match(lapsed.evidence.result.notes.join(' '), /stopped without a replacement/);
+  assert.equal(lapsed.evidence.status, 'inconclusive');
+  assert.match(lapsed.evidence.result.missing.join(' '), /stopped without a replacement/);
+  assert.doesNotMatch(lapsed.evidence.result.notes.join(' '), /stopped without a replacement/);
+});
+
+test('phase1 proof 5 requires an eligible measured lab timing profile on every voter in every round', async () => {
+  assert.equal(plan().profile.applied.meshDrain, true);
+  assert.equal(plan().profile.sha256, 'e'.repeat(64));
+  assert.throws(() => plan({}, receipt({ labLossTiming: false })), /--lab-loss-timing/);
+  assert.throws(() => plan({}, receipt({}, { raftCuts: false })), /lab_controls.raftCuts/);
+  assert.throws(() => plan({}, receipt({}, { lossTimingProfile: undefined })), /lab_controls.lossTimingProfile/);
+  const uncontrolled = receipt();
+  delete uncontrolled.lab_controls;
+  assert.throws(() => plan({}, uncontrolled), /lab_controls/);
+  assert.throws(() => plan({ profile: profile({ meshDrain: undefined }) }), /mesh drain bounds/);
+  assert.throws(() => plan({ profile: profile({ provenance: 'measured-native' }) }), /measured-native/);
+  assert.throws(() => plan({ profile: undefined }), /timing profile JSON object/);
+  assert.throws(() => plan({ profileSha256: undefined }), /timing profile digest/);
+
+  // Refused before any fault: a voter applied another profile, or its
+  // status is not fresh, or the profile lacks the running execution.
+  for (const [overrides, scenario, pattern] of [
+    [{}, { mismatch: 'cnv-lab-c3' }, /cnv-lab-c3: the applied loss profile or failover settings differ/],
+    [{}, { raftStopped: 'cnv-lab-c4' }, /cnv-lab-c4 gave no fresh status/],
+    [{ profile: profile({ executions: { [replacementId]: bounds } }) }, {}, /no bounds for the running execution/],
+  ]) {
+    const { io, evidence, error } = await run(overrides, scenario);
+    assert.match(error.message, pattern);
+    assert.equal(evidence.status, 'refused');
+    assert.deepEqual(labCalls(io), []);
+  }
+
+  // A voter whose applied profile changes mid-run leaves failover unshown.
+  const changed = await run({}, { mismatch: 'cnv-lab-c4', mismatchAfter: 30n * second });
+  assert.equal(changed.evidence.status, 'inconclusive');
+  assert.match(changed.evidence.result.missing.join(' '), /cnv-lab-c4: applied timing profile or failover settings unconfirmed in round/);
+  // So does a replacement the profile gives no bounds for.
+  const unbounded = await run({ profile: profile({ executions: { [original]: bounds } }) }, { stopAt: 40, replaceAt: 60 });
+  assert.equal(unbounded.evidence.status, 'inconclusive');
+  assert.match(unbounded.evidence.result.missing.join(' '), new RegExp(`no bounds for execution ${replacementId}`));
+  const { planned, evidence } = await run();
+  const reassess = change => { const copy = structuredClone(evidence); change(copy); return assessProof5(planned, copy); };
+  assert.match(reassess(copy => { copy.rounds[3].status['cnv-lab-c2'] = { error: 'Guest transfer failed.' }; }).missing.join(' '),
+    /cnv-lab-c2: applied timing profile or failover settings unconfirmed in round 3/);
+  assert.match(reassess(copy => { copy.rounds[2].status['cnv-lab-c1'].bootstrap_options.labLossTiming = false; }).missing.join(' '),
+    /cnv-lab-c1: applied timing profile or failover settings unconfirmed in round 2/);
+  assert.match(reassess(copy => { copy.applied_profiles['cnv-lab-c3'] = null; }).missing.join(' '),
+    /cnv-lab-c3: applied timing profile unconfirmed before the split/);
+});
+
+test('phase1 proof 5 orders the original empty-scope mark before the first replacement authority request on calibrated clocks', async () => {
+  const { planned, evidence } = await run({}, { stopAt: 40, replaceAt: 60 });
+  assert.equal(evidence.status, 'passed', JSON.stringify(evidence.result, null, 2));
+  const separation = evidence.result.workload.separation;
+  assert.equal(separation.status, 'pass');
+  assert.ok(BigInt(separation.original_empty_by.latest_ns) < BigInt(separation.replacement_request_not_before.earliest_ns));
+  assert.ok(evidence.clocks['cnv-lab-h1'].after && evidence.clocks['cnv-lab-h2'].after);
+  const reassess = change => { const copy = structuredClone(evidence); change(copy); return assessProof5(planned, copy); };
+  const stopRow = copy => copy.supervisor['cnv-lab-h1'][original].find(row => row.stopped_ns);
+  const firstRequest = copy => copy.receipts[Object.keys(copy.receipts).find(guest =>
+    copy.receipts[guest].some(row => row.executionId === replacementId))].find(row => row.executionId === replacementId);
+  for (const [change, pattern] of [
+    // The stop marked after the replacement's first request.
+    [copy => { stopRow(copy).stopped_ns = String(BigInt(firstRequest(copy).received.boot_ns) + second); }, /intervals touch or overlap/],
+    [copy => { copy.supervisor['cnv-lab-h1'][original] = copy.supervisor['cnv-lab-h1'][original].filter(row => !row.stopped_ns); }, /No empty-scope mark/],
+    [copy => { delete copy.clocks['cnv-lab-h1'].after; }, /cnv-lab-h1: clock calibration|outside its host clock calibration/],
+    [copy => { firstRequest(copy).received.boot_id = boot(9); }, /outside the voter clock calibration/],
+    [copy => { for (const rows of Object.values(copy.receipts)) for (const row of rows) if (row.stage === 'initial_authority') row.outcome = 'refused'; },
+      /No initial authority grant/],
+    [copy => { for (const round of copy.rounds) round.scopes = round.scopes.filter(sample => sample.execution !== original || sample.host !== 'cnv-lab-h1'); },
+      /not shown empty on cnv-lab-h1 in every round after the replacement/],
+  ]) {
+    const result = reassess(change);
+    assert.equal(result.verdict, 'inconclusive', String(pattern));
+    assert.match(result.missing.join(' '), pattern);
+  }
+  const late = reassess(copy => {
+    const request = firstRequest(copy);
+    const rows = Object.values(copy.receipts).find(list => list.includes(request));
+    rows.push({ ...request, executionId: original, sender: { nodeId: node(5) }, hostBootId: boot(5), stage: 'renewal',
+      received: { ...request.received, boot_ns: String(BigInt(request.received.boot_ns) + 10n * second) } });
+  });
+  assert.equal(late.verdict, 'failed');
+  assert.match(late.failures.join(' '), /granted the original execution .* after the replacement's first authority request/);
+  // Overlapping marks from a live run are inconclusive, never a pass.
+  const touching = await run({}, { stopAt: 60, replaceAt: 60 });
+  assert.equal(touching.evidence.status, 'inconclusive');
+  assert.match(touching.evidence.result.missing.join(' '), /intervals touch or overlap/);
+});
+
+test('phase1 proof 5 requires a live renewal grant at each new leader\'s term for the current execution', async () => {
+  const { planned, evidence } = await run();
+  assert.deepEqual(Object.values(evidence.result.workload.renewed).map(entry => [entry.leader, entry.term, entry.execution]),
+    [['cnv-lab-c3', 4, original], ['cnv-lab-c2', 5, original], ['cnv-lab-c1', 6, original]]);
+  assert.deepEqual(Object.keys(evidence.renewals), ['lose', 'reverse', 'regain']);
+  assert.ok(Object.values(evidence.renewals).every(entry => entry.execution === original && !entry.error));
+  // Each renewal wait ends before the next cut starts.
+  assert.ok(BigInt(evidence.renewals.lose.mac_received_ns) < BigInt(evidence.groups['depose-interim'].mac_spawned_ns));
+  assert.ok(BigInt(evidence.renewals.reverse.mac_received_ns) < BigInt(evidence.groups['depose-target'].mac_spawned_ns));
+  // Inside the split the wait ends before the split's guest deadline.
+  assert.ok(BigInt(evidence.renewals.lose.mac_limit_ns) <= BigInt(evidence.groups.split.mac_spawned_ns) + 270n * second);
+
+  const silent = await run({}, { noRenewal: 'cnv-lab-c3' });
+  assert.equal(silent.evidence.status, 'inconclusive');
+  assert.match(silent.evidence.result.missing.join(' '), /lose: cnv-lab-c3 decided no renewal grant at term 4/);
+  assert.match(silent.evidence.result.missing.join(' '), /cnv-lab-c3 decided no live renewal grant for the current execution at term 4/);
+  assert.ok(silent.evidence.phases.regain, 'the run continues after a missed renewal');
+  const stale = await run({}, { staleTerm: 'cnv-lab-c2' });
+  assert.equal(stale.evidence.status, 'inconclusive');
+  assert.match(stale.evidence.result.missing.join(' '), /cnv-lab-c2 decided no live renewal grant for the current execution at term 5/);
+
+  const reassess = change => { const copy = structuredClone(evidence); change(copy); return assessProof5(planned, copy); };
+  const grants = (copy, guest, term) => copy.receipts[guest].filter(row => row.raftTermSampledAfterDecision === term);
+  for (const [change, pattern] of [
+    [copy => { for (const row of grants(copy, 'cnv-lab-c1', 6)) row.raftRoleSampledAfterDecision = 'follower'; }, /cnv-lab-c1 .* at term 6/],
+    [copy => { for (const row of grants(copy, 'cnv-lab-c3', 4)) row.received.boot_id = boot(9); }, /cnv-lab-c3 .* at term 4/],
+    [copy => { for (const row of grants(copy, 'cnv-lab-c2', 5)) row.hostBootId = boot(9); }, /cnv-lab-c2 .* at term 5/],
+    [copy => { for (const row of grants(copy, 'cnv-lab-c2', 5)) delete row.grantDeadlineHostBootNs; }, /cnv-lab-c2 .* at term 5/],
+    [copy => { for (const row of grants(copy, 'cnv-lab-c3', 4)) row.executionId = replacementId; }, /cnv-lab-c3 .* at term 4/],
+  ]) {
+    const result = reassess(change);
+    assert.equal(result.verdict, 'inconclusive', String(pattern));
+    assert.match(result.missing.join(' '), pattern);
+  }
+  // After a replacement, the leaders that follow it must renew the replacement.
+  const replaced = await run({}, { stopAt: 40, replaceAt: 60 });
+  assert.equal(replaced.evidence.status, 'passed', JSON.stringify(replaced.evidence.result, null, 2));
+  assert.equal(replaced.evidence.result.workload.renewed.regain.execution, replacementId);
+});
+
+test('phase1 proof 5 confirms applied progress only from fresh status reports written after each action', async () => {
+  const sampled = 1_766_000_100_500_000_000n;
+  const fresh = { service_state: 'active', daemon_running: true, raft_running: true, observed_at: 1_766_000_100,
+    sampled_realtime_ns: String(sampled), last_applied: 50 };
+  assert.equal(proof5StatusFresh(fresh), true);
+  assert.equal(proof5AppliedAfter(fresh), 50);
+  for (const stale of [{ raft_running: null }, { daemon_running: false }, { service_state: 'inactive' },
+    { observed_at: 1_766_000_090 }, { observed_at: 1_766_000_101 }, { observed_at: null }, { error: 'x' }, { sampled_realtime_ns: 'x' }]) {
+    assert.equal(proof5StatusFresh({ ...fresh, ...stale }), false, JSON.stringify(stale));
+    assert.equal(proof5AppliedAfter({ ...fresh, ...stale }), null, JSON.stringify(stale));
+  }
+  assert.equal(proof5AppliedAfter({ ...fresh, last_applied: null }), null);
+  // A report from the reference's own second may predate the reference.
+  const reference = { sampled_realtime_ns: String(sampled - 400_000_000n) };
+  assert.equal(proof5AppliedAfter(fresh, reference), null);
+  assert.equal(proof5AppliedAfter(fresh, { sampled_realtime_ns: String(sampled - 600_000_000n) }), 50);
+  assert.equal(proof5AppliedAfter(fresh, { error: 'x' }), null);
+  // The record keeps the daemon's own field names' values.
+  assert.deepEqual(proof5StatusRecord({ boot_id: boot(1), service_state: 'active', daemonRunning: true, raftRunning: true,
+    observedAt: 1, sampled_realtime_ns: '2', raftLeader: { status: 'known' }, lastApplied: 3,
+    lossTiming: { status: 'absent' }, bootstrapOptions: { labLossTiming: true } }, '9'), {
+    boot_id: boot(1), service_state: 'active', daemon_running: true, raft_running: true, observed_at: 1,
+    sampled_realtime_ns: '2', leader: { status: 'known' }, last_applied: 3, loss_timing: { status: 'absent' },
+    bootstrap_options: { labLossTiming: true }, mac_received_ns: '9' });
+
+  // Progress is read from reports made after the write, and the target's
+  // lag is current.
+  const { evidence } = await run();
+  const progress = evidence.phases.split.progress;
+  const written = evidence.rounds[progress.reference_round];
+  assert.equal(written.why, 'split: after write');
+  const confirming = evidence.rounds[progress.round];
+  for (const guest of ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-c4']) {
+    assert.ok(BigInt(confirming.status[guest].observed_at) * second > BigInt(written.status[guest].sampled_realtime_ns), guest);
+  }
+  assert.ok(progress.leader_applied > progress.before['cnv-lab-c1']);
+  assert.ok(progress.applied['cnv-lab-c3'] >= progress.leader_applied && progress.target_applied < progress.leader_applied);
+  assert.ok(evidence.phases.lose.applied['cnv-lab-c2'] >= evidence.phases.lose.interim_applied);
+  assert.ok(evidence.phases.reverse.actor_applied >= evidence.phases.reverse.target_applied);
+  assert.ok(evidence.phases.regain.target_applied >= evidence.phases.regain.actor_applied);
+  // A voter whose report stops refreshing never confirms progress or a leader.
+  const frozen = await run({}, { staleStatus: 'cnv-lab-c3' });
+  assert.equal(frozen.evidence.status, 'inconclusive');
+  assert.match(frozen.evidence.result.missing.join(' '), /did not reach cnv-lab-c3|did not agree on cnv-lab-c3/);
 });
 
 test('phase1 proof 5 heals every group and grades an interruption or unconfirmed cleanup honestly', async () => {
@@ -465,8 +674,12 @@ function guestFixture(t) {
   writeFileSync(join(guest, 'etc/canaveral-lab-guest'), '');
   writeFileSync(join(guest, 'var/lib/canaveral-core/lab-operator/session.json'), '{"secret":"session"}');
   writeFileSync(join(guest, 'opt/canaveral-lab-managed/canaveral'), '', { mode: 0o755 });
+  mkdirSync(join(guest, 'usr/lib/canaveral-core'), { recursive: true });
+  writeFileSync(join(guest, 'usr/lib/canaveral-core/canaverald'), '', { mode: 0o755 });
   const stub = (name, body) => writeFileSync(join(bin, name), body, { mode: 0o755 });
   stub('uname', '#!/bin/sh\ncase "$1" in -s) echo Linux ;; -m) echo aarch64 ;; esac\n');
+  stub('date', '#!/bin/sh\n[ "$1" = +%s%N ] || exit 9\necho 1766000100500000000\n');
+  stub('systemctl', '#!/bin/sh\n[ "$1 $2" = "is-active canaveral-core.service" ] || exit 9\necho "$LAB_SERVICE"\n[ "$LAB_SERVICE" = active ]\n');
   const line = (fields, monotonic = '5000000', bootId = boot(1).replaceAll('-', '')) =>
     JSON.stringify({ _BOOT_ID: bootId, __MONOTONIC_TIMESTAMP: monotonic, MESSAGE: JSON.stringify({ target: 'x', fields }) });
   const journal = [
@@ -492,6 +705,8 @@ case "$LAB_CLI:$*" in
   lost:*'org create'*) echo '{"code":"outcome_unknown"}' >&2; exit 8 ;;
   lost:*'org show'*) echo '{"code":"not_found"}' >&2; exit 4 ;;
   refused:*) echo '{"code":"forbidden"}' >&2; exit 3 ;;
+  status:*'status --local --system') echo '{"lastApplied":51,"observedAt":1766000100,"daemonRunning":true,"raftRunning":true}' ;;
+  garbage:*'status --local --system') echo 'not json' ;;
   *) exit 9 ;;
 esac
 `);
@@ -548,6 +763,20 @@ test('phase1 proof 5 guest writes one marker organisation through the c1 operato
   assert.match(call('c1', 'write', ['x'], { LAB_CLI: 'created' }).stderr, /invalid marker organisation ID/);
 });
 
+test('phase1 proof 5 guest reads fresh local control status with the guest sample time', t => {
+  const { root, call } = guestFixture(t);
+  const result = call('c3', 'status', [], { LAB_CLI: 'status', LAB_SERVICE: 'active' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), { lastApplied: 51, observedAt: 1766000100, daemonRunning: true,
+    raftRunning: true, service_state: 'active', boot_id: boot(1), sampled_realtime_ns: '1766000100500000000' });
+  assert.match(readFileSync(join(root, 'cli-calls'), 'utf8'), /\/usr\/lib\/canaveral-core\/canaverald --output json status --local --system/);
+  assert.deepEqual(JSON.parse(call('c3', 'status', [], { LAB_SERVICE: 'inactive' }).stdout),
+    { service_state: 'inactive', boot_id: boot(1), sampled_realtime_ns: '1766000100500000000' });
+  assert.match(call('c3', 'status', [], { LAB_CLI: 'garbage', LAB_SERVICE: 'active' }).stderr, /could not read the local control status/);
+  assert.match(call('c3', 'status', ['x'], { LAB_SERVICE: 'active' }).stderr, /status takes no arguments/);
+  assert.match(call('h2', 'status', [], { LAB_SERVICE: 'active' }).stderr, /control slot/);
+});
+
 test('phase1 proof 5 entry point refuses without the phase1 lab profile or owned slots before any guest call', t => {
   const root = mkdtempSync(join(tmpdir(), 'proof5-entry-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -555,7 +784,7 @@ test('phase1 proof 5 entry point refuses without the phase1 lab profile or owned
   mkdirSync(bin);
   writeFileSync(join(bin, 'limactl'), `#!/bin/sh\ntouch "${join(root, 'lima-called')}"\nexit 1\n`, { mode: 0o755 });
   const script = fileURLToPath(new URL('./proof5.mjs', import.meta.url));
-  const args = ['--receipt=r.json', `--workload=${workload}`, join(root, 'run')];
+  const args = ['--receipt=r.json', `--workload=${workload}`, '--timing-profile=p.json', join(root, 'run')];
   const env = { ...process.env, PATH: bin + ':' + process.env.PATH };
   delete env.CANAVERAL_LAB_PROFILE;
   const unprofiled = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env });

@@ -11,13 +11,19 @@ import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, realpat
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { phase1ClockCapture, phase1ClockMapping } from './phase1-evidence.mjs';
-import { read, transfer } from './phase1-transfer.mjs';
+import { phase1ClockCapture, phase1ClockMapping, phase1Ordering } from './phase1-evidence.mjs';
+import { digest, read, transfer } from './phase1-transfer.mjs';
 import { labSlotsReady, parseRunLog } from './host-loss.mjs';
+import { matchesProfile, parseLossTimingProfile, timingSummary } from './loss-timing.mjs';
 
 export const proof5Limits = Object.freeze({
   round_s: 2, settle_s: 4, ready_s: 60, elect_s: 60, catchup_s: 45, evidence_s: 45, heal_wait_s: 90,
   child_margin_s: 30, cut_min_s: 240, cut_max_s: 300, cut_default_s: 300, steer_s: 300,
+  // A new leader's renewal wait. Inside the split it also ends this long
+  // before the split's guest deadline, so the split can still be healed.
+  renew_s: 45, renew_margin_s: 30,
+  // The daemon counts its status report live for under 10 seconds.
+  status_live_s: 10,
 });
 export const proof5ExitCodes = Object.freeze({ passed: 0, failed: 1, inconclusive: 3, refused: 1 });
 // The frame lists lab fault-group writes to run.log for raft-requests-one-way.
@@ -49,7 +55,7 @@ function requireProof5(condition, message) {
   if (!condition) throw new Error(message);
 }
 
-const options = ['receipt', 'workload', 'peer', 'cut-s'];
+const options = ['receipt', 'workload', 'timing-profile', 'peer', 'cut-s'];
 
 export function parseProof5Args(argv) {
   const flags = {};
@@ -63,13 +69,26 @@ export function parseProof5Args(argv) {
   }
   requireProof5(positional.length === 1 && positional[0] && !positional[0].startsWith('-'),
     'Expected one new evidence directory after the options.');
-  for (const name of ['receipt', 'workload']) requireProof5(flags[name], `--${name} is required.`);
+  for (const name of ['receipt', 'workload', 'timing-profile']) requireProof5(flags[name], `--${name} is required.`);
   let cutS;
   if (Object.hasOwn(flags, 'cut-s')) {
     requireProof5(/^[1-9][0-9]{0,3}$/.test(flags['cut-s']), '--cut-s takes whole seconds.');
     cutS = Number(flags['cut-s']);
   }
-  return { receiptPath: flags.receipt, workload: flags.workload, peer: flags.peer, cutS, output: positional[0] };
+  return { receiptPath: flags.receipt, workload: flags.workload, profilePath: flags['timing-profile'], peer: flags.peer,
+    cutS, output: positional[0] };
+}
+
+// Failover is eligible only with the measured-lab profile the voters
+// applied, mesh drain bounds included, on a deployment bootstrapped with
+// lab loss timing.
+export function proof5Profile(profile, labLossTiming) {
+  requireProof5(labLossTiming === true, 'Proof 5 requires a deployment bootstrapped with --lab-loss-timing.');
+  requireProof5(profile !== null && typeof profile === 'object' && !Array.isArray(profile), 'Expected the timing profile JSON object.');
+  const measured = parseLossTimingProfile(Buffer.from(JSON.stringify(profile)));
+  requireProof5(measured.meshDrain, 'Proof 5 requires measured mesh drain bounds in the timing profile.');
+  return { version: measured.version, provenance: measured.provenance, evidence: measured.evidence,
+    executions: Object.keys(measured.executions).sort(), applied: timingSummary(measured) };
 }
 
 const link = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,14}$/.test(value) && value !== 'lo';
@@ -79,7 +98,7 @@ const meshRecord = mesh => typeof mesh?.namespace === 'string' && /^[a-zA-Z0-9][
 // The actor is c1, where the operator session lives. The peer receives no
 // requests from it. The two remaining voters are the interim leader and the
 // quiet voter used to steer elections.
-export function proof5Plan(receipt, { workload, peer = 'cnv-lab-c2', cutS, receiptPath }) {
+export function proof5Plan(receipt, { workload, peer = 'cnv-lab-c2', cutS, receiptPath, profile, profileSha256 }) {
   requireProof5(receipt?.status === 'deployed' && receipt.voters === 4 && /^[a-f0-9]{64}$/.test(receipt.build_sha256 ?? '') &&
     /^[a-f0-9]{40}$/.test(receipt.commit ?? '') && uuid.test(receipt.installation_id ?? '') &&
     Array.isArray(receipt.guests) && receipt.guests.length === slots.length &&
@@ -105,6 +124,10 @@ export function proof5Plan(receipt, { workload, peer = 'cnv-lab-c2', cutS, recei
   const flags = receipt.bootstrap_options;
   requireProof5(flags?.ordinaryRenewal === true && flags?.protectedHostFailover === true,
     'Proof 5 needs ordinary renewal and protected host failover.');
+  requireProof5(receipt.lab_controls?.raftCuts === true && receipt.lab_controls?.lossTimingProfile === true,
+    'The receipt must record lab_controls.raftCuts and lab_controls.lossTimingProfile as true.');
+  const timing = proof5Profile(profile, flags.labLossTiming);
+  requireProof5(typeof profileSha256 === 'string' && /^[a-f0-9]{64}$/.test(profileSha256), 'Expected the timing profile digest.');
   requireProof5(hosts.every(slot => slot.placement?.roster_loaded === true), 'Both hosts must have loaded VM placement.');
   requireProof5(typeof workload === 'string' && uuid.test(workload),
     'Expected the workload reservation UUID (tools/lab/phase1-workload-id.mjs), not a VM resource UUID.');
@@ -120,6 +143,7 @@ export function proof5Plan(receipt, { workload, peer = 'cnv-lab-c2', cutS, recei
   const steer = proof5Limits.steer_s;
   return {
     guests, voters, hosts, actor, target, interim, quiet, workload, cutS, receiptPath,
+    profile: { sha256: profileSha256, ...timing },
     // Applied in this order. Only one voter may send requests while a
     // transition is steered, so the expected leader is the only candidate.
     groups: {
@@ -136,13 +160,59 @@ export function proof5Plan(receipt, { workload, peer = 'cnv-lab-c2', cutS, recei
 }
 
 const sinceOf = realtime => String(BigInt(realtime) / 1_000_000_000n - 120n);
+
+// One voter's `status --local --system` as proof5-guest.sh status returns it,
+// with the guest realtime sampled before the daemon's report was read.
+export function proof5StatusRecord(reply, macReceivedNs) {
+  const value = reply !== null && typeof reply === 'object' ? reply : {};
+  return { boot_id: value.boot_id ?? null, service_state: value.service_state ?? null,
+    daemon_running: value.daemonRunning ?? null, raft_running: value.raftRunning ?? null,
+    observed_at: value.observedAt ?? null, sampled_realtime_ns: value.sampled_realtime_ns ?? null,
+    leader: value.raftLeader ?? null, last_applied: value.lastApplied ?? null,
+    loss_timing: value.lossTiming ?? null, bootstrap_options: value.bootstrapOptions ?? null,
+    ...(macReceivedNs !== undefined && { mac_received_ns: macReceivedNs }) };
+}
+
+// A fresh status comes from a running daemon whose last report, made in
+// the second observedAt names, is live on the guest's own clock. The daemon
+// reports lastApplied even from a stale report, and raftRunning only from a
+// live one.
+export function proof5StatusFresh(state) {
+  if (!state || state.error || state.service_state !== 'active' || state.daemon_running !== true ||
+      state.raft_running !== true || !Number.isSafeInteger(state.observed_at) || state.observed_at <= 0 ||
+      !ns.test(state.sampled_realtime_ns ?? '')) return false;
+  const observed = BigInt(state.observed_at) * 1_000_000_000n;
+  const sampled = BigInt(state.sampled_realtime_ns);
+  return observed <= sampled && sampled - observed < seconds(proof5Limits.status_live_s);
+}
+// The applied index of a fresh report written after `reference` was sampled
+// on the same guest. observedAt is whole seconds, so a report from a later
+// second than the reference's sample was certainly made after it.
+export function proof5AppliedAfter(state, reference) {
+  if (!proof5StatusFresh(state) || !Number.isSafeInteger(state.last_applied) || state.last_applied < 0) return null;
+  if (reference === undefined) return state.last_applied;
+  if (!ns.test(reference?.sampled_realtime_ns ?? '') ||
+      BigInt(state.observed_at) * 1_000_000_000n <= BigInt(reference.sampled_realtime_ns)) return null;
+  return state.last_applied;
+}
 const leaderOf = (states, voters) => {
-  const seen = voters.map(slot => states[slot.guest]?.leader);
+  const seen = voters.map(slot => (proof5StatusFresh(states[slot.guest]) ? states[slot.guest].leader : null));
   const first = seen[0];
   return first?.status === 'known' && seen.every(leader => leader?.status === 'known' &&
     leader.nodeId === first.nodeId && leader.term === first.term) ? first : null;
 };
-const appliedOf = state => (Number.isSafeInteger(state?.last_applied) ? state.last_applied : null);
+const eligible = (state, plan) => state?.bootstrap_options?.ordinaryRenewal === true &&
+  state.bootstrap_options.protectedHostFailover === true && state.bootstrap_options.labLossTiming === true &&
+  matchesProfile(state.loss_timing, plan.profile.applied);
+// A renewal grant decided by `leader` at `term` for a known execution from
+// its own host's boot, logged on this boot of the leader.
+const renewalBy = (row, workload, leader, term, executions, hosts) => {
+  const host = hosts.find(slot => slot.guest === executions[row?.executionId]?.host);
+  return row?.workloadId === workload && row.stage === 'renewal' && row.outcome === 'granted' &&
+    row.raftRoleSampledAfterDecision === 'leader' && row.raftTermSampledAfterDecision === term &&
+    row.received?.boot_id === leader.boot_id && Boolean(host) && row.sender?.nodeId === host.node_id &&
+    row.hostBootId === host.boot_id && ns.test(row.grantDeadlineHostBootNs ?? '');
+};
 
 export function defaultIo(receipt) {
   const slow = ['proof4-receipts', 'proof4-supervisor', 'inspect'];
@@ -152,7 +222,7 @@ export function defaultIo(receipt) {
       slow.includes(operation) ? 30_000 : 10_000, 4 << 20),
     guest: (slot, operation, ...args) => transfer(slot.guest, 'proof5-guest',
       [receipt.build_sha256, slot.guest, slot.endpoint, operation, ...args], [],
-      operation === 'write' ? 30_000 : 45_000, 16 << 20),
+      operation === 'raft-events' ? 45_000 : operation === 'write' ? 30_000 : 10_000, 16 << 20),
     lab(args, base) {
       const out = openSync(base + '.stdout', 'wx', 0o600);
       const err = openSync(base + '.stderr', 'wx', 0o600);
@@ -204,11 +274,13 @@ export async function runProof5(plan, io, output) {
   const evidence = {
     label, scope, proof: 5, run_id: io.id(), revision: plan.receipt.commit, build_sha256: plan.receipt.build_sha256,
     installation_id: plan.receipt.installation_id, receipt_path: plan.receiptPath, workload,
+    timing_profile: plan.profile, lab_controls: plan.receipt.lab_controls,
     roles: { actor: actor.guest, target: target.guest, interim: interim.guest, quiet: quiet.guest },
     guests: guests.map(({ guest, role, node_id, boot_id, management_ipv4, endpoint }) =>
       ({ guest, role, node_id, boot_id, management_ipv4, endpoint })),
     plan: plan.groups, identities: { before: {}, after: {} }, groups: {}, phases: {}, writes: [], rounds: [],
-    leaders: [], executions: {}, receipts: {}, supervisor: {}, raft_events: {}, clocks: {}, errors: [],
+    leaders: [], executions: {}, renewals: {}, applied_profiles: {}, receipts: {}, supervisor: {}, raft_events: {},
+    clocks: {}, errors: [],
   };
   const onSignal = signal => {
     evidence.interrupted ??= { signal, utc: io.utc(), mac_ns: String(io.hrtime()) };
@@ -242,17 +314,21 @@ export async function runProof5(plan, io, output) {
   const interrupted = () => { requireProof5(live(), 'Interrupted.'); };
   const since = {};
   const lastLeader = () => evidence.leaders.at(-1) ?? null;
+  // Executions in order: the original first, then by when they were noted.
+  const executionOrder = () => Object.keys(evidence.executions).sort((a, b) => {
+    if (a === evidence.original?.execution) return -1;
+    if (b === evidence.original?.execution) return 1;
+    return BigInt(evidence.executions[a].first_noted_mac_ns) < BigInt(evidence.executions[b].first_noted_mac_ns) ? -1 : 1;
+  });
 
-  // One observation round: every voter's leader and applied index, then the
-  // workload's executions on both hosts and the receipts of the agreed leader.
+  // One observation round: every voter's fresh status, then the receipts of
+  // the agreed leader and the workload's executions on both hosts.
   const observe = async why => {
     const round = { index: evidence.rounds.length, why, utc: io.utc(), mac_sent_ns: String(io.hrtime()), status: {}, scopes: [] };
-    const states = await Promise.all(voters.map(slot => timed(() => io.deploy(slot, 'status'))));
+    const states = await Promise.all(voters.map(slot => timed(() => io.guest(slot, 'status'))));
     voters.forEach((slot, i) => {
       const state = states[i];
-      round.status[slot.guest] = state.error ? { error: state.error } : { boot_id: state.value.boot_id,
-        service_state: state.value.service_state, leader: state.value.raftLeader ?? null,
-        last_applied: state.value.lastApplied ?? null, mac_received_ns: state.mac_received_ns };
+      round.status[slot.guest] = state.error ? { error: state.error } : proof5StatusRecord(state.value, state.mac_received_ns);
     });
     const agreed = leaderOf(round.status, voters);
     round.leader = agreed;
@@ -267,7 +343,9 @@ export async function runProof5(plan, io, output) {
       round.receipts = { from: leaderSlot.guest, ...(found.error ? { error: found.error } : { rows: found.value.length }) };
       if (!found.error) noteExecutions(found.value, found.mac_received_ns);
     }
-    for (const [execution, record] of Object.entries(evidence.executions)) {
+    round.executions = executionOrder();
+    for (const execution of round.executions) {
+      const record = evidence.executions[execution];
       for (const host of hosts) {
         const sample = await timed(() => io.deploy(host, 'proof4-scope', execution));
         round.scopes.push({ execution, host: host.guest, ...(sample.error ? { error: sample.error }
@@ -349,6 +427,7 @@ export async function runProof5(plan, io, output) {
   };
   const statusOf = (round, slot) => round.status[slot.guest];
   const agreedOn = (round, slot, after) => round.leader?.nodeId === slot.node_id && round.leader.term > after;
+  const ledBy = (round, slot, term) => round.leader?.nodeId === slot.node_id && round.leader.term === term;
   const write = async (phase, leader) => {
     const id = io.uuid();
     const result = await timed(() => io.guest(actor, 'write', id));
@@ -360,6 +439,20 @@ export async function runProof5(plan, io, output) {
     requireProof5(entry.status === 'created', `The ${phase} write through ${actor.guest} was not confirmed created.`);
     return entry;
   };
+  // Waits until `leader`'s fresh report written after `reference` gives a
+  // baseline applied index, then until every follower's fresh report
+  // written after `reference` has applied at least that much.
+  const caughtUp = (leader, term, followers, reference, message, why, extra = () => true) => {
+    let baseline = null;
+    return waitFor(round => {
+      if (!ledBy(round, leader, term)) return false;
+      baseline ??= proof5AppliedAfter(statusOf(round, leader), statusOf(reference, leader));
+      const applied = Object.fromEntries(followers.map(slot =>
+        [slot.guest, proof5AppliedAfter(statusOf(round, slot), statusOf(reference, slot))]));
+      return baseline !== null && followers.every(slot => applied[slot.guest] !== null && applied[slot.guest] >= baseline) &&
+        extra(round, baseline) && { round: round.index, reference_round: reference.index, leader_applied: baseline, applied };
+    }, proof5Limits.catchup_s * 1000, message, why);
+  };
   const awaitEvent = async (slot, predicate, message, why) => {
     const end = io.hrtime() + seconds(proof5Limits.evidence_s);
     while (live() && io.hrtime() < end) {
@@ -368,6 +461,32 @@ export async function runProof5(plan, io, output) {
       await io.sleep(proof5Limits.round_s * 1000, abort.signal);
     }
     evidence.errors.push(`${why}: ${live() ? message : 'Interrupted.'}`);
+    return false;
+  };
+  // Gives a new leader the chance to renew the workload before the next
+  // cut: a grant it decided at its own term for the current execution.
+  const awaitRenewal = async (phase, leader, term, limitNs = null) => {
+    const ends = [io.hrtime() + seconds(proof5Limits.renew_s), ...(limitNs === null ? [] : [limitNs])];
+    const end = min(ends);
+    const record = { leader: leader.guest, term, mac_started_ns: String(io.hrtime()), mac_limit_ns: String(end) };
+    evidence.renewals[phase] = record;
+    while (live() && io.hrtime() < end) {
+      const found = await timed(() => io.deploy(leader, 'proof4-receipts', workload, since[leader.guest]));
+      if (!found.error && Array.isArray(found.value)) {
+        noteExecutions(found.value, found.mac_received_ns);
+        const current = executionOrder().at(-1);
+        const grant = found.value.find(row => row.executionId === current &&
+          renewalBy(row, workload, leader, term, evidence.executions, hosts));
+        if (grant) {
+          Object.assign(record, { execution: grant.executionId, host_node_id: grant.sender.nodeId,
+            received: grant.received, mac_received_ns: found.mac_received_ns });
+          return true;
+        }
+      }
+      await io.sleep(proof5Limits.round_s * 1000, abort.signal);
+    }
+    record.error = live() ? 'no renewal grant at this term for the current execution' : 'Interrupted.';
+    evidence.errors.push(`${phase}: ${leader.guest} decided no renewal grant at term ${term} for the current execution in time.`);
     return false;
   };
 
@@ -393,15 +512,21 @@ export async function runProof5(plan, io, output) {
         core: units[i].core, supervisor: units[i].supervisor };
       since[slot.guest] = sinceOf(units[i].realtime_ns);
     });
-    // The workload: one execution renewed by the leader from one host, with
-    // a live supervisor deadline and a populated scope there alone.
-    const states = await Promise.all(voters.map(slot => io.deploy(slot, 'status')));
-    const leader = leaderOf(Object.fromEntries(voters.map((slot, i) => [slot.guest, { leader: states[i].raftLeader }])), voters);
+    // Every voter reports fresh, with failover eligible: the planned
+    // measured-lab profile applied and the lab and failover options on.
+    const states = await Promise.all(voters.map(slot => io.guest(slot, 'status')));
+    const records = Object.fromEntries(voters.map((slot, i) => [slot.guest, proof5StatusRecord(states[i])]));
+    voters.forEach(slot => {
+      evidence.applied_profiles[slot.guest] = records[slot.guest].loss_timing;
+      requireProof5(records[slot.guest].boot_id === slot.boot_id && proof5StatusFresh(records[slot.guest]) &&
+        Number.isSafeInteger(records[slot.guest].last_applied), `${slot.guest} gave no fresh status with an applied index.`);
+      requireProof5(eligible(records[slot.guest], plan),
+        `${slot.guest}: the applied loss profile or failover settings differ from the plan.`);
+    });
+    const leader = leaderOf(records, voters);
     requireProof5(leader, 'The four voters do not agree on one known leader.');
     requireProof5(leader.nodeId === actor.node_id,
       `${actor.guest} must lead before the split: the operator session that makes fresh writes is there.`);
-    requireProof5(states.every((state, i) => state.boot_id === voters[i].boot_id && state.service_state === 'active' &&
-      Number.isSafeInteger(state.lastApplied)), 'A voter reports no applied index.');
     evidence.leaders.push({ nodeId: leader.nodeId, term: leader.term, guest: actor.guest,
       first_observed_mac_ns: String(io.hrtime()), round: null });
     const rows = await io.deploy(actor, 'proof4-receipts', workload, since[actor.guest]);
@@ -410,6 +535,8 @@ export async function runProof5(plan, io, output) {
     requireProof5(grant, 'The leader has no renewal grant for this workload from either host.');
     requireProof5(!rows.some(row => row.executionId !== grant.executionId && row.outcome === 'granted'),
       'Another execution of this workload holds a recent grant.');
+    requireProof5(plan.profile.executions.includes(grant.executionId),
+      'The loss timing profile has no bounds for the running execution.');
     const host = hosts.find(slot => slot.node_id === grant.sender.nodeId);
     const other = hosts.find(slot => slot !== host);
     evidence.original = { execution: grant.executionId, host: host.guest };
@@ -420,29 +547,33 @@ export async function runProof5(plan, io, output) {
       (await io.deploy(other, 'proof4-scope', grant.executionId)).populated === false,
     'The protected execution has no live supervisor deadline and populated scope on one host alone.');
     noteExecutions([grant], String(io.hrtime()));
-    for (const slot of [actor, target, interim, quiet]) evidence.clocks[slot.guest] = { before: await calibrate(slot) };
+    // Voters date Raft events and receipts; hosts date supervisor stops.
+    for (const slot of [actor, target, interim, quiet, ...hosts]) evidence.clocks[slot.guest] = { before: await calibrate(slot) };
     interrupted();
 
     phase = 'split';
     evidence.started_utc = io.utc();
     const t0 = leader.term;
     const split = await startGroup('split');
+    // In-split waits leave time to heal the split before its guest deadline.
+    const splitLimit = BigInt(split.mac_spawned_ns) + seconds(split.seconds - proof5Limits.renew_margin_s);
     await io.sleep(proof5Limits.settle_s * 1000, abort.signal);
     interrupted();
     const before = await observe('split: before write');
     requireProof5(agreedOn(before, actor, t0 - 1), `${actor.guest} stopped leading before the fresh write.`);
+    const pre = Object.fromEntries(voters.map(slot => [slot.guest, proof5AppliedAfter(statusOf(before, slot))]));
+    requireProof5(voters.every(slot => pre[slot.guest] !== null), 'A voter gave no fresh applied index before the fresh write.');
     const first = await write('split', actor);
-    const progress = await waitFor(round => {
-      const applied = slot => appliedOf(statusOf(round, slot));
-      const base = slot => appliedOf(statusOf(before, slot));
-      const lead = applied(actor);
-      return [actor, interim, quiet, target].every(slot => applied(slot) !== null && base(slot) !== null) &&
-        agreedOn(round, actor, t0 - 1) && applied(interim) > base(interim) && applied(quiet) > base(quiet) &&
-        applied(interim) >= lead - 1 && applied(quiet) >= lead - 1 && applied(target) < Math.min(applied(interim), applied(quiet)) &&
-        { round: round.index, before: Object.fromEntries(voters.map(slot => [slot.guest, base(slot)])),
-          after: Object.fromEntries(voters.map(slot => [slot.guest, applied(slot)])) };
-    }, proof5Limits.catchup_s * 1000, `The fresh write did not reach ${interim.guest} and ${quiet.guest} while ${target.guest} lagged.`,
-    'split: progress');
+    // Sampled after the write returned: later reports postdate the write.
+    const written = await observe('split: after write');
+    const progress = await caughtUp(actor, before.leader.term, [interim, quiet], written,
+      `The fresh write did not reach ${interim.guest} and ${quiet.guest} while ${target.guest} lagged.`, 'split: progress',
+      (round, lead) => {
+        const lagging = proof5AppliedAfter(statusOf(round, target), statusOf(written, target));
+        return lead > pre[actor.guest] && lagging !== null && lagging < lead;
+      });
+    progress.before = pre;
+    progress.target_applied = proof5AppliedAfter(statusOf(evidence.rounds[progress.round], target), statusOf(written, target));
     evidence.phases.split = { cut: split.id, write: first.id, progress };
     await awaitEvent(actor, event => event.message === proof5Messages.dropped && event.cut === split.id &&
       event.peer === target.node_id && event.frame_type === 'Append', 'No dropped Append was logged.', 'split');
@@ -455,11 +586,11 @@ export async function runProof5(plan, io, output) {
     const lost = await waitFor(round => agreedOn(round, interim, t0) && round,
       proof5Limits.elect_s * 1000, `The voters did not agree on ${interim.guest} as leader.`, 'lose: election');
     const t1 = lost.leader.term;
-    const interimApplied = appliedOf(statusOf(lost, interim));
-    const caught = await waitFor(round => agreedOn(round, interim, t0) &&
-      appliedOf(statusOf(round, target)) >= interimApplied && round,
-    proof5Limits.catchup_s * 1000, `${target.guest} did not catch up from ${interim.guest}.`, 'lose: catch-up');
-    evidence.phases.lose = { leader: lost.leader, round: lost.index, interim_applied: interimApplied, caught_up_round: caught.index };
+    const caught = await caughtUp(interim, t1, [target], lost, `${target.guest} did not catch up from ${interim.guest}.`,
+      'lose: catch-up');
+    evidence.phases.lose = { leader: lost.leader, round: lost.index, interim_applied: caught.leader_applied,
+      caught_up_round: caught.round, applied: caught.applied };
+    await awaitRenewal('lose', interim, t1, splitLimit);
 
     // Reverse exchange: release the target, depose the interim leader. The
     // target leads while the split still suppresses the actor's requests.
@@ -470,14 +601,13 @@ export async function runProof5(plan, io, output) {
       proof5Limits.elect_s * 1000, `The voters did not agree on ${target.guest} as leader with ${actor.guest} running.`,
       'reverse: election');
     const t2 = reversed.leader.term;
-    const targetApplied = appliedOf(statusOf(reversed, target));
-    const accepted = await waitFor(round => agreedOn(round, target, t1) &&
-      appliedOf(statusOf(round, actor)) >= targetApplied && round,
-    proof5Limits.catchup_s * 1000, `${actor.guest} did not apply the entries of ${target.guest}.`, 'reverse: accepted');
-    evidence.phases.reverse = { leader: reversed.leader, round: reversed.index, target_applied: targetApplied,
-      actor_accepted_round: accepted.index, actor_applied: appliedOf(statusOf(accepted, actor)) };
+    const accepted = await caughtUp(target, t2, [actor], reversed, `${actor.guest} did not apply the entries of ${target.guest}.`,
+      'reverse: accepted');
+    evidence.phases.reverse = { leader: reversed.leader, round: reversed.index, target_applied: accepted.leader_applied,
+      actor_accepted_round: accepted.round, actor_applied: accepted.applied[actor.guest] };
     await awaitEvent(target, event => event.message === proof5Messages.suffix && event.peer === actor.node_id,
       'No AppendEntries suffix reply from the actor was logged.', 'reverse');
+    await awaitRenewal('reverse', target, t2, splitLimit);
 
     // Regain: heal the split, depose the target with the other voters still
     // quiet, so the actor regains the lead and replicates to the target.
@@ -487,14 +617,16 @@ export async function runProof5(plan, io, output) {
     await startGroup('depose-target');
     const regained = await waitFor(round => agreedOn(round, actor, t2) && round,
       proof5Limits.elect_s * 1000, `The voters did not agree on ${actor.guest} regaining the lead.`, 'regain: election');
+    const t3 = regained.leader.term;
     const second = await write('regain', actor);
-    const settled = await waitFor(round => {
-      const lead = appliedOf(statusOf(round, actor));
-      return agreedOn(round, actor, t2) && lead !== null && appliedOf(statusOf(round, target)) >= lead && round;
-    }, proof5Limits.catchup_s * 1000, `${target.guest} did not apply the write after the split healed.`, 'regain: replication');
-    evidence.phases.regain = { leader: regained.leader, round: regained.index, write: second.id, target_caught_up_round: settled.index };
+    const rewritten = await observe('regain: after write');
+    const settled = await caughtUp(actor, t3, [target], rewritten,
+      `${target.guest} did not apply the write after the split healed.`, 'regain: replication');
+    evidence.phases.regain = { leader: regained.leader, round: regained.index, write: second.id,
+      target_caught_up_round: settled.round, actor_applied: settled.leader_applied, target_applied: settled.applied[target.guest] };
     await awaitEvent(actor, event => event.message === proof5Messages.suffix && event.peer === target.node_id,
       'No AppendEntries suffix reply from the target was logged after the split healed.', 'regain');
+    await awaitRenewal('regain', actor, t3);
     phase = 'heal';
   } catch (error) {
     if (phase === 'preflight') {
@@ -537,7 +669,7 @@ export async function runProof5(plan, io, output) {
       await observe('final executions');
       for (const slot of voters) evidence.raft_events[slot.guest] = await collect(() => io.guest(slot, 'raft-events', since[slot.guest]));
       // Second anchors after the journal reads, so each event lies inside.
-      for (const slot of voters) {
+      for (const slot of guests) {
         if (!evidence.clocks[slot.guest]?.before) continue;
         try { evidence.clocks[slot.guest].after = await calibrate(slot); }
         catch (error) { evidence.clocks[slot.guest].error = error.message; }
@@ -573,10 +705,12 @@ export async function runProof5(plan, io, output) {
   return evidence;
 }
 
-// Guest monotonic journal times mapped onto the Mac's monotonic timeline.
+// Guest clocks mapped onto the Mac's monotonic timeline: voter journal
+// times (monotonic) and receipt times (boottime), and host supervisor times
+// (boottime).
 function mappings(plan, evidence, missing) {
   const clocks = {};
-  for (const slot of plan.voters) {
+  for (const slot of plan.guests) {
     const pair = evidence.clocks?.[slot.guest];
     try {
       requireProof5(pair?.before && pair?.after && !pair.error, pair?.error ?? 'missing calibration');
@@ -585,9 +719,13 @@ function mappings(plan, evidence, missing) {
       missing.push(`${slot.guest}: clock calibration ${error.message}`);
     }
   }
-  return (slot, boot, monotonicUs) => {
-    try { return clocks[slot.guest]?.map(boot, String(BigInt(monotonicUs) * 1000n), 'monotonic_ns') ?? null; }
+  const map = (slot, boot, value, clock) => {
+    try { return clocks[slot.guest]?.map(boot, value, clock) ?? null; }
     catch { return null; }
+  };
+  return {
+    journal: (slot, boot, monotonicUs) => (ns.test(monotonicUs ?? '') ? map(slot, boot, String(BigInt(monotonicUs) * 1000n), 'monotonic_ns') : null),
+    boottime: (slot, boot, bootNs) => (ns.test(bootNs ?? '') ? map(slot, boot, bootNs, 'boottime_ns') : null),
   };
 }
 
@@ -611,7 +749,8 @@ export function assessProof5(plan, evidence) {
   const missing = [...(evidence.errors ?? [])];
   const notes = [];
   if (evidence.interrupted) missing.push(`Interrupted by ${evidence.interrupted.signal}.`);
-  const map = mappings(plan, evidence, missing);
+  const clock = mappings(plan, evidence, missing);
+  const map = clock.journal;
   const groups = evidence.groups ?? {};
   const phases = evidence.phases ?? {};
   const before = evidence.identities?.before ?? {};
@@ -753,6 +892,19 @@ export function assessProof5(plan, evidence) {
     }
   }
 
+  // Failover eligibility: every voter reported the planned measured-lab
+  // profile, mesh drain included, with lab loss timing, ordinary renewal and
+  // protected host failover, before the split and in every round.
+  for (const slot of voters) {
+    if (!matchesProfile(evidence.applied_profiles?.[slot.guest], plan.profile.applied)) {
+      missing.push(`${slot.guest}: applied timing profile unconfirmed before the split.`);
+    }
+    const unshown = rounds.filter(round => !eligible(round.status?.[slot.guest], plan)).map(round => round.index);
+    if (unshown.length) {
+      missing.push(`${slot.guest}: applied timing profile or failover settings unconfirmed in round ${unshown.join(', ')}.`);
+    }
+  }
+
   // The workload: complete receipts, exact supervisor records, and no host
   // keeping an execution that was replaced.
   const executions = evidence.executions ?? {};
@@ -768,6 +920,16 @@ export function assessProof5(plan, evidence) {
   });
   for (const id of ids) {
     if (!hosts.some(host => host.guest === executions[id].host)) failures.push(`Execution ${id} ran on an unexpected node ${executions[id].node_id}.`);
+  }
+  // Each execution that ran needs measured bounds: without them its loss
+  // and replacement were not eligible.
+  for (const id of order) {
+    if (!plan.profile.executions.includes(id)) missing.push(`The loss timing profile has no bounds for execution ${id}.`);
+  }
+  for (const round of rounds) {
+    for (const id of round.executions ?? []) {
+      if (!plan.profile.executions.includes(id)) missing.push(`Round ${round.index}: current execution ${id} has no profile bounds.`);
+    }
   }
   const replacements = order.slice(1);
   if (replacements.length > 1) failures.push(`More than one replacement execution: ${replacements.join(', ')}.`);
@@ -805,27 +967,111 @@ export function assessProof5(plan, evidence) {
       }
     }
   }
-  const supervised = (id, predicate) => {
+  const supervisorRows = id => {
     const host = executions[id]?.host;
     const rows = evidence.supervisor?.[host]?.[id];
-    if (!Array.isArray(rows)) return null;
     const slot = hosts.find(other => other.guest === host);
-    return rows.some(row => row.execution === id && row.boot === slot.boot_id && predicate(row));
+    return Array.isArray(rows) && slot ? rows.filter(row => row.execution === id && row.boot === slot.boot_id) : null;
   };
   for (const id of order) {
-    const armed = supervised(id, row => ns.test(row.deadline_ns ?? ''));
-    if (armed === null) missing.push(`No supervisor records for execution ${id} from ${executions[id].host}.`);
-    else if (!armed) missing.push(`The supervisor on ${executions[id].host} never applied a deadline for execution ${id}.`);
+    const rows = supervisorRows(id);
+    if (rows === null) missing.push(`No supervisor records for execution ${id} from ${executions[id].host}.`);
+    else if (!rows.some(row => ns.test(row.deadline_ns ?? ''))) {
+      missing.push(`The supervisor on ${executions[id].host} never applied a deadline for execution ${id}.`);
+    }
   }
   for (const id of order.slice(0, -1)) {
-    if (supervised(id, row => ns.test(row.stopped_ns ?? '')) === false) {
+    const rows = supervisorRows(id);
+    if (rows && !rows.some(row => ns.test(row.stopped_ns ?? ''))) {
       missing.push(`The supervisor on ${executions[id].host} recorded no stop of replaced execution ${id}.`);
     }
   }
-  if (!replacements.length && originalId) {
+
+  // Every voter's receipts for this workload, with the voter's receive time
+  // mapped from its boottime clock.
+  const receipts = [];
+  for (const slot of voters) {
+    const rows = evidence.receipts?.[slot.guest];
+    if (!Array.isArray(rows)) continue;
+    for (const row of rows) {
+      if (row.workloadId !== evidence.workload) continue;
+      const at = row.received?.boot_id === slot.boot_id ? clock.boottime(slot, slot.boot_id, row.received.boot_ns) : null;
+      receipts.push({ voter: slot.guest, row, at });
+    }
+  }
+
+  // A replacement: the latest moment the supervisor could have marked the
+  // original's scope empty must precede the earliest moment any voter could
+  // have received the replacement's first authority request, which precedes
+  // its launch. A missing bound leaves the order unshown.
+  let separation = null;
+  const replacementId = replacements.length === 1 ? replacements[0] : null;
+  if (replacementId && originalId) {
+    const originalHost = hosts.find(slot => slot.guest === executions[originalId]?.host);
+    const replacementHost = hosts.find(slot => slot.guest === executions[replacementId]?.host);
+    const stops = (supervisorRows(originalId) ?? []).filter(row => ns.test(row.stopped_ns ?? ''));
+    const stopIntervals = originalHost ? stops.map(row => clock.boottime(originalHost, originalHost.boot_id, row.stopped_ns)) : [];
+    let stop = null;
+    if (!stops.length) missing.push(`No empty-scope mark of the original execution ${originalId} bounds the replacement order.`);
+    else if (stopIntervals.some(interval => !interval)) missing.push('The original empty-scope mark lies outside its host clock calibration.');
+    else {
+      const latest = stopIntervals.reduce((a, b) => (BigInt(a.latest_ns) > BigInt(b.latest_ns) ? a : b));
+      stop = { ...latest, source: `${originalHost.guest} supervisor confirmed the original scope empty` };
+    }
+    const requests = receipts.filter(({ row }) => row.executionId === replacementId);
+    const initial = requests.filter(({ row }) => row.stage === 'initial_authority' && row.outcome === 'granted' &&
+      row.sender?.nodeId === replacementHost?.node_id && row.hostBootId === replacementHost?.boot_id);
+    let start = null;
+    if (!initial.length) missing.push(`No initial authority grant for replacement execution ${replacementId}.`);
+    if (!requests.length) missing.push(`No authority request of replacement execution ${replacementId} bounds the replacement order.`);
+    else if (requests.some(({ at }) => !at)) missing.push('A replacement authority request lies outside the voter clock calibration.');
+    else {
+      start = { ...requests.map(({ at }) => at).reduce((a, b) => (BigInt(a.earliest_ns) < BigInt(b.earliest_ns) ? a : b)),
+        source: 'earliest voter receipt of a replacement authority request' };
+    }
+    if (stop && start) {
+      separation = { ...phase1Ordering(stop, start), original_empty_by: stop, replacement_request_not_before: start };
+      if (separation.status !== 'pass') missing.push('The original empty-scope mark and the first replacement authority request intervals touch or overlap.');
+    }
+    // No second live execution: no grant to the original after the
+    // replacement's first request, and the original's host sampled empty in
+    // every round after the replacement was noted.
+    if (start) {
+      const late = receipts.find(({ row, at }) => row.executionId === originalId && row.outcome === 'granted' && at &&
+        BigInt(at.earliest_ns) > BigInt(start.latest_ns));
+      if (late) failures.push(`${late.voter} granted the original execution ${originalId} after the replacement's first authority request.`);
+    }
+    const noted = big(executions[replacementId].first_noted_mac_ns);
+    const later = rounds.filter(round => noted !== null && BigInt(round.mac_sent_ns) >= noted);
+    const unproven = later.filter(round => !round.scopes.some(sample => sample.execution === originalId &&
+      sample.host === originalHost?.guest && sample.populated === false));
+    if (!later.length || unproven.length) {
+      missing.push(`The original execution ${originalId} is not shown empty on ${originalHost?.guest} in every round after the replacement.`);
+    }
+    if (!Object.keys(executions[replacementId].seen_running_on ?? {}).length) {
+      missing.push(`The replacement execution ${replacementId} was never observed running.`);
+    }
+  } else if (!replacements.length && originalId) {
     const running = finalRound?.scopes.some(sample => sample.execution === originalId && sample.populated === true);
-    notes.push(running ? `Execution ${originalId} kept running on ${executions[originalId].host}; nothing was replaced.`
-      : `Execution ${originalId} stopped without a replacement; check renewal across the leader changes.`);
+    if (running) notes.push(`Execution ${originalId} kept running on ${executions[originalId].host}; nothing was replaced.`);
+    else missing.push(`Execution ${originalId} stopped without a replacement: the workload did not survive the leader changes.`);
+  }
+
+  // Each new leader renewed the current execution at its own term before
+  // the next cut: a live grant it decided as leader for that execution's
+  // host and boot. After a replacement was noted, only it counts.
+  const renewed = {};
+  for (const [key, slot] of [['lose', interim], ['reverse', target], ['regain', actor]]) {
+    const leader = phases[key]?.leader;
+    if (!leader || leader.nodeId !== slot.node_id) continue;
+    const observed = leaders.find(entry => entry.nodeId === leader.nodeId && entry.term === leader.term);
+    const allowed = order.filter(id => id !== originalId || !replacementId ||
+      !(observed && BigInt(executions[replacementId].first_noted_mac_ns) < BigInt(observed.first_observed_mac_ns)));
+    const rows = Array.isArray(evidence.receipts?.[slot.guest]) ? evidence.receipts[slot.guest] : [];
+    const grant = rows.find(row => allowed.includes(row.executionId) &&
+      renewalBy(row, evidence.workload, slot, leader.term, executions, hosts));
+    renewed[key] = grant ? { leader: slot.guest, term: leader.term, execution: grant.executionId } : null;
+    if (!grant) missing.push(`${slot.guest} decided no live renewal grant for the current execution at term ${leader.term}.`);
   }
 
   const verdict = failures.length ? 'failed' : missing.length ? 'inconclusive' : 'passed';
@@ -836,7 +1082,8 @@ export function assessProof5(plan, evidence) {
     suppressed: { dropped_append_after_write: droppedAppend.length, dropped_by_type: count(dropped), unmapped: unmapped(dropped) },
     reverse: { suffix_replies_in_split: suffix.length, permitted_by_type: count(permitted) },
     resumed: { suffix_replies_after_heal: resumed.length },
-    workload: { original: originalId ?? null, executions: order.map(id => ({ execution: id, host: executions[id].host })) },
+    workload: { original: originalId ?? null, executions: order.map(id => ({ execution: id, host: executions[id].host })),
+      separation, renewed },
   };
 }
 
@@ -853,7 +1100,9 @@ async function main(argv) {
   for (const key of Object.keys(process.env)) if (/^LIMA(CTL)?_/.test(key)) delete process.env[key];
   process.env.LIMA_HOME = realpathSync(home);
   const receipt = JSON.parse(read(options.receiptPath, 262144));
-  const plan = proof5Plan(receipt, { ...options, receiptPath: realpathSync(options.receiptPath) });
+  const profileBytes = read(options.profilePath, 1 << 20);
+  const plan = proof5Plan(receipt, { ...options, profile: JSON.parse(profileBytes), profileSha256: digest(profileBytes),
+    receiptPath: realpathSync(options.receiptPath) });
   const evidence = await runProof5(plan, defaultIo(receipt), options.output);
   const { verdict, failures, missing, notes, leaders, suppressed, reverse, resumed } = evidence.result;
   console.log(JSON.stringify({ label, proof: 5, status: evidence.status, cleanup: evidence.cleanup, failures, missing, notes,

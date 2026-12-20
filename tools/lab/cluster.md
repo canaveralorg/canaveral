@@ -927,14 +927,20 @@ proof 6.
 on the four-voter deployment with ordinary renewal and protected host
 failover. It needs a phase1 build with the Raft fault hook, every voter's
 daemon opted in to lab Raft cuts, and a protected VM running and renewing on
-one host. Pass the workload's reservation UUID, which the heartbeat and
+one host. Failover must be eligible: the deployment is bootstrapped with
+`--lab-loss-timing`, and its receipt records `lab_controls.raftCuts` and
+`lab_controls.lossTimingProfile` as `true`. A receipt without them is
+refused. Pass the measured-lab timing profile the voters applied with
+`--timing-profile`. It must have mesh drain bounds and bounds for the running
+execution. Pass the workload's reservation UUID, which the heartbeat and
 supervisor records use, not the VM resource UUID. Derive it with
 `vmWorkloadId(ORG, PROJECT, VM_UUID)` from `tools/lab/phase1-workload-id.mjs`.
 Run Node directly with the phase1 profile and home and a new evidence
 directory:
 
 ```bash
-node tools/lab/proof5.mjs --receipt="$RECEIPT" --workload="$WORKLOAD_ID" "$evidence/proof5"
+node tools/lab/proof5.mjs --receipt="$RECEIPT" --workload="$WORKLOAD_ID" \
+  --timing-profile="$PROFILE" "$evidence/proof5"
 ```
 
 `--peer` selects the voter cut off from c1 (`cnv-lab-c2` by default).
@@ -946,31 +952,53 @@ through c1's own operator session, which stays on c1.
 Before any fault, the runner refuses unless `lab list` shows the six slots
 owned, ready and running. Each guest's owner stamp, boot, installation and
 node must match the receipt. The four voters must agree on c1 as leader and
-report an applied index. The workload must hold a current renewal grant from
-one host, with a live supervisor deadline and a populated scope there alone.
+give a fresh status with an applied index. Each must show the planned profile
+applied, with the same version, provenance, digest and mesh drain, and the
+lab loss timing, ordinary renewal and protected host failover options. The
+workload must hold a current renewal grant from one host, with a live
+supervisor deadline and a populated scope there alone.
+
+The runner reads each voter's `status --local --system` through
+`proof5-guest.sh status`, which reads the guest's realtime first. A status
+is fresh only if `daemonRunning` and `raftRunning` are true and
+`observedAt` is less than 10 seconds before that sample. The daemon reports
+`lastApplied` even from a stale report. An applied index therefore
+confirms progress only from a fresh report whose `observedAt` second is later
+than a sample that the same guest took after the write or election.
 Every fault is a `lab fault-group ... raft-requests-one-way` cut, ended by
 its ID with `lab fault-heal`. Call c1 the actor, the peer the target, and the
 other two voters the interim and quiet voters.
 
 | Phase | Groups applied | Expected evidence |
 | --- | --- | --- |
-| Split | actor → target | A fresh write through c1. The interim and quiet voters apply it while the target lags. c1 logs a dropped `Append` for the target with the split's ID. |
-| Lose | quiet → all, target → all, then actor → interim,quiet | Only the interim voter can send requests. All four agree on it at a higher term. The target catches up. |
-| Reverse | target hold healed, then interim → all | The target leads at a higher term while c1 keeps running under the split. c1 applies its entries. The target logs `lab received a Raft AppendEntries suffix reply` from c1. c1 logs permitted `Append` replies. |
-| Regain | split and actor groups healed, then target → all | c1 regains the lead at a higher term and makes a second write. The target applies it. c1 logs a suffix reply from the target after the split ended. |
+| Split | actor → target | A fresh write through c1. The interim and quiet voters reach c1's applied index after the write, while the target stays below it. c1 logs a dropped `Append` for the target with the split's ID. |
+| Lose | quiet → all, target → all, then actor → interim,quiet | Only the interim voter can send requests. All four agree on it at a higher term. The target reaches the interim leader's applied index after the election. The interim leader grants a renewal at its term. |
+| Reverse | target hold healed, then interim → all | The target leads at a higher term while c1 keeps running under the split. c1 applies its entries. The target logs `lab received a Raft AppendEntries suffix reply` from c1. c1 logs permitted `Append` replies. The target grants a renewal at its term. |
+| Regain | split and actor groups healed, then target → all | c1 regains the lead at a higher term and makes a second write. The target applies it. c1 logs a suffix reply from the target after the split ended. c1 grants a renewal at its term. |
 
 The runner then heals every remaining group. A transition waits up to 60
 seconds and catch-up up to 45. Each check polls every two seconds. Each
 group must report ready within 60 seconds, and each heal within 90.
 A group's guest deadline of at most 300 seconds also removes its markers.
 
+Before the next cut, the runner gives each new leader up to 45 seconds to
+renew the workload. A wait inside the split also ends 30 seconds before the
+split's guest deadline, so the split can still be healed by its ID. The
+renewal must be a granted `renewal` receipt from the new leader's journal
+on this boot. Its `raftRoleSampledAfterDecision` must be `leader` and its
+`raftTermSampledAfterDecision` the leader's term. It must name the current
+execution from that execution's host and boot, with a grant deadline. Once a
+replacement is noted, only the replacement counts. A missed renewal is
+recorded and the run goes on, but the result cannot pass.
+
 The split must still hold when the target is seen leading and c1 is seen
 applying its entries. The run then collects four sets of records: each
 voter's heartbeat receipts for the workload, and the supervisor records
 for every execution on both hosts. It also collects the Raft fault events
 from each voter's journal for this boot and the unit identities of all six
-guests. It calibrates each voter's clock before the split and after
-collection. Journal events count only when their mapped interval lies inside
+guests. It calibrates the clocks of all six guests before the split and after
+collection. Voter clocks date the Raft events and receipts. Host clocks date
+the supervisor's empty-scope marks. Journal events count only when their mapped interval lies inside
 a group's certain interval. That interval starts when the group was
 confirmed ready. It ends at the earliest of the heal request, lab's exit and
 the spawn time plus the group's deadline.
@@ -983,6 +1011,19 @@ these cases:
 
 - A transition was not observed, or the leaders did not run c1, interim,
   target, c1.
+- A voter's status in any round does not show the planned profile and the
+  failover options. An execution that ran has no bounds in the profile.
+- A new leader granted no live renewal at its term for the current
+  execution.
+- The workload stopped without a replacement.
+- A replacement's order is unshown. The latest mapped time of the original's
+  empty-scope mark must precede the earliest mapped time at which any voter
+  received an authority request for the replacement. The replacement can
+  launch only after that request. The run is inconclusive when either bound
+  is missing or outside a calibration, when the intervals touch, or when there
+  is no initial authority grant. It is also inconclusive when the original is
+  not sampled empty on its host in every round after the replacement was
+  noted, or the replacement was never seen running.
 - A group was refused, for example a daemon without the Raft-cut opt-in.
 - A write was not confirmed, or a Raft event is missing.
 - A history is incomplete or truncated, or a calibration is missing.
@@ -992,16 +1033,17 @@ these cases:
 These count as `failed` (exit 1): drops by the target toward c1 under the
 split, a request logged as permitted, or a term that goes backwards. So do
 two executions seen running together, an execution kept after its
-replacement ran, or a replacement on another node. An unconfirmed group
-cleanup also exits 1.
+replacement ran, or a replacement on another node. So does a grant to the
+original received after the replacement's first authority request. An
+unconfirmed group cleanup also exits 1.
 
 No operator write is possible under the target. The operator session is on
 c1, whose API refuses writes while it does not lead. Its forwarded `Propose`
 would also be suppressed by the split. The reverse exchange therefore rests
 on the new leader's own entries: c1's applied index and the target's suffix
 reply event. A ping or TCP handshake alone is not enough. Unsteered leaders,
-extra dropped request types such as `RenewalRound`, and a workload that
-stopped without a replacement appear in `notes`.
+extra dropped request types such as `RenewalRound`, and a workload that kept
+running with nothing replaced appear in `notes`.
 
 ## Phase 1 proof 9 ingress expiry and catch-up
 

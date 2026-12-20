@@ -3,7 +3,9 @@
 # nothing in the guest except through `write`, which creates one marker
 # organisation through c1's own operator session; the session never leaves
 # the guest. `raft-events` reads this boot's lab Raft fault events from the
-# daemon journal. See tools/lab/cluster.md.
+# daemon journal. `status` reads the daemon's local status with the guest
+# realtime sampled before it, so the Mac can tell a report made after an
+# earlier sample. See tools/lab/cluster.md.
 # shellcheck disable=SC2016 # jq expands its own variables.
 set -euo pipefail
 export LC_ALL=C
@@ -15,6 +17,7 @@ state=/var/lib/canaveral-core
 operator="$state/lab-operator"
 account=canaveral-core
 unit=canaveral-core.service
+daemon=/usr/lib/canaveral-core/canaverald
 event_limit=50000
 
 [[ $# -ge 4 && $1 =~ ^[0-9a-f]{64}$ && $2 =~ ^cnv-lab-c[1-4]$ && $3 == "198.18.124.${2#cnv-lab-c}" ]] ||
@@ -50,6 +53,26 @@ raft_events() {
          frame_type: ($fields.frame_type | if . == null then null else text end),
          monotonic_us: ($entry.__MONOTONIC_TIMESTAMP | select(type == "string" and test("^[0-9]{1,20}$")))}] |
       {boot: $boot, truncated: (length > $limit), events: .[:$limit]}'
+}
+
+# The guest realtime is read first: any report the daemon wrote in a later
+# second was written after this sample.
+local_status() {
+  local realtime service boot
+  realtime=$(date +%s%N)
+  [[ $realtime =~ ^[1-9][0-9]{9,19}$ ]] || die 'could not read the guest realtime'
+  boot=$(cat /proc/sys/kernel/random/boot_id)
+  service=$(systemctl is-active "$unit" 2>/dev/null) || true
+  if [[ $service != active ]]; then
+    jq -cn --arg service "$service" --arg boot "$boot" --arg realtime "$realtime" \
+      '{service_state:$service, boot_id:$boot, sampled_realtime_ns:$realtime}'
+    return
+  fi
+  [[ -f $daemon && -x $daemon && ! -L $daemon ]] || die 'managed daemon binary missing'
+  runuser -u "$account" -- "$daemon" --output json status --local --system |
+    jq -ce --arg service "$service" --arg boot "$boot" --arg realtime "$realtime" \
+      'objects | . + {service_state:$service, boot_id:$boot, sampled_realtime_ns:$realtime}' ||
+    die 'could not read the local control status'
 }
 
 api_code() {
@@ -92,6 +115,7 @@ marker_write() (
 
 case $operation in
   raft-events) [[ $# == 1 ]] || die 'raft-events takes a journal lower bound'; raft_events "$1" ;;
+  status) [[ $# == 0 ]] || die 'status takes no arguments'; local_status ;;
   write) [[ $# == 1 ]] || die 'write takes one marker organisation ID'; marker_write "$1" ;;
   *) die 'unknown proof 5 operation' ;;
 esac
