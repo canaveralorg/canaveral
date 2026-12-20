@@ -1664,6 +1664,15 @@ the pause, establishes the timing. There were 29 observation rounds.
 | h2 to h1 directly | 5 | 5 | 5 |
 | h2 to c1 directly | 5 | 0 | 0 |
 
+Each host recorded the start and end of its five mesh probes in seconds
+since its own boot. Compare intervals only within a column.
+
+| Stage | h2 sending to h1 | h1 sending to h2 |
+| --- | ---: | ---: |
+| Before the cut | 1099.610–1100.460 | 385.870–386.710 |
+| After expiry | 1201.950–1205.650 | 491.100–492.930 |
+| After wake | 1213.570–1217.230 | 502.670–504.500 |
+
 Reassessment of the same observations also passed. The runner confirmed
 wake and cut cleanup and removed the request. A separate read after heal
 found h2 empty, both supervisors active, no request files and no fault
