@@ -2904,3 +2904,45 @@ The SHA-256 of the private checksum list for the four cuts is
 It covers 121 files, sorted by name within each trial in the order
 above, including the cut receipt, streams, gate snapshots, state
 reads and clock bounds.
+
+## Local DNS after ten more control interruptions, 20 December 2026
+
+On three fresh ARM64 Linux guests on one Mac, c1 ran control and c2 and c3
+each ran an nginx replica and a separate BusyBox client. The build was
+`a14c69cae`, with the lab tools at `6863710f9`. On this deployment c3
+had nginx ordinal 0, permit 1. Its client's permit was 3. We cut only
+control traffic between c3 and c1 on TCP 18443. Both clients sampled
+the two Service names, both ordinal names and both direct HTTP addresses
+every 250 ms, with a 210 ms timeout. All ten cut counters advanced.
+Neither client changed task, process or network namespace.
+
+| Observation | Five short cuts | Five long cuts |
+| --- | ---: | ---: |
+| Measured intervals | 10.07–10.08 s | 40.06–40.08 s |
+| Dropped packets | 385 | 1,457 |
+| c3 local nginx ordinal failures | 16 in 1,280 samples | 152 in 1,880 samples |
+| c3 nginx local withdrawal warnings | 4 expired | 5 absent |
+| c3 client local withdrawal warnings | 3 expired | 5 absent |
+| First local nginx ordinal recovery on c3, upper bound after healing (rounded up) | 1.298–2.253 s in the four affected runs | 3.192–11.465 s |
+| Direct HTTP failures across the two clients | 0 in 5,120 attempts | 938 in 7,520 attempts, all cross-host |
+
+The four short-cut nginx withdrawals first appeared 0.252–1.583 s
+after healing. The page still named the same permit. Its remaining
+lifetime no longer covered the executor's freshness margin. After the
+long cuts the new page omitted the row. The same `row_absent` warning
+previously covered both cases. No transition reported `other_permit`.
+These observations distinguish what the executor saw. They do not
+establish the order of the report commits and page reads at control.
+
+In 6,320 paired DNS and HTTP samples there were no skipped slots.
+All 25,280 DNS queries received an answer or SERVFAIL. The c2 local
+ordinal never failed. On c3 in the fifth short cut, each Service spelling
+failed three more times after first recovery. The last 20 samples on
+both clients passed in every run. Direct HTTP returned 200 with a body
+11,702 times. There were four placement report resynchronisations on
+c3 in the long runs. No freshness interval, retry rule or readiness
+threshold changed for this trial.
+
+The private checksum list covers ten cut records, ten sets of executor
+events, ten c3 analyses and twenty probe streams. Its SHA-256 is
+`14a84a7e57ccfa15565d54698558ab8767df3fb60b8d4ba42eb7ca6b03e7c51d`.
