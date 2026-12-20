@@ -65,7 +65,7 @@ fn separate_supervisors_move_only_after_a_committed_halt() {
     rt.block_on(async {
         let _cluster = CLUSTER.lock().await;
         let directory = tempfile::Builder::new()
-            .prefix("cnv-move-")
+            .prefix("cvl-move-")
             .permissions(std::fs::Permissions::from_mode(0o700))
             .tempdir_in("/tmp")
             .unwrap();

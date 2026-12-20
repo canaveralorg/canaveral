@@ -6027,7 +6027,7 @@ async fn service_command_and_arguments_are_bounded_and_merge_patched() {
     }
     let target = spec.pointer_mut(container).unwrap();
     target["command"] = json!(["/bin/wget"]);
-    target["args"] = json!(["-q", "-O-", "http://svc.cnv:8080/"]);
+    target["args"] = json!(["-q", "-O-", "http://svc.cvl:8080/"]);
     let created = server
         .send(Method::PUT, &path, owner, Some(json!({"spec":spec})), None)
         .await;

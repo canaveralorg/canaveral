@@ -213,7 +213,7 @@ test('failure footer identifies the assertion command status and stderr', () => 
 
 function provisioning({ mode = 'prepare', probe = 'ready', dryRun = true, args = [] } = {}) {
   const values = [
-    '--namespace', 'cnv-fixture-ns', '--host-link', 'cnv-fixt-host',
+    '--namespace', 'cvl-fixture-ns', '--host-link', 'cvl-fixt-host',
     '--installation', '00000000-0000-0000-0000-000000000001',
     '--node', '00000000-0000-0000-0000-000000000002',
     '--endpoint', '198.18.124.1', '--gateway', '169.254.241.1',
@@ -223,9 +223,9 @@ function provisioning({ mode = 'prepare', probe = 'ready', dryRun = true, args =
   return spawnSync('bash', ['-c', String.raw`
     ip() {
       case "$*" in
-        'netns list') if [[ $PROBE == namespace ]]; then printf '%s\n' cnv-fixture-ns; fi ;;
+        'netns list') if [[ $PROBE == namespace ]]; then printf '%s\n' cvl-fixture-ns; fi ;;
         '-j link show')
-          if [[ $PROBE == link ]]; then printf '%s\n' '[{"ifname":"cnv-fixt-host"}]'
+          if [[ $PROBE == link ]]; then printf '%s\n' '[{"ifname":"cvl-fixt-host"}]'
           else printf '%s\n' '[{"ifname":"eth0"}]'; fi ;;
         '-j -4 route show table all')
           case "$PROBE" in
@@ -299,20 +299,20 @@ test('mesh provisioning dry run plans only owned links and exact routes', () => 
   const dryRun = provisioning();
   assert.ifError(dryRun.error);
   assert.equal(dryRun.status, 0, dryRun.stderr);
-  assert.match(dryRun.stdout, /link add cnv-fixt-host type veth peer name uplink netns cnv-fixture-ns/);
+  assert.match(dryRun.stdout, /link add cvl-fixt-host type veth peer name uplink netns cvl-fixture-ns/);
   assert.match(dryRun.stdout, /route add 198\.18\.124\.2\/32 via 192\.0\.2\.2 proto 99/);
   assert.match(dryRun.stdout, /route add 198\.18\.124\.2\/32 via 169\.254\.241\.1 dev mesh-lan src 198\.18\.124\.1/);
   assert.doesNotMatch(dryRun.stdout, /link set (eth0|g-in up|g-out up)|route (replace|del|flush)|sysctl/);
   const steps = dryRun.stdout.trimEnd().split('\n').map((step) => step.trimEnd());
   const ordered = [
-    'ip link set cnv-fixt-host up',
-    'ip -n cnv-fixture-ns link set uplink up',
-    'mesh_wait_link carrier cnv-fixt-host',
-    'mesh_wait_link carrier uplink -n cnv-fixture-ns',
-    'mesh_wait_link carrier mesh-wan -n cnv-fixture-ns',
-    'mesh_wait_link admin mesh-lan -n cnv-fixture-ns',
-    'ip -n cnv-fixture-ns -4 route add 169.254.241.1/32 dev mesh-lan scope link src 198.18.124.1',
-    'ip -n cnv-fixture-ns -4 route add 198.18.124.2/32 via 169.254.241.1 dev mesh-lan src 198.18.124.1',
+    'ip link set cvl-fixt-host up',
+    'ip -n cvl-fixture-ns link set uplink up',
+    'mesh_wait_link carrier cvl-fixt-host',
+    'mesh_wait_link carrier uplink -n cvl-fixture-ns',
+    'mesh_wait_link carrier mesh-wan -n cvl-fixture-ns',
+    'mesh_wait_link admin mesh-lan -n cvl-fixture-ns',
+    'ip -n cvl-fixture-ns -4 route add 169.254.241.1/32 dev mesh-lan scope link src 198.18.124.1',
+    'ip -n cvl-fixture-ns -4 route add 198.18.124.2/32 via 169.254.241.1 dev mesh-lan src 198.18.124.1',
   ];
   let previous = -1;
   for (const step of ordered) {
@@ -385,7 +385,7 @@ test('mesh provisioning refuses to replace management routes or foreign devices'
 });
 
 test('mesh provisioning checks numeric route ownership and reports drift', () => {
-  function verify(routes, field = 'dev', value = 'cnv-fixt-host') {
+  function verify(routes, field = 'dev', value = 'cvl-fixt-host') {
     return spawnSync('bash', ['-c', String.raw`
       set -euo pipefail
       source tools/lab/mesh/linux-links.sh
@@ -402,7 +402,7 @@ test('mesh provisioning checks numeric route ownership and reports drift', () =>
     });
   }
 
-  const owned = { dst: '198.18.124.1', dev: 'cnv-fixt-host', protocol: '99', scope: '253', type: 'unicast' };
+  const owned = { dst: '198.18.124.1', dev: 'cvl-fixt-host', protocol: '99', scope: '253', type: 'unicast' };
   const variations = [
     verify([owned]),
     verify([{ metric: 20, ...owned, flags: ['onlink'], scope: 'link', type: 1,
@@ -429,7 +429,7 @@ test('mesh provisioning checks numeric route ownership and reports drift', () =>
     const result = verify(routes);
     assert.ifError(result.error);
     assert.equal(result.status, 1, result.stderr);
-    assert.match(result.stderr, /expected: one main-table unicast 198\.18\.124\.1\/32, protocol 99, dev cnv-fixt-host/);
+    assert.match(result.stderr, /expected: one main-table unicast 198\.18\.124\.1\/32, protocol 99, dev cvl-fixt-host/);
     assert.ok(result.stderr.includes('observed: ' + JSON.stringify(routes)), result.stderr);
   }
 

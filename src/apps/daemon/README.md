@@ -595,11 +595,11 @@ LAN=(unused 192.0.2.11 192.0.2.12 192.0.2.13)
 : "${STATE:?set the existing daemon state directory}"
 : "${RUNTIME:?set the existing daemon runtime directory}"
 
-MESH_NS=cnv-mesh
+MESH_NS=cvl-mesh
 PROJECT_GUARD="$RUNTIME/mesh-project/ready.json"
 endpoint="198.18.124.$THIS"
 provision=(
-  --namespace "$MESH_NS" --host-link cnv-mesh-host
+  --namespace "$MESH_NS" --host-link cvl-mesh-host
   --installation "$INSTALLATION" --node "$NODE"
   --endpoint "$endpoint" --gateway 169.254.241.1
 )
@@ -629,6 +629,11 @@ It accepts the project bridges and ports a routed host executor adds to
 the mesh namespace, and refuses any other link. It refuses to use an existing namespace
 or host link without a matching ownership marker.
 
+A topology provisioned earlier as `cnv-mesh` with host link `cnv-mesh-host`
+keeps those names. Use them in place of `cvl-mesh` and `cvl-mesh-host` in
+every command here and in the executor configuration. Do not prepare a second
+topology beside it.
+
 For a lab where the daemons run as root, run the following in a separate
 session on each guest. For a service-account daemon, run the worker under
 that same UID with the mesh capabilities and private paths described above.
@@ -657,7 +662,7 @@ API, Raft and enrolment addresses. Inspect each host with
 `canaverald --output json status --local --state-dir "$STATE" --runtime-dir "$RUNTIME"`.
 Wait for the gate to open and both other members to show
 `directPathVerified: true`. Test overlay traffic with
-`sudo ip netns exec cnv-mesh ping -6 PEER_OVERLAY_ADDRESS`, using the
+`sudo ip netns exec cvl-mesh ping -6 PEER_OVERLAY_ADDRESS`, using the
 peer address from local status.
 
 On a routed container host, add the following object to the existing host
@@ -700,7 +705,7 @@ It also sends a plan request through the visitor TLS lane without an
 enrolled client certificate and expects `invalid_credentials`.
 
 To remove the topology, stop the worker and any other process inside
-`cnv-mesh`, then run on the same host.
+`cvl-mesh`, then run on the same host.
 
 ~~~bash
 sudo bash tools/lab/mesh/provision-linux.sh teardown "${provision[@]}"

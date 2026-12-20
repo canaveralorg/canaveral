@@ -1148,7 +1148,7 @@ extension ProtocolTests {
                              liveProcesses: @escaping @Sendable () throws -> [String] = { [] }) -> MacGuestSlots {
         let key = Data((directory.path + session.boot.uuidString).utf8)
         let digest = SHA256.hash(data: key).prefix(10).map { String(format: "%02x", $0) }.joined()
-        let name = "/cnv-test-" + digest
+        let name = "/cvl-test-" + digest
         addTeardownBlock { _ = shm_unlink(name) }
         return MacGuestSlots(directory: directory, watermark: name, identity: { session }, liveProcesses: liveProcesses)
     }

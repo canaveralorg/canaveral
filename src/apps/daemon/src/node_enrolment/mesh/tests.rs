@@ -828,7 +828,7 @@ fn mesh_settings_refuse_invalid_names_and_endpoints() {
         assert!(config.validate().is_err(), "{endpoint}");
     }
     config.advertise = None;
-    for interface in ["", "wireguard-toolong-name", "cnv/mesh", "cnv mesh"] {
+    for interface in ["", "wireguard-toolong-name", "cvl/mesh", "cvl mesh"] {
         config.interface = interface.into();
         assert!(config.validate().is_err(), "{interface}");
     }

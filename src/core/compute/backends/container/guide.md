@@ -953,7 +953,7 @@ kernel confirms containment. The full host crash-cut matrix is pending.
 Use node 1 as the sole Raft voter and control enrolment endpoint. It can
 also report host inventory. Service placement uses a remote enrolled host.
 Dedicate node 2 to the test organisation. Leave node 3 enrolled and shared
-so both workloads land on node 2. Project networking and `.cnv` DNS cover
+so both workloads land on node 2. Project networking and `.cvl` DNS cover
 attachments on the same host. Follow the [Linux mesh setup](../../../../apps/daemon/README.md#linux-mesh)
 for all three nodes and confirm `directPathVerified: true` from node 2 to
 node 1. For a fresh host, create its offer with `join-token create` and pass
@@ -1205,7 +1205,7 @@ done
 cvl permanent --organisation "$ORG" --project "$PROJECT" service show "$SERVER" |
   jq -e '.observed[] | select(.state == "ready")' || exit 1
 
-jq --arg image "$CLIENT_IMAGE" --arg url "http://svc-$SERVER.cnv:8080/" '
+jq --arg image "$CLIENT_IMAGE" --arg url "http://svc-$SERVER.cvl:8080/" '
   .name = "hello-client" | .workload.config.containers[0] |=
   (.name = "fetch" | .image.id = $image | .ports = [] | .healthCheck = null |
    .command = ["/bin/wget"] | .args = ["-q", "-O-", $url])' \
@@ -1215,7 +1215,7 @@ cvl permanent --organisation "$ORG" --project "$PROJECT" service create "$CLIENT
 
 The declared `command` replaces the image's empty `Entrypoint` and drops
 its `Cmd`, and `args` supplies the arguments, so the client runs
-`/bin/wget -q -O- http://svc-<SERVER UUID>.cnv:8080/`. It resolves the
+`/bin/wget -q -O- http://svc-<SERVER UUID>.cvl:8080/`. It resolves the
 server's project name and exits zero after an HTTP 2xx response. On node 1,
 search the control service journal
 for `committed remote container exit` with the client service ID and an

@@ -357,7 +357,7 @@ fn run_guest<G: Guest>(
     } = setup;
     assert_eq!(work.node(), subject.actor());
     let root = tempfile::Builder::new()
-        .prefix("cnv-vm-")
+        .prefix("cvl-vm-")
         .permissions(std::fs::Permissions::from_mode(0o700))
         .tempdir_in("/tmp")
         .unwrap();
