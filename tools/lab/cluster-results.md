@@ -3186,20 +3186,22 @@ the lower candidate's pledge. Its own claim was refused.
 
 | Event | Guest | UTC reported by that guest | Seconds on that guest's boot clock |
 | --- | --- | --- | --- |
-| Self-pledge | b | 21:57:18.984 | 286.55 |
-| Self-pledge | a | 21:57:19.006 | 1445.58 |
-| Conversion checked, reply withheld | a | 21:57:19.194 | 1445.77 |
-| Worker killed and reaped with SIGKILL | a | 21:57:19.196 | — |
-| Claim unanswered, receipt set incomplete | b | 21:57:19.205 | 286.77 |
-| Cold export of the selected image | a | 21:57:19.303 | 1445.88 |
-| Old-epoch open refused | a | 21:57:19.498 | 1446.07 |
-| Old-epoch open refused | b | 21:57:19.509 | 287.08 |
-| Identical reply on two fresh connections | a | 21:57:19.527 | 1446.10 |
-| Publication refused | a | 21:57:19.536 | 1446.11 |
-| Receipts collected | b | 21:57:19.539 | 287.11 |
-| Publication, retry and sole-voter start verified | b | 21:57:20.291 | 287.86 |
+| Self-pledge | b | 22:02:23.865 | 591.43 |
+| Self-pledge | a | 22:02:23.871 | 1750.45 |
+| Conversion checked, reply withheld | a | 22:02:24.071 | 1750.65 |
+| Worker killed and reaped with SIGKILL | a | 22:02:24.073 | — |
+| Claim unanswered, receipt set incomplete | b | 22:02:24.086 | 591.65 |
+| Cold export of the selected image | a | 22:02:24.168 | 1750.74 |
+| Old-epoch open refused | a | 22:02:24.354 | 1750.93 |
+| Old-epoch open refused | b | 22:02:24.368 | 591.94 |
+| Identical reply on two fresh connections | a | 22:02:24.383 | 1750.96 |
+| Publication refused | a | 22:02:24.391 | 1750.97 |
+| Receipts collected | b | 22:02:24.399 | 591.97 |
+| Publication, retry and sole-voter start verified | b | 22:02:25.193 | 592.76 |
 
-Both guests ran the same test binary. The tables use local observations.
+Both guests ran the same test binary built from the pinned commit. The
+runner completed before the KVM trials below began. The table uses
+local observations.
 The clocks were not calibrated against one another. The harness carried
 the frozen image separately over the management channel. The four-voter
 roster, stores, credentials, approvals and seed clock were fixtures. The
@@ -3209,13 +3211,13 @@ The runner removed both private directories.
 
 ```text
 8970a0204d41dc922e33438074ffeb0534207d88bf1efaaceaa46f094adc19af  store-test
-d41e8702f15aee452678ae420677e143fcb225f8dde37864eac9cc0444e7cfb6  private-run-log
+cd13fb6b9eefcc7377100eaab7cda3312961f65b427f68886765a6975c457d0c  private-run-log
 ```
 
 ## Ingress into a protected KVM guest on 20 December 2026
 
-At `7ed08abb0`, [the nested KVM trial](cluster.md#a-protected-vm-behind-the-linux-ingress-gate)
-ran from 21:51:35 to 21:53:21 UTC in cvl-lab-a, an ARM64 Ubuntu 24.04.5
+At `bfde720c8`, [the nested KVM trial](cluster.md#a-protected-vm-behind-the-linux-ingress-gate)
+ran from 22:02:25 to 22:04:10 UTC in cvl-lab-a, an ARM64 Ubuntu 24.04.5
 guest on one Mac. The kernel was 6.8.0-147-generic and QEMU was 8.2.2.
 The VM answered twice on the same connection. It stayed reachable on a
 separate health port while the ingress path stopped delivering requests.
@@ -3223,25 +3225,25 @@ All times below are nanoseconds since boot on the indicated machine.
 
 | Event | Ingress host | Guest counter sample | Guest connections / requests |
 | --- | ---: | ---: | ---: |
-| Baseline | — | 2147583334 | 0 / 0 |
-| First reply | 1115401830963 | 6084435127 | 1 / 1 |
-| New admissions observed closed | 1116726531425 | — | — |
-| Second reply on the established stream | 1128635621234 | 19318249384 | 1 / 2 |
-| Mesh deadline | 1133693628716 | — | — |
-| First post-deadline write attempted | 1133724865046 | — | — |
-| Established stream observed closed | 1133725016128 | — | — |
-| Fresh attempt refused after expiry | 1133725352375 | 24410849636 | 1 / 2 |
-| Refused with stale snapshot 11 | 1136998706792 | 27683312929 | 1 / 2 |
-| Refused with current snapshot 12 | 1139516298893 | 30201616222 | 1 / 2 |
+| Baseline | — | 2048815084 | 0 / 0 |
+| First reply | 1764903930580 | 6019669086 | 1 / 1 |
+| New admissions observed closed | 1766188600276 | — | — |
+| Second reply on the established stream | 1777633727861 | 18749182175 | 1 / 2 |
+| Mesh deadline | 1783157676418 | — | — |
+| First post-deadline write attempted | 1783193762137 | — | — |
+| Established stream observed closed | 1783194013467 | — | — |
+| Fresh attempt refused after expiry | 1783194533961 | 24313283678 | 1 / 2 |
+| Refused with stale snapshot 11 | 1786460711812 | 27578272679 | 1 / 2 |
+| Refused with current snapshot 12 | 1789006523642 | 30126589389 | 1 / 2 |
 
-The first post-deadline check was 31.24 ms after expiry. This bounds
+The first post-deadline check was 36.09 ms after expiry. This bounds
 the observation gap. It does not locate the exact instant of closure.
 Three connections to the retained backend succeeded after catch-up,
-the first at 1138558012413 on the host. The original guest boot
+the first at 1788039525435 on the host. The original guest boot
 answered every counter read. Its execution lease was separate. The VM
 was still running past its first due time. The renewed due time was
-1207092234726, the halt record appeared at 1207211660841 and the
-completion bound was 1209292234726. All three test processes passed.
+1856487753127, the halt record appeared at 1856570674964 and the
+completion bound was 1858687753127. All three test processes passed.
 
 This exercised the packet filters, network namespaces, TAP, reactor and
 supervised VM with supplied mesh plans and ingress snapshots. No voter
@@ -3249,28 +3251,28 @@ committed a revocation during a live partition. The trial used neither
 the production relay nor a VM Route in the public API.
 
 ```text
-83e634cb601f17fb9db187a25622f9ef2261f96cb9d4ebe50bf29db69b2ae1ee  daemon-test
-06a417ea0f4af1317cefa7fb54f2d74909cdacfcd72c8143e16d6a479848c628  private-run-log
+1594569ed2022036cd97782dc532caa6f3d4fbab61297a5de07a2b7bbcbbbc52  daemon-test
+a497ff5791dfff5169a174b73f586ba239ba53ce99c1295d6426d36bf9924357  private-run-log
 ```
 
 ## Ordinary renewal after maintenance on 20 December 2026
 
-The [supervisor socket tests](../../docs/lab.md#ordinary-renewal-after-an-installed-extension)
+At `bfde720c8`, the [supervisor socket tests](../../docs/lab.md#ordinary-renewal-after-an-installed-extension)
 ran serially on the same guest and daemon test binary as the ingress trial,
-from 21:53:21 to 21:57:33 UTC. Each ran one protected generation, counted
+from 22:04:10 to 22:08:22 UTC. Each ran one protected generation, counted
 one store confirmation and refused shutdown with `NoQualifiedTiming`.
 Each column is a separate run. Times are host boot-clock nanoseconds.
 
 | Event | Fresh ordinary grant | No further grant |
 | --- | ---: | ---: |
-| Original ordinary completion bound | 1307550500000 | 1438650500000 |
-| Installed maintenance due | 1328500000000 | 1459675000000 |
-| Installed maintenance completion bound | 1337000500000 | 1468175500000 |
-| Fresh request | 1307571558374 | — |
-| New ordinary due | 1397300000000 | — |
-| Same generation observed running | 1338023741460 | 1438676018378 |
-| Last execution upper bound on expiry | — | 1459739902327 |
-| Stopped observed | 1338183845929 | 1459790484898 |
+| Original ordinary completion bound | 1957025500000 | 2087650500000 |
+| Installed maintenance due | 1977975000000 | 2108600000000 |
+| Installed maintenance completion bound | 1986475500000 | 2117100500000 |
+| Fresh request | 1957057836375 | — |
+| New ordinary due | 2046800000000 | — |
+| Same generation observed running | 1987495266479 | 2087684626223 |
+| Last execution upper bound on expiry | — | 2108677525601 |
+| Stopped observed | 1987636434819 | 2108733650138 |
 
 With a fresh grant, the live arm and durable record advanced together.
 The session and QEMU reported the original generation running more than
@@ -3281,6 +3283,6 @@ progress counter. The signer, relay, controller samples and maintenance
 timing bound came from the fixture. The voter stayed up throughout.
 
 ```text
-10c7406b2e158a31242da18652e6bc8d897d15ed9bded734e1c76079a2c27c64  private-renewal-log
-01fc022ee8b9c805d0925b095aba5706fe32af183c75cea162f6a40da947812d  private-expiry-log
+9505fd76f02a1d32a3db4ce721f289b4f552a2f0f59450986f2ba694d36f206c  private-renewal-log
+95e20dd4081d6d7192ffefd4a808c8d94c9c1e552e06293b339027c3a7777671  private-expiry-log
 ```
