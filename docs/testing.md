@@ -421,6 +421,18 @@ deadline and stops on its renewed watchdog. The harness supplies both
 the ingress publication and the mesh plans. The live partition trial
 still needs an enrolled ingress node and a revocation committed on control.
 
+The [single-voter trial](../src/apps/daemon/src/config/compose/ingress_trial.rs)
+lets the lab exercise that last step. Only the ignored Linux
+`native-host-fixture` test starts this voter. It uses the daemon's normal
+serve path on an existing, disposable c1 and accepts one local request
+for its two named, enrolled hosts. It requires the installation, epoch,
+roles, incarnations and separate mesh keys to match before committing
+one administrative revocation through the store. A second observation
+requires the ingress host's committed mesh read-back. The timestamps
+record when control observed each fact. Separate packet observations
+are necessary to judge the deadline and the order of resumption.
+The installed daemon reads no trial request.
+
 
 ## Local ingress backend evidence
 

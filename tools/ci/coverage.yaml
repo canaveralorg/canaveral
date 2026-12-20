@@ -15351,6 +15351,8 @@ unhosted:
     reason: The separate_supervisor_confirms_real_kvm_watchdog_halt test requires an approved KVM worker and pinned stateless guest media
   - capability: vm-native-kvm-ingress-revocation
     reason: The routed_ingress_cuts_a_live_kvm_stream_before_reopening_other_backends test and its separate_supervisor_hosts_the_routed_ingress_probe child require a disposable Linux KVM worker, an isolated TAP and a stateless guest
+  - capability: linux-mesh-ingress-revocation-voter
+    reason: The serve_one_voter_and_commit_one_backend_revocation test requires an isolated ARM64 lab installation with an enrolled ingress host and a separate backend host
   - capability: vm-native-kvm-maintenance-pre-acknowledgement-crash
     reason: The real_kvm_keeps_the_ordinary_lease_when_the_relay_dies_before_the_last_acknowledgement test requires an approved KVM worker and pinned stateless guest media
   - capability: vm-native-kvm-maintenance-installed-extension
