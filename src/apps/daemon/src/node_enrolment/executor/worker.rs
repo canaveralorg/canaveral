@@ -377,30 +377,19 @@ impl Networks {
     }
 }
 
-/// Local results also require a live observation of their own task.
+/// The records for the service, or one replica of it, that a project name
+/// denotes (see [`project_endpoints::dns_target`]). Local results also
+/// require a live observation of their own task. `None` is SERVFAIL.
 fn published_dns(
     publications: &BTreeMap<Uuid, Publication>,
     projects: &project_endpoints::Projects,
     installed: &BTreeSet<(NodeActor, canaveral_mesh::ProjectPrefix)>,
     node: NodeActor,
     network: network::Network,
-    name: &network::EndpointName,
+    (service, replica): (Uuid, Option<u16>),
     clock: network::Deadline,
 ) -> Option<(Vec<network::AttachmentHandle>, Vec<Ipv4Addr>)> {
     let now = Instant(clock.millis.get().saturating_mul(1_000_000));
-    let name = name.as_str().strip_prefix("svc-")?;
-    let (service, suffix) = name.split_at_checked(36)?;
-    let service = Uuid::parse_str(service).ok()?;
-    let replica = if suffix.is_empty() {
-        None
-    } else {
-        let ordinal = suffix.strip_prefix('-')?;
-        let replica: u16 = ordinal.parse().ok()?;
-        if ordinal != replica.to_string() {
-            return None;
-        }
-        Some(replica)
-    };
     let project = publications
         .values()
         .find(|entry| entry.network == network)?
@@ -450,20 +439,22 @@ fn start_dns(
     let failing = std::sync::atomic::AtomicBool::new(false);
     threads::Polling::start(&threads::DNS, move || {
         use std::sync::atomic::Ordering;
-        let served = dns.poll_project(|network, name, clock| {
-            let publications = publications.lock().ok()?;
-            let project_reads = project_reads.lock().ok()?;
-            let none = routed::Prefixes::new();
-            mesh_prefixes.read(std::time::Instant::now(), |installed| {
-                published_dns(
-                    &publications,
-                    &project_reads,
-                    installed.unwrap_or(&none),
-                    node,
-                    network,
-                    name,
-                    clock,
-                )
+        let served = dns.poll_project_answers(|network, name, clock| {
+            project_endpoints::dns_answer(name.as_str(), |service, replica| {
+                let publications = publications.lock().ok()?;
+                let project_reads = project_reads.lock().ok()?;
+                let none = routed::Prefixes::new();
+                mesh_prefixes.read(std::time::Instant::now(), |installed| {
+                    published_dns(
+                        &publications,
+                        &project_reads,
+                        installed.unwrap_or(&none),
+                        node,
+                        network,
+                        (service, replica),
+                        clock,
+                    )
+                })
             })
         });
         match served {

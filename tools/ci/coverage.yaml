@@ -13861,6 +13861,20 @@ coverage:
       - job: core/foundation
         tests:
           - canaverald-bin::node_enrolment::executor::endpoints::tests::an_existing_name_without_a_current_endpoint_is_unavailable_not_absent
+          - canaverald-bin::node_enrolment::executor::project_endpoints::tests::only_an_impossible_name_is_absent_whatever_the_evidence
+      - job: core/project-network
+        tests:
+          - canaveral_network::tests::project_answers_keep_possible_names_unavailable_and_impossible_ones_absent
+  - capabilities:
+      - feature:project-dns-impossible-name-nxdomain
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::executor::project_endpoints::tests::a_dns_name_is_possible_only_in_the_shapes_control_issues
+          - canaverald-bin::node_enrolment::executor::project_endpoints::tests::only_an_impossible_name_is_absent_whatever_the_evidence
+      - job: core/project-network
+        tests:
+          - canaveral_network::tests::project_answers_keep_possible_names_unavailable_and_impossible_ones_absent
   - capabilities:
       - feature:host-executor-probe-report-window
       - feature:host-executor-uncommitted-report-sends-running-sample

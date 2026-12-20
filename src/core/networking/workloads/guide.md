@@ -217,8 +217,15 @@ For a name of a service the host runs, the answer is its current addresses
 or SERVFAIL. It is never NXDOMAIN: clients treat NXDOMAIN as final, stop
 retrying and may cache it, while an unready replica, lapsed evidence, a
 fenced attachment or an unavailable projection can recover within seconds.
-`poll_dns` without the committed projection keeps answering NXDOMAIN for an
-empty local result. A cached local address still requires a live local
+The same holds for every name control could issue, including another
+project's service ID or one never issued, because missing evidence cannot
+prove it absent. Only a name control can never issue is NXDOMAIN, decided
+from the name alone before any evidence is read, so it stays NXDOMAIN while
+control is unreachable (see [zones and names](#zones-and-names)). The
+executor passes these three outcomes through `poll_project_answers` as
+`ProjectAnswer::Records`, `Unavailable` and `Absent`; `poll_project` keeps
+its two. `poll_dns` without the committed projection keeps answering
+NXDOMAIN for an empty local result. A cached local address still requires a live local
 attachment. All addresses expire on the host boot clock. The worker shares
 one committed endpoint snapshot per project across its executions. A snapshot holds one address per ready replica regardless of
 named port count. Control admits at most eight slices per node and a separate
@@ -296,16 +303,22 @@ in either zone is an endpoint only in the form `<name>.<zone>`, where
 `<name>` is a service name or a replica name. On an enrolled host these
 names are `svc-<service ID>` for the service and `svc-<service ID>-<ordinal>`
 for one replica, for example `svc-01234567-0123-4567-89ab-0123456789ab-2`.
-Labels compare without regard to case.
+Labels compare without regard to case. The service ID is a hyphenated UUID,
+and the ordinal is a decimal replica number without leading zeros, below the
+32-replica bound. An enrolled host answers no other name: `web.cvl`,
+`svc-<ID>-32.cvl`, `svc-<ID>-01.cvl` or an ID with its hyphens moved can
+never have a record there, so they are NXDOMAIN.
 
 ### Where the records come from
 
 | Resolver | Source of records | `<name>.<zone>` with no current record |
 | --- | --- | --- |
 | `poll_dns` (local operation and the native fixture) | The controller's published view. Members of that network generation that are Ready under that service or replica name, in attachment order. | NXDOMAIN |
-| `poll_project` (the enrolled host executor) | The committed project endpoint snapshot. Local replicas need their exact live attachment, and remote replicas need a verified mesh path. Local replicas come first, in replica order. | SERVFAIL, because missing evidence is not proof that the name is absent |
+| `poll_project_answers` (the enrolled host executor) | The committed project endpoint snapshot. Local replicas need their exact live attachment, and remote replicas need a verified mesh path. Local replicas come first, in replica order. | SERVFAIL for a name control could issue, because missing evidence is not proof that the name is absent. NXDOMAIN for any other name, with or without evidence |
 
-Both resolvers rotate each group of replicas, per querier and name. Every
+Both resolvers rotate each group of replicas, per querier and name. A
+SERVFAIL, and an NXDOMAIN for a name control can never issue, takes no
+rotation turn and no slot in the querier's 64-name table. Every
 record has TTL zero. Neither resolver reads `/etc/hosts`, and Canaveral
 writes no hosts entries.
 
@@ -349,7 +362,8 @@ zero TTL, or it keeps an address after the replica has left.
 - Each host answers only for its own members. During a rolling upgrade a
   host on the previous release answers only `cnv`.
 - An enrolled host answers SERVFAIL, not NXDOMAIN, for an unknown name in
-  the zone, so a client retries it instead of treating it as final.
+  the zone that control could issue, so a client retries it instead of
+  treating it as final. Only names outside that grammar are NXDOMAIN.
 
 ### Native evidence
 
@@ -383,7 +397,11 @@ that:
 - the network can be removed and recreated twice with no stale names.
 
 The unit test `project_dns_answers_by_querier_zone_and_name` runs the same
-rules on every platform without the kernel.
+rules on every platform without the kernel. The unit test
+`project_answers_keep_possible_names_unavailable_and_impossible_ones_absent`
+runs the enrolled resolver's three outcomes over UDP and TCP in both zones,
+with rotation and wrong sources; the native fixture does not yet send an
+impossible name through `poll_project_answers`.
 
 ## Integration seams
 

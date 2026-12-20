@@ -775,7 +775,9 @@ traffic stays allowed until the kernel attachment deadline, at most one
 executor reports again.
 The stub publishes IPv4 A records. An AAAA query for an existing ready
 service returns an empty answer. While no endpoint of an existing service is
-current, both return SERVFAIL, never NXDOMAIN.
+current, both return SERVFAIL, never NXDOMAIN. Only a name outside the
+`svc-<service ID>[-<replica>]` shape, which no service can have, is NXDOMAIN;
+see [zones and names](../../../networking/workloads/guide.md#zones-and-names).
 
 ### Service readiness timing
 

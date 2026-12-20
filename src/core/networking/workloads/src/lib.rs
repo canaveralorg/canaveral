@@ -26,7 +26,9 @@ mod policy;
 mod range;
 mod resolver;
 
-pub use resolver::{resolve, DnsAction, DnsQuestion, LEGACY_PROJECT_ZONE, PROJECT_ZONE};
+pub use resolver::{
+    resolve, DnsAction, DnsQuestion, ProjectAnswer, LEGACY_PROJECT_ZONE, PROJECT_ZONE,
+};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

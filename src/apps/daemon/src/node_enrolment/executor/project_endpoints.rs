@@ -312,6 +312,54 @@ pub(super) fn resolve<H>(
     Some((local, remote))
 }
 
+/// The service, and for a replica name its replica, that a project DNS name
+/// denotes. Control issues exactly two shapes: `svc-<service ID>` for a
+/// service and `svc-<service ID>-<replica>` for one of its replicas, with the
+/// ID as a lowercase hyphenated UUID and the replica in decimal without
+/// leading zeros, below [`MAX_SERVICE_REPLICAS`]. The resolver has already
+/// lowercased the label and stripped either zone. `None` means no
+/// installation can ever publish a record under this name. Any other ID,
+/// another project's or one never issued, is a possible name.
+pub(super) fn dns_target(name: &str) -> Option<(Uuid, Option<u16>)> {
+    let (id, suffix) = name.strip_prefix("svc-")?.split_at_checked(36)?;
+    let service = Uuid::try_parse(id).ok()?;
+    if service.hyphenated().to_string() != id {
+        return None;
+    }
+    if suffix.is_empty() {
+        return Some((service, None));
+    }
+    let ordinal = suffix.strip_prefix('-')?;
+    let replica: u16 = ordinal.parse().ok()?;
+    (replica < MAX_SERVICE_REPLICAS && ordinal == replica.to_string())
+        .then_some((service, Some(replica)))
+}
+
+/// The resolver's answer for one project name. A name control can never
+/// issue is NXDOMAIN without consulting `records`, so it stays NXDOMAIN
+/// while control is unreachable or the evidence has lapsed. For any other
+/// name `records` answers as [`resolve`] does, and `None` stays SERVFAIL.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(super) fn dns_answer(
+    name: &str,
+    records: impl FnOnce(
+        Uuid,
+        Option<u16>,
+    ) -> Option<(
+        Vec<canaveral_network::AttachmentHandle>,
+        Vec<std::net::Ipv4Addr>,
+    )>,
+) -> canaveral_network::ProjectAnswer {
+    use canaveral_network::ProjectAnswer;
+    let Some((service, replica)) = dns_target(name) else {
+        return ProjectAnswer::Absent;
+    };
+    match records(service, replica) {
+        Some((handles, remote)) => ProjectAnswer::Records(handles, remote),
+        None => ProjectAnswer::Unavailable,
+    }
+}
+
 /// The lapse to log once the attachment's kernel deadline has passed. The
 /// resolver already stops there, because the local bound never runs past
 /// it; this only names the end.
@@ -645,6 +693,161 @@ mod tests {
                 local_name(Some(&answered), time(60_300), work(), running),
                 Err(Lapse::ReadFailed)
             );
+        }
+    }
+
+    /// Exactly the names control issues are possible: both shapes, for
+    /// every ID and every replica below the bound. Nothing else is, even
+    /// where the label would parse loosely.
+    #[test]
+    fn a_dns_name_is_possible_only_in_the_shapes_control_issues() {
+        let id = Uuid::from_u128(0x0123_4567_0123_4567_89ab_0123_4567_89ab);
+        for service in [
+            id,
+            Uuid::nil(),
+            Uuid::from_u128(u128::MAX),
+            Uuid::from_u128(3),
+            Uuid::new_v4(),
+        ] {
+            // The formats the worker attaches and the domain publishes.
+            assert_eq!(dns_target(&format!("svc-{service}")), Some((service, None)));
+            for replica in 0..MAX_SERVICE_REPLICAS {
+                assert_eq!(
+                    dns_target(&format!("svc-{service}-{replica}")),
+                    Some((service, Some(replica)))
+                );
+            }
+        }
+        let hyphenated = id.to_string();
+        let moved_hyphen = format!(
+            "{}-{}",
+            &hyphenated[..7],
+            hyphenated[7..].replacen('-', "", 1)
+        );
+        assert_eq!(moved_hyphen.len(), 36);
+        for name in [
+            String::new(),
+            "web".into(),
+            "svc".into(),
+            "svc-".into(),
+            "svc-web".into(),
+            "canaveral-ingress".into(),
+            format!("ingress-{}", id.simple()),
+            format!("svc-{}", id.simple()),
+            format!("svc-{}0000", id.simple()),
+            format!("svc-{}", hyphenated.to_uppercase()),
+            format!("svc-{moved_hyphen}"),
+            format!("svc-{}", &hyphenated[..35]),
+            format!("svc-{}g", &hyphenated[..35]),
+            format!("svc-{}", hyphenated.replace('-', "x")),
+            format!("svc-{id}-"),
+            format!("svc-{id}-{MAX_SERVICE_REPLICAS}"),
+            format!("svc-{id}-65535"),
+            format!("svc-{id}-65536"),
+            format!("svc-{id}-00"),
+            format!("svc-{id}-01"),
+            format!("svc-{id}-+1"),
+            format!("svc-{id}--1"),
+            format!("svc-{id}-1-2"),
+            format!("svc-{id}-1a"),
+            format!("svc-{id}x"),
+            format!("svc-{id}0"),
+            format!("svc-svc-{id}"),
+            format!("x-svc-{id}"),
+            format!("{id}"),
+        ] {
+            assert_eq!(dns_target(&name), None, "{name}");
+        }
+    }
+
+    /// A name control can never issue is NXDOMAIN without consulting the
+    /// evidence, so control being unreachable, a lapsed or refused read and
+    /// a cut-off page all leave it NXDOMAIN. A possible name, including a
+    /// foreign ID current evidence does not list, keeps the answer it had:
+    /// records, `Records` with nothing in them (which the resolver answers
+    /// SERVFAIL) or `Unavailable`.
+    #[test]
+    fn only_an_impossible_name_is_absent_whatever_the_evidence() {
+        use canaveral_network::{AttachmentHandle, ProjectAnswer};
+        let service = Uuid::from_u128(3);
+        let foreign = Uuid::from_u128(9);
+        let remote = Ipv4Addr::new(10, 128, 0, 66);
+        let impossible = [
+            "web".to_owned(),
+            "canaveral-ingress".to_owned(),
+            format!("svc-{service}-{MAX_SERVICE_REPLICAS}"),
+            format!("svc-{service}-01"),
+        ];
+        let answer = |evidence: Option<&Evidence>, now: Instant, name: &str| {
+            dns_answer(name, |service, replica| {
+                resolve(
+                    evidence?,
+                    now,
+                    OWN,
+                    service,
+                    replica,
+                    |_| None::<AttachmentHandle>,
+                    |_| true,
+                )
+            })
+        };
+        let records = |remote: &[Ipv4Addr]| ProjectAnswer::Records(Vec::new(), remote.to_vec());
+        for name in &impossible {
+            assert_eq!(
+                dns_answer(name, |_, _| unreachable!("{name} needs no evidence")),
+                ProjectAnswer::Absent
+            );
+        }
+        assert_eq!(
+            dns_answer(&format!("svc-{service}-1"), |found, replica| {
+                assert_eq!((found, replica), (service, Some(1)));
+                None
+            }),
+            ProjectAnswer::Unavailable
+        );
+
+        // Control never reached: no evidence at all.
+        for name in [format!("svc-{service}"), format!("svc-{foreign}")] {
+            assert_eq!(answer(None, time(0), &name), ProjectAnswer::Unavailable);
+        }
+        // Current evidence answers the remote replica; anything it does not
+        // list is still only possible, never absent.
+        let mut current = Evidence::default();
+        current.set(shared(10, 1, false), time(0), time(1));
+        current.set(shared(11, 2, false), time(700), time(701));
+        let now = time(800);
+        for name in [format!("svc-{service}"), format!("svc-{service}-1")] {
+            assert_eq!(answer(Some(&current), now, &name), records(&[remote]));
+        }
+        for name in [
+            format!("svc-{service}-0"),
+            format!("svc-{service}-31"),
+            format!("svc-{foreign}"),
+            format!("svc-{foreign}-0"),
+        ] {
+            assert_eq!(answer(Some(&current), now, &name), records(&[]), "{name}");
+        }
+        // Cut off: the page answers only this host's own replicas.
+        let cut = cut_off_at_one_second();
+        assert_eq!(
+            answer(Some(&cut), time(30_000), &format!("svc-{service}")),
+            records(&[])
+        );
+        // Control answered with a refusal: the evidence has lapsed.
+        let mut refused = cut_off_at_one_second();
+        refused.failed(time(60_200), &Failure::Api(ErrorCode::NotFound));
+        assert_eq!(
+            answer(Some(&refused), time(60_300), &format!("svc-{service}")),
+            ProjectAnswer::Unavailable
+        );
+        for evidence in [None, Some(&current), Some(&cut), Some(&refused)] {
+            for name in &impossible {
+                assert_eq!(
+                    answer(evidence, time(30_000), name),
+                    ProjectAnswer::Absent,
+                    "{name}"
+                );
+            }
         }
     }
 

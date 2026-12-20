@@ -1,4 +1,4 @@
-use crate::EndpointName;
+use crate::{AttachmentHandle, EndpointName};
 use std::net::Ipv4Addr;
 
 /// The project DNS zone. Workloads find each other as `<name>.cvl`, and new
@@ -101,6 +101,57 @@ fn valid_opt(opt: &[u8]) -> bool {
         options = next;
     }
     options.is_empty()
+}
+
+/// What the caller of a project resolver knows about one name in the zone.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ProjectAnswer {
+    /// Committed records: handles of this host's own replicas and addresses
+    /// of other hosts' replicas, in replica order. When none of them is
+    /// still live the name exists but is unavailable, and answers SERVFAIL.
+    Records(Vec<AttachmentHandle>, Vec<Ipv4Addr>),
+    /// Missing, expired or untrusted evidence: SERVFAIL, so the client
+    /// retries a name that may recover within seconds.
+    Unavailable,
+    /// A name that can never have a record, whatever the evidence says:
+    /// NXDOMAIN, which clients treat as final.
+    Absent,
+}
+
+/// What the resolver answers for one project name.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) enum Lookup {
+    /// Records in canonical replica order. An empty set is NXDOMAIN and
+    /// still takes a rotation turn, as `poll_dns` always has.
+    Groups(AddressGroups),
+    /// SERVFAIL.
+    Unavailable,
+    /// NXDOMAIN without a rotation turn, so a stream of impossible names
+    /// cannot evict the turn of a name that exists.
+    Absent,
+}
+
+#[cfg(any(target_os = "linux", test))]
+impl ProjectAnswer {
+    /// `committed` returns the addresses of the handles whose exact
+    /// attachment is still live in the network view.
+    pub(crate) fn lookup(
+        self,
+        committed: impl FnOnce(&[AttachmentHandle]) -> Vec<Ipv4Addr>,
+    ) -> Lookup {
+        match self {
+            Self::Records(handles, remote) => {
+                let local = committed(&handles);
+                if local.is_empty() && remote.is_empty() {
+                    Lookup::Unavailable
+                } else {
+                    Lookup::Groups(AddressGroups { local, remote })
+                }
+            }
+            Self::Unavailable => Lookup::Unavailable,
+            Self::Absent => Lookup::Absent,
+        }
+    }
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -447,6 +498,21 @@ mod rotation {
             addresses.local.extend(addresses.remote);
             addresses.local
         }
+
+        /// The ordered answer for `lookup`. `None` is SERVFAIL; an empty
+        /// answer is NXDOMAIN.
+        pub(crate) fn answer(
+            &mut self,
+            client: AttachmentId,
+            name: &EndpointName,
+            lookup: Lookup,
+        ) -> Option<Vec<Ipv4Addr>> {
+            match lookup {
+                Lookup::Groups(groups) => Some(self.order(client, name, groups)),
+                Lookup::Absent => Some(Vec::new()),
+                Lookup::Unavailable => None,
+            }
+        }
     }
 
     #[test]
@@ -486,5 +552,7 @@ mod rotation {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 pub(crate) use rotation::Rotation;
+#[cfg(test)]
+pub(crate) use rotation::NAMES_PER_CLIENT;

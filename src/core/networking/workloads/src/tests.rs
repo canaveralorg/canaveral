@@ -2383,6 +2383,213 @@ fn project_dns_answers_by_querier_zone_and_name() {
     }
 }
 
+/// The enrolled resolver's three outcomes, on the path
+/// `poll_project_answers` composes, over UDP and over TCP. Records answer
+/// with local replicas first. A name whose evidence is missing, expired or
+/// untrusted, or whose records are no longer live, is SERVFAIL, including a
+/// name current evidence does not list, such as another project's service.
+/// Only a name the caller proves can never exist is NXDOMAIN, in both zones
+/// and any case, and it takes no rotation turn. A source that is not a live
+/// member of the network generation gets no reply whatever it asks. The
+/// local resolver, `poll_dns`, still answers NXDOMAIN for any empty name.
+#[test]
+fn project_answers_keep_possible_names_unavailable_and_impossible_ones_absent() {
+    use crate::resolver::{resolve_tcp, AddressGroups, Lookup, Rotation, NAMES_PER_CLIENT};
+    use std::cell::RefCell;
+    let dir = directory();
+    let engine = Fake::default();
+    let mut driver = ProjectNetworks::open(
+        &dir.path().canonicalize().unwrap(),
+        Range {
+            project_prefix: 28,
+            ..RANGE
+        },
+        &AuthorityFloors::empty(),
+        engine.clone(),
+    )
+    .unwrap();
+    let network = network(1);
+    let Outcome::Ensured(subnet) = run(&mut driver, 1, Command::Ensure(network)) else {
+        panic!("ensure");
+    };
+    let member = |number, service: &str, replica: &str| AttachmentSpec {
+        service: service.to_owned().try_into().unwrap(),
+        replica: replica.to_owned().try_into().unwrap(),
+        deadline: Some(now(8_000)),
+        ..spec(network, number)
+    };
+    let (_, client_address) = attach(&mut driver, 2, member(11, "svc-q", "svc-q-0"));
+    let (server, server_address) = attach(&mut driver, 3, member(12, "svc-a", "svc-a-0"));
+    assert_eq!(
+        run(&mut driver, 4, Command::Ready(server, true)),
+        Outcome::Updated
+    );
+    let remote = [
+        Ipv4Addr::new(10, 128, 0, 66),
+        Ipv4Addr::new(10, 128, 0, 130),
+    ];
+    // What the enrolled host executor knows about each name.
+    let published = |name: &EndpointName| match name.as_str() {
+        "svc-a" => ProjectAnswer::Records(vec![server], remote.to_vec()),
+        "svc-a-0" => ProjectAnswer::Records(vec![server], Vec::new()),
+        // Committed, but no listed attachment is live under this name.
+        "svc-b" => ProjectAnswer::Records(vec![server], Vec::new()),
+        // Current evidence that lists no row, as for a foreign ID.
+        "svc-c" => ProjectAnswer::Records(Vec::new(), Vec::new()),
+        "svc-lapsed" => ProjectAnswer::Unavailable,
+        _ => ProjectAnswer::Absent,
+    };
+    let snapshot = driver.dns();
+    let rotation = RefCell::new(Rotation::default());
+    let lookup = |view: &DnsView, network, name: &EndpointName, now, local: bool| {
+        if local {
+            Lookup::Groups(AddressGroups {
+                local: view.ready(network, name, now),
+                remote: Vec::new(),
+            })
+        } else {
+            published(name).lookup(|handles| {
+                view.committed(network, name, now, handles)
+                    .unwrap_or_default()
+            })
+        }
+    };
+    // The response code and A records, or `None` for no reply at all.
+    let decode = |query: &[u8], reply: Vec<u8>| {
+        assert_eq!(reply[12..query.len()], query[12..], "echoed question");
+        let records: Vec<_> = reply[query.len()..]
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .map(|record| Ipv4Addr::from(<[u8; 4]>::try_from(&record[12..]).unwrap()))
+            .collect();
+        assert_eq!(
+            usize::from(u16::from_be_bytes([reply[6], reply[7]])),
+            records.len()
+        );
+        (reply[3] & 15, records)
+    };
+    let ask = |source: Ipv4Addr, name: &str, tcp: bool, local: bool| {
+        let query = dns_query(&name.split('.').collect::<Vec<_>>());
+        let view = snapshot.view();
+        let querier = view
+            .endpoint(network, source, now(1))
+            .map(|endpoint| endpoint.handle.attachment());
+        let answer = |view: &DnsView, network, name: &EndpointName, now| {
+            let querier = querier.expect("only a live member is looked up");
+            let found = lookup(view, network, name, now, local);
+            rotation.borrow_mut().answer(querier, name, found)
+        };
+        if tcp {
+            querier?;
+            match resolve_tcp(&query, |name| answer(&view, network, name, now(1))) {
+                DnsAction::Reply(reply) => Some(decode(&query, reply)),
+                other => panic!("{name} over TCP: {other:?}"),
+            }
+        } else {
+            match view.serve(network, source, &query, now(1), false, answer) {
+                DnsServe::Reply(reply, _) => Some(decode(&query, reply)),
+                DnsServe::Drop => None,
+                DnsServe::Forward(_) => panic!("{name} was forwarded"),
+            }
+        }
+    };
+    let servfail = Some((2, Vec::new()));
+    let nxdomain = Some((3, Vec::new()));
+    for tcp in [false, true] {
+        for zone in ["cvl", "cnv", "CVL", "Cnv"] {
+            let name = |label: &str| format!("{label}.{zone}");
+            assert_eq!(
+                ask(client_address, &name("svc-a-0"), tcp, false),
+                Some((0, vec![server_address])),
+                "{zone}"
+            );
+            for label in ["svc-b", "SVC-B", "svc-c", "svc-lapsed"] {
+                assert_eq!(
+                    ask(client_address, &name(label), tcp, false),
+                    servfail,
+                    "{label}.{zone} over TCP {tcp}"
+                );
+            }
+            // Impossible names, and names that are no endpoint name at all.
+            for label in ["web", "canaveral-ingress", "svc-x-32", "1svc", "svc-"] {
+                assert_eq!(
+                    ask(client_address, &name(label), tcp, false),
+                    nxdomain,
+                    "{label}.{zone} over TCP {tcp}"
+                );
+            }
+            // Locally the same empty names are NXDOMAIN, as before.
+            assert_eq!(
+                ask(client_address, &name("svc-a"), tcp, true),
+                Some((0, vec![server_address]))
+            );
+            for label in ["svc-b", "svc-lapsed", "web"] {
+                assert_eq!(
+                    ask(client_address, &name(label), tcp, true),
+                    nxdomain,
+                    "local {label}.{zone}"
+                );
+            }
+        }
+    }
+
+    // Local replicas first, remote ones rotating. NXDOMAIN and SERVFAIL
+    // take no turn, so a stream of impossible names cannot evict the turn
+    // of a name that exists, over either transport.
+    rotation.replace(Rotation::default());
+    let mut rotated = remote.to_vec();
+    for turn in 0..4 {
+        let mut expected = vec![server_address];
+        expected.extend(&rotated);
+        assert_eq!(
+            ask(client_address, "svc-a.cvl", turn % 2 == 1, false),
+            Some((0, expected)),
+            "turn {turn}"
+        );
+        rotated.rotate_left(1);
+        for index in 0..=NAMES_PER_CLIENT {
+            let impossible = format!("web-{index}.cvl");
+            assert_eq!(
+                ask(client_address, &impossible, index % 2 == 0, false),
+                nxdomain
+            );
+            assert_eq!(
+                ask(client_address, "svc-lapsed.cnv", index % 2 == 1, false),
+                servfail
+            );
+        }
+    }
+
+    // Wrong sources get nothing, whatever the name and transport.
+    let unassigned = Ipv4Addr::from(u32::from(subnet.base) + 9);
+    assert!(![client_address, server_address].contains(&unassigned));
+    for source in [unassigned, subnet.gateway(), remote[0]] {
+        for name in ["svc-a.cvl", "svc-lapsed.cvl", "web.cvl", "web.cnv"] {
+            for tcp in [false, true] {
+                assert_eq!(ask(source, name, tcp, false), None, "{source} {name}");
+            }
+        }
+    }
+    let other = Network {
+        generation: n(2),
+        ..network
+    };
+    for name in ["svc-a.cvl", "web.cvl"] {
+        assert!(matches!(
+            snapshot.view().serve(
+                other,
+                client_address,
+                &dns_query(&name.split('.').collect::<Vec<_>>()),
+                now(1),
+                false,
+                |_, _, _, _| unreachable!("another generation's member is never looked up"),
+            ),
+            DnsServe::Drop
+        ));
+    }
+}
+
 /// Switching a host between local and routed project networks is safe only
 /// once it is drained: a journal holding networks of the other mode is
 /// refused before recovery, naming them, in both directions.
