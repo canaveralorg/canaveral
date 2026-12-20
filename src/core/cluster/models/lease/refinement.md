@@ -809,9 +809,15 @@ Open implementation obligations:
 - Before enabling loss after maintenance, qualify a controller-side bound for
   `maintenance_loss_timing` over the offered interval. The store refuses fresh
   loss of an activated node until one is supplied.
-- Before daemon wiring, pass the offer's challenge set for the local host to
-  `VerifiedMaintenanceOffer::from_verified` so the supervisor can check that
-  the offer names its request.
+- The supervisor checks that the challenge list passed to
+  `VerifiedMaintenanceOffer::from_verified` names its request and binds
+  the list through installation. The daemon still has to authenticate
+  the committed offer, match its exact host incarnation and check the
+  list against every local protected execution. It may deliver only an
+  activation committed and applied for that offer.
+- Before delivering an activation, require a format or capability fence
+  that excludes readers which ignore or discard activations. Otherwise
+  an older leader could admit a fresh loss during a maintenance hold.
 - Gate any change to the one-hour cap on a cluster capability. The cap is
   consensus-relevant because both offer application and snapshot validation
   enforce it.
@@ -901,7 +907,8 @@ replicated control state after a successor offer, restart and snapshot
 install. Snapshot validation ties each activation to its retained offer
 before any successor. Activation changes no ordinary grant or cut-off,
 and recovery still treats every retained offer as a hold. The log entry
-uses the same capability gate as offers and needs no format increment.
+uses the same capability gate as offers. That gate alone cannot protect
+the persisted hold against a build that supports offers alone.
 No supervisor receives an activation from the store yet.
 
 The loss gate retains each activated hold separately from ordinary
@@ -923,7 +930,10 @@ a store format that a build without activations cannot open and silently
 strip, and a host path that installs only a committed, applied activation.
 A zero maintenance stop allowance makes every retained offer count as
 beyond the certified bound, which refuses unless D121's power-off approval
-covers each holder.
+covers each holder. Since offers remain in history, this can require
+power-off evidence even for a host that never installed maintenance.
+Track that availability cost until recovery can prove which offers
+activated and safely discard the others.
 See the [runtime evidence map](../../../../../docs/testing.md#maintenance-lease-evidence)
 for the covered crash windows and the remaining installation steps.
 
