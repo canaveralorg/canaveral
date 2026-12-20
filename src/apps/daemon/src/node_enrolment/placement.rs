@@ -290,10 +290,16 @@ pub(super) struct Member {
     /// When each launch this member has not yet seen running was
     /// received, for the launch milestones only.
     launches: BTreeMap<u64, std::time::Instant>,
-    /// Whether the pending report last failed for want of a connection to
-    /// control. It is retried at the next scan step, so it reaches control
-    /// within a step of the path coming back rather than after a full pause.
-    report_unreached: bool,
+    /// Whether the last poll or report failed for want of a connection to
+    /// control. A pending report, or a poll while work is executing, is
+    /// retried at the next scan step, so it reaches control within a step of
+    /// the path coming back rather than after a full pause.
+    unreached: bool,
+    /// A poll or report failed for want of a connection during the scan
+    /// under way. The work before the point where it stopped has not
+    /// reported since, so the next scan starts at the next step instead of
+    /// after the full pause.
+    catch_up: bool,
 }
 
 impl Member {
@@ -328,26 +334,36 @@ impl Member {
             out_of_sequence: BTreeSet::new(),
             resync: None,
             launches: BTreeMap::new(),
-            report_unreached: false,
+            unreached: false,
+            catch_up: false,
         })
     }
 
     /// How long to wait before the next pass: a short step while a scan is
     /// under way (a report to send, more dispatches to poll or more executing
-    /// work to observe while polls are withheld, or a pending report that
-    /// last failed for want of a connection), otherwise and after any other
-    /// failure a full pause.
+    /// work to observe while polls are withheld, or a scan to catch up after
+    /// a lost connection), or after a pending report or a poll with work
+    /// executing that failed for want of a connection; otherwise and after
+    /// any other failure a full pause.
     pub(super) fn next_pause(&self, passed: bool) -> Duration {
         let report = matches!(self.journal.active, Some(Stage::Report { .. }));
         let mid_scan = self.after.is_some()
             || self.resync.is_some()
             || (self.withheld && self.sweep.is_some())
-            || report;
-        if (passed && mid_scan) || (!passed && report && self.report_unreached) {
+            || report
+            || self.catch_up;
+        let retry = self.unreached && (report || !self.executing.is_empty());
+        if (passed && mid_scan) || (!passed && retry) {
             SCAN_STEP
         } else {
             SCAN_PAUSE
         }
+    }
+
+    /// Record whether a poll or report reached control.
+    fn record_contact(&mut self, error: Option<&Failure>) {
+        self.unreached = matches!(error, Some(Failure::Network));
+        self.catch_up |= self.unreached;
     }
 
     fn set(&mut self, journal: Journal) -> Result<(), Failure> {
@@ -421,7 +437,7 @@ impl Member {
         let subject = self.journal.subject;
         if let Some(Stage::Report { progress }) = self.journal.active {
             let sent = send_report(subject, progress, probe, exchange).await;
-            self.report_unreached = matches!(sent, Err(Failure::Network));
+            self.record_contact(sent.as_ref().err());
             match sent {
                 Ok(()) => {
                     if let Some(executor) = executor {
@@ -479,7 +495,9 @@ impl Member {
         }
         if self.after.is_none() {
             // A new scan. A complete previous one shows which executing work
-            // control still delivers.
+            // control still delivers. It visits all executing work, so it
+            // also catches up after a lost connection.
+            self.catch_up = false;
             let scanned = std::mem::take(&mut self.scanned);
             if std::mem::take(&mut self.scan_complete) {
                 self.executing.retain(|permit, _| scanned.contains(permit));
@@ -529,6 +547,7 @@ impl Member {
             Ok((controller, revision, dispatch, next_after))
         }
         .await;
+        self.record_contact(polled.as_ref().err());
         let (controller, revision, dispatch, next_after) = match polled {
             Ok(reply) => reply,
             Err(Failure::Local(reason)) if reason == POLL_WITHHELD => {
@@ -1983,6 +2002,174 @@ mod tests {
         assert_eq!(exited.acknowledgements.load(Ordering::SeqCst), 1);
         assert_eq!(exited.starts.load(Ordering::SeqCst), 0);
         assert!(member.executing.is_empty());
+    }
+
+    /// The serving time an accepted running sample leaves a consumer of the
+    /// endpoint page: the 25 s running grant less the 11 s consumer margin.
+    const RUNNING_SERVING: Duration = Duration::from_secs(14);
+
+    /// The member loop across a control cut of `length` from `cut`, on a
+    /// host running two replicas. Without `blackhole` a request during the
+    /// cut fails at once, as when control refuses or cannot route it. With
+    /// it the path drops packets: a connection attempt made during the cut
+    /// retransmits its SYN after 1 s and 3 s and gives up at the 4 s connect
+    /// bound, so it completes at the first retransmission after the path
+    /// returns, if there is one. The
+    /// mesh grant ends 16 s into the cut and is renewed 1 s after the path
+    /// returns, so a poll with less than 10 s of grant left is withheld
+    /// meanwhile. Requests take no time otherwise. Returns, for each permit,
+    /// when control accepted its reports.
+    async fn reports_across_a_cut(
+        cut: Duration,
+        length: Duration,
+        blackhole: bool,
+    ) -> Vec<Vec<Duration>> {
+        let directory = tempfile::tempdir().unwrap();
+        let subject = subject();
+        let mut works = Vec::new();
+        for replica in 0..2 {
+            let mut dispatch = dispatch();
+            dispatch.work.replica = replica;
+            dispatch.work.permit.id = 8 + u64::from(replica);
+            dispatch.assignment_id = permanent_assignment(dispatch.work.object, replica);
+            dispatch.progress = Some(RemoteProgress {
+                work: dispatch.work,
+                sequence: 2,
+                result: RemoteResult::Started,
+            });
+            works.push(dispatch);
+        }
+        let executor = FakeExecutor::new(RemoteResult::Started);
+        let mut member = Member::open(directory.path(), subject).unwrap();
+        let (probe, _probes) = mesh::probe_channel();
+        let clock = Cell::new(Duration::ZERO);
+        let restored = cut + length;
+        let committed = RefCell::new(
+            works
+                .iter()
+                .map(|dispatch| dispatch.progress)
+                .collect::<Vec<_>>(),
+        );
+        let accepted = RefCell::new(vec![Vec::new(); works.len()]);
+        let mut exchange = |request, _: mesh::Probe| {
+            let sent = clock.get();
+            let reached = if sent < cut || sent >= restored {
+                Some(sent)
+            } else if !blackhole {
+                None
+            } else {
+                [1, 3]
+                    .map(|after| sent + Duration::from_secs(after))
+                    .into_iter()
+                    .find(|retransmit| *retransmit >= restored)
+            };
+            let Some(at) = reached else {
+                if blackhole {
+                    clock.set(sent + Duration::from_secs(4));
+                }
+                return ready(Err(Failure::Network));
+            };
+            clock.set(at);
+            let granted = at >= restored + Duration::from_secs(1)
+                || (cut + Duration::from_secs(16)).saturating_sub(at) >= Duration::from_secs(10);
+            ready(match request {
+                Request::Poll { .. } if !granted => Err(Failure::Local(POLL_WITHHELD)),
+                Request::Poll { nonce, after } => {
+                    let index = usize::from(after.is_some());
+                    let mut dispatch = works[index].clone();
+                    dispatch.progress = committed.borrow()[index];
+                    Ok(Reply::Dispatch {
+                        nonce,
+                        controller: control(),
+                        recipient: subject,
+                        epoch: EPOCH,
+                        revision: 10,
+                        dispatch: Some(Box::new(dispatch)),
+                        next_after: after.is_none().then(|| Uuid::from_u128(1)),
+                    })
+                }
+                Request::Report { nonce, progress } => {
+                    let index = usize::from(progress.work.replica);
+                    committed.borrow_mut()[index] = Some(progress);
+                    accepted.borrow_mut()[index].push(at);
+                    Ok(Reply::Reported {
+                        nonce,
+                        recipient: subject,
+                        progress,
+                    })
+                }
+                _ => panic!("member loop sent an executor request"),
+            })
+        };
+        while clock.get() < restored + Duration::from_secs(8) {
+            let passed = member
+                .pass(&probe, Some(&executor), &mut exchange)
+                .await
+                .is_ok();
+            clock.set(clock.get() + member.next_pause(passed));
+        }
+        accepted.into_inner()
+    }
+
+    /// For each permit, the longest time without an accepted report, and
+    /// how long after the path returned control accepted its first report.
+    fn across(reports: &[Vec<Duration>], restored: Duration) -> Vec<(Duration, Duration)> {
+        reports
+            .iter()
+            .map(|times| {
+                let silence = times.windows(2).map(|pair| pair[1] - pair[0]).max();
+                let first = times.iter().find(|at| **at >= restored);
+                (silence.unwrap(), *first.unwrap() - restored)
+            })
+            .collect()
+    }
+
+    /// A 10 s control cut on a host running two replicas, at every phase of
+    /// the member's 2.75 s scan. An accepted running sample leaves a
+    /// consumer 14 s, so a replica whose reports stop for longer loses its
+    /// name on every host, its own host included (`row_absent`), however
+    /// healthy it is.
+    ///
+    /// Where control refuses or cannot route a connection, every replica
+    /// reports within that time. Where the cut drops packets, a request made
+    /// during it hangs until its 4 s connect bound. The member then waited
+    /// the full 2 s pause after a failed poll, and resumed its scan where it
+    /// had stopped, so the work before that point waited for the next scan
+    /// after another pause: replicas went up to 14.75 s without a report,
+    /// and their first report after the path returned came up to 4.7 s
+    /// late. Now a poll that fails for want of a connection while work is
+    /// executing is retried at the next step, and the scan after one that
+    /// lost the connection starts at the next step. Each replica reports
+    /// within 2.75 s of the path returning: the 2 s the attempt under way
+    /// can wait for its next SYN retransmission, plus three steps. That
+    /// wait belongs to the connection, and in some phases it still costs up
+    /// to one step past the serving time: a 2.75 s cadence leaves 11.25 s
+    /// of a running sample for the cut, so a 10 s cut is at the edge where
+    /// freshness, not the loop, decides.
+    #[tokio::test]
+    async fn after_a_ten_second_cut_each_replica_reports_within_a_retransmission_and_three_steps() {
+        let length = Duration::from_secs(10);
+        for blackhole in [false, true] {
+            for phase in 0..11 {
+                let cut = Duration::from_secs(8) + SCAN_STEP * phase;
+                let reports = reports_across_a_cut(cut, length, blackhole).await;
+                for (silence, first) in across(&reports, cut + length) {
+                    let (silence_bound, first_bound) = if blackhole {
+                        (
+                            RUNNING_SERVING + SCAN_STEP,
+                            Duration::from_secs(2) + 3 * SCAN_STEP,
+                        )
+                    } else {
+                        (RUNNING_SERVING - SCAN_STEP, 5 * SCAN_STEP)
+                    };
+                    assert!(
+                        silence <= silence_bound && first <= first_bound,
+                        "blackhole {blackhole}, phase {phase}: {silence:?} without a report, \
+                         the first {first:?} after the path returned"
+                    );
+                }
+            }
+        }
     }
 
     /// Follows the host executor's rule in `probes::observed`: it reports a

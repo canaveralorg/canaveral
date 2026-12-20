@@ -831,6 +831,17 @@ margin. A 10 s cut plus up to 3 s of report cadence can therefore reach
 the edge before the first report after the path returns lands. A 10 s
 cut therefore does not always keep the names published.
 
+Follow-up, from a local model and not rehearsed on the guests: the
+member loop reproduces the gaps. Requests during the cut hang at the 4 s
+connect bound. A failed poll then waited the full 2 s pause, and the scan
+resumed where it had stopped, so work before that point waited a further
+pause. The model's replicas went up to 14.75 s without an accepted report.
+The loop now catches up at the 250 ms step (see [the container
+guide](../../src/core/compute/backends/container/guide.md#service-readiness-timing)).
+In the model the worst gap fell to 14.25 s. The remainder is the wait for
+the next SYN retransmission, so a 10 s cut can still withdraw a name
+briefly.
+
 100 s cut. The kernel's live set elements expired at +84.18 and +86.18
 s. The `meta time` cutoffs were +86.0 and +88.0 s, 1.8 s later. c3's
 client query timed out at +84.56 s. The two `attachment_deadline` lines

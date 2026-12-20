@@ -881,6 +881,56 @@ mod tests {
         );
     }
 
+    /// The own name across a 10 s cut, from the evidence alone. The last
+    /// running report before the cut committed at clock 100, so its row is
+    /// valid until 125, and an accepted sample leaves a consumer 14 s of it.
+    /// Control's clock ticks once a second and reads go out every 700 ms;
+    /// those sent during the cut fail in transit. During the cut the page
+    /// cut off at 2 s answers the own replica whatever the row's lifetime.
+    /// Once control answers, the row's lifetime governs again: without a
+    /// newer report the name ends 14 s after the last one, as on every
+    /// other host (`row_absent`), and a report that commits in time keeps
+    /// it without a gap. The withdrawal after a short cut is therefore the
+    /// freshness rule; only reporting sooner after the path returns avoids
+    /// it.
+    #[test]
+    fn after_a_cut_the_own_name_lasts_fourteen_seconds_from_the_last_report() {
+        let (cut, restored) = (2_000, 12_000);
+        // When control commits the next report, if it does: until then the
+        // row keeps the lifetime of the report at clock 100.
+        for next_report in [None, Some(12_400)] {
+            let mut evidence = Evidence::default();
+            // The name is first answered once a second read proves the
+            // clock advances, before the cut.
+            let mut answered = None;
+            let mut withdrawn = None;
+            for now in (0..20_000).step_by(100) {
+                if now % 700 == 0 {
+                    if (cut..restored).contains(&now) {
+                        evidence.failed(time(now), &Failure::Network);
+                    } else {
+                        let clock = 100 + now / 1_000;
+                        let reported = next_report.is_some_and(|at| now >= at);
+                        let valid_until = if reported { 137 } else { 125 };
+                        evidence.set(page(clock, clock, valid_until), time(now), time(now + 1));
+                    }
+                }
+                let running = Some(time(now + SUPERVISION_MS));
+                let name = local_name(Some(&evidence), time(now), work(), running);
+                if answered.is_none() && name.is_ok() {
+                    answered = Some(now);
+                } else if answered.is_some() && withdrawn.is_none() && name.is_err() {
+                    withdrawn = Some((now, name));
+                }
+            }
+            assert_eq!(answered, Some(1_400));
+            match next_report {
+                None => assert_eq!(withdrawn, Some((14_000, Err(Lapse::RowAbsent)))),
+                Some(_) => assert_eq!(withdrawn, None),
+            }
+        }
+    }
+
     #[test]
     fn the_attachment_deadline_ends_a_cut_off_name() {
         let evidence = cut_off_at_one_second();

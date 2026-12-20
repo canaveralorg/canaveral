@@ -14042,6 +14042,13 @@ coverage:
         tests:
           - canaverald-bin::node_enrolment::placement::tests::an_unreached_report_is_retried_at_the_next_scan_step
   - capabilities:
+      - feature:host-member-catches-up-its-reports-after-a-control-cut
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::placement::tests::after_a_ten_second_cut_each_replica_reports_within_a_retransmission_and_three_steps
+          - canaverald-bin::node_enrolment::executor::project_endpoints::tests::after_a_cut_the_own_name_lasts_fourteen_seconds_from_the_last_report
+  - capabilities:
       - feature:host-member-resynchronises-an-out-of-sequence-report-without-a-mesh-grant
     checks:
       - job: core/foundation

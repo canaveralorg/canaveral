@@ -851,11 +851,23 @@ accepted drops the work from the member's memory until a poll delivers it
 with control's progress, as before.
 
 A pending report that fails for want of a connection to control is retried
-at the next scan step, 250 ms later, instead of after the 2 s pause. It
-therefore reaches control within a step of the path returning. An answer
+at the next scan step, 250 ms later, instead of after the 2 s pause. So is a
+poll while the host has work executing. After a scan in which a request
+failed that way, the next scan also starts at the next step: the work
+before the point where the scan stopped has not reported either. An answer
 from control, such as `unavailable` or a rate limit, still waits the full
 pause. Each step sends one request, which stays within the placement
 allowance.
+
+On a path that drops packets, a request made during a cut waits for its
+4 s connect bound. When the path returns, the request under way completes
+at its next SYN retransmission, up to 2 s later, and each executing replica
+reports within about three steps more. A short cut is near the freshness
+limit: with two executions, the cadence of about 2.75 s leaves about 11 s of
+a running sample's 14 s for the cut. After a 10 s cut a replica's name can
+therefore still lapse briefly with cause `row_absent`, on its own host too,
+until its next report commits and a read sees it. That is the running grant
+working as specified, not the cut-off page.
 
 Known bound and open owner question: after a control cut longer than the
 observation deadline, control resets a health-checked replica's probe
