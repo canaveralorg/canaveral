@@ -2003,3 +2003,28 @@ withdrawal both hosts were empty and all six managed installations reset.
 b58700e0d98ad04932b8bac9d93db746bbeebc228cfad99129db3c4ee61a48cb  proof6.json
 64f83ed2055b88450f5f9583fbaf0a387d1b8d5013bb9e20203a9e3ea2063673  assessment
 ```
+
+## A third promotion under measured profile 12 on 20 December 2026
+
+**Inconclusive.** From 06:13:53 to 06:16:11 UTC the Linux ARM64 lab ran
+`931809d18` with harness `b640ac6ea`. All 20 mesh paths passed beforehand.
+Profile 12 used 26 measurements, including a stop bound of 63.161427 ms.
+Its SHA-256 was
+`2eab37a5a89782ea27a9f161692516ca94dda1a6841766351833a36be536d45d`.
+
+| Observation | Result |
+| --- | --- |
+| Promotion and election | On the third poll all four voters reported c1 at term 5. During the 20 s pause c4 won term 6. The upper bound for both changes was 10.152 s inside one 90 s lease. |
+| Workload | The scope stayed populated in all 35 rounds. Of 84 grants, 39 came from the successor after the two changes. The maximum gap was 28.050 s. |
+| Timing | c2's frequency adjustment changed from −211051 to −12469 in scaled ppm. The controller measurements in the applied profile covered c1 through c3. c4 led without that evidence. |
+
+Reassessment from the same raw polls found both gaps and no failed checks.
+The process exited in the same second as its final record. All four voters
+reported the same leader and profile after the pause. The original VM was
+Ready on permit 1 with no restart. Withdrawal left both hosts empty and
+all six installations reset.
+
+```text
+4225d5260194e43c65ad74aa842a5438db288f1c390b16d76c1ad3bbd03f8a4d  proof6.json
+b4b5535953352498897ff2955a885a67e00083f5bd54e231428b6a3c51153d9e  assessment
+```
