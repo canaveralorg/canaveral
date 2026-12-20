@@ -491,8 +491,21 @@ async fn three_fixed_voters_with_clock(
 
 pub(super) async fn four_vm_voters() -> (Vec<TestVoter>, Vec<Arc<SqliteStore>>, MemoryNetwork, Actor)
 {
+    four_vm_voters_with(false).await
+}
+
+/// Four voters whose installation bootstrap commits protected host
+/// failover, so cluster VMs can be created and dispatched.
+pub(super) async fn four_failover_vm_voters(
+) -> (Vec<TestVoter>, Vec<Arc<SqliteStore>>, MemoryNetwork, Actor) {
+    four_vm_voters_with(true).await
+}
+
+async fn four_vm_voters_with(
+    failover: bool,
+) -> (Vec<TestVoter>, Vec<Arc<SqliteStore>>, MemoryNetwork, Actor) {
     let (voters, stores, network, checkpoint, operator) = fixed_voters_with_clock(
-        VoterFixture::VmMove,
+        VoterFixture::VmMove { failover },
         Arc::new(TokioClock),
         tempfile::tempdir,
     )
@@ -559,7 +572,9 @@ enum VoterFixture {
     Renewal,
     /// Three voters that keep renewal disabled, so membership can change.
     Membership,
-    VmMove,
+    VmMove {
+        failover: bool,
+    },
     Loss(Arc<LossVoters>),
     PromisePair(Arc<LossVoters>),
 }
@@ -577,7 +592,7 @@ async fn fixed_voters_with_clock(
 ) {
     let ids = match fixture {
         VoterFixture::Renewal | VoterFixture::Membership | VoterFixture::Loss(_) => 78..=80,
-        VoterFixture::VmMove => 78..=81,
+        VoterFixture::VmMove { .. } => 78..=81,
         VoterFixture::PromisePair(_) => 78..=79,
     };
     let mut voters = Vec::new();
@@ -613,7 +628,8 @@ async fn fixed_voters_with_clock(
         first.directory.path(),
         canaverald::LossBootstrap {
             lab_timing: matches!(fixture, VoterFixture::Loss(_) | VoterFixture::PromisePair(_)),
-            failover: matches!(&fixture, VoterFixture::Loss(simulation) | VoterFixture::PromisePair(simulation) if simulation.failover),
+            failover: matches!(&fixture, VoterFixture::Loss(simulation) | VoterFixture::PromisePair(simulation) if simulation.failover)
+                || matches!(fixture, VoterFixture::VmMove { failover: true }),
         },
     )
     .await;

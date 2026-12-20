@@ -12,6 +12,8 @@ use canaverald::{
     control_renewal::{HostHeartbeats, HostRenewalTrust},
 };
 
+#[path = "vm_placement_tests/cooperative_move.rs"]
+mod cooperative_move;
 #[path = "vm_placement_tests/installed.rs"]
 mod installed;
 

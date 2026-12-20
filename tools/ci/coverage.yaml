@@ -9429,6 +9429,20 @@ coverage:
           - canaveral_domain::apply::cluster_tests::permanent_tests::cluster_vm_planning_requires_recent_contact_and_linux_host_only_capacity
           - canaveral_store::replication::tests::loss_inventory::replacement::a_dispatched_permit_without_an_admission_can_be_withdrawn
           - canaveral_store::replication::tests::loss_inventory::replacement::legacy_vm_entries_and_snapshots_keep_local_placement
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::cooperative_move::cooperative_drain_moves_a_cluster_vm_through_the_leader_reconciler
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::cooperative_move::cooperative_vm_move_survives_a_leader_change_between_its_steps
+  # D116 planned move: a placement hold drains the source host, the exact
+  # remote stop releases the slot, and the leader's reconciler places a fresh
+  # permit on another host without loss, revocation or replacement receipt.
+  - capabilities:
+      - feature:cluster-vm-cooperative-move
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::cooperative_move::cooperative_drain_moves_a_cluster_vm_through_the_leader_reconciler
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::cooperative_move::cooperative_vm_move_survives_a_leader_change_between_its_steps
   - capabilities:
       - command:CreatePermanent
       - command:EditPermanent
