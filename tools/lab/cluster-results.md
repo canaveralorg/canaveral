@@ -3290,3 +3290,82 @@ timing bound came from the fixture. The voter stayed up throughout.
 9505fd76f02a1d32a3db4ce721f289b4f552a2f0f59450986f2ba694d36f206c  private-renewal-log
 95e20dd4081d6d7192ffefd4a808c8d94c9c1e552e06293b339027c3a7777671  private-expiry-log
 ```
+
+## A voter restart during maintenance on 20 December 2026
+
+On `cvl-lab-a`, the Ubuntu ARM64 worker, two runs of the
+[separate supervisor test](../../docs/lab.md#a-voter-restart-during-an-installed-extension)
+used a nested KVM guest and a single voter. Times are UTC for the outer
+command and nanoseconds on the worker's boot clock for VM events.
+The controller process remained alive in both runs. The test stopped
+its renewal listener and closed the voter store. Only after the
+supervisor saw the same generation running past its ordinary completion
+bound did the voter reopen, elect itself in a higher term and reopen the
+listener. The ordinary grant came over a fresh mutual TLS connection.
+
+### Store restart without clearance
+
+The `cb0f08030` test binary ran at 22:29:55–22:33:11. This revision
+stopped the voter as a fault, without asking for shutdown clearance.
+The host ran through a 120 s maintenance offer on the fixture bound.
+Both test processes passed.
+
+| Observation | Boot time | Bound |
+| --- | ---: | ---: |
+| Boot marker | 3410030517887 | Initial due 3493878840269 |
+| Running before voter restart | 3508114102348 | Ordinary completion 3508085095690 |
+| Running after the new grant | 3537327071686 | Maintenance completion 3537296740341 |
+| Watchdog halt record observed | 3598237725481 | Renewed due 3598114800510 |
+| Stopped observed | 3598241651331 | Renewed completion 3600314800510 |
+
+The same binary reran the [ingress trial](#ingress-into-a-protected-kvm-guest-on-20-december-2026)
+with the guest probe from `15ff29b12` at 22:33:18–22:35:04.
+The first write after the deadline at 3636767875652 came 32.33 ms
+later. The established stream was closed by 3636800434448. The guest
+reported one connection and two requests at expiry, with stale state
+and after catch-up. Three new admissions to the retained backend
+succeeded. All three test processes passed. This run still supplied
+the mesh plans and snapshots.
+
+```text
+37529bbb53760a4ce8dad05ffe1e4d4d6d98437eb205051e00787860726039ec  daemon-test-binary
+8929ab25d4b0c362febbd53da59eb1e62ba1f2f0e8df55e89d469aa118a107ed  private-restart-log
+508bd613615a84e931d9a77aa1a5ac8ad8dccc915dab62634010488666529ee8  private-ingress-repeat-log
+```
+
+### Store restart with authenticated confirmation
+
+The worker ran `46fe95e7c` from 22:37:33 to 22:40:49. The test
+listener refused an unauthenticated client. The store rejected the
+other enrolled host's acknowledgement and confirmation for the running
+host. It counted the real sender once. With fresh applied state the
+shutdown gate refused both missing timing and a 200 s outage. Using
+the 160 s offer and fixture timing, it allowed 110 s with 24.295 s
+to spare. Closing the voter took 1.535 ms. From that close to the
+return of the renewal listener took 92.575 s. After election, the
+gate refused the prior term's clearance.
+
+| Observation | Boot time | Bound |
+| --- | ---: | ---: |
+| Boot marker | 3868030369947 | Initial due 3951952158029 |
+| Running before voter restart | 3966180554167 | Ordinary completion 3966158323316 |
+| Running after the new grant | 4035350646361 | Maintenance completion 4035328349621 |
+| Watchdog halt record observed | 4056293682455 | Renewed due 4056182427904 |
+| Stopped observed | 4056295194486 | Renewed completion 4058382427904 |
+
+Both test processes passed. One execution remained admitted. Its arm
+and durable record carried the renewed deadline. The halt record
+appeared 111.25 ms after that deadline, within the 2.2 s allowance.
+
+The test listener and relay carried the maintenance frames over mutual
+TLS and stayed up during the stop. The supervisor used its binding
+directly. The real renewal listener handled the new ordinary grant.
+Both sides shared a boot clock. This demonstrates the shutdown decision
+under supplied timing and VM state at the recorded samples. It leaves
+independent clock qualification, the deployed maintenance channel and
+an actual controller process shutdown open.
+
+```text
+7586abe0d2f57408a056f7d0f21f19836234edb1c1f57ff9b05624c758887940  daemon-test-binary
+05a113c9ea1501d6c580736066501086bf4022837f7dbcb2c16603519aa2be5d  private-authenticated-restart-log
+```
