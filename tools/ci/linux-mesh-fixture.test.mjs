@@ -279,7 +279,7 @@ function provisioning({ mode = 'prepare', probe = 'ready', dryRun = true, args =
 // The real prepare refuses a non-root caller before it reads forwarding, so
 // this runs a copy without that check, with its state beneath the copy.
 function preparePastRootCheck(probe) {
-  const directory = mkdtempSync(join(tmpdir(), 'cnv-mesh-prepare-'));
+  const directory = mkdtempSync(join(tmpdir(), 'cvl-mesh-prepare-'));
   try {
     let text = readFileSync(new URL('../lab/mesh/provision-linux.sh', import.meta.url), 'utf8');
     for (const [from, to] of [['$EUID != 0', '0 != 0'], ['state_dir=/run/canaveral-mesh', `state_dir='${directory}/state'`]]) {
@@ -371,6 +371,12 @@ test('mesh provisioning dry run plans only owned links and exact routes', () => 
   assert.doesNotMatch(dryRun.stdout, /"family":"ip6"|"chain":"inputs"/);
   assert.match(provisioning({probe: 'unfiltered'}).stdout, /nftables IPv4\/inet forward base chains: none/);
   assert.match(provisioning({probe: 'unknown'}).stdout, /nftables IPv4\/inet forward base chains: unknown/);
+  // The disposable wire fixtures name their own objects cvl-. The daemon's
+  // mesh interface is a product name and keeps the old prefix.
+  for (const [script, product] of [['test-linux.sh', []], ['test-daemon-linux.sh', ['cnvwg0']]]) {
+    const text = readFileSync(new URL(`../lab/mesh/${script}`, import.meta.url), 'utf8');
+    assert.deepEqual([...new Set(text.match(/cnv[\w-]*/gi))], product, script);
+  }
 });
 
 test('mesh provisioning rejects malformed and overlapping arguments', () => {

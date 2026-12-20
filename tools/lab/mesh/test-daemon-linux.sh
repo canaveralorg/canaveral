@@ -19,12 +19,12 @@ client="$(dirname "$daemon")/canaveral"
 umask 077
 scratch=$(mktemp -d)
 pins="$scratch/bpffs"
-a="cnv-daemon-a-$$"
-b="cnv-daemon-b-$$"
-host_a="cnv-host-a-$$"
-host_b="cnv-host-b-$$"
-router="cnv-router-$$"
-guest="cnv-guest-$$"
+a="cvl-daemon-a-$$"
+b="cvl-daemon-b-$$"
+host_a="cvl-host-a-$$"
+host_b="cvl-host-b-$$"
+router="cvl-router-$$"
+guest="cvl-guest-$$"
 provision="$(dirname "$0")/provision-linux.sh"
 topology_a=false topology_b=false
 pids=()
@@ -155,7 +155,7 @@ prepare_topology() {
   # named mesh namespace in this fixture's shared mount namespace.
   local -a approval=()
   if [[ $mode == prepare ]]; then approval=(--acknowledge-host-forwarding); fi
-  nsenter --net="/run/netns/$host" bash "$provision" "$mode" "${approval[@]}" --namespace "$namespace" --host-link cnvhost0 \
+  nsenter --net="/run/netns/$host" bash "$provision" "$mode" "${approval[@]}" --namespace "$namespace" --host-link cvlhost0 \
     --installation "$installation" --node "$id" --gateway 169.254.241.1 \
     --endpoint "198.18.124.$number" --peer "198.18.124.$peer=$next_hop"
 }
