@@ -97,7 +97,9 @@ export function parseLossTimingProfile(bytes, expectedVersion) {
   need(exactKeys(profile, ['version', 'provenance', 'evidence', 'executions'], ['meshDrain']),
     'The profile must have version, provenance, evidence, executions and optionally meshDrain, and nothing else.');
   need(Number.isSafeInteger(profile.version) && profile.version > 0, 'The profile version must be a positive integer.');
-  need(profile.version === expectedVersion, `The profile has version ${profile.version}, not the expected ${expectedVersion}.`);
+  if (expectedVersion !== undefined) {
+    need(profile.version === expectedVersion, `The profile has version ${profile.version}, not the expected ${expectedVersion}.`);
+  }
   need(profile.provenance !== 'measured-native',
     'A lab profile cannot claim measured-native provenance; native trials determine production values.');
   need(profile.provenance === 'measured-lab',

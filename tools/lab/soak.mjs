@@ -85,8 +85,8 @@ export function soakLinkFor(check, guests) {
       slot.targets.includes(link.ssh_client)));
 }
 const atLeast = (value, floor) => ns.test(value ?? '') && ns.test(floor ?? '') && BigInt(value) >= BigInt(floor);
-const blockedAttempts = new Set(['no_qualified_timing_profile', 'loss_timing_profile_lab_only',
-  'loss_timing_profile_incomplete', 'loss_raft_admission_refused']);
+const profileGaps = new Set(['no_qualified_timing_profile', 'loss_timing_profile_lab_only',
+  'loss_timing_profile_incomplete']);
 const matchesProfile = (actual, expected) => expected?.status === 'applied' &&
   ['status', 'version', 'provenance', 'sha256', 'meshDrain'].every(field => actual?.[field] === expected[field]);
 
@@ -190,14 +190,20 @@ export function assessSoak({ host, workload, execution, controls, guests, second
     const from = starts[slot.guest]?.before?.realtime_ns;
     // The guest query includes two minutes of history for finding the last
     // live deadline. Without a start, that history cannot prove a fault.
-    if (!from) continue;
     for (const row of seen.core) {
+      if (!from) break;
       // Count an entry without a usable timestamp rather than drop it.
       const at = /^[1-9][0-9]*$/.test(String(row.realtime_us ?? '')) ? String(row.realtime_us) + '000' : null;
       if (from && at && !atLeast(at, from)) continue;
       const entry = `${slot.guest}: ${row.condition} for node ${row.node}`;
       if (row.condition === 'protected_host_loss_recorded') falseLoss.push(entry);
-      else if (blockedAttempts.has(row.condition)) blockedLoss.push(entry);
+      // The detector asks for admission from the first suspect interval.
+      // Raft is expected to refuse until the full loss bound has elapsed.
+      else if (row.condition === 'loss_raft_admission_refused') blockedLoss.push(entry);
+      else if (profileGaps.has(row.condition)) {
+        blockedLoss.push(entry);
+        missing.push(`${entry}: loss timing was not qualified.`);
+      }
       else if (row.condition === 'protected_vm_replacement') replacement.push(entry);
       else if (row.condition === 'protected_host_suspect') suspects.push(entry);
     }
@@ -219,10 +225,10 @@ export function assessSoak({ host, workload, execution, controls, guests, second
     if (clock?.error) missing.push(`${guest}: clock calibration ${clock.error}`);
   }
 
-  const failures = { false_loss: falseLoss, blocked_loss: blockedLoss, replacement, stop, disruption };
+  const failures = { false_loss: falseLoss, replacement, stop, disruption };
   const failed = Object.values(failures).some(list => list.length);
   const verdict = failed ? 'failed' : missing.length ? 'inconclusive' : 'passed';
-  return { verdict, ...failures, missing, suspects, renewals, other_host_executions: [...new Set(otherHost)] };
+  return { verdict, ...failures, blocked_loss: blockedLoss, missing, suspects, renewals, other_host_executions: [...new Set(otherHost)] };
 }
 
 export function defaultIo(receipt) {
@@ -245,8 +251,7 @@ export function defaultIo(receipt) {
 
 export async function runSoak({ receipt, hostName, workload, output, seconds, timingProfile }, io) {
   const { guests, host, controls } = soakPlan(receipt, hostName, workload, seconds, timingProfile !== undefined);
-  const profile = timingProfile === undefined ? undefined
-    : parseLossTimingProfile(timingProfile, JSON.parse(timingProfile.toString('utf8')).version);
+  const profile = timingProfile === undefined ? undefined : parseLossTimingProfile(timingProfile);
   const expectedTiming = profile && timingSummary(profile);
   const id = io.id();
   const abort = new AbortController();

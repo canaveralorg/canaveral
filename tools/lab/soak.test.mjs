@@ -401,9 +401,15 @@ test('phase1 soak assessment needs every observation for a pass', () => {
     const sample = base();
     sample.conditions['cnv-lab-c2'].core = [{ condition, node: node(5), realtime_us: '1766000001000000' }];
     const blocked = assessSoak(sample);
-    assert.equal(blocked.verdict, 'failed');
+    assert.equal(blocked.verdict, condition === 'loss_raft_admission_refused' ? 'passed' : 'inconclusive');
     assert.equal(blocked.blocked_loss.length, 1);
     assert.deepEqual(blocked.false_loss, [], 'refusal is distinct from a recorded loss');
+    const unqualified = assessSoak({ ...sample, expectedTiming: undefined });
+    assert.equal(unqualified.verdict, 'inconclusive');
+    assert.equal(unqualified.blocked_loss.length, 1);
+    sample.conditions['cnv-lab-c2'].core.push({ condition: 'protected_host_loss_recorded',
+      node: node(5), realtime_us: '1766000002000000' });
+    assert.equal(assessSoak(sample).verdict, 'failed', 'a recorded loss still fails the run');
     delete sample.starts['cnv-lab-c2'];
     assert.equal(assessSoak(sample).verdict, 'inconclusive', 'preflight history cannot prove an in-window fault');
   }

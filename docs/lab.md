@@ -438,13 +438,16 @@ The calibrations map each impaired interval onto the Mac's timeline.
 
 | Result | Meaning | Exit |
 | --- | --- | --- |
-| `passed` | All voters confirmed the measured profile throughout. Every observation is present. No loss was attempted or recorded, nothing replaced the VM, it never stopped, and every guest kept its boot and daemon. | 0 |
-| `failed` | A loss was recorded or blocked by admission or timing checks, a heartbeat for the VM came from another host or execution, a replacement condition was logged, the VM's scope was empty or its supervisor recorded a stop, or a guest's boot or daemon changed. | 1 |
+| `passed` | All voters confirmed the measured profile throughout. Every observation is present. No loss was recorded, nothing replaced the VM, it never stopped, and every guest kept its boot and daemon. | 0 |
+| `failed` | A loss was recorded, a heartbeat for the VM came from another host or execution, a replacement condition was logged, the VM's scope was empty or its supervisor recorded a stop, or a guest's boot or daemon changed. | 1 |
 | `inconclusive` | Evidence is missing: the soak was interrupted, an observation failed, an impairment was not confirmed from start to end, a start receipt differed from the preflight link, targets or qdiscs, netem saw no packets, removal did not restore the original qdiscs, no renewal grant or deadline covered the soak, or a clock calibration failed. | 3 |
 
 A refusal records `refused` and exits 1. Suspicion alone is listed separately.
-Blocked loss attempts appear under `blocked_loss`. A run without an applied,
-verified profile is inconclusive unless a definite failure was observed.
+Blocked loss attempts appear under `blocked_loss`. Raft can refuse a loss
+as soon as the node becomes suspect, while the required wait is still
+running. That refusal alone does not affect the verdict. Missing, incomplete
+or ineligible timing evidence makes the run inconclusive unless a definite
+failure was observed.
 See the [first five-minute run](../tools/lab/cluster-results.md#first-five-minute-impairment)
 for an example of a VM stopping without a recorded loss.
 
