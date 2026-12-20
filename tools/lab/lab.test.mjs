@@ -1818,6 +1818,11 @@ test('phase1 apply-timing checks inputs and locks the exact managed voter topolo
   const profile = lab.path('timing profile.json');
   const measurement = lab.path('host timing.json');
   const args = ['apply-timing', receipt, profile, '12', measurement];
+  const spare = ['apply-timing', '--spare=cnv-lab-c4', ...args.slice(1)];
+  for (const invalid of [spare.with(1, '--spare=cnv-lab-c2'), spare.with(0, 'apply-pair-timing'), [...args, spare[1]],
+    [spare[0], spare[1], ...spare.slice(1)]]) {
+    assert.equal(lab.run(invalid, env).status, 2);
+  }
   for (const file of [receipt, profile, measurement]) writeFileSync(file, '{}');
   const calls = lab.calls().length;
   for (const invalid of [args.slice(0, -1), [...args, lab.path('missing')], args.with(1, lab.path('absent')),
@@ -1836,7 +1841,11 @@ test('phase1 apply-timing checks inputs and locks the exact managed voter topolo
   assert.match(lab.run(args, env).stderr, /three or four voters/);
   writeFileSync(receipt, '{"voters":4}');
   assert.match(lab.run(args, env).stderr, /cnv-lab-c4/);
+  assert.match(lab.run(spare, env).stderr, /spare requires three voters/);
   writeFileSync(receipt, '{"voters":3}');
+  // c4 is checked only in the opt-in path and is not added to the receipt.
+  assert.match(lab.run(spare, env).stderr, /not owned.*cnv-lab-c4|cnv-lab-c4.*not owned/);
+  assert.ok(!existsSync(lock));
   const result = lab.run(args, env);
   assert.equal(result.status, 1);
   assert.match(result.stderr, /lab apply-timing: Expected a managed phase1 deployment receipt/);

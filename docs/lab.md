@@ -792,10 +792,12 @@ using `--stage-only`. Then give
 ```sh
 node tools/lab/loss-clock-measure.mjs measure --spare=cnv-lab-c4 DEPLOY_RECEIPT OUTPUT_DIR [SECONDS ...]
 node tools/lab/loss-profile-compose.mjs --spare=cnv-lab-c4 DEPLOY_RECEIPT VERSION NEW_PROFILE_JSON MEASUREMENT...
-node tools/lab/loss-apply.mjs apply --spare=cnv-lab-c4 DEPLOY_RECEIPT NEW_PROFILE_JSON VERSION APPLY_RECEIPT...
+tools/lab/lab apply-timing --spare=cnv-lab-c4 DEPLOY_RECEIPT NEW_PROFILE_JSON VERSION APPLY_RECEIPT...
 ```
 
-Run them with the deployment's `CANAVERAL_LAB_HOME`. Each step reads c4 with
+Use the deployment's `CANAVERAL_LAB_HOME` and `CANAVERAL_LAB_PROFILE=phase1`.
+The apply command locks the lab and checks ownership of the five deployed
+guests and c4 before contacting the learner. Each step reads c4 with
 the read-only `inspect` operation and refuses unless it holds the receipt's
 staged build, this installation's replicated control store under a node ID
 of its own, an active service with the receipt's lab control settings, no

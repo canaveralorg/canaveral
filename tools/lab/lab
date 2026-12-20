@@ -63,7 +63,7 @@ Usage: tools/lab/lab create NAME [--no-nested]
        tools/lab/lab drain-move HOST DEPLOY_RECEIPT DESCRIPTOR VM_UUID EVIDENCE_DIR
        tools/lab/lab proof4 HOST DEPLOY_RECEIPT WORKLOAD_ID EVIDENCE_DIR
        tools/lab/lab soak HOST DEPLOY_RECEIPT WORKLOAD_ID EVIDENCE_DIR [SECONDS [LOSS_PROFILE]]
-       tools/lab/lab apply-timing DEPLOY_RECEIPT PROFILE_JSON VERSION MEASUREMENT_RECEIPT...
+       tools/lab/lab apply-timing [--spare=cnv-lab-c4] DEPLOY_RECEIPT PROFILE_JSON VERSION MEASUREMENT_RECEIPT...
        tools/lab/lab apply-pair-timing DEPLOY_RECEIPT PROFILE_JSON VERSION MEASUREMENT_RECEIPT...
        tools/lab/lab workload DEPLOY_RECEIPT DESCRIPTOR VM_UUID [--prepare-host=HOST]
        tools/lab/lab workload-status DEPLOY_RECEIPT DESCRIPTOR VM_UUID
@@ -245,6 +245,16 @@ case "$verb" in
     [[ ${CANAVERAL_LAB_PROFILE:-} == phase1 ]] || bad_usage 'soak requires the phase1 profile'
     ;;
   apply-timing|apply-pair-timing)
+    timing_options=()
+    if [[ ${2:-} == --spare* ]]; then
+      [[ $verb == apply-timing && $2 == --spare=cnv-lab-c4 ]] ||
+        bad_usage 'only apply-timing takes --spare=cnv-lab-c4'
+      timing_options=("$2")
+      set -- "$verb" "${@:3}"
+    fi
+    for argument in "${@:2}"; do
+      [[ $argument != --spare* ]] || bad_usage "$verb requires --spare only once, immediately after apply-timing"
+    done
     [[ $# -ge 5 && -f $2 && -f $3 && $4 =~ ^[1-9][0-9]{0,14}$ ]] ||
       bad_usage "$verb requires DEPLOY_RECEIPT PROFILE_JSON VERSION MEASUREMENT_RECEIPT..."
     [[ ${CANAVERAL_LAB_PROFILE:-} == phase1 ]] || bad_usage "$verb requires the phase1 profile"
@@ -1108,6 +1118,10 @@ case "$verb" in
       if [[ $verb == apply-timing && $voters != 3 && $voters != 4 ]]; then
         die 'apply-timing needs three or four voters to keep quorum during restarts'
       fi
+      if [[ $verb == apply-timing && ${#timing_options[@]} -gt 0 ]]; then
+        [[ $voters == 3 ]] || die 'apply-timing with a spare requires three voters'
+        spares=(cnv-lab-c4)
+      fi
       if [[ $verb == apply-pair-timing && $voters != 2 ]]; then
         die 'apply-pair-timing applies only to the disposable two-voter pair; use apply-timing for three or four voters'
       fi
@@ -1134,7 +1148,7 @@ case "$verb" in
     elif [[ $verb == reset ]]; then
       supervise node "$script_dir/phase1-deploy.mjs" reset "--voters=$voters" "${deploy_guests[@]}"
     elif [[ $verb == apply-timing ]]; then
-      supervise node "$script_dir/loss-apply.mjs" apply "$@"
+      supervise node "$script_dir/loss-apply.mjs" apply ${timing_options[@]+"${timing_options[@]}"} "$@"
     elif [[ $verb == apply-pair-timing ]]; then
       supervise node "$script_dir/loss-apply-pair.mjs" apply-pair "$@"
     elif [[ $verb == drain-move ]]; then
