@@ -21,6 +21,9 @@
 //!   reads the published store back read-only, without starting it, and
 //!   checks the recovered identities, authority and retained history (see
 //!   [`read_back`]).
+//! - `restart` repeats `publish`, then starts and shuts down the verified
+//!   publication twice with a fresh, single-node memory transport each time.
+//!   If publication was skipped, no store is started.
 //!
 //! Each invocation copies the inputs again into a fresh private work
 //! directory, works only on those copies and removes them before it
@@ -31,6 +34,7 @@
 //! a private temporary root, and check the main refusals for unsafe input.
 
 use super::*;
+use crate::replication::renewal::origin_bound_cutoff;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use canaveral_domain::{persistence::recovery_key, RecoveryApproval, RecoveryLogPosition};
 use sha2::{Digest, Sha256};
@@ -77,6 +81,7 @@ enum Stage {
     Derive,
     Intake,
     Publish,
+    Restart,
 }
 
 /// The sanitised result of one invocation, in order.
@@ -119,7 +124,8 @@ async fn offline_rehearsal_on_detached_copies() {
         Ok("derive") => Stage::Derive,
         Ok("intake") => Stage::Intake,
         Ok("publish") => Stage::Publish,
-        _ => panic!("REHEARSAL refused: {STAGE} must be derive, intake or publish"),
+        Ok("restart") => Stage::Restart,
+        _ => panic!("REHEARSAL refused: {STAGE} must be derive, intake, publish or restart"),
     };
     let digest = std::env::var(SUMS_DIGEST)
         .unwrap_or_else(|_| panic!("REHEARSAL refused: {SUMS_DIGEST} is required"));
@@ -175,11 +181,21 @@ async fn run_in(
             write_manifests(&root.join(OUTPUT), &cut)?;
             report.put("manifests_written", cut.survivors.len());
         }
-        Stage::Intake | Stage::Publish => {
+        Stage::Intake | Stage::Publish | Stage::Restart => {
             let approvals = inputs.approvals(&cut)?;
             let receipts = take_in(&cut, approvals, now, &mut report).await?;
-            if stage == Stage::Publish {
-                seed_and_publish(&cut, &receipts, &mut report).await?;
+            if stage != Stage::Intake {
+                let published = seed_and_publish(&cut, &receipts, &mut report).await?;
+                match (stage, published) {
+                    (Stage::Restart, Some(published)) => {
+                        let expected = Expected::of(&cut, receipts.candidate, &published.receipt)?;
+                        restart_published(&published, &expected, &mut report).await?;
+                    }
+                    (Stage::Restart, None) => {
+                        report.put("restart", "skipped:publication-skipped");
+                    }
+                    _ => {}
+                }
             }
         }
     }
@@ -1291,15 +1307,21 @@ impl crate::replication::MembershipDomainEffect for StandInEffect {
 /// The version publication uses when no retained entry records one.
 const STAND_IN_EFFECT: &str = "offline-rehearsal-stand-in";
 
+/// A target in the private work directory, after independent read-back.
+struct VerifiedPublication {
+    target: PathBuf,
+    receipt: PublishReceipt,
+    copied_renewal_samples: usize,
+}
+
 /// Seed and publish only from an empty replay tail with no active holds,
 /// under a test clock and the stand-in domain effect, then read the
-/// published store back; otherwise stop after intake. Returns the receipt
-/// of a publication.
+/// published store back. Otherwise stop after intake.
 async fn seed_and_publish(
     cut: &Cut,
     taken: &Taken,
     report: &mut Report,
-) -> Result<Option<PublishReceipt>, Refusal> {
+) -> Result<Option<VerifiedPublication>, Refusal> {
     let selected = &cut.survivors[cut.selected];
     let skip = if selected.inspection.tail != selected.inspection.applied {
         Some("replay-tail-not-empty")
@@ -1413,7 +1435,98 @@ async fn seed_and_publish(
         .or_else(|_| refuse("the publication target could not be derived"))?;
     let shown = read_back(&target, &Expected::of(cut, taken.candidate, &published)?)?;
     shown.describe(report);
-    Ok(Some(published))
+    Ok(Some(VerifiedPublication {
+        target,
+        receipt: published,
+        copied_renewal_samples: shown.copied_renewal_samples,
+    }))
+}
+
+async fn restart_published(
+    published: &VerifiedPublication,
+    expected: &Expected<'_>,
+    report: &mut Report,
+) -> Result<(), Refusal> {
+    use tokio::time::timeout;
+
+    let marker = expected.marker;
+    let local = PeerIdentity::from_marker(marker, expected.incarnation);
+    let limit = crate::STARTUP_TIMEOUT;
+    report.put("copied_renewal_samples", published.copied_renewal_samples);
+    for phase in ["first_start", "restart"] {
+        let network = MemoryNetwork::new(1, Arc::new(TokioClock));
+        let transport = network
+            .attach(local)
+            .or_else(|_| refuse("could not attach the isolated test transport"))?;
+        // Give the store's own readiness deadline time to run its cleanup.
+        let store = timeout(
+            limit * 2,
+            SqliteStore::open_replicated(
+                &published.target,
+                marker,
+                ReplicationOptions::new(transport),
+            ),
+        )
+        .await
+        .or_else(|_| refuse(format!("{phase} timed out")))?
+        .or_else(|_| refuse(format!("{phase} refused the verified image")))?;
+
+        let checked = timeout(limit, check_started(&store, local, expected)).await;
+        // Shut down even if a check refused or timed out.
+        timeout(limit, store.shutdown())
+            .await
+            .or_else(|_| refuse(format!("{phase} shutdown timed out")))?
+            .or_else(|_| refuse(format!("{phase} shutdown failed")))?;
+        checked.or_else(|_| refuse(format!("{phase} checks timed out")))??;
+        report.put(phase, "verified");
+    }
+    Ok(())
+}
+
+async fn check_started(
+    store: &SqliteStore,
+    local: PeerIdentity,
+    expected: &Expected<'_>,
+) -> Result<(), Refusal> {
+    if store.marker() != expected.marker
+        || !store
+            .is_sole_voter()
+            .await
+            .or_else(|_| refuse("the started store's roster could not be read"))?
+    {
+        return refuse("the started store is not the candidate alone in the approved epoch");
+    }
+    let trust = store.applied_trust();
+    {
+        let trust = trust.borrow();
+        if trust.pending_learner.is_some()
+            || trust.issuers.len() != 1
+            || !trust
+                .issuers
+                .get(&local.node_id)
+                .is_some_and(|(identity, ca)| *identity == local && *ca == expected.ca)
+        {
+            return refuse("the started store's trust is not the candidate's carried CA alone");
+        }
+    }
+    let (key, (floor, cutoff, watermark)) = store
+        .database
+        .run(|handle| {
+            let db = &handle.connection;
+            Ok((local_public_key(db)?, origin_bound_cutoff(db)?))
+        })
+        .await
+        .or_else(|_| refuse("the started store's persisted state could not be read"))?;
+    if key.as_ref() != Some(&expected.source.key) {
+        return refuse("the started store does not carry the frozen recovery key");
+    }
+    if serde_json::to_value(floor).ok().as_ref() != Some(&expected.source.frozen.renewal_floor)
+        || cutoff.is_some()
+        || watermark.is_some()
+    {
+        return refuse("the started store did not keep the floor without old clock samples");
+    }
+    Ok(())
 }
 
 /// What the published store must show, from the derived cut and the
@@ -1426,6 +1539,8 @@ struct Expected<'a> {
     receipt: &'a PublishReceipt,
     /// The candidate's member of the frozen roster, as JSON.
     member: serde_json::Value,
+    /// The candidate's enrolled incarnation from that same roster.
+    incarnation: u64,
     /// The control CA that member carries.
     ca: canaveral_domain::PublicControlCa,
     lost: &'a BTreeSet<Uuid>,
@@ -1455,6 +1570,7 @@ impl<'a> Expected<'a> {
             epoch: cut.epoch,
             receipt,
             member: serde_json::to_value(member).unwrap(),
+            incarnation: member.incarnation(),
             ca,
             lost: &cut.lost,
             source,
@@ -1474,6 +1590,7 @@ struct Shown {
     lost_without_row: usize,
     retained_renewals: usize,
     renewal_floor: bool,
+    copied_renewal_samples: usize,
     dispatch_inherited: bool,
 }
 
@@ -1835,9 +1952,8 @@ fn read_published(db: &Connection, e: &Expected<'_>) -> StorageResult<Result<Sho
     {
         return refused("the retained renewal history is not valid in the new epoch");
     }
-    let floor = raft_state::<serde_json::Value>(db, "renewal")?
-        .map_or(serde_json::Value::Null, |state| state["floor"].clone());
-    if floor != source.frozen.renewal_floor {
+    let renewal = raft_state::<serde_json::Value>(db, "renewal")?.unwrap_or_default();
+    if renewal["floor"] != source.frozen.renewal_floor {
         return refused("the published store does not carry the renewal floor unchanged");
     }
 
@@ -1849,7 +1965,11 @@ fn read_published(db: &Connection, e: &Expected<'_>) -> StorageResult<Result<Sho
         lost_already_revoked: already,
         lost_without_row: without_row,
         retained_renewals: grants.len(),
-        renewal_floor: !floor.is_null(),
+        renewal_floor: !renewal["floor"].is_null(),
+        copied_renewal_samples: ["cutoff", "pending_watermark"]
+            .into_iter()
+            .filter(|field| !renewal[*field].is_null())
+            .count(),
         dispatch_inherited: !dispatch.is_null(),
     }))
 }
@@ -2175,6 +2295,12 @@ async fn the_driver_takes_one_of_two_to_publication_and_stops_before_a_replay_ta
     assert_eq!(stopped.get("seed"), Some("skipped:replay-tail-not-empty"));
     assert_eq!(stopped.get("publish"), Some("skipped"));
     assert_eq!(stopped.get("readback"), None);
+    let stopped = root.run(Stage::Restart, &digest).await.unwrap();
+    assert_eq!(stopped.get("seed"), Some("skipped:replay-tail-not-empty"));
+    assert_eq!(stopped.get("publish"), Some("skipped"));
+    assert_eq!(stopped.get("restart"), Some("skipped:publication-skipped"));
+    assert_eq!(stopped.get("readback"), None);
+    assert_eq!(stopped.get("first_start"), None);
 }
 
 #[tokio::test]
@@ -2204,6 +2330,12 @@ async fn the_driver_stops_after_intake_when_the_applied_image_has_maintenance_ho
     assert_eq!(stopped.get("seed"), Some("skipped:holds-present"));
     assert_eq!(stopped.get("publish"), Some("skipped"));
     assert_eq!(stopped.get("readback"), None);
+    let stopped = root.run(Stage::Restart, &digest).await.unwrap();
+    assert_eq!(stopped.get("seed"), Some("skipped:holds-present"));
+    assert_eq!(stopped.get("publish"), Some("skipped"));
+    assert_eq!(stopped.get("restart"), Some("skipped:publication-skipped"));
+    assert_eq!(stopped.get("readback"), None);
+    assert_eq!(stopped.get("first_start"), None);
     root.assert_clean();
 }
 
@@ -2296,6 +2428,35 @@ async fn the_driver_reads_back_a_publication_that_carries_retained_renewals_and_
     assert!(!printed.contains("mesh-key"));
 }
 
+#[tokio::test]
+async fn the_driver_starts_and_restarts_the_verified_publication() {
+    use crate::replication::renewal::{save_origin_bound_cutoff, RenewalInstant};
+
+    let lone = lone_with_retained_history().await;
+    let db = lone.db();
+    let floor = LogPosition::from_log_id(&raft::last_applied(&db).unwrap().unwrap());
+    let copied = RenewalInstant {
+        origin: Uuid::from_u128(123),
+        elapsed_nanos: 456,
+    };
+    save_origin_bound_cutoff(&db, floor, Some(copied), None).unwrap();
+    drop(db);
+    let root = Root::new(&[&lone]);
+    let (_, digest) = root.derive_and_sign(1).await;
+
+    let published = root.run(Stage::Publish, &digest).await.unwrap();
+    assert_eq!(published.get("readback"), Some("verified"));
+    assert_eq!(published.get("first_start"), None);
+    assert_eq!(published.get("restart"), None);
+
+    let restarted = root.run(Stage::Restart, &digest).await.unwrap();
+    assert_eq!(restarted.get("readback"), Some("verified"));
+    assert_eq!(restarted.get("copied_renewal_samples"), Some("1"));
+    assert_eq!(restarted.get("first_start"), Some("verified"));
+    assert_eq!(restarted.get("restart"), Some("verified"));
+    assert_eq!(restarted.get("inputs_unchanged"), Some("true"));
+}
+
 /// Run the driver's derive, intake, publish and read-back on a private
 /// copy of `survivor`, and keep the published store for inspection.
 async fn published_copy(survivor: &Survivor) -> (tempfile::TempDir, Cut, PublishReceipt) {
@@ -2318,12 +2479,12 @@ async fn published_copy(survivor: &Survivor) -> (tempfile::TempDir, Cut, Publish
     fs::write(&manifest, serde_json::to_vec(&cut.manifest(0)).unwrap()).unwrap();
     let signed = serde_json::from_slice(&sign_manifest(&manifest)).unwrap();
     let taken = take_in(&cut, vec![signed], NOW, &mut report).await.unwrap();
-    let receipt = seed_and_publish(&cut, &taken, &mut report)
+    let published = seed_and_publish(&cut, &taken, &mut report)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(report.get("readback"), Some("verified"));
-    (work, cut, receipt)
+    (work, cut, published.receipt)
 }
 
 #[tokio::test]

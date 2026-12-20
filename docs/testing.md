@@ -514,11 +514,12 @@ single-link regular files with the same owner and no group or other access.
   the stored marker.
 - `approval-0.json` and, for two survivors, `approval-1.json`, the output of
   `canaveral recovery-key approve` for the manifest with the same number, for
-  the intake and publish stages;
+  the intake, publish and restart stages;
 - `SHA256SUMS`, in `sha256sum` text format, for every other file.
 
 Any other file, link or SQLite sidecar is refused. Run one stage per
-invocation; `STAGE` is `derive`, `intake` or `publish`:
+invocation. Set `CANAVERAL_OFFLINE_REHEARSAL_STAGE` to `derive`, `intake`,
+`publish` or `restart`:
 
 ```sh
 CANAVERAL_OFFLINE_REHEARSAL=disposable-copies-only \
@@ -627,19 +628,35 @@ requires it gone. The readback never builds or installs a snapshot of the
 new epoch. Its control state and history check is the one a joining
 member's snapshot validation uses, run on the published state.
 
-Stand-ins remain: the test-only `Enabled` entry, the default replay policy,
+The opt-in `restart` stage starts from fresh copies and runs the same
+publication and independent read-only readback. When publication is skipped,
+it reports `restart=skipped:publication-skipped` and starts nothing. After
+`readback=verified`, it opens only the newly published work image, shuts
+it down, then opens and shuts down that same image again. Each open uses a
+fresh in-process `MemoryNetwork` with only the candidate attached. Open,
+checks and shutdown have bounded timeouts. `first_start=verified` and
+`restart=verified` each require a clean shutdown and a running store that
+showed the candidate's installation, node and next epoch as sole voter,
+with its carried CA as sole issuer and its mirrored recovery key intact.
+`copied_renewal_samples` counts the cutoff and watermark present at readback.
+Both starts check that the renewal floor remains and both samples are absent
+without a qualified renewal clock.
+
+The rehearsal uses the test-only `Enabled` entry, the default replay policy,
 the seed timing and two test clock samples, caller-asserted survivor
 authentication and a domain effect that applies the domain's own
 `remove_control_authority` under the version the frozen log records (or a
-placeholder when no retained entry records one). No daemon, network,
-transport or TLS is involved. The published store is never started, so the
-readback cannot show that its copied renewal cutoff is forgotten at first
-start, that it serves or replicates, or that a member joins it. Host
-fences, replaying a tail, seeding with active holds, the daemon's replay gate and
-the real signing machine remain outside this check. Six regular tests
-use fixture stores. One gives the selected survivor a fully applied log
+placeholder when no retained entry records one). The restart evidence is
+local store startup only. Production recovery, daemon startup, real
+transports and TLS, replication or rejoin, signing or dispatch authority,
+host fencing, replaying a tail, draining holds, and wait timing on a
+qualified clock remain untested here. Seven regular tests use fixture stores.
+One gives the selected survivor a fully applied log
 with two offers and an activation. Intake succeeds and the driver reports
-`seed=skipped:holds-present` and `publish=skipped`. Another gives it a
+`seed=skipped:holds-present` and `publish=skipped`. The restart stage
+also stops on that fixture and on a fixture with an unapplied tail. A
+positive restart fixture carries a sampled renewal cutoff into publication
+and checks that it is absent after both opens. Another gives the survivor a
 retained renewal grant with no active confirmation, the initial dispatch
 capability and a renewal floor, but no hold. The driver publishes, and the
 readback reports them carried. A further test runs the same pipeline on a
