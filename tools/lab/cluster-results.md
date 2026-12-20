@@ -1333,3 +1333,44 @@ ccbdc175d6c23e8d175dde89637d70252c51f9ec225c414a99563b6d56ba8ab8  h1 watchdog
 71036f00685cdad4e41d6a045e1b627dbb0fc54169e71fe48b9582334669d4d4  applied profile
 02867b77b3a268afe119f7ad67236fee9b6189daa4b322502ff4685373cb20ad  proof 2, daemon paused
 ```
+
+### Proof 2 with the daemon killed
+
+From 02:01:00 to 02:03:30 UTC on 20 December, the operator killed h1's
+daemon during a network cut on a fresh three-voter Linux installation.
+The build was `e1a55cac6`. The timing profile used a new 300-second
+measurement and two h1 watchdog stops, with the same installation window
+check as the pause trial. All three voters reported version 3 and the
+same digest.
+
+The supervisor confirmed the original scope empty at 2,332,358,836,846 ns
+on h1's boot clock. The earliest replacement authority request on h2
+followed at least **48.283 seconds** later. The leader recorded loss,
+revocation, the mesh wait and placement. The time from the final heartbeat
+to observing the replacement running was 138.182–143.388 seconds.
+
+The original grader at `18c531b15` returned `inconclusive`. In the first
+round, the daemon was restarting and its status omitted the guest boot.
+The independent unit probe in that round recorded the expected boot,
+the unchanged supervisor invocation and systemd's automatic restart.
+The next round saw a new daemon invocation on the same boot. Reassessing
+the unchanged receipt with `573fe7a92` passed. The two records are kept
+separately. A conflicting boot in either source still prevents a pass.
+
+The fault helpers confirmed cleanup. A separate check found all five
+daemons active and unfrozen, no fault tables, one VM scope on h2 and
+permit 2 ready at generation 1. The operator deleted the VM, checked
+both hosts empty and reset the installation. None of the three cut
+trials demonstrates the 120-second power-off bound.
+
+SHA-256 digests of the private receipts follow.
+
+```text
+fd60ad76df07aa73e87f367972dfa98a6995211bc088d4b67c2964733366f52d  deployment
+443ecf4cd74c43e9bf33d2c9558903269812712c2aeba526e7538b38596eb2be  clock samples
+abfffc8ba893c889f9846e580775bd7698f09305f13e1ee5f3e51d802e36979e  h1 watchdog
+4334fad506bcb8fe76c71ecce7e5c4842ed6e7b9039e67cb1919dde4fca4aca0  measured profile
+a1d17fd4693bff1786281c3df7f013d46f33f4e615da7332ac744e660cb105ab  applied profile
+316294c713cb5b3c0115e58466fd21b8f82ee769e366ece4df157190550f50a8  original, daemon killed
+f7cfbfa93c948d5cc9afbd646d5c684c59175a435e36fd573c6faff60d390558  independent regrade
+```
