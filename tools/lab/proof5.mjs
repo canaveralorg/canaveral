@@ -39,7 +39,7 @@ const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const ns = /^(0|[1-9][0-9]{0,19})$/;
 const invocation = /^[0-9a-f]{32}$/;
 const cutIdPattern = /^[0-9a-f]{32}$/;
-const slots = ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-c4', 'cnv-lab-h1', 'cnv-lab-h2'];
+const slots = ['cvl-lab-c1', 'cvl-lab-c2', 'cvl-lab-c3', 'cvl-lab-c4', 'cvl-lab-h1', 'cvl-lab-h2'];
 const endpoints = ['198.18.124.1', '198.18.124.2', '198.18.124.3', '198.18.124.4', '198.18.124.5', '198.18.124.6'];
 const labPath = fileURLToPath(new URL('./lab', import.meta.url));
 const seconds = n => BigInt(n) * 1_000_000_000n;
@@ -98,7 +98,7 @@ const meshRecord = mesh => typeof mesh?.namespace === 'string' && /^[a-zA-Z0-9][
 // The actor is c1, where the operator session lives. The peer receives no
 // requests from it. The two remaining voters are the interim leader and the
 // quiet voter used to steer elections.
-export function proof5Plan(receipt, { workload, peer = 'cnv-lab-c2', cutS, receiptPath, profile, profileSha256 }) {
+export function proof5Plan(receipt, { workload, peer = 'cvl-lab-c2', cutS, receiptPath, profile, profileSha256 }) {
   requireProof5(receipt?.status === 'deployed' && receipt.voters === 4 && /^[a-f0-9]{64}$/.test(receipt.build_sha256 ?? '') &&
     /^[a-f0-9]{40}$/.test(receipt.commit ?? '') && uuid.test(receipt.installation_id ?? '') &&
     Array.isArray(receipt.guests) && receipt.guests.length === slots.length &&
@@ -111,7 +111,7 @@ export function proof5Plan(receipt, { workload, peer = 'cnv-lab-c2', cutS, recei
     // Lima's shared link gives .1 to a guest when the gateway holds .2.
     !['192.168.104.1', '192.168.104.2'].every(gateway => receipt.guests.some(slot => slot.management_ipv4 === gateway)) &&
     new Set(receipt.guests.map(slot => slot.node_id)).size === slots.length,
-  'Expected a deployed four-voter receipt with exactly cnv-lab-c1 to c4, h1 and h2.');
+  'Expected a deployed four-voter receipt with exactly cvl-lab-c1 to c4, h1 and h2.');
   const guests = receipt.guests.map((slot, i) => ({
     guest: slot.guest, role: slot.expected_role, node_id: slot.node_id, boot_id: slot.boot_id,
     management_ipv4: slot.management_ipv4, endpoint: endpoints[i], placement: slot.placement,
@@ -135,7 +135,7 @@ export function proof5Plan(receipt, { workload, peer = 'cnv-lab-c2', cutS, recei
     'Expected the workload reservation UUID (tools/lab/phase1-workload-id.mjs), not a VM resource UUID.');
   const actor = voters[0];
   const target = voters.find(slot => slot.guest === peer && slot !== actor);
-  requireProof5(target, '--peer must be cnv-lab-c2, c3 or c4.');
+  requireProof5(target, '--peer must be cvl-lab-c2, c3 or c4.');
   const [interim, quiet] = voters.filter(slot => slot !== actor && slot !== target);
   cutS ??= proof5Limits.cut_default_s;
   requireProof5(Number.isSafeInteger(cutS) && cutS >= proof5Limits.cut_min_s && cutS <= proof5Limits.cut_max_s,

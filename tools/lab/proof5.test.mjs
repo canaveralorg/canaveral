@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { assessProof5, parseProof5Args, proof5AppliedAfter, proof5Frames, proof5Messages, proof5Plan, proof5StatusFresh,
   proof5StatusRecord, runProof5 } from './proof5.mjs';
 
-const names = ['c1', 'c2', 'c3', 'c4', 'h1', 'h2'].map(slot => 'cnv-lab-' + slot);
+const names = ['c1', 'c2', 'c3', 'c4', 'h1', 'h2'].map(slot => 'cvl-lab-' + slot);
 const node = n => `10000000-0000-0000-0000-00000000000${n}`;
 const boot = n => `20000000-0000-0000-0000-00000000000${n}`;
 const original = '40000000-0000-0000-0000-000000000001';
@@ -50,8 +50,8 @@ const plan = (overrides = {}, deployed = receipt()) =>
 
 test('phase1 proof 5 arguments name the receipt, workload reservation and a new evidence directory', () => {
   const base = ['--receipt=r.json', `--workload=${workload}`, '--timing-profile=p.json'];
-  const parsed = parseProof5Args([...base, '--peer=cnv-lab-c3', '--cut-s=280', '/tmp/run']);
-  assert.deepEqual(parsed, { receiptPath: 'r.json', workload, profilePath: 'p.json', peer: 'cnv-lab-c3', cutS: 280, output: '/tmp/run' });
+  const parsed = parseProof5Args([...base, '--peer=cvl-lab-c3', '--cut-s=280', '/tmp/run']);
+  assert.deepEqual(parsed, { receiptPath: 'r.json', workload, profilePath: 'p.json', peer: 'cvl-lab-c3', cutS: 280, output: '/tmp/run' });
   assert.throws(() => parseProof5Args(['--receipt=r.json', `--workload=${workload}`, '/tmp/run']), /--timing-profile is required/);
   assert.equal(parseProof5Args([...base, '/tmp/run']).cutS, undefined);
   assert.throws(() => parseProof5Args(base), /one new evidence directory/);
@@ -79,14 +79,14 @@ test('phase1 proof 5 accepts either Lima gateway layout but never both gateway a
 test('phase1 proof 5 plan requires the four-voter deployment, placed hosts and a reservation workload', () => {
   const planned = plan();
   assert.deepEqual([planned.actor, planned.target, planned.interim, planned.quiet].map(slot => slot.guest),
-    ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-c4']);
+    ['cvl-lab-c1', 'cvl-lab-c2', 'cvl-lab-c3', 'cvl-lab-c4']);
   assert.equal(planned.cutS, 300);
-  assert.deepEqual(planned.groups.split, { from: 'cnv-lab-c1', to: ['cnv-lab-c2'], seconds: 300 });
-  assert.deepEqual(planned.groups['depose-actor'].to, ['cnv-lab-c3', 'cnv-lab-c4']);
-  const other = plan({ peer: 'cnv-lab-c4' });
-  assert.deepEqual([other.target, other.interim, other.quiet].map(slot => slot.guest), ['cnv-lab-c4', 'cnv-lab-c2', 'cnv-lab-c3']);
-  assert.throws(() => plan({ peer: 'cnv-lab-c1' }), /--peer/);
-  assert.throws(() => plan({ peer: 'cnv-lab-h1' }), /--peer/);
+  assert.deepEqual(planned.groups.split, { from: 'cvl-lab-c1', to: ['cvl-lab-c2'], seconds: 300 });
+  assert.deepEqual(planned.groups['depose-actor'].to, ['cvl-lab-c3', 'cvl-lab-c4']);
+  const other = plan({ peer: 'cvl-lab-c4' });
+  assert.deepEqual([other.target, other.interim, other.quiet].map(slot => slot.guest), ['cvl-lab-c4', 'cvl-lab-c2', 'cvl-lab-c3']);
+  assert.throws(() => plan({ peer: 'cvl-lab-c1' }), /--peer/);
+  assert.throws(() => plan({ peer: 'cvl-lab-h1' }), /--peer/);
   assert.throws(() => plan({ cutS: 120 }), /--cut-s/);
   assert.throws(() => plan({ cutS: 301 }), /--cut-s/);
   assert.throws(() => plan({ workload: 'vm' }), /reservation UUID/);
@@ -252,7 +252,7 @@ function world(planned, scenario = {}) {
           const unit = id => ({ active: 'active', sub: 'running', invocation: id, main_pid: 100, restarts: 0,
             freezer: 'running', started_monotonic_us: '1000' });
           return { boot_id: slot.boot_id, realtime_ns: String(real0 + clock), core: unit(invocation(slot.guest)),
-            supervisor: slot.role === 'host' ? unit(slot.guest === 'cnv-lab-h1' ? 'a'.repeat(32) : 'b'.repeat(32)) : null };
+            supervisor: slot.role === 'host' ? unit(slot.guest === 'cvl-lab-h1' ? 'a'.repeat(32) : 'b'.repeat(32)) : null };
         }
         case 'proof4-clock':
           return { boot: slot.boot_id, boottime_ns: String(clock - clock % 10_000_000n), monotonic_ns: String(clock),
@@ -261,17 +261,17 @@ function world(planned, scenario = {}) {
         case 'proof4-receipts':
           return scenario.noGrant ? [] : logs[slot.guest].slice();
         case 'proof4-supervisor':
-          if (args[0] === original && slot.guest === 'cnv-lab-h1') {
+          if (args[0] === original && slot.guest === 'cvl-lab-h1') {
             return [{ execution: original, boot: slot.boot_id, deadline_ns: String(t0 + 90n * second) },
               ...(!originalRunning() && !scenario.noStopRecord ? [{ execution: original, boot: slot.boot_id, stopped_ns: String(state.stopAt) }] : [])];
           }
-          if (args[0] === replacementId && slot.guest === 'cnv-lab-h2' && repRunning()) {
+          if (args[0] === replacementId && slot.guest === 'cvl-lab-h2' && repRunning()) {
             return [{ execution: replacementId, boot: slot.boot_id, deadline_ns: String(state.repAt + 90n * second) }];
           }
           return [];
         case 'proof4-scope':
-          return { populated: (args[0] === original && slot.guest === 'cnv-lab-h1' && originalRunning()) ||
-            (args[0] === replacementId && slot.guest === 'cnv-lab-h2' && repRunning()) };
+          return { populated: (args[0] === original && slot.guest === 'cvl-lab-h1' && originalRunning()) ||
+            (args[0] === replacementId && slot.guest === 'cvl-lab-h2' && repRunning()) };
         default: throw new Error('unexpected deploy operation ' + operation);
       }
     },
@@ -356,8 +356,8 @@ const group = (key, from, to, seconds = '300') =>
 test('phase1 proof 5 refuses before any fault without an owned live deployment led by c1 and a placed workload', async () => {
   for (const [scenario, pattern] of [
     [{ noGrant: true }, /no renewal grant/],
-    [{ rebooted: 'cnv-lab-c3' }, /cnv-lab-c3 is not the receipt's active, owned deployment/],
-    [{ leader: 'cnv-lab-c2' }, /cnv-lab-c1 must lead before the split/],
+    [{ rebooted: 'cvl-lab-c3' }, /cvl-lab-c3 is not the receipt's active, owned deployment/],
+    [{ leader: 'cvl-lab-c2' }, /cvl-lab-c1 must lead before the split/],
   ]) {
     const { io, evidence, error } = await run({}, scenario);
     assert.match(error.message, pattern);
@@ -370,17 +370,17 @@ test('phase1 proof 5 refuses before any fault without an owned live deployment l
 
 test('phase1 proof 5 requires a fresh split majority and permits only the cut peer to report quorum unavailable', async () => {
   const unknown = { status: 'unknown', reason: 'quorum_unavailable' };
-  const splitGuest = 'cnv-lab-c2';
+  const splitGuest = 'cvl-lab-c2';
   const { evidence } = await run({}, { splitGuest, splitReport: unknown });
   assert.equal(evidence.status, 'passed', JSON.stringify(evidence.errors));
   const progress = evidence.rounds[evidence.phases.split.progress.round];
   assert.deepEqual(progress.status[splitGuest].leader, unknown);
-  assert.deepEqual(progress.leader_witnesses, ['cnv-lab-c1', 'cnv-lab-c3', 'cnv-lab-c4']);
+  assert.deepEqual(progress.leader_witnesses, ['cvl-lab-c1', 'cvl-lab-c3', 'cvl-lab-c4']);
   const stale = await run({}, { splitGuest, splitReport: unknown, staleSplit: splitGuest });
   assert.equal(stale.evidence.status, 'inconclusive');
   assert.equal(stale.evidence.writes.length, 0);
   for (const [guest, splitReport] of [
-    ['cnv-lab-c3', unknown], ['cnv-lab-c1', unknown], [splitGuest, null],
+    ['cvl-lab-c3', unknown], ['cvl-lab-c1', unknown], [splitGuest, null],
     [splitGuest, { status: 'unknown', reason: 'stopped' }],
     [splitGuest, { status: 'known', nodeId: node(3), term: 4 }],
     [splitGuest, { status: 'known', nodeId: node(1), term: 2 }],
@@ -404,8 +404,8 @@ test('phase1 proof 5 preserves a barrier path through steering and confirms the 
     assert.ok(BigInt(group.mac_exited_ns) <= BigInt(round(elected.round).mac_sent_ns));
   }
   assert.equal(round(lose.round).leader_witnesses.length, 4);
-  assert.deepEqual(round(reverse.round).leader_witnesses, ['cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-c4']);
-  assert.equal(round(reverse.round).status['cnv-lab-c1'].leader.reason, 'quorum_unavailable');
+  assert.deepEqual(round(reverse.round).leader_witnesses, ['cvl-lab-c2', 'cvl-lab-c3', 'cvl-lab-c4']);
+  assert.equal(round(reverse.round).status['cvl-lab-c1'].leader.reason, 'quorum_unavailable');
   const confirmed = round(reverse.confirmed_round);
   assert.equal(confirmed.leader_witnesses.length, 4);
   assert.equal(confirmed.leader.term, reverse.leader.term);
@@ -429,53 +429,53 @@ test('phase1 proof 5 steers leaders in turn under a one-way split and passes onl
   assert.equal(evidence.cleanup, 'confirmed');
   const id = n => n.toString(16).padStart(32, '0');
   assert.deepEqual(labCalls(io), [
-    group('split', 'cnv-lab-c1', 'cnv-lab-c2'),
-    group('quiet', 'cnv-lab-c4', 'cnv-lab-c1,cnv-lab-c2'),
-    group('hold-target', 'cnv-lab-c2', 'cnv-lab-c1,cnv-lab-c4'),
-    group('depose-actor', 'cnv-lab-c1', 'cnv-lab-c3,cnv-lab-c4'),
+    group('split', 'cvl-lab-c1', 'cvl-lab-c2'),
+    group('quiet', 'cvl-lab-c4', 'cvl-lab-c1,cvl-lab-c2'),
+    group('hold-target', 'cvl-lab-c2', 'cvl-lab-c1,cvl-lab-c4'),
+    group('depose-actor', 'cvl-lab-c1', 'cvl-lab-c3,cvl-lab-c4'),
     ['fault-heal', id(4)],
     ['fault-heal', id(3)],
     ['fault-heal', id(2)],
-    group('reverse-quiet', 'cnv-lab-c4', 'cnv-lab-c1,cnv-lab-c3'),
-    group('reverse-actor', 'cnv-lab-c1', 'cnv-lab-c4'),
-    group('depose-interim', 'cnv-lab-c3', 'cnv-lab-c1,cnv-lab-c2,cnv-lab-c4'),
+    group('reverse-quiet', 'cvl-lab-c4', 'cvl-lab-c1,cvl-lab-c3'),
+    group('reverse-actor', 'cvl-lab-c1', 'cvl-lab-c4'),
+    group('depose-interim', 'cvl-lab-c3', 'cvl-lab-c1,cvl-lab-c2,cvl-lab-c4'),
     ['fault-heal', id(7)],
     ['fault-heal', id(1)],
     ['fault-heal', id(6)],
     ['fault-heal', id(5)],
-    group('regain-quiet', 'cnv-lab-c4', 'cnv-lab-c2,cnv-lab-c3'),
-    group('regain-interim', 'cnv-lab-c3', 'cnv-lab-c2,cnv-lab-c4'),
-    group('depose-target', 'cnv-lab-c2', 'cnv-lab-c1,cnv-lab-c3,cnv-lab-c4'),
+    group('regain-quiet', 'cvl-lab-c4', 'cvl-lab-c2,cvl-lab-c3'),
+    group('regain-interim', 'cvl-lab-c3', 'cvl-lab-c2,cvl-lab-c4'),
+    group('depose-target', 'cvl-lab-c2', 'cvl-lab-c1,cvl-lab-c3,cvl-lab-c4'),
     ['fault-heal', id(10)],
     ['fault-heal', id(9)],
     ['fault-heal', id(8)],
   ]);
   assert.deepEqual(evidence.result.leaders.map(entry => [entry.guest, entry.term]),
-    [['cnv-lab-c1', 3], ['cnv-lab-c3', 4], ['cnv-lab-c2', 5], ['cnv-lab-c1', 6]]);
+    [['cvl-lab-c1', 3], ['cvl-lab-c3', 4], ['cvl-lab-c2', 5], ['cvl-lab-c1', 6]]);
   assert.ok(evidence.result.suppressed.dropped_append_after_write > 0);
   assert.ok(evidence.result.reverse.suffix_replies_in_split > 0);
   assert.ok(evidence.result.reverse.permitted_by_type['response:Append'] > 0);
   assert.ok(evidence.result.reverse.permitted_by_type['keepalive:Keepalive'] > 0);
   assert.ok(evidence.result.resumed.suffix_replies_after_heal > 0);
   assert.deepEqual(evidence.writes.map(entry => [entry.phase, entry.status]), [['split', 'created'], ['regain', 'created']]);
-  assert.ok(evidence.phases.split.progress.target_applied < evidence.phases.split.progress.applied['cnv-lab-c3']);
-  assert.match(evidence.result.notes.join(' '), /No operator write was made under cnv-lab-c2/);
-  assert.match(evidence.result.notes.join(' '), /kept running on cnv-lab-h1; nothing was replaced/);
+  assert.ok(evidence.phases.split.progress.target_applied < evidence.phases.split.progress.applied['cvl-lab-c3']);
+  assert.match(evidence.result.notes.join(' '), /No operator write was made under cvl-lab-c2/);
+  assert.match(evidence.result.notes.join(' '), /kept running on cvl-lab-h1; nothing was replaced/);
   assert.equal(evidence.original.execution, original);
-  assert.ok(evidence.raft_events['cnv-lab-c2'].events.length);
-  assert.ok(evidence.clocks['cnv-lab-c1'].after && evidence.clocks['cnv-lab-c2'].after);
+  assert.ok(evidence.raft_events['cvl-lab-c2'].events.length);
+  assert.ok(evidence.clocks['cvl-lab-c1'].after && evidence.clocks['cvl-lab-c2'].after);
   assert.ok(Object.values(evidence.groups).every(record => record.run_log.status === '0'));
   // Only c1 writes, and only through its own guest verb.
-  assert.ok(io.calls.filter(call => call[2] === 'write').every(call => call[1] === 'cnv-lab-c1'));
+  assert.ok(io.calls.filter(call => call[2] === 'write').every(call => call[1] === 'cvl-lab-c1'));
   assert.equal(io.signals.listenerCount('SIGTERM'), 0);
 });
 
 test('phase1 proof 5 grades refused cuts, unobserved or unsteered transitions and missing writes as inconclusive and heals every group', async () => {
   for (const [scenario, pattern] of [
     [{ refuse: 'split' }, /split was not confirmed active|Fault group split ended/],
-    [{ noElection: true }, /did not agree on cnv-lab-c3 as leader/],
-    [{ wrongLeader: true }, /did not agree on cnv-lab-c3 as leader/],
-    [{ writeRefused: true }, /split write through cnv-lab-c1 was not confirmed created/],
+    [{ noElection: true }, /did not agree on cvl-lab-c3 as leader/],
+    [{ wrongLeader: true }, /did not agree on cvl-lab-c3 as leader/],
+    [{ writeRefused: true }, /split write through cvl-lab-c1 was not confirmed created/],
     [{ noSuffix: true }, /no accepted AppendEntries suffix reply/],
   ]) {
     const { io, evidence } = await run({}, scenario);
@@ -488,10 +488,10 @@ test('phase1 proof 5 grades refused cuts, unobserved or unsteered transitions an
     assert.ok([...io.groups.values()].every(entry => !entry.active));
   }
   const unsteered = await run({}, { wrongLeader: true });
-  assert.match(unsteered.evidence.result.notes.join(' '), /Unsteered leaders observed: cnv-lab-c4@4/);
-  const restarted = await run({}, { restart: 'cnv-lab-c1' });
+  assert.match(unsteered.evidence.result.notes.join(' '), /Unsteered leaders observed: cvl-lab-c4@4/);
+  const restarted = await run({}, { restart: 'cvl-lab-c1' });
   assert.equal(restarted.evidence.status, 'inconclusive');
-  assert.match(restarted.evidence.result.missing.join(' '), /cnv-lab-c1: daemon restarted/);
+  assert.match(restarted.evidence.result.missing.join(' '), /cvl-lab-c1: daemon restarted/);
 });
 
 test('phase1 proof 5 fails a reversed cut or a forbidden frame and never passes on incomplete histories', async () => {
@@ -503,33 +503,33 @@ test('phase1 proof 5 fails a reversed cut or a forbidden frame and never passes 
   };
   const splitId = evidence.groups.split.id;
   assert.equal(reassess(() => {}).verdict, 'passed');
-  const reversed = reassess(copy => copy.raft_events['cnv-lab-c2'].events.push({ message: proof5Messages.dropped,
-    local: node(2), peer: node(1), cut: splitId, frame_type: 'Append', frame_class: null, monotonic_us: copy.raft_events['cnv-lab-c2'].events[0].monotonic_us }));
+  const reversed = reassess(copy => copy.raft_events['cvl-lab-c2'].events.push({ message: proof5Messages.dropped,
+    local: node(2), peer: node(1), cut: splitId, frame_type: 'Append', frame_class: null, monotonic_us: copy.raft_events['cvl-lab-c2'].events[0].monotonic_us }));
   assert.equal(reversed.verdict, 'failed');
   assert.match(reversed.failures.join(' '), /wrong direction/);
   const request = reassess(copy => {
-    const event = copy.raft_events['cnv-lab-c1'].events.find(entry => entry.message === proof5Messages.permitted && entry.peer === node(2));
-    copy.raft_events['cnv-lab-c1'].events.push({ ...event, frame_class: 'request', frame_type: 'Vote' });
+    const event = copy.raft_events['cvl-lab-c1'].events.find(entry => entry.message === proof5Messages.permitted && entry.peer === node(2));
+    copy.raft_events['cvl-lab-c1'].events.push({ ...event, frame_class: 'request', frame_type: 'Vote' });
   });
   assert.equal(request.verdict, 'failed');
-  assert.match(request.failures.join(' '), /cnv-lab-c1 sent a Vote request to cnv-lab-c2 under cut/);
+  assert.match(request.failures.join(' '), /cvl-lab-c1 sent a Vote request to cvl-lab-c2 under cut/);
   for (const [change, pattern] of [
-    [copy => { copy.raft_events['cnv-lab-c1'].events = copy.raft_events['cnv-lab-c1'].events.filter(e => e.message !== proof5Messages.dropped); }, /no dropped Append/],
-    [copy => { copy.raft_events['cnv-lab-c2'].events = copy.raft_events['cnv-lab-c2'].events.filter(e => e.message !== proof5Messages.suffix); }, /no accepted AppendEntries suffix reply from cnv-lab-c1/],
-    [copy => { copy.raft_events['cnv-lab-c1'].events = copy.raft_events['cnv-lab-c1'].events.filter(e => e.message !== proof5Messages.permitted); }, /no permitted Append response/],
-    [copy => { copy.raft_events['cnv-lab-c1'].events = copy.raft_events['cnv-lab-c1'].events.filter(e => e.message !== proof5Messages.suffix); }, /after the split healed/],
-    [copy => { copy.raft_events['cnv-lab-c3'].truncated = true; }, /truncated/],
-    [copy => { copy.raft_events['cnv-lab-c4'] = { error: 'Guest transfer or verification failed.' }; }, /cnv-lab-c4: no Raft fault events/],
-    [copy => { copy.clocks['cnv-lab-c2'].after = undefined; }, /cnv-lab-c2: clock calibration/],
-    [copy => { delete copy.receipts['cnv-lab-c3']; }, /cnv-lab-c3: no heartbeat receipts/],
+    [copy => { copy.raft_events['cvl-lab-c1'].events = copy.raft_events['cvl-lab-c1'].events.filter(e => e.message !== proof5Messages.dropped); }, /no dropped Append/],
+    [copy => { copy.raft_events['cvl-lab-c2'].events = copy.raft_events['cvl-lab-c2'].events.filter(e => e.message !== proof5Messages.suffix); }, /no accepted AppendEntries suffix reply from cvl-lab-c1/],
+    [copy => { copy.raft_events['cvl-lab-c1'].events = copy.raft_events['cvl-lab-c1'].events.filter(e => e.message !== proof5Messages.permitted); }, /no permitted Append response/],
+    [copy => { copy.raft_events['cvl-lab-c1'].events = copy.raft_events['cvl-lab-c1'].events.filter(e => e.message !== proof5Messages.suffix); }, /after the split healed/],
+    [copy => { copy.raft_events['cvl-lab-c3'].truncated = true; }, /truncated/],
+    [copy => { copy.raft_events['cvl-lab-c4'] = { error: 'Guest transfer or verification failed.' }; }, /cvl-lab-c4: no Raft fault events/],
+    [copy => { copy.clocks['cvl-lab-c2'].after = undefined; }, /cvl-lab-c2: clock calibration/],
+    [copy => { delete copy.receipts['cvl-lab-c3']; }, /cvl-lab-c3: no heartbeat receipts/],
     [copy => { copy.groups.split.run_log.peer_to_actor_passing_requests = 'Vote'; }, /exact peer_to_actor_passing_requests/],
-    [copy => { copy.groups.split.run_log.from = 'cnv-lab-c3'; }, /requested one-way Raft cut/],
+    [copy => { copy.groups.split.run_log.from = 'cvl-lab-c3'; }, /requested one-way Raft cut/],
     [copy => { delete copy.groups.split.heal; }, /not healed by its ID/],
-    [copy => { for (const round of copy.rounds) if (round.leader?.nodeId === node(3)) round.status['cnv-lab-c4'].raft_running = null; },
+    [copy => { for (const round of copy.rounds) if (round.leader?.nodeId === node(3)) round.status['cvl-lab-c4'].raft_running = null; },
       /leader sequence/],
     [copy => { delete copy.phases.reverse; }, /Phase reverse/],
-    [copy => { copy.identities.after['cnv-lab-h2'].supervisor.invocation = '7'.repeat(32); }, /cnv-lab-h2: supervisor restarted/],
-    [copy => { delete copy.supervisor['cnv-lab-h1'][original]; }, /No supervisor records for execution/],
+    [copy => { copy.identities.after['cvl-lab-h2'].supervisor.invocation = '7'.repeat(32); }, /cvl-lab-h2: supervisor restarted/],
+    [copy => { delete copy.supervisor['cvl-lab-h1'][original]; }, /No supervisor records for execution/],
     [copy => { copy.rounds = copy.rounds.filter(round => round.why !== 'final executions'); }, /No final sample/],
     [copy => { copy.errors.push('collect: Guest transfer or verification failed.'); }, /collect: Guest transfer/],
     // The split ending before the reverse exchange leaves it unproven.
@@ -540,8 +540,8 @@ test('phase1 proof 5 fails a reversed cut or a forbidden frame and never passes 
     assert.match(result.missing.join(' '), pattern);
   }
   const renewal = reassess(copy => {
-    const event = copy.raft_events['cnv-lab-c1'].events.find(entry => entry.message === proof5Messages.dropped && entry.peer === node(2));
-    copy.raft_events['cnv-lab-c1'].events.push({ ...event, frame_type: 'RenewalRound' });
+    const event = copy.raft_events['cvl-lab-c1'].events.find(entry => entry.message === proof5Messages.dropped && entry.peer === node(2));
+    copy.raft_events['cvl-lab-c1'].events.push({ ...event, frame_type: 'RenewalRound' });
   });
   assert.equal(renewal.verdict, 'passed');
   assert.match(renewal.notes.join(' '), /also dropped RenewalRound, which the run.log request list does not name/);
@@ -570,7 +570,7 @@ test('phase1 proof 5 rederives elections, confirmation and catch-up from the vot
 
   const all = (copy, why) => copy.rounds.filter(round => round.why === why);
   const last = (copy, why) => all(copy, why).at(-1);
-  const read = (copy, why, slot) => last(copy, why).status['cnv-lab-c' + slot];
+  const read = (copy, why, slot) => last(copy, why).status['cvl-lab-c' + slot];
   const unavailable = { status: 'unknown', reason: 'quorum_unavailable' };
   const stale = state => { state.observed_at -= 20; };
   const lose = /Phase lose: no agreed transition/;
@@ -589,7 +589,7 @@ test('phase1 proof 5 rederives elections, confirmation and catch-up from the vot
     [copy => { read(copy, 'reverse: election', 4).leader = unavailable; }, reverse],
     [copy => { stale(read(copy, 'reverse: election', 1)); }, reverse],
     [copy => { read(copy, 'reverse: election', 1).leader = { status: 'unknown', reason: 'stopped' }; }, reverse],
-    [copy => { for (const round of all(copy, 'split: progress')) round.status['cnv-lab-c3'].leader = unavailable; },
+    [copy => { for (const round of all(copy, 'split: progress')) round.status['cvl-lab-c3'].leader = unavailable; },
       /do not show the fresh write's progress/],
     [copy => { read(copy, 'split: before write', 4).leader = unavailable; }, /do not show the fresh write's progress/],
     // The term moves between the successor's barrier and the agreement.
@@ -619,17 +619,17 @@ test('phase1 proof 5 rederives elections, confirmation and catch-up from the vot
       copy.groups[key].mac_spawned_ns = String(BigInt(last(copy, 'confirm: reverse').mac_received_ns) - 1n);
     }, confirm]),
     // Applied progress comes from the reads too, not from the phase summary.
-    [copy => { for (const round of all(copy, 'lose: catch-up')) round.status['cnv-lab-c2'].last_applied = 0; },
-      /do not show cnv-lab-c2 catching up/],
-    [copy => { for (const round of all(copy, 'reverse: accepted')) round.status['cnv-lab-c1'].last_applied = 0; },
+    [copy => { for (const round of all(copy, 'lose: catch-up')) round.status['cvl-lab-c2'].last_applied = 0; },
+      /do not show cvl-lab-c2 catching up/],
+    [copy => { for (const round of all(copy, 'reverse: accepted')) round.status['cvl-lab-c1'].last_applied = 0; },
       /not shown applying the entries/],
-    [copy => { for (const round of all(copy, 'regain: replication')) round.status['cnv-lab-c2'].last_applied = 0; },
-      /do not show cnv-lab-c2 applying the write/],
+    [copy => { for (const round of all(copy, 'regain: replication')) round.status['cvl-lab-c2'].last_applied = 0; },
+      /do not show cvl-lab-c2 applying the write/],
     // A write receipt later than the reads that are meant to follow it.
     [copy => { copy.writes[0].mac_received_ns = String(BigInt(last(copy, 'split: after write').mac_sent_ns) + 1n); },
       /do not show the fresh write's progress/],
     [copy => { copy.writes[1].mac_received_ns = String(BigInt(last(copy, 'regain: after write').mac_sent_ns) + 1n); },
-      /do not show cnv-lab-c2 applying the write/],
+      /do not show cvl-lab-c2 applying the write/],
   ];
   cases.forEach(([change, pattern], i) => {
     const result = reassess(change);
@@ -642,8 +642,8 @@ test('phase1 proof 5 requires each election\'s agreement poll to finish within 6
   const { planned, evidence } = await run();
   const saved = JSON.stringify(evidence);
   const budget = 60n * second;
-  const elections = [['lose', 'depose-actor', 'cnv-lab-c3'], ['reverse', 'depose-interim', 'cnv-lab-c2'],
-    ['regain', 'depose-target', 'cnv-lab-c1']];
+  const elections = [['lose', 'depose-actor', 'cvl-lab-c3'], ['reverse', 'depose-interim', 'cvl-lab-c2'],
+    ['regain', 'depose-target', 'cvl-lab-c1']];
   const shift = (value, ns) => String(BigInt(value) + ns);
   for (const [phase, key, successor] of elections) {
     const pattern = new RegExp(`Phase ${phase}: no agreed transition`);
@@ -674,7 +674,7 @@ test('phase1 proof 5 requires each election\'s agreement poll to finish within 6
       'no exit': group => { delete group.mac_exited_ns; },
       'no poll start': (group, agreed) => { delete agreed.mac_sent_ns; },
       'no poll end': (group, agreed) => { delete agreed.mac_received_ns; },
-      'no voter read': (group, agreed) => { delete agreed.status['cnv-lab-c4'].mac_received_ns; },
+      'no voter read': (group, agreed) => { delete agreed.status['cvl-lab-c4'].mac_received_ns; },
       'no barrier start': (group, agreed, barrier) => { delete barrier.mac_sent_ns; },
       'no barrier end': (group, agreed, barrier) => { delete barrier.mac_received_ns; },
       'no successor read': (group, agreed, barrier) => { delete barrier.status[successor].mac_received_ns; },
@@ -725,19 +725,19 @@ test('phase1 proof 5 binds the split\'s term to all four voters\' own preflight 
   const cases = {
     'no preflight': [copy => { delete copy.preflight; }, unbound],
     // Nobody sits out before the split, the cut peer included.
-    'target without quorum': [one('cnv-lab-c2', state => { state.leader = { status: 'unknown', reason: 'quorum_unavailable' }; }), unbound],
-    'missing voter': [copy => { delete copy.preflight.status['cnv-lab-c4']; }, unbound],
-    'failed read': [copy => { copy.preflight.status['cnv-lab-c3'] = { error: 'x' }; }, unbound],
-    'stale read': [one('cnv-lab-c3', state => { state.observed_at -= 20; }), unbound],
-    'other boot': [one('cnv-lab-c4', state => { state.boot_id = boot(9); }), unbound],
-    'split terms': [one('cnv-lab-c4', state => { state.leader.term += 1; }), unbound],
+    'target without quorum': [one('cvl-lab-c2', state => { state.leader = { status: 'unknown', reason: 'quorum_unavailable' }; }), unbound],
+    'missing voter': [copy => { delete copy.preflight.status['cvl-lab-c4']; }, unbound],
+    'failed read': [copy => { copy.preflight.status['cvl-lab-c3'] = { error: 'x' }; }, unbound],
+    'stale read': [one('cvl-lab-c3', state => { state.observed_at -= 20; }), unbound],
+    'other boot': [one('cvl-lab-c4', state => { state.boot_id = boot(9); }), unbound],
+    'split terms': [one('cvl-lab-c4', state => { state.leader.term += 1; }), unbound],
     'no term': [each(state => { delete state.leader.term; }), unbound],
     'another leader': [each(state => { state.leader.nodeId = node(3); }), unbound],
     'no poll start': [copy => { delete copy.preflight.mac_sent_ns; }, unbound],
     'no poll end': [copy => { delete copy.preflight.mac_received_ns; }, unbound],
-    'no voter read time': [one('cnv-lab-c2', state => { delete state.mac_received_ns; }), unbound],
+    'no voter read time': [one('cvl-lab-c2', state => { delete state.mac_received_ns; }), unbound],
     'reversed poll': [copy => { copy.preflight.mac_received_ns = shift(copy.preflight.mac_sent_ns, -1n); }, unbound],
-    'read outside its poll': [one('cnv-lab-c1', state => { state.mac_received_ns = '1'; }), unbound],
+    'read outside its poll': [one('cvl-lab-c1', state => { state.mac_received_ns = '1'; }), unbound],
     'read after the split spawned': [copy => {
       copy.preflight.mac_received_ns = shift(copy.groups.split.mac_spawned_ns, 1n);
     }, unbound],
@@ -759,9 +759,9 @@ test('phase1 proof 5 checks hosts keep no replaced workload with exact superviso
   const clean = await run({}, { stopAt: 40, replaceAt: 60 });
   assert.equal(clean.evidence.status, 'passed', JSON.stringify(clean.evidence.result, null, 2));
   assert.deepEqual(clean.evidence.result.workload.executions,
-    [{ execution: original, host: 'cnv-lab-h1' }, { execution: replacementId, host: 'cnv-lab-h2' }]);
-  assert.ok(clean.evidence.supervisor['cnv-lab-h1'][original].some(row => row.stopped_ns));
-  assert.ok(clean.evidence.supervisor['cnv-lab-h2'][replacementId].some(row => row.deadline_ns));
+    [{ execution: original, host: 'cvl-lab-h1' }, { execution: replacementId, host: 'cvl-lab-h2' }]);
+  assert.ok(clean.evidence.supervisor['cvl-lab-h1'][original].some(row => row.stopped_ns));
+  assert.ok(clean.evidence.supervisor['cvl-lab-h2'][replacementId].some(row => row.deadline_ns));
   const kept = await run({}, { stopAt: 40, replaceAt: 60, keepOriginal: true });
   assert.equal(kept.evidence.status, 'failed');
   assert.match(kept.evidence.result.failures.join(' '), /running together|kept running .* after|still running after it was replaced/);
@@ -793,8 +793,8 @@ test('phase1 proof 5 requires an eligible measured lab timing profile on every v
   // Refused before any fault: a voter applied another profile, or its
   // status is not fresh, or the profile lacks the running execution.
   for (const [overrides, scenario, pattern] of [
-    [{}, { mismatch: 'cnv-lab-c3' }, /cnv-lab-c3: the applied loss profile or failover settings differ/],
-    [{}, { raftStopped: 'cnv-lab-c4' }, /cnv-lab-c4 gave no fresh status/],
+    [{}, { mismatch: 'cvl-lab-c3' }, /cvl-lab-c3: the applied loss profile or failover settings differ/],
+    [{}, { raftStopped: 'cvl-lab-c4' }, /cvl-lab-c4 gave no fresh status/],
     [{ profile: profile({ executions: { [replacementId]: bounds } }) }, {}, /no bounds for the running execution/],
   ]) {
     const { io, evidence, error } = await run(overrides, scenario);
@@ -804,21 +804,21 @@ test('phase1 proof 5 requires an eligible measured lab timing profile on every v
   }
 
   // A voter whose applied profile changes mid-run leaves failover unshown.
-  const changed = await run({}, { mismatch: 'cnv-lab-c4', mismatchAfter: 30n * second });
+  const changed = await run({}, { mismatch: 'cvl-lab-c4', mismatchAfter: 30n * second });
   assert.equal(changed.evidence.status, 'inconclusive');
-  assert.match(changed.evidence.result.missing.join(' '), /cnv-lab-c4: applied timing profile or failover settings unconfirmed in round/);
+  assert.match(changed.evidence.result.missing.join(' '), /cvl-lab-c4: applied timing profile or failover settings unconfirmed in round/);
   // So does a replacement the profile gives no bounds for.
   const unbounded = await run({ profile: profile({ executions: { [original]: bounds } }) }, { stopAt: 40, replaceAt: 60 });
   assert.equal(unbounded.evidence.status, 'inconclusive');
   assert.match(unbounded.evidence.result.missing.join(' '), new RegExp(`no bounds for execution ${replacementId}`));
   const { planned, evidence } = await run();
   const reassess = change => { const copy = structuredClone(evidence); change(copy); return assessProof5(planned, copy); };
-  assert.match(reassess(copy => { copy.rounds[3].status['cnv-lab-c2'] = { error: 'Guest transfer failed.' }; }).missing.join(' '),
-    /cnv-lab-c2: applied timing profile or failover settings unconfirmed in round 3/);
-  assert.match(reassess(copy => { copy.rounds[2].status['cnv-lab-c1'].bootstrap_options.labLossTiming = false; }).missing.join(' '),
-    /cnv-lab-c1: applied timing profile or failover settings unconfirmed in round 2/);
-  assert.match(reassess(copy => { copy.applied_profiles['cnv-lab-c3'] = null; }).missing.join(' '),
-    /cnv-lab-c3: applied timing profile unconfirmed before the split/);
+  assert.match(reassess(copy => { copy.rounds[3].status['cvl-lab-c2'] = { error: 'Guest transfer failed.' }; }).missing.join(' '),
+    /cvl-lab-c2: applied timing profile or failover settings unconfirmed in round 3/);
+  assert.match(reassess(copy => { copy.rounds[2].status['cvl-lab-c1'].bootstrap_options.labLossTiming = false; }).missing.join(' '),
+    /cvl-lab-c1: applied timing profile or failover settings unconfirmed in round 2/);
+  assert.match(reassess(copy => { copy.applied_profiles['cvl-lab-c3'] = null; }).missing.join(' '),
+    /cvl-lab-c3: applied timing profile unconfirmed before the split/);
 });
 
 test('phase1 proof 5 orders the original empty-scope mark before the first replacement authority request on calibrated clocks', async () => {
@@ -827,21 +827,21 @@ test('phase1 proof 5 orders the original empty-scope mark before the first repla
   const separation = evidence.result.workload.separation;
   assert.equal(separation.status, 'pass');
   assert.ok(BigInt(separation.original_empty_by.latest_ns) < BigInt(separation.replacement_request_not_before.earliest_ns));
-  assert.ok(evidence.clocks['cnv-lab-h1'].after && evidence.clocks['cnv-lab-h2'].after);
+  assert.ok(evidence.clocks['cvl-lab-h1'].after && evidence.clocks['cvl-lab-h2'].after);
   const reassess = change => { const copy = structuredClone(evidence); change(copy); return assessProof5(planned, copy); };
-  const stopRow = copy => copy.supervisor['cnv-lab-h1'][original].find(row => row.stopped_ns);
+  const stopRow = copy => copy.supervisor['cvl-lab-h1'][original].find(row => row.stopped_ns);
   const firstRequest = copy => Object.values(copy.receipts).flat()
     .find(row => row.executionId === replacementId && row.stage === 'initial_authority');
   for (const [change, pattern] of [
     // The stop marked after the replacement's first request.
     [copy => { stopRow(copy).stopped_ns = String(BigInt(firstRequest(copy).received.boot_ns) + second); }, /intervals touch or overlap/],
-    [copy => { copy.supervisor['cnv-lab-h1'][original] = copy.supervisor['cnv-lab-h1'][original].filter(row => !row.stopped_ns); }, /No empty-scope mark/],
-    [copy => { delete copy.clocks['cnv-lab-h1'].after; }, /cnv-lab-h1: clock calibration|outside its host clock calibration/],
+    [copy => { copy.supervisor['cvl-lab-h1'][original] = copy.supervisor['cvl-lab-h1'][original].filter(row => !row.stopped_ns); }, /No empty-scope mark/],
+    [copy => { delete copy.clocks['cvl-lab-h1'].after; }, /cvl-lab-h1: clock calibration|outside its host clock calibration/],
     [copy => { firstRequest(copy).received.boot_id = boot(9); }, /outside the voter clock calibration/],
     [copy => { for (const rows of Object.values(copy.receipts)) for (const row of rows) if (row.stage === 'initial_authority') row.outcome = 'refused'; },
       /No initial authority grant/],
-    [copy => { for (const round of copy.rounds) round.scopes = round.scopes.filter(sample => sample.execution !== original || sample.host !== 'cnv-lab-h1'); },
-      /not shown empty on cnv-lab-h1 in every round after the replacement/],
+    [copy => { for (const round of copy.rounds) round.scopes = round.scopes.filter(sample => sample.execution !== original || sample.host !== 'cvl-lab-h1'); },
+      /not shown empty on cvl-lab-h1 in every round after the replacement/],
   ]) {
     const result = reassess(change);
     assert.equal(result.verdict, 'inconclusive', String(pattern));
@@ -874,7 +874,7 @@ test('phase1 proof 5 orders the original empty-scope mark before the first repla
 test('phase1 proof 5 requires a live renewal grant at each new leader\'s term for the current execution', async () => {
   const { planned, evidence } = await run();
   assert.deepEqual(Object.values(evidence.result.workload.renewed).map(entry => [entry.leader, entry.term, entry.execution]),
-    [['cnv-lab-c3', 4, original], ['cnv-lab-c2', 5, original], ['cnv-lab-c1', 6, original]]);
+    [['cvl-lab-c3', 4, original], ['cvl-lab-c2', 5, original], ['cvl-lab-c1', 6, original]]);
   assert.deepEqual(Object.keys(evidence.renewals), ['lose', 'reverse', 'regain']);
   assert.ok(Object.values(evidence.renewals).every(entry => entry.execution === original && !entry.error));
   // Each renewal wait ends before the next cut starts.
@@ -883,23 +883,23 @@ test('phase1 proof 5 requires a live renewal grant at each new leader\'s term fo
   // Inside the split the wait ends before the split's guest deadline.
   assert.ok(BigInt(evidence.renewals.lose.mac_limit_ns) <= BigInt(evidence.groups.split.mac_spawned_ns) + 270n * second);
 
-  const silent = await run({}, { noRenewal: 'cnv-lab-c3' });
+  const silent = await run({}, { noRenewal: 'cvl-lab-c3' });
   assert.equal(silent.evidence.status, 'inconclusive');
-  assert.match(silent.evidence.result.missing.join(' '), /lose: cnv-lab-c3 decided no renewal grant at term 4/);
-  assert.match(silent.evidence.result.missing.join(' '), /cnv-lab-c3 decided no live renewal grant for the current execution at term 4/);
+  assert.match(silent.evidence.result.missing.join(' '), /lose: cvl-lab-c3 decided no renewal grant at term 4/);
+  assert.match(silent.evidence.result.missing.join(' '), /cvl-lab-c3 decided no live renewal grant for the current execution at term 4/);
   assert.ok(silent.evidence.phases.regain, 'the run continues after a missed renewal');
-  const stale = await run({}, { staleTerm: 'cnv-lab-c2' });
+  const stale = await run({}, { staleTerm: 'cvl-lab-c2' });
   assert.equal(stale.evidence.status, 'inconclusive');
-  assert.match(stale.evidence.result.missing.join(' '), /cnv-lab-c2 decided no live renewal grant for the current execution at term 5/);
+  assert.match(stale.evidence.result.missing.join(' '), /cvl-lab-c2 decided no live renewal grant for the current execution at term 5/);
 
   const reassess = change => { const copy = structuredClone(evidence); change(copy); return assessProof5(planned, copy); };
   const grants = (copy, guest, term) => copy.receipts[guest].filter(row => row.raftTermSampledAfterDecision === term);
   for (const [change, pattern] of [
-    [copy => { for (const row of grants(copy, 'cnv-lab-c1', 6)) row.raftRoleSampledAfterDecision = 'follower'; }, /cnv-lab-c1 .* at term 6/],
-    [copy => { for (const row of grants(copy, 'cnv-lab-c3', 4)) row.received.boot_id = boot(9); }, /cnv-lab-c3 .* at term 4/],
-    [copy => { for (const row of grants(copy, 'cnv-lab-c2', 5)) row.hostBootId = boot(9); }, /cnv-lab-c2 .* at term 5/],
-    [copy => { for (const row of grants(copy, 'cnv-lab-c2', 5)) delete row.grantDeadlineHostBootNs; }, /cnv-lab-c2 .* at term 5/],
-    [copy => { for (const row of grants(copy, 'cnv-lab-c3', 4)) row.executionId = replacementId; }, /cnv-lab-c3 .* at term 4/],
+    [copy => { for (const row of grants(copy, 'cvl-lab-c1', 6)) row.raftRoleSampledAfterDecision = 'follower'; }, /cvl-lab-c1 .* at term 6/],
+    [copy => { for (const row of grants(copy, 'cvl-lab-c3', 4)) row.received.boot_id = boot(9); }, /cvl-lab-c3 .* at term 4/],
+    [copy => { for (const row of grants(copy, 'cvl-lab-c2', 5)) row.hostBootId = boot(9); }, /cvl-lab-c2 .* at term 5/],
+    [copy => { for (const row of grants(copy, 'cvl-lab-c2', 5)) delete row.grantDeadlineHostBootNs; }, /cvl-lab-c2 .* at term 5/],
+    [copy => { for (const row of grants(copy, 'cvl-lab-c3', 4)) row.executionId = replacementId; }, /cvl-lab-c3 .* at term 4/],
   ]) {
     const result = reassess(change);
     assert.equal(result.verdict, 'inconclusive', String(pattern));
@@ -951,20 +951,20 @@ test('phase1 proof 5 confirms applied progress only from fresh status reports wr
   const written = evidence.rounds[progress.reference_round];
   assert.equal(written.why, 'split: after write');
   const confirming = evidence.rounds[progress.round];
-  for (const guest of ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-c4']) {
+  for (const guest of ['cvl-lab-c1', 'cvl-lab-c2', 'cvl-lab-c3', 'cvl-lab-c4']) {
     assert.ok(evidence.rounds.slice(written.index + 1, confirming.index).some(round =>
       BigInt(round.status[guest].observed_at) * second > BigInt(written.status[guest].sampled_realtime_ns) &&
       round.status[guest].observed_at < confirming.status[guest].observed_at), guest);
   }
-  assert.ok(progress.leader_applied > progress.before['cnv-lab-c1']);
-  assert.ok(progress.applied['cnv-lab-c3'] >= progress.leader_applied && progress.target_applied < progress.leader_applied);
-  assert.ok(evidence.phases.lose.applied['cnv-lab-c2'] >= evidence.phases.lose.interim_applied);
+  assert.ok(progress.leader_applied > progress.before['cvl-lab-c1']);
+  assert.ok(progress.applied['cvl-lab-c3'] >= progress.leader_applied && progress.target_applied < progress.leader_applied);
+  assert.ok(evidence.phases.lose.applied['cvl-lab-c2'] >= evidence.phases.lose.interim_applied);
   assert.ok(evidence.phases.reverse.actor_applied >= evidence.phases.reverse.target_applied);
   assert.ok(evidence.phases.regain.target_applied >= evidence.phases.regain.actor_applied);
   // A voter whose report stops refreshing never confirms progress or a leader.
-  const frozen = await run({}, { staleStatus: 'cnv-lab-c3' });
+  const frozen = await run({}, { staleStatus: 'cvl-lab-c3' });
   assert.equal(frozen.evidence.status, 'inconclusive');
-  assert.match(frozen.evidence.result.missing.join(' '), /did not reach cnv-lab-c3|did not agree on cnv-lab-c3/);
+  assert.match(frozen.evidence.result.missing.join(' '), /did not reach cvl-lab-c3|did not agree on cvl-lab-c3/);
 });
 
 test('phase1 proof 5 heals every group and grades an interruption or unconfirmed cleanup honestly', async () => {
@@ -1036,10 +1036,10 @@ esac
     .replaceAll('$EUID != 0', '1 == 0')
     .replaceAll(/\/(?:opt|var|run|usr|etc|proc|tmp)\//g, match => '$LAB_GUEST' + match);
   const owner = slot => writeFileSync(join(guest, 'opt/canaveral-lab-managed/owner'),
-    JSON.stringify({ build_sha256: pin, guest: 'cnv-lab-' + slot, address: '192.168.104.2' }));
+    JSON.stringify({ build_sha256: pin, guest: 'cvl-lab-' + slot, address: '192.168.104.2' }));
   const call = (slot, operation, args = [], env = {}) => {
     owner(env.OWNER ?? slot);
-    return spawnSync('/bin/bash', ['-c', script, 'proof5-guest', pin, 'cnv-lab-' + slot,
+    return spawnSync('/bin/bash', ['-c', script, 'proof5-guest', pin, 'cvl-lab-' + slot,
       `198.18.124.${slot.replace(/\D/g, '')}`, operation, ...args], { cwd: guest, encoding: 'utf8',
       env: { ...process.env, PATH: bin + ':' + process.env.PATH, LAB_GUEST: guest, ...env } });
   };
@@ -1081,7 +1081,7 @@ test('phase1 proof 5 guest writes one marker organisation through the c1 operato
   assert.deepEqual(JSON.parse(call('c1', 'write', [id], { LAB_CLI: 'lost' }).stdout),
     { status: 'unknown', id, code: 'outcome_unknown' });
   assert.match(call('c1', 'write', [id], { LAB_CLI: 'refused' }).stderr, /marker write was refused \(forbidden\)/);
-  assert.match(call('c2', 'write', [id], { LAB_CLI: 'created' }).stderr, /operator session is on cnv-lab-c1 only/);
+  assert.match(call('c2', 'write', [id], { LAB_CLI: 'created' }).stderr, /operator session is on cvl-lab-c1 only/);
   assert.match(call('c1', 'write', ['x'], { LAB_CLI: 'created' }).stderr, /invalid marker organisation ID/);
 });
 

@@ -53,7 +53,7 @@ async function until(check, ms, message) {
 
 async function run(receiptPath, hostName, workload, output) {
   const receipt = JSON.parse(read(receiptPath, 262144));
-  const names = ['c1', 'c2', 'c3', 'c4', 'h1', 'h2'].map(slot => 'cnv-lab-' + slot);
+  const names = ['c1', 'c2', 'c3', 'c4', 'h1', 'h2'].map(slot => 'cvl-lab-' + slot);
   requireProof(receipt.status === 'deployed' && /^[a-f0-9]{64}$/.test(receipt.build_sha256) &&
     /^[a-f0-9]{40}$/.test(receipt.commit) && receipt.bootstrap_options?.ordinaryRenewal === true &&
     receipt.bootstrap_options?.protectedHostFailover === true && uuid.test(workload) &&

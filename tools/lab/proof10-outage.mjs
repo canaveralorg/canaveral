@@ -54,7 +54,7 @@ export const proof10OutageClaim = Object.freeze({
 const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const ns = /^(0|[1-9][0-9]{0,19})$/;
 const invocation = /^[0-9a-f]{32}$/;
-const slots = ['cnv-lab-c1', 'cnv-lab-h1', 'cnv-lab-h2'];
+const slots = ['cvl-lab-c1', 'cvl-lab-h1', 'cvl-lab-h2'];
 const endpoints = ['198.18.124.1', '198.18.124.5', '198.18.124.6'];
 const labPath = fileURLToPath(new URL('./lab', import.meta.url));
 const seconds = n => BigInt(n) * 1_000_000_000n;
@@ -114,7 +114,7 @@ export function proof10OutagePlan(receipt, { workload, target, witness, pauseS, 
         : slot.raft_port === null)) &&
     new Set(receipt.guests.map(slot => slot.management_ipv4)).size === slots.length &&
     new Set(receipt.guests.map(slot => slot.node_id)).size === slots.length,
-  'Expected a deployed receipt with exactly cnv-lab-c1, h1 and h2.');
+  'Expected a deployed receipt with exactly cvl-lab-c1, h1 and h2.');
   const guests = receipt.guests.map(slot => ({
     guest: slot.guest, role: slot.expected_role, node_id: slot.node_id, boot_id: slot.boot_id,
     management_ipv4: slot.management_ipv4, endpoint: slot.mesh.endpoint, placement: slot.placement,
@@ -122,9 +122,9 @@ export function proof10OutagePlan(receipt, { workload, target, witness, pauseS, 
   const [control, ...hosts] = guests;
   const set = receipt.roster?.membership?.voterSets;
   requireOutage(Array.isArray(set) && set.length === 1 && Array.isArray(set[0]) && set[0].length === 1 &&
-    set[0][0] === control.node_id, 'The receipt roster is not exactly the one voter on cnv-lab-c1.');
+    set[0][0] === control.node_id, 'The receipt roster is not exactly the one voter on cvl-lab-c1.');
   requireOutage(receipt.raft_leader?.status === 'known' && receipt.raft_leader.nodeId === control.node_id &&
-    Number.isSafeInteger(receipt.raft_leader.term), 'The receipt does not name cnv-lab-c1 as the leader.');
+    Number.isSafeInteger(receipt.raft_leader.term), 'The receipt does not name cvl-lab-c1 as the leader.');
   const flags = receipt.bootstrap_options;
   requireOutage(flags?.ordinaryRenewal === true && flags.protectedHostFailover === true,
     'Proof 10 needs a deployment with --ordinary-renewal and --protected-host-failover.');
@@ -140,9 +140,9 @@ export function proof10OutagePlan(receipt, { workload, target, witness, pauseS, 
   requireOutage(hosts.every(slot => slot.placement?.roster_loaded === true),
     'Both hosts must have loaded VM placement, so the workload can start again on either.');
   const host = hosts.find(slot => slot.guest === target);
-  requireOutage(host, 'The target must be cnv-lab-h1 or cnv-lab-h2.');
+  requireOutage(host, 'The target must be cvl-lab-h1 or cvl-lab-h2.');
   const observer = hosts.find(slot => slot.guest === witness);
-  requireOutage(observer, 'The witness must be cnv-lab-h1 or cnv-lab-h2, a guest of this deployment other than c1.');
+  requireOutage(observer, 'The witness must be cvl-lab-h1 or cvl-lab-h2, a guest of this deployment other than c1.');
   requireOutage(typeof workload === 'string' && uuid.test(workload), 'Expected the replica reservation UUID from workloadId.');
   pauseS ??= proof10OutageLimits.pause_default_s;
   requireOutage(Number.isSafeInteger(pauseS) && pauseS >= proof10OutageLimits.pause_min_s &&
@@ -392,7 +392,7 @@ export async function runProof10Outage(plan, io, output) {
       since[slot.guest] = sinceOf(units[i].realtime_ns);
     });
     const deviation = controlDeviation(states[0], plan);
-    requireOutage(!deviation, `cnv-lab-c1: ${deviation}.`);
+    requireOutage(!deviation, `cvl-lab-c1: ${deviation}.`);
     requireOutage(units[0].core.freezer === 'running', 'The control daemon unit is not running unfrozen.');
 
     // Exactly one live execution of this workload, granted to the target.
@@ -641,8 +641,8 @@ export function assessProof10Outage(plan, evidence) {
   else {
     const contradiction = returned.map(state => controlContradiction(state, plan)).find(Boolean);
     const deviation = controlDeviation(returned.at(-1), plan);
-    if (contradiction) missing.push(`After the outage, cnv-lab-c1: ${contradiction}.`);
-    else if (deviation) missing.push(`After the outage, cnv-lab-c1 last reported: ${deviation}.`);
+    if (contradiction) missing.push(`After the outage, cvl-lab-c1: ${contradiction}.`);
+    else if (deviation) missing.push(`After the outage, cvl-lab-c1 last reported: ${deviation}.`);
   }
 
   // Heartbeat receipts on the voter, with receive times mapped from its clock.
@@ -916,7 +916,7 @@ async function main(argv) {
       minimum_gap_ns: separation.minimum_gap_ns }, elapsed, evidence: join(options.output, 'proof10-outage.json') }));
   if (evidence.cleanup === 'unconfirmed') {
     console.error('lab proof10-outage: the lab did not confirm the control daemon thawed; check the pause evidence log ' +
-      'and the canaveral-core.service freezer state on cnv-lab-c1.');
+      'and the canaveral-core.service freezer state on cvl-lab-c1.');
     return 1;
   }
   return proof10OutageExitCodes[verdict];

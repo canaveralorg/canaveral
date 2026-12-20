@@ -64,8 +64,8 @@ const big = value => (typeof value === 'string' && ns.test(value) ? BigInt(value
 const maxOf = values => values.reduce((a, b) => (a > b ? a : b));
 export const executionScope = execution => `/canaveral.slice/canaveral-vm.slice/canaveral-vm-${execution}.scope`;
 export const sleepRequestPath = execution => `/run/canaveral-lab-sleep/${execution}.json`;
-const endpointOf = guest => (guest === 'cnv-lab-h1' ? '198.18.124.5' : guest === 'cnv-lab-h2' ? '198.18.124.6'
-  : `198.18.124.${guest.slice('cnv-lab-c'.length)}`);
+const endpointOf = guest => (guest === 'cvl-lab-h1' ? '198.18.124.5' : guest === 'cvl-lab-h2' ? '198.18.124.6'
+  : `198.18.124.${guest.slice('cvl-lab-c'.length)}`);
 
 function requirePause(condition, message) {
   if (!condition) throw new Error(message);
@@ -112,7 +112,7 @@ function receiptGuests(receipt) {
   const voterCount = receipt?.voters;
   requirePause(Number.isSafeInteger(voterCount) && voterCount >= 1 && voterCount <= 4,
     'Expected a deployed receipt that records 1 to 4 voters.');
-  const slots = [...Array.from({ length: voterCount }, (_, i) => `cnv-lab-c${i + 1}`), 'cnv-lab-h1', 'cnv-lab-h2'];
+  const slots = [...Array.from({ length: voterCount }, (_, i) => `cvl-lab-c${i + 1}`), 'cvl-lab-h1', 'cvl-lab-h2'];
   requirePause(receipt.status === 'deployed' && /^[a-f0-9]{64}$/.test(receipt.build_sha256 ?? '') &&
     /^[a-f0-9]{40}$/.test(receipt.commit ?? '') && uuid.test(receipt.installation_id ?? '') &&
     Array.isArray(receipt.guests) && receipt.guests.length === slots.length &&
@@ -124,7 +124,7 @@ function receiptGuests(receipt) {
         : slot.raft_port === null)) &&
     new Set(receipt.guests.map(slot => slot.management_ipv4)).size === slots.length &&
     new Set(receipt.guests.map(slot => slot.node_id)).size === slots.length,
-  'Expected a deployed receipt with exactly cnv-lab-c1 to cN, h1 and h2.');
+  'Expected a deployed receipt with exactly cvl-lab-c1 to cN, h1 and h2.');
   return receipt.guests.map(slot => ({
     guest: slot.guest, role: slot.expected_role, node_id: slot.node_id, boot_id: slot.boot_id,
     management_ipv4: slot.management_ipv4, endpoint: slot.mesh.endpoint, placement: slot.placement,
@@ -141,7 +141,7 @@ export function pauseExpiryPlan(receipt, { target, workload, cutS, receiptPath }
   const host = guests.find(slot => slot.guest === target && slot.role === 'host');
   const peer = guests.find(slot => slot.role === 'host' && slot !== host);
   requirePause(host?.placement?.roster_loaded === true,
-    'The target must be cnv-lab-h1 or h2 with the VM placement roster loaded.');
+    'The target must be cvl-lab-h1 or h2 with the VM placement roster loaded.');
   requirePause(typeof workload === 'string' && uuid.test(workload), 'Expected the replica reservation UUID from workloadId.');
   cutS ??= pauseExpiryLimits.cut_default_s;
   requirePause(cutS >= pauseExpiryLimits.cut_min_s && cutS <= pauseExpiryLimits.cut_max_s,
@@ -958,7 +958,7 @@ export function assessPauseExpiry(plan, evidence) {
 // Remove a request that a killed run left behind, by its nonce only.
 export async function clearPauseExpiryRequest(receipt, { target, clear }, io) {
   const slot = receiptGuests(receipt).find(entry => entry.guest === target && entry.role === 'host');
-  requirePause(slot, 'The target must be cnv-lab-h1 or h2.');
+  requirePause(slot, 'The target must be cvl-lab-h1 or h2.');
   return io.guest(slot, 'sleep-clear', clear.execution, clear.nonce);
 }
 

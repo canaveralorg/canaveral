@@ -37,7 +37,7 @@ Usage: tools/lab/lab run GUEST --root -- bash -s -- \
          GUEST NAMESPACE TASK SERVICE ADDRESS0 ADDRESS1 LOCAL [OPTION VALUE]... \
          < tools/lab/service-probe-guest.sh
 
-  GUEST       the cnv-lab-* guest the command runs in (checked against its hostname)
+  GUEST       the cvl-lab-* guest the command runs in (checked against its hostname)
   NAMESPACE   the organisation's containerd namespace, org-<32 hex>
   TASK        the client's running containerd task ID, cvl-... or cnv-...
   SERVICE     the service UUID
@@ -99,7 +99,7 @@ const SCHEMA = 'canaveral-lab-service-probe/v1';
 const MODE_CHECK = 'canaveral-service-probe:check';
 const MODE_RUN = 'canaveral-service-probe:run';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const GUEST_RE = /^cnv-lab-[a-z0-9]([a-z0-9-]{0,22}[a-z0-9])?$/;
+const GUEST_RE = /^cvl-lab-[a-z0-9]([a-z0-9-]{0,22}[a-z0-9])?$/;
 const NAMESPACE_RE = /^org-[0-9a-f]{32}$/;
 // Execution::object uses the full lower-case SHA-256 digest after the prefix.
 const TASK_RE = /^(cvl|cnv)-[0-9a-f]{64}$/;
@@ -211,7 +211,7 @@ function parsePlan(args) {
     throw new UsageError('expected GUEST NAMESPACE TASK SERVICE ADDRESS0 ADDRESS1 LOCAL');
   }
   const [guest, namespace, task, service, address0, address1, local] = positional;
-  if (!GUEST_RE.test(guest)) throw new UsageError('GUEST must be a cnv-lab-* guest name');
+  if (!GUEST_RE.test(guest)) throw new UsageError('GUEST must be a cvl-lab-* guest name');
   if (!NAMESPACE_RE.test(namespace)) throw new UsageError('NAMESPACE must be org-<32 hex>');
   if (!TASK_RE.test(task)) throw new UsageError('TASK must be a cvl- or cnv- containerd task ID');
   if (!UUID_RE.test(service)) throw new UsageError('SERVICE must be a lower-case hyphenated UUID');
@@ -840,7 +840,8 @@ CLIENT
 # writes, and the Lima hostname for exactly this guest.
 guard() {
   local virt hostname
-  [[ $guest =~ ^cnv-lab-[a-z0-9]([a-z0-9-]{0,22}[a-z0-9])?$ ]] || refuse usage 'GUEST must be a cnv-lab-* guest name' 2
+  [[ $guest =~ ^cvl-lab-[a-z0-9]([a-z0-9-]{0,22}[a-z0-9])?$ ]] ||
+    refuse usage 'GUEST must be a cvl-lab- guest name: finish a cnv-lab- guest with the older checkout that created it' 2
   [[ $EUID == 0 ]] || refuse guard 'run as guest root: tools/lab/lab run GUEST --root'
   [[ $(uname -s) == Linux && $(uname -m) == aarch64 ]] || refuse guard 'requires a Linux ARM64 guest'
   [[ -f $marker && ! -L $marker && $(stat -c '%u %a' -- "$marker") == '0 600' ]] ||

@@ -59,7 +59,7 @@ test('phase1 selects the same VM reservation as the Rust placement contract', ()
 function fixture(t, { freshHome = false } = {}) {
   // Lima's socket path budget applies even with the fake backend.
   const prefix = process.env.CANAVERAL_LAB_TEST_TMPDIR;
-  const root = mkdtempSync(prefix ? `${prefix}/` : '/tmp/cnv-lab-test.');
+  const root = mkdtempSync(prefix ? `${prefix}/` : '/tmp/cvl-lab-test.');
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const bin = join(root, 'bin');
   mkdirSync(bin);
@@ -187,21 +187,93 @@ test('help and invalid arguments never invoke Lima', t => {
     assert.equal(lab.run([verb]).status, 2);
   }
   for (const args of [
-    ['unknown'], ['unknown', '--help'], ['create', 'cnv-lab-a', '--force'],
-    ['start', 'cnv-lab-a', '--force'], ['run', 'cnv-lab-a', 'echo', 'hello'],
-    ['run', 'cnv-lab-a', '--root', '--'], ['run', 'cnv-lab-a', '--', ''],
-    ['sync', 'cnv-lab-a', '/worktree', 'HEAD', 'extra'], ['list', 'cnv-lab-a'],
-    ['networks-native', 'cnv-lab-a', '/worktree'],
-    ['mesh-native', 'cnv-lab-a', '/worktree'],
-    ['executor-native', 'cnv-lab-a', '/worktree'],
+    ['unknown'], ['unknown', '--help'], ['create', 'cvl-lab-a', '--force'],
+    ['start', 'cvl-lab-a', '--force'], ['run', 'cvl-lab-a', 'echo', 'hello'],
+    ['run', 'cvl-lab-a', '--root', '--'], ['run', 'cvl-lab-a', '--', ''],
+    ['sync', 'cvl-lab-a', '/worktree', 'HEAD', 'extra'], ['list', 'cvl-lab-a'],
+    ['networks-native', 'cvl-lab-a', '/worktree'],
+    ['mesh-native', 'cvl-lab-a', '/worktree'],
+    ['executor-native', 'cvl-lab-a', '/worktree'],
   ]) {
     assert.equal(lab.run(args).status, 2, args.join(' '));
   }
   assert.deepEqual(lab.calls(), []);
 });
 
-const actor = 'cnv-lab-a';
-const peer = 'cnv-lab-b';
+// D125: guests of the previous cnv-lab- prefix stay with the older checkout.
+const legacyAdvice = /older checkout that created them[\s\S]*only cvl-lab- guests: use a separate empty CANAVERAL_LAB_HOME[\s\S]*Nothing was changed/;
+const homeTree = home => readdirSync(home, { recursive: true }).sort().map(entry => {
+  const path = join(home, entry);
+  return lstatSync(path).isFile() ? `${entry}=${read(path)}` : entry;
+});
+
+test('previous cnv-lab- names, guests, locks and pending creates are refused before Lima or any change', t => {
+  const lab = fixture(t);
+  const receipt = join(lab.root, 'receipt.json');
+  writeFileSync(receipt, '{}');
+  const uuid = '00000000-0000-0000-0000-000000000001';
+  const evidence = join(lab.root, 'evidence');
+  for (const args of [
+    ['create', 'cnv-lab-a'], ['create', 'cnv-lab-a', '--no-nested'], ['start', 'cnv-lab-a'], ['stop', 'cnv-lab-a'],
+    ['destroy', 'cnv-lab-a'], ['clean', 'cnv-lab-a'], ['sync', 'cnv-lab-a', lab.root], ['run', 'cnv-lab-a', '--', 'true'],
+    ['forward', 'cnv-lab-a', '8080', '80'], ['container-runtime', 'cnv-lab-a'],
+    ['fault', 'cnv-lab-a', 'cvl-lab-b', 'daemon-kill', evidence], ['fault', 'cvl-lab-a', 'cnv-lab-b', 'daemon-kill', evidence],
+    ['fault-group', 'cvl-lab-c1', 'cvl-lab-c3,cnv-lab-c2', 'paths', receipt, evidence, '5'],
+    ['move-probe', 'cnv-lab-c1'], ['boot-probe', 'cnv-lab-h1'], ['drain-move', 'cnv-lab-h1', receipt, receipt, uuid, evidence],
+    ['proof4', 'cnv-lab-h1', receipt, uuid, evidence], ['soak', 'cnv-lab-h2', receipt, uuid, evidence],
+    ['workload', receipt, receipt, uuid, '--prepare-host=cnv-lab-h1'],
+  ]) {
+    const result = lab.run(args);
+    assert.equal(result.status, 1, args.join(' '));
+    assert.match(result.stderr, /^lab: cnv-lab-[a-z0-9]+ uses the previous cnv-lab- guest prefix\.$/m, args.join(' '));
+    assert.match(result.stderr, legacyAdvice, args.join(' '));
+  }
+  assert.deepEqual(lab.calls(), []);
+  assert.deepEqual(homeTree(lab.home), ['.canaveral-lab-home=']);
+
+  // A home that holds anything of the old prefix is refused as a whole, even
+  // for a valid cvl-lab- guest and for list, and nothing in it changes.
+  const legacy = lab.instance('cnv-lab-a');
+  lab.instance('cvl-lab-b');
+  const commands = [
+    ['list'], ['create', 'cvl-lab-c'], ['start', 'cvl-lab-b'], ['stop', 'cvl-lab-b'], ['destroy', 'cvl-lab-b'],
+    ['clean', 'cvl-lab-b'], ['run', 'cvl-lab-b', '--', 'true'], ['sync', 'cvl-lab-b', lab.root],
+    ['fault', 'cvl-lab-b', 'cvl-lab-d', 'daemon-kill', evidence],
+  ];
+  const refuseAll = entries => {
+    const before = homeTree(lab.home);
+    for (const args of commands) {
+      const result = lab.run(args, { LAB_TEST_INSTANCE_STATUS: 'Running' });
+      assert.equal(result.status, 1, args.join(' '));
+      assert.match(result.stderr, new RegExp(`^lab: refusing Lima home .*: it holds state of the previous cnv-lab- guest prefix: ${entries}\\.$`, 'm'),
+        args.join(' '));
+      assert.match(result.stderr, legacyAdvice, args.join(' '));
+    }
+    assert.deepEqual(homeTree(lab.home), before);
+    assert.ok(!existsSync(lab.path('_config')));
+    assert.ok(!existsSync(evidence));
+    assert.deepEqual(lab.calls(), []);
+  };
+  refuseAll('cnv-lab-a');
+
+  // Only the old guest's operation lock or pending create is left.
+  rmSync(legacy, { recursive: true });
+  mkdirSync(lab.path('.canaveral-lab-active-partition-cnv-lab-a.cvl-lab-b'));
+  refuseAll('\\.canaveral-lab-active-partition-cnv-lab-a\\.cvl-lab-b');
+  rmSync(lab.path('.canaveral-lab-active-partition-cnv-lab-a.cvl-lab-b'), { recursive: true });
+  mkdirSync(lab.path('.canaveral-lab-pending'), { mode: 0o700 });
+  writeFileSync(lab.path('.canaveral-lab-pending', 'cnv-lab-z'), `token ${token}\nstate interrupted\n`, { mode: 0o600 });
+  writeFileSync(lab.path('.canaveral-lab-pending', 'cnv-lab-z.yaml'), template, { mode: 0o600 });
+  refuseAll('\\.canaveral-lab-pending/cnv-lab-z \\.canaveral-lab-pending/cnv-lab-z\\.yaml');
+
+  // An old name elsewhere, such as in a guest command, is not a slot.
+  rmSync(lab.path('.canaveral-lab-pending'), { recursive: true });
+  const command = lab.run(['run', 'cvl-lab-b', '--', 'echo', 'cnv-lab-x'], { LAB_TEST_INSTANCE_STATUS: 'Running' });
+  assert.doesNotMatch(command.stderr, /previous cnv-lab-/);
+});
+
+const actor = 'cvl-lab-a';
+const peer = 'cvl-lab-b';
 const running = { LAB_TEST_INSTANCE_STATUS: 'Running' };
 
 test('faults reject invalid input and unsafe Lima targets before guest commands', t => {
@@ -219,7 +291,7 @@ test('faults reject invalid input and unsafe Lima targets before guest commands'
   lab.instance(actor);
   const peerDir = lab.instance(peer, 'foreign');
   const fault = ['fault', actor, peer, 'partition', evidence, '5'];
-  assert.match(lab.run(fault, running).stderr, /not owned.*cnv-lab-b/);
+  assert.match(lab.run(fault, running).stderr, /not owned.*cvl-lab-b/);
   lab.instance(peer, 'owned', { state: 'booting' });
   assert.match(lab.run(fault, running).stderr, /provisioned, ready/);
   lab.instance(peer);
@@ -334,14 +406,14 @@ test('faults accept phase1 control and host slots and refuse a mismatched slot s
   const lab = fixture(t);
   writeFileSync(lab.path('.canaveral-lab-home'), 'phase1\n', { mode: 0o600 });
   chmodSync(lab.path('.canaveral-lab-home'), 0o600);
-  for (const [guest, role, cpus] of [['cnv-lab-c4', 'control', 1], ['cnv-lab-h2', 'host', 2]]) {
+  for (const [guest, role, cpus] of [['cvl-lab-c4', 'control', 1], ['cvl-lab-h2', 'host', 2]]) {
     const dir = lab.instance(guest, 'owned', { profile: 'phase1' });
     const owner = join(dir, '.canaveral-lab-owner');
     chmodSync(owner, 0o600);
     writeFileSync(owner, read(owner) + `role ${role}\n`);
     writeFileSync(join(dir, '.test-shape'), JSON.stringify({ cpus, memory: cpus * 2 * GiB, disk: 16 * GiB, nested: true }));
   }
-  const args = ['fault', 'cnv-lab-c4', 'cnv-lab-h2', 'daemon-pause', join(lab.root, 'phase1-fault'), '5'];
+  const args = ['fault', 'cvl-lab-c4', 'cvl-lab-h2', 'daemon-pause', join(lab.root, 'phase1-fault'), '5'];
   const binary = `/opt/canaveral-lab/runtimes/${'a'.repeat(64)}/canaverald`;
   const unit = 'phase1-control@c4.service';
   const env = {
@@ -353,20 +425,20 @@ test('faults accept phase1 control and host slots and refuse a mismatched slot s
   const calls = lab.calls();
   assert.deepEqual(calls.slice(calls.indexOf('apply') + 7, calls.indexOf('apply') + 9), [unit, binary]);
 
-  writeFileSync(lab.path('cnv-lab-h2', '.test-patch'), '.cpus = 1 | .memory = 2147483648');
+  writeFileSync(lab.path('cvl-lab-h2', '.test-patch'), '.cpus = 1 | .memory = 2147483648');
   const before = calls.length;
   assert.match(lab.run(args, env).stderr, /altered effective configuration: CPU, memory or disk size/);
   assert.ok(!lab.calls().slice(before).includes('apply'));
 
-  const owner = lab.path('cnv-lab-c4', '.canaveral-lab-owner');
+  const owner = lab.path('cvl-lab-c4', '.canaveral-lab-owner');
   writeFileSync(owner, read(owner).replace('role control', 'role host'));
-  assert.match(lab.run(args, env).stderr, /invalid fault guest profile or slot: cnv-lab-c4/);
+  assert.match(lab.run(args, env).stderr, /invalid fault guest profile or slot: cvl-lab-c4/);
   assert.deepEqual(labLocks(lab.home), []);
 });
 
 test('overlapping cuts share guests with a probe and exclude lifecycle changes', async t => {
   const lab = fixture(t);
-  for (const guest of [actor, 'cnv-lab-c1', 'cnv-lab-c2']) lab.instance(guest);
+  for (const guest of [actor, 'cvl-lab-c1', 'cvl-lab-c2']) lab.instance(guest);
   mkdirSync(lab.path('_config'));
   copyFileSync(pinnedNetworks, lab.path('_config', 'networks.yaml'));
   chmodSync(lab.path('_config', 'networks.yaml'), 0o600);
@@ -389,7 +461,7 @@ test('overlapping cuts share guests with a probe and exclude lifecycle changes',
   }
   try {
     await waitFor(lab.path('.canaveral-lab-active-probe'));
-    for (const [from, to] of [[actor, 'cnv-lab-c1'], [actor, 'cnv-lab-c2'], ['cnv-lab-c1', actor]]) {
+    for (const [from, to] of [[actor, 'cvl-lab-c1'], [actor, 'cvl-lab-c2'], ['cvl-lab-c1', actor]]) {
       const pair = `${from}.${to}`;
       const marker = join(lab.root, `applied-${pair}`);
       active.push(marker);
@@ -398,10 +470,10 @@ test('overlapping cuts share guests with a probe and exclude lifecycle changes',
       }));
       await waitFor(marker);
     }
-    const duplicate = lab.run(['fault', actor, 'cnv-lab-c1', 'partition', join(lab.root, 'duplicate'), '5'], running);
+    const duplicate = lab.run(['fault', actor, 'cvl-lab-c1', 'partition', join(lab.root, 'duplicate'), '5'], running);
     assert.match(duplicate.stderr, /another partition-.* operation is active/);
     const before = lab.calls().length;
-    for (const args of [['create', 'cnv-lab-new'], ['destroy', actor]]) {
+    for (const args of [['create', 'cvl-lab-new'], ['destroy', actor]]) {
       assert.match(lab.run(args, running).stderr, /a lab fault or probe is active/);
     }
     assert.equal(lab.calls().length, before);
@@ -418,7 +490,7 @@ test('overlapping cuts share guests with a probe and exclude lifecycle changes',
   assert.deepEqual(labLocks(lab.home), []);
   const lifecycleLock = lab.path('.canaveral-lab-lock');
   mkdirSync(lifecycleLock);
-  const refused = lab.run(['fault', actor, 'cnv-lab-c1', 'partition', join(lab.root, 'exclusive'), '5'], running);
+  const refused = lab.run(['fault', actor, 'cvl-lab-c1', 'partition', join(lab.root, 'exclusive'), '5'], running);
   assert.match(refused.stderr, /another lab lifecycle command is active/);
   assert.deepEqual(labLocks(lab.home), ['.canaveral-lab-lock']);
 });
@@ -430,7 +502,7 @@ function groupFixture(t) {
   writeFileSync(lab.path('.canaveral-lab-home'), 'phase1\n', { mode: 0o600 });
   chmodSync(lab.path('.canaveral-lab-home'), 0o600);
   const guests = ['c1', 'c2', 'c3', 'c4', 'h1'].map((slot, index) => {
-    const guest = 'cnv-lab-' + slot;
+    const guest = 'cvl-lab-' + slot;
     const expected_role = slot[0] === 'c' ? 'control' : 'host';
     const dir = lab.instance(guest, 'owned', { profile: 'phase1' });
     const owner = join(dir, '.canaveral-lab-owner');
@@ -448,7 +520,7 @@ function groupFixture(t) {
   const record = { status: 'deployed', installation_id: '10000000-0000-0000-0000-000000000001', guests };
   writeFileSync(topology, JSON.stringify(record));
   return { lab, topology, record, env, args(from, to, mode, evidence, seconds = '6') {
-    const csv = slots => slots.map(slot => 'cnv-lab-' + slot).join(',');
+    const csv = slots => slots.map(slot => 'cvl-lab-' + slot).join(',');
     return ['fault-group', csv(from), csv(to), mode, topology, join(lab.root, evidence), seconds];
   } };
 }
@@ -458,7 +530,7 @@ async function activeGroup(lab, evidence, actors) {
   while (Date.now() < deadline) {
     const path = join(lab.root, evidence, 'run.log');
     const id = existsSync(path) && /^id=(\w+)$/m.exec(read(path))?.[1];
-    if (id && actors.every(actor => existsSync(lab.path(`cut-${id}-cnv-lab-${actor}`)))) return id;
+    if (id && actors.every(actor => existsSync(lab.path(`cut-${id}-cvl-lab-${actor}`)))) return id;
     await new Promise(resolve => setTimeout(resolve, 20));
   }
   assert.fail('group did not reach the stub activation point');
@@ -474,6 +546,7 @@ test('group cuts reserve every cross pair and heal only the selected cut', async
     groupId = await activeGroup(lab, 'group', ['c1', 'c2']);
     const locksBefore = labLocks(lab.home);
     assert.equal(locksBefore.length, 1);
+    assert.match(locksBefore[0], /^\.canaveral-lab-active-cut-[0-9a-f]{32}\.cvl-c1\./);
     for (const actor of ['c1', 'c2']) {
       for (const peer of ['c3', 'c4', 'h1']) {
         assert.match(locksBefore[0], new RegExp(`-${actor}\\.${peer}-`));
@@ -482,19 +555,19 @@ test('group cuts reserve every cross pair and heal only the selected cut', async
     }
     const before = lab.calls().length;
     const conflict = lab.run(args(['c4'], ['c3', 'c1'], 'paths', 'conflict'), env);
-    assert.match(conflict.stderr, /another partition-cnv-lab-c4.cnv-lab-c1/);
-    const legacy = lab.run(['fault', 'cnv-lab-h1', 'cnv-lab-c2', 'partition', join(lab.root, 'legacy'), '1'], env);
-    assert.match(legacy.stderr, /another partition-cnv-lab-h1.cnv-lab-c2/);
+    assert.match(conflict.stderr, /another partition-cvl-lab-c4.cvl-lab-c1/);
+    const legacy = lab.run(['fault', 'cvl-lab-h1', 'cvl-lab-c2', 'partition', join(lab.root, 'legacy'), '1'], env);
+    assert.match(legacy.stderr, /another partition-cvl-lab-h1.cvl-lab-c2/);
     assert.deepEqual(lab.calls().slice(before), []);
     assert.deepEqual(labLocks(lab.home), locksBefore);
     other = lab.background(args(['c3'], ['c4'], 'raft-requests-one-way', 'other'), env);
     otherId = await activeGroup(lab, 'other', ['c3']);
     const heal = lab.run(['fault-heal', groupId], env);
     assert.equal(heal.status, 0, heal.stderr);
-    assert.ok(existsSync(lab.path(`cut-${otherId}-cnv-lab-c3`)));
+    assert.ok(existsSync(lab.path(`cut-${otherId}-cvl-lab-c3`)));
     assert.equal(labLocks(lab.home).length, 1);
-    assert.match(read(join(lab.root, 'group', 'cnv-lab-h1.log')), /T10:00:00\.000000000Z .*peer_finished/);
-    assert.match(read(join(lab.root, 'group', 'cnv-lab-c2.log')), /cleanup_finished/);
+    assert.match(read(join(lab.root, 'group', 'cvl-lab-h1.log')), /T10:00:00\.000000000Z .*peer_finished/);
+    assert.match(read(join(lab.root, 'group', 'cvl-lab-c2.log')), /cleanup_finished/);
     const report = read(join(lab.root, 'other', 'run.log'));
     const requestFrames = 'Append,Vote,Progress,ActiveLeafPin,Barrier,Propose,MeshReadBack,Voters,SnapshotBegin,SnapshotChunk,SnapshotFinish';
     const fields = report.split('\n');
@@ -503,13 +576,49 @@ test('group cuts reserve every cross pair and heal only the selected cut', async
     assert.ok(fields.includes('bidirectional_passing_responses=Vote,Append,Boundary,Progress,ActiveLeafPin,Outcome,Voters,Snapshot,Unit,Refused,Deferred,MissingHistory,Failed'));
     assert.ok(fields.includes('bidirectional_passing_control_frame=Keepalive'));
   } finally {
-    if (groupId && existsSync(lab.path(`cut-${groupId}-cnv-lab-c1`))) lab.run(['fault-heal', groupId], env);
+    if (groupId && existsSync(lab.path(`cut-${groupId}-cvl-lab-c1`))) lab.run(['fault-heal', groupId], env);
     if (otherId) assert.equal(lab.run(['fault-heal', otherId], env).status, 0);
     for (const result of await Promise.all([group, ...(other ? [other] : [])])) {
       assert.equal(result.status, 0, result.stderr);
     }
   }
   assert.deepEqual(labLocks(lab.home), []);
+});
+
+// D125: a topology value can embed an old name, and a cut reservation without
+// the cvl label may belong to the older checkout, which uses the same names.
+test('group cuts refuse an embedded cnv-lab- topology name and never heal an unlabelled cut', t => {
+  const { lab, topology, record, env, args } = groupFixture(t);
+  const before = homeTree(lab.home);
+  const embedded = structuredClone(record);
+  embedded.guests[0].mesh.namespace = 'lima-cnv-lab-c1';
+  writeFileSync(topology, JSON.stringify(embedded));
+  const refused = lab.run(args(['c1'], ['c3'], 'paths', 'embedded'), env);
+  assert.equal(refused.status, 1, refused.stderr);
+  assert.match(refused.stderr, /names guests of the previous cnv-lab- prefix\./);
+  assert.match(refused.stderr, legacyAdvice);
+  assert.ok(!existsSync(join(lab.root, 'embedded')));
+  assert.deepEqual(homeTree(lab.home), before);
+  assert.deepEqual(lab.calls(), []);
+  writeFileSync(topology, JSON.stringify(record));
+
+  // A cut in the older checkout's format: the pair list without a label.
+  const id = 'ab'.repeat(16);
+  const legacy = lab.path(`.canaveral-lab-active-cut-${id}.-c1.c3-`);
+  mkdirSync(legacy);
+  writeFileSync(join(legacy, 'evidence'), join(lab.root, 'legacy-evidence') + '\n');
+  const heal = lab.run(['fault-heal', id], env);
+  assert.equal(heal.status, 1, heal.stderr);
+  assert.match(heal.stderr, new RegExp(`cut ${id} has no cvl label of this checkout and was not signalled`));
+  assert.deepEqual(readdirSync(legacy), ['evidence']);
+  assert.ok(!existsSync(lab.path('.canaveral-lab-partitions')));
+  // It still reserves its pairs and the lab against lifecycle changes.
+  const conflict = lab.run(args(['c1'], ['c3'], 'paths', 'conflict'), env);
+  assert.match(conflict.stderr, /another partition-cvl-lab-c1\.cvl-lab-c3 operation is active/);
+  assert.ok(!existsSync(join(lab.root, 'conflict')));
+  assert.match(lab.run(['stop', 'cvl-lab-c4'], env).stderr, /a lab fault or probe is active/);
+  assert.deepEqual(labLocks(lab.home), [`.canaveral-lab-active-cut-${id}.-c1.c3-`]);
+  assert.ok(!lab.calls().includes('shell'));
 });
 
 test('group cut interruption stops submitted guest workers and releases every reservation', async t => {
@@ -519,25 +628,25 @@ test('group cut interruption stops submitted guest workers and releases every re
   assert.match(lab.run(cut, env).stderr, /invalid deployment topology/);
   assert.deepEqual(lab.calls(), []);
   writeFileSync(topology, JSON.stringify(record));
-  const result = await lab.interrupt(cut, { ...env, LAB_TEST_GROUP_SIGNAL: 'cnv-lab-c1' });
+  const result = await lab.interrupt(cut, { ...env, LAB_TEST_GROUP_SIGNAL: 'cvl-lab-c1' });
   assert.equal(result.status, 143, result.stderr);
   assert.deepEqual(labLocks(lab.home), [], result.stderr);
   assert.ok(!existsSync(lab.path('.canaveral-lab-partitions')), result.stderr);
   assert.ok(!readdirSync(lab.home).some(name => name.startsWith('cut-')));
   assert.match(read(join(lab.root, 'cut', 'run.log')), /cleanup_status=0\nstatus=143/);
-  assert.match(read(join(lab.root, 'cut', 'cnv-lab-c1.log')), /cleanup_finished/);
-  assert.match(read(join(lab.root, 'cut', 'cnv-lab-c3.log')), /peer_finished/);
+  assert.match(read(join(lab.root, 'cut', 'cvl-lab-c1.log')), /cleanup_finished/);
+  assert.match(read(join(lab.root, 'cut', 'cvl-lab-c3.log')), /peer_finished/);
 });
 
 test('group interruption times out a hung start and still releases the reservation', async t => {
   const { lab, env, args } = groupFixture(t);
   const cut = args(['c1'], ['c3'], 'paths-one-way', 'cut');
-  const result = await lab.interrupt(cut, { ...env, LAB_TEST_HANG: 'group-start-cnv-lab-c1' });
+  const result = await lab.interrupt(cut, { ...env, LAB_TEST_HANG: 'group-start-cvl-lab-c1' });
   assert.equal(result.status, 143, result.stderr);
-  assert.match(result.stderr, /cnv-lab-c1 group-start timed out; terminated local SSH job/);
-  assert.match(read(join(lab.root, 'cut', 'run.log')), /cnv-lab-c1 group-start timed_out/);
+  assert.match(result.stderr, /cvl-lab-c1 group-start timed out; terminated local SSH job/);
+  assert.match(read(join(lab.root, 'cut', 'run.log')), /cvl-lab-c1 group-start timed_out/);
   assert.match(read(join(lab.root, 'cut', 'run.log')), /cleanup_status=1\nstatus=143/);
-  assert.match(read(join(lab.root, 'cut', 'cnv-lab-c1.log')), /cleanup_finished/);
+  assert.match(read(join(lab.root, 'cut', 'cvl-lab-c1.log')), /cleanup_finished/);
   assert.deepEqual(labLocks(lab.home), [], result.stderr);
   assert.ok(!existsSync(lab.path('.canaveral-lab-partitions')), result.stderr);
   assert.ok(!readdirSync(lab.home).some(name => name.startsWith('cut-')));
@@ -616,7 +725,7 @@ test('guest daemon faults require the configured unit and executable to match', 
 });
 
 test('guest partition rules bind to the selected pair and expire independently of SSH', t => {
-  const directory = mkdtempSync('/tmp/cnv-fault-guest.');
+  const directory = mkdtempSync('/tmp/cvl-fault-guest.');
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   for (const mode of ['partition', 'partition-one-way', 'failed']) {
     const state = join(directory, mode);
@@ -713,7 +822,7 @@ test('shared user-v2 links exclude the verified SSH gateway from faults', () => 
 });
 
 test('guest service freeze thaws after a restart and preserves failed cleanup state', t => {
-  const directory = mkdtempSync('/tmp/cnv-fault-restore.');
+  const directory = mkdtempSync('/tmp/cvl-fault-restore.');
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   for (const scenario of ['normal', 'restart', 'thaw-failed', 'resume-failed']) {
     const state = mkdtempSync(join(directory, 'state.'));
@@ -754,7 +863,7 @@ test('guest service freeze thaws after a restart and preserves failed cleanup st
 });
 
 test('nested QMP pause and cleanup use only the named KVM fixture and same socket', t => {
-  const directory = mkdtempSync('/tmp/cnv-fault-qmp.');
+  const directory = mkdtempSync('/tmp/cvl-fault-qmp.');
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const mock = join(directory, 'qmp.cjs');
   const marker = join(directory, 'marker');
@@ -838,12 +947,12 @@ test('nested QMP pause and cleanup use only the named KVM fixture and same socke
 // Invariant II: only instances whose stamp matches the token in their own lima.yaml.
 test('instance operations reject unsafe names and unowned or edited guests', t => {
   const lab = fixture(t);
-  for (const name of ['', 'default', '--force', 'cnv-lab-', 'cnv-lab-..',
-    'cnv-lab-a/b', 'cnv-lab--a', 'cnv-lab-a-', 'cnv-lab-A', 'cnv-lab-' + 'a'.repeat(25)]) {
+  for (const name of ['', 'default', '--force', 'cvl-lab-', 'cvl-lab-..',
+    'cvl-lab-a/b', 'cvl-lab--a', 'cvl-lab-a-', 'cvl-lab-A', 'cvl-lab-' + 'a'.repeat(25)]) {
     assert.equal(lab.run(['stop', name]).status, 2, name);
   }
   for (const ownership of ['foreign', 'modified', 'symlinked', 'untokened']) {
-    const name = `cnv-lab-${ownership}`;
+    const name = `cvl-lab-${ownership}`;
     lab.instance(name, ownership);
     for (const args of [
       ['start', name], ['stop', name], ['destroy', name], ['clean', name], ['sync', name, lab.root],
@@ -866,14 +975,14 @@ test('instance operations reject unsafe names and unowned or edited guests', t =
 test('lab home is created private and refused when Lima would merge other configuration', t => {
   const lab = fixture(t);
   const fresh = join(lab.root, 'new');
-  const created = lab.run(['create', 'cnv-lab-a'], { CANAVERAL_LAB_HOME: fresh, LIMA_SSH_OVER_VSOCK: 'true', LIMACTL_DEBUG: '1' });
+  const created = lab.run(['create', 'cvl-lab-a'], { CANAVERAL_LAB_HOME: fresh, LIMA_SSH_OVER_VSOCK: 'true', LIMACTL_DEBUG: '1' });
   assert.equal(created.status, 0, created.stderr);
   assert.equal(statSync(fresh).mode & 0o777, 0o700);
   assert.ok(existsSync(join(fresh, '.canaveral-lab-home')));
   assert.equal(lab.leakedEnvironment(), '', 'Lima variables other than LIMA_HOME reach limactl');
   assert.equal(read(join(fresh, '_config', 'networks.yaml')), read(pinnedNetworks));
 
-  const refused = (home, pattern, args = ['create', 'cnv-lab-b']) => {
+  const refused = (home, pattern, args = ['create', 'cvl-lab-b']) => {
     const before = lab.calls().length;
     const result = lab.run(args, { CANAVERAL_LAB_HOME: home });
     assert.equal(result.status, 1, `${home}: ${result.stderr}`);
@@ -893,22 +1002,22 @@ test('lab home is created private and refused when Lima would merge other config
   refused(linked, /not a symlink/);
   refused(join(lab.root, 'absent', 'home'), /parent of the Lima home does not exist/);
 
-  lab.instance('cnv-lab-c');
+  lab.instance('cvl-lab-c');
   mkdirSync(lab.path('_config'), { mode: 0o700 });
   for (const file of ['user', 'user.pub']) writeFileSync(lab.path('_config', file), '');
   copyFileSync(pinnedNetworks, lab.path('_config', 'networks.yaml'));
   chmodSync(lab.path('_config', 'networks.yaml'), 0o600);
 
-  assert.equal(lab.run(['stop', 'cnv-lab-c']).status, 0);
+  assert.equal(lab.run(['stop', 'cvl-lab-c']).status, 0);
   for (const file of ['default.yaml', 'override.yaml', 'base.yaml', 'override.yml', '.hidden']) {
     writeFileSync(lab.path('_config', file), 'mounts: [{location: "~", writable: true}]\n');
-    for (const args of [['create', 'cnv-lab-b'], ['start', 'cnv-lab-c'], ['run', 'cnv-lab-c', '--', 'true'], ['list']]) {
+    for (const args of [['create', 'cvl-lab-b'], ['start', 'cvl-lab-c'], ['run', 'cvl-lab-c', '--', 'true'], ['list']]) {
       refused(lab.home, /configuration that Lima would merge/, args);
     }
     rmSync(lab.path('_config', file));
   }
   chmodSync(lab.path('_config'), 0o777);
-  refused(lab.home, /not private/, ['start', 'cnv-lab-c']);
+  refused(lab.home, /not private/, ['start', 'cvl-lab-c']);
 });
 
 // Invariant I: no directory from / to the home may be replaceable by another
@@ -917,7 +1026,7 @@ test('lab home is created private and refused when Lima would merge other config
 // as /tmp and /var/folders are the normal path on every run.
 test('lab home ancestry is refused when another account could replace it', t => {
   const lab = fixture(t);
-  const refused = (home, pattern, args = ['create', 'cnv-lab-a']) => {
+  const refused = (home, pattern, args = ['create', 'cvl-lab-a']) => {
     const before = lab.calls().length;
     const result = lab.run(args, { CANAVERAL_LAB_HOME: home });
     assert.equal(result.status, 1, `${home}: ${result.stderr}`);
@@ -947,24 +1056,29 @@ test('lab home ancestry is refused when another account could replace it', t => 
   const sticky = join(lab.root, 'sticky');
   mkdirSync(sticky);
   chmodSync(sticky, 0o1777);
-  const shared = lab.run(['create', 'cnv-lab-a'], { CANAVERAL_LAB_HOME: join(sticky, 'home') });
+  const shared = lab.run(['create', 'cvl-lab-a'], { CANAVERAL_LAB_HOME: join(sticky, 'home') });
   assert.equal(shared.status, 0, shared.stderr);
   const real = join(lab.root, 'real');
   mkdirSync(real, { mode: 0o700 });
   symlinkSync(real, join(lab.root, 'via-real'));
-  const linked = lab.run(['create', 'cnv-lab-b'], { CANAVERAL_LAB_HOME: join(lab.root, 'via-real', 'home') });
+  const linked = lab.run(['create', 'cvl-lab-b'], { CANAVERAL_LAB_HOME: join(lab.root, 'via-real', 'home') });
   assert.equal(linked.status, 0, linked.stderr);
   // Lima receives the physical path, not the symlinked spelling.
   assert.equal(read(`${join(lab.root, 'calls')}.cwd`).trim(), join(realpathSync(real), 'home', '.canaveral-lab-pending'));
-  // The platform default, ~/.lima-canaveral, works below a private home directory.
+  // The platform default, ~/.lima-cvl, works below a private home directory.
+  // It is not ~/.lima-canaveral, the older checkouts' default (D125), which
+  // stays as it was even when it holds a cnv-lab- guest.
   const user = join(lab.root, 'user');
   mkdirSync(user, { mode: 0o700 });
+  mkdirSync(join(user, '.lima-canaveral', 'cnv-lab-a'), { recursive: true, mode: 0o700 });
+  const older = homeTree(join(user, '.lima-canaveral'));
   const defaults = { CANAVERAL_LAB_HOME: '', HOME: user };
   assert.equal(lab.run(['list'], defaults).status, 0);
-  assert.equal(existsSync(join(user, '.lima-canaveral')), false, 'list created the default home');
-  const standard = lab.run(['create', 'cnv-lab-c'], defaults);
+  assert.equal(existsSync(join(user, '.lima-cvl')), false, 'list created the default home');
+  const standard = lab.run(['create', 'cvl-lab-c'], defaults);
   assert.equal(standard.status, 0, standard.stderr);
-  assert.ok(existsSync(join(user, '.lima-canaveral', 'cnv-lab-c', '.canaveral-lab-owner')));
+  assert.ok(existsSync(join(user, '.lima-cvl', 'cvl-lab-c', '.canaveral-lab-owner')));
+  assert.deepEqual(homeTree(join(user, '.lima-canaveral')), older);
 });
 
 // Invariant I: networks.yaml decides what backs the instance's user-v2
@@ -975,9 +1089,9 @@ test('the user-v2 network is pinned to the verified Lima layout before Lima runs
   const pinned = read(pinnedNetworks);
   assert.match(pinned, /^networks:\n {2}user-v2:\n {4}mode: user-v2\n {4}gateway: 192\.168\.104\.1\n {4}netmask: 255\.255\.255\.0\n$/m);
   assert.doesNotMatch(pinned, /^(paths|group):/m);
-  lab.instance('cnv-lab-a');
+  lab.instance('cvl-lab-a');
   const networks = lab.path('_config', 'networks.yaml');
-  assert.equal(lab.run(['stop', 'cnv-lab-a']).status, 0);
+  assert.equal(lab.run(['stop', 'cvl-lab-a']).status, 0);
   assert.equal(read(networks), pinned);
   assert.equal(statSync(networks).mode & 0o777, 0o600);
   assert.equal(statSync(lab.path('_config')).mode & 0o777, 0o700);
@@ -991,7 +1105,7 @@ test('the user-v2 network is pinned to the verified Lima layout before Lima runs
     '',
   ]) {
     writeFileSync(networks, variant);
-    for (const args of [['start', 'cnv-lab-a'], ['list']]) {
+    for (const args of [['start', 'cvl-lab-a'], ['list']]) {
       const before = lab.calls().length;
       const result = lab.run(args);
       assert.equal(result.status, 1, variant);
@@ -1001,20 +1115,20 @@ test('the user-v2 network is pinned to the verified Lima layout before Lima runs
   }
   rmSync(networks);
   symlinkSync(pinnedNetworks, networks);
-  assert.match(lab.run(['start', 'cnv-lab-a']).stderr, /differs from the lab's pinned user-v2 layout/);
+  assert.match(lab.run(['start', 'cvl-lab-a']).stderr, /differs from the lab's pinned user-v2 layout/);
   rmSync(networks);
-  assert.equal(lab.run(['stop', 'cnv-lab-a']).status, 0);
+  assert.equal(lab.run(['stop', 'cvl-lab-a']).status, 0);
   assert.equal(read(networks), pinned);
 });
 
 test('matching network configuration must still be private and single-link', t => {
   const lab = fixture(t);
-  lab.instance('cnv-lab-a');
-  assert.equal(lab.run(['stop', 'cnv-lab-a']).status, 0);
+  lab.instance('cvl-lab-a');
+  assert.equal(lab.run(['stop', 'cvl-lab-a']).status, 0);
   const networks = lab.path('_config', 'networks.yaml');
   const before = lab.calls().length;
   const refused = () => {
-    const result = lab.run(['start', 'cnv-lab-a']);
+    const result = lab.run(['start', 'cvl-lab-a']);
     assert.equal(result.status, 1);
     assert.match(result.stderr, /not a private regular file with one link/);
     assert.equal(lab.calls().length, before);
@@ -1026,14 +1140,14 @@ test('matching network configuration must still be private and single-link', t =
   linkSync(networks, alias);
   refused();
   rmSync(alias);
-  assert.equal(lab.run(['stop', 'cnv-lab-a']).status, 0);
+  assert.equal(lab.run(['stop', 'cvl-lab-a']).status, 0);
 });
 
 // Invariants II and III: clean trusts a pending record only in a private
 // journal, as a private regular file with one link and a well-formed token.
 test('clean refuses pending records that are symlinked, shared or malformed', t => {
   const lab = fixture(t);
-  const name = 'cnv-lab-a';
+  const name = 'cvl-lab-a';
   assert.equal(lab.run(['create', name], { LAB_TEST_FAIL: 'create' }).status, 1);
   const journal = lab.path('.canaveral-lab-pending');
   const record = join(journal, name);
@@ -1072,7 +1186,7 @@ test('clean refuses pending records that are symlinked, shared or malformed', t 
   assert.equal(read(elsewhere), evidence);
 
   chmodSync(journal, 0o777);
-  for (const args of [['clean', name], ['create', 'cnv-lab-b'], ['list']]) refused(/pending journal is not a private directory/, args);
+  for (const args of [['clean', name], ['create', 'cvl-lab-b'], ['list']]) refused(/pending journal is not a private directory/, args);
   chmodSync(journal, 0o700);
   renameSync(journal, `${journal}.real`);
   symlinkSync(`${journal}.real`, journal);
@@ -1092,7 +1206,7 @@ test('boot refuses an effective Lima configuration outside the template', t => {
   assert.doesNotMatch(template, /^message:/m);
   assert.match(template, /^mounts: \[\]$/m);
   assert.match(template, /^propagateProxyEnv: false$/m);
-  const dir = lab.instance('cnv-lab-a');
+  const dir = lab.instance('cvl-lab-a');
   for (const [patch, reason] of [
     ['.config.mounts = [{location: "/Users", writable: true}]', 'mounts'],
     ['.config.mounts = [{location: "/tmp/lima", writable: false}]', 'mounts'],
@@ -1124,35 +1238,35 @@ test('boot refuses an effective Lima configuration outside the template', t => {
     ['.config.nestedVirtualization = false', 'nested virtualisation'],
   ]) {
     writeFileSync(join(dir, '.test-patch'), patch);
-    const result = lab.run(['start', 'cnv-lab-a']);
+    const result = lab.run(['start', 'cvl-lab-a']);
     assert.equal(result.status, 1, patch);
     assert.match(result.stderr, new RegExp(`differs from the lab template in: .*${reason}`), patch);
     assert.equal(stateOf(dir), 'state config-refused');
   }
   assert.ok(!lab.calls().includes('start'), 'a refused configuration was booted');
   rmSync(join(dir, '.test-patch'));
-  assert.equal(lab.run(['start', 'cnv-lab-a']).status, 0);
+  assert.equal(lab.run(['start', 'cvl-lab-a']).status, 0);
   assert.equal(stateOf(dir), 'state ready');
 
-  const created = lab.run(['create', 'cnv-lab-b'], { LAB_TEST_CREATE_PATCH: '.config.mounts = [{location: "~", writable: true}]', LAB_TEST_FREE_KIB: '200000000' });
+  const created = lab.run(['create', 'cvl-lab-b'], { LAB_TEST_CREATE_PATCH: '.config.mounts = [{location: "~", writable: true}]', LAB_TEST_FREE_KIB: '200000000' });
   assert.equal(created.status, 1);
-  assert.match(created.stderr, /refusing to boot cnv-lab-b.*mounts/);
-  assert.equal(stateOf(lab.path('cnv-lab-b')), 'state config-refused');
+  assert.match(created.stderr, /refusing to boot cvl-lab-b.*mounts/);
+  assert.equal(stateOf(lab.path('cvl-lab-b')), 'state config-refused');
   assert.equal(lab.calls().filter(arg => arg === 'start').length, 1);
-  assert.match(lab.run(['list']).stdout, /cnv-lab-b\tlab\tconfig-refused\tStopped/);
-  assert.equal(lab.run(['clean', 'cnv-lab-b']).status, 0);
-  assert.equal(existsSync(lab.path('cnv-lab-b')), false);
+  assert.match(lab.run(['list']).stdout, /cvl-lab-b\tlab\tconfig-refused\tStopped/);
+  assert.equal(lab.run(['clean', 'cvl-lab-b']).status, 0);
+  assert.equal(existsSync(lab.path('cvl-lab-b')), false);
 });
 
 // Invariant II: the stamp follows only this invocation's successful create.
 test('create stamps ownership only after its own create succeeded', t => {
   const lab = fixture(t);
-  const name = 'cnv-lab-a';
+  const name = 'cvl-lab-a';
   const failed = lab.run(['create', name], { LAB_TEST_FAIL: 'create' });
   assert.equal(failed.status, 1);
   assert.match(failed.stderr, /limactl create failed/);
   assert.equal(read(lab.path('.canaveral-lab-pending', name)).match(/^state (.*)$/m)[1], 'create-failed');
-  assert.match(lab.run(['list']).stdout, /cnv-lab-a\tpending\tcreate-failed/);
+  assert.match(lab.run(['list']).stdout, /cvl-lab-a\tpending\tcreate-failed/);
   assert.match(lab.run(['create', name]).stderr, /did not finish/);
   const cleaned = lab.run(['clean', name]);
   assert.equal(cleaned.status, 0, cleaned.stderr);
@@ -1165,35 +1279,35 @@ test('create stamps ownership only after its own create succeeded', t => {
   for (const verb of ['start', 'stop', 'destroy']) assert.match(lab.run([verb, name]).stderr, /not owned/);
   const untouched = lab.run(['clean', name]);
   assert.equal(untouched.status, 0, untouched.stderr);
-  assert.match(untouched.stdout, /left cnv-lab-a untouched/);
+  assert.match(untouched.stdout, /left cvl-lab-a untouched/);
   assert.ok(existsSync(lab.path(name, 'lima.yaml')));
   assert.ok(!lab.calls().some(arg => ['start', 'stop', 'delete'].includes(arg)));
-  assert.match(lab.run(['list']).stdout, /cnv-lab-a\tforeign/);
+  assert.match(lab.run(['list']).stdout, /cvl-lab-a\tforeign/);
 
-  const created = lab.run(['create', 'cnv-lab-b'], { LAB_TEST_FREE_KIB: '200000000' });
+  const created = lab.run(['create', 'cvl-lab-b'], { LAB_TEST_FREE_KIB: '200000000' });
   assert.equal(created.status, 0, created.stderr);
-  const stamp = read(lab.path('cnv-lab-b', '.canaveral-lab-owner'));
+  const stamp = read(lab.path('cvl-lab-b', '.canaveral-lab-owner'));
   const own = /^token ([0-9a-f]{32})$/m.exec(stamp)[1];
-  assert.match(read(lab.path('cnv-lab-b', 'lima.yaml')), new RegExp(`^message: canaveral-lab-owner-${own}$`, 'm'));
+  assert.match(read(lab.path('cvl-lab-b', 'lima.yaml')), new RegExp(`^message: canaveral-lab-owner-${own}$`, 'm'));
   // Lima writes lima.REJECTED.yaml to its working directory, so create runs in the private pending directory.
   assert.equal(read(`${join(lab.root, 'calls')}.cwd`).trim(), realpathSync(lab.path('.canaveral-lab-pending')));
-  assert.equal(existsSync(lab.path('.canaveral-lab-pending', 'cnv-lab-b')), false);
-  assert.equal(stateOf(lab.path('cnv-lab-b')), 'state ready');
+  assert.equal(existsSync(lab.path('.canaveral-lab-pending', 'cvl-lab-b')), false);
+  assert.equal(stateOf(lab.path('cvl-lab-b')), 'state ready');
 
   mkdirSync(lab.path('.canaveral-lab-lock'));
-  assert.match(lab.run(['create', 'cnv-lab-c']).stderr, /another lab lifecycle command is active/);
+  assert.match(lab.run(['create', 'cvl-lab-c']).stderr, /another lab lifecycle command is active/);
 });
 
 // Invariant III: memory, load and aggregate disk headroom are enforced.
 test('creation bounds capacity and subsequent lifecycle operations use the owned instance', t => {
   const lab = fixture(t);
-  const name = 'cnv-lab-a';
+  const name = 'cvl-lab-a';
   assert.match(lab.run(['create', name], { LAB_TEST_FREE_KIB: String(80 * 1024 * 1024 - 1) }).stderr, /80 GiB free/);
   assert.match(lab.run(['create', name], { LAB_TEST_MEMORY_FREE: '38' }).stderr, /need 14 GiB of free memory/);
   assert.match(lab.run(['create', name], { LAB_TEST_LOAD: '12.00' }).stderr, /load below 12/);
   assert.ok(!lab.calls().includes('create'));
-  lab.instance('cnv-lab-b');
-  lab.instance('cnv-lab-c');
+  lab.instance('cvl-lab-b');
+  lab.instance('cvl-lab-c');
   const full = lab.run(['create', name], { LAB_TEST_INSTANCE_STATUS: 'Running', LAB_TEST_FREE_KIB: '200000000' });
   assert.equal(full.status, 1);
   assert.match(full.stderr, /two lab instances/);
@@ -1215,52 +1329,52 @@ test('creation bounds capacity and subsequent lifecycle operations use the owned
 
 test('disk headroom counts every lab disk at its maximum size', t => {
   const lab = fixture(t);
-  const other = lab.instance('cnv-lab-b');
+  const other = lab.instance('cvl-lab-b');
   writeFileSync(join(other, '.test-shape'), JSON.stringify({ cpus: 4, memory: 6 * GiB, disk: 10 * GiB, nested: true }));
   // 10 GiB existing + 30 GiB requested + 50 GiB margin.
   const needed = 90 * 1024 * 1024;
-  assert.match(lab.run(['create', 'cnv-lab-a'], { LAB_TEST_FREE_KIB: String(needed - 1) }).stderr, /need at least 90 GiB free/);
+  assert.match(lab.run(['create', 'cvl-lab-a'], { LAB_TEST_FREE_KIB: String(needed - 1) }).stderr, /need at least 90 GiB free/);
   writeFileSync(join(other, 'disk'), Buffer.alloc(4 * 1024 * 1024, 1));
   const used = Number(spawnSync('du', ['-k', join(other, 'disk')], { encoding: 'utf8' }).stdout.split(/\s/)[0]);
   assert.ok(used > 0);
-  assert.equal(lab.run(['create', 'cnv-lab-a'], { LAB_TEST_FREE_KIB: String(needed - used - 1) }).status, 1);
+  assert.equal(lab.run(['create', 'cvl-lab-a'], { LAB_TEST_FREE_KIB: String(needed - used - 1) }).status, 1);
   assert.ok(!lab.calls().includes('create'));
-  const fits = lab.run(['create', 'cnv-lab-a'], { LAB_TEST_FREE_KIB: String(needed - used) });
+  const fits = lab.run(['create', 'cvl-lab-a'], { LAB_TEST_FREE_KIB: String(needed - used) });
   assert.equal(fits.status, 0, fits.stderr);
   writeFileSync(join(other, '.test-patch'), 'del(.disk)');
-  assert.match(lab.run(['start', 'cnv-lab-a'], { LAB_TEST_FREE_KIB: '900000000' }).stderr, /maximum disk size of every Lima instance/);
+  assert.match(lab.run(['start', 'cvl-lab-a'], { LAB_TEST_FREE_KIB: '900000000' }).stderr, /maximum disk size of every Lima instance/);
 });
 
 // Invariant III: a failed or interrupted boot stops the guest it started.
 test('failed or interrupted boots stop the guest and leave a listed recoverable state', async t => {
   const lab = fixture(t);
-  const provision = lab.run(['create', 'cnv-lab-a'], { LAB_TEST_FAIL: 'provision' });
+  const provision = lab.run(['create', 'cvl-lab-a'], { LAB_TEST_FAIL: 'provision' });
   assert.equal(provision.status, 1);
-  assert.match(provision.stderr, /provisioning failed; cnv-lab-a was marked provision-failed and stopped if this command started it/);
-  assert.deepEqual(lab.calls().slice(-3), ['--tty=false', 'stop', 'cnv-lab-a']);
-  assert.equal(stateOf(lab.path('cnv-lab-a')), 'state provision-failed');
-  assert.equal(existsSync(lab.path('cnv-lab-a', '.canaveral-lab-provisioned')), false);
-  assert.match(lab.run(['list']).stdout, /cnv-lab-a\tlab\tprovision-failed\tStopped/);
-  assert.equal(lab.run(['start', 'cnv-lab-a']).status, 0);
-  assert.equal(stateOf(lab.path('cnv-lab-a')), 'state ready');
-  assert.match(lab.run(['clean', 'cnv-lab-a']).stderr, /is ready; use lab stop and lab destroy/);
+  assert.match(provision.stderr, /provisioning failed; cvl-lab-a was marked provision-failed and stopped if this command started it/);
+  assert.deepEqual(lab.calls().slice(-3), ['--tty=false', 'stop', 'cvl-lab-a']);
+  assert.equal(stateOf(lab.path('cvl-lab-a')), 'state provision-failed');
+  assert.equal(existsSync(lab.path('cvl-lab-a', '.canaveral-lab-provisioned')), false);
+  assert.match(lab.run(['list']).stdout, /cvl-lab-a\tlab\tprovision-failed\tStopped/);
+  assert.equal(lab.run(['start', 'cvl-lab-a']).status, 0);
+  assert.equal(stateOf(lab.path('cvl-lab-a')), 'state ready');
+  assert.match(lab.run(['clean', 'cvl-lab-a']).stderr, /is ready; use lab stop and lab destroy/);
 
-  const boot = lab.run(['create', 'cnv-lab-b'], { LAB_TEST_FAIL: 'start', LAB_TEST_FREE_KIB: '200000000' });
+  const boot = lab.run(['create', 'cvl-lab-b'], { LAB_TEST_FAIL: 'start', LAB_TEST_FREE_KIB: '200000000' });
   assert.equal(boot.status, 1);
-  assert.equal(stateOf(lab.path('cnv-lab-b')), 'state boot-failed');
-  assert.deepEqual(lab.calls().slice(-3), ['--tty=false', 'stop', 'cnv-lab-b']);
+  assert.equal(stateOf(lab.path('cvl-lab-b')), 'state boot-failed');
+  assert.deepEqual(lab.calls().slice(-3), ['--tty=false', 'stop', 'cvl-lab-b']);
 
-  const running = lab.instance('cnv-lab-running', 'owned', { state: 'created' });
+  const running = lab.instance('cvl-lab-running', 'owned', { state: 'created' });
   writeFileSync(join(running, '.test-status'), 'Running');
   const before = lab.calls().length;
-  const kept = lab.run(['start', 'cnv-lab-running'], { LAB_TEST_FAIL: 'provision', LAB_TEST_FREE_KIB: '900000000' });
+  const kept = lab.run(['start', 'cvl-lab-running'], { LAB_TEST_FAIL: 'provision', LAB_TEST_FREE_KIB: '900000000' });
   assert.equal(kept.status, 1);
   assert.ok(!lab.calls().slice(before).some(arg => ['start', 'stop'].includes(arg)), 'a guest the harness did not start was started or stopped');
   assert.equal(stateOf(running), 'state provision-failed');
   rmSync(running, { recursive: true });
 
   for (const point of ['start', 'provision']) {
-    const name = `cnv-lab-${point}`;
+    const name = `cvl-lab-${point}`;
     lab.instance(name, 'owned', { state: 'created' });
     const interrupted = await lab.interrupt(['start', name], { LAB_TEST_HANG: point, LAB_TEST_FREE_KIB: '900000000' });
     assert.equal(interrupted.status, 143, interrupted.stderr);
@@ -1269,21 +1383,21 @@ test('failed or interrupted boots stop the guest and leave a listed recoverable 
     assert.equal(stateOf(lab.path(name)), 'state interrupted');
     assert.equal(existsSync(lab.path('.canaveral-lab-lock')), false, 'the lifecycle lock was not released');
   }
-  assert.match(lab.run(['list']).stdout, /cnv-lab-provision\tlab\tinterrupted\tStopped/);
-  writeFileSync(lab.path('cnv-lab-provision', '.test-status'), 'Running');
-  assert.match(lab.run(['clean', 'cnv-lab-provision']).stderr, /not stopped/);
-  rmSync(lab.path('cnv-lab-provision', '.test-status'));
-  const cleaned = lab.run(['clean', 'cnv-lab-provision']);
+  assert.match(lab.run(['list']).stdout, /cvl-lab-provision\tlab\tinterrupted\tStopped/);
+  writeFileSync(lab.path('cvl-lab-provision', '.test-status'), 'Running');
+  assert.match(lab.run(['clean', 'cvl-lab-provision']).stderr, /not stopped/);
+  rmSync(lab.path('cvl-lab-provision', '.test-status'));
+  const cleaned = lab.run(['clean', 'cvl-lab-provision']);
   assert.equal(cleaned.status, 0, cleaned.stderr);
-  assert.match(cleaned.stdout, /removed cnv-lab-provision \(state interrupted\)/);
-  assert.equal(existsSync(lab.path('cnv-lab-provision')), false);
+  assert.match(cleaned.stdout, /removed cvl-lab-provision \(state interrupted\)/);
+  assert.equal(existsSync(lab.path('cvl-lab-provision')), false);
 });
 
 // Invariants II and III: an interrupted create stays recognisable by its token.
 test('interrupted create leaves a pending record that clean resolves without adopting foreign instances', async t => {
   const lab = fixture(t);
   for (const replaced of [false, true]) {
-    const name = replaced ? 'cnv-lab-b' : 'cnv-lab-a';
+    const name = replaced ? 'cvl-lab-b' : 'cvl-lab-a';
     const interrupted = await lab.interrupt(['create', name], { LAB_TEST_HANG: 'create' });
     assert.equal(interrupted.status, 143, interrupted.stderr);
     assert.match(interrupted.stderr, /create interrupted/);
@@ -1311,24 +1425,24 @@ test('cluster profile sizes three guests and reserves host resources', t => {
   const lab = fixture(t);
   const profile = { CANAVERAL_LAB_PROFILE: 'cluster', LAB_TEST_FREE_KIB: '110000000' };
   const create = (name, env = {}) => lab.run(['create', name], { ...profile, ...env });
-  assert.match(create('cnv-lab-c1', { LAB_TEST_FREE_KIB: String(66 * 1024 * 1024 - 1) }).stderr, /66 GiB/);
-  assert.match(create('cnv-lab-c1', { LAB_TEST_CPUS: '9' }).stderr, /four logical CPUs/);
-  assert.match(create('cnv-lab-c1', { LAB_TEST_LOAD: '12' }).stderr, /load below 12/);
-  assert.match(create('cnv-lab-c1', { LAB_TEST_MEMORY_FREE: '55' }).stderr, /need 20 GiB of free memory/);
-  assert.equal(create('cnv-lab-c1').status, 0);
-  assert.equal(create('cnv-lab-c2', { LAB_TEST_INSTANCE_STATUS: 'Running' }).status, 0);
-  assert.match(create('cnv-lab-c3', { LAB_TEST_INSTANCE_STATUS: 'Running', LAB_TEST_FREE_KIB: String(98 * 1024 * 1024 - 1) }).stderr, /98 GiB/);
-  assert.equal(create('cnv-lab-c3', { LAB_TEST_INSTANCE_STATUS: 'Running' }).status, 0);
-  assert.match(create('cnv-lab-c4', { LAB_TEST_INSTANCE_STATUS: 'Running' }).stderr, /three cluster guests/);
-  assert.match(create('cnv-lab-c4').stderr, /already has three guests/);
+  assert.match(create('cvl-lab-c1', { LAB_TEST_FREE_KIB: String(66 * 1024 * 1024 - 1) }).stderr, /66 GiB/);
+  assert.match(create('cvl-lab-c1', { LAB_TEST_CPUS: '9' }).stderr, /four logical CPUs/);
+  assert.match(create('cvl-lab-c1', { LAB_TEST_LOAD: '12' }).stderr, /load below 12/);
+  assert.match(create('cvl-lab-c1', { LAB_TEST_MEMORY_FREE: '55' }).stderr, /need 20 GiB of free memory/);
+  assert.equal(create('cvl-lab-c1').status, 0);
+  assert.equal(create('cvl-lab-c2', { LAB_TEST_INSTANCE_STATUS: 'Running' }).status, 0);
+  assert.match(create('cvl-lab-c3', { LAB_TEST_INSTANCE_STATUS: 'Running', LAB_TEST_FREE_KIB: String(98 * 1024 * 1024 - 1) }).stderr, /98 GiB/);
+  assert.equal(create('cvl-lab-c3', { LAB_TEST_INSTANCE_STATUS: 'Running' }).status, 0);
+  assert.match(create('cvl-lab-c4', { LAB_TEST_INSTANCE_STATUS: 'Running' }).stderr, /three cluster guests/);
+  assert.match(create('cvl-lab-c4').stderr, /already has three guests/);
   for (const arg of ['--cpus=2', '--memory=4', '--disk=16', '--nested-virt=false']) {
     assert.equal(lab.calls().filter(call => call === arg).length, 3);
   }
   assert.equal(lab.calls().join(' ').match(/bash -s -- cluster/g)?.length, 3);
-  assert.match(lab.run(['start', 'cnv-lab-c1']).stderr, /requires the cluster capacity profile/);
-  lab.instance('cnv-lab-legacy');
-  assert.match(lab.run(['start', 'cnv-lab-legacy'], profile).stderr, /created without the cluster profile/);
-  assert.match(create('cnv-lab-c5').stderr, /dedicated Lima home/);
+  assert.match(lab.run(['start', 'cvl-lab-c1']).stderr, /requires the cluster capacity profile/);
+  lab.instance('cvl-lab-legacy');
+  assert.match(lab.run(['start', 'cvl-lab-legacy'], profile).stderr, /created without the cluster profile/);
+  assert.match(create('cvl-lab-c5').stderr, /dedicated Lima home/);
 });
 
 const KiBPerGiB = GiB / 1024;
@@ -1364,7 +1478,7 @@ function phase1Elf(name) {
 
 function stageFixture(t) {
   const lab = fixture(t, { freshHome: true });
-  const guest = 'cnv-lab-h1';
+  const guest = 'cvl-lab-h1';
   const create = lab.run(['create', guest], phase1Env);
   assert.equal(create.status, 0, create.stderr);
   const dir = join(lab.root, 'build with spaces');
@@ -1486,10 +1600,10 @@ async function deployGuestModel() {
     return console.log(JSON.stringify({ vacant: !(model.heldSpares ?? []).includes(guest) }));
   }
   // Node IDs and addresses follow the slot, not its place in a topology.
-  const slotOf = name => ['c1', 'c2', 'c3', 'c4', 'h1', 'h2'].indexOf(name.slice('cnv-lab-'.length));
+  const slotOf = name => ['c1', 'c2', 'c3', 'c4', 'h1', 'h2'].indexOf(name.slice('cvl-lab-'.length));
   assert.ok(model.guests.includes(guest));
   const index = slotOf(guest);
-  const isControl = guest.startsWith('cnv-lab-c');
+  const isControl = guest.startsWith('cvl-lab-c');
   const id = i => `10000000-0000-0000-0000-00000000000${i + 1}`;
   const node = model.nodes[id(index)];
   const seed = id(0);
@@ -1715,7 +1829,7 @@ function deployFixture(t, supervised = false, { voters = 4, spares = [] } = {}) 
   writeFileSync(lab.path('.canaveral-lab-home'), 'phase1\n', { mode: 0o600 });
   chmodSync(lab.path('.canaveral-lab-home'), 0o600);
   const guests = [...Array.from({ length: voters }, (_, i) => `c${i + 1}`), 'h1', 'h2']
-    .map(slot => 'cnv-lab-' + slot);
+    .map(slot => 'cvl-lab-' + slot);
   const names = supervised ? supervisedNames : stageNames;
   const files = names.map(phase1Elf);
   const manifest = stageJson(phase1Build(files));
@@ -1723,7 +1837,7 @@ function deployFixture(t, supervised = false, { voters = 4, spares = [] } = {}) 
   const path = join(lab.root, 'phase1.json');
   writeFileSync(path, manifest);
   for (const guest of [...guests, ...spares]) {
-    const control = guest.startsWith('cnv-lab-c');
+    const control = guest.startsWith('cvl-lab-c');
     const dir = lab.instance(guest, 'owned', { profile: 'phase1' });
     const owner = join(dir, '.canaveral-lab-owner');
     writeFileSync(owner, read(owner) + `role ${control ? 'control' : 'host'}\n`);
@@ -1783,8 +1897,8 @@ test('phase1 proof 4 wrapper validates the host and dispatches the deployment re
   const receipt = lab.path('proof-receipt.json');
   writeFileSync(receipt, '{}');
   const workload = '10000000-0000-0000-0000-000000000001';
-  const args = ['proof4', 'cnv-lab-h1', receipt, workload, lab.path('evidence')];
-  assert.match(lab.run(['proof4', 'cnv-lab-c1', ...args.slice(2)], env).stderr,
+  const args = ['proof4', 'cvl-lab-h1', receipt, workload, lab.path('evidence')];
+  assert.match(lab.run(['proof4', 'cvl-lab-c1', ...args.slice(2)], env).stderr,
     /proof4 requires HOST/);
   assert.match(lab.run(args, env).stderr, /Expected a six-guest deployment receipt/);
 });
@@ -1797,9 +1911,9 @@ test('phase1 drain move wrapper checks the source, media, VM and profile before 
   const vm = '10000000-0000-0000-0000-000000000001';
   writeFileSync(receipt, '{}');
   writeFileSync(media, '{}');
-  const args = ['drain-move', 'cnv-lab-h1', receipt, media, vm, output];
+  const args = ['drain-move', 'cvl-lab-h1', receipt, media, vm, output];
   const before = lab.calls().length;
-  for (const [index, bad] of [[1, 'cnv-lab-c1'], [2, output], [3, output], [4, '0'.repeat(36)], [5, '-o']]) {
+  for (const [index, bad] of [[1, 'cvl-lab-c1'], [2, output], [3, output], [4, '0'.repeat(36)], [5, '-o']]) {
     const result = lab.run(args.with(index, bad), env);
     assert.equal(result.status, 2);
     assert.match(result.stderr, /drain-move requires HOST/);
@@ -1820,9 +1934,9 @@ test('phase1 apply-timing checks inputs and locks the exact managed voter topolo
   const profile = lab.path('timing profile.json');
   const measurement = lab.path('host timing.json');
   const args = ['apply-timing', receipt, profile, '12', measurement];
-  const spare = ['apply-timing', '--spare=cnv-lab-c4', ...args.slice(1)];
+  const spare = ['apply-timing', '--spare=cvl-lab-c4', ...args.slice(1)];
   for (const file of [receipt, profile, measurement]) writeFileSync(file, '{}');
-  for (const invalid of [spare.with(1, '--spare=cnv-lab-c2'), spare.with(0, 'apply-pair-timing'), [...args, spare[1]],
+  for (const invalid of [spare.with(1, '--spare=cvl-lab-c2'), spare.with(0, 'apply-pair-timing'), [...args, spare[1]],
     [spare[0], spare[1], ...spare.slice(1)]]) {
     const refused = lab.run(invalid, env);
     assert.equal(refused.status, 2);
@@ -1844,18 +1958,18 @@ test('phase1 apply-timing checks inputs and locks the exact managed voter topolo
   writeFileSync(receipt, '{"voters":2}');
   assert.match(lab.run(args, env).stderr, /three or four voters/);
   writeFileSync(receipt, '{"voters":4}');
-  assert.match(lab.run(args, env).stderr, /cnv-lab-c4/);
+  assert.match(lab.run(args, env).stderr, /cvl-lab-c4/);
   assert.match(lab.run(spare, env).stderr, /spare requires three voters/);
   writeFileSync(receipt, '{"voters":3}');
   // c4 is checked only in the opt-in path and is not added to the receipt.
-  assert.match(lab.run(spare, env).stderr, /not owned.*cnv-lab-c4|cnv-lab-c4.*not owned/);
+  assert.match(lab.run(spare, env).stderr, /not owned.*cvl-lab-c4|cvl-lab-c4.*not owned/);
   assert.ok(!existsSync(lock));
   const result = lab.run(args, env);
   assert.equal(result.status, 1);
   assert.match(result.stderr, /lab apply-timing: Expected a managed phase1 deployment receipt/);
   assert.equal(JSON.parse(result.stdout).changed, false);
   assert.ok(!existsSync(lock));
-  unlinkSync(lab.path('cnv-lab-h2', '.canaveral-lab-owner'));
+  unlinkSync(lab.path('cvl-lab-h2', '.canaveral-lab-owner'));
   assert.match(lab.run(args, env).stderr, /not owned.*h2/);
   assert.ok(lab.calls().slice(calls).every(call => !call.includes('shell')));
 
@@ -1867,7 +1981,7 @@ test('phase1 apply-timing checks inputs and locks the exact managed voter topolo
   const inspected = all.lab.run(spare.with(2, held), all.env);
   assert.equal(inspected.status, 1);
   assert.match(inspected.stderr, /Expected a managed phase1 deployment receipt/);
-  assert.equal(readFileSync(all.mock + '.json.ops', 'utf8'), 'inspect cnv-lab-c4\n');
+  assert.equal(readFileSync(all.mock + '.json.ops', 'utf8'), 'inspect cvl-lab-c4\n');
   assert.ok(!existsSync(all.lab.path('.canaveral-lab-lock')));
 });
 
@@ -1903,7 +2017,7 @@ test('phase1 apply-pair-timing checks inputs and locks exactly the two-voter pai
   assert.match(result.stderr, /lab apply-pair-timing: Expected a managed phase1 deployment receipt/);
   assert.equal(JSON.parse(result.stdout).changed, false);
   assert.ok(!existsSync(lock));
-  unlinkSync(lab.path('cnv-lab-c2', '.canaveral-lab-owner'));
+  unlinkSync(lab.path('cvl-lab-c2', '.canaveral-lab-owner'));
   assert.match(lab.run(args, env).stderr, /not owned.*c2/);
   assert.ok(lab.calls().slice(calls).every(call => !call.includes('shell')));
 });
@@ -1913,10 +2027,10 @@ test('phase1 soak wrapper validates the host, duration and profile before dispat
   const receipt = lab.path('soak-receipt.json');
   writeFileSync(receipt, '{}');
   const workload = '10000000-0000-0000-0000-000000000001';
-  const args = ['soak', 'cnv-lab-h1', receipt, workload, lab.path('evidence')];
-  for (const invalid of [['soak', 'cnv-lab-c1', ...args.slice(2)], [...args, '299'], [...args, '3601'],
+  const args = ['soak', 'cvl-lab-h1', receipt, workload, lab.path('evidence')];
+  for (const invalid of [['soak', 'cvl-lab-c1', ...args.slice(2)], [...args, '299'], [...args, '3601'],
     [...args, '600s'], [...args, '300', lab.path('absent')], [...args, '300', receipt, 'extra'],
-    ['soak', 'cnv-lab-h1', receipt, 'vm', lab.path('evidence')]]) {
+    ['soak', 'cvl-lab-h1', receipt, 'vm', lab.path('evidence')]]) {
     const result = lab.run(invalid, env);
     assert.equal(result.status, 2, invalid.join(' '));
     assert.match(result.stderr, /soak requires HOST DEPLOY_RECEIPT/);
@@ -1950,9 +2064,9 @@ test('phase1 deploy provisions verified placement media on both VM hosts', t => 
   assert.equal(result.status, 0, result.stderr);
   const guests = JSON.parse(result.stdout).guests;
   assert.deepEqual(guests.filter(guest => guest.placement).map(guest => guest.guest),
-    ['cnv-lab-h1', 'cnv-lab-h2']);
+    ['cvl-lab-h1', 'cvl-lab-h2']);
   assert.deepEqual(read(mock + '.json.ops').split('\n').filter(line => line.startsWith('vm-placement ')),
-    ['vm-placement cnv-lab-h1', 'vm-placement cnv-lab-h2']);
+    ['vm-placement cvl-lab-h1', 'vm-placement cvl-lab-h2']);
 });
 
 function privilegedDeployFixture(t, slot = 'c1') {
@@ -2050,7 +2164,7 @@ esac
     .replaceAll(/\/(?:opt|var|run|usr|etc|proc|sys)\//g, match => '$LAB_GUEST' + match);
   const slotEndpoint = '198.18.124.' + ({ h1: 5, h2: 6 }[slot] ?? slot.slice(1));
   const run = (operation, args = [], input, env = {}, build = pin, endpoint = slotEndpoint) => spawnSync('/bin/bash', [
-    '-c', script, 'phase1-deploy-guest', '--privileged', build, 'cnv-lab-' + slot,
+    '-c', script, 'phase1-deploy-guest', '--privileged', build, 'cvl-lab-' + slot,
     endpoint, operation, ...args,
   ], {
     cwd: guest, input, encoding: 'utf8',
@@ -2063,7 +2177,7 @@ esac
   });
   const claim = (build = pin) => {
     mkdirSync(base, { recursive: true, mode: 0o755 });
-    writeFileSync(join(base, 'owner'), JSON.stringify({ build_sha256: build, guest: 'cnv-lab-' + slot, address: '192.168.104.11' }));
+    writeFileSync(join(base, 'owner'), JSON.stringify({ build_sha256: build, guest: 'cvl-lab-' + slot, address: '192.168.104.11' }));
   };
   return { lab, run, worker, claim, state, operator, path, daemon, labKey, labPublic };
 }
@@ -2768,7 +2882,7 @@ test('phase1 deploy verifies opted-in renewal and committed loss policy', t => {
   assert.deepEqual(report.bootstrap_options, {
     ordinaryRenewal: true, protectedHostFailover: true, labLossTiming: true,
   });
-  assert.deepEqual(report.renewal_pins.prepared, ['cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-c4']);
+  assert.deepEqual(report.renewal_pins.prepared, ['cvl-lab-c2', 'cvl-lab-c3', 'cvl-lab-c4']);
   assert.match(lab.run([...args, '--prepare-renewal-pins'], env).stderr,
     /renewal pin preparation requires ordinary renewal/);
   const mismatch = lab.run(args, env);
@@ -2796,7 +2910,7 @@ test('phase1 deploy installs lab Raft cuts on every voter and verifies them apar
 
   // The installer fixed the setting: a deploy without it changes nothing.
   writeFileSync(mock + '.json.ops', '');
-  assertDeployRefused(lab, args, env, /cnv-lab-c1, cnv-lab-c2, cnv-lab-c3, cnv-lab-c4: installed with different lab control settings/);
+  assertDeployRefused(lab, args, env, /cvl-lab-c1, cvl-lab-c2, cvl-lab-c3, cvl-lab-c4: installed with different lab control settings/);
   assertDeployRefused(lab, [...args, '--lab-raft-cuts', '--lab-loss-profile', '--lab-loss-timing', '--ordinary-renewal',
     '--protected-host-failover'], env, /installed with different lab control settings/);
   assert.doesNotMatch(read(mock + '.json.ops'), changes);
@@ -2809,17 +2923,17 @@ test('phase1 deploy installs lab Raft cuts on every voter and verifies them apar
   assert.doesNotMatch(read(mock + '.json.ops'), changes);
 
   // A voter whose running service lost the setting fails the read-back.
-  save({ ...model, labReadBack: { 'cnv-lab-c3': { lab_raft_cuts: false, lab_loss_timing_profile: false } } });
+  save({ ...model, labReadBack: { 'cvl-lab-c3': { lab_raft_cuts: false, lab_loss_timing_profile: false } } });
   assertDeployRefused(lab, [...args, '--lab-raft-cuts'], env,
-    /cnv-lab-c3: the running service carries different lab control settings/);
-  save({ ...model, labReadBack: { 'cnv-lab-h1': { lab_raft_cuts: true, lab_loss_timing_profile: false } } });
-  assertDeployRefused(lab, [...args, '--lab-raft-cuts'], env, /cnv-lab-h1: the running service carries different/);
-  save({ ...model, labReadBack: { 'cnv-lab-c2': { lab_raft_cuts: 'yes', lab_loss_timing_profile: false } } });
-  assertDeployRefused(lab, [...args, '--lab-raft-cuts'], env, /cnv-lab-c2: invalid lab control receipt/);
+    /cvl-lab-c3: the running service carries different lab control settings/);
+  save({ ...model, labReadBack: { 'cvl-lab-h1': { lab_raft_cuts: true, lab_loss_timing_profile: false } } });
+  assertDeployRefused(lab, [...args, '--lab-raft-cuts'], env, /cvl-lab-h1: the running service carries different/);
+  save({ ...model, labReadBack: { 'cvl-lab-c2': { lab_raft_cuts: 'yes', lab_loss_timing_profile: false } } });
+  assertDeployRefused(lab, [...args, '--lab-raft-cuts'], env, /cvl-lab-c2: invalid lab control receipt/);
 });
 
 test('phase1 deploy installs the lab loss timing profile only with its prerequisites and the lab marker', t => {
-  const { lab, args, env, mock, save, model } = deployFixture(t, false, { voters: 3, spares: ['cnv-lab-c4'] });
+  const { lab, args, env, mock, save, model } = deployFixture(t, false, { voters: 3, spares: ['cvl-lab-c4'] });
   for (const flags of [['--lab-loss-profile'], ['--lab-loss-profile', '--ordinary-renewal', '--protected-host-failover'],
     ['--lab-loss-profile', '--lab-loss-timing', '--ordinary-renewal'],
     ['--lab-loss-profile', '--ordinary-renewal']]) {
@@ -2831,8 +2945,8 @@ test('phase1 deploy installs the lab loss timing profile only with its prerequis
   const flags = ['--ordinary-renewal', '--protected-host-failover', '--lab-loss-timing', '--prepare-renewal-pins',
     '--lab-loss-profile', '--lab-raft-cuts'];
   // A control slot without the lab marker is refused before any change.
-  save({ ...model, unmarked: ['cnv-lab-c2'] });
-  assertDeployRefused(lab, [...args, ...flags], env, /cnv-lab-c2: lab control settings require the lab guest marker/);
+  save({ ...model, unmarked: ['cvl-lab-c2'] });
+  assertDeployRefused(lab, [...args, ...flags], env, /cvl-lab-c2: lab control settings require the lab guest marker/);
   assert.doesNotMatch(read(mock + '.json.ops'), /^(stage|install|operator) /m);
   save(model);
   const result = lab.run([...args, ...flags], env);
@@ -2844,7 +2958,7 @@ test('phase1 deploy installs the lab loss timing profile only with its prerequis
   assert.deepEqual(nodes.map(node => [node.control, node.lab.lab_raft_cuts, node.lab.lab_loss_timing_profile]),
     nodes.map(node => [node.control, node.control, node.control]));
   // A spare slot is never asked about lab controls.
-  assert.doesNotMatch(read(mock + '.json.ops'), /^lab-controls cnv-lab-c4$/m);
+  assert.doesNotMatch(read(mock + '.json.ops'), /^lab-controls cvl-lab-c4$/m);
 });
 
 test('phase1 deploy forms four voters and two hosts, then verifies a new leader without provisioning again', t => {
@@ -2874,7 +2988,7 @@ test('phase1 deploy forms four voters and two hosts, then verifies a new leader 
       writeFileSync(receipt, result.stdout);
       const before = read(mock + '.json.ops');
       assertDeployRefused(lab, [...args, '--after', receipt], { ...env, NODE_OPTIONS: `--import=${expiringClock(lab)}` },
-        /term did not rise above the previous deployment receipt \(term 1\) on every voter\. Last observation: cnv-lab-c1: term 1 led by cnv-lab-c1; /);
+        /term did not rise above the previous deployment receipt \(term 1\) on every voter\. Last observation: cvl-lab-c1: term 1 led by cvl-lab-c1; /);
       assert.doesNotMatch(read(mock + '.json.ops').slice(before.length), /^(install|operator|mesh|membership) /m);
       const model = JSON.parse(read(mock + '.json'));
       assert.match(read(mock + '.json.ops'), /prepare\n[\s\S]*apply\n[\s\S]*archive\n[\s\S]*apply\n/);
@@ -2891,7 +3005,7 @@ test('phase1 deploy forms four voters and two hosts, then verifies a new leader 
 
 for (const voters of [1, 2, 3]) {
   test(`phase1 deploy forms ${voters} voter${voters === 1 ? '' : 's'} with both hosts at their own endpoints`, t => {
-    const spares = Array.from({ length: 4 - voters }, (_, i) => `cnv-lab-c${voters + i + 1}`);
+    const spares = Array.from({ length: 4 - voters }, (_, i) => `cvl-lab-c${voters + i + 1}`);
     const { lab, args, env, guests, mock, save } = deployFixture(t, false, { voters, spares: spares.slice(0, 1) });
     const flags = ['--ordinary-renewal', '--protected-host-failover', '--lab-loss-timing', '--prepare-renewal-pins'];
     const result = lab.run([...args, ...flags], env);
@@ -2902,13 +3016,13 @@ for (const voters of [1, 2, 3]) {
     // so this deploy restarts it once the roster settles, even with two
     // voters: no deploy claimed this voter set ready before.
     assert.deepEqual(report.renewal_pins.prepared,
-      Array.from({ length: voters - 1 }, (_, i) => `cnv-lab-c${i + 2}`));
+      Array.from({ length: voters - 1 }, (_, i) => `cvl-lab-c${i + 2}`));
     assert.deepEqual(report.renewal_pins.voters.map(pin => [pin.guest, pin.revision, pin.membership_changed]),
       report.guests.slice(0, voters).map(guest => [guest.guest, report.renewal_pins.revision, false]));
     assert.deepEqual(report.bootstrap_options,
       { ordinaryRenewal: true, protectedHostFailover: true, labLossTiming: true });
     assert.deepEqual(report.guests.map(({ guest, expected_role }) => [guest, expected_role]),
-      guests.map(guest => [guest, guest.startsWith('cnv-lab-c') ? 'control' : 'host']));
+      guests.map(guest => [guest, guest.startsWith('cvl-lab-c') ? 'control' : 'host']));
     const controls = report.guests.slice(0, voters).map(guest => guest.node_id);
     assert.deepEqual(report.roster.membership.voterSets, [controls]);
     assert.deepEqual(report.roster.nodes.map(node => node.id).sort(),
@@ -2926,12 +3040,12 @@ for (const voters of [1, 2, 3]) {
     }
     const operations = read(mock + '.json.ops');
     // Both hosts enrol even when the seed alone is already the voter set.
-    for (const host of ['cnv-lab-h1', 'cnv-lab-h2']) {
+    for (const host of ['cvl-lab-h1', 'cvl-lab-h2']) {
       assert.match(operations, new RegExp(`^join ${host}$[\\s\\S]*^install ${host}$`, 'm'));
     }
     assert.deepEqual(operations.match(/^vacant .*$/gm), spares.slice(0, 1).map(guest => `vacant ${guest}`));
     // A spare slot is only asked whether it is vacant.
-    assert.doesNotMatch(operations, new RegExp(`^(?!vacant )\\S+ cnv-lab-c[${voters + 1}-4]$`, 'm'));
+    assert.doesNotMatch(operations, new RegExp(`^(?!vacant )\\S+ cvl-lab-c[${voters + 1}-4]$`, 'm'));
     if (voters === 1) assert.doesNotMatch(operations, /^(grant-control|membership) /m);
     else assert.equal(operations.match(/^grant-control /gm).length, voters - 1);
 
@@ -2959,7 +3073,7 @@ test('phase1 deploy refuses a voter count outside one to four before any guest c
     assert.equal(result.status, 2, flags.join(' '));
     assert.match(result.stderr, /voters/);
   }
-  for (const flags of [['--voters=5'], ['--voters=1', 'cnv-lab-c1'], ['--voters']]) {
+  for (const flags of [['--voters=5'], ['--voters=1', 'cvl-lab-c1'], ['--voters']]) {
     assert.equal(lab.run(['reset', '--confirm', ...flags], env).status, 2, flags.join(' '));
   }
   assert.ok(!lab.calls().includes('shell'));
@@ -2971,19 +3085,19 @@ test('phase1 deploy never drops a deployed voter outside the requested topology'
   const changes = /^(stage|install|offer|join|grant-control|membership|mesh|operator) /m;
 
   // A running spare that holds a deployment stops the command before any change.
-  let { lab, args, env, model, save, mock } = deployFixture(t, false, { voters: 2, spares: ['cnv-lab-c3', 'cnv-lab-c4'] });
-  save({ ...model, heldSpares: ['cnv-lab-c4'] });
-  assertDeployRefused(lab, args, env, /cnv-lab-c4 holds a lab deployment outside the 2-voter topology/);
+  let { lab, args, env, model, save, mock } = deployFixture(t, false, { voters: 2, spares: ['cvl-lab-c3', 'cvl-lab-c4'] });
+  save({ ...model, heldSpares: ['cvl-lab-c4'] });
+  assertDeployRefused(lab, args, env, /cvl-lab-c4 holds a lab deployment outside the 2-voter topology/);
   assert.doesNotMatch(read(mock + '.json.ops'), changes);
   assert.ok(!existsSync(lab.path('phase1-recovery-key.txt')));
 
   // A spare slot that exists must be running and owned so it can be checked.
-  writeFileSync(lab.path('cnv-lab-c3', '.test-status'), 'Stopped\n');
-  assertDeployRefused(lab, args, env, /requires a running guest.*cnv-lab-c3/);
-  unlinkSync(lab.path('cnv-lab-c3', '.test-status'));
-  const owner = lab.path('cnv-lab-c3', '.canaveral-lab-owner');
+  writeFileSync(lab.path('cvl-lab-c3', '.test-status'), 'Stopped\n');
+  assertDeployRefused(lab, args, env, /requires a running guest.*cvl-lab-c3/);
+  unlinkSync(lab.path('cvl-lab-c3', '.test-status'));
+  const owner = lab.path('cvl-lab-c3', '.canaveral-lab-owner');
   writeFileSync(owner, read(owner).replace('role control', 'role host'));
-  assertDeployRefused(lab, args, env, /invalid phase1 profile, role or ownership.*cnv-lab-c3/);
+  assertDeployRefused(lab, args, env, /invalid phase1 profile, role or ownership.*cvl-lab-c3/);
 
   // A voter whose slot is gone is still in the roster: refuse to transition it away.
   ({ lab, args, env, model, save, mock } = deployFixture(t, false, { voters: 2 }));
@@ -2997,10 +3111,10 @@ test('phase1 deploy never drops a deployed voter outside the requested topology'
   // A provisioned mesh from another topology is refused before membership moves.
   delete model.nodes[third];
   model.voterSets = [[seed]];
-  model.mesh = { 'cnv-lab-c1': ['198.18.124.2', '198.18.124.3', '198.18.124.5', '198.18.124.6'] };
+  model.mesh = { 'cvl-lab-c1': ['198.18.124.2', '198.18.124.3', '198.18.124.5', '198.18.124.6'] };
   save(model);
   writeFileSync(mock + '.json.ops', '');
-  assertDeployRefused(lab, args, env, /cnv-lab-c1: deployed with a different topology than 2 voters/);
+  assertDeployRefused(lab, args, env, /cvl-lab-c1: deployed with a different topology than 2 voters/);
   assert.doesNotMatch(read(mock + '.json.ops'), changes);
 
   // A receipt from another voter count cannot anchor a restart check.
@@ -3014,7 +3128,7 @@ test('phase1 deploy never drops a deployed voter outside the requested topology'
 });
 
 test('phase1 reset with fewer voters resets only active slots and keeps the key for a held spare', t => {
-  const { lab, env, save, model, mock } = deployFixture(t, false, { voters: 2, spares: ['cnv-lab-c3'] });
+  const { lab, env, save, model, mock } = deployFixture(t, false, { voters: 2, spares: ['cvl-lab-c3'] });
   const keyPath = lab.path('phase1-recovery-key.txt');
   const key = labRecoveryKey();
   writeFileSync(keyPath, key.text, { mode: 0o600 });
@@ -3024,12 +3138,12 @@ test('phase1 reset with fewer voters resets only active slots and keeps the key 
   };
 
   // The default four voters needs c4, which this lab never created.
-  assert.match(reset().stderr, /not owned.*cnv-lab-c4/);
+  assert.match(reset().stderr, /not owned.*cvl-lab-c4/);
 
-  save({ ...model, heldSpares: ['cnv-lab-c3'] });
+  save({ ...model, heldSpares: ['cvl-lab-c3'] });
   let result = reset('--voters=2');
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /cnv-lab-c3 holds a lab deployment outside the 2-voter topology/);
+  assert.match(result.stderr, /cvl-lab-c3 holds a lab deployment outside the 2-voter topology/);
   assert.deepEqual(result.receipt, { status: 'reset_failed', voters: 2, guests: [], recovery_key: 'kept' });
   assert.equal(read(keyPath), key.text);
   assert.doesNotMatch(read(mock + '.json.ops'), /^reset /m);
@@ -3040,12 +3154,12 @@ test('phase1 reset with fewer voters resets only active slots and keeps the key 
   assert.equal(result.receipt.status, 'reset');
   assert.equal(result.receipt.voters, 2);
   assert.deepEqual(result.receipt.guests.map(({ guest }) => guest),
-    ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-h1', 'cnv-lab-h2']);
+    ['cvl-lab-c1', 'cvl-lab-c2', 'cvl-lab-h1', 'cvl-lab-h2']);
   assert.ok(result.receipt.guests.every(guest => guest.installer_purged));
-  assert.deepEqual(result.receipt.spares, [{ guest: 'cnv-lab-c3', vacant: true }]);
+  assert.deepEqual(result.receipt.spares, [{ guest: 'cvl-lab-c3', vacant: true }]);
   assert.equal(result.receipt.recovery_key, 'removed');
   assert.ok(!existsSync(keyPath));
-  assert.doesNotMatch(read(mock + '.json.ops'), /^reset cnv-lab-c3$/m);
+  assert.doesNotMatch(read(mock + '.json.ops'), /^reset cvl-lab-c3$/m);
 });
 
 test('phase1 guest keeps slot endpoints, reports spare vacancy and checks mesh topology and pings', t => {
@@ -3316,7 +3430,7 @@ test('phase1 reset requires confirmation, the dedicated home, all six owned slot
   const args = ['reset', '--confirm'];
   assert.match(lab.run(['reset'], env).stderr, /requires --confirm/);
   assert.match(lab.run(args).stderr, /requires the phase1 profile/);
-  assert.match(lab.run([...args, 'cnv-lab-c5'], env).stderr, /requires --confirm/);
+  assert.match(lab.run([...args, 'cvl-lab-c5'], env).stderr, /requires --confirm/);
   const marker = lab.path('.canaveral-lab-home');
   writeFileSync(marker, '');
   assert.match(lab.run(args, env).stderr, /dedicated Lima home/);
@@ -3353,10 +3467,10 @@ test('phase1 deploy resumes prepared learner and endpoint changes without prepar
     assert.equal(result.status, 0, result.stderr);
     assert.equal(JSON.parse(result.stdout).status, 'deployed');
     const operations = read(mock + '.json.ops');
-    assert.match(operations, /membership cnv-lab-c1\napply\n/);
+    assert.match(operations, /membership cvl-lab-c1\napply\n/);
     assert.equal(operations.match(/\n(prepare|apply)\n/)?.[1], 'apply');
-    assert.doesNotMatch(operations, /^endpoints cnv-lab-c2$/m);
-    if (kind === 'update_endpoints') assert.doesNotMatch(operations, /^endpoints cnv-lab-c3$/m);
+    assert.doesNotMatch(operations, /^endpoints cvl-lab-c2$/m);
+    if (kind === 'update_endpoints') assert.doesNotMatch(operations, /^endpoints cvl-lab-c3$/m);
   }
 });
 
@@ -3373,9 +3487,9 @@ test('phase1 deploy resumes with a new pinned runtime without replacing enrolled
   assert.deepEqual(JSON.parse(result.stdout).guests.slice(0, 2).map(guest => guest.node_id),
     [model.leader, learner]);
   const operations = read(mock + '.json.ops');
-  assert.match(operations, /install cnv-lab-c1\n/);
-  assert.match(operations, /install cnv-lab-c2\n/);
-  assert.doesNotMatch(operations, /^(stage|join) cnv-lab-c[12]$/m);
+  assert.match(operations, /install cvl-lab-c1\n/);
+  assert.match(operations, /install cvl-lab-c2\n/);
+  assert.doesNotMatch(operations, /^(stage|join) cvl-lab-c[12]$/m);
 });
 
 test('phase1 deploy refuses interrupted enrolment and an inactive seed that cannot be repaired', t => {
@@ -3390,7 +3504,7 @@ test('phase1 deploy refuses interrupted enrolment and an inactive seed that cann
   delete model.nodes[other];
   save({ ...model, inactiveSeed: true });
   assertDeployRefused(lab, args, env, /seed service is inactive after repair/);
-  assert.match(read(mock + '.json.ops'), /^install cnv-lab-c1$/m);
+  assert.match(read(mock + '.json.ops'), /^install cvl-lab-c1$/m);
 
   save(model);
   const result = lab.run(args, env);
@@ -3402,7 +3516,7 @@ test('phase1 deploy checks all six guests before reading staged files and refuse
   const { lab, args, env, pin } = deployFixture(t);
   assert.match(lab.run(args).stderr, /requires the phase1 profile/);
   assert.match(lab.run([args[0], 'b'.repeat(64), args[2]], env).stderr, /builder pin/);
-  const last = 'cnv-lab-h2';
+  const last = 'cvl-lab-h2';
   const patch = lab.path(last, '.test-patch');
   writeFileSync(patch, '.config.mounts = [{location:"~"}]');
   assert.match(lab.run(args, env).stderr, /altered guest configuration.*h2/);
@@ -3420,7 +3534,7 @@ test('phase1 deploy checks all six guests before reading staged files and refuse
   const result = lab.run(args, env);
   assert.equal(result.status, 1);
   assert.equal(result.stdout, '');
-  assert.match(result.stderr, /digest mismatch for canaverald[\s\S]+cnv-lab-h2/);
+  assert.match(result.stderr, /digest mismatch for canaverald[\s\S]+cvl-lab-h2/);
   assert.ok(!existsSync(lab.path('.canaveral-lab-lock')));
 });
 
@@ -3435,8 +3549,8 @@ function expiringClock(lab) {
 // settled, and each control holding the renewal pin it applied.
 function settledRenewalModel(model) {
   for (const guest of model.guests) {
-    const control = guest.startsWith('cnv-lab-c');
-    const slot = ['c1', 'c2', 'c3', 'c4', 'h1', 'h2'].indexOf(guest.slice('cnv-lab-'.length));
+    const control = guest.startsWith('cvl-lab-c');
+    const slot = ['c1', 'c2', 'c3', 'c4', 'h1', 'h2'].indexOf(guest.slice('cvl-lab-'.length));
     const id = `10000000-0000-0000-0000-00000000000${slot + 1}`;
     model.nodes[id] = {
       id, active: true, control, replicated: control, ordinaryRenewal: control, pin: control ? 'applied' : null,
@@ -3456,9 +3570,9 @@ test('phase1 deploy requires the settled renewal pin on every voter and restarts
   save({ ...model, protectedHostFailover: true });
   const flags = ['--ordinary-renewal', '--protected-host-failover'];
   assertDeployRefused(lab, [...args, ...flags], env, new RegExp(
-    'Renewal pins are missing on cnv-lab-c2, cnv-lab-c3, cnv-lab-c4 for the settled roster revision ' +
+    'Renewal pins are missing on cvl-lab-c2, cvl-lab-c3, cvl-lab-c4 for the settled roster revision ' +
     '\\(term 1 index \\d+\\)\\. [\\s\\S]*Deploy restarted nothing\\. [\\s\\S]*--prepare-renewal-pins[\\s\\S]*' +
-    'tools/lab/lab run cnv-lab-c4 --root -- systemctl restart canaveral-core\\.service\\.'));
+    'tools/lab/lab run cvl-lab-c4 --root -- systemctl restart canaveral-core\\.service\\.'));
   assert.doesNotMatch(read(mock + '.json.ops'), /^renewal-restart /m);
 
   // After its restart each voter is briefly inactive, then pins at startup.
@@ -3469,16 +3583,16 @@ test('phase1 deploy requires the settled renewal pin on every voter and restarts
   const report = JSON.parse(result.stdout);
   const { term, index, leader } = report.roster.membership;
   assert.deepEqual(report.renewal_pins, {
-    revision: { term, index, leader }, prepared: ['cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-c4'],
+    revision: { term, index, leader }, prepared: ['cvl-lab-c2', 'cvl-lab-c3', 'cvl-lab-c4'],
     voters: report.guests.slice(0, 4).map(guest => ({
       guest: guest.guest, node_id: guest.node_id, revision: { term, index, leader }, membership_changed: false,
     })),
   });
   const operations = read(mock + '.json.ops');
   assert.deepEqual(operations.match(/^renewal-restart .*$/gm),
-    ['renewal-restart cnv-lab-c2', 'renewal-restart cnv-lab-c3', 'renewal-restart cnv-lab-c4']);
+    ['renewal-restart cvl-lab-c2', 'renewal-restart cvl-lab-c3', 'renewal-restart cvl-lab-c4']);
   // One voter at a time: each is active and pinned again before the next.
-  assert.match(operations, /^renewal-restart cnv-lab-c2\n(?:.*\n)*?status cnv-lab-c2\n(?:.*\n)*?status cnv-lab-c2\n(?:.*\n)*?renewal-restart cnv-lab-c3\n/m);
+  assert.match(operations, /^renewal-restart cvl-lab-c2\n(?:.*\n)*?status cvl-lab-c2\n(?:.*\n)*?status cvl-lab-c2\n(?:.*\n)*?renewal-restart cvl-lab-c3\n/m);
   assert.doesNotMatch(operations, /^(stage|install|offer|join|grant-control|membership) /m);
 
   // A prepared deployment passes without the flag and without a restart.
@@ -3494,11 +3608,11 @@ test('phase1 deploy waits briefly for a voter to apply the settled roster and re
   const flags = ['--ordinary-renewal', '--prepare-renewal-pins'];
   // c3 reports the previous revision to the service check and to the first
   // pin read, as a replica that applies the settled roster late.
-  save({ ...settledRenewalModel(model), stalePinReads: { 'cnv-lab-c3': 2 } });
+  save({ ...settledRenewalModel(model), stalePinReads: { 'cvl-lab-c3': 2 } });
   const delayed = lab.run([...args, ...flags], env);
   assert.equal(delayed.status, 0, delayed.stderr);
   assert.deepEqual(JSON.parse(delayed.stdout).renewal_pins.prepared, []);
-  assert.match(read(mock + '.json.ops'), /^status cnv-lab-c3\n(?:.*\n)*?status cnv-lab-c3\n(?:.*\n)*?status cnv-lab-c3\n/m);
+  assert.match(read(mock + '.json.ops'), /^status cvl-lab-c3\n(?:.*\n)*?status cvl-lab-c3\n(?:.*\n)*?status cvl-lab-c3\n/m);
 
   const current = JSON.parse(read(mock + '.json'));
   delete current.stalePinReads;
@@ -3515,7 +3629,7 @@ test('phase1 deploy waits briefly for a voter to apply the settled roster and re
     writeFileSync(mock + '.json.ops', '');
     assertDeployRefused(lab, [...args, ...flags], { ...env, NODE_OPTIONS: `--import=${expiringClock(lab)}` },
       new RegExp(`Renewal pins do not match the settled roster revision \\(term 1 index ${revision.index}\\): ` +
-        `cnv-lab-c3: ${state}\\. A pin and a latched refusal survive a restart, so deploy restarted nothing\\.`));
+        `cvl-lab-c3: ${state}\\. A pin and a latched refusal survive a restart, so deploy restarted nothing\\.`));
     assert.doesNotMatch(read(mock + '.json.ops'), /^renewal-restart /m);
   }
 });
@@ -3529,16 +3643,16 @@ test('phase1 deploy never restarts an unpinned leader or a settled two-voter set
     save({ ...model, leader: nodeOf(2) });
     const flags = ['--ordinary-renewal', '--prepare-renewal-pins'];
     assertDeployRefused(lab, [...args, '--ordinary-renewal'], env,
-      /Renewal pins are missing on cnv-lab-c2, cnv-lab-c3 [\s\S]* keep quorum, except cnv-lab-c2, which leads the control set, or restart/);
+      /Renewal pins are missing on cvl-lab-c2, cvl-lab-c3 [\s\S]* keep quorum, except cvl-lab-c2, which leads the control set, or restart/);
     assertDeployRefused(lab, [...args, ...flags], env,
-      /cnv-lab-c2 has no renewal pin and leads the control set\. Deploy restarted nothing/);
+      /cvl-lab-c2 has no renewal pin and leads the control set\. Deploy restarted nothing/);
     assert.doesNotMatch(read(mock + '.json.ops'), /^renewal-restart /m);
 
     // A membership change during preparation stops before the next voter.
     save({ ...JSON.parse(read(mock + '.json')), leader: nodeOf(1), restartChangesMembership: true });
     writeFileSync(mock + '.json.ops', '');
     assertDeployRefused(lab, [...args, ...flags], env, /control membership changed after the roster check/);
-    assert.deepEqual(read(mock + '.json.ops').match(/^renewal-restart .*$/gm), ['renewal-restart cnv-lab-c2']);
+    assert.deepEqual(read(mock + '.json.ops').match(/^renewal-restart .*$/gm), ['renewal-restart cvl-lab-c2']);
   }
   {
     const { lab, args, env, mock, model, save } = deployFixture(t, false, { voters: 2 });
@@ -3548,10 +3662,10 @@ test('phase1 deploy never restarts an unpinned leader or a settled two-voter set
     const skipped = lab.run([...args, '--ordinary-renewal'], env);
     assert.equal(skipped.status, 1);
     assert.match(skipped.stderr, /Restarting a voter would interrupt quorum/);
-    assert.match(skipped.stderr, /run cnv-lab-c2 --root -- systemctl restart canaveral-core\.service/);
+    assert.match(skipped.stderr, /run cvl-lab-c2 --root -- systemctl restart canaveral-core\.service/);
     assert.doesNotMatch(skipped.stderr, /Rerun the same deploy|--prepare-renewal-pins/);
     assertDeployRefused(lab, [...args, '--ordinary-renewal', '--prepare-renewal-pins'], env,
-      /Restarting cnv-lab-c2 would leave the 2-voter control set without quorum, and that set was settled before this deploy\. Deploy restarted nothing/);
+      /Restarting cvl-lab-c2 would leave the 2-voter control set without quorum, and that set was settled before this deploy\. Deploy restarted nothing/);
     assert.doesNotMatch(read(mock + '.json.ops'), /^renewal-restart /m);
   }
 });
@@ -3574,7 +3688,7 @@ test('phase1 deploy after a restart gives the voters a bounded chance to report 
   // A term that stays old still fails, naming what each voter reports.
   save({ ...JSON.parse(read(mock + '.json')), lagTerm: { leader: nodeOf(1), term: 1, reads: 1000 } });
   assertDeployRefused(lab, [...args, '--after', receipt], { ...env, NODE_OPTIONS: `--import=${expiringClock(lab)}` },
-    /term did not rise above the previous deployment receipt \(term 1\) on every voter\. Last observation: cnv-lab-c1: term 1 led by cnv-lab-c1; cnv-lab-c2: term 1 led by cnv-lab-c1; cnv-lab-c3: term 1 led by cnv-lab-c1; cnv-lab-c4: term 1 led by cnv-lab-c1/);
+    /term did not rise above the previous deployment receipt \(term 1\) on every voter\. Last observation: cvl-lab-c1: term 1 led by cvl-lab-c1; cvl-lab-c2: term 1 led by cvl-lab-c1; cvl-lab-c3: term 1 led by cvl-lab-c1; cvl-lab-c4: term 1 led by cvl-lab-c1/);
 });
 
 function assertDeployRefused(lab, args, env, message) {
@@ -3614,14 +3728,14 @@ test('phase1 deploy identifies a stalled guest and its missing mesh path without
   const clock = join(lab.root, 'clock.mjs');
   writeFileSync(clock, 'let tick = 0; performance.now = () => tick += 120001;\n');
   assertDeployRefused(lab, args, {
-    ...env, NODE_OPTIONS: `--import=${clock}`, LAB_TEST_DEPLOY_STALLED: 'cnv-lab-h2',
-  }, /Last observation: cnv-lab-h2: open mesh gate, direct paths to cnv-lab-c1\s*$/);
+    ...env, NODE_OPTIONS: `--import=${clock}`, LAB_TEST_DEPLOY_STALLED: 'cvl-lab-h2',
+  }, /Last observation: cvl-lab-h2: open mesh gate, direct paths to cvl-lab-c1\s*$/);
   assert.doesNotMatch(read(mock + '.json.ops'), /^ping /m);
 });
 
 test('phase1 deploy refuses stopped, unready, non-loopback, wrong-role and missing guests', t => {
   const { lab, args, env } = deployFixture(t);
-  const guest = 'cnv-lab-h2';
+  const guest = 'cvl-lab-h2';
   const status = lab.path(guest, '.test-status');
   writeFileSync(status, 'Stopped\n');
   assertDeployRefused(lab, args, env, /requires a running guest.*h2/);
@@ -3648,24 +3762,24 @@ test('phase1 deploy refuses stopped, unready, non-loopback, wrong-role and missi
 
 test('phase1 deploy refuses a staged runtime directory with unsafe permissions or a symlink', t => {
   const { lab, args, env, pin } = deployFixture(t);
-  const runtime = lab.path('cnv-lab-c1', 'runtimes', pin);
+  const runtime = lab.path('cvl-lab-c1', 'runtimes', pin);
   chmodSync(runtime, 0o755);
-  assertDeployRefused(lab, args, env, /expected a private staged runtime[\s\S]+cnv-lab-c1/);
+  assertDeployRefused(lab, args, env, /expected a private staged runtime[\s\S]+cvl-lab-c1/);
 
   chmodSync(runtime, 0o700);
   const moved = runtime + '.moved';
   renameSync(runtime, moved);
   symlinkSync(moved, runtime);
-  assertDeployRefused(lab, args, env, /expected a private staged runtime[\s\S]+cnv-lab-c1/);
+  assertDeployRefused(lab, args, env, /expected a private staged runtime[\s\S]+cvl-lab-c1/);
 });
 
 test('phase1 deploy stops at the first guest transfer failure and releases the lifecycle lock', t => {
   const { lab, args, env } = deployFixture(t);
-  assertDeployRefused(lab, args, { ...env, LAB_TEST_FAIL: 'deploy-cnv-lab-c2' },
-    /cnv-lab-c2: inspect: Guest transfer or verification failed/);
+  assertDeployRefused(lab, args, { ...env, LAB_TEST_FAIL: 'deploy-cvl-lab-c2' },
+    /cvl-lab-c2: inspect: Guest transfer or verification failed/);
   const calls = lab.calls();
   const guests = calls.flatMap((arg, index) => arg === 'phase1-deploy-guest' ? [calls[index - 4]] : []);
-  assert.deepEqual(guests, ['cnv-lab-c1', 'cnv-lab-c2']);
+  assert.deepEqual(guests, ['cvl-lab-c1', 'cvl-lab-c2']);
 });
 
 test('phase1 builder pins the artifacts and refuses a different source, missing probe or absent fault hooks', t => {
@@ -3902,14 +4016,14 @@ function moveFixture(t) {
   const files = supervisedNames.map(phase1Elf);
   const manifest = stageJson(phase1Build(files));
   const pin = stageHash(manifest);
-  const control = 'cnv-lab-c1';
+  const control = 'cvl-lab-c1';
   const record = join(lab.root, 'phase1.json');
   writeFileSync(record, manifest);
-  for (const guest of [control, 'cnv-lab-h2']) {
+  for (const guest of [control, 'cvl-lab-h2']) {
     const created = lab.run(['create', guest], phase1Env);
     assert.equal(created.status, 0, created.stderr);
   }
-  for (const guest of [control, 'cnv-lab-h1', 'cnv-lab-h2']) {
+  for (const guest of [control, 'cvl-lab-h1', 'cvl-lab-h2']) {
     const dir = lab.path(guest, 'runtimes', pin);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     writeFileSync(join(dir, 'phase1.json'), manifest);
@@ -3934,7 +4048,7 @@ test('phase1 move probe relays half-closes and binds all three receipts', t => {
   assert.equal(receipt.commit, stageCommit);
   assert.equal(receipt.evidence.control.run, receipt.run);
   assert.deepEqual(receipt, JSON.parse(read(join(output('complete'), 'move.json'))));
-  assert.deepEqual(receipt.guests, { control: 'cnv-lab-c1', source: 'cnv-lab-h1', destination: 'cnv-lab-h2' });
+  assert.deepEqual(receipt.guests, { control: 'cvl-lab-c1', source: 'cvl-lab-h1', destination: 'cvl-lab-h2' });
   assert.equal(receipt.evidence.source.first_sent_ns, '10000000000000001');
   assert.equal(receipt.evidence.destination.first_sent_ns, '900030000900');
   assert.equal(receipt.evidence.control.after_source_retirement.index, 67);
@@ -3960,9 +4074,9 @@ test('phase1 move probe relays half-closes and binds all three receipts', t => {
 test('phase1 move probe checks all slots and inputs before dispatch', t => {
   const { lab, command, env, output, run } = moveFixture(t);
   assert.match(lab.run([...command, output('other')], {}).stderr, /control slot/);
-  assert.match(lab.run(['move-probe', 'cnv-lab-h1', ...command.slice(2), output('host')], env).stderr, /control slot/);
+  assert.match(lab.run(['move-probe', 'cvl-lab-h1', ...command.slice(2), output('host')], env).stderr, /control slot/);
   assert.match(lab.run([...command, output('bad-pin')].map((s, i) => i === 2 ? '0'.repeat(64) : s), env).stderr, /builder pin/);
-  for (const guest of [command[1], 'cnv-lab-h1', 'cnv-lab-h2']) {
+  for (const guest of [command[1], 'cvl-lab-h1', 'cvl-lab-h2']) {
     const patch = lab.path(guest, '.test-patch');
     writeFileSync(patch, '.sshAddress = "192.0.2.1"');
     assert.match(run('ssh').stderr, /loopback SSH/);
@@ -3970,7 +4084,7 @@ test('phase1 move probe checks all slots and inputs before dispatch', t => {
     assert.match(run('altered').stderr, /altered guest/);
     unlinkSync(patch);
   }
-  unlinkSync(lab.path('cnv-lab-h2', '.canaveral-lab-owner'));
+  unlinkSync(lab.path('cvl-lab-h2', '.canaveral-lab-owner'));
   assert.match(run('unowned').stderr, /not owned/);
   assert.ok(!lab.calls().includes('/usr/bin/node'));
 });
@@ -3995,7 +4109,7 @@ test('phase1 move probe rejects failed guests', t => {
   assertMoveRejections(t, [
     ['failure', /failed|refused/],
     ['missing', /failed|refused/],
-    ['old', /cnv-lab-h2 failed preflight/],
+    ['old', /cvl-lab-h2 failed preflight/],
   ]);
 });
 
@@ -4005,7 +4119,7 @@ test('phase1 move probe stops the guest unit on interruption', async t => {
   assert.notEqual(result.status, 0);
   assert.ok(!existsSync(lab.path('.canaveral-lab-lock')));
   assert.ok(!existsSync(join(output('abort'), 'move.json')));
-  assert.match(read(lab.path('cnv-lab-c1', 'stop-request')), /^canaveral-lab-move-[-0-9a-f]{36}\.service$/);
+  assert.match(read(lab.path('cvl-lab-c1', 'stop-request')), /^canaveral-lab-move-[-0-9a-f]{36}\.service$/);
 });
 
 test('phase1 move probe refuses overlapping cross-guest bounds and a changed boot', t => {
@@ -4043,10 +4157,10 @@ test('phase1 move probe refuses unsupported guest clock settings', t => {
 test('phase1 boot probe binds both host slots to the staged runtime and identical media', t => {
   const { lab, args, env, kernel, busybox } = probeFixture(t);
   const { initrd, marker } = bootMedia(kernel, busybox);
-  const second = lab.run(['create', 'cnv-lab-h2'], phase1Env);
+  const second = lab.run(['create', 'cvl-lab-h2'], phase1Env);
   assert.equal(second.status, 0, second.stderr);
   const ids = new Set();
-  for (const guest of ['cnv-lab-h1', 'cnv-lab-h2']) {
+  for (const guest of ['cvl-lab-h1', 'cvl-lab-h2']) {
     args[1] = guest;
     const run = lab.run(args, env);
     assert.equal(run.status, 0, run.stderr);
@@ -4067,7 +4181,7 @@ test('phase1 boot probe refuses altered hosts, media and stale receipts and hand
   const { lab, args, env, guest } = probeFixture(t);
   const before = lab.calls().filter(c => c === 'shell').length;
   assert.match(lab.run(args).stderr, /phase1 host/);
-  assert.match(lab.run(['boot-probe', 'cnv-lab-c1', ...args.slice(2)], env).stderr, /phase1 host/);
+  assert.match(lab.run(['boot-probe', 'cvl-lab-c1', ...args.slice(2)], env).stderr, /phase1 host/);
   assert.match(lab.run(args, phase1Env).stderr, /running guest/);
   const patch = lab.path(guest, '.test-patch');
   writeFileSync(patch, '.config.mounts = [{location:"~"}]');
@@ -4114,12 +4228,12 @@ test('phase1 renewal probe binds the generation, times and test binaries to each
   };
   env.LAB_TEST_RENEWAL_JSON = JSON.stringify(evidence);
   assert.match(lab.run(args.slice(0, -1), env).stderr, /phase1.json/);
-  assert.match(lab.run([args[0], 'cnv-lab-c1', ...args.slice(2)], env).stderr, /phase1 host/);
+  assert.match(lab.run([args[0], 'cvl-lab-c1', ...args.slice(2)], env).stderr, /phase1 host/);
   assert.match(lab.run(args, phase1Env).stderr, /running guest/);
   assert.match(lab.run([args[0], args[1], '0'.repeat(64), ...args.slice(3)], env).stderr, /builder pin/);
-  const second = lab.run(['create', 'cnv-lab-h2'], phase1Env);
+  const second = lab.run(['create', 'cvl-lab-h2'], phase1Env);
   assert.equal(second.status, 0, second.stderr);
-  for (const host of ['cnv-lab-h1', 'cnv-lab-h2']) {
+  for (const host of ['cvl-lab-h1', 'cvl-lab-h2']) {
     args[1] = host;
     const result = lab.run(args, env);
     assert.equal(result.status, 0, result.stderr);
@@ -4167,7 +4281,7 @@ test('phase1 maintenance probe takes only a fixed case on an owned host slot bef
   }
   assert.match(lab.run(['maintenance-probe', args[1], stageHash(record), ...media, 'pre-ack'], env).stderr,
     /requires the pinned phase1.json/);
-  assert.match(lab.run(command('cnv-lab-c1', 'pre-ack'), env).stderr, /phase1 host slot/);
+  assert.match(lab.run(command('cvl-lab-c1', 'pre-ack'), env).stderr, /phase1 host slot/);
   assert.match(lab.run(command(args[1], 'pre-ack'), { ...env, CANAVERAL_LAB_PROFILE: 'default' }).stderr, /phase1 host slot/);
   assert.match(lab.run(command(args[1], 'extension'), phase1Env).stderr, /running guest/);
   assert.match(lab.run(['maintenance-probe', args[1], '0'.repeat(64), ...media, manifest, 'extension'], env).stderr,
@@ -4181,9 +4295,9 @@ test('phase1 maintenance probe verifies both receipts under the shared probe loc
   const record = phase1Build(supervisedNames.map(phase1Elf));
   const manifest = join(lab.root, 'phase1.json');
   writeFileSync(manifest, stageJson(record));
-  const second = lab.run(['create', 'cnv-lab-h2'], phase1Env);
+  const second = lab.run(['create', 'cvl-lab-h2'], phase1Env);
   assert.equal(second.status, 0, second.stderr);
-  for (const [host, name] of [['cnv-lab-h1', 'pre-ack'], ['cnv-lab-h2', 'extension']]) {
+  for (const [host, name] of [['cvl-lab-h1', 'pre-ack'], ['cvl-lab-h2', 'extension']]) {
     const command = ['maintenance-probe', host, stageHash(stageJson(record)), ...args.slice(3), manifest, name];
     const reply = {
       case: name, result: maintenanceCases[name].test + ' passed', observations: maintenanceObservations[name],
@@ -4421,16 +4535,16 @@ const hostAgent = (pid, dir) => `${pid} /opt/homebrew/bin/limactl hostagent --pi
 test('phase1 is opt-in and creates only its six nested role slots', t => {
   const lab = fixture(t, { freshHome: true });
   const create = (name, env = {}, flags = []) => lab.run(['create', name, ...flags], { ...phase1Env, ...env });
-  assert.match(create('cnv-lab-c1', { CANAVERAL_LAB_HOME: '' }).stderr, /explicit dedicated/);
-  assert.match(create('cnv-lab-c1', {}, ['--no-nested']).stderr, /requires nested/);
-  for (const name of ['cnv-lab-c0', 'cnv-lab-c5', 'cnv-lab-h3', 'cnv-lab-other']) {
-    assert.match(create(name).stderr, /only cnv-lab-c1/);
+  assert.match(create('cvl-lab-c1', { CANAVERAL_LAB_HOME: '' }).stderr, /explicit dedicated/);
+  assert.match(create('cvl-lab-c1', {}, ['--no-nested']).stderr, /requires nested/);
+  for (const name of ['cvl-lab-c0', 'cvl-lab-c5', 'cvl-lab-h3', 'cvl-lab-other']) {
+    assert.match(create(name).stderr, /only cvl-lab-c1/);
   }
-  assert.match(lab.run(['executor-native', 'cnv-lab-c1', '/unused', 'HEAD'], phase1Env).stderr, /prebuilt binaries/);
+  assert.match(lab.run(['executor-native', 'cvl-lab-c1', '/unused', 'HEAD'], phase1Env).stderr, /prebuilt binaries/);
   assert.deepEqual(lab.calls(), []);
   assert.equal(existsSync(lab.home), false);
   for (const name of ['c1', 'c2', 'c3', 'h1', 'h2', 'c4']) {
-    const guest = `cnv-lab-${name}`;
+    const guest = `cvl-lab-${name}`;
     const result = create(guest);
     assert.equal(result.status, 0, result.stderr);
     const cpus = name.startsWith('c') ? 1 : 2;
@@ -4581,7 +4695,7 @@ test('phase1 provisioning adds owned networkd drop-ins and refuses foreign files
 
 test('phase1 reserves the full six guests from the first create', t => {
   const lab = fixture(t, { freshHome: true });
-  const create = env => lab.run(['create', 'cnv-lab-c1'], { ...phase1Env, ...env });
+  const create = env => lab.run(['create', 'cvl-lab-c1'], { ...phase1Env, ...env });
   mkdirSync(lab.home, { mode: 0o700 });
   writeFileSync(lab.path('.foreign'), '');
   assert.match(create().stderr, /not a lab-owned Lima home/);
@@ -4598,8 +4712,8 @@ test('phase1 reserves the full six guests from the first create', t => {
 
 test('phase1 accounts for active role sizes and other Lima homes', t => {
   const lab = fixture(t, { freshHome: true });
-  const control = 'cnv-lab-c1';
-  const host = 'cnv-lab-h1';
+  const control = 'cvl-lab-c1';
+  const host = 'cvl-lab-h1';
   const create = (name, env = {}) => lab.run(['create', name], { ...phase1Env, ...env });
   for (const name of [control, host]) {
     const result = create(name);
@@ -4619,28 +4733,28 @@ test('phase1 accounts for active role sizes and other Lima homes', t => {
     hostAgent(53, other),
   ];
   const env = { LAB_TEST_PS: active.join('\n'), LAB_TEST_MEMORY_FREE: '50', LAB_TEST_CPUS: '13' };
-  assert.match(create('cnv-lab-h2', { ...env, LAB_TEST_CPUS: '12' }).stderr, /four logical CPUs/);
-  assert.match(create('cnv-lab-h2', { ...env, LAB_TEST_MEMORY_FREE: '49' }).stderr, /need 18 GiB of free memory/);
+  assert.match(create('cvl-lab-h2', { ...env, LAB_TEST_CPUS: '12' }).stderr, /four logical CPUs/);
+  assert.match(create('cvl-lab-h2', { ...env, LAB_TEST_MEMORY_FREE: '49' }).stderr, /need 18 GiB of free memory/);
   const running = lab.calls().filter(call => call === 'start').length;
   const restart = lab.run(['start', host], { ...phase1Env, ...env });
   assert.equal(restart.status, 0, restart.stderr);
   assert.equal(lab.calls().filter(call => call === 'start').length, running);
-  const result = create('cnv-lab-h2', env);
+  const result = create('cvl-lab-h2', env);
   assert.equal(result.status, 0, result.stderr);
 
-  assert.match(create('cnv-lab-c2', { ...env, LAB_TEST_PS: active.slice(1).join('\n') }).stderr, /cannot verify the active phase1 Lima inventory/);
-  assert.match(create('cnv-lab-c2', { ...env, LAB_TEST_PS: [...active, hostAgent(54, other)].join('\n') }).stderr, /cannot verify the active phase1 Lima inventory/);
+  assert.match(create('cvl-lab-c2', { ...env, LAB_TEST_PS: active.slice(1).join('\n') }).stderr, /cannot verify the active phase1 Lima inventory/);
+  assert.match(create('cvl-lab-c2', { ...env, LAB_TEST_PS: [...active, hostAgent(54, other)].join('\n') }).stderr, /cannot verify the active phase1 Lima inventory/);
   for (const patch of ['.memory = null', '.dir = "/wrong"', 'empty', '., .', '.cpus = -1', '.status = "Stopped"']) {
     writeFileSync(join(other, '.test-patch'), patch);
-    assert.match(create('cnv-lab-c2', env).stderr, /cannot account for active host virtual machines/, patch);
+    assert.match(create('cvl-lab-c2', env).stderr, /cannot account for active host virtual machines/, patch);
   }
 });
 
 test('phase1 credits allocated disk blocks and refuses unreadable inventories', t => {
   const lab = fixture(t, { freshHome: true });
-  const first = lab.run(['create', 'cnv-lab-c1'], phase1Env);
+  const first = lab.run(['create', 'cvl-lab-c1'], phase1Env);
   assert.equal(first.status, 0, first.stderr);
-  const create = env => lab.run(['create', 'cnv-lab-c2'], { ...phase1Env, ...env });
+  const create = env => lab.run(['create', 'cvl-lab-c2'], { ...phase1Env, ...env });
   for (const patch of [
     'empty', '., .', 'del(.cpus)', '.memory = 2', '.disk = 16',
     '.status = "Unknown"', '.dir = "/wrong"', 'del(.config.nestedVirtualization)',
@@ -4650,8 +4764,8 @@ test('phase1 credits allocated disk blocks and refuses unreadable inventories', 
   assert.match(create({ LAB_TEST_FAIL: 'list' }).stderr, /cannot list Lima instances/);
   assert.match(create({ LAB_TEST_PS_STATUS: '2' }).stderr, /cannot account for active host virtual machines/);
   assert.match(create({ LAB_TEST_PS: '51 /tmp/CanaveralVMHelper' }).stderr, /cannot account for active host virtual machines/);
-  const disk = lab.path('cnv-lab-c1', 'diffdisk');
-  symlinkSync(lab.path('cnv-lab-c1', 'lima.yaml'), disk);
+  const disk = lab.path('cvl-lab-c1', 'diffdisk');
+  symlinkSync(lab.path('cvl-lab-c1', 'lima.yaml'), disk);
   assert.match(create().stderr, /cannot size the phase1 disk/);
   unlinkSync(disk);
   writeFileSync(disk, '');
@@ -4672,22 +4786,22 @@ printf '%s\\t%s\\n' ${KiBPerGiB} "$2"
 test('phase1 keeps profiles separate and validates stored roles on restart', async t => {
   const legacy = fixture(t);
   for (const profile of ['default', 'cluster']) {
-    const create = legacy.run(['create', 'cnv-lab-c1'], { CANAVERAL_LAB_PROFILE: profile });
+    const create = legacy.run(['create', 'cvl-lab-c1'], { CANAVERAL_LAB_PROFILE: profile });
     assert.equal(create.status, 0, create.stderr);
     const before = legacy.calls().length;
-    assert.match(legacy.run(['create', 'cnv-lab-h1'], phase1Env).stderr, /fresh dedicated/);
+    assert.match(legacy.run(['create', 'cvl-lab-h1'], phase1Env).stderr, /fresh dedicated/);
     assert.equal(legacy.calls().length, before);
-    assert.equal(legacy.run(['destroy', 'cnv-lab-c1'], { CANAVERAL_LAB_PROFILE: profile }).status, 0);
+    assert.equal(legacy.run(['destroy', 'cvl-lab-c1'], { CANAVERAL_LAB_PROFILE: profile }).status, 0);
   }
   const lab = fixture(t, { freshHome: true });
-  const name = 'cnv-lab-h1';
+  const name = 'cvl-lab-h1';
   const interrupted = await lab.interrupt(['create', name], { ...phase1Env, LAB_TEST_HANG: 'create' });
   assert.equal(interrupted.status, 143, interrupted.stderr);
   assert.match(read(lab.path('.canaveral-lab-pending', name)), /profile phase1\nnested true\nrole host\nstate interrupted/);
   const before = lab.calls().length;
   for (const profile of ['default', 'cluster']) {
     const env = { CANAVERAL_LAB_PROFILE: profile };
-    for (const [verb, guest] of [['create', 'cnv-lab-c1'], ['start', name], ['clean', name]]) {
+    for (const [verb, guest] of [['create', 'cvl-lab-c1'], ['start', name], ['clean', name]]) {
       assert.match(lab.run([verb, guest], env).stderr, /dedicated capacity profile/);
     }
   }
@@ -4701,7 +4815,7 @@ test('phase1 keeps profiles separate and validates stored roles on restart', asy
   for (const edited of [stamp.replace('role host', 'role control'), stamp.replace('phase1', 'default'), stamp.replace('nested true', 'nested false')]) {
     writeFileSync(owner, edited);
     assert.match(lab.run(['start', name], phase1Env).stderr, /invalid phase1 profile, role or ownership/);
-    assert.match(lab.run(['create', 'cnv-lab-c1'], phase1Env).stderr, /invalid phase1 profile, role or ownership/);
+    assert.match(lab.run(['create', 'cvl-lab-c1'], phase1Env).stderr, /invalid phase1 profile, role or ownership/);
   }
   writeFileSync(owner, stamp);
   writeFileSync(lab.path(name, '.test-patch'), '.config.nestedVirtualization = false');
@@ -4761,15 +4875,15 @@ esac
 
 test('HTTP forwarding uses only an owned guest and one foreground loopback tunnel', t => {
   const lab = fixture(t);
-  const instance = lab.instance('cnv-lab-a');
+  const instance = lab.instance('cvl-lab-a');
   writeFileSync(join(instance, 'ssh.known_hosts'), '');
   writeFileSync(join(lab.root, 'identity'), '');
   lab.executable('limactl', `#!/bin/sh\njq -cn --arg identity "${join(lab.root, 'identity')}" --arg address "\${LAB_TEST_SSH_ADDRESS:-127.0.0.1}" '{status:"Running",sshAddress:$address,sshLocalPort:22022,IdentityFile:$identity,config:{user:{name:"guest"}}}'\n`);
   lab.executable('ssh', '#!/bin/sh\nprintf "%s\\0" ssh "$@" >> "$LAB_TEST_CALLS"\nexit 47\n');
-  assert.equal(lab.run(['forward', 'cnv-lab-a', '0', '8080']).status, 2);
-  assert.equal(lab.run(['forward', 'cnv-lab-a', '18080', '65536']).status, 2);
-  assert.equal(lab.run(['forward', 'cnv-lab-foreign', '18080', '8080']).status, 1);
-  const command = ['forward', 'cnv-lab-a', '18080', '8080'];
+  assert.equal(lab.run(['forward', 'cvl-lab-a', '0', '8080']).status, 2);
+  assert.equal(lab.run(['forward', 'cvl-lab-a', '18080', '65536']).status, 2);
+  assert.equal(lab.run(['forward', 'cvl-lab-foreign', '18080', '8080']).status, 1);
+  const command = ['forward', 'cvl-lab-a', '18080', '8080'];
   assert.match(lab.run(command, { LAB_TEST_SSH_ADDRESS: '0.0.0.0' }).stderr, /loopback SSH/);
   assert.deepEqual(lab.calls(), []);
   assert.equal(lab.run(command).status, 47);
@@ -4793,21 +4907,21 @@ test('cluster recipe is read-only and runtime installation is sent only to an ow
   assert.match(recipe.stdout, /KeepConfiguration=dhcp/);
   assert.match(recipe.stdout, /journalctl --vacuum-size=300M/);
   assert.doesNotMatch(recipe.stdout, /compatible ref|## Result at/);
-  assert.equal(lab.run(['container-runtime', 'cnv-lab-foreign']).status, 1);
+  assert.equal(lab.run(['container-runtime', 'cvl-lab-foreign']).status, 1);
   assert.deepEqual(lab.calls(), []);
-  lab.instance('cnv-lab-a');
-  assert.equal(lab.run(['container-runtime', 'cnv-lab-a']).status, 0);
-  assert.deepEqual(lab.calls(), ['--tty=false', 'shell', '--workdir', '/opt/canaveral-lab/source', 'cnv-lab-a', 'bash', '-s']);
+  lab.instance('cvl-lab-a');
+  assert.equal(lab.run(['container-runtime', 'cvl-lab-a']).status, 0);
+  assert.deepEqual(lab.calls(), ['--tty=false', 'shell', '--workdir', '/opt/canaveral-lab/source', 'cvl-lab-a', 'bash', '-s']);
 });
 
 test('run preserves arguments, stdout, stderr and the guest exit status', t => {
   const lab = fixture(t);
-  lab.instance('cnv-lab-a');
-  lab.instance('cnv-lab-b');
+  lab.instance('cvl-lab-a');
+  lab.instance('cvl-lab-b');
   const args = ['command', '--flag', "one 'argument'; $HOME", ''];
   for (const [name, options, entry] of [
-    ['cnv-lab-a', [], ['env']],
-    ['cnv-lab-b', ['--root'], ['sudo', '-n', '--', 'env']],
+    ['cvl-lab-a', [], ['env']],
+    ['cvl-lab-b', ['--root'], ['sudo', '-n', '--', 'env']],
   ]) {
     const result = lab.run(['run', name, ...options, '--', ...args], { LAB_TEST_COMMAND_STATUS: '23' });
     assert.equal(result.status, 23);
@@ -4823,7 +4937,7 @@ test('run preserves arguments, stdout, stderr and the guest exit status', t => {
 
 test('sync archives source edits without Git metadata or ignored build products', t => {
   const lab = fixture(t);
-  lab.instance('cnv-lab-a');
+  lab.instance('cvl-lab-a');
   const worktree = join(lab.root, 'worktree with spaces');
   mkdirSync(worktree);
   assert.equal(spawnSync('git', ['init', '-q', worktree]).status, 0);
@@ -4831,7 +4945,7 @@ test('sync archives source edits without Git metadata or ignored build products'
   writeFileSync(join(worktree, 'source file'), 'edited\n');
   mkdirSync(join(worktree, 'target'));
   writeFileSync(join(worktree, 'target', 'build-product'), 'omit\n');
-  const synced = lab.run(['sync', 'cnv-lab-a', worktree]);
+  const synced = lab.run(['sync', 'cvl-lab-a', worktree]);
   assert.equal(synced.status, 0, synced.stderr);
   const members = spawnSync('tar', ['-tf', lab.archive], { encoding: 'utf8' });
   assert.equal(members.status, 0, members.stderr);
@@ -4880,7 +4994,7 @@ function commitFixture(lab, files) {
 
 function runPinnedFixture(t, verb, files = suiteFiles[verb]) {
   const lab = fixture(t);
-  const name = 'cnv-lab-a';
+  const name = 'cvl-lab-a';
   lab.instance(name);
   const { worktree, ref } = commitFixture(lab, files);
   const result = lab.run([verb, name, worktree, ref]);
@@ -4947,20 +5061,20 @@ test('native suites accept a Git snapshot from before the directory move', t => 
 // Invariant IV: a ref without a suite's files fails before the guest changes.
 test('native suites refuse a ref that lacks their files before syncing', t => {
   const lab = fixture(t);
-  lab.instance('cnv-lab-a');
+  lab.instance('cvl-lab-a');
   for (const [verb, files] of Object.entries(suiteFiles)) {
     const { worktree, ref } = commitFixture(lab, {});
-    const result = lab.run([verb, 'cnv-lab-a', worktree, ref]);
+    const result = lab.run([verb, 'cvl-lab-a', worktree, ref]);
     assert.equal(result.status, 1, verb);
     for (const path of Object.keys(files)) assert.ok(result.stderr.includes(path), `${verb}: ${path}`);
     assert.match(result.stderr, /Use a newer ref\. Nothing was synced/);
-    const unknown = lab.run([verb, 'cnv-lab-a', worktree, 'no-such-ref']);
+    const unknown = lab.run([verb, 'cvl-lab-a', worktree, 'no-such-ref']);
     assert.match(unknown.stderr, /cannot resolve REF/);
   }
   const { worktree, ref } = commitFixture(lab, {
     ...suiteFiles['networks-native'], 'src/core/networking/workloads/Cargo.toml': '[features]\n',
   });
-  assert.match(lab.run(['networks-native', 'cnv-lab-a', worktree, ref]).stderr, /Cargo feature native-fixture/);
+  assert.match(lab.run(['networks-native', 'cvl-lab-a', worktree, ref]).stderr, /Cargo feature native-fixture/);
   assert.deepEqual(lab.calls(), []);
   assert.equal(existsSync(lab.archive), false);
 
@@ -5030,33 +5144,33 @@ test('project probe validates arguments before Lima and runs only in an owned gu
   assert.equal(help.status, 0);
   assert.match(help.stdout, /Usage:.*SERVICE_ID/);
   for (const args of [
-    [], ['cnv-lab-a', namespace], ['cnv-lab-a', 'org-A', service],
-    ['cnv-lab-a', namespace, 'svc'], ['cnv-lab-a', namespace, service, '0'],
-    ['cnv-lab-a', namespace, service, '3601'], ['cnv-lab-a', namespace, service, '5', '0'],
-    ['cnv-lab-a', namespace, service, '5', '0.09'], ['cnv-lab-a', namespace, service, '5', '10.001'],
-    ['cnv-lab-a', namespace, service, '5', '0.2500'], ['cnv-lab-a', namespace, service, '5', '.5'],
-    ['cnv-lab-a', namespace, service, '5', '11'], ['cnv-lab-a', namespace, service, '5', '1', 'extra'],
-    ['cnv-lab-', namespace, service],
+    [], ['cvl-lab-a', namespace], ['cvl-lab-a', 'org-A', service],
+    ['cvl-lab-a', namespace, 'svc'], ['cvl-lab-a', namespace, service, '0'],
+    ['cvl-lab-a', namespace, service, '3601'], ['cvl-lab-a', namespace, service, '5', '0'],
+    ['cvl-lab-a', namespace, service, '5', '0.09'], ['cvl-lab-a', namespace, service, '5', '10.001'],
+    ['cvl-lab-a', namespace, service, '5', '0.2500'], ['cvl-lab-a', namespace, service, '5', '.5'],
+    ['cvl-lab-a', namespace, service, '5', '11'], ['cvl-lab-a', namespace, service, '5', '1', 'extra'],
+    ['cvl-lab-', namespace, service],
   ]) {
     assert.equal(lab.script('project-probe.sh', args).status, 2, args.join(' '));
   }
-  assert.equal(lab.script('project-probe.sh', ['cnv-lab-a', namespace, service], {
+  assert.equal(lab.script('project-probe.sh', ['cvl-lab-a', namespace, service], {
     CANAVERAL_LAB_CONTAINERD_SOCKET: 'relative.sock',
   }).status, 2);
-  lab.instance('cnv-lab-foreign', 'foreign');
-  const foreign = lab.script('project-probe.sh', ['cnv-lab-foreign', namespace, service]);
+  lab.instance('cvl-lab-foreign', 'foreign');
+  const foreign = lab.script('project-probe.sh', ['cvl-lab-foreign', namespace, service]);
   assert.equal(foreign.status, 1);
   assert.match(foreign.stderr, /not owned/);
   assert.deepEqual(lab.calls(), []);
-  lab.instance('cnv-lab-a');
-  assert.equal(lab.script('project-probe.sh', ['cnv-lab-a', namespace, service, '3']).status, 0);
+  lab.instance('cvl-lab-a');
+  assert.equal(lab.script('project-probe.sh', ['cvl-lab-a', namespace, service, '3']).status, 0);
   const calls = lab.calls();
-  const guest = calls.indexOf('cnv-lab-a');
+  const guest = calls.indexOf('cvl-lab-a');
   assert.deepEqual(calls.slice(guest + 1, guest + 4), ['sudo', '-n', '--']);
   assert.deepEqual(calls.slice(-9), ['bash', '-s', '--', namespace, service, '3', '3000',
     '/var/lib/canaveral-host/run/containerd.sock', '/opt/canaveral-container-runtime/bin/ctr']);
   for (const [queries, interval, milliseconds] of [['1200', '0.25', '250'], ['3600', '10', '10000'], ['1', '0.1', '100'], ['2', '08.5', '8500']]) {
-    assert.equal(lab.script('project-probe.sh', ['cnv-lab-a', namespace, service, queries, interval]).status, 0);
+    assert.equal(lab.script('project-probe.sh', ['cvl-lab-a', namespace, service, queries, interval]).status, 0);
     assert.deepEqual(lab.calls().slice(-6, -2), [namespace, service, queries, milliseconds]);
   }
 });
@@ -5069,32 +5183,32 @@ test('HTTP capture requires DNS, GET and 200 and never overwrites evidence', t =
   assert.equal(help.status, 0);
   assert.match(help.stdout, /UDP 53/);
   for (const args of [
-    [], ['cnv-lab-a', output], ['cnv-lab-a', output, '10.81.0.256'],
-    ['cnv-lab-a', output, '10.81.0'], ['cnv-lab-a', output, '10.81.0.194', '9'],
-    ['cnv-lab-a', output, '10.81.0.194', '601'], ['cnv-lab-a', '', '10.81.0.194'],
+    [], ['cvl-lab-a', output], ['cvl-lab-a', output, '10.81.0.256'],
+    ['cvl-lab-a', output, '10.81.0'], ['cvl-lab-a', output, '10.81.0.194', '9'],
+    ['cvl-lab-a', output, '10.81.0.194', '601'], ['cvl-lab-a', '', '10.81.0.194'],
   ]) {
     assert.equal(lab.script('capture-http.sh', args).status, 2, args.join(' '));
   }
   assert.equal(existsSync(output), false);
-  lab.instance('cnv-lab-foreign', 'foreign');
-  assert.equal(lab.script('capture-http.sh', ['cnv-lab-foreign', join(lab.root, 'foreign'), '10.81.0.194']).status, 1);
+  lab.instance('cvl-lab-foreign', 'foreign');
+  assert.equal(lab.script('capture-http.sh', ['cvl-lab-foreign', join(lab.root, 'foreign'), '10.81.0.194']).status, 1);
   assert.deepEqual(lab.calls(), []);
-  lab.instance('cnv-lab-a');
+  lab.instance('cvl-lab-a');
   const query = 'IP 10.81.0.195.40521 > 10.81.0.193.53: 38982+ A? svc-x.cnv. (62)';
   const answer = 'IP 10.81.0.193.53 > 10.81.0.195.40521: 38982* 1/0/0 A 10.81.0.194 (78)';
   const http = `${query}\n${answer}\nGET / HTTP/1.1\nHTTP/1.1 200 OK`;
-  const dnsOnly = lab.script('capture-http.sh', ['cnv-lab-a', join(lab.root, 'dns-only'), '10.81.0.194', '30'], {
+  const dnsOnly = lab.script('capture-http.sh', ['cvl-lab-a', join(lab.root, 'dns-only'), '10.81.0.194', '30'], {
     LAB_TEST_DECODED: `${query}\n${answer}`,
   });
   assert.equal(dnsOnly.status, 1);
   assert.match(dnsOnly.stderr, /lacks: GET HTTP\/1\.1 200 OK/);
   assert.deepEqual(lab.calls().slice(-5), ['bash', '-s', '--', '10.81.0.194', '30']);
-  const complete = lab.script('capture-http.sh', ['cnv-lab-a', output, '10.81.0.194'], { LAB_TEST_DECODED: http });
+  const complete = lab.script('capture-http.sh', ['cvl-lab-a', output, '10.81.0.194'], { LAB_TEST_DECODED: http });
   assert.equal(complete.status, 0, complete.stderr);
   assert.match(complete.stdout, /HTTP\/1\.1 200 OK/);
   assert.equal(lab.calls().at(-1), '120');
   const before = lab.calls().length;
-  const again = lab.script('capture-http.sh', ['cnv-lab-a', output, '10.81.0.194'], { LAB_TEST_DECODED: http });
+  const again = lab.script('capture-http.sh', ['cvl-lab-a', output, '10.81.0.194'], { LAB_TEST_DECODED: http });
   assert.equal(again.status, 1);
   assert.equal(lab.calls().length, before);
 });
@@ -5176,7 +5290,7 @@ test('macOS split budget reserves the internal IPSW copy and the external floor'
 });
 
 test('macOS slot provisioning keeps the full supplied root inventory', (t) => {
-  const root = mkdtempSync('/tmp/cnv-slot-roots-test.');
+  const root = mkdtempSync('/tmp/cvl-slot-roots-test.');
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const file = join(root, 'roots.json');
   const apple = fileURLToPath(new URL('./apple', import.meta.url));
@@ -5196,7 +5310,7 @@ test('macOS slot provisioning keeps the full supplied root inventory', (t) => {
 
 // The preflight runs against an owned temporary HOME, never the account's own.
 function slotFixture(t) {
-  const home = mkdtempSync('/tmp/cnv-slot-preflight-test.');
+  const home = mkdtempSync('/tmp/cvl-slot-preflight-test.');
   const directory = join(home, '.canaveral-macos-slots');
   const anchors = `${directory}.ownership`;
   t.after(() => {
@@ -5250,7 +5364,7 @@ function slotFixture(t) {
     assert.equal(result.status, 1, result.stdout + result.stderr);
     assert.match(result.stdout, message);
     assert.match(result.stdout, /not eligible for helper verification/);
-    assert.doesNotMatch(result.stdout + result.stderr, /private-|00000000-|cnv-slot-preflight/);
+    assert.doesNotMatch(result.stdout + result.stderr, /private-|00000000-|c(?:nv|vl)-slot-preflight/);
     assert.deepEqual(snapshot(), before);
     return result;
   };
@@ -5265,7 +5379,7 @@ test('macOS slot preflight accepts a matching empty record only for helper verif
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /eligible for helper verification only/);
   assert.match(result.stdout, /Not checked: kernel watermark.*grants no admission/);
-  assert.doesNotMatch(result.stdout + result.stderr, /private-|00000000-|cnv-slot-preflight/);
+  assert.doesNotMatch(result.stdout + result.stderr, /private-|00000000-|c(?:nv|vl)-slot-preflight/);
   assert.deepEqual(slots.snapshot(), before);
   assert.equal(slots.run(['--repair']).status, 2);
   assert.equal(slots.run([], { HOME: 'relative' }).status, 2);
@@ -5519,7 +5633,7 @@ test('macOS installer plan fails closed when host inventory cannot be collected'
 });
 
 test('macOS split disk guard checks both volumes even when the internal check fails', (t) => {
-  const root = mkdtempSync('/tmp/cnv-split-disk-test.');
+  const root = mkdtempSync('/tmp/cvl-split-disk-test.');
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const disk = fileURLToPath(new URL('./apple-disk', import.meta.url));
   writeFileSync(join(root, 'df'), '#!/bin/sh\nprintf "header\\nvolume size used %s capacity mount\\n" "$2"\n', { mode: 0o755 });
@@ -5535,7 +5649,7 @@ test('macOS split disk guard checks both volumes even when the internal check fa
 });
 
 test('macOS disk guard refuses low or unreadable space and records samples', (t) => {
-  const root = mkdtempSync('/tmp/cnv-disk-test.');
+  const root = mkdtempSync('/tmp/cvl-disk-test.');
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const disk = fileURLToPath(new URL('./apple-disk', import.meta.url));
   const free = join(root, 'free');
@@ -5584,7 +5698,7 @@ test('macOS restore fetch requires caller-provided signing before host operation
 // jobs cannot satisfy one platform's capability with the other's branch.
 if (process.platform === 'darwin') {
   test('macOS restore staging clones on one volume and refuses to replace a destination', (t) => {
-    const root = mkdtempSync('/tmp/cnv-clone-test.');
+    const root = mkdtempSync('/tmp/cvl-clone-test.');
     t.after(() => rmSync(root, { recursive: true, force: true }));
     const swift = fileURLToPath(new URL('./apple-restore.swift', import.meta.url));
     const tool = join(root, 'apple-restore');
@@ -5632,8 +5746,8 @@ const labVmSpec = image => ({ schemaVersion: 1, name: 'lab-vm', workload: { kind
   architecture: 'aarch64', boot: { platform: 'linux', image: { id: image } }, resources: labVmResources,
   volumes: [], secrets: [] } } });
 const workloadNode = guest => '20000000-0000-4000-8000-00000000000' +
-  ({ 'cnv-lab-h1': 5, 'cnv-lab-h2': 6 }[guest] ?? guest.slice(-1));
-const workloadAddress = guest => '192.168.104.' + (guest.startsWith('cnv-lab-c') ? '2' : '3') + guest.slice(-1);
+  ({ 'cvl-lab-h1': 5, 'cvl-lab-h2': 6 }[guest] ?? guest.slice(-1));
+const workloadAddress = guest => '192.168.104.' + (guest.startsWith('cvl-lab-c') ? '2' : '3') + guest.slice(-1);
 
 async function workloadApiModel() {
   const { readFileSync, writeFileSync, existsSync } = await import('node:fs');
@@ -5726,7 +5840,7 @@ function workloadFixture(t, { voters = 2 } = {}) {
     { name: 'canaverald', sha256: stageHash(daemon) }, { name: 'canaveral', sha256: stageHash(cli) },
   ] });
   const pin = stageHash(manifest);
-  const runtime = lab.path('cnv-lab-c1', 'runtimes', pin);
+  const runtime = lab.path('cvl-lab-c1', 'runtimes', pin);
   mkdirSync(runtime, { mode: 0o700 });
   writeFileSync(join(runtime, 'phase1.json'), manifest);
   for (const dir of [base, operator, at('usr/lib/canaveral-core'), at('proc/4242')]) mkdirSync(dir, { recursive: true });
@@ -5737,10 +5851,10 @@ function workloadFixture(t, { voters = 2 } = {}) {
   writeFileSync(join(base, 'canaveral'), cli);
   // Match the installer even when the test runner has a private umask.
   chmodSync(join(base, 'canaveral'), 0o755);
-  const stamp = (build = pin, address = workloadAddress('cnv-lab-c1')) =>
-    writeFileSync(join(base, 'owner'), JSON.stringify({ build_sha256: build, guest: 'cnv-lab-c1', address }) + '\n');
+  const stamp = (build = pin, address = workloadAddress('cvl-lab-c1')) =>
+    writeFileSync(join(base, 'owner'), JSON.stringify({ build_sha256: build, guest: 'cvl-lab-c1', address }) + '\n');
   stamp();
-  const identity = (nodeId = workloadNode('cnv-lab-c1')) => writeFileSync(at('var/lib/canaveral-core/identity.json'),
+  const identity = (nodeId = workloadNode('cvl-lab-c1')) => writeFileSync(at('var/lib/canaveral-core/identity.json'),
     JSON.stringify({ installationId: workloadInstallation, nodeId, epoch: 1, replicated: true }));
   identity();
   writeFileSync(join(operator, 'session.json'), workloadSecret + '\n');
@@ -5749,10 +5863,10 @@ function workloadFixture(t, { voters = 2 } = {}) {
     status: 'deployed', commit: 'b'.repeat(40), target: 'linux-arm64', voters, installation_id: workloadInstallation,
     build_sha256: pin, bootstrap_options: { ordinaryRenewal: true, protectedHostFailover: true },
     guests: guests.map(name => ({
-      guest: name, expected_role: name.startsWith('cnv-lab-c') ? 'control' : 'host',
+      guest: name, expected_role: name.startsWith('cvl-lab-c') ? 'control' : 'host',
       node_id: workloadNode(name), boot_id: workloadNode(name).replace(/^2/, '1'),
       management_ipv4: workloadAddress(name), service_state: 'active',
-      ...(name.startsWith('cnv-lab-h') && {
+      ...(name.startsWith('cvl-lab-h') && {
         placement: { host: { nodeId: workloadNode(name) }, image_pins: 1, roster_loaded: true },
       }),
     })),
@@ -5770,7 +5884,7 @@ function workloadFixture(t, { voters = 2 } = {}) {
   const node = name => ({
     id: workloadNode(name), name, version: 3, createdAt: 1, inventory: {},
     cluster: {
-      state: 'active', roles: { control: name.startsWith('cnv-lab-c'), host: name.startsWith('cnv-lab-h') ? ['vm'] : [] },
+      state: 'active', roles: { control: name.startsWith('cvl-lab-c'), host: name.startsWith('cvl-lab-h') ? ['vm'] : [] },
       placement: { draining: false, fenced: false },
       budgets: { ephemeral: { ...zeroAmounts, cpuMillicores: 250 }, headroom: { ...zeroAmounts, memoryBytes: 536870912 },
         permanent: { ...zeroAmounts }, failoverReserve: null },
@@ -5804,7 +5918,7 @@ function workloadFixture(t, { voters = 2 } = {}) {
   lab.executable('chown', '#!/bin/sh\n[ "$1" = canaveral-core:1001 ] || exit 2\necho "$2" >> "$LAB_GUEST/chowned"\n');
   lab.executable('ip', '#!/bin/sh\n[ "$*" = "-j -4 addr show scope global" ] || exit 2\n' +
     'printf \'[{"addr_info":[{"local":"10.0.2.15"},{"local":"%s"}]}]\\n\' "${LAB_TEST_ADDRESS:-' +
-    workloadAddress('cnv-lab-c1') + '}"\n');
+    workloadAddress('cvl-lab-c1') + '}"\n');
   lab.executable('systemctl', '#!/bin/sh\ncase "$*" in\n' +
     '"show -p ActiveState --value canaveral-core.service") echo "${LAB_TEST_ACTIVE:-active}" ;;\n' +
     '"show -p MainPID --value canaveral-core.service") echo 4242 ;;\n' +
@@ -5824,9 +5938,9 @@ function workloadFixture(t, { voters = 2 } = {}) {
   const guestEnv = { ...process.env, PATH: join(lab.root, 'bin') + ':' + process.env.PATH, ...workloadEnv };
   // The receiver as lab shell starts it in c1's instance directory.
   const guestRun = (operation, rest = [], overrides = {}, identityArgs = []) => spawnSync('/bin/bash', [
-    '-c', workloadGuestText, 'phase1-workload-guest', pin, 'cnv-lab-c1', '198.18.124.1',
-    workloadAddress('cnv-lab-c1'), workloadInstallation, workloadNode('cnv-lab-c1'), ...identityArgs, operation, ...rest,
-  ], { cwd: lab.path('cnv-lab-c1'), encoding: 'utf8', env: { ...guestEnv, ...overrides } });
+    '-c', workloadGuestText, 'phase1-workload-guest', pin, 'cvl-lab-c1', '198.18.124.1',
+    workloadAddress('cvl-lab-c1'), workloadInstallation, workloadNode('cvl-lab-c1'), ...identityArgs, operation, ...rest,
+  ], { cwd: lab.path('cvl-lab-c1'), encoding: 'utf8', env: { ...guestEnv, ...overrides } });
   return { lab, env: workloadEnv, guestEnv, guests, pin, receipt, receiptPath, writeReceipt, descriptorPath, at, base,
     operator, cli, stamp, identity, state, setState, run, args, guestRun };
 }
@@ -5845,25 +5959,25 @@ test('phase1 workload derives the VM workload ID and checks receipts, slots and 
   const { vmWorkloadId } = await import('./phase1-workload-id.mjs');
   assert.deepEqual(vmResources, labVmResources);
   assert.deepEqual(initialBudget, labHostBudget);
-  const checked = ['cnv-lab-c1:control', 'cnv-lab-h1:host', 'cnv-lab-h2:host'];
+  const checked = ['cvl-lab-c1:control', 'cvl-lab-h1:host', 'cvl-lab-h2:host'];
   const argv = ['create', 'r.json', 'd.json', workloadIds.vm, '', ...checked];
   assert.equal(parseArgs(argv).prepareHost, undefined);
   for (const invalid of [
-    ['status', 'r.json', 'd.json', workloadIds.vm, 'cnv-lab-h1', ...checked],
-    ['create', 'r.json', 'd.json', workloadIds.vm, 'cnv-lab-c1', ...checked],
+    ['status', 'r.json', 'd.json', workloadIds.vm, 'cvl-lab-h1', ...checked],
+    ['create', 'r.json', 'd.json', workloadIds.vm, 'cvl-lab-c1', ...checked],
     ['create', 'r.json', 'd.json', 'ABCDEF00-0000-4000-8000-000000000004', '', ...checked],
     ['create', 'r.json', 'd.json', '00000000-0000-0000-0000-000000000000', '', ...checked],
-    ['create', 'r.json', 'd.json', workloadIds.vm, '', ...checked, 'cnv-lab-h2:host'],
+    ['create', 'r.json', 'd.json', workloadIds.vm, '', ...checked, 'cvl-lab-h2:host'],
     ['delete', 'r.json', 'd.json', workloadIds.vm, '', ...checked],
   ]) assert.throws(() => parseArgs(invalid), undefined, invalid.join(' '));
 
-  const guests = ['cnv-lab-c1', 'cnv-lab-h1', 'cnv-lab-h2'];
+  const guests = ['cvl-lab-c1', 'cvl-lab-h1', 'cvl-lab-h2'];
   const receipt = {
     status: 'deployed', commit: 'b'.repeat(40), voters: 1, installation_id: workloadInstallation,
     build_sha256: 'a'.repeat(64), guests: guests.map(guest => ({
-      guest, expected_role: guest === 'cnv-lab-c1' ? 'control' : 'host', node_id: workloadNode(guest),
+      guest, expected_role: guest === 'cvl-lab-c1' ? 'control' : 'host', node_id: workloadNode(guest),
       boot_id: workloadNode(guest).replace(/^2/, '1'), management_ipv4: workloadAddress(guest),
-      ...(guest !== 'cnv-lab-c1' && { placement: { host: { nodeId: workloadNode(guest) }, image_pins: 1, roster_loaded: true } }),
+      ...(guest !== 'cvl-lab-c1' && { placement: { host: { nodeId: workloadNode(guest) }, image_pins: 1, roster_loaded: true } }),
     })),
   };
   const descriptor = { project: { organisationId: workloadIds.org, projectId: workloadIds.project }, image: workloadIds.image };
@@ -5880,35 +5994,35 @@ test('phase1 workload derives the VM workload ID and checks receipts, slots and 
   change(value => { value.voters = 2; }, /2-voter deployment receipt/);
   change(value => { value.guests[2].node_id = value.guests[1].node_id; }, /1-voter deployment receipt/);
   change(value => { delete value.guests[2].placement; }, /--vm-media/);
-  change(value => { value.guests[1].placement.host.nodeId = workloadNode('cnv-lab-h2'); }, /--vm-media/);
+  change(value => { value.guests[1].placement.host.nodeId = workloadNode('cvl-lab-h2'); }, /--vm-media/);
   assert.throws(() => workloadPlan(receipt, descriptor, { ...options, checked: options.checked.slice(1) }),
     /checked slots do not match/);
   assert.throws(() => workloadPlan(receipt, { ...descriptor, image: 'image' }, options), /descriptor/);
 
   const node = (guest, patch = {}) => ({
     id: workloadNode(guest), state: 'active', draining: false, fenced: false, permanent: { ...zeroAmounts },
-    roles: { control: guest === 'cnv-lab-c1', host: guest === 'cnv-lab-c1' ? [] : ['vm'] }, ...patch,
+    roles: { control: guest === 'cvl-lab-c1', host: guest === 'cvl-lab-c1' ? [] : ['vm'] }, ...patch,
   });
   const nodes = guests.map(guest => node(guest));
   const hosts = checkRoster(plan, nodes);
-  assert.deepEqual(hosts.map(host => [host.guest, host.healthy]), [['cnv-lab-h1', true], ['cnv-lab-h2', true]]);
+  assert.deepEqual(hosts.map(host => [host.guest, host.healthy]), [['cvl-lab-h1', true], ['cvl-lab-h2', true]]);
   const other = '20000000-0000-4000-8000-000000000009';
-  assert.equal(checkRoster(plan, [...nodes, { ...node('cnv-lab-h1'), id: other, state: 'removed' }]).length, 2);
-  assert.throws(() => checkRoster(plan, [...nodes, { ...node('cnv-lab-h1'), id: other }]), /outside the deployment receipt/);
-  assert.throws(() => checkRoster(plan, [node('cnv-lab-c1', { roles: { control: true, host: ['vm'] } }), ...nodes.slice(1)]),
-    /cnv-lab-c1: the live node or its roles differ/);
-  assert.throws(() => checkRoster(plan, nodes.slice(0, 2)), /cnv-lab-h2/);
-  assert.equal(checkRoster(plan, [nodes[0], node('cnv-lab-h1', { fenced: true }), nodes[2]])[0].healthy, false);
+  assert.equal(checkRoster(plan, [...nodes, { ...node('cvl-lab-h1'), id: other, state: 'removed' }]).length, 2);
+  assert.throws(() => checkRoster(plan, [...nodes, { ...node('cvl-lab-h1'), id: other }]), /outside the deployment receipt/);
+  assert.throws(() => checkRoster(plan, [node('cvl-lab-c1', { roles: { control: true, host: ['vm'] } }), ...nodes.slice(1)]),
+    /cvl-lab-c1: the live node or its roles differ/);
+  assert.throws(() => checkRoster(plan, nodes.slice(0, 2)), /cvl-lab-h2/);
+  assert.equal(checkRoster(plan, [nodes[0], node('cvl-lab-h1', { fenced: true }), nodes[2]])[0].healthy, false);
 
-  assert.throws(() => checkCreate(plan, hosts), /--prepare-host=cnv-lab-h1/);
+  assert.throws(() => checkCreate(plan, hosts), /--prepare-host=cvl-lab-h1/);
   const prepared = { ...plan, prepare: plan.hosts[0] };
-  assert.equal(checkCreate(prepared, hosts).guest, 'cnv-lab-h1');
-  assert.equal(checkCreate(prepared, checkRoster(plan, [nodes[0], node('cnv-lab-h1', { permanent: labHostBudget }), nodes[2]])).guest, 'cnv-lab-h1');
+  assert.equal(checkCreate(prepared, hosts).guest, 'cvl-lab-h1');
+  assert.equal(checkCreate(prepared, checkRoster(plan, [nodes[0], node('cvl-lab-h1', { permanent: labHostBudget }), nodes[2]])).guest, 'cvl-lab-h1');
   assert.throws(() => checkCreate(prepared, checkRoster(plan, [nodes[0],
-    node('cnv-lab-h1', { permanent: { ...labHostBudget, cpuMillicores: 2000 } }), nodes[2]])), /different permanent budget/);
-  assert.throws(() => checkCreate(prepared, checkRoster(plan, [nodes[0], node('cnv-lab-h1', { draining: true }), nodes[2]])),
+    node('cvl-lab-h1', { permanent: { ...labHostBudget, cpuMillicores: 2000 } }), nodes[2]])), /different permanent budget/);
+  assert.throws(() => checkCreate(prepared, checkRoster(plan, [nodes[0], node('cvl-lab-h1', { draining: true }), nodes[2]])),
     /not an active, undrained and unfenced VM host/);
-  assert.equal(checkCreate(plan, checkRoster(plan, [nodes[0], nodes[1], node('cnv-lab-h2', { permanent: labVmResources })])),
+  assert.equal(checkCreate(plan, checkRoster(plan, [nodes[0], nodes[1], node('cvl-lab-h2', { permanent: labVmResources })])),
     undefined);
 });
 
@@ -5916,8 +6030,8 @@ test('phase1 workload validates arguments, profile and receipt topology before a
   const { lab, run, args, env, receipt, writeReceipt } = workloadFixture(t);
   for (const invalid of [
     ['workload'], args('workload').slice(0, 3), [...args('workload').slice(0, 3), 'not-a-uuid'],
-    args('workload', '--prepare-host=cnv-lab-c1'), args('workload', '--prepare-host=cnv-lab-h1', '--prepare-host=cnv-lab-h2'),
-    args('workload', '--voters=2'), args('workload-status', '--prepare-host=cnv-lab-h1'),
+    args('workload', '--prepare-host=cvl-lab-c1'), args('workload', '--prepare-host=cvl-lab-h1', '--prepare-host=cvl-lab-h2'),
+    args('workload', '--voters=2'), args('workload-status', '--prepare-host=cvl-lab-h1'),
   ]) {
     const result = lab.run(invalid, env);
     assert.equal(result.status, 2, invalid.join(' '));
@@ -5927,9 +6041,9 @@ test('phase1 workload validates arguments, profile and receipt topology before a
 
   writeReceipt({ ...receipt, voters: undefined });
   assert.match(run('workload').stderr, /workload requires a deployment receipt that records 1 to 4 voters/);
-  // A 3-voter receipt asks lab to check cnv-lab-c3, which this lab lacks.
+  // A 3-voter receipt asks lab to check cvl-lab-c3, which this lab lacks.
   writeReceipt({ ...receipt, voters: 3 });
-  assert.match(run('workload').stderr, /instance is not owned by this harness: cnv-lab-c3/);
+  assert.match(run('workload').stderr, /instance is not owned by this harness: cvl-lab-c3/);
   writeReceipt({ ...receipt, guests: receipt.guests.map(({ placement, ...slot }) => slot) });
   const unpinned = run('workload-status');
   assert.equal(unpinned.status, 1);
@@ -5937,28 +6051,58 @@ test('phase1 workload validates arguments, profile and receipt topology before a
   assert.deepEqual(workloadCalls(lab), []);
 });
 
+test('phase1 commands refuse a receipt or a phase1 home with previous cnv-lab- slots before any guest command', t => {
+  const { lab, run, receipt, receiptPath, writeReceipt } = workloadFixture(t);
+  const before = homeTree(lab.home);
+  // An old name as a whole value, or embedded in one, such as a disk label
+  // or a Lima hostname.
+  for (const legacy of [
+    { ...receipt, guests: receipt.guests.map(slot => ({ ...slot, guest: slot.guest.replace('cvl-lab-', 'cnv-lab-') })) },
+    { ...receipt, guests: receipt.guests.map((slot, i) => (i ? slot : { ...slot, disk: 'UUID=cnv-lab-h1' })) },
+    { ...receipt, guests: receipt.guests.map((slot, i) => (i ? slot : { ...slot, hostname: 'lima-cnv-lab-c1' })) },
+  ]) {
+    writeReceipt(legacy);
+    for (const verb of ['workload', 'workload-status']) {
+      const result = run(verb);
+      assert.equal(result.status, 1, verb);
+      assert.match(result.stderr, new RegExp(`^lab: ${receiptPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} names guests of the previous cnv-lab- prefix\\.$`, 'm'));
+      assert.match(result.stderr, legacyAdvice);
+    }
+  }
+  assert.deepEqual(homeTree(lab.home), before);
+  writeReceipt(receipt);
+  mkdirSync(lab.path('cnv-lab-c3'), { mode: 0o700 });
+  const mixed = run('workload-status');
+  assert.equal(mixed.status, 1);
+  assert.match(mixed.stderr, /^lab: refusing Lima home .*: it holds state of the previous cnv-lab- guest prefix: cnv-lab-c3\.$/m);
+  assert.match(mixed.stderr, legacyAdvice);
+  rmSync(lab.path('cnv-lab-c3'), { recursive: true });
+  assert.deepEqual(homeTree(lab.home), before);
+  assert.deepEqual(workloadCalls(lab), []);
+});
+
 test('phase1 workload checks ownership, readiness and running configuration of every receipt slot', t => {
   const { lab, run } = workloadFixture(t);
-  writeFileSync(lab.path('cnv-lab-h2', '.canaveral-lab-state'), 'state interrupted\n');
-  assert.match(run('workload').stderr, /workload requires a provisioned, ready guest: cnv-lab-h2/);
-  writeFileSync(lab.path('cnv-lab-h2', '.canaveral-lab-state'), 'state ready\n');
-  writeFileSync(lab.path('cnv-lab-c2', '.test-status'), 'Stopped');
-  assert.match(run('workload-status').stderr, /workload-status requires a running guest with loopback SSH: cnv-lab-c2/);
-  rmSync(lab.path('cnv-lab-c2', '.test-status'));
-  writeFileSync(lab.path('cnv-lab-h1', '.test-patch'), '.config.mounts = [{location: "/"}]');
-  assert.match(run('workload').stderr, /workload refuses an altered guest configuration: cnv-lab-h1/);
-  rmSync(lab.path('cnv-lab-h1', '.test-patch'));
-  writeFileSync(lab.path('cnv-lab-c1', '.canaveral-lab-owner'), 'token ' + 'cd'.repeat(16) + '\n');
-  assert.match(run('workload').stderr, /instance is not owned by this harness: cnv-lab-c1/);
+  writeFileSync(lab.path('cvl-lab-h2', '.canaveral-lab-state'), 'state interrupted\n');
+  assert.match(run('workload').stderr, /workload requires a provisioned, ready guest: cvl-lab-h2/);
+  writeFileSync(lab.path('cvl-lab-h2', '.canaveral-lab-state'), 'state ready\n');
+  writeFileSync(lab.path('cvl-lab-c2', '.test-status'), 'Stopped');
+  assert.match(run('workload-status').stderr, /workload-status requires a running guest with loopback SSH: cvl-lab-c2/);
+  rmSync(lab.path('cvl-lab-c2', '.test-status'));
+  writeFileSync(lab.path('cvl-lab-h1', '.test-patch'), '.config.mounts = [{location: "/"}]');
+  assert.match(run('workload').stderr, /workload refuses an altered guest configuration: cvl-lab-h1/);
+  rmSync(lab.path('cvl-lab-h1', '.test-patch'));
+  writeFileSync(lab.path('cvl-lab-c1', '.canaveral-lab-owner'), 'token ' + 'cd'.repeat(16) + '\n');
+  assert.match(run('workload').stderr, /instance is not owned by this harness: cvl-lab-c1/);
   assert.deepEqual(workloadCalls(lab), []);
 });
 
 test('phase1 workload prepares one host budget, declares the VM through c1 and keeps the session there', async t => {
   const { vmWorkloadId } = await import('./phase1-workload-id.mjs');
   const { lab, run, state, operator, at } = workloadFixture(t);
-  const [h1, h2] = ['cnv-lab-h1', 'cnv-lab-h2'].map(workloadNode);
+  const [h1, h2] = ['cvl-lab-h1', 'cvl-lab-h2'].map(workloadNode);
   const { org, project, vm, image } = workloadIds;
-  const first = run('workload', ['--prepare-host=cnv-lab-h1']);
+  const first = run('workload', ['--prepare-host=cvl-lab-h1']);
   assert.equal(first.status, 0, first.stderr);
   assertPrivate(first, 'create');
   const created = JSON.parse(first.stdout);
@@ -5966,7 +6110,7 @@ test('phase1 workload prepares one host budget, declares the VM through c1 and k
     status: 'declared', build_sha256: created.build_sha256, voters: 2, protectedHostFailover: true,
     organisationId: org, projectId: project, imageId: image, vmId: vm,
     workloadId: vmWorkloadId(org, project, vm),
-    budget: { guest: 'cnv-lab-h1', nodeId: h1, permanent: labHostBudget, result: 'set' },
+    budget: { guest: 'cvl-lab-h1', nodeId: h1, permanent: labHostBudget, result: 'set' },
     organisation: 'created', project: 'created',
     vm: { status: 'created', generation: 1, state: 'desired', conditions: [{ type: 'Scheduled', reason: 'Accepted' }], observed: [] },
   });
@@ -5990,7 +6134,7 @@ test('phase1 workload prepares one host budget, declares the VM through c1 and k
   // Both inputs were readable by the daemon account and are gone.
   assert.deepEqual(read(at('chowned')).trim().split('\n'), model.inputs);
   assert.deepEqual(readdirSync(operator), ['session.json']);
-  assert.ok(lab.calls().includes(workloadAddress('cnv-lab-c1')) && lab.calls().includes(workloadInstallation));
+  assert.ok(lab.calls().includes(workloadAddress('cvl-lab-c1')) && lab.calls().includes(workloadInstallation));
 
   const again = run('workload');
   assert.equal(again.status, 0, again.stderr);
@@ -5999,10 +6143,10 @@ test('phase1 workload prepares one host budget, declares the VM through c1 and k
     ['exists', 'exists', 'exists', undefined]);
   assert.ok(!state().calls.slice(model.calls.length).some(call => / (create|update) /.test(call)));
 
-  const survivor = run('workload', ['--prepare-host=cnv-lab-h2']);
+  const survivor = run('workload', ['--prepare-host=cvl-lab-h2']);
   assert.equal(survivor.status, 0, survivor.stderr);
   assert.equal(JSON.parse(survivor.stdout).budget.result, 'set');
-  const kept = run('workload', ['--prepare-host=cnv-lab-h1']);
+  const kept = run('workload', ['--prepare-host=cvl-lab-h1']);
   assert.equal(JSON.parse(kept.stdout).budget.result, 'kept');
   const after = state();
   assert.deepEqual(after.nodes.filter(node => node.cluster.roles.host.length).map(node => node.cluster.budgets.permanent),
@@ -6013,15 +6157,15 @@ test('phase1 workload prepares one host budget, declares the VM through c1 and k
 test('phase1 workload refuses unbudgeted hosts, a nonzero budget and a different existing VM', t => {
   const { lab, run, state, setState, guestRun, pin } = workloadFixture(t);
   const { org, project, vm, image } = workloadIds;
-  const h1 = workloadNode('cnv-lab-h1');
+  const h1 = workloadNode('cvl-lab-h1');
   const unbudgeted = run('workload');
   assert.equal(unbudgeted.status, 1);
-  assert.match(unbudgeted.stderr, /No healthy VM host has a permanent budget for the VM\. Pass --prepare-host=cnv-lab-h1/);
+  assert.match(unbudgeted.stderr, /No healthy VM host has a permanent budget for the VM\. Pass --prepare-host=cvl-lab-h1/);
   assert.deepEqual(state().calls, ['node list']);
 
   const foreign = { ...labHostBudget, memoryBytes: 2147483648 };
   setState(value => { value.nodes.find(node => node.id === h1).cluster.budgets.permanent = foreign; });
-  assert.match(run('workload', ['--prepare-host=cnv-lab-h1']).stderr, /cnv-lab-h1 already has a different permanent budget/);
+  assert.match(run('workload', ['--prepare-host=cvl-lab-h1']).stderr, /cvl-lab-h1 already has a different permanent budget/);
   // The receiver refuses too, if the budget changed after the Mac checked it.
   const raced = guestRun('create', [org, project, image, vm, h1]);
   assert.equal(raced.status, 1);
@@ -6080,15 +6224,15 @@ test('phase1 workload guest verifies the managed c1 deployment before it uses th
   refused(/installed daemon differs/, {}, 'daemon');
   writeFileSync(at('usr/lib/canaveral-core/canaverald'), '#!/bin/sh\n# managed canaverald fixture\nexit 2\n');
   refused(/managed daemon is not active/, { LAB_TEST_ACTIVE: 'inactive' }, 'inactive');
-  identity(workloadNode('cnv-lab-c2'));
+  identity(workloadNode('cvl-lab-c2'));
   refused(/system identity differs/, {}, 'identity');
   identity();
   renameSync(at('var/lib/canaveral-core/lab-operator/session.json'), at('session.json'));
   refused(/operator session is missing/, {}, 'session');
   renameSync(at('session.json'), at('var/lib/canaveral-core/lab-operator/session.json'));
-  writeFileSync(lab.path('cnv-lab-c1', 'runtimes', pin, 'phase1.json'), '{}');
+  writeFileSync(lab.path('cvl-lab-c1', 'runtimes', pin, 'phase1.json'), '{}');
   refused(/staged phase1.json digest differs/, {}, 'manifest');
-  chmodSync(lab.path('cnv-lab-c1', 'runtimes', pin), 0o755);
+  chmodSync(lab.path('cvl-lab-c1', 'runtimes', pin), 0o755);
   refused(/private staged runtime/, {}, 'runtime mode');
   // The unprivileged branch reached sudo only through the exact streamed text.
   const wrong = spawnSync('/bin/bash', ['-c', 'exec sudo -n -- /bin/bash -c "echo other" x'],
@@ -6100,7 +6244,7 @@ test('phase1 workload maps only an API 404 to not found and never prints CLI err
   const { run, setState, state, guestRun } = workloadFixture(t);
   const { org, project, vm, image } = workloadIds;
   const refuse = rule => setState(value => { value.refusals = [rule]; value.calls = []; });
-  setState(value => { value.nodes.find(node => node.id === workloadNode('cnv-lab-h1')).cluster.budgets.permanent = labHostBudget; });
+  setState(value => { value.nodes.find(node => node.id === workloadNode('cvl-lab-h1')).cluster.budgets.permanent = labHostBudget; });
   for (const [rule, pattern] of [
     [{ prefix: 'org show', status: 403, code: 'forbidden', exit: 3 }, /could not read the organisation \(forbidden\)/],
     [{ prefix: 'org show', status: 400, code: 'not_found', exit: 2 }, /could not read the organisation \(unknown\)/],
@@ -6138,9 +6282,9 @@ test('phase1 workload maps only an API 404 to not found and never prints CLI err
 test('phase1 workload-status reports host roles, actual usage and replica observations without claiming readiness', async t => {
   const { vmWorkloadId } = await import('./phase1-workload-id.mjs');
   const { run, setState } = workloadFixture(t);
-  const [h1, h2] = ['cnv-lab-h1', 'cnv-lab-h2'].map(workloadNode);
+  const [h1, h2] = ['cvl-lab-h1', 'cvl-lab-h2'].map(workloadNode);
   const { org, project, vm, image } = workloadIds;
-  assert.equal(run('workload', ['--prepare-host=cnv-lab-h1']).status, 0);
+  assert.equal(run('workload', ['--prepare-host=cvl-lab-h1']).status, 0);
   const declared = JSON.parse(run('workload-status').stdout);
   assert.equal(declared.status, 'observed');
   assert.deepEqual(declared.vm.observed, []);
@@ -6160,11 +6304,11 @@ test('phase1 workload-status reports host roles, actual usage and replica observ
   assert.equal(status.vmId, vm);
   assert.equal(status.imageId, image);
   assert.deepEqual(status.hosts, [
-    { guest: 'cnv-lab-h1', nodeId: h1, state: 'active', roles: { control: false, host: ['vm'] }, draining: false,
+    { guest: 'cvl-lab-h1', nodeId: h1, state: 'active', roles: { control: false, host: ['vm'] }, draining: false,
       fenced: false, healthy: true, permanentBudget: labHostBudget,
       usage: { ledgerRevision: 7, permanent: { configured: labHostBudget, reserved: labVmResources,
         free: { cpuMillicores: 500, memoryBytes: 671088640, diskBytes: 1072693248, gpuMemoryBytes: 0 } } } },
-    { guest: 'cnv-lab-h2', nodeId: h2, state: 'active', roles: { control: false, host: ['vm'] }, draining: false,
+    { guest: 'cvl-lab-h2', nodeId: h2, state: 'active', roles: { control: false, host: ['vm'] }, draining: false,
       fenced: true, healthy: false, permanentBudget: zeroAmounts,
       usage: { ledgerRevision: 7, permanent: { configured: zeroAmounts, reserved: zeroAmounts, free: zeroAmounts } } },
   ]);
@@ -6182,9 +6326,9 @@ test('phase1 workload-status reports host roles, actual usage and replica observ
   assert.match(extra.stderr, /The live roster holds a node outside the deployment receipt/);
   setState(value => {
     value.nodes.at(-1).cluster.state = 'removed';
-    value.nodes.find(node => node.id === workloadNode('cnv-lab-c2')).cluster.roles.control = false;
+    value.nodes.find(node => node.id === workloadNode('cvl-lab-c2')).cluster.roles.control = false;
   });
-  assert.match(run('workload-status').stderr, /cnv-lab-c2: the live node or its roles differ from the deployment receipt/);
+  assert.match(run('workload-status').stderr, /cvl-lab-c2: the live node or its roles differ from the deployment receipt/);
 });
 
 // Invariant IV for the Apple examples: the ref is checked before any build.

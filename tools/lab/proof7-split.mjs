@@ -64,7 +64,7 @@ const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const ns = /^(0|[1-9][0-9]{0,19})$/;
 const invocation = /^[0-9a-f]{32}$/;
 const overlay = /^[0-9a-f:]{2,39}$/;
-const slots = ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-h1', 'cnv-lab-h2'];
+const slots = ['cvl-lab-c1', 'cvl-lab-c2', 'cvl-lab-h1', 'cvl-lab-h2'];
 const endpoints = ['198.18.124.1', '198.18.124.2', '198.18.124.5', '198.18.124.6'];
 const labPath = fileURLToPath(new URL('./lab', import.meta.url));
 const seconds = n => BigInt(n) * 1_000_000_000n;
@@ -120,7 +120,7 @@ export function proof7SplitPlan(receipt, { workload, cutS, receiptPath }) {
         : slot.raft_port === null)) &&
     new Set(receipt.guests.map(slot => slot.management_ipv4)).size === slots.length &&
     new Set(receipt.guests.map(slot => slot.node_id)).size === slots.length,
-  'Expected a deployed receipt with exactly cnv-lab-c1, c2, h1 and h2.');
+  'Expected a deployed receipt with exactly cvl-lab-c1, c2, h1 and h2.');
   const guests = receipt.guests.map(slot => ({
     guest: slot.guest, role: slot.expected_role, node_id: slot.node_id, boot_id: slot.boot_id,
     management_ipv4: slot.management_ipv4, endpoint: slot.mesh.endpoint,
@@ -839,7 +839,7 @@ export function assessProof7Split(plan, evidence) {
   const rounds = evidence.rounds ?? [];
 
   const cutWindow = proof7SplitCutWindow(plan, evidence);
-  if (!cutWindow) missing.push('The cut between cnv-lab-c1 and cnv-lab-c2 was not confirmed active.');
+  if (!cutWindow) missing.push('The cut between cvl-lab-c1 and cvl-lab-c2 was not confirmed active.');
   const inCut = at => cutWindow && at && BigInt(at.earliest_ns) > cutWindow.from && BigInt(at.latest_ns) < cutWindow.end;
   const roundInCut = round => cutWindow && big(round.mac_sent_ns) > cutWindow.from && big(round.mac_received_ns) < cutWindow.end;
 

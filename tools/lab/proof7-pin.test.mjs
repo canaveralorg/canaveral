@@ -16,7 +16,7 @@ import {
   proof7PinTiming, proof7PinWindow, runProof7Pin,
 } from './proof7-pin.mjs';
 
-const names = ['c1', 'c2', 'h1', 'h2'].map(slot => 'cnv-lab-' + slot);
+const names = ['c1', 'c2', 'h1', 'h2'].map(slot => 'cvl-lab-' + slot);
 const node = n => `10000000-0000-0000-0000-00000000000${n}`;
 const boot = n => `20000000-0000-0000-0000-00000000000${n}`;
 const executionT = '40000000-0000-0000-0000-000000000001';
@@ -36,7 +36,7 @@ function receipt(changes = {}) {
     roster: { membership: { voterSets: [[node(1), node(2)]] } },
     bootstrap_options: { ordinaryRenewal: true, protectedHostFailover: true, labLossTiming: true },
     lab_controls: { raftCuts: false, lossTimingProfile: true },
-    renewal_pins: { revision, prepared: ['cnv-lab-c2'], voters: [0, 1].map(i =>
+    renewal_pins: { revision, prepared: ['cvl-lab-c2'], voters: [0, 1].map(i =>
       ({ guest: names[i], node_id: node(i + 1), revision, membership_changed: false })) },
     guests: names.map((guest, i) => ({
       guest, expected_role: i < 2 ? 'control' : 'host', node_id: node(i + 1), boot_id: boot(i + 1),
@@ -66,7 +66,7 @@ test('phase1 proof 7 pin arguments name the receipt, both workloads, the split a
 
 test('phase1 proof 7 pin plan requires the two-voter pair with lab loss timing, the lab timing profile and two workloads', () => {
   const planned = plan();
-  assert.deepEqual(planned.voters.map(slot => slot.guest), ['cnv-lab-c1', 'cnv-lab-c2']);
+  assert.deepEqual(planned.voters.map(slot => slot.guest), ['cvl-lab-c1', 'cvl-lab-c2']);
   assert.equal(planned.splitAtS, 70);
   assert.equal(planned.finalS, 160);
   assert.equal(planned.voterCut, 'paths');
@@ -444,8 +444,8 @@ const id = n => String(n).padStart(32, '0');
 
 test('phase1 proof 7 pin refuses before any cut on an existing pin, no measured profile, one host for both workloads or no agreed leader', async () => {
   for (const [scenario, pattern] of [
-    [{ existingPin: true }, /cnv-lab-c2 already holds a loss pin/],
-    [{ noTiming: true }, /cnv-lab-c1: status does not report a committed measured-lab loss timing profile/],
+    [{ existingPin: true }, /cvl-lab-c2 already holds a loss pin/],
+    [{ noTiming: true }, /cvl-lab-c1: status does not report a committed measured-lab loss timing profile/],
     [{ leadersDisagree: true }, /do not agree on one known leader/],
     [{ noGrant: true }, /no renewal grant for workload 5.*2 from either host/],
     [{ priorLoss: true }, /journalled protected_host_loss_recorded/],
@@ -464,10 +464,10 @@ test('phase1 proof 7 pin passes only with A\'s exact pin, B unpinned, the target
   assert.equal(error, undefined);
   assert.equal(evidence.status, 'passed', JSON.stringify(evidence.result, null, 1));
   assert.deepEqual(labCalls(io), [
-    ['fault-group', 'cnv-lab-h1', 'cnv-lab-c1', 'paths', '/lab/receipt.json', '/evidence/run/silence', '300'],
-    ['fault-group', 'cnv-lab-c1', 'cnv-lab-c2', 'paths', '/lab/receipt.json', '/evidence/run/voter', '45'],
+    ['fault-group', 'cvl-lab-h1', 'cvl-lab-c1', 'paths', '/lab/receipt.json', '/evidence/run/silence', '300'],
+    ['fault-group', 'cvl-lab-c1', 'cvl-lab-c2', 'paths', '/lab/receipt.json', '/evidence/run/voter', '45'],
     ['fault-heal', id(2)],
-    ['fault-group', 'cnv-lab-c1,cnv-lab-h1,cnv-lab-h2', 'cnv-lab-c2', 'paths', '/lab/receipt.json', '/evidence/run/final', '175'],
+    ['fault-group', 'cvl-lab-c1,cvl-lab-h1,cvl-lab-h2', 'cvl-lab-c2', 'paths', '/lab/receipt.json', '/evidence/run/final', '175'],
     ['fault-heal', id(1)],
     ['fault-heal', id(3)],
   ]);
@@ -476,17 +476,17 @@ test('phase1 proof 7 pin passes only with A\'s exact pin, B unpinned, the target
   assert.deepEqual(verbs('deploy'), ['host-loss-units', 'inspect', 'proof4-clock', 'status']);
   assert.deepEqual(verbs('guest'), ['conditions', 'host', 'receipts', 'supervisor']);
   assert.deepEqual(verbs('split'), ['continuations', 'promises', 'status']);
-  assert.deepEqual(evidence.roles, { leader: 'cnv-lab-c1', follower: 'cnv-lab-c2', target: 'cnv-lab-h1', bystander: 'cnv-lab-h2' });
+  assert.deepEqual(evidence.roles, { leader: 'cvl-lab-c1', follower: 'cvl-lab-c2', target: 'cvl-lab-h1', bystander: 'cvl-lab-h2' });
   const { pin, reservation, stop, bystander: kept, windows } = evidence.result;
   assert.deepEqual(pin, { index: 120, nodeId: node(3), incarnation: 1 });
-  assert.deepEqual(reservation.issuers, ['cnv-lab-c2']);
+  assert.deepEqual(reservation.issuers, ['cvl-lab-c2']);
   assert.equal(stop.deadline_ns, reservation.deadline_ns);
   assert.equal(stop.due_ns, reservation.due_ns);
   // On time against the due, though before the grant deadline.
   assert.equal(BigInt(stop.stopped_ns) - BigInt(stop.due_ns), 80_000_000n);
   assert.equal(BigInt(stop.stopped_ns) - BigInt(stop.deadline_ns), -180_000_000n);
   assert.equal(kept.status, 'shown');
-  assert.ok(kept.verified.length > 5 && kept.verified.every(row => row.issuers.join() === 'cnv-lab-c1'));
+  assert.ok(kept.verified.length > 5 && kept.verified.every(row => row.issuers.join() === 'cvl-lab-c1'));
   // The sequence ran in order on the Mac's timeline: silence, suspect, voter
   // cut, heal, pin observed, final split, restore.
   const order = [windows.silence.from, evidence.sequence.suspect_mac_ns, windows.voter.from, windows.voter.end,
@@ -498,7 +498,7 @@ test('phase1 proof 7 pin passes only with A\'s exact pin, B unpinned, the target
   for (let i = 1; i < pins.length; i++) {
     assert.ok(BigInt(pins[i].mac_sent_ns) - BigInt(pins[i - 1].mac_sent_ns) <= 2_100_000_000n);
   }
-  assert.equal(evidence.sequence.pin.last_applied['cnv-lab-c2'], 119);
+  assert.equal(evidence.sequence.pin.last_applied['cvl-lab-c2'], 119);
   // The deferred loss committed only after the final heal, and is noted.
   assert.ok(evidence.result.notes.some(line => /protected_host_loss_recorded .* after the final heal/.test(line)));
   assert.deepEqual(evidence.cleanup.status, 'confirmed');
@@ -533,12 +533,12 @@ test('phase1 proof 7 pin heals A to B first under the lab Raft cut and holds B t
   const { io, evidence } = await run({}, {}, deployed);
   assert.equal(evidence.status, 'passed', JSON.stringify(evidence.result, null, 1));
   assert.deepEqual(labCalls(io).map(call => [call[0], call[1], call[2], call[3]]), [
-    ['fault-group', 'cnv-lab-h1', 'cnv-lab-c1', 'paths'],
-    ['fault-group', 'cnv-lab-c1', 'cnv-lab-c2', 'raft-requests-one-way'],
-    ['fault-group', 'cnv-lab-c2', 'cnv-lab-c1', 'raft-requests-one-way'],
+    ['fault-group', 'cvl-lab-h1', 'cvl-lab-c1', 'paths'],
+    ['fault-group', 'cvl-lab-c1', 'cvl-lab-c2', 'raft-requests-one-way'],
+    ['fault-group', 'cvl-lab-c2', 'cvl-lab-c1', 'raft-requests-one-way'],
     ['fault-heal', id(2), undefined, undefined],
     ['fault-heal', id(3), undefined, undefined],
-    ['fault-group', 'cnv-lab-c1,cnv-lab-h1,cnv-lab-h2', 'cnv-lab-c2', 'paths'],
+    ['fault-group', 'cvl-lab-c1,cvl-lab-h1,cvl-lab-h2', 'cvl-lab-c2', 'paths'],
     ['fault-heal', id(1), undefined, undefined],
     ['fault-heal', id(4), undefined, undefined],
   ]);
@@ -547,10 +547,10 @@ test('phase1 proof 7 pin heals A to B first under the lab Raft cut and holds B t
   assert.ok(BigInt(faults['voter-b'].mac_heal_requested_ns) - BigInt(faults['voter-a'].mac_exited_ns) >= 10n * second);
   const holds = evidence.rounds.filter(row => row.phase === 'hold');
   assert.ok(holds.length >= 5);
-  assert.ok(holds.every(row => row.status['cnv-lab-c2'].raftLeader.status === 'unknown' &&
-    row.status['cnv-lab-c1'].raftLeader.term === 3));
+  assert.ok(holds.every(row => row.status['cvl-lab-c2'].raftLeader.status === 'unknown' &&
+    row.status['cvl-lab-c1'].raftLeader.term === 3));
   const after = evidence.rounds.filter(row => row.phase === 'heal').at(-1);
-  assert.deepEqual(after.status['cnv-lab-c2'].raftLeader, { status: 'known', nodeId: node(1), term: 3 });
+  assert.deepEqual(after.status['cvl-lab-c2'].raftLeader, { status: 'known', nodeId: node(1), term: 3 });
   assert.ok(!evidence.pings.some(row => row.stage === 'voter'));
   assert.ok(evidence.result.notes.some(line => /reconfirmed only after both directions healed/.test(line)));
   const planned = plan({}, deployed);
@@ -583,8 +583,8 @@ test('phase1 proof 7 pin heals A to B first under the lab Raft cut and holds B t
 test('phase1 proof 7 pin aborts the one-way hold on another term, a pin on B or an unconfirmed A to B heal', async () => {
   const deployed = receipt({ lab_controls: { raftCuts: true, lossTimingProfile: true } });
   for (const [scenario, pattern] of [
-    [{ leaderChange: true }, /hold: cnv-lab-c1 reported leader 1.*2 in term 4 during the one-way hold/],
-    [{ pinInHold: true }, /hold: cnv-lab-c2, which holds the reservation, reported a loss pin/],
+    [{ leaderChange: true }, /hold: cvl-lab-c1 reported leader 1.*2 in term 4 during the one-way hold/],
+    [{ pinInHold: true }, /hold: cvl-lab-c2, which holds the reservation, reported a loss pin/],
     [{ healFails: 'voter-a' }, /did not confirm that A to B was open/],
   ]) {
     const { evidence, io } = await run({}, scenario, deployed);
@@ -598,11 +598,11 @@ test('phase1 proof 7 pin aborts the one-way hold on another term, a pin on B or 
 
 test('phase1 proof 7 pin fails a committed loss, a pinned promise, a late halt, a stopped bystander or a new execution', async () => {
   for (const [scenario, pattern] of [
-    [{ lossBeforeFinal: true }, /cnv-lab-c2 journalled protected_host_loss_recorded for node .*3 before the final heal/],
-    [{ pinnedPromise: true }, /The target installed a continuation naming the pinned cnv-lab-c1/],
+    [{ lossBeforeFinal: true }, /cvl-lab-c2 journalled protected_host_loss_recorded for node .*3 before the final heal/],
+    [{ pinnedPromise: true }, /The target installed a continuation naming the pinned cvl-lab-c1/],
     [{ lateStop: true }, /stopped later than the halt bound/],
     [{ bystanderStops: true }, /bystander supervisor stopped/],
-    [{ newExecution: true }, /new protected execution 4.*9 ran on cnv-lab-h2/],
+    [{ newExecution: true }, /new protected execution 4.*9 ran on cvl-lab-h2/],
   ]) {
     const { evidence } = await run({}, scenario);
     assert.equal(evidence.status, 'failed', `${JSON.stringify(scenario)}: ${evidence.result.missing}`);
@@ -631,18 +631,18 @@ test('phase1 proof 7 pin grades the target halt against the installed due, not t
     edit(copy);
     return assessProof7Pin(planned, copy);
   };
-  const stopAt = (copy, at) => { copy.supervisor['cnv-lab-h1'].find(row => row.event === 'stop').stopped_ns = String(at); };
+  const stopAt = (copy, at) => { copy.supervisor['cvl-lab-h1'].find(row => row.event === 'stop').stopped_ns = String(at); };
   assert.equal(assess(copy => stopAt(copy, due)).verdict, 'passed');
   assert.equal(assess(copy => stopAt(copy, due + halt)).verdict, 'passed');
   assert.equal(assess(copy => stopAt(copy, due + halt + 1n)).verdict, 'failed');
   assert.equal(assess(copy => stopAt(copy, due - 1n)).verdict, 'inconclusive');
   // A scope still populated past the due's bound, before the deadline's.
   const overrun = assess(copy => {
-    const row = copy.rounds.find(r => r.phase === 'final' && r.scopes['cnv-lab-h1'].scopes.some(s => s.populated));
-    row.scopes['cnv-lab-h1'].before.boottime_ns = String(due + halt + 1n);
+    const row = copy.rounds.find(r => r.phase === 'final' && r.scopes['cvl-lab-h1'].scopes.some(s => s.populated));
+    row.scopes['cvl-lab-h1'].before.boottime_ns = String(due + halt + 1n);
   });
   assert.ok(overrun.failures.some(line => /ran after its installed due and halt bound/.test(line)), String(overrun.failures));
-  const records = copy => copy.continuations['cnv-lab-h1'].records;
+  const records = copy => copy.continuations['cvl-lab-h1'].records;
   for (const bad of [undefined, 'soon', row => row.sent_ns, row => String(BigInt(row.deadline_ns) + 1n)]) {
     const assessed = assess(copy => {
       for (const row of records(copy)) row.due_ns = typeof bad === 'function' ? bad(row) : bad;
@@ -652,7 +652,7 @@ test('phase1 proof 7 pin grades the target halt against the installed due, not t
     assert.ok(assessed.missing.some(line => /the halt is not graded/.test(line)), String(assessed.missing));
   }
   const other = assess(copy => {
-    const row = copy.supervisor['cnv-lab-h1'].find(r => r.event === 'stop');
+    const row = copy.supervisor['cvl-lab-h1'].find(r => r.event === 'stop');
     row.deadline_ns = String(BigInt(row.deadline_ns) + 1n);
   });
   assert.equal(other.verdict, 'inconclusive');
@@ -668,12 +668,12 @@ test('phase1 proof 7 pin is inconclusive without a reservation, a pin, a stable 
     [{ leaderChange: true }, /reported leader 1.*2 in term 4 after the voter heal/],
     [{ followerTerm: true }, /reported leader 1.*1 in term 5/],
     [{ noPin: true }, /showed no exact pin/],
-    [{ followerPinned: true }, /cnv-lab-c2, which holds the reservation, reported a loss pin/],
-    [{ finalLeak: true }, /ping cnv-lab-h1 to cnv-lab-c2 succeeded during the final cut/],
-    [{ pinChangesInFinal: true }, /cnv-lab-c1 did not report exactly the observed pin/],
-    [{ staleInFinal: true }, /cnv-lab-c2 gave no fresh status/],
-    [{ bystanderViaB: true }, /names cnv-lab-c1, cnv-lab-c2, not cnv-lab-c1 alone/],
-    [{ restart: 'cnv-lab-c2' }, /cnv-lab-c2: daemon restarted/],
+    [{ followerPinned: true }, /cvl-lab-c2, which holds the reservation, reported a loss pin/],
+    [{ finalLeak: true }, /ping cvl-lab-h1 to cvl-lab-c2 succeeded during the final cut/],
+    [{ pinChangesInFinal: true }, /cvl-lab-c1 did not report exactly the observed pin/],
+    [{ staleInFinal: true }, /cvl-lab-c2 gave no fresh status/],
+    [{ bystanderViaB: true }, /names cvl-lab-c1, cvl-lab-c2, not cvl-lab-c1 alone/],
+    [{ restart: 'cvl-lab-c2' }, /cvl-lab-c2: daemon restarted/],
     [{ healFails: 'voter' }, /recovery was not confirmed/],
   ]) {
     const { evidence, io } = await run({}, scenario);
@@ -699,7 +699,7 @@ test('phase1 proof 7 pin heals every cut on interruption and reports unconfirmed
     assert.deepEqual(Object.keys(evidence.cleanup.cuts), keys);
     assert.equal(evidence.cleanup.status, 'confirmed');
     assert.equal(labCalls(io).filter(call => call[0] === 'fault-heal').length, keys.length);
-    assert.equal(io.calls.filter(call => call[2] === 'promises' && call[1] === 'cnv-lab-c1').length, 0);
+    assert.equal(io.calls.filter(call => call[2] === 'promises' && call[1] === 'cvl-lab-c1').length, 0);
   }
   assert.equal(proof7PinCleanup({ faults: { silence: { exit_code: 0, run_log: { status: '1' } } } }).status, 'unconfirmed');
   assert.equal(proof7PinCleanup({ faults: { 'heal-silence': { exit_code: 1 } } }).status, 'confirmed');
@@ -714,12 +714,12 @@ test('phase1 proof 7 pin never credits missing evidence in the assessment', asyn
     return assessProof7Pin(planned, copy);
   };
   for (const [edit, pattern] of [
-    [copy => { delete copy.clocks['cnv-lab-h1'].after; }, /cnv-lab-h1: clock calibration/],
-    [copy => { copy.promises['cnv-lab-c2'][workload] = { error: 'x' }; }, /cnv-lab-c2: no reserved promise records/],
-    [copy => { copy.continuations['cnv-lab-h2'].truncated = true; }, /continuation records were truncated/],
-    [copy => { copy.supervisor['cnv-lab-h1'] = { error: 'x' }; }, /cnv-lab-h1: no supervisor records after the run/],
-    [copy => { copy.conditions['cnv-lab-c1'] = { error: 'x' }; }, /cnv-lab-c1: no loss conditions/],
-    [copy => { copy.rounds = copy.rounds.filter(row => row.phase !== 'pin'); }, /pin for the target with cnv-lab-c2 unpinned was never observed/],
+    [copy => { delete copy.clocks['cvl-lab-h1'].after; }, /cvl-lab-h1: clock calibration/],
+    [copy => { copy.promises['cvl-lab-c2'][workload] = { error: 'x' }; }, /cvl-lab-c2: no reserved promise records/],
+    [copy => { copy.continuations['cvl-lab-h2'].truncated = true; }, /continuation records were truncated/],
+    [copy => { copy.supervisor['cvl-lab-h1'] = { error: 'x' }; }, /cvl-lab-h1: no supervisor records after the run/],
+    [copy => { copy.conditions['cvl-lab-c1'] = { error: 'x' }; }, /cvl-lab-c1: no loss conditions/],
+    [copy => { copy.rounds = copy.rounds.filter(row => row.phase !== 'pin'); }, /pin for the target with cvl-lab-c2 unpinned was never observed/],
     [copy => { copy.rounds = copy.rounds.filter(row => row.phase !== 'heal'); }, /agreeing on A as leader/],
     [copy => { copy.pings = copy.pings.filter(row => row.stage !== 'final'); }, /not shown cut during the final stage/],
     [copy => { delete copy.faults.final.mac_confirmed_ns; }, /final split was not confirmed active/],
@@ -734,9 +734,9 @@ test('phase1 proof 7 pin never credits missing evidence in the assessment', asyn
       silence.mac_exited_ns = String(BigInt(silence.mac_heal_requested_ns) - 1n);
     }, /not shown restored to A only after/],
     [copy => { copy.faults.silence.mac_heal_requested_ns = '1'; }, /restored to A only after the final split held|restored to A before/],
-    [copy => { copy.rounds.find(row => row.phase === 'pin' && row.index === copy.sequence.pin.round).status['cnv-lab-c2'].lastApplied = 120; },
+    [copy => { copy.rounds.find(row => row.phase === 'pin' && row.index === copy.sequence.pin.round).status['cvl-lab-c2'].lastApplied = 120; },
       /had applied the pinned index 120/],
-    [copy => { for (const row of copy.rounds) if (row.phase === 'final') row.status['cnv-lab-c1'].lossTiming = { ...timing, version: '4' }; },
+    [copy => { for (const row of copy.rounds) if (row.phase === 'final') row.status['cvl-lab-c1'].lossTiming = { ...timing, version: '4' }; },
       /another loss timing profile/],
     [copy => { copy.identities.after = {}; }, /no unit identity after the rehearsal/],
     [copy => { copy.interrupted = { signal: 'SIGINT' }; }, /Interrupted by SIGINT/],

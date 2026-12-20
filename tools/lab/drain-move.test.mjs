@@ -12,7 +12,7 @@ import { assessDrainMove, drainPlan, moveLimits, runDrainMove, undrainDecision }
 import { vmWorkloadId } from './phase1-workload-id.mjs';
 
 const guestScript = fileURLToPath(new URL('./drain-move-guest.sh', import.meta.url));
-const names = ['c1', 'c2', 'c3', 'c4', 'h1', 'h2'].map(slot => 'cnv-lab-' + slot);
+const names = ['c1', 'c2', 'c3', 'c4', 'h1', 'h2'].map(slot => 'cvl-lab-' + slot);
 const node = n => `10000000-0000-0000-0000-00000000000${n}`;
 const boot = n => `20000000-0000-0000-0000-00000000000${n}`;
 const installation = '30000000-0000-0000-0000-000000000001';
@@ -41,28 +41,28 @@ function receipt(options = {}) {
 }
 
 test('phase1 drain move plan requires default timings, both placed hosts and the descriptor', () => {
-  const plan = drainPlan(receipt(), 'cnv-lab-h1', descriptor, vmId);
-  assert.equal(plan.source.guest, 'cnv-lab-h1');
-  assert.equal(plan.destination.guest, 'cnv-lab-h2');
+  const plan = drainPlan(receipt(), 'cvl-lab-h1', descriptor, vmId);
+  assert.equal(plan.source.guest, 'cvl-lab-h1');
+  assert.equal(plan.destination.guest, 'cvl-lab-h2');
   assert.equal(plan.workload, workload);
   assert.notEqual(plan.workload, vmId);
-  assert.equal(drainPlan(receipt(), 'cnv-lab-h2', descriptor, vmId).destination.guest, 'cnv-lab-h1');
-  assert.throws(() => drainPlan(receipt({ labLossTiming: true }), 'cnv-lab-h1', descriptor, vmId), /default timings/);
-  assert.throws(() => drainPlan(receipt({ ordinaryRenewal: false }), 'cnv-lab-h1', descriptor, vmId), /ordinary renewal/);
-  for (const host of ['cnv-lab-c1', 'cnv-lab-h3']) {
+  assert.equal(drainPlan(receipt(), 'cvl-lab-h2', descriptor, vmId).destination.guest, 'cvl-lab-h1');
+  assert.throws(() => drainPlan(receipt({ labLossTiming: true }), 'cvl-lab-h1', descriptor, vmId), /default timings/);
+  assert.throws(() => drainPlan(receipt({ ordinaryRenewal: false }), 'cvl-lab-h1', descriptor, vmId), /ordinary renewal/);
+  for (const host of ['cvl-lab-c1', 'cvl-lab-h3']) {
     assert.throws(() => drainPlan(receipt(), host, descriptor, vmId), /source/);
   }
   const unplaced = receipt();
   delete unplaced.guests[5].placement;
-  assert.throws(() => drainPlan(unplaced, 'cnv-lab-h1', descriptor, vmId), /other VM host/);
+  assert.throws(() => drainPlan(unplaced, 'cvl-lab-h1', descriptor, vmId), /other VM host/);
   const elsewhere = receipt();
   elsewhere.guests[4].placement.host.nodeId = node(6);
-  assert.throws(() => drainPlan(elsewhere, 'cnv-lab-h1', descriptor, vmId), /source/);
-  assert.throws(() => drainPlan(receipt(), 'cnv-lab-h1', { project: { organisationId: org } }, vmId), /Descriptor/);
-  assert.throws(() => drainPlan(receipt(), 'cnv-lab-h1', descriptor, 'vm'), /UUID/);
+  assert.throws(() => drainPlan(elsewhere, 'cvl-lab-h1', descriptor, vmId), /source/);
+  assert.throws(() => drainPlan(receipt(), 'cvl-lab-h1', { project: { organisationId: org } }, vmId), /Descriptor/);
+  assert.throws(() => drainPlan(receipt(), 'cvl-lab-h1', descriptor, 'vm'), /UUID/);
   const foreign = receipt();
-  foreign.guests[2].guest = 'cnv-lab-x1';
-  assert.throws(() => drainPlan(foreign, 'cnv-lab-h1', descriptor, vmId), /six-guest/);
+  foreign.guests[2].guest = 'cvl-lab-x1';
+  assert.throws(() => drainPlan(foreign, 'cvl-lab-h1', descriptor, vmId), /six-guest/);
 });
 
 test('phase1 drain move undoes only its own drain on the same incarnation without other changes', () => {
@@ -162,7 +162,7 @@ function harness(scenario = {}) {
           [node(6)]: { ledgerRevision: 2, permanent: { reserved: none, free: room }, ephemeral: { reserved: none, free: room } } } };
         case 'vm': return vm();
         case 'host': {
-          const sourceSide = slot.guest === 'cnv-lab-h1';
+          const sourceSide = slot.guest === 'cvl-lab-h1';
           // A slow source read lands after the destination read of the same round.
           if (sourceSide && scenario.slowSource && at('auth')) {
             await new Promise(resolve => setImmediate(resolve));
@@ -209,7 +209,7 @@ function harness(scenario = {}) {
           return { ok: true, exit: 0, result: nodeRow(5) };
         }
         case 'receipts': {
-          if (slot.guest !== 'cnv-lab-c1') return [];
+          if (slot.guest !== 'cvl-lab-c1') return [];
           // An earlier execution inside the journal slack, before this run's calibration.
           const rows = [receipt5(clock - 1_000_000_000n), receipt5(clock - 60_000_000_000n, {
             executionId: '40000000-0000-0000-0000-000000000003', sender: { nodeId: node(6) }, hostBootId: boot(6),
@@ -224,7 +224,7 @@ function harness(scenario = {}) {
           return rows;
         }
         case 'permits':
-          return scenario.permit && slot.guest === 'cnv-lab-c1' && move
+          return scenario.permit && slot.guest === 'cvl-lab-c1' && move
             ? [{ event: 'permit_committed', workload, permit: '8', node: node(6), incarnation: '1', generation: '3',
               boot: boot(1), boot_ns: rounded(move.permit), committed_by_ns: rounded(move.permit + 100_000_000n), index: 42 }] : [];
         case 'withdrawals':
@@ -232,7 +232,7 @@ function harness(scenario = {}) {
             boot: boot(5), asked_ns: rounded(move.stop - 600_000_000n), boot_ns: rounded(move.stop - 400_000_000n),
             state: 'running', refusal: 'permanent_report_authority' }] : [];
         case 'supervisor': {
-          if (slot.guest === 'cnv-lab-h2') {
+          if (slot.guest === 'cvl-lab-h2') {
             return move ? [{ event: 'deadline', execution: newExecution, boot: boot(6), deadline_ns: String(move.deadline + 90_000_000_000n),
               monotonic_us: String((scenario.earlyDestination ? move.stop - 500_000_000n : move.deadline) / 1000n) },
             { event: 'launch', execution: newExecution, boot: boot(6), permit: '8', state: 'running',
@@ -250,7 +250,7 @@ function harness(scenario = {}) {
           return rows;
         }
         case 'conditions':
-          return scenario.loss && move && slot.guest === 'cnv-lab-c2'
+          return scenario.loss && move && slot.guest === 'cvl-lab-c2'
             ? [{ condition: 'protected_host_loss_recorded', node: node(5), realtime_us: String((1_766_000_000_000_000_000n + move.stop) / 1000n) }] : [];
         default: throw new Error('unexpected guest operation ' + operation);
       }
@@ -269,7 +269,7 @@ function harness(scenario = {}) {
   return io;
 }
 
-const run = (io, options = {}) => runDrainMove({ receipt: receipt(), hostName: 'cnv-lab-h1', descriptor, vmId,
+const run = (io, options = {}) => runDrainMove({ receipt: receipt(), hostName: 'cvl-lab-h1', descriptor, vmId,
   output: '/evidence', ...options }, io);
 const evidenceOf = io => io.written['/evidence/drain-move.json'];
 const mutations = io => io.calls.filter(call => call[2] === 'drain' || call[2] === 'undrain');
@@ -289,8 +289,8 @@ test('phase1 drain move drains once from c1, records both clocks and undoes its 
   assert.equal(evidence.result.grants.new, 1);
   // Only c1 runs the CLI, and only the source hold changes.
   assert.deepEqual(mutations(io).map(call => call.slice(1, 5)), [
-    ['cnv-lab-c1', 'drain', node(5), '9'], ['cnv-lab-c1', 'undrain', node(5), '10']]);
-  assert.ok(io.calls.filter(call => ['cli-check', 'nodes', 'vm'].includes(call[2])).every(call => call[1] === 'cnv-lab-c1'));
+    ['cvl-lab-c1', 'drain', node(5), '9'], ['cvl-lab-c1', 'undrain', node(5), '10']]);
+  assert.ok(io.calls.filter(call => ['cli-check', 'nodes', 'vm'].includes(call[2])).every(call => call[1] === 'cvl-lab-c1'));
   assert.equal(evidence.drain.applied, true);
   assert.equal(evidence.undrain.status, 'undrained');
   assert.ok(evidence.rounds.length >= moveLimits.settle_s);
@@ -299,7 +299,7 @@ test('phase1 drain move drains once from c1, records both clocks and undoes its 
   // The received stamp follows the 20 ms guest call.
   assert.ok(BigInt(round.source.mac_received_ns) - BigInt(round.source.mac_sent_ns) >= 20_000_000n);
   assert.deepEqual(evidence.result.timeline.double_populated_rounds, []);
-  assert.deepEqual(Object.keys(evidence.clocks).sort(), ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-c4', 'cnv-lab-h1', 'cnv-lab-h2']);
+  assert.deepEqual(Object.keys(evidence.clocks).sort(), ['cvl-lab-c1', 'cvl-lab-c2', 'cvl-lab-c3', 'cvl-lab-c4', 'cvl-lab-h1', 'cvl-lab-h2']);
   assert.equal(evidence.result.timeline.destination_launch.permit, '8');
   const finalReceipt = io.calls.findLastIndex(call => call[2] === 'receipts');
   const finalClock = io.calls.findLastIndex(call => call[2] === 'proof4-clock');
@@ -316,8 +316,8 @@ test('phase1 drain move passes only with a permit record after the cooperative s
 test('phase1 drain move binds withdrawal, stop, permit bracket and launch to one move', async () => {
   const evidence = await run(harness({ permit: true }));
   assert.equal(evidence.status, 'passed');
-  const plan = drainPlan(receipt(), 'cnv-lab-h1', descriptor, vmId);
-  const old = 'cnv-lab-h1', next = 'cnv-lab-h2', leader = 'cnv-lab-c1';
+  const plan = drainPlan(receipt(), 'cvl-lab-h1', descriptor, vmId);
+  const old = 'cvl-lab-h1', next = 'cvl-lab-h2', leader = 'cvl-lab-c1';
   const reassess = change => {
     const sample = structuredClone(evidence);
     change(sample, sample.permits[leader][0], sample.supervisor[old][1], sample.supervisor[next][1]);
@@ -445,7 +445,7 @@ test('phase1 drain move fails a definite scope overlap and is inconclusive on an
     JSON.stringify(uncertain.result.missing));
 
   // A round whose reads cannot be mapped onto the Mac clock stays inconclusive.
-  const plan = drainPlan(receipt(), 'cnv-lab-h1', descriptor, vmId);
+  const plan = drainPlan(receipt(), 'cvl-lab-h1', descriptor, vmId);
   const unmapped = JSON.parse(JSON.stringify(uncertain));
   for (const round of unmapped.rounds) round.source.before.boot = boot(9);
   const reassessed = assessDrainMove(plan, unmapped);
@@ -483,7 +483,7 @@ test('phase1 drain move treats an unavailable VM dispatch gate as unsupported, n
   assert.equal(evidence.result, undefined);
   assert.ok(!io.calls.some(call => call[2] === 'receipts' && io.calls.indexOf(call) > io.calls.indexOf(drains[0])));
   assert.equal(evidenceOf(io).status, 'unsupported');
-  const assessed = assessDrainMove(drainPlan(receipt(), 'cnv-lab-h1', descriptor, vmId), evidence);
+  const assessed = assessDrainMove(drainPlan(receipt(), 'cvl-lab-h1', descriptor, vmId), evidence);
   assert.deepEqual(assessed.drain, []);
   assert.equal(assessed.verdict, 'inconclusive');
   assert.ok(assessed.missing.includes('Control answered the drain with unavailable: VM dispatch is not active on this installation.'));
@@ -518,7 +518,7 @@ test('phase1 drain move rereads and retries the undrain once after a version con
 
 // Source the guest script with stubbed system tools and a fake managed CLI.
 function guest(t, body, { env = {}, owner = {}, identity = {} } = {}) {
-  const directory = mkdtempSync('/tmp/cnv-drain-guest.');
+  const directory = mkdtempSync('/tmp/cvl-drain-guest.');
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   for (const path of ['proc/sys/kernel/random', 'base', 'state/lab-operator', 'runtimes', 'supervisor',
     `cgroup/canaveral-vm-${oldExecution}.scope`, `cgroup/canaveral-vm-${newExecution}.scope`]) {
@@ -555,7 +555,7 @@ function guest(t, body, { env = {}, owner = {}, identity = {} } = {}) {
   const pin = createHash('sha256').update(manifest).digest('hex');
   mkdirSync(join(directory, 'runtimes', pin));
   writeFileSync(join(directory, 'runtimes', pin, 'phase1.json'), manifest);
-  writeFileSync(join(directory, 'base/owner'), JSON.stringify({ build_sha256: pin, guest: 'cnv-lab-c1', address: '192.168.104.2', ...owner }));
+  writeFileSync(join(directory, 'base/owner'), JSON.stringify({ build_sha256: pin, guest: 'cvl-lab-c1', address: '192.168.104.2', ...owner }));
   const result = spawnSync('bash', ['-c', `
     source "$1"
     dir=$2
@@ -582,15 +582,15 @@ function guest(t, body, { env = {}, owner = {}, identity = {} } = {}) {
   return { ...result, log, pin };
 }
 
-const c1 = `"$pin" cnv-lab-c1 192.168.104.2 ${installation} ${node(1)}`;
+const c1 = `"$pin" cvl-lab-c1 192.168.104.2 ${installation} ${node(1)}`;
 
 test('phase1 drain move guest refuses another deployment, an inactive daemon and the CLI off c1', t => {
   const cases = [
-    [`drain_main ${c1} nodes`, { owner: { guest: 'cnv-lab-c2' } }, /not the deployed slot/],
+    [`drain_main ${c1} nodes`, { owner: { guest: 'cvl-lab-c2' } }, /not the deployed slot/],
     [`drain_main ${c1} nodes`, { identity: { installationId: node(9) } }, /another installation/],
     [`drain_main ${c1} nodes`, { env: { DAEMON_STATE: 'inactive' } }, /daemon is not active/],
     [`rm "$marker"; drain_main ${c1} nodes`, {}, /managed, provisioned/],
-    [`drain_main "$pin" cnv-lab-c1 192.168.104.2 ${installation} ${node(1)} drain ${node(5)} 0 ${oldExecution}`, {}, /invalid drain arguments/],
+    [`drain_main "$pin" cvl-lab-c1 192.168.104.2 ${installation} ${node(1)} drain ${node(5)} 0 ${oldExecution}`, {}, /invalid drain arguments/],
     [`echo x >> "$base/canaveral"; drain_main ${c1} cli-check`, {}, /CLI digest differs/],
   ];
   for (const [body, options, message] of cases) {
@@ -599,8 +599,8 @@ test('phase1 drain move guest refuses another deployment, an inactive daemon and
     assert.match(result.stderr, message, body);
     assert.doesNotMatch(result.log, /drain [0-9a-f]/, body);
   }
-  const offC1 = guest(t, `drain_main "$pin" cnv-lab-h1 192.168.104.6 ${installation} ${node(1)} drain ${node(5)} 9 ${oldExecution}`,
-    { owner: { guest: 'cnv-lab-h1', address: '192.168.104.6' } });
+  const offC1 = guest(t, `drain_main "$pin" cvl-lab-h1 192.168.104.6 ${installation} ${node(1)} drain ${node(5)} 9 ${oldExecution}`,
+    { owner: { guest: 'cvl-lab-h1', address: '192.168.104.6' } });
   assert.notEqual(offC1.status, 0);
   assert.match(offC1.stderr, /CLI session stays on c1/);
   assert.equal(offC1.log, '');
@@ -647,8 +647,8 @@ test('phase1 drain move guest detects drain support and keeps typed CLI errors w
 });
 
 test('phase1 drain move guest reads host scopes, supervisor records and workload receipts', t => {
-  const hostOwner = { owner: { guest: 'cnv-lab-h1', address: '192.168.104.6' }, identity: { nodeId: node(5) } };
-  const h1 = `"$pin" cnv-lab-h1 192.168.104.6 ${installation} ${node(5)}`;
+  const hostOwner = { owner: { guest: 'cvl-lab-h1', address: '192.168.104.6' }, identity: { nodeId: node(5) } };
+  const h1 = `"$pin" cvl-lab-h1 192.168.104.6 ${installation} ${node(5)}`;
   const host = guest(t, `drain_main ${h1} host`, hostOwner);
   assert.equal(host.status, 0, host.stderr);
   const seen = JSON.parse(host.stdout);

@@ -15,15 +15,17 @@ Use the separate [phase1 profile](../../docs/lab.md#phase-1-nested-kvm-profile)
 for the nested KVM rehearsals allowed by D106. Use an Apple silicon Mac
 with nested virtualisation support and a new private Lima home. From the
 repository root in Bash, set the profile and home, then create the three
-control slots and two host-only slots. Include `cnv-lab-c4` in the loop
-when the scenario needs four voters.
+control slots and two host-only slots. Include `cvl-lab-c4` in the loop
+when the scenario needs four voters. A home that still holds `cnv-lab-` guests
+from before D125 is refused; finish those with the checkout that created
+them.
 
 ```bash
 set -euo pipefail
 export CANAVERAL_LAB_PROFILE=phase1
-export CANAVERAL_LAB_HOME="$HOME/.lima-cnv-p1"
+export CANAVERAL_LAB_HOME="$HOME/.lima-cvl-p1"
 lab=tools/lab/lab
-for guest in cnv-lab-c1 cnv-lab-c2 cnv-lab-c3 cnv-lab-h1 cnv-lab-h2; do
+for guest in cvl-lab-c1 cvl-lab-c2 cvl-lab-c3 cvl-lab-h1 cvl-lab-h2; do
   "$lab" create "$guest"
   "$lab" run "$guest" --root -- sh -ec 'test -c /dev/kvm; exec 3<>/dev/kvm'
 done
@@ -71,7 +73,7 @@ bash tools/lab/build-phase1.sh "$COMMIT" --supervised
 Copy the printed runtime directory to the Mac. Use the commit and digest
 from the trusted build log as `COMMIT` and `PIN`. Set `BUILD_DIR` to the
 local directory. Reuse the profile, home and running guests from the
-[capacity preflight](#phase-1-capacity-preflight). Add `cnv-lab-c4` to
+[capacity preflight](#phase-1-capacity-preflight). Add `cvl-lab-c4` to
 the list for the four-voter case. Store the receipts in a new directory.
 
 ```bash
@@ -79,12 +81,12 @@ set -euo pipefail
 lab=tools/lab/lab
 evidence=$(mktemp -d "$HOME/phase1-runtime.XXXXXXXX")
 printf 'Runtime receipts in %s\n' "$evidence"
-for guest in cnv-lab-c1 cnv-lab-c2 cnv-lab-c3 cnv-lab-h1 cnv-lab-h2; do
+for guest in cvl-lab-c1 cvl-lab-c2 cvl-lab-c3 cvl-lab-h1 cvl-lab-h2; do
   "$lab" stage "$guest" "$BUILD_DIR" "$COMMIT" "$PIN" > "$evidence/$guest.json"
 done
 runtime="/opt/canaveral-lab/runtimes/$PIN"
 binary="$runtime/canaverald"
-"$lab" run cnv-lab-h1 -- "$binary" --state-format-version
+"$lab" run cvl-lab-h1 -- "$binary" --state-format-version
 ```
 
 Staging requires a running, owned, provisioned slot with its recorded
@@ -113,7 +115,7 @@ tools/lab/lab deploy "$PIN" "$BUILD_DIR/phase1.json" > "$evidence/fault-topology
 ### Choose the voter count
 
 Pass `--voters=N`, with N from 1 to 4, to form N control voters on
-`cnv-lab-c1` through `cnv-lab-cN` with both hosts. The default is
+`cvl-lab-c1` through `cvl-lab-cN` with both hosts. The default is
 four, the six-guest topology this section describes. Stage the runtime
 on the active slots only. Each slot keeps its mesh endpoint in every
 topology: c1 to c4 use `198.18.124.1` to `.4`, h1 uses `.5` and h2
@@ -414,17 +416,17 @@ disposable overlay. All workload state lives in memory or that overlay.
 ```bash
 set -euo pipefail
 probe=$(mktemp -d "$evidence/boot.XXXXXXXX")
-for host in cnv-lab-h1 cnv-lab-h2; do
+for host in cvl-lab-h1 cvl-lab-h2; do
   "$lab" boot-probe "$host" "$PIN" "$IMAGE" "$IMAGE_SHA256" \
     "$BUSYBOX" "$BUSYBOX_SHA256" > "$probe/$host.json"
 done
 jq -se --arg commit "$COMMIT" --arg pin "$PIN" '
-  length == 2 and (map(.guest) | sort == ["cnv-lab-h1","cnv-lab-h2"]) and
+  length == 2 and (map(.guest) | sort == ["cvl-lab-h1","cvl-lab-h2"]) and
   (map(.run_id) | unique | length == 2) and
   all(.[]; .commit == $commit and .build_sha256 == $pin and
            .result == "real_qemu_kvm_boot passed") and
   (map([.kernel_sha256,.busybox_sha256,.initrd_sha256,.base_sha256,.marker]) | unique | length == 1)
-' "$probe/cnv-lab-h1.json" "$probe/cnv-lab-h2.json"
+' "$probe/cvl-lab-h1.json" "$probe/cvl-lab-h2.json"
 ```
 
 The guest verifies the pinned manifest, the two QEMU test executables
@@ -471,12 +473,12 @@ hosts in sequence.
 ```bash
 set -euo pipefail
 renewal=$(mktemp -d "$evidence/renewal.XXXXXXXX")
-for host in cnv-lab-h1 cnv-lab-h2; do
+for host in cvl-lab-h1 cvl-lab-h2; do
   "$lab" renewal-probe "$host" "$PIN" "$IMAGE" "$IMAGE_SHA256" \
     "$BUSYBOX" "$BUSYBOX_SHA256" "$BUILD_DIR/phase1.json" > "$renewal/$host.json"
 done
 jq -se --arg commit "$COMMIT" --arg pin "$PIN" '
-  length == 2 and (map(.guest) | sort == ["cnv-lab-h1","cnv-lab-h2"]) and
+  length == 2 and (map(.guest) | sort == ["cvl-lab-h1","cvl-lab-h2"]) and
   all(.[]; .commit == $commit and .build_sha256 == $pin and
            (.result | endswith("::separate_supervisor_confirms_real_kvm_watchdog_halt passed")) and
            .generation != null and .boot_clock_ns.halt_record != null) and
@@ -484,7 +486,7 @@ jq -se --arg commit "$COMMIT" --arg pin "$PIN" '
   (map(.generation) | unique | length == 2) and
   (map([.kernel_sha256,.busybox_sha256,.initrd_sha256,.base_sha256,.marker,
         .supervisor_sha256,.helper_sha256]) | unique | length == 1)
-' "$renewal/cnv-lab-h1.json" "$renewal/cnv-lab-h2.json"
+' "$renewal/cvl-lab-h1.json" "$renewal/cvl-lab-h2.json"
 ```
 
 The parent runs one SQLite voter and forwards grants over a local socket.
@@ -517,8 +519,8 @@ tests daemon death, partitions or failover.
 This rehearsal needs approval for a native KVM run. Use the same
 supervised build, manifest, media and pins as the renewal probes. The
 reviewed revision must include the ignored daemon test
-`real_kvm_move_between_supervisors`. Stage it on `cnv-lab-c1`,
-`cnv-lab-h1` and `cnv-lab-h2`. Use Node 24.11 or later on the Mac.
+`real_kvm_move_between_supervisors`. Stage it on `cvl-lab-c1`,
+`cvl-lab-h1` and `cvl-lab-h2`. Use Node 24.11 or later on the Mac.
 New phase 1 guests include the Ubuntu Node runtime for relaying the
 supervisor connections and `adjtimex` and `procps` for inspecting their
 clocks. A retained guest missing these tools needs fresh provisioning.
@@ -528,11 +530,11 @@ distinct Linux boot IDs before sending the kernel and initramfs.
 ```bash
 set -euo pipefail
 move="$evidence/move-$(uuidgen)"
-"$lab" move-probe cnv-lab-c1 "$PIN" "$IMAGE" "$IMAGE_SHA256" \
+"$lab" move-probe cvl-lab-c1 "$PIN" "$IMAGE" "$IMAGE_SHA256" \
   "$BUSYBOX" "$BUSYBOX_SHA256" "$BUILD_DIR/phase1.json" "$move"
 jq -e --arg pin "$PIN" --arg commit "$COMMIT" '
   .pin == $pin and .commit == $commit and
-  .guests.source == "cnv-lab-h1" and .guests.destination == "cnv-lab-h2" and
+  .guests.source == "cvl-lab-h1" and .guests.destination == "cvl-lab-h2" and
   .evidence.control.run == .run and .evidence.cross_guest_ordering.status == "pass"
 ' "$move/move.json"
 ```
@@ -627,14 +629,14 @@ independent voter machines and production dispatch unverified.
 `lab workload` declares the lab's protected Linux VM on a deployed
 phase 1 cluster. `lab workload-status` reads it back. Both take the
 lifecycle lock and the phase1 profile. They read `voters` from the
-deployment receipt and check exactly `cnv-lab-c1` through `cnv-lab-cN`
+deployment receipt and check exactly `cvl-lab-c1` through `cvl-lab-cN`
 and both hosts: each must be owned, provisioned, ready, running with
 loopback SSH and unaltered. A receipt without `voters`, from before the
 1 to 4 voter topology, is refused.
 
 ```bash
-tools/lab/lab workload DEPLOY_RECEIPT DESCRIPTOR VM_UUID --prepare-host=cnv-lab-h1 > workload.json
-tools/lab/lab workload DEPLOY_RECEIPT DESCRIPTOR VM_UUID --prepare-host=cnv-lab-h2 > survivor.json
+tools/lab/lab workload DEPLOY_RECEIPT DESCRIPTOR VM_UUID --prepare-host=cvl-lab-h1 > workload.json
+tools/lab/lab workload DEPLOY_RECEIPT DESCRIPTOR VM_UUID --prepare-host=cvl-lab-h2 > survivor.json
 tools/lab/lab workload-status DEPLOY_RECEIPT DESCRIPTOR VM_UUID > status.json
 ```
 
@@ -644,7 +646,7 @@ tools/lab/lab workload-status DEPLOY_RECEIPT DESCRIPTOR VM_UUID > status.json
 both hosts with that image pinned and the enrolled placement roster
 loaded. `VM_UUID` is a lower-case UUID you choose for the VM resource.
 
-The helper talks only to `cnv-lab-c1`. Before it uses the operator
+The helper talks only to `cvl-lab-c1`. Before it uses the operator
 session there, the receiver re-runs itself with `sudo -n` and checks
 that:
 
@@ -709,11 +711,11 @@ run Node directly with the phase1 profile and home. Each run needs a new
 evidence directory.
 
 ```bash
-node tools/lab/host-loss.mjs --proof=1 --variant=power-off --target=cnv-lab-h1 \
-  --witness=cnv-lab-c3 --receipt="$RECEIPT" --workload="$WORKLOAD_ID" \
+node tools/lab/host-loss.mjs --proof=1 --variant=power-off --target=cvl-lab-h1 \
+  --witness=cvl-lab-c3 --receipt="$RECEIPT" --workload="$WORKLOAD_ID" \
   --timing-profile="$PROFILE" --within-s="$STATED_S" "$evidence/loss-1"
-node tools/lab/host-loss.mjs --proof=2 --variant=cut --target=cnv-lab-h1 \
-  --witness=cnv-lab-c3 --receipt="$RECEIPT" --workload="$WORKLOAD_ID" \
+node tools/lab/host-loss.mjs --proof=2 --variant=cut --target=cvl-lab-h1 \
+  --witness=cvl-lab-c3 --receipt="$RECEIPT" --workload="$WORKLOAD_ID" \
   --timing-profile="$PROFILE" "$evidence/loss-2-cut"
 ```
 
@@ -767,7 +769,7 @@ ordinary renewal and protected host failover and without
 commands. Name the source host; the other host is the destination.
 
 ```sh
-tools/lab/lab drain-move cnv-lab-h1 DEPLOY_RECEIPT DESCRIPTOR VM_UUID EVIDENCE_DIR
+tools/lab/lab drain-move cvl-lab-h1 DEPLOY_RECEIPT DESCRIPTOR VM_UUID EVIDENCE_DIR
 ```
 
 [`drain-move.mjs`](drain-move.mjs) derives the replica-zero reservation
@@ -841,7 +843,7 @@ network fault or native hardware.
 `tools/lab/proof6.mjs` drives [phase 1 item 6](../../docs/architecture.md#what-phase-1-must-prove)
 on the same three-voter deployment with ordinary renewal and protected host
 failover. The membership change is an addition, never a removal: the spare
-`cnv-lab-c4` becomes a fourth voter. Stage the runtime on `cnv-lab-c4` too, as
+`cvl-lab-c4` becomes a fourth voter. Stage the runtime on `cvl-lab-c4` too, as
 for the four-voter case, but deploy with `--voters=3` and
 `--lab-loss-timing`. Start the protected VM and let it renew. Apply a
 measured-lab profile that covers this execution and has mesh drain bounds.
@@ -851,7 +853,7 @@ on this installation and build; it is recorded as a reference only.
 
 ```bash
 node tools/lab/proof6.mjs --receipt="$RECEIPT" --workload="$WORKLOAD_ID" \
-  --timing-profile="$PROFILE" --witness=cnv-lab-c3 "$evidence/proof6"
+  --timing-profile="$PROFILE" --witness=cvl-lab-c3 "$evidence/proof6"
 ```
 
 `--pause-s` sets the leader pause from 10 to 45 seconds; the default is 20.
@@ -924,7 +926,7 @@ polls in order between the settled roster and the pause, inside the same
 limits, and a summary that matches the last poll. Otherwise the activation is
 not shown and the run is at best `inconclusive`. After agreement the runner
 freezes c1's daemon with
-`lab fault cnv-lab-c1 WITNESS daemon-pause`, so c2, c3 and c4 elect a
+`lab fault cvl-lab-c1 WITNESS daemon-pause`, so c2, c3 and c4 elect a
 successor. It observes for 120 seconds after the election: every guest's
 status and units, the leader's receipts and the execution's scope.
 
@@ -1000,7 +1002,7 @@ node tools/lab/proof5.mjs --receipt="$RECEIPT" --workload="$WORKLOAD_ID" \
   --timing-profile="$PROFILE" "$evidence/proof5"
 ```
 
-`--peer` selects the voter cut off from c1 (`cnv-lab-c2` by default).
+`--peer` selects the voter cut off from c1 (`cvl-lab-c2` by default).
 `--cut-s` sets the split's guest deadline from 240 to 300 seconds; the
 default is 300. Either .1 or .2 must be free for Lima's gateway.
 The command takes no password, session or key. Each write creates
@@ -1173,7 +1175,7 @@ inconclusive.
 
 ```bash
 node tools/lab/pause-expiry.mjs --receipt="$RECEIPT" --workload="$WORKLOAD_ID" \
-  --target=cnv-lab-h1 "$evidence/pause-expiry"
+  --target=cvl-lab-h1 "$evidence/pause-expiry"
 ```
 
 `--cut-s` is 180 to 300 seconds (default 240). The run goes in this order:
@@ -1280,7 +1282,7 @@ request call itself failed or was cut off. If the runner was killed, remove
 the request with the execution and nonce from `pause-expiry.json`:
 
 ```bash
-node tools/lab/pause-expiry.mjs --receipt="$RECEIPT" --target=cnv-lab-h1 \
+node tools/lab/pause-expiry.mjs --receipt="$RECEIPT" --target=cvl-lab-h1 \
   --clear-request="$EXECUTION,$NONCE"
 ```
 
@@ -1423,7 +1425,7 @@ when the profile identifies it; and every ping succeeds. Just before
 the cut each voter must give a fresh status with `lossPins` exactly
 `{"status":"none"}` and the bound profile. A pin or another profile refuses at once; an absent, unknown or stale
 value is read again up to four times, three seconds apart, and then
-refuses. The runner then runs `lab fault-group cnv-lab-c1 cnv-lab-c2
+refuses. The runner then runs `lab fault-group cvl-lab-c1 cvl-lab-c2
 paths`, which cuts the pair's user-v2 and WireGuard paths in both
 directions. Both hosts keep their paths to both voters, and the Mac keeps
 its management access. It observes every three seconds until 10 seconds
@@ -1528,9 +1530,9 @@ with the existing helper, one per host. Each host's budget holds exactly one
 lab VM, so the first VM can only be placed on h1 and the second on h2:
 
 ```bash
-tools/lab/lab workload "$RECEIPT" "$DESCRIPTOR" "$VM_TARGET" --prepare-host=cnv-lab-h1 > target.json
-# Wait until workload-status shows the first VM reserved on cnv-lab-h1.
-tools/lab/lab workload "$RECEIPT" "$DESCRIPTOR" "$VM_BYSTANDER" --prepare-host=cnv-lab-h2 > bystander.json
+tools/lab/lab workload "$RECEIPT" "$DESCRIPTOR" "$VM_TARGET" --prepare-host=cvl-lab-h1 > target.json
+# Wait until workload-status shows the first VM reserved on cvl-lab-h1.
+tools/lab/lab workload "$RECEIPT" "$DESCRIPTOR" "$VM_BYSTANDER" --prepare-host=cvl-lab-h2 > bystander.json
 ```
 
 With both running and renewing, apply a qualified measured-lab profile with
@@ -1684,7 +1686,7 @@ Pass its `workloadId` and the host that runs it.
 
 ```bash
 node tools/lab/proof10-outage.mjs --receipt="$RECEIPT" --workload="$WORKLOAD_ID" \
-  --target=cnv-lab-h1 --witness=cnv-lab-h2 "$evidence/proof10-outage"
+  --target=cvl-lab-h1 --witness=cvl-lab-h2 "$evidence/proof10-outage"
 ```
 
 `--pause-s` is 120 to 300 seconds (default 180), beyond the 90-second lease.
@@ -1698,7 +1700,7 @@ execution or host makes the target ambiguous. Its supervisor must also have
 announced an armed deadline for the execution in a lab sleep `armed` record,
 with no sleep rehearsal acting on it; only the phase1 build, with
 `lab-sleep-rehearsal`, writes one. The runner then calibrates all
-three clocks and runs `lab fault cnv-lab-c1 WITNESS daemon-pause` with the
+three clocks and runs `lab fault cvl-lab-c1 WITNESS daemon-pause` with the
 deployed unit and binary. While c1 is frozen it reads only systemd identities
 and host scopes. After the fault thaws c1 on its own, it reads status,
 receipts and scopes every three seconds until one new execution of the
@@ -1801,7 +1803,7 @@ Set `SOURCE` to the trusted source worktree and `REF` to the full daemon
 commit SHA. Run the following in Bash with the lab profile and home
 exported. Start c1 first, archive the ref into it, and build there.
 For an enrolled executor rehearsal, run
-`tools/lab/lab executor-native cnv-lab-c1 "$SOURCE" "$REF"` after starting
+`tools/lab/lab executor-native cvl-lab-c1 "$SOURCE" "$REF"` after starting
 c1 and before rebuilding or replacing any live daemon. Continue only
 after the isolated fixture passes.
 
@@ -1821,10 +1823,10 @@ ensure_guest() {
     "$lab" create "$guest"
   fi
 }
-ensure_guest cnv-lab-c1
-"$lab" run cnv-lab-c1 --root -- journalctl --vacuum-size=300M
-"$lab" sync cnv-lab-c1 "$SOURCE" "$REF"
-"$lab" run cnv-lab-c1 -- cargo build --locked -p canaverald -p canaveral-cli
+ensure_guest cvl-lab-c1
+"$lab" run cvl-lab-c1 --root -- journalctl --vacuum-size=300M
+"$lab" sync cvl-lab-c1 "$SOURCE" "$REF"
+"$lab" run cvl-lab-c1 -- cargo build --locked -p canaverald -p canaveral-cli
 ```
 
 The daemon, `canaverald`, runs `join`, `serve`, `status` and the workers.
@@ -1837,14 +1839,14 @@ the rehearsal evidence.
 ```sh
 binary=/opt/canaveral-lab/bin/canaverald
 cli=/opt/canaveral-lab/bin/canaveral
-"$lab" run cnv-lab-c1 -- install -m 0755 /opt/canaveral-lab/target/debug/canaveral "$cli"
-"$lab" run cnv-lab-c1 -- install -m 0755 /opt/canaveral-lab/target/debug/canaverald "$binary"
-digest=$("$lab" run cnv-lab-c1 -- sha256sum "$binary" | awk 'NR == 1 {print $1}')
+"$lab" run cvl-lab-c1 -- install -m 0755 /opt/canaveral-lab/target/debug/canaveral "$cli"
+"$lab" run cvl-lab-c1 -- install -m 0755 /opt/canaveral-lab/target/debug/canaverald "$binary"
+digest=$("$lab" run cvl-lab-c1 -- sha256sum "$binary" | awk 'NR == 1 {print $1}')
 [[ $digest =~ ^[0-9a-f]{64}$ ]]
 printf 'canaverald sha256 %s\n' "$digest"
-for guest in cnv-lab-c2 cnv-lab-c3; do
+for guest in cvl-lab-c2 cvl-lab-c3; do
   ensure_guest "$guest"
-  "$lab" run cnv-lab-c1 -- cat "$binary" |
+  "$lab" run cvl-lab-c1 -- cat "$binary" |
     "$lab" run "$guest" -- bash -ec '
       destination=/opt/canaveral-lab/bin/canaverald
       incoming=$(mktemp "$destination.XXXXXXXX")
@@ -1868,7 +1870,7 @@ request. For a retained guest, verify those binaries and their
 versions against the synced pins before reusing them.
 
 ```sh
-for guest in cnv-lab-c1 cnv-lab-c2 cnv-lab-c3; do
+for guest in cvl-lab-c1 cvl-lab-c2 cvl-lab-c3; do
   "$lab" run "$guest" -- bash -ec '
     cd /opt/canaveral-container-runtime
     sha256sum --check binaries.sha256
@@ -1889,7 +1891,7 @@ Provisioning installs `wireguard-tools`, `kmod`, `iproute2`, `iputils-ping`,
 mount tooling comes from `e2fsprogs` and `util-linux`.
 
 ```sh
-for guest in cnv-lab-c1 cnv-lab-c2 cnv-lab-c3; do
+for guest in cvl-lab-c1 cvl-lab-c2 cvl-lab-c3; do
   "$lab" run "$guest" --root -- bash -s <<'GUEST'
 set -eu
 uname -r
@@ -2030,7 +2032,7 @@ on either host. It differs from the VM enrolment under
 [Form durable membership](#form-durable-membership) from the first command,
 so choose it before forming the cluster. Start three new guests for it in a
 new, dedicated `CANAVERAL_LAB_HOME`; do not convert retained ones. The
-guests keep the `cnv-lab-c1` to `cnv-lab-c3` names.
+guests keep the `cvl-lab-c1` to `cvl-lab-c3` names.
 
 | | VM enrolment recipe | Container names across hosts |
 | --- | --- | --- |
@@ -2074,7 +2076,7 @@ lab=tools/lab/lab
 binary=/opt/canaveral-lab/bin/canaverald
 cli=/opt/canaveral-lab/bin/canaveral
 base=/var/lib/canaveral-names
-cvl() { "$lab" run cnv-lab-c1 --root -- "$base/cvl" "$@"; }
+cvl() { "$lab" run cvl-lab-c1 --root -- "$base/cvl" "$@"; }
 ```
 
 ### Prepare the guests
@@ -2093,11 +2095,11 @@ cvl() { "$lab" run cnv-lab-c1 --root -- "$base/cvl" "$@"; }
    later blocks name exists and matches the pins:
 
 ```sh
-for guest in cnv-lab-c1 cnv-lab-c2 cnv-lab-c3; do
+for guest in cvl-lab-c1 cvl-lab-c2 cvl-lab-c3; do
   "$lab" run "$guest" -- test -x "$binary"
 done
-"$lab" run cnv-lab-c1 -- test -x "$cli"
-for guest in cnv-lab-c2 cnv-lab-c3; do
+"$lab" run cvl-lab-c1 -- test -x "$cli"
+for guest in cvl-lab-c2 cvl-lab-c3; do
   "$lab" sync "$guest" "$SOURCE" "$REF"
   "$lab" container-runtime "$guest"
   "$lab" run "$guest" -- bash -ec '
@@ -2130,7 +2132,7 @@ key to its working directory, the synced source tree. The key is offline
 recovery material: keep it in the guest and destroy it with the guest.
 
 ```sh
-"$lab" run cnv-lab-c1 --root -- bash -s -- "$binary" "$cli" "$base" <<'GUEST'
+"$lab" run cvl-lab-c1 --root -- bash -s -- "$binary" "$cli" "$base" <<'GUEST'
 set -euo pipefail
 umask 077
 binary=$1 cli=$2 base=$3
@@ -2142,7 +2144,7 @@ printf '%s\n' "$address" >"$base/enrolment-address"
 systemd-run --unit=canaveral-names-serve --setenv=HOME=/root \
   "$binary" --output json serve --control true --host false \
   --state-dir "$base/state" --runtime-dir "$base/runtime" \
-  --node-name cnv-lab-c1 --bind 127.0.0.1:18080 --replication-bind 127.0.0.1:18444 \
+  --node-name cvl-lab-c1 --bind 127.0.0.1:18080 --replication-bind 127.0.0.1:18444 \
   --enrolment-bind "$address:18443" --mesh-advertise "$address:51820"
 deadline=$((SECONDS + 30))
 until test -f "$base/state/operator-setup.token" &&
@@ -2173,8 +2175,8 @@ member on a pipe. Each member's `serve` gets the executor queue from the
 start.
 
 ```sh
-for guest in cnv-lab-c2 cnv-lab-c3; do
-  "$lab" run cnv-lab-c1 --root -- bash -ec '
+for guest in cvl-lab-c2 cvl-lab-c3; do
+  "$lab" run cvl-lab-c1 --root -- bash -ec '
     set -o pipefail
     "$1/cvl" join-token create --name "$2" --roles-file "$1/host-roles.json" | jq -er .joinString
   ' bash "$base" "$guest" |
@@ -2211,7 +2213,7 @@ the node version between the read and the update. Only a version conflict
 allows another attempt. Each retry reads the current version first.
 
 ```sh
-"$lab" run cnv-lab-c1 --root -- bash -s -- "$base" <<'GUEST'
+"$lab" run cvl-lab-c1 --root -- bash -s -- "$base" <<'GUEST'
 set -euo pipefail
 base=$1
 cvl() { "$base/cvl" "$@"; }
@@ -2254,16 +2256,16 @@ dry-run the route provisioner in all three guests. Its relative path
 resolves in the synced source, the working directory of `lab run`.
 
 ```sh
-installation=$("$lab" run cnv-lab-c2 --root -- jq -er .installationId "$base/join.json")
-test "$("$lab" run cnv-lab-c3 --root -- jq -er .installationId "$base/join.json")" = "$installation"
+installation=$("$lab" run cvl-lab-c2 --root -- jq -er .installationId "$base/join.json")
+test "$("$lab" run cvl-lab-c3 --root -- jq -er .installationId "$base/join.json")" = "$installation"
 node1=$(cvl node list | jq -er '[.items[] | select(.cluster.roles.control) | .id] |
   if length == 1 then .[0] else error("expected one control node") end')
-node2=$("$lab" run cnv-lab-c2 --root -- jq -er .nodeId "$base/join.json")
-node3=$("$lab" run cnv-lab-c3 --root -- jq -er .nodeId "$base/join.json")
+node2=$("$lab" run cvl-lab-c2 --root -- jq -er .nodeId "$base/join.json")
+node3=$("$lab" run cvl-lab-c3 --root -- jq -er .nodeId "$base/join.json")
 nodes=(unused "$node1" "$node2" "$node3")
 lan=(unused)
 for i in 1 2 3; do
-  lan[i]=$("$lab" run "cnv-lab-c$i" -- ip -4 -o addr show dev eth0 scope global |
+  lan[i]=$("$lab" run "cvl-lab-c$i" -- ip -4 -o addr show dev eth0 scope global |
     awk 'NR == 1 {sub(/\/.*/, "", $4); print $4}')
   test -n "${lan[i]}"
 done
@@ -2276,9 +2278,9 @@ mesh_args() {
   done
 }
 for i in 1 2 3; do
-  test "$("$lab" run "cnv-lab-c$i" --root -- sysctl -n net.ipv4.ip_forward)" = 1
+  test "$("$lab" run "cvl-lab-c$i" --root -- sysctl -n net.ipv4.ip_forward)" = 1
   mesh_args "$i"
-  "$lab" run "cnv-lab-c$i" --root -- bash tools/lab/mesh/provision-linux.sh prepare --dry-run "${args[@]}"
+  "$lab" run "cvl-lab-c$i" --root -- bash tools/lab/mesh/provision-linux.sh prepare --dry-run "${args[@]}"
 done
 ```
 
@@ -2302,7 +2304,7 @@ for i in 1 2 3; do
   for j in 1 2 3; do
     if [[ $i != "$j" ]]; then peers+=("198.18.124.$j"); fi
   done
-  "$lab" run "cnv-lab-c$i" --root -- bash -s -- "198.18.124.$i" "${peers[@]}" <<'GUEST'
+  "$lab" run "cvl-lab-c$i" --root -- bash -s -- "198.18.124.$i" "${peers[@]}" <<'GUEST'
 set -euo pipefail
 nft -f - <<RULES
 create table inet cvl_lab_names
@@ -2323,7 +2325,7 @@ prepare. Keep the filter until the disposable guest is destroyed.
 ```sh
 for i in 1 2 3; do
   mesh_args "$i"
-  "$lab" run "cnv-lab-c$i" --root -- bash tools/lab/mesh/provision-linux.sh prepare \
+  "$lab" run "cvl-lab-c$i" --root -- bash tools/lab/mesh/provision-linux.sh prepare \
     --acknowledge-host-forwarding "${args[@]}"
 done
 ```
@@ -2337,7 +2339,7 @@ mesh namespace of c2 and c3, which carries their routed project slices.
 
 ```sh
 for i in 1 2 3; do
-  "$lab" run "cnv-lab-c$i" --root -- bash -s -- "$binary" "$base" "$i" <<'GUEST'
+  "$lab" run "cvl-lab-c$i" --root -- bash -s -- "$binary" "$base" "$i" <<'GUEST'
 set -euo pipefail
 binary=$1 base=$2 this=$3
 state=$base/state
@@ -2386,7 +2388,7 @@ guest for an open gate and two verified direct paths.
 
 ```sh
 for i in 1 2 3; do
-  "$lab" run "cnv-lab-c$i" --root -- bash -s -- "$binary" "$base" "$i" <<'GUEST'
+  "$lab" run "cvl-lab-c$i" --root -- bash -s -- "$binary" "$base" "$i" <<'GUEST'
 set -euo pipefail
 binary=$1 base=$2 this=$3
 systemctl stop canaveral-names-serve
@@ -2397,7 +2399,7 @@ if [ "$this" = 1 ]; then
   systemd-run --unit=canaveral-names-serve --setenv=HOME=/root \
     "$binary" --output json serve --control true --host false \
     --state-dir "$base/state" --runtime-dir "$base/runtime" \
-    --node-name cnv-lab-c1 --bind 127.0.0.1:18080 --replication-bind 127.0.0.1:18444 \
+    --node-name cvl-lab-c1 --bind 127.0.0.1:18080 --replication-bind 127.0.0.1:18444 \
     --enrolment-bind "$address:18443" --mesh-advertise 198.18.124.1:51820
 else
   systemd-run --unit=canaveral-names-serve --setenv=HOME=/root \
@@ -2409,7 +2411,7 @@ fi
 GUEST
 done
 for i in 1 2 3; do
-  "$lab" run "cnv-lab-c$i" --root -- bash -s -- "$binary" "$base" <<'GUEST'
+  "$lab" run "cvl-lab-c$i" --root -- bash -s -- "$binary" "$base" <<'GUEST'
 set -euo pipefail
 binary=$1 base=$2
 mesh() {
@@ -2443,7 +2445,7 @@ check each host with `node usage` if you change them. The IDs go to
 `names.json` in c1's base directory for the later blocks.
 
 ```sh
-"$lab" run cnv-lab-c1 --root -- bash -s -- "$base" <<'GUEST'
+"$lab" run cvl-lab-c1 --root -- bash -s -- "$base" <<'GUEST'
 set -euo pipefail
 umask 077
 base=$1
@@ -2478,7 +2480,7 @@ for node in $hosts; do
 done
 jq . "$base/names.json"
 GUEST
-ORG=$("$lab" run cnv-lab-c1 --root -- jq -er .org "$base/names.json")
+ORG=$("$lab" run cvl-lab-c1 --root -- jq -er .org "$base/names.json")
 ```
 
 The UUIDs in `names.json` are not secret. Inspect the two printed nodes
@@ -2498,10 +2500,10 @@ managed interface, the daemon's runtime directory and the worker's guard
 file. Run the cache filesystem creation once, on a new guest.
 
 ```sh
-for guest in cnv-lab-c2 cnv-lab-c3; do
+for guest in cvl-lab-c2 cvl-lab-c3; do
   case $guest in
-    cnv-lab-c2) range=10.80.0.0 ;;
-    cnv-lab-c3) range=10.81.0.0 ;;
+    cvl-lab-c2) range=10.80.0.0 ;;
+    cvl-lab-c3) range=10.81.0.0 ;;
   esac
   "$lab" run "$guest" --root -- bash -s -- "$binary" "$base" "$ORG" "$range" <<'GUEST'
 set -euo pipefail
@@ -2600,7 +2602,7 @@ and `HOME`, plus `--ordinary-renewal true` and `--registry-imports`. The
 cluster's membership and endpoints are settled by now.
 
 ```sh
-"$lab" run cnv-lab-c1 --root -- bash -s -- "$binary" "$base" <<'GUEST'
+"$lab" run cvl-lab-c1 --root -- bash -s -- "$binary" "$base" <<'GUEST'
 set -euo pipefail
 umask 077
 binary=$1 base=$2
@@ -2617,7 +2619,7 @@ systemctl reset-failed canaveral-names-serve 2>/dev/null || true
 systemd-run --unit=canaveral-names-serve --setenv=HOME=/root \
   "$binary" --output json serve --control true --host false \
   --state-dir "$base/state" --runtime-dir "$base/runtime" \
-  --node-name cnv-lab-c1 --bind 127.0.0.1:18080 --replication-bind 127.0.0.1:18444 \
+  --node-name cvl-lab-c1 --bind 127.0.0.1:18080 --replication-bind 127.0.0.1:18444 \
   --enrolment-bind "$address:18443" --mesh-advertise 198.18.124.1:51820 \
   --ordinary-renewal true --registry-imports "$base/imports.json"
 deadline=$((SECONDS + 120))
@@ -2639,7 +2641,7 @@ The block waits for both replicas to report Ready and prints each
 replica's placement.
 
 ```sh
-"$lab" run cnv-lab-c1 --root -- bash -s -- "$base" <<'GUEST'
+"$lab" run cvl-lab-c1 --root -- bash -s -- "$base" <<'GUEST'
 set -euo pipefail
 umask 077
 base=$1
@@ -2692,7 +2694,7 @@ installation recovery key into the private directory with
 base=/opt/canaveral-lab/formation
 binary=/opt/canaveral-lab/bin/canaverald
 cli=/opt/canaveral-lab/bin/canaveral
-"$lab" run cnv-lab-c1 -- bash -s -- "$binary" "$cli" "$base" <<'GUEST'
+"$lab" run cvl-lab-c1 -- bash -s -- "$binary" "$cli" "$base" <<'GUEST'
 set -euo pipefail
 umask 077
 binary=$1
@@ -2704,7 +2706,7 @@ mkdir -m 700 "$base/state" "$base/runtime"
 address=$(ip -4 -o addr show dev eth0 scope global | awk 'NR == 1 {sub(/\/.*/, "", $4); print $4}')
 test -n "$address"
 nohup "$binary" --output json serve --state-dir "$base/state" --runtime-dir "$base/runtime" \
-  --node-name cnv-lab-c1 --bind 127.0.0.1:18080 --replication-bind 127.0.0.1:18444 \
+  --node-name cvl-lab-c1 --bind 127.0.0.1:18080 --replication-bind 127.0.0.1:18444 \
   --enrolment-bind "$address:18443" --mesh-advertise "$address:51820" \
   </dev/null >"$base/daemon.log" 2>&1 &
 printf '%s\n' "$!" >"$base/daemon.pid"
@@ -2732,8 +2734,8 @@ Pipe each new offer to the intended member's standard input. Keep shell
 tracing off. The host writes no copy of either offer.
 
 ```sh
-for guest in cnv-lab-c2 cnv-lab-c3; do
-  "$lab" run cnv-lab-c1 -- bash -ec '
+for guest in cvl-lab-c2 cvl-lab-c3; do
+  "$lab" run cvl-lab-c1 -- bash -ec '
     set -o pipefail
     "$1" --output json --api http://127.0.0.1:18080 --session-file "$2/session.json" \
       join-token create --name "$3" --roles-file "$2/host-roles.json" | jq -er .joinString
@@ -2762,13 +2764,13 @@ done
 GUEST
 done
 
-"$lab" run cnv-lab-c1 -- bash -ec '
+"$lab" run cvl-lab-c1 -- bash -ec '
   set -o pipefail
   "$1" --output json --api http://127.0.0.1:18080 --session-file "$2/session.json" node list |
     jq -e '"'"'.items | map({id,name,state:.cluster.state,incarnation:.cluster.incarnation,roles:.cluster.roles})
       | if length == 3 and (map(.id) | unique | length) == 3 and all(.[]; .state == "active") then . else error("expected three distinct active nodes") end'"'"'
 ' bash "$cli" "$base"
-for guest in cnv-lab-c1 cnv-lab-c2 cnv-lab-c3; do
+for guest in cvl-lab-c1 cvl-lab-c2 cvl-lab-c3; do
   "$lab" run "$guest" -- bash -ec '
     set -o pipefail
     "$1" --output json status --local --state-dir "$2/state" --runtime-dir "$2/runtime" |
@@ -2786,7 +2788,7 @@ the owned mesh veth. For retained cluster guests, apply the same setting
 in each guest before preparing routes.
 
 ```sh
-for guest in cnv-lab-c1 cnv-lab-c2 cnv-lab-c3; do
+for guest in cvl-lab-c1 cvl-lab-c2 cvl-lab-c3; do
   "$lab" run "$guest" --root -- bash -ec '
     sysctl -n net.ipv4.ip_forward
     printf "net.ipv4.ip_forward = 1\n" >/etc/sysctl.d/90-canaveral-lab-mesh.conf
@@ -3038,7 +3040,7 @@ task address and HTTP returns 200. A query from the guest's root
 namespace times out by design.
 
 ```sh
-tools/lab/project-probe.sh cnv-lab-c2 "org-${ORG//-/}" "$SERVER" 100 1
+tools/lab/project-probe.sh cvl-lab-c2 "org-${ORG//-/}" "$SERVER" 100 1
 ```
 
 Both this probe and the [service probe](service-probe.md) talk to
@@ -3077,7 +3079,7 @@ stops after the given number of seconds or 64 packets. It never
 overwrites earlier evidence.
 
 ```sh
-tools/lab/capture-http.sh cnv-lab-c2 "$EVIDENCE/client" "$SERVER_ADDRESS" 150
+tools/lab/capture-http.sh cvl-lab-c2 "$EVIDENCE/client" "$SERVER_ADDRESS" 150
 ```
 
 Create the client with `service create` from the operator session on c1.
@@ -3200,7 +3202,7 @@ this section once with each unit on the host:
 `canaveral-core.service`, then `canaveral-host-executor.service`.
 
 ```bash
-SLOT=cnv-lab-c3
+SLOT=cvl-lab-c3
 UNIT=canaveral-core.service
 tools/lab/lab run "$SLOT" --root -- bash -c '
   set -eu

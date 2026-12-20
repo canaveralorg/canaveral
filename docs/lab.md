@@ -55,11 +55,24 @@ an empty 0700 directory that you own. The harness refuses a home that:
   other than Lima's generated `user` and `user.pub` and the harness's
   pinned `networks.yaml`;
 - has a pending journal (`.canaveral-lab-pending`) that is not a private
-  directory.
+  directory;
+- holds a guest, an operation lock or a pending create named with the
+  previous `cnv-lab-` prefix (D125). The harness also refuses a
+  `cnv-lab-` name and a receipt or topology with a `cnv-lab-` name in any
+  value, such as `UUID=cnv-lab-h1` or `lima-cnv-lab-c1`. It never adopts,
+  renames, lists or skips them and changes nothing; finish and clean them
+  up with the older checkout that created them, and use a separate empty
+  home for `cvl-lab-` guests. The lifecycle lock (`.canaveral-lab-lock`),
+  the probe reservation (`.canaveral-lab-active-probe`), the partition
+  guard (`.canaveral-lab-partitions`) and group cut reservations, whose
+  pair list drops the guest prefix, name no guest and have the same names
+  in older checkouts. They still exclude each other's operations but do
+  not show which checkout took them. This checkout labels its cuts `cvl`,
+  and `fault-heal` signals no cut without that label.
 
 The harness resolves the home's parent once, following symlinks such as
 macOS's `/tmp` and `/var`, checks every directory on the physical path
-and passes only that path to Lima. The default `~/.lima-canaveral` and
+and passes only that path to Lima. The default `~/.lima-cvl` and
 homes below `/tmp` or `$TMPDIR` pass these checks.
 They use POSIX ownership and mode bits; access control lists are not read.
 
@@ -117,16 +130,16 @@ open `/dev/kvm` before running a KVM test.
 
 | Command | Effect |
 | --- | --- |
-| `tools/lab/lab create cnv-lab-a` | Create, boot and provision a new guest. |
-| `tools/lab/lab sync cnv-lab-a /path/to/worktree` | Copy tracked files and unignored edits from the worktree. |
-| `tools/lab/lab sync cnv-lab-a /path/to/worktree COMMIT` | Copy the committed tree at a ref or SHA. |
-| `tools/lab/lab run cnv-lab-a -- cargo test --locked -p canaverald` | Run in the guest source directory as the Lima user. |
-| `tools/lab/lab run cnv-lab-a --root -- sh -ec 'test -c /dev/kvm; exec 3<>/dev/kvm'` | Verify root can open nested KVM inside the guest. |
-| `tools/lab/lab stop cnv-lab-a` | Shut down the guest and retain its disk. |
-| `tools/lab/lab start cnv-lab-a` | Boot the retained guest and retry provisioning if it did not finish. |
-| `tools/lab/lab destroy cnv-lab-a` | Delete a stopped guest and its disk. |
+| `tools/lab/lab create cvl-lab-a` | Create, boot and provision a new guest. |
+| `tools/lab/lab sync cvl-lab-a /path/to/worktree` | Copy tracked files and unignored edits from the worktree. |
+| `tools/lab/lab sync cvl-lab-a /path/to/worktree COMMIT` | Copy the committed tree at a ref or SHA. |
+| `tools/lab/lab run cvl-lab-a -- cargo test --locked -p canaverald` | Run in the guest source directory as the Lima user. |
+| `tools/lab/lab run cvl-lab-a --root -- sh -ec 'test -c /dev/kvm; exec 3<>/dev/kvm'` | Verify root can open nested KVM inside the guest. |
+| `tools/lab/lab stop cvl-lab-a` | Shut down the guest and retain its disk. |
+| `tools/lab/lab start cvl-lab-a` | Boot the retained guest and retry provisioning if it did not finish. |
+| `tools/lab/lab destroy cvl-lab-a` | Delete a stopped guest and its disk. |
 | `tools/lab/lab list` | Show lab guests, their recovery states and unfinished creates. |
-| `tools/lab/lab clean cnv-lab-a` | Remove an unfinished create, or a stopped guest that never became ready. |
+| `tools/lab/lab clean cvl-lab-a` | Remove an unfinished create, or a stopped guest that never became ready. |
 | `tools/lab/lab --help` | Show syntax and valid names. |
 
 The template pins Ubuntu 24.04 Server ARM64 release `20261017` at
@@ -141,10 +154,13 @@ fixture. APT resolves package updates
 through Ubuntu's signed repositories, so record the actual package and
 kernel versions with each trial.
 
-The lab uses its own Lima home at `~/.lima-canaveral`. Override it with
+The lab uses its own Lima home at `~/.lima-cvl`. Override it with
 an absolute `CANAVERAL_LAB_HOME` naming a directory that does not exist
 yet in an existing parent; the harness creates it. Keep that path short
-for macOS's Unix socket limit. Instance names begin with `cnv-lab-`.
+for macOS's Unix socket limit. Instance names begin with `cvl-lab-`. Guests
+from before D125 used `cnv-lab-` and the default home `~/.lima-canaveral`,
+which this checkout leaves alone; keep them in their own home and manage
+them with the checkout that created them.
 Lima caches the downloaded image in its usual download cache. Each guest
 has 4 vCPUs, 6 GiB of RAM and a 30 GiB sparse disk.
 
@@ -177,8 +193,8 @@ use their homes. Every slot requires nested virtualisation.
 
 | Slots | Intended role | vCPUs each | RAM each | Sparse disk each |
 | --- | --- | --- | --- | --- |
-| `cnv-lab-c1` through `cnv-lab-c4` | Control voter | 1 | 2 GiB | 16 GiB |
-| `cnv-lab-h1`, `cnv-lab-h2` | Host only | 2 | 4 GiB | 16 GiB |
+| `cvl-lab-c1` through `cvl-lab-c4` | Control voter | 1 | 2 GiB | 16 GiB |
+| `cvl-lab-h1`, `cvl-lab-h2` | Host only | 2 | 4 GiB | 16 GiB |
 
 The [six-guest rehearsal](../tools/lab/cluster-results.md#fault-and-placement-rehearsal-at-18541b1b)
 used these shapes. Sustained capacity remains unmeasured. Provisioning
@@ -280,7 +296,7 @@ exact /32 is absent. Do not add or replace routes by hand.
 
 ```sh
 receipt=deploy.json
-guest=cnv-lab-c1
+guest=cvl-lab-c1
 pin=$(jq -er 'select(.status=="deployed") | .build_sha256' "$receipt")
 boot=$(jq -er --arg guest "$guest" '.guests[] | select(.guest==$guest) | .boot_id' "$receipt")
 expected=$(jq -ecS --arg guest "$guest" '
@@ -331,7 +347,7 @@ cannot select these receipts. The [lab helper](../tools/lab/phase1-workload-id.m
 derives the reservation from the organisation, project and VM resource UUIDs.
 
 ```sh
-tools/lab/lab proof4 cnv-lab-h1 DEPLOY_RECEIPT WORKLOAD_ID EVIDENCE_DIR
+tools/lab/lab proof4 cvl-lab-h1 DEPLOY_RECEIPT WORKLOAD_ID EVIDENCE_DIR
 ```
 
 By design the selected host's control and renewal traffic is constrained
@@ -382,7 +398,7 @@ process tests, `lab maintenance-probe` runs one of them on an owned host
 slot, the same way `lab renewal-probe` runs its own test:
 
 ```sh
-CANAVERAL_LAB_PROFILE=phase1 tools/lab/lab maintenance-probe cnv-lab-h1 \
+CANAVERAL_LAB_PROFILE=phase1 tools/lab/lab maintenance-probe cvl-lab-h1 \
   BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256 PHASE1_JSON CASE
 ```
 
@@ -421,7 +437,7 @@ receipts for a `measured-lab` loss timing profile. Deploy a supervised
 build, then run it with that build's pin and the renewal probe inputs:
 
 ```sh
-CANAVERAL_LAB_HOME=~/.lima-canaveral node tools/lab/loss-stop.mjs run \
+CANAVERAL_LAB_HOME=~/.lima-cvl node tools/lab/loss-stop.mjs run \
   DEPLOY_RECEIPT HOST RUNS OUT_DIR PIN IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256 PHASE1_JSON
 node tools/lab/loss-stop.mjs assess DEPLOY_RECEIPT HOST OUT_DIR \
   [SLOW_HOST_PPM_RECEIPT LOST_HOST_NS_RECEIPT]
@@ -462,7 +478,7 @@ confirmed undrained. The runner compares the source stop with the destination
 permit proposal, first authority request and launch on calibrated clocks.
 
 ```sh
-tools/lab/lab drain-move cnv-lab-h1 DEPLOY_RECEIPT DESCRIPTOR VM_UUID EVIDENCE_DIR
+tools/lab/lab drain-move cvl-lab-h1 DEPLOY_RECEIPT DESCRIPTOR VM_UUID EVIDENCE_DIR
 ```
 
 ### Netem soak
@@ -482,7 +498,7 @@ duration from 300 to 3600 seconds. The default is 1800 seconds, twenty
 lease periods.
 
 ```sh
-tools/lab/lab soak cnv-lab-h1 DEPLOY_RECEIPT WORKLOAD_ID EVIDENCE_DIR [SECONDS [LOSS_PROFILE]]
+tools/lab/lab soak cvl-lab-h1 DEPLOY_RECEIPT WORKLOAD_ID EVIDENCE_DIR [SECONDS [LOSS_PROFILE]]
 ```
 
 The soak holds the lifecycle lock, so no fault, probe or lifecycle command
@@ -612,7 +628,7 @@ run the plan with the deploy receipt, the profile, its version and one
 receipt for each measurement:
 
 ```sh
-CANAVERAL_LAB_HOME=~/.lima-canaveral node tools/lab/loss-timing.mjs plan \
+CANAVERAL_LAB_HOME=~/.lima-cvl node tools/lab/loss-timing.mjs plan \
   DEPLOY_RECEIPT PROFILE_JSON VERSION [MEASUREMENT_RECEIPT...]
 ```
 
@@ -694,7 +710,7 @@ To write a profile from the receipts alone, name each execution's host:
 
 ```sh
 node tools/lab/loss-timing.mjs profile DEPLOY_RECEIPT VERSION EVIDENCE \
-  [--mesh-drain] EXECUTION=cnv-lab-hN... -- MEASUREMENT_RECEIPT... > PROFILE_JSON
+  [--mesh-drain] EXECUTION=cvl-lab-hN... -- MEASUREMENT_RECEIPT... > PROFILE_JSON
 ```
 
 It reads only local files. Each bound is exactly the conservative value of
@@ -712,7 +728,7 @@ The composer writes a profile for what runs now, so you do not name
 executions or pick receipts. It only reads guests and applies nothing.
 
 ```sh
-CANAVERAL_LAB_HOME=~/.lima-canaveral node tools/lab/loss-profile-compose.mjs \
+CANAVERAL_LAB_HOME=~/.lima-cvl node tools/lab/loss-profile-compose.mjs \
   DEPLOY_RECEIPT VERSION NEW_PROFILE_JSON MEASUREMENT...
 ```
 
@@ -823,11 +839,11 @@ the deployment receipt. With the deployment's `CANAVERAL_LAB_HOME` and
 file and start the installer-managed unit without it:
 
 ```sh
-tools/lab/lab run cnv-lab-cN --root -- journalctl -b -u canaveral-core.service -o cat -n 50
-tools/lab/lab run cnv-lab-cN --root -- rm -f /run/canaveral-lab/loss-timing.json
-tools/lab/lab run cnv-lab-cN --root -- systemctl reset-failed canaveral-core.service
-tools/lab/lab run cnv-lab-cN --root -- systemctl restart canaveral-core.service
-tools/lab/lab run cnv-lab-cN --root -- systemctl is-active canaveral-core.service
+tools/lab/lab run cvl-lab-cN --root -- journalctl -b -u canaveral-core.service -o cat -n 50
+tools/lab/lab run cvl-lab-cN --root -- rm -f /run/canaveral-lab/loss-timing.json
+tools/lab/lab run cvl-lab-cN --root -- systemctl reset-failed canaveral-core.service
+tools/lab/lab run cvl-lab-cN --root -- systemctl restart canaveral-core.service
+tools/lab/lab run cvl-lab-cN --root -- systemctl is-active canaveral-core.service
 ```
 
 When the unit stays active, fix what the journal named and rerun the same
@@ -840,7 +856,7 @@ installation. Check that the receipt is the current deployment's.
 
 ### Cover a staged spare learner
 
-Proof 6 promotes the spare `cnv-lab-c4` to a fourth voter, which may then
+Proof 6 promotes the spare `cvl-lab-c4` to a fourth voter, which may then
 lead. A profile composed on the three-voter deployment bounds controller and
 observer error on c1 to c3 only, so a run in which c4 leads is
 inconclusive. With an explicit opt-in, the loss tools also measure and
@@ -850,12 +866,12 @@ rolling order stay as they are, and so does every production policy.
 
 Stage c4 with [proof 6](../tools/lab/cluster.md#prove-a-leader-and-membership-change-proof-6)
 using `--stage-only`. Then give
-`--spare=cnv-lab-c4` to each step, with the same three-voter receipt:
+`--spare=cvl-lab-c4` to each step, with the same three-voter receipt:
 
 ```sh
-node tools/lab/loss-clock-measure.mjs measure --spare=cnv-lab-c4 DEPLOY_RECEIPT OUTPUT_DIR [SECONDS ...]
-node tools/lab/loss-profile-compose.mjs --spare=cnv-lab-c4 DEPLOY_RECEIPT VERSION NEW_PROFILE_JSON MEASUREMENT...
-tools/lab/lab apply-timing --spare=cnv-lab-c4 DEPLOY_RECEIPT NEW_PROFILE_JSON VERSION APPLY_RECEIPT...
+node tools/lab/loss-clock-measure.mjs measure --spare=cvl-lab-c4 DEPLOY_RECEIPT OUTPUT_DIR [SECONDS ...]
+node tools/lab/loss-profile-compose.mjs --spare=cvl-lab-c4 DEPLOY_RECEIPT VERSION NEW_PROFILE_JSON MEASUREMENT...
+tools/lab/lab apply-timing --spare=cvl-lab-c4 DEPLOY_RECEIPT NEW_PROFILE_JSON VERSION APPLY_RECEIPT...
 ```
 
 Use the deployment's `CANAVERAL_LAB_HOME` and `CANAVERAL_LAB_PROFILE=phase1`.
@@ -921,7 +937,7 @@ restarts a voter only when nothing can be lost in that gap. It changes
 nothing and exits 1 unless all of these hold, and exits 3 with the plan's
 `missing` list when the evidence is incomplete:
 
-- The receipt is the pair: exactly `cnv-lab-c1` and `cnv-lab-c2` in one
+- The receipt is the pair: exactly `cvl-lab-c1` and `cvl-lab-c2` in one
   voter set, both settled renewal roster pins, ordinary renewal, protected
   host failover, lab loss timing and `lab_controls.lossTimingProfile`.
 - Every guest runs the receipt's build: `phase1-deploy-guest inspect`
@@ -1082,7 +1098,7 @@ short condition label such as `idle` or `loaded`. The tool neither loads nor
 pauses a guest. It only records the label.
 
 ```sh
-CANAVERAL_LAB_HOME=~/.lima-canaveral node tools/lab/loss-clock-measure.mjs measure \
+CANAVERAL_LAB_HOME=~/.lima-cvl node tools/lab/loss-clock-measure.mjs measure \
   DEPLOY_RECEIPT OUTPUT_DIR [SECONDS [INTERVAL_MS [CONDITION]]]
 ```
 
@@ -1130,10 +1146,10 @@ timestamps. Use a new evidence directory, with an existing parent outside
 the source tree. Partitions and pauses require a duration of 1–300 seconds.
 The host uses Node.js for millisecond timestamps. Both guests need the
 `/etc/canaveral-lab-guest` marker that the current provisioner installs.
-This command drops packets from `cnv-lab-a` to `cnv-lab-b` for 45 seconds.
+This command drops packets from `cvl-lab-a` to `cvl-lab-b` for 45 seconds.
 
 ```sh
-tools/lab/lab fault cnv-lab-a cnv-lab-b partition-one-way "$TMPDIR/fault-a-to-b" 45
+tools/lab/lab fault cvl-lab-a cvl-lab-b partition-one-way "$TMPDIR/fault-a-to-b" 45
 ```
 
 | Mode | Effect |
@@ -1170,7 +1186,7 @@ the Mac. Use `CANAVERAL_LAB_PROFILE=phase1` with the dedicated
 ```sh
 CANAVERAL_LAB_FAULT_DAEMON_UNIT=phase1-control.service \
 CANAVERAL_LAB_FAULT_DAEMON_BINARY="/opt/canaveral-lab/runtimes/$PIN/canaverald" \
-  tools/lab/lab fault cnv-lab-c1 cnv-lab-h1 daemon-pause "$TMPDIR/pause-c1" 45
+  tools/lab/lab fault cvl-lab-c1 cvl-lab-h1 daemon-pause "$TMPDIR/pause-c1" 45
 ```
 
 Run cuts on different ordered pairs in parallel, even when they share an actor.
@@ -1235,7 +1251,7 @@ transactions. Use the UTC events in each guest log to find the interval
 when all sides of the cut were active.
 
 ```bash
-tools/lab/lab fault-group cnv-lab-c1,cnv-lab-c2 cnv-lab-c3,cnv-lab-c4,cnv-lab-h1 \
+tools/lab/lab fault-group cvl-lab-c1,cvl-lab-c2 cvl-lab-c3,cvl-lab-c4,cvl-lab-h1 \
   paths "$RUN/fault-topology.json" "$RUN/split" 60
 ```
 
@@ -1304,7 +1320,7 @@ including `BPF_PROG_RUN`. They obtain `CAP_NET_ADMIN` and `CAP_BPF` inside
 the guest, mount private bpffs and use private lock directories.
 
 ```sh
-tools/lab/lab mesh-native cnv-lab-c1 /path/to/mesh-worktree REF
+tools/lab/lab mesh-native cvl-lab-c1 /path/to/mesh-worktree REF
 ```
 
 For the hosted **Project network packets (Ubuntu)** fixture, use a running
@@ -1315,7 +1331,7 @@ with a Git archive, reuses the guest-only Cargo cache and lets the fixture
 enter its privileged namespaces inside the guest.
 
 ```sh
-tools/lab/lab networks-native cnv-lab-c1 /path/to/networks-worktree REF
+tools/lab/lab networks-native cvl-lab-c1 /path/to/networks-worktree REF
 ```
 
 For the hosted **Enrolled Linux container executor (Ubuntu)** fixture,
@@ -1325,7 +1341,7 @@ test daemons, and a disposable network namespace. The harness archives the
 trusted ref and supplies guest scratch space for the fixture.
 
 ```sh
-tools/lab/lab executor-native cnv-lab-c1 /path/to/executor-worktree REF
+tools/lab/lab executor-native cvl-lab-c1 /path/to/executor-worktree REF
 ```
 
 The harness does not check refs for the QEMU and installer trials. For

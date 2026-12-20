@@ -1,7 +1,7 @@
 // Phase 1 proof 6 on the managed three-voter phase1 lab: a change of control
 // membership and a leader change inside one 90 s lease, with no node recorded
 // as lost early. The membership change is an addition: the spare control slot
-// cnv-lab-c4 is staged as a caught-up learner before the window and promoted
+// cvl-lab-c4 is staged as a caught-up learner before the window and promoted
 // to a fourth voter inside it. The leader is then paused through lab fault so
 // the other voters elect a successor. Nothing is removed, and renewal pinning
 // and loss policy stay as the daemon has them. See
@@ -29,9 +29,9 @@ const scope = 'D106 VM rehearsal on one Mac: Linux voters and hosts in nested-KV
 const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const ns = /^(0|[1-9][0-9]{0,19})$/;
 const invocation = /^[0-9a-f]{32}$/;
-const slots = ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-h1', 'cnv-lab-h2'];
+const slots = ['cvl-lab-c1', 'cvl-lab-c2', 'cvl-lab-c3', 'cvl-lab-h1', 'cvl-lab-h2'];
 const endpoints = ['198.18.124.1', '198.18.124.2', '198.18.124.3', '198.18.124.5', '198.18.124.6'];
-const staged = Object.freeze({ guest: 'cnv-lab-c4', role: 'control', endpoint: '198.18.124.4' });
+const staged = Object.freeze({ guest: 'cvl-lab-c4', role: 'control', endpoint: '198.18.124.4' });
 // Lima's user-v2 network shares eth0: its gateway takes .2 when a guest
 // holds .1, so .1 is a valid guest address unless .2 is a guest too.
 const management = /^192\.168\.104\.([1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-4])$/;
@@ -47,7 +47,7 @@ const admissionRefused = 'loss_raft_admission_refused';
 const bootstrapNeeded = { ordinaryRenewal: true, protectedHostFailover: true, labLossTiming: true };
 const labPath = fileURLToPath(new URL('./lab', import.meta.url));
 // The restore advice once staging may have changed c4 or the roster.
-const restoreHint = 'cnv-lab-c4 staging began, so c4 may be enrolled outside the three-voter topology. Run ' +
+const restoreHint = 'cvl-lab-c4 staging began, so c4 may be enrolled outside the three-voter topology. Run ' +
   'tools/lab/lab reset --confirm (four voters), then deploy with --voters=3 before host-loss or another proof 6.';
 
 // The checkout this runner ran from, read locally from git. A revision that
@@ -181,7 +181,7 @@ export function proof6Plan(receipt, { workload, witness, pauseS, profile, profil
     new Set(receipt.guests.map(slot => slot.management_ipv4)).size === slots.length &&
     gatewayFree(receipt.guests.map(slot => slot.management_ipv4)) &&
     new Set(receipt.guests.map(slot => slot.node_id)).size === slots.length,
-  'Expected a deployed three-voter receipt with exactly cnv-lab-c1 to c3, h1 and h2; c4 must be a spare.');
+  'Expected a deployed three-voter receipt with exactly cvl-lab-c1 to c3, h1 and h2; c4 must be a spare.');
   const guests = receipt.guests.map((slot, i) => ({
     guest: slot.guest, role: slot.expected_role, node_id: slot.node_id, boot_id: slot.boot_id,
     management_ipv4: slot.management_ipv4, endpoint: endpoints[i], placement: slot.placement,
@@ -197,7 +197,7 @@ export function proof6Plan(receipt, { workload, witness, pauseS, profile, profil
   requireProof6(guests.slice(3).every(slot => slot.placement?.roster_loaded === true),
     'Both hosts must have loaded VM placement.');
   const observer = guests.find(slot => slot.guest === witness && slot !== voters[0]);
-  requireProof6(observer, 'The witness must be another guest of this deployment than cnv-lab-c1.');
+  requireProof6(observer, 'The witness must be another guest of this deployment than cvl-lab-c1.');
   requireProof6(typeof workload === 'string' && uuid.test(workload), 'Expected the replica reservation UUID from workloadId.');
   pauseS ??= proof6Limits.pause_default_s;
   requireProof6(Number.isSafeInteger(pauseS) && pauseS >= proof6Limits.pause_min_s && pauseS <= proof6Limits.pause_max_s,
@@ -436,7 +436,7 @@ export async function runProof6(plan, io, output) {
 
   // Membership through c1's lab operator session, as lab deploy submits it.
   const controlSet = () => waitFor(async () => (await io.deploy(seed, 'roster')).controlSet, proof6Limits.membership_s * 1000,
-    'Could not read the control set through cnv-lab-c1.');
+    'Could not read the control set through cvl-lab-c1.');
   const revision = ({ term, index, leader }) => ({ term, index, leader });
   const submit = (id, request) => { mutating(`membership ${request.action}`); return io.deploy(seed, 'membership', [id], request); };
   const finishMembership = async ({ kind, operationId, expectedRevision }) => {
@@ -503,11 +503,11 @@ export async function runProof6(plan, io, output) {
       gatewayFree([...guests.map(slot => slot.management_ipv4), spare.address]) &&
       spare.mesh_endpoints == null && spare.pending === false && spare.replacing_build === false &&
       (spare.identity == null || spare.identity.installation_id === plan.receipt.installation_id),
-    'cnv-lab-c4 must hold the staged build, no mesh, no pending enrolment and no other installation.');
+    'cvl-lab-c4 must hold the staged build, no mesh, no pending enrolment and no other installation.');
     requireProof6(typeof spare.lab_guest === 'boolean' && Object.hasOwn(spare, 'lab_settings') &&
       (spare.lab_settings === null ? spare.identity == null && !spare.active : sameLabSettings(spare.lab_settings, plannedLab)) &&
       (!anyLab(plan.labControls) || spare.lab_guest === true),
-    'cnv-lab-c4 must report an installed configuration with the receipt\'s lab_controls, or none before enrolment, ' +
+    'cvl-lab-c4 must report an installed configuration with the receipt\'s lab_controls, or none before enrolment, ' +
       'and the lab guest marker those settings need.');
     evidence.staged_descriptor = { lab_settings: spare.lab_settings, lab_guest: spare.lab_guest, identity: spare.identity ?? null,
       active: spare.active, replicated: spare.replicated ?? null };
@@ -531,7 +531,7 @@ export async function runProof6(plan, io, output) {
     // reach the leader, so the addition is submitted while c1 leads.
     const leader = agreedLeader(states.slice(0, 3).map(state => state.raftLeader));
     requireProof6(leader?.nodeId === seed.node_id,
-      'The three voters do not agree that cnv-lab-c1 leads; only its operator session can submit membership.');
+      'The three voters do not agree that cvl-lab-c1 leads; only its operator session can submit membership.');
     evidence.leader_before = leader;
     // The loss path is eligible only if every voter has committed failover and
     // lab timing and applied exactly the planned measured-lab profile.
@@ -577,7 +577,7 @@ export async function runProof6(plan, io, output) {
       const before = spareInspection(spare);
       const { candidate, covered } = measuredSpare(plan, evidence, before);
       requireProof6(!set.pending && set.progress?.some(peer => peer.nodeId === candidate.node_id &&
-        peer.promotionBlocker === null), 'Measured cnv-lab-c4 must already be a caught-up learner.');
+        peer.promotionBlocker === null), 'Measured cvl-lab-c4 must already be a caught-up learner.');
       evidence.loss_coverage = { before, measurement_set: covered.measurement_set,
         measured_voters: covered.measured_voters, unmeasured_voters: [],
         basis: 'The committed measurement set covers the voters and the staged learner on this boot.' };
@@ -594,19 +594,19 @@ export async function runProof6(plan, io, output) {
       step('stage');
       mutating('offer');
       const offer = await io.deploy(seed, 'offer', [c4.guest]);
-      requireProof6(typeof offer?.joinString === 'string' && offer.joinString.startsWith('cnv1.'), 'Invalid enrolment offer for cnv-lab-c4.');
+      requireProof6(typeof offer?.joinString === 'string' && offer.joinString.startsWith('cnv1.'), 'Invalid enrolment offer for cvl-lab-c4.');
       mutating('join');
       await io.deploy(c4, 'join', [], offer);
       step('join');
       spare = await io.deploy(c4, 'inspect');
       requireProof6(spare.identity?.installation_id === plan.receipt.installation_id && uuid.test(spare.identity.node_id ?? ''),
-        'cnv-lab-c4 enrolment did not confirm the installation.');
+        'cvl-lab-c4 enrolment did not confirm the installation.');
     }
     c4.node_id = spare.identity.node_id;
     evidence.staged = { guest: c4.guest, node_id: c4.node_id, boot_id: c4.boot_id, management_ipv4: spare.address };
     let current = await controlSet();
     requireProof6(!current.current.voterSets.some(voters => voters.includes(c4.node_id)),
-      'cnv-lab-c4 is already a voter; reset with --voters=4 before another run.');
+      'cvl-lab-c4 is already a voter; reset with --voters=4 before another run.');
     if (current.pending) {
       requireProof6(['add_learner', 'update_endpoints'].includes(current.pending.kind) &&
         sameIds(current.pending.nodes, [c4.node_id]), 'A different membership change is pending.');
@@ -626,7 +626,7 @@ export async function runProof6(plan, io, output) {
       await io.deploy(c4, 'install');
       spare = await io.deploy(c4, 'inspect');
       requireProof6(spare.active === true && spare.replacing_build === false && spare.identity?.node_id === c4.node_id,
-        'cnv-lab-c4 service or build verification failed after install.');
+        'cvl-lab-c4 service or build verification failed after install.');
       step('install');
     }
     const endpointsId = endpointOperation(c4.node_id);
@@ -634,25 +634,25 @@ export async function runProof6(plan, io, output) {
     const committed = await waitFor(async () => {
       const result = await io.deploy(seed, 'membership-receipt', [endpointsId], { action: 'apply', expectedRevision: expected });
       return (result.position || result.missing) && result;
-    }, proof6Limits.membership_s * 1000, 'Could not check the committed cnv-lab-c4 endpoints.');
+    }, proof6Limits.membership_s * 1000, 'Could not check the committed cvl-lab-c4 endpoints.');
     if (committed.missing) {
       await membership('update_endpoints', await io.deploy(c4, 'endpoints'), endpointsId);
       step('update_endpoints');
     }
     await waitFor(async () => (await controlSet()).progress?.some(peer => peer.nodeId === c4.node_id &&
-      peer.promotionBlocker === null), proof6Limits.catch_up_s * 1000, 'cnv-lab-c4 did not catch up as a learner.');
+      peer.promotionBlocker === null), proof6Limits.catch_up_s * 1000, 'cvl-lab-c4 did not catch up as a learner.');
     step('caught_up');
     await runningLab(c4);
     // The learner reports its own role and the profile it has replicated.
     const learner = await waitFor(async () => {
       const state = await io.deploy(c4, 'status');
       return state?.controlJoinRole === 'learner' && !eligibilityGap(state, plan.profile.applied) && state;
-    }, proof6Limits.ready_s * 1000, 'cnv-lab-c4 did not report controlJoinRole learner with the applied profile.');
+    }, proof6Limits.ready_s * 1000, 'cvl-lab-c4 did not report controlJoinRole learner with the applied profile.');
     evidence.staged.status = { controlJoinRole: learner.controlJoinRole, bootstrapOptions: learner.bootstrapOptions,
       lossTiming: learner.lossTiming };
     const unit = await units(c4);
     requireProof6(unit.boot_id === c4.boot_id && unit.core?.active === 'active' && invocation.test(unit.core.invocation ?? '') &&
-      ns.test(unit.realtime_ns ?? ''), 'cnv-lab-c4 daemon is not active after staging.');
+      ns.test(unit.realtime_ns ?? ''), 'cvl-lab-c4 daemon is not active after staging.');
     evidence.identities.before[c4.guest] = { boot_id: unit.boot_id, realtime_ns: unit.realtime_ns, core: unit.core, supervisor: null };
     since[c4.guest] = sinceOf(unit.realtime_ns);
 
@@ -701,7 +701,7 @@ export async function runProof6(plan, io, output) {
     // poll that starts or completes too late never leads to the pause.
     const confirmers = [...voters, c4];
     const deadline = confirmBy(BigInt(evidence.activation.requested_mac_ns), BigInt(evidence.activation.confirmed_mac_ns));
-    const unconfirmed = `The four voters did not all confirm cnv-lab-c1 leading in term ${leader.term} after the promotion ` +
+    const unconfirmed = `The four voters did not all confirm cvl-lab-c1 leading in term ${leader.term} after the promotion ` +
       'in time to pause it.';
     evidence.activation.polls = [];
     for (;;) {
@@ -750,7 +750,7 @@ export async function runProof6(plan, io, output) {
       const seen = read.value && agreedLeader(read.value.map(state => state.raftLeader));
       if (seen && seen.term > leader.term && electorate.some(slot => slot.node_id === seen.nodeId)) return { read, seen };
       notBefore = read.mac_sent_ns;
-    }, proof6Limits.election_s * 1000, 'cnv-lab-c2, c3 and c4 did not agree on a successor.');
+    }, proof6Limits.election_s * 1000, 'cvl-lab-c2, c3 and c4 did not agree on a successor.');
     Object.assign(evidence.election, { previous: leader, successor: elected.seen, not_before_mac_ns: notBefore,
       observed_mac_ns: elected.read.mac_received_ns,
       statuses: Object.fromEntries(electorate.map((slot, i) => [slot.guest, statusRecord(elected.read.value[i])])),
@@ -874,7 +874,7 @@ function confirmationGap(plan, evidence, four) {
   const { seed } = plan;
   const guests = [...plan.voters.map(slot => slot.guest), staged.guest];
   const original = evidence.leader_before;
-  if (!known(original) || original.nodeId !== seed.node_id) return 'cnv-lab-c1 was not the recorded leader before it';
+  if (!known(original) || original.nodeId !== seed.node_id) return 'cvl-lab-c1 was not the recorded leader before it';
   const requested = big(act.requested_mac_ns);
   const settled = big(act.confirmed_mac_ns);
   if (requested === null || settled === null || settled < requested) return 'no timed request and settled roster';
@@ -925,7 +925,7 @@ export function assessProof6(plan, evidence) {
   const bootOf = name => (name === staged.guest ? staged4?.boot_id : guests.find(slot => slot.guest === name)?.boot_id);
   if (evidence.calibrated && (!staged4 || !target ||
       !sameIds(evidence.calibrated, [...controls, target].map(slot => slot.guest)))) {
-    missing.push('The calibrated guests are not the voters, cnv-lab-c4 and the execution host.');
+    missing.push('The calibrated guests are not the voters, cvl-lab-c4 and the execution host.');
   }
   for (const name of evidence.calibrated ?? []) {
     const pair = evidence.clocks?.[name];
@@ -953,13 +953,13 @@ export function assessProof6(plan, evidence) {
   const confirmed = polls.at(-1)?.statuses;
   const changed = polls.some(poll => Object.values(poll?.statuses ?? {})
     .some(state => otherLeader(state?.leader, seed.node_id, evidence.leader_before?.term)));
-  const unsettled = !four ? 'cnv-lab-c4 was never staged' : changed ? 'a poll names another leader or term'
+  const unsettled = !four ? 'cvl-lab-c4 was never staged' : changed ? 'a poll names another leader or term'
     : confirmationGap(plan, evidence, four);
   if (!unsettled) {
     activation = { earliest_ns: act.requested_mac_ns, latest_ns: act.confirmed_mac_ns, voter: staged.guest,
       node_id: staged4.node_id, membership: act.membership };
   } else {
-    missing.push('The promotion of cnv-lab-c4 to a fourth voter was not observed settled with cnv-lab-c1 still leading: ' +
+    missing.push('The promotion of cvl-lab-c4 to a fourth voter was not observed settled with cvl-lab-c1 still leading: ' +
       `${unsettled}.`);
   }
 
@@ -972,7 +972,7 @@ export function assessProof6(plan, evidence) {
     election = { earliest_ns: el.not_before_mac_ns, latest_ns: el.observed_mac_ns, previous: el.previous,
       successor: el.successor, successor_guest: el.successor_guest };
   } else {
-    missing.push('No successor leader among cnv-lab-c2 to c4 was observed in a higher term.');
+    missing.push('No successor leader among cvl-lab-c2 to c4 was observed in a higher term.');
   }
   const pause = evidence.faults?.pause;
   const frozen = rounds.some(round => round.units?.[seed.guest]?.core?.freezer === 'frozen') || big(pause?.mac_confirmed_ns) !== null;
@@ -1067,7 +1067,7 @@ export function assessProof6(plan, evidence) {
   // The promoted c4 reports its role itself, under the daemon's field name.
   if (activation && ![confirmed?.[staged.guest], ...rounds.map(round => round.status?.[staged.guest])]
     .some(state => state?.controlJoinRole === 'voter')) {
-    missing.push('cnv-lab-c4 never reported controlJoinRole voter after the promotion.');
+    missing.push('cvl-lab-c4 never reported controlJoinRole voter after the promotion.');
   }
 
   // Loss path eligibility over the window, from the voters' own status: each
@@ -1100,7 +1100,7 @@ export function assessProof6(plan, evidence) {
   }
   const ineligible = Object.entries(eligibility).filter(([, record]) => record.gaps.length)
     .map(([guest, record]) => `${guest} (${record.gaps.slice(0, 3).join('; ')}${record.gaps.length > 3 ? '; …' : ''})`);
-  if (controls.length < 4) ineligible.push('cnv-lab-c4 (never staged)');
+  if (controls.length < 4) ineligible.push('cvl-lab-c4 (never staged)');
 
   // Leadership by a voter whose controller error the profile never measured.
   // Every direct observation counts, not only agreed ones: a voter or host

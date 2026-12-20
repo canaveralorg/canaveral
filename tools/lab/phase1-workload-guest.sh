@@ -1,5 +1,5 @@
 #!/bin/bash
-# Streamed to cnv-lab-c1 by phase1-workload.mjs, after lab has checked the
+# Streamed to cvl-lab-c1 by phase1-workload.mjs, after lab has checked the
 # deployed slots under the lifecycle lock. Declares or reads the lab's
 # protected Linux VM through the operator session that deploy left on c1.
 # The session, the CLI's error text and operator files never leave c1: only
@@ -24,7 +24,7 @@ privileged=false
 if [[ ${1:-} == --privileged && $EUID == 0 ]]; then privileged=true; shift; fi
 # The build, slot, mesh endpoint, management address, installation and node
 # all come from the deployment receipt the Mac checked.
-[[ $# -ge 7 && $1 =~ ^[0-9a-f]{64}$ && $2 == cnv-lab-c1 && $3 == 198.18.124.1 &&
+[[ $# -ge 7 && $1 =~ ^[0-9a-f]{64}$ && $2 == cvl-lab-c1 && $3 == 198.18.124.1 &&
   $4 =~ ^192\.168\.104\.[0-9]{1,3}$ && $5 =~ $uuid_re && $6 =~ $uuid_re ]] ||
   die 'expected the build digest, the c1 slot and its receipt identity'
 [[ $(uname -s) == Linux && $(uname -m) == aarch64 ]] || die 'requires a Linux ARM64 guest'

@@ -135,7 +135,7 @@ boot_id() {
 # lab source tree.
 guard() {
   local virt
-  [[ $guest =~ ^cnv-lab-[a-z0-9]([a-z0-9-]{0,22}[a-z0-9])?$ ]] || die 'GUEST must be a cnv-lab-* lab guest name'
+  [[ $guest =~ ^cvl-lab-[a-z0-9]([a-z0-9-]{0,22}[a-z0-9])?$ ]] || die 'GUEST must be a cvl-lab-* lab guest name; finish a cnv-lab-* guest with the older checkout that created it'
   [[ $(uname -s) == Linux && $(uname -m) == aarch64 ]] || die 'requires a Linux ARM64 guest'
   [[ $EUID == 0 ]] || die 'run as guest root: tools/lab/lab run GUEST --root -- bash -s -- ...'
   [[ -f $marker && ! -L $marker && $(stat -c '%u %a' -- "$marker") == '0 600' ]] ||

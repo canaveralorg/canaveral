@@ -35,7 +35,7 @@ verify_owner() {
 # Control slots hold the replica identity; host-only slots hold enrolment.
 identity() {
   local name=$1
-  if [[ $name == cnv-lab-c* ]]; then
+  if [[ $name == cvl-lab-c* ]]; then
     runuser -u "$account" -- jq -ce '{installation_id:.installationId, node_id:.nodeId}' "$state/identity.json"
   else
     runuser -u "$account" -- jq -ce '{installation_id, node_id}' "$state/node-enrolment.json"
@@ -124,7 +124,7 @@ observe() {
   verify_owner "$pin" "$name" "$address"
   boot=$(cat "$proc/sys/kernel/random/boot_id")
   since=$(installed_since) || exit 1
-  if [[ $name == cnv-lab-h* ]]; then
+  if [[ $name == cvl-lab-h* ]]; then
     role=host
     executions=$(executions "$boot" "$since")
   else
@@ -142,7 +142,7 @@ observe() {
 loss_timing_main() {
   local pin=$1 name=$2 operation=$3
   shift 3
-  [[ $pin =~ ^[0-9a-f]{64}$ && $name =~ ^cnv-lab-(c[1-4]|h[12])$ ]] || die 'expected a build digest and phase1 slot'
+  [[ $pin =~ ^[0-9a-f]{64}$ && $name =~ ^cvl-lab-(c[1-4]|h[12])$ ]] || die 'expected a build digest and phase1 slot'
   case $operation in
     observe)
       [[ $# == 1 && $1 =~ ^192\.168\.104\.[0-9]{1,3}$ ]] || die 'observe takes the management address'

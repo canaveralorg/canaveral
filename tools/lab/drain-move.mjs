@@ -17,7 +17,7 @@ const label = 'linux-arm64-vm-rehearsal';
 const scope = 'Single-Mac VM rehearsal of a planned drain move. Not native hardware evidence.';
 const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const ns = /^(0|[1-9][0-9]{0,19})$/;
-const names = ['c1', 'c2', 'c3', 'c4', 'h1', 'h2'].map(slot => 'cnv-lab-' + slot);
+const names = ['c1', 'c2', 'c3', 'c4', 'h1', 'h2'].map(slot => 'cvl-lab-' + slot);
 const exitCodes = { passed: 0, failed: 1, inconclusive: 3, unsupported: 4 };
 const resourceKeys = ['cpuMillicores', 'memoryBytes', 'diskBytes', 'gpuMemoryBytes'];
 const adminKeys = ['name', 'state', 'incarnation', 'roles', 'budgets', 'tenancy'];

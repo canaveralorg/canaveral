@@ -27,10 +27,10 @@ const workload = '50000000-0000-0000-0000-000000000001';
 const pin = 'a'.repeat(64);
 const commit = 'b'.repeat(40);
 const limits = { poll_ms: 1000, stable_polls: 3, ready_ms: 20_000, confirm_ms: 10_000 };
-const voterNames = ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-c4'];
+const voterNames = ['cvl-lab-c1', 'cvl-lab-c2', 'cvl-lab-c3', 'cvl-lab-c4'];
 
 function receipt({ voters = 4, labControls = { raftCuts: false, lossTimingProfile: true }, ...options } = {}) {
-  const names = [...Array.from({ length: voters }, (_, i) => `cnv-lab-c${i + 1}`), 'cnv-lab-h1', 'cnv-lab-h2'];
+  const names = [...Array.from({ length: voters }, (_, i) => `cvl-lab-c${i + 1}`), 'cvl-lab-h1', 'cvl-lab-h2'];
   const endpoints = [...Array.from({ length: voters }, (_, i) => i + 1), 5, 6];
   return {
     status: 'deployed', build_sha256: pin, commit, installation_id: installation, voters,
@@ -129,7 +129,7 @@ function cluster(scenario = {}) {
           ...(scenario.stranger ? [{ execution: e2, node: node(3), host_boot: boot(3), workload, grants: 1 }] : []),
         ],
         conditions: host ? null : scenario.conditions?.[slot.guest] ?? [],
-        executions: !host ? null : slot.guest === 'cnv-lab-h1'
+        executions: !host ? null : slot.guest === 'cvl-lab-h1'
           ? [{ execution: e1, deadline: true, stopped: scenario.stopped ?? false }]
           : [{ execution: e2, deadline: true, stopped: scenario.stopped ?? false }],
       };
@@ -187,8 +187,8 @@ test('phase1 loss timing apply restarts followers before the leader and confirms
   assert.equal(result.status, 'applied', result.error);
   assert.equal(result.applied, true);
   assert.equal(result.changed, true);
-  assert.deepEqual(result.order, ['cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-c4', 'cnv-lab-c1']);
-  assert.deepEqual(changes(io), ['c2', 'c3', 'c4', 'c1'].flatMap(slot => [['place', `cnv-lab-${slot}`], ['restart', `cnv-lab-${slot}`]]));
+  assert.deepEqual(result.order, ['cvl-lab-c2', 'cvl-lab-c3', 'cvl-lab-c4', 'cvl-lab-c1']);
+  assert.deepEqual(changes(io), ['c2', 'c3', 'c4', 'c1'].flatMap(slot => [['place', `cvl-lab-${slot}`], ['restart', `cvl-lab-${slot}`]]));
   // Every voter is inspected before the first change.
   const firstChange = io.calls.findIndex(([verb]) => verb === 'place');
   assert.deepEqual(io.calls.slice(0, firstChange).filter(([verb]) => verb === 'inspect').length, 4 + 1);
@@ -215,25 +215,25 @@ test('phase1 loss timing apply is idempotent and continues a partial application
   assert.deepEqual(done.calls.filter(([verb]) => !['status', 'observe'].includes(verb)), []);
 
   // A rerun after the committed line was logged is a retry, not a stale version.
-  const logged = cluster({ committed: { ...expected }, conditions: { 'cnv-lab-c2': [{ condition: 'loss_timing_profile_committed',
+  const logged = cluster({ committed: { ...expected }, conditions: { 'cvl-lab-c2': [{ condition: 'loss_timing_profile_committed',
     version: 2, digest: `sha256:${expected.sha256}`, count: 1 }] } });
   assert.equal((await applyLossTiming(input(), logged, limits)).status, 'applied');
 
   // c2 holds and loaded the profile and c3 holds it from an earlier run.
   const loaded = { state: 'loaded', version: '2', digest: `sha256:${expected.sha256}` };
-  const partial = cluster({ files: { 'cnv-lab-c2': 'current', 'cnv-lab-c3': 'current', 'cnv-lab-c4': 'stale' },
-    loaded: { 'cnv-lab-c2': loaded }, committed: { status: 'applied', version: '1', provenance: 'measured-lab',
+  const partial = cluster({ files: { 'cvl-lab-c2': 'current', 'cvl-lab-c3': 'current', 'cvl-lab-c4': 'stale' },
+    loaded: { 'cvl-lab-c2': loaded }, committed: { status: 'applied', version: '1', provenance: 'measured-lab',
       sha256: 'c'.repeat(64), meshDrain: true } });
   const continued = await applyLossTiming(input(), partial, limits);
   assert.equal(continued.status, 'applied', continued.error);
-  assert.deepEqual(changes(partial), [['restart', 'cnv-lab-c3'], ['place', 'cnv-lab-c4'], ['restart', 'cnv-lab-c4'],
-    ['place', 'cnv-lab-c1'], ['restart', 'cnv-lab-c1']]);
-  assert.deepEqual(continued.steps[0], { guest: 'cnv-lab-c2', leader: false, placed: false, restarted: false, ready: true });
+  assert.deepEqual(changes(partial), [['restart', 'cvl-lab-c3'], ['place', 'cvl-lab-c4'], ['restart', 'cvl-lab-c4'],
+    ['place', 'cvl-lab-c1'], ['restart', 'cvl-lab-c1']]);
+  assert.deepEqual(continued.steps[0], { guest: 'cvl-lab-c2', leader: false, placed: false, restarted: false, ready: true });
 
-  const ignored = cluster({ files: { 'cnv-lab-c2': 'stale' }, loaded: { 'cnv-lab-c2': { state: 'stale' } } });
+  const ignored = cluster({ files: { 'cvl-lab-c2': 'stale' }, loaded: { 'cvl-lab-c2': { state: 'stale' } } });
   const reapplied = await applyLossTiming(input(), ignored, limits);
   assert.equal(reapplied.status, 'applied', reapplied.error);
-  assert.deepEqual(changes(ignored).slice(0, 2), [['place', 'cnv-lab-c2'], ['restart', 'cnv-lab-c2']]);
+  assert.deepEqual(changes(ignored).slice(0, 2), [['place', 'cvl-lab-c2'], ['restart', 'cvl-lab-c2']]);
 
   // Every voter loaded it and the leader's proposal is in flight: nothing restarts and the term stays.
   const pending = cluster({ files: Object.fromEntries(voterNames.map(guest => [guest, 'current'])),
@@ -260,17 +260,17 @@ test('phase1 loss timing apply refuses before any change', async () => {
     [{ version: 3 }, {}, /not the expected 3/],
     [{ measurementBytes: [] }, {}, /measurement receipts/],
     [{}, { stopped: true }, /No execution the profile covers is live/],
-    [{}, { configured: 'cnv-lab-c3' }, /cnv-lab-c3: a loss timing profile is already configured/],
+    [{}, { configured: 'cvl-lab-c3' }, /cvl-lab-c3: a loss timing profile is already configured/],
     [{}, { stranger: true }, /granted renewal to node .* not a host/],
     [{}, { noTiming: true }, /does not report lossTiming/],
     [{}, { committed: { ...expected, version: '3', sha256: 'd'.repeat(64) } }, /newer profile version/],
     [{}, { committed: { ...expected, sha256: 'd'.repeat(64) } }, /different profile with version 2/],
     [{}, { committed: { ...expected, extra: true } }, /invalid lossTiming/],
-    [{}, { conditions: { 'cnv-lab-c1': [{ condition: 'loss_timing_profile_committed', version: 3, digest: null, count: 1 }] } },
+    [{}, { conditions: { 'cvl-lab-c1': [{ condition: 'loss_timing_profile_committed', version: 3, digest: null, count: 1 }] } },
       /only newer versions/],
-    [{}, { inspectFails: 'cnv-lab-c4' }, /Guest transfer/],
-    [{}, { onStatus: (sim, slot, state) => { if (slot.guest === 'cnv-lab-h2' && sim.clock > 0) state.boot_id = boot(9); } },
-      /cnv-lab-h2 booted again/],
+    [{}, { inspectFails: 'cvl-lab-c4' }, /Guest transfer/],
+    [{}, { onStatus: (sim, slot, state) => { if (slot.guest === 'cvl-lab-h2' && sim.clock > 0) state.boot_id = boot(9); } },
+      /cvl-lab-h2 booted again/],
     [{}, { onStatus: (sim, slot, state) => { if (sim.clock > 0 && slot.role === 'control') state.raftLeader.term = 5; } }, /leader changed/],
     [{}, { onStatus: (sim, slot, state) => { if (slot.role === 'host') state.mesh.gate = 'closed'; } }, /not ready in 20 s.*open mesh gate/],
   ];
@@ -284,42 +284,42 @@ test('phase1 loss timing apply refuses before any change', async () => {
   const result = await applyLossTiming(input({ measurementBytes: list, profileBytes: profile({ list }) }), missing, limits);
   assert.equal(result.status, 'missing_evidence');
   assert.equal(result.measured_voters, null);
-  assert.deepEqual(result.missing, [`lostHostNs for cnv-lab-h2 (execution ${e2}).`]);
+  assert.deepEqual(result.missing, [`lostHostNs for cvl-lab-h2 (execution ${e2}).`]);
   assert.deepEqual(missing.calls.filter(([verb]) => verb === 'inspect' || verb === 'place' || verb === 'restart'), []);
 });
 
 test('phase1 loss timing apply aborts at the first change and reports partial work', async () => {
-  const election = cluster({ afterRestart: (sim, guest) => { if (guest === 'cnv-lab-c3') { sim.term = 5; sim.leader = node(4); } } });
+  const election = cluster({ afterRestart: (sim, guest) => { if (guest === 'cvl-lab-c3') { sim.term = 5; sim.leader = node(4); } } });
   const aborted = await applyLossTiming(input(), election, limits);
   assert.equal(aborted.status, 'aborted');
-  assert.match(aborted.error, /After cnv-lab-c3: the leader changed to .*4 in term 5/);
+  assert.match(aborted.error, /After cvl-lab-c3: the leader changed to .*4 in term 5/);
   assert.deepEqual(aborted.steps.map(step => [step.guest, step.placed, step.restarted, step.ready ?? false]),
-    [['cnv-lab-c2', true, true, true], ['cnv-lab-c3', true, true, false]]);
+    [['cvl-lab-c2', true, true, true], ['cvl-lab-c3', true, true, false]]);
   assert.equal(changes(election).length, 4);
   assert.match(aborted.recovery, /Rerun the same apply/);
 
-  const failed = cluster({ restartFails: 'cnv-lab-c4' });
+  const failed = cluster({ restartFails: 'cvl-lab-c4' });
   const stopped = await applyLossTiming(input(), failed, limits);
   assert.equal(stopped.status, 'aborted');
-  assert.deepEqual(changes(failed).at(-1), ['restart', 'cnv-lab-c4']);
+  assert.deepEqual(changes(failed).at(-1), ['restart', 'cvl-lab-c4']);
 
-  const stuck = cluster({ afterRestart: (sim, guest) => { if (guest === 'cnv-lab-c2') sim.voters[guest].starting = 1e6; } });
+  const stuck = cluster({ afterRestart: (sim, guest) => { if (guest === 'cvl-lab-c2') sim.voters[guest].starting = 1e6; } });
   const slow = await applyLossTiming(input(), stuck, limits);
   assert.equal(slow.status, 'aborted');
-  assert.match(slow.error, /After cnv-lab-c2: not ready in 20 s.*cnv-lab-c2: active service/);
+  assert.match(slow.error, /After cvl-lab-c2: not ready in 20 s.*cvl-lab-c2: active service/);
   assert.equal(changes(stuck).length, 2);
 
   const repinned = cluster({ onStatus: (sim, slot, state) => {
-    if (slot.guest === 'cnv-lab-c4' && sim.voters['cnv-lab-c2'].file === 'current') state.renewalRosterPin.membershipChanged = true;
+    if (slot.guest === 'cvl-lab-c4' && sim.voters['cvl-lab-c2'].file === 'current') state.renewalRosterPin.membershipChanged = true;
   } });
   const pinned = await applyLossTiming(input(), repinned, limits);
   assert.equal(pinned.status, 'aborted');
-  assert.match(pinned.error, /cnv-lab-c4 renewal pin changed/);
+  assert.match(pinned.error, /cvl-lab-c4 renewal pin changed/);
 
   const silent = cluster({ neverCommit: true });
   const unconfirmed = await applyLossTiming(input(), silent, limits);
   assert.equal(unconfirmed.status, 'unconfirmed');
-  assert.deepEqual(unconfirmed.observed['cnv-lab-c1'], { status: 'absent' });
+  assert.deepEqual(unconfirmed.observed['cvl-lab-c1'], { status: 'absent' });
   assert.equal(exitCodes.unconfirmed, 2);
 });
 
@@ -363,7 +363,7 @@ test('phase1 loss timing apply serializes and digests a profile as the daemon do
 });
 
 test('phase1 loss timing apply command validates its arguments and the lab home before any guest call', async t => {
-  const directory = mkdtempSync(join(tmpdir(), 'cnv-loss-apply.'));
+  const directory = mkdtempSync(join(tmpdir(), 'cvl-loss-apply.'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const files = { receipt: join(directory, 'receipt.json'), profile: join(directory, 'profile.json') };
   writeFileSync(files.receipt, JSON.stringify(receipt()));
@@ -373,7 +373,7 @@ test('phase1 loss timing apply command validates its arguments and the lab home 
   assert.equal(await main(['apply', files.receipt, files.profile, '2', ...paths], { io: cluster(), limits,
     log: text => { output = text; } }), 0);
   assert.equal(JSON.parse(output).status, 'applied');
-  const election = cluster({ afterRestart: (sim, guest) => { if (guest === 'cnv-lab-c2') sim.term = 9; } });
+  const election = cluster({ afterRestart: (sim, guest) => { if (guest === 'cvl-lab-c2') sim.term = 9; } });
   assert.equal(await main(['apply', files.receipt, files.profile, '2', ...paths], { io: election, limits, log: () => {} }), 2);
   const partial = measurements({ skip: ['lostHostNs 6'] });
   writeFileSync(join(directory, 'partial.json'), profile({ list: partial }));
@@ -393,14 +393,14 @@ test('phase1 loss timing apply command validates its arguments and the lab home 
 // Source the guest script against a temporary root. Bash functions shadow
 // systemctl, journalctl, runuser, readlink and, off Linux, GNU stat and mv.
 function guest(t, body, env = {}) {
-  const directory = mkdtempSync(join(tmpdir(), 'cnv-loss-apply-guest.'));
+  const directory = mkdtempSync(join(tmpdir(), 'cvl-loss-apply-guest.'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   mkdirSync(join(directory, 'proc/sys/kernel/random'), { recursive: true });
   mkdirSync(join(directory, 'proc/77'), { recursive: true });
   writeFileSync(join(directory, 'proc/sys/kernel/random/boot_id'), `${boot(1)}\n`);
   writeFileSync(join(directory, 'proc/77/environ'), 'PATH=/usr/bin\0HOME=/var/lib/canaveral-core\0');
   writeFileSync(join(directory, 'marker'), '');
-  writeFileSync(join(directory, 'owner'), JSON.stringify({ build_sha256: pin, guest: 'cnv-lab-c1', address: '192.168.104.2' }));
+  writeFileSync(join(directory, 'owner'), JSON.stringify({ build_sha256: pin, guest: 'cvl-lab-c1', address: '192.168.104.2' }));
   writeFileSync(join(directory, 'identity.json'), JSON.stringify({ installationId: installation, nodeId: node(1), epoch: 1 }));
   const config = Buffer.from(JSON.stringify({ installed_join: false, control: true, host: false, lab_loss_timing_profile: true }));
   writeFileSync(join(directory, 'config.json'), config);
@@ -409,7 +409,7 @@ function guest(t, body, env = {}) {
       lab_loss_timing_profile: true } } }));
   const envelope = lossTimingEnvelope(installation, parseLossTimingProfile(profile()));
   writeFileSync(join(directory, 'envelope.json'), envelope);
-  const args = [pin, 'cnv-lab-c1', '192.168.104.2', installation, node(1), boot(1), '2', sha(envelope), expected.sha256];
+  const args = [pin, 'cvl-lab-c1', '192.168.104.2', installation, node(1), boot(1), '2', sha(envelope), expected.sha256];
   const result = spawnSync('bash', ['-c', `
     source "$1"
     dir=$2
@@ -477,7 +477,7 @@ test('phase1 loss timing apply guest places the canonical envelope atomically in
     inspect`, { LOADED: loadedLine() });
   assert.equal(placed.status, 0, placed.stderr);
   const read = name => JSON.parse(readFileSync(join(placed.directory, name), 'utf8'));
-  assert.deepEqual(read('before'), { guest: 'cnv-lab-c1', invocation: 'a'.repeat(32), directory: 'absent', file: 'absent',
+  assert.deepEqual(read('before'), { guest: 'cvl-lab-c1', invocation: 'a'.repeat(32), directory: 'absent', file: 'absent',
     loaded: { state: 'unknown' } });
   assert.deepEqual(read('placed'), { placed: true, previous: 'absent' });
   assert.deepEqual(read('again'), { placed: false, previous: 'current' });
@@ -554,11 +554,11 @@ test('phase1 loss timing apply guest refuses foreign files, unmanaged installs a
     [`place ${size} < "$dir/envelope.json" > /dev/null; UNIT_STATE=inactive; restart ${'a'.repeat(32)}`,
       /did not stay active/],
     [`place ${size} < "$dir/envelope.json" > /dev/null; load_wait=2; restart ${'a'.repeat(32)}`, /did not report loading/],
-    [`loss_apply_main ${pin} cnv-lab-h1 192.168.104.6 inspect ${installation} ${node(5)} ${boot(5)} 2 ${'a'.repeat(64)} ${'a'.repeat(64)}`,
+    [`loss_apply_main ${pin} cvl-lab-h1 192.168.104.6 inspect ${installation} ${node(5)} ${boot(5)} 2 ${'a'.repeat(64)} ${'a'.repeat(64)}`,
       /control slot/],
-    [`loss_apply_main ${pin} cnv-lab-c1 192.168.104.2 delete ${installation} ${node(1)} ${boot(1)} 2 ${'a'.repeat(64)} ${'a'.repeat(64)}`,
+    [`loss_apply_main ${pin} cvl-lab-c1 192.168.104.2 delete ${installation} ${node(1)} ${boot(1)} 2 ${'a'.repeat(64)} ${'a'.repeat(64)}`,
       /unknown apply-timing operation/],
-    [`loss_apply_main ${pin} cnv-lab-c1 192.168.104.2 inspect ${installation} ${node(1)} ${boot(1)} 0 ${'a'.repeat(64)} ${'a'.repeat(64)}`,
+    [`loss_apply_main ${pin} cvl-lab-c1 192.168.104.2 inspect ${installation} ${node(1)} ${boot(1)} 0 ${'a'.repeat(64)} ${'a'.repeat(64)}`,
       /invalid profile identity/],
   ];
   for (const [body, message] of cases) {
@@ -573,7 +573,7 @@ test('phase1 loss timing apply guest refuses foreign files, unmanaged installs a
   assert.equal(foreign.stdout.trim(), '{"other":1}');
 });
 
-// Proof 6's three-voter deployment with its spare cnv-lab-c4 staged as a
+// Proof 6's three-voter deployment with its spare cvl-lab-c4 staged as a
 // learner (node 4, boot 4) that replicates whatever the voters commit.
 const receipt3 = () => ({ ...receipt({ voters: 3 }), roster: { membership: { voterSets: [[node(1), node(2), node(3)]] } } });
 const spareInspection = (fields = {}) => ({
@@ -582,7 +582,7 @@ const spareInspection = (fields = {}) => ({
   pending: false, replacing_build: false, mesh_endpoints: null,
   lab_settings: { lab_raft_cuts: false, lab_loss_timing_profile: true }, lab_guest: true, ...fields,
 });
-const candidate = Object.freeze({ guest: 'cnv-lab-c4', role: 'control', node_id: node(4), boot_id: boot(4),
+const candidate = Object.freeze({ guest: 'cvl-lab-c4', role: 'control', node_id: node(4), boot_id: boot(4),
   management_ipv4: '192.168.104.5' });
 // c4 measures voter bounds only; survivor bounds come from the mesh guests.
 function spareMeasurements() {
@@ -599,7 +599,7 @@ function spareCluster(scenario = {}, { inspection = spareInspection(), learner }
   const io = cluster({ expected: spareExpected, ...scenario, onStatus(sim, slot, state) {
     state.mesh = { gate: 'open', peers };
     state.lastApplied = 815;
-    if (slot.guest === 'cnv-lab-c4') {
+    if (slot.guest === 'cvl-lab-c4') {
       Object.assign(state, { identity: { installation_id: installation, node_id: node(4) }, controlJoinRole: 'learner',
         raftLeader: { status: 'unknown', reason: 'quorum_unavailable' } });
       learner?.(sim, state);
@@ -622,13 +622,13 @@ test('phase1 loss timing apply with a candidate learner confirms it before and a
   const result = await applyLossTiming(spareInput(), io, limits);
   assert.equal(result.status, 'applied', result.error);
   assert.deepEqual(result.deployment.voters, 3);
-  assert.deepEqual(result.order, ['cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-c1']);
-  assert.deepEqual(changes(io), ['c2', 'c3', 'c1'].flatMap(slot => [['place', `cnv-lab-${slot}`], ['restart', `cnv-lab-${slot}`]]));
-  assert.ok(!io.calls.some(([verb, guest]) => verb !== 'status' && guest === 'cnv-lab-c4'));
+  assert.deepEqual(result.order, ['cvl-lab-c2', 'cvl-lab-c3', 'cvl-lab-c1']);
+  assert.deepEqual(changes(io), ['c2', 'c3', 'c1'].flatMap(slot => [['place', `cvl-lab-${slot}`], ['restart', `cvl-lab-${slot}`]]));
+  assert.ok(!io.calls.some(([verb, guest]) => verb !== 'status' && guest === 'cvl-lab-c4'));
   assert.deepEqual(io.calls[0], ['inspectSpare']);
   assert.deepEqual(result.candidate, { ...candidate, role: 'learner' });
-  assert.deepEqual(result.measured_voters, ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-c4']);
-  assert.deepEqual(Object.keys(result.confirmed), ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-c4']);
+  assert.deepEqual(result.measured_voters, ['cvl-lab-c1', 'cvl-lab-c2', 'cvl-lab-c3', 'cvl-lab-c4']);
+  assert.deepEqual(Object.keys(result.confirmed), ['cvl-lab-c1', 'cvl-lab-c2', 'cvl-lab-c3', 'cvl-lab-c4']);
   for (const summary of Object.values(result.confirmed)) assert.deepEqual(summary, spareExpected);
   assert.equal(lag, -1, 'the confirmation waited for the learner');
 
@@ -639,11 +639,11 @@ test('phase1 loss timing apply with a candidate learner confirms it before and a
   assert.equal(rerun.changed, false);
   assert.deepEqual(changes(again), []);
   assert.ok(!again.calls.some(([verb]) => verb === 'inspect'));
-  assert.deepEqual(rerun.confirmed['cnv-lab-c4'], spareExpected);
+  assert.deepEqual(rerun.confirmed['cvl-lab-c4'], spareExpected);
   const behind = spareCluster({ committed: { ...spareExpected } }, { learner(sim, state) { state.lossTiming = { status: 'absent' }; } });
   const waited = await applyLossTiming(spareInput(), behind, limits);
   assert.equal(waited.status, 'unconfirmed');
-  assert.deepEqual(waited.observed['cnv-lab-c4'], { status: 'absent' });
+  assert.deepEqual(waited.observed['cvl-lab-c4'], { status: 'absent' });
 
   // Before any change: the live spare must still be the candidate.
   for (const [inspection, error] of [
@@ -675,8 +675,8 @@ test('phase1 loss timing apply with a candidate learner confirms it before and a
 
   // A learner promoted or rebooted while confirming aborts after the change.
   for (const [learner, error] of [
-    [(sim, state) => { if (sim.committed.status === 'applied') state.controlJoinRole = 'voter'; }, /cnv-lab-c4 became a voter/],
-    [(sim, state) => { if (sim.committed.status === 'applied') state.boot_id = boot(9); }, /cnv-lab-c4 booted again/],
+    [(sim, state) => { if (sim.committed.status === 'applied') state.controlJoinRole = 'voter'; }, /cvl-lab-c4 became a voter/],
+    [(sim, state) => { if (sim.committed.status === 'applied') state.boot_id = boot(9); }, /cvl-lab-c4 booted again/],
   ]) {
     const promoted = await applyLossTiming(spareInput(), spareCluster({}, { learner }), limits);
     assert.equal(promoted.status, 'aborted');
@@ -685,14 +685,14 @@ test('phase1 loss timing apply with a candidate learner confirms it before and a
 });
 
 test('phase1 apply-timing with --spare reads the candidate from the live spare', async t => {
-  const directory = mkdtempSync(join(tmpdir(), 'cnv-loss-apply-spare.'));
+  const directory = mkdtempSync(join(tmpdir(), 'cvl-loss-apply-spare.'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const list = spareMeasurements();
   const paths = list.map((bytes, i) => { const path = join(directory, `m${i}.json`); writeFileSync(path, bytes); return path; });
   writeFileSync(join(directory, 'receipt.json'), JSON.stringify(receipt3()));
   writeFileSync(join(directory, 'profile.json'), profile({ list }));
   let printed;
-  const args = ['apply', '--spare=cnv-lab-c4', join(directory, 'receipt.json'), join(directory, 'profile.json'), '2', ...paths];
+  const args = ['apply', '--spare=cvl-lab-c4', join(directory, 'receipt.json'), join(directory, 'profile.json'), '2', ...paths];
   const io = spareCluster();
   assert.equal(await main(args, { io, log: text => { printed = text; }, limits }), 0);
   const result = JSON.parse(printed);
@@ -703,6 +703,6 @@ test('phase1 apply-timing with --spare reads the candidate from the live spare',
   await assert.rejects(main(args.filter(arg => !arg.startsWith('--spare')), { io: plain, log: () => {}, limits }),
     /outside this deployment/);
   assert.ok(!plain.calls.some(([verb]) => verb === 'inspectSpare'));
-  await assert.rejects(main(['apply', '--spare=cnv-lab-c2', ...args.slice(2)], { io: plain, log: () => {}, limits }),
-    /takes only cnv-lab-c4/);
+  await assert.rejects(main(['apply', '--spare=cvl-lab-c2', ...args.slice(2)], { io: plain, log: () => {}, limits }),
+    /takes only cvl-lab-c4/);
 });

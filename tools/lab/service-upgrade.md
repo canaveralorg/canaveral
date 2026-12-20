@@ -32,7 +32,7 @@ as root, streamed through `tools/lab/lab run GUEST --root`. It never runs on
 the Mac and never changes the Mac's network. Each step first proves the guest
 is disposable: Linux ARM64 in a VM, the root-owned `0600`
 `/etc/canaveral-lab-guest` marker that lab provisioning writes, the hostname
-`lima-GUEST` for exactly the named `cnv-lab-*` guest and the synced lab
+`lima-GUEST` for exactly the named `cvl-lab-*` guest and the synced lab
 source. After `stage`, every step also requires the helper's claim for the
 same guest and boot.
 
@@ -131,7 +131,7 @@ The lead provides these. The helper checks what it can and refuses otherwise.
 ```sh
 set -euo pipefail
 lab=tools/lab/lab
-GUEST=cnv-lab-upgrade
+GUEST=cvl-lab-upgrade
 "$lab" create "$GUEST"
 "$lab" sync "$GUEST" "$SOURCE" "$NEW_REF"
 "$lab" container-runtime "$GUEST"

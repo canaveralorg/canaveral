@@ -136,7 +136,7 @@ function receiptFiles(paths) {
   });
 }
 
-const usage = 'usage: loss-profile-compose.mjs [--spare=cnv-lab-c4] DEPLOY_RECEIPT VERSION NEW_PROFILE_JSON MEASUREMENT...';
+const usage = 'usage: loss-profile-compose.mjs [--spare=cvl-lab-c4] DEPLOY_RECEIPT VERSION NEW_PROFILE_JSON MEASUREMENT...';
 
 export async function main(argv, { env = process.env, io, log = console.log } = {}) {
   const { spare, rest: args } = spareOption(argv);

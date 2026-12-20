@@ -22,7 +22,7 @@ const receiptKeys = ['kind', 'schema', 'provenance', 'installation_id', 'build_s
   'conservative_value', 'samples', 'method'];
 
 function receipt() {
-  const names = ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-h1', 'cnv-lab-h2'];
+  const names = ['cvl-lab-c1', 'cvl-lab-c2', 'cvl-lab-c3', 'cvl-lab-h1', 'cvl-lab-h2'];
   const endpoints = [1, 2, 3, 5, 6];
   return {
     status: 'deployed', build_sha256: pin, commit, installation_id: installation, voters: 3,
@@ -33,7 +33,7 @@ function receipt() {
     })),
   };
 }
-const deployment = stopDeployment(receipt(), 'cnv-lab-h1');
+const deployment = stopDeployment(receipt(), 'cvl-lab-h1');
 
 // A renewal-probe receipt whose halt record was first read `stopNs` after
 // the renewed deadline.
@@ -42,7 +42,7 @@ function probe(i, stopNs, extra = {}) {
   const due = base + 102_000_000_000n;
   const halt = due + BigInt(stopNs);
   return {
-    guest: 'cnv-lab-h1', run_id: String(i).padStart(32, '0'), build_sha256: pin, commit,
+    guest: 'cvl-lab-h1', run_id: String(i).padStart(32, '0'), build_sha256: pin, commit,
     kernel_sha256: 'c'.repeat(64), initrd_sha256: 'd'.repeat(64), base_sha256: 'e'.repeat(64),
     marker: 'CANAVERAL_PHASE1_BOOT_' + 'f'.repeat(64), helper_sha256: '1'.repeat(64), supervisor_sha256: '2'.repeat(64),
     result: `${supervisorTest} passed`, generation: `40000000-0000-0000-0000-0000000000${String(i).padStart(2, '0')}`,
@@ -58,7 +58,7 @@ function probe(i, stopNs, extra = {}) {
 const status = (extra = {}) => ({ service_state: 'active', boot_id: boot(5),
   identity: { installation_id: installation, node_id: node(5) }, raftLeader: null, ...extra });
 const record = (index, probeReceipt, before = status(), after = status()) => Buffer.from(JSON.stringify({
-  kind: runKind, schema: 1, index, host: 'cnv-lab-h1',
+  kind: runKind, schema: 1, index, host: 'cvl-lab-h1',
   before: { service_state: before.service_state, boot_id: before.boot_id, identity: before.identity },
   probe: probeReceipt, after: { service_state: after.service_state, boot_id: after.boot_id, identity: after.identity },
 }));
@@ -74,26 +74,26 @@ function rate(bound, value, extra = {}) {
 const rateValue = (bytes, value) => ({ value: BigInt(value), sha256: digest(bytes) });
 
 function tempDir(t) {
-  const dir = mkdtempSync(join(tmpdir(), 'cnv-loss-stop-'));
+  const dir = mkdtempSync(join(tmpdir(), 'cvl-loss-stop-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
 
 test('phase1 loss stop deployment requires a managed host slot with its node, boot and endpoint', () => {
   assert.deepEqual(deployment, {
-    installation_id: installation, build_sha256: pin, commit, guest: 'cnv-lab-h1', node_id: node(5), boot_id: boot(5),
+    installation_id: installation, build_sha256: pin, commit, guest: 'cvl-lab-h1', node_id: node(5), boot_id: boot(5),
     endpoint: '198.18.124.5',
   });
-  assert.equal(stopDeployment(receipt(), 'cnv-lab-h2').boot_id, boot(6));
-  assert.throws(() => stopDeployment(receipt(), 'cnv-lab-c1'), /cnv-lab-h1 or cnv-lab-h2/);
+  assert.equal(stopDeployment(receipt(), 'cvl-lab-h2').boot_id, boot(6));
+  assert.throws(() => stopDeployment(receipt(), 'cvl-lab-c1'), /cvl-lab-h1 or cvl-lab-h2/);
   const moved = receipt();
   moved.guests[3].mesh.endpoint = '198.18.124.6';
-  assert.throws(() => stopDeployment(moved, 'cnv-lab-h1'), /no managed host slot/);
+  assert.throws(() => stopDeployment(moved, 'cvl-lab-h1'), /no managed host slot/);
   const role = receipt();
   role.guests[3].expected_role = 'control';
-  assert.throws(() => stopDeployment(role, 'cnv-lab-h1'), /no managed host slot/);
-  assert.throws(() => stopDeployment({ ...receipt(), status: 'reset' }, 'cnv-lab-h1'), /deployment receipt/);
-  assert.throws(() => stopDeployment({ ...receipt(), commit: 'short' }, 'cnv-lab-h1'), /deployment receipt/);
+  assert.throws(() => stopDeployment(role, 'cvl-lab-h1'), /no managed host slot/);
+  assert.throws(() => stopDeployment({ ...receipt(), status: 'reset' }, 'cvl-lab-h1'), /deployment receipt/);
+  assert.throws(() => stopDeployment({ ...receipt(), commit: 'short' }, 'cvl-lab-h1'), /deployment receipt/);
 });
 
 test('phase1 loss stop assessment bounds stop from the deadline to the halt record and emits a plan receipt', () => {
@@ -107,7 +107,7 @@ test('phase1 loss stop assessment bounds stop from the deadline to the halt reco
   assert.equal(report.samples[1].initiation_host_upper_ns, '920000000');
   assert.equal(report.samples[1].initiation_host_lower_ns, '0');
   assert.equal(report.samples[1].observation_overstatement_ns.at_most, '50000000');
-  assert.match(report.clock_domain.host, new RegExp(`CLOCK_BOOTTIME of cnv-lab-h1 boot ${boot(5)}`));
+  assert.match(report.clock_domain.host, new RegExp(`CLOCK_BOOTTIME of cvl-lab-h1 boot ${boot(5)}`));
   const stop = report.receipts.stopHostNs;
   assert.deepEqual(Object.keys(stop).sort(), receiptKeys.slice().sort());
   assert.deepEqual(stop.subject, { node_id: node(5), boot_id: boot(5) });
@@ -163,7 +163,7 @@ test('phase1 loss stop refuses failed runs, gaps, other boots, builds, media and
   const rounded = probe(1, 5);
   rounded.boot_clock_ns.halt_record = Number(rounded.boot_clock_ns.halt_record);
   assert.throws(() => parseRun(record(1, rounded), deployment), /passing renewal-probe/);
-  assert.throws(() => parseRun(Buffer.from(JSON.stringify({ kind: runKind, schema: 1, index: 1, host: 'cnv-lab-h2' })),
+  assert.throws(() => parseRun(Buffer.from(JSON.stringify({ kind: runKind, schema: 1, index: 1, host: 'cvl-lab-h2' })),
     deployment), /this host/);
 });
 
@@ -187,7 +187,7 @@ test('phase1 loss stop series brackets every probe with the deployed boot and st
   assert.deepEqual(calls.map(call => call[0]), ['status', 'probe', 'status', 'status', 'probe', 'status', 'status',
     'probe', 'status']);
   assert.deepEqual(readdirSync(dir).sort(), ['run-001.json', 'run-002.json', 'run-003.json']);
-  assert.equal(runs[2].failed, 'cnv-lab-h1: the managed daemon, boot or identity differs from the deployment receipt.');
+  assert.equal(runs[2].failed, 'cvl-lab-h1: the managed daemon, boot or identity differs from the deployment receipt.');
   assert.throws(() => assessRuns(deployment, runs), /Run 3 failed/);
   assert.equal(JSON.parse(readFileSync(join(dir, 'run-003.json'), 'utf8')).probe, undefined);
   const bad = tempDir(t);
@@ -205,28 +205,28 @@ test('phase1 loss stop command validates arguments and the lab home before any g
   const io = { status: async () => { calls.push('status'); return status(); },
     probe: async () => { calls.push('probe'); return probe(1, 400_000_000); } };
   const media = ['image', 'c'.repeat(64), 'busybox', 'd'.repeat(64), 'phase1.json'];
-  await assert.rejects(main(['run', receiptPath, 'cnv-lab-h1', '1', join(dir, 'out')], { io }), /usage/);
-  await assert.rejects(main(['measure', receiptPath, 'cnv-lab-h1', join(dir, 'out')], { io }), /usage/);
-  await assert.rejects(main(['run', receiptPath, 'cnv-lab-h1', '0', join(dir, 'out'), pin, ...media], { io }), /RUNS/);
-  await assert.rejects(main(['run', receiptPath, 'cnv-lab-h1', '1', join(dir, 'out'), 'f'.repeat(64), ...media], { io }),
+  await assert.rejects(main(['run', receiptPath, 'cvl-lab-h1', '1', join(dir, 'out')], { io }), /usage/);
+  await assert.rejects(main(['measure', receiptPath, 'cvl-lab-h1', join(dir, 'out')], { io }), /usage/);
+  await assert.rejects(main(['run', receiptPath, 'cvl-lab-h1', '0', join(dir, 'out'), pin, ...media], { io }), /RUNS/);
+  await assert.rejects(main(['run', receiptPath, 'cvl-lab-h1', '1', join(dir, 'out'), 'f'.repeat(64), ...media], { io }),
     /deployed build_sha256/);
-  await assert.rejects(main(['run', receiptPath, 'cnv-lab-c1', '1', join(dir, 'out'), pin, ...media], { io }), /HOST/);
+  await assert.rejects(main(['run', receiptPath, 'cvl-lab-c1', '1', join(dir, 'out'), pin, ...media], { io }), /HOST/);
   mkdirSync(join(dir, 'used'));
   writeFileSync(join(dir, 'used', 'note'), '');
-  await assert.rejects(main(['run', receiptPath, 'cnv-lab-h1', '1', join(dir, 'used'), pin, ...media], { io }), /empty/);
+  await assert.rejects(main(['run', receiptPath, 'cvl-lab-h1', '1', join(dir, 'used'), pin, ...media], { io }), /empty/);
   const env = { CANAVERAL_LAB_HOME: join(dir, 'missing') };
-  await assert.rejects(main(['run', receiptPath, 'cnv-lab-h1', '1', join(dir, 'home'), pin, ...media], { env }),
+  await assert.rejects(main(['run', receiptPath, 'cvl-lab-h1', '1', join(dir, 'home'), pin, ...media], { env }),
     /Not a phase1 lab home/);
   assert.throws(() => labHome({ CANAVERAL_LAB_HOME: 'relative' }), /absolute/);
   assert.deepEqual(calls, []);
 
   const logs = [];
   const out = join(dir, 'out');
-  assert.equal(await main(['run', receiptPath, 'cnv-lab-h1', '1', out, pin, ...media], { io, log: s => logs.push(s) }), 3);
+  assert.equal(await main(['run', receiptPath, 'cvl-lab-h1', '1', out, pin, ...media], { io, log: s => logs.push(s) }), 3);
   assert.deepEqual(calls, ['status', 'probe', 'status']);
   const report = JSON.parse(logs[0]);
   assert.equal(report.status, 'partial');
-  const stopPath = join(out, 'stopHostNs-cnv-lab-h1.json');
+  const stopPath = join(out, 'stopHostNs-cvl-lab-h1.json');
   assert.equal(report.receipt_files.stopHostNs.path, stopPath);
   assert.equal(report.receipt_files.stopHostNs.sha256, `sha256:${digest(readFileSync(stopPath))}`);
   assert.equal(JSON.parse(readFileSync(stopPath, 'utf8')).conservative_value, '400000000');
@@ -235,23 +235,23 @@ test('phase1 loss stop command validates arguments and the lab home before any g
   const lost = join(dir, 'lost.json');
   writeFileSync(slow, rate('slowHostPpm', '1000000'));
   writeFileSync(lost, rate('lostHostNs', '0'));
-  await assert.rejects(main(['assess', receiptPath, 'cnv-lab-h1', out, slow], { log: () => {} }), /usage/);
+  await assert.rejects(main(['assess', receiptPath, 'cvl-lab-h1', out, slow], { log: () => {} }), /usage/);
   logs.length = 0;
-  assert.equal(await main(['assess', receiptPath, 'cnv-lab-h1', out, slow, lost], { log: s => logs.push(s) }), 0);
+  assert.equal(await main(['assess', receiptPath, 'cvl-lab-h1', out, slow, lost], { log: s => logs.push(s) }), 0);
   assert.equal(JSON.parse(logs[0]).receipts.initiationRealNs.conservative_value, '400000000');
   assert.equal(readRuns(out, deployment).length, 1);
   writeFileSync(lost, rate('lostHostNs', '0', { subject: { node_id: node(6), boot_id: boot(6) } }));
-  await assert.rejects(main(['assess', receiptPath, 'cnv-lab-h1', out, slow, lost], { log: () => {} }),
+  await assert.rejects(main(['assess', receiptPath, 'cvl-lab-h1', out, slow, lost], { log: () => {} }),
     /another deployment, host or boot/);
   writeFileSync(lost, rate('slowHostPpm', '0'));
-  await assert.rejects(main(['assess', receiptPath, 'cnv-lab-h1', out, slow, lost], { log: () => {} }),
+  await assert.rejects(main(['assess', receiptPath, 'cvl-lab-h1', out, slow, lost], { log: () => {} }),
     /not a measured-lab lostHostNs/);
   writeFileSync(slow, rate('slowHostPpm', '0'));
   writeFileSync(lost, rate('lostHostNs', '0'));
-  await assert.rejects(main(['assess', receiptPath, 'cnv-lab-h1', out, slow, lost], { log: () => {} }), /1 to 1000000/);
+  await assert.rejects(main(['assess', receiptPath, 'cvl-lab-h1', out, slow, lost], { log: () => {} }), /1 to 1000000/);
   // A receipt already written is never replaced by a different one.
   writeFileSync(slow, rate('slowHostPpm', '999999'));
-  writeFileSync(join(out, 'initiationRealNs-cnv-lab-h1.json'), '{}\n');
-  await assert.rejects(main(['assess', receiptPath, 'cnv-lab-h1', out, slow, lost], { log: () => {} }),
+  writeFileSync(join(out, 'initiationRealNs-cvl-lab-h1.json'), '{}\n');
+  await assert.rejects(main(['assess', receiptPath, 'cvl-lab-h1', out, slow, lost], { log: () => {} }),
     /different receipt/);
 });

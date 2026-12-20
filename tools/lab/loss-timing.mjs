@@ -11,6 +11,7 @@ import { lstatSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { legacyHomeMessage, legacyLabEntries } from './legacy-slots.mjs';
 import { digest, read, transfer } from './phase1-transfer.mjs';
 
 const label = 'linux-arm64-vm-lab-loss-timing';
@@ -24,7 +25,7 @@ const NOMINAL_PPM = 1_000_000;
 const exitCodes = { qualified: 0, refused: 1, missing_evidence: 3 };
 // The spare control slot of the three-voter deployment. Proof 6 stages it as
 // a caught-up learner; with explicit opt-in its clocks are measured there.
-export const spareGuest = 'cnv-lab-c4';
+export const spareGuest = 'cvl-lab-c4';
 const spareEndpoint = '198.18.124.4';
 // Lima's user-v2 network shares eth0: its gateway takes .2 when a guest
 // holds .1, so .1 is a valid guest address unless .2 is a guest too.
@@ -68,7 +69,7 @@ const cleanText = (value, limit) => typeof value === 'string' && value.trim() !=
 
 // The deployment must be the managed phase1 topology, c1..cN and both hosts
 // in order, bootstrapped with lab loss timing and ordinary renewal. A
-// candidate, given only by explicit opt-in, is the spare cnv-lab-c4 staged as
+// candidate, given only by explicit opt-in, is the spare cvl-lab-c4 staged as
 // a learner of a three-voter deployment. It is a separate subject: it joins
 // no guest list, rolling order or quorum, but every voter bound must then
 // include its measurement as well, because it may become a voter and lead.
@@ -78,7 +79,7 @@ export function lossTimingDeployment(receipt, { candidate } = {}) {
     /^[0-9a-f]{40}$/.test(receipt.commit ?? '') && uuid.test(receipt.installation_id ?? '') &&
     Number.isSafeInteger(voters) && voters >= 1 && voters <= 4 && Array.isArray(receipt.guests) &&
     receipt.guests.length === voters + 2, 'Expected a managed phase1 deployment receipt.');
-  const names = [...Array.from({ length: voters }, (_, i) => `cnv-lab-c${i + 1}`), 'cnv-lab-h1', 'cnv-lab-h2'];
+  const names = [...Array.from({ length: voters }, (_, i) => `cvl-lab-c${i + 1}`), 'cvl-lab-h1', 'cvl-lab-h2'];
   const endpoints = [...Array.from({ length: voters }, (_, i) => i + 1), 5, 6];
   need(receipt.guests.every((slot, i) => slot?.guest === names[i] &&
     slot.expected_role === (i < voters ? 'control' : 'host') && uuid.test(slot.boot_id ?? '') &&
@@ -129,7 +130,7 @@ const labSettingsOf = controls => {
   return { lab_raft_cuts: controls.raftCuts, lab_loss_timing_profile: controls.lossTimingProfile };
 };
 
-// The candidate from cnv-lab-c4's live phase1-deploy-guest inspect reply on
+// The candidate from cvl-lab-c4's live phase1-deploy-guest inspect reply on
 // the three-voter deployment of this receipt: the same staged build, this
 // installation's replicated store under a node ID of its own, an active
 // service with the receipt's lab control settings, no mesh, nothing pending,
@@ -632,7 +633,7 @@ export function buildLossTimingProfile({ receipt, version, evidence, executions,
 
 // Run only against the lab's own Lima home, the same check tools/lab/lab makes.
 export function labHome(env = process.env) {
-  const home = env.CANAVERAL_LAB_HOME ?? join(homedir(), '.lima-canaveral');
+  const home = env.CANAVERAL_LAB_HOME ?? join(homedir(), '.lima-cvl');
   need(home.startsWith('/'), 'CANAVERAL_LAB_HOME must be absolute.');
   const stat = lstatSync(home, { throwIfNoEntry: false });
   const marker = join(home, '.canaveral-lab-home');
@@ -640,6 +641,8 @@ export function labHome(env = process.env) {
   need(stat?.isDirectory() && stat.uid === process.getuid() && (stat.mode & 0o777) === 0o700 &&
     markerStat?.isFile() && readFileSync(marker, 'utf8').trim() === 'phase1',
   `Not a phase1 lab home: ${home}`);
+  const legacy = legacyLabEntries(home);
+  need(legacy.length === 0, legacyHomeMessage(home, legacy));
   return home;
 }
 
@@ -658,7 +661,7 @@ export function defaultIo(receipt) {
 export const inspectSpare = receipt => transfer(spareGuest, 'phase1-deploy-guest',
   [receipt.build_sha256, spareGuest, spareEndpoint, 'inspect'], [], 45_000, 4 << 20);
 
-// The one opt-in flag: --spare=cnv-lab-c4. Returns the remaining arguments.
+// The one opt-in flag: --spare=cvl-lab-c4. Returns the remaining arguments.
 export function spareOption(args) {
   const flags = args.filter(arg => arg.startsWith('--spare'));
   need(flags.length <= 1, '--spare is given more than once.');
@@ -678,7 +681,7 @@ export function profileMain(args, { log = console.log } = {}) {
   const flags = rest.slice(0, split);
   const meshDrain = flags.includes('--mesh-drain');
   const pairs = flags.filter(flag => flag !== '--mesh-drain');
-  need(pairs.length && pairs.every(pair => /^[0-9a-f-]{36}=cnv-lab-h[12]$/.test(pair)), profileUsage);
+  need(pairs.length && pairs.every(pair => /^[0-9a-f-]{36}=cvl-lab-h[12]$/.test(pair)), profileUsage);
   const executions = {};
   for (const pair of pairs) {
     const [execution, host] = pair.split('=');
@@ -698,7 +701,7 @@ export async function main(argv, { env = process.env, io, log = console.log } = 
   const { spare, rest: args } = spareOption(argv);
   const [verb, receiptPath, profilePath, version, ...measurementPaths] = args;
   need(verb === 'plan' && receiptPath && profilePath && /^[1-9][0-9]{0,14}$/.test(version ?? ''),
-    'usage: loss-timing.mjs plan [--spare=cnv-lab-c4] DEPLOY_RECEIPT PROFILE_JSON VERSION [MEASUREMENT_RECEIPT...]');
+    'usage: loss-timing.mjs plan [--spare=cvl-lab-c4] DEPLOY_RECEIPT PROFILE_JSON VERSION [MEASUREMENT_RECEIPT...]');
   const receipt = JSON.parse(read(receiptPath, 262144));
   const profileBytes = read(profilePath, 1 << 20);
   const measurementBytes = measurementPaths.map(path => read(path, 65536));

@@ -77,7 +77,7 @@ const ns = /^(0|[1-9][0-9]{0,19})$/;
 const hex64 = /^[0-9a-f]{64}$/;
 const invocation = /^[0-9a-f]{32}$/;
 const overlay = /^[0-9a-f:]{2,39}$/;
-const slots = ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-h1', 'cnv-lab-h2'];
+const slots = ['cvl-lab-c1', 'cvl-lab-c2', 'cvl-lab-h1', 'cvl-lab-h2'];
 const labPath = fileURLToPath(new URL('./lab', import.meta.url));
 const seconds = n => BigInt(n) * 1_000_000_000n;
 const big = value => (typeof value === 'string' && ns.test(value) ? BigInt(value) : null);

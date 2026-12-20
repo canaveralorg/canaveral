@@ -85,7 +85,7 @@ export function pairDeployment(receipt) {
   const set = receipt.roster?.membership?.voterSets;
   need(Array.isArray(set) && set.length === 1 && Array.isArray(set[0]) && set[0].length === 2 &&
     deployment.controls.every(slot => set[0].includes(slot.node_id)),
-  'The receipt roster is not exactly cnv-lab-c1 and cnv-lab-c2 in one voter set.');
+  'The receipt roster is not exactly cvl-lab-c1 and cvl-lab-c2 in one voter set.');
   const pins = receipt.renewal_pins;
   need(revisionShape(pins?.revision) && Array.isArray(pins.voters) && pins.voters.length === 2 &&
     deployment.controls.every(slot => pins.voters.some(row => row?.guest === slot.guest && row.node_id === slot.node_id &&

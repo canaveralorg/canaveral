@@ -193,7 +193,7 @@ test('phase1 maintenance probe refuses a reply for another case, test or binary 
 
 test('phase1 maintenance probe receipts are never read as renewal probe measurements', () => {
   const deployment = {
-    guest: 'cnv-lab-h1', build_sha256: hash('a'), commit: 'b'.repeat(40),
+    guest: 'cvl-lab-h1', build_sha256: hash('a'), commit: 'b'.repeat(40),
     installation_id: '30000000-0000-0000-0000-000000000001', node_id: '10000000-0000-0000-0000-000000000005',
     boot_id: '20000000-0000-0000-0000-000000000005',
   };

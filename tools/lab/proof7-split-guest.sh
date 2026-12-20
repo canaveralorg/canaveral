@@ -24,15 +24,15 @@ uuid_re='^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
 
 endpoint_of() {
   case $1 in
-    cnv-lab-c1) echo 198.18.124.1 ;;
-    cnv-lab-c2) echo 198.18.124.2 ;;
-    cnv-lab-h1) echo 198.18.124.5 ;;
-    cnv-lab-h2) echo 198.18.124.6 ;;
+    cvl-lab-c1) echo 198.18.124.1 ;;
+    cvl-lab-c2) echo 198.18.124.2 ;;
+    cvl-lab-h1) echo 198.18.124.5 ;;
+    cvl-lab-h2) echo 198.18.124.6 ;;
     *) return 1 ;;
   esac
 }
 
-[[ $# -ge 4 && $1 =~ ^[0-9a-f]{64}$ && $2 =~ ^cnv-lab-(c[12]|h[12])$ && $3 == "$(endpoint_of "$2")" ]] ||
+[[ $# -ge 4 && $1 =~ ^[0-9a-f]{64}$ && $2 =~ ^cvl-lab-(c[12]|h[12])$ && $3 == "$(endpoint_of "$2")" ]] ||
   die 'expected a build digest and a proof 7 slot with its mesh endpoint'
 [[ $(uname -s) == Linux && $(uname -m) == aarch64 ]] || die 'requires a Linux ARM64 guest'
 if [[ $EUID != 0 ]]; then
@@ -107,17 +107,17 @@ records() {
 case $operation in
   status)
     [[ $# == 0 ]] || die 'status takes no arguments'
-    [[ $name == cnv-lab-c[12] ]] || die 'status applies only to a control voter'
+    [[ $name == cvl-lab-c[12] ]] || die 'status applies only to a control voter'
     local_status
     ;;
   promises)
     [[ $# == 2 ]] || die 'promises takes a workload and a journal lower bound'
-    [[ $name == cnv-lab-c[12] ]] || die 'promise records exist only on a control voter'
+    [[ $name == cvl-lab-c[12] ]] || die 'promise records exist only on a control voter'
     records "$unit" canaveral::vm_promise_evidence reserved_promise_signed "$1" "$2" promise
     ;;
   continuations)
     [[ $# == 2 ]] || die 'continuations takes a workload and a journal lower bound'
-    [[ $name == cnv-lab-h[12] ]] || die 'continuation records exist only on a VM host'
+    [[ $name == cvl-lab-h[12] ]] || die 'continuation records exist only on a VM host'
     records "$supervisor_unit" canaveral::vm_placement_evidence continuation "$1" "$2" continuation
     ;;
   *) die 'unknown proof 7 split operation' ;;

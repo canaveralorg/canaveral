@@ -25,11 +25,11 @@ const pin = 'a'.repeat(64);
 const commit = 'b'.repeat(40);
 const limits = { poll_ms: 1000, stable_polls: 3, ready_ms: 20_000, recovery_ms: 30_000, lease_margin_ms: 15_000,
   lease_wait_ms: 10_000, confirm_ms: 10_000, journal_window_s: 300 };
-const voters = ['cnv-lab-c1', 'cnv-lab-c2'];
+const voters = ['cvl-lab-c1', 'cvl-lab-c2'];
 const revision = { term: 2, index: 9, leader: node(1) };
 
 function receipt({ count = 2, labControls = { raftCuts: false, lossTimingProfile: true }, roster, renewalPins, ...options } = {}) {
-  const names = [...Array.from({ length: count }, (_, i) => `cnv-lab-c${i + 1}`), 'cnv-lab-h1', 'cnv-lab-h2'];
+  const names = [...Array.from({ length: count }, (_, i) => `cvl-lab-c${i + 1}`), 'cvl-lab-h1', 'cvl-lab-h2'];
   const endpoints = [...Array.from({ length: count }, (_, i) => i + 1), 5, 6];
   return {
     status: 'deployed', build_sha256: pin, commit, installation_id: installation, voters: count,
@@ -37,7 +37,7 @@ function receipt({ count = 2, labControls = { raftCuts: false, lossTimingProfile
     bootstrap_options: { ordinaryRenewal: true, protectedHostFailover: true, labLossTiming: true, ...options },
     roster: roster === undefined ? { membership: { voterSets: [Array.from({ length: count }, (_, i) => node(i + 1))] } } : roster,
     renewal_pins: renewalPins === undefined ? { revision, voters: Array.from({ length: count }, (_, i) =>
-      ({ guest: `cnv-lab-c${i + 1}`, node_id: node(i + 1), membership_changed: false, revision })) } : renewalPins,
+      ({ guest: `cvl-lab-c${i + 1}`, node_id: node(i + 1), membership_changed: false, revision })) } : renewalPins,
     guests: names.map((guest, i) => ({
       guest, expected_role: i < count ? 'control' : 'host', node_id: node(endpoints[i]), boot_id: boot(endpoints[i]),
       management_ipv4: `192.168.104.${endpoints[i] + 1}`, mesh: { endpoint: `198.18.124.${endpoints[i]}` },
@@ -93,10 +93,10 @@ function pair(scenario = {}) {
       node: node(i + 1), file: scenario.files?.[guest] ?? 'absent', invocation: `${i + 1}`.repeat(32), downUntil: -1,
       loaded: scenario.loaded?.[guest] ?? { state: 'absent' },
     }])),
-    grants: { 'cnv-lab-c1': { [e1]: 12, [e2]: 3 }, 'cnv-lab-c2': { [e1]: 0, [e2]: 0 } },
+    grants: { 'cvl-lab-c1': { [e1]: 12, [e2]: 3 }, 'cvl-lab-c2': { [e1]: 0, [e2]: 0 } },
     deadlines: { [e1]: [String((1_000_000 - 2000 + leaseMs) * 1e6)], [e2]: [String((1_000_000 - 2000 + leaseMs) * 1e6)] },
-    scopes: { 'cnv-lab-h1': [e1], 'cnv-lab-h2': [e2] },
-    stops: [], supervisorPid: { 'cnv-lab-h1': '700', 'cnv-lab-h2': '800' }, extraRenewal: null,
+    scopes: { 'cvl-lab-h1': [e1], 'cvl-lab-h2': [e2] },
+    stops: [], supervisorPid: { 'cvl-lab-h1': '700', 'cvl-lab-h2': '800' }, extraRenewal: null,
   };
   const hostNs = () => BigInt(1_000_000 + sim.clock) * 1_000_000n;
   const down = guest => sim.clock < sim.voters[guest].downUntil;
@@ -148,7 +148,7 @@ function pair(scenario = {}) {
         renewals: host ? null : [
           ...(grants[e1] ? [{ execution: e1, node: node(5), host_boot: boot(5), workload: workload1, grants: grants[e1] }] : []),
           ...(grants[e2] ? [{ execution: e2, node: node(6), host_boot: boot(6), workload: workload2, grants: grants[e2] }] : []),
-          ...(sim.extraRenewal && slot.guest === 'cnv-lab-c1' ? [sim.extraRenewal] : []),
+          ...(sim.extraRenewal && slot.guest === 'cvl-lab-c1' ? [sim.extraRenewal] : []),
         ],
         conditions: host ? null : [],
         executions: !host ? null : sim.scopes[slot.guest].map(execution => ({ execution, deadline: true,
@@ -236,10 +236,10 @@ test('phase1 pair apply restarts the follower then the leader inside the live le
   assert.equal(result.applied, true);
   assert.equal(result.changed, true);
   assert.equal(result.topology, 'two-voter-pair');
-  assert.deepEqual(result.order, ['cnv-lab-c2', 'cnv-lab-c1']);
-  assert.deepEqual(result.live, { 'cnv-lab-h1': [e1], 'cnv-lab-h2': [e2] });
-  assert.deepEqual(changes(io), [['place', 'cnv-lab-c2'], ['restart', 'cnv-lab-c2'], ['place', 'cnv-lab-c1'],
-    ['restart', 'cnv-lab-c1']]);
+  assert.deepEqual(result.order, ['cvl-lab-c2', 'cvl-lab-c1']);
+  assert.deepEqual(result.live, { 'cvl-lab-h1': [e1], 'cvl-lab-h2': [e2] });
+  assert.deepEqual(changes(io), [['place', 'cvl-lab-c2'], ['restart', 'cvl-lab-c2'], ['place', 'cvl-lab-c1'],
+    ['restart', 'cvl-lab-c1']]);
   // The builds, the plan, the hosts' leases and both voters' grants are read before the first change.
   const firstChange = io.calls.findIndex(([verb]) => verb === 'place');
   for (const verb of ['build', 'observe', 'host', 'supervisor', 'inspect']) {
@@ -259,7 +259,7 @@ test('phase1 pair apply restarts the follower then the leader inside the live le
     assert.ok(step.grants_resumed[e1] > 0 && step.grants_resumed[e2] > 0);
   }
   for (const summary of Object.values(result.confirmed)) assert.deepEqual(summary, expected);
-  assert.deepEqual(result.loss_pins, { 'cnv-lab-c1': { status: 'none' }, 'cnv-lab-c2': { status: 'none' } });
+  assert.deepEqual(result.loss_pins, { 'cvl-lab-c1': { status: 'none' }, 'cvl-lab-c2': { status: 'none' } });
   // Only the lab file and the managed daemon change: no fault, no database write, no leadership request.
   assert.deepEqual([...new Set(io.calls.map(([verb]) => verb))].sort(),
     ['build', 'host', 'inspect', 'observe', 'place', 'restart', 'status', 'supervisor']);
@@ -268,7 +268,7 @@ test('phase1 pair apply restarts the follower then the leader inside the live le
 
 test('phase1 pair apply accepts a higher term after a follower restart only with its recorded justification', async () => {
   // c2 times out while down and wins term 5; c1 then restarts as a follower.
-  const io = pair({ afterRestart: (sim, guest) => { if (guest === 'cnv-lab-c2') { sim.leader = null; sim.term = 4; } },
+  const io = pair({ afterRestart: (sim, guest) => { if (guest === 'cvl-lab-c2') { sim.leader = null; sim.term = 4; } },
     elect: node(2) });
   const result = await applyPairTiming(input(), io, limits);
   assert.equal(result.status, 'applied', result.error);
@@ -299,19 +299,19 @@ test('phase1 pair apply refuses before any change', async () => {
     [{ profileBytes: profile({ meshDrain: undefined }) }, {}, /meshDrain bounds/],
     [{ profileBytes: profile({ provenance: 'measured-native' }) }, {}, /measured-native/],
     [{ measurementBytes: [] }, {}, /measurement receipts/],
-    [{}, { onBuild: (sim, slot, row) => { if (slot.guest === 'cnv-lab-h2') row.replacing_build = true; } }, /cnv-lab-h2 does not run the receipt's build/],
-    [{}, { onBuild: (sim, slot, row) => { if (slot.guest === 'cnv-lab-c1') row.build_sha256 = 'c'.repeat(64); } }, /cnv-lab-c1 does not run the receipt's build/],
-    [{}, { onBuild: (sim, slot, row) => { if (slot.guest === 'cnv-lab-c2') row.lab_settings.lab_raft_cuts = true; } }, /lab control settings differ/],
+    [{}, { onBuild: (sim, slot, row) => { if (slot.guest === 'cvl-lab-h2') row.replacing_build = true; } }, /cvl-lab-h2 does not run the receipt's build/],
+    [{}, { onBuild: (sim, slot, row) => { if (slot.guest === 'cvl-lab-c1') row.build_sha256 = 'c'.repeat(64); } }, /cvl-lab-c1 does not run the receipt's build/],
+    [{}, { onBuild: (sim, slot, row) => { if (slot.guest === 'cvl-lab-c2') row.lab_settings.lab_raft_cuts = true; } }, /lab control settings differ/],
     [{}, { noPins: true }, /not ready within the bound.*lossPins report/],
-    [{}, { onStatus: (sim, slot, state) => { if (slot.guest === 'cnv-lab-c2') state.lossPins = pinned; } }, /cnv-lab-c2 holds 1 unresolved loss pin/],
-    [{}, { onStatus: (sim, slot, state) => { if (slot.guest === 'cnv-lab-c1') state.lossPins = { status: 'none', count: 0 }; } }, /invalid lossPins/],
+    [{}, { onStatus: (sim, slot, state) => { if (slot.guest === 'cvl-lab-c2') state.lossPins = pinned; } }, /cvl-lab-c2 holds 1 unresolved loss pin/],
+    [{}, { onStatus: (sim, slot, state) => { if (slot.guest === 'cvl-lab-c1') state.lossPins = { status: 'none', count: 0 }; } }, /invalid lossPins/],
     [{}, { onStatus: (sim, slot, state) => { if (slot.role === 'control') state.renewalRosterPin.revision.index = 10; } }, /not the receipt's settled revision/],
     [{}, { onStatus: (sim, slot, state) => { if (slot.role === 'control' && sim.clock > 0) state.raftLeader.term = 5; } }, /leader changed/],
     [{}, { committed: { ...expected, sha256: 'd'.repeat(64) } }, /different profile with version 2/],
     [{}, { leaseMs: 40_000 }, /earliest live lease runs out in \d+ s, less than the 45 s/],
-    [{}, { onSleep: sim => { sim.stops = [e2]; } }, /Before applying: cnv-lab-h2 recorded a stop of execution/],
-    [{}, { onSleep: sim => { sim.scopes['cnv-lab-h1'] = [e1, e3]; } }, /cnv-lab-h1 runs .* not exactly its live execution/],
-    [{}, { onSleep: sim => { if (sim.clock >= 4000) sim.supervisorPid['cnv-lab-h2'] = '801'; } }, /VM supervisor restarted/],
+    [{}, { onSleep: sim => { sim.stops = [e2]; } }, /Before applying: cvl-lab-h2 recorded a stop of execution/],
+    [{}, { onSleep: sim => { sim.scopes['cvl-lab-h1'] = [e1, e3]; } }, /cvl-lab-h1 runs .* not exactly its live execution/],
+    [{}, { onSleep: sim => { if (sim.clock >= 4000) sim.supervisorPid['cvl-lab-h2'] = '801'; } }, /VM supervisor restarted/],
   ];
   for (const [fields, scenario, message] of refusals) {
     const io = pair(scenario);
@@ -321,10 +321,10 @@ test('phase1 pair apply refuses before any change', async () => {
 
   // Both protected hosts must run a covered execution: one idle host refuses.
   const idle = pair();
-  idle.sim.scopes['cnv-lab-h2'] = [];
+  idle.sim.scopes['cvl-lab-h2'] = [];
   const one = measurements({ skip: ['slowHostPpm 6', 'stopHostNs 6', 'lostHostNs 6', 'initiationRealNs 6'] });
   await assert.rejects(applyPairTiming(input({ measurementBytes: one,
-    profileBytes: profile({ list: one, executions: { [e1]: bounds } }) }), idle, limits), /cnv-lab-h2 runs no live protected execution/);
+    profileBytes: profile({ list: one, executions: { [e1]: bounds } }) }), idle, limits), /cvl-lab-h2 runs no live protected execution/);
   assert.deepEqual(changes(idle), []);
 
   // Missing real evidence changes nothing and exits 3.
@@ -332,7 +332,7 @@ test('phase1 pair apply refuses before any change', async () => {
   const list = measurements({ skip: ['lostHostNs 6'] });
   const result = await applyPairTiming(input({ measurementBytes: list, profileBytes: profile({ list }) }), missing, limits);
   assert.equal(result.status, 'missing_evidence');
-  assert.deepEqual(result.missing, [`lostHostNs for cnv-lab-h2 (execution ${e2}).`]);
+  assert.deepEqual(result.missing, [`lostHostNs for cvl-lab-h2 (execution ${e2}).`]);
   assert.deepEqual(changes(missing), []);
   assert.equal(pairExitCodes.missing_evidence, 3);
 });
@@ -341,7 +341,7 @@ test('phase1 pair apply refuses before any change', async () => {
 // gated read of the named step, every lease reads leftMs until forMs passed on
 // the simulated clock. The reads before the inspection, which carry no lease
 // threshold, stay as they are.
-function shortPair({ step = 'cnv-lab-c2', forMs = Infinity, leftMs = 40_000, ...scenario } = {}) {
+function shortPair({ step = 'cvl-lab-c2', forMs = Infinity, leftMs = 40_000, ...scenario } = {}) {
   const io = pair(scenario);
   const guest = io.guest;
   let boottime;
@@ -352,7 +352,7 @@ function shortPair({ step = 'cnv-lab-c2', forMs = Infinity, leftMs = 40_000, ...
       return value;
     }
     const due = io.calls.some(([verb]) => verb === 'inspect') &&
-      (step === 'cnv-lab-c2' || io.sim.voters['cnv-lab-c2'].loaded.state === 'loaded' &&
+      (step === 'cvl-lab-c2' || io.sim.voters['cvl-lab-c2'].loaded.state === 'loaded' &&
         io.calls.filter(([verb]) => verb === 'inspect').length >= 4);
     if (due) io.sim.shortAt ??= io.sim.clock;
     if (io.sim.shortAt === undefined || io.sim.clock >= io.sim.shortAt + forMs) return value;
@@ -363,12 +363,12 @@ function shortPair({ step = 'cnv-lab-c2', forMs = Infinity, leftMs = 40_000, ...
 }
 
 test('phase1 pair apply waits for a short lease to refresh and rechecks every gate before restarting', async () => {
-  for (const [step, index] of [['cnv-lab-c2', 0], ['cnv-lab-c1', 1]]) {
+  for (const [step, index] of [['cvl-lab-c2', 0], ['cvl-lab-c1', 1]]) {
     const io = shortPair({ step, forMs: 4000 });
     const result = await applyPairTiming(input(), io, limits);
     assert.equal(result.status, 'applied', result.error);
-    assert.deepEqual(changes(io), [['place', 'cnv-lab-c2'], ['restart', 'cnv-lab-c2'], ['place', 'cnv-lab-c1'],
-      ['restart', 'cnv-lab-c1']]);
+    assert.deepEqual(changes(io), [['place', 'cvl-lab-c2'], ['restart', 'cvl-lab-c2'], ['place', 'cvl-lab-c1'],
+      ['restart', 'cvl-lab-c1']]);
     const waited = result.steps[index];
     assert.ok(waited.lease_waited_ms >= 4000 && waited.lease_waited_ms < limits.lease_wait_ms, String(waited.lease_waited_ms));
     assert.equal(result.steps[1 - index].lease_waited_ms, 0);
@@ -387,16 +387,16 @@ test('phase1 pair apply waits for a short lease to refresh and rechecks every ga
 test('phase1 pair apply never restarts on a lease that stays short or has run out', async () => {
   const follower = shortPair();
   await assert.rejects(applyPairTiming(input(), follower, limits),
-    /Before restarting cnv-lab-c2: the earliest live lease runs out in 40 s, less than the 45 s .* within 10 s/);
+    /Before restarting cvl-lab-c2: the earliest live lease runs out in 40 s, less than the 45 s .* within 10 s/);
   assert.deepEqual(changes(follower), []);
   const waited = follower.sim.clock - follower.sim.shortAt;
   assert.ok(waited >= limits.lease_wait_ms && waited < limits.lease_wait_ms + 4000, String(waited));
 
-  const leader = shortPair({ step: 'cnv-lab-c1' });
+  const leader = shortPair({ step: 'cvl-lab-c1' });
   const result = await applyPairTiming(input(), leader, limits);
   assert.equal(result.status, 'aborted');
-  assert.match(result.error, /Before restarting cnv-lab-c1: the earliest live lease runs out in 40 s/);
-  assert.deepEqual(changes(leader), [['place', 'cnv-lab-c2'], ['restart', 'cnv-lab-c2']]);
+  assert.match(result.error, /Before restarting cvl-lab-c1: the earliest live lease runs out in 40 s/);
+  assert.deepEqual(changes(leader), [['place', 'cvl-lab-c2'], ['restart', 'cvl-lab-c2']]);
 
   // A lapsed lease is not waited for, and a limit that is missing allows no wait.
   const lapsed = shortPair({ leftMs: 0 });
@@ -423,11 +423,11 @@ test('phase1 pair apply stops a lease wait when a gate fails or the state change
     [onBuild(row => { row.lab_settings.lab_raft_cuts = true; }), /lab control settings differ/],
     [onSleep(sim => { sim.extraRenewal = { execution: e3, node: node(6), host_boot: boot(6), workload: workload2, grants: 1 }; }),
       /granted renewal to an execution that did not hold one before/],
-    [onSleep(sim => { sim.supervisorPid['cnv-lab-h2'] = '801'; }), /VM supervisor restarted/],
+    [onSleep(sim => { sim.supervisorPid['cvl-lab-h2'] = '801'; }), /VM supervisor restarted/],
     [onSleep(sim => { sim.stops = [e2]; }), /recorded a stop of execution/],
-    [onSleep(sim => { sim.scopes['cnv-lab-h1'] = [e1, e3]; }), /not exactly its live execution/],
-    [onSleep(sim => { sim.voters['cnv-lab-c2'].invocation = 'e'.repeat(32); }), /daemon or its lab file changed/],
-    [onSleep(sim => { sim.voters['cnv-lab-c2'].file = 'stale'; }), /daemon or its lab file changed/],
+    [onSleep(sim => { sim.scopes['cvl-lab-h1'] = [e1, e3]; }), /not exactly its live execution/],
+    [onSleep(sim => { sim.voters['cvl-lab-c2'].invocation = 'e'.repeat(32); }), /daemon or its lab file changed/],
+    [onSleep(sim => { sim.voters['cvl-lab-c2'].file = 'stale'; }), /daemon or its lab file changed/],
   ];
   for (const [scenario, message] of cases) {
     // The leases would refresh in time, so only the changed state refuses.
@@ -439,18 +439,18 @@ test('phase1 pair apply stops a lease wait when a gate fails or the state change
 
 test('phase1 pair apply aborts when recovery outlasts its bound, a pin appears, grants stop or the executions change', async () => {
   const cases = [
-    [{ downMs: { 'cnv-lab-c2': 1e9 } }, /After restarting cnv-lab-c2: not ready within the bound.*cnv-lab-c2: active service/, 2],
-    [{ afterRestart: (sim, guest) => { if (guest === 'cnv-lab-c2') sim.pins['cnv-lab-c1'] = { status: 'pinned', count: 2, oldest: [] }; } },
-      /After restarting cnv-lab-c2: cnv-lab-c1 holds 2 unresolved loss pin/, 2],
-    [{ noGrants: sim => sim.voters['cnv-lab-c2'].loaded.state === 'loaded' },
-      /After restarting cnv-lab-c2: ordinary grants did not resume for .* within the bound/, 2],
-    [{ afterRestart: (sim, guest) => { if (guest === 'cnv-lab-c2') sim.extraRenewal = { execution: e3, node: node(6), host_boot: boot(6), workload: workload2, grants: 1 }; } },
+    [{ downMs: { 'cvl-lab-c2': 1e9 } }, /After restarting cvl-lab-c2: not ready within the bound.*cvl-lab-c2: active service/, 2],
+    [{ afterRestart: (sim, guest) => { if (guest === 'cvl-lab-c2') sim.pins['cvl-lab-c1'] = { status: 'pinned', count: 2, oldest: [] }; } },
+      /After restarting cvl-lab-c2: cvl-lab-c1 holds 2 unresolved loss pin/, 2],
+    [{ noGrants: sim => sim.voters['cvl-lab-c2'].loaded.state === 'loaded' },
+      /After restarting cvl-lab-c2: ordinary grants did not resume for .* within the bound/, 2],
+    [{ afterRestart: (sim, guest) => { if (guest === 'cvl-lab-c2') sim.extraRenewal = { execution: e3, node: node(6), host_boot: boot(6), workload: workload2, grants: 1 }; } },
       /granted renewal to an execution that did not hold one before: .*000003/, 2],
-    [{ afterRestart: (sim, guest) => { if (guest === 'cnv-lab-c2') sim.scopes['cnv-lab-h2'] = [e2, e3]; } },
-      /cnv-lab-h2 runs .* not exactly its live execution/, 2],
-    [{ afterRestart: (sim, guest) => { if (guest === 'cnv-lab-c2') sim.term = 3; } }, /After restarting cnv-lab-c2: the leader changed to .* in term 3/, 2],
-    [{ afterRestart: (sim, guest) => { if (guest === 'cnv-lab-c2') sim.leader = node(2); } }, /the leader changed to .*2 in term 4/, 2],
-    [{ restartFails: 'cnv-lab-c1' }, /Guest transfer/, 4],
+    [{ afterRestart: (sim, guest) => { if (guest === 'cvl-lab-c2') sim.scopes['cvl-lab-h2'] = [e2, e3]; } },
+      /cvl-lab-h2 runs .* not exactly its live execution/, 2],
+    [{ afterRestart: (sim, guest) => { if (guest === 'cvl-lab-c2') sim.term = 3; } }, /After restarting cvl-lab-c2: the leader changed to .* in term 3/, 2],
+    [{ afterRestart: (sim, guest) => { if (guest === 'cvl-lab-c2') sim.leader = node(2); } }, /the leader changed to .*2 in term 4/, 2],
+    [{ restartFails: 'cvl-lab-c1' }, /Guest transfer/, 4],
   ];
   for (const [scenario, message, made] of cases) {
     const io = pair(scenario);
@@ -464,17 +464,17 @@ test('phase1 pair apply aborts when recovery outlasts its bound, a pin appears, 
   // A term change after the pair is back and grants resumed is not justified by any restart.
   let resumed = 0;
   const late = pair({ onSleep: sim => {
-    if (sim.voters['cnv-lab-c2'].loaded.state === 'loaded' && sim.term === 4 && ++resumed === 8) sim.term = 6;
+    if (sim.voters['cvl-lab-c2'].loaded.state === 'loaded' && sim.term === 4 && ++resumed === 8) sim.term = 6;
   } });
   const moved = await applyPairTiming(input(), late, limits);
   assert.equal(moved.status, 'aborted');
-  assert.match(moved.error, /After restarting cnv-lab-c2: the leader changed to .* in term 6/);
+  assert.match(moved.error, /After restarting cvl-lab-c2: the leader changed to .* in term 6/);
 
   // Unconfirmed when the leader never commits the profile both voters loaded.
   const silent = pair({ neverCommit: true });
   const unconfirmed = await applyPairTiming(input(), silent, limits);
   assert.equal(unconfirmed.status, 'unconfirmed');
-  assert.deepEqual(unconfirmed.observed['cnv-lab-c1'], { status: 'absent' });
+  assert.deepEqual(unconfirmed.observed['cvl-lab-c1'], { status: 'absent' });
 });
 
 test('phase1 pair apply is idempotent and continues a partial application', async () => {
@@ -483,14 +483,14 @@ test('phase1 pair apply is idempotent and continues a partial application', asyn
   assert.equal(again.status, 'applied');
   assert.equal(again.changed, false);
   assert.deepEqual(changes(done), []);
-  assert.deepEqual(again.loss_pins, { 'cnv-lab-c1': { status: 'none' }, 'cnv-lab-c2': { status: 'none' } });
+  assert.deepEqual(again.loss_pins, { 'cvl-lab-c1': { status: 'none' }, 'cvl-lab-c2': { status: 'none' } });
 
   // c2 holds and loaded the profile from an earlier run: only c1 restarts.
-  const partial = pair({ files: { 'cnv-lab-c2': 'current' }, loaded: { 'cnv-lab-c2': loadedProfile } });
+  const partial = pair({ files: { 'cvl-lab-c2': 'current' }, loaded: { 'cvl-lab-c2': loadedProfile } });
   const continued = await applyPairTiming(input(), partial, limits);
   assert.equal(continued.status, 'applied', continued.error);
-  assert.deepEqual(changes(partial), [['place', 'cnv-lab-c1'], ['restart', 'cnv-lab-c1']]);
-  assert.deepEqual(continued.steps[0], { guest: 'cnv-lab-c2', placed: false, restarted: false, ready: true });
+  assert.deepEqual(changes(partial), [['place', 'cvl-lab-c1'], ['restart', 'cvl-lab-c1']]);
+  assert.deepEqual(continued.steps[0], { guest: 'cvl-lab-c2', placed: false, restarted: false, ready: true });
 });
 
 test('phase1 pair apply checks the pair receipt exactly', () => {
@@ -501,13 +501,13 @@ test('phase1 pair apply checks the pair receipt exactly', () => {
   assert.equal(pairDeployment(receipt({ labControls: { raftCuts: true, lossTimingProfile: true } })).labControls.raftCuts, true);
   assert.throws(() => pairDeployment(receipt({ count: 1 })), /1 voters/);
   assert.throws(() => pairDeployment(receipt({ renewalPins: { revision, voters: [
-    { guest: 'cnv-lab-c1', node_id: node(1), membership_changed: true, revision },
-    { guest: 'cnv-lab-c2', node_id: node(2), membership_changed: false, revision }] } })), /renewal roster pins/);
+    { guest: 'cvl-lab-c1', node_id: node(1), membership_changed: true, revision },
+    { guest: 'cvl-lab-c2', node_id: node(2), membership_changed: false, revision }] } })), /renewal roster pins/);
   assert.throws(() => pairDeployment(receipt({ roster: { membership: { voterSets: [[node(1), node(3)]] } } })), /roster/);
 });
 
 test('phase1 pair apply command validates its arguments and the lab home before any guest call', async t => {
-  const directory = mkdtempSync(join(tmpdir(), 'cnv-loss-apply-pair.'));
+  const directory = mkdtempSync(join(tmpdir(), 'cvl-loss-apply-pair.'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const files = { receipt: join(directory, 'receipt.json'), profile: join(directory, 'profile.json') };
   writeFileSync(files.receipt, JSON.stringify(receipt()));
@@ -518,7 +518,7 @@ test('phase1 pair apply command validates its arguments and the lab home before 
     log: text => { output = text; } }), 0);
   assert.equal(JSON.parse(output).status, 'applied');
   assert.equal(await main(['apply-pair', files.receipt, files.profile, '2', ...paths],
-    { io: pair({ downMs: { 'cnv-lab-c2': 1e9 } }), limits, log: () => {} }), 2);
+    { io: pair({ downMs: { 'cvl-lab-c2': 1e9 } }), limits, log: () => {} }), 2);
   for (const args of [['apply', files.receipt, files.profile, '2', ...paths], ['apply-pair', files.receipt, files.profile, '2'],
     ['apply-pair', files.receipt, files.profile, '02', ...paths]]) {
     await assert.rejects(main(args, { io: pair(), log: () => {} }), /usage/);

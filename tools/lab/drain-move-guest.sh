@@ -174,7 +174,7 @@ scopes() {
 
 host() {
   local name=$1 before list status after
-  [[ $name == cnv-lab-h[12] ]] || die 'host state applies only to a VM host'
+  [[ $name == cvl-lab-h[12] ]] || die 'host state applies only to a VM host'
   before=$(stamp)
   list=$(scopes)
   after=$(stamp)
@@ -192,7 +192,7 @@ since_ok() { [[ $1 =~ ^[0-9]{10}$ ]] || die 'invalid journal lower bound'; }
 # not name the workload; the Mac selects executions from heartbeat receipts.
 supervisor() {
   local name=$1 since=$2
-  [[ $name == cnv-lab-h[12] ]] || die 'supervisor records exist only on a VM host'
+  [[ $name == cvl-lab-h[12] ]] || die 'supervisor records exist only on a VM host'
   since_ok "$since"
   journalctl -b -u "$supervisor_unit" --since="@$since" -o json --no-pager |
     jq -sc '[.[] | . as $entry | (.MESSAGE | strings | fromjson? | objects) as $line |
@@ -217,7 +217,7 @@ receipts() {
 
 withdrawals() {
   local name=$1 since=$2
-  [[ $name == cnv-lab-h[12] ]] || die 'withdrawals exist only on a VM host'
+  [[ $name == cvl-lab-h[12] ]] || die 'withdrawals exist only on a VM host'
   since_ok "$since"
   journalctl -b -u "$unit" --since="@$since" -o cat --no-pager |
     jq -Rsc '[split("\n")[] | fromjson? | objects |
@@ -252,13 +252,13 @@ conditions() {
 drain_main() {
   local pin=$1 name=$2 address=$3 installation=$4 node=$5 operation=$6
   shift 6
-  [[ $pin =~ ^[0-9a-f]{64}$ && $name =~ ^cnv-lab-(c[1-4]|h[12])$ &&
+  [[ $pin =~ ^[0-9a-f]{64}$ && $name =~ ^cvl-lab-(c[1-4]|h[12])$ &&
      $address =~ ^192\.168\.104\.[0-9]{1,3}$ && $installation =~ $uuid_re && $node =~ $uuid_re ]] ||
     die 'expected a build digest, phase1 slot, address, installation and node'
   verify_install "$pin" "$name" "$address" "$installation" "$node"
   case $operation in
     cli-check|nodes|vm|drain|undrain)
-      [[ $name == cnv-lab-c1 ]] || die 'the operator CLI session stays on c1' ;;
+      [[ $name == cvl-lab-c1 ]] || die 'the operator CLI session stays on c1' ;;
   esac
   case $operation in
     cli-check) [[ $# == 0 ]] || die 'cli-check takes no arguments'; cli_check "$pin" ;;
@@ -268,7 +268,7 @@ drain_main() {
       verify_cli "$pin" >/dev/null; hold "$operation" "$@" ;;
     host) [[ $# == 0 ]] || die 'host takes no arguments'; host "$name" ;;
     supervisor|withdrawals) [[ $# == 1 ]] || die "$operation takes a journal lower bound"; "$operation" "$name" "$1" ;;
-    receipts|permits) [[ $# == 2 && $name == cnv-lab-c[1-4] ]] || die "$operation takes a workload and lower bound on a control"
+    receipts|permits) [[ $# == 2 && $name == cvl-lab-c[1-4] ]] || die "$operation takes a workload and lower bound on a control"
       "$operation" "$@" ;;
     conditions) [[ $# == 1 ]] || die 'conditions takes a journal lower bound'; conditions "$1" ;;
     *) die 'unknown drain-move operation' ;;

@@ -1,7 +1,7 @@
 // Applies a qualified measured-lab loss timing profile to the managed phase1
 // deployment. See docs/lab.md#apply-a-lab-loss-timing-profile.
 //
-// Usage: node loss-apply.mjs apply [--spare=cnv-lab-c4] DEPLOY_RECEIPT PROFILE_JSON VERSION MEASUREMENT_RECEIPT...
+// Usage: node loss-apply.mjs apply [--spare=cvl-lab-c4] DEPLOY_RECEIPT PROFILE_JSON VERSION MEASUREMENT_RECEIPT...
 //
 // It first runs the read-only loss timing plan and requires status
 // qualified, mesh drain bounds and a live execution. It changes nothing until
@@ -15,8 +15,8 @@
 // requires every voter's status --local to report exactly the profile's
 // lossTiming summary.
 //
-// With --spare=cnv-lab-c4 (or the candidate option) the profile's voter
-// bounds must also cover the staged learner cnv-lab-c4. Before anything
+// With --spare=cvl-lab-c4 (or the candidate option) the profile's voter
+// bounds must also cover the staged learner cvl-lab-c4. Before anything
 // changes, apply reads c4 again and requires the same build, boot, node and
 // replicated store as the candidate, and a learner caught up through the
 // leader's sampled applied position. It never counts c4 towards the
@@ -309,7 +309,7 @@ export function defaultIo(receipt) {
   };
 }
 
-const usage = 'usage: loss-apply.mjs apply [--spare=cnv-lab-c4] DEPLOY_RECEIPT PROFILE_JSON VERSION MEASUREMENT_RECEIPT...';
+const usage = 'usage: loss-apply.mjs apply [--spare=cvl-lab-c4] DEPLOY_RECEIPT PROFILE_JSON VERSION MEASUREMENT_RECEIPT...';
 
 export async function main(argv, { env = process.env, io, log = console.log, limits } = {}) {
   const { spare, rest: args } = spareOption(argv);

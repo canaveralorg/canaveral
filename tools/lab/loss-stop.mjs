@@ -45,11 +45,11 @@ export function stopDeployment(receipt, host) {
   need(receipt?.status === 'deployed' && hex64.test(receipt.build_sha256 ?? '') &&
     /^[0-9a-f]{40}$/.test(receipt.commit ?? '') && uuid.test(receipt.installation_id ?? '') &&
     Array.isArray(receipt.guests), 'Expected a managed phase1 deployment receipt.');
-  need(host === 'cnv-lab-h1' || host === 'cnv-lab-h2', 'HOST must be cnv-lab-h1 or cnv-lab-h2.');
+  need(host === 'cvl-lab-h1' || host === 'cvl-lab-h2', 'HOST must be cvl-lab-h1 or cvl-lab-h2.');
   const matches = receipt.guests.filter(slot => slot?.guest === host);
   const slot = matches[0];
   need(matches.length === 1 && slot.expected_role === 'host' && uuid.test(slot.node_id ?? '') &&
-    uuid.test(slot.boot_id ?? '') && slot.mesh?.endpoint === `198.18.124.${host === 'cnv-lab-h1' ? 5 : 6}`,
+    uuid.test(slot.boot_id ?? '') && slot.mesh?.endpoint === `198.18.124.${host === 'cvl-lab-h1' ? 5 : 6}`,
   `The deployment receipt has no managed host slot ${host}.`);
   return {
     installation_id: receipt.installation_id, build_sha256: receipt.build_sha256, commit: receipt.commit,

@@ -18,7 +18,7 @@ import {
   proof7SplitStatusFresh, proof7SplitTiming, proof7SplitTimingShown, runProof7Split,
 } from './proof7-split.mjs';
 
-const names = ['c1', 'c2', 'h1', 'h2'].map(slot => 'cnv-lab-' + slot);
+const names = ['c1', 'c2', 'h1', 'h2'].map(slot => 'cvl-lab-' + slot);
 const node = n => `10000000-0000-0000-0000-00000000000${n}`;
 const boot = n => `20000000-0000-0000-0000-00000000000${n}`;
 const execution = '40000000-0000-0000-0000-000000000001';
@@ -39,7 +39,7 @@ function receipt(changes = {}) {
     roster: { membership: { voterSets: [[node(1), node(2)]] } },
     bootstrap_options: { ordinaryRenewal: true, protectedHostFailover: true, labLossTiming: true },
     lab_controls: { raftCuts: false, lossTimingProfile: true },
-    renewal_pins: { revision, prepared: ['cnv-lab-c2'], voters: [0, 1].map(i =>
+    renewal_pins: { revision, prepared: ['cvl-lab-c2'], voters: [0, 1].map(i =>
       ({ guest: names[i], node_id: node(i + 1), revision, membership_changed: false })) },
     guests: names.map((guest, i) => ({
       guest, expected_role: i < 2 ? 'control' : 'host', node_id: node(i + 1), boot_id: boot(i + 1),
@@ -85,7 +85,7 @@ test('phase1 proof 7 split arguments name the receipt, workload reservation and 
 
 test('phase1 proof 7 split plan requires the two-voter deployment with ordinary renewal, protected failover and renewal pins', () => {
   const planned = plan();
-  assert.deepEqual(planned.voters.map(slot => slot.guest), ['cnv-lab-c1', 'cnv-lab-c2']);
+  assert.deepEqual(planned.voters.map(slot => slot.guest), ['cvl-lab-c1', 'cvl-lab-c2']);
   assert.deepEqual(planned.hosts.map(slot => slot.endpoint), ['198.18.124.5', '198.18.124.6']);
   assert.equal(planned.cutS, 240);
   assert.deepEqual(planned.rosterRevision, revision);
@@ -106,10 +106,10 @@ test('phase1 proof 7 split plan requires the two-voter deployment with ordinary 
   assert.throws(() => plan({}, roster), /roster is not exactly/);
   const endpoint = receipt();
   endpoint.guests[2].mesh.endpoint = '198.18.124.3';
-  assert.throws(() => plan({}, endpoint), /exactly cnv-lab-c1, c2, h1 and h2/);
+  assert.throws(() => plan({}, endpoint), /exactly cvl-lab-c1, c2, h1 and h2/);
   const extra = receipt();
-  extra.guests.push({ ...extra.guests[3], guest: 'cnv-lab-c3' });
-  assert.throws(() => plan({}, extra), /exactly cnv-lab-c1/);
+  extra.guests.push({ ...extra.guests[3], guest: 'cvl-lab-c3' });
+  assert.throws(() => plan({}, extra), /exactly cvl-lab-c1/);
 });
 
 // One simulated Mac clock; every guest clock equals it, and uptime stamps
@@ -405,7 +405,7 @@ test('phase1 proof 7 split refuses before any cut without an agreed leader, sett
   for (const [scenario, pattern] of [
     [{ noGrant: true }, /no renewal grant/],
     [{ noSupervisor: true }, /no live deadline/],
-    [{ pinMismatch: true }, /cnv-lab-c2: the renewal roster pin is not the receipt's settled revision/],
+    [{ pinMismatch: true }, /cvl-lab-c2: the renewal roster pin is not the receipt's settled revision/],
     [{ leadersDisagree: true }, /do not agree on one known leader/],
     [{ noOverlay: true }, /overlay addresses/],
     [{ prePingFails: true }, /pre-test ping failed/],
@@ -423,7 +423,7 @@ test('phase1 proof 7 split passes only with verified continuations past the leas
   assert.equal(error, undefined);
   assert.equal(evidence.status, 'passed', JSON.stringify(evidence.result, null, 1));
   assert.deepEqual(labCalls(io), [
-    ['fault-group', 'cnv-lab-c1', 'cnv-lab-c2', 'paths', '/lab/receipt.json', '/evidence/run/cut', '240'],
+    ['fault-group', 'cvl-lab-c1', 'cvl-lab-c2', 'paths', '/lab/receipt.json', '/evidence/run/cut', '240'],
     ['fault-heal', cutId],
   ]);
   // Only read-only verbs reach the guests; voters report status only
@@ -433,8 +433,8 @@ test('phase1 proof 7 split passes only with verified continuations past the leas
   assert.deepEqual(verbs('guest'), ['conditions', 'host', 'receipts', 'supervisor']);
   assert.deepEqual(verbs('split'), ['continuations', 'promises', 'status']);
   assert.ok(io.calls.every(call => !(call[0] === 'deploy' && call[2] === 'status' && /c[12]$/.test(call[1]))));
-  assert.deepEqual(io.calls.filter(call => call[2] === 'continuations').map(call => call[1]), ['cnv-lab-h1']);
-  assert.equal(evidence.target, 'cnv-lab-h1');
+  assert.deepEqual(io.calls.filter(call => call[2] === 'continuations').map(call => call[1]), ['cvl-lab-h1']);
+  assert.equal(evidence.target, 'cvl-lab-h1');
   assert.equal(evidence.execution, execution);
   const { continuation, premise, renewal_after_heal: renewed } = evidence.result;
   assert.equal(continuation.status, 'shown');
@@ -445,14 +445,14 @@ test('phase1 proof 7 split passes only with verified continuations past the leas
     assert.ok(BigInt(row.deadline_ns) > BigInt(continuation.last_grant_deadline_host_boot_ns));
     assert.deepEqual(row.issuers, [node(1), node(2)]);
     assert.deepEqual(row.promises.map(promise => [promise.voter, promise.in_split, promise.list]),
-      [['cnv-lab-c1', true, 0], ['cnv-lab-c2', true, 0]]);
+      [['cvl-lab-c1', true, 0], ['cvl-lab-c2', true, 0]]);
     assert.ok(BigInt(row.promises[0].signed_mac.earliest_ns) <= BigInt(row.installed_mac.latest_ns));
   }
   assert.ok(evidence.result.notes.includes(`${continuation.verified.length} of ${continuation.verified.length} verified ` +
     'continuations match an ungranted heartbeat receipt with the same challenge at every issuer.'));
   // The premise is shown directly, from reports read inside each window.
   assert.equal(premise.status, 'shown', premise.reason);
-  for (const guest of ['cnv-lab-c1', 'cnv-lab-c2']) {
+  for (const guest of ['cvl-lab-c1', 'cvl-lab-c2']) {
     const { before, during, after } = premise.voters[guest];
     assert.equal(before.status, 'shown');
     assert.equal(during.status, 'shown');
@@ -461,7 +461,7 @@ test('phase1 proof 7 split passes only with verified continuations past the leas
     assert.ok(after.qualified > 0);
   }
   assert.equal(evidence.statuses.after.length, 2);
-  assert.ok(renewed.length > 0 && renewed.every(row => row.voter === 'cnv-lab-c1' && row.term === 4));
+  assert.ok(renewed.length > 0 && renewed.every(row => row.voter === 'cvl-lab-c1' && row.term === 4));
   assert.deepEqual(evidence.result.leader_after_heal, { status: 'known', nodeId: node(1), term: 4 });
   assert.ok(evidence.result.notes.includes('Both voters reported no known leader in every round of the split.'));
   assert.equal(evidence.result.claim.length, 5);
@@ -484,8 +484,8 @@ test('phase1 proof 7 split passes only with verified continuations past the leas
   assert.ok(split.length === 10 && split.every(row => BigInt(row.mac_sent_ns) > confirmed + 105n * second));
   assert.ok(split.every(row => BigInt(row.mac_received_ns) < BigInt(evidence.faults.cut.mac_heal_requested_ns)));
   assert.deepEqual(split.filter(row => row.received === 0).map(row => `${row.from}>${row.to} ${row.kind}`),
-    ['cnv-lab-c1>cnv-lab-c2 underlay', 'cnv-lab-c2>cnv-lab-c1 underlay', 'cnv-lab-c1>cnv-lab-c2 overlay',
-      'cnv-lab-c2>cnv-lab-c1 overlay']);
+    ['cvl-lab-c1>cvl-lab-c2 underlay', 'cvl-lab-c2>cvl-lab-c1 underlay', 'cvl-lab-c1>cvl-lab-c2 overlay',
+      'cvl-lab-c2>cvl-lab-c1 overlay']);
   // Observation reached the end of the cut, well past one lease.
   const lastRound = evidence.rounds.at(-1);
   assert.ok(BigInt(lastRound.mac_sent_ns) > confirmed + 200n * second);
@@ -499,9 +499,9 @@ test('phase1 proof 7 split fails a stopped execution, a replacement, a loss, a c
     [{ noContinuation: true }, /target supervisor stopped the protected execution \(deadline\)/],
     [{ noContinuation: true }, /protected execution was not running during the split/],
     [{ replacement: true }, /Another execution of the workload was authorized/],
-    [{ replacement: true }, /new protected execution ran: cnv-lab-h2\/40000000-0000-0000-0000-000000000002/],
-    [{ loss: true }, /cnv-lab-c2 recorded node .* lost/],
-    [{ authorityChanged: true }, /cnv-lab-c2 reported a latched membership change round/],
+    [{ replacement: true }, /new protected execution ran: cvl-lab-h2\/40000000-0000-0000-0000-000000000002/],
+    [{ loss: true }, /cvl-lab-c2 recorded node .* lost/],
+    [{ authorityChanged: true }, /cvl-lab-c2 reported a latched membership change round/],
     [{ grantDuringSplit: true }, /granted the execution while the voters were split/],
   ]) {
     const { evidence } = await run({}, scenario);
@@ -517,12 +517,12 @@ test('phase1 proof 7 split fails a stopped execution, a replacement, a loss, a c
 test('phase1 proof 7 split is inconclusive without continuation evidence, a held cut, both hosts\' paths or renewal after the heal', async () => {
   for (const [scenario, pattern] of [
     [{ continuationUnlogged: true }, /No verified continuation is shown/],
-    [{ cutLeak: true }, /underlay ping cnv-lab-c1 to cnv-lab-c2 succeeded during the split/],
+    [{ cutLeak: true }, /underlay ping cvl-lab-c1 to cvl-lab-c2 succeeded during the split/],
     [{ cutLeak: true }, /grant|cut did not hold/],
-    [{ hostPathDown: true }, /direct path cnv-lab-h2 to cnv-lab-c1 is not shown available inside the split/],
+    [{ hostPathDown: true }, /direct path cvl-lab-h2 to cvl-lab-c1 is not shown available inside the split/],
     [{ noRenewalAfterHeal: true }, /No leader is shown granting the execution an ordinary renewal after the heal/],
-    [{ restart: 'cnv-lab-c2' }, /cnv-lab-c2: daemon restarted/],
-    [{ stopped: 'cnv-lab-c1' }, /cnv-lab-c1 was not shown running/],
+    [{ restart: 'cvl-lab-c2' }, /cvl-lab-c2: daemon restarted/],
+    [{ stopped: 'cvl-lab-c1' }, /cvl-lab-c1 was not shown running/],
     [{ healFails: true }, /recovery was not confirmed/],
   ]) {
     const { evidence } = await run({}, scenario);
@@ -539,8 +539,8 @@ test('phase1 proof 7 split is inconclusive without continuation evidence, a held
 
 test('phase1 proof 7 split refuses before any cut when a voter reports a loss pin or no fresh lossPins none', async () => {
   for (const [scenario, pattern] of [
-    [{ pinned: 'always' }, /cnv-lab-c2 reported 1 unresolved loss pins \(oldest: index 38 host 1.*3\/1\); the no-pin split needs none/],
-    [{ pinned: 'before' }, /cnv-lab-c2 reported 1 unresolved loss pins/],
+    [{ pinned: 'always' }, /cvl-lab-c2 reported 1 unresolved loss pins \(oldest: index 38 host 1.*3\/1\); the no-pin split needs none/],
+    [{ pinned: 'before' }, /cvl-lab-c2 reported 1 unresolved loss pins/],
     [{ noLossPins: true }, /A voter gave no fresh status reporting lossPins none before the cut/],
   ]) {
     const { io, evidence, error } = await run({}, scenario);
@@ -551,7 +551,7 @@ test('phase1 proof 7 split refuses before any cut when a voter reports a loss pi
   }
   // Without lossPins the last read is retried, boundedly, before refusing.
   const { io } = await run({}, { noLossPins: true });
-  assert.equal(io.calls.filter(call => call[0] === 'split' && call[1] === 'cnv-lab-c1' && call[2] === 'status').length, 5);
+  assert.equal(io.calls.filter(call => call[0] === 'split' && call[1] === 'cvl-lab-c1' && call[2] === 'status').length, 5);
 });
 
 test('phase1 proof 7 split binds the applied measured-lab profile and needs the lab loss timing and lab timing profile opt-ins', () => {
@@ -597,13 +597,13 @@ test('phase1 proof 7 split binds the applied measured-lab profile and needs the 
 
 test('phase1 proof 7 split refuses before any cut unless both voters report the bound profile covering the execution and every populated scope', async () => {
   for (const [overrides, scenario, pattern] of [
-    [{}, { timingAbsent: true }, /cnv-lab-c1 reported loss timing \{"status":"absent"\}.*not the bound profile/],
-    [{}, { timingUnreported: true }, /cnv-lab-c1 reported loss timing null/],
-    [{}, { timingOther: true }, /cnv-lab-c2 reported loss timing .*cccc.*not the bound profile/],
-    [{}, { noLabMode: true }, /cnv-lab-c1 reported loss timing .* with labLossTiming false/],
+    [{}, { timingAbsent: true }, /cvl-lab-c1 reported loss timing \{"status":"absent"\}.*not the bound profile/],
+    [{}, { timingUnreported: true }, /cvl-lab-c1 reported loss timing null/],
+    [{}, { timingOther: true }, /cvl-lab-c2 reported loss timing .*cccc.*not the bound profile/],
+    [{}, { noLabMode: true }, /cvl-lab-c1 reported loss timing .* with labLossTiming false/],
     [{ profileBytes: profileBytes({ executions: [bystander] }) }, {},
       /bound loss timing profile has no bounds for execution 40000000-0000-0000-0000-000000000001/],
-    [{}, { stranger: true }, /Populated scopes the bound profile does not cover: cnv-lab-h2\/40000000-0000-0000-0000-000000000004/],
+    [{}, { stranger: true }, /Populated scopes the bound profile does not cover: cvl-lab-h2\/40000000-0000-0000-0000-000000000004/],
   ]) {
     const planned = plan(overrides);
     // A plan with another profile must still be the one both voters report.
@@ -643,29 +643,29 @@ test('phase1 proof 7 split refuses before any cut unless both voters report the 
   let reads = 0;
   lateIo.split = async (slot, operation, ...args) => {
     const value = await status(slot, operation, ...args);
-    return operation === 'status' && slot.guest === 'cnv-lab-c2' && ++reads > 1 ? { ...value, lossTiming: { status: 'absent' } } : value;
+    return operation === 'status' && slot.guest === 'cvl-lab-c2' && ++reads > 1 ? { ...value, lossTiming: { status: 'absent' } } : value;
   };
-  await assert.rejects(runProof7Split(late, lateIo, '/evidence/run'), /cnv-lab-c2 reported loss timing \{"status":"absent"\}.* before the cut/);
+  await assert.rejects(runProof7Split(late, lateIo, '/evidence/run'), /cvl-lab-c2 reported loss timing \{"status":"absent"\}.* before the cut/);
   assert.deepEqual(labCalls(lateIo), []);
 });
 
 test('phase1 proof 7 split keeps the bound profile on both voters throughout and watches every baseline scope', async () => {
   const { evidence } = await run();
   assert.equal(evidence.status, 'passed', JSON.stringify(evidence.result.missing));
-  assert.deepEqual(evidence.baseline, [{ guest: 'cnv-lab-h1', execution }, { guest: 'cnv-lab-h2', execution: bystander }]);
+  assert.deepEqual(evidence.baseline, [{ guest: 'cvl-lab-h1', execution }, { guest: 'cvl-lab-h2', execution: bystander }]);
   assert.deepEqual(evidence.timing_profile, plan().timing);
   assert.equal(evidence.timing_profile_path, '/lab/profile.json');
   assert.ok([evidence.statuses.before, evidence.statuses.before_cut, ...evidence.rounds.map(round => round.status),
     ...evidence.statuses.after.map(read => read.status)].every(status =>
-    ['cnv-lab-c1', 'cnv-lab-c2'].every(guest => JSON.stringify(status[guest].lossTiming) === JSON.stringify(applied))));
+    ['cvl-lab-c1', 'cvl-lab-c2'].every(guest => JSON.stringify(status[guest].lossTiming) === JSON.stringify(applied))));
   assert.deepEqual(proof7SplitBaseline(plan().hosts, evidence.scopes.before), evidence.baseline);
   // Without the second workload the split still passes.
   assert.equal((await run({}, { noBystander: true })).evidence.status, 'passed');
   for (const [scenario, verdict, pattern] of [
-    [{ timingNewerInSplit: true }, 'inconclusive', /cnv-lab-c2 reported loss timing .*"version":"4".* round \d+, not the bound profile/],
+    [{ timingNewerInSplit: true }, 'inconclusive', /cvl-lab-c2 reported loss timing .*"version":"4".* round \d+, not the bound profile/],
     [{ bystanderStops: true }, 'failed',
-      /cnv-lab-h2\/40000000-0000-0000-0000-000000000003, populated before the cut, was not running from round \d+/],
-    [{ h2ScopeFails: true }, 'inconclusive', /Round \d+: no scope read from cnv-lab-h2/],
+      /cvl-lab-h2\/40000000-0000-0000-0000-000000000003, populated before the cut, was not running from round \d+/],
+    [{ h2ScopeFails: true }, 'inconclusive', /Round \d+: no scope read from cvl-lab-h2/],
     [{ goneAfterHeal: true }, 'failed', /The protected execution was not running after the heal/],
   ]) {
     const { evidence: seen } = await run({}, scenario);
@@ -686,19 +686,19 @@ test('phase1 proof 7 split keeps the bound profile on both voters throughout and
     [() => {}, { ...planned, timing: { ...planned.timing, executions: [bystander] } }, 'inconclusive',
       /does not cover execution 40000000-0000-0000-0000-000000000001/],
     [() => {}, { ...planned, timing: { ...planned.timing, executions: [execution] } }, 'inconclusive',
-      /cnv-lab-h2\/40000000-0000-0000-0000-000000000003 was populated before the cut but the bound profile does not cover it/],
-    [copy => { delete copy.statuses.before_cut['cnv-lab-c1'].lossTiming; }, planned, 'inconclusive',
-      /cnv-lab-c1 reported loss timing null with labLossTiming true before the cut/],
-    [copy => { copy.statuses.before['cnv-lab-c2'].bootstrapOptions.labLossTiming = false; }, planned, 'inconclusive',
-      /cnv-lab-c2 reported loss timing .* in preflight/],
-    [copy => { copy.statuses.after[1].status['cnv-lab-c2'].lossTiming = { status: 'absent' }; }, planned, 'inconclusive',
-      /cnv-lab-c2 reported loss timing \{"status":"absent"\} with labLossTiming true in final read 1/],
-    [copy => { copy.heal_rounds.at(-1).status['cnv-lab-c1'].lossTiming = { ...applied, sha256: 'c'.repeat(64) }; }, planned,
-      'inconclusive', /cnv-lab-c1 reported loss timing .* after the heal \d+, not the bound profile/],
-    [copy => { copy.scopes.after['cnv-lab-h2'].scopes = []; }, planned, 'failed',
-      /cnv-lab-h2\/40000000-0000-0000-0000-000000000003, populated before the cut, was not running after the heal/],
-    [copy => { copy.scopes.after['cnv-lab-h1'] = { error: 'x' }; }, planned, 'inconclusive', /After the heal: no scope read from the target/],
-    [copy => { copy.scopes.after['cnv-lab-h2'] = { error: 'x' }; }, planned, 'inconclusive', /After the heal: no scope read from cnv-lab-h2/],
+      /cvl-lab-h2\/40000000-0000-0000-0000-000000000003 was populated before the cut but the bound profile does not cover it/],
+    [copy => { delete copy.statuses.before_cut['cvl-lab-c1'].lossTiming; }, planned, 'inconclusive',
+      /cvl-lab-c1 reported loss timing null with labLossTiming true before the cut/],
+    [copy => { copy.statuses.before['cvl-lab-c2'].bootstrapOptions.labLossTiming = false; }, planned, 'inconclusive',
+      /cvl-lab-c2 reported loss timing .* in preflight/],
+    [copy => { copy.statuses.after[1].status['cvl-lab-c2'].lossTiming = { status: 'absent' }; }, planned, 'inconclusive',
+      /cvl-lab-c2 reported loss timing \{"status":"absent"\} with labLossTiming true in final read 1/],
+    [copy => { copy.heal_rounds.at(-1).status['cvl-lab-c1'].lossTiming = { ...applied, sha256: 'c'.repeat(64) }; }, planned,
+      'inconclusive', /cvl-lab-c1 reported loss timing .* after the heal \d+, not the bound profile/],
+    [copy => { copy.scopes.after['cvl-lab-h2'].scopes = []; }, planned, 'failed',
+      /cvl-lab-h2\/40000000-0000-0000-0000-000000000003, populated before the cut, was not running after the heal/],
+    [copy => { copy.scopes.after['cvl-lab-h1'] = { error: 'x' }; }, planned, 'inconclusive', /After the heal: no scope read from the target/],
+    [copy => { copy.scopes.after['cvl-lab-h2'] = { error: 'x' }; }, planned, 'inconclusive', /After the heal: no scope read from cvl-lab-h2/],
   ]) {
     const result = assess(change, using);
     assert.equal(result.verdict, verdict, `${pattern}: ${result.failures} ${result.missing}`);
@@ -706,7 +706,7 @@ test('phase1 proof 7 split keeps the bound profile on both voters throughout and
   }
   // A stale status that omits lossTiming carries no authority on its own.
   const stale = assess(copy => {
-    const state = copy.heal_rounds[0].status['cnv-lab-c1'];
+    const state = copy.heal_rounds[0].status['cvl-lab-c1'];
     delete state.lossTiming;
     state.observedAt -= 60;
   });
@@ -715,12 +715,12 @@ test('phase1 proof 7 split keeps the bound profile on both voters throughout and
 
 test('phase1 proof 7 split shows the no-pin premise only from fresh lossPins none before, inside and after the split', async () => {
   for (const [scenario, status, pattern] of [
-    [{ pinned: 'split' }, 'pinned', /cnv-lab-c2 reported 1 unresolved loss pins .* in round \d+\./],
-    [{ pinned: 'after' }, 'pinned', /cnv-lab-c2 reported 1 unresolved loss pins .* after the heal/],
-    [{ pinsAbsentInSplit: true }, 'unshown', /cnv-lab-c1: a fresh status in round \d+ did not report lossPins as none or pinned/],
-    [{ staleInSplit: true }, 'unshown', /cnv-lab-c2: in round \d+ gave no fresh status/],
+    [{ pinned: 'split' }, 'pinned', /cvl-lab-c2 reported 1 unresolved loss pins .* in round \d+\./],
+    [{ pinned: 'after' }, 'pinned', /cvl-lab-c2 reported 1 unresolved loss pins .* after the heal/],
+    [{ pinsAbsentInSplit: true }, 'unshown', /cvl-lab-c1: a fresh status in round \d+ did not report lossPins as none or pinned/],
+    [{ staleInSplit: true }, 'unshown', /cvl-lab-c2: in round \d+ gave no fresh status/],
     [{ suspect: true }, 'doubtful', /loss activity/],
-    [{ conditionsFail: true }, 'unshown', /No loss conditions were read from cnv-lab-c1, cnv-lab-c2/],
+    [{ conditionsFail: true }, 'unshown', /No loss conditions were read from cvl-lab-c1, cvl-lab-c2/],
   ]) {
     const { evidence } = await run({}, scenario);
     assert.equal(evidence.result.premise.status, status, JSON.stringify(scenario));
@@ -786,26 +786,26 @@ test('phase1 proof 7 split shows continuation only from supervisor records cross
     return assessProof7Split(planned, copy);
   };
   const each = (copy, guest, fn) => copy.promises[guest].records.forEach(fn);
-  const cont = (copy, fn) => copy.continuations['cnv-lab-h1'].records.forEach(fn);
+  const cont = (copy, fn) => copy.continuations['cvl-lab-h1'].records.forEach(fn);
   for (const [change, verdict, pattern] of [
-    [copy => { copy.continuations = {}; }, 'inconclusive', /cnv-lab-h1: no continuation records read from this boot/],
-    [copy => { copy.continuations['cnv-lab-h1'].boot = boot(9); }, 'inconclusive', /cnv-lab-h1: no continuation records read/],
-    [copy => { copy.continuations['cnv-lab-h1'].truncated = true; }, 'inconclusive', /continuation records were truncated/],
-    [copy => { copy.continuations['cnv-lab-h1'].records = []; }, 'inconclusive', /No verified continuation is shown/],
-    [copy => { copy.promises['cnv-lab-c1'] = { error: 'x' }; }, 'inconclusive', /cnv-lab-c1: no reserved promise records read/],
-    [copy => { copy.promises['cnv-lab-c2'].records = []; }, 'inconclusive',
-      /cnv-lab-c2 journalled no reserved promise for this heartbeat/],
-    [copy => each(copy, 'cnv-lab-c1', row => { row.challenge = '1'; }), 'inconclusive',
-      /cnv-lab-c1 journalled no reserved promise for this heartbeat/],
-    [copy => each(copy, 'cnv-lab-c1', row => { row.deadline_ns = String(BigInt(row.deadline_ns) + 1n); }), 'inconclusive',
-      /cnv-lab-c1 journalled no reserved promise/],
-    [copy => each(copy, 'cnv-lab-c1', row => { row.host_boot = boot(9); }), 'inconclusive', /cnv-lab-c1 journalled no reserved/],
-    [copy => each(copy, 'cnv-lab-c2', row => { row.issuer = node(1); }), 'inconclusive', /cnv-lab-c2 journalled no reserved/],
-    [copy => each(copy, 'cnv-lab-c1', row => { row.boot = null; row.boot_ns = null; }), 'inconclusive',
-      /cnv-lab-c1's reserved promise is not placed on the run's timeline/],
-    [copy => each(copy, 'cnv-lab-c1', row => { row.boot_ns = String(BigInt(row.boot_ns) + 2n * second); }), 'inconclusive',
-      /cnv-lab-c1's reserved promise was signed only after the installation/],
-    [copy => { delete copy.clocks['cnv-lab-c2'].after; }, 'inconclusive', /cnv-lab-c2's reserved promise is not placed/],
+    [copy => { copy.continuations = {}; }, 'inconclusive', /cvl-lab-h1: no continuation records read from this boot/],
+    [copy => { copy.continuations['cvl-lab-h1'].boot = boot(9); }, 'inconclusive', /cvl-lab-h1: no continuation records read/],
+    [copy => { copy.continuations['cvl-lab-h1'].truncated = true; }, 'inconclusive', /continuation records were truncated/],
+    [copy => { copy.continuations['cvl-lab-h1'].records = []; }, 'inconclusive', /No verified continuation is shown/],
+    [copy => { copy.promises['cvl-lab-c1'] = { error: 'x' }; }, 'inconclusive', /cvl-lab-c1: no reserved promise records read/],
+    [copy => { copy.promises['cvl-lab-c2'].records = []; }, 'inconclusive',
+      /cvl-lab-c2 journalled no reserved promise for this heartbeat/],
+    [copy => each(copy, 'cvl-lab-c1', row => { row.challenge = '1'; }), 'inconclusive',
+      /cvl-lab-c1 journalled no reserved promise for this heartbeat/],
+    [copy => each(copy, 'cvl-lab-c1', row => { row.deadline_ns = String(BigInt(row.deadline_ns) + 1n); }), 'inconclusive',
+      /cvl-lab-c1 journalled no reserved promise/],
+    [copy => each(copy, 'cvl-lab-c1', row => { row.host_boot = boot(9); }), 'inconclusive', /cvl-lab-c1 journalled no reserved/],
+    [copy => each(copy, 'cvl-lab-c2', row => { row.issuer = node(1); }), 'inconclusive', /cvl-lab-c2 journalled no reserved/],
+    [copy => each(copy, 'cvl-lab-c1', row => { row.boot = null; row.boot_ns = null; }), 'inconclusive',
+      /cvl-lab-c1's reserved promise is not placed on the run's timeline/],
+    [copy => each(copy, 'cvl-lab-c1', row => { row.boot_ns = String(BigInt(row.boot_ns) + 2n * second); }), 'inconclusive',
+      /cvl-lab-c1's reserved promise was signed only after the installation/],
+    [copy => { delete copy.clocks['cvl-lab-c2'].after; }, 'inconclusive', /cvl-lab-c2's reserved promise is not placed/],
     [copy => cont(copy, row => { delete row.installed_ns; }), 'inconclusive', /installation time is absent/],
     [copy => cont(copy, row => { row.deadline_ns = String(BigInt(row.deadline_ns) + 1n); }), 'inconclusive',
       /deadline is not its send time plus its duration/],
@@ -814,12 +814,12 @@ test('phase1 proof 7 split shows continuation only from supervisor records cross
     [copy => cont(copy, row => { row.issuers = ''; }), 'inconclusive', /issuer list is empty or malformed/],
     [copy => cont(copy, row => { row.due_ns = String(BigInt(row.sent_ns) + 1n); }), 'inconclusive',
       /No verified continuation installed before a round past the last grant plus the loss margin held a due/],
-    [copy => { for (const key of ['before', 'cnv-lab-h1']) copy.supervisor[key] = copy.supervisor[key].filter(row => row.event !== 'deadline' ||
-      base.receipts['cnv-lab-c1'].some(receipt => receipt.grantDeadlineHostBootNs === row.deadline_ns)); }, 'inconclusive',
+    [copy => { for (const key of ['before', 'cvl-lab-h1']) copy.supervisor[key] = copy.supervisor[key].filter(row => row.event !== 'deadline' ||
+      base.receipts['cvl-lab-c1'].some(receipt => receipt.grantDeadlineHostBootNs === row.deadline_ns)); }, 'inconclusive',
     /no supervisor deadline record names its deadline/],
     [copy => cont(copy, row => { row.issuers = [node(1), node(3)].join(','); }), 'failed',
       /credited a promise from 10000000-0000-0000-0000-000000000003, which is not a deployed voter/],
-    [copy => { copy.continuations['cnv-lab-h1'].records.push({ ...copy.continuations['cnv-lab-h1'].records[0], execution: replacement }); },
+    [copy => { copy.continuations['cvl-lab-h1'].records.push({ ...copy.continuations['cvl-lab-h1'].records[0], execution: replacement }); },
       'failed', /installed a continuation for another execution of the workload: 40000000-0000-0000-0000-000000000002/],
   ]) {
     const result = assess(change);
@@ -828,14 +828,14 @@ test('phase1 proof 7 split shows continuation only from supervisor records cross
     assert.equal(result.continuation.status === 'shown' && result.verdict === 'passed', false);
   }
   // Malformed records the guest dropped are reported, not used.
-  const dropped = assess(copy => { copy.promises['cnv-lab-c1'].rejected = 2; });
+  const dropped = assess(copy => { copy.promises['cvl-lab-c1'].rejected = 2; });
   assert.equal(dropped.verdict, 'passed');
-  assert.ok(dropped.notes.includes('cnv-lab-c1: 2 malformed reserved promise records were not used.'));
+  assert.ok(dropped.notes.includes('cvl-lab-c1: 2 malformed reserved promise records were not used.'));
   // A named issuer that signed nothing leaves the run inconclusive.
-  const { evidence } = await run({}, { unsigned: 'cnv-lab-c2' });
+  const { evidence } = await run({}, { unsigned: 'cvl-lab-c2' });
   assert.equal(evidence.status, 'inconclusive');
   assert.equal(evidence.result.continuation.status, 'unshown');
-  assert.ok(evidence.result.missing.some(line => /cnv-lab-c2 journalled no reserved promise/.test(line)));
+  assert.ok(evidence.result.missing.some(line => /cvl-lab-c2 journalled no reserved promise/.test(line)));
 });
 
 test('phase1 proof 7 split heals the cut on interruption and reports unconfirmed cleanup', async () => {
@@ -848,7 +848,7 @@ test('phase1 proof 7 split heals the cut on interruption and reports unconfirmed
   assert.equal(proof7SplitCleanup({ faults: { cut: { exit_code: 1, run_log: { status: '1' } } } }).status, 'unconfirmed');
   assert.equal(proof7SplitCleanup({ faults: {} }).status, 'confirmed');
   // The assessment never passes a record without the observation.
-  const empty = assessProof7Split(plan(), { faults: {}, execution, target: 'cnv-lab-h1' });
+  const empty = assessProof7Split(plan(), { faults: {}, execution, target: 'cvl-lab-h1' });
   assert.equal(empty.verdict, 'inconclusive');
   assert.ok(empty.missing.includes('No observation round ran during the split.'));
 });
@@ -959,8 +959,8 @@ esac
     .replaceAll(/\/(?:opt|usr|etc|proc)\//g, match => '$LAB_GUEST' + match);
   const endpoint = { c1: '198.18.124.1', c2: '198.18.124.2', h1: '198.18.124.5', h2: '198.18.124.6' };
   const call = (slot, operation, args = [], env = {}) => {
-    writeFileSync(join(guest, 'opt/canaveral-lab-managed/owner'), JSON.stringify({ build_sha256: pin, guest: 'cnv-lab-' + (env.OWNER ?? slot) }));
-    return spawnSync('/bin/bash', ['-c', script, 'proof7-split-guest', pin, 'cnv-lab-' + slot, env.ENDPOINT ?? endpoint[slot],
+    writeFileSync(join(guest, 'opt/canaveral-lab-managed/owner'), JSON.stringify({ build_sha256: pin, guest: 'cvl-lab-' + (env.OWNER ?? slot) }));
+    return spawnSync('/bin/bash', ['-c', script, 'proof7-split-guest', pin, 'cvl-lab-' + slot, env.ENDPOINT ?? endpoint[slot],
       operation, ...args], { cwd: guest, encoding: 'utf8',
       env: { ...process.env, PATH: bin + ':' + process.env.PATH, LAB_GUEST: guest, ...env } });
   };

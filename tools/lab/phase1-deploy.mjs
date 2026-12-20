@@ -1,5 +1,5 @@
 // Called only after lab has checked every active and spare slot under the
-// lifecycle lock. A topology has N voters on cnv-lab-c1..cN (1 to 4) and the
+// lifecycle lock. A topology has N voters on cvl-lab-c1..cN (1 to 4) and the
 // two hosts. Each slot keeps one mesh endpoint whatever the topology.
 import { performance } from 'node:perf_hooks';
 import { createPrivateKey, createPublicKey, randomBytes, randomUUID } from 'node:crypto';
@@ -40,7 +40,7 @@ function buildRecord(pin, manifestPath) {
 
 const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const slotEndpoints = {
-  'cnv-lab-c1': 1, 'cnv-lab-c2': 2, 'cnv-lab-c3': 3, 'cnv-lab-c4': 4, 'cnv-lab-h1': 5, 'cnv-lab-h2': 6,
+  'cvl-lab-c1': 1, 'cvl-lab-c2': 2, 'cvl-lab-c3': 3, 'cvl-lab-c4': 4, 'cvl-lab-h1': 5, 'cvl-lab-h2': 6,
 };
 function slotEndpoint(guest) {
   if (!Object.hasOwn(slotEndpoints, guest)) throw new Error(`Unknown phase 1 slot: ${guest}`);
@@ -52,9 +52,9 @@ function topology(voters, guests) {
   if (!Number.isSafeInteger(voters) || voters < 1 || voters > 4) throw new Error('Voters must be 1 to 4.');
   const active = guests.filter(([, role]) => role !== 'spare');
   const spares = guests.filter(([, role]) => role === 'spare').map(([guest]) => guest);
-  const expected = [...Array.from({ length: voters }, (_, i) => [`cnv-lab-c${i + 1}`, 'control']),
-    ['cnv-lab-h1', 'host'], ['cnv-lab-h2', 'host']];
-  const allowedSpares = Array.from({ length: 4 - voters }, (_, i) => `cnv-lab-c${voters + i + 1}`);
+  const expected = [...Array.from({ length: voters }, (_, i) => [`cvl-lab-c${i + 1}`, 'control']),
+    ['cvl-lab-h1', 'host'], ['cvl-lab-h2', 'host']];
+  const allowedSpares = Array.from({ length: 4 - voters }, (_, i) => `cvl-lab-c${voters + i + 1}`);
   if (active.length !== expected.length ||
       !active.every(([guest, role], i) => guest === expected[i][0] && role === expected[i][1]) ||
       new Set(spares).size !== spares.length || !spares.every(guest => allowedSpares.includes(guest))) {
