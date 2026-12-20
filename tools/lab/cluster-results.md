@@ -2332,3 +2332,71 @@ b3b9bdfab82c13ca63abfb863b6e1b63573a83417d2c10b9869f2c57ab62ae13  one of two, de
 b9290836d3d625c61fbc88d4e33b2ed222dae8a4130942b7baab1b82eddbb779  one of two, intake
 38149adf07f89cc8b90bbc73b0fade6018824ea151b3f9260d8bc294f0e5790e  one of two, restart
 ```
+
+## Service names during ten control cuts on 20 December 2026
+
+The [three-guest recipe](cluster.md#container-names-across-hosts) ran with
+Linux ARM64 build `c4870aa2e` and probe `43b646fd1`, on one Mac. The guests
+used the pinned build binaries, containerd 2.4.2 and runc 1.5.3. c1 was the
+sole voter. c2 and c3 each ran one nginx replica and a separate BusyBox
+client in distinct project /26s inside the same /20. The project links
+had no IPv6 addresses. Service diagnostics ran on the daemons and both
+executors. c2 also had the ingress role and executor switch, with no route
+published during these cuts.
+
+The first live probe had refused the real task names. The old lab pattern
+allowed at most 59 characters after the prefix. The corrected probe checks
+all 64 lowercase digest characters under either prefix. The four tasks
+passed 44 full samples between them, 12 per replica and 10 per client.
+All 396 DNS checks and 88 HTTP requests passed. The two zones gave local
+first, TTL zero, with the expected ordinal, AAAA and negative responses.
+The WireGuard interface saw six client-to-remote-nginx SYNs in each
+direction in the capture.
+
+From 14:15 to 14:30 UTC, a temporary filter dropped only c3's TCP
+connection to the enrolment listener on c1, in both directions. The mesh
+and c2's control path stayed connected at the network layer. Each cut
+had a positive drop counter and a time limit. The [rapid set](service-probe.md)
+ran every 250 ms on both clients with direct HTTP to both addresses.
+Each short run had 256 samples per worker, each long one 376. The same
+client tasks supplied all 6,320 samples, with no skipped slots. There
+were 22,815 NOERROR and 2,465 SERVFAIL replies and no silence. Of 12,640
+HTTP attempts, 11,654 returned 200. All 986 failures were cross-host.
+
+**Short cuts.** The local nginx ordinal on c3 stayed available during
+all five 10.07–10.08 s cuts. After reconnection the executor logged
+`row_absent` while a task kept running in three of five runs. Twice only
+the client Service lost its name, and once only nginx did. In that run
+three nginx ordinal checks failed. The first success was bounded between
+0.920 and 1.185 s after the heal. All direct HTTP checks passed. The
+remote nginx ordinal disappeared on c3 in all five runs, and on c2 in
+two. The log shows the missing row, but does not establish that the
+14-second freshness interval alone caused it.
+
+**Long cuts.** c3's local nginx ordinal stayed available during all five
+40.06–40.07 s cuts. Both local names were withdrawn just after each heal.
+Each time a stale report was followed by resynchronisation for the same
+nginx permit and sequence. The executor logged the unprobed client's name
+back 2.13–3.17 s after the heal. The health-checked nginx replica used a
+five-second interval and a two-pass threshold.
+
+| Run | Packets dropped | Local nginx ordinal | Remote nginx ordinal | Remote HTTP |
+| --- | ---: | ---: | ---: | ---: |
+| A | 306 | 11.23–11.51 s | 8.98–9.26 s | 5.73–6.00 s |
+| B | 282 | 11.45–11.72 s | 9.95–10.21 s | 0.95–1.22 s |
+| C | 296 | 8.28–8.57 s | 9.78–10.07 s | 0.28–0.56 s |
+| D | 292 | 7.61–7.88 s | 7.85–8.12 s | 0.61–0.88 s |
+| E | 287 | 10.40–10.69 s | 8.66–8.93 s | 2.16–2.51 s |
+
+The intervals bound recovery between the last failure and the end of
+the first success on c3, relative to its pre-heal stamp, rounded out.
+The analysis uses that guest's boot clock and a 10 ms timestamp step.
+No recovered check failed again in these recordings. c2 contributes
+whole-run counts only. There is no cross-guest clock comparison, and
+samples cannot rule out interruptions between them. The ten complete
+reports establish coverage of the interruptions. The name gaps remain
+open, as do the freshness and health policy decisions.
+
+SHA-256 of the private checksum list in short A–E then long A–E order
+(cut, c2 and c3 probe streams, c3 analysis, c3 filtered journal per run)
+was `ad7bae3397e52f34f5f9f70c60d1062abdef4324a88ff358f6c5ca664b0761cd`.
