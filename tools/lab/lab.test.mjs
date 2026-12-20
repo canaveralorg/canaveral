@@ -2146,6 +2146,39 @@ test('phase1 guest assigns placement media to the supervisor primary group', t =
   assert.equal(JSON.parse(read(join(directory, 'placement.json'))).images[0].id, 'image');
 });
 
+test('phase1 guest status binds the deployed host boot and identity for expiry probes', t => {
+  const { lab, run, claim, state, path } = privilegedDeployFixture(t, 'h1');
+  claim();
+  const daemon = path('usr/lib/canaveral-core/canaverald');
+  const binary = '#!/bin/sh\n[ "$*" = "--output json status --local --system" ] || exit 2\necho \'{"memberRunning":true}\'\n';
+  writeFileSync(daemon, binary, { mode: 0o755 });
+  writeFileSync(path('runtimes', 'a'.repeat(64), 'phase1.json'), JSON.stringify({
+    binaries: [{ name: 'canaverald', sha256: stageHash(binary) }],
+  }));
+  mkdirSync(path('etc/canaveral-core'));
+  writeFileSync(path('etc/canaveral-core/config.json'), '{"mesh_advertise":"198.18.124.5:51820"}');
+  mkdirSync(path('proc/42'));
+  symlinkSync(daemon, path('proc/42/exe'));
+  lab.executable('systemctl', '#!/bin/sh\ncase "$*" in\n' +
+    '"show -p ActiveState --value canaveral-core.service") echo active;;\n' +
+    '"show -p FragmentPath --value canaveral-core.service") echo "$LAB_GUEST/etc/systemd/system/canaveral-core.service";;\n' +
+    '"show -p MainPID --value canaveral-core.service") echo 42;;\n' +
+    '*) exit 2;; esac\n');
+  const status = () => {
+    const result = run('status');
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  assert.equal(status().identity, null);
+  mkdirSync(state, { recursive: true });
+  const identity = { installation_id: 'installation', node_id: 'member' };
+  writeFileSync(join(state, 'node-enrolment.json'), JSON.stringify({
+    ...identity, phase: { state: 'joined' }, private: 'do not export',
+  }));
+  assert.deepEqual(status(), { service_state: 'active', memberRunning: true, identity,
+    boot_id: '10000000-0000-0000-0000-000000000001' });
+});
+
 test('phase1 guest restarts only an unpinned follower voter that holds no workload', t => {
   const { lab, run, claim, state, path } = privilegedDeployFixture(t, 'c2');
   claim();
@@ -2180,6 +2213,9 @@ test('phase1 guest restarts only an unpinned follower voter that holds no worklo
   const leader = nodeId => ({ status: 'known', nodeId, term: 2 });
   const follower = JSON.stringify({ raftLeader: leader('10000000-0000-0000-0000-000000000001'), renewalRosterPin: null });
   const renewal = ['--ordinary-renewal'];
+  const statusRead = run('status', renewal, undefined, { LAB_STATUS: follower });
+  assert.equal(statusRead.status, 0, statusRead.stderr);
+  assert.deepEqual(JSON.parse(statusRead.stdout).identity, { installation_id: 'installation', node_id: node });
   for (const [args, status, message, extra = {}] of [
     [[], follower, /requires a control voter with ordinary renewal/],
     [[...renewal, 'extra'], follower, /takes no arguments/],

@@ -774,7 +774,9 @@ case "$operation" in
     service=$(installed)
     if [[ $service == active ]]; then
       local_status | jq -c --arg service "$service" --arg boot "$(cat /proc/sys/kernel/random/boot_id)" \
-        '. + {service_state:$service,boot_id:$boot}'
+        --argjson replica "$replica" --argjson member "$member" \
+        '. + {service_state:$service,boot_id:$boot,
+              identity:(($replica // $member) | if . then {installation_id,node_id} else null end)}'
     else
       jq_object --arg service "$service" '{service_state:$service}'
     fi
