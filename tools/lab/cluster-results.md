@@ -2946,3 +2946,92 @@ threshold changed for this trial.
 The private checksum list covers ten cut records, ten sets of executor
 events, ten c3 analyses and twenty probe streams. Its SHA-256 is
 `14a84a7e57ccfa15565d54698558ab8767df3fb60b8d4ba42eb7ca6b03e7c51d`.
+
+## A returning TCP listener with one eligible backend, 20 December 2026
+
+On the same three guests (`a14c69cae`, harness `6863710f9`), a new TCP
+Route on c2 served the two nginx replicas. The listener stayed on claim
+generation 5. We repeated the 40 s interruption between c2 and c1 twice.
+About half a second into each cut we made the c3 replica's own TCP
+health check fail for 90 s. A rule in that task's network namespace
+reset only new connections from its address to its own port 8080 over
+loopback. All 520 direct HTTP requests in each run, from the separate
+client on c3, returned 200 with a body. The rule counted 18 rejected
+probes in each run.
+
+We sampled the applied Service on c1 and the listener and both packet
+sets on c2. Separate counters on both nginx attachments matched only
+the ingress source and the server's own address and port. The counters
+measure packets. A SYN can be retransmitted and packet counts need not
+equal client attempts.
+
+| Observation | First cut | Second cut |
+| --- | ---: | ---: |
+| Cut interval on c2 | 40.07 s | 40.07 s |
+| Dropped packets | 330 | 332 |
+| New requests per client, c2 and c3 | 525 | 650 |
+| Consecutive refusals per client | 238 | 234 |
+| First HTTP 200 after healing, later client | about 8.96 s | about 8.98 s |
+| New HTTP 200 responses per client from 55 to 84 s after cut start | 145 | 145 |
+| Ingress SYNs received by c2 in that interval | 290 | 288 |
+| Ingress SYNs, inbound or reply packets at c3 in that interval | 0 | 0 |
+
+Both held streams ended in each cut. The 24, 30 and 39 s samples showed
+an expired mesh grant, no listener and empty admission and backend sets.
+Control briefly showed neither replica ready. Then only c2 was ready.
+The 60, 68, 75, 84 and 89 s samples showed a newer mesh revision and
+only c2 in both sets. Both replicas were present again at 110 s.
+
+The first request stream ended before c3 became ready again. In the
+second run we continued both streams. In the interval from 104 to 114 s
+both replicas received 50 ingress SYNs each and sent replies. Neither
+execution changed permit or generation in the 199 and 189 control
+observations. The probe and ingress samples used different guest clocks.
+The intervals describe the observations and do not order events within
+a sampling gap.
+
+Withdrawal returned the claim to inert. After deleting the Route, the
+individual read returned `not_found` and the list omitted it 1.81 s
+after polling started. We removed the grant, address and port delegation,
+checked both listeners were absent and found no temporary counter or
+cut tables. This tests Service readiness on a retained claim. It leaves
+the protected VM and relay cases of item 1.9 open.
+
+The private checksum list for the 102 trial files has SHA-256
+`c4a05da6058f65429ff0d1a748209093f98d498c414310e6bd02c91dc435b092`.
+
+## A separate client during a 110 s interruption, 20 December 2026
+
+This repeats the earlier 110 s control-link trial with the two BusyBox
+clients on `a14c69cae`. We cut TCP 18443 between c3 and c1 for 110.07 s
+and counted 737 drops. The c2 client at 10.128.0.67 and nginx at
+10.128.0.66 had different tasks and private network namespaces. In
+804 samples at 250 ms intervals on c2 the client stayed alive. Both
+Service spellings and the local ordinal always included 10.128.0.66
+with TTL 0. All 804 direct HTTP requests to that address returned 200
+with a body. Only 359 of 804 requests to c3 succeeded. Both complete
+probe verdicts were failures because the checks also required the
+other worker.
+
+The c3 executor logged two lease expiries. We sampled no tasks there
+34 times, first 89.31 s into the cut. The c3 client disappeared after
+404 samples. The remaining 400 samples from its probe do not demonstrate
+reachability from a live client. The first sample with one task came
+13.82 s after healing, and the first with both came 17.89 s after
+healing. These are task counts, independent of the readiness checks.
+
+Control reported a suspect host and no qualified timing profile. In
+90 control reads the c3 reservation stayed at 375 millicores and the
+c2 replica stayed ready under permit 2. We saw c3 permit 1 stopped with
+`absence_confirmed` before permit 6 appeared for that ordinal. The last
+read had two ready replicas. This shows a separate client could use the
+surviving replica. It leaves replacement while the other worker stays
+unreachable unproved.
+
+We deleted the client Service and then nginx. Both workers reported zero
+permanent resource usage. No tasks, containers, project links, tables,
+routes, allowed project prefixes or project conntrack entries remained.
+We destroyed the three disposable guests. The SHA-256 of the private
+checksum list for the cut, both probe streams, the task and control
+observations and both cleanup inventories is
+`cc6bcda94547e435fa15775eb1485fa1752ccac35beb26e1d5435210463cf93b`.
