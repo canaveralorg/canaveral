@@ -1707,8 +1707,8 @@ The ingress packet gate and the project bridge enforce separate limits.
 The bridge reserves two seconds for dispatch and rounds down to seconds,
 so its ports can expire before that probe. Neither log recorded the live
 bridge port sets. The next fixture records those sets and probes five
-seconds before the earliest packet gate cutoff, outside that reserve. The post-expiry checks remain
-at the original mesh deadline.
+seconds before the earliest packet gate cutoff, outside that reserve. The
+post-expiry checks remain at the original mesh deadline.
 
 ```text
 a41670e436526f3d096f24e7a2c0e518b3510b0cf3db4ba4e1108e2c7d3f9942  project network, SHA-256
@@ -1836,7 +1836,7 @@ budget for exactly one workload VM. Both VMs ran before the cut.
 | Silence | The harness isolated h1 from leader c2, then cut Raft requests in both directions between c2 and c1. The confirmed two-way voter cut lasted 15.133 s. Follower c1 signed a promise for a fresh heartbeat, challenge 50. The target installed its continuation with 84.812 s left before the watchdog was due. |
 | Heal between voters | The c2 to c1 direction reopened first. The harness took six samples during the one-way hold. After the other direction reopened both voters confirmed c2 in term 2. |
 | Pin | Both voters had applied 543. Leader c2 alone reported a pin at 544 for incarnation 1 of h1. The harness confirmed the cut separating c1 from c2 and both hosts before restoring h1 to c2. |
-| Final split | During the confirmed 151.135 s window, all 57 rounds showed the same pin on c2 and none on c1. Neither a committed loss nor a replacement was observed. The h1 supervisor stopped the target 65.678349 ms after the installed due, 208.877359 ms before the grant deadline. The h2 execution stayed up past its ordinary lease and margin on 29 verified continuations from c2 alone. |
+| Final split | During the confirmed 151.135 s window, all 57 rounds showed the same pin on c2 and none on c1. Neither a committed loss nor a replacement was observed. The h1 supervisor stopped the target 65.678349 ms after the installed due, 208.877359 ms before the continuation's deadline. The h2 execution stayed up past its ordinary lease and margin on 29 verified continuations from c2 alone. |
 | Cleanup | All four cuts confirmed their heal. Both voters reported term 2 with no pin. Permit 1 was stopped on h1, with no scope or QEMU. Permit 2 was Ready on h2, with one scope and one QEMU. Both VMs were withdrawn. Both hosts were empty before reset. |
 
 The saved receipt passed reassessment. Sampling does not exclude a
@@ -1851,3 +1851,42 @@ remain untested on these guests.
 | Profile | `6a2bb2bc85b646fbec9b3f3e2218a62f6c3c85d4fe4f7551603afbf916c5aea8` |
 | Apply receipt | `d2b906dc5206009f3bda93795dad80864cc87cfb415f97c7012155e834272208` |
 | Trial | `a9b439b62277a6ba73dc900394a4a523f7446b06c09fd7caac0507345381f774` |
+
+## Bridge timers and routed DNS on 20 December 2026
+
+**Passed in the native fixtures.** The Linux ARM64 guest ran
+`931809d18` on kernel 6.8.0-147-generic. The 05:10:05 UTC ingress
+run repeated the [earlier failed probe](#linux-project-dns-and-ingress-on-20-december-2026)
+with the bridge observations in `82a042137`. The two sides used
+network namespaces on one kernel, with a virtual Ethernet link and a
+local control driver.
+
+| Guest boot time in seconds | Observation |
+| --- | --- |
+| 523.708372460 | The final control reply gave a mesh deadline of 543.708344000. The three installed gates carried admission cutoffs at 526.441 or 526.442 and flow cutoffs at 543.441 or 543.442. |
+| 538.476203838 | After admission had closed, the bridge still reported both listener ports live with two whole seconds remaining. |
+| 538.479566363 to 538.480099679 | Payload crossed both kernel paths and all three reactor paths. The probes finished inside both the measured port window and the earlier conservative bound. |
+| At the probe 1.5 s before the mesh deadline | Both listener ports had left the bridge's live set. The public reactor sockets were still open with no new bytes to read. This explains why the previous positive payload check could fail. |
+| At expiry and after catch-up | The clients closed and neither path delivered more payload. Only the retained backend reopened after fresh mesh and route evidence. |
+
+The expiry case took 29.63 s. The separate port admission and withdrawal
+case passed in 17.91 s. Both startup and cleanup checks passed. This
+exercises the combined limits on forwarding. It cannot attribute a
+particular packet drop to either the bridge or the ingress gate. Item 9
+still needs the integrated workload path and a control cut between guests.
+
+The 05:10:57 to 05:11:51 UTC network run passed all 32 packet checks.
+The routed fixture returned local addresses first in both zones over
+UDP and TCP, with zero TTL. It distinguished absent and unavailable
+names, observed three transit queries at the receiving host before
+filtering and repeated the member checks on a new generation after
+cleanup. A fixture publisher supplied the name classifications. The
+enrolled daemon's grammar and cross-host WireGuard discovery need
+separate evidence.
+
+| Log | SHA-256 |
+| --- | --- |
+| Missed revocation | `5d64b1467e9167c7bb826c7b395ee43a1ade1a679b9a4d79844147d6ae71d8ee` |
+| Exact ports and withdrawal | `ce977ecee4a23957f2b2e7d4c0220bf1ed40f573f7cef9c1b71580ef1c97af41` |
+| Startup and cleanup | `11471cde9ff7d82f590f10452ecf6ea349c6e3f214d305955263bc41edc31f8e` |
+| Project network | `6d9f3ec6d0b37cb9b464e0df36c41fd5cb0cc24067627ce49073c583686fea1e` |
