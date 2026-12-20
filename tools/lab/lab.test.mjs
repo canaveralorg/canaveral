@@ -5127,6 +5127,22 @@ test('Apple rehearsal validates relay modes before signing', () => {
   assert.match(invalid.stderr, /exchange\|half-close\|late-close\|control\|all/);
 });
 
+test('Apple Linux boot names the executable init, vsock hook and echo helper in its overlay', () => {
+  const runner = readFileSync(new URL('./apple-rehearsal.rs', import.meta.url), 'utf8');
+  const script = readFileSync(new URL('./apple', import.meta.url), 'utf8');
+  const init = runner.match(/\brdinit=(\/[^"\s]+)/)?.[1];
+  assert.equal(init, '/cvl-lab-init');
+  const hook = '/scripts/local-bottom/cvl-lab-vsock';
+  const echo = '/cvl-lab-echo';
+  for (const guestPath of [init, hook]) {
+    assert.ok(script.includes(`cat > "$work/overlay${guestPath}" <<'GUEST'`));
+  }
+  assert.ok(script.includes(`chmod 0755 "$work/overlay${init}" "$work/overlay${hook}"`));
+  assert.ok(script.includes(`\\n${hook}\\n' >> /scripts/local-bottom/ORDER`));
+  assert.ok(script.includes(`-o "$work/overlay${echo}"`));
+  assert.ok(script.includes(`\n${echo} </dev/null`));
+});
+
 test('Apple readiness requires root mount followed by guest userspace', () => {
   const rule = fileURLToPath(new URL('./apple-ready.awk', import.meta.url));
   const check = input => spawnSync('awk', ['-f', rule], { input, encoding: 'utf8' }).status;

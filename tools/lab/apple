@@ -504,23 +504,23 @@ if [[ ${modes[0]} != control && -z $restore ]]; then
   cd "$work/source"
   sysroot=$(rustc --print sysroot)
   clang --target=aarch64-linux-gnu -c "$script_dir/apple-echo.S" -o "$work/echo.o"
-  "$sysroot/lib/rustlib/aarch64-apple-darwin/bin/rust-lld" -flavor gnu -o "$work/overlay/cnv-lab-echo" "$work/echo.o"
-  cat > "$work/overlay/cnv-lab-init" <<'GUEST'
+  "$sysroot/lib/rustlib/aarch64-apple-darwin/bin/rust-lld" -flavor gnu -o "$work/overlay/cvl-lab-echo" "$work/echo.o"
+  cat > "$work/overlay/cvl-lab-init" <<'GUEST'
 #!/bin/sh
 # Ubuntu's initramfs can ship a precomputed hook order.
 if [ -f /scripts/local-bottom/ORDER ]; then
-    printf '\n/scripts/local-bottom/cnv-lab-vsock\n' >> /scripts/local-bottom/ORDER
+    printf '\n/scripts/local-bottom/cvl-lab-vsock\n' >> /scripts/local-bottom/ORDER
 fi
 exec /init "$@"
 GUEST
-  cat > "$work/overlay/scripts/local-bottom/cnv-lab-vsock" <<'GUEST'
+  cat > "$work/overlay/scripts/local-bottom/cvl-lab-vsock" <<'GUEST'
 #!/bin/sh
 [ "$1" = prereqs ] && exit 0
 printf '%s\n' 'Canaveral lab: starting the guest vsock probe.' > /dev/console
 chroot "${rootmnt:-/root}" /sbin/modprobe vmw_vsock_virtio_transport > /dev/console 2>&1 || true
-/cnv-lab-echo </dev/null >/dev/console 2>&1 &
+/cvl-lab-echo </dev/null >/dev/console 2>&1 &
 GUEST
-  chmod 0755 "$work/overlay/cnv-lab-init" "$work/overlay/scripts/local-bottom/cnv-lab-vsock"
+  chmod 0755 "$work/overlay/cvl-lab-init" "$work/overlay/scripts/local-bottom/cvl-lab-vsock"
   cp "$work/initrd" "$work/rehearsal-initrd"
   size=$(wc -c < "$work/initrd")
   dd if=/dev/zero bs=1 count=$(( (4 - size % 4) % 4 )) >> "$work/rehearsal-initrd" 2>/dev/null
@@ -679,7 +679,7 @@ for mode in "${modes[@]}"; do
     free=$(LC_ALL=C df -Pk "$external" | awk 'NR == 2 { print $4 }')
     [[ $free =~ ^[0-9]+$ && $free -ge $(macos_external_required_kib) ]] ||
       fail 'external budget does not allow exporting the stopped disk. It remains in private evidence'
-    retained=$(mktemp -d "$external/cnv-apple-installed.XXXXXXXX")
+    retained=$(mktemp -d "$external/cvl-apple-installed.XXXXXXXX")
     "$script_dir/apple-disk" watch-pair "$external" "$case_evidence" "$case_evidence/export-disk.log" \
       /bin/cp "$case_evidence/installed.raw" "$retained/installed.raw" ||
       fail 'export of the stopped disk failed. It remains in private evidence'
