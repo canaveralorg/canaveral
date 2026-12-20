@@ -392,6 +392,24 @@ pub(super) fn local_name(
     present.then_some(()).ok_or(Lapse::RowAbsent)
 }
 
+/// What the page [`local_name`] judged holds for a replica it refused as
+/// [`Lapse::RowAbsent`]: `absent` (no row for the replica), `expired` (its
+/// row, past the consumer margin on a current page) or `other_permit`.
+/// It only describes the withdrawal in its log line and decides nothing.
+pub(super) fn missing_row(
+    evidence: &Evidence,
+    now: Instant,
+    work: PermanentWork,
+) -> Option<&'static str> {
+    let page = evidence.snapshot(now).or_else(|| evidence.cut_off(now))?;
+    let row = rows(page, work.object.id, Some(work.replica)).next();
+    Some(match row {
+        None => "absent",
+        Some(row) if row.permit == work.permit.id => "expired",
+        Some(_) => "other_permit",
+    })
+}
+
 /// The wire result is authenticated by placement TLS and nonce. Keep the
 /// prefix projection unambiguous before using it for routes or DNS.
 pub(super) fn valid(snapshot: &ProjectEndpointSnapshot) -> bool {
@@ -1131,6 +1149,32 @@ mod tests {
                 None => assert_eq!(withdrawn, Some((14_000, Err(Lapse::RowAbsent)))),
                 Some(_) => assert_eq!(withdrawn, None),
             }
+        }
+    }
+
+    #[test]
+    fn an_absent_row_is_told_apart_from_an_expired_or_replaced_one() {
+        let running = Some(time(1_400 + SUPERVISION_MS));
+        let mut replaced = page(11, 2, 1000);
+        replaced.endpoints[0].permit = 4;
+        let mut absent = page(11, 2, 1000);
+        absent.endpoints.clear();
+        // At clock 11 a row valid until 21 has nothing left after the margin.
+        for (second, row) in [
+            (absent, "absent"),
+            (page(11, 2, 21), "expired"),
+            (replaced, "other_permit"),
+        ] {
+            let mut evidence = Evidence::default();
+            evidence.set(page(10, 1, 1000), time(0), time(1));
+            evidence.set(second, time(700), time(701));
+            let now = time(1_400);
+            assert_eq!(
+                local_name(Some(&evidence), now, work(), running),
+                Err(Lapse::RowAbsent),
+                "{row}"
+            );
+            assert_eq!(missing_row(&evidence, now, work()), Some(row));
         }
     }
 

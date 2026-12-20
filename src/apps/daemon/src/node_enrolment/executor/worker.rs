@@ -282,9 +282,17 @@ const LOCAL_NAME_RESTORED: &str = "host_executor_local_name_restored";
 impl Publication {
     /// Logs when the resolver stops or resumes answering for this replica
     /// while its own task still runs. Nothing is logged before the first
-    /// answer.
-    fn record_local_name(&mut self, now: Result<(), project_endpoints::Lapse>) {
+    /// answer. `row` is read only for `row_absent`, and logged with that
+    /// cause's own line.
+    fn record_local_name(
+        &mut self,
+        now: Result<(), project_endpoints::Lapse>,
+        row: impl FnOnce() -> Option<&'static str>,
+    ) {
         let permit = self.work.permit.id;
+        let row = (now == Err(project_endpoints::Lapse::RowAbsent))
+            .then(row)
+            .flatten();
         match (self.local_name, now) {
             (Some(Err(_)), Ok(())) => {
                 tracing::info!(
@@ -296,12 +304,14 @@ impl Publication {
             (Some(Ok(())), Err(lapse)) => tracing::warn!(
                 condition = LOCAL_NAME_WITHDRAWN,
                 cause = lapse.cause(),
+                row,
                 permit,
                 "local name withdrawn while the task runs"
             ),
             (Some(Err(before)), Err(lapse)) if before != lapse => tracing::warn!(
                 condition = LOCAL_NAME_WITHDRAWN,
                 cause = lapse.cause(),
+                row,
                 permit,
                 "local name still withdrawn for another cause"
             ),
@@ -316,7 +326,7 @@ impl Publication {
     /// passed. Nothing else in the loop runs after it.
     fn record_deadline(&mut self, now: Instant) {
         if let Some(lapse) = project_endpoints::past_deadline(self.deadline, now) {
-            self.record_local_name(Err(lapse));
+            self.record_local_name(Err(lapse), || None);
         }
     }
 }
@@ -1818,12 +1828,11 @@ impl Host {
                 let project = publication.work.object.collection.project();
                 let projects = self.project_reads.lock().map_err(engine_unavailable)?;
                 let evidence = project.and_then(|project| projects.by_project.get(&project));
-                publication.record_local_name(project_endpoints::local_name(
-                    evidence,
-                    now,
-                    publication.work,
-                    local_until,
-                ));
+                let work = publication.work;
+                let answered = project_endpoints::local_name(evidence, now, work, local_until);
+                publication.record_local_name(answered, || {
+                    project_endpoints::missing_row(evidence?, now, work)
+                });
             }
             // The publication outlives this loop, so its reads cannot have ended:
             // without them the replica would serve SERVFAIL until withdrawn.

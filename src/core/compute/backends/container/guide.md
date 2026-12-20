@@ -961,6 +961,13 @@ already stops answering at the deadline itself; the line only names it.
 The host logs `host_executor_local_name_restored` at info when answers
 resume.
 
+A `row_absent` line also carries `row`, read from the page that refused the
+name: `absent` (no row for the replica), `expired` (the replica's row under
+this permit, with no lifetime left after the consumer margin) or
+`other_permit`. A page held through a cut ignores row lifetimes, so it never
+yields `expired`. The field describes that one line: a later change of `row`
+under the same cause logs nothing.
+
 The kernel continues to enforce the installed network deadline while the
 supervisor is dead. Its in-process cgroup watchdog dies with it. Restart the
 supervisor independently of the daemon. Restart freezes and kills surviving
