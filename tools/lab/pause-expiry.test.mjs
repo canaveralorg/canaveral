@@ -111,10 +111,14 @@ const vmRead = (overrides = {}) => ({
   scope: { path: executionScope(execution), present: true, populated: true, members: 2, others: 1 },
   qemu: [qemuRow()], request: { present: false, nonce: null }, ...overrides,
 });
+// The placement deadline carries the grant deadline; the armed record after
+// it carries the watchdog's due, 250 ms earlier.
 const records = (overrides = {}) => ({
   boot: boot(4), sampled_boottime_ns: '1000', invalid: 0,
-  launches: [{ boot: boot(4), permit, dispatched_ns: '10', returned_ns: '20', state: 'running' }],
-  deadlines: [{ boot: boot(4), deadline_ns: '90000000000' }], deadline_count: 12, stops: [], sleep: [], ...overrides,
+  launches: [{ seq: 0, boot: boot(4), permit, dispatched_ns: '10', returned_ns: '20', state: 'running' }],
+  deadlines: [{ seq: 1, boot: boot(4), deadline_ns: '90000000000' }], deadline_count: 12,
+  armed: [{ seq: 2, boot: boot(4), permit, boot_ns: '5000', deadline_ns: '89750000000' }], armed_count: 12,
+  stops: [], sleep: [], ...overrides,
 });
 
 test('phase1 pause expiry binds the protected execution\'s QEMU and armed launch permit and deadline or refuses them', () => {
@@ -138,8 +142,18 @@ test('phase1 pause expiry binds the protected execution\'s QEMU and armed launch
   assert.equal(vmBinding(undefined, execution, boot(4)).bound, false);
 
   assert.deepEqual(armedState(records(), execution, boot(4)), { armed: true, failed: [], execution, permit,
-    deadline_ns: '90000000000', deadline_count: 12 });
+    deadline_ns: '89750000000', grant_deadline_ns: '90000000000', deadline_count: 12, armed_count: 12 });
+  const arm = records().armed[0];
   for (const [read, check] of [
+    [records({ armed: [] }), 'arm'],
+    // A deadline applied after the last announcement: the announced due is stale.
+    [records({ armed: [{ ...arm, seq: 0 }] }), 'arm'],
+    // The grant deadline itself, or a due that is not just before it.
+    [records({ armed: [{ ...arm, deadline_ns: '90000000000' }] }), 'arm'],
+    [records({ armed: [{ ...arm, deadline_ns: '88000000000' }] }), 'arm'],
+    [records({ armed: [{ ...arm, permit: '8' }] }), 'arm'],
+    [records({ armed: [{ ...arm, boot: boot(5) }] }), 'arm'],
+    [records({ armed_count: undefined }), 'arm'],
     [records({ launches: [] }), 'launch'],
     [records({ launches: [records().launches[0], records().launches[0]] }), 'launch'],
     [records({ launches: [{ ...records().launches[0], permit: '-1' }] }), 'launch'],
@@ -179,34 +193,80 @@ function world(planned, scenario = {}) {
   const after = ns => new Promise(resolve => timers.push({ at: clock + ns, resolve }));
   const round10 = value => value - value % 10_000_000n;
   const cutActive = () => state.cutAt !== null && clock >= state.cutAt && (state.healedAt === null || clock < state.healedAt);
-  const lastRenewal = () => {
-    const until = state.cutAt === null || scenario.renewalLeak ? clock : state.cutAt;
-    return until - (until - t0) % (5n * second);
-  };
-  const deadlineCount = () => Number((lastRenewal() - t0) / (5n * second)) + 12;
+  const min = (...values) => values.filter(value => value !== null).reduce((a, b) => (a < b ? a : b));
+  const renewalsUntil = until => until - (until - t0) % (5n * second);
+  // What the host sent and the voters granted.
+  const lastRenewal = () => renewalsUntil(state.cutAt === null || scenario.renewalLeak ? clock : state.cutAt);
   const meshDeadline = () => {
     if (scenario.meshRenewalLeak && state.cutAt !== null && clock > state.cutAt + 30n * second) return state.cutAt + 120n * second;
     return lastRenewal() + 60n * second;
   };
-  const supDeadline = () => lastRenewal() + BigInt(scenario.leaseS ?? 90) * second;
+  const request = state => state.request;
+  // The supervisor reads the request half a second after it is written.
+  const readAt = () => (request(state) ? request(state).at + 500n * ms : null);
+  const pausedAt = () => (request(state)?.accepted && !scenario.failEvent ? readAt() : null);
+  // A paused supervisor refuses renewal: what it applied stops at the pause.
+  const applied = () => renewalsUntil(min(clock, state.cutAt === null || scenario.renewalLeak ? null : state.cutAt, pausedAt()));
+  const grantOf = renewal => renewal + BigInt(scenario.leaseS ?? 90) * second;
+  // The watchdog's due: the grant less the 250 ms loss charge, on the 25 ms quantum.
+  const dueOf = renewal => grantOf(renewal) - 250n * ms;
+  const supDeadline = () => dueOf(applied());
   const haltAt = () => (scenario.noHalt || state.cutAt === null ? null : supDeadline() + 100n * ms);
   const halted = () => haltAt() !== null && clock >= haltAt();
-  const request = state => state.request;
-  const wokeAt = () => (request(state) ? request(state).deadline + 10n * second + 100n * ms : null);
-  // The supervisor's lab sleep records in journal order.
-  const sleepRows = () => {
+  const wokeAt = () => {
     const r = request(state);
-    const rows = scenario.priorSleep ? [{ event: 'refused', execution, permit: null, boot: target.boot_id, nonce: null,
-      boot_ns: '1', deadline_ns: null, reason: 'not_running' }] : [];
-    if (!r) return rows;
-    const base = { execution, permit: r.permit, boot: target.boot_id, nonce: r.nonce, deadline_ns: String(r.deadline), reason: null };
-    const event = (name, at, extra = {}) => { if (clock >= at) rows.push({ ...base, event: name, boot_ns: String(at), ...extra }); };
-    if (!r.accepted) { event('refused', r.at + 500n * ms, { reason: 'deadline is not the armed due' }); return rows; }
-    if (scenario.failEvent) { event('failed', r.at + 500n * ms, { reason: 'pause unconfirmed' }); return rows; }
-    event('paused', r.at + 500n * ms);
-    if (halted() && !scenario.helperOnly) event('empty', supDeadline() + 200n * ms);
-    if (!scenario.noWake) event('woke', scenario.wakeEarly ? r.deadline + 2n * second : wokeAt());
-    return rows;
+    if (!r?.accepted || scenario.noWake) return null;
+    if (scenario.failEvent) return readAt();
+    return scenario.wakeEarly ? r.deadline + 2n * second : r.deadline + 10n * second + 100n * ms;
+  };
+  // The supervisor's journal for the execution, in order, as the helper
+  // reads it: placement launch, deadline and stop records and every lab
+  // sleep record, each with its seq. Only what happened by now.
+  const journal = () => {
+    const rows = [{ kind: 'launch', at: t0 - 100n * second, boot: target.boot_id, permit, dispatched_ns: '1', returned_ns: '2',
+      state: 'running' }];
+    if (scenario.priorSleep) rows.push({ kind: 'sleep', at: t0 - 90n * second, event: 'refused', execution, permit,
+      boot: target.boot_id, nonce: null, boot_ns: '1', deadline_ns: null, reason: 'not_running' });
+    for (let renewal = t0 - 55n * second; renewal <= applied(); renewal += 5n * second) {
+      rows.push({ kind: 'deadline', at: renewal, boot: target.boot_id, deadline_ns: String(grantOf(renewal)) });
+      // Announced only while the run still watches for its request.
+      if (readAt() === null || renewal + ms < readAt()) {
+        rows.push({ kind: 'armed', at: renewal + ms, boot: target.boot_id, permit, boot_ns: String(renewal + ms),
+          deadline_ns: String(dueOf(renewal)) });
+      }
+    }
+    const r = request(state);
+    if (r) {
+      const base = { kind: 'sleep', execution, permit: r.permit, boot: target.boot_id, nonce: r.nonce,
+        deadline_ns: String(r.deadline), reason: null };
+      const event = (name, at, extra = {}) => rows.push({ ...base, at, event: name, boot_ns: String(at), ...extra });
+      if (!r.accepted) {
+        event('refused', readAt(), { reason: 'deadline', deadline_ns: String(supDeadline()), nonce: r.nonce });
+      } else {
+        if (scenario.failEvent) event('failed', readAt(), { reason: 'pause_unconfirmed' });
+        else event('paused', readAt());
+        const empty = halted() && !scenario.helperOnly ? supDeadline() + 200n * ms : null;
+        if (empty !== null && !scenario.failEvent) event('empty', empty);
+        const woke = wokeAt();
+        if (woke !== null) {
+          if (!scenario.failEvent && (empty === null || empty > woke)) {
+            event('failed', woke, { reason: 'watchdog_not_observed' });
+          }
+          event('woke', woke);
+        }
+        if (scenario.armWhilePaused) rows.push({ kind: 'deadline', at: readAt() + 2n * second, boot: target.boot_id,
+          deadline_ns: String(grantOf(readAt() + 2n * second)) });
+        // A sleeping run loop reads an unchanged report: the stop follows the wake.
+        if (halted() && woke !== null) {
+          const stopped = scenario.stopAt ? supDeadline() + BigInt(scenario.stopAt) * ms : woke + 50n * ms;
+          rows.push({ kind: 'stop', at: stopped, boot: target.boot_id, permit, stopped_ns: String(stopped),
+            cause: scenario.stopCause ?? 'unrequested', requested_ns: null,
+            deadline_ns: String(scenario.stopDue ? supDeadline() : grantOf(applied())) });
+        }
+      }
+    }
+    return rows.filter(row => row.at <= clock).sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))
+      .map(({ at, ...row }, seq) => ({ seq, ...row }));
   };
   const qemus = () => {
     const r = request(state);
@@ -291,13 +351,16 @@ function world(planned, scenario = {}) {
         case 'supervisor': {
           assert.equal(slot, target);
           if (scenario.noSupervisor) return { boot: slot.boot_id, sampled_boottime_ns: sampled, launches: [], deadlines: [],
-            deadline_count: 0, stops: [], sleep: [], invalid: 0 };
-          const stops = halted() ? [{ boot: slot.boot_id, permit, stopped_ns: String(haltAt()), cause: scenario.stopCause ?? 'unrequested',
-            requested_ns: null, deadline_ns: String(supDeadline()) }] : [];
+            deadline_count: 0, armed: [], armed_count: 0, stops: [], sleep: [], invalid: 0 };
+          const rows = journal();
+          const of = kind => rows.filter(row => row.kind === kind).map(({ kind: _, ...row }) => row);
+          const deadlines = of('deadline');
+          const armed = of('armed');
           return { boot: slot.boot_id, sampled_boottime_ns: sampled, invalid: 0,
-            launches: scenario.noLaunch ? [] : [{ boot: slot.boot_id, permit, dispatched_ns: '1', returned_ns: '2', state: 'running' }],
-            deadlines: [{ boot: slot.boot_id, deadline_ns: String(supDeadline()) }], deadline_count: deadlineCount(),
-            stops, sleep: sleepRows() };
+            launches: scenario.noLaunch ? [] : of('launch'),
+            deadlines: deadlines.slice(-32), deadline_count: deadlines.length,
+            armed: armed.slice(-32), armed_count: armed.length,
+            stops: of('stop'), sleep: of('sleep') };
         }
         case 'sleep-request': {
           assert.equal(slot, target);
@@ -305,13 +368,15 @@ function world(planned, scenario = {}) {
           const [exec, granted, bootArg, requestNonce, notAfter, inst, nodeArg, core, supervisor, pid, start] = args;
           assert.deepEqual([exec, granted, bootArg, inst, nodeArg, core, supervisor, pid, start],
             [execution, permit, target.boot_id, installation, target.node_id, invocation(target), 'a'.repeat(32), '321', '99']);
+          // The supervisor accepts only its armed due, never the grant deadline.
           state.request = { at: clock, nonce: requestNonce, permit: granted, deadline: BigInt(notAfter),
             accepted: !scenario.daemonRefuses && BigInt(notAfter) === supDeadline() };
           state.file = requestNonce;
           if (scenario.requestLost) throw new Error('Guest transfer or verification failed.');
+          const body = { execution: exec, permit: granted, boot: bootArg, nonce: requestNonce, not_after_ns: notAfter };
           return { boot: target.boot_id, sampled_boottime_ns: sampled, written_boottime_ns: String(round10(clock)),
-            path: sleepRequestPath(exec), request: { execution: exec, permit: granted, boot: bootArg, nonce: requestNonce,
-              not_after_ns: notAfter } };
+            path: scenario.otherPath ? '/run/canaveral-lab-sleep/other.json' : sleepRequestPath(exec), request: body,
+            published: { owner: 0, mode: '600', links: scenario.linked ? 2 : 1, size: JSON.stringify(body).length } };
         }
         case 'sleep-clear': {
           state.clears++;
@@ -396,7 +461,7 @@ test('phase1 pause expiry refuses before any fault without a bound VM, armed lau
     [{ noQemu: true }, /scope is not populated on the target alone/],
     [{ requestPresent: true }, /not bound \(request\)/],
     [{ noGrant: true }, /no renewal grant/],
-    [{ noSupervisor: true }, /no single launch with a permit and a live deadline .*launch, deadline/],
+    [{ noSupervisor: true }, /no single launch with a permit, a live deadline and its armed due .*launch, deadline, arm/],
     [{ noLaunch: true }, /\(launch\)/],
     [{ priorSleep: true }, /already stopped or rehearsed it \(sleep\)/],
     [{ gateClosed: true }, /open mesh gates/],
@@ -421,15 +486,21 @@ test('phase1 pause expiry passes on the supervisor\'s paused, empty and woke rec
     ['fault-group', 'cnv-lab-h1', 'cnv-lab-c1,cnv-lab-c2,cnv-lab-c3', 'paths', '/lab/receipt.json', '/evidence/run/cut', '240'],
     ['fault-heal', cutId],
   ]);
-  // The request follows the confirmed cut and names the stable armed deadline.
+  // The request follows the confirmed cut and names the stable armed due,
+  // not the later grant deadline of the placement record.
   const cut = io.calls.findIndex(call => call[0] === 'lab' && call[1] === 'fault-group');
   const sent = io.calls.findIndex(call => call[2] === 'sleep-request');
   assert.ok(cut < sent);
-  const deadline = evidence.records.armed[1].deadlines.at(-1).deadline_ns;
+  const deadline = evidence.records.armed[1].armed.at(-1).deadline_ns;
+  const grant = evidence.records.armed[1].deadlines.at(-1).deadline_ns;
+  assert.equal(BigInt(grant) - BigInt(deadline), 250n * ms);
   assert.deepEqual(evidence.request.body, { execution, permit, boot: boot(4), nonce, not_after_ns: deadline });
+  assert.equal(evidence.request.grant_deadline_ns, grant);
   assert.deepEqual(io.calls[sent].slice(3), [execution, permit, boot(4), nonce, deadline, installation, node(4),
     '4'.repeat(32), 'a'.repeat(32), '321', '99']);
-  assert.equal(evidence.records.armed[0].deadlines.at(-1).deadline_ns, deadline);
+  assert.equal(evidence.records.armed[0].armed.at(-1).deadline_ns, deadline);
+  assert.deepEqual(evidence.request.result.published, { owner: 0, mode: '600', links: 1,
+    size: JSON.stringify(evidence.request.body).length });
   // Only read verbs and the request pair reach the guests: no QMP, signal, rule or unit change.
   const verbs = new Set(io.calls.filter(call => call[0] === 'deploy' || call[0] === 'guest').map(call => call[2]));
   assert.deepEqual([...verbs].sort(), ['host-loss-units', 'inspect', 'mesh', 'ping', 'proof4-clock', 'proof4-receipts',
@@ -437,8 +508,12 @@ test('phase1 pause expiry passes on the supervisor\'s paused, empty and woke rec
   assert.deepEqual(evidence.result.sleep_sequence, ['paused', 'empty', 'woke']);
   const timeline = Object.fromEntries(Object.entries(evidence.result.target_boot_clock_ns).map(([key, value]) => [key, BigInt(value)]));
   assert.ok(timeline.request_written <= timeline.paused && timeline.paused < timeline.supervisor_deadline);
-  assert.ok(timeline.supervisor_deadline <= timeline.halt && timeline.halt <= timeline.empty);
+  assert.equal(timeline.grant_deadline - timeline.supervisor_deadline, 250n * ms);
+  assert.ok(timeline.supervisor_deadline <= timeline.empty && timeline.empty_after_deadline <= 2_200n * ms);
   assert.ok(timeline.woke - timeline.supervisor_deadline >= 10n * second);
+  // The stop record follows the wake; the empty scope bounds the halt.
+  assert.ok(timeline.woke < timeline.stop);
+  assert.deepEqual(evidence.records.after.stops.map(row => [row.cause, row.deadline_ns]), [['unrequested', grant]]);
   assert.deepEqual(evidence.cleanup, { cut: 'confirmed', request: 'removed', sleep: 'woke', status: 'confirmed' });
   assert.equal(evidence.request.clear.outcome, 'removed');
   assert.equal(io.state.file, null);
@@ -475,19 +550,26 @@ test('phase1 pause expiry fails a QEMU in the scope after the deadline or wake, 
   }
   // A VM that outlived its deadline leaves no empty record, and the cleanup still removes the request.
   const { evidence } = await run({}, { noHalt: true });
-  assert.deepEqual(evidence.result.sleep_sequence, ['paused', 'woke']);
+  assert.deepEqual(evidence.result.sleep_sequence, ['paused', 'failed', 'woke']);
   assert.deepEqual([evidence.cleanup.request, evidence.cleanup.sleep], ['removed', 'woke']);
 });
 
 test('phase1 pause expiry is inconclusive on a refusal, failure, helper-only scope, wrong timing, leaked cut or unconfirmed cleanup', async () => {
   for (const [scenario, pattern] of [
     [{ helperOnly: true }, /non-QEMU process stayed in the execution scope after the deadline/],
-    [{ helperOnly: true }, /records were paused → woke, not paused → empty → woke/],
-    [{ daemonRefuses: true }, /reported the lab sleep refused: deadline is not the armed due/],
-    [{ failEvent: true }, /reported the lab sleep failed: pause unconfirmed/],
+    [{ helperOnly: true }, /records were paused → failed → woke, not paused → empty → woke/],
+    [{ helperOnly: true }, /reported the lab sleep failed: watchdog_not_observed/],
+    [{ daemonRefuses: true }, /reported the lab sleep refused: deadline/],
+    [{ failEvent: true }, /reported the lab sleep failed: pause_unconfirmed/],
     [{ noWake: true }, /records were paused → empty, not/],
     [{ wakeEarly: true }, /wake is not shown ten seconds after the deadline/],
-    [{ stopCause: 'requested' }, /not recorded as the supervisor's own halt/],
+    [{ stopCause: 'requested' }, /not recorded as the supervisor's own halt under the requested arm/],
+    [{ stopDue: true }, /not recorded as the supervisor's own halt under the requested arm/],
+    [{ stopAt: '-1000' }, /stop preceded the deadline or the empty scope/],
+    [{ stopAt: '100' }, /stop preceded the deadline or the empty scope/],
+    [{ stopAt: '16000' }, /stop was recorded later than 5 s after the wake/],
+    [{ linked: true }, /request: The sleep request was not confirmed written/],
+    [{ otherPath: true }, /request: The sleep request was not confirmed written/],
     [{ cutLeak: true }, /control path to cnv-lab-c1 is not shown cut/],
     [{ dataDown: true }, /direct data path to cnv-lab-h2 is not shown available/],
     [{ meshRenewalLeak: true }, /mesh deadline moved during the cut/],
@@ -506,7 +588,8 @@ test('phase1 pause expiry is inconclusive on a refusal, failure, helper-only sco
   }
   const cleanup = async scenario => (await run({}, scenario)).evidence.cleanup;
   assert.deepEqual(await cleanup({ daemonRefuses: true }), { cut: 'confirmed', request: 'removed', sleep: 'refused', status: 'confirmed' });
-  assert.deepEqual(await cleanup({ failEvent: true }), { cut: 'confirmed', request: 'removed', sleep: 'failed', status: 'unconfirmed' });
+  // A failure before the pause wakes the supervisor at once: settled, but graded inconclusive above.
+  assert.deepEqual(await cleanup({ failEvent: true }), { cut: 'confirmed', request: 'removed', sleep: 'woke', status: 'confirmed' });
   assert.equal((await cleanup({ noWake: true })).sleep, 'paused_unwoken');
   assert.deepEqual(await cleanup({ clearForeign: true }), { cut: 'confirmed', request: 'foreign', sleep: 'woke', status: 'unconfirmed' });
   assert.equal((await cleanup({ healFails: true })).status, 'unconfirmed');
@@ -535,6 +618,12 @@ test('phase1 pause expiry grades missing evidence as inconclusive and never pass
     [copy => { copy.request.mac_sent_ns = '1'; }, /not sent after the cut was confirmed/],
     [copy => { copy.request.body.permit = '8'; }, /not the execution's only launch permit/],
     [copy => { copy.request.deadline_count += 1; }, /applied another deadline after the request/],
+    [copy => { copy.request.armed_count += 1; }, /applied another deadline after the request/],
+    [copy => { copy.request.grant_deadline_ns = copy.request.body.not_after_ns; }, /applied another deadline after the request/],
+    [sleepEdit(rows => rows.map(row => (row.event === 'empty'
+      ? { ...row, boot_ns: String(BigInt(row.deadline_ns) + 2_200_000_001n) } : row))), /empty scope was confirmed later than 2.2 s/],
+    [sleepEdit(rows => rows.map(row => (row.event === 'empty'
+      ? { ...row, boot_ns: String(BigInt(row.deadline_ns) - 1n) } : row))), /scope emptied before the deadline/],
     [copy => { copy.records = {}; }, /No supervisor records read/],
     [copy => { copy.records.after.stops = []; delete copy.records.latest; }, /recorded no single stop/],
     [sleepEdit(rows => rows.slice(0, 2)), /records were paused → empty, not/],
@@ -572,11 +661,49 @@ test('phase1 pause expiry grades missing evidence as inconclusive and never pass
   Object.assign(helper.vm.find(row => row.stage === 'healed').scope, { populated: true, others: 1 });
   const graded = assessPauseExpiry(planned, helper);
   assert.deepEqual([graded.verdict, graded.failures], ['inconclusive', []]);
+  // The empty scope may come as late as 2.2 s after the due, not later.
+  const edge = structuredClone(evidence);
+  for (const row of edge.records.after.sleep) if (row.event === 'empty') row.boot_ns = String(BigInt(row.deadline_ns) + 2_200_000_000n);
+  delete edge.records.latest;
+  assert.equal(assessPauseExpiry(planned, edge).verdict, 'passed');
+  // A wake that left the VM running is not a settled sleep.
+  const resumed = structuredClone(evidence);
+  resumed.records.after.sleep = resumed.records.after.sleep.map(row => (row.event === 'woke'
+    ? { ...row, event: 'failed', reason: 'resumed' } : row));
+  assert.deepEqual([pauseExpiryCleanup(resumed).sleep, pauseExpiryCleanup(resumed).status], ['resumed', 'unconfirmed']);
   // Cleanup reads the sleep records: no record after an existing request is unconfirmed.
   const silent = structuredClone(evidence);
   silent.records.after.sleep = [];
   assert.equal(pauseExpiryCleanup(silent).sleep, 'unreported');
   assert.equal(pauseExpiryCleanup(silent).status, 'unconfirmed');
+});
+
+test('phase1 pause expiry requests the armed due rather than the grant deadline and grades the stop the supervisor writes after the wake', async () => {
+  // The supervisor refuses a request naming the grant deadline; the runner never sends one.
+  const { evidence } = await run();
+  const armed = evidence.records.armed[1];
+  assert.notEqual(evidence.request.body.not_after_ns, armed.deadlines.at(-1).deadline_ns);
+  assert.equal(evidence.request.body.not_after_ns, armed.armed.at(-1).deadline_ns);
+  assert.ok(armed.armed.at(-1).seq > armed.deadlines.at(-1).seq);
+  // No placement deadline or armed record after the request: no fresh arm, renewal or relaunch.
+  const after = evidence.records.after;
+  assert.deepEqual([after.deadline_count, after.armed_count], [evidence.request.deadline_count, evidence.request.armed_count]);
+  assert.equal(after.launches.length, 1);
+  // A stop recorded right after the empty scope, before the wake, also passes.
+  const early = await run({}, { stopAt: '250' });
+  assert.equal(early.evidence.status, 'passed', JSON.stringify(early.evidence.result.missing));
+  assert.ok(BigInt(early.evidence.result.target_boot_clock_ns.stop) < BigInt(early.evidence.result.target_boot_clock_ns.woke));
+  // A deadline applied while the supervisor sleeps is a failure: it must refuse renewal then.
+  const fresh = await run({}, { armWhilePaused: true });
+  assert.equal(fresh.evidence.status, 'failed');
+  assert.ok(fresh.evidence.result.failures.includes('The supervisor armed a new deadline while paused.'));
+  // A request with a second link, or at another path, is not confirmed; the clear still removes it.
+  for (const scenario of [{ linked: true }, { otherPath: true }]) {
+    const { evidence: graded } = await run({}, scenario);
+    assert.equal(graded.request.created, undefined);
+    assert.equal(graded.cleanup.request, 'removed');
+    assert.equal(graded.status, 'inconclusive');
+  }
 });
 
 test('phase1 pause expiry heals the cut and removes its request on interruption and grades the run inconclusive', async () => {
@@ -600,8 +727,9 @@ test('phase1 pause expiry heals the cut and removes its request on interruption 
 
 // A host guest tree beneath LAB_GUEST: the execution's scope with QEMU (PID
 // 321) and a helper (PID 500), the daemon (900) and supervisor (901), the
-// supervisor journal and stubs for stat, systemctl, runuser, journalctl, ln
-// and ping. Absolute guest paths in the script are rewritten beneath it.
+// supervisor journal and stubs for stat, systemctl, runuser, journalctl, mv
+// and ping. Absolute guest paths in the script are rewritten beneath it. The
+// mv stub has GNU mv -n -T semantics: it never replaces an existing name.
 function helperFixture(t) {
   const root = mkdtempSync('/tmp/cnv-pause-guest.');
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -634,12 +762,18 @@ function helperFixture(t) {
   const placement = fields => ({ target: 'canaveral::vm_placement_evidence', fields: { execution, boot: boot(4), ...fields } });
   const sleepEvent = fields => ({ target: 'canaveral::lab_sleep_evidence', fields: { execution, permit, boot: boot(4), nonce,
     deadline_ns: '200000000000', ...fields } });
+  // As the supervisor writes them: the placement deadline carries the grant
+  // deadline, the armed record after it the due 250 ms earlier, with no nonce.
+  const arm = (due, at) => ({ target: 'canaveral::lab_sleep_evidence', fields: { event: 'armed', execution, permit, boot: boot(4),
+    boot_ns: at, deadline_ns: due, message: 'lab sleep rehearsal' } });
   const armed = [
     'not json',
     placement({ event: 'launch', permit, dispatched_ns: '10', returned_ns: '20', state: 'running', message: 'protected VM launch dispatched' }),
-    placement({ event: 'deadline', deadline_ns: '190000000000' }),
+    placement({ event: 'deadline', deadline_ns: '190250000000' }),
+    arm('190000000000', '30000000000'),
     { target: 'canaveral::vm_placement_evidence', fields: { event: 'deadline', execution: node(9), boot: boot(4), deadline_ns: '1' } },
-    placement({ event: 'deadline', deadline_ns: '200000000000' }),
+    placement({ event: 'deadline', deadline_ns: '200250000000' }),
+    arm('200000000000', '40000000000'),
   ];
   journal(...armed);
   const stub = (name, body) => writeFileSync(join(bin, name), body, { mode: 0o755 });
@@ -648,6 +782,8 @@ function helperFixture(t) {
 path=\${@: -1}
 case $2 in
   '%u:%a') if [[ -d $path ]]; then echo "\${LAB_DIR_STAT:-0:700}"; else echo "\${LAB_FILE_STAT:-0:600}"; fi ;;
+  '%u:%a:%h') echo "\${LAB_FILE_STAT:-0:600}:$(ls -ld "$path" | awk '{print $2}')" ;;
+  '%u:%a:%h:%s') echo "\${LAB_FILE_STAT:-0:600}:$(ls -ld "$path" | awk '{print $2}'):$(wc -c < "$path" | tr -d ' ')" ;;
   '%u:%s') echo "\${LAB_FILE_UID:-0}:$(wc -c < "$path" | tr -d ' ')" ;;
   '%u') echo "\${LAB_FILE_UID:-0}" ;;
   '%s') wc -c < "$path" | tr -d ' ' ;;
@@ -668,7 +804,16 @@ esac
 `);
   stub('runuser', '#!/bin/bash\n[[ $1 == -u && $2 == canaveral-core && $3 == -- ]] || exit 9\nshift 3\nexec "$@"\n');
   stub('journalctl', `#!/bin/bash\necho "$@" > "${join(root, 'journal-args')}"\ncat "${join(root, 'journal')}"\n`);
-  stub('ln', '#!/bin/bash\n[[ $1 == -T && $2 == -- && $# == 4 ]] || exit 9\nexec /bin/ln -- "$3" "$4"\n');
+  // LAB_RACE makes another request appear just before the rename; LAB_TAMPER
+  // changes the published bytes after it.
+  stub('mv', `#!/bin/bash
+[[ $1 == -n && $2 == -T && $3 == -- && $# == 5 ]] || exit 9
+printf '%s\\n' "$4 $5" >> "${join(root, 'mv-args')}"
+[[ -z \${LAB_RACE:-} ]] || printf '{}' > "$5"
+if [[ -e $5 || -L $5 ]]; then exit 1; fi
+/bin/mv -- "$4" "$5" || exit 1
+[[ -z \${LAB_TAMPER:-} ]] || printf ' ' >> "$5"
+`);
   // ping: LAB_PING picks a reply; ip netns exec records and runs it.
   stub('ping', `#!/bin/bash
 printf '%s\\n' "$*" >> "${join(root, 'ping-args')}"
@@ -717,30 +862,41 @@ test('phase1 pause expiry guest reads the execution scope, its QEMU and the supe
   assert.match(fixture.call('c1', 'vm', [execution]).stderr, /host slot only/);
   assert.match(fixture.call('h1', 'vm', [execution], { OWNER: 'h2' }).stderr, /owner differs/);
 
+  // The stop follows the wake and carries the grant deadline, as the supervisor writes it.
   fixture.journal(...fixture.armed,
     fixture.placement({ event: 'launch', permit: '-1' }),
-    fixture.placement({ event: 'stop', permit, stopped_ns: '200100000000', cause: 'unrequested', deadline_ns: '200000000000' }),
     fixture.sleepEvent({ event: 'paused', boot_ns: '150000000000' }),
     fixture.sleepEvent({ event: 'empty', boot_ns: '200200000000' }),
     fixture.sleepEvent({ event: 'woke', boot_ns: '210100000000' }),
-    fixture.sleepEvent({ event: 'refused', nonce: null, permit: null, boot_ns: '1', deadline_ns: null, reason: 'not running; <x>' }),
+    fixture.placement({ event: 'stop', permit, stopped_ns: '210150000000', cause: 'unrequested', deadline_ns: '200250000000' }),
+    fixture.sleepEvent({ event: 'refused', nonce: null, boot_ns: '1', deadline_ns: null, reason: 'not running; <x>' }),
     fixture.sleepEvent({ event: 'resumed', boot_ns: '1' }),
     fixture.sleepEvent({ event: 'paused', nonce: 'not-a-uuid', boot_ns: '1' }),
+    fixture.sleepEvent({ event: 'paused', permit: null, boot_ns: '1' }),
+    fixture.sleepEvent({ event: 'armed', boot_ns: '1' }),
+    fixture.sleepEvent({ event: 'armed', nonce: null, boot_ns: '1', deadline_ns: null }),
     { target: 'canaveral::lab_sleep_evidence', fields: { event: 'paused', execution: node(9), nonce, boot_ns: '1' } });
   const read = fixture.call('h1', 'supervisor', [execution]);
   assert.equal(read.status, 0, read.stderr);
   const rows = JSON.parse(read.stdout);
   assert.match(readFileSync(join(fixture.root, 'journal-args'), 'utf8'), /^-b -u canaveral-supervisor.service -o cat --no-pager$/m);
-  assert.deepEqual(rows.launches, [{ boot: boot(4), permit, dispatched_ns: '10', returned_ns: '20', state: 'running' }]);
-  assert.deepEqual([rows.deadlines.map(row => row.deadline_ns), rows.deadline_count], [['190000000000', '200000000000'], 2]);
-  assert.deepEqual(rows.stops, [{ boot: boot(4), permit, stopped_ns: '200100000000', cause: 'unrequested', requested_ns: null,
-    deadline_ns: '200000000000' }]);
-  assert.deepEqual(rows.sleep.map(row => row.event), ['paused', 'empty', 'woke', 'refused']);
-  assert.deepEqual(rows.sleep[0], { event: 'paused', execution, permit, boot: boot(4), nonce, boot_ns: '150000000000',
+  assert.deepEqual(rows.launches, [{ seq: 0, boot: boot(4), permit, dispatched_ns: '10', returned_ns: '20', state: 'running' }]);
+  assert.deepEqual([rows.deadlines, rows.deadline_count], [[{ seq: 1, boot: boot(4), deadline_ns: '190250000000' },
+    { seq: 3, boot: boot(4), deadline_ns: '200250000000' }], 2]);
+  // Armed records are kept apart from the sleep events, with the due each announced.
+  assert.deepEqual([rows.armed, rows.armed_count], [[
+    { seq: 2, boot: boot(4), permit, boot_ns: '30000000000', deadline_ns: '190000000000' },
+    { seq: 4, boot: boot(4), permit, boot_ns: '40000000000', deadline_ns: '200000000000' }], 2]);
+  assert.deepEqual(rows.stops, [{ seq: 9, boot: boot(4), permit, stopped_ns: '210150000000', cause: 'unrequested',
+    requested_ns: null, deadline_ns: '200250000000' }]);
+  assert.deepEqual(rows.sleep.map(row => [row.seq, row.event]), [[6, 'paused'], [7, 'empty'], [8, 'woke'], [10, 'refused']]);
+  assert.deepEqual(rows.sleep[0], { seq: 6, event: 'paused', execution, permit, boot: boot(4), nonce, boot_ns: '150000000000',
     deadline_ns: '200000000000', reason: null });
   assert.equal(rows.sleep[3].reason, 'unprintable');
-  assert.equal(rows.invalid, 3);
-  assert.equal(armedState({ ...rows, stops: [], sleep: [], invalid: 0 }, execution, boot(4)).armed, true);
+  assert.equal(rows.invalid, 6);
+  assert.equal(rows.seq, undefined);
+  const state = armedState({ ...rows, stops: [], sleep: [], invalid: 0 }, execution, boot(4));
+  assert.deepEqual([state.armed, state.deadline_ns, state.grant_deadline_ns], [true, '200000000000', '200250000000']);
   assert.match(fixture.call('c1', 'supervisor', [execution]).stderr, /host slot only/);
 });
 
@@ -750,7 +906,10 @@ test('phase1 pause expiry guest writes one exact private sleep request only for 
   assert.equal(made.status, 0, made.stderr);
   const body = { execution, permit, boot: boot(4), nonce, not_after_ns: '200000000000' };
   assert.deepEqual(JSON.parse(made.stdout.replaceAll(fixture.guest, '')), { boot: boot(4), sampled_boottime_ns: '100000000000',
-    written_boottime_ns: '100000000000', path: sleepRequestPath(execution), request: body });
+    written_boottime_ns: '100000000000', path: sleepRequestPath(execution), request: body,
+    published: { owner: 0, mode: '600', links: 1, size: JSON.stringify(body).length } });
+  // Published by one no-clobber rename of the temporary name, never by a second link.
+  assert.deepEqual(readFileSync(join(fixture.root, 'mv-args'), 'utf8').split('\n'), [`${fixture.temp} ${fixture.request}`, '']);
   assert.equal(readFileSync(fixture.request, 'utf8'), JSON.stringify(body));
   assert.deepEqual(Object.keys(JSON.parse(readFileSync(fixture.request, 'utf8'))), ['execution', 'permit', 'boot', 'nonce', 'not_after_ns']);
   assert.equal(statSync(fixture.request).mode & 0o777, 0o600);
@@ -778,6 +937,14 @@ test('phase1 pause expiry guest writes one exact private sleep request only for 
     ['zombie', requestArgs(), f => writeFileSync(join(f.guest, 'proc/321/stat'), qemuStat(99).replace(' S ', ' Z ')), {}, /observed QEMU changed/],
     ['other permit', requestArgs({ permit: '8' }), () => {}, {}, /not the one the supervisor armed/],
     ['old deadline', requestArgs({ not_after: '190000000000' }), () => {}, {}, /not the one the supervisor armed/],
+    // The placement record's grant deadline is not the armed due: the supervisor would refuse it.
+    ['grant deadline', requestArgs({ not_after: '200250000000' }), () => {}, {}, /not the one the supervisor armed/],
+    ['stale arm', requestArgs(), f => f.journal(...f.armed, f.placement({ event: 'deadline', deadline_ns: '205250000000' })),
+      {}, /not the one the supervisor armed/],
+    ['unpaired arm', requestArgs(), f => f.journal(...f.armed.slice(0, -2), f.placement({ event: 'deadline', deadline_ns: '202000000000' }),
+      f.armed.at(-1)), {}, /does not belong to the last placement deadline/],
+    ['used request', requestArgs(), f => f.journal(...f.armed, f.sleepEvent({ event: 'refused', nonce: null, reason: 'file' })),
+      {}, /not the one the supervisor armed/],
     ['stopped', requestArgs(), f => f.journal(...f.armed, f.placement({ event: 'stop', permit, stopped_ns: '1', cause: 'unrequested' })),
       {}, /not the one the supervisor armed/],
     ['too close', requestArgs(), f => writeFileSync(join(f.guest, 'proc/uptime'), '166.00 1.00\n'), {}, /too close/],
@@ -785,6 +952,8 @@ test('phase1 pause expiry guest writes one exact private sleep request only for 
     ['foreign directory', requestArgs(), f => mkdirSync(f.sleepDir), { LAB_DIR_STAT: '1000:700' }, /not root-owned and private/],
     ['linked directory', requestArgs(), f => symlinkSync(f.root, f.sleepDir), {}, /not root-owned and private/],
     ['leftover temporary', requestArgs(), f => { mkdirSync(f.sleepDir); writeFileSync(f.temp, ''); }, {}, /temporary sleep request already exists/],
+    ['racing request', requestArgs(), () => {}, { LAB_RACE: '1' }, /a sleep request for this execution already exists/],
+    ['changed bytes', requestArgs(), () => {}, { LAB_TAMPER: '1' }, /published sleep request differs/],
     ['version 1 nonce', requestArgs({ nonce: '00000000-0000-1000-8000-000000000001' }), () => {}, {}, /invalid sleep request/],
     ['hex permit', requestArgs({ permit: '0x7' }), () => {}, {}, /invalid sleep request/],
   ]) {
@@ -793,7 +962,10 @@ test('phase1 pause expiry guest writes one exact private sleep request only for 
     const result = each.call('h1', 'sleep-request', args, env);
     assert.notEqual(result.status, 0, label);
     assert.match(result.stderr, pattern, `${label}: ${result.stderr}`);
-    assert.ok(!existsSync(each.request) || label === 'linked directory', label);
+    // A racing request stays as it was and the temporary name is gone.
+    if (label === 'racing request') assert.equal(readFileSync(each.request, 'utf8'), '{}');
+    else assert.ok(!existsSync(each.request) || ['linked directory', 'changed bytes'].includes(label), label);
+    assert.ok(!existsSync(each.temp) || label === 'leftover temporary', label);
   }
   assert.match(fixture.call('h1', 'sleep-request', requestArgs().slice(1)).stderr, /eleven arguments/);
 });
@@ -812,7 +984,7 @@ test('phase1 pause expiry guest removes only the request its nonce wrote, idempo
   assert.deepEqual(clear(), { outcome: 'removed', temp: false, present: false });
   assert.ok(!existsSync(fixture.request));
   assert.deepEqual(clear(), { outcome: 'absent', temp: false, present: false });
-  // Interrupted before the link, and between the link and the removal of the temporary name.
+  // Interrupted before the rename, and with both names present.
   writeFileSync(fixture.temp, '{"execution"');
   assert.deepEqual(clear(), { outcome: 'absent', temp: true, present: false });
   const body = JSON.stringify({ execution, permit, boot: boot(4), nonce, not_after_ns: '200000000000' });

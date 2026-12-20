@@ -651,4 +651,7 @@ Refusal reasons are `directory`, `file`, `not_lab_guest`, `schema`,
 immediate wake), `empty_before_due` (the halt came before the deadline),
 `watchdog_not_observed` and `scope_unreadable` (no empty scope by the wake),
 and `resumed` (the wake left the VM running, in place of `woke`). The
-placement `stop` record still reports the stop that follows.
+placement `stop` record still reports the stop that follows. A sleeping run
+loop reads an unchanged report, so that record usually comes just after the
+wake rather than at the halt, and its `deadline_ns` is the grant deadline;
+`empty` bounds the halt.

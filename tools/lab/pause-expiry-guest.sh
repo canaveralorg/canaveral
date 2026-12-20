@@ -30,6 +30,9 @@ private_dir='^0:[0-7]?[0-7][0145][0145]$'
 # The supervisor refuses a request with less than 30 s left; the helper
 # leaves it 5 s more to read the file.
 sleep_lead_ns=35000000000
+# The armed due is the grant deadline less the supervisor's loss charge,
+# rounded down to its timer quantum: 250 to 275 ms earlier today.
+arm_lead_max_ns=1000000000
 namespace=cnv-mesh
 wireguard=cnvwg0
 uuid='^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
@@ -136,9 +139,18 @@ vm() {
 }
 
 # The supervisor's own records for one execution on this boot, in journal
-# order: its launches (with the permit), the last 32 deadlines it applied and
-# their count, its confirmed stops, and every lab sleep rehearsal record.
-# Each field is checked; a record that fails a check is only counted.
+# order: its launches (with the permit), the last 32 placement deadlines and
+# lab sleep `armed` records and their counts, its confirmed stops, and every
+# other lab sleep rehearsal record. Each row carries `seq`, its place among
+# the execution's records, so rows of different kinds can be ordered. Each
+# field is checked; a record that fails a check is only counted.
+#
+# The two deadlines differ. A placement `deadline` record carries the grant
+# deadline, sent + duration; the `armed` record that follows it carries the
+# due the watchdog enforces, which is earlier, and only that one is a valid
+# request deadline. The placement `stop` record also carries the grant
+# deadline, and during a rehearsed sleep it is written after the wake, not at
+# the halt: the `empty` record marks the halt.
 supervisor_records() {
   local execution=$1
   host_only supervisor
@@ -151,31 +163,35 @@ supervisor_records() {
       def u: select(type == "string" and test($uuid));
       def name: select(type == "string" and test("^[a-z_]{1,32}$"));
       reduce (inputs | fromjson? | objects | select((.fields | type) == "object" and .fields.execution == $execution)) as $line
-        ({launches:[], deadlines:[], deadline_count:0, stops:[], sleep:[], invalid:0};
-         ($line.fields) as $f |
+        ({launches:[], deadlines:[], deadline_count:0, armed:[], armed_count:0, stops:[], sleep:[], invalid:0, seq:0};
+         ($line.fields) as $f | .seq as $seq | .seq += 1 |
          if $line.target == "canaveral::vm_placement_evidence" then
            if $f.event == "launch" then
-             [{boot:($f.boot | u), permit:($f.permit | n), dispatched_ns:($f.dispatched_ns | n),
+             [{seq:$seq, boot:($f.boot | u), permit:($f.permit | n), dispatched_ns:($f.dispatched_ns | n),
                returned_ns:($f.returned_ns | n), state:($f.state | name)}][0] as $row |
              if $row then .launches += [$row] else .invalid += 1 end
            elif $f.event == "deadline" then
-             [{boot:($f.boot | u), deadline_ns:($f.deadline_ns | n)}][0] as $row |
+             [{seq:$seq, boot:($f.boot | u), deadline_ns:($f.deadline_ns | n)}][0] as $row |
              if $row then .deadline_count += 1 | .deadlines = (.deadlines + [$row])[-32:] else .invalid += 1 end
            elif $f.event == "stop" then
-             [{boot:($f.boot | u), permit:($f.permit | n), stopped_ns:($f.stopped_ns | n), cause:($f.cause | name),
+             [{seq:$seq, boot:($f.boot | u), permit:($f.permit | n), stopped_ns:($f.stopped_ns | n), cause:($f.cause | name),
                requested_ns:($f.requested_ns | on), deadline_ns:($f.deadline_ns | on)}][0] as $row |
              if $row then .stops += [$row] else .invalid += 1 end
            else . end
+         elif $line.target == "canaveral::lab_sleep_evidence" and $f.event == "armed" then
+           [{seq:$seq, boot:($f.boot | u), permit:($f.permit | n), boot_ns:($f.boot_ns | on),
+             deadline_ns:($f.deadline_ns | n)} | select($f.nonce == null and $f.reason == null)][0] as $row |
+           if $row then .armed_count += 1 | .armed = (.armed + [$row])[-32:] else .invalid += 1 end
          elif $line.target == "canaveral::lab_sleep_evidence" then
-           [{event:($f.event | select(. == "paused" or . == "empty" or . == "woke" or . == "refused" or . == "failed")),
-             execution:$execution, permit:($f.permit | on), boot:(if $f.boot == null then null else $f.boot | u end),
+           [{seq:$seq, event:($f.event | select(. == "paused" or . == "empty" or . == "woke" or . == "refused" or . == "failed")),
+             execution:$execution, permit:($f.permit | n), boot:($f.boot | u),
              nonce:(if $f.nonce == null then null else $f.nonce | select(type == "string" and test($v4)) end),
              boot_ns:($f.boot_ns | on), deadline_ns:($f.deadline_ns | on),
              reason:(if $f.reason == null then null
                else $f.reason | select(type == "string") | if test("^[A-Za-z0-9_ .,:()/-]{1,200}$") then . else "unprintable" end end)}][0] as $row |
            if $row then .sleep += [$row] else .invalid += 1 end
          else . end) |
-      {boot:$boot, sampled_boottime_ns:$now} + .'
+      {boot:$boot, sampled_boottime_ns:$now} + del(.seq)'
 }
 
 # The live daemon and supervisor units of the deployment, with the
@@ -220,14 +236,22 @@ verify_vm() {
 }
 
 # The supervisor's own records name this permit for the execution's only
-# launch on this boot, and this deadline as the last one it applied.
+# launch on this boot, and this deadline as the due of its last `armed`
+# record, announced after the last placement deadline and earlier than that
+# grant deadline by at most `arm_lead_max_ns`. No stop and no other lab
+# sleep record yet: any of those means the execution's request is used up.
 verify_armed() {
-  local execution=$1 permit=$2 deadline=$3 boot=$4 records
+  local execution=$1 permit=$2 deadline=$3 boot=$4 records grant
   records=$(supervisor_records "$execution")
-  jq -e --arg permit "$permit" --arg deadline "$deadline" --arg boot "$boot" '
-    .invalid == 0 and (.launches | length) == 1 and .launches[0].permit == $permit and .launches[0].boot == $boot and
-    (.deadlines | length) > 0 and .deadlines[-1].deadline_ns == $deadline and .deadlines[-1].boot == $boot and
-    (.stops | length) == 0' <<< "$records" >/dev/null || die 'the permit or deadline is not the one the supervisor armed'
+  grant=$(jq -er --arg permit "$permit" --arg deadline "$deadline" --arg boot "$boot" '
+    select(.invalid == 0 and (.launches | length) == 1 and .launches[0].permit == $permit and .launches[0].boot == $boot and
+      (.deadlines | length) > 0 and .deadlines[-1].boot == $boot and (.armed | length) > 0 and .armed[-1].boot == $boot and
+      .armed[-1].permit == $permit and .armed[-1].deadline_ns == $deadline and .armed[-1].seq > .deadlines[-1].seq and
+      (.stops | length) == 0 and (.sleep | length) == 0) | .deadlines[-1].deadline_ns' <<< "$records") ||
+    die 'the permit or deadline is not the one the supervisor armed'
+  if ! [[ $grant =~ $decimal ]] || (( grant <= deadline || grant - deadline > arm_lead_max_ns )); then
+    die 'the armed deadline does not belong to the last placement deadline'
+  fi
 }
 
 # A root-owned directory that neither group nor others can write, created
@@ -239,14 +263,17 @@ safe_dir() {
 }
 
 # Create the request exclusively and atomically. The body goes into a
-# private file named for this nonce, created with O_EXCL; a hard link then
-# gives it the request name, which fails if any file has it, and the
-# temporary name is removed. The supervisor never sees a partial request,
-# and nothing is replaced. sleep-clear removes either name after any
-# interruption.
+# private file named for this nonce, created with O_EXCL, and is renamed to
+# the request name with RENAME_NOREPLACE (GNU mv -n), which leaves the
+# temporary name in place if any file has the request name. Never a hard
+# link: while two names share the file it has two links, and a supervisor
+# that reads it then refuses it and uses up the execution's only request.
+# The supervisor never sees a partial request, and nothing is replaced. The
+# published file is then read back: one link, root-owned, mode 0600, these
+# exact bytes. sleep-clear removes either name after any interruption.
 sleep_request() {
   local execution=$1 permit=$2 boot=$3 nonce=$4 not_after=$5 installation=$6 node=$7 core=$8 supervisor=$9
-  local pid=${10} start=${11} before request temp body written
+  local pid=${10} start=${11} before request temp body written published
   host_only sleep-request
   [[ $execution =~ $uuid && $permit =~ $decimal && $boot =~ $uuid && $nonce =~ $uuid_v4 && $not_after =~ $decimal &&
      $installation =~ $uuid && $node =~ $uuid && $core =~ ^[0-9a-f]{32}$ && $supervisor =~ ^[0-9a-f]{32}$ &&
@@ -265,12 +292,20 @@ sleep_request() {
   body=$(jq -nc --arg execution "$execution" --arg permit "$permit" --arg boot "$boot" --arg nonce "$nonce" \
     --arg not_after "$not_after" '{execution:$execution, permit:$permit, boot:$boot, nonce:$nonce, not_after_ns:$not_after}')
   (set -o noclobber; printf '%s' "$body" > "$temp") || die 'cannot create the temporary sleep request'
-  [[ -f $temp && ! -L $temp && $(stat -c '%u:%a' -- "$temp") == 0:600 ]] || die 'unexpected temporary sleep request'
-  ln -T -- "$temp" "$request" || die 'a sleep request for this execution already exists'
-  rm -f -- "$temp"
+  [[ -f $temp && ! -L $temp && $(stat -c '%u:%a:%h' -- "$temp") == 0:600:1 ]] || die 'unexpected temporary sleep request'
+  mv -n -T -- "$temp" "$request" 2>/dev/null || true
+  if [[ -e $temp || -L $temp ]]; then
+    rm -f -- "$temp"
+    die 'a sleep request for this execution already exists'
+  fi
   written=$(boottime_ns)
-  jq -nc --arg boot "$boot" --arg before "$before" --arg written "$written" --arg path "$request" --argjson body "$body" '
-    {boot:$boot, sampled_boottime_ns:$before, written_boottime_ns:$written, path:$path, request:$body}'
+  published=$(stat -c '%u:%a:%h:%s' -- "$request" 2>/dev/null) || published=
+  [[ -f $request && ! -L $request && $published == "0:600:1:${#body}" && $(cat -- "$request") == "$body" ]] ||
+    die 'the published sleep request differs from the one written'
+  jq -nc --arg boot "$boot" --arg before "$before" --arg written "$written" --arg path "$request" --argjson body "$body" \
+    --argjson size "${#body}" '
+    {boot:$boot, sampled_boottime_ns:$before, written_boottime_ns:$written, path:$path, request:$body,
+     published:{owner:0, mode:"600", links:1, size:$size}}'
 }
 
 # Remove only the request this nonce wrote, and its temporary file. Running

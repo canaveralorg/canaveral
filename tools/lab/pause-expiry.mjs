@@ -4,8 +4,12 @@
 // the other host stays open for mesh and underlay pings. With the supervisor's
 // deadline then fixed, the runner asks the host supervisor to pause the
 // protected VM through its own sleep path: the guest helper writes one lab
-// sleep request, the supervisor applies Event::PrepareSleep, its watchdog
-// halts the VM at the deadline and it applies Event::Wake ten seconds later.
+// sleep request naming the armed due from the supervisor's `armed` record
+// (the placement `deadline` record carries the later grant deadline, which
+// the supervisor refuses), the supervisor applies Event::PrepareSleep, its
+// watchdog halts the VM at the due and it applies Event::Wake ten seconds
+// later. The placement `stop` record then follows the wake; the `empty`
+// record marks the halt.
 // Nothing here sends QMP, signals a process or sleeps or pauses a machine,
 // and the Mac's own settings are untouched. See
 // tools/lab/cluster.md#rehearse-a-vm-pause-past-expiry.
@@ -23,6 +27,7 @@ export const pauseExpiryLimits = Object.freeze({
   cut_min_s: 180, cut_default_s: 240, cut_max_s: 300, observe_margin_s: 60, request_lead_s: 40,
   round_s: 3, settle_s: 6, ready_s: 60, after_wake_rounds: 3, cut_end_margin_s: 10, heal_wait_s: 90,
   child_margin_s: 30, ping_count: 5, halt_bound_ns: '2200000000', wake_after_ns: '10000000000', wake_bound_ns: '5000000000',
+  arm_lead_max_ns: '1000000000',
 });
 export const pauseExpiryExitCodes = Object.freeze({ passed: 0, failed: 1, inconclusive: 3, refused: 1 });
 const label = 'linux-arm64-vm-pause';
@@ -167,22 +172,36 @@ export function vmBinding(read, execution, boot) {
 }
 
 // The supervisor's armed state for the execution: its only launch on this
-// boot and that launch's permit, the last deadline it applied, and neither a
-// stop nor a lab sleep record yet.
+// boot and that launch's permit, the last placement deadline it applied (the
+// grant deadline, sent + duration), the `armed` record announced after it
+// with the due the watchdog enforces, a little earlier, and neither a stop
+// nor another lab sleep record yet. `deadline_ns` is that due: the only
+// deadline the supervisor accepts in a request.
 export function armedState(records, execution, boot) {
   const launches = Array.isArray(records?.launches) ? records.launches : [];
   const deadlines = Array.isArray(records?.deadlines) ? records.deadlines : [];
+  const arms = Array.isArray(records?.armed) ? records.armed : [];
   const last = deadlines.at(-1);
+  const arm = arms.at(-1);
+  const permit = launches.length === 1 && launches[0].boot === boot && ns.test(launches[0].permit ?? '') ? launches[0].permit : null;
+  const lead = big(last?.deadline_ns) !== null && big(arm?.deadline_ns) !== null
+    ? BigInt(last.deadline_ns) - BigInt(arm.deadline_ns) : null;
   const checks = {
     boot: records?.boot === boot && records.invalid === 0,
-    launch: launches.length === 1 && launches[0].boot === boot && ns.test(launches[0].permit ?? ''),
-    deadline: last?.boot === boot && ns.test(last.deadline_ns ?? '') && Number.isSafeInteger(records.deadline_count),
+    launch: permit !== null,
+    deadline: last?.boot === boot && ns.test(last.deadline_ns ?? '') && Number.isSafeInteger(records.deadline_count) &&
+      Number.isSafeInteger(last.seq),
+    arm: arm?.boot === boot && ns.test(arm.permit ?? '') && (permit === null || arm.permit === permit) && ns.test(arm.deadline_ns ?? '') &&
+      Number.isSafeInteger(records.armed_count) && Number.isSafeInteger(arm.seq) && Number.isSafeInteger(last?.seq) &&
+      arm.seq > last.seq && lead !== null && lead > 0n && lead <= BigInt(pauseExpiryLimits.arm_lead_max_ns),
     stopped: Array.isArray(records?.stops) && records.stops.length === 0,
     sleep: Array.isArray(records?.sleep) && records.sleep.length === 0,
   };
   const failed = Object.keys(checks).filter(key => !checks[key]);
-  return { armed: failed.length === 0, failed, execution, permit: checks.launch ? launches[0].permit : null,
-    deadline_ns: checks.deadline ? last.deadline_ns : null, deadline_count: checks.deadline ? records.deadline_count : null };
+  const armed = checks.deadline && checks.arm;
+  return { armed: failed.length === 0, failed, execution, permit,
+    deadline_ns: armed ? arm.deadline_ns : null, grant_deadline_ns: armed ? last.deadline_ns : null,
+    deadline_count: armed ? records.deadline_count : null, armed_count: armed ? records.armed_count : null };
 }
 
 export function defaultIo(receipt) {
@@ -233,9 +252,9 @@ export function defaultIo(receipt) {
 const sinceOf = realtime => String(BigInt(realtime) / 1_000_000_000n - 120n);
 const meshDeadline = (read, boot) => (read?.kernel_deadline?.boot === boot && ns.test(read.kernel_deadline.secs ?? '') &&
   ns.test(read.kernel_deadline.nanos ?? '') ? seconds(read.kernel_deadline.secs) + BigInt(read.kernel_deadline.nanos) : null);
-const lastDeadline = (records, boot) => {
-  const last = Array.isArray(records?.deadlines) ? records.deadlines.at(-1) : null;
-  return last?.boot === boot ? big(last.deadline_ns) : null;
+const lastOf = (rows, boot) => {
+  const last = Array.isArray(rows) ? rows.at(-1) : null;
+  return last?.boot === boot ? last : null;
 };
 
 export async function runPauseExpiry(plan, io, output) {
@@ -379,8 +398,8 @@ export async function runPauseExpiry(plan, io, output) {
     const records = await readRecords();
     evidence.records.before = records;
     const armed = armedState(records, grant.executionId, target.boot_id);
-    requirePause(armed.armed, `The target supervisor has no single launch with a permit and a live deadline for the ` +
-      `execution, or already stopped or rehearsed it (${armed.failed.join(', ')}).`);
+    requirePause(armed.armed, `The target supervisor has no single launch with a permit, a live deadline and its armed ` +
+      `due for the execution, or already stopped or rehearsed it (${armed.failed.join(', ')}).`);
     const binding = vmBinding(await readVm('before'), grant.executionId, target.boot_id);
     evidence.binding = binding;
     requirePause(binding.bound, `The protected execution's QEMU is not bound (${binding.failed.join(', ')}), ` +
@@ -403,7 +422,7 @@ export async function runPauseExpiry(plan, io, output) {
       'A pre-test ping failed; the overlay, the data path or a control path is not available.');
     // Both deadlines can only move earlier once the cut holds. The cut must
     // outlast them, the wake ten seconds later and the checks after it.
-    const remaining = maxOf([meshAt, BigInt(armed.deadline_ns)]) - BigInt(mesh.sampled_boottime_ns);
+    const remaining = maxOf([meshAt, BigInt(armed.grant_deadline_ns)]) - BigInt(mesh.sampled_boottime_ns);
     requirePause(remaining + BigInt(pauseExpiryLimits.wake_after_ns) + seconds(pauseExpiryLimits.observe_margin_s) <=
       seconds(plan.cutS - pauseExpiryLimits.cut_end_margin_s),
     'The cut would not outlast the current deadlines, the wake and the checks after it.');
@@ -438,7 +457,8 @@ export async function runPauseExpiry(plan, io, output) {
     const [a, b] = [first, second].map(entry => armedState(entry, evidence.execution, target.boot_id));
     requirePause(!abort.signal.aborted, 'Interrupted.');
     requirePause(a.armed && b.armed && a.permit === armed.permit && b.permit === armed.permit &&
-      a.deadline_ns === b.deadline_ns && a.deadline_count === b.deadline_count,
+      a.deadline_ns === b.deadline_ns && a.grant_deadline_ns === b.grant_deadline_ns &&
+      a.deadline_count === b.deadline_count && a.armed_count === b.armed_count,
     'The supervisor deadline was not stable under the cut, or its launch, stop or sleep records changed; no request was sent.');
     const vm = await readVm('armed');
     const now = vmBinding(vm, evidence.execution, target.boot_id);
@@ -450,7 +470,8 @@ export async function runPauseExpiry(plan, io, output) {
     const request = { execution: evidence.execution, permit: b.permit, boot: target.boot_id, nonce: io.nonce(),
       not_after_ns: b.deadline_ns };
     requirePause(uuidV4.test(request.nonce), 'Expected a version 4 UUID nonce.');
-    evidence.request = { path: sleepRequestPath(evidence.execution), body: request, deadline_count: b.deadline_count,
+    evidence.request = { path: sleepRequestPath(evidence.execution), body: request, grant_deadline_ns: b.grant_deadline_ns,
+      deadline_count: b.deadline_count, armed_count: b.armed_count,
       qemu: { pid: binding.pid, start_ticks: binding.start_ticks }, attempted: true };
     phase = 'request';
     const sent = await timed(() => io.guest(target, 'sleep-request', request.execution, request.permit, request.boot,
@@ -458,9 +479,15 @@ export async function runPauseExpiry(plan, io, output) {
       unit.supervisor.invocation, String(binding.pid), binding.start_ticks));
     Object.assign(evidence.request, { mac_sent_ns: sent.mac_sent_ns, mac_received_ns: sent.mac_received_ns,
       ...(sent.error ? { error_call: sent.error } : { result: sent.value }) });
+    // The helper renamed the exact body into place and read it back with a
+    // single link: a second link would make the supervisor refuse it.
+    const published = sent.value?.published;
     requirePause(!sent.error && JSON.stringify(sent.value?.request) === JSON.stringify(request) &&
-      sent.value.boot === target.boot_id && ns.test(sent.value.sampled_boottime_ns ?? '') &&
-      ns.test(sent.value.written_boottime_ns ?? ''), `The sleep request was not confirmed written${sent.error ? `: ${sent.error}` : ''}.`);
+      sent.value.path === evidence.request.path && sent.value.boot === target.boot_id &&
+      ns.test(sent.value.sampled_boottime_ns ?? '') && ns.test(sent.value.written_boottime_ns ?? '') &&
+      published?.owner === 0 && published.mode === '600' && published.links === 1 &&
+      published.size === Buffer.byteLength(JSON.stringify(request)),
+    `The sleep request was not confirmed written${sent.error ? `: ${sent.error}` : ''}.`);
     evidence.request.created = true;
 
     // Observe through the pause, the deadline halt and the wake while the
@@ -479,6 +506,7 @@ export async function runPauseExpiry(plan, io, output) {
       round.vm = evidence.vm.length - 1;
       round.records = recordRead.error_call ? { error_call: recordRead.error_call } : { sleep: recordRead.sleep,
         stops: recordRead.stops, deadline_count: recordRead.deadline_count, last_deadline: recordRead.deadlines?.at(-1) ?? null,
+        armed_count: recordRead.armed_count, last_armed: recordRead.armed?.at(-1) ?? null,
         sampled_boottime_ns: recordRead.sampled_boottime_ns };
       if (!recordRead.error_call) evidence.records.latest = recordRead;
       round.units = unitRead.error ? { error: unitRead.error } : unitRead.value;
@@ -593,9 +621,13 @@ const requestExisted = evidence => evidence.request?.created === true || evidenc
 
 // The cut is cleaned up when lab confirms recovery. The request is cleaned
 // up when the helper removed it or confirmed it absent. The supervisor's
-// sleep is settled when it woke after the pause, refused the request
-// outright, or no request ever existed. A pause without a wake, a failure,
-// a request without any record, or a request left behind is unconfirmed.
+// sleep is settled when it woke (every failure after an accepted request
+// but `empty_before_due` wakes it at once, and that one at the planned
+// wake), refused the request outright, or no request ever existed. A wake
+// that left the VM running (`failed` with `resumed`), a pause or failure
+// without a wake, a request without any record, or a request left behind is
+// unconfirmed. Removing the request after the supervisor read it changes
+// nothing: it reads one request per execution and never removes it.
 export function pauseExpiryCleanup(evidence) {
   const result = { cut: 'none', request: 'none', sleep: 'none' };
   const { cut } = evidence.faults ?? {};
@@ -608,11 +640,14 @@ export function pauseExpiryCleanup(evidence) {
     if (requestExisted(evidence)) {
       const boot = evidence.guests?.find(slot => slot.guest === evidence.target)?.boot_id;
       const { ours, anonymous } = sleepRecords(evidence, boot);
-      const events = [...ours, ...anonymous].map(entry => entry.event);
+      const rows = [...ours, ...anonymous];
+      const has = (event, reason) => rows.some(entry => entry.event === event && (reason === undefined || entry.reason === reason));
       if (!finalRecords(evidence)) result.sleep = 'unread';
-      else if (events.includes('failed')) result.sleep = 'failed';
-      else if (events.includes('paused')) result.sleep = events.includes('woke') ? 'woke' : 'paused_unwoken';
-      else if (events.includes('refused')) result.sleep = 'refused';
+      else if (has('failed', 'resumed')) result.sleep = 'resumed';
+      else if (has('woke')) result.sleep = 'woke';
+      else if (has('paused')) result.sleep = 'paused_unwoken';
+      else if (has('failed')) result.sleep = 'failed';
+      else if (has('refused')) result.sleep = 'refused';
       else result.sleep = 'unreported';
     }
   }
@@ -668,7 +703,10 @@ export function assessPauseExpiry(plan, evidence) {
   const request = evidence.request;
   const body = request?.body;
   const written = request?.created === true ? request.result : null;
+  // The armed due the watchdog enforces, and the grant deadline the
+  // placement records carry for the same arm.
   const deadline = big(body?.not_after_ns ?? null);
+  const grant = big(request?.grant_deadline_ns ?? null);
   const pid = request?.qemu?.pid;
   const start = request?.qemu?.start_ticks;
   if (evidence.binding?.bound !== true) missing.push('The protected execution\'s QEMU was not bound before the request.');
@@ -686,20 +724,15 @@ export function assessPauseExpiry(plan, evidence) {
   if (body && !(launches.length === 1 && launches[0].permit === body.permit)) {
     missing.push('The request\'s permit is not the execution\'s only launch permit.');
   }
-  if (records && deadline !== null && (lastDeadline(records, target.boot_id) !== deadline ||
-      records.deadline_count !== request.deadline_count)) {
+  // No new arm after the request: the same last placement deadline and
+  // armed due, and neither count moved, so neither a renewal nor a relaunch
+  // reached the supervisor.
+  const lastPlaced = lastOf(records?.deadlines, target.boot_id);
+  const lastArmed = lastOf(records?.armed, target.boot_id);
+  if (records && deadline !== null && (grant === null || big(lastPlaced?.deadline_ns) !== grant ||
+      big(lastArmed?.deadline_ns) !== deadline || records.deadline_count !== request.deadline_count ||
+      records.armed_count !== request.armed_count)) {
     missing.push('The supervisor applied another deadline after the request; renewal got through.');
-  }
-  const stops = (records?.stops ?? []).filter(entry => entry.boot === target.boot_id);
-  const stop = stops.length === 1 && stops[0].permit === body?.permit ? stops[0] : null;
-  const stopped = big(stop?.stopped_ns ?? null);
-  if (!stop) missing.push('The target supervisor recorded no single stop of the protected execution.');
-  else if (deadline !== null) {
-    if (stop.cause !== 'unrequested' || stop.deadline_ns !== body.not_after_ns) {
-      missing.push('The stop is not recorded as the supervisor\'s own halt at the requested deadline.');
-    }
-    if (stopped < deadline) missing.push('The halt preceded the supervisor deadline, so it is not shown to be the deadline halt.');
-    else if (stopped - deadline > halt) missing.push('The halt came later than the 2.2 s bound after the supervisor deadline.');
   }
 
   const { ours, anonymous, foreign } = records ? sleepRecords(evidence, target.boot_id) : { ours: [], anonymous: [], foreign: [] };
@@ -726,6 +759,16 @@ export function assessPauseExpiry(plan, evidence) {
     if (requested === null || at.paused < requested) missing.push('The pause is not shown after the request was written.');
     if (at.paused + quantum >= deadline) missing.push('The pause is not shown before the supervisor deadline.');
   }
+  // A paused supervisor gets no tick and refuses renewal, so no placement
+  // deadline or armed record may fall between its pause and its wake.
+  const pausedRow = ours.find(entry => entry.event === 'paused');
+  const wokeRow = ours.find(entry => entry.event === 'woke');
+  if (Number.isSafeInteger(pausedRow?.seq)) {
+    const end = Number.isSafeInteger(wokeRow?.seq) ? wokeRow.seq : Infinity;
+    const fresh = [...(records?.deadlines ?? []), ...(records?.armed ?? [])]
+      .some(entry => Number.isSafeInteger(entry.seq) && entry.seq > pausedRow.seq && entry.seq < end);
+    if (fresh) failures.push('The supervisor armed a new deadline while paused.');
+  }
   if (at.empty !== undefined && deadline !== null) {
     if (at.empty < deadline) missing.push('The scope emptied before the deadline, so it is not shown to be the deadline halt.');
     else if (at.empty - deadline > halt) missing.push('The empty scope was confirmed later than 2.2 s after the deadline.');
@@ -734,6 +777,27 @@ export function assessPauseExpiry(plan, evidence) {
     if (at.woke < deadline + wakeAfter || at.woke - deadline - wakeAfter > BigInt(pauseExpiryLimits.wake_bound_ns) ||
         (at.empty !== undefined && at.woke <= at.empty)) {
       missing.push('The wake is not shown ten seconds after the deadline and after the empty scope.');
+    }
+  }
+
+  // The placement stop: one, unrequested, under the same arm (its
+  // deadline_ns is the grant deadline). A sleeping run loop reads an
+  // unchanged report, so the stop is usually written just after the wake;
+  // the `empty` record above, not the stop, bounds the halt. It may not
+  // precede the deadline or the empty scope, nor trail the wake.
+  const stops = (records?.stops ?? []).filter(entry => entry.boot === target.boot_id);
+  const stop = stops.length === 1 && stops[0].permit === body?.permit ? stops[0] : null;
+  const stopped = big(stop?.stopped_ns ?? null);
+  if (!stop) missing.push('The target supervisor recorded no single stop of the protected execution.');
+  else if (deadline !== null) {
+    if (stop.cause !== 'unrequested' || grant === null || big(stop.deadline_ns) !== grant) {
+      missing.push('The stop is not recorded as the supervisor\'s own halt under the requested arm.');
+    }
+    const latest = (at.woke ?? deadline + wakeAfter) + BigInt(pauseExpiryLimits.wake_bound_ns);
+    if (stopped < deadline || (at.empty !== undefined && stopped < at.empty)) {
+      missing.push('The stop preceded the deadline or the empty scope, so it is not shown to be the deadline halt.');
+    } else if (stopped > latest) {
+      missing.push('The stop was recorded later than 5 s after the wake.');
     }
   }
 
@@ -883,8 +947,8 @@ export function assessPauseExpiry(plan, evidence) {
     verdict, failures: [...new Set(failures)], missing: [...new Set(missing)], notes,
     sleep_sequence: sequence,
     target_boot_clock_ns: { request_written: raw(requested), paused: raw(at.paused), supervisor_deadline: raw(deadline),
-      halt: raw(stopped), empty: raw(at.empty), woke: raw(at.woke), mesh_deadline: raw(meshAt),
-      halt_after_deadline: stopped !== null && deadline !== null ? String(stopped - deadline) : null },
+      grant_deadline: raw(grant), empty: raw(at.empty), woke: raw(at.woke), stop: raw(stopped), mesh_deadline: raw(meshAt),
+      empty_after_deadline: at.empty !== undefined && deadline !== null ? String(at.empty - deadline) : null },
     cut_mac_ns: cutWindow && { from: String(cutWindow.from), end: String(cutWindow.end) },
     claim: verdict === 'passed' ? pauseExpiryClaim.proves : [],
     does_not_prove: pauseExpiryClaim.does_not_prove,
@@ -926,7 +990,7 @@ async function main(argv) {
     console.error(`lab pause-expiry: the sleep request may remain in ${plan.target.guest}; remove it with --clear-request=` +
       `${evidence.execution},${evidence.request.body.nonce} --receipt=... --target=${plan.target.guest}. See tools/lab/cluster.md.`);
   }
-  if (['paused_unwoken', 'failed', 'unreported', 'unread'].includes(evidence.cleanup.sleep)) {
+  if (['resumed', 'paused_unwoken', 'failed', 'unreported', 'unread'].includes(evidence.cleanup.sleep)) {
     console.error(`lab pause-expiry: the supervisor's lab sleep did not end in a wake (${evidence.cleanup.sleep}); check ` +
       `the protected VM in ${plan.target.guest}. See tools/lab/cluster.md.`);
   }

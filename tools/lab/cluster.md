@@ -1117,14 +1117,14 @@ node tools/lab/pause-expiry.mjs --receipt="$RECEIPT" --workload="$WORKLOAD_ID" \
    the guest kernel even if the runner dies.
 3. With the cut confirmed, the runner waits 6 seconds and reads the
    supervisor's records twice, 3 seconds apart. Both reads must show the same
-   last deadline and deadline count, the same launch permit, and no stop or
-   lab sleep record. It then reads the VM again and needs the same QEMU PID
-   and start time, and at least 40 seconds left before the deadline.
-   Otherwise it sends nothing.
+   last placement deadline and armed due, the same counts of each, the same
+   launch permit, and no stop or other lab sleep record. It then reads the VM
+   again and needs the same QEMU PID and start time, and at least 40 seconds
+   left before the armed due. Otherwise it sends nothing.
 4. The guest helper writes one sleep request (below). The supervisor
-   applies `Event::PrepareSleep`, its watchdog halts the VM at the deadline,
-   and it applies `Event::Wake` 10 seconds after the deadline without
-   resuming anything.
+   applies `Event::PrepareSleep`, its watchdog halts the VM at the armed due,
+   and it applies `Event::Wake` 10 seconds after it without resuming
+   anything.
 5. Every 3 seconds the runner reads the scope and its QEMU, the supervisor's
    records, the target's units, status and mesh report. It pings once the
    target's clock is past both deadlines, and again after the `woke` record,
@@ -1139,13 +1139,15 @@ Preflight refuses before any fault unless all of these hold:
 - the execution's scope is populated on the target alone, and holds exactly
   one QEMU, `/usr/bin/qemu-system-aarch64`, alive in that scope;
 - the target supervisor's journal has exactly one `launch` record for the
-  execution on this boot, with a decimal permit, a `deadline` record, and no
-  `stop` or lab sleep record for it; no sleep request exists for it;
+  execution on this boot, with a decimal permit, a `deadline` record and an
+  `armed` record after it (below), and no `stop` or other lab sleep record
+  for it; no sleep request exists for it;
 - the mesh worker's report (`/run/canaveral-core/mesh-status.json`) shows an
   open gate with a kernel deadline ahead;
 - mesh pings succeed in both directions between the hosts, and underlay pings
   succeed to the peer and every voter;
-- the cut outlasts both deadlines, the wake and 60 seconds of checks.
+- the cut outlasts the mesh and grant deadlines, the wake and 60 seconds of
+  checks.
 
 ### The sleep request
 
@@ -1160,8 +1162,14 @@ keys, every value a string:
 ```
 
 `permit` is the execution's `launch.permit` from
-`canaveral::vm_placement_evidence`, and `not_after_ns` the last `deadline`
-record there, the deadline it currently has armed, on CLOCK_BOOTTIME.
+`canaveral::vm_placement_evidence`, and `not_after_ns` the `deadline_ns` of
+the last `armed` record in `canaveral::lab_sleep_evidence`: the due the
+watchdog enforces, on CLOCK_BOOTTIME. The placement `deadline` record
+carries the grant deadline, `sent + duration`, which is later (by the
+supervisor's 250 ms loss charge, rounded to its 25 ms timer quantum), and the
+supervisor refuses a request that names it. The `armed` record must follow
+the last placement `deadline` record and lie less than one second before it,
+so it belongs to that arm.
 
 `pause-expiry-guest.sh sleep-request` writes it only after it checks, on the
 target, all of these:
@@ -1175,15 +1183,24 @@ target, all of these:
 - the populated scope, and the recorded QEMU PID in it with the same
   executable, cgroup and start time;
 - the supervisor's own records: this permit on the only launch, this
-  deadline as the last one, no stop;
+  deadline as the due of the last `armed` record, announced after the last
+  placement deadline and less than one second before it, no stop and no
+  other lab sleep record (any of them means the execution's one request is
+  used up);
 - at least 35 seconds left;
 - a root-owned private directory, created with mode 0700 if it is missing;
 - no request for the execution yet.
 
 It creates the body in `.<execution>.<nonce>.tmp` with `O_EXCL`, mode 0600,
-then hard-links it to the request name, which fails if any file has that
-name, and removes the temporary name. The supervisor never sees a partial
-file and nothing is replaced. `sleep-clear EXECUTION NONCE` removes the
+then renames it to the request name with `mv -n -T`, which renames with
+`RENAME_NOREPLACE` and leaves the temporary name if any file has the request
+name; the helper then removes the temporary name and refuses. It never
+hard-links: while two names share the file it has two links, and a
+supervisor that reads it then refuses it and uses up the execution's only
+request. The helper reads the published file back, root-owned, mode 0600,
+one link and the exact bytes, and returns its path, body and that check; the
+runner requires all of them. The supervisor never sees a partial file and
+nothing is replaced. `sleep-clear EXECUTION NONCE` removes the
 temporary file and the request only when it is a small root-owned regular
 file with that execution and nonce, so it never removes another run's
 request. It reports `removed`, `absent` or `foreign` and can run any number
@@ -1198,14 +1215,24 @@ node tools/lab/pause-expiry.mjs --receipt="$RECEIPT" --target=cnv-lab-h1 \
 
 The supervisor records each step in its journal, target
 `canaveral::lab_sleep_evidence`, with the string fields `event`,
-`execution`, `permit`, `boot`, `nonce`, `boot_ns` and `deadline_ns`:
+`execution`, `permit`, `boot`, and when known `nonce`, `boot_ns`,
+`deadline_ns` (the armed due) and `reason`, as
+[docs/vm-dispatch.md](../../docs/vm-dispatch.md#lab-sleep-rehearsal)
+describes. The helper keeps `armed` records apart from the others, and gives
+every record its place in the journal as `seq`:
 
 | `event` | Meaning |
 | --- | --- |
+| `armed` | Each armed due while the run waits for a request; no nonce. |
 | `paused` | The pause through the sleep path was confirmed. |
-| `empty` | The first confirmed empty scope after it. |
+| `empty` | The first probe that found the scope empty during the pause; the halt is no later. |
 | `woke` | The wake, which resumed nothing. |
 | `refused`, `failed` | Any uncertainty, with a `reason`. |
+
+While the supervisor sleeps its run loop reads an unchanged report, so the
+placement `stop` record comes just after the wake, not at the halt. It
+carries the grant deadline as `deadline_ns`, and `cause=unrequested` when
+nothing asked for a stop.
 
 ### Evidence and grading
 
@@ -1222,14 +1249,18 @@ The supervisor records each step in its journal, target
 A pass needs every one of the following, compared on the target's boot clock
 or through the calibration:
 
-- the request written after the cut was confirmed, naming the launch permit
-  and the armed deadline, and no later deadline or renewal;
+- the request written after the cut was confirmed, published at its path
+  with one link, naming the launch permit and the armed due, and no later
+  placement deadline or `armed` record (neither count moves), so no renewal
+  or relaunch reached the supervisor;
 - exactly `paused`, `empty`, `woke` for the request's nonce, each naming its
   execution, permit, boot and deadline, and no `refused` or `failed` record;
 - `paused` after the request was written and before the deadline;
-- `empty` and a single `stop` record (`cause=unrequested`, the same
-  deadline) within 2.2 s after the deadline;
+- `empty` within 2.2 s after the deadline and not before it;
 - `woke` 10 to 15 seconds after the deadline and after `empty`;
+- a single `stop` record with `cause=unrequested` and the request's grant
+  deadline, no earlier than the deadline and `empty` and no later than 5
+  seconds after `woke`;
 - the same QEMU, by PID and start time, alone in the populated scope in every
   read while paused;
 - the scope observed empty after the deadline and again after the wake, and
@@ -1243,17 +1274,23 @@ or through the calibration:
 Only a QEMU counts as the VM. A QEMU with another PID or start time in the
 scope at any time, the observed QEMU still there more than 2.2 s after the
 deadline, or a placed mesh ping that succeeds after expiry is `failed`
-(exit 1). A helper process left in the scope alone is not a replacement: the
+(exit 1), and so is a placement deadline or `armed` record between `paused`
+and `woke`, since a sleeping supervisor must refuse renewal. A helper
+process left in the scope alone is not a replacement: the
 scope is then not shown empty and the run is `inconclusive` (exit 3), as is
 every other missing, unplaced or uncertain record, including a `refused` or
 `failed` record. A refusal exits 1.
 
 Cleanup is confirmed when the cut's recovery is confirmed, the request was
 removed or confirmed absent, and the supervisor's sleep ended in `woke`, was
-`refused` outright, or no request ever existed. A pause without a wake (for
-example after an interruption), a `failed` record, a request with no record
-at all, or a request left in place is unconfirmed and exits 1; the runner
-then names what to check. The runner never resumes or stops the VM itself:
+`refused` outright, or no request ever existed. A failure after an accepted
+request wakes the supervisor too, so it ends in `woke` and only the grade
+records it. A wake that left the VM running (`failed` with `resumed`), a
+pause or failure without a wake (for example after an interruption), a
+request with no record at all, or a request left in place is unconfirmed and
+exits 1; the runner then names what to check. Removing the request changes
+nothing for the supervisor, which reads one request per execution and never
+removes it. The runner never resumes or stops the VM itself:
 a VM still paused needs the operator, who stops it through the deployment or
 resets the disposable lab.
 
