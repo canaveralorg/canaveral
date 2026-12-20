@@ -714,6 +714,14 @@ fn a_pin_derived_from_the_applied_snapshot_names_exactly_the_committed_execution
         admitted.protected_executions().copied().collect::<Vec<_>>(),
         [a.execution]
     );
+    assert_eq!(
+        admitted.protected_placements().collect::<Vec<_>>(),
+        [(
+            a.execution,
+            a.key.work.permit.id,
+            canaveral_domain::LeaseBinding::Vm
+        )]
+    );
     assert!(admitted.in_flight_placements().is_empty());
     let pinned = derive(node, 1, &admitted).unwrap();
     assert_eq!(pinned, Pinned::new(node, [a]).unwrap());
@@ -739,7 +747,7 @@ fn a_pin_derived_from_the_applied_snapshot_names_exactly_the_committed_execution
         permit: a.key.work.permit.id + 100,
         ..a.key.slot()
     };
-    let forged: [(Forgery, coordinator::Failure); 6] = [
+    let forged: [(Forgery, coordinator::Failure); 7] = [
         (
             |reply| sessions(reply).clear(),
             Snapshot(Unpinned::Unlisted(generation)),
@@ -759,6 +767,11 @@ fn a_pin_derived_from_the_applied_snapshot_names_exactly_the_committed_execution
         (
             |reply| sessions(reply)[0].exact.key.work.object.id = Uuid::new_v4(),
             Inventory(Mismatch::Unbound(a.key.slot())),
+        ),
+        // All execution fields agree. Only the permit differs.
+        (
+            |reply| sessions(reply)[0].exact.key.work.permit.id += 100,
+            Inventory(Mismatch::Unbound(extra)),
         ),
         (
             |reply| {

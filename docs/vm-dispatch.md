@@ -372,6 +372,7 @@ from one applied state of its replica.
 
 | Step | Contract |
 | --- | --- |
+| `Pinned::derive(client, host, installation, epoch, applied)` | Matches every live admission on this host in one applied snapshot to a running supervisor session. The execution, host incarnation and permit ID must agree and the binding must be a VM. Pending placements, extra live sessions and incomplete matches block the round. |
 | `Pinned::new(host, executions)` | Refuses an empty or oversized pin, another host or incarnation, and a repeated slot or generation. |
 | `Round::collect(client, pinned)` | Checks the session list against the pin, takes one request from each execution, and checks the list again. `requests()` is this host's entry for the controller's offer. |
 | `Round::prepare(client, offer, bound)` | Refuses before sending without a bound, for an offer whose entry is not exactly this incarnation and the collected challenges, or for a duration the bound does not cover. Checks the list, prepares every execution, checks each preparation's position, request, challenge digest, sample, duration and charge against the bound, checks the list again, and only then returns `MaintenanceAcknowledgement`. A repeat for the acknowledged offer sends nothing and returns the same acknowledgement. |
@@ -391,9 +392,9 @@ Nothing in a shipping build calls these operations or the coordinator, and
 the gate stays closed in every build, so each answers `closed`. The host
 daemon has no channel yet that relays an offer's host entry, an
 acknowledgement, a controller's solicitation or a reply between host and
-controller, nothing supplies the pinned inventory from the replica, and
-there is no qualified maintenance clock bound.
-Canaveral ships no qualified bound. Until those exist, the gate refuses before
+controller. No production caller supplies an applied snapshot, including
+on a host without a replica. Canaveral ships no qualified maintenance
+clock bound. Until those exist, the gate refuses before
 anything is journaled. Once open, an installed deadline reaches the native watchdog
 through the ordinary arm. A supervisor restart still fences every running
 execution, so a crash before the activation leaves the ordinary lease in

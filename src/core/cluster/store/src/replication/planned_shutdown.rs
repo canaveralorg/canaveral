@@ -21,7 +21,7 @@ use crate::{
 };
 use canaveral_domain::{
     persistence::{installation_epoch, Record, RecordKey},
-    NodeActor, ProtectedExecution, StorageResult, StoreError, Version,
+    LeaseBinding, NodeActor, ProtectedExecution, StorageResult, StoreError, Version,
 };
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
@@ -58,7 +58,9 @@ pub struct AppliedMaintenance {
     hosts_live: bool,
     /// Every live protected execution of the installation's epoch in the
     /// applied lease inventory, keyed by execution generation.
-    protected: BTreeMap<Uuid, ProtectedExecution>,
+    /// Keep the admitted permit and binding with the execution so a
+    /// supervisor listing cannot substitute a different slot.
+    protected: BTreeMap<Uuid, (ProtectedExecution, Version, LeaseBinding)>,
     /// Hosts of permits that an admission could still bind: a reservation
     /// revision and no lease ledger. Sorted, with repeats removed.
     in_flight: Vec<NodeActor>,
@@ -76,7 +78,16 @@ impl AppliedMaintenance {
 
     /// The live protected executions the offer must cover, by generation.
     pub fn protected_executions(&self) -> impl Iterator<Item = &ProtectedExecution> {
-        self.protected.values()
+        self.protected.values().map(|(execution, ..)| execution)
+    }
+
+    /// The same current-epoch inventory, with each execution's committed
+    /// permit ID and workload binding from the same ledger read. Includes
+    /// non-VM bindings so callers can reject unsupported placements.
+    pub fn protected_placements(
+        &self,
+    ) -> impl Iterator<Item = (ProtectedExecution, Version, LeaseBinding)> + '_ {
+        self.protected.values().copied()
     }
 
     /// Hosts with a placement that may still be admitted as protected.
@@ -456,7 +467,7 @@ fn coverage(
         return Err(Block::InFlightPlacement(*host));
     }
     let mut hosts: BTreeMap<Uuid, (NodeActor, usize)> = BTreeMap::new();
-    for execution in applied.protected.values() {
+    for execution in applied.protected_executions() {
         let (actor, count) = hosts
             .entry(execution.node.node_id)
             .or_insert((execution.node, 0));
@@ -625,7 +636,7 @@ impl PlannedShutdownConfirmations {
             .applied
             .protected
             .get(&execution.generation)
-            .is_some_and(|applied| confirmation.covers(applied))
+            .is_some_and(|(applied, ..)| confirmation.covers(applied))
         {
             return Err(Error::NotProtected);
         }
@@ -798,7 +809,7 @@ impl PlannedShutdownConfirmations {
                 if !applied
                     .protected
                     .get(&generation)
-                    .is_some_and(|execution| confirmation.covers(execution))
+                    .is_some_and(|(execution, ..)| confirmation.covers(execution))
                     || !covered.insert(generation)
                 {
                     return Err(Block::Uncovered(host));
@@ -810,8 +821,7 @@ impl PlannedShutdownConfirmations {
         }
         // Every live protected execution confirmed exactly one request.
         if let Some(execution) = applied
-            .protected
-            .values()
+            .protected_executions()
             .find(|execution| !covered.contains(&execution.execution_generation))
         {
             return Err(Block::Uncovered(execution.node));
@@ -920,7 +930,10 @@ impl SqliteStore {
                     if !ledger.retired()
                         && execution.epoch == epoch
                         && protected
-                            .insert(execution.execution_generation, execution)
+                            .insert(
+                                execution.execution_generation,
+                                (execution, admission.permit_id, admission.binding),
+                            )
                             .is_some()
                     {
                         return Err(StoreError::Corrupt);
@@ -993,7 +1006,13 @@ impl AppliedMaintenance {
     ) {
         self.protected = protected
             .into_iter()
-            .map(|execution| (execution.execution_generation, execution))
+            .enumerate()
+            .map(|(index, execution)| {
+                (
+                    execution.execution_generation,
+                    (execution, index as u64 + 1, LeaseBinding::Vm),
+                )
+            })
             .collect();
     }
 

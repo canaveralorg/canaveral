@@ -65,6 +65,34 @@ fn view(exact: Exact, state: State) -> SessionView {
 }
 
 #[test]
+fn a_vm_pin_requires_the_admitted_permit_and_a_vm_binding() {
+    let a = exact(6);
+    let work = a.key.work;
+    let permit = work.permit.id;
+    let pick = |id, binding| {
+        pin(
+            a.execution.node,
+            a.key.installation,
+            a.key.epoch,
+            [(a.execution, id, binding)],
+            &[],
+            &[view(a, State::Running)],
+        )
+    };
+    let unbound = Err(Failure::Inventory(Mismatch::Unbound(a.key.slot())));
+    assert_eq!(pick(permit + 1, LeaseBinding::Vm), unbound);
+    let container = LeaseBinding::Container {
+        work,
+        launch: canaveral_domain::Fingerprint::of(b"placement"),
+    };
+    assert_eq!(pick(permit, container), unbound);
+    assert_eq!(
+        pick(permit, LeaseBinding::Vm),
+        Pinned::new(a.execution.node, [a])
+    );
+}
+
+#[test]
 fn a_derived_pin_maps_every_committed_execution_of_the_host_exactly() {
     use Failure::{Inventory, Snapshot};
     let (a, b, c) = (exact(6), exact(7), exact(8));
@@ -79,17 +107,25 @@ fn a_derived_pin_maps_every_committed_execution_of_the_host_exactly() {
     remote.execution_generation = Uuid::from_u128(0x7e00);
     let committed = vec![a.execution, b.execution, remote];
     let running = vec![view(a, State::Running), view(b, State::Running)];
-    let pinned =
-        |committed: &[ProtectedExecution], in_flight: &[NodeActor], listed: &[SessionView]| {
-            pin(
-                host,
-                installation,
-                epoch,
-                committed.iter().copied(),
-                in_flight,
-                listed,
-            )
-        };
+    let pinned = |committed: &[ProtectedExecution],
+                  in_flight: &[NodeActor],
+                  listed: &[SessionView]| {
+        pin(
+            host,
+            installation,
+            epoch,
+            committed.iter().map(|execution| {
+                let permit = if execution.execution_generation == a.execution.execution_generation {
+                    a.key.work.permit.id
+                } else {
+                    b.key.work.permit.id
+                };
+                (*execution, permit, LeaseBinding::Vm)
+            }),
+            in_flight,
+            listed,
+        )
+    };
 
     // Another node's execution and placement are not this host's, and an
     // uncommitted session that stopped holds no authority.

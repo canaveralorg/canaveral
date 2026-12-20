@@ -5146,6 +5146,7 @@ coverage:
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::coordinator::a_pin_derived_from_the_applied_snapshot_names_exactly_the_committed_execution
           - canaverald-bin::node_enrolment::supervisor::sessions::coordinator::tests::a_pin_names_distinct_executions_of_one_host_incarnation
           - canaverald-bin::node_enrolment::supervisor::sessions::coordinator::tests::a_derived_pin_maps_every_committed_execution_of_the_host_exactly
+          - canaverald-bin::node_enrolment::supervisor::sessions::coordinator::tests::a_vm_pin_requires_the_admitted_permit_and_a_vm_binding
           - canaverald-bin::node_enrolment::supervisor::sessions::coordinator::tests::a_preparation_verifies_only_for_its_own_offer_request_list_and_charge
           - canaverald-bin::node_enrolment::supervisor::sessions::coordinator::tests::the_challenge_digest_binds_the_whole_ordered_list
   - capabilities:

@@ -46,8 +46,8 @@
 use super::maintenance::{log_id, names, Activation, CallError, Offer, MAX_OFFER_CHALLENGES};
 use super::{Client, Exact, Operation, Reply, SessionView, Slot, State};
 use canaveral_domain::{
-    permanent_assignment, NodeActor, PermanentProtection, ProtectedExecution,
-    MAX_MAINTENANCE_DURATION_NS,
+    permanent_assignment, LeaseBinding, NodeActor, PermanentProtection, ProtectedExecution,
+    Version, MAX_MAINTENANCE_DURATION_NS,
 };
 use canaveral_store::replication::{
     AppliedMaintenance, CommittedMaintenanceActivation, CommittedMaintenanceOffer,
@@ -111,8 +111,8 @@ impl Pinned {
     /// incarnation, installation or epoch or no listed session, a listed
     /// session runs it under a key that does not name it, is not running or
     /// is listed twice, a live session is not committed, or the host has no
-    /// committed execution. The snapshot carries no permit for an execution,
-    /// so the slot is the supervisor's, bound to the committed execution.
+    /// committed execution. Each supervisor slot must match the admitted VM
+    /// permit as well as the entire execution.
     ///
     /// The pin is no permission. The round re-checks the live sessions
     /// against it before and after every step, and nothing is prepared
@@ -129,7 +129,7 @@ impl Pinned {
             host,
             installation,
             epoch,
-            applied.protected_executions().copied(),
+            applied.protected_placements(),
             applied.in_flight_placements(),
             &listed,
         )
@@ -462,7 +462,7 @@ fn pin(
     host: NodeActor,
     installation: Uuid,
     epoch: u64,
-    committed: impl IntoIterator<Item = ProtectedExecution>,
+    committed: impl IntoIterator<Item = (ProtectedExecution, Version, LeaseBinding)>,
     in_flight: &[NodeActor],
     listed: &[SessionView],
 ) -> Result<Pinned, Failure> {
@@ -471,7 +471,7 @@ fn pin(
         return Err(Snapshot(Unpinned::Pending));
     }
     let mut wanted = BTreeMap::new();
-    for execution in committed {
+    for (execution, permit, binding) in committed {
         if execution.node.node_id != host.node_id {
             continue;
         }
@@ -484,7 +484,7 @@ fn pin(
             )));
         }
         if wanted
-            .insert(execution.execution_generation, execution)
+            .insert(execution.execution_generation, (execution, permit, binding))
             .is_some()
         {
             return Err(Failure::InvalidInventory);
@@ -504,13 +504,17 @@ fn pin(
             State::Prepared | State::Running | State::Uncertain
         );
         match wanted.get(&generation) {
-            Some(execution) if *execution != view.exact.execution => {
+            Some((execution, ..)) if *execution != view.exact.execution => {
                 return Err(Inventory(Mismatch::Changed(slot)));
             }
             Some(_) if !matched.insert(generation) => {
                 return Err(Inventory(Mismatch::Duplicate(slot)));
             }
-            Some(_) if !bound(view.exact) => return Err(Inventory(Mismatch::Unbound(slot))),
+            Some((_, permit, binding))
+                if *binding != LeaseBinding::Vm || *permit != slot.permit || !bound(view.exact) =>
+            {
+                return Err(Inventory(Mismatch::Unbound(slot)));
+            }
             Some(_) => match view.state {
                 State::Running => executions.push(view.exact),
                 State::Uncertain => return Err(Inventory(Mismatch::Uncertain(slot))),
