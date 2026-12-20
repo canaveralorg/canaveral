@@ -150,7 +150,10 @@ function world(planned, scenario = {}) {
       if (quorum(hb) && (at.silence === undefined || hb < at.silence)) kind = 'grant';
       else if (silenceOn(hb) && !finalOn(hb) && voterOn(hb) && lapsed(hb) && !scenario.noReservation) kind = 'reserve';
       else if (finalOn(hb) && !silenceOn(hb) && scenario.pinnedPromise && lapsed(hb)) kind = 'promise-a';
-      const row = { hb, kind, applied: hb + (kind === 'grant' ? 20_000_000n : 50_000_000n), deadline: hb + 90n * second };
+      // A retry can get its first answer long after the request was recorded.
+      const first = scenario.retryFirst && kind === 'reserve' && !rows.some(row => row.kind === 'reserve');
+      const sent = first ? rows.find(row => row.kind === 'refused').hb : hb;
+      const row = { hb, sent, kind, applied: hb + (kind === 'grant' ? 20_000_000n : 50_000_000n), deadline: sent + 90n * second };
       rows.push(row);
       if (kind !== 'refused' && row.applied <= clock && (armed === null || row.deadline > armed)) {
         armed = row.deadline;
@@ -204,6 +207,7 @@ function world(planned, scenario = {}) {
   };
   const invocation = slot => String(names.indexOf(slot.guest) + 1).repeat(32);
   const overlayOf = slot => `fd00::${names.indexOf(slot.guest) + 1}`;
+  const meshOpen = () => !scenario.slowMesh || healed.final === undefined || clock >= healed.final + 23n * second;
   const voterStatus = slot => {
     if (slot === c1 && scenario.interruptAt && at[scenario.interruptAt.phase] !== undefined &&
         clock - at[scenario.interruptAt.phase] > BigInt(scenario.interruptAt.after_s) * second) signals.emit('SIGTERM');
@@ -229,17 +233,17 @@ function world(planned, scenario = {}) {
         ? { status: 'known', nodeId: node(2), term: 3 } : leaderAt(clock, slot),
       renewalRosterPin: { revision, membershipChanged: false }, lastApplied: applied,
       bootstrapOptions: { ordinaryRenewal: true, protectedHostFailover: true, labLossTiming: true },
-      ...(!(scenario.noTiming && slot === c1) && { lossTiming: timing }), lossPins, mesh: { gate: 'open', peers } };
+      ...(!(scenario.noTiming && slot === c1) && { lossTiming: timing }), lossPins, mesh: { gate: meshOpen() ? 'open' : 'closed', peers } };
   };
   const heartbeat = (host, own, wl, hb) => ({ installation, host: host.node_id, workload: wl, execution: own, epoch: '1',
     incarnation: '1', generation: '3', supervisor: '4', challenge: String(hb / 1_000_000n), sent_ns: String(hb),
     duration_ns: String(90n * second), deadline_ns: String(hb + 90n * second) });
   const journalled = (slot, t) => ({ journal_boot: slot.boot_id, monotonic_us: String(t / 1000n), realtime_us: String((real0 + t) / 1000n) });
-  const promiseRecord = (voter, host, own, wl, hb) => ({ ...heartbeat(host, own, wl, hb), issuer: voter.node_id, host_boot: host.boot_id,
+  const promiseRecord = (voter, host, own, wl, { hb, sent = hb }) => ({ ...heartbeat(host, own, wl, sent), issuer: voter.node_id, host_boot: host.boot_id,
     list: 0, activation_index: '41', activation_term: '2', activation_leader: node(1), boot: voter.boot_id,
     boot_ns: String(round10(hb + 30_000_000n)), ...journalled(voter, hb + 30_000_000n) });
-  const continuationRecord = (host, own, wl, hb, issuers) => ({ ...heartbeat(host, own, wl, hb), boot: host.boot_id, permit: '9',
-    due_ns: String(hb + 90n * second - charges), issuers: issuers.map(slot => slot.node_id).sort().join(','),
+  const continuationRecord = (host, own, wl, { hb, sent = hb }, issuers) => ({ ...heartbeat(host, own, wl, sent), boot: host.boot_id, permit: '9',
+    due_ns: String(sent + 90n * second - charges), issuers: issuers.map(slot => slot.node_id).sort().join(','),
     installed_ns: String(hb + 50_000_000n), ...journalled(host, hb + 50_000_000n) });
   const issuersOf = kind => (kind === 'reserve' ? [c2] : kind === 'promise-a' ? [c1] : [c1, c2]);
   const lines = () => ({ [h1.guest]: { line: targetLine(), own: executionT, wl: workload },
@@ -355,7 +359,7 @@ function world(planned, scenario = {}) {
             for (const row of line.rows) {
               if (row.kind === 'refused' || row.kind === 'grant' || !issuersOf(row.kind).includes(slot)) continue;
               if (scenario.unsignedReservation && row.kind === 'reserve') continue;
-              records.push(promiseRecord(slot, host, own, wl, row.hb));
+              records.push(promiseRecord(slot, host, own, wl, row));
             }
           }
           return read(records);
@@ -363,7 +367,7 @@ function world(planned, scenario = {}) {
         case 'continuations': {
           const { line, own } = lines()[slot.guest];
           return read(line.rows.filter(row => row.kind !== 'refused' && row.kind !== 'grant')
-            .map(row => continuationRecord(slot, own, wl, row.hb, issuersOf(row.kind))));
+            .map(row => continuationRecord(slot, own, wl, row, issuersOf(row.kind))));
         }
         default: throw new Error('unexpected proof7-split-guest operation ' + operation);
       }
@@ -376,7 +380,7 @@ function world(planned, scenario = {}) {
       clock += second;
       const to = planned.guests.find(other => other.management_ipv4 === address || overlayOf(other) === address);
       const pair = (x, y) => (slot === x && to === y) || (slot === y && to === x);
-      let blocked = false;
+      let blocked = kind === 'overlay' && !meshOpen();
       if (silenceOn(clock) && pair(h1, c1)) blocked = true;
       if (planned.voterCut === 'paths' && voterOn(clock) && pair(c1, c2)) blocked = true;
       if (finalOn(clock) && (pair(c1, c2) || pair(h1, c2) || pair(h2, c2))) blocked = !(scenario.finalLeak && pair(h1, c2));
@@ -500,6 +504,28 @@ test('phase1 proof 7 pin passes only with A\'s exact pin, B unpinned, the target
   assert.deepEqual(evidence.cleanup.status, 'confirmed');
   assert.deepEqual(Object.keys(evidence.cleanup.cuts), ['silence', 'voter', 'final']);
   assert.ok(evidence.result.claim.length === 4);
+});
+
+test('phase1 proof 7 pin waits for a new heartbeat after an old challenge is finally answered', async () => {
+  const deployed = receipt({ lab_controls: { raftCuts: true, lossTimingProfile: true } });
+  const { evidence } = await run({ splitAtS: 58 }, { retryFirst: true }, deployed);
+  const target = evidence.roles.target;
+  const first = evidence.rounds.find(row => row.phase === 'voter');
+  const records = evidence.continuations[target].records;
+  assert.ok(BigInt(records[0].sent_ns) < BigInt(first.scopes[target].before.boottime_ns));
+  assert.ok(BigInt(evidence.sequence.reservation.continuation.sent_ns) > BigInt(first.scopes[target].before.boottime_ns));
+  assert.equal(evidence.status, 'passed', JSON.stringify(evidence.result.missing));
+  assert.equal(evidence.result.stop.due_ns, records.at(-1).due_ns);
+});
+
+test('phase1 proof 7 pin leaves room for calibrated cut probes and waits for the healed mesh', async () => {
+  const { evidence, io } = await run({}, { slowMesh: true });
+  assert.equal(evidence.status, 'passed', JSON.stringify(evidence.result.missing));
+  for (const stage of ['silence', 'voter', 'final']) {
+    const first = evidence.pings.find(row => row.stage === stage);
+    assert.ok(BigInt(first.mac_sent_ns) - BigInt(evidence.result.windows[stage].from) >= second);
+  }
+  assert.ok(BigInt(evidence.pings.find(row => row.stage === 'healed').mac_sent_ns) >= io.healed.final + 23n * second);
 });
 
 test('phase1 proof 7 pin heals A to B first under the lab Raft cut and holds B to A cut for 10 s before healing it', async () => {

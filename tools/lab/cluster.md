@@ -1531,11 +1531,13 @@ The run, all through `lab fault-group` and `lab fault-heal`:
    45 s). With `--lab-raft-cuts` this is two `raft-requests-one-way` groups,
    A to B (45 s) and B to A (60 s, so that it outlasts the hold below),
    started together; otherwise one `paths` group, whose pair and target-to-B
-   paths are pinged. Every two seconds read B's promises
-   and the target's continuations until a new promise from B for the target
-   execution matches an installed continuation naming B. None by 100 s after
-   the silence cut aborts: A's loss wait runs 105 s from the target's last
-   grant.
+   paths are pinged. Poll B's promises and the target's continuations
+   every two seconds. Use the first target scope read in this cut as a
+   lower bound on the heartbeat's send time, allowing for the guest clock's
+   10 ms truncation. An older request can be answered now but expire before
+   the pin. Wait for a new request with B's promise and its matching
+   installation. Abort if these leave no time to start healing within
+   100 s of silence. A's loss wait runs 105 s from the target's last grant.
 3. **Heal.** With Raft cuts, heal A to B first and, once the lab confirms
    it, hold the B to A cut for 10 s more before healing it. A's requests
    reach B during the hold, but B cannot report A as leader: `status --local`
@@ -1560,10 +1562,16 @@ The run, all through `lab fault-group` and `lab fault-heal`:
    conditions every two seconds until 10 s before the final deadline, and
    ping it again after the lease and loss margin.
 
-Then, also after an error or a signal, every cut still in place is healed,
-newest first, each by its ID and waiting for the lab's confirmation. Unless
-interrupted, the runner pings the healed paths, reads status until a leader
-is agreed, and collects identities, scopes, both workloads' receipts and
+The first ping set under each cut starts a second inside its window.
+The runner also waits a second after observing the installation before
+healing the voter cut. These margins let the grader place each observation
+wholly within the cut using the calibrated clocks.
+
+After a run, error or signal, the runner heals every remaining cut,
+newest first, by ID and waits for the lab's confirmation. Unless
+interrupted, it watches for agreement on the leader and for both mesh gates
+to reopen for up to 45 seconds. It then pings all healed paths even on
+timeout and collects identities, scopes, both workloads' receipts and
 promise records on both voters, conditions, supervisor and continuation
 records on both hosts, and closing clock calibrations. Guest reads use only
 the read-only verbs of `phase1-deploy-guest`, `drain-move-guest`,

@@ -45,7 +45,7 @@ export const proof7PinLimits = Object.freeze({
   pin_by_s: 150, reservation_guard_s: 25, pin_poll_s: 2,
   final_min_s: 130, final_max_s: 280, final_default_s: 160, final_guest_margin_s: 15, cut_end_margin_s: 10,
   round_s: 2, settle_s: 6, ready_s: 60, heal_wait_s: 90, child_margin_s: 30, ping_count: 5,
-  pin_reads: 4, pin_gap_s: 3, after_reads: 2, retain_s: 10,
+  pin_reads: 4, pin_gap_s: 3, after_reads: 2, retain_s: 10, clock_margin_s: 1, mesh_recovery_s: 45,
 });
 export const proof7PinExitCodes = Object.freeze({ passed: 0, failed: 1, inconclusive: 3, refused: 1 });
 const label = 'linux-arm64-two-voter-split-with-pin';
@@ -148,6 +148,7 @@ export const proof7PinStatusRecord = state => ({
   daemonRunning: state?.daemonRunning ?? null, raftRunning: state?.raftRunning ?? null,
   raftLeader: state?.raftLeader ?? null, renewalRosterPin: state?.renewalRosterPin ?? null,
   bootstrapOptions: state?.bootstrapOptions ?? null, observedAt: state?.observedAt ?? null,
+  mesh_gate: state?.mesh?.gate ?? null,
   lastApplied: state?.lastApplied ?? null, sampled_realtime_ns: state?.sampled_realtime_ns ?? null,
   ...(state && Object.hasOwn(state, 'lossTiming') && { lossTiming: state.lossTiming }),
   ...(state && Object.hasOwn(state, 'lossPins') && { lossPins: state.lossPins }),
@@ -349,6 +350,9 @@ export async function runProof7Pin(plan, io, output) {
   let overlays;
   const addressOf = (from, to, kind) => (kind === 'underlay' ? to.management_ipv4 : overlays?.[from.guest]?.[to.guest]);
   const pingSet = async stage => {
+    // A ping begun as soon as the Mac sees the cut can map back across its
+    // start on the guest's calibrated clock. Keep the full interval check.
+    if (['silence', 'voter', 'final'].includes(stage)) await io.sleep(limits.clock_margin_s * 1000, abort.signal);
     for (const row of proof7PinPings(roles, stage)) {
       const address = addressOf(row.from, row.to, row.kind);
       const result = await timed(() => io.ping(row.from, row.kind, address, limits.ping_count));
@@ -562,13 +566,22 @@ export async function runProof7Pin(plan, io, output) {
       t1 = await confirm(cut, [a]);
       await pingSet('voter');
     }
+    let sentFrom = null;
     for (;;) {
       interrupted();
       const row = await round('voter', {
         promises: () => settled(() => io.split(b, 'promises', plan.workload, since[b.guest])),
         continuations: () => settled(() => io.split(target, 'continuations', plan.workload, since[target.guest])),
       });
+      // A retry can carry the heartbeat recorded when silence first began.
+      // Its due can precede the pin even if B signs it inside the voter cut.
+      // Wait for a request made since the first host read under this cut.
+      const sample = row.scopes[target.guest]?.before;
+      if (sentFrom === null && sample?.boot === target.boot_id && big(sample.boottime_ns) !== null) {
+        sentFrom = BigInt(sample.boottime_ns) + 10_000_000n; // /proc/uptime truncates to 10 ms
+      }
       const promise = (row.promises?.records ?? []).findLast(record => !seenPromises.has(recordKey(record)) &&
+        sentFrom !== null && big(record.sent_ns) !== null && BigInt(record.sent_ns) >= sentFrom &&
         record.issuer === b.node_id && record.host === target.node_id && record.execution === execution &&
         record.host_boot === target.boot_id);
       const continuation = promise && (row.continuations?.records ?? []).find(record => !seenContinuations.has(recordKey(record)) &&
@@ -576,14 +589,15 @@ export async function runProof7Pin(plan, io, output) {
         ns.test(record.installed_ns ?? '') && String(record.issuers).split(',').includes(b.node_id));
       if (continuation) {
         evidence.sequence.reservation = { promise, continuation, mac_ns: row.mac_received_ns };
-        // The last ping must lie wholly inside the cut on calibrated clocks.
-        const pinged = evidence.pings.filter(ping => ping.stage === 'voter').map(ping => BigInt(ping.mac_received_ns));
-        const settle = pinged.length ? maxOf(pinged) + seconds(1) - now() : 0n;
-        if (settle > 0n) await io.sleep(Number(settle / 1_000_000n), abort.signal);
+        // The last ping, signature and installation must all map inside
+        // the cut. Allow for calibration error on the trailing edge too.
+        await io.sleep(limits.clock_margin_s * 1000, abort.signal);
+        interrupted();
+        need(now() < t0 + seconds(limits.heal_by_s), 'The reservation arrived too late to heal the voter cut in time.');
         break;
       }
       need(now() < t0 + seconds(limits.heal_by_s), `${b.guest} signed no new reserved promise for ${target.guest} that its ` +
-        `supervisor installed within ${limits.heal_by_s} s of the silence cut.`);
+        `supervisor installed on a new heartbeat within ${limits.heal_by_s} s of the silence cut.`);
       await pace(row, limits.round_s);
     }
 
@@ -719,14 +733,18 @@ export async function runProof7Pin(plan, io, output) {
       }
       if (!evidence.interrupted && evidence.executions && reached !== 'preflight') {
         phase = 'collect';
-        if (overlays) await pingSet('healed');
-        const end = now() + seconds(limits.leader_s);
+        // A healed network can carry Raft before both mesh gates reopen.
+        // Observe recovery first, then test every route even on timeout.
+        const end = now() + seconds(limits.mesh_recovery_s);
         while (!abort.signal.aborted && now() < end) {
           const status = await readStatuses();
           evidence.statuses.after.push({ utc: io.utc(), mac_sent_ns: String(now()), status });
-          if (agreedLeader(status, voters) && evidence.statuses.after.length >= limits.after_reads) break;
+          if (evidence.statuses.after.length >= limits.after_reads && agreedLeader(status, voters) &&
+              voters.every(slot => proof7SplitStatusFresh(status[slot.guest], slot) &&
+                status[slot.guest].mesh_gate === 'open')) break;
           await io.sleep(limits.pin_gap_s * 1000, abort.signal);
         }
+        if (overlays) await pingSet('healed');
         for (const slot of guests) {
           const unit = await settled(() => io.deploy(slot, 'host-loss-units'));
           evidence.identities.after[slot.guest] = unit.error ? unit
