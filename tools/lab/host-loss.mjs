@@ -610,14 +610,17 @@ export function assessHostLoss(plan, evidence) {
     if (slot !== target && !sameUnit(was.core, now.core)) missing.push(`${slot.guest}: daemon restarted.`);
     if (slot.role === 'host' && !sameUnit(was.supervisor, now.supervisor)) missing.push(`${slot.guest}: supervisor restarted.`);
   }
+  const killSent = variant === 'kill' ? big(faults.daemon?.mac_spawned_ns) : null;
   for (const round of rounds) {
+    const sampled = big(round.mac_sent_ns);
     for (const [guest, state] of Object.entries(round.status ?? {})) {
       const slot = guests.find(other => other.guest === guest);
       const unit = round.units?.[guest];
       // During the requested kill, status reports only the service state
       // while systemd restarts it. The independent unit probe still reads
       // the guest boot and the same live supervisor. Never mask a mismatch.
-      const restarting = proof === 2 && variant === 'kill' && slot === target &&
+      const restarting = proof === 2 && slot === target &&
+        killSent !== null && sampled !== null && sampled >= killSent &&
         state.boot_id === undefined && state.service_state === 'activating' &&
         !unit?.error && unit?.core?.active === 'activating' && unit.core.sub === 'auto-restart' &&
         unit.boot_id === target.boot_id && sameUnit(before[guest]?.supervisor, unit.supervisor);

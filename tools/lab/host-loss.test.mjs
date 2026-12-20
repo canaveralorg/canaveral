@@ -450,6 +450,10 @@ test('phase1 host loss checks the guest boot independently during daemon auto-re
   unit.core = { ...unit.core, active: 'activating', sub: 'auto-restart' };
   const assess = () => assessHostLoss(planned, evidence);
   assert.equal(assess().verdict, 'passed');
+  const sent = round.mac_sent_ns;
+  round.mac_sent_ns = String(BigInt(evidence.faults.daemon.mac_spawned_ns) - 1n);
+  assert.equal(assess().verdict, 'inconclusive');
+  round.mac_sent_ns = sent;
   const exact = structuredClone(unit);
   for (const change of [
     { boot_id: undefined },
