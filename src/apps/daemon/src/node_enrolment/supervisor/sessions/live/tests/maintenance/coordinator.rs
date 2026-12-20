@@ -24,6 +24,8 @@ use canaveral_store::SqliteStore;
 use std::sync::Mutex;
 use tokio::{net::UnixListener, runtime::Runtime};
 
+mod hosts;
+
 type Picks = Box<dyn Fn(&Operation) -> bool + Send>;
 
 /// What the proxy does with the supervisor's reply to a picked call.

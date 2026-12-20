@@ -5256,7 +5256,8 @@ coverage:
   # snapshot or refused, and one acknowledgement only after every pinned
   # execution prepared the same committed offer, over the real socket with
   # live sessions, forged, lost and delayed replies and the closed default
-  # gate.
+  # gate. Two distinct enrolled hosts on one offer activate only after both
+  # acknowledge, and the gate counts only both hosts' confirmations.
   - capabilities:
       - feature:lease-maintenance-host-coordinator
     checks:
@@ -5266,6 +5267,7 @@ coverage:
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::coordinator::one_acknowledgement_follows_every_pinned_execution_preparing_the_same_offer
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::coordinator::concurrent_rounds_and_a_session_lost_midway_yield_no_acknowledgement
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::coordinator::a_pin_derived_from_the_applied_snapshot_names_exactly_the_committed_execution
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::coordinator::hosts::two_hosts_activate_only_after_both_acknowledge_and_clear_only_when_both_confirm
           - canaverald-bin::node_enrolment::supervisor::sessions::coordinator::tests::a_pin_names_distinct_executions_of_one_host_incarnation
           - canaverald-bin::node_enrolment::supervisor::sessions::coordinator::tests::a_derived_pin_maps_every_committed_execution_of_the_host_exactly
           - canaverald-bin::node_enrolment::supervisor::sessions::coordinator::tests::a_vm_pin_requires_the_admitted_permit_and_a_vm_binding

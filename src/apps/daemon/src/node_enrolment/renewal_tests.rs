@@ -517,6 +517,22 @@ pub(in crate::node_enrolment) async fn placed_cluster_vm_store() -> (
     SubjectId,
     PermanentWork,
 ) {
+    let (directory, store, mut hosts) = placed_cluster_vm_hosts(1).await;
+    let (host, work) = hosts.pop().unwrap();
+    (directory, store, host, work)
+}
+
+/// The store of [`placed_cluster_vm_store`] with `count` enrolled VM hosts,
+/// each with its own node ID and credential and each holding its own VM slot
+/// 0 as a failover-protected cluster VM, placed and permitted but not
+/// admitted, in enrolment order.
+pub(in crate::node_enrolment) async fn placed_cluster_vm_hosts(
+    count: u128,
+) -> (
+    tempfile::TempDir,
+    Arc<SqliteStore>,
+    Vec<(SubjectId, PermanentWork)>,
+) {
     let fixture = RenewalFixture::start_with_policy(
         CompactionOptions::default(),
         None,
@@ -528,19 +544,22 @@ pub(in crate::node_enrolment) async fn placed_cluster_vm_store() -> (
     )
     .await;
     assert!(fixture.store.enable_vm_dispatch().await.unwrap());
-    let (_, issued) = enrol_vm_hosts(
+    let enrolled = enrol_vm_hosts(
         &fixture.store,
         fixture.operator,
         &fixture.authority,
         fixture.directory.path(),
-        1,
+        count,
     )
-    .await
-    .pop()
-    .unwrap();
-    let host = issued.subject;
-    let work = vm_placement_tests::place_cluster_vm(&fixture.store, fixture.operator, host).await;
-    (fixture.directory, fixture.store, host, work)
+    .await;
+    let mut hosts = Vec::with_capacity(enrolled.len());
+    for (_, issued) in enrolled {
+        let host = issued.subject;
+        let work =
+            vm_placement_tests::place_cluster_vm(&fixture.store, fixture.operator, host).await;
+        hosts.push((host, work));
+    }
+    (fixture.directory, fixture.store, hosts)
 }
 
 pub(super) async fn admit_with_permit(

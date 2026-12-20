@@ -1838,9 +1838,16 @@ pub(super) async fn place_cluster_vm(
         architecture: host.inventory.architecture.clone(),
         at: now(),
     };
+    // The first host's placement creates the shared fixture project.
     for command in plan.tenant() {
         let applied = settle(store, command).await;
-        assert!(matches!(applied, Applied::Resource(_)), "{applied:?}");
+        assert!(
+            matches!(
+                applied,
+                Applied::Rejected(ErrorCode::AlreadyExists) | Applied::Resource(_)
+            ),
+            "{applied:?}"
+        );
     }
     ensure_vm_capacity(store, operator, subject).await;
     let Command::V2(mut create) = plan.create();
