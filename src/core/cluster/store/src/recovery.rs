@@ -81,8 +81,17 @@ pub enum SurrenderError {
     /// The replayed state has no installation record, which every store
     /// after the initial epoch must hold before it can be opened.
     InstallationUnrecorded,
-    /// The target already holds a different publication.
+    /// The candidate's fixed publication target already holds a different
+    /// publication.
     ConflictingPublication,
+    /// The frozen candidate database has another hard link, or its fixed
+    /// publication directory is a link or not a directory, so another path
+    /// could derive a second publication target (D123).
+    PublicationTargetAliased,
+    /// The candidate's own node row would not keep exactly the control
+    /// authority the new roster trusts it with: the domain effect changed
+    /// it, or the roster trusts a CA the row does not carry (D34).
+    CandidateAuthorityInconsistent,
     /// The domain effect offered for publication is not the version the
     /// last control membership entry of the frozen log recorded (D34).
     DomainEffectMismatch,
@@ -120,6 +129,8 @@ impl fmt::Display for SurrenderError {
             Self::ControlChangeInFlight => out.write_str("the frozen cut has a membership change, seal or leader command in flight and cannot start a recovery epoch"),
             Self::InstallationUnrecorded => out.write_str("the replayed state has no installation record and cannot start a recovery epoch"),
             Self::ConflictingPublication => out.write_str("the recovery target already holds a different publication"),
+            Self::PublicationTargetAliased => out.write_str("the frozen store or its publication directory has another name, so its single publication target is not fixed"),
+            Self::CandidateAuthorityInconsistent => out.write_str("the candidate's own control role and CA do not match the trust the recovery roster gives it"),
             Self::DomainEffectMismatch => out.write_str("the control domain effect differs from the version the frozen log recorded; publish with the version the old epoch provisioned"),
             Self::ControlAuthorityRetained => out.write_str("a node other than the candidate would keep control authority in the recovery epoch"),
         }
@@ -265,7 +276,7 @@ fn plan_wait(
 
 mod publish;
 mod seed;
-pub use publish::{publish, PublishReceipt};
+pub use publish::{publication_target, publish, PublishReceipt, TARGET_DIRECTORY, TARGET_NAME};
 pub use seed::{prepare_seed, PreparedSeed, ReplayGate, SeedReceipt};
 
 fn log_key(position: LogPosition) -> (u64, Uuid, u64) {
@@ -523,6 +534,8 @@ fn refusal_reason(error: SurrenderError) -> &'static str {
         SurrenderError::ConflictingPublication => "conflicting-publication",
         SurrenderError::DomainEffectMismatch => "domain-effect-mismatch",
         SurrenderError::ControlAuthorityRetained => "control-authority-retained",
+        SurrenderError::PublicationTargetAliased => "publication-target-aliased",
+        SurrenderError::CandidateAuthorityInconsistent => "candidate-authority-inconsistent",
     }
 }
 

@@ -1776,6 +1776,8 @@ coverage:
           - canaveral_store::recovery::tests::publish::publication_refuses_when_an_old_issuer_would_keep_authority
           - canaveral_store::recovery::tests::publish::publication_runs_the_domain_effect_version_the_old_epoch_recorded
           - canaveral_store::recovery::tests::publish::the_rebase_keeps_old_membership_receipts_only_under_a_trusted_roster
+          - canaveral_store::recovery::tests::publish::one_frozen_candidate_publishes_to_one_fixed_target_through_every_alias
+          - canaveral_store::recovery::tests::publish::a_trusted_candidate_keeps_its_control_authority_or_publication_refuses
   - capabilities:
       - feature:lease-recovery-old-epoch-refusal
     checks:

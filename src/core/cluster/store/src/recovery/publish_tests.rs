@@ -326,21 +326,52 @@ async fn seeded_pair() -> (Survivor, Survivor, SeedReceipt) {
     (candidate, source, seed)
 }
 
-fn target() -> (tempfile::TempDir, PathBuf) {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("recovered.db");
-    (directory, path)
+/// The candidate's one fixed publication target.
+fn target(candidate: &Survivor) -> PathBuf {
+    let path = publication_target(&candidate.path).unwrap();
+    assert_eq!(
+        path,
+        std::fs::canonicalize(candidate.path.parent().unwrap())
+            .unwrap()
+            .join(TARGET_DIRECTORY)
+            .join(TARGET_NAME)
+    );
+    path
 }
 
-async fn publish_to(candidate: &Survivor, target: &Path) -> Result<PublishReceipt, SurrenderError> {
+/// Whether the candidate's directory holds a publication directory at all.
+fn targeted(candidate: &Survivor) -> bool {
+    candidate
+        .path
+        .parent()
+        .unwrap()
+        .join(TARGET_DIRECTORY)
+        .symlink_metadata()
+        .is_ok()
+}
+
+async fn publish_to(candidate: &Survivor) -> Result<PublishReceipt, SurrenderError> {
     publish(
         RecoveryEntry::Enabled,
         &candidate.path,
         candidate.local,
-        target,
         effect(),
     )
     .await
+}
+
+/// An independent copy of a frozen store in a directory of its own. A copy
+/// is another store file, so it has a target of its own; tests use copies
+/// to compare publications of the same frozen state.
+fn copy_survivor(survivor: &Survivor) -> Survivor {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.db");
+    std::fs::write(&path, frozen_bytes(survivor)).unwrap();
+    Survivor {
+        _directory: directory,
+        path,
+        local: survivor.local,
+    }
 }
 
 async fn start(path: &Path, marker: StoreMarker) -> (MemoryNetwork, SqliteStore) {
@@ -470,6 +501,14 @@ fn holds(haystack: &[u8], needle: &str) -> bool {
 /// of them, to voter 4 under a newer incarnation than the roster names and
 /// to node 6, which the roster does not name; host 7 has no control role.
 async fn trusted_pair() -> (Survivor, Survivor, BTreeMap<Uuid, PublicControlCa>) {
+    trusted_pair_with(|_| {}).await
+}
+
+/// [`trusted_pair`] with the candidate's node row in the selected image
+/// changed by `candidate_row` before the seed.
+async fn trusted_pair_with(
+    candidate_row: impl Fn(&mut Node),
+) -> (Survivor, Survivor, BTreeMap<Uuid, PublicControlCa>) {
     let candidate = Survivor::new(CANDIDATE).await;
     let source = Survivor::with_snapshot(SOURCE, true).await;
     let activation = candidate.membership().log_id().unwrap();
@@ -505,6 +544,9 @@ async fn trusted_pair() -> (Survivor, Survivor, BTreeMap<Uuid, PublicControlCa>)
         row.cluster.control_ca = cas.get(&id).cloned();
         if node == 4 {
             row.cluster.incarnation = 2;
+        }
+        if id == candidate.local.node_id {
+            candidate_row(&mut row);
         }
         rows.put(node_key(id), Record::Resource(Resource::Node(row)))
             .unwrap();
@@ -564,8 +606,8 @@ async fn the_candidate_boots_another_survivors_image_under_its_own_id_as_sole_vo
     let replayed_nodes = nodes(&source.path);
     assert_ne!(source.records(), candidate.records());
 
-    let (_directory, path) = target();
-    let receipt = publish_to(&candidate, &path).await.unwrap();
+    let path = target(&candidate);
+    let receipt = publish_to(&candidate).await.unwrap();
     let marker = StoreMarker {
         epoch: candidate.local.epoch + 1,
         ..candidate.local
@@ -657,8 +699,8 @@ async fn a_lone_survivor_of_two_publishes_its_own_log() {
     assert_eq!(seed.selected.local, candidate.local);
     let replayed = candidate.records();
 
-    let (_directory, path) = target();
-    let receipt = publish_to(&candidate, &path).await.unwrap();
+    let path = target(&candidate);
+    let receipt = publish_to(&candidate).await.unwrap();
     assert_eq!(records(&path), replayed);
     assert_eq!(committed_epoch(&path), receipt.marker.epoch);
     let (_network, store) = start(&path, receipt.marker).await;
@@ -668,10 +710,7 @@ async fn a_lone_survivor_of_two_publishes_its_own_log() {
 
 #[tokio::test]
 async fn publish_crash_child() {
-    let (Some(path), Some(target)) = (
-        std::env::var_os("CANAVERAL_TEST_PUBLISH_DB"),
-        std::env::var_os("CANAVERAL_TEST_PUBLISH_TARGET"),
-    ) else {
+    let Some(path) = std::env::var_os("CANAVERAL_TEST_PUBLISH_DB") else {
         return;
     };
     let candidate = StoreMarker {
@@ -679,32 +718,34 @@ async fn publish_crash_child() {
         node_id: Uuid::from_u128(CANDIDATE),
         epoch: canaveral_domain::INITIAL_EPOCH,
     };
-    let _ = publish(RecoveryEntry::Enabled, path, candidate, target, effect()).await;
+    let _ = publish(RecoveryEntry::Enabled, path, candidate, effect()).await;
     panic!("expected a crash inside the publication");
 }
 
 #[tokio::test]
 async fn publication_completes_or_confirms_after_a_crash_and_after_start() {
-    let (candidate, source, _seed) = seeded_pair().await;
-    let frozen = (frozen_bytes(&candidate), frozen_bytes(&source));
-    let (_reference_directory, reference) = target();
-    let expected = publish_to(&candidate, &reference).await.unwrap();
+    let (original, source, _seed) = seeded_pair().await;
+    let frozen = (frozen_bytes(&original), frozen_bytes(&source));
+    let reference_candidate = copy_survivor(&original);
+    let reference = target(&reference_candidate);
+    let expected = publish_to(&reference_candidate).await.unwrap();
 
     for point in ["staged", "renamed"] {
-        let (directory, path) = target();
+        let candidate = copy_survivor(&original);
+        let path = target(&candidate);
+        let directory = path.parent().unwrap().to_owned();
         let status = tokio::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "recovery::tests::publish::publish_crash_child"])
             .env("CANAVERAL_TEST_PUBLISH_DB", &candidate.path)
-            .env("CANAVERAL_TEST_PUBLISH_TARGET", &path)
             .env("CANAVERAL_TEST_PUBLISH_CRASH", point)
             .status()
             .await
             .unwrap();
         assert_eq!(status.code(), Some(75), "{point}");
-        let staged = ["recovered.db.publish".to_owned()];
-        let renamed = ["recovered.db".to_owned()];
+        let staged = ["store.db.publish".to_owned()];
+        let renamed = ["store.db".to_owned()];
         assert_eq!(
-            entries(directory.path()),
+            entries(&directory),
             if point == "staged" { &staged } else { &renamed },
             "{point}"
         );
@@ -713,18 +754,20 @@ async fn publication_completes_or_confirms_after_a_crash_and_after_start() {
             // write-ahead log and index; the retry discards them unread.
             plant_stale_sidecars(&path);
             assert_eq!(
-                entries(directory.path()),
+                entries(&directory),
                 [
-                    "recovered.db.publish",
-                    "recovered.db.publish-journal",
-                    "recovered.db.publish-shm",
-                    "recovered.db.publish-wal",
+                    "store.db.publish",
+                    "store.db.publish-journal",
+                    "store.db.publish-shm",
+                    "store.db.publish-wal",
                 ]
             );
         }
 
-        // The retry finishes or confirms the same publication.
-        assert_eq!(publish_to(&candidate, &path).await.unwrap(), expected);
+        // The retry, as after a restart, finds the same fixed target and
+        // finishes or confirms the same publication.
+        assert_eq!(target(&candidate), path);
+        assert_eq!(publish_to(&candidate).await.unwrap(), expected);
         assert_eq!(dump(&path), dump(&reference), "{point}");
 
         // After the store has started and written, a retry confirms the
@@ -736,12 +779,15 @@ async fn publication_completes_or_confirms_after_a_crash_and_after_start() {
             .unwrap();
         store.shutdown().await.unwrap();
         let started = dump(&path);
-        assert_eq!(publish_to(&candidate, &path).await.unwrap(), expected);
+        assert_eq!(publish_to(&candidate).await.unwrap(), expected);
         assert_eq!(dump(&path), started, "{point}");
+        assert_eq!(frozen_bytes(&candidate), frozen.0, "{point}");
     }
 
     // A target holding another publication is refused.
-    let (_directory, path) = target();
+    let candidate = copy_survivor(&original);
+    let path = target(&candidate);
+    std::fs::create_dir(path.parent().unwrap()).unwrap();
     std::fs::copy(&reference, &path).unwrap();
     let db = Connection::open(&path).unwrap();
     let mut other = expected.clone();
@@ -749,50 +795,56 @@ async fn publication_completes_or_confirms_after_a_crash_and_after_start() {
     save_raft_state(&db, crate::recovery::publish::PUBLICATION, &other).unwrap();
     drop(db);
     assert_eq!(
-        publish_to(&candidate, &path).await,
+        publish_to(&candidate).await,
         Err(SurrenderError::ConflictingPublication)
     );
-    assert_eq!((frozen_bytes(&candidate), frozen_bytes(&source)), frozen);
+    assert_eq!((frozen_bytes(&original), frozen_bytes(&source)), frozen);
 }
 
 #[tokio::test]
 async fn publish_refuses_each_missing_premise_and_leaves_no_store() {
-    let (directory, path) = target();
-    let refuse = |error: SurrenderError| {
-        assert!(
-            entries(directory.path()).is_empty(),
-            "{error:?} left a store"
-        );
-        error
-    };
-
     assert_eq!(
-        refuse(
-            publish(
-                RecoveryEntry::Disabled,
-                "/nonexistent/store.db",
-                StoreMarker {
-                    installation_id: Uuid::from_u128(10),
-                    node_id: Uuid::from_u128(CANDIDATE),
-                    epoch: 1
-                },
-                &path,
-                effect(),
-            )
-            .await
-            .unwrap_err()
-        ),
+        publish(
+            RecoveryEntry::Disabled,
+            "/nonexistent/store.db",
+            StoreMarker {
+                installation_id: Uuid::from_u128(10),
+                node_id: Uuid::from_u128(CANDIDATE),
+                epoch: 1
+            },
+            effect(),
+        )
+        .await
+        .unwrap_err(),
         SurrenderError::RecoveryDisabled
+    );
+    assert_eq!(
+        publish_to(&Survivor {
+            _directory: tempfile::tempdir().unwrap(),
+            path: PathBuf::from("/nonexistent/store.db"),
+            local: StoreMarker {
+                installation_id: Uuid::from_u128(10),
+                node_id: Uuid::from_u128(CANDIDATE),
+                epoch: 1
+            },
+        })
+        .await
+        .unwrap_err(),
+        SurrenderError::Open(OpenError::MissingDatabase)
     );
 
     let (candidate, source, intent) = pair().await;
+    let refuse = |error: SurrenderError| {
+        assert!(!targeted(&candidate), "{error:?} left a target");
+        error
+    };
     assert_eq!(
-        refuse(publish_to(&candidate, &path).await.unwrap_err()),
+        refuse(publish_to(&candidate).await.unwrap_err()),
         SurrenderError::IncompleteSurrenders
     );
     pledge(&candidate, None, &intent).await;
     assert_eq!(
-        refuse(publish_to(&candidate, &path).await.unwrap_err()),
+        refuse(publish_to(&candidate).await.unwrap_err()),
         SurrenderError::IncompleteSurrenders
     );
     let signed = sign(approval(&intent));
@@ -817,7 +869,7 @@ async fn publish_refuses_each_missing_premise_and_leaves_no_store() {
         .await
         .unwrap();
     assert_eq!(
-        refuse(publish_to(&candidate, &path).await.unwrap_err()),
+        refuse(publish_to(&candidate).await.unwrap_err()),
         SurrenderError::NotSeeded
     );
     seed(&candidate, &source).await;
@@ -825,26 +877,24 @@ async fn publish_refuses_each_missing_premise_and_leaves_no_store() {
     // Only the approved candidate publishes.
     assert_eq!(
         refuse(
-            publish(
-                RecoveryEntry::Enabled,
-                &source.path,
-                source.local,
-                &path,
-                effect()
-            )
-            .await
-            .unwrap_err()
+            publish(RecoveryEntry::Enabled, &source.path, source.local, effect())
+                .await
+                .unwrap_err()
         ),
         SurrenderError::ReceiptMismatch
     );
-    // Into an empty directory only.
-    std::fs::write(directory.path().join("other"), b"x").unwrap();
+    assert!(!targeted(&source));
+    // Into a target directory that holds nothing else.
+    let path = target(&candidate);
+    let directory = path.parent().unwrap();
+    std::fs::create_dir(directory).unwrap();
+    std::fs::write(directory.join("other"), b"x").unwrap();
     assert_eq!(
-        publish_to(&candidate, &path).await.unwrap_err(),
+        publish_to(&candidate).await.unwrap_err(),
         SurrenderError::Open(OpenError::NonEmptyDirectory)
     );
-    std::fs::remove_file(directory.path().join("other")).unwrap();
-    assert!(publish_to(&candidate, &path).await.is_ok());
+    std::fs::remove_file(directory.join("other")).unwrap();
+    assert!(publish_to(&candidate).await.is_ok());
 
     // A pledge written without a verified signed approval.
     let unsigned = Survivor::new(CANDIDATE).await;
@@ -855,12 +905,11 @@ async fn publish_refuses_each_missing_premise_and_leaves_no_store() {
         .await
         .unwrap();
     seed(&unsigned, &unsigned).await;
-    let (directory, path) = target();
     assert_eq!(
-        publish_to(&unsigned, &path).await.unwrap_err(),
+        publish_to(&unsigned).await.unwrap_err(),
         SurrenderError::PledgeUnauthenticated
     );
-    assert!(entries(directory.path()).is_empty());
+    assert!(!targeted(&unsigned));
 
     // A frozen cut with a membership seal still required.
     let sealed = Survivor::new(CANDIDATE).await;
@@ -875,12 +924,11 @@ async fn publish_refuses_each_missing_premise_and_leaves_no_store() {
     drop(db);
     pledge(&sealed, None, &lone).await;
     seed(&sealed, &sealed).await;
-    let (directory, path) = target();
     assert_eq!(
-        publish_to(&sealed, &path).await.unwrap_err(),
+        publish_to(&sealed).await.unwrap_err(),
         SurrenderError::ControlChangeInFlight
     );
-    assert!(entries(directory.path()).is_empty());
+    assert!(!targeted(&sealed));
 
     // A replayed state without an installation record cannot open after
     // the initial epoch, so publication refuses it by name.
@@ -908,20 +956,14 @@ async fn publish_refuses_each_missing_premise_and_leaves_no_store() {
         .await
         .unwrap()
         .unwrap();
-    let (directory, path) = target();
     assert_eq!(
-        publish(
-            RecoveryEntry::Enabled,
-            &bare.path,
-            bare.local,
-            &path,
-            effect()
-        )
-        .await
-        .unwrap_err(),
+        publish(RecoveryEntry::Enabled, &bare.path, bare.local, effect())
+            .await
+            .unwrap_err(),
         SurrenderError::InstallationUnrecorded
     );
-    assert!(entries(directory.path()).is_empty());
+    let bare_target = bare.path.parent().unwrap().join(TARGET_DIRECTORY);
+    assert!(!bare_target.exists());
 }
 
 #[tokio::test]
@@ -972,8 +1014,8 @@ async fn publication_takes_control_authority_from_every_old_issuer() {
     let untouched = records_except(&source.path, &revoked);
     let changes = dump(&source.path)["changes"].len();
 
-    let (_directory, path) = target();
-    let receipt = publish_to(&candidate, &path).await.unwrap();
+    let path = target(&candidate);
+    let receipt = publish_to(&candidate).await.unwrap();
     assert_eq!(receipt.domain_effect, EFFECT);
     let own = cas[&candidate.local.node_id].clone();
 
@@ -1056,13 +1098,12 @@ async fn publication_takes_control_authority_from_every_old_issuer() {
     // A retry confirms the publication; one under another effect version
     // is a different publication. Neither writes anything.
     let started = dump(&path);
-    assert_eq!(publish_to(&candidate, &path).await.unwrap(), receipt);
+    assert_eq!(publish_to(&candidate).await.unwrap(), receipt);
     assert_eq!(
         publish(
             RecoveryEntry::Enabled,
             &candidate.path,
             candidate.local,
-            &path,
             Arc::new(ControlEffect("other/1")),
         )
         .await,
@@ -1088,23 +1129,20 @@ async fn publication_refuses_when_an_old_issuer_would_keep_authority() {
             SurrenderError::Storage(StoreError::Unavailable),
         ),
     ] {
-        let (directory, path) = target();
         assert_eq!(
             publish(
                 RecoveryEntry::Enabled,
                 &candidate.path,
                 candidate.local,
-                &path,
-                effect,
+                effect
             )
             .await,
             Err(refusal)
         );
-        assert!(entries(directory.path()).is_empty(), "{refusal:?}");
+        assert!(!targeted(&candidate), "{refusal:?}");
     }
     assert_eq!((frozen_bytes(&candidate), frozen_bytes(&source)), frozen);
-    let (_directory, path) = target();
-    assert!(publish_to(&candidate, &path).await.is_ok());
+    assert!(publish_to(&candidate).await.is_ok());
 }
 
 #[tokio::test]
@@ -1140,17 +1178,15 @@ async fn publication_runs_the_domain_effect_version_the_old_epoch_recorded() {
     pledge(&candidate, None, &intent).await;
     seed(&candidate, &candidate).await;
 
-    let (directory, path) = target();
     assert_eq!(
-        publish_to(&candidate, &path).await,
+        publish_to(&candidate).await,
         Err(SurrenderError::DomainEffectMismatch)
     );
-    assert!(entries(directory.path()).is_empty());
+    assert!(!targeted(&candidate));
     let receipt = publish(
         RecoveryEntry::Enabled,
         &candidate.path,
         candidate.local,
-        &path,
         Arc::new(ControlEffect("recorded/1")),
     )
     .await
@@ -1229,5 +1265,183 @@ async fn the_rebase_keeps_old_membership_receipts_only_under_a_trusted_roster() 
                 vec![]
             }
         );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn one_frozen_candidate_publishes_to_one_fixed_target_through_every_alias() {
+    let (candidate, source, _seed) = seeded_pair().await;
+    let frozen = (frozen_bytes(&candidate), frozen_bytes(&source));
+    let path = target(&candidate);
+    let receipt = publish_to(&candidate).await.unwrap();
+    let published = dump(&path);
+    let directory = candidate.path.parent().unwrap().to_owned();
+    assert_eq!(
+        entries(&directory),
+        ["recovery-publication", "store.db", "store.db-lock"]
+    );
+
+    // A symlink to the database, a symlink to its directory and a path
+    // with redundant components all name the same frozen store, derive the
+    // same target and confirm the same publication without writing.
+    let links = tempfile::tempdir().unwrap();
+    let file_link = links.path().join("linked.db");
+    std::os::unix::fs::symlink(&candidate.path, &file_link).unwrap();
+    let directory_link = links.path().join("linked-directory");
+    std::os::unix::fs::symlink(&directory, &directory_link).unwrap();
+    let redundant = directory.join(".").join("store.db");
+    for alias in [
+        file_link.clone(),
+        directory_link.join("store.db"),
+        redundant,
+    ] {
+        assert_eq!(publication_target(&alias).unwrap(), path, "{alias:?}");
+        assert_eq!(
+            publish(RecoveryEntry::Enabled, &alias, candidate.local, effect()).await,
+            Ok(receipt.clone()),
+            "{alias:?}"
+        );
+    }
+    assert_eq!(entries(links.path()), ["linked-directory", "linked.db"]);
+
+    // Renamed inside its own directory, the store keeps its one target.
+    let renamed = directory.join("renamed.db");
+    std::fs::rename(&candidate.path, &renamed).unwrap();
+    assert_eq!(publication_target(&renamed).unwrap(), path);
+    assert_eq!(
+        publish(RecoveryEntry::Enabled, &renamed, candidate.local, effect()).await,
+        Ok(receipt.clone())
+    );
+    std::fs::rename(&renamed, &candidate.path).unwrap();
+    assert_eq!(dump(&path), published);
+
+    // A hard link would be another name in another directory, so every
+    // name refuses and no second target appears.
+    let other = tempfile::tempdir().unwrap();
+    let hard = other.path().join("store.db");
+    std::fs::hard_link(&candidate.path, &hard).unwrap();
+    for name in [&candidate.path, &hard] {
+        assert_eq!(
+            publish(RecoveryEntry::Enabled, name, candidate.local, effect()).await,
+            Err(SurrenderError::PublicationTargetAliased),
+            "{name:?}"
+        );
+    }
+    assert!(!other.path().join(TARGET_DIRECTORY).exists());
+    std::fs::remove_file(&hard).unwrap();
+    assert_eq!(publish_to(&candidate).await, Ok(receipt));
+    assert_eq!(dump(&path), published);
+
+    // A target directory that is a link to elsewhere is refused before
+    // anything is written through it.
+    let fresh = copy_survivor(&candidate);
+    let elsewhere = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(
+        elsewhere.path(),
+        fresh.path.parent().unwrap().join(TARGET_DIRECTORY),
+    )
+    .unwrap();
+    assert_eq!(
+        publish_to(&fresh).await,
+        Err(SurrenderError::PublicationTargetAliased)
+    );
+    assert!(entries(elsewhere.path()).is_empty());
+    // So is one that is a file.
+    let file = copy_survivor(&candidate);
+    std::fs::write(file.path.parent().unwrap().join(TARGET_DIRECTORY), b"x").unwrap();
+    assert_eq!(
+        publish_to(&file).await,
+        Err(SurrenderError::PublicationTargetAliased)
+    );
+    assert_eq!((frozen_bytes(&candidate), frozen_bytes(&source)), frozen);
+}
+
+/// An effect that also strips the candidate, which publication must catch.
+struct GreedyEffect(Uuid);
+
+impl MembershipDomainEffect for GreedyEffect {
+    fn version(&self) -> &str {
+        EFFECT
+    }
+
+    fn eligible_learner(
+        &self,
+        _: Option<&canaveral_domain::Node>,
+        _: &crate::replication::Peer,
+        _: &canaveral_domain::PublicControlCa,
+        _: Option<&[u8]>,
+    ) -> bool {
+        true
+    }
+
+    fn remove_control_authority(
+        &self,
+        rows: &mut dyn canaveral_domain::persistence::Transaction,
+        identity: PeerIdentity,
+        position: LogPosition,
+    ) -> StorageResult<()> {
+        ControlEffect(EFFECT).remove_control_authority(rows, identity, position)?;
+        ControlEffect(EFFECT).remove_control_authority(
+            rows,
+            PeerIdentity {
+                node_id: self.0,
+                ..identity
+            },
+            position,
+        )
+    }
+}
+
+#[tokio::test]
+async fn a_trusted_candidate_keeps_its_control_authority_or_publication_refuses() {
+    // The candidate keeps exactly its own row and CA in a publication.
+    let (candidate, _source, cas) = trusted_pair().await;
+    let own = cas[&candidate.local.node_id].clone();
+    let path = target(&candidate);
+    let receipt = publish_to(&candidate).await.unwrap();
+    let row = nodes(&path).remove(&candidate.local.node_id).unwrap();
+    assert!(row.cluster.roles.control);
+    assert_eq!(row.cluster.control_ca, Some(own.clone()));
+    let db = Connection::open(&path).unwrap();
+    let trust = crate::replication::applied_trust(&db, receipt.marker).unwrap();
+    assert_eq!(trust.issuers[&candidate.local.node_id].1, own);
+    drop(db);
+
+    // An effect that also strips the candidate is refused.
+    let (candidate, source, _) = trusted_pair().await;
+    let frozen = (frozen_bytes(&candidate), frozen_bytes(&source));
+    assert_eq!(
+        publish(
+            RecoveryEntry::Enabled,
+            &candidate.path,
+            candidate.local,
+            Arc::new(GreedyEffect(candidate.local.node_id)),
+        )
+        .await,
+        Err(SurrenderError::CandidateAuthorityInconsistent)
+    );
+    assert!(!targeted(&candidate));
+    assert_eq!((frozen_bytes(&candidate), frozen_bytes(&source)), frozen);
+
+    // A roster that trusts the candidate's CA while its row lacks the
+    // control role, carries another CA or another incarnation is refused.
+    let other = control_ca();
+    for case in ["role", "ca", "incarnation"] {
+        let other = other.clone();
+        let (candidate, source, _) = trusted_pair_with(move |row| match case {
+            "role" => row.cluster.roles.control = false,
+            "ca" => row.cluster.control_ca = Some(other.clone()),
+            _ => row.cluster.incarnation = 2,
+        })
+        .await;
+        let frozen = (frozen_bytes(&candidate), frozen_bytes(&source));
+        assert_eq!(
+            publish_to(&candidate).await,
+            Err(SurrenderError::CandidateAuthorityInconsistent),
+            "{case}"
+        );
+        assert!(!targeted(&candidate), "{case}");
+        assert_eq!((frozen_bytes(&candidate), frozen_bytes(&source)), frozen);
     }
 }

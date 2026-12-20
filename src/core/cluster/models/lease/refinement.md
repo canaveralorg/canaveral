@@ -187,23 +187,41 @@ carries the control role or a CA, such as a row of another incarnation or
 a node outside the old roster. The candidate's row is left as it is. If any
 other row still grants control authority afterwards, publication refuses
 and leaves no store, so mesh TLS, join material and report admission in
-the new epoch trust only the candidate. Old membership receipts stay only
+the new epoch trust only the candidate. The candidate keeps its own
+authority: its row must leave the domain effect unchanged, and when the
+new roster trusts the candidate's CA, the row must carry the control
+role and that CA at the roster's incarnation. Otherwise publication
+refuses and leaves no store. Old membership receipts stay only
 under a trusted roster, whose snapshot can carry them.
 
-Every publication to a new target creates a store with the same identity
-and epoch. The runtime must durably bind one fixed target per candidate
-store before the first attempt, and only ever publish to and start from
-that path, so two independent stores of the recovery epoch never run.
+A candidate store has one publication target, derived and never chosen
+by the caller: `recovery-publication/store.db` inside the frozen store's
+own physical directory, which holds no other store. Every retry, restart,
+symlink, redundant path or rename within that directory reaches the same
+target, finds the publication there and confirms it, so one frozen
+candidate never yields two stores of the recovery epoch. Publication
+refuses a frozen database file with a second hard link and a target
+directory that is a link or not a directory, and it creates the
+directory durably only after every premise holds. The binding needs no
+schema change and never writes the frozen store. A copy of the frozen
+store, or a database moved to another directory, is another file with a
+target of its own, so the runtime must not copy or move a frozen
+candidate store and must start the recovery epoch from
+`publication_target`.
 
 The [tests](../../store/src/recovery/publish_tests.rs) cover a candidate
 booting the other survivor's image, the lone survivor, crashes before and
 after the rename with stale sidecars, a retry after start, each missing
-premise and byte-identical frozen stores. With a trusted roster they
+premise and byte-identical frozen stores. They show one fixed target
+through a file link, a directory link, a redundant path and a rename,
+and refusal of a hard-linked store and of a linked or non-directory
+target. With a trusted roster they
 show removed voters, a learner, a row of a newer incarnation and a node
 outside the roster losing control authority in the publication, its
 snapshot, a restart and the join material, while the candidate keeps its
-own. A domain effect that removes nothing, fails or has another version is
-refused.
+own. A domain effect that removes nothing, fails, has another version or
+also strips the candidate is refused, and so is a trusted candidate row
+without the control role, with another CA or at another incarnation.
 
 These gates remain before recovery by approval can be enabled:
 
@@ -221,8 +239,8 @@ These gates remain before recovery by approval can be enabled:
    anchor. The runtime must show that each is either honoured or replaced
    by a fresh full wait when the candidate's clock origin differs.
 4. **Runtime.** A production entry point, the fixed epochs listed below,
-   one durably bound publication target per candidate store, the
-   daemon's control domain effect passed to publication, revocation of the
+   starting the recovery epoch from the candidate's fixed publication
+   target, the daemon's control domain effect passed to publication, revocation of the
    listed nodes' mesh keys, survivor rejoin (`Join`, `Clean`, `Promote`)
    and acceptance on real machines.
 

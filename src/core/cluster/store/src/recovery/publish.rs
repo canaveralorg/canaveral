@@ -14,6 +14,14 @@
 //! bundle, so the same transaction takes their control authority away in
 //! the domain as well (D34), exactly as an applied membership change does
 //! for each issuer it drops.
+//!
+//! A candidate store publishes to one place only: a directory named
+//! [`TARGET_DIRECTORY`] inside the candidate store's own directory, derived
+//! from the physical location of the frozen store and never chosen by the
+//! caller. Every retry, restart or path alias of the same frozen store
+//! therefore reaches the same target, finds the publication there and
+//! confirms it, so one frozen candidate can never produce two stores of the
+//! recovery epoch.
 
 use super::{seed::SEED, *};
 use crate::{
@@ -23,8 +31,8 @@ use crate::{
     replication::{AppliedTrust, MembershipDomainEffect, PeerIdentity},
 };
 use canaveral_domain::{
-    persistence::{installation_epoch, installation_row, Reader, Record},
-    Collection, Node, Resource,
+    persistence::{installation_epoch, installation_row, Reader, Record, RecordKey},
+    Collection, Node, Object, Resource, Subject,
 };
 use openraft::vote::RaftLeaderId;
 use std::{
@@ -37,6 +45,12 @@ use std::{
 
 /// The local record of a publication, kept in the published store.
 pub(super) const PUBLICATION: &str = "recovery_publication";
+/// The directory beside the candidate store that holds its one publication.
+/// A store owns its directory, so the candidate's directory names exactly
+/// one frozen store and this directory exactly one publication target.
+pub const TARGET_DIRECTORY: &str = "recovery-publication";
+/// The database file of the publication inside [`TARGET_DIRECTORY`].
+pub const TARGET_NAME: &str = "store.db";
 const STAGING: &str = ".publish";
 /// The files SQLite may keep beside the staging database. A crash can
 /// leave any of them; none may survive into the next attempt, because a
@@ -88,29 +102,32 @@ pub struct PublishReceipt {
 /// version differs, or a row other than the candidate's still grants control
 /// authority afterwards, publication refuses and leaves no store.
 ///
-/// `target` names the database in an existing directory that holds nothing
-/// else. When the target already holds this publication, the call opens it
-/// and returns the same receipt without changing it, before or after the
-/// store has started. Start it with [`crate::SqliteStore::open_replicated`]
-/// and the returned marker.
+/// The target is fixed: [`publication_target`] of the candidate path. When
+/// it already holds this publication, the call opens it and returns the
+/// same receipt without changing it, before or after the store has
+/// started. Start it from that path with
+/// [`crate::SqliteStore::open_replicated`] and the returned marker.
 ///
-/// Each call to another target creates another store with the same identity
-/// and epoch. The runtime must therefore bind one fixed target per candidate
-/// store, durably and before the first call, and only ever publish to and
-/// start from that path, so that two independent stores of the recovery
-/// epoch can never run.
+/// The target is derived from the frozen store's physical directory, so a
+/// symlink, a relative path or another mount of the same directory reaches
+/// the same target. A frozen database file with another hard link is
+/// refused, because its other name would derive another target, and so is
+/// a target directory that is a link or not a directory.
 pub async fn publish(
     entry: RecoveryEntry,
     candidate_path: impl AsRef<Path>,
     candidate: StoreMarker,
-    target: impl AsRef<Path>,
     effect: Arc<dyn MembershipDomainEffect>,
 ) -> Result<PublishReceipt, SurrenderError> {
     if entry == RecoveryEntry::Disabled {
         return Err(SurrenderError::RecoveryDisabled);
     }
-    let target = absolute(target.as_ref())?;
+    // Open the frozen store by the same canonical path the target is
+    // derived from, so a link swapped between the two cannot split them.
+    let candidate_path = canonical_candidate(candidate_path.as_ref())?;
+    let target = target_of(&candidate_path)?;
     let destination = target.clone();
+    let frozen = candidate_path.clone();
     let version = effect.version().to_owned();
     let (seed, marker, staged) = with_journal(candidate_path, candidate, move |db| {
         // A read transaction pins one view of the frozen store; the lock
@@ -120,16 +137,32 @@ pub async fn publish(
             Ok(seed) => seed,
             Err(error) => return Ok(Err(error)),
         };
+        if let Err(error) = single_name(&frozen) {
+            return Ok(Err(error));
+        }
         let marker = StoreMarker {
             epoch: seed.epoch,
             ..candidate
         };
+        let directory = match target_directory(&destination) {
+            Ok(directory) => directory,
+            Err(error) => return Ok(Err(error)),
+        };
         let staged = match free_target(&destination) {
             Ok(Target::Published) => None,
-            Ok(Target::Free) => match stage(&tx, &seed, marker, &destination, effect.as_ref())? {
-                Ok(receipt) => Some(receipt),
-                Err(error) => return Ok(Err(error)),
-            },
+            Ok(Target::Free) => {
+                let staged = stage(&tx, &seed, marker, &destination, effect.as_ref());
+                // A refused or failed attempt removed its staging files.
+                // When it also created the target directory, leave the
+                // candidate's directory as it found it.
+                if !matches!(staged, Ok(Ok(_))) && directory == Created::Now {
+                    let _ = fs::remove_dir(destination.parent().ok_or(StoreError::Unavailable)?);
+                }
+                match staged? {
+                    Ok(receipt) => Some(receipt),
+                    Err(error) => return Ok(Err(error)),
+                }
+            }
             Err(error) => return Ok(Err(error)),
         };
         Ok(Ok((seed, marker, staged)))
@@ -222,12 +255,74 @@ enum Target {
     Published,
 }
 
-fn absolute(target: &Path) -> Result<PathBuf, SurrenderError> {
-    let name = target.file_name().ok_or_else(unavailable)?;
-    let parent = target.parent().filter(|dir| !dir.as_os_str().is_empty());
-    Ok(fs::canonicalize(parent.unwrap_or_else(|| Path::new(".")))
-        .map_err(|_| unavailable())?
-        .join(name))
+/// The one database a candidate store publishes to and the recovery epoch
+/// starts from: [`TARGET_NAME`] in [`TARGET_DIRECTORY`] inside the frozen
+/// store's own physical directory. Every path to the same frozen store
+/// names the same target, so the runtime needs no binding of its own.
+pub fn publication_target(candidate_path: impl AsRef<Path>) -> Result<PathBuf, SurrenderError> {
+    target_of(&canonical_candidate(candidate_path.as_ref())?)
+}
+
+fn canonical_candidate(path: &Path) -> Result<PathBuf, SurrenderError> {
+    match fs::canonicalize(path) {
+        Ok(path) => Ok(path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(SurrenderError::Open(OpenError::MissingDatabase))
+        }
+        Err(_) => Err(unavailable()),
+    }
+}
+
+fn target_of(candidate: &Path) -> Result<PathBuf, SurrenderError> {
+    Ok(candidate
+        .parent()
+        .ok_or_else(unavailable)?
+        .join(TARGET_DIRECTORY)
+        .join(TARGET_NAME))
+}
+
+/// Refuse a frozen database file that another hard link also names: that
+/// name would sit in another directory, or be another file name for the
+/// same store, and could derive a second target.
+fn single_name(candidate: &Path) -> Result<(), SurrenderError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = fs::symlink_metadata(candidate).map_err(|_| unavailable())?;
+        if !metadata.is_file() || metadata.nlink() != 1 {
+            return Err(SurrenderError::PublicationTargetAliased);
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Created {
+    Before,
+    Now,
+}
+
+/// Create the target directory durably, or check the one an earlier
+/// attempt created. It must be a real directory, not a link to another.
+fn target_directory(target: &Path) -> Result<Created, SurrenderError> {
+    let directory = target.parent().ok_or_else(unavailable)?;
+    match fs::symlink_metadata(directory) {
+        Ok(metadata) if metadata.file_type().is_dir() => return Ok(Created::Before),
+        Ok(_) => return Err(SurrenderError::PublicationTargetAliased),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(unavailable()),
+    }
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(directory).map_err(|_| unavailable())?;
+    fs::File::open(directory.parent().ok_or_else(unavailable)?)
+        .and_then(|parent| parent.sync_all())
+        .map_err(|_| unavailable())?;
+    Ok(Created::Now)
 }
 
 pub(super) fn sibling(path: &Path, suffix: &str) -> PathBuf {
@@ -499,8 +594,10 @@ fn rewrite(
         [marker.node_id.as_bytes().as_slice()],
     )
     .map_err(sql_error)?;
-    if !revoke_old_authority(&tx, marker, prior, LogPosition::from_log_id(&id), effect)? {
-        return Ok(Err(SurrenderError::ControlAuthorityRetained));
+    if let Err(error) =
+        revoke_old_authority(&tx, marker, prior, LogPosition::from_log_id(&id), effect)?
+    {
+        return Ok(Err(error));
     }
 
     // The old snapshot is the old epoch's and names the old roster. The
@@ -565,16 +662,23 @@ fn last_domain_effect(tx: &Connection) -> StorageResult<Option<String>> {
 /// voters and learners alike. A node row that still carries the control
 /// role or a CA afterwards, such as one of another incarnation or a node
 /// outside the old roster, is a stale issuer and the effect runs for it at
-/// the row's own incarnation. Returns `false` when any row other than the
+/// the row's own incarnation. Refuses with
+/// [`SurrenderError::ControlAuthorityRetained`] when any row other than the
 /// candidate's still grants control authority; the caller then refuses
-/// the whole publication. The candidate's own row is never touched.
+/// the whole publication.
+///
+/// The candidate keeps its own authority. Its row must leave the effect
+/// exactly as it entered, and when the new roster trusts the candidate's CA
+/// its row must hold the control role and that CA at the roster's
+/// incarnation, so the domain, mesh TLS and join material agree. Otherwise
+/// publication refuses with [`SurrenderError::CandidateAuthorityInconsistent`].
 fn revoke_old_authority(
     tx: &Connection,
     marker: StoreMarker,
     prior: AppliedTrust,
     position: LogPosition,
     effect: &dyn MembershipDomainEffect,
-) -> StorageResult<bool> {
+) -> StorageResult<Result<(), SurrenderError>> {
     let after = crate::replication::applied_trust(tx, marker)?;
     if after.issuers.keys().any(|id| *id != marker.node_id) {
         return Err(StoreError::Corrupt);
@@ -584,6 +688,8 @@ fn revoke_old_authority(
         #[cfg(test)]
         None,
     );
+    let own_key = node_key(marker.node_id);
+    let own = rows.get(&own_key)?;
     for (id, (identity, _)) in prior.issuers {
         if !after.issuers.contains_key(&id) {
             effect.remove_control_authority(&mut rows, identity, position)?;
@@ -598,7 +704,33 @@ fn revoke_old_authority(
         };
         effect.remove_control_authority(&mut rows, identity, position)?;
     }
-    Ok(control_nodes(&rows, marker.node_id)?.is_empty())
+    if !control_nodes(&rows, marker.node_id)?.is_empty() {
+        return Ok(Err(SurrenderError::ControlAuthorityRetained));
+    }
+    let kept = rows.get(&own_key)?;
+    let consistent = after
+        .issuers
+        .get(&marker.node_id)
+        .is_none_or(|(identity, ca)| {
+            matches!(
+                &kept,
+                Some(Record::Resource(Resource::Node(node)))
+                    if node.cluster.roles.control
+                        && node.cluster.control_ca.as_ref() == Some(ca)
+                        && node.cluster.incarnation == identity.incarnation
+            )
+        });
+    if kept != own || !consistent {
+        return Ok(Err(SurrenderError::CandidateAuthorityInconsistent));
+    }
+    Ok(Ok(()))
+}
+
+fn node_key(id: Uuid) -> RecordKey {
+    RecordKey::Subject(Subject::Object(Object {
+        collection: Collection::Nodes,
+        id,
+    }))
 }
 
 /// Every node row other than `candidate` whose control role or recorded CA
