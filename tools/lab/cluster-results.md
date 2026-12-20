@@ -2028,3 +2028,42 @@ all six installations reset.
 4225d5260194e43c65ad74aa842a5438db288f1c390b16d76c1ad3bbd03f8a4d  proof6.json
 b4b5535953352498897ff2955a885a67e00083f5bd54e231428b6a3c51153d9e  assessment
 ```
+
+## Four raw preflight reads and three elections on 20 December 2026
+
+Proof 5 passed again from 06:31:31.656 to 06:32:51.243 UTC. This time
+the runner and a separate assessment of the saved polls both passed the
+stricter checks added in `74b5d6c74`. The [earlier
+recording](#one-way-raft-cut-through-three-leader-changes-on-20-december-2026)
+still lacks those reads. Runtime `931809d18` ran on four Linux ARM64 voters
+and two hosts on one Mac with the measured version 13 profile. The harness
+was at `d39885b96`. All four preflight reads and the first split poll
+identified c1 in term 6.
+
+The one-way cut suppressed requests from c1 to c2. After the write,
+c1 reached index 895 while c2 stayed at 881. The trace counted 63 dropped
+Append requests after the write. Each interval below runs from confirmation
+of the relevant fault through receipt of the agreement poll, including
+the heal. The limit was 60 seconds each.
+
+| Leader | Agreement round | Elapsed | Evidence |
+| --- | --- | --- | --- |
+| c3, term 7 | 9 | 5.833 s | c2 caught up through 917 in round 13. |
+| c2, term 8 | 17 | 6.163 s | c1 applied through 925. Seven suffix replies went through during the split. All four voters agreed again in round 26 after healing. |
+| c1, term 9 | 30 | 5.952 s | The second write reached c2. The trace counted 22 accepted suffix replies after healing. |
+
+The trace spans 37 rounds. Each successor renewed the original h1 execution.
+There was no replacement. Each of the ten fault groups and its heal exited
+successfully. A separate check found all six daemons active and unfrozen,
+no lab fault tables, all four voters on term 9 and the original VM Ready
+on permit 1 with zero restarts. A new deployment receipt confirmed all 30
+mesh paths. These are single-machine Linux VM observations.
+
+SHA-256 digests of the private receipts follow.
+
+```text
+be44e26abea9f0659bee53b8ccfdf092b60fe1eb0d81585cbe8c5618367172e6  deployment
+69ff6cf4653e9b55e45a7c8369420f2a18fe6a951e33e35782144bd9b99d9958  profile
+511243b28c8f01d99aa03d2f6d876407bde7b249c2f2046a3ecf7988ff4bdf08  trial
+52087edb0bb8a293e13d34a16252a80a0a46bf7d909d2ce6f05951f6f8c08104  reassessment
+```
