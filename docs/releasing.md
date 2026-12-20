@@ -110,6 +110,23 @@ run `sudo ./canaverald install --allow-state-format-change` from the verified
 candidate archive. The public installer cannot pass this flag through.
 Check the account and acknowledged state again after reboot.
 
+Include two more checks for upgrades from RC1, and publish the results
+with the upgrade instructions.
+
+- On a container host, check existing replicas before and after the
+  first checkpoint. Opening an RC1 journal leaves it at `CNVREPL4`.
+  The first write upgrades it to `CNVREPL5` and preserves each replica's
+  object names. The installer restores the earlier binary and SQLite
+  state on a failed start. It does not roll back this separate journal.
+  RC1 refuses format 5. Containers may keep running without management
+  until a build that reads format 5 is installed again. Retain the
+  journal and verify that the recovered host manages the same replicas.
+- Inventory ingress hostnames ending in `.cvl` before updating ingress.
+  Move them to public names. RC1 can serve these names and still accepts
+  new claims. Updated ingress nodes leave existing claims on record but
+  stop serving them. Within a project, use short names or `.cnv` until
+  every host answers in the new `.cvl` zone.
+
 In the clean macOS guest, run this script from the extracted archive
 directory with network access. For both binaries, inspect the output for
 `Authority=Developer ID Application: …`, the expected `TeamIdentifier`,
@@ -138,7 +155,9 @@ credentials. Verify the tag identity, compare the digest of `SHA256SUMS`
 with the tag's `Candidate-Digest` and check the release's immutable and
 prerelease status. Repeat fresh installations with the [public installer](#the-install-script).
 Repeat the separate upgrade and macOS checks using the verified published
-archives. Record the results, then update the README,
+archives. Include the verified-archive upgrade command, state format opt-in
+and rollback limits in the release notes for RC1 users. Record the results,
+then update the README,
 [support](../.github/SUPPORT.md) and [security](../.github/SECURITY.md) pages.
 
 If verification fails after publication, suspend the announcement and warn
