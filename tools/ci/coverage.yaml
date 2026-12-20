@@ -9914,6 +9914,10 @@ coverage:
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::handoff::separate_supervisors_move_only_after_a_committed_halt
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::separate_supervisor_confirms_renewed_vm_halt_after_transport_closes
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::vm_stop_acknowledgment_binds_the_host_request_and_controller
+          # A host-only node's running report reaches a multi-voter roster.
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::running::four_voters_record_the_running_report_of_the_exact_protected_vm
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::running::vm_running_acknowledgment_binds_the_host_request_and_controller
+          - canaverald-bin::node_enrolment::member::tests::protected_vm_reports_verify_a_roster_voter_in_every_build
           - canaverald::compute::protected::tests::renewal::a_pinned_start_requires_control_to_sign_the_reserved_generation_and_challenge
           - canaverald::compute::protected::tests::renewal::interrupted_prepare_cannot_change_or_drop_the_renewal_pin
           - canaverald::compute::protected::tests::renewal::only_the_admitted_live_generation_can_open_the_mailbox

@@ -1577,6 +1577,31 @@ pub(super) async fn contact_ingress(
     .map_err(|_| local("ingress exchange timed out"))?
 }
 
+/// Requests of the protected cluster VM lane. Each control applies the same
+/// checks to them at any voter count, so the host verifies the pinned voter
+/// of the current roster instead of requiring a sole legacy placement server.
+fn cluster_vm_request(request: &placement::Request) -> bool {
+    match request {
+        placement::Request::AuthorizeVm { .. }
+        | placement::Request::VmSpec { .. }
+        | placement::Request::VmOffers { .. }
+        | placement::Request::ReportVmRunning { .. } => true,
+        placement::Request::ReportVmStop { stop, .. } => {
+            stop.work.permit.protection == PermanentProtection::FailoverProtected
+        }
+        _ => false,
+    }
+}
+
+/// Fixture builds also send local VM stops and abandonment to a voter.
+fn fixture_vm_request(request: &placement::Request) -> bool {
+    match request {
+        #[cfg(any(test, feature = "native-host-fixture"))]
+        placement::Request::ReportVmStop { .. } | placement::Request::AbandonVmStart { .. } => true,
+        _ => false,
+    }
+}
+
 pub(super) fn placement_server(
     stream: &Connection,
     installation: Uuid,
@@ -1900,16 +1925,7 @@ async fn exchange_placement(
             placement::Request::VmSpec { nonce, work } => Some((*nonce, *work)),
             _ => None,
         };
-        let vm = match &request {
-            placement::Request::AuthorizeVm { .. }
-            | placement::Request::VmSpec { .. }
-            | placement::Request::VmOffers { .. } => true,
-            #[cfg(any(test, feature = "native-host-fixture"))]
-            placement::Request::ReportVmStop { .. } | placement::Request::AbandonVmStart { .. } => {
-                true
-            }
-            _ => false,
-        };
+        let vm = cluster_vm_request(&request) || fixture_vm_request(&request);
         let verify_voter = if vm {
             placement_voter
         } else {
@@ -2287,6 +2303,55 @@ pub(super) async fn recover_fixture(
 mod tests {
     use super::*;
     use canaverald::control_renewal::SupervisorHeartbeat;
+
+    /// Release builds have no fixture arm. Protected running and stop
+    /// reports must still reach a voter of a multi-voter roster, where the
+    /// legacy placement server check refuses before anything is sent.
+    #[test]
+    fn protected_vm_reports_verify_a_roster_voter_in_every_build() {
+        use crate::node_enrolment::supervisor::sessions::{tests::fixture, State};
+
+        let exact = fixture(1, Uuid::new_v4(), State::Running).exact;
+        let work = exact.key.work;
+        let running = placement::Request::ReportVmRunning {
+            nonce: Uuid::new_v4(),
+            work,
+            execution: exact.execution,
+        };
+        let stop = |protection| placement::Request::ReportVmStop {
+            nonce: Uuid::new_v4(),
+            stop: Box::new(placement::VmStop {
+                work: PermanentWork {
+                    permit: ReportPermit {
+                        protection,
+                        ..work.permit
+                    },
+                    ..work
+                },
+                execution: exact.execution,
+                report: ReplicaReport {
+                    permit_id: work.permit.id,
+                    replica: work.replica,
+                    generation: work.generation(),
+                    sequence: 2,
+                    state: ReplicaState::Stopped,
+                    exits: 0,
+                    restarts: 0,
+                    stop_evidence: Some(StopEvidence::ExitConfirmed),
+                },
+            }),
+        };
+        assert!(cluster_vm_request(&running));
+        assert!(cluster_vm_request(&stop(
+            PermanentProtection::FailoverProtected
+        )));
+        // A local VM stop and container progress keep the sole-server check.
+        assert!(!cluster_vm_request(&stop(PermanentProtection::Local)));
+        assert!(!cluster_vm_request(&placement::Request::Poll {
+            nonce: Uuid::new_v4(),
+            after: None,
+        }));
+    }
 
     #[tokio::test(start_paused = true)]
     async fn vm_placement_retries_a_follower_or_lost_reply_but_preserves_a_refusal() {

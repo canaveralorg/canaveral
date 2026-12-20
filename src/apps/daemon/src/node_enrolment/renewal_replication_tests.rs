@@ -501,7 +501,7 @@ pub(super) async fn four_failover_vm_voters(
     four_vm_voters_with(true).await
 }
 
-async fn four_vm_voters_with(
+pub(super) async fn four_vm_voters_with(
     failover: bool,
 ) -> (Vec<TestVoter>, Vec<Arc<SqliteStore>>, MemoryNetwork, Actor) {
     let (voters, stores, network, checkpoint, operator) = fixed_voters_with_clock(

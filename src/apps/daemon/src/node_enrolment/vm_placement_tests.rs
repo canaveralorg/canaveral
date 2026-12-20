@@ -1,5 +1,6 @@
 use super::super::renewal_replication_tests::{
-    connect_heartbeat, elected, four_vm_voters, renew_over_mtls, send_heartbeat, TestVoter, CLUSTER,
+    connect_heartbeat, elected, four_vm_voters, four_vm_voters_with, renew_over_mtls,
+    send_heartbeat, TestVoter, CLUSTER,
 };
 use super::*;
 use crate::node_enrolment::{first_placement::VmClaim, member};
@@ -19,6 +20,8 @@ mod installed;
 
 #[path = "vm_placement_tests/process_tests.rs"]
 mod process;
+#[path = "vm_placement_tests/running.rs"]
+mod running;
 #[path = "vm_placement_tests/turnover.rs"]
 mod turnover;
 
@@ -1678,11 +1681,18 @@ struct FourVoterLab {
     listeners: Vec<VmListener>,
     lanes: Vec<Arc<renewal::Lane>>,
     addresses: Vec<SocketAddr>,
+    operator: Actor,
 }
 
 // The caller holds CLUSTER through listener and store shutdown.
 async fn start_four_voter_lab() -> FourVoterLab {
-    let (mut voters, stores, network, operator) = four_vm_voters().await;
+    start_four_voter_lab_with(false).await
+}
+
+/// With `protected`, the installation enables host failover and the source
+/// VM is a failover-protected cluster VM, as the CLI creates in the lab.
+async fn start_four_voter_lab_with(protected: bool) -> FourVoterLab {
+    let (mut voters, stores, network, operator) = four_vm_voters_with(protected).await;
     let old = elected(&voters, &stores, None).await;
     let checkpoint = control_proof::current(&stores[old]).await.unwrap();
     let roster = roster_from_verified_checkpoint(&checkpoint).unwrap();
@@ -1710,9 +1720,15 @@ async fn start_four_voter_lab() -> FourVoterLab {
     .await
     .into_iter();
     let (key, issued) = peers.next().unwrap();
-    let work = place_host_vm(store, operator, issued.subject, 0)
-        .await
-        .work();
+    let work = if protected {
+        let enabled = store.enable_vm_dispatch().await;
+        assert!(matches!(enabled, Ok(true)), "{enabled:?}");
+        place_cluster_vm(store, operator, issued.subject).await
+    } else {
+        place_host_vm(store, operator, issued.subject, 0)
+            .await
+            .work()
+    };
     let (other_key, other) = peers.next().unwrap();
     let revision = ensure_vm_capacity(store, operator, other.subject).await;
     let mut listeners = Vec::new();
@@ -1766,6 +1782,52 @@ async fn start_four_voter_lab() -> FourVoterLab {
         listeners,
         lanes,
         addresses,
+        operator,
+    }
+}
+
+/// Creates the fixture VM as a protected cluster VM and places replica 0
+/// on `subject` through the controller's assignment and permit.
+async fn place_cluster_vm(
+    store: &SqliteStore,
+    operator: Actor,
+    subject: SubjectId,
+) -> PermanentWork {
+    let host = fixture_node(store, subject.node_id).await;
+    let plan = canaveral_domain::testing::compute::VmExecutionPlan {
+        object: host_vm(subject, 0),
+        owner: operator,
+        controller: store_controller(store).await,
+        node: subject.actor(),
+        architecture: host.inventory.architecture.clone(),
+        at: now(),
+    };
+    for command in plan.tenant() {
+        let applied = settle(store, command).await;
+        assert!(matches!(applied, Applied::Resource(_)), "{applied:?}");
+    }
+    ensure_vm_capacity(store, operator, subject).await;
+    let Command::V2(mut create) = plan.create();
+    create.mutation = Mutation::CreateClusterVm {
+        object: plan.object,
+        spec: Box::new(canaveral_domain::testing::compute::vm_spec(
+            &plan.architecture,
+        )),
+        manager: PermanentManager::Direct,
+    };
+    let applied = settle(store, Command::V2(create)).await;
+    assert!(matches!(applied, Applied::Resource(_)), "{applied:?}");
+    let revision = vm_host_revision(store, subject).await;
+    let applied = settle(store, plan.assign(revision)).await;
+    assert!(matches!(applied, Applied::Resource(_)), "{applied:?}");
+    let Applied::PermanentPermit(permit) = settle(store, plan.permit()).await else {
+        panic!("no protected VM permit");
+    };
+    assert_eq!(permit.protection, PermanentProtection::FailoverProtected);
+    PermanentWork {
+        object: plan.object,
+        replica: 0,
+        permit,
     }
 }
 
@@ -1786,6 +1848,7 @@ async fn four_voter_move(cut: Cut) {
         listeners,
         lanes,
         addresses,
+        operator: _,
     } = start_four_voter_lab().await;
     let store = &stores[old];
     let roster = roster_from_verified_checkpoint(&checkpoint).unwrap();
