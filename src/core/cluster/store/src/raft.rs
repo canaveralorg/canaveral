@@ -1288,9 +1288,10 @@ impl RaftStateMachine<Types> for Backend {
                             Some(crate::replication::vm_dispatch::apply(&tx, marker, entry.log_id, *certification)?)
                         }
                         Payload::Normal(Prepared::MeshFence(command)) => {
-                            Some(crate::replication::mesh_fencing::apply(
+                            Some(crate::replication::mesh_fencing::apply_committed(
                                 &tx,
                                 Rows::new(&tx, #[cfg(test)] handle.fault.as_ref()),
+                                marker,
                                 entry.log_id,
                                 *command,
                             )?)

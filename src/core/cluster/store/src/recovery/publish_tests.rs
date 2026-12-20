@@ -3241,3 +3241,6 @@ async fn an_empty_learner_joins_the_recovery_epoch_through_raft_and_restarts() {
         .is_err());
     learner.shutdown().await.unwrap();
 }
+
+#[path = "rejoin_tests.rs"]
+mod rejoin;

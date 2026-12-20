@@ -326,15 +326,37 @@ committed records, so a restart or snapshot keeps the quarantine.
 cover each refusal, stale commands, a copy discarded after the report,
 replay from the same records and corrupt fences.
 
+The store's [survivor rejoin](../../store/README.md#survivor-rejoin)
+commits both steps through leader-local Raft entries that apply only in a
+recovery epoch. Each entry is bound to its committing leader, term, exact
+roster, installation and epoch. Promotion needs mesh exclusion for every
+revocation it closes, bound to that revocation's position, incarnation and
+key. Exclusion means committed read-back or a full drain under the
+committed, qualified mesh drain bounds, and the certificate's issuer must be
+the committing leader. A store of the initial epoch never proposes either
+entry and refuses both at apply. The
+[tests](../../store/src/recovery/rejoin_tests.rs) publish an epoch from an
+initial-epoch store with an enrolled host, commit the join, keep the
+quarantine across restart and against ordinary activation, and refuse a
+dirty report. After the drain they promote and rerun. They also refuse
+forged authority of an old epoch, term, roster, leader, incarnation or
+installation, stale actors and senders, foreign issuers and missing,
+partial, short, rebound or reordered exclusion. They wait for qualified
+bounds and a continuous clock, and refuse everything on an initial-epoch
+store.
+
 The runtime must meet these requirements before enabling rejoin.
 
-- Commit both steps through Raft. Release or move the earlier incarnation's
-  assignments and network slices before accepting its return.
+- Call the store paths only after releasing or moving the earlier
+  incarnation's assignments and network slices.
 - Authenticate the enrolment key on the join path and the cleanup report
-  as the new incarnation. Former control nodes without a recorded
-  enrolment key need another identity proof.
-- Use the mesh gate to confirm exclusion of every key whose revocation
-  promotion will close. Issue the certificate from the candidate's CA.
+  as the new incarnation, as the store's authenticated wrappers require.
+  Former control nodes without a recorded enrolment key need another
+  identity proof.
+- Issue the certificate from the leader's (the candidate's) CA and hand it
+  over only after promotion commits.
+- Run a build that decodes the rejoin entries on every member of the
+  recovery epoch.
 - Have the returning node discard its old store and persist its new
   epoch and incarnation before taking commands. Restore any control role
   through membership.

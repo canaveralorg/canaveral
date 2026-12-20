@@ -278,6 +278,65 @@ from the log like any learner, holds the old epoch's renewal confirmations,
 offers and activations exactly as their leaders wrote them, and is no voter
 and never campaigns until it is promoted.
 
+## Survivor rejoin
+
+`SqliteStore::rejoin_survivor` and `SqliteStore::advance_rejoin_promotion`
+commit the domain's `Join` and `Promote` (D32) through Raft. They have no
+production caller, and no store they could act on exists while
+`RECOVERY_ENTRY` keeps publication refused. A store of the initial epoch
+refuses both without proposing anything, and apply refuses either entry
+there, so initial-epoch logs, snapshots and formats are unchanged.
+
+Both are leader-local. Each entry carries the leader's command authority
+and travels in the existing mesh fence entry wrapper as a new variant.
+Apply refuses it with `Forbidden` unless:
+
+- the store is in an epoch a recovery started, its committed epoch and
+  recovery bases match its marker and the entry lies in that epoch
+- the installation record and the authority name the store's installation
+  and epoch
+- the committing entry's leader and term are the authority's
+- the authority is a voter of the exact applied roster, which is stable and
+  has no membership operation pending
+- the returning node is not a Raft member.
+
+`Join` revokes the earlier incarnation's key at the committing entry's
+own position. Promotion carries one exclusion proof for each open
+revocation of the node's earlier incarnations: its position, incarnation
+and key, plus committed read-back or a full drain. Apply recomputes that set
+from the committed journal and refuses with `VersionConflict` a missing,
+extra, reordered or rebound proof. It accepts read-back only as the mesh
+gate computes it from the committed rows. Any recorded incarnation above
+one rules that out, so a returning node always needs a drain. It accepts a
+drain only under the mesh drain bounds of the committed timing profile that
+qualifies for the deployment, at the version the entry names. Without
+that profile apply refuses with `PreconditionRequired`, and there are no
+default bounds. The driver samples the drain start on the leader's
+suspend-counting clock after a linearizable read of the revocations. Only
+that start is volatile: a new leader, process, clock origin or revocation
+set starts the drain again. The certificate's issuer must be the committing
+leader, with its recorded CA. The domain step runs under its own savepoint,
+so a refusal writes nothing.
+
+The daemon owner keeps these contracts:
+
+- `AuthenticatedRejoin::from_authenticated` requires proof, over the
+  authenticated join path, of the enrolment and fresh mesh keys.
+- `AuthenticatedRejoinCleanup::from_authenticated` requires the report's
+  sender to be authenticated as the exact returning incarnation.
+- `IssuedRejoinCertificate::from_issued` requires a certificate the local
+  control CA issued for that incarnation and key, held back until promotion
+  commits.
+
+The local transport, the control API endpoint and certificate issuance stay
+outside the store.
+
+A binary without these variants cannot decode such an entry, and a decode
+failure stops apply. Every member of a recovery epoch must therefore run a
+build that has them, and enabling recovery must gate on that. The proof
+list is a list, not a map, because the log's untagged entry wrapper cannot
+decode integer map keys.
+
 ## Replication
 
 Use `create_replicated` to bootstrap the first voter, `create_replicated_learner`

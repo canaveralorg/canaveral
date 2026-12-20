@@ -54,7 +54,7 @@ pub(crate) struct ReplacementCommand {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-enum MeshProof {
+pub(crate) enum MeshProof {
     Acknowledged,
     Drained {
         start: RenewalInstant,
@@ -62,7 +62,7 @@ enum MeshProof {
     },
 }
 
-fn qualified_profile(rows: &Rows<'_>) -> StorageResult<Option<LossTimingProfile>> {
+pub(super) fn qualified_profile(rows: &Rows<'_>) -> StorageResult<Option<LossTimingProfile>> {
     let lab = lab_loss_timing(rows)?;
     Ok(loss_timing_profile(rows)?.filter(|profile| profile.provenance.qualifies(lab)))
 }

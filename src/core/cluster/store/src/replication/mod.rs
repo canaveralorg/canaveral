@@ -95,9 +95,14 @@ pub use planned_shutdown::{
 mod membership;
 pub(crate) mod membership_seal;
 pub(crate) mod mesh_fencing;
+pub(crate) mod rejoin;
 mod replacement;
 pub use canaveral_domain::MeshDrainBounds;
 pub use mesh_fencing::{MeshExclusion, MESH_LEASE_DURATION};
+pub use rejoin::{
+    AuthenticatedRejoin, AuthenticatedRejoinCleanup, IssuedRejoinCertificate,
+    RejoinPromotionObservation, RejoinPromotionStep,
+};
 pub use replacement::{ReplacementObservation, ReplacementStep};
 
 pub(crate) use control::{
