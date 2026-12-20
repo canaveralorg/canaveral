@@ -68,13 +68,30 @@ pub(super) enum Scenario {
     /// offer, the store commits the activation, the supervisor installs it on
     /// a solicitation, and only then does the relay die.
     Activated,
+    /// As [`Activated`](Self::Activated), but the relay survives. After the
+    /// installed confirmation Control's lone voter and renewal listener go
+    /// down, and stay down past the ordinary completion bound while the same
+    /// execution keeps running. The same database reopens in a new term, a
+    /// new listener takes a fresh ordinary renewal over mTLS, and the renewed
+    /// deadline lies beyond the maintenance one.
+    Restarted,
+}
+
+/// Control's word to the supervisor on the surviving channel of
+/// [`Scenario::Restarted`].
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+enum Phase {
+    /// The voter and the listener are down.
+    Down,
+    /// The supervisor kept the execution running through the outage.
+    Alive,
 }
 
 impl Scenario {
     fn duration_ns(self) -> u64 {
         match self {
             Self::Unacknowledged => DURATION,
-            Self::Activated => EXTENSION,
+            Self::Activated | Self::Restarted => EXTENSION,
         }
     }
 
@@ -84,6 +101,8 @@ impl Scenario {
         match self {
             Self::Unacknowledged => LEASE,
             Self::Activated => Duration::from_nanos(EXTENSION),
+            // The ordinary window, then the renewed lease, run out in turn.
+            Self::Restarted => LEASE * 2 + Duration::from_secs(10),
         }
     }
 }
@@ -262,6 +281,7 @@ async fn control(
         operator,
         checkpoint,
         subject: control,
+        transport,
         ..
     } = RenewalFixture::start_with_policy(
         CompactionOptions::default(),
@@ -278,7 +298,7 @@ async fn control(
     let endpoint = listener.local_addr().unwrap();
     let hosts = match scenario {
         Scenario::Unacknowledged => 2,
-        Scenario::Activated => 1,
+        Scenario::Activated | Scenario::Restarted => 1,
     };
     let mut enrolled = enrol_vm_hosts(&store, operator, &authority, directory.path(), hosts)
         .await
@@ -301,8 +321,9 @@ async fn control(
         .with_placement_checkpoint(checkpoint.clone()),
     };
     let lane = Arc::new(renewal::Lane::for_fixed_roster(&store).await.unwrap());
-    let (stop, server) =
+    let (mut stop, mut server) =
         serve_renewal_listener(listener, store.clone(), directory.path().to_owned(), lane);
+    let mut store = store;
     let controller = control.actor();
 
     // Admit and renew the execution as the renewal harness does.
@@ -422,25 +443,107 @@ async fn control(
         }
     };
     let activations: Vec<_> = activation.into_iter().collect();
+    let generation = renewal::execution(next).execution_generation;
+    let mut admitted = None;
 
-    // The relay dies, before the last acknowledgement or after the
-    // installation: nothing more crosses, and Control sends nothing more.
-    assert!(
-        relay.try_wait().unwrap().is_none(),
-        "the relay exited before the crash"
-    );
-    relay.start_kill().unwrap();
-    let killed = timeout(DEADLINE, relay.wait()).await.unwrap().unwrap();
-    assert_eq!(
-        killed.signal(),
-        Some(libc::SIGKILL),
-        "relay status {killed}"
-    );
-    let eof = timeout(DEADLINE, channel.read(&mut [0]))
-        .await
-        .unwrap()
+    if scenario == Scenario::Restarted {
+        // The one admission of this execution, and the term that signed.
+        admitted = Some(
+            admission_for_execution(&store, generation)
+                .await
+                .expect("the execution has no committed admission"),
+        );
+        let old = leader.term;
+        // Test fault: stop the listener, then close the lone voter's store
+        // cleanly. No shutdown clearance is asked for, and no gate changes.
+        stop.send(()).unwrap();
+        server.await.unwrap();
+        let marker = stop_voter(store).await;
+        send(channel, &Phase::Down).await;
+        // The supervisor stays up past the ordinary completion bound with
+        // Control down, and says so.
+        let phase: Phase = read_frame(channel, REQUEST_LIMIT).await.unwrap();
+        assert_eq!(phase, Phase::Alive);
+        // The same database, identity and keys, with a new leader term.
+        store = reopen_voter(directory.path(), marker, transport).await;
+        wait_for_fixture_quorum(&store).await;
+        let reopened = store.leader_command_authority().await.unwrap();
+        assert!(reopened.term > old, "the reopened voter kept its old term");
+        assert_eq!(
+            admission_for_execution(&store, generation).await,
+            admitted,
+            "the restart changed the admission"
+        );
+        assert_eq!(
+            store.applied_maintenance_activations().await.unwrap(),
+            activations
+        );
+        let lane = Arc::new(renewal::Lane::for_fixed_roster(&store).await.unwrap());
+        (stop, server) = serve_renewal_listener(
+            TcpListener::bind(endpoint).await.unwrap(),
+            store.clone(),
+            directory.path().to_owned(),
+            lane,
+        );
+        // The supervisor's fresh request: the same execution, after the
+        // ordinary window, over the real mTLS path.
+        let again: Heartbeat = read_frame(channel, REQUEST_LIMIT).await.unwrap();
+        assert_eq!(again.execution, next.execution);
+        assert_eq!(again.request.origin, next.request.origin);
+        assert!(again.request.sent > next.request.sent);
+        let grant = renew_over_mtls(
+            endpoint,
+            &authority.certificate,
+            (&client.key, &issued),
+            again,
+            Some(old),
+        )
+        .await;
+        let Reply::Renewal {
+            envelope,
+            signature,
+        } = &grant
+        else {
+            panic!("no renewal after the restart")
+        };
+        let roster = roster_from_verified_checkpoint(
+            &checkpoint,
+            canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+        )
         .unwrap();
-    assert_eq!(eof, 0, "the control channel outlived the relay");
+        let verified = VerifiedEnvelope::verify(
+            &STANDARD.decode(envelope).unwrap(),
+            &STANDARD.decode(signature).unwrap(),
+            &roster,
+        )
+        .unwrap();
+        let Message::Grant(signed) = verified.message() else {
+            panic!("the renewal is not a grant")
+        };
+        assert_eq!(signed.heartbeat, again);
+        assert_eq!(signed.issuer, control.node_id);
+        assert!(signed.renewal.term > old);
+        send(channel, &grant).await;
+    } else {
+        // The relay dies, before the last acknowledgement or after the
+        // installation: nothing more crosses, and Control sends nothing more.
+        assert!(
+            relay.try_wait().unwrap().is_none(),
+            "the relay exited before the crash"
+        );
+        relay.start_kill().unwrap();
+        let killed = timeout(DEADLINE, relay.wait()).await.unwrap().unwrap();
+        assert_eq!(
+            killed.signal(),
+            Some(libc::SIGKILL),
+            "relay status {killed}"
+        );
+        let eof = timeout(DEADLINE, channel.read(&mut [0]))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(eof, 0, "the control channel outlived the relay");
+    }
 
     // No other activation exists, and the reservation stays held, until the
     // supervisor confirms the halt.
@@ -466,6 +569,10 @@ async fn control(
         Some(StopEvidence::ExitConfirmed)
     );
     assert!(admission_for_run(&store, &report).await.is_some());
+    if scenario == Scenario::Restarted {
+        // Still the one admission, with no second one for this host.
+        assert_eq!(admission_for_run(&store, &report).await, admitted);
+    }
     assert_eq!(
         unassign(&store, controller, subject, work).await,
         Applied::Rejected(ErrorCode::PermanentBusy)
@@ -657,9 +764,9 @@ fn run<G: Guest>(
             rt.block_on(send(channel, &prepared));
 
             // The deadline the watchdog must enforce once the relay is gone.
-            let cutoff = match scenario {
+            let mut cutoff = match scenario {
                 Scenario::Unacknowledged => renewed,
-                Scenario::Activated => {
+                Scenario::Activated | Scenario::Restarted => {
                     // Install the committed activation of the same offer as
                     // the reply to Control's solicitation.
                     let (activation, solicitation): (Activation, SolicitationId) =
@@ -712,15 +819,83 @@ fn run<G: Guest>(
                 }
             };
 
-            // The relay dies, before the activation could arrive or after the
-            // confirmation crossed.
-            let eof = rt.block_on(async {
-                timeout(DEADLINE * 4, channel.read(&mut [0]))
-                    .await
-                    .unwrap()
-                    .unwrap()
-            });
-            assert_eq!(eof, 0, "the relay still carries control traffic");
+            // The installed extension, kept for the checks after a restart.
+            let extended = cutoff;
+            if scenario == Scenario::Restarted {
+                // Control's voter and listener are down. Keep every tick
+                // withheld, pass the ordinary completion bound, and find the
+                // same execution still running, armed on the extension.
+                let phase: Phase = rt.block_on(receive(channel));
+                assert_eq!(phase, Phase::Down);
+                let running = guest.live_beyond(&driver, &run, renewed, extended, || {
+                    host.observe_fixture(&*driver, work).unwrap()
+                });
+                assert_eq!(driver.list().unwrap().len(), 1);
+                assert_eq!(
+                    binding.report().inventory.armed().unwrap().deadline,
+                    extended
+                );
+                assert_eq!(durable(), Some(extended));
+                rt.block_on(send(channel, &Phase::Alive));
+                // A fresh request for the same execution, after the ordinary
+                // window. It carries no new admission.
+                binding
+                    .check_renewal_admission(admitted.required_revocation)
+                    .unwrap();
+                let again = binding.renewal_client().record_request(None).unwrap();
+                assert_eq!(renewal::execution(again), admitted.execution);
+                assert!(again.request.sent > renewed.complete_by);
+                rt.block_on(send(channel, &again));
+                let Reply::Renewal {
+                    envelope,
+                    signature,
+                } = rt.block_on(receive(channel))
+                else {
+                    panic!("no renewal grant after the restart")
+                };
+                let second = timing
+                    .deadline(again.request.sent, LEASE_DURATION_NS)
+                    .unwrap();
+                assert!(second.due > extended.complete_by);
+                let accepted =
+                    rt.block_on(crate::node_enrolment::supervisor::forward_grant_fixture(
+                        root.join("restart.sock"),
+                        &trust,
+                        crate::node_enrolment::supervisor::SignedRenewal {
+                            envelope: STANDARD.decode(envelope).unwrap(),
+                            signature: STANDARD.decode(signature).unwrap(),
+                        },
+                        |verified| binding.renewal_client().deliver(&verified),
+                    ));
+                assert_eq!(accepted.outcome, Some(SupervisorOutcome::Accepted(second)));
+                let report = binding.report();
+                assert_eq!(report.authority, Some(second));
+                assert_eq!(report.inventory.state(), VmState::Running);
+                assert_eq!(report.inventory.armed().unwrap().deadline, second);
+                assert_eq!(durable(), Some(second));
+                assert_eq!(driver.list().unwrap().len(), 1);
+                cutoff = second;
+                // Running past the maintenance deadline's whole window, on
+                // the renewal alone, then out at the renewed deadline.
+                let running = guest
+                    .live_beyond(&driver, &run, extended, second, || {
+                        host.observe_fixture(&*driver, work).unwrap()
+                    })
+                    .or(running);
+                guest.halt_at(&driver, &run, second, running, || {
+                    host.observe_fixture(&*driver, work).unwrap()
+                });
+            } else {
+                // The relay dies, before the activation could arrive or after
+                // the confirmation crossed.
+                let eof = rt.block_on(async {
+                    timeout(DEADLINE * 4, channel.read(&mut [0]))
+                        .await
+                        .unwrap()
+                        .unwrap()
+                });
+                assert_eq!(eof, 0, "the relay still carries control traffic");
+            }
             assert_eq!(
                 binding.report().inventory.armed().unwrap().deadline,
                 cutoff
@@ -739,6 +914,8 @@ fn run<G: Guest>(
                         host.observe_fixture(&*driver, work).unwrap()
                     });
                 }
+                // The watchdog's halt at the renewed deadline came above.
+                Scenario::Restarted => {}
                 Scenario::Activated => {
                     eprintln!(
                         "run {} installed maintenance due {} ns (completion bound {} ns) past the ordinary due {} ns (completion bound {} ns)",
@@ -767,6 +944,7 @@ fn run<G: Guest>(
             match scenario {
                 Scenario::Unacknowledged => assert!(by < prepared.deadline.due),
                 Scenario::Activated => assert!(by > renewed.complete_by),
+                Scenario::Restarted => assert!(by > extended.complete_by),
             }
             assert_eq!(durable(), Some(cutoff));
             let report = host

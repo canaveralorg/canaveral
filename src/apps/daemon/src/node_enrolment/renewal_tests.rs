@@ -271,6 +271,41 @@ impl RenewalFixture {
     }
 }
 
+/// Shut a fixture's single voter down cleanly: a test fault, with no
+/// clearance and no change to any gate. Returns the marker to reopen with.
+/// The caller has already stopped everything that held the store.
+pub(super) async fn stop_voter(store: Arc<SqliteStore>) -> canaveral_store::StoreMarker {
+    let marker = store.marker();
+    Arc::try_unwrap(store)
+        .ok()
+        .expect("something still holds the voter's store")
+        .shutdown()
+        .await
+        .unwrap();
+    marker
+}
+
+/// Reopen the same database with the original identity and transport, and
+/// the fixture's own production gate and domain effect. The lone voter wins
+/// a new term on its own.
+pub(super) async fn reopen_voter(
+    directory: &Path,
+    marker: canaveral_store::StoreMarker,
+    transport: Arc<TlsTransport>,
+) -> Arc<SqliteStore> {
+    let mut options = ReplicationOptions::new(transport);
+    options.membership_domain_effect = Some(Arc::new(ControlDomainEffect));
+    options.gate = Arc::new(ControlRenewalGate::new(
+        OrdinaryRenewal::FixedEpoch,
+        canaverald::control_renewal::AuthorityEpoch::BOOTSTRAP,
+    ));
+    Arc::new(
+        SqliteStore::open_replicated(directory.join("store.sqlite3"), marker, options)
+            .await
+            .unwrap(),
+    )
+}
+
 /// The project that holds every renewal fixture's protected VMs.
 const VM_PROJECT: ProjectScope = ProjectScope {
     organisation_id: Uuid::from_u128(70_001),

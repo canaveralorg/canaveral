@@ -24,6 +24,9 @@ mod pre_ack;
 #[path = "process/extension_tests.rs"]
 mod extension;
 
+#[path = "process/restart_tests.rs"]
+mod restart;
+
 const CHILD: &str = "CNV_TEST_VM_SUPERVISOR_CHILD";
 const SETUP: Duration = Duration::from_secs(45);
 const CLEANUP: Duration = Duration::from_secs(30);
@@ -88,6 +91,28 @@ trait Guest {
         run: &RunRef,
         ordinary: Deadline,
         extended: Deadline,
+        observe: impl Fn() -> Observation,
+    ) -> Option<NativeHalt>;
+    /// With every supervisor tick withheld, pass `window.complete_by` while
+    /// `before` is still ahead, and observe the same generation `Running`
+    /// through the scoped handle. Return the boot-clock nanoseconds of the
+    /// observation where the guest has real time.
+    fn live_beyond(
+        &self,
+        driver: &Self::Backend,
+        run: &RunRef,
+        window: Deadline,
+        before: Deadline,
+        observe: impl Fn() -> Observation,
+    ) -> Option<u64>;
+    /// Return only once the driver's own watchdog has halted the run at
+    /// `armed`, the deadline it carries. `running` is `live_beyond`'s answer.
+    fn halt_at(
+        &self,
+        driver: &Self::Backend,
+        run: &RunRef,
+        armed: Deadline,
+        running: Option<u64>,
         observe: impl Fn() -> Observation,
     ) -> Option<NativeHalt>;
 }
@@ -175,6 +200,51 @@ impl Guest for Portable {
         live();
         driver.advance(Duration::from_nanos(1));
         assert_eq!(now(), extended.due.0);
+        None
+    }
+
+    fn live_beyond(
+        &self,
+        driver: &MemoryDriver,
+        run: &RunRef,
+        window: Deadline,
+        before: Deadline,
+        observe: impl Fn() -> Observation,
+    ) -> Option<u64> {
+        let now = || driver.continuous_now().unwrap().elapsed().as_nanos() as u64;
+        assert!(now() < window.due.0);
+        assert!(window.complete_by.0 + 1 < before.due.0);
+        // One nanosecond past the whole window, completion included.
+        driver.advance(Duration::from_nanos(window.complete_by.0 + 1 - now()));
+        assert_eq!(
+            observe(),
+            Observation::new(VmState::Running, Some(run.generation))
+        );
+        // A live protected run redacts its state on the unscoped handle.
+        assert_eq!(
+            driver.observe(&run.instance).unwrap(),
+            Observation::new(VmState::Unknown, Some(run.generation))
+        );
+        None
+    }
+
+    fn halt_at(
+        &self,
+        driver: &MemoryDriver,
+        run: &RunRef,
+        armed: Deadline,
+        _: Option<u64>,
+        observe: impl Fn() -> Observation,
+    ) -> Option<NativeHalt> {
+        let now = || driver.continuous_now().unwrap().elapsed().as_nanos() as u64;
+        assert!(now() < armed.due.0);
+        driver.advance(Duration::from_nanos(armed.due.0 - 1 - now()));
+        assert_eq!(
+            observe(),
+            Observation::new(VmState::Running, Some(run.generation))
+        );
+        driver.advance(Duration::from_nanos(1));
+        assert_eq!(now(), armed.due.0);
         None
     }
 }
