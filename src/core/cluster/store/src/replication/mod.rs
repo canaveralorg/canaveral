@@ -87,10 +87,10 @@ pub use loss_history::{
 };
 pub use loss_retention::{LossRetentionHealth, LossRetentionLimits};
 pub use planned_shutdown::{
-    AppliedMaintenance, AuthenticatedMaintenanceConfirmation, ConfirmedExecution, HostDeadline,
-    InstalledMaintenanceConfirmation, MaintenanceConfirmationError, PlannedShutdownBlock,
-    PlannedShutdownClearance, PlannedShutdownConfirmations, PlannedShutdownTiming,
-    SupervisorOrigin,
+    AppliedMaintenance, AuthenticatedMaintenanceConfirmation, ConfirmationSolicitation,
+    ConfirmedExecution, HostDeadline, InstalledMaintenanceConfirmation,
+    MaintenanceConfirmationError, PlannedShutdownBlock, PlannedShutdownClearance,
+    PlannedShutdownConfirmations, PlannedShutdownTiming, SupervisorOrigin,
 };
 mod membership;
 pub(crate) mod membership_seal;

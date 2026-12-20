@@ -882,6 +882,21 @@ Open implementation obligations:
 - Gate any change to the one-hour cap on a cluster capability. The cap is
   consensus-relevant because both offer application and snapshot validation
   enforce it.
+- The store's planned shutdown gate (`PlannedShutdownConfirmations`)
+  charges each confirmation's age from a controller sample taken before
+  issuing an exact, single-use solicitation for that request, so the age
+  covers delivery both ways and the gate assumes no delivery bound. It
+  refuses unsolicited, crossed, mismatched and repeated replies, receipts
+  across a controller clock break, and a host whose reply to a later
+  solicitation is no fresher than its earlier reply. It also requires the
+  activation's offer to name exactly the live protected executions of the
+  applied lease inventory, one request each, refuses while a permit could
+  still be admitted, and refuses at the decision when that set changed.
+  The daemon still has to deliver solicitations, sample only after one
+  arrives and return it unchanged; the controller cannot check that for
+  the first reply of a collection. A qualified host and controller rate,
+  a positive stop tail and a native outage remain open, and nothing calls
+  the gate.
 
 What the models check of this, within their bounds:
 

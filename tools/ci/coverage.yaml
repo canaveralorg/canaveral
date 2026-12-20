@@ -4728,10 +4728,13 @@ coverage:
         tests:
           - canaveral_store::replication::tests::planned_shutdown::planned_shutdown_binds_the_supervisor_challenge_digest
           - canaveral_store::replication::tests::planned_shutdown::planned_shutdown_counts_only_exact_authenticated_live_confirmations
-          - canaveral_store::replication::tests::planned_shutdown::planned_shutdown_charges_rates_age_delivery_stop_tail_and_outage
+          - canaveral_store::replication::tests::planned_shutdown::planned_shutdown_accepts_only_solicited_correlated_replies
+          - canaveral_store::replication::tests::planned_shutdown::planned_shutdown_charges_rates_solicitation_age_stop_tail_and_outage
+          - canaveral_store::replication::tests::planned_shutdown::planned_shutdown_charges_a_delayed_first_reply_from_its_solicitation
           - canaveral_store::replication::tests::planned_shutdown::planned_shutdown_blocks_conflicting_replayed_or_rebooted_confirmations
+          - canaveral_store::replication::tests::planned_shutdown::planned_shutdown_requires_the_exact_applied_protected_set
           - canaveral_store::replication::tests::planned_shutdown::planned_shutdown_needs_qualification_leadership_barrier_roster_and_current_evidence
-          - canaveral_store::replication::tests::planned_shutdown::planned_shutdown_reads_the_applied_activation_and_recollects_under_a_new_leader
+          - canaveral_store::replication::tests::planned_shutdown::planned_shutdown_reads_applied_coverage_and_recollects_under_a_new_leader
   - capabilities:
       - feature:lease-maintenance-supervisor-preparation
     checks:

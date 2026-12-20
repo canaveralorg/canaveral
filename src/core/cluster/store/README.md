@@ -1321,43 +1321,95 @@ The required foundation job covers these loss mutations:
 
 `PlannedShutdownConfirmations` is the controller side of
 [D118](../../../../docs/architecture.md#decision-log) for phase 1 item 10:
-a control node may stop for planned maintenance only while every protected
-execution the latest applied activation names has confirmed its installed
-deadline, and every confirmation still covers the whole outage. It is a
-library gate. Nothing calls it, nothing is persisted and Canaveral ships no
-qualified timing, so no planned shutdown is cleared yet.
+a control node may stop for planned maintenance only while the latest
+applied activation covers every live protected execution, each of them has
+confirmed its installed deadline in reply to this controller's
+solicitation, and every confirmation still covers the stop tail and the
+whole outage. It is a library gate. Nothing calls it, nothing is persisted
+and Canaveral ships no qualified timing, so no planned shutdown is cleared
+yet.
 
-`new` takes the leadership from `leader_command_authority` and the state from
-`applied_maintenance`. It refuses unless the leader has applied an entry of
-its own term, which commits and applies an inherited activation, the applied
-roster and the offer's and activation's rosters are the leadership's, and the
-latest applied activation is for the applied offer.
+`applied_maintenance` reads, in one transaction, the applied offer and
+latest activation, the applied position and roster, whether the named hosts
+are still active, every live (not retired) lease ledger of the
+installation's epoch, and the placements still in flight: hosts of
+permanent permits with a reservation revision whose permit ID no ledger,
+live or retired, holds. The admission check refuses a permit without a
+reservation revision, so only these can still become protected executions.
+This is conservative: a placement that is never admitted, including an
+unprotected workload whose permit has a reservation revision, blocks every
+planned shutdown until it is admitted and covered or its permit is replaced
+or released.
+
+`new` takes the leadership from `leader_command_authority` and that state.
+It refuses unless the leader has applied an entry of its own term, which
+commits and applies an inherited activation, the applied roster and the
+offer's and activation's rosters are the leadership's, and the latest
+applied activation is for the applied offer. It also refuses while any
+placement is in flight, and unless the offer names exactly the hosts with
+live protected executions, each at their incarnation and with one request
+per execution.
+
+`solicit` issues a `ConfirmationSolicitation` for one named request: a
+random ID with the leadership, host incarnation, request and the offer and
+activation positions. The caller takes the controller sample `issued`
+before sending it. The latest four solicitations per request stay
+outstanding.
 
 `record` counts one `InstalledMaintenanceConfirmation`, a field-for-field
-copy of the supervisor's `MaintenanceConfirmation`, from the host incarnation
-the caller authenticated, with the controller sample taken at receipt. It
-counts only the exact offer and activation positions, a request in that
-host's challenge list, the supervisor's digest of the whole list, the local
-installation and epoch, a well-formed deadline anchored at the original
-request for the offered duration, and a sample before its due time. A
-fresher sample of the same installation replaces the counted one. A
-different installation, clock origin, execution or deadline for the same
-request, one execution for two requests, or two host boots for one host
-leaves those requests ambiguous for the rest of the collection.
+copy of the supervisor's `MaintenanceConfirmation`, from the host
+incarnation the caller authenticated, with the echoed solicitation and the
+controller sample taken at receipt. It counts only the exact offer and
+activation positions, a request in that host's challenge list, the
+supervisor's digest of the whole list, the local installation and epoch, an
+execution that is exactly a live protected execution of the collection's
+inventory (host incarnation, workload, placement and driver generations and
+supervisor clock origin), a well-formed deadline anchored at the original
+request for the offered duration, and a sample before its due time. The
+echo must be an outstanding solicitation issued to that host, identical in
+every field including the term, for the same request; each is answered
+once. An unsolicited, crossed or repeated reply, or a receipt on another
+controller clock origin or before the solicitation, does not count.
+
+A reply replaces the counted one for its request only when it was both
+solicited and sampled later. A reply to a solicitation issued strictly
+after an earlier reply from the same host boot arrived must carry a later
+host sample; otherwise the host did not sample after the solicitation, and
+its requests stay blocked as stale. A different installation, clock origin
+or deadline for the same request, one execution for two requests, or two
+host boots for one host leaves those requests ambiguous for the rest of the
+collection.
 
 `decide` clears an outage only under the same leadership, applied roster,
-offer and activation, with every named host still active and every request
-confirmed. `PlannedShutdownTiming` must be qualified; without it the gate
-refuses. For each confirmation the usable real time is
-`floor((due - sampled) / fast_host)`, less the delivery bound,
-`ceil(age / slow_controller)` for the controller time since receipt, the stop
-tail and the outage; it must stay positive. The arithmetic is widened to
-`u128`. A changed or reversed controller clock origin blocks.
+offer and activation, with every named host still active, no placement in
+flight, the offer still covering the applied protected executions, the same
+protected executions as when the collection began, and every request
+confirmed by a distinct one of them. `PlannedShutdownTiming` must be
+qualified and its stop tail positive; without it the gate refuses. For each
+confirmation the usable real time is `floor((due - sampled) / fast_host)`,
+less `ceil((now - issued) / slow_controller)`, the stop tail and the outage;
+it must stay positive. Because the host sample follows the solicitation,
+the age from `issued` bounds the sample's real age, including delivery both
+ways, so no delivery bound is assumed and a first reply after any delay is
+charged in full. The arithmetic is widened to `u128`. A changed or
+reversed controller clock origin blocks.
 
-A new leader, a restarted controller or a successor offer or activation
-starts a new collection, which needs every confirmation again. The
-maintenance hold above is unchanged: a lost confirmation leaves the loss
-gate holding through the deadline and stop tail.
+A new leader, a restarted controller, a successor offer or activation, or a
+changed protected set starts a new collection, which needs every
+solicitation and confirmation again. The maintenance hold above is
+unchanged: a lost confirmation leaves the loss gate holding through the
+deadline and stop tail.
+
+The host daemon still owes its side: deliver each solicitation to the
+supervisors of the named host, take each confirmation's sample by calling
+`install_maintenance` again only after the solicitation arrives, never
+reply with a cached confirmation, and return the solicitation unchanged on
+the authenticated channel. The controller cannot check that the first reply
+of a collection was sampled after its solicitation; later replies are
+checked against earlier receipts as above. The store also has no record
+binding a request to an execution, so the one-to-one match between requests
+and executions comes from the confirmations, checked against the applied
+inventory.
 
 ### Durable promise reservations
 

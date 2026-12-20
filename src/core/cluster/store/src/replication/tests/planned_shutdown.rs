@@ -1,13 +1,15 @@
-use super::{
-    maintenance::{collected, fixture},
-    *,
-};
+use super::{loss_inventory::placed_group, maintenance::collected, *};
 use crate::replication::planned_shutdown::challenge_digest;
-use canaveral_domain::{NodeActor, LEASE_DURATION_NS};
+use canaveral_domain::{
+    permanent_assignment, testing::compute::VmExecutionFixture, testing::ProtectedSequence,
+    Applied, NodeActor, ProtectedExecution, LEASE_DURATION_NS,
+};
+use std::collections::BTreeMap;
 use MaintenanceConfirmationError as ConfirmError;
 use PlannedShutdownBlock as Block;
 
 type Change<'a> = &'a dyn Fn(&mut InstalledMaintenanceConfirmation);
+type Gate = PlannedShutdownConfirmations;
 
 const SECOND: u64 = 1_000_000_000;
 const DURATION: u64 = 600 * SECOND;
@@ -101,35 +103,63 @@ fn activation(offer: &CommittedMaintenanceOffer, index: u64) -> CommittedMainten
     }
 }
 
+/// The applied protected execution whose supervisor confirms `request`.
+fn protected(host: NodeActor, request: Uuid) -> ProtectedExecution {
+    ProtectedExecution {
+        installation_id: INSTALLATION,
+        workload_id: Uuid::from_u128(request.as_u128() + 1_000),
+        node: host,
+        generation: 9,
+        execution_generation: Uuid::from_u128(request.as_u128() + 2_000),
+        epoch: 4,
+        boot_origin: Uuid::from_u128(host.node_id.as_u128() + 3_000),
+        supervisor_origin: 1,
+    }
+}
+
+fn all_protected() -> Vec<ProtectedExecution> {
+    [wide_host(), narrow_host()]
+        .into_iter()
+        .flat_map(|host| {
+            requests(host)
+                .into_iter()
+                .map(move |request| protected(host, request))
+        })
+        .collect()
+}
+
 fn applied() -> AppliedMaintenance {
     let offer = offer(30);
     let activation = activation(&offer, 31);
-    AppliedMaintenance::for_test(
+    let mut applied = AppliedMaintenance::for_test(
         marker(),
         Some(at(32)),
         Some(authority().membership),
         Some(offer),
         Some(activation),
         true,
-    )
+    );
+    applied.set_protected_for_test(all_protected());
+    applied
 }
 
 /// The confirmation the supervisor of `request` returns at `sampled`.
 fn confirmation(host: NodeActor, request: Uuid, sampled: u64) -> InstalledMaintenanceConfirmation {
+    let execution = protected(host, request);
     let due = SENT + DURATION - SECOND;
     InstalledMaintenanceConfirmation {
         execution: ConfirmedExecution {
-            installation: INSTALLATION,
+            installation: execution.installation_id,
             host: host.node_id,
-            workload: Uuid::from_u128(request.as_u128() + 1_000),
-            epoch: 4,
+            workload: execution.workload_id,
+            epoch: execution.epoch,
             incarnation: host.incarnation,
-            placement_generation: 9,
-            generation: Uuid::from_u128(request.as_u128() + 2_000),
+            placement_generation: execution.generation,
+            generation: execution.execution_generation,
         },
         origin: SupervisorOrigin {
-            boot: Uuid::from_u128(host.node_id.as_u128() + 3_000),
-            supervisor: 1,
+            boot: execution.boot_origin,
+            supervisor: execution.supervisor_origin,
         },
         offer: at(30),
         activation: at(31),
@@ -146,16 +176,11 @@ fn confirmation(host: NodeActor, request: Uuid, sampled: u64) -> InstalledMainte
     }
 }
 
-fn from_host(
-    confirmation: InstalledMaintenanceConfirmation,
-) -> AuthenticatedMaintenanceConfirmation {
-    AuthenticatedMaintenanceConfirmation::from_authenticated(
-        NodeActor {
-            node_id: confirmation.execution.host,
-            incarnation: confirmation.execution.incarnation,
-        },
-        confirmation,
-    )
+fn actor(confirmation: &InstalledMaintenanceConfirmation) -> NodeActor {
+    NodeActor {
+        node_id: confirmation.execution.host,
+        incarnation: confirmation.execution.incarnation,
+    }
 }
 
 fn instant(elapsed_nanos: u64) -> RenewalInstant {
@@ -165,25 +190,66 @@ fn instant(elapsed_nanos: u64) -> RenewalInstant {
     }
 }
 
+fn solicit(
+    gate: &mut Gate,
+    host: NodeActor,
+    request: Uuid,
+    issued: u64,
+) -> ConfirmationSolicitation {
+    gate.solicit(host, request, instant(issued)).unwrap()
+}
+
+/// Deliver `confirmation` from `sender` as the reply to `solicitation`.
+fn reply(
+    gate: &mut Gate,
+    sender: NodeActor,
+    solicitation: ConfirmationSolicitation,
+    confirmation: InstalledMaintenanceConfirmation,
+    received: u64,
+) -> Result<bool, ConfirmError> {
+    gate.record(
+        AuthenticatedMaintenanceConfirmation::from_authenticated(
+            sender,
+            solicitation,
+            confirmation,
+        ),
+        instant(received),
+    )
+}
+
+/// Solicit `confirmation`'s request at `issued` and deliver the reply from
+/// its host at `received`.
+fn answer(
+    gate: &mut Gate,
+    confirmation: InstalledMaintenanceConfirmation,
+    issued: u64,
+    received: u64,
+) -> Result<bool, ConfirmError> {
+    let host = actor(&confirmation);
+    let solicitation = solicit(gate, host, confirmation.request, issued);
+    reply(gate, host, solicitation, confirmation, received)
+}
+
 fn unit_timing() -> PlannedShutdownTiming {
     PlannedShutdownTiming {
         fast_host_ppm: 1_000_000,
         slow_controller_ppm: 1_000_000,
-        delivery_real_ns: 0,
-        stop_tail_real_ns: 0,
+        stop_tail_real_ns: 1,
     }
 }
 
-/// Every named request confirmed at host sample `SENT + SECOND`, received at
-/// controller sample `received`.
-fn complete(received: u64) -> PlannedShutdownConfirmations {
-    let mut gate = PlannedShutdownConfirmations::new(authority(), &applied()).unwrap();
+/// Every named request solicited at controller sample `issued`, confirmed at
+/// host sample `SENT + SECOND` and received at controller sample `received`.
+fn solicited(issued: u64, received: u64) -> Gate {
+    let mut gate = Gate::new(authority(), &applied()).unwrap();
     for host in [wide_host(), narrow_host()] {
         for request in requests(host) {
             assert_eq!(
-                gate.record(
-                    from_host(confirmation(host, request, SENT + SECOND)),
-                    instant(received)
+                answer(
+                    &mut gate,
+                    confirmation(host, request, SENT + SECOND),
+                    issued,
+                    received
                 ),
                 Ok(true)
             );
@@ -192,8 +258,12 @@ fn complete(received: u64) -> PlannedShutdownConfirmations {
     gate
 }
 
+fn complete(received: u64) -> Gate {
+    solicited(received, received)
+}
+
 fn decide(
-    gate: &PlannedShutdownConfirmations,
+    gate: &Gate,
     timing: PlannedShutdownTiming,
     outage: u64,
     now: u64,
@@ -213,21 +283,17 @@ fn planned_shutdown_binds_the_supervisor_challenge_digest() {
 
 #[test]
 fn planned_shutdown_counts_only_exact_authenticated_live_confirmations() {
-    let mut gate = PlannedShutdownConfirmations::new(authority(), &applied()).unwrap();
+    let mut gate = Gate::new(authority(), &applied()).unwrap();
     let [first, second] = requests(wide_host())[..] else {
         unreachable!()
     };
     let exact = confirmation(wide_host(), first, SENT + SECOND);
-    let refused = |gate: &PlannedShutdownConfirmations,
-                   sender: NodeActor,
-                   change: &dyn Fn(&mut InstalledMaintenanceConfirmation)| {
+    let refused = |gate: &Gate, sender: NodeActor, change: Change| {
         let mut gate = gate.clone();
+        let solicitation = solicit(&mut gate, wide_host(), first, 0);
         let mut confirmation = exact;
         change(&mut confirmation);
-        let outcome = gate.record(
-            AuthenticatedMaintenanceConfirmation::from_authenticated(sender, confirmation),
-            instant(0),
-        );
+        let outcome = reply(&mut gate, sender, solicitation, confirmation, 0);
         assert_eq!(
             gate.decide(authority(), &applied(), Some(unit_timing()), 1, instant(0)),
             Err(Block::Missing(wide_host()))
@@ -290,6 +356,26 @@ fn planned_shutdown_counts_only_exact_authenticated_live_confirmations() {
         refused(&gate, wide_host(), &|c| c.execution.epoch = 3),
         Err(ConfirmError::OtherInstallation)
     );
+    // The execution must be exactly a live protected execution of the
+    // applied inventory: workload, placement and driver generations and the
+    // supervisor clock origin all match.
+    let changes: [Change; 6] = [
+        &|c| c.execution.workload = Uuid::from_u128(64_101),
+        &|c| c.execution.placement_generation = 10,
+        &|c| c.execution.generation = Uuid::from_u128(64_102),
+        &|c| {
+            c.execution.generation =
+                protected(narrow_host(), Uuid::from_u128(63_003)).execution_generation
+        },
+        &|c| c.origin.supervisor = 2,
+        &|c| c.origin.boot = Uuid::from_u128(64_103),
+    ];
+    for change in changes {
+        assert_eq!(
+            refused(&gate, wide_host(), change),
+            Err(ConfirmError::NotProtected)
+        );
+    }
     // The deadline follows the original request for the offered duration.
     let changes: [Change; 5] = [
         &|c| c.deadline.duration_ns = DURATION + 1,
@@ -314,40 +400,209 @@ fn planned_shutdown_counts_only_exact_authenticated_live_confirmations() {
     }
 
     // Every request of every named host must confirm.
-    assert_eq!(gate.record(from_host(exact), instant(0)), Ok(true));
+    assert_eq!(answer(&mut gate, exact, 0, 0), Ok(true));
     assert_eq!(
         decide(&gate, unit_timing(), 1, 0),
         Err(Block::Missing(wide_host()))
     );
     let wide = confirmation(wide_host(), second, SENT + SECOND);
-    assert_eq!(gate.record(from_host(wide), instant(0)), Ok(true));
+    assert_eq!(answer(&mut gate, wide, 0, 0), Ok(true));
     assert_eq!(
         decide(&gate, unit_timing(), 1, 0),
         Err(Block::Missing(narrow_host()))
     );
     let narrow = confirmation(narrow_host(), requests(narrow_host())[0], SENT + SECOND);
-    assert_eq!(gate.record(from_host(narrow), instant(0)), Ok(true));
+    assert_eq!(answer(&mut gate, narrow, 0, 0), Ok(true));
     let clearance = decide(&gate, unit_timing(), 1, 0).unwrap();
     assert_eq!(clearance.activation, at(31));
     assert_eq!(clearance.outage_real_ns, 1);
 }
 
 #[test]
-fn planned_shutdown_charges_rates_age_delivery_stop_tail_and_outage() {
+fn planned_shutdown_accepts_only_solicited_correlated_replies() {
+    let [first, second] = requests(wide_host())[..] else {
+        unreachable!()
+    };
+    let narrow = requests(narrow_host())[0];
+    let exact = confirmation(wide_host(), first, SENT + SECOND);
+    let fresh = || Gate::new(authority(), &applied()).unwrap();
+
+    // Solicitations name a host and request of the activation's offer.
+    let mut gate = fresh();
+    let stranger = NodeActor {
+        incarnation: 4,
+        ..wide_host()
+    };
+    assert_eq!(
+        gate.solicit(stranger, first, instant(0)),
+        Err(ConfirmError::NotNamed)
+    );
+    assert_eq!(
+        gate.solicit(wide_host(), narrow, instant(0)),
+        Err(ConfirmError::Challenge)
+    );
+    let issued = solicit(&mut gate, wide_host(), first, 0);
+    assert_eq!(issued.authority, authority());
+    assert_eq!((issued.host, issued.request), (wide_host(), first));
+    assert_eq!((issued.offer, issued.activation), (at(30), at(31)));
+
+    // An unsolicited confirmation never counts, even when it is exact.
+    let forged = ConfirmationSolicitation {
+        id: Uuid::from_u128(65_001),
+        ..issued
+    };
+    assert_eq!(
+        reply(&mut gate, wide_host(), forged, exact, 1),
+        Err(ConfirmError::Unsolicited)
+    );
+    // Another host's solicitation is not this host's, and the attempt does
+    // not use it up.
+    let theirs = solicit(&mut gate, narrow_host(), narrow, 0);
+    assert_eq!(
+        reply(&mut gate, wide_host(), theirs, exact, 1),
+        Err(ConfirmError::Unsolicited)
+    );
+    // A crossed term, another position or another request in the echo is a
+    // mismatch, and uses the solicitation up.
+    let crossed = ConfirmationSolicitation {
+        authority: LeaderCommandAuthority {
+            term: 8,
+            ..authority()
+        },
+        ..issued
+    };
+    assert_eq!(
+        reply(&mut gate, wide_host(), crossed, exact, 1),
+        Err(ConfirmError::SolicitationMismatch)
+    );
+    assert_eq!(
+        reply(&mut gate, wide_host(), issued, exact, 1),
+        Err(ConfirmError::Unsolicited)
+    );
+    let echoes: [&dyn Fn(&mut ConfirmationSolicitation); 3] =
+        [&|s| s.offer.index = 29, &|s| s.activation.term = 6, &|s| {
+            s.request = second
+        }];
+    for change in echoes {
+        let mut echo = solicit(&mut gate, wide_host(), first, 0);
+        change(&mut echo);
+        assert_eq!(
+            reply(&mut gate, wide_host(), echo, exact, 1),
+            Err(ConfirmError::SolicitationMismatch)
+        );
+    }
+    let other_request = solicit(&mut gate, wide_host(), second, 0);
+    assert_eq!(
+        reply(&mut gate, wide_host(), other_request, exact, 1),
+        Err(ConfirmError::SolicitationMismatch)
+    );
+    // Each solicitation is answered once.
+    let once = solicit(&mut gate, wide_host(), first, 0);
+    assert_eq!(reply(&mut gate, wide_host(), once, exact, 1), Ok(true));
+    assert_eq!(
+        reply(&mut gate, wide_host(), once, exact, 2),
+        Err(ConfirmError::Unsolicited)
+    );
+    // The narrow host's solicitation is still outstanding.
+    let narrow_reply = confirmation(narrow_host(), narrow, SENT + SECOND);
+    assert_eq!(
+        reply(&mut gate, narrow_host(), theirs, narrow_reply, 1),
+        Ok(true)
+    );
+
+    // A solicitation from an earlier collection, as under an earlier term,
+    // does not count in a later one.
+    let mut earlier = fresh();
+    let old = solicit(&mut earlier, wide_host(), first, 0);
+    let mut later = fresh();
+    assert_eq!(
+        reply(&mut later, wide_host(), old, exact, 1),
+        Err(ConfirmError::Unsolicited)
+    );
+    // Only the latest four solicitations per request stay outstanding.
+    let mut gate = fresh();
+    let dropped = solicit(&mut gate, wide_host(), first, 0);
+    let kept: Vec<_> = (1..=4)
+        .map(|issued| solicit(&mut gate, wide_host(), first, issued))
+        .collect();
+    assert_eq!(
+        reply(&mut gate, wide_host(), dropped, exact, 5),
+        Err(ConfirmError::Unsolicited)
+    );
+    assert_eq!(reply(&mut gate, wide_host(), kept[0], exact, 5), Ok(true));
+
+    // The receipt must follow the solicitation on one controller clock.
+    let mut gate = fresh();
+    let early = solicit(&mut gate, wide_host(), first, 10);
+    assert_eq!(
+        reply(&mut gate, wide_host(), early, exact, 9),
+        Err(ConfirmError::ClockBreak)
+    );
+    let restarted = solicit(&mut gate, wide_host(), first, 10);
+    assert_eq!(
+        gate.record(
+            AuthenticatedMaintenanceConfirmation::from_authenticated(wide_host(), restarted, exact),
+            RenewalInstant {
+                origin: Uuid::from_u128(62_004),
+                elapsed_nanos: 20,
+            },
+        ),
+        Err(ConfirmError::ClockBreak)
+    );
+    assert_eq!(
+        decide(&gate, unit_timing(), 1, 20),
+        Err(Block::Missing(wide_host()))
+    );
+
+    // A host that answers a solicitation issued after its earlier reply
+    // arrived with no later sample did not sample after the solicitation.
+    // Both requests block for the rest of the collection.
+    let mut gate = complete(0);
+    let replayed = confirmation(wide_host(), second, SENT + SECOND);
+    assert_eq!(answer(&mut gate, replayed, 1, 2), Err(ConfirmError::Stale));
+    assert_eq!(
+        decide(&gate, unit_timing(), 1, 2),
+        Err(Block::Ambiguous(wide_host()))
+    );
+    let later_sample = confirmation(wide_host(), second, SENT + 2 * SECOND);
+    assert_eq!(
+        answer(&mut gate, later_sample, 3, 4),
+        Err(ConfirmError::Ambiguous)
+    );
+    // Overlapping solicitations may be answered in either order: a reply to
+    // a solicitation issued before the other reply arrived is not stale.
+    let mut gate = complete(0);
+    let a = solicit(&mut gate, wide_host(), first, 10);
+    let b = solicit(&mut gate, wide_host(), first, 11);
+    let newer = InstalledMaintenanceConfirmation {
+        sampled: SENT + 3 * SECOND,
+        ..exact
+    };
+    let older = InstalledMaintenanceConfirmation {
+        sampled: SENT + 2 * SECOND,
+        ..exact
+    };
+    assert_eq!(reply(&mut gate, wide_host(), b, newer, 12), Ok(true));
+    assert_eq!(reply(&mut gate, wide_host(), a, older, 13), Ok(false));
+    assert!(decide(&gate, unit_timing(), 1, 13).is_ok());
+}
+
+#[test]
+fn planned_shutdown_charges_rates_solicitation_age_stop_tail_and_outage() {
     // Each deadline leaves DURATION - 2s on the host clock at its sample.
     let host_left = DURATION - 2 * SECOND;
     let gate = complete(10 * SECOND);
     let now = 10 * SECOND;
-    // At unit rates with nothing else charged, the outage must end strictly
-    // before the due time.
+    // At unit rates with a one-nanosecond stop tail, the outage must end
+    // strictly before the due time.
     assert_eq!(
-        decide(&gate, unit_timing(), host_left - 1, now)
+        decide(&gate, unit_timing(), host_left - 2, now)
             .unwrap()
             .margin_real_ns,
         1
     );
     assert_eq!(
-        decide(&gate, unit_timing(), host_left, now),
+        decide(&gate, unit_timing(), host_left - 1, now),
         Err(Block::Expired(wide_host()))
     );
     // A host clock up to 25% fast reaches its due time in 80% of the time.
@@ -357,20 +612,19 @@ fn planned_shutdown_charges_rates_age_delivery_stop_tail_and_outage() {
     };
     let budget = host_left / 5 * 4;
     assert_eq!(
-        decide(&gate, fast, budget - 1, now).unwrap().margin_real_ns,
+        decide(&gate, fast, budget - 2, now).unwrap().margin_real_ns,
         1
     );
     assert_eq!(
-        decide(&gate, fast, budget, now),
+        decide(&gate, fast, budget - 1, now),
         Err(Block::Expired(wide_host()))
     );
-    // Delivery delay and the stop tail come out of the same budget.
+    // The stop tail comes out of the same budget.
     let charged = PlannedShutdownTiming {
-        delivery_real_ns: 3 * SECOND,
         stop_tail_real_ns: 4 * SECOND,
         ..fast
     };
-    let budget = budget - 7 * SECOND;
+    let budget = budget - 4 * SECOND;
     assert_eq!(
         decide(&gate, charged, budget - 1, now)
             .unwrap()
@@ -381,8 +635,8 @@ fn planned_shutdown_charges_rates_age_delivery_stop_tail_and_outage() {
         decide(&gate, charged, budget, now),
         Err(Block::Expired(wide_host()))
     );
-    // Age since receipt counts on a controller clock that may run at half
-    // speed: 5s of controller time is up to 10s of real time.
+    // Age since the solicitation counts on a controller clock that may run
+    // at half speed: 5s of controller time is up to 10s of real time.
     let slow = PlannedShutdownTiming {
         slow_controller_ppm: 500_000,
         ..charged
@@ -404,27 +658,26 @@ fn planned_shutdown_charges_rates_age_delivery_stop_tail_and_outage() {
         decide(&gate, slow, SECOND, now + host_left),
         Err(Block::Expired(wide_host()))
     );
-    // The receipt age rounds up: one controller nanosecond at a rate just
-    // below nominal costs two real nanoseconds.
+    // The age rounds up: one controller nanosecond at a rate just below
+    // nominal costs two real nanoseconds.
     let rounding = PlannedShutdownTiming {
         slow_controller_ppm: 999_999,
         ..unit_timing()
     };
     assert_eq!(
-        decide(&gate, rounding, host_left - 3, now + 1)
+        decide(&gate, rounding, host_left - 4, now + 1)
             .unwrap()
             .margin_real_ns,
         1
     );
     assert_eq!(
-        decide(&gate, rounding, host_left - 2, now + 1),
+        decide(&gate, rounding, host_left - 3, now + 1),
         Err(Block::Expired(wide_host()))
     );
     // Extreme bounds widen instead of wrapping.
     let extreme = PlannedShutdownTiming {
         fast_host_ppm: u32::MAX,
         slow_controller_ppm: 1,
-        delivery_real_ns: u64::MAX,
         stop_tail_real_ns: u64::MAX,
     };
     assert_eq!(
@@ -447,6 +700,58 @@ fn planned_shutdown_charges_rates_age_delivery_stop_tail_and_outage() {
 }
 
 #[test]
+fn planned_shutdown_charges_a_delayed_first_reply_from_its_solicitation() {
+    let host_left = DURATION - 2 * SECOND;
+    let delay = 500 * SECOND;
+    // Each first reply carries a fresh-looking host sample but arrives 500s
+    // after its solicitation. Its age runs from the solicitation, so those
+    // 500s are charged even though the receipt is new.
+    let delayed = solicited(0, delay);
+    assert_eq!(
+        decide(&delayed, unit_timing(), host_left - delay - 2, delay)
+            .unwrap()
+            .margin_real_ns,
+        1
+    );
+    assert_eq!(
+        decide(&delayed, unit_timing(), host_left - delay - 1, delay),
+        Err(Block::Expired(wide_host()))
+    );
+    // Charging only from receipt would have cleared the full interval.
+    assert!(decide(&complete(delay), unit_timing(), host_left - 2, delay).is_ok());
+    // A reply to a later solicitation with a later sample refreshes the
+    // anchor; one solicited later but sampled no later than the counted
+    // reply from before that solicitation is stale.
+    let mut refreshed = delayed.clone();
+    for host in [wide_host(), narrow_host()] {
+        for request in requests(host) {
+            let fresher = confirmation(host, request, SENT + 2 * SECOND);
+            assert_eq!(answer(&mut refreshed, fresher, delay, delay), Ok(true));
+        }
+    }
+    // The fresher sample leaves 1s less host time, and nothing is aged.
+    assert_eq!(
+        decide(&refreshed, unit_timing(), host_left - SECOND - 2, delay)
+            .unwrap()
+            .margin_real_ns,
+        1
+    );
+    let [first, _] = requests(wide_host())[..] else {
+        unreachable!()
+    };
+    let mut stale = delayed;
+    let cached = confirmation(wide_host(), first, SENT + SECOND);
+    assert_eq!(
+        answer(&mut stale, cached, delay + 1, delay + 1),
+        Err(ConfirmError::Stale)
+    );
+    assert_eq!(
+        decide(&stale, unit_timing(), 1, delay + 1),
+        Err(Block::Ambiguous(wide_host()))
+    );
+}
+
+#[test]
 fn planned_shutdown_blocks_conflicting_replayed_or_rebooted_confirmations() {
     let [first, second] = requests(wide_host())[..] else {
         unreachable!()
@@ -454,29 +759,48 @@ fn planned_shutdown_blocks_conflicting_replayed_or_rebooted_confirmations() {
     let narrow = requests(narrow_host())[0];
     let mut gate = complete(0);
     let base = confirmation(wide_host(), first, SENT + SECOND);
-    // A fresher sample of the same installation refreshes it; a repeat or an
-    // older sample delivered late changes nothing.
+    // A fresher sample of the same installation, solicited later, refreshes
+    // it; a repeat or an older sample changes nothing.
     let fresher = InstalledMaintenanceConfirmation {
         sampled: SENT + 2 * SECOND,
         ..base
     };
-    assert_eq!(gate.record(from_host(fresher), instant(5)), Ok(true));
-    assert_eq!(gate.record(from_host(fresher), instant(9)), Ok(false));
-    assert_eq!(gate.record(from_host(base), instant(9)), Ok(false));
+    assert_eq!(answer(&mut gate, fresher, 5, 5), Ok(true));
+    let early = solicit(&mut gate, wide_host(), first, 4);
+    assert_eq!(reply(&mut gate, wide_host(), early, fresher, 9), Ok(false));
     assert!(decide(&gate, unit_timing(), 1, 9).is_ok());
 
-    // A restarted supervisor, another driver generation, another placement
-    // generation or another deadline for the same request is ambiguous, and
-    // stays so even when the original is delivered again.
-    let changes: [Change; 4] = [
+    // Another deadline for the same request is ambiguous, and stays so even
+    // when the original is delivered again. A restarted supervisor or
+    // another driver or placement generation is no applied execution.
+    let mut ambiguous = gate.clone();
+    let mut other = InstalledMaintenanceConfirmation {
+        sampled: SENT + 3 * SECOND,
+        ..base
+    };
+    other.deadline.due -= SECOND;
+    other.deadline.initiate_by -= SECOND;
+    other.deadline.complete_by -= SECOND;
+    assert_eq!(
+        answer(&mut ambiguous, other, 10, 10),
+        Err(ConfirmError::Ambiguous)
+    );
+    let again = InstalledMaintenanceConfirmation {
+        sampled: SENT + 4 * SECOND,
+        ..base
+    };
+    assert_eq!(
+        answer(&mut ambiguous, again, 11, 11),
+        Err(ConfirmError::Ambiguous)
+    );
+    assert_eq!(
+        decide(&ambiguous, unit_timing(), 1, 11),
+        Err(Block::Ambiguous(wide_host()))
+    );
+    let changes: [Change; 3] = [
         &|c| c.origin.supervisor = 2,
         &|c| c.execution.generation = Uuid::from_u128(64_001),
         &|c| c.execution.placement_generation = 10,
-        &|c| {
-            c.deadline.due -= SECOND;
-            c.deadline.initiate_by -= SECOND;
-            c.deadline.complete_by -= SECOND;
-        },
     ];
     for change in changes {
         let mut gate = gate.clone();
@@ -486,64 +810,141 @@ fn planned_shutdown_blocks_conflicting_replayed_or_rebooted_confirmations() {
         };
         change(&mut other);
         assert_eq!(
-            gate.record(from_host(other), instant(10)),
-            Err(ConfirmError::Ambiguous)
+            answer(&mut gate, other, 10, 10),
+            Err(ConfirmError::NotProtected)
         );
-        assert_eq!(
-            gate.record(
-                from_host(InstalledMaintenanceConfirmation {
-                    sampled: SENT + 4 * SECOND,
-                    ..base
-                }),
-                instant(11)
-            ),
-            Err(ConfirmError::Ambiguous)
-        );
-        assert_eq!(
-            decide(&gate, unit_timing(), 1, 11),
-            Err(Block::Ambiguous(wide_host()))
-        );
+        assert!(decide(&gate, unit_timing(), 1, 10).is_ok());
     }
 
     // Two requests cannot share one execution, and one host's requests
     // cannot come from different boots.
+    let fresh = || Gate::new(authority(), &applied()).unwrap();
     let shared = {
-        let mut gate = PlannedShutdownConfirmations::new(authority(), &applied()).unwrap();
-        assert_eq!(gate.record(from_host(base), instant(0)), Ok(true));
+        let mut gate = fresh();
+        assert_eq!(answer(&mut gate, base, 0, 0), Ok(true));
         let mut twin = confirmation(wide_host(), second, SENT + SECOND);
-        twin.execution.generation = base.execution.generation;
-        assert_eq!(
-            gate.record(from_host(twin), instant(0)),
-            Err(ConfirmError::Ambiguous)
-        );
+        twin.execution = base.execution;
+        assert_eq!(answer(&mut gate, twin, 0, 0), Err(ConfirmError::Ambiguous));
         gate
     };
     let rebooted = {
-        let mut gate = PlannedShutdownConfirmations::new(authority(), &applied()).unwrap();
-        assert_eq!(gate.record(from_host(base), instant(0)), Ok(true));
+        let mut gate = fresh();
+        assert_eq!(answer(&mut gate, base, 0, 0), Ok(true));
         let mut other = confirmation(wide_host(), second, SENT + SECOND);
         other.origin.boot = Uuid::from_u128(64_002);
         assert_eq!(
-            gate.record(from_host(other), instant(0)),
-            Err(ConfirmError::Ambiguous)
+            answer(&mut gate, other, 0, 0),
+            Err(ConfirmError::NotProtected)
         );
         gate
     };
-    for mut gate in [shared, rebooted] {
-        assert_eq!(
-            gate.record(
-                from_host(confirmation(narrow_host(), narrow, SENT + SECOND)),
-                instant(0)
-            ),
-            Ok(true)
-        );
-        assert_eq!(
-            decide(&gate, unit_timing(), 1, 0),
-            Err(Block::Ambiguous(wide_host()))
-        );
-    }
+    let narrow = confirmation(narrow_host(), narrow, SENT + SECOND);
+    let mut shared = shared;
+    assert_eq!(answer(&mut shared, narrow, 0, 0), Ok(true));
+    assert_eq!(
+        decide(&shared, unit_timing(), 1, 0),
+        Err(Block::Ambiguous(wide_host()))
+    );
+    let mut rebooted = rebooted;
+    assert_eq!(answer(&mut rebooted, narrow, 0, 0), Ok(true));
+    assert_eq!(
+        decide(&rebooted, unit_timing(), 1, 0),
+        Err(Block::Missing(wide_host()))
+    );
     // A new collection re-establishes every confirmation.
     assert!(decide(&complete(0), unit_timing(), 1, 0).is_ok());
+}
+
+#[test]
+fn planned_shutdown_requires_the_exact_applied_protected_set() {
+    let gate = complete(0);
+    let decide_with = |applied: &AppliedMaintenance| {
+        gate.decide(authority(), applied, Some(unit_timing()), 1, instant(0))
+    };
+    assert!(decide_with(&applied()).is_ok());
+    let third = NodeActor {
+        node_id: Uuid::from_u128(62_103),
+        incarnation: 1,
+    };
+    let later = protected(third, Uuid::from_u128(63_004));
+
+    // A placement that may still be admitted blocks the collection and the
+    // decision until it is admitted and covered, or released.
+    let mut in_flight = applied();
+    in_flight.set_in_flight_for_test(vec![third]);
+    assert_eq!(
+        Gate::new(authority(), &in_flight).err(),
+        Some(Block::InFlightPlacement(third))
+    );
+    assert_eq!(
+        decide_with(&in_flight),
+        Err(Block::InFlightPlacement(third))
+    );
+    // An execution admitted later on a host the offer omits, or a second one
+    // on a named host, is not covered.
+    let mut uncovered = applied();
+    uncovered.set_protected_for_test(all_protected().into_iter().chain([later]));
+    assert_eq!(
+        Gate::new(authority(), &uncovered).err(),
+        Some(Block::Uncovered(third))
+    );
+    assert_eq!(decide_with(&uncovered), Err(Block::Uncovered(third)));
+    let mut crowded = applied();
+    crowded.set_protected_for_test(
+        all_protected()
+            .into_iter()
+            .chain([protected(narrow_host(), Uuid::from_u128(63_005))]),
+    );
+    assert_eq!(decide_with(&crowded), Err(Block::Uncovered(narrow_host())));
+    // A host named with no live protected execution, or under another
+    // incarnation, is not covered either.
+    let mut retired = applied();
+    retired.set_protected_for_test(
+        all_protected()
+            .into_iter()
+            .filter(|execution| execution.node != narrow_host()),
+    );
+    assert_eq!(
+        Gate::new(authority(), &retired).err(),
+        Some(Block::Uncovered(narrow_host()))
+    );
+    assert_eq!(decide_with(&retired), Err(Block::Uncovered(narrow_host())));
+    let mut moved = applied();
+    let next = NodeActor {
+        incarnation: 6,
+        ..narrow_host()
+    };
+    moved.set_protected_for_test(all_protected().into_iter().map(|mut execution| {
+        if execution.node == narrow_host() {
+            execution.node = next;
+        }
+        execution
+    }));
+    assert_eq!(decide_with(&moved), Err(Block::Uncovered(narrow_host())));
+    // The same count with a replaced execution is a changed set: the
+    // collection's confirmations name the replaced one.
+    let mut replaced = applied();
+    replaced.set_protected_for_test(all_protected().into_iter().map(|mut execution| {
+        if execution.node == narrow_host() {
+            execution.execution_generation = Uuid::from_u128(64_201);
+        }
+        execution
+    }));
+    assert_eq!(decide_with(&replaced), Err(Block::CoverageChanged));
+    let mut regenerated = applied();
+    regenerated.set_protected_for_test(all_protected().into_iter().map(|mut execution| {
+        execution.generation += 1;
+        execution
+    }));
+    assert_eq!(decide_with(&regenerated), Err(Block::CoverageChanged));
+    // A collection that began on the replaced set cannot count the earlier
+    // execution's confirmation.
+    let mut current = Gate::new(authority(), &replaced).unwrap();
+    let narrow = confirmation(narrow_host(), requests(narrow_host())[0], SENT + SECOND);
+    assert_eq!(
+        answer(&mut current, narrow, 0, 0),
+        Err(ConfirmError::NotProtected)
+    );
 }
 
 #[test]
@@ -553,7 +954,7 @@ fn planned_shutdown_needs_qualification_leadership_barrier_roster_and_current_ev
         gate.decide(authority, applied, Some(unit_timing()), 1, instant(0))
     };
     assert!(decide_with(authority(), &applied()).is_ok());
-    // No qualification, or bounds outside their ranges.
+    // No qualification, bounds outside their ranges or no stop tail.
     assert_eq!(
         gate.decide(authority(), &applied(), None, 1, instant(0)),
         Err(Block::NoQualifiedTiming)
@@ -569,6 +970,10 @@ fn planned_shutdown_needs_qualification_leadership_barrier_roster_and_current_ev
         },
         PlannedShutdownTiming {
             slow_controller_ppm: 1_000_001,
+            ..unit_timing()
+        },
+        PlannedShutdownTiming {
+            stop_tail_real_ns: 0,
             ..unit_timing()
         },
     ] {
@@ -587,7 +992,7 @@ fn planned_shutdown_needs_qualification_leadership_barrier_roster_and_current_ev
     let mut advanced = applied();
     advanced.set_applied_for_test(LogPosition { term: 8, ..at(40) });
     assert_eq!(decide_with(next_term, &advanced), Err(Block::Leadership));
-    assert!(PlannedShutdownConfirmations::new(next_term, &advanced).is_ok());
+    assert!(Gate::new(next_term, &advanced).is_ok());
     let restarted = LeaderCommandAuthority {
         leader: PeerIdentity::from_marker(marker(), 3),
         ..authority()
@@ -599,10 +1004,7 @@ fn planned_shutdown_needs_qualification_leadership_barrier_roster_and_current_ev
         term: 8,
         ..authority()
     };
-    assert_eq!(
-        PlannedShutdownConfirmations::new(inherited, &applied()).err(),
-        Some(Block::Barrier)
-    );
+    assert_eq!(Gate::new(inherited, &applied()).err(), Some(Block::Barrier));
     let mut lagging = applied();
     lagging.set_applied_for_test(LogPosition { term: 6, ..at(31) });
     assert_eq!(decide_with(authority(), &lagging), Err(Block::Barrier));
@@ -620,10 +1022,7 @@ fn planned_shutdown_needs_qualification_leadership_barrier_roster_and_current_ev
         },
         ..authority()
     };
-    assert_eq!(
-        PlannedShutdownConfirmations::new(moved, &roster).err(),
-        Some(Block::Roster)
-    );
+    assert_eq!(Gate::new(moved, &roster).err(), Some(Block::Roster));
     // A named host that is no longer active blocks.
     let mut retired = applied();
     retired.set_hosts_live_for_test(false);
@@ -644,13 +1043,13 @@ fn planned_shutdown_needs_qualification_leadership_barrier_roster_and_current_ev
         Err(Block::NoActivation)
     );
     assert_eq!(
-        PlannedShutdownConfirmations::new(authority(), &replaced).err(),
+        Gate::new(authority(), &replaced).err(),
         Some(Block::NoActivation)
     );
     let mut inert = applied();
     inert.set_evidence_for_test(Some(original), None);
     assert_eq!(
-        PlannedShutdownConfirmations::new(authority(), &inert).err(),
+        Gate::new(authority(), &inert).err(),
         Some(Block::NoActivation)
     );
     // The successor's own activation replaces the collection's.
@@ -662,15 +1061,13 @@ fn planned_shutdown_needs_qualification_leadership_barrier_roster_and_current_ev
         Err(Block::Overwritten)
     );
     // Confirmations for the earlier activation cannot count for it.
-    let mut again = PlannedShutdownConfirmations::new(authority(), &overwritten).unwrap();
+    let mut again = Gate::new(authority(), &overwritten).unwrap();
     assert_eq!(
-        again.record(
-            from_host(confirmation(
-                narrow_host(),
-                requests(narrow_host())[0],
-                SENT + SECOND
-            )),
-            instant(0)
+        answer(
+            &mut again,
+            confirmation(narrow_host(), requests(narrow_host())[0], SENT + SECOND),
+            0,
+            0
         ),
         Err(ConfirmError::OtherActivation)
     );
@@ -689,100 +1086,248 @@ fn planned_shutdown_needs_qualification_leadership_barrier_roster_and_current_ev
     assert_eq!(decide_with(authority(), &other), Err(Block::Leadership));
 }
 
-/// Confirm every request the store's applied activation names.
+/// One request per live protected execution, grouped by host in node ID
+/// order and numbered in execution generation order, so that request `n` of
+/// a host belongs to its `n`th execution.
+fn covering(applied: &AppliedMaintenance, first_request: u128) -> MaintenanceProposal {
+    let mut hosts: BTreeMap<Uuid, MaintenanceHostRequests> = BTreeMap::new();
+    for (execution, request) in applied.protected_executions().zip(first_request..) {
+        let entry = hosts
+            .entry(execution.node.node_id)
+            .or_insert(MaintenanceHostRequests {
+                host: execution.node,
+                challenges: Vec::new(),
+            });
+        entry.challenges.push(Uuid::from_u128(request));
+    }
+    MaintenanceProposal {
+        hosts: hosts.into_values().collect(),
+        duration_ns: 2 * LEASE_DURATION_NS,
+    }
+}
+
+/// Solicit and confirm every request of the collection's activation from
+/// the execution `covering` assigned it.
 fn confirm_all(
-    gate: &mut PlannedShutdownConfirmations,
-    marker: StoreMarker,
+    gate: &mut Gate,
+    applied: &AppliedMaintenance,
     offer: &CommittedMaintenanceOffer,
-    received: RenewalInstant,
+    issued: u64,
+    received: u64,
 ) {
     let activation = gate.activation().position;
     for requests in &offer.proposal.hosts {
-        let host = requests.host;
-        for (number, request) in requests.challenges.iter().enumerate() {
-            let mut confirmation = confirmation(host, *request, SENT + SECOND);
-            confirmation.execution.installation = marker.installation_id;
-            confirmation.execution.epoch = marker.epoch;
-            confirmation.execution.generation =
-                Uuid::from_u128(host.node_id.as_u128() ^ (number as u128 + 1));
-            confirmation.offer = offer.position;
-            confirmation.activation = activation;
-            confirmation.challenges = challenge_digest(&requests.challenges);
-            confirmation.deadline.duration_ns = offer.proposal.duration_ns;
-            confirmation.deadline.due = SENT + offer.proposal.duration_ns - SECOND;
-            confirmation.deadline.initiate_by = confirmation.deadline.due + SECOND;
-            confirmation.deadline.complete_by = confirmation.deadline.due + 2 * SECOND;
-            assert_eq!(gate.record(from_host(confirmation), received), Ok(true));
+        let executions = applied
+            .protected_executions()
+            .filter(|execution| execution.node == requests.host);
+        for (request, execution) in requests.challenges.iter().zip(executions) {
+            let due = SENT + offer.proposal.duration_ns - SECOND;
+            let confirmation = InstalledMaintenanceConfirmation {
+                execution: ConfirmedExecution {
+                    installation: execution.installation_id,
+                    host: execution.node.node_id,
+                    workload: execution.workload_id,
+                    epoch: execution.epoch,
+                    incarnation: execution.node.incarnation,
+                    placement_generation: execution.generation,
+                    generation: execution.execution_generation,
+                },
+                origin: SupervisorOrigin {
+                    boot: execution.boot_origin,
+                    supervisor: execution.supervisor_origin,
+                },
+                offer: offer.position,
+                activation,
+                request: *request,
+                challenges: challenge_digest(&requests.challenges),
+                deadline: HostDeadline {
+                    sent: SENT,
+                    duration_ns: offer.proposal.duration_ns,
+                    due,
+                    initiate_by: due + SECOND,
+                    complete_by: due + 2 * SECOND,
+                },
+                sampled: SENT + SECOND,
+            };
+            assert_eq!(answer(gate, confirmation, issued, received), Ok(true));
         }
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn planned_shutdown_reads_the_applied_activation_and_recollects_under_a_new_leader() {
-    let (mut group, authority, proposal, _) = fixture().await;
-    let leader = group.node(0);
-    assert!(leader.enable_vm_dispatch().await.unwrap());
+/// The placed fixture of `work`, to admit it as a protected execution.
+fn placed(work: canaveral_domain::PermanentWork) -> VmExecutionFixture {
+    VmExecutionFixture {
+        object: work.object,
+        replica: work.replica,
+        workload_id: permanent_assignment(work.object, work.replica),
+        permit: work.permit,
+        generation: work.permit.generation,
+        node: work.permit.node,
+    }
+}
+
+async fn activate_covering(
+    leader: &SqliteStore,
+    authority: LeaderCommandAuthority,
+    applied: &AppliedMaintenance,
+    first_request: u128,
+) -> (CommittedMaintenanceOffer, CommittedMaintenanceActivation) {
     let offer = leader
-        .commit_maintenance_offer(authority, proposal.clone())
+        .commit_maintenance_offer(authority, covering(applied, first_request))
         .await
         .unwrap()
         .unwrap();
-    // A committed offer alone is inert.
-    let inert = leader.applied_maintenance().await.unwrap();
-    assert_eq!(inert.offer(), Some(&offer));
-    assert_eq!(
-        PlannedShutdownConfirmations::new(authority, &inert).err(),
-        Some(Block::NoActivation)
-    );
     let activation = leader
         .commit_maintenance_activation(authority, &collected(&offer))
         .await
         .unwrap()
         .unwrap();
+    (offer, activation)
+}
+
+#[tokio::test(start_paused = true)]
+async fn planned_shutdown_reads_applied_coverage_and_recollects_under_a_new_leader() {
+    let (mut group, authority, short, long, ordinary) = placed_group().await;
+    let leader = group.node(0);
+    assert!(leader.enable_vm_dispatch().await.unwrap());
+    let host = short.admission.execution.node;
+    // The store reads both admitted executions, and the third placement on
+    // the same host, which nothing has admitted yet, as in flight.
+    let before = leader.applied_maintenance().await.unwrap();
+    assert_eq!(
+        before.protected_executions().copied().collect::<Vec<_>>(),
+        {
+            let mut both = vec![short.admission.execution, long.admission.execution];
+            both.sort_by_key(|execution| execution.execution_generation);
+            both
+        }
+    );
+    assert_eq!(before.in_flight_placements(), [host]);
+    // A committed offer alone is inert.
+    let inert = leader
+        .commit_maintenance_offer(authority, covering(&before, 61_001))
+        .await
+        .unwrap()
+        .unwrap();
+    let applied = leader.applied_maintenance().await.unwrap();
+    assert_eq!(applied.offer(), Some(&inert));
+    assert_eq!(
+        Gate::new(authority, &applied).err(),
+        Some(Block::NoActivation)
+    );
+    let activation = leader
+        .commit_maintenance_activation(authority, &collected(&inert))
+        .await
+        .unwrap()
+        .unwrap();
     let applied = leader.applied_maintenance().await.unwrap();
     assert_eq!(applied.activation(), Some(&activation));
-    assert_eq!(leader.leader_command_authority().await.unwrap(), authority);
-    let mut gate = PlannedShutdownConfirmations::new(authority, &applied).unwrap();
-    let store_marker = leader.marker();
-    let received = instant(0);
-    confirm_all(&mut gate, store_marker, &offer, received);
-    let timing = Some(unit_timing());
-    let outage = proposal.duration_ns / 2;
-    let clearance = gate
-        .decide(authority, &applied, timing, outage, received)
-        .unwrap();
-    assert_eq!(clearance.activation, activation.position);
+    assert_eq!(
+        Gate::new(authority, &applied).err(),
+        Some(Block::InFlightPlacement(host))
+    );
 
-    // A successor offer overwrites the evidence; its activation replaces it.
+    // Once admitted, the third execution is protected and the two-request
+    // offer no longer covers its host.
+    let third = ProtectedSequence::new(
+        leader.identity().installation_id,
+        &placed(ordinary),
+        Uuid::from_u128(60_003),
+        short.admission.roster,
+    );
+    assert_eq!(
+        leader
+            .propose(third.admit(10, Uuid::from_u128(60_013)))
+            .await
+            .unwrap(),
+        Applied::Empty.into()
+    );
+    let admitted = leader.applied_maintenance().await.unwrap();
+    assert!(admitted.in_flight_placements().is_empty());
+    assert_eq!(admitted.protected_executions().count(), 3);
+    assert_eq!(
+        Gate::new(authority, &admitted).err(),
+        Some(Block::Uncovered(host))
+    );
+    let (offer, activation) = activate_covering(leader, authority, &admitted, 61_011).await;
+    let applied = leader.applied_maintenance().await.unwrap();
+    let mut gate = Gate::new(authority, &applied).unwrap();
+    confirm_all(&mut gate, &applied, &offer, 0, 0);
+    let timing = Some(unit_timing());
+    let outage = offer.proposal.duration_ns / 2;
+    let now = instant(0);
+    assert_eq!(
+        gate.decide(authority, &applied, timing, outage, now)
+            .unwrap()
+            .activation,
+        activation.position
+    );
+
+    // A later placement on another host blocks while in flight, and once
+    // admitted it is an uncovered execution.
+    let vm = crate::tests::placed_vm(leader, 41).await;
+    assert_ne!(vm.node, host);
+    let placing = leader.applied_maintenance().await.unwrap();
+    assert_eq!(placing.in_flight_placements(), [vm.node]);
+    assert_eq!(
+        gate.decide(authority, &placing, timing, outage, now),
+        Err(Block::InFlightPlacement(vm.node))
+    );
+    let other = ProtectedSequence::new(
+        leader.identity().installation_id,
+        &vm,
+        Uuid::from_u128(60_005),
+        short.admission.roster,
+    );
+    assert_eq!(
+        leader
+            .propose(other.admit(10, Uuid::from_u128(60_015)))
+            .await
+            .unwrap(),
+        Applied::Empty.into()
+    );
+    let later = leader.applied_maintenance().await.unwrap();
+    assert_eq!(
+        gate.decide(authority, &later, timing, outage, now),
+        Err(Block::Uncovered(vm.node))
+    );
+    assert_eq!(
+        Gate::new(authority, &later).err(),
+        Some(Block::Uncovered(vm.node))
+    );
+
+    // A successor offer covering both hosts overwrites the evidence until
+    // its activation; then a new collection clears.
     let successor = leader
-        .commit_maintenance_offer(authority, proposal.clone())
+        .commit_maintenance_offer(authority, covering(&later, 61_021))
         .await
         .unwrap()
         .unwrap();
     let replaced = leader.applied_maintenance().await.unwrap();
     assert_eq!(
-        gate.decide(authority, &replaced, timing, outage, received),
+        gate.decide(authority, &replaced, timing, outage, now),
         Err(Block::NoActivation)
     );
-    let later = leader
+    let next = leader
         .commit_maintenance_activation(authority, &collected(&successor))
         .await
         .unwrap()
         .unwrap();
     let current = leader.applied_maintenance().await.unwrap();
-    assert_eq!(current.activation(), Some(&later));
+    assert_eq!(current.activation(), Some(&next));
     assert_eq!(
-        gate.decide(authority, &current, timing, outage, received),
+        gate.decide(authority, &current, timing, outage, now),
         Err(Block::Overwritten)
     );
-    let mut gate = PlannedShutdownConfirmations::new(authority, &current).unwrap();
-    confirm_all(&mut gate, store_marker, &successor, received);
+    let mut gate = Gate::new(authority, &current).unwrap();
+    confirm_all(&mut gate, &current, &successor, 0, 0);
     assert!(gate
-        .decide(authority, &current, timing, outage, received)
+        .decide(authority, &current, timing, outage, now)
         .is_ok());
 
-    // The new leader inherits the activation but none of the confirmations.
-    group.applied(1, later.position.index).await;
+    // The new leader inherits the activation but none of the confirmations
+    // or solicitations.
+    group.applied(1, next.position.index).await;
     group.stop(0).await;
     group.gates[1]
         .postpone_campaign
@@ -803,26 +1348,28 @@ async fn planned_shutdown_reads_the_applied_activation_and_recollects_under_a_ne
         )
         .await;
     let inherited = successor_leader.applied_maintenance().await.unwrap();
-    assert_eq!(inherited.activation(), Some(&later));
+    assert_eq!(inherited.activation(), Some(&next));
     assert_eq!(
-        gate.decide(reelect, &inherited, timing, outage, received),
+        inherited.protected_executions().collect::<Vec<_>>(),
+        current.protected_executions().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        gate.decide(reelect, &inherited, timing, outage, now),
         Err(Block::Leadership)
     );
-    let mut fresh = PlannedShutdownConfirmations::new(reelect, &inherited).unwrap();
+    let mut fresh = Gate::new(reelect, &inherited).unwrap();
     let first_host = successor.proposal.hosts[0].host;
     assert_eq!(
-        fresh.decide(reelect, &inherited, timing, outage, received),
+        fresh.decide(reelect, &inherited, timing, outage, now),
         Err(Block::Missing(first_host))
     );
-    confirm_all(&mut fresh, successor_leader.marker(), &successor, received);
+    confirm_all(&mut fresh, &inherited, &successor, 0, 0);
     assert_eq!(
         fresh
-            .decide(reelect, &inherited, timing, outage, received)
+            .decide(reelect, &inherited, timing, outage, now)
             .unwrap()
             .activation,
-        later.position
+        next.position
     );
-    // The maintenance duration in the fixture is twice the lease.
-    assert_eq!(successor.proposal.duration_ns, 2 * LEASE_DURATION_NS);
     group.close().await;
 }
