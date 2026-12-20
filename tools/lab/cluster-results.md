@@ -2280,3 +2280,55 @@ SHA-256 digests of the private grades follow.
 87e41b63f339907894497587eca2ddfcf7bfbcaf1391e42ebbcbfd543ff883cb  first run, inconclusive
 6d9c89726317da3c6192d1be4eae5b7a258476a4177ce1424e8cd48f64b1a51e  second run, passed
 ```
+
+## Isolated first start on 20 December 2026
+
+The [detached recovery rehearsal](#detached-recovery-on-20-december-2026)
+was repeated on four fresh Linux ARM64 deployments. The runtime stayed at
+`c4870aa2e`. With test driver `277053c39` at 13:43 and 13:48 UTC, both
+roster sizes passed approval intake and publication readback, then
+refused the first isolated start. The first deployment had previously
+run a VM and the second had none.
+
+The default store options opt out of durable admission. A store with a
+pinned renewal roster refuses to open in that mode. A regression took
+a pin through the running store and reproduced the refusal. Driver
+`3c6b59b2d` supplied the grant fixture's durable gate for both opens.
+The test still requires an open without durable admission to fail.
+No production guard changed.
+
+The corrected Linux driver passed eight regular tests. Two new
+deployments then used the same private copy controls and three-minute
+CLI approvals. The driver verified publication before opening each
+published image twice, with a clean shutdown between opens and another
+after the second. Each open had its own in-process network with only the
+candidate attached.
+
+| Survivors | Deployment and recovered store |
+| --- | --- |
+| Two of four, 14:00 UTC | Term 1, index 101. Before the cut, the protected VM reached Ready with zero restarts. The leader recorded ten renewal grants. The lab deleted the VM and checked both hosts were empty. Both survivor copies carried a roster pin and a floor. Two old-epoch opens were refused. Publication revoked two lost mesh keys. The new voter kept the floor and pin. One copied clock sample was present at readback and absent after both opens. |
+| One of two, 14:01 UTC | Term 1, index 60. No VM ran. The survivor had a pin and no floor. The old-epoch open was refused. Publication revoked one lost mesh key. The new voter kept the pin. No clock sample was present to clear. |
+
+Both runs reported `first_start=verified` and `restart=verified`.
+The sole voter kept its approved identity in epoch 2, its control CA
+and the mirrored recovery key. Neither image held retained renewal
+grants or active holds. Readback found the inherited dispatch record
+and no dispatch authority for epoch 2. Original hashes matched after
+each rehearsal. The lab removed the private copies, manifests and
+approvals and reset the deployments.
+
+The two-survivor driver called the candidates in sequence. These runs
+show store startup only. They do not prove an authenticated recovery
+exchange, live rejoin, signing, dispatch, a qualified recovery wait or
+duplicate-free workload restart.
+
+SHA-256 digests of the private stage logs follow.
+
+```text
+5088448dfefed8c1382d15bfa4f7601eac9e9a9bcae645dabe9b46f9e40bc409  two of four, derive
+e7ded6b1b966974f84d18bca3a5db6cdbd3d3b41721657e45f95c98ced880bad  two of four, intake
+170cc8fad5ef24da1523c88ff94b338fd6e68cf08ea37e2e3fa546ac848a6db7  two of four, restart
+b3b9bdfab82c13ca63abfb863b6e1b63573a83417d2c10b9869f2c57ab62ae13  one of two, derive
+b9290836d3d625c61fbc88d4e33b2ed222dae8a4130942b7baab1b82eddbb779  one of two, intake
+38149adf07f89cc8b90bbc73b0fade6018824ea151b3f9260d8bc294f0e5790e  one of two, restart
+```
