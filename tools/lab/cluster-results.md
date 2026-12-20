@@ -2150,3 +2150,37 @@ SHA-256 digests of the private receipts follow.
 48b69d243fc078f68430c5719055127e4e42cddae2c62e3643d153bdebb55b55  trial
 07c635225360e238f63bee56d18cfa0d10658d172ef2cf930b12be6e9e19fc27  reassessment
 ```
+
+## Relay loss on either side of maintenance activation on 20 December 2026
+
+Both [maintenance probes](../../docs/lab.md#lab-maintenance-probe) passed
+on the same boot of h1, a Linux ARM64 VM on one Mac. Each ran a new
+nested KVM guest under a separate supervisor. The h1 kernel was
+`6.8.0-155-generic`, the QEMU package was `1:8.2.2+ds-0ubuntu1.20`,
+the supervised build was `c4870aa2e` and the lab command was `0f4a20894`.
+Times in the first column are UTC. The other times come from h1's boot
+clock, independently for each VM.
+
+| Run | At relay loss | Observation with supervisor ticks withheld |
+| --- | --- | --- |
+| 07:21:49–07:23:33 | One of two acknowledgements was missing. The client proposed no activation. The durable deadline and live arm still held the ordinary renewal. | The VM ran past its first deadline. Its halt record appeared 68.770 ms after ordinary due and it was observed stopped 69.644 ms after due. |
+| 07:23:39–07:25:51 | The single host confirmed the committed activation. The durable record and watchdog agreed on the installed extension. | The VM was running 26.169 ms past the ordinary completion bound. The halt record appeared 122.033 ms after extended due and it was observed stopped 123.174 ms after due. |
+
+Both stops fell within the respective 2.2 s completion bounds. Both
+runs confirmed expiry and an empty scope before the store released the
+reservation. Separate checks after each run found no remaining QEMU
+process or transient maintenance unit.
+
+The relay was killed in each test. Control and the supervisor outlived
+it. The tests used a synthetic clock bound, direct calls to the supervisor
+binding and a test solicitation for installation. Proof 10 still needs a
+planned control shutdown and return with the real delivery path. The
+[unplanned outage](#ordinary-expiry-with-one-voter-on-20-december-2026)
+was a separate deployment.
+
+SHA-256 digests of the two private receipts follow.
+
+```text
+f42957388385fa52d6dbdd21afa72a7a8629787caaaffc4a1a56b2a5f5bd26cd  pre-ack
+348d8a71da8a75c2d68705648d5d80b9ed8644776d67e5053321f5951f5588c0  extension
+```
