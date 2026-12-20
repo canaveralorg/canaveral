@@ -25,6 +25,16 @@ The daemon keeps SQLite and its sidecars in the private `store/` subdirectory of
 
 Run the portable installer tests with `cargo test -p canaveral-install --locked`. The [native trial](TRIAL.md) checks service startup, OS account provisioning, privileges, logging, rollback and power-loss recovery on disposable machines.
 
+### Replicated installations
+
+The move from `canaveral-store/31` to `canaveral-store/32` changes the
+replication protocol, including its VM dispatch variant. Old and new
+voters cannot replicate with each other. A rolling upgrade across this
+boundary is unsupported. Plan for loss of quorum. The installer's
+`--allow-state-format-change` flag permits a local state change only.
+It cannot make a mixed group available or coordinate rollback across
+nodes.
+
 ## Invariants
 
 The installer runs as root. Three invariants govern every change to it.

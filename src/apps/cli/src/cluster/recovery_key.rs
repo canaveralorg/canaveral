@@ -48,8 +48,8 @@ pub(super) enum RecoveryKey {
     },
     /// Print the fingerprint of the registered recovery key.
     Show,
-    /// Sign a recovery approval with the offline recovery key. Needs no
-    /// connection: survivors verify the signature themselves. Unix only.
+    /// Sign a recovery approval offline on Unix. This build's daemon
+    /// does not accept approvals or start a recovery.
     Approve {
         /// The private key file. A symlink is never followed.
         #[arg(long)]
