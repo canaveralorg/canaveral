@@ -1150,3 +1150,67 @@ aaa313a2c6264f81fa2141c6fa0837ff729e50c76cd64ab5541e2572e446cdb4  guest trial sc
 6299fb348d566f8d2bc8fb57039529a79993dd2acbe3d619d1968281dbd0f574  after reboot
 8f102b10d5ebdb21938cd05698b1e60ac0aaa0e8e191d21aec71b195ac459f91  removal
 ```
+
+## Deployed VM moves and isolation at 0f8659b33
+
+On 20 December 2026 four independent voters and two Linux ARM64 VM hosts
+ran the supervised build `0f8659b33` on a single Mac. The deployment enabled
+ordinary renewal, protected host failover and the lab Raft hook. It used the
+default loss timing mode, with no measured profile. All 30 directed mesh
+checks passed. The deployment restarted c2, c3 and c4 one at a time after
+promotion. Every voter reported roster revision 119 and an open mesh gate.
+The operator declared one stateless Linux VM and observed a ready replica
+at generation 1 on h1.
+
+### Planned moves
+
+The operator drained each source and the reconciler moved the VM without a
+spec edit. The driver removed its own hold after every move. Each passing
+run observed the withdrawal, the supervisor's requested stop, the empty
+scope before the applied deadline and the API's confirmed exit. The
+destination ran a new execution at generation 1. No loss, revocation or
+replacement was reported.
+
+The intervals are lower bounds in seconds from the source's confirmed empty
+scope. They include clock uncertainty and are rounded down to milliseconds.
+
+| Start (UTC) | Harness | Source → destination | Permits | Before proposal | Before first authority request | Before launch dispatch | Verdict |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 01:01:57 | `e74082ed3` | h1 → h2 | 1 → 2 | — | — | — | Inconclusive |
+| 01:03:45 | `15ddf6d0` | h2 → h1 | 2 → 3 | 7.252 | 11.456 | 15.602 | Passed |
+| 01:05:22 | `0ae70d7c` | h1 → h2 | 3 → 4 | 7.750 | 10.653 | 14.717 | Passed |
+
+In the first run a renewal arrived after the final calibration sample and
+before the receipt read. The second run closed the clock brackets after
+collection. The third also required the source's spec read to begin after the
+drain command was sent. It began at least 853 ms later. The source scope was
+empty 71.903 s before the last applied deadline and the destination obtained
+12 renewal grants. Both hosts were then undrained, with the reservation on
+h2 alone.
+
+### Proof 4 after the moves
+
+Using the same deployment and harness `e1a55cac6`, the trial kept h2's
+control path to c1 and isolated c1 from its Raft peers. The other voters
+reported c4 in term 2 by 01:06:48.770 UTC. All 16 observed renewal requests
+to c1 during the cut arrived strictly after that election observation and
+were refused with `trust_unavailable`. The supervisor confirmed the scope
+empty at 533,536,305,452 ns on h2 against a deadline of 533,723,890,690 ns,
+187.585 ms early. Proof 4 passed.
+
+Both cuts healed. An independent check on h2 and c1 found no proof tables.
+All voters agreed on term 2 and roster revision 119 with open mesh gates.
+The API reported a ready replica on permit 5 after reconnection. The
+operator deleted the test VM, confirmed both hosts empty and reset the six
+guests. These runs show planned moves and isolation. A qualified host loss
+and replacement require a separate trial.
+
+SHA-256 digests of the private receipts follow.
+
+```text
+7f33d68200bf5b2395baa4daa11dd9b616065356cd394726a5c8ffbb2886a8dd  deployment
+e9f32942de14b98cadb6b2c707ed4f34f2165b20c127e1c2b432f161af20bc9a  move 1
+29b9022f2842d89b21710426600d02af2abcfefa186bbfb17f3d445c901f10f1  move 2
+d7274d20ed9e25e43a51db4f7b155a879e15b7d747d21747d9988f4e1b8d6736  move 3
+53ca0c75627dbdf7631b305dc7f884489c50f56a9a8261fee61bbf5b84d1520e  proof 4
+```
