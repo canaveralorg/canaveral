@@ -50,14 +50,14 @@ static uint64_t boot_ns(void) {
     return (uint64_t)now.tv_sec * 1000000000 + now.tv_nsec;
 }
 
-// The enrolled-host trial drives independent long and short TCP streams.
-// The TAP has exactly two peers. Only the guest can produce the counters.
-static void streams(uint64_t boot) {
+// The witness always uses the private TAP address. In the direct trial
+// the data socket accepts only the opposite slice's ingress attachment.
+static void streams(uint64_t boot, const char *address, unsigned short port,
+                    const char *ingress) {
     enum { SLOTS = 64 };
-    const char *guest = "198.18.250.2", *peer = "198.18.250.1";
     struct pollfd fds[SLOTS] = {
-        { .fd = listen_on(guest, 8010), .events = POLLIN },
-        { .fd = listen_on(guest, 8011), .events = POLLIN },
+        { .fd = listen_on(address, port), .events = POLLIN },
+        { .fd = listen_on("198.18.250.2", 8011), .events = POLLIN },
     };
     uint64_t requests = 0, connections = 0, last = 0, at = 0;
     uint64_t input[SLOTS] = {0};
@@ -73,6 +73,7 @@ static void streams(uint64_t boot) {
             int j = 2;
             while (j < SLOTS && fds[j].fd >= 0) j++;
             check(j < SLOTS, "stream capacity");
+            const char *peer = i ? "198.18.250.1" : ingress;
             fds[j] = (struct pollfd){.fd = from(fds[i].fd, peer), .events = POLLIN};
             used[j] = 0;
             witness[j] = i;
@@ -114,7 +115,12 @@ static void streams(uint64_t boot) {
 int main(int argc, char **argv) {
     uint64_t boot, requests = 0, connections = 0;
     check(getrandom(&boot, sizeof boot, 0) == sizeof boot, "guest nonce");
-    if (argc == 2 && !strcmp(argv[1], "streams")) streams(boot);
+    if (argc == 2 && !strcmp(argv[1], "streams"))
+        streams(boot, "198.18.250.2", 8010, "198.18.250.1");
+    if (argc == 2 && !strcmp(argv[1], "first"))
+        streams(boot, "10.128.0.2", 8090, "10.128.0.67");
+    if (argc == 2 && !strcmp(argv[1], "second"))
+        streams(boot, "10.128.0.66", 8090, "10.128.0.3");
     check(argc == 1, "probe mode");
     // The single-guest trial runs two tagged exchanges on one connection.
     struct pollfd fds[] = {
