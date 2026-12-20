@@ -1,7 +1,7 @@
 // Applies a qualified measured-lab loss timing profile to the managed phase1
 // deployment. See docs/lab.md#apply-a-lab-loss-timing-profile.
 //
-// Usage: node loss-apply.mjs apply DEPLOY_RECEIPT PROFILE_JSON VERSION MEASUREMENT_RECEIPT...
+// Usage: node loss-apply.mjs apply [--spare=cnv-lab-c4] DEPLOY_RECEIPT PROFILE_JSON VERSION MEASUREMENT_RECEIPT...
 //
 // It first runs the read-only loss timing plan and requires status
 // qualified, mesh drain bounds and a live execution. It changes nothing until
@@ -14,12 +14,20 @@
 // placement and restarts that are already done are skipped. It finally
 // requires every voter's status --local to report exactly the profile's
 // lossTiming summary.
+//
+// With --spare=cnv-lab-c4 (or the candidate option) the profile's voter
+// bounds must also cover the staged learner cnv-lab-c4. Before anything
+// changes, apply reads c4 again and requires the same build, boot, node and
+// replicated store as the candidate, and a learner that follows the voters'
+// leader. It never places a file on c4, restarts it or counts it towards the
+// order or quorum; it finally requires c4 to report the same summary, still
+// as the same learner on the same boot.
 import { performance } from 'node:perf_hooks';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import {
-  canonicalProfile, classifyTiming, defaultIo as planIo, labHome, lossTimingDeployment, parseLossTimingProfile,
-  planLossTiming, timingSummary,
+  canonicalProfile, candidateSummary, checkCandidateStatus, classifyTiming, defaultIo as planIo, labHome,
+  lossTimingDeployment, parseLossTimingProfile, planLossTiming, proof6Candidate, spareOption, timingSummary,
 } from './loss-timing.mjs';
 import { digest, read, transfer } from './phase1-transfer.mjs';
 
@@ -38,8 +46,8 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 // A deployment whose voters opted into the guest profile file, with enough
 // voters to restart one at a time and keep a majority.
-export function applyDeployment(receipt) {
-  const deployment = lossTimingDeployment(receipt);
+export function applyDeployment(receipt, { candidate } = {}) {
+  const deployment = lossTimingDeployment(receipt, { candidate });
   const controls = receipt.lab_controls;
   need(object(controls) && Object.keys(controls).sort().join(' ') === 'lossTimingProfile raftCuts' &&
     typeof controls.raftCuts === 'boolean' && controls.lossTimingProfile === true,
@@ -142,18 +150,28 @@ export function inspected(slot, seen) {
   return seen;
 }
 
-export async function applyLossTiming({ receipt, profileBytes, version, measurementBytes }, io, limits = applyLimits) {
-  const deployment = applyDeployment(receipt);
+// The live candidate must still be the one the profile was composed for.
+async function confirmCandidate(io, receipt, deployment) {
+  const fresh = proof6Candidate(receipt, await io.inspectSpare());
+  const { guest, role, node_id, boot_id, management_ipv4 } = deployment.candidate;
+  need(same(fresh, { guest, role, node_id, boot_id, management_ipv4 }),
+    `${guest}: the live spare is not the candidate (build, boot, node or address changed).`);
+}
+
+export async function applyLossTiming({ receipt, profileBytes, version, measurementBytes, candidate }, io,
+  limits = applyLimits) {
+  const deployment = applyDeployment(receipt, { candidate });
   const profile = parseLossTimingProfile(profileBytes, version);
   need(profile.meshDrain, 'Applying a profile requires meshDrain bounds.');
   need(measurementBytes.length > 0, 'Applying a profile requires its measurement receipts.');
+  if (deployment.candidate) await confirmCandidate(io, receipt, deployment);
 
   // The read-only plan, with its observations kept for the host check.
   const observed = new Map();
   const plan = await planLossTiming({ receipt, profileBytes, version, measurementBytes }, {
     deploy: io.deploy,
     observe: async slot => { const seen = await io.observe(slot); observed.set(slot.guest, seen); return seen; },
-  }, { allowCommitted: true });
+  }, { allowCommitted: true, candidate });
   const expected = timingSummary(profile);
   const envelope = lossTimingEnvelope(deployment.installation_id, profile);
   const envelopeSha = digest(envelope);
@@ -162,7 +180,8 @@ export async function applyLossTiming({ receipt, profileBytes, version, measurem
     deployment: plan.deployment,
     profile: { version: profile.version, sha256: expected.sha256, envelope_sha256: envelopeSha, mesh_drain: true,
       executions: plan.profile.executions, measurement_set: plan.measurement_set },
-    expected,
+    expected, measured_voters: plan.measured_voters,
+    ...(deployment.candidate && { candidate: candidateSummary(deployment.candidate, 'learner') }),
   };
   if (plan.status !== 'qualified') return { ...base, status: 'missing_evidence', missing: plan.missing };
   need(plan.profile.executions.some(execution => execution.live),
@@ -198,15 +217,16 @@ export async function applyLossTiming({ receipt, profileBytes, version, measurem
   const order = [...deployment.controls.filter(slot => slot.node_id !== leaderId),
     deployment.controls.find(slot => slot.node_id === leaderId)];
   const result = { ...base, leader: { before: before.leader }, order: order.map(slot => slot.guest), steps: [] };
-  if (Object.values(timing).every(state => state === 'current')) {
+  const current = Object.values(timing).every(state => state === 'current');
+  if (current && !deployment.candidate) {
     return { ...result, status: 'applied', applied: true, confirmed: Object.fromEntries(deployment.controls.map((slot, i) =>
       [slot.guest, voterStates[i].lossTiming])) };
   }
   const identity = slot => ({ slot, version, envelopeSha, profileSha: expected.sha256 });
-  for (const slot of order) inspected(slot, await io.inspect(identity(slot)));
+  if (!current) for (const slot of order) inspected(slot, await io.inspect(identity(slot)));
 
   try {
-    for (const slot of order) {
+    for (const slot of current ? [] : order) {
       const step = { guest: slot.guest, leader: slot.node_id === leaderId, placed: false, restarted: false };
       result.steps.push(step);
       const seen = inspected(slot, await io.inspect(identity(slot)));
@@ -235,7 +255,9 @@ export async function applyLossTiming({ receipt, profileBytes, version, measurem
       step.ready = true;
       if (slot.node_id === leaderId) result.leader.after = after.leader;
     }
-    // Every voter reads the committed profile from its own store.
+    // Every voter reads the committed profile from its own store; the
+    // candidate learner replicates it. A candidate that reboots, changes
+    // identity or is promoted is a change, not a state to wait out.
     const deadline = io.now() + limits.confirm_ms;
     let reported;
     for (;;) {
@@ -243,6 +265,17 @@ export async function applyLossTiming({ receipt, profileBytes, version, measurem
       const seen = readiness(deployment, states, pins);
       need(!seen.changes.length, `While confirming: ${seen.changes.join('; ')}.`);
       reported = Object.fromEntries(deployment.controls.map((slot, i) => [slot.guest, states[i]?.lossTiming ?? null]));
+      if (deployment.candidate) {
+        const slot = deployment.candidate;
+        const spare = await io.deploy(slot, 'status').catch(() => null);
+        need(spare?.boot_id === undefined || spare.boot_id === slot.boot_id, `While confirming: ${slot.guest} booted again.`);
+        need(!spare?.identity || (spare.identity.installation_id === deployment.installation_id &&
+          spare.identity.node_id === slot.node_id), `While confirming: ${slot.guest} reports another identity.`);
+        need(spare?.controlJoinRole !== 'voter', `While confirming: ${slot.guest} became a voter.`);
+        try { checkCandidateStatus(deployment, spare); }
+        catch (error) { seen.problems.push(error.message); }
+        reported[slot.guest] = spare?.lossTiming ?? null;
+      }
       if (!seen.problems.length && Object.values(reported).every(value => classifyTiming(value, expected) === 'current')) {
         return { ...result, status: 'applied', applied: true, confirmed: reported };
       }
@@ -276,9 +309,10 @@ export function defaultIo(receipt) {
   };
 }
 
-const usage = 'usage: loss-apply.mjs apply DEPLOY_RECEIPT PROFILE_JSON VERSION MEASUREMENT_RECEIPT...';
+const usage = 'usage: loss-apply.mjs apply [--spare=cnv-lab-c4] DEPLOY_RECEIPT PROFILE_JSON VERSION MEASUREMENT_RECEIPT...';
 
-export async function main(args, { env = process.env, io, log = console.log, limits } = {}) {
+export async function main(argv, { env = process.env, io, log = console.log, limits } = {}) {
+  const { spare, rest: args } = spareOption(argv);
   const [verb, receiptPath, profilePath, version, ...measurementPaths] = args;
   need(verb === 'apply' && receiptPath && profilePath && /^[1-9][0-9]{0,14}$/.test(version ?? '') &&
     measurementPaths.length > 0, usage);
@@ -291,7 +325,9 @@ export async function main(args, { env = process.env, io, log = console.log, lim
     for (const key of Object.keys(env)) if (key.startsWith('LIMA_') && key !== 'LIMA_HOME') delete env[key];
     runIo = defaultIo(receipt);
   }
-  const result = await applyLossTiming({ receipt, profileBytes, version: Number(version), measurementBytes }, runIo, limits);
+  const candidate = spare ? proof6Candidate(receipt, await runIo.inspectSpare()) : undefined;
+  const result = await applyLossTiming({ receipt, profileBytes, version: Number(version), measurementBytes, candidate },
+    runIo, limits);
   log(JSON.stringify(result, null, 2));
   return exitCodes[result.status];
 }

@@ -14,6 +14,7 @@ import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { guestClockBounds, macSleepCheck, timerPeriodMs } from './loss-clock-bounds.mjs';
+import { candidateSlot, inspectSpare, proof6Candidate, spareOption } from './loss-timing.mjs';
 import { digest, read } from './phase1-transfer.mjs';
 
 const label = 'linux-arm64-vm-lab-loss-clock';
@@ -34,14 +35,20 @@ export const lossClockLimits = Object.freeze({
 
 // Which profile bounds each guest's window supplies, and from which value.
 // stopHostNs and initiationRealNs are not clock bounds; another tool
-// observes them.
+// observes them. An opted-in candidate learner has no mesh, so it supplies
+// only the voter bounds.
 export const boundSources = Object.freeze({
   host: { slowHostPpm: 'slow_ppm', lostHostNs: 'lost_ns', slowSurvivorPpm: 'slow_ppm', survivorClockLossNs: 'lost_ns' },
   control: {
     fastControllerPpm: 'fast_ppm', controllerErrorNs: 'controller_error_ns', fastObserverPpm: 'fast_ppm',
     observerErrorNs: 'observer_error_ns', slowSurvivorPpm: 'slow_ppm', survivorClockLossNs: 'lost_ns',
   },
+  candidate: {
+    fastControllerPpm: 'fast_ppm', controllerErrorNs: 'controller_error_ns', fastObserverPpm: 'fast_ppm',
+    observerErrorNs: 'observer_error_ns',
+  },
 });
+const sourcesOf = slot => boundSources[slot.candidate ? 'candidate' : slot.role];
 export const notMeasuredHere = Object.freeze({
   stopHostNs: 'Deadline to an empty VM scope; observed by the stop latency measurement, not this tool.',
   initiationRealNs: 'Deadline to supervisor stop initiation; observed by the stop latency measurement, not this tool.',
@@ -84,8 +91,11 @@ const cleanText = (value, limit) => typeof value === 'string' && value.trim() !=
   Buffer.byteLength(value) <= limit && !/\p{Cc}/u.test(value);
 
 // The managed phase1 topology bootstrapped for lab loss timing: c1..cN
-// then both hosts, the shape the loss timing plan accepts.
-export function lossClockDeployment(receipt) {
+// then both hosts, the shape the loss timing plan accepts. A candidate, by
+// explicit opt-in only, is the spare cnv-lab-c4 learner of a three-voter
+// deployment (see proof6Candidate in loss-timing.mjs). It is sampled as a
+// separate subject after the guests.
+export function lossClockDeployment(receipt, { candidate } = {}) {
   const voters = receipt?.voters;
   need(receipt?.status === 'deployed' && hex64.test(receipt.build_sha256 ?? '') &&
     /^[0-9a-f]{40}$/.test(receipt.commit ?? '') && uuid.test(receipt.installation_id ?? '') &&
@@ -102,14 +112,21 @@ export function lossClockDeployment(receipt) {
   'The receipt does not describe the managed phase1 slots in order.');
   need(receipt.bootstrap_options?.labLossTiming === true,
     'Measured-lab bounds are only usable in a deployment bootstrapped with --lab-loss-timing.');
+  const guests = receipt.guests.map(slot => ({
+    guest: slot.guest, role: slot.expected_role, node_id: slot.node_id, boot_id: slot.boot_id,
+    management_ipv4: slot.management_ipv4,
+  }));
+  let spare = null;
+  if (candidate !== undefined) {
+    const { guest, role, node_id, boot_id, management_ipv4 } = candidateSlot(candidate, { voters, guests });
+    spare = { guest, role, node_id, boot_id, management_ipv4, candidate: true };
+  }
   return {
     build_sha256: receipt.build_sha256, commit: receipt.commit, installation_id: receipt.installation_id, voters,
-    guests: receipt.guests.map(slot => ({
-      guest: slot.guest, role: slot.expected_role, node_id: slot.node_id, boot_id: slot.boot_id,
-      management_ipv4: slot.management_ipv4,
-    })),
+    guests, candidate: spare,
   };
 }
+const sampled = deployment => (deployment.candidate ? [...deployment.guests, deployment.candidate] : deployment.guests);
 
 // The guest's first line must name this slot, boot and daemon identity.
 function checkHello(hello, slot, deployment) {
@@ -127,7 +144,7 @@ export async function measureLossClocks({ deployment, seconds, intervalMs, condi
   const stop = () => { interrupted = true; };
   io.signals.on('SIGINT', stop);
   io.signals.on('SIGTERM', stop);
-  const guests = deployment.guests.map(slot => ({ slot, session: null, hello: null, samples: [], error: null,
+  const guests = sampled(deployment).map(slot => ({ slot, session: null, hello: null, samples: [], error: null,
     end_discipline: null }));
   const started_utc = io.utc();
   try {
@@ -201,13 +218,14 @@ export function lossClockOutputs(deployment, run, parameters) {
       try { analysis = guestClockBounds(samples, { boot: slot.boot_id, minimumNs }); }
       catch (failure) { refusal = failure.message; }
     }
-    for (const [bound, source] of Object.entries(boundSources[slot.role])) {
+    for (const [bound, source] of Object.entries(sourcesOf(slot))) {
       if (!analysis) missing.push(`${bound} for ${slot.guest}: ${refusal}.`);
       else if (analysis.bounds[source] === null) {
         missing.push(`${bound} for ${slot.guest}: ${analysis.derivation.timer.refused}.`);
       }
     }
-    return { guest: slot.guest, role: slot.role, node_id: slot.node_id, boot_id: slot.boot_id, hello,
+    return { guest: slot.guest, role: slot.role, ...(slot.candidate && { candidate: true }), node_id: slot.node_id,
+      boot_id: slot.boot_id, hello,
       end_discipline, refusal, derivation: analysis?.derivation ?? null, bounds: analysis?.bounds ?? null,
       accepted_samples: analysis?.samples ?? 0, samples };
   });
@@ -219,14 +237,15 @@ export function lossClockOutputs(deployment, run, parameters) {
     parameters: { seconds: parameters.seconds, interval_ms: parameters.intervalMs, timer_period_ms: timerPeriodMs,
       reply_timeout_ms: lossClockLimits.reply_ms, minimum_window_s: lossClockLimits.minimum_window_s },
     reference: { clock: 'Mac process.hrtime (monotonic, stops in Mac sleep)', wall: 'Mac Date.now', mac_sleep_check: macSleepCheck },
-    assumptions, not_measured_here: notMeasuredHere, guests,
+    assumptions, not_measured_here: notMeasuredHere,
+    ...(deployment.candidate && { candidate: candidateRecord(deployment.candidate) }), guests,
   };
   const evidenceBytes = Buffer.from(`${JSON.stringify(evidence)}\n`);
   const evidenceSha = digest(evidenceBytes);
   const receipts = [];
   for (const entry of guests) {
     if (!entry.bounds) continue;
-    for (const [bound, source] of Object.entries(boundSources[entry.role])) {
+    for (const [bound, source] of Object.entries(sourcesOf(entry))) {
       const value = entry.bounds[source];
       if (value === null) continue;
       const receipt = {
@@ -249,9 +268,14 @@ export function lossClockOutputs(deployment, run, parameters) {
     receipts: receipts.map(({ path, bytes, bound, guest, value }) =>
       ({ path, sha256: `sha256:${digest(bytes)}`, bound, guest, conservative_value: value })),
     missing, not_measured_here: notMeasuredHere,
+    ...(deployment.candidate && { candidate: candidateRecord(deployment.candidate) }),
   };
   return { status, evidenceBytes, receipts, index };
 }
+
+const candidateRecord = ({ guest, node_id, boot_id, management_ipv4 }) => ({ guest, role: 'learner', node_id, boot_id,
+  management_ipv4, supplies: Object.keys(boundSources.candidate),
+  note: 'A staged learner outside the voter set, sampled so voter bounds also cover it if it is promoted.' });
 
 // Run only against the lab's own Lima home, the same check tools/lab/lab makes.
 export function labHome(env = process.env) {
@@ -340,13 +364,16 @@ export function defaultIo(deployment) {
     },
     open: (slot, seconds) => openSession(slot.guest,
       [deployment.build_sha256, slot.guest, slot.management_ipv4, String(seconds)], clock),
+    inspectSpare: () => inspectSpare(deployment),
     signals: process,
   };
 }
 
-const usage = 'usage: loss-clock-measure.mjs measure DEPLOY_RECEIPT OUTPUT_DIR [SECONDS [INTERVAL_MS [CONDITION]]]';
+const usage = 'usage: loss-clock-measure.mjs measure [--spare=cnv-lab-c4] DEPLOY_RECEIPT OUTPUT_DIR ' +
+  '[SECONDS [INTERVAL_MS [CONDITION]]]';
 
-export async function main(args, { env = process.env, io, log = console.log } = {}) {
+export async function main(argv, { env = process.env, io, log = console.log } = {}) {
+  const { spare, rest: args } = spareOption(argv);
   const [verb, receiptPath, outputPath, secondsText, intervalText, condition = 'unstated', ...rest] = args;
   need(verb === 'measure' && receiptPath && outputPath && !rest.length, usage);
   const seconds = secondsText === undefined ? lossClockLimits.default_s : Number(secondsText);
@@ -360,7 +387,8 @@ export async function main(args, { env = process.env, io, log = console.log } = 
   need(Math.floor((seconds * 1000) / intervalMs) + 1 <= lossClockLimits.max_samples,
     `At most ${lossClockLimits.max_samples} samples per guest. ${usage}`);
   need(/^[a-z][a-z0-9-]{0,31}$/.test(condition), `CONDITION must be a short lowercase label. ${usage}`);
-  const deployment = lossClockDeployment(JSON.parse(read(receiptPath, 262144)));
+  const receipt = JSON.parse(read(receiptPath, 262144));
+  let deployment = lossClockDeployment(receipt);
   const output = resolve(outputPath);
   need(lstatSync(dirname(output), { throwIfNoEntry: false })?.isDirectory(), 'The output parent must exist.');
   need(!lstatSync(output, { throwIfNoEntry: false }), 'The output directory must not exist.');
@@ -370,6 +398,9 @@ export async function main(args, { env = process.env, io, log = console.log } = 
     for (const key of Object.keys(env)) if (key.startsWith('LIMA_') && key !== 'LIMA_HOME') delete env[key];
     runIo = defaultIo(deployment);
   }
+  // The candidate is read live from the spare before any sample. Its
+  // sampler then refuses another slot, address, boot or identity.
+  if (spare) deployment = lossClockDeployment(receipt, { candidate: proof6Candidate(receipt, await runIo.inspectSpare()) });
   mkdirSync(output, { mode: 0o700 });
   const parameters = { seconds, intervalMs, condition };
   const run = await measureLossClocks({ deployment, ...parameters }, runIo);

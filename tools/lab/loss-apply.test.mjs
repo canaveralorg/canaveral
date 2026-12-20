@@ -83,6 +83,7 @@ const expected = timingSummary(parseLossTimingProfile(profile()));
 // which commits the profile it loaded.
 function cluster(scenario = {}) {
   const calls = [];
+  const want = scenario.expected ?? expected;
   const sim = {
     leader: node(1), term: 4, clock: 0, committed: scenario.committed === undefined ? { status: 'absent' } : scenario.committed,
     voters: Object.fromEntries(voterNames.map((guest, i) => [guest, {
@@ -136,7 +137,7 @@ function cluster(scenario = {}) {
     async inspect({ slot, version, envelopeSha, profileSha }) {
       calls.push(['inspect', slot.guest]);
       assert.equal(version, 2);
-      assert.equal(profileSha, expected.sha256);
+      assert.equal(profileSha, want.sha256);
       assert.match(envelopeSha, /^[0-9a-f]{64}$/);
       if (scenario.inspectFails === slot.guest) throw new Error('Guest transfer or verification failed.');
       const voter = sim.voters[slot.guest];
@@ -167,7 +168,7 @@ function cluster(scenario = {}) {
       if (voter.node === sim.leader) {
         sim.term += 1;
         sim.leader = node(2);
-        if (!scenario.neverCommit) sim.committed = { ...expected };
+        if (!scenario.neverCommit) sim.committed = { ...want };
       }
       scenario.afterRestart?.(sim, slot.guest);
       return { restarted: true, invocation: voter.invocation, loaded: voter.loaded };
@@ -569,4 +570,130 @@ test('phase1 loss timing apply guest refuses foreign files, unmanaged installs a
   const foreign = guest(t, `install -d -m 0755 "$directory"; echo '{"other":1}' > "$file"; chmod 0644 "$file"
     (place ${size} < "$dir/envelope.json") || true; cat "$file"`);
   assert.equal(foreign.stdout.trim(), '{"other":1}');
+});
+
+// Proof 6's three-voter deployment with its spare cnv-lab-c4 staged as a
+// learner (node 4, boot 4) that replicates whatever the voters commit.
+const receipt3 = () => ({ ...receipt({ voters: 3 }), roster: { membership: { voterSets: [[node(1), node(2), node(3)]] } } });
+const spareInspection = (fields = {}) => ({
+  build_sha256: pin, address: '192.168.104.5', boot_id: boot(4), active: true,
+  identity: { installation_id: installation, node_id: node(4), epoch: 1, replicated: true }, replicated: true,
+  pending: false, replacing_build: false, mesh_endpoints: null,
+  lab_settings: { lab_raft_cuts: false, lab_loss_timing_profile: true }, lab_guest: true, ...fields,
+});
+const candidate = Object.freeze({ guest: 'cnv-lab-c4', role: 'control', node_id: node(4), boot_id: boot(4),
+  management_ipv4: '192.168.104.5' });
+// c4 measures voter bounds only; survivor bounds come from the mesh guests.
+function spareMeasurements() {
+  const list = [];
+  for (const [bound, rule] of Object.entries(boundRules)) {
+    const subjects = rule.subjects === 'host' ? [5, 6] : rule.subjects === 'voters' ? [1, 2, 3, 4] : [1, 2, 3, 5, 6];
+    for (const n of subjects) list.push(measurement(bound, n));
+  }
+  return list;
+}
+const spareExpected = timingSummary(parseLossTimingProfile(profile({ list: spareMeasurements() })));
+function spareCluster(scenario = {}, { inspection = spareInspection(), learner } = {}) {
+  const peers = Array.from({ length: 4 }, () => ({ directPathVerified: true }));
+  const io = cluster({ expected: spareExpected, ...scenario, onStatus(sim, slot, state) {
+    state.mesh = { gate: 'open', peers };
+    if (slot.guest === 'cnv-lab-c4') {
+      Object.assign(state, { identity: { installation_id: installation, node_id: node(4) }, controlJoinRole: 'learner' });
+      learner?.(sim, state);
+    }
+    scenario.onStatus?.(sim, slot, state);
+  } });
+  io.inspectSpare = async () => { io.calls.push(['inspectSpare']); return inspection; };
+  return io;
+}
+
+test('phase1 loss timing apply with a candidate learner confirms it before and after and never restarts it', async () => {
+  const list = spareMeasurements();
+  const spareInput = fields => input({ receipt: receipt3(), profileBytes: profile({ list }), measurementBytes: list,
+    candidate, ...fields });
+  // The learner catches up one poll after the commit.
+  let lag = 1;
+  const io = spareCluster({}, { learner(sim, state) {
+    if (sim.committed.status === 'applied' && lag-- > 0) state.lossTiming = { status: 'absent' };
+  } });
+  const result = await applyLossTiming(spareInput(), io, limits);
+  assert.equal(result.status, 'applied', result.error);
+  assert.deepEqual(result.deployment.voters, 3);
+  assert.deepEqual(result.order, ['cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-c1']);
+  assert.deepEqual(changes(io), ['c2', 'c3', 'c1'].flatMap(slot => [['place', `cnv-lab-${slot}`], ['restart', `cnv-lab-${slot}`]]));
+  assert.ok(!io.calls.some(([verb, guest]) => verb !== 'status' && guest === 'cnv-lab-c4'));
+  assert.deepEqual(io.calls[0], ['inspectSpare']);
+  assert.deepEqual(result.candidate, { ...candidate, role: 'learner' });
+  assert.deepEqual(result.measured_voters, ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-c4']);
+  assert.deepEqual(Object.keys(result.confirmed), ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-c4']);
+  for (const summary of Object.values(result.confirmed)) assert.deepEqual(summary, spareExpected);
+  assert.equal(lag, -1, 'the confirmation waited for the learner');
+
+  // A rerun with every voter current still confirms the learner and changes nothing.
+  const again = spareCluster({ committed: { ...spareExpected } });
+  const rerun = await applyLossTiming(spareInput(), again, limits);
+  assert.equal(rerun.status, 'applied', rerun.error);
+  assert.equal(rerun.changed, false);
+  assert.deepEqual(changes(again), []);
+  assert.ok(!again.calls.some(([verb]) => verb === 'inspect'));
+  assert.deepEqual(rerun.confirmed['cnv-lab-c4'], spareExpected);
+  const behind = spareCluster({ committed: { ...spareExpected } }, { learner(sim, state) { state.lossTiming = { status: 'absent' }; } });
+  const waited = await applyLossTiming(spareInput(), behind, limits);
+  assert.equal(waited.status, 'unconfirmed');
+  assert.deepEqual(waited.observed['cnv-lab-c4'], { status: 'absent' });
+
+  // Before any change: the live spare must still be the candidate.
+  for (const [inspection, error] of [
+    [spareInspection({ boot_id: boot(9) }), /live spare is not the candidate/],
+    [spareInspection({ address: '192.168.104.9' }), /live spare is not the candidate/],
+    [spareInspection({ build_sha256: 'c'.repeat(64) }), /staged build/],
+    [spareInspection({ active: false }), /service must be active/],
+  ]) {
+    const refused = spareCluster({}, { inspection });
+    await assert.rejects(applyLossTiming(spareInput(), refused, limits), error);
+    assert.deepEqual(changes(refused), []);
+  }
+  for (const [learner, error] of [
+    [(sim, state) => { state.controlJoinRole = 'voter'; }, /not learner/],
+    [(sim, state) => { state.boot_id = boot(9); }, /candidate's boot or daemon changed/],
+  ]) {
+    const refused = spareCluster({}, { learner });
+    await assert.rejects(applyLossTiming(spareInput(), refused, limits), error);
+    assert.deepEqual(changes(refused), []);
+  }
+  // Without opt-in the spare's receipts are refused as before.
+  await assert.rejects(applyLossTiming(spareInput({ candidate: undefined }), spareCluster(), limits), /outside this deployment/);
+
+  // A learner promoted or rebooted while confirming aborts after the change.
+  for (const [learner, error] of [
+    [(sim, state) => { if (sim.committed.status === 'applied') state.controlJoinRole = 'voter'; }, /cnv-lab-c4 became a voter/],
+    [(sim, state) => { if (sim.committed.status === 'applied') state.boot_id = boot(9); }, /cnv-lab-c4 booted again/],
+  ]) {
+    const promoted = await applyLossTiming(spareInput(), spareCluster({}, { learner }), limits);
+    assert.equal(promoted.status, 'aborted');
+    assert.match(promoted.error, error);
+  }
+});
+
+test('phase1 apply-timing with --spare reads the candidate from the live spare', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'cnv-loss-apply-spare.'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const list = spareMeasurements();
+  const paths = list.map((bytes, i) => { const path = join(directory, `m${i}.json`); writeFileSync(path, bytes); return path; });
+  writeFileSync(join(directory, 'receipt.json'), JSON.stringify(receipt3()));
+  writeFileSync(join(directory, 'profile.json'), profile({ list }));
+  let printed;
+  const args = ['apply', '--spare=cnv-lab-c4', join(directory, 'receipt.json'), join(directory, 'profile.json'), '2', ...paths];
+  const io = spareCluster();
+  assert.equal(await main(args, { io, log: text => { printed = text; }, limits }), 0);
+  const result = JSON.parse(printed);
+  assert.equal(result.status, 'applied');
+  assert.deepEqual(result.candidate, { ...candidate, role: 'learner' });
+  assert.equal(io.calls.filter(([verb]) => verb === 'inspectSpare').length, 2, 'read for the candidate, then confirmed');
+  const plain = spareCluster();
+  await assert.rejects(main(args.filter(arg => !arg.startsWith('--spare')), { io: plain, log: () => {}, limits }),
+    /outside this deployment/);
+  assert.ok(!plain.calls.some(([verb]) => verb === 'inspectSpare'));
+  await assert.rejects(main(['apply', '--spare=cnv-lab-c2', ...args.slice(2)], { io: plain, log: () => {}, limits }),
+    /takes only cnv-lab-c4/);
 });

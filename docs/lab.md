@@ -775,6 +775,52 @@ and deploy and measure again. A daemon that stays active but logs
 `lab_loss_timing_profile_stale` ignored the file because it names another
 installation. Check that the receipt is the current deployment's.
 
+### Cover a staged spare learner
+
+Proof 6 promotes the spare `cnv-lab-c4` to a fourth voter, which may then
+lead. A profile composed on the three-voter deployment bounds controller and
+observer error on c1 to c3 only, so a run in which c4 leads is
+inconclusive. With an explicit opt-in, the loss tools also measure and
+cover c4 while it is a staged, caught-up learner of the same deployment.
+The voters, hosts, deployment receipt, boots, lab controls, quorum and
+rolling order stay as they are, and so does every production policy.
+
+Stage c4 as a learner first (proof 6 owns that). Then give
+`--spare=cnv-lab-c4` to each step, with the same three-voter receipt:
+
+```sh
+node tools/lab/loss-clock-measure.mjs measure --spare=cnv-lab-c4 DEPLOY_RECEIPT OUTPUT_DIR [SECONDS ...]
+node tools/lab/loss-profile-compose.mjs --spare=cnv-lab-c4 DEPLOY_RECEIPT VERSION NEW_PROFILE_JSON MEASUREMENT...
+node tools/lab/loss-apply.mjs apply --spare=cnv-lab-c4 DEPLOY_RECEIPT NEW_PROFILE_JSON VERSION APPLY_RECEIPT...
+```
+
+Run them with the deployment's `CANAVERAL_LAB_HOME`. Each step reads c4 with
+the read-only `inspect` operation and refuses unless it holds the receipt's
+staged build, this installation's replicated control store under a node ID
+of its own, an active service with the receipt's lab control settings, no
+mesh, nothing pending and a spare address. The recorded node and boot are
+the candidate. The measurement samples c4 after the other guests and writes
+receipts for the four voter bounds only (`fastControllerPpm`,
+`controllerErrorNs`, `fastObserverPpm`, `observerErrorNs`). c4 has no mesh,
+so the survivor bounds still come from the five mesh guests. With the
+opt-in, every voter bound needs c4's receipt as well, and a profile value
+below c4's measurement is refused.
+
+The plan, composition and apply also need c4's `status --local` to show
+the same boot, node and installation, `controlJoinRole` `learner`, lab loss
+timing, the voters' leader and term, and no newer or conflicting profile.
+Apply places no file on c4 and never restarts it. It reads c4 again before
+any change and refuses a different build, boot, node or address. It then
+waits until c4 reports the committed summary too. A c4 that reboots,
+changes identity or reports `voter` while apply confirms stops it with
+status `aborted`. Outputs name the `candidate` and the `measured_voters`.
+
+Without `--spare`, a receipt measured on c4 is outside the deployment and
+refused, as before. The pure functions take the same opt-in as a
+`{ candidate }` option: `proof6Candidate(receipt, inspection)` in
+`loss-timing.mjs` returns it, and `profileCoverage` checks offline which
+voters a profile's voter bounds cover.
+
 ### Apply a profile to the two-voter pair
 
 `apply-timing` refuses two voters and always will, because restarting

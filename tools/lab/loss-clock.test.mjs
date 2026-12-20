@@ -12,6 +12,7 @@ import { ceilDiv, fastBound, floorDiv, guestClockBounds, slowBound } from './los
 import {
   boundSources, labHome, lossClockDeployment, main, measurementKind, notMeasuredHere, openSession,
 } from './loss-clock-measure.mjs';
+import { lossTimingDeployment as timingDeployment, parseMeasurement } from './loss-timing.mjs';
 import { digest } from './phase1-transfer.mjs';
 
 const guestScript = fileURLToPath(new URL('./loss-clock-guest.sh', import.meta.url));
@@ -500,4 +501,89 @@ test('phase1 loss clock guest checks its slot and answers read-only clock sample
     assert.equal(refused.stdout, '');
     assert.equal(refused.log, '');
   }
+});
+
+// Proof 6's three-voter deployment with its spare cnv-lab-c4 staged as a
+// learner (node 4, boot 4). The candidate is read from c4's inspect reply.
+const receipt3 = () => ({ ...receipt({ voters: 3 }), lab_controls: { raftCuts: false, lossTimingProfile: true },
+  roster: { membership: { voterSets: [[node(1), node(2), node(3)]] } } });
+const spareInspection = (fields = {}) => ({
+  build_sha256: pin, address: '192.168.104.5', boot_id: boot(4), active: true,
+  identity: { installation_id: installation, node_id: node(4), epoch: 1, replicated: true }, replicated: true,
+  pending: false, replacing_build: false, mesh_endpoints: null,
+  lab_settings: { lab_raft_cuts: false, lab_loss_timing_profile: true }, lab_guest: true, ...fields,
+});
+const voterBounds = ['controllerErrorNs', 'fastControllerPpm', 'fastObserverPpm', 'observerErrorNs'];
+
+test('phase1 loss clock run samples an opted-in spare learner for the voter bounds only', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'cnv-loss-clock-spare.'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const receiptPath = join(directory, 'receipt.json');
+  writeFileSync(receiptPath, JSON.stringify(receipt3()));
+  const candidate = { guest: 'cnv-lab-c4', role: 'control', node_id: node(4), boot_id: boot(4),
+    management_ipv4: '192.168.104.5' };
+  const spareIo = (inspection = spareInspection(), guests = {}) => {
+    const io = fakeIo(lossClockDeployment(receipt3(), { candidate }), { ...slowHosts, ...guests });
+    io.inspectSpare = async () => { io.calls.push(['inspectSpare']); return inspection; };
+    return io;
+  };
+
+  const io = spareIo(undefined, { 'cnv-lab-c4': { ratePpm: 1_000_070n } });
+  const output = join(directory, 'spare');
+  assert.equal(await main(['measure', '--spare=cnv-lab-c4', receiptPath, output, '300'], { io, log: () => {} }), 0);
+  // The spare is read before any guest session opens.
+  assert.deepEqual(io.calls[0], ['inspectSpare']);
+  assert.deepEqual(io.calls.filter(call => call[0] === 'open').map(call => call[1]),
+    ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-h1', 'cnv-lab-h2', 'cnv-lab-c4']);
+  const index = JSON.parse(readFileSync(join(output, 'index.json'), 'utf8'));
+  assert.equal(index.status, 'measured');
+  assert.equal(index.candidate.guest, 'cnv-lab-c4');
+  assert.equal(index.candidate.role, 'learner');
+  assert.deepEqual(index.candidate.supplies, Object.keys(boundSources.candidate));
+  assert.equal(index.receipts.length, 3 * 6 + 2 * 4 + 4);
+  const spare = index.receipts.filter(entry => entry.guest === 'cnv-lab-c4');
+  assert.deepEqual(spare.map(entry => entry.bound).sort(), voterBounds);
+  const evidenceBytes = readFileSync(join(output, 'evidence.json'));
+  const evidence = JSON.parse(evidenceBytes);
+  assert.equal(evidence.guests.at(-1).guest, 'cnv-lab-c4');
+  assert.equal(evidence.guests.at(-1).candidate, true);
+  assert.equal(evidence.guests.filter(guest => guest.candidate).length, 1);
+  const opted = timingDeployment(receipt3(), { candidate });
+  for (const entry of spare) {
+    const bytes = readFileSync(join(output, entry.path));
+    const parsed = JSON.parse(bytes);
+    assert.deepEqual(parsed.subject, { node_id: node(4), boot_id: boot(4) });
+    assert.ok(parsed.method.includes(digest(evidenceBytes)));
+    // The plan reads it only for an opted-in candidate.
+    assert.equal(parseMeasurement(bytes, opted).guest, 'cnv-lab-c4');
+    assert.throws(() => parseMeasurement(bytes, timingDeployment(receipt3())), /outside this deployment/);
+  }
+  assert.ok(BigInt(spare.find(entry => entry.bound === 'fastControllerPpm').conservative_value) >= 1_000_070n);
+
+  // Without opt-in nothing reads or samples the spare.
+  const plain = spareIo();
+  const ordinary = join(directory, 'ordinary');
+  assert.equal(await main(['measure', receiptPath, ordinary, '300'], { io: plain, log: () => {} }), 0);
+  assert.ok(!plain.calls.some(call => call[0] === 'inspectSpare' || call[1] === 'cnv-lab-c4'));
+  const plainIndex = JSON.parse(readFileSync(join(ordinary, 'index.json'), 'utf8'));
+  assert.equal(plainIndex.candidate, undefined);
+  assert.equal(plainIndex.receipts.length, 3 * 6 + 2 * 4);
+
+  // A refused flag or spare changes nothing and opens no session.
+  for (const [args, inspection, error] of [
+    [['--spare=cnv-lab-c3'], undefined, /takes only cnv-lab-c4/],
+    [['--spare=cnv-lab-c4', '--spare=cnv-lab-c4'], undefined, /more than once/],
+    [['--spare=cnv-lab-c4'], spareInspection({ build_sha256: 'c'.repeat(64) }), /staged build/],
+    [['--spare=cnv-lab-c4'], spareInspection({ replicated: false }), /replicated control store/],
+  ]) {
+    const refused = spareIo(inspection);
+    const out = join(directory, `refused-${refused.calls.length}-${Math.random()}`);
+    await assert.rejects(main(['measure', ...args, receiptPath, out, '300'], { io: refused, log: () => {} }), error);
+    assert.ok(!refused.calls.some(call => call[0] === 'open'));
+    assert.ok(!existsSync(out));
+  }
+  const four = join(directory, 'four.json');
+  writeFileSync(four, JSON.stringify({ ...receipt(), roster: receipt3().roster }));
+  await assert.rejects(main(['measure', '--spare=cnv-lab-c4', four, join(directory, 'none'), '300'],
+    { io: spareIo(), log: () => {} }), /three-voter receipt/);
 });

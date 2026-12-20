@@ -13,7 +13,9 @@ import { main as apply } from './loss-apply.mjs';
 import { main as measureClocks } from './loss-clock-measure.mjs';
 import { main, renewalWindowMs } from './loss-profile-compose.mjs';
 import { main as measureStop, runKind } from './loss-stop.mjs';
-import { canonicalProfile, parseLossTimingProfile, planLossTiming, timingSummary } from './loss-timing.mjs';
+import {
+  canonicalProfile, parseLossTimingProfile, planLossTiming, profileCoverage, proof6Candidate, timingSummary,
+} from './loss-timing.mjs';
 import { digest } from './phase1-transfer.mjs';
 
 const node = n => `10000000-0000-0000-0000-00000000000${n}`;
@@ -313,4 +315,105 @@ test('phase1 loss profile writes nothing without complete, matching and current 
   await refused(/holds no .json measurement receipts/, {}, { list: [empty] });
   await assert.rejects(main([receiptPath, '2', join(directory, 'none.json')], { io: guests() }), /usage/);
   await assert.rejects(main([receiptPath, '0', join(directory, 'none.json'), ...paths], { io: guests() }), /usage/);
+});
+
+// Proof 6 stages cnv-lab-c4 as a caught-up learner on the same three-voter
+// deployment. Its simulated clock (node 4) runs faster than c1 to c3.
+const spareReceipt = { ...receipt, roster: { membership: { voterSets: [[node(1), node(2), node(3)]] } } };
+const spareInspection = {
+  build_sha256: pin, address: '192.168.104.5', boot_id: boot(4), active: true,
+  identity: { installation_id: installation, node_id: node(4), epoch: 1, replicated: true }, replicated: true,
+  pending: false, replacing_build: false, mesh_endpoints: null,
+  lab_settings: { lab_raft_cuts: false, lab_loss_timing_profile: true }, lab_guest: true,
+};
+function spareGuests(scenario = {}) {
+  const io = guests(scenario);
+  const deploy = io.deploy;
+  io.deploy = async (slot, operation) => {
+    const state = await deploy(slot, operation);
+    if (slot.guest !== 'cnv-lab-c4') return state;
+    return { ...state, identity: { installation_id: installation, node_id: node(4) }, controlJoinRole: 'learner',
+      ...scenario.spare };
+  };
+  io.inspectSpare = async () => { io.calls.push(['inspectSpare']); return scenario.inspection ?? spareInspection; };
+  return io;
+}
+
+test('phase1 loss profile with a spare learner covers it in every voter bound through the apply preflight', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'cnv-loss-profile-spare.'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const receiptPath = join(directory, 'receipt.json');
+  writeFileSync(receiptPath, JSON.stringify(spareReceipt));
+  const quiet = { log: () => {} };
+  const clock = join(directory, 'clock');
+  assert.equal(await measureClocks(['measure', '--spare=cnv-lab-c4', receiptPath, clock, '300'],
+    { ...quiet, io: { ...clockIo(), inspectSpare: async () => spareInspection } }), 0);
+  const paths = readdirSync(join(clock, 'receipts')).map(name => join(clock, 'receipts', name));
+  for (const [host, endpoint, stops] of [['cnv-lab-h1', 5, [310n * ms]], ['cnv-lab-h2', 6, [450n * ms]]]) {
+    const runs = join(directory, host);
+    stopRecords(runs, host, endpoint, stops);
+    assert.equal(await measureStop(['assess', receiptPath, host, runs, join(clock, `receipts/${host}.slowHostPpm.json`),
+      join(clock, `receipts/${host}.lostHostNs.json`)], quiet), 0);
+    paths.push(join(runs, `stopHostNs-${host}.json`), join(runs, `initiationRealNs-${host}.json`));
+  }
+  const measured = paths.map(path => JSON.parse(readFileSync(path, 'utf8')));
+  const c4 = bound => Number(measured.find(m => m.bound === bound && m.subject.node_id === node(4)).conservative_value);
+  const largest = bound => Math.max(...measured.filter(m => m.bound === bound).map(m => Number(m.conservative_value)));
+
+  let output;
+  const compose = (args, io) => main(args, { io, log: text => { output = JSON.parse(text); } });
+  const profilePath = join(directory, 'profile.json');
+  const io = spareGuests();
+  assert.equal(await compose(['--spare=cnv-lab-c4', receiptPath, '3', profilePath, ...paths], io), 0, JSON.stringify(output));
+  const composed = output;
+  assert.deepEqual(io.calls[0], ['inspectSpare']);
+  assert.deepEqual(output.candidate, { guest: 'cnv-lab-c4', role: 'learner', node_id: node(4), boot_id: boot(4),
+    management_ipv4: '192.168.104.5' });
+  assert.deepEqual(output.measured_voters, ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-c4']);
+  assert.deepEqual(output.apply_receipts, paths);
+  assert.deepEqual(output.unused_measurements, []);
+  assert.match(output.evidence, /^lab composition from running executions and learner cnv-lab-c4 lab-measurements:sha256:/);
+  const bytes = readFileSync(profilePath);
+  const profile = parseLossTimingProfile(bytes, 3);
+  // c4's clock is the fastest, so it sets every rate bound it takes part in.
+  assert.equal(profile.executions[e1].fastControllerPpm, c4('fastControllerPpm'));
+  assert.equal(profile.executions[e1].fastControllerPpm, largest('fastControllerPpm'));
+  assert.equal(profile.meshDrain.fastObserverPpm, c4('fastObserverPpm'));
+  assert.equal(profile.executions[e2].controllerErrorNs, largest('controllerErrorNs'));
+  assert.ok(profile.executions[e2].controllerErrorNs >= c4('controllerErrorNs'));
+  assert.ok(profile.meshDrain.observerErrorNs >= c4('observerErrorNs'));
+
+  // Without opt-in the spare's receipts are refused, as before, and nothing is written.
+  const plain = spareGuests();
+  await assert.rejects(compose([receiptPath, '3', join(directory, 'plain.json'), ...paths], plain), /outside this deployment/);
+  assert.ok(!plain.calls.some(([verb]) => verb === 'inspectSpare'));
+  assert.equal(existsSync(join(directory, 'plain.json')), false);
+  // Without c4's receipts the opted-in profile is missing evidence.
+  const missing = await compose(['--spare=cnv-lab-c4', receiptPath, '3', join(directory, 'gap.json'),
+    ...paths.filter(path => !path.endsWith('c4.controllerErrorNs.json'))], spareGuests());
+  assert.equal(missing, 3);
+  assert.deepEqual(output.missing, [e1, e2].map(execution => `controllerErrorNs for cnv-lab-c4 (execution ${execution}).`));
+  // A learner that was promoted, or a spare on another boot, refuses.
+  await assert.rejects(compose(['--spare=cnv-lab-c4', receiptPath, '3', join(directory, 'voter.json'), ...paths],
+    spareGuests({ spare: { controlJoinRole: 'voter' } })), /not learner/);
+  await assert.rejects(compose(['--spare=cnv-lab-c4', receiptPath, '3', join(directory, 'boot.json'), ...paths],
+    spareGuests({ inspection: { ...spareInspection, boot_id: boot(9) } })), /outside this deployment/);
+
+  // The offline coverage the lead checks against proof 6's evidence.
+  const covered = profileCoverage({ receipt: spareReceipt, profileBytes: bytes, version: 3,
+    measurementBytes: paths.map(path => readFileSync(path)), executions: { [e1]: 'cnv-lab-h1', [e2]: 'cnv-lab-h2' },
+    candidate: proof6Candidate(spareReceipt, spareInspection) });
+  assert.equal(covered.status, 'covered');
+  assert.equal(covered.sha256, composed.sha256);
+  assert.deepEqual(covered.measured_voters, composed.measured_voters);
+
+  // The apply preflight confirms the candidate and reaches the first change.
+  const applying = spareGuests();
+  await assert.rejects(apply(['apply', '--spare=cnv-lab-c4', receiptPath, profilePath, '3', ...paths],
+    { io: applying, log: () => {} }), /preflight passed/);
+  assert.equal(applying.calls.filter(([verb]) => verb === 'inspectSpare').length, 2);
+  assert.ok(applying.calls.some(call => call.join(' ') === 'status cnv-lab-c4'));
+  assert.ok(!applying.calls.some(([verb, guest]) => verb === 'inspect' && guest === 'cnv-lab-c4'));
+  await assert.rejects(apply(['apply', receiptPath, profilePath, '3', ...paths], { io: spareGuests(), log: () => {} }),
+    /outside this deployment/);
 });

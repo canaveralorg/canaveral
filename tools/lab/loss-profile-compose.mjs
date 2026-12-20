@@ -10,8 +10,9 @@ import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import {
-  actualExecutions, buildLossTimingProfile, canonicalProfile, defaultIo, labHome, lossTimingDeployment,
-  parseLossTimingProfile, parseMeasurement, planLossTiming, timingSummary, usesMeasurement,
+  actualExecutions, buildLossTimingProfile, canonicalProfile, candidateSummary, defaultIo, labHome,
+  lossTimingDeployment, parseLossTimingProfile, parseMeasurement, planLossTiming, proof6Candidate, spareOption,
+  timingSummary, usesMeasurement,
 } from './loss-timing.mjs';
 import { digest, read } from './phase1-transfer.mjs';
 
@@ -77,9 +78,11 @@ async function liveExecutions(deployment, io) {
 }
 
 // `files` are {path, bytes} measurement receipts. Those that no bound of the
-// running executions uses are reported and kept out of the evidence.
-export async function composeLossProfile({ receipt, version, files }, io) {
-  const deployment = lossTimingDeployment(receipt);
+// running executions uses are reported and kept out of the evidence. With an
+// opted-in candidate (proof6Candidate), every voter bound also needs the
+// candidate's receipt, and the plan confirms it is still the same learner.
+export async function composeLossProfile({ receipt, version, files, candidate }, io) {
+  const deployment = lossTimingDeployment(receipt, { candidate });
   const all = files.map(file => ({ ...file, ...parseMeasurement(file.bytes, deployment) }));
   need(new Set(all.map(m => m.sha256)).size === all.length, 'A measurement is given twice.');
   const { executions, missing } = await liveExecutions(deployment, io);
@@ -92,7 +95,8 @@ export async function composeLossProfile({ receipt, version, files }, io) {
   let built;
   try {
     built = buildLossTimingProfile({
-      receipt, version, evidence: 'lab composition from running executions', meshDrain: true, measurementBytes,
+      receipt, version, evidence: `lab composition from running executions${candidate ? ` and learner ${candidate.guest}` : ''}`,
+      meshDrain: true, measurementBytes, candidate,
       executions: Object.fromEntries(executions.map(({ execution, host }) => [execution, host.guest])),
     });
   } catch (error) {
@@ -106,13 +110,15 @@ export async function composeLossProfile({ receipt, version, files }, io) {
   const { sha256 } = timingSummary(profile);
   need(digest(profileBytes) === sha256, 'The profile bytes are not canonical.');
 
-  const plan = await planLossTiming({ receipt, profileBytes, version, measurementBytes }, io);
+  const plan = await planLossTiming({ receipt, profileBytes, version, measurementBytes }, io, { candidate });
   if (plan.status !== 'qualified') return { status: 'missing_evidence', missing: plan.missing };
   need(plan.profile.executions.every(entry => entry.live),
     'A composed execution stopped before the plan; run the composition again.');
   return {
     status: 'composed', profileBytes, version, sha256, evidence: profile.evidence,
     executions: executions.map(({ execution, host }) => ({ execution, host: host.guest })),
+    measured_voters: plan.measured_voters,
+    ...(deployment.candidate && { candidate: candidateSummary(deployment.candidate, 'learner') }),
     apply_receipts: used.map(m => m.path),
     unused_measurements: all.filter(m => !used.includes(m))
       .map(({ path, sha256: digested, bound, guest }) => ({ path, sha256: `sha256:${digested}`, bound, guest })),
@@ -130,9 +136,10 @@ function receiptFiles(paths) {
   });
 }
 
-const usage = 'usage: loss-profile-compose.mjs DEPLOY_RECEIPT VERSION NEW_PROFILE_JSON MEASUREMENT...';
+const usage = 'usage: loss-profile-compose.mjs [--spare=cnv-lab-c4] DEPLOY_RECEIPT VERSION NEW_PROFILE_JSON MEASUREMENT...';
 
-export async function main(args, { env = process.env, io, log = console.log } = {}) {
+export async function main(argv, { env = process.env, io, log = console.log } = {}) {
+  const { spare, rest: args } = spareOption(argv);
   const [receiptPath, version, outputPath, ...measurements] = args;
   need(receiptPath && /^[1-9][0-9]{0,14}$/.test(version ?? '') && outputPath && measurements.length, usage);
   const output = resolve(outputPath);
@@ -146,7 +153,9 @@ export async function main(args, { env = process.env, io, log = console.log } = 
     for (const key of Object.keys(env)) if (key.startsWith('LIMA_') && key !== 'LIMA_HOME') delete env[key];
     runIo = { ...defaultIo(receipt), sleep };
   }
-  const { profileBytes, ...result } = await composeLossProfile({ receipt, version: Number(version), files }, runIo);
+  const candidate = spare ? proof6Candidate(receipt, await runIo.inspectSpare()) : undefined;
+  const { profileBytes, ...result } = await composeLossProfile({ receipt, version: Number(version), files, candidate },
+    runIo);
   if (profileBytes) writeFileSync(output, profileBytes, { flag: 'wx', mode: 0o600 });
   log(JSON.stringify({ label, ...result, applied: false, ...(profileBytes && { profile: output }) }));
   return exitCodes[result.status];
