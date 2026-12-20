@@ -435,11 +435,12 @@ fn envelope(
     if header.boundary.position != crate::replication::LogPosition::from_log_id(&id) {
         return Err(invalid("invalid snapshot boundary identity"));
     }
-    if !header.renewals.valid(identity, id) {
-        return Err(invalid("invalid snapshot renewal history"));
-    }
     if !header.control.valid_snapshot(identity, id, membership) {
         return Err(invalid("invalid snapshot control state"));
+    }
+    // The validated recovery bases say which epoch wrote each grant.
+    if !header.renewals.valid(identity, header.control.epochs(), id) {
+        return Err(invalid("invalid snapshot renewal history"));
     }
     Ok((header, body))
 }

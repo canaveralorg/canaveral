@@ -1815,3 +1815,365 @@ async fn a_witness_binds_one_candidate_file_publication_and_epoch() {
     assert_eq!(dump(&path), written);
     assert_eq!((frozen_bytes(&candidate), frozen_bytes(&source)), frozen);
 }
+
+/// A member that joins the recovery epoch.
+const JOINER: u128 = 9;
+
+/// Append a blank entry at the frozen log's tail, which the seed replays.
+fn append(survivor: &Survivor, term: u64) -> LogPosition {
+    let db = survivor.db();
+    let tail = raft::durable_tail(&db).unwrap().unwrap();
+    let id = position(term, survivor.local.node_id.as_u128(), tail.index + 1);
+    db.execute(
+        "INSERT INTO raft_log (position, entry) VALUES (?1, ?2)",
+        params![
+            sql_index(id.index).unwrap(),
+            encode(&Entry {
+                log_id: id,
+                payload: Payload::Blank,
+            })
+            .unwrap()
+        ],
+    )
+    .unwrap();
+    LogPosition::from_log_id(&id)
+}
+
+/// The holds an old epoch leaves in its replicated state, as JSON.
+#[derive(Clone, Debug, PartialEq)]
+struct Holds {
+    /// The control state's offers, activation and dispatch capability.
+    control: serde_json::Value,
+    /// The retained renewal confirmations.
+    renewals: serde_json::Value,
+}
+
+const HOLD_FIELDS: [&str; 4] = [
+    "vm_dispatch",
+    "maintenance_offer",
+    "prior_maintenance_offers",
+    "maintenance_activations",
+];
+
+/// The old-epoch holds a store's replicated state carries.
+fn inherited(db: &Connection) -> Holds {
+    let state = serde_json::to_value(control_state(db).unwrap()).unwrap();
+    Holds {
+        control: HOLD_FIELDS
+            .iter()
+            .map(|field| ((*field).to_owned(), state[*field].clone()))
+            .collect::<serde_json::Map<_, _>>()
+            .into(),
+        renewals: raft_state::<serde_json::Value>(db, "renewal_history")
+            .unwrap()
+            .unwrap(),
+    }
+}
+
+fn recovery_bases(db: &Connection) -> Vec<LogPosition> {
+    control_state(db).unwrap().recovery_bases
+}
+
+/// Plant, at five new tail positions of the frozen source log, the holds
+/// the old epoch's leadership left: a renewal confirmation, an offer, its
+/// activation and a successor offer, with the dispatch capability they
+/// need. `edit` may then alter the planted JSON.
+fn plant_holds(
+    source: &Survivor,
+    intent: &Intent,
+    edit: impl FnOnce(&mut serde_json::Value, &mut serde_json::Value),
+) -> Holds {
+    use crate::replication::{
+        CommittedMaintenanceActivation, CommittedMaintenanceOffer, LeaderCommandAuthority,
+        MaintenanceAcknowledgement, MaintenanceHostRequests, MaintenanceProposal,
+    };
+    let term = raft::durable_tail(&source.db())
+        .unwrap()
+        .unwrap()
+        .committed_leader_id()
+        .term;
+    let at: Vec<_> = (0..5).map(|_| append(source, term)).collect();
+    let leader = PeerIdentity::from_marker(source.local, 1);
+    let authority = LeaderCommandAuthority {
+        leader,
+        term,
+        membership: Revision {
+            term: intent.activation.term,
+            leader: intent.activation.leader,
+            index: intent.activation.index,
+        },
+    };
+    let host = canaveral_domain::NodeActor {
+        node_id: Uuid::from_u128(30),
+        incarnation: 1,
+    };
+    let challenges = vec![Uuid::from_u128(31)];
+    let proposal = MaintenanceProposal {
+        hosts: vec![MaintenanceHostRequests {
+            host,
+            challenges: challenges.clone(),
+        }],
+        duration_ns: 1,
+    };
+    let offer = |position| CommittedMaintenanceOffer {
+        authority,
+        position,
+        proposal: proposal.clone(),
+    };
+    let db = source.db();
+    let mut state = control_state(&db).unwrap();
+    state.prior_maintenance_offers = vec![offer(at[2])];
+    state.maintenance_offer = Some(offer(at[4]));
+    state.maintenance_activations = vec![CommittedMaintenanceActivation {
+        authority,
+        position: at[3],
+        offer: at[2],
+        acknowledgements: vec![MaintenanceAcknowledgement {
+            host,
+            offer: at[2],
+            challenges,
+        }],
+    }];
+    let mut control = serde_json::to_value(&state).unwrap();
+    control["vm_dispatch"] = serde_json::json!({
+        "first": at[0],
+        "peers": { leader.node_id.to_string(): leader },
+    });
+    let mut renewals = serde_json::json!([{
+        "authority": authority,
+        "intent": at[0],
+        "confirmation": at[1],
+        "command": crate::tests::initialise(crate::Identity {
+            installation_id: source.local.installation_id,
+            node_id: source.local.node_id,
+        }),
+        "outcome": canaveral_domain::Outcome::V1(
+            canaveral_domain::Applied::Recorded { version: 3 }
+        ),
+    }]);
+    edit(&mut control, &mut renewals);
+    let state: ControlState = serde_json::from_value(control).unwrap();
+    save_control_state(&db, &state).unwrap();
+    save_raft_state(&db, "renewal_history", &renewals).unwrap();
+    inherited(&db)
+}
+
+/// A recovery ready to publish whose selected image carries old-epoch holds.
+async fn seeded_with_holds(
+    edit: impl FnOnce(&mut serde_json::Value, &mut serde_json::Value),
+) -> (Survivor, Survivor, Holds) {
+    let (candidate, source, intent) = pair().await;
+    let planted = plant_holds(&source, &intent, edit);
+    pledge(&candidate, Some(&source), &intent).await;
+    seed(&candidate, &source).await;
+    (candidate, source, planted)
+}
+
+fn refusal(image: &mut std::fs::File, marker: StoreMarker) -> String {
+    snapshot::validate(image, marker, crate::SnapshotLimits::default())
+        .err()
+        .unwrap()
+        .to_string()
+}
+
+#[tokio::test]
+async fn a_new_member_installs_the_recovery_epoch_with_every_inherited_hold() {
+    let (candidate, source, planted) = seeded_with_holds(|_, _| {}).await;
+    let frozen = (frozen_bytes(&candidate), frozen_bytes(&source));
+    let path = target(&candidate);
+    let receipt = publish_to(&candidate).await.unwrap();
+    let marker = receipt.marker;
+
+    // The rebase keeps every hold as its old leader wrote it and records the
+    // entry that opened the epoch, which owns no old position.
+    let db = Connection::open(&path).unwrap();
+    assert_eq!(inherited(&db), planted);
+    assert_eq!(recovery_bases(&db), vec![receipt.membership]);
+    drop(db);
+    assert!(!sibling_exists(&path, "-wal"));
+    let joiner_directory = tempfile::tempdir().unwrap();
+    let joiner_path = joiner_directory.path().join("store.db");
+    std::fs::copy(&path, &joiner_path).unwrap();
+
+    // The new epoch runs and the snapshot Raft builds for it carries them.
+    let (_network, store) = start(&path, marker).await;
+    store
+        .propose(crate::tests::initialise(store.identity()))
+        .await
+        .unwrap();
+    let mut image = snapshot::build(&store.database).await.unwrap();
+    let applied = image.meta.last_log_id.unwrap();
+    assert!(applied.index > receipt.membership.index);
+    store.shutdown().await.unwrap();
+
+    // A new member of the recovery epoch, still at the publication, takes
+    // the leader's snapshot and holds exactly the same obligations.
+    let joiner = StoreMarker {
+        node_id: Uuid::from_u128(JOINER),
+        ..marker
+    };
+    Connection::open(&joiner_path)
+        .unwrap()
+        .execute(
+            "UPDATE identity SET node_id = ?1 WHERE singleton = 1",
+            [joiner.node_id.as_bytes().as_slice()],
+        )
+        .unwrap();
+    let receiver =
+        Database::open(joiner_path.clone(), OpenMode::Existing(joiner.into()), true).unwrap();
+    let limits = crate::SnapshotLimits::default();
+    snapshot::validate(&mut image.snapshot, joiner, limits).unwrap();
+
+    // Malformed or malicious images are refused: no base, an extra one, a
+    // base moved before inherited holds, an old claim retagged as a claim
+    // of the new epoch, or an old claim on the new roster.
+    let mut forged = |edit: &dyn Fn(&mut serde_json::Value)| {
+        let mut file = snapshot::rewrite_test_header(&mut image.snapshot, joiner, edit);
+        refusal(&mut file, joiner)
+    };
+    let control = "invalid snapshot control state";
+    let renewals = "invalid snapshot renewal history";
+    assert_eq!(
+        forged(&|h| {
+            h["control"]
+                .as_object_mut()
+                .unwrap()
+                .remove("recovery_bases");
+        }),
+        control
+    );
+    assert_eq!(
+        forged(&|h| {
+            let mut later = h["control"]["recovery_bases"][0].clone();
+            later["index"] = (applied.index).into();
+            later["term"] = (applied.committed_leader_id().term + 1).into();
+            h["control"]["recovery_bases"]
+                .as_array_mut()
+                .unwrap()
+                .push(later);
+        }),
+        control
+    );
+    assert_eq!(
+        forged(&|h| {
+            let activation = h["control"]["maintenance_activations"][0]["position"].clone();
+            h["control"]["recovery_bases"][0]["index"] = activation["index"].clone();
+        }),
+        control
+    );
+    assert_eq!(
+        forged(&|h| h["control"]["recovery_bases"][0]["index"] = (applied.index + 1).into()),
+        control
+    );
+    for claim in [
+        "/control/maintenance_offer/authority/leader/epoch",
+        "/control/prior_maintenance_offers/0/authority/leader/epoch",
+        "/control/maintenance_activations/0/authority/leader/epoch",
+    ] {
+        assert_eq!(
+            forged(&|h| *h.pointer_mut(claim).unwrap() = marker.epoch.into()),
+            control,
+            "{claim}"
+        );
+    }
+    assert_eq!(
+        forged(&|h| {
+            for claim in ["maintenance_offer", "prior_maintenance_offers/0"] {
+                *h.pointer_mut(&format!("/control/{claim}/authority/membership/index"))
+                    .unwrap() = receipt.membership.index.into();
+            }
+        }),
+        control
+    );
+    assert_eq!(
+        forged(
+            &|h| h["renewals"]["recent"][0]["authority"]["leader"]["epoch"] = marker.epoch.into()
+        ),
+        renewals
+    );
+    assert_eq!(
+        forged(&|h| h["renewals"]["recent"][0]["authority"]["membership"] =
+            serde_json::to_value(receipt.membership).unwrap()),
+        renewals
+    );
+
+    snapshot::install(&receiver, image.meta.clone(), image.snapshot)
+        .await
+        .unwrap();
+    let joined = receiver
+        .run(|handle| {
+            Ok((
+                inherited(&handle.connection),
+                recovery_bases(&handle.connection),
+                raft::last_applied(&handle.connection)?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!(joined, (planted, vec![receipt.membership], Some(applied)));
+    receiver.close().await.unwrap();
+
+    // Neither frozen store changed.
+    assert_eq!((frozen_bytes(&candidate), frozen_bytes(&source)), frozen);
+}
+
+#[tokio::test]
+async fn ordinary_snapshots_carry_no_recovery_base() {
+    let survivor = Survivor::new(5).await;
+    let db = Database::open(
+        survivor.path.clone(),
+        OpenMode::Existing(survivor.local.into()),
+        true,
+    )
+    .unwrap();
+    let mut image = snapshot::build(&db).await.unwrap();
+    db.close().await.unwrap();
+    let limits = crate::SnapshotLimits::default();
+    snapshot::validate(&mut image.snapshot, survivor.local, limits).unwrap();
+    let base =
+        serde_json::to_value(LogPosition::from_log_id(&image.meta.last_log_id.unwrap())).unwrap();
+    let mut forged = snapshot::rewrite_test_header(&mut image.snapshot, survivor.local, |h| {
+        h["control"]["recovery_bases"] = serde_json::json!([base]);
+    });
+    assert_eq!(
+        refusal(&mut forged, survivor.local),
+        "invalid snapshot control state"
+    );
+}
+
+#[tokio::test]
+async fn publication_refuses_inherited_holds_no_new_member_could_install() {
+    type Edit = fn(&mut serde_json::Value, &mut serde_json::Value);
+    let cases: [(&str, Edit); 3] = [
+        // A confirmation the old log claims for a leader of the new epoch.
+        ("retagged renewal", |_, renewals| {
+            renewals[0]["authority"]["leader"]["epoch"] = 2.into();
+        }),
+        // An offer past the end of the frozen log.
+        ("offer past the log", |control, _| {
+            let index = control["maintenance_offer"]["position"]["index"]
+                .as_u64()
+                .unwrap();
+            control["maintenance_offer"]["position"]["index"] = (index + 1).into();
+        }),
+        // An activation retagged into the new epoch.
+        ("retagged activation", |control, _| {
+            control["maintenance_activations"][0]["authority"]["leader"]["epoch"] = 2.into();
+        }),
+    ];
+    for (case, edit) in cases {
+        let (candidate, source, _) = seeded_with_holds(edit).await;
+        let frozen = (frozen_bytes(&candidate), frozen_bytes(&source));
+        assert_eq!(
+            publish_to(&candidate).await,
+            Err(SurrenderError::InheritedStateInvalid),
+            "{case}"
+        );
+        assert!(!targeted(&candidate), "{case}");
+        assert_eq!(
+            (frozen_bytes(&candidate), frozen_bytes(&source)),
+            frozen,
+            "{case}"
+        );
+    }
+}

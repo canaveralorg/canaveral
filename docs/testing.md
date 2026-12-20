@@ -427,6 +427,14 @@ with a taken nonce, or the original approval after a D120 conversion, is
 refused and recorded as a replay. A schema 54 store upgrades with its key and
 pledge intact. The disabled entry point refuses before opening the store.
 Replay and re-enrolment remain to be tested across control nodes.
+The [publication tests](../src/core/cluster/store/src/recovery/publish_tests.rs)
+also publish an image carrying old-epoch renewal confirmations, maintenance
+offers and an activation, start the recovery epoch and install its snapshot
+on a member of that epoch, which then holds the same obligations. They
+refuse forged images with a missing, extra or misplaced recovery base, an
+old claim retagged as one of the new epoch or bound to the new roster, and
+an initial-epoch image carrying a base. Publication refuses replayed holds
+that no new member could install and leaves no store.
 
 The [old-reader tests](../src/core/cluster/store/src/tests/old_readers.rs)
 pin the gate that keeps a store of a new epoch, and maintenance

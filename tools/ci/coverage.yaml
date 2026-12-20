@@ -1882,6 +1882,9 @@ coverage:
           - canaveral_store::recovery::tests::publish::the_rebase_keeps_old_membership_receipts_only_under_a_trusted_roster
           - canaveral_store::recovery::tests::publish::one_frozen_candidate_publishes_to_one_fixed_target_through_every_alias
           - canaveral_store::recovery::tests::publish::a_trusted_candidate_keeps_its_control_authority_or_publication_refuses
+          - canaveral_store::recovery::tests::publish::a_new_member_installs_the_recovery_epoch_with_every_inherited_hold
+          - canaveral_store::recovery::tests::publish::ordinary_snapshots_carry_no_recovery_base
+          - canaveral_store::recovery::tests::publish::publication_refuses_inherited_holds_no_new_member_could_install
           - canaveral_store::recovery::tests::publish::a_started_publication_is_never_regenerated_once_lost_or_replaced
           - canaveral_store::recovery::tests::publish::a_witness_binds_one_candidate_file_publication_and_epoch
           - canaveral_store::recovery::tests::clock::a_copied_renewal_cutoff_restarts_in_full_on_the_candidates_clock

@@ -369,9 +369,91 @@ pub(crate) struct ControlState {
     /// them in place, so their conservative holds survive replacement.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) maintenance_activations: Vec<super::CommittedMaintenanceActivation>,
+    /// The sole-voter entry that opened each recovery epoch, in epoch
+    /// order: the first opened the epoch after the initial one. A store of
+    /// the initial epoch has none. Holds replayed from an earlier epoch stay
+    /// valid only before the entry that closed their epoch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) recovery_bases: Vec<LogPosition>,
+}
+
+/// The epoch in which each log position was written, from the recovery
+/// bases of one control state. Without bases every position belongs to
+/// the initial epoch, so a claim is valid exactly when its leader is of
+/// the store's own epoch, as before any recovery.
+#[derive(Clone, Copy)]
+pub(crate) struct Epochs<'a> {
+    bases: &'a [LogPosition],
+}
+
+impl Epochs<'_> {
+    /// The latest epoch the bases open: the store's own epoch when they are
+    /// complete.
+    pub(crate) fn current(self) -> u64 {
+        canaveral_domain::INITIAL_EPOCH + self.bases.len() as u64
+    }
+
+    /// The epoch the entry at `index` was written in.
+    pub(crate) fn at(self, index: u64) -> u64 {
+        let opened = self
+            .bases
+            .iter()
+            .take_while(|base| base.index <= index)
+            .count();
+        canaveral_domain::INITIAL_EPOCH + opened as u64
+    }
+
+    /// Whether a leader of `epoch` can have written `position`: the
+    /// position lies in that epoch, at or after the term of the entry that
+    /// opened it and in a term below the entry that closed it. An old
+    /// leader never owns a position of a later epoch, and a later leader
+    /// never owns a position before its epoch began.
+    pub(crate) fn wrote(self, epoch: u64, position: LogPosition) -> bool {
+        let at = self.at(position.index);
+        let Ok(offset) = usize::try_from(at - canaveral_domain::INITIAL_EPOCH) else {
+            return false;
+        };
+        epoch == at
+            && offset
+                .checked_sub(1)
+                .is_none_or(|opened| self.bases[opened].term <= position.term)
+            && self
+                .bases
+                .get(offset)
+                .is_none_or(|closed| position.term < closed.term)
+    }
 }
 
 impl ControlState {
+    pub(crate) fn epochs(&self) -> Epochs<'_> {
+        Epochs {
+            bases: &self.recovery_bases,
+        }
+    }
+
+    /// One base per recovery epoch the store has entered, in strictly
+    /// increasing positions and terms, none past the applied roster. The
+    /// initial epoch carries none, so ordinary snapshots are unchanged.
+    fn recovery_bases_valid(
+        &self,
+        identity: StoreMarker,
+        applied: LogId,
+        membership: &Membership,
+    ) -> bool {
+        self.epochs().current() == identity.epoch
+            && self
+                .recovery_bases
+                .windows(2)
+                .all(|pair| pair[0].index < pair[1].index && pair[0].term < pair[1].term)
+            && self.recovery_bases.last().is_none_or(|last| {
+                membership.log_id().is_some_and(|roster| {
+                    last.index <= roster.index
+                        && last.term <= roster.committed_leader_id().term
+                        && last.index <= applied.index
+                })
+            })
+    }
+
     /// Each activation names a retained offer that was current when it
     /// applied, with that offer's exact acknowledgement set, at most once.
     fn maintenance_activations_valid(&self, identity: StoreMarker, applied: LogPosition) -> bool {
@@ -393,7 +475,7 @@ impl ControlState {
                     .iter()
                     .position(|offer| offer.position == activation.offer)
                     .is_some_and(|at| {
-                        activation.valid_snapshot(identity, applied, offers[at])
+                        activation.valid_snapshot(identity, self.epochs(), applied, offers[at])
                             && offers.get(at + 1).is_none_or(|successor| {
                                 activation.position.index < successor.position.index
                             })
@@ -409,6 +491,7 @@ impl ControlState {
     ) -> bool {
         if self.evidence.len() > RETAINED_EVIDENCE
             || self.receipts.len() > RETAINED_RECEIPTS
+            || !self.recovery_bases_valid(identity, applied, membership)
             || self
                 .vm_dispatch
                 .as_ref()
@@ -416,12 +499,20 @@ impl ControlState {
             || self.prior_maintenance_offers.iter().any(|offer| {
                 self.maintenance_offer.as_ref().is_none_or(|latest| {
                     offer.position.index >= latest.position.index
-                        || !offer.valid_snapshot(identity, LogPosition::from_log_id(&applied))
+                        || !offer.valid_snapshot(
+                            identity,
+                            self.epochs(),
+                            LogPosition::from_log_id(&applied),
+                        )
                 })
             })
             || self.maintenance_offer.as_ref().is_some_and(|offer| {
                 self.vm_dispatch.is_none()
-                    || !offer.valid_snapshot(identity, LogPosition::from_log_id(&applied))
+                    || !offer.valid_snapshot(
+                        identity,
+                        self.epochs(),
+                        LogPosition::from_log_id(&applied),
+                    )
             })
             || !self.maintenance_activations_valid(identity, LogPosition::from_log_id(&applied))
         {
@@ -1112,6 +1203,21 @@ pub(crate) fn rebase_for_recovery(
         return Err(StoreError::Corrupt);
     }
     state.voter_activations = vec![Revision::from_log_id(id)];
+    // The sole-voter entry opens the epoch. Every replayed renewal, offer
+    // and activation stays as its old leader wrote it, owned by the epoch
+    // its position belongs to, so a new member's snapshot carries each
+    // hold unchanged and none of them becomes a claim of the new epoch.
+    if state
+        .recovery_bases
+        .last()
+        .is_some_and(|last| last.index >= position.index || last.term >= position.term)
+    {
+        return Err(StoreError::Corrupt);
+    }
+    state.recovery_bases.push(position);
+    if state.epochs().current() != marker.epoch {
+        return Err(StoreError::Corrupt);
+    }
     state.evidence.clear();
     // A receipt keeps answering a retried operation of the old epoch, whose
     // effect is part of the replayed state. Only a trusted roster has the

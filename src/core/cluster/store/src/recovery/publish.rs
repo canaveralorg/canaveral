@@ -116,7 +116,12 @@ pub struct PublishReceipt {
 /// missing premise refuses with a named error and leaves no store.
 ///
 /// The published store keeps every replayed domain record, loss pin,
-/// renewal and promise hold, maintenance offer and revocation. Its identity
+/// renewal and promise hold, maintenance offer and revocation. Each
+/// replicated hold stays as its old leader wrote it; the control state
+/// records the new epoch's first entry as a recovery base, so a snapshot of
+/// the new epoch carries the holds as claims of the epoch that wrote them.
+/// When one would not stay valid there, publication refuses with
+/// [`SurrenderError::InheritedStateInvalid`] and leaves no store. Its identity
 /// is the candidate's node ID in the new epoch. One membership entry in a
 /// fresh term, led by the candidate, makes the candidate the sole voter. The
 /// old snapshot belongs to the old epoch and is dropped; Raft rebuilds one
@@ -800,6 +805,15 @@ fn rewrite(
     save_raft_state(&tx, raft::VOTE, &vote)?;
     save_raft_state(&tx, raft::APPLIED, &id)?;
     save_raft_state(&tx, raft::MEMBERSHIP, &membership)?;
+    // New members receive this state as a snapshot of the recovery epoch.
+    // Each replayed renewal, offer and activation must stay valid there,
+    // owned by the epoch that wrote it, or no member could ever join.
+    let control = crate::replication::control_state(&tx)?;
+    if !control.valid_snapshot(marker, id, &membership)
+        || !crate::replication::renewal::history(&tx)?.valid(marker, control.epochs(), id)
+    {
+        return Ok(Err(SurrenderError::InheritedStateInvalid));
+    }
     tx.execute(
         "UPDATE identity SET node_id = ?1 WHERE singleton = 1",
         [marker.node_id.as_bytes().as_slice()],

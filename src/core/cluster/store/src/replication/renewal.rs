@@ -123,8 +123,16 @@ pub(crate) struct History {
 }
 
 impl History {
-    pub(crate) fn valid(&self, marker: crate::StoreMarker, through: LogId) -> bool {
-        if self.recent.len() > RETAINED_CONFIRMATIONS
+    /// `epochs` says which epoch wrote each position. A grant replayed from
+    /// an earlier epoch stays valid only as its own leader wrote it there.
+    pub(crate) fn valid(
+        &self,
+        marker: crate::StoreMarker,
+        epochs: super::control::Epochs<'_>,
+        through: LogId,
+    ) -> bool {
+        if epochs.current() != marker.epoch
+            || self.recent.len() > RETAINED_CONFIRMATIONS
             || self.active.len() > MAX_ACTIVE_RENEWAL_CONFIRMATIONS
             || self.active.keys().any(Uuid::is_nil)
         {
@@ -159,7 +167,10 @@ impl History {
                 && position.term == grant.authority.term
                 && grant.intent.term == position.term
                 && grant.authority.leader.installation_id == marker.installation_id
-                && grant.authority.leader.epoch == marker.epoch
+                && grant.authority.leader.epoch <= marker.epoch
+                && epochs.wrote(grant.authority.leader.epoch, position)
+                && epochs.wrote(grant.authority.leader.epoch, grant.intent)
+                && epochs.at(grant.authority.membership.index) == grant.authority.leader.epoch
                 && grant.authority.leader.valid()
                 && body.actor == Actor::Internal
                 && !matches!(grant.outcome, Outcome::V1(Applied::Rejected(_)))
@@ -226,10 +237,30 @@ fn snapshot_renewal_history_checks_epoch_and_full_leadership() {
         }]),
         ..History::default()
     };
-    assert!(history.valid(marker, log(node_id, 3)));
-    assert!(!history.valid(marker, log(Uuid::from_u128(1), 4)));
-    assert!(!history.valid(marker, log(Uuid::from_u128(4), 3)));
-    assert!(!history.valid(crate::StoreMarker { epoch: 2, ..marker }, log(node_id, 3)));
+    let none = super::ControlState::default();
+    assert!(history.valid(marker, none.epochs(), log(node_id, 3)));
+    assert!(!history.valid(marker, none.epochs(), log(Uuid::from_u128(1), 4)));
+    assert!(!history.valid(marker, none.epochs(), log(Uuid::from_u128(4), 3)));
+    let next = crate::StoreMarker { epoch: 2, ..marker };
+    assert!(!history.valid(next, none.epochs(), log(node_id, 3)));
+    // After a recovery base the old grant stays valid only before it, in
+    // a lower term, and never retagged as a grant of the new epoch.
+    let based = |index, term| {
+        let mut state = super::ControlState::default();
+        state.recovery_bases = vec![LogPosition {
+            term,
+            leader: Uuid::from_u128(9),
+            index,
+        }];
+        state
+    };
+    assert!(history.valid(next, based(4, 8).epochs(), log(Uuid::from_u128(9), 4)));
+    assert!(!history.valid(next, based(3, 8).epochs(), log(Uuid::from_u128(9), 4)));
+    assert!(!history.valid(next, based(4, 7).epochs(), log(Uuid::from_u128(9), 4)));
+    let mut retagged = history.clone();
+    retagged.recent[0].authority.leader.epoch = 2;
+    assert!(!retagged.valid(next, based(4, 8).epochs(), log(Uuid::from_u128(9), 4)));
+    assert!(!retagged.valid(next, none.epochs(), log(node_id, 3)));
 }
 
 #[tokio::test]
@@ -1218,7 +1249,14 @@ pub(crate) fn installed(
                 #[cfg(test)]
                 None,
             );
-            canaveral_domain::persistence::check_inventory_grant(&rows, renewal, *committing_term)?;
+            // The snapshot's validation bound the grant's leader to the
+            // epoch that wrote it; an inherited grant restores in that epoch.
+            canaveral_domain::persistence::check_inventory_grant_in(
+                &rows,
+                renewal,
+                *committing_term,
+                grant.authority.leader.epoch,
+            )?;
         }
         save_active(tx, *key, grant)?;
     }

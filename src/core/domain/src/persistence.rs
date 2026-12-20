@@ -34,7 +34,8 @@ pub use crate::apply::{
     SetupRecord, Transaction,
 };
 pub use crate::cluster_records::{
-    check_inventory_grant, lease_inventory_row, loss_timing_profile, protected_host_liveness,
+    check_inventory_grant, check_inventory_grant_in, lease_inventory_row, loss_timing_profile,
+    protected_host_liveness,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]

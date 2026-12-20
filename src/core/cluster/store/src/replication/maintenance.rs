@@ -1,6 +1,7 @@
 use super::{
-    admission, control_state, save_control_state, timeout, unavailable, wire, ConsensusGate,
-    LeaderCommandAuthority, LogPosition, PendingLeaderCommand, Revision, MAX_COMMAND_BYTES,
+    admission, control::Epochs, control_state, save_control_state, timeout, unavailable, wire,
+    ConsensusGate, LeaderCommandAuthority, LogPosition, PendingLeaderCommand, Revision,
+    MAX_COMMAND_BYTES,
 };
 use crate::{
     database::raft_state,
@@ -72,11 +73,21 @@ pub struct CommittedMaintenanceOffer {
 }
 
 impl CommittedMaintenanceOffer {
-    pub(super) fn valid_snapshot(&self, marker: StoreMarker, applied: LogPosition) -> bool {
+    /// `epochs` says which epoch wrote each position: an offer replayed
+    /// from an earlier epoch stays valid at its own position, under its own
+    /// leader, and never as a claim of the current one.
+    pub(super) fn valid_snapshot(
+        &self,
+        marker: StoreMarker,
+        epochs: Epochs<'_>,
+        applied: LogPosition,
+    ) -> bool {
         let leader = self.authority.leader;
         leader.valid()
             && leader.installation_id == marker.installation_id
-            && leader.epoch == marker.epoch
+            && leader.epoch <= marker.epoch
+            && epochs.wrote(leader.epoch, self.position)
+            && epochs.at(self.authority.membership.index) == leader.epoch
             && leader.node_id == self.position.leader
             && self.authority.term == self.position.term
             && self.authority.membership.term <= self.position.term
@@ -120,7 +131,8 @@ pub(crate) fn apply(
         proposal: request.proposal,
     };
     let rejected = || Ok(Applied::Rejected(ErrorCode::PreconditionRequired).into());
-    if !offer.valid_snapshot(marker, position)
+    let mut state = control_state(tx)?;
+    if !offer.valid_snapshot(marker, state.epochs(), position)
         || !admission::voter(offer.authority.leader, &membership)
         || membership.log_id().map(Revision::from_log_id) != Some(offer.authority.membership)
     {
@@ -129,7 +141,6 @@ pub(crate) fn apply(
     if !hosts_eligible(&rows, &offer.proposal)? {
         return rejected();
     }
-    let mut state = control_state(tx)?;
     if state.vm_dispatch.is_none() {
         return rejected();
     }
@@ -307,13 +318,18 @@ impl CommittedMaintenanceActivation {
     pub(super) fn valid_snapshot(
         &self,
         marker: StoreMarker,
+        epochs: Epochs<'_>,
         applied: LogPosition,
         offer: &CommittedMaintenanceOffer,
     ) -> bool {
         let leader = self.authority.leader;
         leader.valid()
             && leader.installation_id == marker.installation_id
-            && leader.epoch == marker.epoch
+            && leader.epoch <= marker.epoch
+            // An activation belongs to its offer's epoch: a later epoch
+            // cannot activate an offer it inherited.
+            && leader.epoch == offer.authority.leader.epoch
+            && epochs.wrote(leader.epoch, self.position)
             && leader.node_id == self.position.leader
             && self.authority.term == self.position.term
             && self.authority.membership == offer.authority.membership
@@ -364,7 +380,7 @@ pub(crate) fn activate(
     };
     if unresolved_loss
         || state.vm_dispatch.is_none()
-        || !activation.valid_snapshot(marker, position, offer)
+        || !activation.valid_snapshot(marker, state.epochs(), position, offer)
         || !admission::voter(activation.authority.leader, &membership)
         || membership.log_id().map(Revision::from_log_id) != Some(activation.authority.membership)
         || state

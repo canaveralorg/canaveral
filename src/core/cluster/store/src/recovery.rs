@@ -111,6 +111,10 @@ pub enum SurrenderError {
     /// The candidate's publication witness is unreadable, damaged or bound
     /// to another candidate store, publication or epoch (D123).
     PublicationWitnessInvalid,
+    /// A replayed renewal, maintenance offer or activation would not stay
+    /// valid in a snapshot of the recovery epoch, owned by the epoch that
+    /// wrote it, so no new member could install the published state.
+    InheritedStateInvalid,
 }
 
 impl fmt::Display for SurrenderError {
@@ -148,6 +152,7 @@ impl fmt::Display for SurrenderError {
             Self::PublicationLost => out.write_str("the recovery publication this candidate returned as usable is missing and is not regenerated, because it may hold acknowledged writes; restore the original target file"),
             Self::PublicationReplaced => out.write_str("the recovery publication target is not the file this candidate's witness records"),
             Self::PublicationWitnessInvalid => out.write_str("the recovery publication witness is unreadable or bound to another candidate store, publication or epoch"),
+            Self::InheritedStateInvalid => out.write_str("a replayed hold would not stay valid in a snapshot of the recovery epoch"),
         }
     }
 }
@@ -551,6 +556,7 @@ fn refusal_reason(error: SurrenderError) -> &'static str {
         SurrenderError::ConflictingPublication => "conflicting-publication",
         SurrenderError::DomainEffectMismatch => "domain-effect-mismatch",
         SurrenderError::ControlAuthorityRetained => "control-authority-retained",
+        SurrenderError::InheritedStateInvalid => "inherited-state-invalid",
         SurrenderError::PublicationTargetAliased => "publication-target-aliased",
         SurrenderError::CandidateAuthorityInconsistent => "candidate-authority-inconsistent",
         SurrenderError::PublicationLost => "publication-lost",

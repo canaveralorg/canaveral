@@ -320,10 +320,31 @@ These gates remain before recovery by approval can be enabled:
    [old-reader tests](../../store/src/tests/old_readers.rs) pin those
    checks. `RECOVERY_ENTRY` still keeps publication refused for the
    remaining gates.
-2. **Snapshots for new members.** Replayed renewal history and maintenance
-   offers name old-epoch leaders, so a new-epoch receiver refuses a
-   snapshot that carries them. Joining needs those holds carried in a form
-   valid in the new epoch, without dropping them.
+2. **Snapshots for new members (met in the store).** The rebase keeps
+   every replayed renewal confirmation, maintenance offer, activation and
+   dispatch capability exactly as its old leader wrote it, and records the
+   sole-voter entry that opened the epoch as a recovery base in the
+   control state, one per recovery. Snapshot validation derives from the
+   bases the epoch that wrote each position. A claim stays valid only when
+   its leader is of that epoch, its position lies after the base that
+   opened the epoch and in a term below the base that closed it, and its
+   roster revision lies in the same epoch. An activation belongs to its
+   offer's epoch. A store of the initial epoch has no base and an
+   initial-epoch snapshot carrying one is refused, so ordinary acceptance is
+   unchanged. A new-epoch snapshot needs exactly one base per recovery. An
+   old claim retagged with the new epoch, an old claim on the new roster or
+   past the base, and a missing, extra or misplaced base are each refused.
+   Restoring a keyed protected confirmation checks its ledger at the epoch
+   that wrote it, never at a later one. Publication refuses with
+   `InheritedStateInvalid`, and leaves no store, when a replayed hold would
+   not stay valid in such a snapshot. The
+   [tests](../../store/src/recovery/publish_tests.rs) publish an image
+   carrying old-epoch holds, start the epoch, build its snapshot and install
+   it on a member of the new epoch, which then holds the same obligations.
+   The runtime still has to create an empty member of a non-initial epoch
+   (gate 4): the test's receiver is a copy of the publication under another
+   node ID. Pruning inherited holds once they can no longer be used stays
+   with the activation-record work.
 3. **Holds bound to the old epoch (met).** The published store keeps the
    source's renewal floor, promise reservations and loss anchor, but
    their samples come from the source's clock. An origin names one boot
