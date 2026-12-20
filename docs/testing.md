@@ -661,13 +661,14 @@ single-link regular files with the same owner and no group or other access.
   the stored marker.
 - `approval-0.json` and, for two survivors, `approval-1.json`, the output of
   `canaveral recovery-key approve` for the manifest with the same number, for
-  the intake, publish, restart, compete, crash, rejoin, return-lost and
-  held-grant stages;
+  the intake, publish, restart, compete, crash, rejoin, return-lost,
+  held-return and held-grant stages;
 - `SHA256SUMS`, in `sha256sum` text format, for every other file.
 
 Any other file, link or SQLite sidecar is refused. Run one stage per
 invocation. Set `CANAVERAL_OFFLINE_REHEARSAL_STAGE` to `derive`, `intake`,
-`publish`, `restart`, `compete`, `crash`, `rejoin`, `return-lost` or `held-grant`:
+`publish`, `restart`, `compete`, `crash`, `rejoin`, `return-lost`,
+`held-return` or `held-grant`:
 
 ```sh
 CANAVERAL_OFFLINE_REHEARSAL=disposable-copies-only \
@@ -887,6 +888,24 @@ The end marker is `return_lost=returned:control-role-not-restored`.
 The original survivor remains the sole voter. This checks store decisions.
 It cannot establish that a returning daemon authenticates, cleans up real
 workloads or resumes its control role automatically.
+
+For one survivor of two with a confirmed protected renewal, use the
+separate [`held-return` stage](../src/core/cluster/store/src/recovery/held_return_tests.rs).
+This stage binds each old-epoch confirmation to its stored execution
+admission before intake. An unapplied tail, another kind of hold, a
+missing grant or an unreadable or unbound execution gives no credit.
+The ordinary stages still skip publication on active holds.
+
+After publication and two isolated starts, the driver checks the same
+lost voter as `return-lost`. It reads the confirmation, admission and
+permit records before joining, after restarting in quarantine, after
+promotion, after restarting again and at the end. The confirmation
+keys, positions and content must agree with the source. Admission and
+permit rows must match byte for byte, with no extras. Require all five
+checkpoints, `held_return_new_executions=0`, `held_return=verified` and
+`return_lost=returned:control-role-not-restored`. A skipped return also
+skips the combined result. These checks cover assignment records in a
+private store. They cannot count running VMs on either host.
 
 The opt-in `compete` stage requires two survivors of four and uses the two
 existing CLI-signed approvals, one naming each survivor. Two tasks in the

@@ -2285,6 +2285,14 @@ coverage:
           - canaveral_store::recovery::tests::publish::deployed_copy::held_grant::the_held_read_back_requires_each_keyed_confirmation_exactly_as_the_source_held_it
           - canaveral_store::recovery::tests::publish::deployed_copy::held_grant::the_held_grant_stage_refuses_forged_source_grants_and_leaves_no_publication
           - canaveral_store::recovery::tests::publish::deployed_copy::held_grant::the_held_grant_stage_validates_the_other_survivor_before_intake
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_return::the_held_return_stage_returns_the_lost_voter_with_every_held_execution_unchanged
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_return::the_held_executions_after_the_return_equal_the_sources_by_independent_comparison
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_return::the_watch_refuses_an_execution_or_confirmation_that_differs_from_the_source
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_return::the_execution_comparison_names_each_way_the_return_could_differ
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_return::the_return_refuses_when_the_executions_it_must_keep_differ_at_its_first_checkpoint
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_return::the_held_return_stage_skips_what_it_cannot_bind_or_rehearse
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_return::the_held_return_stage_skips_the_return_but_still_carries_the_held_executions
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_return::the_held_return_stage_refuses_unless_one_of_two_survived_and_validates_the_source
           - canaveral_store::recovery::tests::publish::deployed_copy::held_grant::the_held_grant_stage_skips_or_refuses_what_it_cannot_rehearse
           - canaveral_store::recovery::tests::recovery_records_authenticated_receipts_idempotently
   - capabilities:
@@ -2340,6 +2348,11 @@ coverage:
           - canaveral_store::recovery::tests::publish::deployed_copy::held_grant::the_held_grant_stage_carries_keyed_confirmations_through_a_lost_reply_and_both_starts
           - canaveral_store::recovery::tests::publish::deployed_copy::held_grant::the_held_grant_stage_refuses_forged_source_grants_and_leaves_no_publication
           - canaveral_store::recovery::tests::publish::deployed_copy::held_grant::the_held_grant_stage_validates_the_other_survivor_before_intake
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_return::the_held_return_stage_returns_the_lost_voter_with_every_held_execution_unchanged
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_return::the_held_executions_after_the_return_equal_the_sources_by_independent_comparison
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_return::the_watch_refuses_an_execution_or_confirmation_that_differs_from_the_source
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_return::the_execution_comparison_names_each_way_the_return_could_differ
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_return::the_return_refuses_when_the_executions_it_must_keep_differ_at_its_first_checkpoint
           - canaveral_store::recovery::tests::publish::deployed_copy::the_driver_takes_one_of_two_to_publication_and_stops_before_a_replay_tail
           - canaveral_store::recovery::tests::publish::deployed_copy::the_driver_stops_after_intake_when_the_applied_image_has_maintenance_holds
           - canaveral_store::recovery::tests::publish::the_candidate_boots_another_survivors_image_under_its_own_id_as_sole_voter
