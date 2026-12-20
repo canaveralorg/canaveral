@@ -639,8 +639,12 @@ checks and shutdown have bounded timeouts. `first_start=verified` and
 showed the candidate's installation, node and next epoch as sole voter,
 with its carried CA as sole issuer and its mirrored recovery key intact.
 `copied_renewal_samples` counts the cutoff and watermark present at readback.
-Both starts check that the renewal floor remains and both samples are absent
-without a qualified renewal clock.
+Both starts check that the renewal floor and any old roster pin are unchanged,
+and that both samples are absent without a qualified renewal clock.
+The `survivor_N_renewal_roster_pinned` field reports the pin before intake.
+The driver uses the store grant tests' renewal gate for durable admission.
+That gate cannot sign for a host. Preserving an old pin does not qualify it
+for granting leases in the new epoch.
 
 The rehearsal uses the test-only `Enabled` entry, the default replay policy,
 the seed timing and two test clock samples, caller-asserted survivor
@@ -650,13 +654,16 @@ placeholder when no retained entry records one). The restart evidence is
 local store startup only. Production recovery, daemon startup, real
 transports and TLS, replication or rejoin, signing or dispatch authority,
 host fencing, replaying a tail, draining holds, and wait timing on a
-qualified clock remain untested here. Seven regular tests use fixture stores.
+qualified clock remain untested here. Eight regular tests use fixture stores.
 One gives the selected survivor a fully applied log
 with two offers and an activation. Intake succeeds and the driver reports
 `seed=skipped:holds-present` and `publish=skipped`. The restart stage
 also stops on that fixture and on a fixture with an unapplied tail. A
 positive restart fixture carries a sampled renewal cutoff into publication
-and checks that it is absent after both opens. Another gives the survivor a
+and checks that it is absent after both opens. A separate fixture pins a
+roster through the running store before a membership change. Opening its
+published image without durable admission is refused. The driver starts
+and restarts a fresh publication with the test gate. Another gives the survivor a
 retained renewal grant with no active confirmation, the initial dispatch
 capability and a renewal floor, but no hold. The driver publishes, and the
 readback reports them carried. A further test runs the same pipeline on a

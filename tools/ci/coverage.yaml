@@ -2274,6 +2274,7 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_store::recovery::tests::publish::deployed_copy::the_driver_starts_and_restarts_the_verified_publication
+          - canaveral_store::recovery::tests::publish::deployed_copy::the_driver_restarts_with_a_durable_renewal_roster_pin
           - canaveral_store::recovery::tests::publish::deployed_copy::the_driver_takes_one_of_two_to_publication_and_stops_before_a_replay_tail
           - canaveral_store::recovery::tests::publish::deployed_copy::the_driver_stops_after_intake_when_the_applied_image_has_maintenance_holds
           - canaveral_store::recovery::tests::publish::the_candidate_boots_another_survivors_image_under_its_own_id_as_sole_voter

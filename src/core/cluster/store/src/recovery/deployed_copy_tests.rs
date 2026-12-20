@@ -638,6 +638,8 @@ struct Frozen {
     renewal_history: serde_json::Value,
     /// The local renewal floor, as JSON (null when absent).
     renewal_floor: serde_json::Value,
+    /// The roster pinned at the old installation, if any.
+    renewal_pin: serde_json::Value,
     /// The initial epoch's dispatch capability, as JSON (null when absent).
     vm_dispatch: serde_json::Value,
     mesh_fences: canaveral_domain::MeshFences,
@@ -794,6 +796,10 @@ impl Cut {
             );
             report.put(at("retained_renewals"), inspection.retained_renewals);
             report.put(at("renewal_floor"), inspection.renewal_floor);
+            report.put(
+                at("renewal_roster_pinned"),
+                !inspection.frozen.renewal_pin.is_null(),
+            );
             report.put(at("dispatch_recorded"), inspection.dispatch_recorded);
             let holds = inspection.holds;
             report.put(at("maintenance_offers"), holds.maintenance_offers);
@@ -1015,8 +1021,8 @@ fn read_inspection(
     // from a hold that prevents this driver from attempting publication.
     let retained_renewals = raft_state::<Vec<serde_json::Value>>(db, "renewal_history")?
         .map_or(0, |history| history.len());
-    let floor = raft_state::<serde_json::Value>(db, "renewal")?
-        .map_or(serde_json::Value::Null, |state| state["floor"].clone());
+    let renewal = raft_state::<serde_json::Value>(db, "renewal")?.unwrap_or_default();
+    let floor = renewal["floor"].clone();
     let renewal_floor = !floor.is_null();
     let dispatch_recorded = !control["vm_dispatch"].is_null();
     let holds = Holds {
@@ -1072,6 +1078,7 @@ fn read_inspection(
             renewal_history: raft_state::<serde_json::Value>(db, "renewal_history")?
                 .unwrap_or_default(),
             renewal_floor: floor,
+            renewal_pin: renewal["pinned"].clone(),
             vm_dispatch: control["vm_dispatch"].clone(),
             mesh_fences: canaveral_domain::persistence::mesh_fences(&rows)?,
             node_keys,
@@ -1458,18 +1465,25 @@ async fn restart_published(
         let transport = network
             .attach(local)
             .or_else(|_| refuse("could not attach the isolated test transport"))?;
+        // A pinned roster requires durable admission on every open. The
+        // grant fixture's gate has no signing credentials or host clock.
+        // No membership operation or renewal runs in this rehearsal.
+        let mut options = ReplicationOptions::new(transport);
+        options.gate = Arc::new(super::super::grant::RenewalGate);
         // Give the store's own readiness deadline time to run its cleanup.
         let store = timeout(
             limit * 2,
-            SqliteStore::open_replicated(
-                &published.target,
-                marker,
-                ReplicationOptions::new(transport),
-            ),
+            SqliteStore::open_replicated(&published.target, marker, options),
         )
         .await
         .or_else(|_| refuse(format!("{phase} timed out")))?
-        .or_else(|_| refuse(format!("{phase} refused the verified image")))?;
+        .or_else(|error| {
+            let reason = match error {
+                OpenError::Storage(StoreError::Unavailable) => "StorageUnavailable".to_owned(),
+                other => open_error_name(other),
+            };
+            refuse(format!("{phase} refused the verified image {reason}"))
+        })?;
 
         let checked = timeout(limit, check_started(&store, local, expected)).await;
         // Shut down even if a check refused or timed out.
@@ -1509,16 +1523,24 @@ async fn check_started(
             return refuse("the started store's trust is not the candidate's carried CA alone");
         }
     }
-    let (key, (floor, cutoff, watermark)) = store
+    let (key, (floor, cutoff, watermark), pin) = store
         .database
         .run(|handle| {
             let db = &handle.connection;
-            Ok((local_public_key(db)?, origin_bound_cutoff(db)?))
+            let renewal = raft_state::<serde_json::Value>(db, "renewal")?.unwrap_or_default();
+            Ok((
+                local_public_key(db)?,
+                origin_bound_cutoff(db)?,
+                renewal["pinned"].clone(),
+            ))
         })
         .await
         .or_else(|_| refuse("the started store's persisted state could not be read"))?;
     if key.as_ref() != Some(&expected.source.key) {
         return refuse("the started store does not carry the frozen recovery key");
+    }
+    if pin != expected.source.frozen.renewal_pin {
+        return refuse("the started store changed its inherited renewal roster pin");
     }
     if serde_json::to_value(floor).ok().as_ref() != Some(&expected.source.frozen.renewal_floor)
         || cutoff.is_some()
@@ -1955,6 +1977,9 @@ fn read_published(db: &Connection, e: &Expected<'_>) -> StorageResult<Result<Sho
     let renewal = raft_state::<serde_json::Value>(db, "renewal")?.unwrap_or_default();
     if renewal["floor"] != source.frozen.renewal_floor {
         return refused("the published store does not carry the renewal floor unchanged");
+    }
+    if renewal["pinned"] != source.frozen.renewal_pin {
+        return refused("the published store does not carry the renewal roster pin unchanged");
     }
 
     Ok(Ok(Shown {
@@ -2455,6 +2480,51 @@ async fn the_driver_starts_and_restarts_the_verified_publication() {
     assert_eq!(restarted.get("first_start"), Some("verified"));
     assert_eq!(restarted.get("restart"), Some("verified"));
     assert_eq!(restarted.get("inputs_unchanged"), Some("true"));
+}
+
+#[tokio::test]
+async fn the_driver_restarts_with_a_durable_renewal_roster_pin() {
+    let lone = Survivor::new(CANDIDATE).await;
+    // Take a real durable roster pin before giving the fixture a second
+    // voter. Publication must not discard this state to make startup work.
+    let network = MemoryNetwork::new(1, Arc::new(TokioClock));
+    let mut options = ReplicationOptions::new(
+        network
+            .attach(PeerIdentity::from_marker(lone.local, 1))
+            .unwrap(),
+    );
+    options.gate = Arc::new(super::super::grant::RenewalGate);
+    let store = SqliteStore::open_replicated(&lone.path, lone.local, options)
+        .await
+        .unwrap();
+    let authority = store.leader_command_authority().await.unwrap();
+    store
+        .pin_renewal_roster(authority.membership)
+        .await
+        .unwrap();
+    store.shutdown().await.unwrap();
+    plant_roster(&[&lone], 2, lone.membership().log_id().unwrap());
+
+    // An ordinary open that opts out of durable admission must still fail.
+    let (_work, cut, receipt) = published_copy(&lone).await;
+    let target = publication_target(&cut.survivors[0].copy.path).unwrap();
+    let network = MemoryNetwork::new(1, Arc::new(TokioClock));
+    let transport = network
+        .attach(PeerIdentity::from_marker(receipt.marker, 1))
+        .unwrap();
+    assert!(matches!(
+        SqliteStore::open_replicated(&target, receipt.marker, ReplicationOptions::new(transport))
+            .await,
+        Err(OpenError::Storage(StoreError::Unavailable))
+    ));
+
+    let root = Root::new(&[&lone]);
+    let (_, digest) = root.derive_and_sign(1).await;
+    let result = root.run(Stage::Restart, &digest).await.unwrap();
+    assert_eq!(result.get("survivor_0_renewal_roster_pinned"), Some("true"));
+    assert_eq!(result.get("first_start"), Some("verified"));
+    assert_eq!(result.get("restart"), Some("verified"));
+    assert_eq!(result.get("inputs_unchanged"), Some("true"));
 }
 
 /// Run the driver's derive, intake, publish and read-back on a private
