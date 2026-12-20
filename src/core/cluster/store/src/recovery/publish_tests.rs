@@ -3374,3 +3374,7 @@ async fn a_recovery_epoch_certifies_a_learner_again_before_promoting_it() {
 
 #[path = "rejoin_tests.rs"]
 mod rejoin;
+
+#[cfg(unix)]
+#[path = "conversion_crash_tests.rs"]
+mod conversion_crash;

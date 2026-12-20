@@ -2033,6 +2033,7 @@ coverage:
           - canaveral_store::recovery::tests::recovery_conversion_guards
           - canaveral_store::recovery::tests::seeded_self_pledge_refuses_conversion
           - canaveral_store::recovery::tests::recovery_replays_conversion_after_crash_before_reply
+          - canaveral_store::recovery::tests::publish::conversion_crash::a_converted_survivor_killed_after_its_durable_reply_never_rejoins_the_old_epoch
           - canaveral_store::recovery::tests::recovery_records_authenticated_receipts_idempotently
   - capabilities:
       - cli:recovery-key approve

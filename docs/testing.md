@@ -430,6 +430,19 @@ command and refusal of a moved roster to the local input of
 selection and require the exact valid survivor set.
 `recovery_conversion_guards` and
 `recovery_replays_conversion_after_crash_before_reply` exercise D120.
+The [conversion crash test](../src/core/cluster/store/src/recovery/conversion_crash_tests.rs)
+covers the proof 8 process boundary on two survivors of four. Both survivors
+take in their own signed approval and self-pledge. The higher survivor then
+converts in a child process. The parent reads that child's durable reply and
+kills only that child, through its `Child` handle, before the candidate
+records the reply. Both old voters' ordinary entry then refuses with
+`RecoverySurrendered` and leaves the store unchanged. The competing intent is
+refused on both survivors. The restarted survivor replays the same receipt,
+and the lower candidate collects, seeds, publishes once and restarts as sole
+voter. The child opens only its own fixture's temporary directory, and only
+through the test-only `Enabled` entry, with in-memory transports in one
+process tree. Real machines, the daemon and the TLS transport are not part of
+this test.
 `recovery_records_authenticated_receipts_idempotently` verifies that the
 candidate retains one immutable receipt per peer. The
 [signed intake tests](../src/core/cluster/store/src/recovery/intake_tests.rs)
