@@ -518,7 +518,7 @@ export async function runProof7Split(plan, io, output) {
     // lease and beyond, while the cut holds.
     phase = 'observe';
     const confirmed = BigInt(cut.record.mac_confirmed_ns);
-    const cutEnd = confirmed + seconds(plan.cutS - proof7SplitLimits.cut_end_margin_s);
+    const cutEnd = BigInt(cut.record.mac_spawned_ns) + seconds(plan.cutS - proof7SplitLimits.cut_end_margin_s);
     const pastLease = confirmed + seconds(proof7SplitLimits.lease_s + proof7SplitLimits.loss_margin_s);
     let pinged = false;
     for (let index = 0; !abort.signal.aborted && io.hrtime() < cutEnd; index++) {
@@ -646,16 +646,31 @@ export function proof7SplitCleanup(evidence) {
   return result;
 }
 
-// The cut on the Mac's timeline: from the Mac's confirmation to the first
-// of the heal request, the lab's exit and the cut's own deadline.
+// The guest starts its timer somewhere between spawn and confirmation.
+// Count observations only after confirmation, and never extend the window
+// by the time the ready response took to reach the Mac.
+export function confirmedFaultWindow(cut) {
+  const spawn = big(cut?.mac_spawned_ns);
+  const from = big(cut?.mac_confirmed_ns);
+  if (spawn === null || from === null || spawn > from || !/^[1-9][0-9]{0,2}$/.test(cut.run_log?.seconds ?? '')) {
+    return null;
+  }
+  let end = spawn + seconds(cut.run_log.seconds);
+  for (const event of [cut.mac_heal_requested_ns, cut.mac_exited_ns]) {
+    if (event === undefined) continue;
+    const time = big(event);
+    if (time === null) return null;
+    if (time < end) end = time;
+  }
+  return end > from ? { from, end } : null;
+}
+
 export function proof7SplitCutWindow(plan, evidence) {
   const [c1, c2] = plan.voters;
   const cut = evidence.faults?.cut;
-  if (!(big(cut?.mac_confirmed_ns) !== null && cut.run_log?.mode === 'paths' && cut.run_log.from === c1.guest &&
-      cut.run_log.to === c2.guest && cut.id)) return null;
-  const ends = [cut.mac_heal_requested_ns, cut.mac_exited_ns].map(big).filter(value => value !== null);
-  ends.push(BigInt(cut.mac_confirmed_ns) + seconds(plan.cutS));
-  return { from: BigInt(cut.mac_confirmed_ns), end: ends.reduce((a, b) => (a < b ? a : b)) };
+  if (!(cut?.id && cut.run_log?.mode === 'paths' && cut.run_log.from === c1.guest &&
+      cut.run_log.to === c2.guest && cut.run_log.seconds === String(plan.cutS))) return null;
+  return confirmedFaultWindow(cut);
 }
 
 // The no-pin premise, shown directly from each voter's lossPins. Before the

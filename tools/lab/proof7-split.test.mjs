@@ -12,7 +12,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   assessProof7Split, authorityChange, defaultIo, parseProof7SplitArgs, proof7SplitCleanup, proof7SplitLimits, proof7SplitLossPins,
-  proof7SplitPinWindow, proof7SplitPlan, proof7SplitPremise, proof7SplitStatusFresh, runProof7Split,
+  proof7SplitCutWindow, proof7SplitPinWindow, proof7SplitPlan, proof7SplitPremise, proof7SplitStatusFresh, runProof7Split,
 } from './proof7-split.mjs';
 
 const names = ['c1', 'c2', 'h1', 'h2'].map(slot => 'cnv-lab-' + slot);
@@ -434,6 +434,16 @@ test('phase1 proof 7 split passes only with verified continuations past the leas
   assert.deepEqual(evidence.cleanup, { cut: 'confirmed', status: 'confirmed' });
   // The split pings come after the lease and the loss margin, and before the heal.
   const confirmed = BigInt(evidence.faults.cut.mac_confirmed_ns);
+  // A slow readiness response cannot extend the guest's fault timer.
+  const cut = { ...evidence.faults.cut, mac_spawned_ns: String(confirmed - 15n * second) };
+  const window = () => proof7SplitCutWindow(plan(), { faults: { cut } });
+  assert.deepEqual(window(), { from: confirmed, end: confirmed + 225n * second });
+  cut.mac_spawned_ns = String(confirmed + 1n);
+  assert.equal(window(), null);
+  cut.mac_spawned_ns = String(confirmed - 240n * second);
+  assert.equal(window(), null);
+  delete cut.mac_spawned_ns;
+  assert.equal(window(), null);
   const split = evidence.pings.filter(row => row.stage === 'split');
   assert.ok(split.length === 10 && split.every(row => BigInt(row.mac_sent_ns) > confirmed + 105n * second));
   assert.ok(split.every(row => BigInt(row.mac_received_ns) < BigInt(evidence.faults.cut.mac_heal_requested_ns)));

@@ -1363,7 +1363,11 @@ refuses. The runner then runs `lab fault-group cnv-lab-c1 cnv-lab-c2
 paths`, which cuts the pair's user-v2 and WireGuard paths in both
 directions. Both hosts keep their paths to both voters, and the Mac keeps
 its management access. It observes every three seconds until 10 seconds
-before the cut's deadline. Once 105 seconds have passed it pings the pair
+before the earliest possible guest timeout. Both split rehearsals count
+evidence from confirmation on the Mac. They count the guest timer from
+the start of the fault command, since the guest starts its timer before
+the confirmation arrives. A heal request or earlier exit ends the evidence
+window immediately. Once 105 seconds have passed it pings the pair
 and every host-to-voter path. Finally it heals the cut by ID, waits up to
 90 seconds for a renewed grant and reads each voter's status twice more,
 three seconds apart. The heal and child drain bounds end their timers when

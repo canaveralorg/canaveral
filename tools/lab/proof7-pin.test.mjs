@@ -13,7 +13,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   assessProof7Pin, defaultIo, parseProof7PinArgs, proof7PinCleanup, proof7PinExact, proof7PinLimits, proof7PinPlan,
-  proof7PinTiming, runProof7Pin,
+  proof7PinTiming, proof7PinWindow, runProof7Pin,
 } from './proof7-pin.mjs';
 
 const names = ['c1', 'c2', 'h1', 'h2'].map(slot => 'cnv-lab-' + slot);
@@ -528,7 +528,19 @@ test('phase1 proof 7 pin heals A to B first under the lab Raft cut and holds B t
   assert.ok(!evidence.pings.some(row => row.stage === 'voter'));
   assert.ok(evidence.result.notes.some(line => /reconfirmed only after both directions healed/.test(line)));
   const planned = plan({}, deployed);
+  const reverse = { ...evidence.faults['voter-b'] };
+  const closing = BigInt(reverse.mac_heal_requested_ns);
+  const confirmed = BigInt(reverse.mac_confirmed_ns);
+  const window = () => proof7PinWindow({ faults: { reverse } }, 'reverse', { mode: 'raft-requests-one-way' });
+  reverse.mac_spawned_ns = String(closing - 60n * second - 100_000_000n);
+  assert.deepEqual(window(), { from: confirmed, end: closing - 100_000_000n });
+  reverse.mac_spawned_ns = String(confirmed + 1n);
+  assert.equal(window(), null);
+  delete reverse.mac_spawned_ns;
+  assert.equal(window(), null);
   for (const edit of [
+    copy => { copy.faults['voter-b'].mac_spawned_ns = String(closing - 60n * second - 100_000_000n); },
+    copy => { delete copy.faults['voter-b'].mac_spawned_ns; },
     copy => { copy.faults['voter-b'].mac_heal_requested_ns = copy.faults['voter-a'].mac_exited_ns; },
     copy => { copy.faults['voter-b'].run_log.seconds = '9'; },
     copy => { copy.faults['voter-a'].exit_code = 1; },

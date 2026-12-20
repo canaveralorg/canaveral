@@ -34,7 +34,7 @@ import { labSlotsReady, parseRunLog } from './host-loss.mjs';
 import { phase1ClockCapture, phase1ClockMapping } from './phase1-evidence.mjs';
 import { read } from './phase1-transfer.mjs';
 import {
-  authorityChange, defaultIo as splitIo, proof7SplitLossPins, proof7SplitPlan, proof7SplitStatusFresh,
+  authorityChange, confirmedFaultWindow, defaultIo as splitIo, proof7SplitLossPins, proof7SplitPlan, proof7SplitStatusFresh,
 } from './proof7-split.mjs';
 
 export const proof7PinLimits = Object.freeze({
@@ -616,7 +616,7 @@ export async function runProof7Pin(plan, io, output) {
       // A as its leader. Hold that for a fixed time instead of waiting for B.
       phase = 'hold';
       const reverse = faults['voter-b'];
-      const reverseEnd = BigInt(reverse.record.mac_confirmed_ns) + seconds(limits.voter_reverse_guest_s);
+      const reverseEnd = BigInt(reverse.record.mac_spawned_ns) + seconds(limits.voter_reverse_guest_s);
       const holdEnd = now() + seconds(limits.hold_s);
       for (;;) {
         interrupted();
@@ -673,7 +673,7 @@ export async function runProof7Pin(plan, io, output) {
     // 5. The pinned topology at once: split A from B and both hosts from B,
     // then restore the target to A.
     phase = 'final';
-    need(now() < t0 + seconds(limits.silence_guest_s - limits.silence_spare_s),
+    need(now() < BigInt(silence.record.mac_spawned_ns) + seconds(limits.silence_guest_s - limits.silence_spare_s),
       'The silence cut is too close to its guest deadline to start the final split.');
     const final = startFault('final', ['fault-group', [a, target, bystander].map(slot => slot.guest).join(','), b.guest,
       'paths', plan.receiptPath, dir('final'), String(plan.finalS + limits.final_guest_margin_s)]);
@@ -681,7 +681,8 @@ export async function runProof7Pin(plan, io, output) {
     await heal('silence');
     need(silence.settled() && silence.record.exit_code === 0, 'The lab did not confirm that the target was restored to A.');
     await pingSet('final');
-    const finalEnd = t2 + seconds(plan.finalS - limits.cut_end_margin_s);
+    const finalEnd = minOf([t2 + seconds(plan.finalS - limits.cut_end_margin_s),
+      BigInt(final.record.mac_spawned_ns) + seconds(plan.finalS + limits.final_guest_margin_s - limits.cut_end_margin_s)]);
     let late = false;
     while (!abort.signal.aborted && now() < finalEnd) {
       const row = await round('final', {
@@ -788,12 +789,9 @@ export function proof7PinCleanup(evidence) {
 // its heal request, its exit and its own guest deadline.
 export function proof7PinWindow(evidence, key, { mode = 'paths', from, to } = {}) {
   const cut = evidence.faults?.[key];
-  if (!(big(cut?.mac_confirmed_ns) !== null && cut.id && cut.run_log?.mode === mode &&
-      (from === undefined || cut.run_log.from === from) && (to === undefined || cut.run_log.to === to) &&
-      /^[1-9][0-9]{0,2}$/.test(cut.run_log.seconds ?? ''))) return null;
-  const ends = [cut.mac_heal_requested_ns, cut.mac_exited_ns].map(big).filter(value => value !== null);
-  ends.push(BigInt(cut.mac_confirmed_ns) + seconds(cut.run_log.seconds));
-  return { from: BigInt(cut.mac_confirmed_ns), end: minOf(ends) };
+  if (!(cut?.id && cut.run_log?.mode === mode && (from === undefined || cut.run_log.from === from) &&
+      (to === undefined || cut.run_log.to === to))) return null;
+  return confirmedFaultWindow(cut);
 }
 
 // Definite failures first; then any missing or unproven evidence makes the
