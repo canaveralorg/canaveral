@@ -597,8 +597,9 @@ selected survivor's frozen state, never with the store itself:
 - the frozen recovery key, applied and mirrored;
 - one revocation per lost voter row at the publication entry, in node ID
   order, under the key and incarnation the frozen row records. Every frozen
-  revocation and read-back stays as it was, and every other node keeps its
-  mesh authority;
+  revocation and read-back stays as it was. The complete node ID set and
+  each node's incarnation and mesh key must match the selected survivor.
+  Every node outside the lost set keeps its mesh authority;
 - the epoch's one recovery base and no change in flight. No offer,
   activation, active renewal confirmation, loss pin or promise reservation.
   The initial dispatch capability is unchanged and certifies only old-epoch
@@ -643,8 +644,9 @@ retained renewal grant with no active confirmation, the initial dispatch
 capability and a renewal floor, but no hold. The driver publishes, and the
 readback reports them carried. A further test runs the same pipeline on a
 private copy. It then alters copies of the published store: an extra log
-entry, an extra voter, a lost voter's control role, the recovery key, a
-missing revocation, dispatch of the new epoch, a dropped dispatch capability,
+entry, an extra voter, a lost voter's control role, a changed host mesh key,
+a missing host row, the recovery key, a missing revocation, dispatch of the
+new epoch, a dropped dispatch capability,
 an active renewal confirmation, a retagged renewal and a dropped floor. The
 readback refuses each with its own reason.
 

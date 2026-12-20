@@ -19,7 +19,7 @@
 //!   has no unapplied tail and no survivor carries an active hold, seeds and
 //!   publishes under a test clock and a stand-in domain effect. It then
 //!   reads the published store back read-only, without starting it, and
-//!   refuses unless it shows exactly the approved recovery (see
+//!   checks the recovered identities, authority and retained history (see
 //!   [`read_back`]).
 //!
 //! Each invocation copies the inputs again into a fresh private work
@@ -1513,7 +1513,7 @@ impl Shown {
 }
 
 /// Read the published store back, read-only and without starting it, and
-/// refuse unless it is exactly the approved recovery: the candidate alone
+/// check the approved recovery against the selected image. Require the candidate alone
 /// on the next epoch, its marker, CA and the carried recovery key, the
 /// lost voters' mesh keys revoked at the publication entry, no hold and
 /// no dispatch authority of the new epoch, and the retained renewal
@@ -1749,6 +1749,11 @@ fn read_published(db: &Connection, e: &Expected<'_>) -> StorageResult<Result<Sho
         return refused(
             "the published store does not revoke exactly the lost voters' mesh keys at the publication entry",
         );
+    }
+    // Compare the entire set before evaluating access. Testing both fences
+    // against only the published rows misses deletions and key changes.
+    if published_keys != source.frozen.node_keys {
+        return refused("the published node identities differ from the selected survivor");
     }
     if published_keys
         .iter()
@@ -2385,6 +2390,27 @@ async fn the_read_back_refuses_a_published_store_that_departs_from_the_approved_
                     .unwrap();
             }),
             "a node other than the candidate keeps control authority in the published store",
+        ),
+        (
+            Box::new(|path| {
+                let host = Uuid::from_u128(7);
+                let mut node = nodes(path).remove(&host).unwrap();
+                node.cluster.identity.mesh_public_key = "substituted-host-key".into();
+                let db = Connection::open(path).unwrap();
+                crate::records::Rows::new(&db, None)
+                    .put(node_key(host), Record::Resource(Resource::Node(node)))
+                    .unwrap();
+            }),
+            "the published node identities differ from the selected survivor",
+        ),
+        (
+            Box::new(|path| {
+                let db = Connection::open(path).unwrap();
+                crate::records::Rows::new(&db, None)
+                    .put(node_key(Uuid::from_u128(7)), Record::Pruned)
+                    .unwrap();
+            }),
+            "the published node identities differ from the selected survivor",
         ),
         (
             Box::new(|path| {
