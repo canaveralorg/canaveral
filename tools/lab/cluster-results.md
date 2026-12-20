@@ -1536,3 +1536,50 @@ SHA-256 digests of the run log and framework stop proof. Its SHA-256 is
 This D104 single-host rehearsal covers launcher death while the Mac
 stayed awake. Physical sleep, macOS installation, live reattachment,
 networking and independent-machine timing require separate evidence.
+
+## Host power loss on 20 December 2026
+
+**Proof 1 passed.** The 120-second limit was set before the run. The
+replacement ran on h2 at most 115.581 seconds after a voter last received
+a heartbeat from h1. The lower bound was 110.458 seconds. Both bounds
+include uncertainty in matching the guest clocks to the Mac clock.
+
+Three Linux ARM64 voters and two nested KVM hosts ran build `538bcf759`
+on one Mac. The staged build digest was
+`f4f0c18c7548e22f5b565b95bbc7e2ed23596235a0d295f99ce4da852440fcf9`.
+All three voters reported the measured lab profile at version 7, term 2.
+The five-minute clock run and two h1 watchdog samples gave upper bounds of
+114,652,373 ns for completion on the host clock and 157,141,103 ns for
+initiation in real time. These numbers apply to this installation.
+
+Harness `0835a32ca` recorded the following UTC times.
+
+| Time | Observation |
+| --- | --- |
+| 03:49:19.562 | The fault helper started an abrupt power-off of h1 with the original VM running. |
+| 03:49:24.665 | Lima reported h1 stopped. |
+| 03:51:22.024 | The driver had observed a populated replacement scope on h2 and completed its final evidence reads. |
+
+The leader recorded one loss, revoked the old key, waited for mesh
+exclusion and placed the VM on h2. At least 108.645 seconds separated
+confirmed power-off from the earliest possible replacement authority.
+Reassessing the same 35 rounds reproduced both timing bounds and the pass.
+An independent check found generation 1 ready on permit 2, one QEMU
+process and one active scope on h2. The four surviving daemons were
+active and unfrozen, with no lab fault tables. After deletion at version 5,
+h2 emptied. Only h1 had a different boot ID after restart. Both hosts were
+empty and the lab reset all five installations. This is D106 evidence on
+one physical machine.
+
+SHA-256 digests of the private receipts follow.
+
+```text
+ccef837d3f1ce34dbf38b781c44a8aeb5932e71a23cd249d9b32ea206a4bc17d  deployment
+ffbeee001310c796dabdf928f99119378d6b0aec2d43f8bdced35e40a4e33f4e  clock samples
+7703acf57593164e0dd9ce8b248dbd71872fb17fd436dd996771ff08a9390f9b  h1 watchdog
+68dcfa00da0c63fad37aa668760da1c82372d44b59421045be6089424bf98c9a  measured profile
+fdff9e927bbe21570c75a6a83c7bdb88e1d103d91bb09705e10f8d73f5e0f518  applied profile
+1d381d2fc5b39ecc92300d7b7d104bb0338e8db8a8556f949d4cbbcf98724fd0  power loss
+d3049c79bb1ee17c70ec693d5b992ecc122e29a38deb56dd0a7ffbbdc90e5960  reassessment
+439e827d4fc43c9e1b7db151f6327b37c9caa602c7e06fa28925408a96e208b3  reset
+```
