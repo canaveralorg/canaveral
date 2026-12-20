@@ -119,7 +119,13 @@ const options = ['receipt', 'workload', 'timing-profile', 'witness', 'loss-evide
 export function parseProof6Args(argv) {
   const flags = {};
   const positional = [];
+  let stageOnly = false;
   for (const arg of argv) {
+    if (arg === '--stage-only') {
+      requireProof6(!stageOnly, 'Repeated option --stage-only.');
+      stageOnly = true;
+      continue;
+    }
     const match = /^--([a-z-]+)=(.*)$/s.exec(arg);
     if (!match) { positional.push(arg); continue; }
     requireProof6(options.includes(match[1]) && !Object.hasOwn(flags, match[1]) && match[2] !== '',
@@ -131,11 +137,12 @@ export function parseProof6Args(argv) {
   for (const name of options.slice(0, 4)) requireProof6(flags[name], `--${name} is required.`);
   let pauseS;
   if (Object.hasOwn(flags, 'pause-s')) {
+    requireProof6(!stageOnly, '--pause-s is unavailable with --stage-only.');
     requireProof6(/^[1-9][0-9]{0,2}$/.test(flags['pause-s']), '--pause-s takes whole seconds.');
     pauseS = Number(flags['pause-s']);
   }
   return { receiptPath: flags.receipt, workload: flags.workload, profilePath: flags['timing-profile'],
-    witness: flags.witness, lossEvidencePath: flags['loss-evidence'], pauseS, output: positional[0] };
+    ...(stageOnly ? { stageOnly } : {}), witness: flags.witness, lossEvidencePath: flags['loss-evidence'], pauseS, output: positional[0] };
 }
 
 // A passed proof 1 or 2 on this installation and build whose leader recorded
@@ -155,7 +162,8 @@ export function proof6LossReference(evidence, receipt, profile, sha256) {
 }
 
 export function proof6Plan(receipt, { workload, witness, pauseS, profile, profileSha256, receiptPath,
-  lossEvidence, lossEvidenceSha256 }) {
+  lossEvidence, lossEvidenceSha256, stageOnly = false }) {
+  requireProof6(typeof stageOnly === 'boolean', 'Invalid staging mode.');
   requireProof6(receipt?.status === 'deployed' && receipt.voters === 3 && /^[a-f0-9]{64}$/.test(receipt.build_sha256) &&
     /^[a-f0-9]{40}$/.test(receipt.commit) && uuid.test(receipt.installation_id ?? '') &&
     Array.isArray(receipt.guests) && receipt.guests.length === slots.length &&
@@ -189,7 +197,7 @@ export function proof6Plan(receipt, { workload, witness, pauseS, profile, profil
   requireProof6(typeof receiptPath === 'string' && isAbsolute(receiptPath), 'Expected the absolute receipt path.');
   const checked = hostLossProfile(profile, flags.labLossTiming);
   return {
-    guests, voters, seed: voters[0], witness: observer, workload, pauseS, receiptPath,
+    guests, voters, seed: voters[0], witness: observer, workload, pauseS, receiptPath, stageOnly,
     // The measured-lab profile was composed on this three-voter deployment,
     // so its controller bounds were measured on c1 to c3 only. c4 applies the
     // same digest once it replicates it, but its controller error was never
@@ -422,7 +430,7 @@ export async function runProof6(plan, io, output) {
     requireProof6(sameLabSettings(settings, plannedLab),
       `${slot.guest}: the running service's lab control settings differ from the receipt's lab_controls.`);
   };
-  try {
+  trial: try {
     // Owned, active deployment matching the receipt, as for proofs 1 and 2.
     const inspected = await Promise.all(guests.map(slot => io.deploy(slot, 'inspect')));
     inspected.forEach((row, i) => requireProof6(row?.build_sha256 === plan.receipt.build_sha256 &&
@@ -586,6 +594,20 @@ export async function runProof6(plan, io, output) {
     evidence.identities.before[c4.guest] = { boot_id: unit.boot_id, realtime_ns: unit.realtime_ns, core: unit.core, supervisor: null };
     since[c4.guest] = sinceOf(unit.realtime_ns);
 
+    // Staging is complete only while the original voting set is still
+    // intact and c4 is ready to promote. It is never a proof verdict.
+    if (plan.stageOnly) {
+      const confirmed = await controlSet();
+      requireProof6(!abort.signal.aborted && !confirmed.pending &&
+        confirmed.current?.voterSets?.length === 1 &&
+        sameIds(confirmed.current.voterSets[0], voters.map(slot => slot.node_id)) &&
+        confirmed.progress?.some(peer => peer.nodeId === c4.node_id && peer.promotionBlocker === null),
+      'Staging did not leave the original three voters and a caught-up learner.');
+      evidence.membership_after = confirmed;
+      evidence.status = 'staged';
+      break trial;
+    }
+
     phase = 'calibrate';
     evidence.calibrated = [...voters, c4, target].map(slot => slot.guest);
     for (const slot of [...voters, c4, target]) evidence.clocks[slot.guest] = { before: await calibrate(slot) };
@@ -716,7 +738,7 @@ export async function runProof6(plan, io, output) {
   }
 
   try {
-    if (evidence.status !== 'refused' && !evidence.interrupted) {
+    if (evidence.status !== 'refused' && evidence.status !== 'staged' && !evidence.interrupted) {
       phase = 'collect';
       const collect = async fn => {
         const result = await timed(fn);
@@ -760,7 +782,7 @@ export async function runProof6(plan, io, output) {
     }
     io.signals.off('SIGINT', onInt);
     io.signals.off('SIGTERM', onTerm);
-    if (evidence.status !== 'refused') {
+    if (evidence.status !== 'refused' && evidence.status !== 'staged') {
       evidence.result = assessProof6(plan, evidence);
       evidence.status = evidence.result.verdict;
     }
@@ -1157,6 +1179,13 @@ async function main(argv) {
     receiptPath: realpathSync(parsed.receiptPath), lossEvidence: lossBytes ? JSON.parse(lossBytes) : undefined,
     lossEvidenceSha256: lossBytes ? digest(lossBytes) : undefined });
   const evidence = await runProof6(plan, defaultIo(receipt, plan.labControls), parsed.output);
+  if (evidence.status === 'staged') {
+    console.log(JSON.stringify({ label, proof: 6, status: evidence.status, cleanup: evidence.cleanup,
+      learner: evidence.staged.guest, role: evidence.staged.status.controlJoinRole,
+      promotion_requested: false, harness: evidence.harness, restore: evidence.restore ?? null,
+      evidence: join(parsed.output, 'proof6.json') }));
+    return 0;
+  }
   const { verdict, failures, missing, activation, election, window, loss_path: lossPath } = evidence.result;
   console.log(JSON.stringify({ label, proof: 6, status: evidence.status, cleanup: evidence.cleanup, failures, missing,
     activation: activation && { earliest_ns: activation.earliest_ns, latest_ns: activation.latest_ns },

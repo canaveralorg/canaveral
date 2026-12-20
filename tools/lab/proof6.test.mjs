@@ -416,6 +416,39 @@ test('phase1 proof 6 checks the c4 descriptor and lab controls before any change
   assert.ok(!drifted.io.membership.kinds.includes('transition_voters'));
 });
 
+test('phase1 proof 6 can stop at a verified learner without promoting or pausing', async () => {
+  const argv = ['--receipt=r.json', `--workload=${workload}`, '--timing-profile=p.json',
+    '--witness=cnv-lab-c3', '--stage-only', '/tmp/learner'];
+  assert.equal(parseProof6Args(argv).stageOnly, true);
+  assert.throws(() => parseProof6Args([...argv, '--stage-only']), /epeated/);
+  assert.throws(() => parseProof6Args([...argv, '--pause-s=15']), /pause-s/);
+  assert.throws(() => parseProof6Args([...argv, '--stage-only=false']), /Unknown/);
+  for (const learner of [false, true]) {
+    const { io, evidence, error } = await run({ stageOnly: true }, { learner });
+    assert.equal(error, undefined);
+    assert.equal(evidence.status, 'staged', JSON.stringify(evidence.errors));
+    assert.equal(evidence.cleanup, 'none');
+    assert.equal(evidence.result, undefined);
+    assert.equal(evidence.staged.status.controlJoinRole, 'learner');
+    assert.equal(evidence.staged.node_id, n4);
+    assert.equal(evidence.staging.resumed, learner);
+    assert.deepEqual(io.membership.voterSets, [[node(1), node(2), node(3)]]);
+    assert.deepEqual(io.membership.kinds, learner ? [] : ['add_learner', 'update_endpoints']);
+    assert.deepEqual(labCalls(io), []);
+    assert.deepEqual(evidence.activation, {});
+    assert.deepEqual(evidence.faults, {});
+    assert.deepEqual(evidence.clocks, {});
+    assert.equal(evidence.started_utc, undefined);
+    assert.equal(evidence.membership_after.current.voterSets[0].length, 3);
+    assert.ok(io.written['/evidence/run/restore.json']);
+    assert.equal(io.signals.listenerCount('SIGTERM'), 0);
+  }
+  const rejected = await run({ stageOnly: true }, { c4Build: 'f'.repeat(64) });
+  assert.equal(rejected.evidence.status, 'refused');
+  assert.deepEqual(rejected.io.membership.kinds, []);
+  assert.deepEqual(labCalls(rejected.io), []);
+});
+
 test('phase1 proof 6 stages c4 as a learner, promotes it and pauses the leader inside one lease', async () => {
   const { io, evidence, error, planned } = await run();
   assert.equal(error, undefined);

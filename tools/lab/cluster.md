@@ -882,11 +882,20 @@ session, and only the leader accepts membership, so c1 must lead. After a
 fresh deploy the seed usually does. Otherwise restart the leader's daemon unit
 and record the election with `deploy --after` until c1 leads.
 
+To stop after enrolment and catch-up, add `--stage-only` to the command
+above and omit `--pause-s`. This still needs an applied profile covering
+the running execution. The runner verifies the original three voters,
+no pending membership change and a learner ready for promotion. It records
+`staged` without a proof verdict, promotion or fault. Keep the receipt and
+the restoration instructions. Resume with a new evidence directory and
+without `--stage-only`. The usual preflight runs again. Staging alone
+does not measure c4's timing or give it a vote.
+
 The runner then enrols c4 as a learner through the existing guest verbs, as
 deploy enrols c2 to c4, and waits for it to catch up. It then reads back
 c4's running lab settings and waits for c4's own status to report
 `controlJoinRole` `learner` with the same applied profile. A caught-up c4
-learner from an interrupted run is resumed, not enrolled again. Inside the window it
+learner from a staged or interrupted run resumes under the same identity.\nInside the window it
 commits the joint transition to four voters through c1. It then polls all four
 voters until each confirms that c1 still leads in the same term: a voter may
 report no leader for a moment after the promotion. Every poll must start and
