@@ -2369,11 +2369,11 @@ host by the `<permit>-intent.json` file in that host's executor queue.
 Expect one replica per host. Scale to three replicas (two plus one), then
 to two, then to one, then back to two. The new replica must land on the
 host left without one. After each step, resolve the service name from a
-task on each host and fetch every answer. A host resolves only its own
-replicas; cross-host resolution isn't built. Delete the service at the
-end.
+task on each host and fetch every answer. With current evidence and the
+project routes installed, each host should see its local replicas first,
+followed by eligible remote replicas. Delete the service after probing.
 
-On a ref with cross-host names, probe a two-replica service from a task on
+Before deletion, probe a two-replica service from a task on
 either host with the read-only [service probe](service-probe.md). It
 checks both names, both replica names and both zones, the local-first
 order, TTL 0, the NXDOMAIN, SERVFAIL and empty AAAA cases and HTTP to both

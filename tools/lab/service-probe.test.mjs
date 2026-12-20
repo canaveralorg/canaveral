@@ -168,6 +168,26 @@ test('service probe identity fields are validated before the client runs', () =>
   }
 });
 
+test('service probe verifies the routed project gateway without a default route', () => {
+  const net = { address: '10.128.0.11', resolver: '10.128.0.1' };
+  const endpoints = { address0: '10.128.0.10', address1: '10.128.0.70' };
+  const project = { dst: '10.128.0.0/20', gateway: net.resolver, dev: 'eth0' };
+  const connected = { dst: '10.128.0.0/26', dev: 'eth0', protocol: 'kernel', scope: 'link' };
+  const outbound = { dst: 'default', gateway: net.resolver, dev: 'eth0' };
+  const valid = (routes, identity = net, plan = endpoints) =>
+    probe.projectRoute(JSON.stringify(routes), identity, plan);
+  assert.equal(valid([connected, project]), true);
+  assert.equal(valid([project, connected], { address: '10.128.0.12', resolver: '10.128.0.3' }), false);
+  assert.equal(valid([project], net, { ...endpoints, address1: '10.128.16.70' }), false);
+  for (const bad of [[], [connected], [outbound], [project, outbound], [project, { ...project, gateway: '10.128.0.2' }],
+    [{ ...project, dst: '10.128.16.0/20' }], {}, [null]]) {
+    assert.equal(valid(bad), false, JSON.stringify(bad));
+  }
+  assert.equal(probe.projectRoute('invalid', net, endpoints), false);
+  assert.match(shellCode(), /in_netns "\$pid" ip -j -4 route show\s/);
+  assert.doesNotMatch(shellCode(), /route show default/);
+});
+
 test('service probe encodes a standard query and refuses malformed, looping or overlong replies', () => {
   const query = probe.encodeQuery(0x1234, 'Svc-A.cvl', 'AAAA');
   assert.equal(query.toString('hex'), `123401000001000000000000${'05737663 2d61 03 63766c 00'.replace(/ /g, '')}001c0001`);

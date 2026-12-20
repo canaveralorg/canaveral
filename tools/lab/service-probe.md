@@ -127,8 +127,11 @@ running task in `NAMESPACE` on the private Canaveral containerd, and
 refuses a task whose network namespace is the init process's, the shell's,
 a named namespace or one of a `canaverald` or `containerd` process's. The
 namespace must hold exactly one link besides `lo`, no WireGuard link, one
-global IPv4 address, and a resolver that is its default gateway. The task's
-start time is checked again just before the client starts.
+global IPv4 address and no default route. The client must be on a routed
+slice. Its only route via a gateway must cover the project's /20, with
+that gateway as its resolver. Both replica addresses must be in the same
+project prefix. The script rechecks the task start time before entering
+its namespace.
 
 The client parses every argument first as UID 65534 outside any workload
 namespace. It then runs in the task's network namespace only, through

@@ -141,6 +141,25 @@ function isPrivateIPv4(text) {
   return o[0] === 10 || (o[0] === 172 && o[1] >= 16 && o[1] <= 31) || (o[0] === 192 && o[1] === 168);
 }
 
+// Match guest_routes in the Linux project network. Each routed task has a
+// connected host slice and the project's /20 via its resolver. Enrolled
+// tasks have no outbound egress and therefore no default route.
+function projectRoute(encoded, identity, plan) {
+  let routes;
+  try { routes = JSON.parse(encoded); } catch { return false; }
+  if (!Array.isArray(routes) || routes.some(route => !route || typeof route.dst !== 'string' || route.dst === 'default')) {
+    return false;
+  }
+  const via = routes.filter(route => route.gateway !== undefined);
+  if (via.length !== 1 || via[0].gateway !== identity.resolver) return false;
+  return [identity.address, identity.resolver, plan.address0, plan.address1].every(address => {
+    const octets = ipv4Octets(address);
+    if (!octets) return false;
+    const [a, b, c] = octets;
+    return via[0].dst === `${a}.${b}.${c & 240}.0/20`;
+  });
+}
+
 function integer(name, text, min, max) {
   if (!/^[1-9][0-9]{0,6}$/.test(text) || Number(text) < min || Number(text) > max) {
     throw new UsageError(`${name} must be an integer from ${min} to ${max}`);
@@ -758,7 +777,7 @@ async function main(argv) {
     if (mode !== MODE_RUN) throw new UsageError('unknown mode');
     const split = argv.indexOf('--');
     if (split < 0) throw new UsageError('expected -- before the probe arguments');
-    const identity = parseIdentity(argv.slice(1, split));
+    const identity = parseIdentity(argv.slice(2, split));
     const plan = parsePlan(argv.slice(split + 1));
     const io = systemIo(plan, identity);
     // The guest script entered this namespace and dropped root; prove both.
@@ -768,6 +787,10 @@ async function main(argv) {
     }
     if (process.getuid() === 0 || process.getuid() !== plan.uid) {
       io.write(refusal('identity', 'the client must run as the unprivileged --uid', safeClock(io)));
+      return 4;
+    }
+    if (!projectRoute(argv[1], identity, plan)) {
+      io.write(refusal('namespace', 'the project route and resolver do not match the client and replicas', safeClock(io)));
       return 4;
     }
     // A hard stop past the planned run and one timeout, in case a socket hangs.
@@ -786,7 +809,7 @@ async function main(argv) {
 
 module.exports = {
   SCHEMA, MODE_CHECK, MODE_RUN, MAX_QUERIES_PER_SECOND, ANSWER_CAP, HTTP_BYTE_CAP, TYPES, UsageError, MalformedError,
-  isPrivateIPv4, parsePlan, parseIdentity, checks, httpTargets, encodeName, encodeQuery, decodeReply, matchReply,
+  isPrivateIPv4, parsePlan, parseIdentity, projectRoute, checks, httpTargets, encodeName, encodeQuery, decodeReply, matchReply,
   classify, compareAddresses, parseStatusLine, httpRequest, httpRecord, startTicksFromStat, newStats, updateStats,
   summaryRecord, exitCode, runProbe, startRecord, refusal,
 };
@@ -869,7 +892,7 @@ main() {
   if [[ ${1:-} == --help ]]; then usage; exit 0; fi
   guest=${1:-}
   guard
-  local client fields namespace task socket ctr uid tasks row pid status inode host address addresses links gateway
+  local client fields namespace task socket ctr uid tasks row pid status inode host address addresses links routes
   local resolv nameserver search cgroup start boot seen other_pid other_status other_inode other_address count=0
   client=$(client_source)
   # Parse every argument with the client itself, unprivileged and outside any
@@ -906,11 +929,11 @@ main() {
   [[ -n $addresses && $(grep -c . <<<"$addresses") == 1 ]] ||
     refuse namespace 'the client namespace must hold exactly one global IPv4 address'
   address=$addresses
-  gateway=$(in_netns "$pid" ip -4 route show default 2>/dev/null | awk '$1 == "default" && $2 == "via" {print $3; exit}') || true
+  routes=$(in_netns "$pid" ip -j -4 route show 2>/dev/null) ||
+    refuse namespace 'cannot read the client routes'
   resolv=$(head -c 4096 -- "$proc/$pid/root/etc/resolv.conf" 2>/dev/null) || refuse identity 'cannot read the client resolver file'
   nameserver=$(awk '$1 == "nameserver" {print $2; exit}' <<<"$resolv")
-  [[ -n $nameserver && $nameserver == "${gateway:-}" ]] ||
-    refuse identity 'the client resolver is not its project gateway'
+  [[ -n $nameserver ]] || refuse identity 'the client has no resolver'
   search=$(awk '$1 == "search" {$1 = ""; sub(/^ /, ""); print; exit}' <<<"$resolv")
   [[ $search =~ ^[a-z0-9.]{1,63}( [a-z0-9.]{1,63}){0,5}$ ]] || search=-
   cgroup=$(awk -F: '$1 == "0" {print $3; exit}' "$proc/$pid/cgroup" 2>/dev/null) || true
@@ -934,7 +957,7 @@ main() {
   exec nsenter --target "$pid" --net -- \
     setpriv --reuid="$uid" --regid="$uid" --clear-groups --inh-caps=-all --bounding-set=-all --no-new-privs -- \
     env -i LC_ALL=C "$node" -e "$client" "$run_mode" \
-    "$pid" "$start" "$inode" "$cgroup" "$address" "$nameserver" "$search" "$boot" "${seen:--}" -- "$@"
+    "$routes" "$pid" "$start" "$inode" "$cgroup" "$address" "$nameserver" "$search" "$boot" "${seen:--}" -- "$@"
 }
 
 main "$@" </dev/null

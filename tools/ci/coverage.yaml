@@ -1060,11 +1060,13 @@ coverage:
           - "lab::service probe guest script guards the guest before reading the task and runs the client unprivileged in the task namespace"
           - "lab::service probe guest script stays read-only: no writes, signals, units, rules, sysctls or child processes in the client"
           - "lab::service probe identity fields are validated before the client runs"
+          - "lab::service probe verifies the routed project gateway without a default route"
       - job: core/lab-macos
         tests:
           - "lab::service probe guest script guards the guest before reading the task and runs the client unprivileged in the task namespace"
           - "lab::service probe guest script stays read-only: no writes, signals, units, rules, sysctls or child processes in the client"
           - "lab::service probe identity fields are validated before the client runs"
+          - "lab::service probe verifies the routed project gateway without a default route"
   - capabilities:
       - feature:lab_linux_service_probe_arguments
     checks:
