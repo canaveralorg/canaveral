@@ -225,11 +225,14 @@ without the control role, with another CA or at another incarnation.
 
 These gates remain before recovery by approval can be enabled:
 
-1. **Old readers.** Publication writes the first noninitial epoch with
-   schema 55 and the current snapshot format and ALPN, which earlier
-   binaries accept. The schema, snapshot format and ALPN must change
-   together, as above, before any published store can exist outside tests.
-   `RECOVERY_ENTRY` keeps publication refused until then.
+1. **Old readers (met).** Publication writes the first noninitial epoch
+   with schema 56, `CNVSNP44` and ALPN `canaveral-store/32`, which
+   changed together. Every earlier binary refuses that store at open,
+   refuses its snapshots by marker and fails ALPN negotiation with its
+   peers, so none can open the new epoch or install its state. The
+   [old-reader tests](../../store/src/tests/old_readers.rs) pin those
+   checks. `RECOVERY_ENTRY` still keeps publication refused for the
+   remaining gates.
 2. **Snapshots for new members.** Replayed renewal history and maintenance
    offers name old-epoch leaders, so a new-epoch receiver refuses a
    snapshot that carries them. Joining needs those holds carried in a form
@@ -260,9 +263,9 @@ a store marker at the initial epoch. Recovery must publish the first
 noninitial committed epoch with a matching marker and an incompatible
 durable format version in the same cut. Earlier binaries validate the
 marker but can ignore an unknown committed record at open. The format
-version must force those readers to refuse the recovered store. Change
-the snapshot format and replication ALPN together with the schema version
-so old peers receive an explicit refusal before installing state.
+version forces those readers to refuse the recovered store: schema 56,
+`CNVSNP44` and `canaveral-store/32` changed together, so old peers receive
+an explicit refusal before installing state.
 
 The later runtime steps must move the remaining fixed epochs. These are
 `LEASE_EPOCH` in the daemon's `control_renewal.rs`,
@@ -925,8 +928,10 @@ replicated control state after a successor offer, restart and snapshot
 install. Snapshot validation ties each activation to its retained offer
 before any successor. Activation changes no ordinary grant or cut-off,
 and recovery still treats every retained offer as a hold. The log entry
-uses the same capability gate as offers. That gate alone cannot protect
-the persisted hold against a build that supports offers alone.
+uses the same capability gate as offers. Activations exist only from
+schema 56 and `CNVSNP44`, which builds without activations refuse, so
+none of them can open such a store or install such a snapshot and drop
+the activation history.
 No supervisor receives an activation from the store yet.
 
 The loss gate retains each activated hold separately from ordinary
@@ -943,9 +948,10 @@ staged intent refuses a later one. Activation also refuses a named
 incarnation whose authority a committed loss already closed.
 
 Recovery keeps its hold on every retained offer, activated or not. Holding
-only activated offers would need the replayed image to report activations,
-a store format that a build without activations cannot open and silently
-strip, and a host path that installs only a committed, applied activation.
+only activated offers would need the replayed image to report activations
+and a host path that installs only a committed, applied activation. The
+store format that a build without activations cannot open and silently
+strip is in place from schema 56.
 A zero maintenance stop allowance makes every retained offer count as
 beyond the certified bound, which refuses unless D121's power-off approval
 covers each holder. Since offers remain in history, this can require

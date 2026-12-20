@@ -1578,6 +1578,16 @@ coverage:
           - canaveral_store::replication::renewal::snapshot_renewal_history_checks_epoch_and_full_leadership
           - canaveral_store::replication::renewal::snapshot_retains_identical_renewals_from_two_same_term_leaders
   - capabilities:
+      - feature:old-reader-gate
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::tests::old_readers::the_formats_change_together_at_the_old_reader_gate
+          - canaveral_store::tests::old_readers::an_earlier_binary_refuses_a_store_and_snapshot_of_a_new_epoch
+          - canaveral_store::tests::replay::schema_upgrade_reseals_the_first_release_snapshot
+          - canaveral_store::replication::tests::tls_processes::obsolete_alpn_is_refused_as_a_version_mismatch
+          - canaveral_store::snapshot::format_version_is_checked_independently_of_checksum
+  - capabilities:
       - feature:first-release-transcript
     checks:
       - job: core/foundation-store

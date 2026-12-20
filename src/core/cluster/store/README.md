@@ -28,6 +28,12 @@ The SQLite application ID identifies Canaveral. Schema 51 adds the local
 recovery surrender journal. Schema 54 keeps a local copy of the applied
 installation recovery public key. Schema 55 records the signed recovery
 approvals a survivor took in and its refusals of authentic ones (D124).
+Schema 56 is the old-reader gate: a noninitial committed epoch and
+replicated maintenance activations exist only from this schema, with
+`CNVSNP44` and ALPN `canaveral-store/32`, so every earlier binary refuses
+the store, its snapshots and its peers instead of ignoring the epoch record
+or dropping activations. Its tables are unchanged; the upgrade reseals the
+stored snapshot under `CNVSNP44`.
 Opening a schema 50 database with Raft format 47
 migrates it in place. Raft format 47 is unchanged. Schema 50 added hostname
 claims and certificate orders. Formats 49, 46 and `CNVSNP41` persist ingress delegations, claims and attachments. Formats 48, 45 and `CNVSNP40` persist project network
@@ -105,7 +111,9 @@ Older WAL frames may retain prior page images until checkpoint and reuse.
 
 ## Snapshots and compaction
 
-Snapshot install requires the exact marker `CNVSNP43` and Raft format 47.
+Snapshot install requires the exact marker `CNVSNP44` and Raft format 47.
+`CNVSNP44` has the body of `CNVSNP43` and `CNVSNP42`; opening an older store
+reseals its stored image under the new marker.
 The header includes committed control membership state. `CNVSNP37` adds
 remote placement progress. `CNVSNP36` adds
 protected execution ledgers to `CNVSNP35`, which added
@@ -258,7 +266,8 @@ socket's existing address, so a port can be handed over without a
 release-and-rebind gap.
 
 Each TLS connection uses TLS 1.3, client and server certificate validation,
-and ALPN `canaveral-store/31`. Version 2 carried the membership entries and
+and ALPN `canaveral-store/32`, or `canaveral-store/32-vm-dispatch` from a
+peer that supports protected VM dispatch. Version 2 carried the membership entries and
 reports applied positions in append replies. Version 3 adds leaf pins,
 endpoint updates, trust archives and the `ActiveLeafPin` query. Its single leaf needs the URI SAN
 `urn:canaveral:store:<installation>:<node>:<incarnation>:<epoch>` and the

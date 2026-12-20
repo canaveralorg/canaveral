@@ -1661,6 +1661,10 @@ async fn obsolete_alpn_is_refused_as_a_version_mismatch() {
         b"canaveral-store/27",
         b"canaveral-store/28",
         b"canaveral-store/29",
+        // 0.10.0-rc.1, and the builds before the old-reader gate.
+        b"canaveral-store/30",
+        crate::format::before_gate::ALPN,
+        crate::format::before_gate::VM_DISPATCH_ALPN,
     ] {
         let (leaf, key) = certificate(&fixture.issuer, fixture.identities[1]);
         let mut old =
@@ -2172,8 +2176,8 @@ async fn authenticated_legacy_alpn_never_claims_dispatch_support() {
             )
             .with_single_cert(vec![leaf], key)
             .unwrap();
-    // This is the protocol the preceding binary advertises.
-    legacy.alpn_protocols = vec![b"canaveral-store/31".to_vec()];
+    // A peer that advertises only the base protocol of this format.
+    legacy.alpn_protocols = vec![crate::format::ALPN.to_vec()];
     let legacy = tokio_rustls::TlsAcceptor::from(Arc::new(legacy));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let peer = Peer {

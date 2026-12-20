@@ -1293,6 +1293,16 @@ fn migrate(
                 )
                 .map_err(open_sql)?;
             }
+            // Format 56 is the old-reader gate. A noninitial epoch record and
+            // maintenance activations may appear only at this format, which
+            // every earlier binary refuses to open, so none of them can start
+            // a store of a new epoch or drop its activation history. The
+            // tables are unchanged. The stored snapshot is resealed under
+            // `CNVSNP44`, whose body is that of `CNVSNP43`.
+            56 => {
+                snapshot::migrate_recovery_format(&tx, directory)
+                    .map_err(|_| OpenError::InvalidSchema)?;
+            }
             3 => {
                 tx.execute_batch(include_str!("schema_v3.sql"))
                     .map_err(open_sql)?;

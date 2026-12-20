@@ -26,7 +26,7 @@ Before emitting a cluster VM create, an unadmitted-permit withdrawal, a
 loss-only release or a replacement with a recent-host check, the leader must wait for the committed VM dispatch gate. Activation
 requires a stable membership, failover enabled at creation and support from
 every voter. The leader checks support on fresh authenticated Raft TLS
-connections that negotiate `canaveral-store/30-vm-dispatch` and commits the exact
+connections that negotiate `canaveral-store/32-vm-dispatch` and commits the exact
 voter identities under its current leadership and membership revision. Older
 peers can negotiate the legacy protocol before activation. Feature entries
 require the new protocol even while activation is pending. After activation,
@@ -35,8 +35,9 @@ the new protocol is also required to transfer snapshots.
 A later voter is certified while it is a learner, before promotion can enter
 the Raft log. A membership change or leader transition cannot authorize older
 voters through a daemon flag. Certification and subsequent membership are
-persisted through log replay, leader changes and snapshots. Files retain store
-format 50, Raft format 47 and snapshot format `CNVSNP42`. Keep serving eligible
+persisted through log replay, leader changes and snapshots. The gate itself
+changes no file format; the store formats are now schema 56, Raft format 47
+and snapshot format `CNVSNP44` (the old-reader gate). Keep serving eligible
 VM creates locally until activation, and require a compatible binary for every
 Raft peer accessing an activated store.
 
@@ -347,7 +348,7 @@ artifacts or pins owned by the retired execution.
 
 Linux starts protected QEMU in the generation scope through the installed broker
 with its scope and PID checks. Firecracker bypasses that broker and is refused.
-Store formats remain SQLite 50, Raft 47 and snapshot `CNVSNP42`.
+The broker changes no store format.
 
 ## Local heartbeat receipts
 

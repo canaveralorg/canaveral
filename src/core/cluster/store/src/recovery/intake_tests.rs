@@ -677,7 +677,7 @@ async fn a_schema_54_store_upgrades_to_signed_intake() {
     let version: u32 = db
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 55);
+    assert_eq!(version, crate::database::SCHEMA_VERSION);
     // The registered key survived the upgrade and authenticated the approval.
     assert_eq!(
         local_public_key(&db).unwrap().map(|key| key.public_key),

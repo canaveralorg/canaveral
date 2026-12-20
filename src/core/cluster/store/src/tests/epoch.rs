@@ -2,7 +2,7 @@ use super::*;
 use canaveral_domain::persistence::{installation_epoch, Transaction};
 use canaveral_domain::{StoreError, INITIAL_EPOCH};
 
-fn set_fixture_epoch(path: &Path, marker: u64, committed: Option<u64>) {
+pub(super) fn set_fixture_epoch(path: &Path, marker: u64, committed: Option<u64>) {
     let mut db = Connection::open(path).unwrap();
     let tx = db.transaction().unwrap();
     tx.execute(

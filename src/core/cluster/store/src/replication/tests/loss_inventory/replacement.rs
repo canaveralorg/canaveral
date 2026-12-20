@@ -1043,17 +1043,14 @@ async fn legacy_vm_entries_and_snapshots_keep_local_placement() {
     use crate::{database::decode, raft::Backend};
     use canaveral_domain::{persistence::Reader, PermanentProtection, PermanentWork, Subject};
     use openraft::storage::RaftStateMachine;
-    use std::io::{Seek, Write};
 
     let work: PermanentWork = decode(include_bytes!("legacy-vm/work.json")).unwrap();
     let entries: Vec<crate::raft::Entry> =
         decode(include_bytes!("legacy-vm/entries.json")).unwrap();
     let meta = decode(include_bytes!("legacy-vm/meta.json")).unwrap();
-    let mut image = tempfile::tempfile().unwrap();
-    image
-        .write_all(include_bytes!("legacy-vm/before.cnvsnp43"))
-        .unwrap();
-    image.rewind().unwrap();
+    // A pre-gate image reaches this build only as a stored snapshot, which
+    // the schema 56 upgrade reseals under the current marker.
+    let image = snapshot::reseal_test_image(include_bytes!("legacy-vm/before.cnvsnp43"));
 
     let receiver = tempfile::tempdir().unwrap();
     let db = crate::database::Database::open(

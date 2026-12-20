@@ -412,6 +412,16 @@ refused and recorded as a replay. A schema 54 store upgrades with its key and
 pledge intact. The disabled entry point refuses before opening the store.
 Replay and re-enrolment remain to be tested across control nodes.
 
+The [old-reader tests](../src/core/cluster/store/src/tests/old_readers.rs)
+pin the gate that keeps a store of a new epoch, and maintenance
+activations, away from earlier binaries. Schema 56, `CNVSNP44` and
+`canaveral-store/32` change together. A store moved to epoch 2 is at schema
+56, which a binary with schema 55 refuses at open, and its snapshot carries
+a marker that binary does not install. Neither current ALPN negotiates with
+it. `schema_upgrade_reseals_the_first_release_snapshot` upgrades the
+0.10.0-rc.1 image from schema 52 and a `CNVSNP43` image from schema 55 to
+the same resealed golden, and the earlier markers and ALPNs are refused.
+
 Use logical or injected clocks for expiry, backoff and retries. For
 multi-process tests, wait for a readiness line, acknowledgement, socket
 frame or other observable transition. If no event is available, poll the
