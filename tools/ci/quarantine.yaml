@@ -30,6 +30,9 @@ extended:
   - test: canaveral_store::replication::tests::two_store_approval::two_of_four_stores_approve_one_candidate_signed_by_the_cli
     job: core/foundation-store
     reason: Local proof 8 with approvals signed by an explicitly provided canaveral CLI build
+  - test: canaveral_store::recovery::tests::publish::deployed_copy::offline_rehearsal_on_detached_copies
+    job: core/foundation-store
+    reason: Operator-run disposable rehearsal driver on detached store copies; needs an explicit opt-in
   - test: durable::durable_request_latency
     job: core/foundation
     reason: Local release-mode measurement against SQLite

@@ -1,0 +1,1743 @@
+//! A guarded offline driver for a disposable Linux rehearsal of recovery by
+//! approval (D119, D120, D123, D124) on detached copies of stopped phase 1
+//! stores. It is test code only: nothing here changes a production path,
+//! format or gate, and [`RECOVERY_ENTRY`] stays disabled. The driver reaches
+//! intake, seed and publish through the test-only [`RecoveryEntry::Enabled`]
+//! gate on private copies it made itself.
+//!
+//! The ignored entry `offline_rehearsal_on_detached_copies` reads only the
+//! fixed input directory [`INPUT`], a direct child of the OS temporary
+//! directory, and runs one stage per invocation:
+//!
+//! - `derive` checks every survivor copy and writes one minimal manifest per
+//!   surviving candidate, in the CLI's `recovery_approval.rs` format, into
+//!   the fresh directory [`OUTPUT`].
+//! - `intake` takes in the CLI-signed approvals the operator placed in the
+//!   input directory; with two survivors it also converts the higher
+//!   survivor to the lower candidate (D120) and collects both receipts.
+//! - `publish` does what `intake` does and then, only when the selected log
+//!   has no unapplied tail and no survivor carries a hold, seeds and
+//!   publishes under a test clock and a stand-in domain effect.
+//!
+//! Each invocation copies the inputs again into a fresh private work
+//! directory, works only on those copies and removes them before it
+//! reports. It prints counters and outcomes only: no identifier, key,
+//! signature, receipt, record body or hash.
+//!
+//! The regular tests below run the same driver on private fixture stores in
+//! a private temporary root, and check each refusal of an unsafe input.
+
+use super::*;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use canaveral_domain::{persistence::recovery_key, RecoveryApproval, RecoveryLogPosition};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::{Read as _, Write as _},
+    os::unix::fs::{
+        DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
+    },
+};
+
+/// The input directory, a direct child of the OS temporary directory.
+const INPUT: &str = "canaveral-offline-rehearsal";
+/// Where `derive` writes the manifests. It must not exist beforehand.
+const OUTPUT: &str = "canaveral-offline-rehearsal-manifests";
+/// The prefix of each invocation's private work directory.
+const WORK: &str = "canaveral-offline-rehearsal-work-";
+/// The marker file and its exact contents.
+const MARKER: &str = "REHEARSAL";
+const MARKER_TEXT: &str = "canaveral disposable offline rehearsal copies v1\n";
+/// The list of SHA-256 digests of every other input file.
+const SUMS: &str = "SHA256SUMS";
+/// The opt-in, the stage and the digest of [`SUMS`], all required.
+const OPT_IN: &str = "CANAVERAL_OFFLINE_REHEARSAL";
+const OPT_IN_VALUE: &str = "disposable-copies-only";
+const STAGE: &str = "CANAVERAL_OFFLINE_REHEARSAL_STAGE";
+const SUMS_DIGEST: &str = "CANAVERAL_OFFLINE_REHEARSAL_SUMS_SHA256";
+/// The daemon's store file name inside a work copy.
+const STORE: &str = "state.sqlite3";
+const STORE_LIMIT: u64 = 1 << 30;
+const SMALL_LIMIT: u64 = 64 * 1024;
+const SURVIVORS: usize = 2;
+
+/// Why the driver stopped. Each reason is a fixed text with no input data.
+#[derive(Debug, PartialEq, Eq)]
+struct Refusal(String);
+
+fn refuse<T>(reason: impl Into<String>) -> Result<T, Refusal> {
+    Err(Refusal(reason.into()))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    Derive,
+    Intake,
+    Publish,
+}
+
+/// The sanitised result of one invocation, in order.
+#[derive(Debug, Default)]
+struct Report(Vec<(String, String)>);
+
+impl Report {
+    fn put(&mut self, key: impl Into<String>, value: impl ToString) {
+        self.0.push((key.into(), value.to_string()));
+    }
+
+    fn get(&self, key: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn print(&self) {
+        for (key, value) in &self.0 {
+            println!("REHEARSAL {key}={value}");
+        }
+    }
+}
+
+/// The disposable rehearsal entry. See the module documentation and
+/// `docs/testing.md` for the invocation.
+#[tokio::test]
+#[ignore = "disposable offline rehearsal on detached copies; needs an explicit opt-in"]
+async fn offline_rehearsal_on_detached_copies() {
+    if std::env::var(OPT_IN).as_deref() != Ok(OPT_IN_VALUE) {
+        assert!(
+            std::env::var_os(STAGE).is_none() && std::env::var_os(SUMS_DIGEST).is_none(),
+            "REHEARSAL refused: {OPT_IN} must be {OPT_IN_VALUE} when a stage is set"
+        );
+        println!("REHEARSAL skipped: no disposable opt-in");
+        return;
+    }
+    let stage = match std::env::var(STAGE).as_deref() {
+        Ok("derive") => Stage::Derive,
+        Ok("intake") => Stage::Intake,
+        Ok("publish") => Stage::Publish,
+        _ => panic!("REHEARSAL refused: {STAGE} must be derive, intake or publish"),
+    };
+    let digest = std::env::var(SUMS_DIGEST)
+        .unwrap_or_else(|_| panic!("REHEARSAL refused: {SUMS_DIGEST} is required"));
+    // Intake checks the approval window against this machine's wall clock,
+    // as a survivor would.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    match run(&std::env::temp_dir(), stage, &digest, now).await {
+        Ok(report) => report.print(),
+        Err(Refusal(reason)) => panic!("REHEARSAL refused: {reason}"),
+    }
+}
+
+/// One invocation under `root`, which stands for the OS temporary directory.
+async fn run(root: &Path, stage: Stage, digest: &str, now: u64) -> Result<Report, Refusal> {
+    let root =
+        fs::canonicalize(root).or_else(|_| refuse("the temporary directory is unreadable"))?;
+    for name in ["identity.json", STORE, "store"] {
+        if root.join(name).symlink_metadata().is_ok() {
+            return refuse("the temporary directory looks like a daemon state directory");
+        }
+    }
+    let work = tempfile::Builder::new()
+        .prefix(WORK)
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(&root)
+        .or_else(|_| refuse("could not create the private work directory"))?;
+    let result = run_in(&root, work.path(), stage, digest, now).await;
+    // The copies may hold credentials: they never outlive the invocation.
+    work.close()
+        .or_else(|_| refuse("could not remove the private work directory"))?;
+    result
+}
+
+async fn run_in(
+    root: &Path,
+    work: &Path,
+    stage: Stage,
+    digest: &str,
+    now: u64,
+) -> Result<Report, Refusal> {
+    let own = private_directory(work, None)?;
+    let inputs = Inputs::open(root, own, digest)?;
+    let mut report = Report::default();
+    report.put("stage", format!("{stage:?}").to_lowercase());
+    let survivors = inputs.copy_survivors(work).await?;
+    report.put("survivors", survivors.len());
+    let cut = Cut::check(&survivors, &mut report).await?;
+    match stage {
+        Stage::Derive => {
+            write_manifests(&root.join(OUTPUT), &cut)?;
+            report.put("manifests_written", cut.survivors.len());
+        }
+        Stage::Intake | Stage::Publish => {
+            let approvals = inputs.approvals(&cut)?;
+            let receipts = take_in(&cut, approvals, now, &mut report).await?;
+            if stage == Stage::Publish {
+                seed_and_publish(&cut, &receipts, &mut report).await?;
+            }
+        }
+    }
+    inputs.unchanged()?;
+    report.put("inputs_unchanged", true);
+    Ok(report)
+}
+
+/// Check that `path` is a real directory owned by `owner` (or by whoever
+/// owns it, when `owner` is none) with mode 0700, and return its owner.
+fn private_directory(path: &Path, owner: Option<u32>) -> Result<u32, Refusal> {
+    let metadata = path
+        .symlink_metadata()
+        .or_else(|_| refuse("a private directory is missing"))?;
+    if !metadata.file_type().is_dir() {
+        return refuse("a private directory is a link or not a directory");
+    }
+    if owner.is_some_and(|owner| owner != metadata.uid()) {
+        return refuse("a private directory has another owner");
+    }
+    if metadata.mode() & 0o777 != 0o700 {
+        return refuse("a private directory is not mode 0700");
+    }
+    Ok(metadata.uid())
+}
+
+/// The file identity checked before a read and again at the end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Identity {
+    dev: u64,
+    ino: u64,
+    size: u64,
+    mtime: (i64, i64),
+}
+
+impl Identity {
+    fn of(metadata: &fs::Metadata) -> Self {
+        Self {
+            dev: metadata.dev(),
+            ino: metadata.ino(),
+            size: metadata.size(),
+            mtime: (metadata.mtime(), metadata.mtime_nsec()),
+        }
+    }
+}
+
+/// The verified, immutable input directory.
+struct Inputs {
+    directory: PathBuf,
+    owner: u32,
+    digests: BTreeMap<String, [u8; 32]>,
+    seen: BTreeMap<String, Identity>,
+    survivors: usize,
+}
+
+fn survivor_files(index: usize) -> [String; 2] {
+    [
+        format!("survivor-{index}.identity.json"),
+        format!("survivor-{index}.{STORE}"),
+    ]
+}
+
+fn approval_file(index: usize) -> String {
+    format!("approval-{index}.json")
+}
+
+fn allowed(name: &str) -> bool {
+    name == MARKER
+        || name == SUMS
+        || (0..SURVIVORS).any(|index| {
+            survivor_files(index).iter().any(|file| file == name) || approval_file(index) == name
+        })
+}
+
+impl Inputs {
+    fn open(root: &Path, owner: u32, digest: &str) -> Result<Self, Refusal> {
+        let expected = parse_digest(digest).ok_or_else(|| {
+            Refusal("the digest of SHA256SUMS must be 64 lowercase hex characters".into())
+        })?;
+        let directory = root.join(INPUT);
+        if directory.symlink_metadata().is_err() {
+            return refuse("the input directory is missing from the temporary directory");
+        }
+        private_directory(&directory, Some(owner))?;
+        if fs::canonicalize(&directory).ok().as_deref() != Some(directory.as_path()) {
+            return refuse("the input directory is not a direct child of the temporary directory");
+        }
+        let mut seen = BTreeMap::new();
+        for entry in
+            fs::read_dir(&directory).or_else(|_| refuse("the input directory is unreadable"))?
+        {
+            let entry = entry.or_else(|_| refuse("the input directory is unreadable"))?;
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                return refuse("an input file name is not text");
+            };
+            if ["-wal", "-shm", "-journal", "-lock"]
+                .iter()
+                .any(|suffix| name.ends_with(suffix))
+            {
+                return refuse(
+                    "an SQLite sidecar is present: stop the store cleanly and copy only its database",
+                );
+            }
+            if !allowed(&name) {
+                return refuse("the input directory holds a file outside the allowlist");
+            }
+            let metadata = entry
+                .path()
+                .symlink_metadata()
+                .or_else(|_| refuse("an input file is unreadable"))?;
+            if !metadata.file_type().is_file() {
+                return refuse("an input is a link or not a regular file");
+            }
+            if metadata.nlink() != 1 {
+                return refuse("an input file has another hard link");
+            }
+            if metadata.uid() != owner {
+                return refuse("an input file has another owner");
+            }
+            if metadata.mode() & 0o077 != 0 {
+                return refuse("an input file is readable by others: use mode 0600");
+            }
+            seen.insert(name, Identity::of(&metadata));
+        }
+        let mut inputs = Self {
+            directory,
+            owner,
+            digests: BTreeMap::new(),
+            seen,
+            survivors: 0,
+        };
+        if inputs.read_small(MARKER, None)? != MARKER_TEXT.as_bytes() {
+            return refuse("the marker file does not hold the disposable rehearsal text");
+        }
+        let sums = inputs.read_small(SUMS, Some(expected))?;
+        let sums = std::str::from_utf8(&sums).or_else(|_| refuse("SHA256SUMS is not text"))?;
+        for line in sums.lines() {
+            let Some((hex, name)) = line.split_once("  ") else {
+                return refuse("SHA256SUMS has a malformed line");
+            };
+            let Some(digest) = parse_digest(hex) else {
+                return refuse("SHA256SUMS has a malformed digest");
+            };
+            if !allowed(name) || name == SUMS {
+                return refuse("SHA256SUMS names a file outside the allowlist");
+            }
+            if inputs.digests.insert(name.to_owned(), digest).is_some() {
+                return refuse("SHA256SUMS names a file twice");
+            }
+        }
+        let listed: BTreeSet<_> = inputs.digests.keys().cloned().collect();
+        let present: BTreeSet<_> = inputs
+            .seen
+            .keys()
+            .filter(|name| *name != SUMS)
+            .cloned()
+            .collect();
+        if listed != present {
+            return refuse("SHA256SUMS does not list exactly the files present");
+        }
+        inputs.survivors = (0..SURVIVORS)
+            .take_while(|index| {
+                survivor_files(*index)
+                    .iter()
+                    .all(|file| present.contains(file))
+            })
+            .count();
+        let paired = (0..SURVIVORS).all(|index| {
+            let files = survivor_files(index);
+            present.contains(&files[0]) == present.contains(&files[1])
+                && (index < inputs.survivors || !present.contains(&files[0]))
+        });
+        if inputs.survivors == 0 || !paired {
+            return refuse("survivor files must come in pairs, numbered from 0");
+        }
+        Ok(inputs)
+    }
+
+    /// Open an input read-only and check it is still the file listed.
+    fn open_input(&self, name: &str) -> Result<(fs::File, Identity), Refusal> {
+        let Some(seen) = self.seen.get(name).copied() else {
+            return refuse("a required input file is missing");
+        };
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .open(self.directory.join(name))
+            .or_else(|_| refuse("an input file is unreadable"))?;
+        let opened = file
+            .metadata()
+            .or_else(|_| refuse("an input file is unreadable"))?;
+        if !opened.file_type().is_file()
+            || Identity::of(&opened) != seen
+            || opened.uid() != self.owner
+        {
+            return refuse("an input file changed while it was read");
+        }
+        Ok((file, seen))
+    }
+
+    /// Read a small input, checking `expected` or its listed digest.
+    fn read_small(&self, name: &str, expected: Option<[u8; 32]>) -> Result<Vec<u8>, Refusal> {
+        let (file, _) = self.open_input(name)?;
+        let mut bytes = Vec::new();
+        file.take(SMALL_LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .or_else(|_| refuse("an input file is unreadable"))?;
+        if bytes.len() as u64 > SMALL_LIMIT {
+            return refuse("a small input file is too large");
+        }
+        let expected = match expected {
+            Some(digest) => Some(digest),
+            None if name == MARKER => self.digests.get(name).copied(),
+            None => Some(
+                *self
+                    .digests
+                    .get(name)
+                    .ok_or_else(|| Refusal("an input file is not listed".into()))?,
+            ),
+        };
+        // The marker is read before SHA256SUMS; the listing is checked later.
+        if expected.is_some_and(|digest| Sha256::digest(&bytes).as_slice() != digest) {
+            return refuse("an input file does not match its SHA-256 digest");
+        }
+        Ok(bytes)
+    }
+
+    /// Copy every survivor's store into a private directory of its own under
+    /// `work`, mode 0700 with a 0600 file, verifying its digest as it copies.
+    async fn copy_survivors(&self, work: &Path) -> Result<Vec<CopiedStore>, Refusal> {
+        // The marker's digest is known only now; check it against the list.
+        self.read_small(MARKER, None)?;
+        let mut copies = Vec::new();
+        for index in 0..self.survivors {
+            let [identity, store] = survivor_files(index);
+            let marker: StoreMarker = serde_json::from_slice(&self.read_small(&identity, None)?)
+                .or_else(|_| refuse("a survivor identity is not a store identity marker"))?;
+            let directory = work.join(format!("survivor-{index}"));
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&directory)
+                .or_else(|_| refuse("could not create a private copy directory"))?;
+            private_directory(&directory, Some(self.owner))?;
+            let path = directory.join(STORE);
+            self.copy_store(&store, &path)?;
+            copies.push(CopiedStore {
+                index,
+                path,
+                marker,
+            });
+        }
+        Ok(copies)
+    }
+
+    fn copy_store(&self, name: &str, destination: &Path) -> Result<(), Refusal> {
+        let (mut source, seen) = self.open_input(name)?;
+        if seen.size > STORE_LIMIT {
+            return refuse("a survivor store is too large");
+        }
+        let mut copy = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(destination)
+            .or_else(|_| refuse("could not create a private copy"))?;
+        let mut hasher = Sha256::new();
+        let mut buffer = vec![0; 1 << 20];
+        let mut copied = 0u64;
+        loop {
+            let read = source
+                .read(&mut buffer)
+                .or_else(|_| refuse("a survivor store is unreadable"))?;
+            if read == 0 {
+                break;
+            }
+            copied += read as u64;
+            if copied > seen.size {
+                return refuse("an input file changed while it was read");
+            }
+            hasher.update(&buffer[..read]);
+            copy.write_all(&buffer[..read])
+                .or_else(|_| refuse("could not write a private copy"))?;
+        }
+        copy.sync_all()
+            .or_else(|_| refuse("could not write a private copy"))?;
+        if copied != seen.size || Some(&hasher.finalize().into()) != self.digests.get(name) {
+            return refuse("a survivor store does not match its SHA-256 digest");
+        }
+        let after = source
+            .metadata()
+            .or_else(|_| refuse("a survivor store is unreadable"))?;
+        if Identity::of(&after) != seen {
+            return refuse("an input file changed while it was read");
+        }
+        let mode = fs::metadata(destination)
+            .or_else(|_| refuse("could not inspect a private copy"))?
+            .permissions()
+            .mode();
+        if mode & 0o777 != 0o600 {
+            return refuse("a private copy is not mode 0600");
+        }
+        Ok(())
+    }
+
+    /// Each survivor's own signed approval: `approval-<i>.json` names
+    /// survivor `i` as its candidate.
+    fn approvals(
+        &self,
+        cut: &Cut,
+    ) -> Result<Vec<canaveral_domain::SignedRecoveryApproval>, Refusal> {
+        cut.survivors
+            .iter()
+            .map(|survivor| {
+                let bytes = self.read_small(&approval_file(survivor.copy.index), None)?;
+                let signed: canaveral_domain::SignedRecoveryApproval =
+                    serde_json::from_slice(&bytes)
+                        .or_else(|_| refuse("an approval is not a signed recovery approval"))?;
+                if signed.approval.candidate != survivor.copy.marker.node_id {
+                    return refuse("approval-<i>.json must name survivor <i> as its candidate");
+                }
+                Ok(signed)
+            })
+            .collect()
+    }
+
+    /// Every input file is still the one first listed, and no file appeared.
+    fn unchanged(&self) -> Result<(), Refusal> {
+        let mut names = BTreeSet::new();
+        for entry in fs::read_dir(&self.directory)
+            .or_else(|_| refuse("the input directory is unreadable"))?
+        {
+            let entry = entry.or_else(|_| refuse("the input directory is unreadable"))?;
+            names.insert(entry.file_name().to_string_lossy().into_owned());
+            let metadata = entry
+                .path()
+                .symlink_metadata()
+                .or_else(|_| refuse("an input file is unreadable"))?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if self.seen.get(&name) != Some(&Identity::of(&metadata)) {
+                return refuse("an input file changed during the invocation");
+            }
+        }
+        if names.len() != self.seen.len() {
+            return refuse("an input file changed during the invocation");
+        }
+        Ok(())
+    }
+}
+
+fn parse_digest(text: &str) -> Option<[u8; 32]> {
+    if text.len() != 64
+        || !text
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return None;
+    }
+    let mut digest = [0; 32];
+    for (index, byte) in digest.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).ok()?;
+    }
+    Some(digest)
+}
+
+/// One survivor's private copy.
+#[derive(Clone, Debug)]
+struct CopiedStore {
+    index: usize,
+    path: PathBuf,
+    marker: StoreMarker,
+}
+
+/// The holds a frozen store carries, by kind.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Holds {
+    maintenance_offers: u64,
+    maintenance_activations: u64,
+    renewal_confirmations: u64,
+    loss_pins: u64,
+    promise_reservations: u64,
+}
+
+impl Holds {
+    fn total(self) -> u64 {
+        self.maintenance_offers
+            + self.maintenance_activations
+            + self.renewal_confirmations
+            + self.loss_pins
+            + self.promise_reservations
+    }
+}
+
+/// What one survivor's copy shows once checked.
+#[derive(Clone, Debug)]
+struct Inspection {
+    membership: Membership,
+    applied: LogId,
+    tail: LogId,
+    snapshot_base: bool,
+    key: LocalRecoveryKey,
+    holds: Holds,
+    trusted_voters: usize,
+    mismatched_roster_rows: usize,
+    learners: usize,
+    nodes: usize,
+    host_only_nodes: usize,
+    domain_effect: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct Inspected {
+    copy: CopiedStore,
+    inspection: Inspection,
+}
+
+/// The cut every survivor froze, checked across survivors.
+struct Cut {
+    survivors: Vec<Inspected>,
+    installation_id: Uuid,
+    epoch: u64,
+    activation: LogPosition,
+    voters: BTreeSet<Uuid>,
+    lost: BTreeSet<Uuid>,
+    /// The survivor whose frozen log [`select_frozen_log`] would choose.
+    selected: usize,
+}
+
+impl Cut {
+    async fn check(copies: &[CopiedStore], report: &mut Report) -> Result<Self, Refusal> {
+        let mut survivors = Vec::new();
+        for copy in copies {
+            let marker = copy.marker;
+            if marker.installation_id.is_nil()
+                || marker.node_id.is_nil()
+                || marker.epoch != canaveral_domain::INITIAL_EPOCH
+            {
+                return refuse("a survivor identity is not a phase 1 store of the initial epoch");
+            }
+            let inspection = inspect(&copy.path, marker).await?;
+            survivors.push(Inspected {
+                copy: copy.clone(),
+                inspection,
+            });
+        }
+        let first = &survivors[0];
+        let activation = first
+            .inspection
+            .membership
+            .log_id()
+            .as_ref()
+            .map(LogPosition::from_log_id)
+            .ok_or_else(|| Refusal("a survivor has no activated roster".into()))?;
+        let voters = first.inspection.membership.get_joint_config()[0].clone();
+        for survivor in &survivors {
+            let marker = survivor.copy.marker;
+            let membership = &survivor.inspection.membership;
+            if marker.installation_id != first.copy.marker.installation_id
+                || marker.epoch != first.copy.marker.epoch
+            {
+                return refuse("the survivors are not of one installation and epoch");
+            }
+            if membership.log_id().as_ref().map(LogPosition::from_log_id) != Some(activation)
+                || membership.get_joint_config().as_slice() != std::slice::from_ref(&voters)
+            {
+                return refuse("the survivors froze different rosters");
+            }
+            if survivor.inspection.key != first.inspection.key {
+                return refuse("the survivors mirror different recovery keys");
+            }
+            if !voters.contains(&marker.node_id) {
+                return refuse("a survivor is not a voter of the frozen roster");
+            }
+        }
+        let surviving: BTreeSet<_> = survivors.iter().map(|s| s.copy.marker.node_id).collect();
+        if surviving.len() != survivors.len() {
+            return refuse("two survivor copies are of the same node");
+        }
+        let lost: BTreeSet<_> = voters.difference(&surviving).copied().collect();
+        match (voters.len(), lost.len()) {
+            (2, 1) | (4, 2) => {}
+            (3, 2) => return refuse("recovery after losing two of three voters is refused"),
+            _ => return refuse("the copies are not one survivor of two or two of four"),
+        }
+        // Every survivor's own frozen state must admit the approval each
+        // candidate would sign, as intake checks it.
+        let mut cut = Self {
+            installation_id: first.copy.marker.installation_id,
+            epoch: first.copy.marker.epoch,
+            activation,
+            voters,
+            lost,
+            selected: 0,
+            survivors,
+        };
+        for candidate in 0..cut.survivors.len() {
+            let intent = cut.intent(candidate, Uuid::from_u128(1));
+            validate_cut(&intent)
+                .or_else(|_| refuse("the derived manifest is not an eligible cut"))?;
+            for survivor in &cut.survivors {
+                eligible(&survivor.copy, intent.clone()).await?;
+            }
+        }
+        cut.selected = cut
+            .survivors
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, survivor)| {
+                (
+                    log_key(LogPosition::from_log_id(&survivor.inspection.tail)),
+                    std::cmp::Reverse(survivor.copy.marker.node_id),
+                )
+            })
+            .map(|(index, _)| index)
+            .unwrap_or_default();
+        cut.describe(report);
+        Ok(cut)
+    }
+
+    fn intent(&self, candidate: usize, approval_id: Uuid) -> Intent {
+        Intent {
+            approval_id,
+            installation_id: self.installation_id,
+            epoch: self.epoch,
+            candidate: self.survivors[candidate].copy.marker.node_id,
+            activation: self.activation,
+            voters: self.voters.clone(),
+            fenced: self.lost.clone(),
+            fenced_hosts: BTreeSet::new(),
+        }
+    }
+
+    fn describe(&self, report: &mut Report) {
+        report.put("voters", self.voters.len());
+        report.put("lost_voters", self.lost.len());
+        report.put("selected_source", self.selected);
+        for survivor in &self.survivors {
+            let at = |field: &str| format!("survivor_{}_{field}", survivor.copy.index);
+            let inspection = &survivor.inspection;
+            let unapplied = inspection.tail.index - inspection.applied.index;
+            report.put(at("tail_applied"), unapplied == 0);
+            report.put(at("unapplied_entries"), unapplied);
+            report.put(at("snapshot_base"), inspection.snapshot_base);
+            report.put(at("recovery_key_mirrored"), true);
+            report.put(at("recovery_key_revision"), inspection.key.revision);
+            report.put(at("trusted_voters"), inspection.trusted_voters);
+            report.put(
+                at("mismatched_roster_rows"),
+                inspection.mismatched_roster_rows,
+            );
+            report.put(at("learners"), inspection.learners);
+            report.put(at("node_rows"), inspection.nodes);
+            report.put(at("host_only_nodes"), inspection.host_only_nodes);
+            report.put(
+                at("domain_effect_recorded"),
+                inspection.domain_effect.is_some(),
+            );
+            let holds = inspection.holds;
+            report.put(at("maintenance_offers"), holds.maintenance_offers);
+            report.put(at("maintenance_activations"), holds.maintenance_activations);
+            report.put(at("renewal_confirmations"), holds.renewal_confirmations);
+            report.put(at("loss_pins"), holds.loss_pins);
+            report.put(at("promise_reservations"), holds.promise_reservations);
+        }
+    }
+
+    fn manifest(&self, candidate: usize) -> serde_json::Value {
+        let intent = self.intent(candidate, Uuid::nil());
+        serde_json::json!({
+            "installationId": intent.installation_id,
+            "epoch": intent.epoch,
+            "candidate": intent.candidate,
+            "activation": {
+                "term": intent.activation.term,
+                "leader": intent.activation.leader,
+                "index": intent.activation.index,
+            },
+            "voters": intent.voters,
+            "lost": intent.fenced,
+            "lostHosts": intent.fenced_hosts,
+        })
+    }
+}
+
+/// The survivor's own frozen state admits `intent`, checked on its copy
+/// without writing a surrender.
+async fn eligible(copy: &CopiedStore, intent: Intent) -> Result<(), Refusal> {
+    let local = copy.marker;
+    let db = open_copy(copy.path.clone(), local).await?;
+    let result = db
+        .run(move |handle| eligible_frontier(&handle.connection, local, &intent))
+        .await;
+    db.close()
+        .await
+        .or_else(|_| refuse("could not close a private copy"))?;
+    match result {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(error)) => refuse(format!(
+            "a survivor's frozen state does not admit the derived manifest ({})",
+            refusal_reason(error)
+        )),
+        Err(_) => refuse("a private copy could not be read"),
+    }
+}
+
+async fn open_copy(path: PathBuf, local: StoreMarker) -> Result<Database, Refusal> {
+    let opened =
+        tokio::task::spawn_blocking(move || Database::open(path, OpenMode::Recovery(local), true))
+            .await
+            .or_else(|_| refuse("could not open a private copy"))?;
+    opened.or_else(|error| {
+        refuse(format!(
+            "the store refused a private copy ({})",
+            open_error_name(error)
+        ))
+    })
+}
+
+/// The variant name of an open error, without the identifiers it carries.
+fn open_error_name(error: OpenError) -> String {
+    let text = format!("{error:?}");
+    text.split(|c: char| !c.is_alphanumeric())
+        .next()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// Check one copy: exact formats first, read without SQLite writing, then
+/// the store's own recovery open and read-only checks inside it.
+async fn inspect(path: &Path, local: StoreMarker) -> Result<Inspection, Refusal> {
+    check_formats(path)?;
+    let db = open_copy(path.to_owned(), local).await?;
+    let result = db
+        .run(move |handle| read_inspection(&handle.connection, local))
+        .await;
+    db.close()
+        .await
+        .or_else(|_| refuse("could not close a private copy"))?;
+    result.or_else(|_| refuse("a private copy could not be read"))?
+}
+
+/// The schema and Raft format must be exactly this build's, so opening the
+/// copy migrates nothing.
+fn check_formats(path: &Path) -> Result<(), Refusal> {
+    use std::fmt::Write as _;
+    let mut uri = String::from("file:");
+    for byte in path.as_os_str().as_encoded_bytes() {
+        write!(uri, "%{byte:02X}").unwrap();
+    }
+    uri.push_str("?immutable=1");
+    let db = Connection::open_with_flags(
+        uri,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+    )
+    .or_else(|_| refuse("a survivor store is not an SQLite database"))?;
+    let version: u32 = db
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .or_else(|_| refuse("a survivor store is not an SQLite database"))?;
+    if version != crate::format::SCHEMA_VERSION {
+        return refuse("a survivor store's schema is not this build's");
+    }
+    let format: u32 = db
+        .query_row(
+            "SELECT raft_format FROM identity WHERE singleton = 1",
+            [],
+            |row| row.get(0),
+        )
+        .or_else(|_| refuse("a survivor store has no identity"))?;
+    if format != crate::format::RAFT_FORMAT {
+        return refuse("a survivor store's Raft format is not this build's");
+    }
+    Ok(())
+}
+
+fn count(db: &Connection, sql: &str) -> StorageResult<u64> {
+    let count: i64 = db.query_row(sql, [], |row| row.get(0)).map_err(sql_error)?;
+    u64::try_from(count).map_err(|_| StoreError::Corrupt)
+}
+
+fn read_inspection(
+    db: &Connection,
+    local: StoreMarker,
+) -> StorageResult<Result<Inspection, Refusal>> {
+    let refused = |reason: &str| Ok(Err(Refusal(reason.into())));
+    if has_surrendered(db)?
+        || count(db, "SELECT count(*) FROM recovery_approval")? != 0
+        || count(db, "SELECT count(*) FROM recovery_approval_refusal")? != 0
+        || count(db, "SELECT count(*) FROM recovery_seed_chunks")? != 0
+    {
+        return refused("a survivor copy already holds recovery state");
+    }
+    let pending: i64 = db
+        .query_row(
+            "SELECT bootstrap_pending FROM identity WHERE singleton = 1",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(sql_error)?;
+    if pending != 0 {
+        return refused("a survivor copy is still bootstrapping");
+    }
+    let rows = crate::records::Rows::new(db, None);
+    if canaveral_domain::persistence::installation_row(&rows)?
+        .is_none_or(|row| row.id != local.installation_id)
+        || canaveral_domain::persistence::installation_epoch(&rows)? != local.epoch
+    {
+        return refused("a survivor copy's installation record does not match its identity");
+    }
+    let Some(membership) = raft_state::<Membership>(db, raft::MEMBERSHIP)? else {
+        return refused("a survivor copy has no applied roster");
+    };
+    if membership.get_joint_config().len() != 1 || membership.log_id().is_none() {
+        return refused("a survivor copy's roster is joint or not activated");
+    }
+    let control = serde_json::to_value(crate::replication::control_state(db)?)
+        .map_err(|_| StoreError::Corrupt)?;
+    if !control["pending"].is_null()
+        || control["seal_required"].as_bool().unwrap_or(false)
+        || crate::replication::pending(db)?.is_some()
+    {
+        return refused(
+            "a survivor copy has a membership change, seal or leader command in flight",
+        );
+    }
+    let trust = crate::replication::applied_trust(db, local)?;
+    if trust.pending_learner.is_some() {
+        return refused("a survivor copy has a learner admission in flight");
+    }
+    let voters = &membership.get_joint_config()[0];
+    // Publication requires the candidate's own row to carry exactly the
+    // trust the roster gives it; another member's row may have moved on.
+    let mut mismatched_roster_rows = 0;
+    for (id, (identity, ca)) in &trust.issuers {
+        let row = canaveral_domain::persistence::node_row(&rows, *id)?;
+        if !row.is_some_and(|node| {
+            node.cluster.roles.control
+                && node.cluster.control_ca.as_ref() == Some(ca)
+                && node.cluster.incarnation == identity.incarnation
+        }) {
+            if *id == local.node_id {
+                return refused(
+                    "a survivor's own node row does not carry the control role and CA its roster trusts",
+                );
+            }
+            mismatched_roster_rows += 1;
+        }
+    }
+    let Some(key) = local_public_key(db)? else {
+        return refused("a survivor copy has no mirrored recovery key");
+    };
+    if recovery_key(&rows)?
+        .is_none_or(|record| record.public_key != key.public_key || record.revision != key.revision)
+    {
+        return refused(
+            "a survivor copy's mirrored recovery key does not match its applied record",
+        );
+    }
+    let applied = raft::last_applied(db)?.ok_or(StoreError::Corrupt)?;
+    let Some(tail) = raft::durable_tail(db)? else {
+        return refused("a survivor copy has no durable log position");
+    };
+    let length = |value: &serde_json::Value| value.as_array().map_or(0, Vec::len) as u64;
+    let promises = raft_state::<serde_json::Value>(db, "promise_reservations")?;
+    let holds = Holds {
+        maintenance_offers: length(&control["prior_maintenance_offers"])
+            + u64::from(!control["maintenance_offer"].is_null()),
+        maintenance_activations: length(&control["maintenance_activations"]),
+        renewal_confirmations: count(db, "SELECT count(*) FROM renewal_confirmations")?,
+        loss_pins: count(db, "SELECT count(*) FROM loss_pins")?,
+        promise_reservations: promises.map_or(0, |journal| length(&journal["reservations"])),
+    };
+    let mut nodes = 0;
+    let mut host_only_nodes = 0;
+    let mut after = None;
+    loop {
+        let page = rows.objects(canaveral_domain::Collection::Nodes, after, 128)?;
+        let Some((last, _)) = page.last() else {
+            break;
+        };
+        after = Some(last.id);
+        for (_, record) in page {
+            if let Record::Resource(canaveral_domain::Resource::Node(node)) = record {
+                nodes += 1;
+                if !node.cluster.roles.control && !voters.contains(&node.id) {
+                    host_only_nodes += 1;
+                }
+            }
+        }
+    }
+    Ok(Ok(Inspection {
+        mismatched_roster_rows,
+        learners: membership.membership().non_write_voter_ids().count(),
+        trusted_voters: trust
+            .issuers
+            .keys()
+            .filter(|id| voters.contains(id))
+            .count(),
+        snapshot_base: raft_state::<snapshot::Meta>(db, snapshot::SNAPSHOT_META)?
+            .and_then(|meta| meta.last_log_id)
+            .is_some(),
+        domain_effect: recorded_domain_effect(db)?,
+        membership,
+        applied,
+        tail,
+        key,
+        holds,
+        nodes,
+        host_only_nodes,
+    }))
+}
+
+/// The domain effect version the last control membership entry the log
+/// retains names, as publication reads it.
+fn recorded_domain_effect(db: &Connection) -> StorageResult<Option<String>> {
+    let mut statement = db
+        .prepare("SELECT entry FROM raft_log ORDER BY position DESC")
+        .map_err(sql_error)?;
+    let mut rows = statement.query([]).map_err(sql_error)?;
+    while let Some(row) = rows.next().map_err(sql_error)? {
+        let bytes: Vec<u8> = row.get(0).map_err(sql_error)?;
+        if let Payload::Control(_, effect) = decode::<Entry>(&bytes)?.payload {
+            return Ok(effect.domain_effect);
+        }
+    }
+    Ok(None)
+}
+
+/// Write one manifest per surviving candidate into a fresh private
+/// directory. The CLI signs each with `canaveral recovery approve`.
+fn write_manifests(directory: &Path, cut: &Cut) -> Result<(), Refusal> {
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(directory)
+        .or_else(|_| refuse("the manifest directory already exists or cannot be created"))?;
+    private_directory(directory, None)?;
+    for (candidate, survivor) in cut.survivors.iter().enumerate() {
+        let bytes = serde_json::to_vec_pretty(&cut.manifest(candidate)).unwrap();
+        let path = directory.join(format!("manifest-{}.json", survivor.copy.index));
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .or_else(|_| refuse("could not write a manifest"))?;
+        file.write_all(&bytes)
+            .and_then(|()| file.write_all(b"\n"))
+            .and_then(|()| file.sync_all())
+            .or_else(|_| refuse("could not write a manifest"))?;
+    }
+    Ok(())
+}
+
+/// The receipts intake produced, by survivor position in the cut, and the
+/// candidate the recovery proceeds with.
+struct Taken {
+    candidate: usize,
+    receipts: Vec<Receipt>,
+}
+
+/// Take in each survivor's own approval, and with two survivors convert
+/// the higher to the lower candidate (D120); then collect the candidate's
+/// complete set and show that every survivor refuses the old epoch.
+async fn take_in(
+    cut: &Cut,
+    approvals: Vec<canaveral_domain::SignedRecoveryApproval>,
+    now: u64,
+    report: &mut Report,
+) -> Result<Taken, Refusal> {
+    let survivor = |index: usize| &cut.survivors[index].copy;
+    let take = |index: usize,
+                signed: canaveral_domain::SignedRecoveryApproval,
+                proof: Option<CandidateProof>| {
+        let copy = survivor(index).clone();
+        async move {
+            intake(
+                RecoveryEntry::Enabled,
+                &copy.path,
+                copy.marker,
+                signed,
+                proof,
+                now,
+            )
+            .await
+        }
+    };
+    let refused = |what: &str, error: SurrenderError| {
+        Refusal(format!("{what} was refused ({})", refusal_reason(error)))
+    };
+    // The lower node ID is the candidate a conversion can move to (D120).
+    let candidate = (0..cut.survivors.len())
+        .min_by_key(|index| survivor(*index).marker.node_id)
+        .unwrap_or_default();
+    let own = take(candidate, approvals[candidate].clone(), None)
+        .await
+        .map_err(|error| refused("the candidate's intake", error))?;
+    let again = take(candidate, approvals[candidate].clone(), None)
+        .await
+        .map_err(|error| refused("the candidate's repeated intake", error))?;
+    if again != own {
+        return refuse("a repeated intake returned another receipt");
+    }
+    report.put("intake_candidate", survivor(candidate).index);
+    report.put("intake_repeats_identical", 1);
+    let mut receipts = vec![own.clone()];
+    if cut.survivors.len() == 2 {
+        let other = 1 - candidate;
+        let self_pledge = take(other, approvals[other].clone(), None)
+            .await
+            .map_err(|error| refused("the other survivor's own intake", error))?;
+        let proof = || CandidateProof {
+            authenticated_candidate: survivor(candidate).marker,
+            receipt: own.clone(),
+        };
+        let converted = take(other, approvals[candidate].clone(), Some(proof()))
+            .await
+            .map_err(|error| refused("the conversion", error))?;
+        if converted.intent != own.intent
+            || converted.last_log != self_pledge.last_log
+            || converted.snapshot_base != self_pledge.snapshot_base
+        {
+            return refuse("the conversion changed the frozen frontier or another field");
+        }
+        let repeated = take(other, approvals[candidate].clone(), Some(proof()))
+            .await
+            .map_err(|error| refused("the repeated conversion", error))?;
+        if repeated != converted {
+            return refuse("a repeated conversion returned another receipt");
+        }
+        // The survivor's own approval no longer names its journal's intent.
+        match take(other, approvals[other].clone(), None).await {
+            Err(SurrenderError::ApprovalReplayed) => {}
+            _ => {
+                return refuse("the converted survivor's own approval was not refused as a replay");
+            }
+        }
+        let local = survivor(candidate).marker;
+        let peer = survivor(other).marker;
+        let path = survivor(candidate).path.clone();
+        let set = record_receipt(&path, local, peer, converted.clone())
+            .await
+            .map_err(|error| refused("recording the converted receipt", error))?;
+        let set_again = record_receipt(&path, local, peer, converted.clone())
+            .await
+            .map_err(|error| refused("recording the receipt again", error))?;
+        if set != set_again {
+            return refuse("recording the same receipt again returned another set");
+        }
+        let refusals = approval_refusals(&survivor(other).path, peer)
+            .await
+            .map_err(|error| refused("reading the refusals", error))?;
+        report.put("conversion", "converted");
+        report.put("conversion_repeats_identical", 1);
+        report.put("receipt_records_identical", 1);
+        report.put("own_approval_after_conversion", "replayed");
+        report.put("recorded_refusals", refusals.len());
+        receipts.push(converted);
+    }
+    let collected = collected_receipts(&survivor(candidate).path, survivor(candidate).marker)
+        .await
+        .map_err(|error| refused("collecting the receipts", error))?;
+    if collected != receipts {
+        return refuse("the collected receipts differ from those taken in");
+    }
+    let selected = select_frozen_log(&own.intent, &collected)
+        .map_err(|error| refused("selecting the frozen log", error))?;
+    let selected = cut
+        .survivors
+        .iter()
+        .position(|survivor| survivor.copy.marker == selected.local)
+        .ok_or_else(|| Refusal("the selected log is of no survivor copy".into()))?;
+    if selected != cut.selected {
+        return refuse("the selected log is not the one the derived cut predicted");
+    }
+    report.put("receipts_collected", collected.len());
+    report.put("intake_selected_source", cut.survivors[selected].copy.index);
+    for survivor in &cut.survivors {
+        let path = survivor.copy.path.clone();
+        let local = survivor.copy.marker;
+        let opened = tokio::task::spawn_blocking(move || {
+            Database::open(path, OpenMode::Existing(local.into()), true).err()
+        })
+        .await
+        .or_else(|_| refuse("could not reopen a private copy"))?;
+        if opened != Some(OpenError::RecoverySurrendered) {
+            return refuse("a surrendered survivor did not refuse its old epoch");
+        }
+    }
+    report.put("old_epoch_refusals", cut.survivors.len());
+    Ok(Taken {
+        candidate,
+        receipts: collected,
+    })
+}
+
+/// The control-role effect under the version the frozen log recorded. Its
+/// rule is the domain's own, the one the daemon's effect delegates to.
+struct StandInEffect(String);
+
+impl crate::replication::MembershipDomainEffect for StandInEffect {
+    fn version(&self) -> &str {
+        &self.0
+    }
+
+    fn eligible_learner(
+        &self,
+        _: Option<&canaveral_domain::Node>,
+        _: &crate::replication::Peer,
+        _: &canaveral_domain::PublicControlCa,
+        _: Option<&[u8]>,
+    ) -> bool {
+        false
+    }
+
+    fn remove_control_authority(
+        &self,
+        rows: &mut dyn canaveral_domain::persistence::Transaction,
+        identity: PeerIdentity,
+        _: LogPosition,
+    ) -> StorageResult<()> {
+        canaveral_domain::remove_control_authority(
+            rows,
+            canaveral_domain::NodeActor {
+                node_id: identity.node_id,
+                incarnation: identity.incarnation,
+            },
+        )
+    }
+}
+
+/// The version publication uses when no retained entry records one.
+const STAND_IN_EFFECT: &str = "offline-rehearsal-stand-in";
+
+/// Seed and publish only from an empty replay tail with no holds, under a
+/// test clock and the stand-in domain effect; otherwise stop after intake.
+async fn seed_and_publish(cut: &Cut, taken: &Taken, report: &mut Report) -> Result<(), Refusal> {
+    let selected = &cut.survivors[cut.selected];
+    let skip = if selected.inspection.tail != selected.inspection.applied {
+        Some("replay-tail-not-empty")
+    } else if cut
+        .survivors
+        .iter()
+        .any(|survivor| survivor.inspection.holds.total() != 0)
+    {
+        Some("holds-present")
+    } else {
+        None
+    };
+    if let Some(reason) = skip {
+        report.put("seed", format!("skipped:{reason}"));
+        report.put("publish", "skipped");
+        return Ok(());
+    }
+    let candidate = &cut.survivors[taken.candidate].copy;
+    let source = &selected.copy;
+    let incarnation = selected
+        .inspection
+        .membership
+        .get_node(&source.marker.node_id)
+        .map_or(1, raft::Member::incarnation);
+    let refused = |what: &str, error: SurrenderError| {
+        Refusal(format!("{what} was refused ({})", refusal_reason(error)))
+    };
+    let mut prepared = prepare_seed(
+        &candidate.path,
+        candidate.marker,
+        &source.path,
+        ReplayGate {
+            selected: PeerIdentity::from_marker(source.marker, incarnation),
+            policy: Arc::new(ReplayPolicy),
+        },
+        // Stand-in timing: no hold is replayed, so only the ordinary wait
+        // applies, measured on the test clock below.
+        RecoveryTiming {
+            ordinary_wait_ns: 10,
+            certified_hold_ns: 20,
+            slow_host_ppm: 1_000_000,
+            fast_controller_ppm: 1_000_000,
+            maintenance_stop_tail_ns: 2,
+        },
+        0,
+    )
+    .await
+    .map_err(|error| refused("preparing the seed", error))?;
+    if prepared
+        .journal(clock_sample(1, 0))
+        .await
+        .map_err(|error| refused("the seed journal", error))?
+        .is_some()
+    {
+        return refuse("the seed was written before the drain");
+    }
+    let seed = prepared
+        .journal(clock_sample(1, 10))
+        .await
+        .map_err(|error| refused("the seed journal", error))?
+        .ok_or_else(|| Refusal("the seed was not written after the drain".into()))?;
+    if taken
+        .receipts
+        .iter()
+        .find(|receipt| receipt.local == source.marker)
+        != Some(&seed.selected)
+        || seed.boot_node_id != candidate.marker.node_id
+    {
+        return refuse("the seed names another source or candidate");
+    }
+    report.put("seed", "journaled");
+    report.put("seed_chunks", seed.chunks);
+    let version = selected
+        .inspection
+        .domain_effect
+        .clone()
+        .unwrap_or_else(|| STAND_IN_EFFECT.to_owned());
+    let effect = || -> Arc<dyn crate::replication::MembershipDomainEffect> {
+        Arc::new(StandInEffect(version.clone()))
+    };
+    let published = publish(
+        RecoveryEntry::Enabled,
+        &candidate.path,
+        candidate.marker,
+        effect(),
+    )
+    .await
+    .map_err(|error| refused("publication", error))?;
+    let confirmed = publish(
+        RecoveryEntry::Enabled,
+        &candidate.path,
+        candidate.marker,
+        effect(),
+    )
+    .await
+    .map_err(|error| refused("the confirming publication", error))?;
+    if confirmed != published {
+        return refuse("the confirming publication returned another receipt");
+    }
+    if published.marker.epoch != cut.epoch + 1
+        || published.marker.node_id != candidate.marker.node_id
+        || published.membership.index <= seed.selected.last_log.index
+    {
+        return refuse("the publication is not the candidate's next epoch after the selected log");
+    }
+    report.put("publish", "published");
+    report.put("publish_confirmed_identical", 1);
+    report.put("published_epoch_step", published.marker.epoch - cut.epoch);
+    report.put("sole_voter", candidate.index);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Regular tests on private fixture stores in a private temporary root.
+
+/// The CLI's manifest, as `recovery_approval.rs` parses it.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[allow(dead_code)]
+struct CliManifest {
+    installation_id: Uuid,
+    epoch: u64,
+    candidate: Uuid,
+    activation: CliPosition,
+    voters: BTreeSet<Uuid>,
+    lost: BTreeSet<Uuid>,
+    #[serde(default)]
+    lost_hosts: BTreeSet<Uuid>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CliPosition {
+    term: u64,
+    leader: Uuid,
+    index: u64,
+}
+
+/// Sign a manifest the way `canaveral recovery approve` does, and write
+/// the approval in its output format.
+fn sign_manifest(manifest: &Path) -> Vec<u8> {
+    let manifest: CliManifest = serde_json::from_slice(&fs::read(manifest).unwrap()).unwrap();
+    let approval = RecoveryApproval {
+        installation_id: manifest.installation_id,
+        epoch: manifest.epoch,
+        new_epoch: manifest.epoch + 1,
+        candidate: manifest.candidate,
+        activation: RecoveryLogPosition {
+            term: manifest.activation.term,
+            leader: manifest.activation.leader,
+            index: manifest.activation.index,
+        },
+        voters: manifest.voters,
+        lost: manifest.lost,
+        lost_hosts: manifest.lost_hosts,
+        created_at: NOW - 10,
+        expires_at: NOW + 600,
+        nonce: Uuid::new_v4(),
+    };
+    let signature = ed25519_dalek::Signer::sign(
+        &operator_key(),
+        &canaveral_domain::approval_message(&approval),
+    )
+    .to_bytes();
+    serde_json::to_vec_pretty(&serde_json::json!({
+        "approval": approval,
+        "signature": URL_SAFE_NO_PAD.encode(signature),
+    }))
+    .unwrap()
+}
+
+/// Freeze `survivors` on one trusted roster of `voters` voters activated at
+/// `activation`: every voter holds a CA its node row carries, host 7 has no
+/// control role, and the recovery key is applied as well as mirrored.
+fn plant_roster(survivors: &[&Survivor], voters: u128, activation: LogId) {
+    let ids: BTreeSet<_> = (1..=voters).map(Uuid::from_u128).collect();
+    let cas: BTreeMap<_, _> = ids.iter().map(|id| (*id, control_ca())).collect();
+    let members: BTreeMap<_, _> = ids
+        .iter()
+        .map(|id| {
+            let mut member = raft::Member::new(*id);
+            member.ca = Some(cas[id].clone());
+            (*id, member)
+        })
+        .collect();
+    let roster = Membership::new(
+        Some(activation),
+        raft::Voters::new(vec![ids.clone()], members).unwrap(),
+    );
+    for survivor in survivors {
+        let template = nodes(&survivor.path)
+            .remove(&survivor.local.node_id)
+            .unwrap();
+        assert_eq!(template.cluster.incarnation, 1);
+        let db = survivor.db();
+        save_raft_state(&db, raft::MEMBERSHIP, &roster).unwrap();
+        let mut rows = crate::records::Rows::new(&db, None);
+        for node in (1..=voters).chain([7]) {
+            let id = Uuid::from_u128(node);
+            let mut row = template.clone();
+            row.id = id;
+            row.name = format!("Node {node}");
+            row.cluster.roles.control = node <= voters;
+            row.cluster.control_ca = cas.get(&id).cloned();
+            row.cluster.identity.mesh_public_key = format!("mesh-key-{node}");
+            rows.put(node_key(id), Record::Resource(Resource::Node(row)))
+                .unwrap();
+        }
+        rows.put(
+            RecordKey::RecoveryKey,
+            Record::RecoveryKey(Box::new(canaveral_domain::RecoveryKey {
+                public_key: operator_key().verifying_key().to_bytes(),
+                revision: 1,
+                registered_at: 1_000,
+                used_nonces: BTreeSet::new(),
+            })),
+        )
+        .unwrap();
+    }
+}
+
+/// A private stand-in for the OS temporary directory, holding the input
+/// directory with the survivors' stores, identities, marker and digests.
+struct Root {
+    directory: tempfile::TempDir,
+}
+
+impl Root {
+    fn new(survivors: &[&Survivor]) -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let input = directory.path().join(INPUT);
+        fs::DirBuilder::new().mode(0o700).create(&input).unwrap();
+        let root = Self { directory };
+        root.write(MARKER, MARKER_TEXT.as_bytes());
+        for (index, survivor) in survivors.iter().enumerate() {
+            let [identity, store] = survivor_files(index);
+            root.write(&identity, &serde_json::to_vec(&survivor.local).unwrap());
+            root.write(&store, &frozen_bytes(survivor));
+        }
+        root
+    }
+
+    fn path(&self) -> &Path {
+        self.directory.path()
+    }
+
+    fn input(&self) -> PathBuf {
+        self.path().join(INPUT)
+    }
+
+    fn write(&self, name: &str, bytes: &[u8]) {
+        let path = self.input().join(name);
+        let _ = fs::remove_file(&path);
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .unwrap()
+            .write_all(bytes)
+            .unwrap();
+    }
+
+    /// Rewrite SHA256SUMS for every other file and return its digest.
+    fn seal(&self) -> String {
+        let mut sums = String::new();
+        let mut names: Vec<_> = fs::read_dir(self.input())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name != SUMS)
+            .collect();
+        names.sort();
+        for name in names {
+            let digest = Sha256::digest(fs::read(self.input().join(&name)).unwrap());
+            sums.push_str(&format!("{}  {name}\n", hex(&digest)));
+        }
+        self.write(SUMS, sums.as_bytes());
+        hex(&Sha256::digest(sums.as_bytes()))
+    }
+
+    /// The bytes and identity of every input, to show nothing changed them.
+    fn snapshot(&self) -> BTreeMap<String, (Vec<u8>, u64, u32)> {
+        fs::read_dir(self.input())
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                let metadata = entry.path().symlink_metadata().unwrap();
+                (
+                    entry.file_name().into_string().unwrap(),
+                    (
+                        fs::read(entry.path()).unwrap(),
+                        metadata.ino(),
+                        metadata.mode(),
+                    ),
+                )
+            })
+            .collect()
+    }
+
+    /// Only the input directory and, after `derive`, the manifests remain.
+    fn assert_clean(&self) {
+        let names = entries(self.path());
+        assert!(
+            names.iter().all(|name| name == INPUT || name == OUTPUT),
+            "work directories outlived the invocation: {names:?}"
+        );
+    }
+
+    async fn run(&self, stage: Stage, digest: &str) -> Result<Report, Refusal> {
+        let before = self.snapshot();
+        let result = run(self.path(), stage, digest, NOW).await;
+        assert_eq!(self.snapshot(), before, "an invocation changed an input");
+        self.assert_clean();
+        result
+    }
+
+    /// Derive, sign every manifest as the CLI does and place the approvals.
+    async fn derive_and_sign(&self, survivors: usize) -> (Report, String) {
+        let digest = self.seal();
+        let derived = self.run(Stage::Derive, &digest).await.unwrap();
+        let manifests = self.path().join(OUTPUT);
+        assert_eq!(
+            fs::symlink_metadata(&manifests).unwrap().mode() & 0o777,
+            0o700
+        );
+        for index in 0..survivors {
+            let manifest = manifests.join(format!("manifest-{index}.json"));
+            assert_eq!(fs::metadata(&manifest).unwrap().mode() & 0o777, 0o600);
+            self.write(&approval_file(index), &sign_manifest(&manifest));
+        }
+        (derived, self.seal())
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[tokio::test]
+async fn the_driver_takes_two_of_four_through_conversion_and_publication_on_copies() {
+    let candidate = Survivor::with_snapshot(CANDIDATE, false).await;
+    let source = Survivor::with_snapshot(SOURCE, true).await;
+    let activation = candidate.membership().log_id().unwrap();
+    plant_roster(&[&candidate, &source], 4, activation);
+    let originals = [frozen_bytes(&candidate), frozen_bytes(&source)];
+    let root = Root::new(&[&candidate, &source]);
+
+    let (derived, digest) = root.derive_and_sign(2).await;
+    assert_eq!(derived.get("survivors"), Some("2"));
+    assert_eq!(derived.get("lost_voters"), Some("2"));
+    assert_eq!(derived.get("manifests_written"), Some("2"));
+    assert_eq!(derived.get("survivor_1_snapshot_base"), Some("true"));
+    assert_eq!(derived.get("survivor_0_trusted_voters"), Some("4"));
+    assert_eq!(derived.get("survivor_0_mismatched_roster_rows"), Some("0"));
+    assert_eq!(derived.get("survivor_0_host_only_nodes"), Some("1"));
+    // A second derive refuses: the manifests are never overwritten.
+    assert_eq!(
+        root.run(Stage::Derive, &digest).await.err(),
+        Some(Refusal(
+            "the manifest directory already exists or cannot be created".into()
+        ))
+    );
+
+    let taken = root.run(Stage::Intake, &digest).await.unwrap();
+    assert_eq!(taken.get("intake_candidate"), Some("0"));
+    assert_eq!(taken.get("conversion"), Some("converted"));
+    assert_eq!(taken.get("own_approval_after_conversion"), Some("replayed"));
+    assert_eq!(taken.get("recorded_refusals"), Some("1"));
+    assert_eq!(taken.get("receipts_collected"), Some("2"));
+    assert_eq!(taken.get("old_epoch_refusals"), Some("2"));
+    assert_eq!(taken.get("seed"), None);
+
+    // Each invocation starts again from fresh copies of the same inputs.
+    let published = root.run(Stage::Publish, &digest).await.unwrap();
+    assert_eq!(derived.get("selected_source"), Some("1"));
+    assert_eq!(published.get("intake_selected_source"), Some("1"));
+    assert_eq!(published.get("seed"), Some("journaled"));
+    assert_eq!(published.get("publish"), Some("published"));
+    assert_eq!(published.get("published_epoch_step"), Some("1"));
+    assert_eq!(published.get("sole_voter"), Some("0"));
+    assert_eq!(published.get("inputs_unchanged"), Some("true"));
+
+    // The fixture stores the inputs were copied from are untouched too.
+    assert_eq!([frozen_bytes(&candidate), frozen_bytes(&source)], originals);
+    // Nothing printed identifies a node or carries key material.
+    let printed = format!("{:?}", published.0);
+    for id in [
+        candidate.local.node_id,
+        source.local.node_id,
+        candidate.local.installation_id,
+    ] {
+        assert!(!printed.contains(&id.to_string()));
+    }
+}
+
+#[tokio::test]
+async fn the_driver_takes_one_of_two_to_publication_and_stops_before_a_replay_tail() {
+    let lone = Survivor::with_snapshot(CANDIDATE, false).await;
+    plant_roster(&[&lone], 2, lone.membership().log_id().unwrap());
+    let root = Root::new(&[&lone]);
+    let (derived, digest) = root.derive_and_sign(1).await;
+    assert_eq!(derived.get("lost_voters"), Some("1"));
+    assert_eq!(derived.get("survivor_0_tail_applied"), Some("true"));
+    let published = root.run(Stage::Publish, &digest).await.unwrap();
+    assert_eq!(published.get("conversion"), None);
+    assert_eq!(published.get("receipts_collected"), Some("1"));
+    assert_eq!(published.get("old_epoch_refusals"), Some("1"));
+    assert_eq!(published.get("publish"), Some("published"));
+
+    // An unapplied entry in the selected log: intake runs, seeding does not.
+    let tailed = Survivor::with_snapshot(CANDIDATE, false).await;
+    plant_roster(&[&tailed], 2, tailed.membership().log_id().unwrap());
+    tailed.extend(tailed.applied().committed_leader_id().term + 1);
+    let root = Root::new(&[&tailed]);
+    let (derived, digest) = root.derive_and_sign(1).await;
+    assert_eq!(derived.get("survivor_0_unapplied_entries"), Some("1"));
+    let stopped = root.run(Stage::Publish, &digest).await.unwrap();
+    assert_eq!(stopped.get("receipts_collected"), Some("1"));
+    assert_eq!(stopped.get("seed"), Some("skipped:replay-tail-not-empty"));
+    assert_eq!(stopped.get("publish"), Some("skipped"));
+}
+
+#[tokio::test]
+async fn the_driver_refuses_unsafe_inputs_before_it_copies_anything() {
+    let lone = Survivor::with_snapshot(CANDIDATE, false).await;
+    plant_roster(&[&lone], 2, lone.membership().log_id().unwrap());
+    let refusal = |text: &str| Some(Refusal(text.into()));
+    type Setup = fn(&Root) -> Option<String>;
+    let cases: [(Setup, &str); 11] = [
+        (
+            |_| Some("0".repeat(64)),
+            "an input file does not match its SHA-256 digest",
+        ),
+        (
+            |_| Some("not-hex".into()),
+            "the digest of SHA256SUMS must be 64 lowercase hex characters",
+        ),
+        (
+            |root| {
+                root.write(&survivor_files(0)[1], b"edited");
+                None
+            },
+            "a survivor store does not match its SHA-256 digest",
+        ),
+        (
+            |root| {
+                root.write(&format!("{}-wal", survivor_files(0)[1]), b"");
+                None
+            },
+            "an SQLite sidecar is present: stop the store cleanly and copy only its database",
+        ),
+        (
+            |root| {
+                root.write("notes.txt", b"");
+                None
+            },
+            "the input directory holds a file outside the allowlist",
+        ),
+        (
+            |root| {
+                let path = root.input().join(&survivor_files(0)[1]);
+                fs::set_permissions(path, fs::Permissions::from_mode(0o640)).unwrap();
+                None
+            },
+            "an input file is readable by others: use mode 0600",
+        ),
+        (
+            |root| {
+                fs::set_permissions(root.input(), fs::Permissions::from_mode(0o755)).unwrap();
+                None
+            },
+            "a private directory is not mode 0700",
+        ),
+        (
+            |root| {
+                let path = root.input().join(&survivor_files(0)[1]);
+                let elsewhere = root.path().join("elsewhere");
+                fs::rename(&path, &elsewhere).unwrap();
+                std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
+                None
+            },
+            "an input is a link or not a regular file",
+        ),
+        (
+            |root| {
+                let path = root.input().join(&survivor_files(0)[1]);
+                fs::hard_link(&path, root.path().join("alias")).unwrap();
+                None
+            },
+            "an input file has another hard link",
+        ),
+        (
+            |root| {
+                root.write(MARKER, b"production\n");
+                None
+            },
+            "the marker file does not hold the disposable rehearsal text",
+        ),
+        (
+            |root| {
+                root.write(&survivor_files(1)[1], b"");
+                Some(root.seal())
+            },
+            "survivor files must come in pairs, numbered from 0",
+        ),
+    ];
+    for (setup, expected) in cases {
+        let root = Root::new(&[&lone]);
+        let digest = root.seal();
+        // Each setup plants one fault after sealing, or seals it in and
+        // returns the digest to use.
+        let digest = setup(&root).unwrap_or(digest);
+        let before = root.snapshot();
+        let result = run(root.path(), Stage::Derive, &digest, NOW).await;
+        assert_eq!(result.err(), refusal(expected), "case {expected}");
+        assert_eq!(root.snapshot(), before);
+        assert!(!root.path().join(OUTPUT).exists());
+        assert!(entries(root.path())
+            .iter()
+            .all(|name| !name.starts_with(WORK)));
+    }
+
+    // A directory that looks like the daemon's state is never used as root.
+    let root = Root::new(&[&lone]);
+    let digest = root.seal();
+    fs::write(root.path().join("identity.json"), b"{}").unwrap();
+    assert_eq!(
+        run(root.path(), Stage::Derive, &digest, NOW).await.err(),
+        refusal("the temporary directory looks like a daemon state directory")
+    );
+}

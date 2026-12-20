@@ -2160,6 +2160,9 @@ coverage:
           - canaveral_store::recovery::tests::recovery_replays_conversion_after_crash_before_reply
           - canaveral_store::recovery::tests::publish::conversion_crash::a_converted_survivor_killed_after_its_durable_reply_never_rejoins_the_old_epoch
           - canaveral_store::replication::tests::two_store_approval::two_of_four_stores_from_real_admissions_approve_one_candidate
+          - canaveral_store::recovery::tests::publish::deployed_copy::the_driver_takes_two_of_four_through_conversion_and_publication_on_copies
+          - canaveral_store::recovery::tests::publish::deployed_copy::the_driver_takes_one_of_two_to_publication_and_stops_before_a_replay_tail
+          - canaveral_store::recovery::tests::publish::deployed_copy::the_driver_refuses_unsafe_inputs_before_it_copies_anything
           - canaveral_store::recovery::tests::recovery_records_authenticated_receipts_idempotently
   - capabilities:
       - cli:recovery-key approve

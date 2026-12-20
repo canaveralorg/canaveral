@@ -3397,3 +3397,7 @@ mod rejoin;
 #[cfg(unix)]
 #[path = "conversion_crash_tests.rs"]
 mod conversion_crash;
+
+#[cfg(unix)]
+#[path = "deployed_copy_tests.rs"]
+mod deployed_copy;

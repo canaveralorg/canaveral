@@ -493,7 +493,91 @@ approval signatures. Run it with
 `cargo build --locked -p canaveral-cli`, then
 `CANAVERAL_TEST_CLI="$PWD/target/debug/canaveral" cargo test --locked -p canaveral-store --lib two_store_approval -- --ignored`.
 `recovery_records_authenticated_receipts_idempotently` verifies that the
-candidate retains one immutable receipt per peer. The
+candidate retains one immutable receipt per peer.
+
+The [offline rehearsal driver](../src/core/cluster/store/src/recovery/deployed_copy_tests.rs)
+is the ignored test `offline_rehearsal_on_detached_copies`. It serves a
+disposable Linux rehearsal on detached copies of one survivor of two or two
+of four stopped phase 1 stores, and it is not an end-to-end pass. Stop each
+daemon cleanly, then place the copies in `canaveral-offline-rehearsal`,
+directly inside the OS temporary directory. That directory must be mode
+0700 and owned by the test's user. Every file in it must be a single-link
+regular file of mode 0600 with the same owner:
+
+- `REHEARSAL`, holding exactly `canaveral disposable offline rehearsal copies v1`
+  and a newline;
+- `survivor-0.identity.json` and `survivor-0.state.sqlite3`, copies of a
+  survivor's `identity.json` and `store/state.sqlite3`, and the same pair
+  numbered 1 for a second survivor;
+- `approval-0.json` and, for two survivors, `approval-1.json`, the output of
+  `canaveral recovery-key approve` for the manifest with the same number, for
+  the intake and publish stages;
+- `SHA256SUMS`, in `sha256sum` text format, for every other file.
+
+Any other file, link or SQLite sidecar is refused. Run one stage per
+invocation; `STAGE` is `derive`, `intake` or `publish`:
+
+```sh
+CANAVERAL_OFFLINE_REHEARSAL=disposable-copies-only \
+CANAVERAL_OFFLINE_REHEARSAL_STAGE=derive \
+CANAVERAL_OFFLINE_REHEARSAL_SUMS_SHA256="$(sha256sum "$TMPDIR/canaveral-offline-rehearsal/SHA256SUMS" | cut -d' ' -f1)" \
+cargo test --locked --offline -p canaveral-store --lib -- --exact --ignored --nocapture \
+  recovery::tests::publish::deployed_copy::offline_rehearsal_on_detached_copies
+```
+
+Without the opt-in the test does nothing and says so. Each invocation
+verifies the marker, the allowlist and every digest. It then copies the
+inputs, without opening them for writing, into a fresh private work
+directory (mode 0700, copies mode 0600), works only on those copies and
+removes them before it reports. At the end it checks that no input changed.
+It prints `REHEARSAL key=value` counters and outcomes only, never an ID,
+key, signature, receipt, record body or hash.
+
+`derive` runs the store's recovery open on each copy and requires exactly
+this build's schema and Raft format. It requires one installation and the
+initial epoch in every identity, installation record and committed epoch,
+and one stable, non-joint, activated roster on every survivor. When the
+roster trusts a survivor's CA, the survivor's own node row must carry that
+control role, CA and incarnation, as publication requires.
+Each survivor needs a mirrored recovery key equal to its applied record,
+the same on every survivor, and must have no recovery state, bootstrap,
+membership change, seal, leader command or learner admission in flight.
+Each survivor's frozen state must admit the manifest for each candidate,
+as intake checks it. `derive` reports, per survivor, whether its log tail
+is applied, its unapplied entries, its snapshot base, its key revision, its
+trusted voters, other members' rows that no longer match the roster,
+learners, node rows and host-only nodes, and its maintenance offers and
+activations, renewal confirmations, loss pins and promise reservations. It also reports the survivor whose log selection would choose.
+It writes `manifest-<i>.json` per candidate in the format of
+[`recovery_approval.rs`](../src/apps/cli/src/cluster/recovery_approval.rs),
+with an empty `lostHosts`, into a new `canaveral-offline-rehearsal-manifests`
+directory beside the input directory, and refuses if that directory exists.
+
+`intake` takes in the candidate's approval twice and requires the same
+receipt. With two survivors, the lower node ID is the candidate. The higher
+survivor takes in its own approval and then converts to the candidate's
+(D120). The driver requires the same frozen frontier and the same receipt
+on a repeat, and requires that its own approval is now refused as a replay.
+The candidate then records the converted receipt twice, collects the
+complete set and selects the predicted source. Every copy's ordinary open
+must refuse with `RecoverySurrendered`. Intake checks the approval window
+against this machine's wall clock. `publish` runs `intake` and then seeds
+and publishes only when the selected log has no unapplied entry and no
+survivor holds any of the holds listed above. Otherwise it reports
+`seed=skipped:<reason>` and stops after intake. A second publication must
+confirm the same receipt.
+
+Stand-ins remain: the test-only `Enabled` entry, the default replay policy,
+the seed timing and two test clock samples, caller-asserted survivor
+authentication and a domain effect that applies the domain's own
+`remove_control_authority` under the version the frozen log records (or a
+placeholder when no retained entry records one). No daemon, network,
+transport or TLS is involved. The published store is never started. Host
+fences, a replayed tail, holds, the daemon's replay gate and the real
+signing machine are not exercised, and the three regular tests in the same
+file run the driver only on fixture stores.
+
+The
 [signed intake tests](../src/core/cluster/store/src/recovery/intake_tests.rs)
 cover D124 on each survivor. They refuse a forged, altered,
 other-key, rotated-out-key or other-context signature without recording
