@@ -1,10 +1,12 @@
 #!/bin/bash
-# Streamed to an owned phase1 guest by tools/lab/pause-expiry.mjs. It only
-# reads: the supervised execution's scope, its QEMU process and QMP socket
-# and that socket's listeners, the lab fault unit and its journal, and the
-# mesh worker's status report. `ping` sends ICMP echo requests. It never
-# connects to QMP, never stops, resumes or starts a VM and changes no rule,
-# unit or file. See tools/lab/cluster.md.
+# Streamed to an owned phase1 guest by tools/lab/pause-expiry.mjs, and for
+# pings by tools/lab/proof7-split.mjs. It reads the supervised execution's
+# scope and QEMU, the supervisor's placement and lab sleep evidence and the
+# mesh worker's status report, and `ping` sends ICMP echo requests. Its only
+# writes are one lab sleep request, which `sleep-request` creates for the
+# supervisor and `sleep-clear` removes again. It never signals, stops, pauses,
+# resumes or starts a process or VM, never connects to QMP and changes no
+# rule or unit. See tools/lab/cluster.md#rehearse-a-vm-pause-past-expiry.
 # shellcheck disable=SC2016 # jq expands its own variables.
 set -euo pipefail
 export LC_ALL=C
@@ -12,12 +14,27 @@ umask 077
 
 die() { printf 'lab pause-expiry: %s\n' "$1" >&2; exit 1; }
 base=/opt/canaveral-lab-managed
-qmp_path='^/var/lib/canaveral-supervisor/vm/[A-Za-z0-9_-]{22}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/qmp\.sock$'
+marker=/etc/canaveral-lab-guest
+state=/var/lib/canaveral-core
+account=canaveral-core
+daemon=/usr/lib/canaveral-core/canaverald
+core_unit=canaveral-core.service
+supervisor_unit=canaveral-supervisor.service
+qemu=/usr/bin/qemu-system-aarch64
 mesh_report=/run/canaveral-core/mesh-status.json
-fault_state=/run/canaveral-lab-fault.
+# The supervisor's lab sleep rehearsal reads exactly one request per
+# execution here: a root-owned regular file in a root-owned directory that
+# neither group nor others can write.
+sleep_dir=/run/canaveral-lab-sleep
+private_dir='^0:[0-7]?[0-7][0145][0145]$'
+# The supervisor refuses a request with less than 30 s left; the helper
+# leaves it 5 s more to read the file.
+sleep_lead_ns=35000000000
 namespace=cnv-mesh
 wireguard=cnvwg0
 uuid='^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+uuid_v4='^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+decimal='^(0|[1-9][0-9]{0,19})$'
 
 slot_endpoint() {
   case $1 in
@@ -37,7 +54,7 @@ pin=$1 name=$2 operation=$4
 shift 4
 
 # Only a disposable lab guest whose managed deployment this build owns.
-[[ -f /etc/canaveral-lab-guest && -f $base/owner && ! -L $base/owner ]] || die 'expected an owned managed lab deployment'
+[[ -f $marker && -f $base/owner && ! -L $base/owner ]] || die 'expected an owned managed lab deployment'
 jq -e --arg pin "$pin" --arg name "$name" '.build_sha256 == $pin and .guest == $name' "$base/owner" >/dev/null ||
   die 'the deployment owner differs from this build and slot'
 
@@ -68,156 +85,220 @@ start_ticks() {
   printf '%s %s\n' "$start" "$state"
 }
 
-# The supervised execution's scope, every QEMU in it with its QMP monitor
-# arguments, the QMP socket and every process that listens on it. The runner
-# binds these to one VM and lab fault vm-pause-managed checks them again.
-# After the VM is gone the recorded QMP path is passed back in.
-managed_vm() {
-  local execution=$1 path=${2:-} scope dir events procs populated=false present=false qemus='[]' listeners='[]'
-  local pid exe start state cgroup euid arg next qmp socket=false dev=null ino=null owner=null mode=null
-  local ticks members=0 owner_uid dir_mode parent directories='[]'
-  host_only managed-vm
+scope_of() { printf '/canaveral.slice/canaveral-vm.slice/canaveral-vm-%s.scope\n' "$1"; }
+request_of() { printf '%s/%s.json\n' "$sleep_dir" "$1"; }
+
+# The execution's scope and every QEMU in it. Other members, such as helper
+# processes, are only counted: a helper alone is not a VM. The lab sleep
+# request for the execution, if one is there, is reported by its nonce.
+vm() {
+  local execution=$1 scope dir populated=false present=false qemus='[]' members=0 others=0
+  local pid exe ticks start state cgroup request request_present=false request_nonce=null
+  host_only vm
   [[ $execution =~ $uuid ]] || die 'invalid execution'
-  [[ -z $path || $path =~ $qmp_path ]] || die 'invalid QMP path'
-  scope="/canaveral.slice/canaveral-vm.slice/canaveral-vm-$execution.scope"
+  scope=$(scope_of "$execution")
   dir="/sys/fs/cgroup$scope"
-  events="$dir/cgroup.events"
-  procs="$dir/cgroup.procs"
   if [[ -d $dir && ! -L $dir ]]; then
     present=true
-    if [[ -f $events ]] && grep -Fxq 'populated 1' "$events"; then populated=true; fi
+    if [[ -f $dir/cgroup.events ]] && grep -Fxq 'populated 1' "$dir/cgroup.events"; then populated=true; fi
   fi
-  if [[ $present == true && -f $procs ]]; then
+  if [[ $present == true && -f $dir/cgroup.procs ]]; then
     while read -r pid; do
       [[ $pid =~ ^[1-9][0-9]{0,9}$ ]] || die 'unexpected scope member'
       members=$((members + 1))
+      # A member that exits during the read is not reported.
       exe=$(readlink "/proc/$pid/exe" 2>/dev/null) || continue
-      [[ ${exe##*/} == qemu-system-* ]] || continue
+      if [[ ${exe##*/} != qemu-system-* ]]; then others=$((others + 1)); continue; fi
       ticks=$(start_ticks "$pid") || continue
       read -r start state <<< "$ticks"
       cgroup=$(sed -n 's/^0:://p' "/proc/$pid/cgroup" 2>/dev/null) || continue
       [[ $cgroup =~ ^/[A-Za-z0-9_.@:/-]{0,255}$ ]] || cgroup=unknown
-      euid=$(awk '$1 == "Uid:" { print $3 }' "/proc/$pid/status" 2>/dev/null) || continue
-      [[ $euid =~ ^[0-9]{1,10}$ ]] || die 'unexpected QEMU user'
-      qmp='[]' next=false
-      while IFS= read -r -d '' arg; do
-        if $next; then
-          [[ ${#arg} -le 512 ]] || arg=oversized
-          qmp=$(jq -c --arg value "$arg" '. + [$value]' <<< "$qmp")
-          next=false
-        elif [[ $arg =~ ^--?qmp ]]; then
-          [[ $arg == -qmp ]] && next=true || qmp=$(jq -c --arg value "$arg" '. + [$value]' <<< "$qmp")
-        fi
-      done < "/proc/$pid/cmdline"
-      [[ ${exe} =~ ^/[A-Za-z0-9_./+-]{1,255}$ ]] || exe=unknown
-      qemus=$(jq -c --argjson pid "$pid" --arg exe "$exe" --arg start "$start" --arg state "$state" --arg cgroup "$cgroup" \
-        --argjson euid "$euid" --argjson qmp "$qmp" \
-        '. + [{pid:$pid, exe:$exe, start_ticks:$start, state:$state, cgroup:$cgroup, euid:$euid, qmp:$qmp}]' <<< "$qemus")
-    done < "$procs"
-  fi
-  # Without a recorded path, the single QEMU's single QMP monitor names it.
-  if [[ -z $path ]] && (( $(jq length <<< "$qemus") == 1 )); then
-    qmp=$(jq -r 'if (.[0].qmp | length) == 1 then .[0].qmp[0] else "" end' <<< "$qemus")
-    if [[ $qmp =~ ^unix:(/[^,]+),server=on,wait=off$ ]]; then
-      qmp=${BASH_REMATCH[1]}
-      [[ $qmp =~ $qmp_path ]] && path=$qmp
-    fi
-  fi
-  if [[ -n $path ]]; then
-    # Each directory down to the socket: a real directory, its owner and
-    # whether group or others can write it. The runner compares the owners.
-    for parent in /var/lib/canaveral-supervisor /var/lib/canaveral-supervisor/vm "${path%/*/*}" "${path%/*}"; do
-      owner_uid=null dir_mode=null
-      if [[ -d $parent && ! -L $parent ]]; then
-        read -r owner_uid dir_mode < <(stat -c '%u %a' "$parent")
-        [[ $owner_uid =~ ^[0-9]{1,10}$ && $dir_mode =~ ^[0-7]{3,4}$ ]] || die 'unexpected QMP directory identity'
-        dir_mode=$((8#$dir_mode))
-      fi
-      directories=$(jq -c --arg path "$parent" --arg uid "$owner_uid" --arg mode "$dir_mode" \
-        '. + [{path:$path, uid:($uid | fromjson), mode:($mode | fromjson)}]' <<< "$directories")
-    done
-    if [[ -S $path && ! -L $path ]]; then
-      socket=true
-      read -r dev ino owner mode < <(stat -c '%d %i %u %a' "$path")
-      [[ $dev =~ ^[0-9]{1,20}$ && $ino =~ ^[0-9]{1,20}$ && $owner =~ ^[0-9]{1,10}$ && $mode =~ ^[0-7]{3,4}$ ]] ||
-        die 'unexpected QMP socket identity'
-      mode=$((8#$mode))
-    fi
-    while read -r pid; do
-      [[ $pid =~ ^[1-9][0-9]{0,9}$ && -d /proc/$pid ]] || continue
-      # A listener that exits during the read is not reported.
-      cgroup=$(sed -n 's/^0:://p' "/proc/$pid/cgroup" 2>/dev/null) || continue
-      [[ $cgroup =~ ^/[A-Za-z0-9_.@:/-]{0,255}$ ]] || cgroup=unknown
-      exe=$(readlink "/proc/$pid/exe" || true)
       [[ $exe =~ ^/[A-Za-z0-9_./+-]{1,255}$ ]] || exe=unknown
-      ticks=$(start_ticks "$pid") || continue
-      read -r start state <<< "$ticks"
-      listeners=$(jq -c --argjson pid "$pid" --arg cgroup "$cgroup" --arg exe "$exe" --arg start "$start" \
-        '. + [{pid:$pid, cgroup:$cgroup, exe:$exe, start_ticks:$start}]' <<< "$listeners")
-    done < <(ss -H -x -l -p | awk -v path="$path" '{ for (i = 1; i <= NF; i++) if ($i == path) { print; next } }' |
-      grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -un)
+      qemus=$(jq -c --argjson pid "$pid" --arg exe "$exe" --arg start "$start" --arg state "$state" --arg cgroup "$cgroup" \
+        '. + [{pid:$pid, exe:$exe, start_ticks:$start, state:$state, cgroup:$cgroup}]' <<< "$qemus")
+    done < "$dir/cgroup.procs"
+  fi
+  request=$(request_of "$execution")
+  if [[ -e $request || -L $request ]]; then
+    request_present=true
+    if [[ -f $request && ! -L $request && $(stat -c %s "$request") -le 4096 ]]; then
+      request_nonce=$(jq -r --arg uuid "$uuid_v4" '.nonce | strings | select(test($uuid))' "$request" 2>/dev/null) || true
+      [[ -n $request_nonce ]] || request_nonce=null
+    fi
   fi
   jq -nc --arg boot "$(boot_id)" --arg now "$(boottime_ns)" --arg scope "$scope" --argjson present "$present" \
-    --argjson populated "$populated" --argjson members "$members" --argjson qemus "$qemus" --arg path "$path" \
-    --argjson socket "$socket" --argjson directories "$directories" --arg dev "$dev" --arg ino "$ino" --arg owner "$owner" \
-    --arg mode "$mode" --argjson listeners "$listeners" '
+    --argjson populated "$populated" --argjson members "$members" --argjson others "$others" --argjson qemus "$qemus" \
+    --argjson request "$request_present" --arg nonce "$request_nonce" '
     {boot:$boot, sampled_boottime_ns:$now,
-     scope:{path:$scope, present:$present, populated:$populated, members:$members},
+     scope:{path:$scope, present:$present, populated:$populated, members:$members, others:$others},
      qemu:$qemus,
-     socket:{path:(if $path == "" then null else $path end), present:$socket, directories:$directories,
-       identity:(if $socket then $dev + ":" + $ino else null end),
-       uid:(if $socket then ($owner | tonumber) else null end),
-       mode:(if $socket then ($mode | tonumber) else null end)},
-     listeners:$listeners}'
+     request:{present:$request, nonce:(if $nonce == "null" then null else $nonce end)}}'
 }
 
-# The transient unit lab fault vm-pause runs for fault ID: its state and the
-# applied and cleanup events it logged. When cleanup failed, the retained
-# directory's recorded fixture identity is reported, never changed.
-pause_unit() {
-  local id=$1 unit load active sub log line at event path applied=null cleanup=null cleanup_at=null retained=null identity=null
-  local managed_pause=null managed_resume=null outcome
-  host_only pause-unit
-  [[ $id =~ ^[0-9a-f]{32}$ ]] || die 'invalid fault ID'
-  unit="canaveral-lab-fault-$id.service"
-  load=$(systemctl show --property=LoadState --value "$unit")
-  active=$(systemctl show --property=ActiveState --value "$unit")
-  sub=$(systemctl show --property=SubState --value "$unit")
-  [[ $load =~ ^[a-z-]{1,32}$ && $active =~ ^[a-z-]{1,32}$ && $sub =~ ^[a-z-]{0,32}$ ]] || die 'unexpected fault unit state'
-  log=$(journalctl -b --no-pager -o cat -u "$unit")
-  while IFS= read -r line; do
-    if [[ $line =~ ^[0-9T:.Z-]+\ uptime=[0-9]{1,10}\.[0-9]{2}\ id=$id\ managed_(pause|resume)\ outcome=([a-z_]{1,32})(\ check=[a-z]{0,16})?$ ]]; then
-      outcome=${BASH_REMATCH[2]}
-      if [[ ${BASH_REMATCH[1]} == pause ]]; then managed_pause=$outcome; else managed_resume=$outcome; fi
-      continue
-    fi
-    [[ $line =~ ^[0-9T:.Z-]+\ uptime=([0-9]{1,10}\.[0-9]{2})\ id=$id\ (applied|cleanup_finished|cleanup_failed\ state=([^ ]+))$ ]] ||
-      continue
-    at=${BASH_REMATCH[1]} event=${BASH_REMATCH[2]} path=${BASH_REMATCH[3]:-}
-    case $event in
-      applied) applied=$(uptime_ns "$at") ;;
-      cleanup_finished) cleanup=finished; cleanup_at=$(uptime_ns "$at") ;;
-      *)
-        [[ $path == "$fault_state"* && ${path#"$fault_state"} =~ ^[A-Za-z0-9]{8}$ ]] || continue
-        cleanup=failed cleanup_at=$(uptime_ns "$at") retained=$path
-        ;;
-    esac
-  done <<< "$log"
-  if [[ $retained != null && -d $retained && ! -L $retained && -f $retained/qmp-id && ! -L $retained/qmp-id ]]; then
-    identity=$(head -c 64 "$retained/qmp-id")
-    [[ $identity =~ ^[0-9]{1,20}:[0-9]{1,20}$ ]] || identity=invalid
-  elif [[ $retained != null && -d $retained && ! -L $retained && -f $retained/qmp-managed && ! -L $retained/qmp-managed ]]; then
-    identity=$(head -c 512 "$retained/qmp-managed")
-    [[ $identity =~ ,socket=([0-9]{1,20}:[0-9]{1,20}), ]] && identity=${BASH_REMATCH[1]} || identity=invalid
+# The supervisor's own records for one execution on this boot, in journal
+# order: its launches (with the permit), the last 32 deadlines it applied and
+# their count, its confirmed stops, and every lab sleep rehearsal record.
+# Each field is checked; a record that fails a check is only counted.
+supervisor_records() {
+  local execution=$1
+  host_only supervisor
+  [[ $execution =~ $uuid ]] || die 'invalid execution'
+  journalctl -b -u "$supervisor_unit" -o cat --no-pager |
+    jq -Rnc --arg execution "$execution" --arg boot "$(boot_id)" --arg now "$(boottime_ns)" \
+      --arg uuid "$uuid" --arg v4 "$uuid_v4" --arg decimal "$decimal" '
+      def n: select(type == "string" and test($decimal));
+      def on: if . == null then null else n end;
+      def u: select(type == "string" and test($uuid));
+      def name: select(type == "string" and test("^[a-z_]{1,32}$"));
+      reduce (inputs | fromjson? | objects | select((.fields | type) == "object" and .fields.execution == $execution)) as $line
+        ({launches:[], deadlines:[], deadline_count:0, stops:[], sleep:[], invalid:0};
+         ($line.fields) as $f |
+         if $line.target == "canaveral::vm_placement_evidence" then
+           if $f.event == "launch" then
+             [{boot:($f.boot | u), permit:($f.permit | n), dispatched_ns:($f.dispatched_ns | n),
+               returned_ns:($f.returned_ns | n), state:($f.state | name)}][0] as $row |
+             if $row then .launches += [$row] else .invalid += 1 end
+           elif $f.event == "deadline" then
+             [{boot:($f.boot | u), deadline_ns:($f.deadline_ns | n)}][0] as $row |
+             if $row then .deadline_count += 1 | .deadlines = (.deadlines + [$row])[-32:] else .invalid += 1 end
+           elif $f.event == "stop" then
+             [{boot:($f.boot | u), permit:($f.permit | n), stopped_ns:($f.stopped_ns | n), cause:($f.cause | name),
+               requested_ns:($f.requested_ns | on), deadline_ns:($f.deadline_ns | on)}][0] as $row |
+             if $row then .stops += [$row] else .invalid += 1 end
+           else . end
+         elif $line.target == "canaveral::lab_sleep_evidence" then
+           [{event:($f.event | select(. == "paused" or . == "empty" or . == "woke" or . == "refused" or . == "failed")),
+             execution:$execution, permit:($f.permit | on), boot:(if $f.boot == null then null else $f.boot | u end),
+             nonce:(if $f.nonce == null then null else $f.nonce | select(type == "string" and test($v4)) end),
+             boot_ns:($f.boot_ns | on), deadline_ns:($f.deadline_ns | on),
+             reason:(if $f.reason == null then null
+               else $f.reason | select(type == "string") | if test("^[A-Za-z0-9_ .,:()/-]{1,200}$") then . else "unprintable" end end)}][0] as $row |
+           if $row then .sleep += [$row] else .invalid += 1 end
+         else . end) |
+      {boot:$boot, sampled_boottime_ns:$now} + .'
+}
+
+# The live daemon and supervisor units of the deployment, with the
+# invocations the runner recorded, and the receipt's installation and node.
+verify_deployment() {
+  local installation=$1 node=$2 core=$3 supervisor=$4 pid identity file fields
+  [[ $(systemctl show -p ActiveState --value "$core_unit") == active &&
+     $(systemctl show -p InvocationID --value "$core_unit") == "$core" ]] || die 'the daemon is not the recorded live unit'
+  pid=$(systemctl show -p MainPID --value "$core_unit")
+  [[ $pid =~ ^[1-9][0-9]{0,9}$ && $(readlink "/proc/$pid/exe") == "$daemon" ]] || die 'unexpected daemon executable'
+  [[ $(systemctl show -p ActiveState --value "$supervisor_unit") == active &&
+     $(systemctl show -p InvocationID --value "$supervisor_unit") == "$supervisor" ]] ||
+    die 'the supervisor is not the recorded live unit'
+  pid=$(systemctl show -p MainPID --value "$supervisor_unit")
+  [[ $pid =~ ^[1-9][0-9]{0,9}$ && -d /proc/$pid ]] || die 'the supervisor has no main process'
+  if [[ -f $state/identity.json ]]; then
+    file=$state/identity.json fields='{installation:.installationId, node:.nodeId}'
+  else
+    file=$state/node-enrolment.json fields='{installation:.installation_id, node:.node_id}'
   fi
-  jq -nc --arg boot "$(boot_id)" --arg now "$(boottime_ns)" --arg id "$id" --arg load "$load" --arg active "$active" \
-    --arg sub "$sub" --arg applied "$applied" --arg cleanup "$cleanup" --arg at "$cleanup_at" --arg retained "$retained" \
-    --arg identity "$identity" --arg managed_pause "$managed_pause" --arg managed_resume "$managed_resume" '
-    def opt: if . == "null" then null else . end;
-    {boot:$boot, sampled_boottime_ns:$now, id:$id, unit:{load:$load, active:$active, sub:$sub},
-     applied_boottime_ns:($applied | opt), cleanup:($cleanup | opt), cleanup_boottime_ns:($at | opt),
-     retained_state:($retained | opt), retained_identity:($identity | opt),
-     managed:{pause:($managed_pause | opt), resume:($managed_resume | opt)}}'
+  [[ -f $file && ! -L $file ]] || die 'cannot read the local node identity'
+  identity=$(runuser -u "$account" -- jq -c "$fields" "$file") || die 'cannot read the local node identity'
+  jq -e --arg installation "$installation" --arg node "$node" \
+    '.installation == $installation and .node == $node' <<< "$identity" >/dev/null ||
+    die 'the guest belongs to another installation or node'
+}
+
+# The observed QEMU, by PID and start ticks, alive in the populated scope.
+verify_vm() {
+  local execution=$1 pid=$2 start=$3 scope dir ticks now state
+  scope=$(scope_of "$execution")
+  dir="/sys/fs/cgroup$scope"
+  if ! [[ -d $dir && ! -L $dir && -f $dir/cgroup.events ]] || ! grep -Fxq 'populated 1' "$dir/cgroup.events"; then
+    die 'the execution scope is not populated'
+  fi
+  grep -Fxq -- "$pid" "$dir/cgroup.procs" || die 'the observed QEMU is not in the execution scope'
+  [[ $(readlink "/proc/$pid/exe" 2>/dev/null) == "$qemu" &&
+     $(sed -n 's/^0:://p' "/proc/$pid/cgroup" 2>/dev/null) == "$scope" ]] || die 'the observed QEMU changed'
+  ticks=$(start_ticks "$pid") || die 'the observed QEMU exited'
+  read -r now state <<< "$ticks"
+  [[ $now == "$start" && $state != [ZX] ]] || die 'the observed QEMU changed'
+}
+
+# The supervisor's own records name this permit for the execution's only
+# launch on this boot, and this deadline as the last one it applied.
+verify_armed() {
+  local execution=$1 permit=$2 deadline=$3 boot=$4 records
+  records=$(supervisor_records "$execution")
+  jq -e --arg permit "$permit" --arg deadline "$deadline" --arg boot "$boot" '
+    .invalid == 0 and (.launches | length) == 1 and .launches[0].permit == $permit and .launches[0].boot == $boot and
+    (.deadlines | length) > 0 and .deadlines[-1].deadline_ns == $deadline and .deadlines[-1].boot == $boot and
+    (.stops | length) == 0' <<< "$records" >/dev/null || die 'the permit or deadline is not the one the supervisor armed'
+}
+
+# A root-owned directory that neither group nor others can write, created
+# private when it is missing.
+safe_dir() {
+  if [[ ! -e $sleep_dir && ! -L $sleep_dir && ${1:-} == create ]]; then mkdir -m 0700 -- "$sleep_dir"; fi
+  [[ -d $sleep_dir && ! -L $sleep_dir && $(stat -c '%u:%a' -- "$sleep_dir") =~ $private_dir ]] ||
+    die 'the lab sleep directory is not root-owned and private'
+}
+
+# Create the request exclusively and atomically. The body goes into a
+# private file named for this nonce, created with O_EXCL; a hard link then
+# gives it the request name, which fails if any file has it, and the
+# temporary name is removed. The supervisor never sees a partial request,
+# and nothing is replaced. sleep-clear removes either name after any
+# interruption.
+sleep_request() {
+  local execution=$1 permit=$2 boot=$3 nonce=$4 not_after=$5 installation=$6 node=$7 core=$8 supervisor=$9
+  local pid=${10} start=${11} before request temp body written
+  host_only sleep-request
+  [[ $execution =~ $uuid && $permit =~ $decimal && $boot =~ $uuid && $nonce =~ $uuid_v4 && $not_after =~ $decimal &&
+     $installation =~ $uuid && $node =~ $uuid && $core =~ ^[0-9a-f]{32}$ && $supervisor =~ ^[0-9a-f]{32}$ &&
+     $pid =~ ^[1-9][0-9]{0,9}$ && $start =~ ^[0-9]{1,20}$ ]] || die 'invalid sleep request'
+  before=$(boottime_ns)
+  [[ $(boot_id) == "$boot" ]] || die 'the guest boot differs'
+  verify_deployment "$installation" "$node" "$core" "$supervisor"
+  verify_vm "$execution" "$pid" "$start"
+  verify_armed "$execution" "$permit" "$not_after" "$boot"
+  (( not_after - $(boottime_ns) >= sleep_lead_ns )) || die 'the deadline is too close for a sleep request'
+  safe_dir create
+  request=$(request_of "$execution")
+  temp="$sleep_dir/.$execution.$nonce.tmp"
+  [[ ! -e $request && ! -L $request ]] || die 'a sleep request for this execution already exists'
+  [[ ! -e $temp && ! -L $temp ]] || die 'a temporary sleep request already exists'
+  body=$(jq -nc --arg execution "$execution" --arg permit "$permit" --arg boot "$boot" --arg nonce "$nonce" \
+    --arg not_after "$not_after" '{execution:$execution, permit:$permit, boot:$boot, nonce:$nonce, not_after_ns:$not_after}')
+  (set -o noclobber; printf '%s' "$body" > "$temp") || die 'cannot create the temporary sleep request'
+  [[ -f $temp && ! -L $temp && $(stat -c '%u:%a' -- "$temp") == 0:600 ]] || die 'unexpected temporary sleep request'
+  ln -T -- "$temp" "$request" || die 'a sleep request for this execution already exists'
+  rm -f -- "$temp"
+  written=$(boottime_ns)
+  jq -nc --arg boot "$boot" --arg before "$before" --arg written "$written" --arg path "$request" --argjson body "$body" '
+    {boot:$boot, sampled_boottime_ns:$before, written_boottime_ns:$written, path:$path, request:$body}'
+}
+
+# Remove only the request this nonce wrote, and its temporary file. Running
+# it again changes nothing. A request with another nonce or one that is not a
+# small root-owned regular file stays where it is and is reported.
+sleep_clear() {
+  local execution=$1 nonce=$2 request temp outcome=absent temp_removed=false present=false
+  host_only sleep-clear
+  [[ $execution =~ $uuid && $nonce =~ $uuid_v4 ]] || die 'invalid sleep request selector'
+  request=$(request_of "$execution")
+  temp="$sleep_dir/.$execution.$nonce.tmp"
+  if [[ -e $sleep_dir || -L $sleep_dir ]]; then
+    safe_dir
+    if [[ -f $temp && ! -L $temp && $(stat -c %u -- "$temp") == 0 ]]; then rm -f -- "$temp"; temp_removed=true; fi
+    [[ ! -e $temp && ! -L $temp ]] || die 'unexpected temporary sleep request'
+    if [[ -e $request || -L $request ]]; then
+      outcome=foreign
+      if [[ -f $request && ! -L $request && $(stat -c '%u:%s' -- "$request") =~ ^0:[0-9]{1,4}$ ]] &&
+         jq -e --arg execution "$execution" --arg nonce "$nonce" \
+           '.execution == $execution and .nonce == $nonce' "$request" >/dev/null 2>&1; then
+        rm -f -- "$request"
+        outcome=removed
+      fi
+    fi
+    if [[ -e $request || -L $request ]]; then present=true; fi
+  fi
+  jq -nc --arg boot "$(boot_id)" --arg now "$(boottime_ns)" --arg outcome "$outcome" --argjson temp "$temp_removed" \
+    --argjson present "$present" '{boot:$boot, sampled_boottime_ns:$now, outcome:$outcome, temp_removed:$temp, present_after:$present}'
 }
 
 # The mesh worker's own report: gate, condition and the kernel deadline it
@@ -288,8 +369,10 @@ probe() {
 }
 
 case $operation in
-  managed-vm) [[ $# == 1 || $# == 2 ]] || die 'managed-vm takes an execution ID and an optional QMP path'; managed_vm "$@" ;;
-  pause-unit) [[ $# == 1 ]] || die 'pause-unit takes one fault ID'; pause_unit "$1" ;;
+  vm) [[ $# == 1 ]] || die 'vm takes an execution ID'; vm "$1" ;;
+  supervisor) [[ $# == 1 ]] || die 'supervisor takes an execution ID'; supervisor_records "$1" ;;
+  sleep-request) [[ $# == 11 ]] || die 'sleep-request takes eleven arguments'; sleep_request "$@" ;;
+  sleep-clear) [[ $# == 2 ]] || die 'sleep-clear takes an execution ID and a nonce'; sleep_clear "$@" ;;
   mesh) [[ $# == 0 ]] || die 'mesh takes no arguments'; mesh ;;
   ping) [[ $# == 3 ]] || die 'ping takes a kind, an address and a count'; probe "$@" ;;
   *) die 'unknown pause-expiry operation' ;;

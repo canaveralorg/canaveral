@@ -159,288 +159,6 @@ try {
 JS
 }
 
-# vm-pause-managed: the protected VM of one supervised lab execution, pinned
-# by the selector the runner bound (tools/lab/pause-expiry.mjs). Everything
-# below only reads until managed_qmp, which sends one stop or one cont.
-managed_parse() {
-  local uuid='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
-  [[ $selector =~ ^execution=($uuid),boot=($uuid),pid=([1-9][0-9]{0,9}),start=([0-9]{1,20}),socket=([0-9]{1,20}:[0-9]{1,20}),qmp=(/var/lib/canaveral-supervisor/vm/[A-Za-z0-9_-]{22}/$uuid/qmp\.sock),not_after=([1-9][0-9]{0,19}),build=([0-9a-f]{64})$ ]] ||
-    refuse 'invalid managed VM selector'
-  m_execution=${BASH_REMATCH[1]} m_boot=${BASH_REMATCH[2]} m_pid=${BASH_REMATCH[3]} m_start=${BASH_REMATCH[4]}
-  m_socket=${BASH_REMATCH[5]} m_qmp=${BASH_REMATCH[6]} m_not_after=${BASH_REMATCH[7]} m_build=${BASH_REMATCH[8]}
-  [[ $m_guest =~ ^cnv-lab-h[12]$ ]] || refuse 'vm-pause-managed runs on a phase1 host slot only'
-}
-
-# CLOCK_BOOTTIME in the 10 ms steps of /proc/uptime, the clock the
-# supervisor's deadlines use.
-managed_now() {
-  local up
-  read -r up _ < /proc/uptime
-  [[ $up =~ ^([0-9]{1,10})\.([0-9]{2})$ ]] || return 1
-  printf '%d0000000\n' "$((10#${BASH_REMATCH[1]}${BASH_REMATCH[2]}))"
-}
-
-# True only while the lease bound is at least two seconds away. A pause or
-# resume never acts at or after the bound.
-managed_in_lease() {
-  local now
-  now=$(managed_now) || return 1
-  (( now + 2000000000 < m_not_after ))
-}
-
-# The recorded QEMU process: present (same PID and start time, not a zombie)
-# or gone. Anything unreadable counts as present, so it is never called gone.
-managed_presence() {
-  local stat rest state start
-  [[ -e /proc/$m_pid ]] || { echo gone; return; }
-  stat=$(cat "/proc/$m_pid/stat" 2>/dev/null) || { [[ -e /proc/$m_pid ]] && echo present || echo gone; return; }
-  rest=${stat##*) }
-  read -r state _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ start _ <<< "$rest"
-  if [[ $start != "$m_start" || $state == [ZX] ]]; then echo gone; else echo present; fi
-}
-
-# Anything that could be a replacement: a process in the execution's scope or
-# a listener on the recorded QMP path.
-managed_replacement() {
-  local listing scope=/sys/fs/cgroup/canaveral.slice/canaveral-vm.slice/canaveral-vm-$m_execution.scope
-  if [[ -e $scope ]]; then
-    [[ -f $scope/cgroup.procs ]] || return 0
-    [[ -z $(cat "$scope/cgroup.procs" 2>/dev/null || echo unreadable) ]] || return 0
-  fi
-  listing=$(ss -H -x -l -p) || return 0
-  awk -v path="$m_qmp" '{ for (i = 1; i <= NF; i++) if ($i == path) found=1 } END { exit !found }' <<< "$listing"
-}
-
-# Every precondition, read fresh. Sets m_reason to the first that fails.
-managed_verify() {
-  local owner=/opt/canaveral-lab-managed/owner scope pid exe count=0 found='' stat rest state start arg next=false
-  local qmp_args=0 qmp_value='' uid dir owner_uid mode dev ino listeners pids
-  m_reason=boot
-  [[ $(cat /proc/sys/kernel/random/boot_id 2>/dev/null) == "$m_boot" ]] || return 1
-  m_reason=owner
-  [[ -f /etc/canaveral-lab-guest && -f $owner && ! -L $owner ]] || return 1
-  jq -e --arg pin "$m_build" --arg guest "$m_guest" '.build_sha256 == $pin and .guest == $guest' "$owner" >/dev/null 2>&1 ||
-    return 1
-  m_reason=scope
-  scope=/sys/fs/cgroup/canaveral.slice/canaveral-vm.slice/canaveral-vm-$m_execution.scope
-  [[ -d $scope && ! -L $scope && -f $scope/cgroup.procs ]] && grep -Fxq 'populated 1' "$scope/cgroup.events" 2>/dev/null ||
-    return 1
-  # Exactly one QEMU in the scope, the recorded one. Helpers may share it.
-  m_reason=qemu
-  while read -r pid; do
-    [[ $pid =~ ^[1-9][0-9]{0,9}$ ]] || return 1
-    exe=$(readlink "/proc/$pid/exe" 2>/dev/null) || continue
-    [[ ${exe##*/} == qemu-system-* ]] || continue
-    [[ $exe == /usr/bin/qemu-system-aarch64 ]] || return 1
-    count=$((count + 1)) found=$pid
-  done < "$scope/cgroup.procs"
-  [[ $count == 1 && $found == "$m_pid" ]] || return 1
-  m_reason=cgroup
-  [[ $(cat "/proc/$m_pid/cgroup" 2>/dev/null) == "0::${scope#/sys/fs/cgroup}" ]] || return 1
-  m_reason=lifetime
-  stat=$(cat "/proc/$m_pid/stat" 2>/dev/null) || return 1
-  rest=${stat##*) }
-  read -r state _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ start _ <<< "$rest"
-  [[ $start == "$m_start" && $state != [ZX] ]] || return 1
-  # One QMP monitor, on the recorded path. Its directory name is the runtime's
-  # instance ID, which is not the execution ID.
-  m_reason=cmdline
-  while IFS= read -r -d '' arg; do
-    if $next; then qmp_value=$arg next=false; continue; fi
-    if [[ $arg =~ ^--?qmp ]]; then
-      qmp_args=$((qmp_args + 1))
-      [[ $arg == -qmp ]] && next=true
-    fi
-  done < "/proc/$m_pid/cmdline"
-  [[ $qmp_args == 1 && $qmp_value == "unix:$m_qmp,server=on,wait=off" ]] || return 1
-  m_reason=path
-  uid=$(awk '$1 == "Uid:" { print $3 }' "/proc/$m_pid/status" 2>/dev/null)
-  [[ $uid =~ ^[0-9]{1,10}$ ]] || return 1
-  for dir in /var/lib/canaveral-supervisor /var/lib/canaveral-supervisor/vm "${m_qmp%/*/*}" "${m_qmp%/*}"; do
-    [[ -d $dir && ! -L $dir ]] || return 1
-    read -r owner_uid mode < <(stat -c '%u %a' "$dir") || return 1
-    [[ ($owner_uid == 0 || $owner_uid == "$uid") && $mode =~ ^[0-7]{3,4}$ ]] && (( (8#$mode & 8#022) == 0 )) || return 1
-  done
-  m_reason=socket
-  [[ -S $m_qmp && ! -L $m_qmp ]] || return 1
-  read -r dev ino owner_uid mode < <(stat -c '%d %i %u %a' "$m_qmp") || return 1
-  [[ "$dev:$ino" == "$m_socket" && $owner_uid == "$uid" && $mode =~ ^[0-7]{3,4}$ ]] && (( (8#$mode & 8#077) == 0 )) ||
-    return 1
-  # The recorded QEMU is the only listener on that path. A rebound path
-  # would show the old and the new listener.
-  m_reason=listener
-  listeners=$(ss -H -x -l -p | awk -v path="$m_qmp" '{ for (i = 1; i <= NF; i++) if ($i == path) { print; next } }')
-  [[ $(grep -c . <<< "$listeners") == 1 ]] || return 1
-  pids=$(grep -o 'pid=[0-9]*' <<< "$listeners" | cut -d= -f2 | sort -u)
-  [[ $pids == "$m_pid" ]] || return 1
-  m_reason=''
-}
-
-# Sends one stop (pause) or one cont (resume) to the recorded QEMU, after its
-# greeting and a peer check that the connected server socket belongs to the
-# recorded PID. Exit codes: 0 done, 11 lease bound reached, 12 identity
-# refused, 13 not in the expected run state, 14 nothing sent (busy or gone),
-# anything else unconfirmed after a command.
-managed_qmp() {
-  /opt/canaveral-lab/bin/node --input-type=module - "$1" "$m_qmp" "$m_pid" "$m_socket" "$m_not_after" "$state" <<'JS'
-import { spawnSync } from 'node:child_process';
-import { lstatSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs';
-import { createConnection } from 'node:net';
-import { createInterface } from 'node:readline';
-
-const [action, path, pid, identity, notAfter, state] = process.argv.slice(2);
-// Set once a stop or cont is written; queries change nothing.
-let sent = false;
-class Exit extends Error {}
-const stop = code => { process.exitCode = code; throw new Exit(String(code)); };
-const same = () => {
-  let entry;
-  try { entry = lstatSync(path, { bigint: true }); } catch { return false; }
-  return entry.isSocket() && `${entry.dev}:${entry.ino}` === identity;
-};
-const inLease = () => {
-  const [up] = readFileSync('/proc/uptime', 'utf8').split(' ');
-  if (!/^[0-9]{1,10}\.[0-9]{2}$/.test(up)) return false;
-  return BigInt(up.replace('.', '')) * 10_000_000n + 2_000_000_000n < BigInt(notAfter);
-};
-// The server end of this connection must belong to the recorded PID alone.
-const peerIsRecorded = socket => {
-  const fd = socket._handle?.fd;
-  if (!Number.isInteger(fd) || fd < 0) return false;
-  const own = /^socket:\[([0-9]+)\]$/.exec(readlinkSync(`/proc/self/fd/${fd}`))?.[1];
-  const listing = spawnSync('ss', ['-H', '-x', '-p'], { encoding: 'utf8', timeout: 2000 });
-  if (!own || listing.status !== 0) return false;
-  const rows = listing.stdout.split('\n').filter(Boolean).map(line => {
-    const tokens = line.trim().split(/\s+/);
-    const users = tokens.findIndex(token => token.startsWith('users:'));
-    const core = users < 0 ? tokens : tokens.slice(0, users);
-    return { local: core.at(-3), peer: core.at(-1),
-      pids: users < 0 ? [] : [...tokens.slice(users).join(' ').matchAll(/pid=([0-9]+)/g)].map(match => match[1]) };
-  });
-  const mine = rows.filter(row => row.local === own);
-  if (mine.length !== 1) return false;
-  const server = rows.filter(row => row.local === mine[0].peer);
-  return server.length === 1 && server[0].pids.length > 0 && server[0].pids.every(value => value === pid);
-};
-
-if (!same()) process.exit(12);
-const socket = createConnection(path);
-socket.on('error', () => {});
-const reader = createInterface({ input: socket, crlfDelay: Infinity });
-const lines = reader[Symbol.asyncIterator]();
-const deadline = setTimeout(() => socket.destroy(new Error('QMP reply deadline exceeded')), 3000);
-// A close without an end (a refused or destroyed connection) also ends a read.
-const closed = new Promise((_, reject) => socket.once('close', () => reject(new Error('QMP disconnected'))));
-closed.catch(() => {});
-async function receive() {
-  const { done, value } = await Promise.race([lines.next(), closed]);
-  if (done) throw new Error('QMP disconnected');
-  return JSON.parse(value);
-}
-async function request(execute) {
-  socket.write(`${JSON.stringify({ execute, id: execute })}\n`);
-  if (execute === 'stop' || execute === 'cont') sent = true;
-  while (true) {
-    const reply = await receive();
-    if (reply.id === execute && Object.hasOwn(reply, 'return')) return reply.return;
-    if (!reply.event) throw new Error(`unexpected QMP reply for ${execute}`);
-  }
-}
-
-try {
-  // The greeting shows QEMU accepted this connection, not another client.
-  if (!(await receive()).QMP) throw new Error('missing QMP greeting');
-  if (!same() || !peerIsRecorded(socket)) stop(12);
-  await request('qmp_capabilities');
-  const { status, running } = await request('query-status');
-  if (action === 'pause') {
-    if (status !== 'running' || running !== true) stop(13);
-    if (!inLease()) stop(11);
-    writeFileSync(`${state}/stop-sent`, identity, { flag: 'wx', mode: 0o600 });
-    await request('stop');
-    const paused = await request('query-status');
-    if (paused.status !== 'paused' || paused.running !== false) throw new Error('VM did not pause');
-  } else if (action === 'resume') {
-    // Only the state this fault's stop leaves, and only inside the lease.
-    if (status !== 'paused' || running !== false) stop(13);
-    if (!inLease()) stop(11);
-    await request('cont');
-    const resumed = await request('query-status');
-    if (resumed.status !== 'running' || resumed.running !== true) throw new Error('VM did not resume');
-  } else {
-    stop(12);
-  }
-} catch (error) {
-  if (!(error instanceof Exit)) process.exitCode = sent ? 15 : 14;
-} finally {
-  clearTimeout(deadline);
-  reader.close();
-  socket.destroy();
-}
-JS
-}
-
-managed_pause() {
-  local rc=0
-  managed_parse
-  managed_verify || { event "managed_pause outcome=refused_identity check=$m_reason"; return 1; }
-  managed_in_lease || { event 'managed_pause outcome=refused_expired'; return 1; }
-  # Written before any connection, so cleanup knows which VM it may address.
-  printf '%s\n' "$selector" > "$state/qmp-managed"
-  managed_qmp pause || rc=$?
-  case $rc in
-    0) ;;
-    11) event 'managed_pause outcome=refused_expired'; return 1 ;;
-    12) event 'managed_pause outcome=refused_identity check=peer'; return 1 ;;
-    13) event 'managed_pause outcome=not_running'; return 1 ;;
-    14) event 'managed_pause outcome=busy'; return 1 ;;
-    *) event 'managed_pause outcome=unknown'; return 1 ;;
-  esac
-  # Bracket: the same process, socket and scope after the stop.
-  managed_verify || { event "managed_pause outcome=identity_changed check=$m_reason"; return 1; }
-  event 'managed_pause outcome=paused'
-}
-
-# Resumes only the recorded QEMU, only from the paused state, and only
-# inside the lease. A VM that is gone is reported and nothing starts. Every
-# other outcome keeps the state directory and leaves the VM as it is.
-managed_resume() {
-  local attempt rc
-  managed_parse
-  if [[ ! -e $state/stop-sent ]]; then
-    event 'managed_resume outcome=never_paused'
-    return 0
-  fi
-  for attempt in 1 2; do
-    if [[ $(managed_presence) == gone ]]; then
-      if managed_replacement; then
-        event 'managed_resume outcome=replaced'
-        return 1
-      fi
-      event 'managed_resume outcome=vm_gone'
-      return 0
-    fi
-    managed_verify || { event "managed_resume outcome=identity_changed check=$m_reason"; return 1; }
-    managed_in_lease || { event 'managed_resume outcome=refused_expired'; return 1; }
-    rc=0
-    managed_qmp resume || rc=$?
-    case $rc in
-      0)
-        if managed_verify; then event 'managed_resume outcome=resumed'; return 0; fi
-        event "managed_resume outcome=unknown check=$m_reason"
-        return 1
-        ;;
-      11) event 'managed_resume outcome=refused_expired'; return 1 ;;
-      12) event 'managed_resume outcome=identity_changed check=peer'; return 1 ;;
-      13) event 'managed_resume outcome=not_paused'; return 1 ;;
-      14) if [[ $attempt == 1 ]]; then sleep 1; fi ;;
-      *) event 'managed_resume outcome=unknown'; return 1 ;;
-    esac
-  done
-  event 'managed_resume outcome=busy'
-  return 1
-}
-
 partition() {
   # A single atomic transaction. The matching element expires in the kernel
   # even if the worker or cleanup service is killed before deleting the table.
@@ -480,7 +198,6 @@ worker() {
          $(daemon_identity) == "$identity" ]] || refuse 'daemon changed during freeze'
       ;;
     vm-pause) qmp pause ;;
-    vm-pause-managed) managed_pause ;;
     *) refuse 'unknown worker mode' ;;
   esac
   event applied
@@ -502,8 +219,6 @@ restore() {
     [[ $(systemctl show -p FreezerState --value "$daemon") == running ]] || status=1
   elif [[ -s $state/qmp-id ]]; then
     qmp resume || qmp resume || status=1
-  elif [[ -s $state/qmp-managed ]]; then
-    managed_resume || status=1
   fi
   if (( status != 0 )); then
     event "cleanup_failed state=$state"
@@ -519,11 +234,6 @@ write_worker() {
     printf 'id=%q mode=%q seconds=%q daemon=%q daemon_binary=%q table=%q iface=%q own=%q peer=%q state=%q\n' \
       "$id" "$mode" "$seconds" "$daemon" "$daemon_binary" "$table" "$iface" "$own" "$peer" "$state"
     declare -f refuse event daemon_identity signal_daemon qmp partition worker restore
-    if [[ $mode == vm-pause-managed ]]; then
-      printf 'selector=%q m_guest=%q\n' "$selector" "$m_guest"
-      declare -f managed_parse managed_now managed_in_lease managed_presence managed_replacement managed_verify \
-        managed_qmp managed_pause managed_resume
-    fi
     # shellcheck disable=SC2016 # Write the worker's dispatch literally.
     printf 'case $1 in worker) worker ;; restore) restore ;; *) exit 2 ;; esac\n'
   } > "$state/worker"
@@ -544,7 +254,7 @@ run_service() {
   # A D-Bus/SSH disconnect can leave a submitted unit running, so retain it
   # unless systemd confirms that it has already been unloaded.
   if [[ -d $state && ! -e $state/partition && ! -e $state/daemon-freeze && ! -e $state/qmp-id &&
-        ! -e $state/qmp-managed && $(systemctl show --property=LoadState --value "$unit.service") == not-found ]]; then
+        $(systemctl show --property=LoadState --value "$unit.service") == not-found ]]; then
     rm -rf -- "$state"
   fi
   log=$(journalctl -b --no-pager -o cat -u "$unit.service") || return 1
@@ -553,8 +263,7 @@ run_service() {
 }
 
 apply_fault() {
-  local mode=$1 seconds=$2 iface=$3 own=$4 peer=$5 daemon=$6 daemon_binary=$7 selector=${8:-} m_guest=${9:-}
-  local m_execution m_boot m_pid m_start m_socket m_qmp m_not_after m_build m_reason
+  local mode=$1 seconds=$2 iface=$3 own=$4 peer=$5 daemon=$6 daemon_binary=$7
   case $mode in
     partition|partition-one-way)
       command -v nft >/dev/null || refuse 'install nftables in the guest before partitioning'
@@ -563,14 +272,6 @@ apply_fault() {
       ;;
     vm-pause)
       [[ -c /dev/kvm && -x /opt/canaveral-lab/bin/node ]] || refuse 'vm-pause requires nested KVM and the lab Node executable'
-      ;;
-    vm-pause-managed)
-      [[ -c /dev/kvm && -x /opt/canaveral-lab/bin/node ]] ||
-        refuse 'vm-pause-managed requires nested KVM and the lab Node executable'
-      managed_parse
-      managed_verify || refuse "the selected managed VM failed its $m_reason check; nothing was paused"
-      managed_in_lease || refuse 'the selected managed VM is at or past its lease bound; nothing was paused'
-      event "managed_target execution=$m_execution pid=$m_pid socket=$m_socket"
       ;;
     daemon-pause|daemon-kill)
       validate_daemon_target

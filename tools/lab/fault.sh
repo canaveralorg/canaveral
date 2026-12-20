@@ -65,7 +65,7 @@ fault_stopped() {
 }
 
 run_fault() {
-  local peer=$1 mode=$2 evidence=$3 seconds=${4:-0} selector=${5:-}
+  local peer=$1 mode=$2 evidence=$3 seconds=${4:-0}
   local actor_description peer_description id stamp status=0
   local actor_interface='' peer_interface='' actor_ip='' peer_ip=''
   local unit='' binary=''
@@ -90,7 +90,6 @@ run_fault() {
   mkdir -- "$evidence" || die 'evidence directory must be new'
   printf 'id=%s\nmode=%s\nactor=%s\npeer=%s\nseconds=%s\nstarted=%s\n' \
     "$id" "$mode" "$name" "$peer" "$seconds" "$stamp" > "$evidence/run.log"
-  if [[ $mode == vm-pause-managed ]]; then printf 'selector=%s\n' "$selector" >> "$evidence/run.log"; fi
   printf 'lab: fault evidence in %s\n' "$evidence" >&2
 
   if [[ $mode == partition* ]]; then
@@ -107,13 +106,8 @@ run_fault() {
 
   fault_guest "$name" mark "$id" actor_ready >> "$evidence/actor.log" 2>&1 || die 'cannot record actor readiness; see actor.log'
   fault_guest "$peer" mark "$id" peer_ready >> "$evidence/peer.log" 2>&1 || die 'cannot record peer readiness; see peer.log'
-  if [[ $mode == vm-pause-managed ]]; then
-    fault_guest "$name" apply "$id" "$mode" "$seconds" '' '' '' '' '' "$selector" "$name" \
-      >> "$evidence/actor.log" 2>&1 || status=$?
-  else
-    fault_guest "$name" apply "$id" "$mode" "$seconds" "$actor_interface" "$actor_ip" "$peer_ip" \
-      "$unit" "$binary" >> "$evidence/actor.log" 2>&1 || status=$?
-  fi
+  fault_guest "$name" apply "$id" "$mode" "$seconds" "$actor_interface" "$actor_ip" "$peer_ip" \
+    "$unit" "$binary" >> "$evidence/actor.log" 2>&1 || status=$?
   if [[ $mode == guest-power-off && $status == 0 ]]; then
     if fault_stopped; then
       if stamp=$(fault_stamp); then

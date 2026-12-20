@@ -1,20 +1,17 @@
-// Offline tests for the phase1 VM pause-past-expiry rehearsal. None starts
-// Lima, a guest, a fault, QEMU or a VM: the lab commands, guest verbs, QMP,
-// /proc, cgroups and clocks are simulated.
+// Offline tests for the phase1 workload VM pause rehearsal past expiry. None
+// starts Lima, a guest, a fault, QEMU or a VM: the lab commands, guest verbs,
+// the supervisor's lab sleep records, /proc, cgroups and clocks are simulated.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync,
-} from 'node:fs';
-import { createServer } from 'node:net';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
-  assessPauseExpiry, executionScope, managedBinding, managedQemu, managedSelector, parsePauseExpiryArgs, pauseExpiryCleanup,
-  pauseExpiryPlan, runPauseExpiry,
+  armedState, assessPauseExpiry, executionScope, managedQemu, parsePauseExpiryArgs, pauseExpiryCleanup, pauseExpiryPlan,
+  runPauseExpiry, sleepRequestPath, vmBinding,
 } from './pause-expiry.mjs';
 
 const names = ['c1', 'c2', 'c3', 'h1', 'h2'].map(slot => 'cnv-lab-' + slot);
@@ -22,23 +19,19 @@ const node = n => `10000000-0000-0000-0000-00000000000${n}`;
 const boot = n => `20000000-0000-0000-0000-00000000000${n}`;
 const execution = '40000000-0000-0000-0000-000000000001';
 const workload = '50000000-0000-0000-0000-000000000001';
+const installation = '30000000-0000-0000-0000-000000000001';
+const nonce = '7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
 const cutId = 'd'.repeat(32);
-const pauseId = 'e'.repeat(32);
 const second = 1_000_000_000n;
+const ms = 1_000_000n;
 const real0 = 1_766_000_000_000_000_000n;
-const identity = '64768:77';
-const retained = '/run/canaveral-lab-fault.AbCd1234';
-// The runtime's instance directory: a base64url name and a UUID that is not
-// the execution ID.
-const instance = '60000000-0000-0000-0000-000000000009';
-const qmpPath = `/var/lib/canaveral-supervisor/vm/AbCdEfGhIjKlMnOpQrSt-_/${instance}/qmp.sock`;
 const build = 'a'.repeat(64);
+const permit = '7';
 
 function receipt(options = {}, voters = 3) {
   const slots = [...Array.from({ length: voters }, (_, i) => `cnv-lab-c${i + 1}`), 'cnv-lab-h1', 'cnv-lab-h2'];
   return {
-    status: 'deployed', voters, build_sha256: 'a'.repeat(64), commit: 'b'.repeat(40),
-    installation_id: '30000000-0000-0000-0000-000000000001',
+    status: 'deployed', voters, build_sha256: build, commit: 'b'.repeat(40), installation_id: installation,
     roster: { membership: { voterSets: [slots.slice(0, voters).map((_, i) => node(i + 1))] } },
     bootstrap_options: { ordinaryRenewal: true, protectedHostFailover: false, labLossTiming: false, ...options },
     guests: slots.map((guest, i) => ({
@@ -56,32 +49,40 @@ const plan = (overrides = {}, deployed = receipt()) =>
 
 test('phase1 pause expiry arguments name the receipt, workload reservation, target host and a new evidence directory', () => {
   const base = ['--receipt=r.json', `--workload=${workload}`, '--target=cnv-lab-h1'];
-  assert.deepEqual(parsePauseExpiryArgs([...base, '--pause-s=150', '--cut-s=210', '/tmp/run']),
-    { receiptPath: 'r.json', workload, target: 'cnv-lab-h1', pauseS: 150, cutS: 210, output: '/tmp/run' });
-  assert.equal(parsePauseExpiryArgs([...base, '/tmp/run']).pauseS, undefined);
+  assert.deepEqual(parsePauseExpiryArgs([...base, '--cut-s=210', '/tmp/run']),
+    { receiptPath: 'r.json', workload, target: 'cnv-lab-h1', cutS: 210, output: '/tmp/run' });
+  assert.equal(parsePauseExpiryArgs([...base, '/tmp/run']).cutS, undefined);
   assert.throws(() => parsePauseExpiryArgs(base), /one new evidence directory/);
   assert.throws(() => parsePauseExpiryArgs([...base, 'a', 'b']), /one new evidence directory/);
   assert.throws(() => parsePauseExpiryArgs([...base, '--target=cnv-lab-h2', '/tmp/run']), /repeated/);
-  assert.throws(() => parsePauseExpiryArgs([...base, '--sleep=host', '/tmp/run']), /Unknown/);
-  assert.throws(() => parsePauseExpiryArgs([...base, '--pause-s=3m', '/tmp/run']), /whole seconds/);
+  // The managed QMP pause is gone: no pause length is taken.
+  assert.throws(() => parsePauseExpiryArgs([...base, '--pause-s=180', '/tmp/run']), /Unknown/);
+  assert.throws(() => parsePauseExpiryArgs([...base, '--cut-s=3m', '/tmp/run']), /whole seconds/);
   assert.throws(() => parsePauseExpiryArgs(['--receipt=r.json', `--workload=${workload}`, '/tmp/run']), /--target is required/);
+  assert.throws(() => parsePauseExpiryArgs(['--receipt=r.json', '--target=cnv-lab-h1', '/tmp/run']), /--workload is required/);
+  // A left-behind request is removed by its execution and nonce only.
+  assert.deepEqual(parsePauseExpiryArgs(['--receipt=r.json', '--target=cnv-lab-h1', `--clear-request=${execution},${nonce}`]),
+    { receiptPath: 'r.json', target: 'cnv-lab-h1', clear: { execution, nonce } });
+  for (const value of [execution, `${execution},${execution}`, `${execution},${nonce},x`, `x,${nonce}`]) {
+    assert.throws(() => parsePauseExpiryArgs(['--receipt=r.json', '--target=cnv-lab-h1', `--clear-request=${value}`]),
+      /EXECUTION,NONCE/, value);
+  }
+  assert.throws(() => parsePauseExpiryArgs([...base, `--clear-request=${execution},${nonce}`]), /only --receipt and --target/);
 });
 
-test('phase1 pause expiry plan cuts every voter, keeps the other host as data peer and bounds the pause and cut', () => {
+test('phase1 pause expiry plan cuts every voter, keeps the other host as data peer and bounds the cut', () => {
   const planned = plan();
   assert.equal(planned.target.guest, 'cnv-lab-h1');
   assert.equal(planned.peer.guest, 'cnv-lab-h2');
   assert.deepEqual(planned.voters.map(slot => slot.guest), ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-c3']);
-  assert.deepEqual([planned.pauseS, planned.cutS], [180, 240]);
-  assert.deepEqual([plan({ pauseS: 240 }).cutS, plan({ pauseS: 120, cutS: 165 }).cutS], [300, 165]);
+  assert.equal(planned.cutS, 240);
+  assert.deepEqual([plan({ cutS: 180 }).cutS, plan({ cutS: 300 }).cutS], [180, 300]);
   assert.equal(plan({ target: 'cnv-lab-h2' }).peer.guest, 'cnv-lab-h1');
   assert.deepEqual(plan({}, receipt({}, 1)).voters.map(slot => slot.guest), ['cnv-lab-c1']);
   assert.deepEqual(plan({}, receipt({}, 4)).voters.map(slot => slot.endpoint),
     ['198.18.124.1', '198.18.124.2', '198.18.124.3', '198.18.124.4']);
-  assert.throws(() => plan({ pauseS: 119 }), /--pause-s/);
-  assert.throws(() => plan({ pauseS: 241 }), /--pause-s/);
-  assert.throws(() => plan({ cutS: 224 }), /--cut-s must outlast/);
-  assert.throws(() => plan({ pauseS: 240, cutS: 301 }), /--cut-s/);
+  assert.throws(() => plan({ cutS: 179 }), /--cut-s/);
+  assert.throws(() => plan({ cutS: 301 }), /--cut-s/);
   assert.throws(() => plan({ target: 'cnv-lab-c1' }), /target must be/);
   assert.throws(() => plan({ workload: 'lab-vm' }), /reservation UUID/);
   assert.throws(() => plan({ receiptPath: 'receipt.json' }), /absolute/);
@@ -103,69 +104,61 @@ test('phase1 pause expiry plan cuts every voter, keeps the other host as data pe
   assert.throws(() => plan({}, unplaced), /placement roster/);
 });
 
-const directories = (path = qmpPath, uid = 0, mode = 0o700) => ['/var/lib/canaveral-supervisor', '/var/lib/canaveral-supervisor/vm',
-  path.split('/').slice(0, -2).join('/'), path.split('/').slice(0, -1).join('/')].map(dir => ({ path: dir, uid, mode }));
 const qemuRow = (overrides = {}) => ({ pid: 321, exe: managedQemu, start_ticks: '99', state: 'S',
-  cgroup: executionScope(execution), euid: 0, qmp: [`unix:${qmpPath},server=on,wait=off`], ...overrides });
+  cgroup: executionScope(execution), ...overrides });
 const vmRead = (overrides = {}) => ({
   boot: boot(4), sampled_boottime_ns: '1000',
-  scope: { path: executionScope(execution), present: true, populated: true, members: 2 },
-  qemu: [qemuRow()],
-  socket: { path: qmpPath, present: true, directories: directories(), identity, uid: 0, mode: 0o600 },
-  listeners: [{ pid: 321, cgroup: executionScope(execution), exe: managedQemu, start_ticks: '99' }],
-  ...overrides,
+  scope: { path: executionScope(execution), present: true, populated: true, members: 2, others: 1 },
+  qemu: [qemuRow()], request: { present: false, nonce: null }, ...overrides,
+});
+const records = (overrides = {}) => ({
+  boot: boot(4), sampled_boottime_ns: '1000', invalid: 0,
+  launches: [{ boot: boot(4), permit, dispatched_ns: '10', returned_ns: '20', state: 'running' }],
+  deadlines: [{ boot: boot(4), deadline_ns: '90000000000' }], deadline_count: 12, stops: [], sleep: [], ...overrides,
 });
 
-test('phase1 pause expiry binds the protected execution\'s own QEMU and QMP socket or refuses it', () => {
-  const bound = managedBinding(vmRead(), execution, boot(4));
-  assert.deepEqual(bound, { bound: true, failed: [], identity, path: qmpPath, pid: 321, start_ticks: '99' });
-  // The instance directory's UUID is not the execution ID and is never compared with it.
-  assert.notEqual(instance, execution);
-  const socket = vmRead().socket;
-  const listener = vmRead().listeners[0];
+test('phase1 pause expiry binds the protected execution\'s QEMU and armed launch permit and deadline or refuses them', () => {
+  assert.deepEqual(vmBinding(vmRead(), execution, boot(4)), { bound: true, failed: [], pid: 321, start_ticks: '99' });
   for (const [read, check] of [
-    // The standalone fixture, as lab fault vm-pause addresses it.
-    [vmRead({ socket: { ...socket, path: '/run/canaveral-lab-qemu/qmp.sock' } }), 'qmp'],
-    [vmRead({ listeners: [{ ...listener, cgroup: '/system.slice/qemu-fixture.service' }] }), 'listener'],
     [vmRead({ qemu: [qemuRow(), qemuRow({ pid: 322 })] }), 'qemu'],
     [vmRead({ qemu: [] }), 'qemu'],
     [vmRead({ qemu: [qemuRow({ exe: '/opt/qemu/qemu-system-aarch64' })] }), 'qemu'],
     [vmRead({ qemu: [qemuRow({ cgroup: '/system.slice/other.scope' })] }), 'qemu'],
     [vmRead({ qemu: [qemuRow({ state: 'Z' })] }), 'qemu'],
     [vmRead({ qemu: [qemuRow({ start_ticks: 'x' })] }), 'qemu'],
-    [vmRead({ qemu: [qemuRow({ qmp: [`unix:${qmpPath},server=on,wait=off`, 'unix:/tmp/q.sock,server=on,wait=off'] })] }), 'qmp'],
-    [vmRead({ qemu: [qemuRow({ qmp: [`unix:${qmpPath},server=on,wait=on`] })] }), 'qmp'],
-    [vmRead({ socket: { ...socket, path: `/var/lib/canaveral-supervisor/vm/short/${instance}/qmp.sock` } }), 'qmp'],
-    [vmRead({ socket: { ...socket, directories: directories(qmpPath, 0, 0o720) } }), 'path'],
-    [vmRead({ socket: { ...socket, directories: directories(qmpPath, 1000) } }), 'path'],
-    [vmRead({ socket: { ...socket, directories: directories().slice(1) } }), 'path'],
-    [vmRead({ socket: { ...socket, present: false, identity: null } }), 'socket'],
-    [vmRead({ socket: { ...socket, mode: 0o660 } }), 'socket'],
-    [vmRead({ socket: { ...socket, uid: 1000 } }), 'socket'],
-    [vmRead({ listeners: [listener, { ...listener, pid: 322 }] }), 'listener'],
-    [vmRead({ listeners: [{ ...listener, start_ticks: '100' }] }), 'listener'],
-    [vmRead({ listeners: [] }), 'listener'],
     [vmRead({ scope: { path: executionScope(execution), present: true, populated: false } }), 'scope'],
+    [vmRead({ request: { present: true, nonce } }), 'request'],
     [vmRead({ boot: boot(5) }), 'boot'],
   ]) {
-    const result = managedBinding(read, execution, boot(4));
+    const result = vmBinding(read, execution, boot(4));
     assert.equal(result.bound, false, check);
     assert.ok(result.failed.includes(check), `${check}: ${result.failed}`);
     assert.equal(result.pid, null);
   }
-  assert.equal(managedBinding(undefined, execution, boot(4)).bound, false);
-  // The QEMU's own unprivileged user may own the instance directories and the socket.
-  const owned = vmRead({ qemu: [qemuRow({ euid: 993 })],
-    socket: { ...socket, uid: 993, directories: [...directories().slice(0, 2), ...directories(qmpPath, 993).slice(2)] } });
-  assert.equal(managedBinding(owned, execution, boot(4)).bound, true);
-  assert.equal(managedSelector({ execution, boot: boot(4), binding: bound, notAfter: '5000000000', build }),
-    `execution=${execution},boot=${boot(4)},pid=321,start=99,socket=${identity},qmp=${qmpPath},not_after=5000000000,build=${build}`);
-  assert.throws(() => managedSelector({ execution, boot: boot(4), binding: { bound: false }, notAfter: '5', build }), /bound managed VM/);
-  assert.throws(() => managedSelector({ execution, boot: boot(4), binding: bound, notAfter: '-1', build }), /bound managed VM/);
+  assert.equal(vmBinding(undefined, execution, boot(4)).bound, false);
+
+  assert.deepEqual(armedState(records(), execution, boot(4)), { armed: true, failed: [], execution, permit,
+    deadline_ns: '90000000000', deadline_count: 12 });
+  for (const [read, check] of [
+    [records({ launches: [] }), 'launch'],
+    [records({ launches: [records().launches[0], records().launches[0]] }), 'launch'],
+    [records({ launches: [{ ...records().launches[0], permit: '-1' }] }), 'launch'],
+    [records({ deadlines: [] }), 'deadline'],
+    [records({ deadlines: [{ boot: boot(5), deadline_ns: '9' }] }), 'deadline'],
+    [records({ stops: [{ boot: boot(4), permit, stopped_ns: '5', cause: 'unrequested' }] }), 'stopped'],
+    [records({ sleep: [{ event: 'refused', nonce: null }] }), 'sleep'],
+    [records({ invalid: 1 }), 'boot'],
+  ]) {
+    const result = armedState(read, execution, boot(4));
+    assert.equal(result.armed, false, check);
+    assert.ok(result.failed.includes(check), `${check}: ${result.failed}`);
+  }
 });
 
 // One simulated Mac clock. Every guest's boot clock equals it; uptime-based
 // stamps round down to 10 ms. Guest calls take 20 ms and pings one second.
+// The target supervisor renews every five seconds until the cut, pauses on
+// an exact request, halts at its deadline and wakes ten seconds later.
 function world(planned, scenario = {}) {
   const signals = new EventEmitter();
   const files = new Map();
@@ -174,7 +167,7 @@ function world(planned, scenario = {}) {
   const timers = [];
   let clock = 400n * second;
   const t0 = clock;
-  const state = { cutAt: null, healedAt: null, appliedAt: null, resumeAt: null, cleanupAt: null, rounds: 0 };
+  const state = { cutAt: null, healedAt: null, request: null, file: null, rounds: 0, clears: 0 };
   const { target, peer, voters } = planned;
   const advance = ns => {
     clock += ns;
@@ -185,53 +178,70 @@ function world(planned, scenario = {}) {
   };
   const after = ns => new Promise(resolve => timers.push({ at: clock + ns, resolve }));
   const round10 = value => value - value % 10_000_000n;
-  const uptime = value => `${round10(value) / second}.${String((round10(value) % second) / 10_000_000n).padStart(2, '0')}`;
   const cutActive = () => state.cutAt !== null && clock >= state.cutAt && (state.healedAt === null || clock < state.healedAt);
-  // Renewals and mesh grants every five seconds until the cut, unless it leaks.
   const lastRenewal = () => {
     const until = state.cutAt === null || scenario.renewalLeak ? clock : state.cutAt;
     return until - (until - t0) % (5n * second);
   };
+  const deadlineCount = () => Number((lastRenewal() - t0) / (5n * second)) + 12;
   const meshDeadline = () => {
     if (scenario.meshRenewalLeak && state.cutAt !== null && clock > state.cutAt + 30n * second) return state.cutAt + 120n * second;
     return lastRenewal() + 60n * second;
   };
   const supDeadline = () => lastRenewal() + BigInt(scenario.leaseS ?? 90) * second;
-  const haltAt = () => {
-    if (scenario.noHalt || state.cutAt === null) return null;
-    if (scenario.haltBeforeDeadline) return supDeadline() - second;
-    if (scenario.haltLate) return state.resumeAt + 5n * second;
-    return supDeadline() + 100_000_000n;
-  };
+  const haltAt = () => (scenario.noHalt || state.cutAt === null ? null : supDeadline() + 100n * ms);
   const halted = () => haltAt() !== null && clock >= haltAt();
-  const resumed = () => state.resumeAt !== null && clock >= state.resumeAt;
-  const populated = () => !halted() || Boolean(scenario.repopulate && resumed());
-  // The guarded resume: past the lease bound a VM that is still there stays
-  // paused; one that is gone is reported and nothing starts.
-  const resumeOutcome = () => scenario.resumeOutcome ?? (scenario.relaunch ? 'replaced' : halted() ? 'vm_gone' : 'refused_expired');
+  const request = state => state.request;
+  const wokeAt = () => (request(state) ? request(state).deadline + 10n * second + 100n * ms : null);
+  // The supervisor's lab sleep records in journal order.
+  const sleepRows = () => {
+    const r = request(state);
+    const rows = scenario.priorSleep ? [{ event: 'refused', execution, permit: null, boot: target.boot_id, nonce: null,
+      boot_ns: '1', deadline_ns: null, reason: 'not_running' }] : [];
+    if (!r) return rows;
+    const base = { execution, permit: r.permit, boot: target.boot_id, nonce: r.nonce, deadline_ns: String(r.deadline), reason: null };
+    const event = (name, at, extra = {}) => { if (clock >= at) rows.push({ ...base, event: name, boot_ns: String(at), ...extra }); };
+    if (!r.accepted) { event('refused', r.at + 500n * ms, { reason: 'deadline is not the armed due' }); return rows; }
+    if (scenario.failEvent) { event('failed', r.at + 500n * ms, { reason: 'pause unconfirmed' }); return rows; }
+    event('paused', r.at + 500n * ms);
+    if (halted() && !scenario.helperOnly) event('empty', supDeadline() + 200n * ms);
+    if (!scenario.noWake) event('woke', scenario.wakeEarly ? r.deadline + 2n * second : wokeAt());
+    return rows;
+  };
+  const qemus = () => {
+    const r = request(state);
+    if (scenario.relaunch && r && clock >= wokeAt()) return [{ pid: 400, exe: managedQemu, start_ticks: '777', state: 'S', cgroup: executionScope(execution) }];
+    if (halted()) return [];
+    const pid = scenario.pidChanged && r && clock > r.at + 3n * second ? 322 : 321;
+    const rows = [{ pid, exe: managedQemu, start_ticks: pid === 321 ? '99' : '555', state: 'S', cgroup: executionScope(execution) }];
+    if (scenario.twoQemu) rows.push({ ...rows[0], pid: 323 });
+    return scenario.noQemu ? [] : rows;
+  };
   const invocation = slot => String(names.indexOf(slot.guest) + 1).repeat(32);
   const io = {
     calls, signals, written, files, state,
     hrtime: () => (clock += 1000n),
     utc: () => new Date(Number(clock / 1_000_000n)).toISOString(),
-    async sleep(ms, signal) {
-      if (!signal?.aborted) advance(BigInt(Math.round(ms * 1e6)));
+    // Time passes a tick later, unless the sleep was cancelled by then.
+    async sleep(msDelay, signal) {
+      await new Promise(resolve => setImmediate(resolve));
+      if (!signal?.aborted) advance(BigInt(Math.round(msDelay * 1e6)));
       await new Promise(resolve => setImmediate(resolve));
     },
     mkdir: path => calls.push(['mkdir', path]),
     write: (path, text) => { written[path] = JSON.parse(text); },
     id: () => 'f'.repeat(32),
+    nonce: () => scenario.nonce ?? nonce,
     readText: path => files.get(path) ?? '',
     async deploy(slot, operation, ...args) {
       calls.push(['deploy', slot.guest, operation, ...args]);
       advance(20_000_000n);
       switch (operation) {
         case 'inspect':
-          return { build_sha256: 'a'.repeat(64), address: slot.management_ipv4, active: true, pending: false,
-            replacing_build: false, boot_id: slot.boot_id,
-            identity: { installation_id: '30000000-0000-0000-0000-000000000001', node_id: slot.node_id } };
+          return { build_sha256: build, address: slot.management_ipv4, active: true, pending: false,
+            replacing_build: false, boot_id: slot.boot_id, identity: { installation_id: installation, node_id: slot.node_id } };
         case 'status': {
-          if (slot === target && state.appliedAt !== null && ++state.rounds === scenario.interruptAtRound) signals.emit('SIGTERM');
+          if (slot === target && state.request && ++state.rounds === scenario.interruptAtRound) signals.emit('SIGTERM');
           const others = planned.guests.filter(other => other !== slot);
           return { boot_id: slot.boot_id, service_state: 'active',
             ...(slot.role === 'control' && { raftLeader: { status: 'known', nodeId: node(1), term: 3 } }),
@@ -259,14 +269,8 @@ function world(planned, scenario = {}) {
           }
           return rows;
         }
-        case 'proof4-supervisor': {
-          if (scenario.noSupervisor) return [];
-          const rows = [{ execution: args[0], boot: slot.boot_id, deadline_ns: String(supDeadline()) }];
-          if (halted() && !scenario.noStopRecord) rows.push({ execution: args[0], boot: slot.boot_id, stopped_ns: String(haltAt()) });
-          return rows;
-        }
         case 'proof4-scope':
-          return { populated: slot === target && args[0] === execution && populated() };
+          return { populated: slot === target && args[0] === execution && (qemus().length > 0 || (scenario.helperOnly && halted())) };
         default: throw new Error('unexpected deploy operation ' + operation);
       }
     },
@@ -275,35 +279,53 @@ function world(planned, scenario = {}) {
       advance(20_000_000n);
       const sampled = String(round10(clock));
       switch (operation) {
-        case 'managed-vm': {
-          const read = vmRead({ boot: slot.boot_id, sampled_boottime_ns: sampled,
-            scope: { path: executionScope(args[0]), present: true, populated: populated(), members: populated() ? 2 : 0 } });
-          if (args[1] !== undefined) assert.equal(args[1], qmpPath);
-          if (halted()) Object.assign(read, { qemu: [], listeners: [], socket: { ...read.socket, present: false, identity: null } });
-          if (scenario.unbound) read.listeners = [{ ...read.listeners[0], cgroup: '/system.slice/qemu-fixture.service' }];
-          if (scenario.twoQemu) read.qemu = [read.qemu[0], { ...read.qemu[0], pid: 322 }];
-          if (scenario.relaunch && resumed()) {
-            read.qemu = [{ ...vmRead().qemu[0], pid: 400 }];
-            read.listeners = [{ ...vmRead().listeners[0], pid: 400 }];
-          }
-          return read;
+        case 'vm': {
+          assert.equal(slot, target);
+          const rows = qemus();
+          const populated = rows.length > 0 || Boolean(scenario.helperOnly && halted());
+          return { boot: slot.boot_id, sampled_boottime_ns: sampled,
+            scope: { path: executionScope(args[0]), present: true, populated, members: rows.length + (populated ? 1 : 0),
+              others: populated ? 1 : 0 },
+            qemu: rows, request: { present: Boolean(state.file || scenario.requestPresent), nonce: state.file } };
         }
-        case 'pause-unit': {
-          const ended = state.cleanupAt !== null && clock >= state.cleanupAt;
-          const applied = state.appliedAt !== null && clock >= state.appliedAt;
-          const kept = ended && !['vm_gone', 'resumed'].includes(resumeOutcome());
-          return { boot: slot.boot_id, sampled_boottime_ns: sampled, id: args[0],
-            unit: { load: ended ? 'not-found' : 'loaded', active: ended ? 'inactive' : 'active', sub: ended ? 'dead' : 'running' },
-            applied_boottime_ns: applied ? String(round10(state.appliedAt)) : null,
-            cleanup: ended ? (kept ? 'failed' : 'finished') : null,
-            cleanup_boottime_ns: ended ? String(round10(state.cleanupAt)) : null,
-            retained_state: kept ? retained : null, retained_identity: kept ? identity : null,
-            managed: { pause: applied ? 'paused' : null, resume: ended ? resumeOutcome() : null } };
+        case 'supervisor': {
+          assert.equal(slot, target);
+          if (scenario.noSupervisor) return { boot: slot.boot_id, sampled_boottime_ns: sampled, launches: [], deadlines: [],
+            deadline_count: 0, stops: [], sleep: [], invalid: 0 };
+          const stops = halted() ? [{ boot: slot.boot_id, permit, stopped_ns: String(haltAt()), cause: scenario.stopCause ?? 'unrequested',
+            requested_ns: null, deadline_ns: String(supDeadline()) }] : [];
+          return { boot: slot.boot_id, sampled_boottime_ns: sampled, invalid: 0,
+            launches: scenario.noLaunch ? [] : [{ boot: slot.boot_id, permit, dispatched_ns: '1', returned_ns: '2', state: 'running' }],
+            deadlines: [{ boot: slot.boot_id, deadline_ns: String(supDeadline()) }], deadline_count: deadlineCount(),
+            stops, sleep: sleepRows() };
+        }
+        case 'sleep-request': {
+          assert.equal(slot, target);
+          if (scenario.requestFails) throw new Error('Guest transfer or verification failed.');
+          const [exec, granted, bootArg, requestNonce, notAfter, inst, nodeArg, core, supervisor, pid, start] = args;
+          assert.deepEqual([exec, granted, bootArg, inst, nodeArg, core, supervisor, pid, start],
+            [execution, permit, target.boot_id, installation, target.node_id, invocation(target), 'a'.repeat(32), '321', '99']);
+          state.request = { at: clock, nonce: requestNonce, permit: granted, deadline: BigInt(notAfter),
+            accepted: !scenario.daemonRefuses && BigInt(notAfter) === supDeadline() };
+          state.file = requestNonce;
+          if (scenario.requestLost) throw new Error('Guest transfer or verification failed.');
+          return { boot: target.boot_id, sampled_boottime_ns: sampled, written_boottime_ns: String(round10(clock)),
+            path: sleepRequestPath(exec), request: { execution: exec, permit: granted, boot: bootArg, nonce: requestNonce,
+              not_after_ns: notAfter } };
+        }
+        case 'sleep-clear': {
+          state.clears++;
+          if (scenario.clearForeign) return { boot: slot.boot_id, sampled_boottime_ns: sampled, outcome: 'foreign',
+            temp_removed: false, present_after: true };
+          const removed = state.file === args[1];
+          if (removed) state.file = null;
+          return { boot: slot.boot_id, sampled_boottime_ns: sampled, outcome: removed ? 'removed' : 'absent',
+            temp_removed: false, present_after: false };
         }
         case 'mesh': {
           if (scenario.noMesh) throw new Error('Guest transfer or verification failed.');
           const deadline = meshDeadline();
-          return { boot: slot.boot_id, sampled_boottime_ns: sampled, gate: clock >= deadline ? 'open' : 'open',
+          return { boot: slot.boot_id, sampled_boottime_ns: sampled, gate: 'open',
             condition: 'mesh_enforced', observed_at: 1, grant_revision: 4,
             kernel_deadline: { boot: slot.boot_id, secs: String(deadline / second), nanos: String(deadline % second) } };
         }
@@ -315,15 +337,9 @@ function world(planned, scenario = {}) {
           const to = planned.guests.find(other => other.management_ipv4 === address ||
             `fd00::${names.indexOf(other.guest) + 1}` === address);
           let ok;
-          if (kind === 'overlay') {
-            const host = slot === target ? slot : to;
-            ok = round10(clock) < meshDeadline() || scenario.meshLeak;
-            if (host !== target) ok = true;
-          } else if (to === peer) {
-            ok = !(scenario.dataDown && cutActive());
-          } else {
-            ok = !cutActive() || scenario.cutLeak;
-          }
+          if (kind === 'overlay') ok = round10(clock) < meshDeadline() || scenario.meshLeak;
+          else if (to === peer) ok = !(scenario.dataDown && cutActive());
+          else ok = !cutActive() || scenario.cutLeak;
           if (scenario.prePingFails && state.cutAt === null && kind === 'overlay') ok = false;
           return { boot: slot.boot_id, kind, address, count: 5, sent: 5, received: ok ? 5 : 0, error: ok ? null : 'send_errors',
             started_boottime_ns: started, finished_boottime_ns: finished };
@@ -353,20 +369,6 @@ function world(planned, scenario = {}) {
           `cleanup_status=${scenario.healFails ? 1 : 0}\nstatus=${scenario.healFails ? 1 : 0}\n`);
         ended({ code: scenario.healFails ? 1 : 0 });
         resolve({ code: scenario.healFails ? 1 : 0 });
-      } else if (verb === 'fault' && args[3] === 'vm-pause-managed') {
-        const dir = args[4];
-        const seconds = BigInt(args[5]);
-        state.selector = args[6];
-        files.set(join(dir, 'run.log'), `id=${pauseId}\nmode=vm-pause-managed\nactor=${args[1]}\npeer=${args[2]}\nseconds=${args[5]}\n` +
-          `started=x\nselector=${scenario.otherSelector ?? args[6]}\n`);
-        if (!scenario.pauseNeverApplied) state.appliedAt = clock + 2n * second;
-        state.resumeAt = clock + 2n * second + seconds * second;
-        state.cleanupAt = state.resumeAt + 500_000_000n;
-        after(2n * second + seconds * second + 2n * second).then(() => {
-          const code = ['vm_gone', 'resumed'].includes(resumeOutcome()) ? 0 : 1;
-          files.set(join(dir, 'run.log'), files.get(join(dir, 'run.log')) + `finished=x\nstatus=${code}\n`);
-          resolve({ code });
-        });
       } else {
         throw new Error('unexpected lab command ' + args.join(' '));
       }
@@ -386,56 +388,63 @@ async function run(overrides = {}, scenario = {}) {
 }
 
 const labCalls = io => io.calls.filter(call => call[0] === 'lab').map(call => call.slice(1));
+const guestCalls = (io, operation) => io.calls.filter(call => call[0] === 'guest' && call[2] === operation);
 
-test('phase1 pause expiry refuses before any fault without a bound VM, live execution, open mesh or pre-test data', async () => {
+test('phase1 pause expiry refuses before any fault without a bound VM, armed launch, live execution, open mesh or pre-test data', async () => {
   for (const [scenario, pattern] of [
-    [{ unbound: true }, /QEMU and QMP socket are not bound \(listener\), so lab fault vm-pause-managed would not pause/],
-    [{ twoQemu: true }, /not bound \(qemu, qmp, socket, listener\)/],
-    [{ leaseS: 5 }, /supervisor deadline is too close/],
+    [{ twoQemu: true }, /QEMU is not bound \(qemu\), so a sleep request would not name exactly that VM/],
+    [{ noQemu: true }, /scope is not populated on the target alone/],
+    [{ requestPresent: true }, /not bound \(request\)/],
     [{ noGrant: true }, /no renewal grant/],
-    [{ noSupervisor: true }, /no live supervisor deadline/],
+    [{ noSupervisor: true }, /no single launch with a permit and a live deadline .*launch, deadline/],
+    [{ noLaunch: true }, /\(launch\)/],
+    [{ priorSleep: true }, /already stopped or rehearsed it \(sleep\)/],
     [{ gateClosed: true }, /open mesh gates/],
     [{ noMesh: true }, /no open mesh gate/],
     [{ prePingFails: true }, /pre-test ping failed/],
-    [{ leaseS: 200 }, /would not outlast the current deadlines/],
+    [{ leaseS: 200 }, /cut would not outlast the current deadlines, the wake/],
   ]) {
     const { io, evidence, error } = await run({}, scenario);
     assert.match(error?.message ?? '', pattern, JSON.stringify(scenario));
     assert.deepEqual(labCalls(io), []);
+    assert.deepEqual(guestCalls(io, 'sleep-request'), []);
     assert.equal(evidence.status, 'refused');
-    assert.equal(evidence.cleanup.status, 'confirmed');
-    assert.deepEqual([evidence.cleanup.cut, evidence.cleanup.pause], ['none', 'none']);
+    assert.deepEqual(evidence.cleanup, { cut: 'none', request: 'none', sleep: 'none', status: 'confirmed' });
   }
 });
 
-test('phase1 pause expiry passes with a deadline halt while paused, a resume that starts nothing and no mesh after expiry', async () => {
+test('phase1 pause expiry passes on the supervisor\'s paused, empty and woke records with the cut first and no mesh after expiry', async () => {
   const { io, evidence, error } = await run();
   assert.equal(error, undefined);
   assert.equal(evidence.status, 'passed', JSON.stringify(evidence.result, null, 1));
   assert.deepEqual(labCalls(io), [
     ['fault-group', 'cnv-lab-h1', 'cnv-lab-c1,cnv-lab-c2,cnv-lab-c3', 'paths', '/lab/receipt.json', '/evidence/run/cut', '240'],
-    ['fault', 'cnv-lab-h1', 'cnv-lab-h2', 'vm-pause-managed', '/evidence/run/pause', '180', evidence.selector],
     ['fault-heal', cutId],
   ]);
-  // The fault is pinned to the bound QEMU and the preflight supervisor deadline.
-  const deadline = evidence.supervisor.before.find(row => row.deadline_ns).deadline_ns;
-  assert.equal(evidence.selector, `execution=${execution},boot=${boot(4)},pid=321,start=99,socket=${identity},` +
-    `qmp=${qmpPath},not_after=${deadline},build=${build}`);
-  assert.ok(io.calls.filter(call => call[2] === 'managed-vm').slice(1).every(call => call[4] === qmpPath));
-  // Only read-only verbs reach the guests: no QMP, no rule, no unit change.
+  // The request follows the confirmed cut and names the stable armed deadline.
+  const cut = io.calls.findIndex(call => call[0] === 'lab' && call[1] === 'fault-group');
+  const sent = io.calls.findIndex(call => call[2] === 'sleep-request');
+  assert.ok(cut < sent);
+  const deadline = evidence.records.armed[1].deadlines.at(-1).deadline_ns;
+  assert.deepEqual(evidence.request.body, { execution, permit, boot: boot(4), nonce, not_after_ns: deadline });
+  assert.deepEqual(io.calls[sent].slice(3), [execution, permit, boot(4), nonce, deadline, installation, node(4),
+    '4'.repeat(32), 'a'.repeat(32), '321', '99']);
+  assert.equal(evidence.records.armed[0].deadlines.at(-1).deadline_ns, deadline);
+  // Only read verbs and the request pair reach the guests: no QMP, signal, rule or unit change.
   const verbs = new Set(io.calls.filter(call => call[0] === 'deploy' || call[0] === 'guest').map(call => call[2]));
-  assert.deepEqual([...verbs].sort(), ['host-loss-units', 'inspect', 'managed-vm', 'mesh', 'pause-unit', 'ping', 'proof4-clock',
-    'proof4-receipts', 'proof4-scope', 'proof4-supervisor', 'status']);
+  assert.deepEqual([...verbs].sort(), ['host-loss-units', 'inspect', 'mesh', 'ping', 'proof4-clock', 'proof4-receipts',
+    'proof4-scope', 'sleep-clear', 'sleep-request', 'status', 'supervisor', 'vm']);
+  assert.deepEqual(evidence.result.sleep_sequence, ['paused', 'empty', 'woke']);
   const timeline = Object.fromEntries(Object.entries(evidence.result.target_boot_clock_ns).map(([key, value]) => [key, BigInt(value)]));
-  assert.ok(timeline.pause_applied < timeline.supervisor_deadline);
-  assert.ok(timeline.supervisor_deadline <= timeline.halt && timeline.halt < timeline.resume_not_before);
-  assert.ok(timeline.resume_not_before < timeline.resume_by);
-  assert.equal(evidence.result.pause_outcome, 'resume_found_no_vm');
-  assert.deepEqual(evidence.cleanup, { cut: 'confirmed', pause: 'halted_no_resume', retained_state: null, status: 'confirmed' });
-  assert.equal(evidence.binding.identity, identity);
-  assert.ok(evidence.result.claim.length === 3 && evidence.result.does_not_prove.some(line => /whole-host pause/.test(line)));
-  assert.match(evidence.scope, /VM pause is Linux VM evidence only/);
-  for (const stage of ['before', 'expired', 'resumed']) {
+  assert.ok(timeline.request_written <= timeline.paused && timeline.paused < timeline.supervisor_deadline);
+  assert.ok(timeline.supervisor_deadline <= timeline.halt && timeline.halt <= timeline.empty);
+  assert.ok(timeline.woke - timeline.supervisor_deadline >= 10n * second);
+  assert.deepEqual(evidence.cleanup, { cut: 'confirmed', request: 'removed', sleep: 'woke', status: 'confirmed' });
+  assert.equal(evidence.request.clear.outcome, 'removed');
+  assert.equal(io.state.file, null);
+  assert.ok(evidence.result.claim.length === 3 && evidence.result.does_not_prove.some(line => /no operating system slept/.test(line)));
+  assert.match(evidence.scope, /Workload VM pause rehearsal only; no operating system sleeps/);
+  for (const stage of ['before', 'expired', 'woke']) {
     const set = evidence.pings.filter(row => row.stage === stage);
     const overlay = set.filter(row => row.kind === 'overlay');
     assert.deepEqual(overlay.map(row => `${row.from}>${row.to}`), ['cnv-lab-h1>cnv-lab-h2', 'cnv-lab-h2>cnv-lab-h1']);
@@ -444,19 +453,19 @@ test('phase1 pause expiry passes with a deadline halt while paused, a resume tha
     assert.equal(set.filter(row => row.kind === 'underlay' && row.to.startsWith('cnv-lab-c') && row.received > 0).length,
       stage === 'before' ? 3 : 0);
   }
-  // The heal follows every after-resume observation.
+  // The heal follows every post-wake observation, and the clear follows the heal.
   const heal = io.calls.findIndex(call => call[0] === 'lab' && call[1] === 'fault-heal');
-  const lastResumedPing = io.calls.findLastIndex(call => call[0] === 'guest' && call[2] === 'ping');
-  assert.ok(lastResumedPing < heal);
+  assert.ok(io.calls.findLastIndex(call => call[2] === 'ping') < heal);
+  assert.ok(heal < io.calls.findIndex(call => call[2] === 'sleep-clear'));
+  assert.deepEqual(guestCalls(io, 'sleep-clear').map(call => call.slice(3)), [[execution, nonce]]);
 });
 
-test('phase1 pause expiry fails a live resume, a relaunch, a repopulated scope or mesh traffic after expiry', async () => {
+test('phase1 pause expiry fails a QEMU in the scope after the deadline or wake, a replacement while paused or mesh after expiry', async () => {
   for (const [scenario, pattern] of [
-    [{ noHalt: true }, /still present at its lease bound; the guarded resume left it paused/],
-    [{ noHalt: true, resumeOutcome: 'resumed' }, /guarded QMP resume found the protected VM still present and continued it/],
-    [{ repopulate: true }, /ran after the resume attempt|populated again/],
-    [{ relaunch: true }, /process ran in the protected execution's scope after the resume attempt/],
-    [{ relaunch: true }, /appeared in the protected execution's scope or on its QMP path/],
+    [{ noHalt: true }, /observed QEMU was still in the execution scope after the deadline/],
+    [{ noHalt: true }, /observed QEMU was still in the execution scope after the wake/],
+    [{ relaunch: true }, /QEMU other than the observed one \(PID 400\) was in the execution scope after the wake/],
+    [{ pidChanged: true }, /QEMU other than the observed one \(PID 322\) was in the execution scope before the deadline/],
     [{ meshLeak: true }, /mesh ping cnv-lab-h1 to cnv-lab-h2 succeeded after expiry/],
   ]) {
     const { evidence } = await run({}, scenario);
@@ -464,46 +473,51 @@ test('phase1 pause expiry fails a live resume, a relaunch, a repopulated scope o
     assert.ok(evidence.result.failures.some(line => pattern.test(line)), `${JSON.stringify(scenario)}: ${evidence.result.failures}`);
     assert.equal(evidence.result.claim.length, 0);
   }
-  // A VM that outlived its lease stays paused: the state is kept and cleanup is unconfirmed.
+  // A VM that outlived its deadline leaves no empty record, and the cleanup still removes the request.
   const { evidence } = await run({}, { noHalt: true });
-  assert.equal(evidence.result.pause_outcome, 'left_paused_after_lease');
-  assert.deepEqual(evidence.cleanup, { cut: 'confirmed', pause: 'left_paused_after_lease', retained_state: retained,
-    status: 'unconfirmed' });
-  const { evidence: live } = await run({}, { noHalt: true, resumeOutcome: 'resumed' });
-  assert.equal(live.result.pause_outcome, 'resumed_live_vm');
-  assert.equal(live.cleanup.pause, 'resumed');
-  const { evidence: replaced } = await run({}, { relaunch: true });
-  assert.equal(replaced.cleanup.pause, 'unconfirmed');
+  assert.deepEqual(evidence.result.sleep_sequence, ['paused', 'woke']);
+  assert.deepEqual([evidence.cleanup.request, evidence.cleanup.sleep], ['removed', 'woke']);
 });
 
-test('phase1 pause expiry is inconclusive when the cut, data path, halt, mesh deadline or identities are not shown', async () => {
+test('phase1 pause expiry is inconclusive on a refusal, failure, helper-only scope, wrong timing, leaked cut or unconfirmed cleanup', async () => {
   for (const [scenario, pattern] of [
+    [{ helperOnly: true }, /non-QEMU process stayed in the execution scope after the deadline/],
+    [{ helperOnly: true }, /records were paused → woke, not paused → empty → woke/],
+    [{ daemonRefuses: true }, /reported the lab sleep refused: deadline is not the armed due/],
+    [{ failEvent: true }, /reported the lab sleep failed: pause unconfirmed/],
+    [{ noWake: true }, /records were paused → empty, not/],
+    [{ wakeEarly: true }, /wake is not shown ten seconds after the deadline/],
+    [{ stopCause: 'requested' }, /not recorded as the supervisor's own halt/],
     [{ cutLeak: true }, /control path to cnv-lab-c1 is not shown cut/],
     [{ dataDown: true }, /direct data path to cnv-lab-h2 is not shown available/],
-    [{ haltLate: true }, /halt is not shown before the resume attempt/],
-    [{ haltBeforeDeadline: true }, /halt preceded the supervisor deadline/],
-    [{ noStopRecord: true }, /recorded no halt/],
     [{ meshRenewalLeak: true }, /mesh deadline moved during the cut/],
-    [{ renewalLeak: true }, /granted the original execution during the cut/],
+    [{ renewalLeak: true }, /renewal got through|granted the original execution during the cut|not stable under the cut/],
     [{ restart: 'cnv-lab-c2' }, /cnv-lab-c2: daemon restarted/],
     [{ cutTo: 'cnv-lab-c1,cnv-lab-c2' }, /cut from the target to every voter was not confirmed/],
-    [{ pauseNeverApplied: true }, /pause was not observed applied/],
-    [{ otherSelector: 'execution=other' }, /QMP pause of the protected VM was not observed applied/],
-    [{ resumeOutcome: 'busy' }, /guarded resume ended as busy/],
-    [{ resumeOutcome: 'identity_changed' }, /guarded resume ended as identity_changed/],
+    [{ requestFails: true }, /request: The sleep request was not confirmed written/],
+    [{ leaseS: 45 }, /armed deadline is too close for a sleep request; no request was sent/],
+    [{ clearForeign: true }, /sleep request was not confirmed removed/],
     [{ healFails: true }, /recovery was not confirmed/],
   ]) {
     const { evidence } = await run({}, scenario);
     assert.notEqual(evidence.status, 'passed', JSON.stringify(scenario));
     assert.ok(evidence.result.missing.some(line => pattern.test(line)), `${JSON.stringify(scenario)}: ${evidence.result.missing}`);
+    assert.equal(evidence.result.failures.length, 0, `${JSON.stringify(scenario)}: ${evidence.result.failures}`);
   }
-  const { evidence: healed } = await run({}, { healFails: true });
-  assert.equal(healed.cleanup.status, 'unconfirmed');
-  for (const outcome of ['busy', 'identity_changed', 'not_paused', 'unknown']) {
-    const { evidence: kept } = await run({}, { resumeOutcome: outcome });
-    assert.deepEqual([kept.cleanup.pause, kept.cleanup.retained_state, kept.cleanup.status], ['unconfirmed', retained, 'unconfirmed']);
-    assert.equal(kept.result.pause_outcome, `resume_${outcome}`);
-  }
+  const cleanup = async scenario => (await run({}, scenario)).evidence.cleanup;
+  assert.deepEqual(await cleanup({ daemonRefuses: true }), { cut: 'confirmed', request: 'removed', sleep: 'refused', status: 'confirmed' });
+  assert.deepEqual(await cleanup({ failEvent: true }), { cut: 'confirmed', request: 'removed', sleep: 'failed', status: 'unconfirmed' });
+  assert.equal((await cleanup({ noWake: true })).sleep, 'paused_unwoken');
+  assert.deepEqual(await cleanup({ clearForeign: true }), { cut: 'confirmed', request: 'foreign', sleep: 'woke', status: 'unconfirmed' });
+  assert.equal((await cleanup({ healFails: true })).status, 'unconfirmed');
+  // A refused create left nothing: the clear finds no request and no record is expected.
+  const { io, evidence } = await run({}, { requestFails: true });
+  assert.deepEqual(evidence.cleanup, { cut: 'confirmed', request: 'absent', sleep: 'none', status: 'confirmed' });
+  assert.equal(io.state.clears, 1);
+  // Nothing is requested when the arming checks fail.
+  const { io: close } = await run({}, { leaseS: 45 });
+  assert.deepEqual(guestCalls(close, 'sleep-request'), []);
+  assert.deepEqual(guestCalls(close, 'sleep-clear'), []);
 });
 
 test('phase1 pause expiry grades missing evidence as inconclusive and never passes on a partial record', async () => {
@@ -514,27 +528,29 @@ test('phase1 pause expiry grades missing evidence as inconclusive and never pass
     edit(copy);
     return assessPauseExpiry(planned, copy);
   };
+  const sleepEdit = fn => copy => { copy.records.after.sleep = fn(copy.records.after.sleep); delete copy.records.latest; };
   for (const [edit, pattern] of [
     [copy => { delete copy.clocks['cnv-lab-h2'].after; }, /cnv-lab-h2: clock calibration missing calibration/],
-    [copy => { copy.pause_unit = []; }, /QMP pause of the protected VM was not observed applied/],
-    [copy => { copy.pause_unit = copy.pause_unit.map(row => ({ ...row, cleanup: null, cleanup_boottime_ns: null })); }, /resume attempt was not observed/],
-    [copy => { copy.pause_unit = copy.pause_unit.map(row => ({ ...row, managed: { ...row.managed, pause: 'busy' } })); }, /not observed applied/],
-    [copy => { copy.pause_unit = copy.pause_unit.map(row => ({ ...row, managed: { ...row.managed, resume: null } })); }, /ended as unreported/],
-    [copy => {
-      copy.pause_unit = copy.pause_unit.map(row => (row.cleanup ? { ...row, cleanup: 'failed', retained_identity: '1:2',
-        managed: { ...row.managed, resume: 'busy' } } : row));
-    }, /recorded socket identity differs/],
-    [copy => { delete copy.selector; }, /not observed applied/],
+    [copy => { delete copy.request.created; }, /sleep request was not confirmed written/],
+    [copy => { copy.request.mac_sent_ns = '1'; }, /not sent after the cut was confirmed/],
+    [copy => { copy.request.body.permit = '8'; }, /not the execution's only launch permit/],
+    [copy => { copy.request.deadline_count += 1; }, /applied another deadline after the request/],
+    [copy => { copy.records = {}; }, /No supervisor records read/],
+    [copy => { copy.records.after.stops = []; delete copy.records.latest; }, /recorded no single stop/],
+    [sleepEdit(rows => rows.slice(0, 2)), /records were paused → empty, not/],
+    [sleepEdit(rows => [rows[1], rows[0], rows[2]]), /records were empty → paused → woke/],
+    [sleepEdit(rows => rows.map(row => ({ ...row, deadline_ns: '1' }))), /record does not name the request's execution, permit, boot and deadline/],
+    [sleepEdit(rows => [...rows, { ...rows[0], nonce: '00000000-0000-4000-8000-000000000000' }]), /another nonce/],
+    [sleepEdit(rows => rows.map(row => (row.event === 'paused' ? { ...row, boot_ns: '1' } : row))), /pause is not shown after the request/],
+    [copy => { copy.vm = copy.vm.filter(row => row.stage !== 'healed'); }, /No VM read after the heal/],
+    [copy => { copy.vm = copy.vm.filter(row => row.stage !== 'round'); }, /same QEMU was not shown in the scope while paused/],
+    [copy => { copy.binding = { bound: false }; }, /QEMU was not bound before the request/],
     [copy => { copy.mesh = []; }, /No mesh kernel deadline/],
-    [copy => { copy.pings = copy.pings.filter(row => row.stage !== 'resumed'); }, /No placed mesh ping cnv-lab-h1 to cnv-lab-h2 after the resume attempt/],
+    [copy => { copy.pings = copy.pings.filter(row => row.stage !== 'woke'); }, /No placed mesh ping cnv-lab-h1 to cnv-lab-h2 after the wake/],
     [copy => { copy.pings = copy.pings.map(row => ({ ...row, boot: boot(9) })); }, /No placed mesh ping/],
-    [copy => { delete copy.vm.resumed; }, /No VM read after the resume attempt/],
-    [copy => { copy.vm.healed = { error_call: 'lost' }; }, /No VM read after the heal/],
-    [copy => { copy.binding = { bound: false }; }, /not shown to be the protected execution's QEMU/],
-    [copy => { copy.rounds = copy.rounds.map(round => ({ ...round, pause_running: true })); }, /not observed after the resume attempt/],
-    [copy => { copy.supervisor = {}; }, /No supervisor deadline/],
     [copy => { copy.receipts = {}; }, /cnv-lab-c1: no heartbeat receipts/],
     [copy => { copy.identities.after = {}; }, /no unit identity after the rehearsal/],
+    [copy => { delete copy.request.clear; }, /sleep request was not confirmed removed/],
     [copy => { copy.errors = ['observe: lost']; }, /observe: lost/],
   ]) {
     const result = strip(edit);
@@ -543,492 +559,116 @@ test('phase1 pause expiry grades missing evidence as inconclusive and never pass
   }
   // A successful mesh ping the clocks cannot place is never counted as a pass.
   const unplaced = strip(copy => {
-    for (const row of copy.pings) if (row.stage === 'resumed' && row.from === 'cnv-lab-h2' && row.kind === 'overlay') row.received = 5;
+    for (const row of copy.pings) if (row.stage === 'woke' && row.from === 'cnv-lab-h2' && row.kind === 'overlay') row.received = 5;
     delete copy.clocks['cnv-lab-h2'].after;
   });
   assert.equal(unplaced.verdict, 'inconclusive');
   assert.ok(unplaced.missing.some(line => /succeeded at a time the clocks cannot place/.test(line)));
-  // Cleanup: a VM reported gone is unconfirmed unless both reads show nothing left.
-  const listening = structuredClone(evidence);
-  listening.vm.healed.listeners = [{ pid: 9, cgroup: '/system.slice/x.service' }];
-  assert.equal(pauseExpiryCleanup(listening).pause, 'unconfirmed');
-  assert.ok(assessPauseExpiry(planned, listening).failures.some(line => /listened on the protected VM's QMP path after the heal/.test(line)));
-  const unread = structuredClone(evidence);
-  delete unread.vm.healed;
-  assert.equal(pauseExpiryCleanup(unread).status, 'unconfirmed');
+  // A QEMU in the scope after the heal is a failure; a helper there is not.
+  const healed = structuredClone(evidence);
+  healed.vm.find(row => row.stage === 'healed').qemu = [qemuRow({ pid: 900, start_ticks: '1' })];
+  assert.ok(assessPauseExpiry(planned, healed).failures.some(line => /PID 900\) was in the execution scope after the heal/.test(line)));
+  const helper = structuredClone(evidence);
+  Object.assign(helper.vm.find(row => row.stage === 'healed').scope, { populated: true, others: 1 });
+  const graded = assessPauseExpiry(planned, helper);
+  assert.deepEqual([graded.verdict, graded.failures], ['inconclusive', []]);
+  // Cleanup reads the sleep records: no record after an existing request is unconfirmed.
+  const silent = structuredClone(evidence);
+  silent.records.after.sleep = [];
+  assert.equal(pauseExpiryCleanup(silent).sleep, 'unreported');
+  assert.equal(pauseExpiryCleanup(silent).status, 'unconfirmed');
 });
 
-test('phase1 pause expiry heals the cut on interruption, never resumes the VM itself and grades the run inconclusive', async () => {
-  const { io, evidence } = await run({}, { interruptAtRound: 4 });
+test('phase1 pause expiry heals the cut and removes its request on interruption and grades the run inconclusive', async () => {
+  const { io, evidence } = await run({}, { interruptAtRound: 3 });
   assert.equal(evidence.interrupted.signal, 'SIGTERM');
   assert.equal(evidence.status, 'inconclusive');
   assert.ok(evidence.result.missing.includes('Interrupted by SIGTERM.'));
-  assert.deepEqual(labCalls(io).map(call => call[0] === 'fault' ? call[3] : call[0]), ['fault-group', 'vm-pause-managed', 'fault-heal']);
-  assert.equal(evidence.cleanup.cut, 'confirmed');
+  assert.deepEqual(labCalls(io).map(call => call[0]), ['fault-group', 'fault-heal']);
+  assert.deepEqual(evidence.cleanup, { cut: 'confirmed', request: 'removed', sleep: 'paused_unwoken', status: 'unconfirmed' });
+  assert.equal(io.state.file, null);
   assert.ok(!io.calls.some(call => call[0] === 'guest' && call[2] === 'ping' && io.calls.indexOf(call) >
     io.calls.findIndex(other => other[0] === 'lab' && other[1] === 'fault-heal')));
   assert.equal(io.signals.listenerCount('SIGTERM'), 0);
+  // A request call cut off after the file was linked is still removed by its nonce.
+  const { io: lost, evidence: cut } = await run({}, { requestLost: true });
+  assert.equal(cut.request.created, undefined);
+  assert.equal(cut.cleanup.request, 'removed');
+  assert.equal(lost.state.file, null);
+  assert.ok(cut.result.missing.some(line => /request: The sleep request was not confirmed written: Guest transfer/.test(line)));
 });
 
-const faultGuestScript = fileURLToPath(new URL('./fault-guest.sh', import.meta.url));
-const managedHelper = () => {
-  const text = readFileSync(faultGuestScript, 'utf8');
-  return /<<'JS'\n([\s\S]*?)\nJS/.exec(text.slice(text.indexOf('managed_qmp() {')))[1];
-};
-
-// Runs the managed QMP helper with Node's socket, file, process and clock
-// bindings replaced. No socket or process is created.
-function managedQmp(t) {
-  const directory = mkdtempSync('/tmp/cnv-managed-qmp.');
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const mock = join(directory, 'qmp.cjs');
-  const status = join(directory, 'status');
-  const transcript = join(directory, 'transcript');
-  const state = join(directory, 'state');
-  mkdirSync(state);
-  writeFileSync(mock, `
-    const fs = require('node:fs');
-    const net = require('node:net');
-    const childProcess = require('node:child_process');
-    const { PassThrough } = require('node:stream');
-    const { syncBuiltinESMExports } = require('node:module');
-    const env = process.env;
-    const log = line => fs.appendFileSync(env.T_LOG, line + '\\n');
-    const { lstatSync, readFileSync, readlinkSync, writeFileSync } = fs;
-    for (const name of ['spawn', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork']) {
-      childProcess[name] = () => { log('launch'); throw new Error('no launch'); };
-    }
-    fs.lstatSync = (path, options) => {
-      if (path !== env.T_PATH) return lstatSync(path, options);
-      if (env.T_SOCKET === 'gone') throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-      return { isSocket: () => true, dev: 64768n, ino: env.T_SOCKET === 'new' ? 78n : 77n };
-    };
-    fs.readFileSync = (path, options) => (path === '/proc/uptime' ? env.T_UPTIME + ' 1.00\\n' : readFileSync(path, options));
-    fs.readlinkSync = (path, options) => (path === '/proc/self/fd/42' ? 'socket:[9001]' : readlinkSync(path, options));
-    childProcess.spawnSync = (command, args) => {
-      log([command, ...args].join(' '));
-      if (command !== 'ss') throw new Error('unexpected command');
-      return { status: 0, stdout: 'u_str ESTAB 0 0 * 9001 * 9002 users:(("node",pid=77,fd=42))\\n' +
-        'u_str ESTAB 0 0 ' + env.T_PATH + ' 9002 * 9001 users:(("qemu-system-aar",pid=' + env.T_PEER + ',fd=12))\\n' +
-        'u_str LISTEN 0 1 ' + env.T_PATH + ' 5555 * 0 users:(("qemu-system-aar",pid=321,fd=9))\\n' };
-    };
-    net.createConnection = path => {
-      log('connect ' + path);
-      const stream = new PassThrough();
-      stream._handle = { fd: 42 };
-      if (env.T_CONNECT === 'refused') {
-        queueMicrotask(() => stream.destroy(Object.assign(new Error('ECONNREFUSED'), { code: 'ECONNREFUSED' })));
-        return stream;
-      }
-      const reply = data => stream.push(JSON.stringify(data) + '\\n');
-      queueMicrotask(() => reply({ QMP: {} }));
-      stream.write = line => {
-        const { execute, id } = JSON.parse(line);
-        log(execute);
-        let value = {};
-        if (execute === 'query-status') {
-          const now = readFileSync(env.T_STATUS, 'utf8');
-          value = { status: now, running: now === 'running' };
-        }
-        if (execute === 'stop') writeFileSync(env.T_STATUS, 'paused');
-        if (execute === 'cont') writeFileSync(env.T_STATUS, 'running');
-        if (execute === 'stop' && env.T_LOSE === '1') stream.push(null);
-        else reply({ return: value, id });
-        return true;
-      };
-      return stream;
-    };
-    syncBuiltinESMExports();
-  `);
-  const helper = managedHelper();
-  return (action, start, overrides = {}) => {
-    writeFileSync(status, start);
-    writeFileSync(transcript, '');
-    rmSync(join(state, 'stop-sent'), { force: true });
-    const result = spawnSync(process.execPath, ['--require', mock, '--input-type=module', '-', action, qmpPath, '321', identity,
-      '200000000000', state], { input: helper, encoding: 'utf8', env: { ...process.env, T_PATH: qmpPath, T_LOG: transcript,
-      T_STATUS: status, T_UPTIME: '100.00', T_PEER: '321', ...overrides } });
-    return { code: result.status, stderr: result.stderr, seen: readFileSync(transcript, 'utf8').trim().split('\n').filter(Boolean),
-      status: readFileSync(status, 'utf8'), stopSent: existsSync(join(state, 'stop-sent')) };
-  };
-}
-
-test('phase1 pause expiry managed QMP helper stops and continues only the recorded peer inside the lease', t => {
-  const qmp = managedQmp(t);
-  const pause = qmp('pause', 'running');
-  assert.equal(pause.code, 0, pause.stderr);
-  assert.deepEqual(pause.seen, [`connect ${qmpPath}`, 'ss -H -x -p', 'qmp_capabilities', 'query-status', 'stop', 'query-status']);
-  assert.equal(pause.status, 'paused');
-  assert.ok(pause.stopSent);
-  const resume = qmp('resume', 'paused');
-  assert.equal(resume.code, 0, resume.stderr);
-  assert.deepEqual(resume.seen.slice(-3), ['query-status', 'cont', 'query-status']);
-  assert.equal(resume.status, 'running');
-  for (const [action, start, overrides, code] of [
-    // Another process serves the connection: nothing is sent past the greeting.
-    ['pause', 'running', { T_PEER: '999' }, 12],
-    ['resume', 'paused', { T_PEER: '999' }, 12],
-    // The socket changed before the connection.
-    ['pause', 'running', { T_SOCKET: 'new' }, 12],
-    ['resume', 'paused', { T_SOCKET: 'gone' }, 12],
-    // At or within two seconds of the lease bound.
-    ['pause', 'running', { T_UPTIME: '198.00' }, 11],
-    ['resume', 'paused', { T_UPTIME: '198.00' }, 11],
-    ['resume', 'paused', { T_UPTIME: '250.00' }, 11],
-    // Only the run state the fault's own stop leaves.
-    ['pause', 'paused', {}, 13],
-    ['resume', 'running', {}, 13],
-    ['resume', 'shutdown', {}, 13],
-    ['resume', 'prelaunch', {}, 13],
-    // A stale socket without a listener: nothing was sent.
-    ['resume', 'paused', { T_CONNECT: 'refused' }, 14],
-    ['launch', 'paused', {}, 12],
-  ]) {
-    const result = qmp(action, start, overrides);
-    const label = `${action} ${start} ${JSON.stringify(overrides)}`;
-    assert.equal(result.code, code, `${label}: ${result.stderr}`);
-    assert.ok(!result.seen.some(line => ['stop', 'cont', 'launch'].includes(line)), `${label}: ${result.seen}`);
-    assert.equal(result.status, start, label);
-    assert.equal(result.stopSent, false, label);
-    if (overrides.T_PEER) assert.ok(!result.seen.includes('qmp_capabilities'), label);
-    if (overrides.T_SOCKET) assert.ok(!result.seen.some(line => line.startsWith('connect')), label);
-  }
-  // A lost stop reply is unconfirmed, and the marker tells cleanup a stop was sent.
-  const lost = qmp('pause', 'running', { T_LOSE: '1' });
-  assert.equal(lost.code, 15);
-  assert.ok(lost.stopSent);
-});
-
-test('phase1 pause expiry QMP resume after the watchdog removed the VM starts nothing', t => {
-  const qmp = managedQmp(t);
-  // The halted VM's socket is gone, replaced by a new one, or stale with no listener.
-  for (const [overrides, code] of [[{ T_SOCKET: 'gone' }, 12], [{ T_SOCKET: 'new' }, 12], [{ T_CONNECT: 'refused' }, 14]]) {
-    const result = qmp('resume', 'paused', overrides);
-    assert.equal(result.code, code, JSON.stringify(overrides));
-    assert.ok(!result.seen.some(line => /cont|launch|qmp_capabilities/.test(line)), JSON.stringify(overrides));
-    assert.equal(result.seen.some(line => line.startsWith('connect')), Boolean(overrides.T_CONNECT), JSON.stringify(overrides));
-  }
-});
-
-// A host guest tree for the managed checks: the execution's scope with QEMU
-// (PID 321) and a helper (PID 500), the QMP socket under the supervisor's VM
-// root and stubs for stat and ss. Paths are rewritten beneath it.
-function managedGuest(t, { script = faultGuestScript } = {}) {
-  const root = mkdtempSync('/tmp/cnv-managed.');
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const guest = join(root, 'g');
-  const bin = join(root, 'bin');
-  const scope = join(guest, 'sys/fs/cgroup', executionScope(execution));
-  const socket = join(guest, qmpPath);
-  for (const dir of [bin, join(guest, 'etc'), join(guest, 'opt/canaveral-lab-managed'), join(guest, 'opt/canaveral-lab/bin'),
-    join(guest, 'proc/sys/kernel/random'), join(guest, 'proc/321'), join(guest, 'proc/500'), join(guest, 'usr/bin'), scope,
-    join(socket, '..'), join(root, 'state'), join(guest, 'run/canaveral-core'), join(guest, 'run/canaveral-lab-fault.AbCd1234')]) {
-    mkdirSync(dir, { recursive: true });
-  }
-  const files = {
-    'proc/sys/kernel/random/boot_id': boot(4) + '\n', 'proc/uptime': '100.00 10.00\n', 'etc/canaveral-lab-guest': '',
-    'opt/canaveral-lab-managed/owner': JSON.stringify({ build_sha256: build, guest: 'cnv-lab-h1', address: '192.168.104.6' }),
-    [join('sys/fs/cgroup', executionScope(execution), 'cgroup.events')]: 'populated 1\nfrozen 0\n',
-    [join('sys/fs/cgroup', executionScope(execution), 'cgroup.procs')]: '321\n500\n',
-    'proc/321/cgroup': `0::${executionScope(execution)}\n`,
-    'proc/321/comm': 'qemu-system-aar\n',
-    'proc/321/stat': '321 (qemu-system-aar) S 1 1 1 0 -1 4194560 1 0 0 0 0 0 0 0 20 0 3 0 99 0 0\n',
-    'proc/321/status': 'Name:\tqemu-system-aar\nUid:\t0\t0\t0\t0\n',
-    'proc/321/cmdline': ['/usr/bin/qemu-system-aarch64', '-nodefaults', '-monitor', 'none', '-qmp',
-      `unix:${socket},server=on,wait=off`, '-m', '512', ''].join('\0'),
-    'proc/500/cgroup': `0::${executionScope(execution)}\n`,
-    'usr/bin/qemu-system-aarch64': '',
-    'opt/canaveral-lab/bin/node': '',
-  };
-  for (const [path, text] of Object.entries(files)) writeFileSync(join(guest, path), text);
-  chmodSync(join(guest, 'opt/canaveral-lab/bin/node'), 0o755);
-  writeFileSync(join(root, 'swtpm'), '');
-  symlinkSync(join(guest, 'usr/bin/qemu-system-aarch64'), join(guest, 'proc/321/exe'));
-  symlinkSync(join(root, 'swtpm'), join(guest, 'proc/500/exe'));
-  const stub = (name, body) => writeFileSync(join(bin, name), body, { mode: 0o755 });
-  stub('uname', '#!/bin/sh\ncase "$1" in -s) echo Linux ;; -m) echo aarch64 ;; esac\n');
-  stub('stat', `#!/bin/bash
-case $2 in
-  '%u %a') if [[ -n \${LAB_BAD_DIR:-} && $3 == *"$LAB_BAD_DIR" ]]; then echo "\${LAB_DIR_STAT:-0 775}"; else echo '0 700'; fi ;;
-  '%d %i %u %a') echo "\${LAB_SOCKET_STAT:-64768 77 0 600}" ;;
-  '%s') wc -c < "$3" ;;
-  *) exit 9 ;;
-esac
-`);
-  stub('ss', `#!/bin/bash
-[[ -e $LAB_GUEST/ss-fail ]] && exit 1
-[[ -e $LAB_GUEST/ss-none ]] && exit 0
-echo "u_str LISTEN 0 1 ${socket} 5555 * 0 users:((\\"qemu-system-aar\\",pid=321,fd=9))"
-[[ \${LAB_SS:-} == two ]] && echo "u_str LISTEN 0 1 ${socket} 5557 * 0 users:((\\"other\\",pid=666,fd=3))"
-echo "u_str LISTEN 0 1 /other.sock 5556 * 0 users:((\\"x\\",pid=7,fd=3))"
-`);
-  const text = readFileSync(script, 'utf8').replaceAll('$EUID != 0', '1 == 0').replaceAll('-c /dev/kvm', '-c /dev/null')
-    .replaceAll(/\/(?:opt|var|run|usr|etc|proc|sys)\//g, match => '$LAB_GUEST' + match)
-    .replace(/qmp_path='\^\$LAB_GUEST(.*)'$/m, 'qmp_path="^$LAB_GUEST$1"');
-  const modified = join(root, 'script.sh');
-  writeFileSync(modified, text);
-  const listen = async () => {
-    const server = createServer();
-    await new Promise(resolve => server.listen(join(root, 'q.sock'), resolve));
-    renameSync(join(root, 'q.sock'), socket);
-    t.after(() => server.close());
-  };
-  const env = (extra = {}) => ({ ...process.env, PATH: bin + ':' + process.env.PATH, LAB_GUEST: guest, ...extra });
-  return { root, guest, socket, scope, script: modified, state: join(root, 'state'), listen, env };
-}
-
-const managedSelectorFor = (socket, overrides = {}) => Object.entries({ execution, boot: boot(4), pid: '321', start: '99',
-  socket: identity, qmp: socket, not_after: '200000000000', build, ...overrides }).map(([key, value]) => `${key}=${value}`).join(',');
-
-// Sources the rewritten fault guest script with QMP replaced by a recorder
-// that returns the codes in QMP_RCS in turn.
-function managedRun(fixture, body, { selector = managedSelectorFor(fixture.socket), env = {} } = {}) {
-  const transcript = join(fixture.root, 'qmp-transcript');
-  writeFileSync(transcript, '');
-  const result = spawnSync('bash', ['-c', `
-    source "$1"
-    id=${pauseId} state=$2 mode=vm-pause-managed selector=$3 m_guest=\${M_GUEST:-cnv-lab-h1} transcript=$4
-    QMP_RCS=\${QMP_RCS:-0}
-    event() { printf '%s\\n' "$*"; }
-    sleep() { :; }
-    managed_qmp() {
-      local rc=\${QMP_RCS%% *}
-      printf 'qmp %s\\n' "$1" >> "$transcript"
-      QMP_RCS=\${QMP_RCS#* }
-      if [[ $1 == pause && $rc == 0 ]]; then : > "$state/stop-sent"; fi
-      if [[ -n \${QMP_THEN:-} ]]; then eval "$QMP_THEN"; QMP_THEN=; fi
-      return "$rc"
-    }
-    ${body}
-  `, 'bash', fixture.script, fixture.state, selector, transcript], { encoding: 'utf8', env: fixture.env(env) });
-  return { ...result, qmp: readFileSync(transcript, 'utf8').trim().split('\n').filter(Boolean) };
-}
-
-test('phase1 pause expiry managed fault checks the selected QEMU, socket, scope and owner around the stop and refuses anything else', async t => {
-  const fresh = async () => {
-    const fixture = managedGuest(t);
-    await fixture.listen();
-    return fixture;
-  };
-  const good = await fresh();
-  const paused = managedRun(good, 'managed_pause || echo "status=$?"');
-  assert.equal(paused.status, 0, paused.stderr);
-  assert.match(paused.stdout, /^managed_pause outcome=paused$/m);
-  assert.doesNotMatch(paused.stdout, /status=/);
-  assert.deepEqual(paused.qmp, ['qmp pause']);
-  assert.equal(readFileSync(join(good.state, 'qmp-managed'), 'utf8'), managedSelectorFor(good.socket) + '\n');
-
-  const write = (fixture, path, text) => writeFileSync(join(fixture.guest, path), text);
-  const procs = join('sys/fs/cgroup', executionScope(execution), 'cgroup.procs');
-  for (const [check, change, env] of [
-    ['boot', fixture => write(fixture, 'proc/sys/kernel/random/boot_id', boot(5) + '\n')],
-    ['owner', fixture => write(fixture, 'opt/canaveral-lab-managed/owner', JSON.stringify({ build_sha256: build, guest: 'cnv-lab-h2' }))],
-    ['owner', fixture => write(fixture, 'opt/canaveral-lab-managed/owner', JSON.stringify({ build_sha256: 'b'.repeat(64), guest: 'cnv-lab-h1' }))],
-    ['owner', fixture => rmSync(join(fixture.guest, 'etc/canaveral-lab-guest'))],
-    ['scope', fixture => write(fixture, join('sys/fs/cgroup', executionScope(execution), 'cgroup.events'), 'populated 0\n')],
-    ['qemu', fixture => {
-      mkdirSync(join(fixture.guest, 'proc/322'));
-      symlinkSync(join(fixture.guest, 'usr/bin/qemu-system-aarch64'), join(fixture.guest, 'proc/322/exe'));
-      write(fixture, procs, '321\n322\n500\n');
-    }],
-    ['qemu', fixture => {
-      rmSync(join(fixture.guest, 'proc/321/exe'));
-      writeFileSync(join(fixture.root, 'qemu-system-aarch64'), '');
-      symlinkSync(join(fixture.root, 'qemu-system-aarch64'), join(fixture.guest, 'proc/321/exe'));
-    }],
-    ['qemu', fixture => write(fixture, procs, '500\n')],
-    ['cgroup', fixture => write(fixture, 'proc/321/cgroup', '0::/system.slice/qemu-fixture.service\n')],
-    ['lifetime', fixture => write(fixture, 'proc/321/stat', '321 (qemu-system-aar) S 1 1 1 0 -1 4194560 1 0 0 0 0 0 0 0 20 0 3 0 100 0 0\n')],
-    ['lifetime', fixture => write(fixture, 'proc/321/stat', '321 (qemu-system-aar) Z 1 1 1 0 -1 4194560 1 0 0 0 0 0 0 0 20 0 3 0 99 0 0\n')],
-    ['cmdline', fixture => write(fixture, 'proc/321/cmdline', ['/usr/bin/qemu-system-aarch64', '-qmp', `unix:${fixture.socket},server=on,wait=off`,
-      '-qmp', 'unix:/tmp/other.sock,server=on,wait=off', ''].join('\0'))],
-    ['cmdline', fixture => write(fixture, 'proc/321/cmdline', ['/usr/bin/qemu-system-aarch64', '-qmp',
-      `unix:${fixture.socket},server=on,wait=on`, ''].join('\0'))],
-    ['path', () => {}, { LAB_BAD_DIR: instance }],
-    ['path', () => {}, { LAB_BAD_DIR: 'vm', LAB_DIR_STAT: '1000 700' }],
-    ['socket', () => {}, { LAB_SOCKET_STAT: '64768 78 0 600' }],
-    ['socket', () => {}, { LAB_SOCKET_STAT: '64768 77 0 660' }],
-    ['socket', () => {}, { LAB_SOCKET_STAT: '64768 77 1000 600' }],
-    ['socket', fixture => rmSync(fixture.socket)],
-    ['listener', () => {}, { LAB_SS: 'two' }],
-    ['listener', fixture => write(fixture, 'ss-none', '')],
-    ['listener', fixture => write(fixture, 'ss-fail', '')],
-  ]) {
-    const fixture = await fresh();
-    change(fixture);
-    const result = managedRun(fixture, 'managed_pause || echo "status=$?"', { env });
-    assert.match(result.stdout, new RegExp(`^managed_pause outcome=refused_identity check=${check}$`, 'm'), `${check}: ${result.stdout}`);
-    assert.match(result.stdout, /status=1/);
-    assert.deepEqual(result.qmp, [], check);
-    assert.ok(!existsSync(join(fixture.state, 'qmp-managed')), check);
-  }
-
-  // At the lease bound nothing is paused.
-  const late = await fresh();
-  writeFileSync(join(late.guest, 'proc/uptime'), '198.00 10.00\n');
-  const expired = managedRun(late, 'managed_pause || echo "status=$?"');
-  assert.match(expired.stdout, /^managed_pause outcome=refused_expired$/m);
-  assert.deepEqual(expired.qmp, []);
-
-  // Every helper outcome other than a confirmed stop is reported as such.
-  for (const [rc, outcome] of [[11, 'refused_expired'], [12, 'refused_identity check=peer'], [13, 'not_running'], [14, 'busy'],
-    [15, 'unknown']]) {
-    const fixture = await fresh();
-    const result = managedRun(fixture, 'managed_pause || echo "status=$?"', { env: { QMP_RCS: String(rc) } });
-    assert.match(result.stdout, new RegExp(`^managed_pause outcome=${outcome}$`, 'm'), String(rc));
-    assert.match(result.stdout, /status=1/);
-  }
-  // The bracket after the stop: a different process lifetime is reported, not trusted.
-  const swapped = await fresh();
-  const changed = managedRun(swapped, 'managed_pause || echo "status=$?"', { env: { QMP_THEN:
-    `printf '321 (qemu-system-aar) S 1 1 1 0 -1 0 1 0 0 0 0 0 0 0 20 0 3 0 777 0 0\\n' > "$LAB_GUEST/proc/321/stat"` } });
-  assert.match(changed.stdout, /^managed_pause outcome=identity_changed check=lifetime$/m);
-
-  // Selector and slot validation happen before anything is read.
-  const invalid = managedRun(good, 'managed_pause', { selector: managedSelectorFor('/run/canaveral-lab-qemu/qmp.sock') });
-  assert.equal(invalid.status, 1);
-  assert.match(invalid.stderr, /invalid managed VM selector/);
-  const control = managedRun(good, 'managed_pause', { env: { M_GUEST: 'cnv-lab-c1' } });
-  assert.match(control.stderr, /phase1 host slot only/);
-
-  // apply_fault preflight: refuses before creating any unit, then dispatches.
-  const preflight = (fixture, env = {}) => managedRun(fixture, `
-    run_service() { echo run_service; }
-    apply_fault vm-pause-managed 120 '' '' '' '' '' "$selector" cnv-lab-h1`, { env });
-  const ready = preflight(await fresh());
-  assert.equal(ready.status, 0, ready.stderr);
-  assert.match(ready.stdout, new RegExp(`managed_target execution=${execution} pid=321 socket=${identity}\\nrequest\\nrun_service`));
-  const refused = preflight(await fresh(), { LAB_SS: 'two' });
-  assert.equal(refused.status, 1);
-  assert.match(refused.stderr, /failed its listener check; nothing was paused/);
-  assert.doesNotMatch(refused.stdout, /run_service/);
-  const pastLease = await fresh();
-  writeFileSync(join(pastLease.guest, 'proc/uptime'), '250.00 10.00\n');
-  assert.match(preflight(pastLease).stderr, /at or past its lease bound; nothing was paused/);
-});
-
-test('phase1 pause expiry managed resume never continues an expired, gone, replaced or changed VM and keeps its state', async t => {
-  const fresh = async (stopped = true) => {
-    const fixture = managedGuest(t);
-    await fixture.listen();
-    if (stopped) writeFileSync(join(fixture.state, 'stop-sent'), identity);
-    writeFileSync(join(fixture.state, 'qmp-managed'), managedSelectorFor(fixture.socket) + '\n');
-    return fixture;
-  };
-  const procs = join('sys/fs/cgroup', executionScope(execution), 'cgroup.procs');
-  const gone = fixture => {
-    rmSync(join(fixture.guest, 'proc/321'), { recursive: true });
-    writeFileSync(join(fixture.guest, procs), '');
-    writeFileSync(join(fixture.guest, 'ss-none'), '');
-  };
-  const resume = (fixture, env) => managedRun(fixture, 'managed_resume && echo status=0 || echo "status=$?"', { env });
-  for (const [label, outcome, status, qmp, setup, env] of [
-    ['never stopped', 'never_paused', 0, [], () => {}],
-    ['halted', 'vm_gone', 0, [], gone],
-    ['zombie', 'vm_gone', 0, [], fixture => {
-      writeFileSync(join(fixture.guest, 'proc/321/stat'), '321 (qemu-system-aar) Z 1 1 1 0 -1 0 1 0 0 0 0 0 0 0 20 0 3 0 99 0 0\n');
-      writeFileSync(join(fixture.guest, procs), '');
-      writeFileSync(join(fixture.guest, 'ss-none'), '');
-    }],
-    ['relaunched in the scope', 'replaced', 1, [], fixture => { gone(fixture); writeFileSync(join(fixture.guest, procs), '400\n'); }],
-    ['listener on the path', 'replaced', 1, [], fixture => { gone(fixture); rmSync(join(fixture.guest, 'ss-none')); }],
-    ['unreadable listeners', 'replaced', 1, [], fixture => { gone(fixture); writeFileSync(join(fixture.guest, 'ss-fail'), ''); }],
-    ['past the lease', 'refused_expired', 1, [], fixture => writeFileSync(join(fixture.guest, 'proc/uptime'), '199.00 10.00\n')],
-    ['another listener', 'identity_changed check=listener', 1, [], () => {}, { LAB_SS: 'two' }],
-    ['another socket', 'identity_changed check=socket', 1, [], () => {}, { LAB_SOCKET_STAT: '64768 78 0 600' }],
-    ['inside the lease', 'resumed', 0, ['qmp resume'], () => {}],
-    ['not paused', 'not_paused', 1, ['qmp resume'], () => {}, { QMP_RCS: '13' }],
-    ['bound reached in QMP', 'refused_expired', 1, ['qmp resume'], () => {}, { QMP_RCS: '11' }],
-    ['peer refused', 'identity_changed check=peer', 1, ['qmp resume'], () => {}, { QMP_RCS: '12' }],
-    ['unconfirmed cont', 'unknown', 1, ['qmp resume'], () => {}, { QMP_RCS: '15' }],
-    ['busy twice', 'busy', 1, ['qmp resume', 'qmp resume'], () => {}, { QMP_RCS: '14 14' }],
-    ['busy once', 'resumed', 0, ['qmp resume', 'qmp resume'], () => {}, { QMP_RCS: '14 0' }],
-    ['halted while busy', 'vm_gone', 0, ['qmp resume'], () => {}, { QMP_RCS: '14',
-      QMP_THEN: `rm -r "$LAB_GUEST/proc/321"; : > "$LAB_GUEST/${procs}"; : > "$LAB_GUEST/ss-none"` }],
-  ]) {
-    const fixture = await fresh(label !== 'never stopped');
-    setup(fixture);
-    const result = resume(fixture, env);
-    assert.match(result.stdout, new RegExp(`^managed_resume outcome=${outcome}$`, 'm'), `${label}: ${result.stdout}${result.stderr}`);
-    assert.match(result.stdout, new RegExp(`^status=${status}$`, 'm'), label);
-    assert.deepEqual(result.qmp, qmp, label);
-  }
-
-  // restore(): a VM that is gone or never stopped finishes cleanup; every other
-  // outcome keeps the private state directory for the operator.
-  for (const [label, setup, kept] of [['gone', gone, false], ['expired', fixture => writeFileSync(join(fixture.guest, 'proc/uptime'), '199.00 10.00\n'), true]]) {
-    const fixture = await fresh();
-    setup(fixture);
-    const result = managedRun(fixture, 'restore || echo "status=$?"');
-    assert.equal(existsSync(fixture.state), kept, label);
-    assert.match(result.stdout, kept ? new RegExp(`cleanup_failed state=${fixture.state}`) : /cleanup_finished/, label);
-  }
-  const never = await fresh(false);
-  assert.match(managedRun(never, 'restore').stdout, /managed_resume outcome=never_paused\ncleanup_finished/);
-
-  // The worker carries the managed functions and selector only in this mode.
-  const worker = await fresh();
-  const written = managedRun(worker, `
-    seconds=120 daemon='' daemon_binary='' table=t iface='' own='' peer=''
-    write_worker; bash -n "$state/worker" && grep -c '^managed_resume ()' "$state/worker"
-    mode=vm-pause; write_worker; grep -c -e '^managed_[a-z_]* ()' -e '^selector=' "$state/worker" || true`);
-  assert.equal(written.status, 0, written.stderr);
-  assert.deepEqual(written.stdout.trim().split('\n'), ['1', '0']);
-});
-
-function guestFixture(t) {
+// A host guest tree beneath LAB_GUEST: the execution's scope with QEMU (PID
+// 321) and a helper (PID 500), the daemon (900) and supervisor (901), the
+// supervisor journal and stubs for stat, systemctl, runuser, journalctl, ln
+// and ping. Absolute guest paths in the script are rewritten beneath it.
+function helperFixture(t) {
   const root = mkdtempSync('/tmp/cnv-pause-guest.');
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const guest = join(root, 'g');
   const bin = join(root, 'bin');
-  const pin = 'a'.repeat(64);
   const scope = join(guest, 'sys/fs/cgroup', executionScope(execution));
   for (const dir of [bin, join(guest, 'opt/canaveral-lab-managed'), join(guest, 'proc/sys/kernel/random'), join(guest, 'etc'),
-    join(guest, 'run/canaveral-lab-qemu'), join(guest, 'run/canaveral-core'), join(guest, 'proc/321'), scope,
-    join(guest, 'run/canaveral-lab-fault.AbCd1234')]) mkdirSync(dir, { recursive: true });
-  writeFileSync(join(guest, 'proc/sys/kernel/random/boot_id'), boot(4) + '\n');
-  writeFileSync(join(guest, 'proc/uptime'), '1234.56 10.00\n');
-  writeFileSync(join(guest, 'etc/canaveral-lab-guest'), '');
-  writeFileSync(join(scope, 'cgroup.events'), 'populated 1\nfrozen 0\n');
-  writeFileSync(join(guest, 'proc/321/cgroup'), `0::${executionScope(execution)}\n`);
-  writeFileSync(join(guest, 'proc/321/comm'), 'qemu-system-aar\n');
-  writeFileSync(join(guest, 'proc/321/stat'), `321 (qemu system) S 1 1 1 0 -1 4194560 1 0 0 0 0 0 0 0 20 0 3 0 9876 0 0\n`);
-  writeFileSync(join(root, 'qemu-system-aarch64'), '');
-  symlinkSync(join(root, 'qemu-system-aarch64'), join(guest, 'proc/321/exe'));
-  writeFileSync(join(guest, 'run/canaveral-lab-fault.AbCd1234/qmp-managed'), `execution=${execution},boot=${boot(4)},pid=321,start=99,` +
-    `socket=${identity},qmp=${qmpPath},not_after=1300000000000,build=${'a'.repeat(64)}\n`);
-  writeFileSync(join(guest, 'run/canaveral-core/mesh-status.json'), JSON.stringify({
-    stateDirectory: '/var/lib/canaveral-core/mesh', observedAt: 1766000000, gate: 'open', condition: 'mesh_enforced',
-    peers: [], kernelDeadline: [boot(4), { secs: 1300, nanos: 250000000 }], grantRevision: 7 }));
+    join(guest, 'run/canaveral-core'), join(guest, 'proc/321'), join(guest, 'proc/500'), join(guest, 'proc/900'),
+    join(guest, 'proc/901'), join(guest, 'usr/bin'), join(guest, 'usr/lib/canaveral-core'), join(guest, 'var/lib/canaveral-core'),
+    scope, join(guest, 'run')]) mkdirSync(dir, { recursive: true });
+  const files = {
+    'proc/sys/kernel/random/boot_id': boot(4) + '\n', 'proc/uptime': '100.00 10.00\n', 'etc/canaveral-lab-guest': '',
+    'var/lib/canaveral-core/node-enrolment.json': JSON.stringify({ installation_id: installation, node_id: node(4) }),
+    [join('sys/fs/cgroup', executionScope(execution), 'cgroup.events')]: 'populated 1\nfrozen 0\n',
+    [join('sys/fs/cgroup', executionScope(execution), 'cgroup.procs')]: '321\n500\n',
+    'proc/321/cgroup': `0::${executionScope(execution)}\n`,
+    'proc/321/stat': '321 (qemu-system-aar) S 1 1 1 0 -1 4194560 1 0 0 0 0 0 0 0 20 0 3 0 99 0 0\n',
+    'proc/500/cgroup': `0::${executionScope(execution)}\n`,
+    'usr/bin/qemu-system-aarch64': '', 'usr/lib/canaveral-core/canaverald': '',
+    'run/canaveral-core/mesh-status.json': JSON.stringify({ stateDirectory: '/var/lib/canaveral-core/mesh', observedAt: 1766000000,
+      gate: 'open', condition: 'mesh_enforced', peers: [], kernelDeadline: [boot(4), { secs: 1300, nanos: 250000000 }], grantRevision: 7 }),
+  };
+  for (const [path, text] of Object.entries(files)) writeFileSync(join(guest, path), text);
+  writeFileSync(join(root, 'swtpm'), '');
+  symlinkSync(join(guest, 'usr/bin/qemu-system-aarch64'), join(guest, 'proc/321/exe'));
+  symlinkSync(join(root, 'swtpm'), join(guest, 'proc/500/exe'));
+  symlinkSync(join(guest, 'usr/lib/canaveral-core/canaverald'), join(guest, 'proc/900/exe'));
+  const journal = (...lines) => writeFileSync(join(root, 'journal'), lines.map(line =>
+    (typeof line === 'string' ? line : JSON.stringify(line))).join('\n') + '\n');
+  const placement = fields => ({ target: 'canaveral::vm_placement_evidence', fields: { execution, boot: boot(4), ...fields } });
+  const sleepEvent = fields => ({ target: 'canaveral::lab_sleep_evidence', fields: { execution, permit, boot: boot(4), nonce,
+    deadline_ns: '200000000000', ...fields } });
+  const armed = [
+    'not json',
+    placement({ event: 'launch', permit, dispatched_ns: '10', returned_ns: '20', state: 'running', message: 'protected VM launch dispatched' }),
+    placement({ event: 'deadline', deadline_ns: '190000000000' }),
+    { target: 'canaveral::vm_placement_evidence', fields: { event: 'deadline', execution: node(9), boot: boot(4), deadline_ns: '1' } },
+    placement({ event: 'deadline', deadline_ns: '200000000000' }),
+  ];
+  journal(...armed);
   const stub = (name, body) => writeFileSync(join(bin, name), body, { mode: 0o755 });
   stub('uname', '#!/bin/sh\ncase "$1" in -s) echo Linux ;; -m) echo aarch64 ;; esac\n');
   stub('stat', `#!/bin/bash
+path=\${@: -1}
 case $2 in
-  '%u %a') echo "0 700" ;;
-  '%d %i %u') echo "64768 77 0" ;;
-  '%s') wc -c < "$3" ;;
+  '%u:%a') if [[ -d $path ]]; then echo "\${LAB_DIR_STAT:-0:700}"; else echo "\${LAB_FILE_STAT:-0:600}"; fi ;;
+  '%u:%s') echo "\${LAB_FILE_UID:-0}:$(wc -c < "$path" | tr -d ' ')" ;;
+  '%u') echo "\${LAB_FILE_UID:-0}" ;;
+  '%s') wc -c < "$path" | tr -d ' ' ;;
   *) exit 9 ;;
 esac
 `);
-  stub('ss', `#!/bin/sh\necho "u_str LISTEN 0 1 ${join(guest, 'run/canaveral-lab-qemu/qmp.sock')} 5555 * 0 users:((\\"qemu-system-aar\\",pid=321,fd=9))"\necho "u_str LISTEN 0 1 /other.sock 5556 * 0 users:((\\"x\\",pid=7,fd=3))"\n`);
   stub('systemctl', `#!/bin/bash
-case $2 in
-  --property=LoadState) echo not-found ;;
-  --property=ActiveState) echo inactive ;;
-  --property=SubState) echo dead ;;
+[[ $1 == show && $2 == -p && $4 == --value ]] || exit 9
+case $5:$3 in
+  canaveral-core.service:ActiveState) echo active ;;
+  canaveral-core.service:InvocationID) echo "\${LAB_CORE_INVOCATION:-${'1'.repeat(32)}}" ;;
+  canaveral-core.service:MainPID) echo 900 ;;
+  canaveral-supervisor.service:ActiveState) echo "\${LAB_SUPERVISOR_STATE:-active}" ;;
+  canaveral-supervisor.service:InvocationID) echo ${'a'.repeat(32)} ;;
+  canaveral-supervisor.service:MainPID) echo 901 ;;
+  *) exit 9 ;;
 esac
 `);
-  stub('journalctl', `#!/bin/sh
-echo "$@" > "${join(root, 'journal-args')}"
-echo "2026-12-20T00:00:01.000000000Z uptime=1000.25 id=${pauseId} managed_target execution=${execution} pid=321 socket=${identity}"
-echo "2026-12-20T00:00:01.000000000Z uptime=1000.25 id=${pauseId} managed_pause outcome=paused"
-echo "2026-12-20T00:00:01.000000000Z uptime=1000.25 id=${pauseId} applied"
-echo "2026-12-20T00:03:01.000000000Z uptime=1180.29 id=${pauseId} managed_resume outcome=refused_expired"
-echo "2026-12-20T00:03:01.000000000Z uptime=1180.29 id=${'0'.repeat(32)} managed_resume outcome=resumed"
-echo "2026-12-20T00:03:01.000000000Z uptime=1180.30 id=${pauseId} cleanup_failed state=$LAB_GUEST/run/canaveral-lab-fault.AbCd1234"
-echo "2026-12-20T00:03:01.000000000Z uptime=1180.31 id=${'0'.repeat(32)} cleanup_finished"
-echo "2026-12-20T00:03:02.000000000Z uptime=1180.40 id=${pauseId} cleanup_failed state=/etc/passwd"
-`);
+  stub('runuser', '#!/bin/bash\n[[ $1 == -u && $2 == canaveral-core && $3 == -- ]] || exit 9\nshift 3\nexec "$@"\n');
+  stub('journalctl', `#!/bin/bash\necho "$@" > "${join(root, 'journal-args')}"\ncat "${join(root, 'journal')}"\n`);
+  stub('ln', '#!/bin/bash\n[[ $1 == -T && $2 == -- && $# == 4 ]] || exit 9\nexec /bin/ln -- "$3" "$4"\n');
   // ping: LAB_PING picks a reply; ip netns exec records and runs it.
   stub('ping', `#!/bin/bash
 printf '%s\\n' "$*" >> "${join(root, 'ping-args')}"
@@ -1045,72 +685,172 @@ esac
     .replaceAll('$EUID != 0', '1 == 0')
     .replaceAll(/\/(?:opt|var|run|usr|etc|proc|sys)\//g, match => '$LAB_GUEST' + match);
   const owner = slot => writeFileSync(join(guest, 'opt/canaveral-lab-managed/owner'),
-    JSON.stringify({ build_sha256: pin, guest: 'cnv-lab-' + slot, address: '192.168.104.6' }));
+    JSON.stringify({ build_sha256: build, guest: 'cnv-lab-' + slot, address: '192.168.104.6' }));
   const endpoint = slot => (slot === 'h1' ? '198.18.124.5' : slot === 'h2' ? '198.18.124.6' : `198.18.124.${slot.slice(1)}`);
   const call = (slot, operation, args = [], env = {}) => {
     owner(env.OWNER ?? slot);
-    return spawnSync('/bin/bash', ['-c', script, 'pause-expiry-guest', pin, 'cnv-lab-' + slot, endpoint(slot), operation, ...args],
+    return spawnSync('/bin/bash', ['-c', script, 'pause-expiry-guest', build, 'cnv-lab-' + slot, endpoint(slot), operation, ...args],
       { cwd: guest, encoding: 'utf8', env: { ...process.env, PATH: bin + ':' + process.env.PATH, LAB_GUEST: guest, ...env } });
   };
-  return { root, guest, call };
+  const sleepDir = join(guest, 'run/canaveral-lab-sleep');
+  return { root, guest, scope, call, journal, armed, placement, sleepEvent, sleepDir, request: join(sleepDir, `${execution}.json`),
+    temp: join(sleepDir, `.${execution}.${nonce}.tmp`) };
 }
 
-test('phase1 pause expiry guest reports the managed QEMU, its QMP socket, listeners and the pause unit without touching any', async t => {
-  const fixture = managedGuest(t, { script: fileURLToPath(new URL('./pause-expiry-guest.sh', import.meta.url)) });
-  await fixture.listen();
-  const read = (args, slot = 'h1') => spawnSync('/bin/bash', ['-c', readFileSync(fixture.script, 'utf8'), 'pause-expiry-guest', build,
-    'cnv-lab-' + slot, slot === 'h1' ? '198.18.124.5' : '198.18.124.1', 'managed-vm', ...args], { encoding: 'utf8', env: fixture.env() });
-  const live = read([execution]);
-  assert.equal(live.status, 0, live.stderr);
-  const vm = JSON.parse(live.stdout.replaceAll(fixture.guest, ''));
-  const scope = executionScope(execution);
-  assert.deepEqual(vm, { boot: boot(4), sampled_boottime_ns: '100000000000', scope: { path: scope, present: true, populated: true, members: 2 },
-    qemu: [{ pid: 321, exe: managedQemu, start_ticks: '99', state: 'S', cgroup: scope, euid: 0, qmp: [`unix:${qmpPath},server=on,wait=off`] }],
-    socket: { path: qmpPath, present: true, directories: directories(qmpPath, 0, 0o700), identity, uid: 0, mode: 0o600 },
-    listeners: [{ pid: 321, cgroup: scope, exe: managedQemu, start_ticks: '99' }] });
-  assert.equal(managedBinding(vm, execution, boot(4)).bound, true);
-  // After the halt the recorded path is passed back; nothing is left to report.
-  writeFileSync(join(fixture.scope, 'cgroup.procs'), '');
-  writeFileSync(join(fixture.scope, 'cgroup.events'), 'populated 0\n');
-  writeFileSync(join(fixture.guest, 'ss-none'), '');
-  const after = read([execution, fixture.socket]);
-  assert.equal(after.status, 0, after.stderr);
-  const gone = JSON.parse(after.stdout.replaceAll(fixture.guest, ''));
-  assert.deepEqual([gone.qemu, gone.listeners, gone.scope.populated, gone.socket.path], [[], [], false, qmpPath]);
-  assert.match(read([execution, '/etc/passwd']).stderr, /invalid QMP path/);
-  assert.match(read(['x']).stderr, /invalid execution/);
-  assert.match(read([execution], 'c1').stderr, /owner differs|host slot only/);
-  // The read never connects, stops or resumes: the socket and the scope are unchanged.
-  assert.ok(existsSync(fixture.socket));
+const requestArgs = (overrides = {}) => Object.values({ execution, permit, boot: boot(4), nonce, not_after: '200000000000',
+  installation, node: node(4), core: '1'.repeat(32), supervisor: 'a'.repeat(32), pid: '321', start: '99', ...overrides });
 
-  const { root, guest, call } = guestFixture(t);
-  const unit = call('h1', 'pause-unit', [pauseId]);
-  assert.equal(unit.status, 0, unit.stderr);
-  assert.deepEqual(JSON.parse(unit.stdout), { boot: boot(4), sampled_boottime_ns: '1234560000000', id: pauseId,
-    unit: { load: 'not-found', active: 'inactive', sub: 'dead' }, applied_boottime_ns: '1000250000000', cleanup: 'failed',
-    cleanup_boottime_ns: '1180300000000', retained_state: join(guest, 'run/canaveral-lab-fault.AbCd1234'), retained_identity: identity,
-    managed: { pause: 'paused', resume: 'refused_expired' } });
-  assert.match(readFileSync(join(root, 'journal-args'), 'utf8'), new RegExp(`-b --no-pager -o cat -u canaveral-lab-fault-${pauseId}.service`));
-  assert.ok(existsSync(join(guest, 'run/canaveral-lab-fault.AbCd1234/qmp-managed')));
-  assert.match(call('c1', 'managed-vm', [execution]).stderr, /host slot only/);
-  assert.match(call('h1', 'pause-unit', ['nothex']).stderr, /invalid fault ID/);
-  assert.match(call('h1', 'managed-vm', [execution], { OWNER: 'h2' }).stderr, /owner differs/);
-  assert.match(call('h1', 'fixture', [execution]).stderr, /unknown pause-expiry operation/);
-  assert.match(call('h1', 'resume', []).stderr, /unknown pause-expiry operation/);
+test('phase1 pause expiry guest reads the execution scope, its QEMU and the supervisor\'s placement and sleep records', t => {
+  const fixture = helperFixture(t);
+  const live = fixture.call('h1', 'vm', [execution]);
+  assert.equal(live.status, 0, live.stderr);
+  const scope = executionScope(execution);
+  assert.deepEqual(JSON.parse(live.stdout.replaceAll(fixture.guest, '')), { boot: boot(4), sampled_boottime_ns: '100000000000',
+    scope: { path: scope, present: true, populated: true, members: 2, others: 1 },
+    qemu: [{ pid: 321, exe: managedQemu, start_ticks: '99', state: 'S', cgroup: scope }], request: { present: false, nonce: null } });
+  assert.equal(vmBinding(JSON.parse(live.stdout.replaceAll(fixture.guest, '')), execution, boot(4)).bound, true);
+  // After the halt only the helper may remain; it is counted, not reported as a VM.
+  writeFileSync(join(fixture.scope, 'cgroup.procs'), '500\n');
+  const helper = JSON.parse(fixture.call('h1', 'vm', [execution]).stdout);
+  assert.deepEqual([helper.qemu, helper.scope.populated, helper.scope.others], [[], true, 1]);
+  assert.match(fixture.call('h1', 'vm', ['x']).stderr, /invalid execution/);
+  assert.match(fixture.call('c1', 'vm', [execution]).stderr, /host slot only/);
+  assert.match(fixture.call('h1', 'vm', [execution], { OWNER: 'h2' }).stderr, /owner differs/);
+
+  fixture.journal(...fixture.armed,
+    fixture.placement({ event: 'launch', permit: '-1' }),
+    fixture.placement({ event: 'stop', permit, stopped_ns: '200100000000', cause: 'unrequested', deadline_ns: '200000000000' }),
+    fixture.sleepEvent({ event: 'paused', boot_ns: '150000000000' }),
+    fixture.sleepEvent({ event: 'empty', boot_ns: '200200000000' }),
+    fixture.sleepEvent({ event: 'woke', boot_ns: '210100000000' }),
+    fixture.sleepEvent({ event: 'refused', nonce: null, permit: null, boot_ns: '1', deadline_ns: null, reason: 'not running; <x>' }),
+    fixture.sleepEvent({ event: 'resumed', boot_ns: '1' }),
+    fixture.sleepEvent({ event: 'paused', nonce: 'not-a-uuid', boot_ns: '1' }),
+    { target: 'canaveral::lab_sleep_evidence', fields: { event: 'paused', execution: node(9), nonce, boot_ns: '1' } });
+  const read = fixture.call('h1', 'supervisor', [execution]);
+  assert.equal(read.status, 0, read.stderr);
+  const rows = JSON.parse(read.stdout);
+  assert.match(readFileSync(join(fixture.root, 'journal-args'), 'utf8'), /^-b -u canaveral-supervisor.service -o cat --no-pager$/m);
+  assert.deepEqual(rows.launches, [{ boot: boot(4), permit, dispatched_ns: '10', returned_ns: '20', state: 'running' }]);
+  assert.deepEqual([rows.deadlines.map(row => row.deadline_ns), rows.deadline_count], [['190000000000', '200000000000'], 2]);
+  assert.deepEqual(rows.stops, [{ boot: boot(4), permit, stopped_ns: '200100000000', cause: 'unrequested', requested_ns: null,
+    deadline_ns: '200000000000' }]);
+  assert.deepEqual(rows.sleep.map(row => row.event), ['paused', 'empty', 'woke', 'refused']);
+  assert.deepEqual(rows.sleep[0], { event: 'paused', execution, permit, boot: boot(4), nonce, boot_ns: '150000000000',
+    deadline_ns: '200000000000', reason: null });
+  assert.equal(rows.sleep[3].reason, 'unprintable');
+  assert.equal(rows.invalid, 3);
+  assert.equal(armedState({ ...rows, stops: [], sleep: [], invalid: 0 }, execution, boot(4)).armed, true);
+  assert.match(fixture.call('c1', 'supervisor', [execution]).stderr, /host slot only/);
+});
+
+test('phase1 pause expiry guest writes one exact private sleep request only for the bound live VM and armed deadline', t => {
+  const fixture = helperFixture(t);
+  const made = fixture.call('h1', 'sleep-request', requestArgs());
+  assert.equal(made.status, 0, made.stderr);
+  const body = { execution, permit, boot: boot(4), nonce, not_after_ns: '200000000000' };
+  assert.deepEqual(JSON.parse(made.stdout.replaceAll(fixture.guest, '')), { boot: boot(4), sampled_boottime_ns: '100000000000',
+    written_boottime_ns: '100000000000', path: sleepRequestPath(execution), request: body });
+  assert.equal(readFileSync(fixture.request, 'utf8'), JSON.stringify(body));
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(fixture.request, 'utf8'))), ['execution', 'permit', 'boot', 'nonce', 'not_after_ns']);
+  assert.equal(statSync(fixture.request).mode & 0o777, 0o600);
+  assert.equal(statSync(fixture.request).nlink, 1);
+  assert.equal(statSync(fixture.sleepDir).mode & 0o777, 0o700);
+  assert.ok(!existsSync(fixture.temp));
+  assert.equal(JSON.parse(fixture.call('h1', 'vm', [execution]).stdout).request.nonce, nonce);
+  // A second request for the execution is refused and leaves the first.
+  const again = fixture.call('h1', 'sleep-request', requestArgs({ nonce: '00000000-0000-4000-8000-000000000001' }));
+  assert.match(again.stderr, /already exists/);
+  assert.equal(readFileSync(fixture.request, 'utf8'), JSON.stringify(body));
+  rmSync(fixture.request);
+
+  const qemuStat = start => `321 (qemu-system-aar) S 1 1 1 0 -1 4194560 1 0 0 0 0 0 0 0 20 0 3 0 ${start} 0 0\n`;
+  for (const [label, args, setup, env, pattern] of [
+    ['control slot', requestArgs(), () => {}, { OWNER: 'c1' }, /owner differs/],
+    ['other boot', requestArgs({ boot: boot(5) }), () => {}, {}, /guest boot differs/],
+    ['restarted daemon', requestArgs(), () => {}, { LAB_CORE_INVOCATION: '2'.repeat(32) }, /daemon is not the recorded live unit/],
+    ['stopped supervisor', requestArgs(), () => {}, { LAB_SUPERVISOR_STATE: 'inactive' }, /supervisor is not the recorded live unit/],
+    ['other installation', requestArgs({ installation: node(8) }), () => {}, {}, /another installation or node/],
+    ['other node', requestArgs({ node: node(5) }), () => {}, {}, /another installation or node/],
+    ['empty scope', requestArgs(), f => writeFileSync(join(f.scope, 'cgroup.events'), 'populated 0\n'), {}, /scope is not populated/],
+    ['other PID', requestArgs({ pid: '322' }), () => {}, {}, /observed QEMU is not in the execution scope/],
+    ['restarted QEMU', requestArgs(), f => writeFileSync(join(f.guest, 'proc/321/stat'), qemuStat(100)), {}, /observed QEMU changed/],
+    ['zombie', requestArgs(), f => writeFileSync(join(f.guest, 'proc/321/stat'), qemuStat(99).replace(' S ', ' Z ')), {}, /observed QEMU changed/],
+    ['other permit', requestArgs({ permit: '8' }), () => {}, {}, /not the one the supervisor armed/],
+    ['old deadline', requestArgs({ not_after: '190000000000' }), () => {}, {}, /not the one the supervisor armed/],
+    ['stopped', requestArgs(), f => f.journal(...f.armed, f.placement({ event: 'stop', permit, stopped_ns: '1', cause: 'unrequested' })),
+      {}, /not the one the supervisor armed/],
+    ['too close', requestArgs(), f => writeFileSync(join(f.guest, 'proc/uptime'), '166.00 1.00\n'), {}, /too close/],
+    ['unsafe directory', requestArgs(), f => mkdirSync(f.sleepDir), { LAB_DIR_STAT: '0:777' }, /not root-owned and private/],
+    ['foreign directory', requestArgs(), f => mkdirSync(f.sleepDir), { LAB_DIR_STAT: '1000:700' }, /not root-owned and private/],
+    ['linked directory', requestArgs(), f => symlinkSync(f.root, f.sleepDir), {}, /not root-owned and private/],
+    ['leftover temporary', requestArgs(), f => { mkdirSync(f.sleepDir); writeFileSync(f.temp, ''); }, {}, /temporary sleep request already exists/],
+    ['version 1 nonce', requestArgs({ nonce: '00000000-0000-1000-8000-000000000001' }), () => {}, {}, /invalid sleep request/],
+    ['hex permit', requestArgs({ permit: '0x7' }), () => {}, {}, /invalid sleep request/],
+  ]) {
+    const each = helperFixture(t);
+    setup(each);
+    const result = each.call('h1', 'sleep-request', args, env);
+    assert.notEqual(result.status, 0, label);
+    assert.match(result.stderr, pattern, `${label}: ${result.stderr}`);
+    assert.ok(!existsSync(each.request) || label === 'linked directory', label);
+  }
+  assert.match(fixture.call('h1', 'sleep-request', requestArgs().slice(1)).stderr, /eleven arguments/);
+});
+
+test('phase1 pause expiry guest removes only the request its nonce wrote, idempotently and after an interrupted create', t => {
+  const fixture = helperFixture(t);
+  const clear = (env = {}) => {
+    const result = fixture.call('h1', 'sleep-clear', [execution, nonce], env);
+    assert.equal(result.status, 0, result.stderr);
+    const { outcome, temp_removed: temp, present_after: present } = JSON.parse(result.stdout);
+    return { outcome, temp, present };
+  };
+  // No directory, then no file: nothing to do.
+  assert.deepEqual(clear(), { outcome: 'absent', temp: false, present: false });
+  assert.equal(fixture.call('h1', 'sleep-request', requestArgs()).status, 0);
+  assert.deepEqual(clear(), { outcome: 'removed', temp: false, present: false });
+  assert.ok(!existsSync(fixture.request));
+  assert.deepEqual(clear(), { outcome: 'absent', temp: false, present: false });
+  // Interrupted before the link, and between the link and the removal of the temporary name.
+  writeFileSync(fixture.temp, '{"execution"');
+  assert.deepEqual(clear(), { outcome: 'absent', temp: true, present: false });
+  const body = JSON.stringify({ execution, permit, boot: boot(4), nonce, not_after_ns: '200000000000' });
+  writeFileSync(fixture.temp, body);
+  writeFileSync(fixture.request, body);
+  assert.deepEqual(clear(), { outcome: 'removed', temp: true, present: false });
+  assert.ok(!existsSync(fixture.temp) && !existsSync(fixture.request));
+  // Another nonce's request, a link or a file another user owns stays.
+  writeFileSync(fixture.request, body.replace(nonce, '00000000-0000-4000-8000-000000000001'));
+  assert.deepEqual(clear(), { outcome: 'foreign', temp: false, present: true });
+  rmSync(fixture.request);
+  writeFileSync(fixture.request, body);
+  assert.deepEqual(clear({ LAB_FILE_UID: '1000' }), { outcome: 'foreign', temp: false, present: true });
+  rmSync(fixture.request);
+  symlinkSync(join(fixture.root, 'journal'), fixture.request);
+  assert.deepEqual(clear(), { outcome: 'foreign', temp: false, present: true });
+  assert.ok(existsSync(join(fixture.root, 'journal')));
+  rmSync(fixture.request);
+  assert.match(fixture.call('h1', 'sleep-clear', [execution, nonce], { LAB_DIR_STAT: '0:777' }).stderr, /not root-owned and private/);
+  assert.match(fixture.call('h1', 'sleep-clear', [execution, 'x']).stderr, /invalid sleep request selector/);
+  assert.match(fixture.call('c1', 'sleep-clear', [execution, nonce]).stderr, /host slot only/);
+  for (const removed of ['managed-vm', 'pause-unit', 'resume', 'qmp']) {
+    assert.match(fixture.call('h1', removed, [execution]).stderr, /unknown pause-expiry operation/, removed);
+  }
 });
 
 test('phase1 pause expiry guest reads the mesh kernel deadline and classifies pings without their text', t => {
-  const { root, call } = guestFixture(t);
+  const { root, call } = helperFixture(t);
   const mesh = call('h1', 'mesh');
   assert.equal(mesh.status, 0, mesh.stderr);
-  assert.deepEqual(JSON.parse(mesh.stdout), { boot: boot(4), sampled_boottime_ns: '1234560000000', gate: 'open',
+  assert.deepEqual(JSON.parse(mesh.stdout), { boot: boot(4), sampled_boottime_ns: '100000000000', gate: 'open',
     condition: 'mesh_enforced', observed_at: 1766000000, grant_revision: 7,
     kernel_deadline: { boot: boot(4), secs: '1300', nanos: '250000000' } });
   const ping = (kind, address, mode) => {
     const result = call('h1', 'ping', [kind, address, '5'], { LAB_PING: mode });
     assert.equal(result.status, 0, result.stderr);
     const { sent, received, error, started_boottime_ns: started } = JSON.parse(result.stdout);
-    assert.equal(started, '1234560000000');
+    assert.equal(started, '100000000000');
     return { sent, received, error };
   };
   assert.deepEqual(ping('overlay', 'fd00::5', 'ok'), { sent: 5, received: 5, error: null });
@@ -1136,15 +876,17 @@ test('phase1 pause expiry entry point refuses without the phase1 lab profile or 
   mkdirSync(bin);
   writeFileSync(join(bin, 'limactl'), `#!/bin/sh\ntouch "${join(root, 'lima-called')}"\nexit 1\n`, { mode: 0o755 });
   const script = fileURLToPath(new URL('./pause-expiry.mjs', import.meta.url));
-  const args = ['--receipt=r.json', `--workload=${workload}`, '--target=cnv-lab-h1', join(root, 'run')];
   const env = { ...process.env, PATH: bin + ':' + process.env.PATH };
   delete env.CANAVERAL_LAB_PROFILE;
-  const unprofiled = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env });
-  assert.equal(unprofiled.status, 1);
-  assert.match(unprofiled.stderr, /Set CANAVERAL_LAB_PROFILE=phase1/);
-  const empty = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8',
-    env: { ...env, CANAVERAL_LAB_PROFILE: 'phase1', CANAVERAL_LAB_HOME: join(root, 'home') } });
-  assert.equal(empty.status, 1);
-  assert.match(empty.stderr, /lab pause-expiry: Unexpected lab list output/);
+  for (const args of [['--receipt=r.json', `--workload=${workload}`, '--target=cnv-lab-h1', join(root, 'run')],
+    ['--receipt=r.json', '--target=cnv-lab-h1', `--clear-request=${execution},${nonce}`]]) {
+    const unprofiled = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env });
+    assert.equal(unprofiled.status, 1);
+    assert.match(unprofiled.stderr, /Set CANAVERAL_LAB_PROFILE=phase1/);
+    const empty = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8',
+      env: { ...env, CANAVERAL_LAB_PROFILE: 'phase1', CANAVERAL_LAB_HOME: join(root, 'home') } });
+    assert.equal(empty.status, 1);
+    assert.match(empty.stderr, /lab pause-expiry: Unexpected lab list output/);
+  }
   assert.ok(!existsSync(join(root, 'run')) && !existsSync(join(root, 'lima-called')));
 });
