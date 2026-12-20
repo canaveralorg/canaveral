@@ -585,12 +585,13 @@ its run is launched. Whatever it then finds, the execution has used its only
 request, so a refused or later file is never read. The checks:
 
 - `/etc/canaveral-lab-guest` is a regular file owned by root, not a link.
-- The directory is owned by root, is not a link, and is not writable by group
-  or other.
-- The file is a regular file owned by root, not a symbolic link and with one
-  hard link, has no group or other permissions, and holds at most 1,024 bytes.
-  Write it under another name in the same directory, private from creation,
-  and rename it into place.
+- Root owns the directory and file. Their group is the supervisor worker's
+  primary group (`canaveral-supervisor`). The directory has mode `0750` and
+  the file has mode `0640`. The unprivileged worker can read the request.
+  Only root can write or replace it.
+- Neither path may be a symbolic link. The file is regular, has one hard
+  link and holds at most 1,024 bytes. Write it under a private temporary name
+  in the same directory, set the group and mode, then rename it into place.
 - It is exactly `{"execution","permit","boot","nonce","not_after_ns"}`, every
   value a string. UUIDs are lowercase and hyphenated; `nonce` is a version 4
   UUID. `permit` and `not_after_ns` are canonical nonzero decimals.

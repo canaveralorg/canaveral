@@ -16,7 +16,9 @@
 //! While it waits for a request it announces each armed deadline the
 //! watchdog enforces in an `armed` record, the value a request must name.
 
-use super::{Binding, Driver, Event, Exact, Path, PathBuf, SampleClock, ScopeProbe, State};
+#[cfg(test)]
+use super::Path;
+use super::{Binding, Driver, Event, Exact, PathBuf, SampleClock, ScopeProbe, State};
 use canaveral_supervisor::{Instant, Outcome, Report};
 use canaverald::compute::protected::session_device::VmState;
 use serde::Deserialize;
@@ -43,6 +45,8 @@ pub(super) struct Guard {
     directory: PathBuf,
     /// The only owner of the marker, the directory and the request.
     owner: u32,
+    /// Primary group of the unprivileged worker, with read access only.
+    reader: u32,
     /// The least interval between two reads of the request path.
     poll: Duration,
     /// The longest the boot clock may stand still while the VM is paused.
@@ -58,6 +62,7 @@ pub(super) fn installed() -> Option<Guard> {
         marker: "/etc/canaveral-lab-guest".into(),
         directory: "/run/canaveral-lab-sleep".into(),
         owner: 0,
+        reader: rustix::process::getegid().as_raw(),
         poll: Duration::from_millis(500),
         stall: Duration::from_secs(5),
         slack: Duration::from_secs(5),
@@ -72,6 +77,7 @@ impl Guard {
             marker: root.join("canaveral-lab-guest"),
             directory: root.join("canaveral-lab-sleep"),
             owner: rustix::process::geteuid().as_raw(),
+            reader: rustix::process::getegid().as_raw(),
             poll: Duration::ZERO,
             stall: Duration::from_secs(30),
             slack: Duration::from_secs(5),
@@ -88,6 +94,10 @@ impl Guard {
 
     pub(super) fn with_owner(self, owner: u32) -> Self {
         Self { owner, ..self }
+    }
+
+    pub(super) fn with_reader(self, reader: u32) -> Self {
+        Self { reader, ..self }
     }
 
     pub(super) fn with_stall(self, stall: Duration) -> Self {
@@ -189,17 +199,22 @@ impl Guard {
         execution: Uuid,
     ) -> Result<Request, &'static str> {
         let marker = fs::symlink_metadata(&self.marker).map_err(|_| "not_lab_guest")?;
-        if !marker.is_file() || marker.uid() != self.owner {
+        if !marker.is_file() || marker.uid() != self.owner || marker.mode() & 0o022 != 0 {
             return Err("not_lab_guest");
         }
         let held = directory.metadata().map_err(|_| "directory")?;
-        if !held.is_dir() || held.uid() != self.owner || held.mode() & 0o022 != 0 {
+        if !held.is_dir()
+            || held.uid() != self.owner
+            || held.gid() != self.reader
+            || held.mode() & 0o7777 != 0o750
+        {
             return Err("directory");
         }
         let metadata = file.metadata().map_err(|_| "file")?;
         if !metadata.is_file()
             || metadata.uid() != self.owner
-            || metadata.mode() & 0o077 != 0
+            || metadata.gid() != self.reader
+            || metadata.mode() & 0o7777 != 0o640
             || metadata.nlink() != 1
             || metadata.len() > REQUEST_LIMIT
         {

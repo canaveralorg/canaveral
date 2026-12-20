@@ -22,7 +22,14 @@ fn private_root() -> tempfile::TempDir {
 fn lab_guest(guard: &Guard) {
     fs::write(guard.marker(), b"").unwrap();
     fs::create_dir(guard.directory()).unwrap();
-    fs::set_permissions(guard.directory(), fs::Permissions::from_mode(0o755)).unwrap();
+    // macOS inherits the parent directory's group, including in /tmp.
+    std::os::unix::fs::chown(
+        guard.directory(),
+        None,
+        Some(rustix::process::getegid().as_raw()),
+    )
+    .unwrap();
+    fs::set_permissions(guard.directory(), fs::Permissions::from_mode(0o750)).unwrap();
 }
 
 /// Write the request as a lab must: private from creation, then renamed into
@@ -39,7 +46,7 @@ fn write_request(guard: &Guard, execution: Uuid, body: &[u8]) -> PathBuf {
         .unwrap();
     file.write_all(body).unwrap();
     drop(file);
-    fs::set_permissions(&staged, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::set_permissions(&staged, fs::Permissions::from_mode(0o640)).unwrap();
     fs::rename(&staged, &path).unwrap();
     path
 }
@@ -85,6 +92,14 @@ fn the_guard_reads_only_a_private_root_owned_request_with_the_exact_schema() {
     let foreign = guard.clone().with_owner(uid.wrapping_add(1));
     assert_eq!(read(&foreign), Some(Err("not_lab_guest")));
 
+    // The worker's primary group must have read access and no other group may have it.
+    let gid = rustix::process::getegid().as_raw();
+    let other_group = guard.clone().with_reader(gid.wrapping_add(1));
+    assert_eq!(read(&other_group), Some(Err("directory")));
+
+    fs::set_permissions(guard.marker(), fs::Permissions::from_mode(0o664)).unwrap();
+    assert_eq!(read(&guard), Some(Err("not_lab_guest")));
+
     // The marker must be a plain file, not missing and not a link.
     fs::remove_file(guard.marker()).unwrap();
     assert_eq!(read(&guard), Some(Err("not_lab_guest")));
@@ -96,11 +111,11 @@ fn the_guard_reads_only_a_private_root_owned_request_with_the_exact_schema() {
     fs::write(guard.marker(), b"").unwrap();
 
     // The directory may not be writable by group or other, nor a link.
-    for mode in [0o775, 0o757] {
+    for mode in [0o700, 0o755, 0o775, 0o757, 0o2750] {
         fs::set_permissions(guard.directory(), fs::Permissions::from_mode(mode)).unwrap();
         assert_eq!(read(&guard), Some(Err("directory")));
     }
-    fs::set_permissions(guard.directory(), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(guard.directory(), fs::Permissions::from_mode(0o750)).unwrap();
     let moved = root.path().join("moved");
     fs::rename(guard.directory(), &moved).unwrap();
     std::os::unix::fs::symlink(&moved, guard.directory()).unwrap();
@@ -109,9 +124,11 @@ fn the_guard_reads_only_a_private_root_owned_request_with_the_exact_schema() {
     fs::rename(&moved, guard.directory()).unwrap();
 
     // The file must be private, a single link, small and not a symlink.
+    for mode in [0o600, 0o660, 0o644, 0o4640] {
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(read(&guard), Some(Err("file")));
+    }
     fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
-    assert_eq!(read(&guard), Some(Err("file")));
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     let second = guard.directory().join("second-link");
     fs::hard_link(&path, &second).unwrap();
     assert_eq!(read(&guard), Some(Err("file")));
@@ -122,7 +139,7 @@ fn the_guard_reads_only_a_private_root_owned_request_with_the_exact_schema() {
     assert_eq!(read(&guard), Some(Err("file")));
     let target = root.path().join("target.json");
     fs::write(&target, &valid).unwrap();
-    fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o640)).unwrap();
     fs::remove_file(&path).unwrap();
     std::os::unix::fs::symlink(&target, &path).unwrap();
     assert_eq!(read(&guard), Some(Err("file")));
