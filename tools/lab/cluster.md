@@ -962,9 +962,11 @@ The runner reads each voter's `status --local --system` through
 `proof5-guest.sh status`, which reads the guest's realtime first. A status
 is fresh only if `daemonRunning` and `raftRunning` are true and
 `observedAt` is less than 10 seconds before that sample. The daemon reports
-`lastApplied` even from a stale report. An applied index therefore
-confirms progress only from a fresh report whose `observedAt` second is later
-than a sample that the same guest took after the write or election.
+`lastApplied` even from a stale report. It reads the index before stamping
+`observedAt`, so the first report after a write or election may carry an
+older index. The runner waits for a report stamped in a later second than
+the guest sample taken after the action, then takes the index from a
+second, strictly later report on the same boot.
 Every fault is a `lab fault-group ... raft-requests-one-way` cut, ended by
 its ID with `lab fault-heal`. Call c1 the actor, the peer the target, and the
 other two voters the interim and quiet voters.

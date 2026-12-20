@@ -601,7 +601,7 @@ test('phase1 proof 5 requires a live renewal grant at each new leader\'s term fo
 
 test('phase1 proof 5 confirms applied progress only from fresh status reports written after each action', async () => {
   const sampled = 1_766_000_100_500_000_000n;
-  const fresh = { service_state: 'active', daemon_running: true, raft_running: true, observed_at: 1_766_000_100,
+  const fresh = { boot_id: boot(1), service_state: 'active', daemon_running: true, raft_running: true, observed_at: 1_766_000_100,
     sampled_realtime_ns: String(sampled), last_applied: 50 };
   assert.equal(proof5StatusFresh(fresh), true);
   assert.equal(proof5AppliedAfter(fresh), 50);
@@ -612,9 +612,17 @@ test('phase1 proof 5 confirms applied progress only from fresh status reports wr
   }
   assert.equal(proof5AppliedAfter({ ...fresh, last_applied: null }), null);
   // A report from the reference's own second may predate the reference.
-  const reference = { sampled_realtime_ns: String(sampled - 400_000_000n) };
+  const reference = { boot_id: boot(1), sampled_realtime_ns: String(sampled - 400_000_000n) };
   assert.equal(proof5AppliedAfter(fresh, reference), null);
-  assert.equal(proof5AppliedAfter(fresh, { sampled_realtime_ns: String(sampled - 600_000_000n) }), 50);
+  const before = { boot_id: boot(1), sampled_realtime_ns: String(sampled - 600_000_000n) };
+  // The first loop stamped after the write may have read lastApplied before it.
+  assert.equal(proof5AppliedAfter(fresh, before), null);
+  const next = { ...fresh, last_applied: 51, observed_at: fresh.observed_at + 2, sampled_realtime_ns: String(sampled + 2n * second) };
+  assert.equal(proof5AppliedAfter(next, before, [fresh]), 51);
+  assert.equal(proof5AppliedAfter(next, before, [next]), null);
+  assert.equal(proof5AppliedAfter(next, before, [{ ...fresh, boot_id: boot(2) }]), null);
+  assert.equal(proof5AppliedAfter(next, before, [{ ...fresh, daemon_running: false }]), null);
+  assert.equal(proof5AppliedAfter(next, reference, [fresh]), null);
   assert.equal(proof5AppliedAfter(fresh, { error: 'x' }), null);
   // The record keeps the daemon's own field names' values.
   assert.deepEqual(proof5StatusRecord({ boot_id: boot(1), service_state: 'active', daemonRunning: true, raftRunning: true,
@@ -632,7 +640,9 @@ test('phase1 proof 5 confirms applied progress only from fresh status reports wr
   assert.equal(written.why, 'split: after write');
   const confirming = evidence.rounds[progress.round];
   for (const guest of ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-c4']) {
-    assert.ok(BigInt(confirming.status[guest].observed_at) * second > BigInt(written.status[guest].sampled_realtime_ns), guest);
+    assert.ok(evidence.rounds.slice(written.index + 1, confirming.index).some(round =>
+      BigInt(round.status[guest].observed_at) * second > BigInt(written.status[guest].sampled_realtime_ns) &&
+      round.status[guest].observed_at < confirming.status[guest].observed_at), guest);
   }
   assert.ok(progress.leader_applied > progress.before['cnv-lab-c1']);
   assert.ok(progress.applied['cnv-lab-c3'] >= progress.leader_applied && progress.target_applied < progress.leader_applied);

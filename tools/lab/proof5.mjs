@@ -185,15 +185,18 @@ export function proof5StatusFresh(state) {
   const sampled = BigInt(state.sampled_realtime_ns);
   return observed <= sampled && sampled - observed < seconds(proof5Limits.status_live_s);
 }
-// The applied index of a fresh report written after `reference` was sampled
-// on the same guest. observedAt is whole seconds, so a report from a later
-// second than the reference's sample was certainly made after it.
-export function proof5AppliedAfter(state, reference) {
+// The daemon reads lastApplied at the start of its status loop and stamps
+// observedAt at the end. A first post-action report can still contain an
+// older read. A distinct, later report must have started after that loop.
+export function proof5AppliedAfter(state, reference, intervening = []) {
   if (!proof5StatusFresh(state) || !Number.isSafeInteger(state.last_applied) || state.last_applied < 0) return null;
   if (reference === undefined) return state.last_applied;
-  if (!ns.test(reference?.sampled_realtime_ns ?? '') ||
-      BigInt(state.observed_at) * 1_000_000_000n <= BigInt(reference.sampled_realtime_ns)) return null;
-  return state.last_applied;
+  if (!ns.test(reference?.sampled_realtime_ns ?? '') || !uuid.test(state.boot_id ?? '') || state.boot_id !== reference.boot_id) return null;
+  const boundary = BigInt(reference.sampled_realtime_ns);
+  const witnessed = intervening.some(prior => proof5StatusFresh(prior) && prior.boot_id === state.boot_id &&
+    BigInt(prior.observed_at) * 1_000_000_000n > boundary && prior.observed_at < state.observed_at &&
+    BigInt(prior.sampled_realtime_ns) < BigInt(state.sampled_realtime_ns));
+  return witnessed ? state.last_applied : null;
 }
 const leaderOf = (states, voters) => {
   const seen = voters.map(slot => (proof5StatusFresh(states[slot.guest]) ? states[slot.guest].leader : null));
@@ -439,16 +442,17 @@ export async function runProof5(plan, io, output) {
     requireProof5(entry.status === 'created', `The ${phase} write through ${actor.guest} was not confirmed created.`);
     return entry;
   };
-  // Waits until `leader`'s fresh report written after `reference` gives a
-  // baseline applied index, then until every follower's fresh report
-  // written after `reference` has applied at least that much.
+  const appliedSince = (round, slot, reference) => proof5AppliedAfter(statusOf(round, slot),
+    statusOf(reference, slot), evidence.rounds.slice(reference.index + 1, round.index).map(prior => statusOf(prior, slot)));
+  // Both the leader's baseline and each follower's index must come from
+  // a loop that started after this guest sampled the action boundary.
   const caughtUp = (leader, term, followers, reference, message, why, extra = () => true) => {
     let baseline = null;
     return waitFor(round => {
       if (!ledBy(round, leader, term)) return false;
-      baseline ??= proof5AppliedAfter(statusOf(round, leader), statusOf(reference, leader));
+      baseline ??= appliedSince(round, leader, reference);
       const applied = Object.fromEntries(followers.map(slot =>
-        [slot.guest, proof5AppliedAfter(statusOf(round, slot), statusOf(reference, slot))]));
+        [slot.guest, appliedSince(round, slot, reference)]));
       return baseline !== null && followers.every(slot => applied[slot.guest] !== null && applied[slot.guest] >= baseline) &&
         extra(round, baseline) && { round: round.index, reference_round: reference.index, leader_applied: baseline, applied };
     }, proof5Limits.catchup_s * 1000, message, why);
@@ -569,11 +573,11 @@ export async function runProof5(plan, io, output) {
     const progress = await caughtUp(actor, before.leader.term, [interim, quiet], written,
       `The fresh write did not reach ${interim.guest} and ${quiet.guest} while ${target.guest} lagged.`, 'split: progress',
       (round, lead) => {
-        const lagging = proof5AppliedAfter(statusOf(round, target), statusOf(written, target));
+        const lagging = appliedSince(round, target, written);
         return lead > pre[actor.guest] && lagging !== null && lagging < lead;
       });
     progress.before = pre;
-    progress.target_applied = proof5AppliedAfter(statusOf(evidence.rounds[progress.round], target), statusOf(written, target));
+    progress.target_applied = appliedSince(evidence.rounds[progress.round], target, written);
     evidence.phases.split = { cut: split.id, write: first.id, progress };
     await awaitEvent(actor, event => event.message === proof5Messages.dropped && event.cut === split.id &&
       event.peer === target.node_id && event.frame_type === 'Append', 'No dropped Append was logged.', 'split');
