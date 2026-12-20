@@ -301,6 +301,9 @@ test('phase1 drain move drains once from c1, records both clocks and undoes its 
   assert.deepEqual(evidence.result.timeline.double_populated_rounds, []);
   assert.deepEqual(Object.keys(evidence.clocks).sort(), ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-c4', 'cnv-lab-h1', 'cnv-lab-h2']);
   assert.equal(evidence.result.timeline.destination_launch.permit, '8');
+  const finalReceipt = io.calls.findLastIndex(call => call[2] === 'receipts');
+  const finalClock = io.calls.findLastIndex(call => call[2] === 'proof4-clock');
+  assert.ok(finalReceipt > 0 && finalClock > finalReceipt, 'journal reads must finish before the closing clock sample');
   assert.deepEqual(evidenceOf(io).result, JSON.parse(JSON.stringify(evidence.result)));
 });
 
@@ -321,6 +324,7 @@ test('phase1 drain move binds withdrawal, stop, permit bracket and launch to one
     return assessDrainMove(plan, sample);
   };
   for (const change of [
+    sample => { sample.receipts[leader] = sample.receipts[leader].filter(row => row.stage !== 'initial_authority'); },
     sample => { sample.withdrawals[old][0].permit = '17'; },
     sample => { sample.withdrawals[old][0].refusal = 'not_found'; },
     (_, permit) => { permit.incarnation = '2'; },

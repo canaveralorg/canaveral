@@ -211,6 +211,9 @@ export function assessDrainMove(plan, evidence) {
   const lastOldDeadline = oldGrants.map(row => row.grantDeadlineHostBootNs).filter(value => ns.test(value ?? ''))
     .reduce((a, b) => (a && big(a) > big(b) ? a : b), null);
   if (newExecution && !newGrants.length) missing.push('No renewal grant for the destination execution.');
+  if (newExecution && !newRows.some(row => row.stage === 'initial_authority' && row.outcome === 'granted')) {
+    missing.push('No initial authority grant for the destination execution.');
+  }
   const firstNew = newRows.map(row => ({ row, at: map(row.control, row.received?.boot_id, row.received?.boot_ns) }))
     .filter(entry => entry.at).sort((a, b) => (big(a.at.earliest_ns) < big(b.at.earliest_ns) ? -1 : 1))[0];
 
@@ -632,8 +635,6 @@ export async function runDrainMove({ receipt, hostName, descriptor, vmId, output
   try {
     if (evidence.status !== 'refused' && evidence.status !== 'unsupported') {
       if (!abort.signal.aborted) {
-        const anchors = await calibrateAll();
-        for (const slot of calibrated) evidence.clocks[slot.guest] = { before: before[slot.guest], after: anchors[slot.guest] };
         const collect = async (key, slots, operation, ...args) => {
           const rows = await Promise.all(slots.map(slot => timed(() => io.guest(slot, operation, ...args, since(slot)))));
           rows.forEach((row, i) => { evidence[key][slots[i].guest] = row.error ? { error: row.error } : row.value; });
@@ -649,6 +650,10 @@ export async function runDrainMove({ receipt, hostName, descriptor, vmId, output
         evidence.after.status = status.map(row => row.error ? { error: row.error } : row.value);
         evidence.after.nodes = nodes.error ? { error: nodes.error } : nodes.value;
         evidence.after.vm = vm.error ? undefined : vm.value;
+        // Renewals continue while the journals are read. Close each clock
+        // bracket only once its last event has been collected.
+        const anchors = await calibrateAll();
+        for (const slot of calibrated) evidence.clocks[slot.guest] = { before: before[slot.guest], after: anchors[slot.guest] };
       }
       evidence.result = assessDrainMove(plan, evidence);
       evidence.status = evidence.result.verdict;
