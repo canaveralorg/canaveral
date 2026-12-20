@@ -1936,17 +1936,23 @@ coverage:
           - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::quarantine_survives_a_copy_of_the_records_and_corrupt_fences_fail_closed
   - capabilities:
       - feature:lease-recovery-old-epoch-refusal
+      - feature:lease-recovery-exact-epoch-admission
     checks:
       - job: core/foundation-store
         tests:
           - canaveral_store::recovery::tests::restarted_epoch_refuses_stale_voter_and_append
           - canaveral_store::replication::tls::tests::store_certificate_requires_epoch
+          - canaveral_store::replication::tests::dispatch_admits_only_the_local_epoch
+          - canaveral_store::replication::tests::tls_processes::tls_admits_only_the_local_epoch
       - job: core/foundation
         tests:
           - canaverald-bin::node_enrolment::control::recovery_tests::enrolment_survives_sigkill_at_every_durable_boundary
           - canaverald-bin::node_enrolment::control::recovery_tests::epochless_offer_counts_as_initial_epoch
           - canaverald-bin::node_enrolment::control::recovery_tests::recovered_control_port_refuses_stale_and_epochless_requests
           - canaverald-bin::node_enrolment::control::recovery_tests::stale_and_epochless_enrolment_leave_join_tokens_unused
+          - canaverald-bin::node_enrolment::control::recovery_tests::control_admission_matches_the_local_epoch_exactly
+          - canaverald-bin::node_enrolment::control::recovery_tests::control_port_enrols_only_at_the_local_epoch
+          - canaverald-bin::node_enrolment::member::tests::first_checkpoint_must_name_the_members_epoch
   - capabilities:
       - feature:snapshot-build-backoff
     checks:

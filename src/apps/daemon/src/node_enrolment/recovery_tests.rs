@@ -559,3 +559,240 @@ async fn recovered_control_port_refuses_stale_and_epochless_requests() {
         .await
         .unwrap();
 }
+
+/// Each request kind is admitted at exactly the local epoch. An older claim
+/// keeps the structured refusal, and zero or a newer claim gets the refusal
+/// its handler gives an invalid request, in the initial and a later epoch.
+#[tokio::test]
+async fn control_admission_matches_the_local_epoch_exactly() {
+    use canaveral_supervisor::renewal::Message;
+
+    let mut heartbeat = super::renewal_tests::heartbeat_tls().await.heartbeat;
+    let directory = tempfile::tempdir().unwrap();
+    let inventory = canaverald::inventory(directory.path(), true).await.unwrap();
+    let enrol = |epoch| Request::Enrol {
+        epoch,
+        installation_id: Uuid::nil(),
+        operation_id: Uuid::nil(),
+        node_id: Uuid::nil(),
+        previous_incarnation: None,
+        name: String::new(),
+        inventory: inventory.clone(),
+        mesh_public_key: String::new(),
+        token: String::new(),
+        csr: String::new(),
+        proof: String::new(),
+    };
+    let report = Request::Report {
+        inventory: inventory.clone(),
+        renew: false,
+        confirmed: None,
+    };
+    let mut beat = |epoch| {
+        heartbeat.execution.placement.epoch = epoch;
+        Request::Heartbeat {
+            envelope: STANDARD.encode(Message::Request(heartbeat).encode().unwrap()),
+            attempt: None,
+        }
+    };
+    let old = || Some((Reply::OldEpochV1, "old_epoch"));
+    let rejected = |cause| {
+        Some((
+            Reply::Rejected {
+                code: ErrorCode::InvalidCredentials,
+            },
+            cause,
+        ))
+    };
+    let refused = |reason, not_submitted, cause| {
+        Some((
+            Reply::RenewalRefused {
+                reason,
+                not_submitted,
+                leader: None,
+            },
+            cause,
+        ))
+    };
+    let invalid_beat = || refused(renewal::Refused::InvalidRequest, false, "invalid_request");
+    let newer_beat = || refused(renewal::Refused::UnsupportedEpoch, true, "newer_epoch");
+    let cases = [
+        // An epochless offer and every unversioned request count as epoch 1.
+        (EPOCH, enrol(None), None),
+        (EPOCH, report.clone(), None),
+        (EPOCH, enrol(Some(EPOCH)), None),
+        (EPOCH, enrol(Some(0)), rejected("invalid_request")),
+        (EPOCH, enrol(Some(2)), rejected("newer_epoch")),
+        (EPOCH, enrol(Some(u64::MAX)), rejected("newer_epoch")),
+        (EPOCH, beat(EPOCH), None),
+        (EPOCH, beat(0), invalid_beat()),
+        (EPOCH, beat(2), newer_beat()),
+        (2, enrol(None), old()),
+        (2, report, old()),
+        (2, enrol(Some(EPOCH)), old()),
+        (2, enrol(Some(2)), None),
+        (2, enrol(Some(0)), rejected("invalid_request")),
+        (2, enrol(Some(3)), rejected("newer_epoch")),
+        (2, beat(2), None),
+        (2, beat(0), invalid_beat()),
+        (2, beat(3), newer_beat()),
+        (
+            2,
+            beat(EPOCH),
+            refused(renewal::Refused::OldEpoch, true, "old_epoch"),
+        ),
+    ];
+    let json = |refusal: Option<(Reply, &str)>| {
+        refusal.map(|(reply, cause)| (serde_json::to_value(reply).unwrap(), cause.to_owned()))
+    };
+    for (local, request, expected) in cases {
+        let tag = serde_json::to_value(&request).unwrap();
+        assert_eq!(
+            json(epoch_refusal(local, &request)),
+            json(expected),
+            "local epoch {local}: {tag}"
+        );
+    }
+}
+
+/// Over the control port of a store in the initial epoch, an enrolment that
+/// names epoch zero or a newer epoch is refused before its handler runs and
+/// leaves its join token unused. Epochless and current-epoch enrolments join.
+#[tokio::test]
+async fn control_port_enrols_only_at_the_local_epoch() {
+    use canaveral_domain::{Collection, JoinTokenState, Object, Subject};
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.db");
+    let (store, operator) = super::tests::fixture(directory.path(), &path).await;
+    let ca = control_identity(&store, directory.path(), true, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let inventory = canaverald::inventory(directory.path(), true).await.unwrap();
+    let mut attempts = Vec::new();
+    let epochs = [Some(0), Some(EPOCH + 1), Some(u64::MAX), None, Some(EPOCH)];
+    for (mesh, epoch) in (1u8..).zip(epochs) {
+        let (id, token) = join_token(&store, operator).await;
+        let signing = key().unwrap();
+        let mut request = signed_enrolment(&store, inventory.clone(), token, &signing, epoch);
+        // Each node that joins needs a mesh key of its own.
+        if let Request::Enrol {
+            mesh_public_key, ..
+        } = &mut request
+        {
+            *mesh_public_key = STANDARD.encode([mesh; 32]);
+        }
+        attempts.push((epoch, id, request, signing));
+    }
+    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = socket.local_addr().unwrap();
+    let (stop, receiver) = tokio::sync::watch::channel(());
+    let transport = tokio::spawn({
+        let store = store.clone();
+        let path = directory.path().to_owned();
+        async move {
+            listen(
+                Listener {
+                    socket: Some(socket),
+                    ..Listener::new(None)
+                },
+                store,
+                &path,
+                true,
+                600,
+                None,
+                receiver,
+            )
+            .await;
+        }
+    });
+
+    for (epoch, id, mut request, signing) in attempts {
+        let mut stream = timeout(LIMIT, async {
+            loop {
+                match super::super::member::connect(
+                    &[endpoint],
+                    std::slice::from_ref(&ca.certificate),
+                    None,
+                )
+                .await
+                {
+                    Ok(stream) => break stream,
+                    Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+                }
+            }
+        })
+        .await
+        .expect("control listener did not accept the joining node");
+        let exporter = stream
+            .get_ref()
+            .1
+            .export_keying_material([0; 32], EXPORTER, None)
+            .unwrap();
+        request.sign(&exporter, &signing).unwrap();
+        write_frame(&mut stream, &request, REQUEST_LIMIT)
+            .await
+            .unwrap();
+        let reply = timeout(LIMIT, read_frame::<Reply>(&mut stream, REPLY_LIMIT))
+            .await
+            .unwrap()
+            .unwrap();
+        let current = epoch.unwrap_or(EPOCH) == EPOCH;
+        if current {
+            assert!(
+                matches!(
+                    reply,
+                    Reply::Accepted {
+                        certificate: Some(_),
+                        ..
+                    }
+                ),
+                "epoch {epoch:?}: {}",
+                serde_json::to_value(&reply).unwrap()
+            );
+        } else {
+            assert!(
+                matches!(
+                    reply,
+                    Reply::Rejected {
+                        code: ErrorCode::InvalidCredentials
+                    }
+                ),
+                "epoch {epoch:?}: {}",
+                serde_json::to_value(&reply).unwrap()
+            );
+        }
+        let view = store
+            .read(Query {
+                actor: operator,
+                at: now(),
+                kind: QueryKind::Get(Subject::Object(Object {
+                    collection: Collection::JoinTokens,
+                    id,
+                })),
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        let View::Resource(Resource::JoinToken(token)) = view.value else {
+            panic!("expected join token");
+        };
+        assert_eq!(
+            token.state == JoinTokenState::Available,
+            !current,
+            "epoch {epoch:?}"
+        );
+        assert_eq!(token.used_by.is_none(), !current, "epoch {epoch:?}");
+    }
+    assert_eq!(cluster(&store).await.unwrap().nodes.len(), 3);
+
+    stop.send(()).unwrap();
+    transport.await.unwrap();
+    Arc::try_unwrap(store)
+        .ok()
+        .unwrap()
+        .shutdown()
+        .await
+        .unwrap();
+}

@@ -221,8 +221,13 @@ impl PeerIdentity {
         self.epoch > 0 && self.incarnation > 0
     }
 
+    /// `self` is the local identity, whose epoch is the store marker's, and
+    /// `peer` a claim. Epoch zero names no epoch, so it is invalid, not old.
     fn refuse_old_epoch(self, peer: Self) -> io::Result<()> {
-        if self.installation_id == peer.installation_id && peer.epoch < self.epoch {
+        if self.installation_id == peer.installation_id
+            && peer.epoch != 0
+            && peer.epoch < self.epoch
+        {
             tracing::warn!(
                 cause = "old_epoch",
                 peer_epoch = peer.epoch,

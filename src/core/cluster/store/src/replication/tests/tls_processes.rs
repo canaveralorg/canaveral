@@ -1621,6 +1621,97 @@ async fn control_membership_sigkill_preserves_atomic_trust() {
     }
 }
 
+/// Both TLS handlers take a peer's epoch only from its authenticated leaf and
+/// admit exactly the local epoch, the one the transport's own leaf names. An
+/// inbound peer one epoch older gets the old-epoch refusal. A newer one, or a
+/// leaf at epoch zero, gets the plain refusal. Outbound, a server leaf of an
+/// older epoch than the dialer's is refused as old and a newer one as not the
+/// expected peer.
+#[tokio::test]
+async fn tls_admits_only_the_local_epoch() {
+    use rustls::{pki_types::ServerName, ClientConfig};
+    use tokio::net::TcpStream;
+    let ca = issuer();
+    let identity = |node, epoch| PeerIdentity {
+        installation_id: Uuid::from_u128(241),
+        node_id: Uuid::from_u128(node),
+        incarnation: 1,
+        epoch,
+    };
+    let bind = |identity| {
+        let (leaf, key) = certificate(&ca, identity);
+        TlsTransport::bind(
+            "127.0.0.1:0".parse().unwrap(),
+            roots(ca.der().clone()),
+            vec![leaf],
+            key,
+        )
+    };
+    const OLD: &str = "old recovery epoch; rejoin is required";
+
+    let server = bind(identity(1, 2)).await.unwrap();
+    let address = server.local_addr().unwrap();
+    for (epoch, refusal) in [
+        (1, Some(OLD)),
+        (3, Some(REFUSED)),
+        (u64::MAX, Some(REFUSED)),
+        (0, Some(REFUSED)),
+        (2, None),
+    ] {
+        let (leaf, key) = certificate(&ca, identity(2, epoch));
+        let mut config =
+            ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .unwrap()
+                .with_root_certificates(roots(ca.der().clone()))
+                .with_client_auth_cert(vec![leaf], key)
+                .unwrap();
+        config.alpn_protocols = vec![crate::format::ALPN.to_vec()];
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
+        let client = async {
+            let socket = TcpStream::connect(address).await.unwrap();
+            let name = ServerName::try_from(server.identity().certificate_dns_name()).unwrap();
+            connector.connect(name, socket).await
+        };
+        let (accepted, _client) = tokio::time::timeout(TEST_TIMEOUT, async {
+            tokio::join!(server.accept(), client)
+        })
+        .await
+        .unwrap();
+        match refusal {
+            Some(message) => assert_eq!(
+                accepted.err().unwrap().to_string(),
+                message,
+                "inbound epoch {epoch}"
+            ),
+            None => assert_eq!(accepted.unwrap().peer, identity(2, 2)),
+        }
+    }
+
+    let dialer = bind(identity(3, 2)).await.unwrap();
+    for (epoch, refusal) in [(1, Some(OLD)), (3, Some(REFUSED)), (2, None)] {
+        let target = bind(identity(4, epoch)).await.unwrap();
+        // The dialer expects the target at its own epoch.
+        let peer = Peer {
+            identity: identity(4, 2),
+            addresses: vec![target.local_addr().unwrap()],
+        };
+        let (_, opened) = tokio::time::timeout(TEST_TIMEOUT, async {
+            tokio::join!(target.accept(), dialer.open(&peer))
+        })
+        .await
+        .unwrap();
+        match refusal {
+            Some(message) => assert_eq!(
+                opened.err().unwrap().to_string(),
+                message,
+                "outbound epoch {epoch}"
+            ),
+            None => assert_eq!(opened.unwrap().peer, identity(4, 2)),
+        }
+    }
+}
+
 #[tokio::test]
 async fn obsolete_alpn_is_refused_as_a_version_mismatch() {
     use rustls::{pki_types::ServerName, server::WebPkiClientVerifier, ClientConfig, ServerConfig};

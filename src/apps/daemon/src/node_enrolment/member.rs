@@ -3164,6 +3164,62 @@ mod tests {
         assert!(state.update_trust(proposal(checkpoint), None).unwrap());
     }
 
+    /// The first anchor a control offers must be in the member's own epoch,
+    /// the initial one. An otherwise matching anchor at epoch zero or a
+    /// newer epoch leaves the member unanchored with its pins.
+    #[tokio::test]
+    async fn first_checkpoint_must_name_the_members_epoch() {
+        let ca = authority();
+        let endpoint = "127.0.0.1:10100".parse().unwrap();
+        let mut state = pinned_member(vec![ca.clone()], vec![endpoint]).await;
+        let before = serde_json::to_value(&state).unwrap();
+        let voter = Uuid::from_u128(1);
+        let installation_id = state.installation_id;
+        let at = |epoch| Trust {
+            revision: 1,
+            authorities: vec![ca.clone()],
+            endpoints: vec![endpoint],
+            checkpoint: Some(Checkpoint {
+                installation_id,
+                epoch,
+                position: canaverald::control_proof::Position {
+                    index: 1,
+                    term: 1,
+                    leader: voter,
+                },
+                predecessor: None,
+                voter_sets: vec![[voter].into()],
+                authorities: [(voter, ca.clone())].into(),
+                endpoints: [(voter, vec![endpoint])].into(),
+                api_endpoints: Default::default(),
+                peers: Default::default(),
+                leaf_pins: Default::default(),
+                alternate_leaf_pins: Default::default(),
+                final_disposition: None,
+            }),
+        };
+        for epoch in [0, EPOCH + 1, u64::MAX] {
+            let proposal = at(epoch);
+            assert_eq!(
+                state.check_trust(&proposal, None).unwrap(),
+                TrustView::Refused,
+                "epoch {epoch}"
+            );
+            assert!(
+                !state.update_trust(proposal, None).unwrap(),
+                "epoch {epoch}"
+            );
+            assert_eq!(serde_json::to_value(&state).unwrap(), before);
+        }
+        let current = at(EPOCH);
+        assert_eq!(
+            state.check_trust(&current, None).unwrap(),
+            TrustView::Pinned
+        );
+        assert!(state.update_trust(current, None).unwrap());
+        assert_eq!(state.checkpoint.as_ref().unwrap().epoch, EPOCH);
+    }
+
     #[tokio::test]
     async fn first_checkpoint_must_match_the_persisted_offer_epoch_in_both_directions() {
         let ca = authority();

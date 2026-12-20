@@ -3216,6 +3216,82 @@ async fn frame_and_membership_identity_are_checked_before_dispatch() {
     group.close().await;
 }
 
+/// The request handlers admit a member only at exactly the local epoch. A
+/// sender at epoch zero or a newer epoch gets the plain refusal, not the
+/// old-epoch one meant for a node that must rejoin, and changes no Raft
+/// state. The same member at the local epoch is answered.
+#[tokio::test(start_paused = true)]
+async fn dispatch_admits_only_the_local_epoch() {
+    let seed = 241;
+    let group = Group::start(seed, 3).await;
+    let lane = group.node(0).replication.as_ref().unwrap();
+    let node = lane.node().unwrap();
+    let sender = group.identities[1];
+    assert_eq!(sender.epoch, lane.local.epoch);
+    let state = || async {
+        node.with_raft_state(|state| (*state.vote_ref(), state.log_ids.last().copied()))
+            .await
+            .unwrap()
+    };
+    let before = state().await;
+    let term = before.0.leader_id().term() + 10;
+    for epoch in [0, lane.local.epoch + 1, u64::MAX] {
+        let peer = PeerIdentity { epoch, ..sender };
+        let requests = [
+            Request::Vote {
+                request: VoteRequest {
+                    vote: Vote::new(term, peer.node_id),
+                    last_log_id: None,
+                    leadership_transfer_from: None,
+                },
+                pre_vote: false,
+            },
+            Request::Append(
+                openraft::raft::AppendEntriesRequest {
+                    vote: Vote::new_committed(term, peer.node_id),
+                    prev_log_id: None,
+                    entries: vec![],
+                    leader_commit: None,
+                },
+                false,
+            ),
+            Request::Barrier,
+            Request::Progress,
+            Request::ActiveLeafPin,
+            Request::Voters,
+            Request::Propose(edit(1)),
+        ];
+        for request in requests {
+            let error = lane.dispatch(peer, request, &mut None).await.err();
+            assert_eq!(
+                error.map(|error| error.to_string()).as_deref(),
+                Some(REFUSED),
+                "seed {seed}: epoch {epoch}"
+            );
+        }
+        let frame = wire::Envelope::keepalive(peer, lane.local);
+        assert_eq!(
+            wire::Envelope::parse(&frame)
+                .unwrap()
+                .check(sender, lane.local)
+                .unwrap_err()
+                .to_string(),
+            REFUSED,
+            "seed {seed}: epoch {epoch}"
+        );
+    }
+    assert_eq!(
+        state().await,
+        before,
+        "seed {seed}: refused peer moved Raft"
+    );
+    assert!(matches!(
+        lane.dispatch(sender, Request::Voters, &mut None).await,
+        Ok(wire::Response::Voters { .. })
+    ));
+    group.close().await;
+}
+
 #[tokio::test]
 async fn snapshot_receiver_refuses_a_sender_from_another_epoch() {
     let dir = tempfile::tempdir().unwrap();

@@ -481,6 +481,25 @@ credentials ineligible and require a new incarnation and fresh key.
 Session admission must match the peer's epoch and admitted incarnation
 and key before allowing any Raft or execution authority.
 
+Admission compares each peer-supplied epoch with the local one and never
+takes it for the local one. The store's local epoch is its marker, which
+open matches with the committed epoch record and the transport's own leaf.
+Its TLS handlers, frame check and request handlers admit exactly that
+epoch. An older peer gets the structured old-epoch refusal, and zero or a
+newer one gets the plain refusal. The daemon's control port uses the
+store marker as its local epoch. It refuses an older request with the
+structured reply, as before. It refuses epoch zero as invalid and a
+newer request with the reply its handler gives an invalid one, before
+any handler runs. Enrolment requires the offer's epoch to equal the
+marker's. A member accepts its first checkpoint only at the offer's
+persisted epoch. Legacy files without a pin belong to epoch 1 (D122).
+Every later checkpoint keeps the anchor's epoch. The
+[store](../../store/src/replication/tests.rs),
+[TLS](../../store/src/replication/tests/tls_processes.rs),
+[control](../../../../apps/daemon/src/node_enrolment/recovery_tests.rs) and
+[member](../../../../apps/daemon/src/node_enrolment/member.rs) tests cover
+current, older, newer and zero epochs.
+
 ## Heartbeats and ordinary lease renewal
 
 Build ordinary renewal for an execution that already has verified placement

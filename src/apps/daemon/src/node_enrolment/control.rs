@@ -1324,18 +1324,25 @@ struct Services<'a> {
     wrapping_key_file: &'a Path,
 }
 
-// Unversioned identities and request types belong to the initial epoch.
+// Unversioned identities and request types belong to the initial epoch (D122).
+// The result is the peer's claim, compared with the local epoch and never
+// taken for it.
 fn request_epoch(request: &Request) -> Result<u64, renewal::Refused> {
-    match request {
-        Request::Enrol { epoch, .. } => Ok(epoch.unwrap_or(EPOCH)),
+    let epoch = match request {
+        Request::Enrol { epoch, .. } => epoch.unwrap_or(EPOCH),
         Request::Heartbeat { envelope, .. } => match renewal::decode_message(envelope) {
             Ok(canaveral_supervisor::renewal::Message::Request(heartbeat)) => {
-                Ok(heartbeat.execution.placement.epoch)
+                heartbeat.execution.placement.epoch
             }
-            _ => Err(renewal::Refused::InvalidRequest),
+            _ => return Err(renewal::Refused::InvalidRequest),
         },
-        _ => Ok(EPOCH),
+        _ => EPOCH,
+    };
+    // Zero names no epoch: an epochless request is absent, not zero.
+    if epoch == 0 {
+        return Err(renewal::Refused::InvalidRequest);
     }
+    Ok(epoch)
 }
 
 fn refuse_old_epoch(local_epoch: u64, request_epoch: u64, request: &Request) -> Option<Reply> {
@@ -1357,6 +1364,49 @@ fn refuse_old_epoch(local_epoch: u64, request_epoch: u64, request: &Request) -> 
     } else {
         Reply::OldEpochV1
     })
+}
+
+/// Admit a request only at exactly the local epoch, before any handler runs.
+/// `local_epoch` is the store marker's, which open matched with the committed
+/// epoch record. An older request keeps the structured old-epoch refusal. A
+/// zero or newer one gets the refusal its handler would give an invalid
+/// request, so peers of every version can read it.
+fn epoch_refusal(local_epoch: u64, request: &Request) -> Option<(Reply, &'static str)> {
+    let heartbeat = matches!(request, Request::Heartbeat { .. });
+    let epoch = match request_epoch(request) {
+        Ok(epoch) => epoch,
+        Err(reason) if heartbeat => return Some((reason.reply(), "invalid_request")),
+        Err(_) => {
+            let reply = Reply::Rejected {
+                code: ErrorCode::InvalidCredentials,
+            };
+            return Some((reply, "invalid_request"));
+        }
+    };
+    if let Some(reply) = refuse_old_epoch(local_epoch, epoch, request) {
+        return Some((reply, "old_epoch"));
+    }
+    if epoch == local_epoch {
+        return None;
+    }
+    tracing::warn!(
+        cause = "newer_epoch",
+        request_epoch = epoch,
+        local_epoch,
+        "control request refused"
+    );
+    let reply = if heartbeat {
+        Reply::RenewalRefused {
+            reason: renewal::Refused::UnsupportedEpoch,
+            not_submitted: true,
+            leader: None,
+        }
+    } else {
+        Reply::Rejected {
+            code: ErrorCode::InvalidCredentials,
+        }
+    };
+    Some((reply, "newer_epoch"))
 }
 
 async fn connection(
@@ -1385,12 +1435,7 @@ async fn connection(
     let receipt = heartbeat_receipt::Pending::new(&request, peer.as_deref(), services);
     // Activation temporarily refuses survivor traffic too, until slice 6
     // provides cleanup-gated rejoin and new control credentials.
-    let refusal = match request_epoch(&request) {
-        Ok(epoch) => refuse_old_epoch(store.marker().epoch, epoch, &request)
-            .map(|reply| (reply, "old_epoch")),
-        Err(reason) => Some((reason.reply(), "invalid_request")),
-    };
-    if let Some((reply, cause)) = refusal {
+    if let Some((reply, cause)) = epoch_refusal(store.marker().epoch, &request) {
         if let Some(receipt) = receipt {
             receipt.finish(Some(&reply), "epoch_admission", Some(cause));
         }
@@ -2742,9 +2787,13 @@ async fn enrol(
     else {
         return Err(crypto_error());
     };
+    // The offer's epoch is the joining node's claim: it must name exactly the
+    // epoch of the local store. Enrolment stays in the initial epoch until
+    // rejoin is wired.
+    let local_epoch = store.marker().epoch;
     if installation_id != ca.installation
-        || epoch.unwrap_or(EPOCH) != EPOCH
-        || store.marker().epoch != EPOCH
+        || epoch.unwrap_or(EPOCH) != local_epoch
+        || local_epoch != EPOCH
     {
         return Err(crypto_error());
     }
