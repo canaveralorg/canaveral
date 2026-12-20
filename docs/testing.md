@@ -500,15 +500,18 @@ is the ignored test `offline_rehearsal_on_detached_copies`. It serves a
 disposable Linux rehearsal on detached copies of one survivor of two or two
 of four stopped phase 1 stores, and it is not an end-to-end pass. Stop each
 daemon cleanly, then place the copies in `canaveral-offline-rehearsal`,
-directly inside the OS temporary directory. That directory must be mode
-0700 and owned by the test's user. Every file in it must be a single-link
-regular file of mode 0600 with the same owner:
+directly inside a fresh, private `TMPDIR` on a disposable guest. Export
+`TMPDIR` before running the test. The input directory must be mode 0700 and
+owned by the test's user. Use mode 0600 for each file. The driver requires
+single-link regular files with the same owner and no group or other access.
 
 - `REHEARSAL`, holding exactly `canaveral disposable offline rehearsal copies v1`
   and a newline;
 - `survivor-0.identity.json` and `survivor-0.state.sqlite3`, copies of a
   survivor's `identity.json` and `store/state.sqlite3`, and the same pair
-  numbered 1 for a second survivor;
+  numbered 1 for a second survivor. The daemon marker must include the
+  installation, node, epoch and `replicated: true`. The identity must match
+  the stored marker.
 - `approval-0.json` and, for two survivors, `approval-1.json`, the output of
   `canaveral recovery-key approve` for the manifest with the same number, for
   the intake and publish stages;
@@ -529,7 +532,10 @@ Without the opt-in the test does nothing and says so. Each invocation
 verifies the marker, the allowlist and every digest. It then copies the
 inputs, without opening them for writing, into a fresh private work
 directory (mode 0700, copies mode 0600), works only on those copies and
-removes them before it reports. At the end it checks that no input changed.
+removes them before it reports. It rechecks the input names, file identities,
+sizes and modification times at the end. Seeding also uses a temporary SQLite
+image under `TMPDIR` that a killed process may leave behind. Remove this
+private temporary directory after the run, including any interrupted run.
 It prints `REHEARSAL key=value` counters and outcomes only, never an ID,
 key, signature, receipt, record body or hash.
 
@@ -547,7 +553,8 @@ as intake checks it. `derive` reports, per survivor, whether its log tail
 is applied, its unapplied entries, its snapshot base, its key revision, its
 trusted voters, other members' rows that no longer match the roster,
 learners, node rows and host-only nodes, and its maintenance offers and
-activations, renewal confirmations, loss pins and promise reservations. It also reports the survivor whose log selection would choose.
+activations, active renewal confirmations, loss pins and promise reservations.
+It also reports which survivor's log the selection rule would choose.
 It writes `manifest-<i>.json` per candidate in the format of
 [`recovery_approval.rs`](../src/apps/cli/src/cluster/recovery_approval.rs),
 with an empty `lostHosts`, into a new `canaveral-offline-rehearsal-manifests`
@@ -573,9 +580,11 @@ authentication and a domain effect that applies the domain's own
 `remove_control_authority` under the version the frozen log records (or a
 placeholder when no retained entry records one). No daemon, network,
 transport or TLS is involved. The published store is never started. Host
-fences, a replayed tail, holds, the daemon's replay gate and the real
-signing machine are not exercised, and the three regular tests in the same
-file run the driver only on fixture stores.
+fences, replaying a tail, seeding with holds, the daemon's replay gate and
+the real signing machine remain outside this check. Four regular tests
+use fixture stores. One gives the selected survivor a fully applied log
+with two offers and an activation. Intake succeeds and the driver reports
+`seed=skipped:holds-present` and `publish=skipped`.
 
 The
 [signed intake tests](../src/core/cluster/store/src/recovery/intake_tests.rs)

@@ -25,7 +25,7 @@
 //! signature, receipt, record body or hash.
 //!
 //! The regular tests below run the same driver on private fixture stores in
-//! a private temporary root, and check each refusal of an unsafe input.
+//! a private temporary root, and check the main refusals for unsafe input.
 
 use super::*;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
@@ -411,8 +411,17 @@ impl Inputs {
         let mut copies = Vec::new();
         for index in 0..self.survivors {
             let [identity, store] = survivor_files(index);
-            let marker: StoreMarker = serde_json::from_slice(&self.read_small(&identity, None)?)
-                .or_else(|_| refuse("a survivor identity is not a store identity marker"))?;
+            let identity: ReplicaMarker =
+                serde_json::from_slice(&self.read_small(&identity, None)?)
+                    .or_else(|_| refuse("a survivor identity is not a daemon replica marker"))?;
+            if !identity.replicated {
+                return refuse("a survivor identity is not for a replicated store");
+            }
+            let marker = StoreMarker {
+                installation_id: identity.installation_id,
+                node_id: identity.node_id,
+                epoch: identity.epoch,
+            };
             let directory = work.join(format!("survivor-{index}"));
             fs::DirBuilder::new()
                 .mode(0o700)
@@ -538,6 +547,17 @@ fn parse_digest(text: &str) -> Option<[u8; 32]> {
         *byte = u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).ok()?;
     }
     Some(digest)
+}
+
+/// Only the daemon's replicated identity.json is an input. Its three identity
+/// fields must also match the identity read from the database on open.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReplicaMarker {
+    installation_id: Uuid,
+    node_id: Uuid,
+    epoch: u64,
+    replicated: bool,
 }
 
 /// One survivor's private copy.
@@ -889,8 +909,8 @@ fn read_inspection(
     if membership.get_joint_config().len() != 1 || membership.log_id().is_none() {
         return refused("a survivor copy's roster is joint or not activated");
     }
-    let control = serde_json::to_value(crate::replication::control_state(db)?)
-        .map_err(|_| StoreError::Corrupt)?;
+    let committed = crate::replication::control_state(db)?;
+    let control = serde_json::to_value(&committed).map_err(|_| StoreError::Corrupt)?;
     if !control["pending"].is_null()
         || control["seal_required"].as_bool().unwrap_or(false)
         || crate::replication::pending(db)?.is_some()
@@ -936,15 +956,24 @@ fn read_inspection(
     let Some(tail) = raft::durable_tail(db)? else {
         return refused("a survivor copy has no durable log position");
     };
-    let length = |value: &serde_json::Value| value.as_array().map_or(0, Vec::len) as u64;
+    if tail.index < applied.index {
+        return refused("a survivor's applied position exceeds its log tail");
+    }
     let promises = raft_state::<serde_json::Value>(db, "promise_reservations")?;
+    let reservations = match promises {
+        None => 0,
+        Some(journal) => journal["reservations"]
+            .as_array()
+            .ok_or(StoreError::Corrupt)?
+            .len() as u64,
+    };
     let holds = Holds {
-        maintenance_offers: length(&control["prior_maintenance_offers"])
-            + u64::from(!control["maintenance_offer"].is_null()),
-        maintenance_activations: length(&control["maintenance_activations"]),
+        maintenance_offers: committed.prior_maintenance_offers.len() as u64
+            + u64::from(committed.maintenance_offer.is_some()),
+        maintenance_activations: committed.maintenance_activations.len() as u64,
         renewal_confirmations: count(db, "SELECT count(*) FROM renewal_confirmations")?,
         loss_pins: count(db, "SELECT count(*) FROM loss_pins")?,
-        promise_reservations: promises.map_or(0, |journal| length(&journal["reservations"])),
+        promise_reservations: reservations,
     };
     let mut nodes = 0;
     let mut host_only_nodes = 0;
@@ -1003,7 +1032,7 @@ fn recorded_domain_effect(db: &Connection) -> StorageResult<Option<String>> {
 }
 
 /// Write one manifest per surviving candidate into a fresh private
-/// directory. The CLI signs each with `canaveral recovery approve`.
+/// directory. The CLI signs each with `canaveral recovery-key approve`.
 fn write_manifests(directory: &Path, cut: &Cut) -> Result<(), Refusal> {
     fs::DirBuilder::new()
         .mode(0o700)
@@ -1348,7 +1377,7 @@ struct CliPosition {
     index: u64,
 }
 
-/// Sign a manifest the way `canaveral recovery approve` does, and write
+/// Sign a manifest the way `canaveral recovery-key approve` does, and write
 /// the approval in its output format.
 fn sign_manifest(manifest: &Path) -> Vec<u8> {
     let manifest: CliManifest = serde_json::from_slice(&fs::read(manifest).unwrap()).unwrap();
@@ -1446,7 +1475,10 @@ impl Root {
         root.write(MARKER, MARKER_TEXT.as_bytes());
         for (index, survivor) in survivors.iter().enumerate() {
             let [identity, store] = survivor_files(index);
-            root.write(&identity, &serde_json::to_vec(&survivor.local).unwrap());
+            // Daemon identity.json is a ReplicaMarker, not a bare StoreMarker.
+            let mut replica = serde_json::to_value(survivor.local).unwrap();
+            replica["replicated"] = true.into();
+            root.write(&identity, &serde_json::to_vec(&replica).unwrap());
             root.write(&store, &frozen_bytes(survivor));
         }
         root
@@ -1633,12 +1665,60 @@ async fn the_driver_takes_one_of_two_to_publication_and_stops_before_a_replay_ta
 }
 
 #[tokio::test]
-async fn the_driver_refuses_unsafe_inputs_before_it_copies_anything() {
+async fn the_driver_stops_after_intake_when_the_applied_image_has_maintenance_holds() {
+    let lone = Survivor::with_snapshot(CANDIDATE, false).await;
+    let activation = lone.membership().log_id().unwrap();
+    plant_roster(&[&lone], 2, activation);
+    let intent = intent(2, [2], activation);
+    plant_holds(&lone, &intent, |_, _| {});
+    // The held entries are applied. A nonempty tail would otherwise mask
+    // a driver that silently overlooked an offer or its activation.
+    let db = lone.db();
+    let tail = raft::durable_tail(&db).unwrap().unwrap();
+    save_raft_state(&db, raft::APPLIED, &tail).unwrap();
+    drop(db);
+    let root = Root::new(&[&lone]);
+    let (derived, digest) = root.derive_and_sign(1).await;
+    assert_eq!(derived.get("survivor_0_tail_applied"), Some("true"));
+    assert_eq!(derived.get("survivor_0_maintenance_offers"), Some("2"));
+    assert_eq!(derived.get("survivor_0_maintenance_activations"), Some("1"));
+    let stopped = root.run(Stage::Publish, &digest).await.unwrap();
+    assert_eq!(stopped.get("receipts_collected"), Some("1"));
+    assert_eq!(stopped.get("old_epoch_refusals"), Some("1"));
+    assert_eq!(stopped.get("seed"), Some("skipped:holds-present"));
+    assert_eq!(stopped.get("publish"), Some("skipped"));
+    root.assert_clean();
+}
+
+#[tokio::test]
+async fn the_driver_refuses_unsafe_inputs_and_preserves_every_original() {
     let lone = Survivor::with_snapshot(CANDIDATE, false).await;
     plant_roster(&[&lone], 2, lone.membership().log_id().unwrap());
     let refusal = |text: &str| Some(Refusal(text.into()));
     type Setup = fn(&Root) -> Option<String>;
-    let cases: [(Setup, &str); 11] = [
+    let cases: [(Setup, &str); 13] = [
+        (
+            |root| {
+                let name = &survivor_files(0)[0];
+                let mut marker: serde_json::Value =
+                    serde_json::from_slice(&fs::read(root.input().join(name)).unwrap()).unwrap();
+                marker["replicated"] = false.into();
+                root.write(name, &serde_json::to_vec(&marker).unwrap());
+                Some(root.seal())
+            },
+            "a survivor identity is not for a replicated store",
+        ),
+        (
+            |root| {
+                let name = &survivor_files(0)[0];
+                let mut marker: serde_json::Value =
+                    serde_json::from_slice(&fs::read(root.input().join(name)).unwrap()).unwrap();
+                marker.as_object_mut().unwrap().remove("replicated");
+                root.write(name, &serde_json::to_vec(&marker).unwrap());
+                Some(root.seal())
+            },
+            "a survivor identity is not a daemon replica marker",
+        ),
         (
             |_| Some("0".repeat(64)),
             "an input file does not match its SHA-256 digest",
