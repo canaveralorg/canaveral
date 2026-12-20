@@ -3020,25 +3020,44 @@ async fn the_driver_restarts_with_a_durable_renewal_roster_pin() {
 /// Run the driver's derive, intake, publish and read-back on a private
 /// copy of `survivor`, and keep the published store for inspection.
 async fn published_copy(survivor: &Survivor) -> (tempfile::TempDir, Cut, PublishReceipt) {
+    let (work, cut, _, published) = published_copies(&[survivor]).await;
+    (work, cut, published.receipt)
+}
+
+/// [`published_copy`] of one or two survivors, with the winning candidate's
+/// index and the verified publication.
+async fn published_copies(
+    survivors: &[&Survivor],
+) -> (tempfile::TempDir, Cut, usize, VerifiedPublication) {
     let work = tempfile::tempdir().unwrap();
-    let directory = work.path().join("survivor-0");
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&directory)
-        .unwrap();
-    let path = directory.join(STORE);
-    fs::write(&path, frozen_bytes(survivor)).unwrap();
-    let copies = [CopiedStore {
-        index: 0,
-        path,
-        marker: survivor.local,
-    }];
+    let copies: Vec<_> = survivors
+        .iter()
+        .enumerate()
+        .map(|(index, survivor)| {
+            let directory = work.path().join(format!("survivor-{index}"));
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&directory)
+                .unwrap();
+            let path = directory.join(STORE);
+            fs::write(&path, frozen_bytes(survivor)).unwrap();
+            CopiedStore {
+                index,
+                path,
+                marker: survivor.local,
+            }
+        })
+        .collect();
     let mut report = Report::default();
     let cut = Cut::check(&copies, &mut report).await.unwrap();
-    let manifest = work.path().join("manifest.json");
-    fs::write(&manifest, serde_json::to_vec(&cut.manifest(0)).unwrap()).unwrap();
-    let signed = serde_json::from_slice(&sign_manifest(&manifest)).unwrap();
-    let taken = take_in(&cut, vec![signed], NOW, Flow::Sequential, &mut report)
+    let approvals = (0..copies.len())
+        .map(|index| {
+            let manifest = work.path().join(format!("manifest-{index}.json"));
+            fs::write(&manifest, serde_json::to_vec(&cut.manifest(index)).unwrap()).unwrap();
+            serde_json::from_slice(&sign_manifest(&manifest)).unwrap()
+        })
+        .collect();
+    let taken = take_in(&cut, approvals, NOW, Flow::Sequential, &mut report)
         .await
         .unwrap();
     let published = seed_and_publish(&cut, &taken, &mut report)
@@ -3046,7 +3065,7 @@ async fn published_copy(survivor: &Survivor) -> (tempfile::TempDir, Cut, Publish
         .unwrap()
         .unwrap();
     assert_eq!(report.get("readback"), Some("verified"));
-    (work, cut, published.receipt)
+    (work, cut, taken.candidate, published)
 }
 
 #[tokio::test]

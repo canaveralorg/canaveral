@@ -2237,6 +2237,7 @@ coverage:
           - canaveral_store::recovery::tests::publish::deployed_copy::the_driver_reads_back_a_publication_that_carries_retained_renewals_and_dispatch
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::the_driver_quarantines_and_promotes_the_losing_survivor_but_admits_no_learner
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::the_driver_skips_a_rejoin_it_cannot_rehearse_from_committed_state
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::control::operator_configured_control_admits_the_rejoined_survivor_as_a_learner_across_restart
           - canaveral_store::recovery::tests::publish::deployed_copy::the_read_back_refuses_a_published_store_that_departs_from_the_approved_cut
           - canaveral_store::recovery::tests::recovery_records_authenticated_receipts_idempotently
   - capabilities:

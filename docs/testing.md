@@ -787,6 +787,18 @@ no role, adds no learner and shows no snapshot install or catch-up. The
 detached copy of the surrendered survivor still refuses its old epoch
 (`rejoin_original_image`).
 
+A separate synthetic test,
+`operator_configured_control_admits_the_rejoined_survivor_as_a_learner_across_restart`,
+carries on from that refusal on a private published fixture image. The
+fixture operator grants the control role with the ordinary `ConfigureNode`
+mutation at the node's current version and incarnation, keeping its host
+roles. The domain's learner rule then admits the enrolled key with a fresh CA,
+and an empty learner installs a snapshot, catches up and is still a learner
+after both stores restart. The surrendered copy stays refused. This shows what
+an operator's configuration allows on in-memory transport and a test clock.
+Recovery does not restore the role by itself, the rehearsal on copied data
+never grants it, and the test claims no runtime authority.
+
 The stage's stand-ins are an in-memory network, the test clock, a synthetic
 timing profile committed to the work image, a synthetic mesh key, certificate
 fingerprint and disposable P-256 CA, the empty cleanup report and

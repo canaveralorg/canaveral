@@ -203,6 +203,8 @@ struct Session {
     effect: Arc<DomainRuleEffect>,
     gate: Arc<RehearsalGate>,
     store: Option<SqliteStore>,
+    /// The current start's network, for a test that adds a member to it.
+    network: Option<MemoryNetwork>,
 }
 
 impl Session {
@@ -221,6 +223,7 @@ impl Session {
             }),
             gate: Arc::default(),
             store: None,
+            network: None,
         };
         session.start().await?;
         Ok(session)
@@ -242,6 +245,7 @@ impl Session {
         .or_else(|_| refuse("the rejoin start timed out"))?
         .or_else(|_| refuse("the rejoin start refused the published image"))?;
         self.store = Some(store);
+        self.network = Some(network);
         Ok(())
     }
 
@@ -274,6 +278,32 @@ impl Session {
         }
     }
 
+    /// The managed addition of the returning incarnation as a learner.
+    fn learner_intent(
+        &self,
+        node: &Returning,
+        operation: u128,
+        expected_revision: crate::replication::Revision,
+    ) -> MembershipIntent {
+        let marker = StoreMarker {
+            node_id: node.next.node_id,
+            ..self.marker
+        };
+        MembershipIntent {
+            operation_id: Uuid::from_u128(operation),
+            expected_revision,
+            change: MembershipChange::AddLearner {
+                peer: Peer {
+                    identity: PeerIdentity::from_marker(marker, node.next.incarnation),
+                    addresses: Vec::new(),
+                },
+                ca: learner_ca(),
+                endpoints: Vec::new(),
+                leaf_spki: Some(node.spki.clone()),
+            },
+        }
+    }
+
     /// Ask for the returning incarnation as a learner and require the
     /// refusal to leave the domain state and roster as they were.
     async fn refused_admission(&self, node: &Returning, operation: u128) -> Result<(), Refusal> {
@@ -287,23 +317,7 @@ impl Session {
                 .ok_or_else(|| Refusal("the committed roster could not be read".into()))
         };
         let before = (self.records(), revision().await?);
-        let marker = StoreMarker {
-            node_id: node.next.node_id,
-            ..self.marker
-        };
-        let intent = MembershipIntent {
-            operation_id: Uuid::from_u128(operation),
-            expected_revision: before.1,
-            change: MembershipChange::AddLearner {
-                peer: Peer {
-                    identity: PeerIdentity::from_marker(marker, node.next.incarnation),
-                    addresses: Vec::new(),
-                },
-                ca: learner_ca(),
-                endpoints: Vec::new(),
-                leaf_spki: Some(node.spki.clone()),
-            },
-        };
+        let intent = self.learner_intent(node, operation, before.1);
         match store.prepare_membership(intent).await {
             Err(MembershipError::PolicyRefused) => {}
             Err(_) => return refuse("learner admission failed for another reason"),
@@ -621,6 +635,9 @@ fn test_profile() -> LossTimingProfile {
         }),
     }
 }
+
+#[path = "rejoin_control_tests.rs"]
+mod control;
 
 // ---------------------------------------------------------------------------
 // Regular tests on private fixture stores.
