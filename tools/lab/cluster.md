@@ -1269,28 +1269,63 @@ node tools/lab/proof7-split.mjs --receipt="$RECEIPT" --workload="$WORKLOAD_ID" \
   "$evidence/proof7-split"
 ```
 
-`--cut-s` is 150 to 300 seconds (default 240). Preflight refuses before any
-fault unless all of these hold: c1, c2, h1 and h2 match the receipt; both
-voters agree on a leader; each voter's status shows ordinary renewal,
-protected host failover and the receipt's renewal roster pin; one host holds
-the leader's grant, a supervisor deadline and the only populated scope; and
-every ping succeeds. The runner then runs `lab fault-group cnv-lab-c1
-cnv-lab-c2 paths`, which cuts the pair's user-v2 and WireGuard paths in both
+`--cut-s` is 150 to 300 seconds (default 240). The build must include the
+`lossPins` status field and the continuation records described in
+[continuation evidence](../../docs/vm-dispatch.md#continuation-evidence).
+Preflight refuses before any fault unless all of these hold: c1, c2, h1 and
+h2 match the receipt; both voters agree on a leader; each voter's status
+shows ordinary renewal, protected host failover, the receipt's renewal
+roster pin and no loss pin; one host holds the leader's grant, a supervisor
+deadline and the only populated scope; and every ping succeeds. Just before
+the cut each voter must give a fresh status with `lossPins` exactly
+`{"status":"none"}`. A pin refuses at once; an absent, unknown or stale
+value is read again up to four times, three seconds apart, and then
+refuses. The runner then runs `lab fault-group cnv-lab-c1 cnv-lab-c2
+paths`, which cuts the pair's user-v2 and WireGuard paths in both
 directions. Both hosts keep their paths to both voters, and the Mac keeps
 its management access. It observes every three seconds until 10 seconds
 before the cut's deadline. Once 105 seconds have passed it pings the pair
-and every host-to-voter path. Finally it heals the cut by ID and waits up to
-90 seconds for a renewed grant. Guest reads use the existing read-only verbs
-of `phase1-deploy-guest`, `drain-move-guest` and `pause-expiry-guest`.
+and every host-to-voter path. Finally it heals the cut by ID, waits up to
+90 seconds for a renewed grant and reads each voter's status twice more,
+three seconds apart. The heal and child drain bounds end their timers when
+the wait ends. Guest reads use the read-only verbs of `phase1-deploy-guest`,
+`drain-move-guest` and `pause-expiry-guest`, and of `proof7-split-guest`:
+`status` reads a voter's local status after sampling the guest realtime,
+`promises` reads this boot's `reserved_promise_signed` records on a voter
+and `continuations` this boot's continuation records on the host, both for
+the workload. Those two return only records whose every field validates and
+count the rest.
+
+A voter status is fresh when the daemon is running, its report is live and
+`observedAt` lies within 10 seconds before the guest's sample. The daemon
+reads its pins at the start of a two-second loop and stamps `observedAt` at
+the end, so, as in proof 5, a report counts as read inside a window only
+when a distinct, earlier fresh report was observed in a later second than
+the window's first sample.
 
 A pass needs every one of the following:
 
 - the pair cut both ways on both paths and every host reaching both voters
   directly, inside the cut;
-- a supervisor deadline for the original execution, applied inside the cut,
-  that no journalled grant explains and that is later than the last grant;
+- `result.premise` `shown`: for each voter, the last status before the cut
+  fresh with no pin; inside the split, every round's status fresh with no
+  pin, with a report read after the cut began and one read after the lease
+  and loss margin; after the heal, a report read after the heal with no pin;
+  every fresh report in each window exactly `{"status":"none"}`; and no
+  suspect host, loss attempt or recorded loss in either voter's journal;
+- `result.continuation` `shown`: at least one continuation record of the
+  execution, installed inside the cut on the host's calibrated clock, whose
+  installation, host, workload, placement, supervisor counter, challenge,
+  send time, duration and deadline match a `reserved_promise_signed` record
+  from each named issuer, each signed on that voter's calibrated clock
+  inside the cut and before the installation; whose deadline is its send
+  time plus its duration, later than the last grant and named by a
+  supervisor deadline record; and whose due lies after its send time;
 - the execution running on the host's own clock past that last grant deadline
-  plus the 15 second loss margin;
+  plus the 15 second loss margin, at a time a verified continuation
+  installed before it still held a due beyond it;
+- every continuation record not placed wholly outside the cut verifying as
+  above;
 - both voters running with the deployed pin in every round;
 - after the heal, an agreed leader granting the same execution a renewal;
 - unchanged boots and units, and a confirmed heal.
@@ -1298,22 +1333,26 @@ A pass needs every one of the following:
 The run is `failed` (exit 1) when any of these happens:
 
 - the execution stops;
-- another execution of the workload is authorized or runs;
+- another execution of the workload is authorized, runs or receives a
+  continuation;
+- the supervisor credits a promise issuer that is not a deployed voter;
 - a voter records a loss or advances a replacement;
 - a voter reports another renewal roster pin or a latched membership change;
 - a voter grants the execution while the cut is shown to hold.
 
-Missing evidence is `inconclusive` (exit 3).
-
-No status or journal reports a voter's loss pins, so the no-pin premise is
-never shown directly. `result.premise` is `indirect` when neither voter
-journalled a suspect host, a loss attempt or a recorded loss on this boot
-since two minutes before preflight. It is `doubtful` when one did, and
-`unshown` when the conditions could not be read. The last two make the run
-inconclusive. The supervisor journal names no promise issuer either, so
-continuation is inferred from a deadline that no grant explains.
-`proof7-split.json` lists, under `instrumentation_needed`, the records that
-would show the premise and the continuation directly.
+Missing evidence is `inconclusive` (exit 3). A missing, truncated or
+other-boot record read, an absent `installed_ns` or `boot_ns`, a clock that
+cannot be calibrated, an issuer without a matching promise record, or a
+stale or unknown `lossPins` never passes. `result.premise` is `pinned` when
+any fresh report names a pin (the run was not the no-pin split),
+`doubtful` when both voters showed no pin but one journalled loss activity,
+and `unshown` otherwise; all three are inconclusive.
+`result.continuation.verified` lists each verified continuation with its
+issuers and where each promise and the installation fall on the Mac's
+timeline, and a note counts those whose challenge also appears in an
+ungranted heartbeat receipt at every issuer. `lossPins` is a two-second
+sample: a pin stored and released between two samples is not seen,
+although without a committing quorum a stored pin cannot be released.
 
 ## Phase 1 proof 9 ingress expiry and catch-up
 

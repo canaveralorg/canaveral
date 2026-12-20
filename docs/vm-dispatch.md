@@ -530,7 +530,10 @@ An ordinary grant has a `canaveral::heartbeat_receipt` with
 `outcome=granted` and no continuation record. A continuation has a
 continuation record whose `execution`, `challenge` and `sent_ns` match one
 `reserved_promise_signed` record from each issuer. Use clock-calibrated
-intervals to place either record on the run's timeline.
+intervals to place either record on the run's timeline. The proof 7 split
+rehearsal applies this cross-check; see
+[the lab guide](../tools/lab/cluster.md#rehearse-a-two-voter-split-proof-7).
+
 
 ## Lab sleep rehearsal
 

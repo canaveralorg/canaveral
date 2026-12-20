@@ -4,8 +4,11 @@
 // lab fault-group cuts c1 from c2 on their direct user-v2 and routed
 // WireGuard paths. Both hosts keep their paths to both voters and the Mac
 // keeps its management access. The runner watches past the 90 s lease, heals
-// the cut and waits for renewed grants. Guests are read only through
-// read-only verbs. See tools/lab/cluster.md#rehearse-a-two-voter-split-proof-7.
+// the cut and waits for renewed grants. The no-pin premise comes from each
+// voter's lossPins report before, inside and after the split, and
+// continuation from the supervisor's continuation records cross-checked
+// against each issuer's reserved_promise_signed record. Guests are read only
+// through read-only verbs. See tools/lab/cluster.md#rehearse-a-two-voter-split-proof-7.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, realpathSync, writeFileSync } from 'node:fs';
@@ -19,6 +22,7 @@ import { read, transfer } from './phase1-transfer.mjs';
 export const proof7SplitLimits = Object.freeze({
   cut_min_s: 150, cut_max_s: 300, cut_default_s: 240, lease_s: 90, loss_margin_s: 15, round_s: 3, settle_s: 6,
   ready_s: 60, heal_wait_s: 90, renew_wait_s: 90, cut_end_margin_s: 10, child_margin_s: 30, ping_count: 5,
+  status_live_s: 10, pin_reads: 4, pin_gap_s: 3,
 });
 export const proof7SplitExitCodes = Object.freeze({ passed: 0, failed: 1, inconclusive: 3, refused: 1 });
 const label = 'linux-arm64-two-voter-split';
@@ -27,28 +31,23 @@ const scope = 'D106 Linux rehearsal on one Mac: two control voters and two VM ho
 export const proof7SplitClaim = Object.freeze({
   proves: [
     'With the two control voters cut from each other on their direct and mesh paths and both hosts still reaching ' +
-      'both voters, the host kept its running protected execution past its last ordinary grant on continuation ' +
-      'evidence its supervisor verified and accepted.',
+      'both voters, the host kept its running protected execution past its last ordinary grant on continuations ' +
+      'its supervisor verified and installed inside the split. Each continuation names its promise issuers, and ' +
+      'each issuer journalled signing a reserved promise for the same heartbeat inside the split.',
+    'Both voters reported no unresolved loss pin in fresh local status before the cut, in reports made after the ' +
+      'cut began and after the lease, and after the heal.',
     'Neither voter recorded a loss, no replacement execution started, and both voters kept the deployed renewal ' +
       'roster pin with no membership change.',
     'After the heal, a leader granted the same execution an ordinary renewal again.',
   ],
   does_not_prove: [
-    'That no voter held a durable loss pin. Neither local status nor any journal reports pins, so the no-pin premise ' +
-      'rests on indirect evidence.',
-    'Which voter\'s promise the host used. The supervisor journal records the new deadline, not the promise issuers.',
+    'That no pin existed between two status samples. lossPins is a point-in-time sample every two seconds; a pin ' +
+      'stored and released between two samples is not seen, although without a committing quorum a stored pin ' +
+      'cannot be released.',
     'The repeat with a pin, the power-off, recovery by approval or the rejoin in item 7.',
     'Real machines, real clocks or a home network (D106).',
   ],
 });
-// What the logs cannot show, named separately from the verdict.
-export const proof7SplitInstrumentation = Object.freeze([
-  'A read-only report of each voter\'s unresolved historical loss pins (log index and host), for example in ' +
-    'canaverald status --local, to show the no-pin premise directly.',
-  'A supervisor vm_placement_evidence event for an accepted continuation that names the promise issuers and the ' +
-    'heartbeat send time, so the new deadline is attributed without inferring it from absent grants.',
-  'A voter journal record when it signs a reserved promise (issuer, host, execution and challenge).',
-]);
 const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const ns = /^(0|[1-9][0-9]{0,19})$/;
 const invocation = /^[0-9a-f]{32}$/;
@@ -59,7 +58,6 @@ const labPath = fileURLToPath(new URL('./lab', import.meta.url));
 const seconds = n => BigInt(n) * 1_000_000_000n;
 const big = value => (typeof value === 'string' && ns.test(value) ? BigInt(value) : null);
 const maxOf = values => values.reduce((a, b) => (a > b ? a : b));
-const journalNs = us => (/^[1-9][0-9]*$/.test(String(us ?? '')) ? String(us) + '000' : null);
 const sinceOf = realtime => String(BigInt(realtime) / 1_000_000_000n - 120n);
 const sameUnit = (a, b) => a?.invocation && a.invocation === b?.invocation;
 
@@ -137,13 +135,17 @@ export function proof7SplitPlan(receipt, { workload, cutS, receiptPath }) {
   };
 }
 
-// The guest verbs are existing read-only helpers: phase1-deploy-guest for
-// identity, status, units and clocks; drain-move-guest for host scopes,
-// supervisor records, receipts and loss conditions; pause-expiry-guest for
-// pings. Faults go only through lab fault-group and fault-heal.
+// The guest verbs are read-only helpers: phase1-deploy-guest for identity,
+// host status, units and clocks; drain-move-guest for host scopes,
+// supervisor deadlines, receipts and loss conditions; pause-expiry-guest for
+// pings; proof7-split-guest for voter status with lossPins and the guest
+// sample time, reserved promise records and continuation records. Faults go
+// only through lab fault-group and fault-heal.
 export function defaultIo(receipt) {
   const pin = receipt.build_sha256;
   return {
+    split: (slot, operation, ...args) => transfer(slot.guest, 'proof7-split-guest',
+      [pin, slot.guest, slot.endpoint, operation, ...args], [], operation === 'status' ? 10_000 : 30_000, 4 << 20),
     deploy: (slot, operation, ...args) => transfer(slot.guest, 'phase1-deploy-guest',
       [pin, slot.guest, slot.endpoint, operation, ...args], [], operation === 'inspect' ? 30_000 : 10_000, 4 << 20),
     guest: (slot, operation, ...args) => transfer(slot.guest, 'drain-move-guest',
@@ -192,8 +194,83 @@ const statusRecord = state => ({
   boot_id: state?.boot_id ?? null, service_state: state?.service_state ?? null,
   daemonRunning: state?.daemonRunning ?? null, raftRunning: state?.raftRunning ?? null,
   raftLeader: state?.raftLeader ?? null, renewalRosterPin: state?.renewalRosterPin ?? null,
-  bootstrapOptions: state?.bootstrapOptions ?? null,
+  bootstrapOptions: state?.bootstrapOptions ?? null, observedAt: state?.observedAt ?? null,
+  sampled_realtime_ns: state?.sampled_realtime_ns ?? null,
+  ...(state && Object.hasOwn(state, 'lossPins') && { lossPins: state.lossPins }),
 });
+
+// A fresh voter status comes from a running daemon on the receipt's boot
+// whose last report, made in the second observedAt names, is live on the
+// guest's own clock when proof7-split-guest sampled it. The daemon reports
+// lossPins only from a live report.
+export function proof7SplitStatusFresh(state, slot) {
+  if (!state || state.error || state.boot_id !== slot.boot_id || state.service_state !== 'active' ||
+      state.daemonRunning !== true || state.raftRunning !== true || !Number.isSafeInteger(state.observedAt) ||
+      state.observedAt <= 0 || !ns.test(state.sampled_realtime_ns ?? '')) return false;
+  const observed = seconds(state.observedAt);
+  const sampled = BigInt(state.sampled_realtime_ns);
+  return observed <= sampled && sampled - observed < seconds(proof7SplitLimits.status_live_s);
+}
+
+// One lossPins value: 'none' only for exactly {status: 'none'}, 'pinned' for
+// any report that names pins, and null for an absent or unknown value. Only
+// 'none' is ever read as no pin.
+export function proof7SplitLossPins(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+  const keys = Object.keys(value);
+  if (value.status === 'none') return keys.length === 1 ? 'none' : null;
+  return value.status === 'pinned' ? 'pinned' : null;
+}
+const pinText = (slot, state) => {
+  const pins = state?.lossPins;
+  const oldest = Array.isArray(pins?.oldest) ? pins.oldest.slice(0, 3)
+    .map(pin => `index ${pin?.index} host ${pin?.nodeId}/${pin?.incarnation}`).join(', ') : 'unlisted';
+  return `${slot.guest} reported ${Number.isSafeInteger(pins?.count) ? pins.count : 'an unknown number of'} ` +
+    `unresolved loss pins (oldest: ${oldest})`;
+};
+
+// One voter's lossPins over a window of status reads in order. The daemon
+// reads its pins at the start of a two-second status loop and stamps
+// observedAt at the end, so a report observed after the window began can
+// still hold an older read. A report counts as read inside the window only
+// if a distinct, earlier fresh report was already observed in a later second
+// than the window's first guest sample (proof 5's freshness rule). Every
+// fresh report in the window must show exactly none; a pinned or unknown
+// value, or no qualifying report, never passes.
+export function proof7SplitPinWindow(slot, reads, { requireEveryFresh = false, lateFromMac = null } = {}) {
+  const result = { status: 'shown', reads: reads.length, fresh: 0, qualified: 0, late_qualified: 0, reasons: [] };
+  const first = reads.find(read => read.state?.boot_id === slot.boot_id && ns.test(read.state?.sampled_realtime_ns ?? ''));
+  if (!first) return { ...result, status: 'unshown', reasons: [`${slot.guest}: no status read in the window.`] };
+  const boundary = BigInt(first.state.sampled_realtime_ns);
+  const prior = [];
+  for (const read of reads) {
+    const { state } = read;
+    if (!proof7SplitStatusFresh(state, slot)) {
+      if (requireEveryFresh) result.reasons.push(`${slot.guest}: ${read.when} gave no fresh status.`);
+      continue;
+    }
+    result.fresh++;
+    const pins = proof7SplitLossPins(state.lossPins);
+    if (pins === 'pinned') {
+      result.status = 'pinned';
+      result.reasons.push(`${pinText(slot, state)} ${read.when}.`);
+    } else if (pins === null) {
+      result.reasons.push(`${slot.guest}: a fresh status ${read.when} did not report lossPins as none or pinned.`);
+    } else if (prior.some(p => seconds(p.observedAt) > boundary && p.observedAt < state.observedAt &&
+        BigInt(p.sampled_realtime_ns) < BigInt(state.sampled_realtime_ns))) {
+      result.qualified++;
+      if (lateFromMac !== null && big(read.mac_sent_ns) !== null && BigInt(read.mac_sent_ns) > lateFromMac) result.late_qualified++;
+    }
+    prior.push(state);
+  }
+  if (!result.fresh) result.reasons.push(`${slot.guest}: no fresh status in the window.`);
+  else if (!result.qualified) result.reasons.push(`${slot.guest}: no report with lossPins none was read after the window began.`);
+  if (lateFromMac !== null && result.qualified && !result.late_qualified) {
+    result.reasons.push(`${slot.guest}: no report with lossPins none was read after the lease and loss margin.`);
+  }
+  if (result.status !== 'pinned' && result.reasons.length) result.status = 'unshown';
+  return result;
+}
 const sameRevision = (a, b) => revisionRecord(a) && revisionRecord(b) && a.term === b.term && a.index === b.index &&
   a.leader === b.leader;
 // Why a status shows another renewal authority than the deployed pin, or null.
@@ -215,13 +292,14 @@ export async function runProof7Split(plan, io, output) {
   const abort = new AbortController();
   const children = [];
   const evidence = {
-    label, scope, claim: proof7SplitClaim, instrumentation_needed: proof7SplitInstrumentation, run_id: io.id(),
+    label, scope, claim: proof7SplitClaim, run_id: io.id(),
     revision: plan.receipt.commit, build_sha256: plan.receipt.build_sha256, installation_id: plan.receipt.installation_id,
     receipt_path: plan.receiptPath, workload, cut_s: plan.cutS, roster_revision: plan.rosterRevision,
     guests: guests.map(({ guest, role, node_id, boot_id, management_ipv4, endpoint }) =>
       ({ guest, role, node_id, boot_id, management_ipv4, endpoint })),
-    identities: { before: {}, after: {} }, statuses: { before: {} }, scopes: { before: {}, after: {} }, pings: [],
-    faults: {}, rounds: [], heal_rounds: [], receipts: {}, supervisor: {}, conditions: {}, clocks: {}, errors: [],
+    identities: { before: {}, after: {} }, statuses: { before: {}, before_cut: {}, after: [] }, scopes: { before: {}, after: {} }, pings: [],
+    faults: {}, rounds: [], heal_rounds: [], receipts: {}, supervisor: {}, conditions: {}, promises: {}, continuations: {},
+    clocks: {}, errors: [],
   };
   const onSignal = signal => {
     evidence.interrupted ??= { signal, utc: io.utc(), mac_ns: String(io.hrtime()) };
@@ -278,6 +356,12 @@ export async function runProof7Split(plan, io, output) {
     }
     throw new Error(abort.signal.aborted ? 'Interrupted.' : message);
   };
+  // Ends the bound's timer with the wait, so it cannot hold the process open.
+  const within = async (done, ms) => {
+    const settled = new AbortController();
+    try { await Promise.race([done, io.sleep(ms, settled.signal)]); }
+    finally { settled.abort(); }
+  };
   let overlays;
   let targetSlot;
   const ping = async (stage, from, to, kind, address) => {
@@ -300,7 +384,7 @@ export async function runProof7Split(plan, io, output) {
     for (const voter of voters) await ping(stage, targetSlot, voter, 'overlay', overlays[targetSlot.guest][voter.guest]);
   };
   const readStatuses = async () => Object.fromEntries(await Promise.all(voters.map(async slot => {
-    const result = await timed(() => io.deploy(slot, 'status'));
+    const result = await timed(() => io.split(slot, 'status'));
     return [slot.guest, result.error ? { error: result.error, mac_sent_ns: result.mac_sent_ns }
       : { ...statusRecord(result.value), mac_sent_ns: result.mac_sent_ns, mac_received_ns: result.mac_received_ns }];
   })));
@@ -324,7 +408,10 @@ export async function runProof7Split(plan, io, output) {
       row.identity?.installation_id === plan.receipt.installation_id && row.identity?.node_id === guests[i].node_id &&
       row.pending === false && row.replacing_build === false,
     `${guests[i].guest} is not the receipt's active, owned deployment.`));
-    const states = await Promise.all(guests.map(slot => io.deploy(slot, 'status')));
+    // Voters report through proof7-split-guest, with lossPins and the guest
+    // sample time; hosts through phase1-deploy-guest.
+    const states = await Promise.all(guests.map(slot => (slot.role === 'control' ? io.split(slot, 'status')
+      : io.deploy(slot, 'status'))));
     const units = await Promise.all(guests.map(slot => io.deploy(slot, 'host-loss-units')));
     guests.forEach((slot, i) => {
       requireSplit(states[i].boot_id === slot.boot_id && states[i].service_state === 'active' &&
@@ -342,6 +429,8 @@ export async function runProof7Split(plan, io, output) {
         `${slot.guest}: local status does not show ordinary renewal and protected host failover.`);
       requireSplit(state.renewalRosterPin != null && authorityChange(state, plan.rosterRevision) === null,
         `${slot.guest}: the renewal roster pin is not the receipt's settled revision.`);
+      requireSplit(proof7SplitLossPins(state.lossPins) !== 'pinned',
+        `${pinText(slot, state)}; the no-pin split needs none.`);
     }
     const leader = agreedLeader(voters.map(slot => states[guests.indexOf(slot)]));
     requireSplit(leader && voters.some(slot => slot.node_id === leader.nodeId), 'c1 and c2 do not agree on one known leader.');
@@ -390,6 +479,24 @@ export async function runProof7Split(plan, io, output) {
     for (const slot of guests) evidence.clocks[slot.guest] = { before: await calibrate(slot) };
     await io.sleep(proof7SplitLimits.settle_s * 1000, abort.signal);
     requireSplit(!abort.signal.aborted, 'Interrupted before any fault.');
+    // The last reads before the cut: each voter's fresh status must report
+    // exactly no loss pin. A pin refuses at once; an absent, unknown or
+    // stale report is read again a few times, then refuses.
+    for (let attempt = 0; ; attempt++) {
+      const status = await readStatuses();
+      evidence.statuses.before_cut = status;
+      for (const slot of voters) {
+        const state = status[slot.guest];
+        requireSplit(!(proof7SplitStatusFresh(state, slot) && proof7SplitLossPins(state.lossPins) === 'pinned'),
+          `${pinText(slot, state)} before the cut; the no-pin split needs none.`);
+      }
+      if (voters.every(slot => proof7SplitStatusFresh(status[slot.guest], slot) &&
+          proof7SplitLossPins(status[slot.guest].lossPins) === 'none')) break;
+      requireSplit(attempt + 1 < proof7SplitLimits.pin_reads,
+        'A voter gave no fresh status reporting lossPins none before the cut.');
+      await io.sleep(proof7SplitLimits.pin_gap_s * 1000, abort.signal);
+      requireSplit(!abort.signal.aborted, 'Interrupted before any fault.');
+    }
 
     // Cut c1 from c2 on both paths. The guest deadline removes the rules
     // even if the Mac loses contact; the heal ends the cut early.
@@ -450,7 +557,7 @@ export async function runProof7Split(plan, io, output) {
         cut.record.mac_heal_requested_ns = String(io.hrtime());
         if (cut.record.id) {
           const heal = startFault('heal', ['fault-heal', cut.record.id]);
-          await Promise.race([heal.done, io.sleep(proof7SplitLimits.heal_wait_s * 1000)]);
+          await within(heal.done, proof7SplitLimits.heal_wait_s * 1000);
         }
       }
       if (!evidence.interrupted && evidence.execution) {
@@ -481,6 +588,12 @@ export async function runProof7Split(plan, io, output) {
         }
         if (overlays) await pingSet('healed');
         phase = 'collect';
+        // Two more voter reads a few seconds apart, so a report read wholly
+        // after the heal exists even when renewal came in the first round.
+        for (let read = 0; read < 2; read++) {
+          if (read) await io.sleep(proof7SplitLimits.pin_gap_s * 1000, abort.signal);
+          evidence.statuses.after.push({ utc: io.utc(), status: await readStatuses() });
+        }
         for (const slot of guests) {
           const unit = await settled(() => io.deploy(slot, 'host-loss-units'));
           evidence.identities.after[slot.guest] = unit.error ? unit
@@ -490,8 +603,11 @@ export async function runProof7Split(plan, io, output) {
         for (const slot of voters) {
           evidence.receipts[slot.guest] = await settled(() => io.guest(slot, 'receipts', workload, since[slot.guest]));
           evidence.conditions[slot.guest] = await settled(() => io.guest(slot, 'conditions', since[slot.guest]));
+          evidence.promises[slot.guest] = await settled(() => io.split(slot, 'promises', workload, since[slot.guest]));
         }
         for (const slot of hosts) evidence.supervisor[slot.guest] = await settled(() => io.guest(slot, 'supervisor', since[slot.guest]));
+        evidence.continuations[targetSlot.guest] = await settled(() =>
+          io.split(targetSlot, 'continuations', workload, since[targetSlot.guest]));
         // Second anchors after every read, so collected events lie inside them.
         for (const slot of guests) {
           if (!evidence.clocks[slot.guest]?.before) continue;
@@ -503,7 +619,7 @@ export async function runProof7Split(plan, io, output) {
   } catch (error) {
     evidence.errors.push(`${phase}: ${error.message}`);
   } finally {
-    if (children.length) await Promise.race([Promise.all(children), io.sleep(proof7SplitLimits.child_margin_s * 1000)]);
+    if (children.length) await within(Promise.all(children), proof7SplitLimits.child_margin_s * 1000);
     for (const [key, record] of Object.entries(evidence.faults)) {
       if (key !== 'heal') record.run_log = parseRunLog(io.readText(join(output, key, 'run.log')));
       record.id ??= record.run_log?.id;
@@ -530,31 +646,73 @@ export function proof7SplitCleanup(evidence) {
   return result;
 }
 
-// The no-pin premise. No status field or journal reports a voter's loss
-// pins, so the best this rehearsal can show is the absence of any loss
-// activity around the split: a pin needs a stored loss, and a loss needs a
-// suspect host and a leader attempt, which the voters journal.
+// The cut on the Mac's timeline: from the Mac's confirmation to the first
+// of the heal request, the lab's exit and the cut's own deadline.
+export function proof7SplitCutWindow(plan, evidence) {
+  const [c1, c2] = plan.voters;
+  const cut = evidence.faults?.cut;
+  if (!(big(cut?.mac_confirmed_ns) !== null && cut.run_log?.mode === 'paths' && cut.run_log.from === c1.guest &&
+      cut.run_log.to === c2.guest && cut.id)) return null;
+  const ends = [cut.mac_heal_requested_ns, cut.mac_exited_ns].map(big).filter(value => value !== null);
+  ends.push(BigInt(cut.mac_confirmed_ns) + seconds(plan.cutS));
+  return { from: BigInt(cut.mac_confirmed_ns), end: ends.reduce((a, b) => (a < b ? a : b)) };
+}
+
+// The no-pin premise, shown directly from each voter's lossPins. Before the
+// cut: the last fresh report shows none. Inside the split: every round gives
+// a fresh report showing none, including reports read after the cut began
+// and after the lease and loss margin. After the heal: a fresh report read
+// after the heal shows none. Loss activity in either voter's journal makes
+// the premise doubtful even then.
 const lossActivity = new Set(['protected_host_suspect', 'loss_raft_admission_refused', 'protected_host_loss_recorded']);
 export function proof7SplitPremise(plan, evidence) {
-  const rows = [];
+  const window = proof7SplitCutWindow(plan, evidence);
+  const inCut = round => window && big(round.mac_sent_ns) > window.from && big(round.mac_received_ns) < window.end;
+  const late = window && window.from + seconds(proof7SplitLimits.lease_s + proof7SplitLimits.loss_margin_s);
+  const voters = {};
+  const reasons = [];
+  const activity = [];
   const unread = [];
   for (const slot of plan.voters) {
+    const last = evidence.statuses?.before_cut?.[slot.guest];
+    const pins = proof7SplitStatusFresh(last, slot) ? proof7SplitLossPins(last.lossPins) : null;
+    const before = { status: pins === 'none' ? 'shown' : pins === 'pinned' ? 'pinned' : 'unshown',
+      reasons: pins === 'none' ? [] : pins === 'pinned' ? [`${pinText(slot, last)} before the cut.`]
+        : [`${slot.guest}: no fresh status reporting lossPins none before the cut.`] };
+    const preflight = evidence.statuses?.before?.[slot.guest];
+    if (proof7SplitLossPins(preflight?.lossPins) === 'pinned') {
+      before.status = 'pinned';
+      before.reasons.push(`${pinText(slot, preflight)} in preflight.`);
+    }
+    const reads = (evidence.rounds ?? []).filter(inCut).map(round => ({ when: `in round ${round.index}`,
+      state: round.status?.[slot.guest], mac_sent_ns: round.status?.[slot.guest]?.mac_sent_ns ?? round.mac_sent_ns }));
+    const during = window ? proof7SplitPinWindow(slot, reads, { requireEveryFresh: true, lateFromMac: late })
+      : { status: 'unshown', reasons: ['The cut was not confirmed, so no report lies inside it.'] };
+    const after = proof7SplitPinWindow(slot, [
+      ...(evidence.heal_rounds ?? []).map((round, i) => ({ when: `after the heal (round ${i})`, state: round.status?.[slot.guest] })),
+      ...(evidence.statuses?.after ?? []).map((read, i) => ({ when: `after the heal (final read ${i})`, state: read.status?.[slot.guest] })),
+    ]);
+    voters[slot.guest] = { before, during, after };
+    for (const part of [before, during, after]) reasons.push(...part.reasons);
     const seen = evidence.conditions?.[slot.guest];
     if (!Array.isArray(seen)) { unread.push(slot.guest); continue; }
-    for (const row of seen) if (lossActivity.has(row.condition)) rows.push(`${slot.guest}: ${row.condition} for ${row.node}`);
+    for (const row of seen) if (lossActivity.has(row.condition)) activity.push(`${slot.guest}: ${row.condition} for ${row.node}`);
   }
-  const windows = Object.fromEntries(plan.voters.map(slot => [slot.guest,
-    evidence.identities?.before?.[slot.guest]?.realtime_ns ? `${sinceOf(evidence.identities.before[slot.guest].realtime_ns)}s` : null]));
-  if (unread.length) {
-    return { status: 'unshown', reason: `No loss conditions were read from ${unread.join(', ')}.`, activity: rows, windows };
+  const parts = Object.values(voters).flatMap(windows => Object.values(windows));
+  if (parts.some(part => part.status === 'pinned')) {
+    return { status: 'pinned', reason: `A voter reported an unresolved loss pin, so this was not the no-pin split: ` +
+      `${reasons.join(' ')}`, voters, activity };
   }
-  if (rows.length) {
-    return { status: 'doubtful', reason: 'A voter journalled loss activity around the split, so a stored loss and its ' +
-      'pin cannot be excluded.', activity: rows, windows };
+  if (parts.some(part => part.status !== 'shown') || unread.length) {
+    if (unread.length) reasons.push(`No loss conditions were read from ${unread.join(', ')}.`);
+    return { status: 'unshown', reason: reasons.join(' '), voters, activity };
   }
-  return { status: 'indirect', reason: 'Neither voter journalled a suspect host, a loss attempt or a recorded loss ' +
-    'in its journal window on this boot. Pins are durable and not reported, so a pin from an earlier boot or before ' +
-    'the window is not excluded.', activity: rows, windows };
+  if (activity.length) {
+    return { status: 'doubtful', reason: 'Both voters reported no pin, but one journalled loss activity around the split.',
+      voters, activity };
+  }
+  return { status: 'shown', reason: 'Both voters reported lossPins none in fresh status before the cut, in every round ' +
+    'of the split including reports read after it began and after the lease, and after the heal.', voters, activity };
 }
 
 // Definite failures first; then any missing or unproven evidence makes the
@@ -583,17 +741,8 @@ export function assessProof7Split(plan, evidence) {
   };
   const rounds = evidence.rounds ?? [];
 
-  // The cut on the Mac's timeline.
-  let cutWindow = null;
-  const cut = evidence.faults?.cut;
-  if (big(cut?.mac_confirmed_ns) !== null && cut.run_log?.mode === 'paths' && cut.run_log.from === c1.guest &&
-      cut.run_log.to === c2.guest && cut.id) {
-    const ends = [cut.mac_heal_requested_ns, cut.mac_exited_ns].map(big).filter(value => value !== null);
-    ends.push(BigInt(cut.mac_confirmed_ns) + seconds(plan.cutS));
-    cutWindow = { from: BigInt(cut.mac_confirmed_ns), end: ends.reduce((a, b) => (a < b ? a : b)) };
-  } else {
-    missing.push('The cut between cnv-lab-c1 and cnv-lab-c2 was not confirmed active.');
-  }
+  const cutWindow = proof7SplitCutWindow(plan, evidence);
+  if (!cutWindow) missing.push('The cut between cnv-lab-c1 and cnv-lab-c2 was not confirmed active.');
   const inCut = at => cutWindow && at && BigInt(at.earliest_ns) > cutWindow.from && BigInt(at.latest_ns) < cutWindow.end;
   const roundInCut = round => cutWindow && big(round.mac_sent_ns) > cutWindow.from && big(round.mac_received_ns) < cutWindow.end;
 
@@ -671,27 +820,132 @@ export function assessProof7Split(plan, evidence) {
   if (execution && lastGrant === null) missing.push('No ordinary grant deadline for the execution before the split.');
   const granted = new Set(grants.map(grant => grant.row.grantDeadlineHostBootNs));
 
-  // Continuation: a deadline the target supervisor applied inside the cut
-  // that no grant explains, later than the last grant. The supervisor arms
-  // a deadline only from a verified grant or verified continuation evidence.
+  // Continuation, shown directly (docs/vm-dispatch.md#continuation-evidence).
+  // The target supervisor journals one continuation record when it verified
+  // the reserved promises for the execution's outstanding heartbeat and its
+  // timer holds the new deadline. Each record names its verified issuers,
+  // and each issuer journals its own reserved_promise_signed record for the
+  // same heartbeat. A continuation counts only when every field agrees, both
+  // ends are placed inside the split on calibrated clocks, the issuer signed
+  // before the host installed it, and the supervisor's deadline record names
+  // the same deadline. A missing record or clock never counts.
   const supervised = [evidence.supervisor?.before, target && evidence.supervisor?.[target.guest]]
     .filter(Array.isArray).flat().filter(row => row.execution === execution && row.boot === target?.boot_id);
   if (target && !Array.isArray(evidence.supervisor?.[target.guest])) missing.push(`${target.guest}: no supervisor records after the split.`);
-  const seenDeadlines = new Set();
-  const continued = [];
-  for (const row of supervised) {
-    if (row.event !== 'deadline' || big(row.deadline_ns) === null || seenDeadlines.has(row.deadline_ns)) continue;
-    seenDeadlines.add(row.deadline_ns);
-    if (granted.has(row.deadline_ns) || lastGrant === null || BigInt(row.deadline_ns) <= lastGrant) continue;
-    const applied = journalNs(row.monotonic_us) && row.journal_boot === target.boot_id
-      ? map(target, journalNs(row.monotonic_us), 'monotonic_ns') : null;
-    if (inCut(applied)) continued.push({ deadline_ns: row.deadline_ns, applied_mac: applied });
-  }
   const stops = supervised.filter(row => row.event === 'stop' || ns.test(row.stopped_ns ?? ''));
   if (stops.length) failures.push(`The target supervisor stopped the protected execution (${stops[0].cause ?? 'no cause'}).`);
-  if (execution && !continued.length) {
-    missing.push('No signed continuation is shown: the target supervisor applied no deadline inside the split ' +
-      'that a journalled grant does not explain.');
+  const deadlineRecords = new Set(supervised.filter(row => row.event === 'deadline' && big(row.deadline_ns) !== null)
+    .map(row => row.deadline_ns));
+  const journal = (slot, read, what) => {
+    if (!read || read.error || !Array.isArray(read.records) || read.boot !== slot.boot_id ||
+        !Number.isSafeInteger(read.rejected) || typeof read.truncated !== 'boolean') {
+      missing.push(`${slot.guest}: no ${what} read from this boot.`);
+      return [];
+    }
+    if (read.truncated) missing.push(`${slot.guest}: the ${what} were truncated.`);
+    if (read.rejected) notes.push(`${slot.guest}: ${read.rejected} malformed ${what} were not used.`);
+    return read.records;
+  };
+  const promises = execution ? Object.fromEntries(voters.map(slot =>
+    [slot.guest, journal(slot, evidence.promises?.[slot.guest], 'reserved promise records')])) : {};
+  const continuations = execution && target ? journal(target, evidence.continuations?.[target.guest], 'continuation records') : [];
+  const voterIds = new Map(voters.map(slot => [slot.node_id, slot]));
+  const heartbeatKeys = ['installation', 'host', 'workload', 'execution', 'epoch', 'incarnation', 'generation', 'supervisor',
+    'challenge', 'sent_ns', 'duration_ns', 'deadline_ns'];
+  const verified = [];
+  const unverified = [];
+  const partial = [];
+  const foreignIssuers = new Set();
+  const foreign = continuations.filter(row => row.execution !== execution);
+  if (foreign.length) {
+    failures.push(`The target supervisor installed a continuation for another execution of the workload: ` +
+      `${[...new Set(foreign.map(row => row.execution))].join(', ')}.`);
+  }
+  for (const row of continuations.filter(record => record.execution === execution)) {
+    const problems = [];
+    if (row.boot !== target.boot_id || row.journal_boot !== target.boot_id) problems.push('another host boot');
+    if (row.installation !== plan.receipt.installation_id || row.host !== target.node_id || row.workload !== plan.workload) {
+      problems.push('another installation, host or workload');
+    }
+    const [sent, duration, deadline, due] = [row.sent_ns, row.duration_ns, row.deadline_ns, row.due_ns].map(big);
+    if ([sent, duration, deadline, due].includes(null) || duration === 0n || sent + duration !== deadline) {
+      problems.push('its deadline is not its send time plus its duration');
+    } else {
+      if (due <= sent || due > deadline) problems.push('its installed due is outside its send time and deadline');
+      if (lastGrant === null || deadline <= lastGrant) problems.push('its deadline is not later than the last grant');
+    }
+    if (granted.has(row.deadline_ns)) problems.push('a journalled grant names the same deadline');
+    if (!deadlineRecords.has(row.deadline_ns)) problems.push('no supervisor deadline record names its deadline');
+    const issuers = typeof row.issuers === 'string' ? row.issuers.split(',') : [];
+    if (!issuers.length || !issuers.every(id => uuid.test(id)) || new Set(issuers).size !== issuers.length) {
+      problems.push('its issuer list is empty or malformed');
+    }
+    const outside = issuers.filter(id => uuid.test(id) && !voterIds.has(id));
+    if (outside.length) {
+      problems.push('an issuer is not a deployed voter');
+      for (const id of outside) foreignIssuers.add(id);
+    }
+    const installed = big(row.installed_ns) !== null && row.boot === target.boot_id ? map(target, row.installed_ns) : null;
+    if (!installed) problems.push('its installation time is absent or not placed on the run\'s timeline');
+    const signed = [];
+    for (const id of issuers.filter(issuer => voterIds.has(issuer))) {
+      const slot = voterIds.get(id);
+      const matching = (promises[slot.guest] ?? []).filter(promise => promise.issuer === id && promise.host_boot === row.boot &&
+        heartbeatKeys.every(key => promise[key] === row[key]));
+      const placed = matching.map(promise => ({ promise, at: promise.boot === slot.boot_id && promise.journal_boot === slot.boot_id
+        ? map(slot, promise.boot_ns) : null })).filter(({ at }) => at);
+      // The voter signs before the host can install: a record placed only
+      // after the installation cannot be the promise the host verified.
+      const ordered = placed.filter(({ at }) => !installed || BigInt(at.earliest_ns) <= BigInt(installed.latest_ns));
+      if (!matching.length) problems.push(`${slot.guest} journalled no reserved promise for this heartbeat`);
+      else if (!placed.length) problems.push(`${slot.guest}'s reserved promise is not placed on the run's timeline`);
+      else if (!ordered.length) problems.push(`${slot.guest}'s reserved promise was signed only after the installation`);
+      else {
+        const chosen = ordered.find(({ at }) => inCut(at)) ?? ordered[0];
+        signed.push({ voter: slot.guest, signed_mac: chosen.at, in_split: Boolean(inCut(chosen.at)), list: chosen.promise.list,
+          activation: { index: chosen.promise.activation_index, term: chosen.promise.activation_term,
+            leader: chosen.promise.activation_leader } });
+      }
+    }
+    const record = { challenge: row.challenge ?? null, supervisor: row.supervisor ?? null, sent_ns: row.sent_ns ?? null,
+      deadline_ns: row.deadline_ns ?? null, due_ns: row.due_ns ?? null, installed_ns: row.installed_ns ?? null,
+      issuers, installed_mac: installed, in_split: Boolean(inCut(installed)), promises: signed };
+    if (problems.length) unverified.push({ ...record, problems });
+    else if (record.in_split && signed.every(promise => promise.in_split)) verified.push(record);
+    else partial.push(record.challenge);
+  }
+  if (foreignIssuers.size) {
+    failures.push(`The target supervisor credited a promise from ${[...foreignIssuers].join(', ')}, which is not a ` +
+      'deployed voter.');
+  }
+  // Every continuation that is not placed wholly outside the split must
+  // match its issuers' records; one installed outside it is only recorded.
+  // Problems are grouped, each with the challenges it affects.
+  const grouped = (records, inside) => {
+    const byProblem = new Map();
+    for (const record of records) {
+      for (const problem of record.problems) byProblem.set(problem, [...(byProblem.get(problem) ?? []), record.challenge]);
+    }
+    const listed = challenges => challenges.slice(0, 5).join(', ') + (challenges.length > 5 ? ', …' : '');
+    return [...byProblem].map(([problem, challenges]) => `${challenges.length} continuation record` +
+      `${challenges.length === 1 ? '' : 's'} ${inside ? 'not placed outside the split' : 'installed outside the split'} ` +
+      `failed verification: ${problem} (challenge ${listed(challenges)}).`);
+  };
+  missing.push(...grouped(unverified.filter(record => !(record.installed_mac && !record.in_split)), true));
+  notes.push(...grouped(unverified.filter(record => record.installed_mac && !record.in_split), false));
+  if (partial.length) {
+    notes.push(`${partial.length} continuation records match their issuers' promises but are not wholly inside the split.`);
+  }
+  if (execution && !verified.length) {
+    missing.push('No verified continuation is shown: no continuation record of the execution, installed inside the ' +
+      'split, is matched by a reserved promise each named issuer signed inside the split.');
+  }
+  const corroborated = verified.filter(record => record.promises.every(({ voter }) =>
+    Array.isArray(evidence.receipts?.[voter]) && evidence.receipts[voter].some(receipt => receipt.executionId === execution &&
+      receipt.hostBootId === target.boot_id && String(receipt.challenge) === record.challenge && receipt.outcome !== 'granted')));
+  if (verified.length) {
+    notes.push(`${corroborated.length} of ${verified.length} verified continuations match an ungranted heartbeat receipt ` +
+      'with the same challenge at every issuer.');
   }
 
   // Scopes: the execution ran on the target in every round of the split,
@@ -700,6 +954,7 @@ export function assessProof7Split(plan, evidence) {
   const baseline = new Set(hosts.flatMap(slot => (evidence.scopes?.before?.[slot.guest]?.scopes ?? [])
     .filter(row => row.populated).map(row => `${slot.guest}/${row.execution}`)));
   let pastLease = false;
+  let covered = false;
   let stopped = null;
   const appeared = new Set();
   for (const round of rounds) {
@@ -709,7 +964,11 @@ export function assessProof7Split(plan, evidence) {
     if (!running) stopped ??= round.index;
     const hostNow = read.before?.boot === target.boot_id ? big(read.before.boottime_ns) : null;
     if (running && roundInCut(round) && lastGrant !== null && hostNow !== null &&
-        hostNow > lastGrant + seconds(proof7SplitLimits.loss_margin_s)) pastLease = true;
+        hostNow > lastGrant + seconds(proof7SplitLimits.loss_margin_s)) {
+      pastLease = true;
+      // A verified continuation installed by then still held a due beyond it.
+      if (verified.some(record => big(record.installed_ns) <= hostNow && big(record.due_ns) >= hostNow)) covered = true;
+    }
     for (const slot of hosts) {
       for (const row of round.scopes?.[slot.guest]?.scopes ?? []) {
         if (row.populated && !baseline.has(`${slot.guest}/${row.execution}`)) appeared.add(`${slot.guest}/${row.execution}`);
@@ -725,6 +984,10 @@ export function assessProof7Split(plan, evidence) {
   if (appeared.size) failures.push(`A new protected execution ran: ${[...appeared].join(', ')}.`);
   if (execution && !pastLease) {
     missing.push('The execution is not shown running inside the split past its last grant deadline plus the loss margin.');
+  }
+  if (execution && pastLease && verified.length && !covered) {
+    missing.push('No verified continuation installed before a round past the last grant plus the loss margin ' +
+      'held a due beyond that round.');
   }
 
   // Both controls kept running with the deployed renewal authority.
@@ -788,7 +1051,7 @@ export function assessProof7Split(plan, evidence) {
   }
 
   const premise = proof7SplitPremise(plan, evidence);
-  if (premise.status !== 'indirect') missing.push(`The no-pin premise is ${premise.status}: ${premise.reason}`);
+  if (premise.status !== 'shown') missing.push(`The no-pin premise is ${premise.status}: ${premise.reason}`);
   const cleanup = proof7SplitCleanup(evidence);
   if (cleanup.cut !== 'confirmed') missing.push('The cut\'s recovery was not confirmed.');
 
@@ -796,15 +1059,14 @@ export function assessProof7Split(plan, evidence) {
   const raw = value => (value === null ? null : String(value));
   return {
     verdict, failures: [...new Set(failures)], missing: [...new Set(missing)], notes, premise,
-    continuation: { status: continued.length ? 'shown' : 'unshown', deadlines: continued,
-      last_grant_deadline_host_boot_ns: raw(lastGrant), past_lease: pastLease },
+    continuation: { status: verified.length && covered ? 'shown' : 'unshown', verified, unverified,
+      last_grant_deadline_host_boot_ns: raw(lastGrant), past_lease: pastLease, covered },
     renewal_after_heal: renewed.map(grant => ({ voter: grant.slot.guest, term: grant.row.raftTermSampledAfterDecision,
       received_mac: grant.at })),
     leader_after_heal: finalLeader,
     cut_mac_ns: cutWindow && { from: String(cutWindow.from), end: String(cutWindow.end) },
     claim: verdict === 'passed' ? proof7SplitClaim.proves : [],
     does_not_prove: proof7SplitClaim.does_not_prove,
-    instrumentation_needed: proof7SplitInstrumentation,
   };
 }
 
