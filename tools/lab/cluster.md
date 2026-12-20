@@ -1045,6 +1045,85 @@ reply event. A ping or TCP handshake alone is not enough. Unsteered leaders,
 extra dropped request types such as `RenewalRound`, and a workload that kept
 running with nothing replaced appear in `notes`.
 
+## Rehearse a VM pause past expiry
+
+`tools/lab/pause-expiry.mjs` rehearses the Linux VM side of
+[phase 1 item 3](../../docs/architecture.md#what-phase-1-must-prove) on a
+deployed phase1 lab with ordinary renewal and a protected VM running on the
+target host. VM pause is Linux VM evidence only. It is not sleep, a whole-host
+pause or macOS evidence: the target guest's kernel, daemon, supervisor and
+clocks keep running, and the pause comes from the lab fault, not from a
+Canaveral pre-sleep hook. Item 3 on a Mac still needs real machines (D106).
+
+```bash
+node tools/lab/pause-expiry.mjs --receipt="$RECEIPT" --workload="$WORKLOAD_ID" \
+  --target=cnv-lab-h1 "$evidence/pause-expiry"
+```
+
+`--pause-s` is 120 to 240 seconds (default 180). `--cut-s` must outlast the
+pause by at least 45 seconds, up to 300 (default pause plus 60). The runner
+starts `lab fault TARGET PEER vm-pause` and `lab fault-group TARGET
+c1,…,cN paths` together. The cut covers the direct and WireGuard paths to
+every voter, so neither renewal nor mesh renewal gets through. The other host
+(`PEER`) keeps its paths. Each fault keeps its own deadline in the guest. The
+pause's transient unit makes the guarded QMP resume when it ends, and the
+runner never resumes, stops or starts a VM. It heals the cut after the
+post-resume checks, and also on SIGINT or SIGTERM.
+
+Preflight refuses before any fault unless all of these hold:
+
+- the slots are owned and live;
+- the leader holds a renewal grant for the target's execution;
+- the target supervisor has a deadline and the execution scope is populated;
+- the mesh worker's report (`/run/canaveral-core/mesh-status.json`) shows an
+  open gate with a kernel deadline ahead;
+- mesh pings succeed in both directions between the hosts, and underlay pings
+  succeed to the peer and every voter;
+- the pause outlasts both deadlines by 30 seconds.
+
+Preflight also refuses unless the fixture socket that `vm-pause` addresses
+(`/run/canaveral-lab-qemu/qmp.sock`) has exactly one listener, and that
+listener is in the execution's `canaveral-vm-<execution>.scope`. The current
+runtime gives the protected VM's QEMU a QMP socket in its instance directory
+and no fixture name, so this rehearsal refuses there until the fault can
+address the protected VM.
+
+`pause-expiry.json` records the following:
+
+- clock calibrations of both hosts and the voters;
+- exact boot and unit identities;
+- the fixture listener and socket identity before the pause, after the
+  resume and after the heal;
+- each mesh read-back, every ping and its stage;
+- the fault IDs and logs, the scope rounds, the voters' receipts and the
+  supervisor records.
+
+A pass needs every one of the following, compared on the target's boot clock
+or through the calibration:
+
+- the pause applied before the supervisor deadline;
+- the halt at that deadline, within 2.2 s and before the earliest resume;
+- the resume found no VM;
+- no process in the scope after the resume or the heal;
+- no renewal and no moved mesh deadline during the cut;
+- failed mesh pings in both directions after the mesh deadline and again
+  after the resume, inside the cut;
+- a working underlay path to the peer and failed underlay pings to every
+  voter, also inside the cut;
+- unchanged boots and units, and a confirmed heal.
+
+A resume that continues a live VM, a populated scope after the halt, a
+process in the scope after the resume, or a placed mesh ping that succeeds
+after expiry is `failed` (exit 1). Missing or unplaced evidence is
+`inconclusive` (exit 3). A refusal exits 1.
+
+When the halt removed the VM, the fault's resume fails its socket check
+and the fault keeps its private `/run/canaveral-lab-fault.*` directory. The
+runner reports that directory as `retained_after_halt`, which leaves the
+cleanup confirmed. A later `restore` from it cannot start anything. Remove
+it in the guest after checking that no process listens on the fixture
+socket. Any other pause outcome, or an unconfirmed heal, exits 1.
+
 ## Phase 1 proof 9 ingress expiry and catch-up
 
 This live trial remains open. Use the existing single-voter ingress issuer,

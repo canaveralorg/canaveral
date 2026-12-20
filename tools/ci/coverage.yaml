@@ -860,6 +860,39 @@ coverage:
           - "lab::phase1 proof 5 guest reads fresh local control status with the guest sample time"
           - "lab::phase1 proof 5 entry point refuses without the phase1 lab profile or owned slots before any guest call"
   - capabilities:
+      - feature:lab_linux_phase1_vm_pause_expiry_rehearsal
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 pause expiry arguments name the receipt, workload reservation, target host and a new evidence directory"
+          - "lab::phase1 pause expiry plan cuts every voter, keeps the other host as data peer and bounds the pause and cut"
+          - "lab::phase1 pause expiry binds the vm-pause fixture to the protected execution or refuses it"
+          - "lab::phase1 pause expiry refuses before any fault without a bound fixture, live execution, open mesh or pre-test data"
+          - "lab::phase1 pause expiry passes with a deadline halt while paused, a resume that starts nothing and no mesh after expiry"
+          - "lab::phase1 pause expiry fails a live resume, a relaunch, a repopulated scope or mesh traffic after expiry"
+          - "lab::phase1 pause expiry is inconclusive when the cut, data path, halt, mesh deadline or identities are not shown"
+          - "lab::phase1 pause expiry grades missing evidence as inconclusive and never passes on a partial record"
+          - "lab::phase1 pause expiry heals the cut on interruption, never resumes the VM itself and grades the run inconclusive"
+          - "lab::phase1 pause expiry QMP resume after the watchdog removed the VM starts nothing"
+          - "lab::phase1 pause expiry guest reports the fixture listener, its scope and the pause unit without touching either"
+          - "lab::phase1 pause expiry guest reads the mesh kernel deadline and classifies pings without their text"
+          - "lab::phase1 pause expiry entry point refuses without the phase1 lab profile or owned slots before any guest call"
+      - job: core/lab-macos
+        tests:
+          - "lab::phase1 pause expiry arguments name the receipt, workload reservation, target host and a new evidence directory"
+          - "lab::phase1 pause expiry plan cuts every voter, keeps the other host as data peer and bounds the pause and cut"
+          - "lab::phase1 pause expiry binds the vm-pause fixture to the protected execution or refuses it"
+          - "lab::phase1 pause expiry refuses before any fault without a bound fixture, live execution, open mesh or pre-test data"
+          - "lab::phase1 pause expiry passes with a deadline halt while paused, a resume that starts nothing and no mesh after expiry"
+          - "lab::phase1 pause expiry fails a live resume, a relaunch, a repopulated scope or mesh traffic after expiry"
+          - "lab::phase1 pause expiry is inconclusive when the cut, data path, halt, mesh deadline or identities are not shown"
+          - "lab::phase1 pause expiry grades missing evidence as inconclusive and never passes on a partial record"
+          - "lab::phase1 pause expiry heals the cut on interruption, never resumes the VM itself and grades the run inconclusive"
+          - "lab::phase1 pause expiry QMP resume after the watchdog removed the VM starts nothing"
+          - "lab::phase1 pause expiry guest reports the fixture listener, its scope and the pause unit without touching either"
+          - "lab::phase1 pause expiry guest reads the mesh kernel deadline and classifies pings without their text"
+          - "lab::phase1 pause expiry entry point refuses without the phase1 lab profile or owned slots before any guest call"
+  - capabilities:
       - feature:lab_macos_restore_clone
     checks:
       - job: core/lab-macos
