@@ -14,6 +14,7 @@ const boot = `QEMU run ${g} boot marker observed at boot-clock 10000001000000000
 // Renewal sent 12 s + 1 ns after the first grant, the maintenance request
 // half a second later.
 export const maintenanceObservations = {
+  session: ['live session QEMU confirmations 1 gate no_qualified_timing ordinary sent 10000000000000001 due 10000089750000000 complete_by 10000098250500000 maintenance sent 10000005000000002 due 10000124000000000 complete_by 10000132500500000 running 10000098250500001 last_execution_by 10000124010000000 stopped 10000124020000000'],
   'pre-ack': [
     boot,
     `run ${g} prepared maintenance due 10000611500000001 ns without activation; armed due stays 10000102000000001 ns`,
@@ -33,6 +34,7 @@ const summary = 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 f
 // supervisor's ok, its summary, Control's ok and summary.
 export const maintenanceLibtest = name => {
   const start = `test ${maintenanceCases[name].test} ... `;
+  if (name === 'session') return [start + 'ok', summary];
   return [start, start, start + 'ok', summary, 'ok', summary];
 };
 
@@ -51,12 +53,13 @@ const swapAll = (name, pairs) => maintenanceObservations[name].map(line =>
   pairs.reduce((text, [from, to]) => text.replaceAll(from, to), line));
 const refused = /Invalid maintenance KVM observations/;
 
-test('phase1 maintenance probe accepts only its two fixed ignored tests', () => {
-  assert.deepEqual(Object.keys(maintenanceCases), ['pre-ack', 'extension']);
+test('phase1 maintenance probe accepts only its fixed ignored tests', () => {
+  assert.deepEqual(Object.keys(maintenanceCases), ['pre-ack', 'extension', 'session']);
   assert.equal(maintenanceCase('pre-ack').test, 'node_enrolment::control::renewal_tests::vm_placement_tests::process::' +
     'pre_ack::real_kvm_keeps_the_ordinary_lease_when_the_relay_dies_before_the_last_acknowledgement');
   assert.equal(maintenanceCase('extension').test, 'node_enrolment::control::renewal_tests::vm_placement_tests::process::' +
     'extension::real_kvm_outlives_the_ordinary_deadline_on_an_installed_extension_without_control');
+  assert.equal(maintenanceCase('session').test, 'node_enrolment::supervisor::sessions::live::tests::maintenance::socket::kvm::a_native_session_installs_a_store_activation_and_outlives_its_ordinary_lease_without_control');
   for (const name of ['renewal', 'pre_ack', 'Extension', '__proto__', 'toString', '', undefined, '--ignored']) {
     assert.throws(() => maintenanceCase(name), /Invalid maintenance probe case/);
   }
@@ -142,8 +145,40 @@ test('phase1 maintenance probe extension receipt runs past the ordinary bound to
   }
 });
 
+test('phase1 maintenance probe checks both rounded session deadlines and the shutdown refusal', () => {
+  const valid = reply('session');
+  const result = maintenanceEvidence('session', valid);
+  assert.equal(result.confirmations, 1);
+  assert.equal(result.shutdown_refusal, 'no_qualified_timing');
+  assert.equal(result.maintenance_boot_clock_ns.ordinary_sent, '10000000000000001');
+  assert.equal(result.maintenance_boot_clock_ns.extended_due, '10000124000000000');
+  const check = patch => maintenanceEvidence('session', reply('session', patch));
+  for (const libtest of [[], maintenanceLibtest('extension'), valid.libtest.slice(0, 1),
+    [...valid.libtest, summary], [valid.libtest[0], summary.replace('1 passed', '0 passed')]]) {
+    assert.throws(() => check({ libtest }), refused);
+  }
+  for (const observations of [
+    [], [...valid.observations, ...valid.observations], maintenanceObservations.extension,
+    swap('session', 0, 'confirmations 1', 'confirmations 0'),
+    swap('session', 0, 'no_qualified_timing', 'accepted'),
+    swap('session', 0, '10000000000000001', '18446744073709551616'),
+    swap('session', 0, '10000089750000000', '10000089750000001'),
+    swap('session', 0, '10000098250500000', '10000098250499999'),
+    swap('session', 0, '10000005000000002', '9999999999999999'),
+    swap('session', 0, '10000124000000000', '10000123999999999'),
+    swap('session', 0, '10000132500500000', '10000132500500001'),
+    swap('session', 0, '10000098250500001', '10000098250500000'),
+    swap('session', 0, '10000098250500001', '10000124000000000'),
+    swap('session', 0, '10000124010000000', '10000123999999999'),
+    swap('session', 0, '10000124010000000', '10000132500500001'),
+    swap('session', 0, '10000124020000000', '10000123999999999'),
+    swap('session', 0, '10000124020000000', '10000138500500001'),
+  ]) assert.throws(() => check({ observations }), refused);
+  check({ observations: swap('session', 0, '10000124020000000', '10000138500500000') });
+});
+
 test('phase1 maintenance probe requires a passing supervisor child and Control in one output', () => {
-  for (const name of Object.keys(maintenanceCases)) {
+  for (const name of ['pre-ack', 'extension']) {
     const start = `test ${maintenanceCases[name].test} ... `;
     libtestPassed(maintenanceCases[name].test, maintenanceLibtest(name));
     // The supervisor's and relay's start lines can share a line.
@@ -212,7 +247,7 @@ test('phase1 maintenance probe receipts are never read as renewal probe measurem
     assert.deepEqual(Object.keys(receipt).slice(0, 3), ['kind', 'schema', 'case']);
     assert.equal(receipt.kind, maintenanceKind);
     assert.equal(receipt.case, name);
-    assert.equal(receipt.generation, g);
+    assert.equal(receipt.generation, name === 'session' ? undefined : g);
     assert.ok(!Object.hasOwn(receipt, 'boot_clock_ns') && !Object.hasOwn(receipt, 'observations'));
     assert.match(receipt.scope, /no planned shutdown, qualified maintenance timing or permission/);
     // Neither as recorded nor with the renewal key and result swapped in.

@@ -1,14 +1,6 @@
-// Pure checks for `lab maintenance-probe`. Two ignored KVM process tests,
-// chosen by a fixed case name, run on an owned phase1 host the way
-// `lab renewal-probe` runs its own. The guest forwards their four raw
-// observations and libtest lines; this module matches them against the
-// exact formats, the run generation and the boot-clock windows of the
-// case and builds a receipt that no renewal-probe reader accepts.
-//
-// The receipts cover a test clock bound, direct binding calls and, for the
-// extension, a fixture solicitation. They show no planned shutdown, no
-// qualified maintenance timing and no permission to run with maintenance
-// open.
+// The two relay cases and the live session use different libtest output
+// and different timing limits. Check each against its fixed test on the
+// pinned build. None of their receipts is a renewal measurement.
 
 const tests = 'node_enrolment::control::renewal_tests::vm_placement_tests::process::';
 
@@ -24,6 +16,10 @@ export const maintenanceCases = Object.freeze({
   extension: Object.freeze({
     test: tests + 'extension::real_kvm_outlives_the_ordinary_deadline_on_an_installed_extension_without_control',
     timeoutMs: 570_000,
+  }),
+  session: Object.freeze({
+    test: 'node_enrolment::supervisor::sessions::live::tests::maintenance::socket::kvm::a_native_session_installs_a_store_activation_and_outlives_its_ordinary_lease_without_control',
+    timeoutMs: 510_000,
   }),
 });
 
@@ -51,6 +47,7 @@ const g = '([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})';
 const line = text => new RegExp(`^${text.replaceAll('(', '\\(').replaceAll(')', '\\)')
   .replaceAll('\\(G\\)', g).replaceAll('\\(N\\)', n)}$`);
 const formats = {
+  session: line('live session QEMU confirmations 1 gate no_qualified_timing ordinary sent (N) due (N) complete_by (N) maintenance sent (N) due (N) complete_by (N) running (N) last_execution_by (N) stopped (N)'),
   boot: line('QEMU run (G) boot marker observed at boot-clock (N) ns (first due (N) ns)'),
   prepared: line('run (G) prepared maintenance due (N) ns without activation; armed due stays (N) ns'),
   renewedRunning: line('QEMU run (G) reported Running at boot-clock (N) ns (first due (N) ns, renewed due (N) ns)'),
@@ -168,6 +165,38 @@ function extension(observations) {
   };
 }
 
+// This test uses one worker thread and a session socket. The line emitted
+// before cleanup counts only together with the final passing summary.
+function session(test, { libtest, observations }) {
+  need(Array.isArray(libtest) && libtest.length === 2 && libtest[0] === `test ${test} ... ok` &&
+    typeof libtest[1] === 'string' && /^test result: ok\. 1 passed; 0 failed; 0 ignored;/.test(libtest[1]));
+  need(Array.isArray(observations) && observations.length === 1 && typeof observations[0] === 'string');
+  const row = formats.session.exec(observations[0]);
+  need(row);
+  const values = row.slice(1).map(BigInt);
+  need(values.every(value => value <= U64));
+  const [sent, ordinary, ordinaryBound, request, extended, extendedBound, running, by, stopped] = values;
+  // live::spawn_run rounds down to 25 ms and allows 500 ms at 1,001,000
+  // ppm for initiation, then 8 s for completion. The session may take one
+  // more driver call (6 s) to observe the stop.
+  const quantum = 25_000_000n;
+  const due = t => t - t % quantum;
+  const completion = 8_500_500_000n;
+  need(sent > 0n && ordinary === due(sent + LEASE - 250_000_000n) && ordinaryBound === ordinary + completion);
+  need(request >= sent && request < ordinary && extended === due(request + EXTENDED) &&
+    extendedBound === extended + completion);
+  need(running > ordinaryBound && running < extended);
+  need(by >= extended && by <= extendedBound && stopped >= extended && stopped <= extendedBound + 6n * SECOND);
+  return {
+    confirmations: 1, shutdown_refusal: 'no_qualified_timing',
+    maintenance_boot_clock_ns: decimal({
+      ordinary_sent: sent, ordinary_due: ordinary, ordinary_complete_by: ordinaryBound,
+      maintenance_sent: request, extended_due: extended, extended_complete_by: extendedBound,
+      running, last_execution_by: by, stopped,
+    }),
+  };
+}
+
 // Check one guest reply for `name` and return the fields it adds to the
 // receipt. The caller has already matched the build, media and binaries.
 export function maintenanceEvidence(name, reply) {
@@ -176,6 +205,7 @@ export function maintenanceEvidence(name, reply) {
       ![reply.helper_sha256, reply.supervisor_sha256].every(s => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s))) {
     throw new Error('Guest did not confirm the requested maintenance-probe.');
   }
+  if (name === 'session') return session(test, reply);
   libtestPassed(test, reply.libtest);
   const { generation, times } = (name === 'pre-ack' ? preAck : extension)(reply.observations);
   return { generation, maintenance_boot_clock_ns: times };
@@ -186,7 +216,9 @@ export function maintenanceEvidence(name, reply) {
 export function maintenanceReceipt(name, base, evidence) {
   return {
     kind: maintenanceKind, schema: 1, case: name, ...base, ...evidence,
-    scope: 'ignored KVM fixture with a test clock bound and direct binding calls; ' +
+    scope: (name === 'session'
+      ? 'ignored KVM session socket fixture with a test clock bound and store solicitation, '
+      : 'ignored KVM fixture with a test clock bound and direct binding calls, ') +
       'no planned shutdown, qualified maintenance timing or permission to run with maintenance open',
   };
 }

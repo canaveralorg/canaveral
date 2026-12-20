@@ -377,25 +377,26 @@ and host-loss failover still require separate runs.
 
 ### Lab maintenance probe
 
-On a supervised build that also contains the two ignored maintenance
-process tests, `lab maintenance-probe` runs one of them on an owned host
-slot, the same way `lab renewal-probe` runs its own test:
+On a supervised build that contains the selected ignored test,
+`lab maintenance-probe` runs it on an owned host slot in the same way
+as `lab renewal-probe`.
 
 ```sh
 CANAVERAL_LAB_PROFILE=phase1 tools/lab/lab maintenance-probe cnv-lab-h1 \
   BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256 PHASE1_JSON CASE
 ```
 
-`CASE` is `pre-ack` for the
-[crash before the last acknowledgement](#crash-before-the-last-maintenance-acknowledgement)
-or `extension` for the installed extension that outlives the ordinary
-deadline. Each name selects one fixed test. No other test name, filter or
-option reaches the guest. The probe takes the same build pin, media
-digests, probe lock and private, unprivileged transient unit as the
-renewal probe. The unit can run for up to 420 seconds for `pre-ack` and
-480 seconds for `extension`.
+| `CASE` | Fixed test | Unit limit |
+| --- | --- | --- |
+| `pre-ack` | [Crash before the last acknowledgement](#crash-before-the-last-maintenance-acknowledgement) | 420 s |
+| `extension` | Installed extension that outlives the ordinary deadline | 480 s |
+| `session` | [Live session and the planned shutdown gate](#live-session-and-the-planned-shutdown-gate) | 420 s |
 
-The guest requires three libtest start lines in the shared output, from
+The caller supplies no other test name, filter or option. The probe takes
+the same build pin, media digests, probe lock and private, unprivileged
+transient unit as the renewal probe.
+
+For the first two cases the guest requires three libtest start lines, from
 Control, the supervisor and the relay. Exactly two runs must pass, the
 supervisor child and then Control; the relay is killed before it can
 finish. The Mac then matches the four raw observations of the case. They
@@ -404,14 +405,23 @@ lease, and the stop must come at the deadline that the case arms and by
 its 2.2-second completion bound. For `pre-ack` that is the renewed
 deadline, with the prepared deadline later and never armed. For
 `extension` it is the installed deadline: the run reports `Running` past
-the ordinary completion bound first.
+the ordinary completion bound first. They use direct binding calls and
+the extension uses a fixture solicitation.
+
+The `session` case runs in one test process with the supervisor worker
+and its Unix socket. It requires a passing test summary, one confirmation
+counted by the store and a shutdown refusal of `no_qualified_timing`.
+The Mac recomputes both deadlines from the boot-clock request times.
+It checks the 25 ms rounding, the 8.5005 s completion allowance,
+the running observation, the durable upper bound on execution and the
+stop observation within one further six-second driver call. The test
+checks the generation internally. This receipt omits the generation.
 
 The receipt has `kind: "lab-maintenance-probe"`, the case and its times
 under `maintenance_boot_clock_ns`. The loss stop measurement and other
-renewal-probe readers refuse it. A passing receipt shows only the
-fixture: it uses a test clock bound, direct binding calls and, for
-`extension`, a fixture solicitation. It does not show a planned shutdown,
-qualified maintenance timing or permission to run with maintenance open.
+renewal-probe readers refuse it. All three fixtures use a test clock
+bound. None proves planned shutdown, qualified maintenance timing or
+permission to run with maintenance open.
 
 ### Lab loss stop measurement
 

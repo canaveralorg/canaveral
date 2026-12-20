@@ -281,7 +281,7 @@ case "$verb" in
   boot-probe|renewal-probe|maintenance-probe)
     if [[ $verb == maintenance-probe ]]; then
       [[ $# == 9 && -f $8 ]] || bad_usage 'maintenance-probe requires the pinned phase1.json and CASE after the media arguments'
-      [[ $9 == pre-ack || $9 == extension ]] || bad_usage 'maintenance-probe CASE must be pre-ack or extension'
+      [[ $9 == pre-ack || $9 == extension || $9 == session ]] || bad_usage 'maintenance-probe CASE must be pre-ack, extension or session'
     elif [[ $verb == renewal-probe ]]; then
       [[ $# == 8 && -f $8 ]] || bad_usage 'renewal-probe requires the pinned phase1.json after the media arguments'
     else

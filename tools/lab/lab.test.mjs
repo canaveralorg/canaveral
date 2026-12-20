@@ -4160,10 +4160,10 @@ test('phase1 maintenance probe takes only a fixed case on an owned host slot bef
   const command = (host, ...rest) => ['maintenance-probe', host, stageHash(record), ...media, manifest, ...rest];
   const before = lab.calls().filter(c => c === 'shell').length;
   for (const rest of [[], ['renewal'], ['pre_ack'], ['Extension'], ['--ignored'], ['pre-ack', 'extension'],
-    ['pre-ack', '--nocapture'], ['extension', '--exact']]) {
+    ['pre-ack', '--nocapture'], ['extension', '--exact'], ['session', '--nocapture']]) {
     const result = lab.run(command(args[1], ...rest), env);
     assert.equal(result.status, 2, rest.join(' '));
-    assert.match(result.stderr, /maintenance-probe (requires the pinned phase1.json and CASE|CASE must be pre-ack or extension)/);
+    assert.match(result.stderr, /maintenance-probe (requires the pinned phase1.json and CASE|CASE must be pre-ack, extension or session)/);
   }
   assert.match(lab.run(['maintenance-probe', args[1], stageHash(record), ...media, 'pre-ack'], env).stderr,
     /requires the pinned phase1.json/);
@@ -4176,14 +4176,14 @@ test('phase1 maintenance probe takes only a fixed case on an owned host slot bef
   assert.deepEqual(labLocks(lab.home), []);
 });
 
-test('phase1 maintenance probe verifies both receipts under the shared probe lock', t => {
+test('phase1 maintenance probe verifies all three receipts under the shared probe lock', t => {
   const { lab, args, env } = probeFixture(t);
   const record = phase1Build(supervisedNames.map(phase1Elf));
   const manifest = join(lab.root, 'phase1.json');
   writeFileSync(manifest, stageJson(record));
   const second = lab.run(['create', 'cnv-lab-h2'], phase1Env);
   assert.equal(second.status, 0, second.stderr);
-  for (const [host, name] of [['cnv-lab-h1', 'pre-ack'], ['cnv-lab-h2', 'extension']]) {
+  for (const [host, name] of [['cnv-lab-h1', 'pre-ack'], ['cnv-lab-h2', 'extension'], ['cnv-lab-h1', 'session']]) {
     const command = ['maintenance-probe', host, stageHash(stageJson(record)), ...args.slice(3), manifest, name];
     const reply = {
       case: name, result: maintenanceCases[name].test + ' passed', observations: maintenanceObservations[name],
@@ -4197,7 +4197,8 @@ test('phase1 maintenance probe verifies both receipts under the shared probe loc
     assert.equal(receipt.kind, 'lab-maintenance-probe');
     assert.equal(receipt.case, name);
     assert.equal(receipt.guest, host);
-    assert.equal(receipt.generation, maintenanceGeneration);
+    assert.equal(receipt.generation, name === 'session' ? undefined : maintenanceGeneration);
+    if (name === 'session') assert.equal(receipt.shutdown_refusal, 'no_qualified_timing');
     assert.equal(receipt.supervisor_sha256, reply.supervisor_sha256);
     assert.equal(receipt.helper_sha256, reply.helper_sha256);
     assert.deepEqual(receipt.maintenance_boot_clock_ns, maintenanceEvidence(name, reply).maintenance_boot_clock_ns);
@@ -4239,7 +4240,7 @@ if [[ " $* " == *'/vm-supervisor '* ]]; then
   mode=renewal
   limit=420s
   case " $* " in
-    *'::process::pre_ack::'*) mode=maintenance ;;
+    *'::process::pre_ack::'*|*'::maintenance::socket::kvm::'*) mode=maintenance ;;
     *'::process::extension::'*) mode=maintenance; limit=480s ;;
   esac
   [[ " $* " == *"BindPaths="*"/.$mode-"*":/tmp "* ]] || exit 5
@@ -4364,12 +4365,19 @@ ${observations.map(s => "echo '" + s + "' >&2").join('\n')}
   assert.match(run(stream, 'pass', params).stderr, /digest mismatch/);
 
   // The maintenance cases run the staged supervisor binary with only their
-  // fixed test names. Control and both children share the output; the
-  // relay never finishes.
+  // fixed test names. Only the two relay cases have child processes.
   const preAck = maintenanceCases['pre-ack'].test;
   const extension = maintenanceCases.extension.test;
   const maintenance = [...files.slice(0, 4), Buffer.from(`#!/bin/bash
 set -eu
+if [[ $1 == --nocapture ]]; then
+  [[ $* == "--nocapture --ignored --exact ${maintenanceCases.session.test} --test-threads=1 --color never" ]]
+  [[ -x $CNV_QEMU_HELPER && -f $CNV_QEMU_BASE && -s $CNV_QEMU_KERNEL && -s $CNV_QEMU_INITRD ]]
+  echo 'test ${maintenanceCases.session.test} ... ok'
+  echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 121.90s'
+  echo '${maintenanceObservations.session[0]}' >&2
+  exit
+fi
 case $3 in
   ${preAck}) observations=pre-ack ;;
   ${extension}) observations=extension ;;
@@ -4394,7 +4402,7 @@ fi
   writeFileSync(join(stagedDir, 'phase1.json'), staged);
   maintenance.forEach((bytes, i) => writeFileSync(join(stagedDir, supervisedNames[i]), bytes, { mode: 0o700 }));
   const tail = [args[0], stagedHash, ...args.slice(2)];
-  for (const kase of ['pre-ack', 'extension']) {
+  for (const kase of ['pre-ack', 'extension', 'session']) {
     const passed = run(stream, 'pass', ['maintenance', kase, stageCommit, ...tail]);
     assert.equal(passed.status, 0, passed.stderr);
     const reply = JSON.parse(passed.stdout);
@@ -4402,10 +4410,13 @@ fi
     assert.equal(reply.result, maintenanceCases[kase].test + ' passed');
     assert.deepEqual(reply.observations, maintenanceObservations[kase]);
     assert.equal(reply.supervisor_sha256, stageHash(maintenance[4]));
-    assert.equal(maintenanceEvidence(kase, reply).generation, maintenanceGeneration);
+    const verified = maintenanceEvidence(kase, reply);
+    if (kase === 'session') assert.equal(verified.confirmations, 1);
+    else assert.equal(verified.generation, maintenanceGeneration);
     for (const result of ['maintenance-two', 'child', 'empty', 'other']) {
       const failed = run(stream, result, ['maintenance', kase, stageCommit, ...tail]);
-      assert.match(failed.stderr, /expected passing supervisor child and Control tests/, result);
+      assert.match(failed.stderr, kase === 'session' ? /expected one passing live session test/ :
+        /expected passing supervisor child and Control tests/, result);
       assert.equal(failed.stdout, '');
     }
     assert.match(run(stream, 'pass', ['maintenance', kase, 'b'.repeat(40), ...tail]).stderr, /commit/);

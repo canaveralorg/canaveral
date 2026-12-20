@@ -40,7 +40,7 @@ async function boot(verb, guest, pin, image, kernelPin, busybox, busyboxPin, man
   const renewal = verb === 'renewal-probe';
   if ((!renewal && !maintenance && verb !== 'boot-probe') || rest.length ||
       (maintenance ? kase === undefined : kase !== undefined)) throw new Error('Invalid probe arguments.');
-  // Only a fixed case name selects one of the two ignored tests.
+  // Only a fixed case name selects an ignored test.
   const chosen = maintenance ? maintenanceCase(kase) : undefined;
   const supervised = renewal || maintenance;
   const { kernel, initrd, marker } = verifiedMedia(image, kernelPin, busybox, busyboxPin);

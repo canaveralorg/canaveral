@@ -7,6 +7,7 @@ mode=boot
 executable=qemu-native
 test_name=real_qemu_kvm_boot
 runtime_limit=90s
+test_options=(--ignored)
 if [[ ${1:-} == renewal ]]; then
   mode=renewal
   expected_commit=${2:-}
@@ -16,7 +17,7 @@ if [[ ${1:-} == renewal ]]; then
   # Control has 287 seconds and its child can use 120 more for cleanup.
   runtime_limit=420s
 elif [[ ${1:-} == maintenance ]]; then
-  # Only the two ignored maintenance process tests, chosen by a fixed case
+  # Only the ignored maintenance tests, chosen by a fixed case
   # name. Nothing else from the caller reaches the test program.
   mode=maintenance
   case_name=${2:-}
@@ -34,6 +35,12 @@ elif [[ ${1:-} == maintenance ]]; then
       test_name=$process::extension::real_kvm_outlives_the_ordinary_deadline_on_an_installed_extension_without_control
       # Control has 317 seconds and the supervisor can use 150 more.
       runtime_limit=480s
+      ;;
+    session)
+      test_name=node_enrolment::supervisor::sessions::live::tests::maintenance::socket::kvm::a_native_session_installs_a_store_activation_and_outlives_its_ordinary_lease_without_control
+      # This case emits its observations from the test process itself.
+      test_options=(--nocapture --ignored)
+      runtime_limit=420s
       ;;
     *) printf 'lab maintenance-probe: unknown case\n' >&2; exit 1 ;;
   esac
@@ -129,7 +136,7 @@ run_probe() {
     CNV_QEMU_HELPER="$runtime/qemu-helper" CNV_QEMU_BASE="$media/base.raw" CNV_QEMU_BASE_SHA256="$5" \
     CNV_QEMU_KERNEL="$media/Image" CNV_QEMU_INITRD="$media/initrd" CNV_QEMU_SERIAL_MARKER="$6" \
     'CNV_QEMU_CMDLINE=console=ttyAMA0 rdinit=/init panic=-1' \
-    "$runtime/$executable" --ignored --exact "$test_name" --test-threads=1 --color never
+    "$runtime/$executable" "${test_options[@]}" --exact "$test_name" --test-threads=1 --color never
 }
 pending=true
 if ! run_probe "$@" </dev/null > "$media/report" 2> "$media/diagnostics"; then
@@ -157,6 +164,21 @@ if [[ $mode == renewal ]]; then
      helper_sha256: $hash["qemu-helper"], supervisor_sha256: $hash["vm-supervisor"]}
     | select(.observations | length == 4)
   ' "$manifest") || die 'missing or repeated KVM observations'
+elif [[ $mode == maintenance && $case_name == session ]]; then
+  # One live session in this process. A printed observation alone cannot
+  # establish that the worker stopped and the private slot was cleaned up.
+  if [[ $passes != 1 || $(grep -c '^test result:' "$media/report") != 1 ]] ||
+     ! grep -Fxq -- "test $test_name ... ok" "$media/report"; then
+    die 'expected one passing live session test'
+  fi
+  extra=$(jq -ce --rawfile diagnostics "$media/diagnostics" --rawfile report "$media/report" '
+    (.binaries | map({key: .name, value: .sha256}) | from_entries) as $hash |
+    {case: "session",
+     observations: ($diagnostics | split("\n") | map(select(startswith("live session QEMU ")))),
+     libtest: ($report | split("\n") | map(select(startswith("test ") or . == "ok"))),
+     helper_sha256: $hash["qemu-helper"], supervisor_sha256: $hash["vm-supervisor"]}
+    | select((.observations | length == 1) and (.libtest | length == 2))
+  ' "$manifest") || die 'missing or repeated session observation or summary'
 elif [[ $mode == maintenance ]]; then
   # Control runs the test, the supervisor and relay children run it again
   # with --nocapture, and all three share this output. Control kills the
