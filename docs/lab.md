@@ -534,6 +534,11 @@ failure was observed.
 In the [first run](../tools/lab/cluster-results.md#first-five-minute-impairment)
 and the [repeat after the heartbeat fix](../tools/lab/cluster-results.md#second-five-minute-impairment)
 the VM stopped without a recorded loss. Neither run had a qualified profile.
+The [third trial](../tools/lab/cluster-results.md#third-five-minute-impairment-with-measured-loss-timing)
+had a measured profile and still stopped the VM. The [fourth
+trial](../tools/lab/cluster-results.md#five-minutes-of-jitter-and-loss-with-the-original-vm-on-20-december-2026)
+kept the same VM running through 300 seconds of impairment with 83 grants
+and no recorded loss or replacement. This is single-Mac Linux VM evidence.
 
 ### Lab loss timing profile
 

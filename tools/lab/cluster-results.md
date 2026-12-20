@@ -2067,3 +2067,37 @@ be44e26abea9f0659bee53b8ccfdf092b60fe1eb0d81585cbe8c5618367172e6  deployment
 511243b28c8f01d99aa03d2f6d876407bde7b249c2f2046a3ecf7988ff4bdf08  trial
 52087edb0bb8a293e13d34a16252a80a0a46bf7d909d2ce6f05951f6f8c08104  reassessment
 ```
+
+## Five minutes of jitter and loss with the original VM on 20 December 2026
+
+The [six-guest soak](../../docs/lab.md#netem-soak) **passed** from
+06:38:06.163 to 06:43:06.401 UTC. Runtime `931809d18` included the revised
+division of the 4.75 s renewal budget across endpoints after a leader
+reports Ready. Harness `19c8accd5` ran four voters and two Linux ARM64 VM
+hosts on one Mac after the three-election trial. All voters confirmed the
+same measured version 13 loss profile throughout. It covered the original
+h1 execution with 32 measurements. The ordinary lease remained 90 seconds.
+
+| Observation | Result |
+| --- | --- |
+| Traffic | The six `home-jitter-v1` queues each ran for 300 seconds with 30 ms delay, 20 ms normal jitter and 2% random loss. They recorded 121,407 sent packets and 2,563 drops. |
+| Renewal | 83 grants and 83 refusals. The longest gap between grants recorded on c1 was 21.856 seconds. All observed leaders were c1 in term 9. |
+| Loss | c1 reported two suspicions and two refused loss admissions. No loss, stop or replacement was recorded. |
+| VM | All 20 rounds and the final check found the original scope populated. A separate API read found permit 1 Ready with zero restarts. |
+| Cleanup | The runner restored all six queues. A separate inspection found the original `fq_codel` roots and six unfrozen daemons. All 30 directed mesh pings succeeded. Both hosts were empty after withdrawal and all six installations reset. |
+
+The saved evidence passed reassessment. The [third
+run](#third-five-minute-impairment-with-measured-loss-timing) had failed
+with seven renewal grants and a stop. The profile, build and deployment
+changed between runs, so this comparison cannot isolate the cause.
+A measured profile on one Mac does not qualify production loss timings
+or establish item 11 on a physical home network.
+
+SHA-256 digests of the private receipts follow.
+
+```text
+bd24dcd9b390688d746732775e0dcfbb36cfa44a7d6c80ec8751d80330df8b4d  deployment
+69ff6cf4653e9b55e45a7c8369420f2a18fe6a951e33e35782144bd9b99d9958  profile
+14967dce12a34afb5bec2ec1165a24075cb27e88c72f47cd0774d5beba6bbf6a  trial
+a21f25dda6f45e8d420ee00db30eabf22a01b7e4da06e29043264758a052e14a  reassessment
+```
