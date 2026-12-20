@@ -173,7 +173,8 @@ impl Device<NativeDriver> {
 
     /// The installed daemon can re-exec itself to supervise QEMU. The Linux
     /// trial worker is a test harness, so use the installed helper directly.
-    #[cfg(all(test, target_os = "linux", feature = "native-host-fixture"))]
+    // The test executable links this library as a normal dependency.
+    #[cfg(all(target_os = "linux", feature = "native-host-fixture"))]
     pub fn prepare_installed_trial(
         root: &Path,
         applied: AppliedPlacement,
