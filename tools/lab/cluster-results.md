@@ -2599,8 +2599,10 @@ SHA-256 digests of the private stage logs follow.
 
 ## Service survival past the worker deadline on 20 December 2026
 
-One replica kept serving during both 110 s cuts. No replacement appeared
-on the surviving worker while the other was isolated. This extends the
+The surviving replica answered requests from its own network namespace
+during both 110 s cuts. We did not test a separate client reaching it
+during those cuts. No replacement appeared on the surviving worker
+while the other was isolated. This extends the
 [shorter control cuts](#service-names-during-ten-control-cuts-on-20-december-2026)
 on the same three Linux guests, runtime `c4870aa2e`.
 
