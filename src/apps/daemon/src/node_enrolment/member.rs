@@ -944,7 +944,7 @@ pub(crate) async fn run_member(
         ) => Ok(()),
         _ = async {
             if let Some(execution) = services.protected_execution {
-                drive_heartbeats(execution, latest, key).await;
+                drive_heartbeats(execution, latest, key, epoch).await;
             } else {
                 std::future::pending::<()>().await;
             }
@@ -1030,6 +1030,7 @@ async fn drive_heartbeats(
     execution: HostHeartbeats,
     latest: tokio::sync::watch::Receiver<MemberState>,
     key: &KeyPair,
+    epoch: AuthorityEpoch,
 ) {
     let mut heartbeat = tokio::time::interval(HEARTBEAT_INTERVAL);
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1037,7 +1038,9 @@ async fn drive_heartbeats(
     let clock = BootClock::open();
     loop {
         heartbeat.tick().await;
-        let state = latest.borrow().clone();
+        let Ok(state) = pinned_state(&latest, epoch) else {
+            continue;
+        };
         if tokio::time::timeout(
             HEARTBEAT_INTERVAL,
             renewal_tick(&execution, &state, key, clock.as_ref(), &mut worker),
@@ -2968,7 +2971,9 @@ mod tests {
         let (_observed, latest) = tokio::sync::watch::channel(state);
         let (host, mut supervisor) = HostHeartbeats::channel();
         let start = tokio::time::Instant::now();
-        let worker = tokio::spawn(async move { drive_heartbeats(host, latest, &key).await });
+        let worker = tokio::spawn(async move {
+            drive_heartbeats(host, latest, &key, AuthorityEpoch::BOOTSTRAP).await
+        });
         let server = async {
             for round in 0..4 {
                 for submitted in [false, true] {
@@ -3544,6 +3549,43 @@ mod tests {
             assert!(matches!(result, Ok(Err(_))), "epoch {epoch}");
             assert!(!directory.path().join("remote-dispatch.json").exists());
         }
+    }
+
+    // Even the heartbeat worker that forwards requests directly to control
+    // must keep its startup pin. A crossed epoch gets no supervisor contact.
+    #[tokio::test(start_paused = true)]
+    async fn a_watched_epoch_change_skips_heartbeat_requests_until_the_pin_matches() {
+        let fixture = super::super::control::renewal_tests::heartbeat_tls().await;
+        let mut state = MemberState::placement_fixture(
+            fixture.listener.local_addr().unwrap(),
+            fixture
+                .checkpoint
+                .authorities
+                .values()
+                .next()
+                .unwrap()
+                .clone(),
+            fixture.issued,
+        );
+        let pin = state.operating_epoch().unwrap();
+        state.epoch = 2;
+        let (watched, latest) = tokio::sync::watch::channel(state);
+        let (host, mut supervisor) = HostHeartbeats::channel();
+        let worker = tokio::spawn(async move {
+            drive_heartbeats(host, latest, &fixture.key, pin).await;
+        });
+        assert!(
+            tokio::time::timeout(HEARTBEAT_INTERVAL * 2, supervisor.recv())
+                .await
+                .is_err()
+        );
+        watched.send_modify(|current| current.epoch = initial_epoch());
+        assert!(matches!(
+            tokio::time::timeout(HEARTBEAT_INTERVAL * 2, supervisor.recv()).await,
+            Ok(Some(SupervisorHeartbeat::Record { retry: None, .. }))
+        ));
+        worker.abort();
+        assert!(worker.await.unwrap_err().is_cancelled());
     }
 
     /// Every lane reads the watched member state through its startup pin. A

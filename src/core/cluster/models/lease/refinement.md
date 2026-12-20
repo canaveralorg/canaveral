@@ -518,9 +518,10 @@ evidence:
 - A running member takes its epoch from its saved pin and starts only in
   epoch 1, so an authentic or edited pin of a later epoch starts no lane.
   Dispatch replies, the member's mesh plan binding and the local VM
-  sessions it renews, reports and starts must name that pin exactly. A
-  lane that sees the watched member state name another epoch refuses that
-  round instead of adopting it.
+  sessions it renews, reports and starts must name that pin exactly.
+  The heartbeat worker checks the same pin before it asks the supervisor
+  to record a request. A lane that sees another epoch in the watched
+  member state skips that round.
 
 Epoch 1 stays the bootstrap epoch. Under D122 an epochless offer belongs
 to epoch 1 (`AuthorityEpoch::admits_offer`). A process never moves to
@@ -534,10 +535,9 @@ These fixed epochs remain, and each still refuses everything outside epoch
 - `EPOCH` in the daemon's `node_enrolment.rs`. It gives the enrolment
   subject's replication identity its epoch and fixes the epoch in control
   request defaults and enrolment (`control.rs`), the container executor,
-  mesh scopes and plan
-  projection, the mesh worker's scope, control's local mesh, ingress
-  control, the key a member VM session is prepared under and replica
-  provisioning (`replica.rs`).
+  mesh scopes and plan projection, the mesh worker's scope, control's
+  local mesh, ingress control, the key a member VM session is prepared
+  under and replica provisioning (`replica.rs`).
   The container executor takes its placement epoch and the epoch its
   driver admits for each deadline from the verified checkpoint that
   projects its roster. It refuses a checkpoint outside `EPOCH`, including

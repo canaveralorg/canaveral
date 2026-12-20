@@ -13096,6 +13096,7 @@ coverage:
           - canaverald-bin::node_enrolment::control::vm_stop::tests::terminal_reports_carry_the_trusted_local_epoch
           - canaverald-bin::node_enrolment::member::tests::a_member_pinned_outside_the_bootstrap_epoch_starts_nothing
           - canaverald-bin::node_enrolment::member::tests::lanes_refuse_a_watched_state_that_changed_epoch
+          - canaverald-bin::node_enrolment::member::tests::a_watched_epoch_change_skips_heartbeat_requests_until_the_pin_matches
           - canaverald-bin::node_enrolment::placement::tests::dispatch_must_name_the_members_pinned_epoch
           - canaverald-bin::node_enrolment::mesh::tests::member_plan_binding_follows_the_pinned_epoch
           - canaverald-bin::node_enrolment::member::vm_sessions::tests::a_local_execution_names_the_pinned_epoch
