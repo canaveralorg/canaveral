@@ -1896,7 +1896,7 @@ with DNS on loopback. Provisioning leaves no daemon or HTTP listener.
 The registry's HTTP 401 challenge confirms HTTPS with system trust
 before a pull.
 
-A `systemd-networkd` restart, for example by unattended upgrades, removes
+A `systemd-networkd` restart during unattended upgrades can remove
 the mesh peer routes. Install these two drop-ins on each host before the
 mesh is prepared:
 
@@ -1914,9 +1914,14 @@ ManageForeignRoutingPolicyRules=no
 KeepConfiguration=dhcp
 ```
 
-With both, a networkd restart re-acquires the DHCP address and leaves the
-peer routes in place. Without them, rerun `tools/lab/mesh/provision-linux.sh prepare`
-with the host's original arguments after every networkd restart.
+Both files kept the peer routes through a standalone networkd restart in
+the cluster rehearsal. A package upgrade can still interrupt a running
+trial and remove peer routes. Wait for any update to finish and check
+`ip -4 route show proto 99` and every direct path in both directions. If
+routes are missing, dry-run `tools/lab/mesh/provision-linux.sh prepare`
+with the host's original arguments, review the plan and rerun prepare.
+For managed Phase 1 guests use the
+[receipt checks](../../docs/lab.md#restore-routes-on-a-deployed-guest).
 
 ## Start the direct runtime and verify the image
 
@@ -2081,12 +2086,12 @@ done
 Inspect the guest's forward chains before and after the change. The
 provisioner leaves the firewall as configured.
 
-A `systemd-networkd` restart, for example by unattended upgrades, removes
-the peer routes that prepare installed on `eth0`. The gate stays open,
+A `systemd-networkd` restart can remove peer routes that prepare installed
+on `eth0`. The gate can stay open,
 but the WireGuard peers stop receiving and no direct path verifies. Check
 `ip -4 route show proto 99` in each guest before a run. The drop-ins in
 [Verify guest and network prerequisites](#verify-guest-and-network-prerequisites)
-keep the routes; without them, rerun prepare as described there. A guest
+reduce this risk. For missing routes rerun prepare as described there. A guest
 without a forwarding filter can now forward any routable IPv4 transit traffic.
 
 Sync the daemon's exact ref into each guest so the route provisioner and
