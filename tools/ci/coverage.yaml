@@ -1057,6 +1057,35 @@ coverage:
           - "lab::phase1 proof 7 split entry point refuses without the phase1 lab profile or owned slots before any guest call"
           - "lab::phase1 proof 7 split guest reads voter status with lossPins and only validated promise and continuation records of this boot"
   - capabilities:
+      - feature:lab_linux_phase1_two_voter_split_with_pin_rehearsal
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 proof 7 pin arguments name the receipt, both workloads, the split and final times and a new evidence directory"
+          - "lab::phase1 proof 7 pin plan requires the two-voter pair with lab loss timing, the lab timing profile and two workloads"
+          - "lab::phase1 proof 7 pin refuses before any cut on an existing pin, no measured profile, one host for both workloads or no agreed leader"
+          - "lab::phase1 proof 7 pin passes only with A's exact pin, B unpinned, the target's deadline halt and the bystander continuing on A alone"
+          - "lab::phase1 proof 7 pin heals A to B first under the lab Raft cut and waits for B to accept A's term"
+          - "lab::phase1 proof 7 pin fails a committed loss, a pinned promise, a late halt, a stopped bystander or a new execution"
+          - "lab::phase1 proof 7 pin is inconclusive without a reservation, a pin, a stable leader or a held final topology"
+          - "lab::phase1 proof 7 pin heals every cut on interruption and reports unconfirmed cleanup"
+          - "lab::phase1 proof 7 pin never credits missing evidence in the assessment"
+          - "lab::phase1 proof 7 pin leaves no heal or child drain timer pending after success"
+          - "lab::phase1 proof 7 pin entry point refuses without the phase1 lab profile or owned slots before any guest call"
+      - job: core/lab-macos
+        tests:
+          - "lab::phase1 proof 7 pin arguments name the receipt, both workloads, the split and final times and a new evidence directory"
+          - "lab::phase1 proof 7 pin plan requires the two-voter pair with lab loss timing, the lab timing profile and two workloads"
+          - "lab::phase1 proof 7 pin refuses before any cut on an existing pin, no measured profile, one host for both workloads or no agreed leader"
+          - "lab::phase1 proof 7 pin passes only with A's exact pin, B unpinned, the target's deadline halt and the bystander continuing on A alone"
+          - "lab::phase1 proof 7 pin heals A to B first under the lab Raft cut and waits for B to accept A's term"
+          - "lab::phase1 proof 7 pin fails a committed loss, a pinned promise, a late halt, a stopped bystander or a new execution"
+          - "lab::phase1 proof 7 pin is inconclusive without a reservation, a pin, a stable leader or a held final topology"
+          - "lab::phase1 proof 7 pin heals every cut on interruption and reports unconfirmed cleanup"
+          - "lab::phase1 proof 7 pin never credits missing evidence in the assessment"
+          - "lab::phase1 proof 7 pin leaves no heal or child drain timer pending after success"
+          - "lab::phase1 proof 7 pin entry point refuses without the phase1 lab profile or owned slots before any guest call"
+  - capabilities:
       - feature:lab_linux_phase1_one_voter_outage_rehearsal
     checks:
       - job: core/lab-linux

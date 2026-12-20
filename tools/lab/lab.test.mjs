@@ -15,6 +15,7 @@ import './proof6.test.mjs';
 import './proof5.test.mjs';
 import './pause-expiry.test.mjs';
 import './proof7-split.test.mjs';
+import './proof7-pin.test.mjs';
 import './proof10-outage.test.mjs';
 import './service-upgrade.test.mjs';
 import assert from 'node:assert/strict';

@@ -1328,8 +1328,9 @@ resets the disposable lab.
 
 `tools/lab/proof7-split.mjs` rehearses the first part of
 [phase 1 item 7](../../docs/architecture.md#what-phase-1-must-prove): two
-control nodes split from each other with no pending loss pin. It does not
-cover the repeat with a pin, the power-off, recovery or the rejoin. Deploy
+control nodes split from each other with no pending loss pin. The repeat with
+a pin is [a separate run](#rehearse-the-two-voter-split-with-a-pin-proof-7); neither
+covers the power-off, recovery or the rejoin. Deploy
 with `--voters=2 --ordinary-renewal --protected-host-failover` and
 `--prepare-renewal-pins` on the first deploy, as
 [renewal roster pins](#renewal-roster-pins) describes. The protected VM
@@ -1424,6 +1425,136 @@ timeline, and a note counts those whose challenge also appears in an
 ungranted heartbeat receipt at every issuer. `lossPins` is a two-second
 sample: a pin stored and released between two samples is not seen,
 although without a committing quorum a stored pin cannot be released.
+
+## Rehearse the two-voter split with a pin (proof 7)
+
+`tools/lab/proof7-pin.mjs` rehearses the repeat with a pin in
+[phase 1 item 7](../../docs/architecture.md#what-phase-1-must-prove): with the
+two voters split, only the host whose loss the leader has pinned has to stop.
+It drives the production path that the two-voter fixture
+`renewal_replication_tests/promise/loss_pin.rs` drives without a lab: no
+deferral hook, database edit or synthetic pin. It does not cover the
+power-off, recovery or the rejoin.
+
+Deploy the pair with `--voters=2 --ordinary-renewal --protected-host-failover
+--lab-loss-timing --lab-loss-profile` (add `--lab-raft-cuts` for the ordered
+heal below) and `--prepare-renewal-pins` on the first deploy. Declare two VMs
+with the existing helper, one per host. Each host's budget holds exactly one
+lab VM, so the first VM can only be placed on h1 and the second on h2:
+
+```bash
+tools/lab/lab workload "$RECEIPT" "$DESCRIPTOR" "$VM_TARGET" --prepare-host=cnv-lab-h1 > target.json
+# Wait until workload-status shows the first VM reserved on cnv-lab-h1.
+tools/lab/lab workload "$RECEIPT" "$DESCRIPTOR" "$VM_BYSTANDER" --prepare-host=cnv-lab-h2 > bystander.json
+```
+
+With both running and renewing, apply a qualified measured-lab profile with
+`lab apply-pair-timing` (see [docs/lab.md](../../docs/lab.md#apply-a-profile-to-the-two-voter-pair)).
+Pass both `workloadId`s:
+
+```bash
+node tools/lab/proof7-pin.mjs --receipt="$RECEIPT" --workload="$TARGET_WORKLOAD_ID" \
+  --bystander-workload="$BYSTANDER_WORKLOAD_ID" "$evidence/proof7-pin"
+```
+
+`--split-at-s` is 45 to 80 seconds (default 70) and `--final-s` 130 to 280
+seconds (default 160). Preflight refuses before any fault unless: c1, c2, h1
+and h2 match the receipt; both voters agree on a leader A and report ordinary
+renewal, protected host failover, lab loss timing, the receipt's renewal
+roster pin, the same committed `measured-lab` `lossTiming` and no loss pin;
+A holds a grant for each workload from a different host; each supervisor has
+a live deadline and each scope is populated on its own host only; neither
+voter journalled a recorded loss or replacement; and every ping succeeds.
+The other voter is B, the target workload's host the target and the other
+host the bystander. Just before the first cut both voters must give a fresh
+status with `lossPins` none under the same leader.
+
+The run, all through `lab fault-group` and `lab fault-heal`:
+
+1. **Silence.** Cut the target from A on both paths (`paths`, guest deadline
+   300 s). Every two seconds read both voters' status and A's loss
+   conditions until A journals a new `protected_host_suspect` for the target
+   and `--split-at-s` has passed. No suspect by 80 s aborts.
+2. **Voter cut.** Read the baseline of B's `reserved_promise_signed` records
+   and the target's continuation records, then cut A from B (guest deadline
+   45 s). With `--lab-raft-cuts` this is two `raft-requests-one-way` groups,
+   A to B and B to A, started together; otherwise one `paths` group, whose
+   pair and target-to-B paths are pinged. Every two seconds read B's promises
+   and the target's continuations until a new promise from B for the target
+   execution matches an installed continuation naming B. None by 100 s after
+   the silence cut aborts: A's loss wait runs 105 s from the target's last
+   grant.
+3. **Heal.** With Raft cuts, heal A to B first, wait up to 10 s for B to
+   report A as leader in its original term, then heal B to A. Otherwise heal
+   the pair together. Both voters must then report A in the same term in two
+   consecutive fresh reads within 20 s; another leader or term aborts, since
+   A's loss installation survives only an uninterrupted term.
+4. **Pin.** Poll both voters' status and loss conditions every two seconds
+   until one round shows A fresh with exactly one pin for the target's node
+   and incarnation, B fresh with `lossPins` none, and both `lastApplied`
+   below the pinned index. A recorded loss, a pin on B, any other pin or
+   another leader aborts, and so does reaching 150 s after the silence cut or
+   65 s after the voter cut, before B's reservation could drain.
+5. **Final split.** At once cut A, the target and the bystander from B
+   (`paths`, guest deadline `--final-s` plus 15 s), confirm it, and only then
+   heal the silence cut, restoring the target to A. Only A is reachable from
+   either host. Ping the topology, observe status, scopes, units and
+   conditions every two seconds until 10 s before the final deadline, and
+   ping it again after the lease and loss margin.
+
+Then, also after an error or a signal, every cut still in place is healed,
+newest first, each by its ID and waiting for the lab's confirmation. Unless
+interrupted, the runner pings the healed paths, reads status until a leader
+is agreed, and collects identities, scopes, both workloads' receipts and
+promise records on both voters, conditions, supervisor and continuation
+records on both hosts, and closing clock calibrations. Guest reads use only
+the read-only verbs of `phase1-deploy-guest`, `drain-move-guest`,
+`pause-expiry-guest` and `proof7-split-guest`.
+
+A pass needs every one of the following, on calibrated clocks:
+
+- each cut confirmed and every expected ping inside its window: the target
+  cut from A only during the silence; the pair cut both ways on both paths
+  and the target reaching B during a `paths` voter cut; and in the final
+  split the pair cut, both hosts cut from B both ways and both reaching A;
+- A's suspect record after the silence cut and before the voter cut, which
+  began less than 105 s after the target's last grant;
+- a verified target continuation naming B whose B promise was signed inside
+  the voter cut and which was installed inside it, cross-checked field by
+  field as in the no-pin split;
+- A agreed as leader in its original term after the heal, and no fresh report
+  of any other leader or term until the end of the final split;
+- the pin round: A's exact pin, B none, neither applied, after the voter heal
+  and before the final split; no other pin anywhere; in every final round
+  both voters fresh, A with exactly that pin and B none; the same profile in
+  every fresh report;
+- the target supervisor's `stop` with cause `unrequested` at the deadline it
+  armed (the stop record's own deadline, which must be its last applied
+  deadline and that of B's reservation continuation), at most 2.2 s later,
+  placed while only A was reachable; the scope then observed empty for at
+  least 10 s past the deadline and halt bound and never populated again;
+- the bystander running past its last ordinary grant plus the 15 s loss margin
+  while only A was reachable, covered by a verified continuation installed
+  then whose only issuer is A;
+- unchanged boots and units, and every cut's recovery confirmed.
+
+The run is `failed` (exit 1) when, before the final heal, a loss is committed
+during B's reservation or the final split, a replacement is authorized or a
+new execution runs; a voter grants the target or the bystander during the
+final split; the target installs a continuation from the pinned A; the target
+runs past its deadline and halt bound or again after stopping; the bystander
+stops; or a voter reports another renewal roster pin or a latched membership
+change. A loss committed after the final heal, once B's reservation drained,
+is the deferred confirmation and only noted.
+
+Missing evidence is `inconclusive` (exit 3): an abort at any step above, a
+missing or unplaceable record or clock, a stale status, a changed term or
+leader, a different pin, a ping that crossed a cut, or an unconfirmed heal.
+A refusal and an unconfirmed heal also exit 1. Each host's budget leaves no
+room for a replacement, so the run cannot show that the pin alone kept one
+from starting; it shows the pin directly in A's status. `proof7-pin.json`
+keeps every round, fault record, ping, record read and calibration, and the
+claim with what it does not prove.
 
 ## Prove an unplanned control outage (proof 10)
 
