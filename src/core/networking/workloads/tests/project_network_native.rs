@@ -1414,6 +1414,9 @@ mod linux {
             [mode, address] if mode == "--try-routed-tcp" => routed::try_tcp(address),
             [mode, underlay] if mode == "--mesh-route-check" => routed::mesh_route_check(underlay),
             [mode, gateway, name] if mode == "--routed-tcp-dns" => routed::tcp_dns(gateway, name),
+            [mode, gateway, name] if mode == "--routed-tcp-answer" => {
+                routed::tcp_dns_answer(gateway, name)
+            }
             [mode, address] if mode == "--upstream" => upstream_client(address),
             [mode, source, destination] if mode == "--send" => send_client(source, destination),
             [mode] if mode == "--privileged" => {

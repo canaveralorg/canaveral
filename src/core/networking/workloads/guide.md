@@ -400,8 +400,9 @@ The unit test `project_dns_answers_by_querier_zone_and_name` runs the same
 rules on every platform without the kernel. The unit test
 `project_answers_keep_possible_names_unavailable_and_impossible_ones_absent`
 runs the enrolled resolver's three outcomes over UDP and TCP in both zones,
-with rotation and wrong sources; the native fixture does not yet send an
-impossible name through `poll_project_answers`.
+with rotation and wrong sources. The native fixture sends them through
+`poll_project_answers` on the routed Linux adapter, again after cleanup in a
+newer generation; its publisher stands in for the executor's name grammar.
 
 ## Integration seams
 

@@ -13865,6 +13865,8 @@ coverage:
       - job: core/project-network
         tests:
           - canaveral_network::tests::project_answers_keep_possible_names_unavailable_and_impossible_ones_absent
+      - job: core/project-network-native
+        tests: [project_network_native::two_host_project_packets]
   - capabilities:
       - feature:project-dns-impossible-name-nxdomain
     checks:
@@ -13875,6 +13877,8 @@ coverage:
       - job: core/project-network
         tests:
           - canaveral_network::tests::project_answers_keep_possible_names_unavailable_and_impossible_ones_absent
+      - job: core/project-network-native
+        tests: [project_network_native::two_host_project_packets]
   - capabilities:
       - feature:host-executor-probe-report-window
       - feature:host-executor-uncommitted-report-sends-running-sample
