@@ -41,8 +41,10 @@ pub(in crate::recovery) const WITNESS: &str = "recovery-publication.witness";
 const TEMPORARY: &str = "recovery-publication.witness.tmp";
 const FORMAT: u32 = 1;
 
-/// The physical identity of a file: it survives a rename or a move within
-/// its file system, and a copy or a new file never shares it.
+/// Unix device and inode numbers survive a rename within the file system.
+/// A new device number after reboot can cause a false refusal. A reused
+/// inode or a snapshot rollback can reproduce this pair for older data.
+/// See the publication module for the storage assumptions.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::recovery) struct FileId {

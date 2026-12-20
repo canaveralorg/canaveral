@@ -40,14 +40,18 @@
 //! | rename                   | staged witness, unstarted target   | confirms and publishes witness    |
 //! | published witness        | published witness, same target     | confirms                          |
 //!
-//! Some physical changes cannot be told apart from the original and are
-//! the operator's to avoid: an older copy of the target written back into
-//! the same file, a file system that renumbers devices or reuses an inode
-//! for a replacement target, or the witness and the target lost together
-//! with an unchanged frozen store, which looks like a candidate that never
-//! published. Copying or restoring the candidate's directory from a backup
-//! gives its files new identities, so publication refuses there rather than
-//! publish again.
+//! These guarantees assume the witness and the files it names never go
+//! backwards. A file-by-file restore with different device or inode numbers
+//! refuses. Device renumbering can also reject the original files after a
+//! reboot. Keep the candidate offline until the original storage identity
+//! is verified and restored. Never delete or edit the witness to recover.
+//!
+//! A snapshot or block restore can preserve both file identities while
+//! losing acknowledged writes. Writing an earlier image into the same
+//! inode, or reusing an inode, can also escape detection. Losing both
+//! witness and target or restoring the witness to Staged while losing the target can
+//! look like an interrupted first publication and allow restaging. Never
+//! use a rolled-back candidate, target or witness to start an epoch.
 
 use super::{seed::SEED, *};
 #[path = "witness.rs"]

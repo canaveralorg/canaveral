@@ -716,7 +716,9 @@ impl ClockHistory {
 
 impl ClockState {
     fn sample(&mut self, gate: &dyn super::ConsensusGate) -> Observation {
-        let now = gate.renewal_clock();
+        // A missing boot ID cannot establish continuity, even on the first
+        // read of a published store. Never stamp a cutoff on that clock.
+        let now = gate.renewal_clock().filter(|now| !now.origin.is_nil());
         let valid = self.generation != u64::MAX
             && now.is_some_and(|sample| self.last.is_none_or(|last| continuous(last, sample)));
         if !valid {

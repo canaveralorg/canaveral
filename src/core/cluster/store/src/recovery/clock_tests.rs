@@ -452,6 +452,40 @@ async fn a_lone_survivors_own_cutoff_also_restarts_in_full() {
     assert_fresh_cutoff(&published, "same origin, ahead", at(ORIGIN, CUT + HOUR)).await;
 }
 
+/// An unavailable clock and a nil boot ID both leave the publication
+/// fenced until the first usable sample on the candidate.
+#[tokio::test]
+async fn first_recovery_start_without_a_clock_origin_keeps_every_wait_unpaid() {
+    let published = from_another_survivor(None).await;
+    for initial in [None, Some(at(0, CUT + HOUR))] {
+        let (_directory, path) = copy(&published.path);
+        let gate = Arc::new(ClockGate::default());
+        if let Some(sample) = initial {
+            gate.set(sample);
+        }
+        let store = start(&path, published.marker, &gate).await;
+        assert_eq!(store.renewal_cutoff().await.unwrap(), None, "{initial:?}");
+        assert_eq!(cutoff_state(&path), (Some(published.floor), None, None));
+        store.refresh_promise_reservations().await.unwrap();
+        assert_eq!(journal(&path), (vec![(CUT - 1, HOLD)], None, true));
+        let first = at(ORIGIN, CUT + 2 * HOUR);
+        gate.set(first);
+        assert_eq!(
+            store.renewal_cutoff().await.unwrap(),
+            Some(RenewalCutoff {
+                through: published.floor,
+                at: first
+            })
+        );
+        store.refresh_promise_reservations().await.unwrap();
+        assert_eq!(
+            journal(&path),
+            (vec![(first.elapsed_nanos, HOLD)], Some(first), false)
+        );
+        store.shutdown().await.unwrap();
+    }
+}
+
 /// Each copied reservation keeps its full original hold, restarted from the
 /// candidate's first qualified sample, and again after every restart.
 #[tokio::test]
@@ -461,41 +495,42 @@ async fn copied_promise_reservations_hold_in_full_from_the_candidates_first_samp
         ("from a journal before clock sessions", None),
     ] {
         let published = from_another_survivor(generation).await;
-        let path = &published.path;
-        assert_eq!(
-            journal(path),
-            (vec![(CUT - 1, HOLD)], Some(at(ORIGIN, CUT)), false),
-            "{case}"
-        );
-        // By the reused origin the copied hold ended long ago.
-        let first = CUT + HOUR;
-        let gate = Arc::new(ClockGate::default());
-        gate.set(at(ORIGIN, first));
-        let store = start(path, published.marker, &gate).await;
-        assert_eq!(journal(path), (vec![(CUT - 1, HOLD)], None, true), "{case}");
-        store.refresh_promise_reservations().await.unwrap();
-        assert_eq!(
-            journal(path),
-            (vec![(first, HOLD)], Some(at(ORIGIN, first)), false),
-            "{case}"
-        );
-        gate.set(at(ORIGIN, first + HOLD - 1));
-        store.refresh_promise_reservations().await.unwrap();
-        assert_eq!(journal(path).0, [(first, HOLD)], "{case}");
-        store.shutdown().await.unwrap();
+        for (origin, first) in [(0xC1, 7), (ORIGIN, CUT + HOUR), (ORIGIN, CUT / 2)] {
+            let (_directory, path) = copy(&published.path);
+            let path = path.as_path();
+            assert_eq!(
+                journal(path),
+                (vec![(CUT - 1, HOLD)], Some(at(ORIGIN, CUT)), false),
+                "{case}"
+            );
+            let gate = Arc::new(ClockGate::default());
+            gate.set(at(origin, first));
+            let store = start(path, published.marker, &gate).await;
+            assert_eq!(journal(path), (vec![(CUT - 1, HOLD)], None, true), "{case}");
+            store.refresh_promise_reservations().await.unwrap();
+            assert_eq!(
+                journal(path),
+                (vec![(first, HOLD)], Some(at(origin, first)), false),
+                "{case}"
+            );
+            gate.set(at(origin, first + HOLD - 1));
+            store.refresh_promise_reservations().await.unwrap();
+            assert_eq!(journal(path).0, [(first, HOLD)], "{case}");
+            store.shutdown().await.unwrap();
 
-        // A restart loses clock continuity: the hold restarts in full.
-        let restarted = first + HOLD - 1;
-        let store = start(path, published.marker, &gate).await;
-        store.refresh_promise_reservations().await.unwrap();
-        assert_eq!(journal(path).0, [(restarted, HOLD)], "{case}");
-        gate.set(at(ORIGIN, restarted + HOLD - 1));
-        store.refresh_promise_reservations().await.unwrap();
-        assert_eq!(journal(path).0, [(restarted, HOLD)], "{case}");
-        gate.set(at(ORIGIN, restarted + HOLD));
-        store.refresh_promise_reservations().await.unwrap();
-        assert!(journal(path).0.is_empty(), "{case}");
-        store.shutdown().await.unwrap();
+            // A restart loses clock continuity: the hold restarts in full.
+            let restarted = first + HOLD - 1;
+            let store = start(path, published.marker, &gate).await;
+            store.refresh_promise_reservations().await.unwrap();
+            assert_eq!(journal(path).0, [(restarted, HOLD)], "{case}");
+            gate.set(at(origin, restarted + HOLD - 1));
+            store.refresh_promise_reservations().await.unwrap();
+            assert_eq!(journal(path).0, [(restarted, HOLD)], "{case}");
+            gate.set(at(origin, restarted + HOLD));
+            store.refresh_promise_reservations().await.unwrap();
+            assert!(journal(path).0.is_empty(), "{case}");
+            store.shutdown().await.unwrap();
+        }
     }
 }
 

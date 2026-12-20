@@ -223,12 +223,22 @@ directory refuses with `PublicationLost`, another file in its place, a
 target without a witness or a target changed under a staged witness
 with `PublicationReplaced`, and a damaged witness or one of another
 candidate file, publication or epoch with `PublicationWitnessInvalid`.
-Physical cases it cannot tell from the original remain the operator's
-to avoid: an older copy written back into the same target file, a
-device renumbered or an inode reused for a replacement, and the witness
-lost together with the target, which looks like a candidate that never
-published. A copied or restored candidate directory gets new file
-identities and refuses.
+The witness depends on the storage system preserving both identity and
+history. A file-by-file copy that changes the recorded device or inode
+numbers refuses. Device renumbering on reboot can also reject the original
+candidate or target. Keep the node offline, verify the original volume
+and its mount, and restore the original storage mapping before retrying.
+If that identity cannot be verified, leave the node fenced. There is no
+supported way to rebind a witness. Never delete or edit it to force a
+retry.
+
+A snapshot or block restore can roll back the witness and database while
+preserving both identities. Publication can then confirm an older store
+that has lost acknowledged writes. In-place rollback and inode reuse can
+also go undetected. Losing both witness and target can look like first
+publication. A staged witness restored without its target can look like
+an interrupted publication and permit restaging. Never start a recovered
+epoch from a rolled-back volume or a mixture of backup generations.
 
 The [tests](../../store/src/recovery/publish_tests.rs) cover a candidate
 booting the other survivor's image, the lone survivor, crashes before and
@@ -332,10 +342,12 @@ These gates remain before recovery by approval can be enabled:
    old-epoch leader, which no recovery-epoch authority matches, and every
    startup discards it. The
    [clock tests](../../store/src/recovery/clock_tests.rs) publish another
-   survivor's image and a lone survivor's own image, then start each on a
-   controlled clock with another origin, the reused origin ahead of the
-   copied reading and the reused origin behind it, and restart on the same
-   clock and after a reboot. Without the first-start rule, a reused origin
+   survivor's image and a lone survivor's own image. For the other
+   survivor's image they check a different clock origin and a reused
+   origin both ahead of and behind the copied reading. They check a
+   missing clock and a nil boot ID at first start, then a valid sample.
+   They also cover restart on the same clock, reboot and a lone survivor
+   reusing its own clock. Without the first-start rule, a reused origin
    admits the copied cutoff and a journal from before clock sessions
    drains a reservation early.
 4. **Runtime.** A production entry point, the fixed epochs listed below,
