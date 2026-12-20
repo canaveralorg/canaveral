@@ -936,7 +936,7 @@ async fn copy_response(client: &mut tokio::net::TcpStream, backend: &mut tokio::
 const REVOKED: Uuid = Uuid::from_u128(2);
 const SETTLE: Duration = Duration::from_secs(5);
 
-type Gated = BTreeSet<(Object, Version)>;
+type Gated = BTreeMap<(Object, Version), GateWindow>;
 
 /// Hands the driver the real Linux adapter and reports each preparation's
 /// revision with the packet gates it returned, or `None` on an error.
@@ -964,7 +964,7 @@ impl Platform for Recorded {
             let gates = prepared
                 .as_ref()
                 .ok()
-                .map(|prepared| prepared.gates.keys().copied().collect());
+                .map(|prepared| prepared.gates.clone());
             let _ = self.prepared.send((projection.revision, gates));
             prepared
         })
@@ -1132,20 +1132,30 @@ async fn admit(
     (client, server, index)
 }
 
-async fn relays(client: &mut tokio::net::TcpStream, server: &mut tokio::net::TcpStream) {
+async fn relays(
+    client: &mut tokio::net::TcpStream,
+    server: &mut tokio::net::TcpStream,
+    namespace: &network::NetNamespace,
+    backend: Ipv4Addr,
+) {
     let tag = b"before the deadline";
-    let mut received = vec![0; tag.len()];
-    client.write_all(tag).await.unwrap();
-    tokio::time::timeout(WAIT, server.read_exact(&mut received))
-        .await
-        .expect("an established stream stopped before the mesh deadline")
-        .unwrap();
-    server.write_all(tag).await.unwrap();
-    tokio::time::timeout(WAIT, client.read_exact(&mut received))
-        .await
-        .expect("an established stream stopped before the mesh deadline")
-        .unwrap();
-    assert_eq!(&received, tag);
+    let send = async |direction: &str,
+                      sender: &mut tokio::net::TcpStream,
+                      receiver: &mut tokio::net::TcpStream| {
+        let mut received = vec![0; tag.len()];
+        if let Err(error) = sender.write_all(tag).await {
+            dump_probe_state(namespace, backend);
+            panic!("write {direction} via {backend} failed: {error}");
+        }
+        let read = tokio::time::timeout(WAIT, receiver.read_exact(&mut received)).await;
+        if !matches!(read, Ok(Ok(_))) {
+            dump_probe_state(namespace, backend);
+            panic!("relay {direction} via {backend} stopped before the mesh deadline: {read:?}");
+        }
+        assert_eq!(&received, tag);
+    };
+    send("client to backend", client, server).await;
+    send("backend to client", server, client).await;
 }
 
 async fn closed(stream: &mut tokio::net::TcpStream) {
@@ -1465,11 +1475,11 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
         // second each, which can leave the second gate less than the one
         // second of admission the kernel gate requires. It then installs on
         // the next snapshot, which reuses both attachments.
-        let all = Gated::from([(retained, 1), (retained, 2), (revoked, 3)]);
+        let all = BTreeSet::from([(retained, 1), (retained, 2), (revoked, 3)]);
         let started = std::time::Instant::now();
         let (mut request, mut respond) = step(&mut requests, "the first snapshot request").await;
         let mut answered;
-        let deadline = loop {
+        let (deadline, earliest_gate) = loop {
             mesh.deliver(10, &routes, &published);
             let issued = issue();
             let expected = issued.revision;
@@ -1483,8 +1493,25 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
                 after_reply(&mut prepared, &mut requests, "a preparation", NO_HORIZON).await;
             assert_eq!(revision, expected);
             (request, respond) = step(&mut requests, "the next snapshot request").await;
-            if gates.as_ref() == Some(&all) && observed(&request) == listening(&[1, 2]) {
-                break grant.deadline;
+            // A successful preparation can also return gates retained from
+            // an earlier snapshot. Check the actual installed windows before
+            // choosing the grant against which to time the positive control.
+            let deadline = u64::try_from(grant.deadline.as_nanos()).unwrap();
+            eprintln!("ingress preparation {revision} on the boot clock: reply {answered}, mesh deadline {deadline}, gates {gates:?}");
+            if let Some(windows) = &gates {
+                for window in windows.values() {
+                    assert!(window.flow_until <= deadline, "gate outlives mesh grant");
+                    assert!(
+                        window.accept_until
+                            <= answered + u64::try_from(MAX_SNAPSHOT_AGE.as_nanos()).unwrap()
+                    );
+                }
+                if windows.keys().eq(all.iter()) && observed(&request) == listening(&[1, 2]) {
+                    let earliest = windows.values().map(|gate| gate.flow_until).min().unwrap();
+                    if deadline - earliest < 1_010_000_000 {
+                        break (deadline, earliest);
+                    }
+                }
             }
             assert!(
                 started.elapsed() < Duration::from_secs(20),
@@ -1492,7 +1519,6 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
                 observed(&request)
             );
         };
-        let deadline: u64 = deadline.as_nanos().try_into().unwrap();
         // This request is held: control is cut off from here on, while it
         // commits the revocation at index 12. No mesh renewal is answered.
         // The snapshot control issued for it, committed at index 11, takes
@@ -1589,11 +1615,31 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
         // Established streams still relay. The kernel cutoff rounds down by
         // under a second, so check 1.5 seconds before the mesh deadline.
         sleep_until(&clock, deadline - 1_500_000_000).await;
-        for (client, server, _) in &mut streams {
-            relays(client, server).await;
-        }
-        for (client, server) in &mut kernel {
+        let check_window = |what: &str, index| {
+            let now = clock.sample_non_decreasing().unwrap().1 .0;
+            eprintln!("{what} backend {index}: boot {now}, first packet gate {earliest_gate}, mesh deadline {deadline}");
+            assert!(
+                now < earliest_gate,
+                "the positive probe missed an installed gate"
+            );
+        };
+        for (index, (client, server)) in kernel.iter_mut().enumerate() {
+            check_window("kernel", index);
             copy_response(client, server).await;
+        }
+        for (client, server, index) in &mut streams {
+            check_window("reactor", *index);
+            let listener = if *index == 2 {
+                revoked_listener
+            } else {
+                retained_listener
+            };
+            let address = if *index == 0 {
+                local_address
+            } else {
+                remote_address
+            };
+            relays(client, server, &namespace(listener), address).await;
         }
         assert!(mesh.now().admits(REVOKED));
         let renewal = mesh.now().challenge();
@@ -1677,7 +1723,7 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
         }
 
         // Complete catch-up reopens only what current access allows.
-        let only = Gated::from([(retained, 1)]);
+        let only = BTreeSet::from([(retained, 1)]);
         let started = std::time::Instant::now();
         loop {
             mesh.deliver(12, &[], &published);
@@ -1705,11 +1751,17 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
             .await;
             assert_eq!(revision, expected);
             assert!(
-                gates.as_ref().is_none_or(|gates| gates.is_subset(&only)),
+                gates
+                    .as_ref()
+                    .is_none_or(|gates| gates.keys().all(|gate| only.contains(gate))),
                 "catch-up gated a revoked backend: {gates:?}"
             );
             (request, respond) = step(&mut requests, "a barrier after catch-up").await;
-            if gates.as_ref() == Some(&only) && observed(&request) == listening(&[1]) {
+            if gates
+                .as_ref()
+                .is_some_and(|gates| gates.keys().eq(only.iter()))
+                && observed(&request) == listening(&[1])
+            {
                 break;
             }
             assert!(
