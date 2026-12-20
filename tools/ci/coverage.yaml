@@ -724,6 +724,31 @@ coverage:
           - "lab::phase1 drain move guest detects drain support and keeps typed CLI errors without raw output"
           - "lab::phase1 drain move guest reads host scopes, supervisor records and workload receipts"
   - capabilities:
+      - feature:lab_linux_phase1_leader_membership_proof
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::phase1 proof 6 arguments name the receipt, workload, profile, witness and a new evidence directory"
+          - "lab::phase1 proof 6 plan requires the three-voter deployment with failover, a spare c4 and a matching loss reference"
+          - "lab::phase1 proof 6 refuses before any membership change or fault without c1 leading, a spare c4 or a live execution"
+          - "lab::phase1 proof 6 stages c4 as a learner, promotes it and pauses the leader inside one lease"
+          - "lab::phase1 proof 6 resumes from a caught-up c4 learner without enrolling it again"
+          - "lab::phase1 proof 6 is never positive when the loss path is disabled or unshown"
+          - "lab::phase1 proof 6 fails an early loss, a stopped execution or a second execution"
+          - "lab::phase1 proof 6 is inconclusive without a distinct election, activation, renewal or full observation"
+          - "lab::phase1 proof 6 entry point refuses without the phase1 lab profile or owned slots before any guest call"
+      - job: core/lab-macos
+        tests:
+          - "lab::phase1 proof 6 arguments name the receipt, workload, profile, witness and a new evidence directory"
+          - "lab::phase1 proof 6 plan requires the three-voter deployment with failover, a spare c4 and a matching loss reference"
+          - "lab::phase1 proof 6 refuses before any membership change or fault without c1 leading, a spare c4 or a live execution"
+          - "lab::phase1 proof 6 stages c4 as a learner, promotes it and pauses the leader inside one lease"
+          - "lab::phase1 proof 6 resumes from a caught-up c4 learner without enrolling it again"
+          - "lab::phase1 proof 6 is never positive when the loss path is disabled or unshown"
+          - "lab::phase1 proof 6 fails an early loss, a stopped execution or a second execution"
+          - "lab::phase1 proof 6 is inconclusive without a distinct election, activation, renewal or full observation"
+          - "lab::phase1 proof 6 entry point refuses without the phase1 lab profile or owned slots before any guest call"
+  - capabilities:
       - feature:lab_macos_restore_clone
     checks:
       - job: core/lab-macos

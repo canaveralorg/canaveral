@@ -782,6 +782,63 @@ evidence file lists the instrumentation that closes the gaps:
 This is a single-Mac VM rehearsal. It does not drive a guest workload, a
 network fault or native hardware.
 
+## Prove a leader and membership change (proof 6)
+
+`tools/lab/proof6.mjs` drives [phase 1 item 6](../../docs/architecture.md#what-phase-1-must-prove)
+on the same three-voter deployment with ordinary renewal and protected host
+failover. The membership change is an addition, never a removal: the spare
+`cnv-lab-c4` becomes a fourth voter. Stage the runtime on `cnv-lab-c4` too, as
+for the four-voter case, but deploy with `--voters=3`. Start the protected VM
+and let it renew. Pass a passed proof 1 or 2 run on this installation and build
+as `--loss-evidence`, so the run can show that the loss path records losses.
+
+```bash
+node tools/lab/proof6.mjs --receipt="$RECEIPT" --workload="$VM_UUID" \
+  --timing-profile="$PROFILE" --witness=cnv-lab-c3 \
+  --loss-evidence="$evidence/loss-1/host-loss.json" "$evidence/proof6"
+```
+
+`--pause-s` sets the leader pause from 10 to 45 seconds; the default is 20.
+Before any change, the runner refuses unless `lab list` shows c1 to c4, h1
+and h2 owned, ready and running; the five deployed guests match the receipt;
+c4 holds the staged build, no mesh and no other installation; the three
+voters agree that c1 leads; the live roster is exactly the three voters; and
+the profile covers the running execution. Only c1 holds the lab operator
+session, and only the leader accepts membership, so c1 must lead. After a
+fresh deploy the seed usually does. Otherwise restart the leader's daemon unit
+and record the election with `deploy --after` until c1 leads.
+
+The runner then enrols c4 as a learner through the existing guest verbs, as
+deploy enrols c2 to c4, and waits for it to catch up. A caught-up c4 learner
+from an interrupted run is resumed, not enrolled again. Inside the window it
+commits the joint transition to four voters through c1 and confirms that c1
+still leads in the same term. It then freezes c1's daemon with
+`lab fault cnv-lab-c1 WITNESS daemon-pause`, so c2, c3 and c4 elect a
+successor. It observes for 120 seconds after the election: every guest's
+status and units, the leader's receipts and the execution's scope.
+
+`proof6.json` keeps three separate records. The activation runs from the
+transition request to the first roster read showing four settled voters. The
+election runs from the last read before agreement, at the earliest once the
+pause is confirmed, to the read where c2, c3 and c4 agree on a higher term.
+The loss path is `enabled` only with a matching loss reference and no
+refusal from a voter; it is `disabled` when a voter logs that no qualified
+profile covers a host, and `unshown` without a reference. Local status
+exposes no committed profile, so its commitment stays `unverified`.
+
+The run passes only if the activation and the election fit in one 90-second
+lease, observation reaches 105 seconds after the later of them, the
+successor granted the execution a renewal after both, no daemon, supervisor
+or guest restarted, and the loss path is `enabled`. A recorded loss of any
+node, a stopped execution or another execution of the workload is `failed`
+(exit 1). Anything missing, a disabled or unshown loss path, or an election
+not distinct from the membership change is `inconclusive` (exit 3).
+
+Afterwards c4 is a voter outside the three-voter topology and has no mesh,
+so deploy refuses both topologies. Run `tools/lab/lab reset --confirm`
+(four voters) and deploy again with `--voters=3` before host loss or another
+proof 6.
+
 ## Phase 1 proof 9 ingress expiry and catch-up
 
 This live trial remains open. Use the existing single-voter ingress issuer,

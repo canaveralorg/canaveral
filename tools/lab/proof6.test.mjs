@@ -1,0 +1,410 @@
+// Offline tests for phase1 proof 6. None starts Lima, a guest, a fault or a
+// VM: the lab commands and guest verbs are simulated.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { assessProof6, endpointOperation, parseProof6Args, proof6Plan, runProof6 } from './proof6.mjs';
+
+const names = ['c1', 'c2', 'c3', 'h1', 'h2'].map(slot => 'cnv-lab-' + slot);
+const node = n => `10000000-0000-0000-0000-00000000000${n}`;
+const boot = n => `20000000-0000-0000-0000-00000000000${n}`;
+const execution = '40000000-0000-0000-0000-000000000001';
+const workload = '50000000-0000-0000-0000-000000000001';
+const installation = '30000000-0000-0000-0000-000000000001';
+const second = 1_000_000_000n;
+const real0 = 1_766_000_000_000_000_000n;
+const n4 = node(7);
+
+function receipt(options = {}) {
+  return {
+    status: 'deployed', voters: 3, build_sha256: 'a'.repeat(64), commit: 'b'.repeat(40), installation_id: installation,
+    raft_leader: { status: 'known', nodeId: node(1), term: 3 },
+    roster: { membership: { voterSets: [[node(1), node(2), node(3)]] } },
+    bootstrap_options: { ordinaryRenewal: true, protectedHostFailover: true, labLossTiming: true, ...options },
+    guests: names.map((guest, i) => ({
+      guest, expected_role: i < 3 ? 'control' : 'host', node_id: node(i + 1), boot_id: boot(i + 1),
+      management_ipv4: `192.168.104.${i + 2}`, raft_port: i < 3 ? 7101 : null,
+      mesh: { endpoint: `198.18.124.${i < 3 ? i + 1 : i + 2}` },
+      ...(i >= 3 && { placement: { roster_loaded: true } }),
+    })),
+  };
+}
+
+const bounds = { slowHostPpm: 999_000, fastControllerPpm: 1_001_000, stopHostNs: 2_000_000_000,
+  lostHostNs: 1_000_000_000, initiationRealNs: 1_000_000_000, controllerErrorNs: 1_000_000_000 };
+const profile = (extra = {}) => ({ version: 2, provenance: 'measured-lab', evidence: 'lab timing run 8',
+  executions: { [execution]: { ...bounds } }, ...extra });
+const lossRun = (extra = {}) => ({ label: 'linux-arm64-vm', proof: 1, variant: 'power-off', run_id: 'f'.repeat(32),
+  status: 'passed', installation_id: installation, build_sha256: 'a'.repeat(64), finished_utc: '2026-12-19T23:00:00Z',
+  timing_profile: { version: 1, provenance: 'measured-lab', sha256: 'c'.repeat(64) },
+  result: { verdict: 'passed', loss: { recorded: ['cnv-lab-c2'] } }, ...extra });
+
+function plan(overrides = {}, deployed = receipt()) {
+  return proof6Plan(deployed, { workload, witness: 'cnv-lab-c3', profile: profile(), profileSha256: 'e'.repeat(64),
+    receiptPath: '/lab/receipt.json', lossEvidence: lossRun(), lossEvidenceSha256: 'd'.repeat(64), ...overrides });
+}
+
+test('phase1 proof 6 arguments name the receipt, workload, profile, witness and a new evidence directory', () => {
+  const base = ['--receipt=r.json', `--workload=${workload}`, '--timing-profile=p.json', '--witness=cnv-lab-c3'];
+  const parsed = parseProof6Args([...base, '--loss-evidence=l.json', '--pause-s=15', '/tmp/run']);
+  assert.deepEqual(parsed, { receiptPath: 'r.json', workload, profilePath: 'p.json', witness: 'cnv-lab-c3',
+    lossEvidencePath: 'l.json', pauseS: 15, output: '/tmp/run' });
+  assert.equal(parseProof6Args([...base, '/tmp/run']).lossEvidencePath, undefined);
+  assert.throws(() => parseProof6Args(base), /one new evidence directory/);
+  assert.throws(() => parseProof6Args([...base, '--witness=cnv-lab-h1', '/tmp/run']), /repeated/);
+  assert.throws(() => parseProof6Args([...base, '--target=cnv-lab-h1', '/tmp/run']), /Unknown/);
+  assert.throws(() => parseProof6Args([...base.slice(1), '/tmp/run']), /--receipt is required/);
+  assert.throws(() => parseProof6Args([...base, '--pause-s=1m', '/tmp/run']), /whole seconds/);
+});
+
+test('phase1 proof 6 plan requires the three-voter deployment with failover, a spare c4 and a matching loss reference', () => {
+  const planned = plan();
+  assert.deepEqual(planned.voters.map(slot => slot.guest), ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-c3']);
+  assert.equal(planned.pauseS, 20);
+  assert.equal(planned.lossReference.proof, 1);
+  assert.deepEqual(planned.lossReference.recorded_by, ['cnv-lab-c2']);
+  assert.equal(plan({ lossEvidence: undefined }).lossReference, null);
+  assert.equal(plan({}, { ...receipt(), raft_leader: { status: 'known', nodeId: node(2), term: 4 } }).seed.guest, 'cnv-lab-c1',
+    'the live leader, not the receipt, decides');
+  const four = receipt();
+  four.voters = 4;
+  assert.throws(() => plan({}, four), /three-voter/);
+  const extra = receipt();
+  extra.guests.splice(3, 0, { ...extra.guests[2], guest: 'cnv-lab-c4', node_id: n4, management_ipv4: '192.168.104.20' });
+  assert.throws(() => plan({}, extra), /three-voter/);
+  const roster = receipt();
+  roster.roster.membership.voterSets = [[node(1), node(2), n4]];
+  assert.throws(() => plan({}, roster), /roster/);
+  assert.throws(() => plan({}, receipt({ protectedHostFailover: false })), /failover/);
+  assert.throws(() => plan({}, receipt({ ordinaryRenewal: false })), /renewal/);
+  const unplaced = receipt();
+  delete unplaced.guests[3].placement;
+  assert.throws(() => plan({}, unplaced), /placement/);
+  assert.throws(() => plan({ witness: 'cnv-lab-c1' }), /witness/);
+  assert.throws(() => plan({ witness: 'cnv-lab-c4' }), /witness/);
+  assert.throws(() => plan({ pauseS: 5 }), /--pause-s/);
+  assert.throws(() => plan({ pauseS: 60 }), /--pause-s/);
+  assert.throws(() => plan({ workload: 'vm' }), /UUID/);
+  assert.throws(() => plan({ receiptPath: 'receipt.json' }), /absolute/);
+  assert.throws(() => plan({ profile: profile({ provenance: 'measured-native' }) }), /measured-lab/);
+  for (const reference of [lossRun({ installation_id: node(9) }), lossRun({ build_sha256: 'f'.repeat(64) }),
+    lossRun({ status: 'inconclusive' }), lossRun({ proof: 4 }), lossRun({ result: { verdict: 'passed', loss: { recorded: [] } } }),
+    lossRun({ timing_profile: { version: 3, provenance: 'measured-lab' } }),
+    lossRun({ timing_profile: { version: 1, provenance: 'measured-native' } })]) {
+    assert.throws(() => plan({ lossEvidence: reference }), /loss evidence/);
+  }
+  assert.match(endpointOperation(n4), /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.equal(endpointOperation(n4), endpointOperation(n4));
+});
+
+// One simulated Mac clock. Each guest's boot clock equals it, rounded like
+// /proc/uptime in clock samples. Guest calls take 20 ms.
+function world(planned, scenario = {}) {
+  const signals = new EventEmitter();
+  const files = new Map();
+  const calls = [];
+  const written = {};
+  const timers = [];
+  let clock = 200n * second;
+  const t0 = clock;
+  const c4 = { identity: null, active: false, replicated: false, learner: false, endpoints: false,
+    ...(scenario.learner && { identity: { installation_id: installation, node_id: n4 }, active: true, replicated: true,
+      learner: true, endpoints: true }) };
+  const membership = { voterSets: [[node(1), node(2), node(3)]], index: 40, pending: null, kinds: [] };
+  const state = { pauseFrom: null, pauseUntil: null, electedAt: null, rounds: 0 };
+  const advance = ns => {
+    clock += ns;
+    for (const timer of timers.splice(0)) {
+      if (clock >= timer.at) timer.resolve();
+      else timers.push(timer);
+    }
+  };
+  const after = ns => new Promise(resolve => timers.push({ at: clock + ns, resolve }));
+  const rounded = () => String(clock - clock % 10_000_000n);
+  const successor = scenario.successor ?? node(2);
+  const leaderAt = at => (state.electedAt !== null && at >= state.electedAt && !scenario.noElection
+    ? { status: 'known', nodeId: successor, term: 4 } : { status: 'known', nodeId: scenario.leader ?? node(1), term: 3 });
+  const guestOf = id => ({ [node(1)]: 'cnv-lab-c1', [node(2)]: 'cnv-lab-c2', [node(3)]: 'cnv-lab-c3', [n4]: 'cnv-lab-c4' })[id];
+  const bootOf = guest => guest === 'cnv-lab-c4' ? boot(7) : boot(names.indexOf(guest) + 1);
+  const paused = () => state.pauseFrom !== null && clock >= state.pauseFrom && clock < state.pauseUntil;
+  const target = planned.guests[3];
+  const stopAt = scenario.stopAfterElection ? () => state.electedAt && state.electedAt + 30n * second : () => null;
+  // Each voter logs the receipts it decided: c1 before the pause, the
+  // successor after the election, nobody while the leader is frozen.
+  const receipts = guest => {
+    const rows = [];
+    for (let at = t0 - 60n * second; at <= clock; at += 5n * second) {
+      const frozen = state.pauseFrom !== null && at >= state.pauseFrom && (state.electedAt === null || at < state.electedAt);
+      if (frozen || (scenario.noRenewAfter && state.electedAt !== null && at >= state.electedAt)) continue;
+      if (guestOf(leaderAt(at).nodeId) !== guest) continue;
+      if (stopAt() && at >= stopAt()) continue;
+      rows.push({ workloadId: workload, executionId: execution, sender: { nodeId: target.node_id }, hostBootId: target.boot_id,
+        stage: 'renewal', outcome: 'granted', received: { boot_id: bootOf(guest), boot_ns: String(at) },
+        grantDeadlineHostBootNs: String(at + 90n * second) });
+    }
+    if (scenario.secondExecution && guest === 'cnv-lab-c2' && state.electedAt !== null) {
+      rows.push({ ...rows.at(-1), executionId: '40000000-0000-0000-0000-000000000009', stage: 'initial_authority' });
+    }
+    return rows;
+  };
+  const kindOf = change => change.Transition ? 'transition_voters' : change.UpdateEndpoints ? 'update_endpoints' : 'add_learner';
+  const io = {
+    calls, signals, written, files, state, membership,
+    hrtime: () => (clock += 1000n),
+    utc: () => new Date(Number(clock / 1_000_000n)).toISOString(),
+    async sleep(ms, signal) {
+      if (!signal?.aborted) advance(BigInt(Math.round(ms * 1e6)));
+      await new Promise(resolve => setImmediate(resolve));
+    },
+    mkdir: path => calls.push(['mkdir', path]),
+    write: (path, text) => { written[path] = JSON.parse(text); },
+    id: () => 'f'.repeat(32),
+    uuid: () => '60000000-0000-0000-0000-00000000000' + (membership.kinds.length + 1),
+    readText: path => files.get(path) ?? '',
+    async deploy(slot, operation, args = [], input) {
+      calls.push(['deploy', slot.guest, operation, ...args]);
+      advance(20_000_000n);
+      const control = /^cnv-lab-c/.test(slot.guest);
+      switch (operation) {
+        case 'inspect':
+          if (slot.guest === 'cnv-lab-c4') {
+            return { build_sha256: scenario.c4Build ?? 'a'.repeat(64), address: '192.168.104.20', boot_id: boot(7),
+              active: c4.active, pending: false, replacing_build: false, identity: c4.identity, replicated: c4.replicated,
+              mesh_endpoints: scenario.c4Mesh ?? null };
+          }
+          return { build_sha256: 'a'.repeat(64), address: slot.management_ipv4, active: true, pending: false,
+            replacing_build: false, boot_id: slot.boot_id, identity: { installation_id: installation, node_id: slot.node_id } };
+        case 'status':
+          if (slot.guest === 'cnv-lab-c1' && paused()) throw new Error('Guest transfer or verification failed.');
+          if (slot.guest === 'cnv-lab-c2' && state.electedAt !== null) {
+            state.rounds++;
+            if (state.rounds === scenario.interruptAtRound) signals.emit('SIGTERM');
+          }
+          return { boot_id: slot.guest === 'cnv-lab-c4' ? boot(7) : slot.boot_id, service_state: 'active', mesh: { gate: 'open' },
+            ...(control && { raftLeader: leaderAt(clock),
+              bootstrapOptions: { ordinaryRenewal: true, protectedHostFailover: true, labLossTiming: true } }) };
+        case 'host-loss-units': {
+          const unit = id => ({ active: 'active', sub: 'running', invocation: id, main_pid: 100, restarts: 0,
+            freezer: slot.guest === 'cnv-lab-c1' && paused() ? 'frozen' : 'running', started_monotonic_us: '1000' });
+          const index = slot.guest === 'cnv-lab-c4' ? 7 : names.indexOf(slot.guest) + 1;
+          return { boot_id: slot.guest === 'cnv-lab-c4' ? boot(7) : slot.boot_id, realtime_ns: String(real0 + clock),
+            core: unit(String(index).repeat(32)), supervisor: slot.role === 'host' ? unit('a'.repeat(31) + index) : null };
+        }
+        case 'roster':
+          return { controlSet: { current: { voterSets: membership.voterSets, term: 3, index: membership.index, leader: node(1) },
+            pending: membership.pending, progress: c4.learner ? [{ nodeId: n4, promotionBlocker: null }] : [] },
+          nodes: [...planned.guests.map(row => ({ id: row.node_id, state: 'active' })),
+            ...(c4.identity ? [{ id: n4, state: 'active' }] : [])] };
+        case 'stage': return {};
+        case 'offer': return { joinString: 'cnv1.offer' };
+        case 'join': assert.equal(input.joinString, 'cnv1.offer'); c4.identity = { installation_id: installation, node_id: n4 }; return {};
+        case 'grant-control': return {};
+        case 'request-control': return { AddLearner: { node: n4 } };
+        case 'install': c4.active = true; return {};
+        case 'endpoints': return { UpdateEndpoints: { node: n4 } };
+        case 'membership-receipt': return c4.endpoints ? { position: { index: 1 } } : { missing: true };
+        case 'membership': {
+          assert.equal(slot.guest, 'cnv-lab-c1');
+          if (input.action === 'prepare') {
+            membership.pending = { operationId: args[0], kind: kindOf(input.change), nodes: [n4], change: input.change };
+          } else if (input.action === 'apply') {
+            const { kind } = membership.pending;
+            membership.kinds.push(kind);
+            if (kind === 'add_learner') Object.assign(c4, { learner: true, replicated: true });
+            if (kind === 'update_endpoints') c4.endpoints = true;
+            if (kind === 'transition_voters' && !scenario.noTransition) membership.voterSets = [membership.pending.change.Transition.voters];
+            membership.pending = null;
+            membership.index++;
+            if (kind === 'transition_voters' && scenario.slowTransition) advance(BigInt(scenario.slowTransition) * second);
+          }
+          return { position: { index: membership.index } };
+        }
+        case 'proof4-clock':
+          return { boot: bootOf(slot.guest), boottime_ns: rounded(), monotonic_ns: String(clock), monotonic_after_ns: String(clock + 1n),
+            realtime_ns: String(real0 + clock), discipline: { tick_us: 10_000, frequency_scaled_ppm: 0, time_daemons: ['systemd-timesyncd'] } };
+        case 'proof4-receipts': return scenario.noGrant ? [] : receipts(slot.guest);
+        case 'proof4-supervisor':
+          return [{ execution: args[0], boot: slot.boot_id, deadline_ns: String(t0 + 90n * second) },
+            ...(stopAt() && clock >= stopAt() ? [{ execution: args[0], boot: slot.boot_id, stopped_ns: String(stopAt()) }] : [])];
+        case 'proof4-scope':
+          return { populated: slot === target && args[0] === execution && !(stopAt() && clock >= stopAt()) };
+        default: throw new Error('unexpected deploy operation ' + operation);
+      }
+    },
+    async conditions(slot, since) {
+      calls.push(['conditions', slot.guest, since]);
+      advance(20_000_000n);
+      const at = String((real0 + clock) / 1000n);
+      const core = [];
+      if (slot.guest === 'cnv-lab-c2' && scenario.lossRecorded) core.push({ condition: 'protected_host_loss_recorded', node: target.node_id, realtime_us: at });
+      if (slot.guest === 'cnv-lab-c2' && scenario.disabled) core.push({ condition: 'no_qualified_timing_profile', node: target.node_id, realtime_us: at });
+      if (slot.guest === 'cnv-lab-c2' && scenario.suspect) core.push({ condition: 'protected_host_suspect', node: target.node_id, realtime_us: at });
+      return { core, supervisor: null };
+    },
+    lab(args, base) {
+      calls.push(['lab', ...args]);
+      let resolve;
+      const done = new Promise(r => { resolve = r; });
+      assert.deepEqual(args.slice(0, 4), ['fault', 'cnv-lab-c1', planned.witness.guest, 'daemon-pause']);
+      state.pauseFrom = clock + second;
+      state.pauseUntil = state.pauseFrom + BigInt(args[5]) * second;
+      state.electedAt = state.pauseFrom + 3n * second;
+      files.set(join(args[4], 'run.log'), `id=${'2'.repeat(32)}\nmode=daemon-pause\nactor=${args[1]}\npeer=${args[2]}\nstatus=${scenario.pauseFails ? 1 : 0}\n`);
+      after(BigInt(args[5]) * second + 2n * second).then(() => resolve({ code: scenario.pauseFails ? 1 : 0 }));
+      calls.push(['lab-base', base]);
+      return { done };
+    },
+  };
+  return io;
+}
+
+async function run(overrides = {}, scenario = {}) {
+  const planned = plan(overrides);
+  const io = world(planned, scenario);
+  let evidence;
+  let error;
+  try { evidence = await runProof6(planned, io, '/evidence/run'); } catch (caught) { error = caught; }
+  return { planned, io, evidence: evidence ?? io.written['/evidence/run/proof6.json'], error };
+}
+
+const labCalls = io => io.calls.filter(call => call[0] === 'lab').map(call => call.slice(1));
+const changing = io => io.calls.filter(call => call[0] === 'deploy' &&
+  ['stage', 'offer', 'join', 'grant-control', 'install', 'membership'].includes(call[2]));
+
+test('phase1 proof 6 refuses before any membership change or fault without c1 leading, a spare c4 or a live execution', async () => {
+  for (const [scenario, pattern] of [
+    [{ leader: node(2) }, /agree that cnv-lab-c1 leads/],
+    [{ c4Build: 'f'.repeat(64) }, /cnv-lab-c4 must hold the staged build/],
+    [{ c4Mesh: ['198.18.124.1'] }, /cnv-lab-c4 must hold the staged build, no mesh/],
+    [{ noGrant: true }, /no renewal grant/],
+  ]) {
+    const { io, evidence, error } = await run({}, scenario);
+    assert.match(error.message, pattern);
+    assert.deepEqual(labCalls(io), []);
+    assert.deepEqual(changing(io), []);
+    assert.equal(evidence.status, 'refused');
+    assert.equal(evidence.cleanup, 'none');
+  }
+  const { error } = await run({ profile: profile({ executions: { [node(9)]: bounds } }) });
+  assert.match(error.message, /no bounds for the running execution/);
+});
+
+test('phase1 proof 6 stages c4 as a learner, promotes it and pauses the leader inside one lease', async () => {
+  const { io, evidence, error } = await run();
+  assert.equal(error, undefined);
+  assert.equal(evidence.status, 'passed', JSON.stringify(evidence.result, null, 2));
+  assert.deepEqual(io.membership.kinds, ['add_learner', 'update_endpoints', 'transition_voters']);
+  assert.deepEqual(io.membership.voterSets, [[node(1), node(2), node(3), n4]]);
+  assert.deepEqual(labCalls(io), [['fault', 'cnv-lab-c1', 'cnv-lab-c3', 'daemon-pause', '/evidence/run/pause', '20']]);
+  assert.deepEqual(evidence.staging.steps.map(step => step.step),
+    ['stage', 'join', 'add_learner', 'install', 'update_endpoints', 'caught_up']);
+  const { activation, election, window, loss_path: lossPath, renewals } = evidence.result;
+  assert.ok(BigInt(activation.latest_ns) <= BigInt(election.earliest_ns), 'activation and election stay distinct');
+  assert.equal(election.successor_guest, 'cnv-lab-c2');
+  assert.equal(window.within_one_lease, true);
+  assert.ok(BigInt(window.observed_until_ns) >= BigInt(window.required_until_ns));
+  assert.equal(lossPath.status, 'enabled');
+  assert.equal(lossPath.commitment, 'unverified');
+  assert.ok(renewals.after_both_from_successor > 0);
+  assert.equal(evidence.cleanup, 'confirmed');
+  assert.match(evidence.restore, /lab reset --confirm/);
+  // The membership change precedes the pause, which precedes collection.
+  const order = io.calls.filter(call => (call[0] === 'deploy' && call[2] === 'membership') || call[0] === 'lab');
+  assert.equal(order.at(-1)[0], 'lab');
+  assert.equal(io.signals.listenerCount('SIGTERM'), 0);
+});
+
+test('phase1 proof 6 resumes from a caught-up c4 learner without enrolling it again', async () => {
+  const { io, evidence } = await run({}, { learner: true });
+  assert.equal(evidence.status, 'passed', JSON.stringify(evidence.result.missing));
+  assert.equal(evidence.staging.resumed, true);
+  assert.deepEqual(io.membership.kinds, ['transition_voters']);
+  assert.ok(!io.calls.some(call => call[0] === 'deploy' && ['stage', 'offer', 'join', 'install'].includes(call[2])));
+});
+
+test('phase1 proof 6 is never positive when the loss path is disabled or unshown', async () => {
+  const unshown = await run({ lossEvidence: undefined });
+  assert.equal(unshown.evidence.status, 'inconclusive');
+  assert.equal(unshown.evidence.result.loss_path.status, 'unshown');
+  assert.match(unshown.evidence.result.missing.join(' '), /loss path is not shown enabled/);
+  const disabled = await run({}, { disabled: true });
+  assert.equal(disabled.evidence.status, 'inconclusive');
+  assert.equal(disabled.evidence.result.loss_path.status, 'disabled');
+  assert.match(disabled.evidence.result.missing.join(' '), /Losses are disabled.*no_qualified_timing_profile/);
+  const suspect = await run({}, { suspect: true });
+  assert.equal(suspect.evidence.status, 'passed');
+  assert.match(suspect.evidence.result.notes.join(' '), /protected_host_suspect/);
+});
+
+test('phase1 proof 6 fails an early loss, a stopped execution or a second execution', async () => {
+  for (const [scenario, pattern] of [
+    [{ lossRecorded: true }, /recorded lost while renewals continued/],
+    [{ stopAfterElection: true }, /supervisor stopped the protected execution/],
+    [{ secondExecution: true }, /another execution/],
+  ]) {
+    const { evidence } = await run({}, scenario);
+    assert.equal(evidence.status, 'failed', JSON.stringify(evidence.result.missing));
+    assert.match(evidence.result.failures.join(' '), pattern);
+  }
+});
+
+test('phase1 proof 6 is inconclusive without a distinct election, activation, renewal or full observation', async () => {
+  for (const [scenario, pattern] of [
+    [{ noElection: true }, /did not agree on a successor/],
+    [{ noTransition: true }, /four-voter roster did not settle/],
+    [{ noRenewAfter: true }, /No renewal grant from the successor/],
+    [{ slowTransition: 95 }, /do not fit in one 90 s lease/],
+    [{ pauseFails: true }, /leader pause was not observed and completed/],
+  ]) {
+    const { evidence } = await run({}, scenario);
+    assert.equal(evidence.status, 'inconclusive', JSON.stringify(evidence.result.failures));
+    assert.match(evidence.result.missing.join(' '), pattern);
+  }
+  const interrupted = await run({}, { interruptAtRound: 4 });
+  assert.equal(interrupted.evidence.status, 'inconclusive');
+  assert.match(interrupted.evidence.result.missing.join(' '), /Interrupted by SIGTERM/);
+  assert.equal(interrupted.evidence.faults.pause.exit_code, 0, 'the pause is awaited until it thaws');
+  assert.equal(interrupted.io.signals.listenerCount('SIGTERM'), 0);
+
+  const { planned, evidence } = await run();
+  const reassess = change => {
+    const copy = structuredClone(evidence);
+    change(copy);
+    return assessProof6(planned, copy);
+  };
+  assert.equal(reassess(() => {}).verdict, 'passed');
+  assert.equal(reassess(copy => { delete copy.receipts['cnv-lab-c4']; }).verdict, 'inconclusive');
+  assert.equal(reassess(copy => { copy.clocks['cnv-lab-c2'].after = undefined; }).verdict, 'inconclusive');
+  assert.equal(reassess(copy => { copy.identities.after['cnv-lab-c1'].core.invocation = '9'.repeat(32); }).verdict, 'inconclusive');
+  assert.equal(reassess(copy => { copy.election.successor = { ...copy.election.successor, nodeId: node(1) }; }).verdict, 'inconclusive');
+  assert.equal(reassess(copy => { copy.activation.leader_after = { ...copy.activation.leader_after, term: 4 }; }).verdict, 'inconclusive');
+  assert.equal(reassess(copy => { copy.rounds = copy.rounds.slice(0, 5); }).verdict, 'inconclusive');
+  assert.equal(reassess(copy => { delete copy.conditions['cnv-lab-c3']; }).verdict, 'inconclusive');
+  const early = reassess(copy => { copy.election.not_before_mac_ns = String(BigInt(copy.activation.confirmed_mac_ns) - second); });
+  assert.match(early.missing.join(' '), /not shown after the membership change/);
+});
+
+test('phase1 proof 6 entry point refuses without the phase1 lab profile or owned slots before any guest call', t => {
+  const root = mkdtempSync(join(tmpdir(), 'proof6-entry-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'limactl'), `#!/bin/sh\ntouch "${join(root, 'lima-called')}"\nexit 1\n`, { mode: 0o755 });
+  const script = fileURLToPath(new URL('./proof6.mjs', import.meta.url));
+  const args = ['--receipt=r.json', `--workload=${workload}`, '--timing-profile=p.json', '--witness=cnv-lab-c3', join(root, 'run')];
+  const env = { ...process.env, PATH: bin + ':' + process.env.PATH };
+  delete env.CANAVERAL_LAB_PROFILE;
+  const unprofiled = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env });
+  assert.equal(unprofiled.status, 1);
+  assert.match(unprofiled.stderr, /Set CANAVERAL_LAB_PROFILE=phase1/);
+  const empty = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8',
+    env: { ...env, CANAVERAL_LAB_PROFILE: 'phase1', CANAVERAL_LAB_HOME: join(root, 'home') } });
+  assert.equal(empty.status, 1);
+  assert.match(empty.stderr, /lab proof6: Unexpected lab list output/);
+  assert.ok(!existsSync(join(root, 'run')) && !existsSync(join(root, 'lima-called')));
+});
