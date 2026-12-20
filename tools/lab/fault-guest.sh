@@ -2,6 +2,9 @@
 # Streamed into an owned Linux guest. Mutations run in a transient systemd unit.
 set -euo pipefail
 
+# Each transient worker keeps the exact table name it must remove.
+fault_table_prefix=cvl_lab_fault_
+
 refuse() { printf 'fault: %s\n' "$*" >&2; exit 1; }
 event() {
   local uptime
@@ -241,7 +244,7 @@ write_worker() {
 
 run_service() {
   local unit="canaveral-lab-fault-$id" state status=0 log
-  local table="cnv_lab_fault_$id"
+  local table="$fault_table_prefix$id"
   state=$(mktemp -d /run/canaveral-lab-fault.XXXXXXXX)
   # Keep the worker independent of SSH. It removes its private state in
   # ExecStopPost, which runs even when systemd terminates its main process.
@@ -468,7 +471,7 @@ group_restore() {
 
 group_start() {
   local mode=$1 seconds=$2 iface=$3 installation=$4 plan=$5
-  local state unit="canaveral-lab-cut-$id.service" table="cnv_lab_fault_$id" i
+  local state unit="canaveral-lab-cut-$id.service" table="$fault_table_prefix$id" i
   local local_direct local_raft mesh_link local_mesh local_port namespace wireguard
   local -a peer_nodes=() peer_direct=() peer_raft=() peer_mesh=() peer_ports=() rules=()
   [[ $mode == paths || $mode == paths-one-way || $mode == raft-requests-one-way ]] || refuse 'invalid cut mode'

@@ -1590,7 +1590,7 @@ async fn fetches(script: &[Answer]) -> Vec<(Duration, Option<u64>)> {
     let config = Config {
         advertise: Some(endpoint),
         listen_port: 51820,
-        interface: "cnvg0".into(),
+        interface: "cvlg0".into(),
         socket,
     };
     let (sent, mut observed) = tokio::sync::mpsc::unbounded_channel();

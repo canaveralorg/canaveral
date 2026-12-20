@@ -656,15 +656,16 @@ test('group firewall covers the Raft listener and routed WireGuard endpoints wit
   for (const mode of ['paths', 'paths-one-way']) {
     const result = spawnSync('bash', ['-ec', `
       source "$1"
-      write_group_rules cnv_lab_fault_group "$2" 45 lima0 192.168.104.21 7101 cvl-mesh-host 198.18.124.1 51821 \\
+      id=group
+      write_group_rules "$fault_table_prefix$id" "$2" 45 lima0 192.168.104.21 7101 cvl-mesh-host 198.18.124.1 51821 \\
         192.168.104.22 7102 198.18.124.2 51822 192.168.104.31 0 198.18.124.3 51823
     `, 'bash', faultGuestScript, mode], { encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /output oifname "lima0" ip saddr 192\.168\.104\.21 ip daddr \. tcp dport @raft counter drop/);
     assert.match(result.stdout, /forward iifname "cvl-mesh-host" oifname "lima0" ip saddr 198\.18\.124\.1 udp sport 51821 ip daddr \. udp dport @mesh counter drop/);
-    assert.match(result.stdout, /element ip cnv_lab_fault_group raft { 192\.168\.104\.22 \. 7102 timeout 45s }/);
-    assert.match(result.stdout, /element ip cnv_lab_fault_group mesh { 198\.18\.124\.3 \. 51823 timeout 45s }/);
-    assert.match(result.stdout, /element ip cnv_lab_fault_group direct { 192\.168\.104\.31 timeout 45s }/);
+    assert.match(result.stdout, /element ip cvl_lab_fault_group raft { 192\.168\.104\.22 \. 7102 timeout 45s }/);
+    assert.match(result.stdout, /element ip cvl_lab_fault_group mesh { 198\.18\.124\.3 \. 51823 timeout 45s }/);
+    assert.match(result.stdout, /element ip cvl_lab_fault_group direct { 192\.168\.104\.31 timeout 45s }/);
     assert.doesNotMatch(result.stdout, /raft { 192\.168\.104\.31/);
     assert.equal(result.stdout.includes('hook input'), mode === 'paths');
     assert.equal(result.stdout.includes('iifname "lima0" oifname "cvl-mesh-host"'), mode === 'paths');
@@ -732,7 +733,8 @@ test('guest partition rules bind to the selected pair and expire independently o
     mkdirSync(state);
     const result = spawnSync('bash', ['-c', `
       source "$1"
-      state=$2 mode=$3 id=test table=cnv_lab_fault_test iface=lima0
+      state=$2 mode=$3 id=test iface=lima0
+      table="$fault_table_prefix$id"
       daemon='' daemon_binary=''
       seconds=5 own=192.168.104.10 peer=192.168.104.11
       write_worker
@@ -748,11 +750,11 @@ test('guest partition rules bind to the selected pair and expire independently o
       restore
     `, 'bash', faultGuestScript, state, mode], { encoding: 'utf8' });
     assert.equal(result.status, mode === 'failed' ? 9 : 0, result.stderr);
-    assert.match(result.stdout, /create table ip cnv_lab_fault_test/);
+    assert.match(result.stdout, /create table ip cvl_lab_fault_test/);
     assert.match(result.stdout, /192\.168\.104\.11 timeout 5s/);
     assert.match(result.stdout, /output oifname "lima0" ip saddr 192\.168\.104\.10 ip daddr @peer counter drop/);
     assert.equal(result.stdout.includes('input iifname "lima0" ip saddr @peer ip daddr 192.168.104.10 counter drop'), mode === 'partition');
-    assert.equal(result.stdout.includes('nft delete table ip cnv_lab_fault_test'), mode !== 'failed');
+    assert.equal(result.stdout.includes('nft delete table ip cvl_lab_fault_test'), mode !== 'failed');
     assert.ok(!existsSync(state));
   }
   for (const [ssh, route, expected, via = '[]'] of [

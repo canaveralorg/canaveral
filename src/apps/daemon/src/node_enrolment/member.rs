@@ -3530,7 +3530,7 @@ mod tests {
             let mesh = mesh::Config {
                 advertise: None,
                 listen_port: 0,
-                interface: "cnvtest".into(),
+                interface: "cvltest".into(),
                 socket: runtime.path().join("mesh.sock"),
             };
             let result = tokio::time::timeout(
