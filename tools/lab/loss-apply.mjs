@@ -18,18 +18,16 @@ import { performance } from 'node:perf_hooks';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import {
-  canonicalProfile, defaultIo as planIo, labHome, lossTimingDeployment, parseLossTimingProfile, planLossTiming,
-  timingSummary,
+  canonicalProfile, classifyTiming, defaultIo as planIo, labHome, lossTimingDeployment, parseLossTimingProfile,
+  planLossTiming, timingSummary,
 } from './loss-timing.mjs';
 import { digest, read, transfer } from './phase1-transfer.mjs';
 
 const label = 'linux-arm64-vm-lab-loss-timing-apply';
 const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-const decimal = /^(0|[1-9][0-9]{0,19})$/;
-const hex64 = /^[0-9a-f]{64}$/;
 export const exitCodes = { applied: 0, refused: 1, aborted: 2, unconfirmed: 2, missing_evidence: 3 };
 export const applyLimits = Object.freeze({ poll_ms: 1000, stable_polls: 3, ready_ms: 180_000, confirm_ms: 120_000 });
-const summaryKeys = ['status', 'version', 'provenance', 'sha256', 'meshDrain'];
+export { classifyTiming };
 
 function need(condition, message) {
   if (!condition) throw new Error(message);
@@ -57,23 +55,6 @@ export function applyDeployment(receipt) {
 // daemon's field order, so its digest equals the one status reports.
 export function lossTimingEnvelope(installationId, profile) {
   return Buffer.from(JSON.stringify({ installationId, profile: canonicalProfile(profile) }));
-}
-
-// status --local reports lossTiming as the committed profile summary,
-// {status:'absent'} when none is committed, and nothing when it is unknown.
-export function classifyTiming(value, expected) {
-  if (value === undefined || value === null) return 'unknown';
-  if (!object(value)) return 'invalid';
-  if (value.status === 'absent') return Object.keys(value).length === 1 ? 'absent' : 'invalid';
-  if (value.status !== 'applied' || Object.keys(value).length !== summaryKeys.length ||
-    !summaryKeys.every(key => Object.hasOwn(value, key)) || typeof value.version !== 'string' ||
-    !decimal.test(value.version) || typeof value.sha256 !== 'string' || !hex64.test(value.sha256) || typeof value.meshDrain !== 'boolean' || typeof value.provenance !== 'string') {
-    return 'invalid';
-  }
-  const order = BigInt(value.version) - BigInt(expected.version);
-  if (order > 0n) return 'newer';
-  if (order < 0n) return 'older';
-  return summaryKeys.every(key => value[key] === expected[key]) ? 'current' : 'conflict';
 }
 
 const leaderOf = state => state?.raftLeader?.status === 'known' && uuid.test(state.raftLeader.nodeId ?? '') &&

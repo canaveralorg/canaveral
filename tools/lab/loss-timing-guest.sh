@@ -3,7 +3,8 @@
 # docs/lab.md#lab-loss-timing-profile. Read-only: it reports the daemon's
 # identity and unit, whether any loss timing profile is configured, granted
 # renewal receipts and loss timing conditions on voters, and supervisor
-# records on hosts. It changes no file, unit or process.
+# records on hosts. It changes no file, unit or process. A reset keeps the
+# boot's journal, so it reads only what the current installation logged.
 # shellcheck disable=SC2016 # jq expands its own variables.
 set -euo pipefail
 export LC_ALL=C
@@ -67,20 +68,38 @@ unit_state() {
      profile_configured:{process_environment:$process, manager_environment:$manager, config_field:$configured}}'
 }
 
-# Granted renewal receipts on this voter's current boot, one row per
-# execution, sending host, host boot and workload.
+# When the current installation created its state directory, in Unix seconds.
+# A reset purges that directory, so earlier journal lines are another
+# installation's. Restarts and reboots keep it.
+installed_since() {
+  local born
+  born=$(stat -c %W -- "$state") || die 'cannot read when this installation began'
+  [[ $born =~ ^[1-9][0-9]*$ ]] || die 'cannot tell when this installation began'
+  echo "$born"
+}
+
+invocation() {
+  local id
+  id=$(systemctl show -p InvocationID --value "$unit") || die 'cannot read the daemon unit'
+  [[ $id =~ ^[0-9a-f]{32}$ ]] || die 'the daemon unit has no invocation ID'
+  echo "$id"
+}
+
+# Granted renewal receipts on this boot from the current installation, one row
+# per execution, sending host, host boot and workload.
 renewals() {
-  journalctl -b -u "$unit" -o cat --no-pager | { grep -F 'canaveral::heartbeat_receipt' || true; } |
+  journalctl -b -u "$unit" --since="@$1" -o cat --no-pager | { grep -F 'canaveral::heartbeat_receipt' || true; } |
     jq -Rsc '[split("\n")[] | fromjson? | objects | select(.target == "canaveral::heartbeat_receipt") |
       .fields.receipt | strings | fromjson? | objects | select(.outcome == "granted") |
       {execution:.executionId, node:.sender.nodeId, host_boot:.hostBootId, workload:.workloadId}] |
       group_by([.execution, .node, .host_boot, .workload]) | map(.[0] + {grants:length})'
 }
 
-# Loss timing conditions the leader's detector logged on this boot, with the
-# committed profile digest where the line carries one.
+# Loss timing conditions the leader's detector logged in the running daemon
+# invocation, with the committed profile digest where the line carries one.
+# The committed profile itself comes from each voter's status --local.
 conditions() {
-  journalctl -b -u "$unit" -o json --no-pager |
+  journalctl -q -b -u "$unit" "_SYSTEMD_INVOCATION_ID=$1" -o json --no-pager |
     jq -sc '[.[] | (.MESSAGE | strings | fromjson? | objects) as $line |
       ($line.fields.condition | strings) as $condition |
       select($condition | test("^(loss_timing_profile_|no_qualified_timing_profile$|protected_host_loss_recorded$)")) |
@@ -89,10 +108,11 @@ conditions() {
       group_by([.condition, .version, .digest]) | map(.[0] + {count:length})'
 }
 
-# Supervisor placement records on this host's current boot, per execution.
+# Supervisor placement records on this host's current boot from the current
+# installation, per execution.
 executions() {
   local boot=$1
-  journalctl -b -u "$supervisor" -o cat --no-pager |
+  journalctl -b -u "$supervisor" --since="@$2" -o cat --no-pager |
     jq -Rsc --arg boot "$boot" '[split("\n")[] | fromjson? | objects |
       select(.target == "canaveral::vm_placement_evidence") | .fields | select(.boot == $boot)] |
       group_by(.execution) | map({execution:.[0].execution,
@@ -100,15 +120,17 @@ executions() {
 }
 
 observe() {
-  local pin=$1 name=$2 address=$3 boot role=voter renewals=null conditions=null executions=null
+  local pin=$1 name=$2 address=$3 boot since invoked role=voter renewals=null conditions=null executions=null
   verify_owner "$pin" "$name" "$address"
   boot=$(cat "$proc/sys/kernel/random/boot_id")
+  since=$(installed_since) || exit 1
   if [[ $name == cnv-lab-h* ]]; then
     role=host
-    executions=$(executions "$boot")
+    executions=$(executions "$boot" "$since")
   else
-    renewals=$(renewals)
-    conditions=$(conditions)
+    invoked=$(invocation) || exit 1
+    renewals=$(renewals "$since")
+    conditions=$(conditions "$invoked")
   fi
   jq -cn --arg guest "$name" --arg role "$role" --arg boot "$boot" --argjson identity "$(identity "$name")" \
     --argjson unit "$(unit_state)" --argjson renewals "$renewals" --argjson conditions "$conditions" \

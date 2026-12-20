@@ -18,6 +18,7 @@ const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const nil = '00000000-0000-0000-0000-000000000000';
 const hex64 = /^[0-9a-f]{64}$/;
 const decimal = /^(0|[1-9][0-9]{0,19})$/;
+const summaryKeys = ['status', 'version', 'provenance', 'sha256', 'meshDrain'];
 const U32 = 4_294_967_295;
 const NOMINAL_PPM = 1_000_000;
 const exitCodes = { qualified: 0, refused: 1, missing_evidence: 3 };
@@ -153,8 +154,54 @@ export function timingSummary(profile) {
 }
 
 export function matchesProfile(actual, expected) {
-  return expected?.status === 'applied' &&
-    ['status', 'version', 'provenance', 'sha256', 'meshDrain'].every(field => actual?.[field] === expected[field]);
+  return expected?.status === 'applied' && summaryKeys.every(field => actual?.[field] === expected[field]);
+}
+
+// status --local reports lossTiming as the committed profile summary,
+// {status:'absent'} when none is committed, and nothing when it is unknown.
+export function classifyTiming(value, expected) {
+  if (value === undefined || value === null) return 'unknown';
+  if (!object(value)) return 'invalid';
+  if (value.status === 'absent') return Object.keys(value).length === 1 ? 'absent' : 'invalid';
+  if (value.status !== 'applied' || Object.keys(value).length !== summaryKeys.length ||
+    !summaryKeys.every(key => Object.hasOwn(value, key)) || typeof value.version !== 'string' ||
+    !decimal.test(value.version) || typeof value.sha256 !== 'string' || !hex64.test(value.sha256) ||
+    typeof value.meshDrain !== 'boolean' || typeof value.provenance !== 'string') {
+    return 'invalid';
+  }
+  const order = BigInt(value.version) - BigInt(expected.version);
+  if (order > 0n) return 'newer';
+  if (order < 0n) return 'older';
+  return summaryKeys.every(key => value[key] === expected[key]) ? 'current' : 'conflict';
+}
+
+// The committed profile according to each voter's live status. It is the
+// authority on versions: it is read from the current installation's store,
+// whatever the boot's journal still holds from an earlier one. A voter may lag
+// at an older version, but none may be silent, hold this version or a newer
+// one, or name different profiles for the same version.
+function committedProfiles(controls, states, expected, allowCommitted) {
+  const committed = {};
+  const byVersion = new Map();
+  controls.forEach((slot, i) => {
+    const value = states[i].lossTiming;
+    const state = classifyTiming(value, expected);
+    need(state !== 'unknown', `${slot.guest}: status --local does not report lossTiming, so the committed ` +
+      'profile version is unknown.');
+    need(state !== 'invalid', `${slot.guest}: status --local reports an invalid lossTiming.`);
+    need(state !== 'newer', `${slot.guest}: a newer profile version is committed (${value.version}); the leader ` +
+      'commits only newer versions.');
+    need(state !== 'conflict', `${slot.guest}: a different profile with version ${expected.version} is committed.`);
+    need(state !== 'current' || allowCommitted, `${slot.guest}: version ${expected.version} is already committed; ` +
+      'the leader commits only newer versions.');
+    committed[slot.guest] = value;
+    if (value.status !== 'applied') return;
+    const summary = JSON.stringify(summaryKeys.map(key => value[key]));
+    need((byVersion.get(value.version) ?? summary) === summary,
+      `The voters report different committed profiles with version ${value.version}.`);
+    byVersion.set(value.version, summary);
+  });
+  return committed;
 }
 
 // A measurement receipt states the conservative edge of one bound for one
@@ -280,8 +327,8 @@ export const application = Object.freeze({
 });
 export const commitment = Object.freeze({
   status: 'unverified',
-  reason: 'The plan does not read the committed profile. The apply command confirms it from the lossTiming ' +
-    'summary in status --local on every voter.',
+  reason: 'The plan checks the committed versions but does not confirm that this profile is committed. The apply ' +
+    'command confirms it from the lossTiming summary in status --local on every voter.',
 });
 
 // The safe rolling order for a future application: followers one at a
@@ -296,8 +343,8 @@ function rollingOrder(deployment, leader) {
   };
 }
 
-// With allowCommitted, a committed log line for this exact version and digest
-// is a retry of the same profile rather than a stale version.
+// With allowCommitted, a committed profile or log line for this exact version
+// and digest is a retry of the same profile rather than a stale version.
 export async function planLossTiming({ receipt, profileBytes, version, measurementBytes }, io, { allowCommitted = false } = {}) {
   const deployment = lossTimingDeployment(receipt);
   const profile = parseLossTimingProfile(profileBytes, version);
@@ -314,6 +361,7 @@ export async function planLossTiming({ receipt, profileBytes, version, measureme
   'The voters do not agree on one known leader.');
   need(voterStates.every(state => state.bootstrapOptions?.labLossTiming === true),
     'A voter does not report the committed lab loss timing mode.');
+  const committed = committedProfiles(deployment.controls, voterStates, timingSummary(profile), allowCommitted);
 
   const observed = await Promise.all(deployment.guests.map(slot => io.observe(slot)));
   const observations = {};
@@ -371,6 +419,7 @@ export async function planLossTiming({ receipt, profileBytes, version, measureme
       ({ sha256: `sha256:${sha256}`, bound, guest, value, samples })),
     measurement_set: reference,
     unused_measurements: unused,
+    committed_profiles: committed,
     logged_profile_version: seenVersion,
     configured_now: Object.fromEntries(deployment.controls.map(slot =>
       [slot.guest, observations[slot.guest].unit.profile_configured])),

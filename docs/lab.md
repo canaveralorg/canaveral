@@ -464,8 +464,8 @@ The loss timing plan checks whether a `measured-lab`
 [loss timing profile](../src/apps/daemon/README.md) qualifies for the
 running managed deployment. It is read-only and does not apply the profile;
 [apply a qualified profile](#apply-a-lab-loss-timing-profile) separately.
-The plan does not read the committed profile, so it always records the
-commitment as unverified.
+The plan checks committed versions but does not confirm that this profile
+is committed, so it always records the commitment as unverified.
 
 Deploy with `--lab-loss-timing` and start the protected executions. Then
 run the plan with the deploy receipt, the profile, its version and one
@@ -486,8 +486,10 @@ is true:
 - The voters do not agree on one leader that reports lab mode.
 - The profile does not have every bound as an exact integer, or has
   `measured-native`, `unqualified` or any other provenance.
-- The version differs from VERSION or is not newer than one the voters
-  logged.
+- The version differs from VERSION, or is not newer than one a voter holds
+  or has logged since its daemon last started.
+- A voter's status does not report `lossTiming`, reports it in an unknown
+  shape, or two voters name different profiles with one version.
 - An execution key was not granted a renewal for an owned host on its
   deployed boot and recorded by that host's supervisor.
 - A measurement is fixture data, comes from another build or names a guest
@@ -500,6 +502,29 @@ subject, or when a live execution is uncovered or lacks a granted renewal.
 It exits 0 with status `qualified` when nothing is missing. Its stdout also
 records the safe rolling order for a later application: followers first,
 the leader last. The order keeps a majority only with three or more voters.
+
+#### Evidence after a reset
+
+A reset and a fresh deployment can keep the guests' boots, and each boot's
+journal still holds the earlier installation's lines. They do not count:
+
+- The committed version comes from the `lossTiming` of each voter's
+  `status --local`, which reads the current installation's store. A new
+  installation reports `absent`, so its versions start again at 1. A voter
+  may lag at an older version. The plan reports what each voter holds as
+  `committed_profiles`.
+- Renewal receipts and supervisor records are read only from the time the
+  current state directory, `/var/lib/canaveral-core`, was created. A reset
+  removes that directory. A daemon restart keeps it, so earlier records of
+  the same installation still count.
+- Loss timing log conditions are read only from the running daemon
+  invocation. `logged_profile_version` comes from these.
+
+A guest that cannot tell when its installation began, or has no invocation
+ID, reports nothing and the command refuses. The time boundary uses the
+guest's wall clock. If that clock was set back between a reset and the new
+deployment, old records can count again. They can only make a command refuse
+or report missing evidence; reboot the guests and deploy again.
 
 A measurement receipt is JSON with
 `kind` `canaveral-lab-loss-timing-measurement`, `schema` 1, `provenance`
@@ -553,7 +578,8 @@ Each MEASUREMENT is a receipt, or a directory whose every `.json` file is a
 receipt, such as the clock measurement's `receipts` directory. Give the two
 stop receipts as files unless you collected them into such a directory.
 
-It reads renewals and supervisor records from every guest twice, 15 seconds
+It reads the current installation's [renewals and supervisor
+records](#evidence-after-a-reset) from every guest twice, 15 seconds
 apart. It covers each running execution, and each needs a voter's grant count
 to grow in between. The profile always has `meshDrain`. Its bounds are those
 of the `profile` command above. Its evidence names only the receipts that a
@@ -607,7 +633,8 @@ any of these is true:
 - A guest is not ready, or the voters do not hold one leader for three
   polls in a row.
 - A voter's status does not report `lossTiming`, or reports a newer
-  version or a different profile with the same version.
+  version or a different profile with the same version. Only the current
+  installation's [evidence](#evidence-after-a-reset) counts.
 - A voter's guest is not the receipt's slot, boot and replica, its active
   managed installation is not opted in, or `/run/canaveral-lab` or
   `loss-timing.json` is foreign. The directory must be root's own, mode

@@ -648,9 +648,11 @@ coverage:
           - "lab::phase1 loss timing plan qualifies only actual executions with every bound measured and applies nothing"
           - "lab::phase1 loss timing plan reports missing measurements and uncovered live executions"
           - "lab::phase1 loss timing plan refuses unknown executions, tighter bounds, stale versions and changed guests"
+          - "lab::phase1 loss timing plan takes committed versions from every voter and never from another installation"
           - "lab::phase1 loss timing command validates its arguments and the lab home before any guest call"
           - "lab::phase1 loss timing guest reports identity, unit, renewals and conditions without changing anything"
           - "lab::phase1 loss timing guest reads supervisor records on hosts and refuses unowned slots"
+          - "lab::phase1 loss timing guest reads only what the current installation logged on an unchanged boot"
           - "lab::phase1 loss timing profile command writes each bound exactly from the receipts and refuses gaps"
       - job: core/lab-macos
         tests:
@@ -660,9 +662,11 @@ coverage:
           - "lab::phase1 loss timing plan qualifies only actual executions with every bound measured and applies nothing"
           - "lab::phase1 loss timing plan reports missing measurements and uncovered live executions"
           - "lab::phase1 loss timing plan refuses unknown executions, tighter bounds, stale versions and changed guests"
+          - "lab::phase1 loss timing plan takes committed versions from every voter and never from another installation"
           - "lab::phase1 loss timing command validates its arguments and the lab home before any guest call"
           - "lab::phase1 loss timing guest reports identity, unit, renewals and conditions without changing anything"
           - "lab::phase1 loss timing guest reads supervisor records on hosts and refuses unowned slots"
+          - "lab::phase1 loss timing guest reads only what the current installation logged on an unchanged boot"
           - "lab::phase1 loss timing profile command writes each bound exactly from the receipts and refuses gaps"
   - capabilities:
       - feature:lab_linux_phase1_loss_timing_apply
@@ -698,11 +702,13 @@ coverage:
         tests:
           - "lab::phase1 loss profile composes the conservative edges of real clock and stop receipts once"
           - "lab::phase1 loss profile leaves out an idle host's receipts and passes the application preflight"
+          - "lab::phase1 loss profile starts again at version one unless a voter holds that version"
           - "lab::phase1 loss profile writes nothing without complete, matching and current evidence"
       - job: core/lab-macos
         tests:
           - "lab::phase1 loss profile composes the conservative edges of real clock and stop receipts once"
           - "lab::phase1 loss profile leaves out an idle host's receipts and passes the application preflight"
+          - "lab::phase1 loss profile starts again at version one unless a voter holds that version"
           - "lab::phase1 loss profile writes nothing without complete, matching and current evidence"
   - capabilities:
       - feature:lab_linux_phase1_host_loss_proofs

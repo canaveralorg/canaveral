@@ -85,6 +85,8 @@ function io(scenario = {}) {
         ...(slot.role === 'control' && {
           raftLeader: { status: 'known', nodeId: node(scenario.split === slot.guest ? 2 : 1), term: 4 },
           bootstrapOptions: { ordinaryRenewal: true, protectedHostFailover: false, labLossTiming: true },
+          lossTiming: scenario.committed && Object.hasOwn(scenario.committed, slot.guest)
+            ? scenario.committed[slot.guest] : { status: 'absent' },
         }),
       };
     },
@@ -284,6 +286,38 @@ test('phase1 loss timing plan refuses unknown executions, tighter bounds, stale 
   await assert.rejects(plan({ receipt: receipt({ labLossTiming: false }) }), /--lab-loss-timing/);
 });
 
+test('phase1 loss timing plan takes committed versions from every voter and never from another installation', async () => {
+  const applied = (version, sha256 = 'c'.repeat(64)) =>
+    ({ status: 'applied', version: String(version), provenance: 'measured-lab', sha256, meshDrain: false });
+  const all = value => Object.fromEntries([1, 2, 3, 4].map(n => [`cnv-lab-c${n}`, value]));
+  const first = () => plan({ version: 1, profileBytes: profile({ version: 1 }) });
+
+  // A new installation on the same boots: no voter holds a profile, so version 1 is current again.
+  const fresh = await first();
+  assert.equal(fresh.status, 'qualified', JSON.stringify(fresh.missing));
+  assert.deepEqual(fresh.committed_profiles, all({ status: 'absent' }));
+  const lagging = await plan({}, { committed: { 'cnv-lab-c2': applied(1) } });
+  assert.equal(lagging.status, 'qualified');
+  assert.deepEqual(lagging.committed_profiles['cnv-lab-c2'], applied(1));
+
+  const own = applied(2, timingSummary(parseLossTimingProfile(profile())).sha256);
+  const refusals = [
+    [all(applied(3)), /cnv-lab-c1: a newer profile version is committed \(3\)/],
+    [{ 'cnv-lab-c4': applied(3) }, /cnv-lab-c4: a newer profile version/],
+    [{ 'cnv-lab-c3': applied(2) }, /cnv-lab-c3: a different profile with version 2/],
+    [{ 'cnv-lab-c3': own }, /version 2 is already committed; the leader commits only newer versions/],
+    [{ 'cnv-lab-c1': applied(1), 'cnv-lab-c2': applied(1, 'd'.repeat(64)) }, /different committed profiles with version 1/],
+    [{ 'cnv-lab-c2': undefined }, /cnv-lab-c2: status --local does not report lossTiming/],
+    [{ 'cnv-lab-c2': { status: 'applied', version: '1' } }, /cnv-lab-c2: status --local reports an invalid lossTiming/],
+  ];
+  for (const [committed, message] of refusals) await assert.rejects(plan({}, { committed }), message);
+
+  const retry = (committed) => planLossTiming({ receipt: receipt(), profileBytes: profile(), version: 2,
+    measurementBytes: measurements() }, io({ committed }), { allowCommitted: true });
+  assert.equal((await retry(all(own))).status, 'qualified');
+  await assert.rejects(retry(all(applied(2))), /different profile with version 2/);
+});
+
 test('phase1 loss timing command validates its arguments and the lab home before any guest call', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'cnv-loss-timing.'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -315,7 +349,8 @@ test('phase1 loss timing command validates its arguments and the lab home before
 });
 
 // Source the guest script with stubbed system tools. Bash functions shadow
-// systemctl, journalctl, runuser and readlink.
+// systemctl, journalctl, runuser, readlink and stat. The journal returns the
+// STALE_ lines of an earlier installation unless a read excludes them.
 function guest(t, body, { DAEMON_ENV, CONFIG, SLOT_BOOT, ...env } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'cnv-loss-timing-guest.'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -333,25 +368,36 @@ function guest(t, body, { DAEMON_ENV, CONFIG, SLOT_BOOT, ...env } = {}) {
     proc=$dir/proc marker=$dir/marker owner=$dir/owner config=$dir/config.json state=$dir
     log() { printf '%s\\n' "$*" >> "$dir/log"; }
     runuser() { shift 3; "$@"; }
+    invocation=\${INVOCATION-${'a'.repeat(32)}}
+    stat() { [[ $* == "-c %W -- $state" ]] || return 9; printf '%s\\n' "\${BORN-1800000000}"; }
     readlink() { echo /usr/lib/canaveral-core/canaverald; }
     systemctl() {
       log "systemctl $*"
       case "$1" in
-        show) printf 'ActiveState=active\\nFragmentPath=/etc/systemd/system/canaveral-core.service\\nDropInPaths=%s\\nMainPID=77\\n' "\${DROP_IN:-}" ;;
+        show) if [[ $* == *--value* ]]; then echo "$invocation"; return; fi
+          printf 'ActiveState=active\\nFragmentPath=/etc/systemd/system/canaveral-core.service\\nDropInPaths=%s\\nMainPID=77\\n' "\${DROP_IN:-}" ;;
         show-environment) printf 'LANG=C.UTF-8\\n%s' "\${MANAGER_ENV:-}" ;;
         *) return 9 ;;
       esac
     }
     journalctl() {
       log "journalctl $*"
-      if [[ $* == *canaveral-supervisor.service* ]]; then printf '%s\\n' "$SUPERVISOR"
-      elif [[ $* == *'-o json'* ]]; then printf '%s\\n' "$CONDITIONS"
-      else printf '%s\\n' "$RECEIPTS"
+      local since="--since=@\${BORN-1800000000}" current="_SYSTEMD_INVOCATION_ID=$invocation"
+      if [[ $* == *canaveral-supervisor.service* ]]; then
+        [[ $* == *"$since"* ]] || printf '%s\\n' "$STALE_SUPERVISOR"
+        printf '%s\\n' "$SUPERVISOR"
+      elif [[ $* == *'-o json'* ]]; then
+        [[ $* == *"$current"* ]] || printf '%s\\n' "$STALE_CONDITIONS"
+        printf '%s\\n' "$CONDITIONS"
+      else
+        [[ $* == *"$since"* ]] || printf '%s\\n' "$STALE_RECEIPTS"
+        printf '%s\\n' "$RECEIPTS"
       fi
     }
     ${body}
   `, 'bash', guestScript, directory], {
-    encoding: 'utf8', env: { ...process.env, RECEIPTS: '', CONDITIONS: '', SUPERVISOR: '', ...env },
+    encoding: 'utf8', env: { ...process.env, RECEIPTS: '', CONDITIONS: '', SUPERVISOR: '', STALE_RECEIPTS: '',
+      STALE_CONDITIONS: '', STALE_SUPERVISOR: '', ...env },
   });
   let log = '';
   try { log = spawnSync('cat', [join(directory, 'log')], { encoding: 'utf8' }).stdout; } catch {}
@@ -387,8 +433,8 @@ test('phase1 loss timing guest reports identity, unit, renewals and conditions w
   ]);
   assert.equal(seen.executions, null);
   // Reads only: no systemctl verb other than show and show-environment.
-  assert.deepEqual([...new Set(result.log.trim().split('\n').map(entry => entry.split(' ').slice(0, 2).join(' ')))],
-    ['journalctl -b', 'systemctl show', 'systemctl show-environment']);
+  assert.deepEqual([...new Set(result.log.trim().split('\n').map(entry => entry.split(' ').slice(0, 2).join(' ')))].sort(),
+    ['journalctl -b', 'journalctl -q', 'systemctl show', 'systemctl show-environment']);
 
   const configured = guest(t, `observe ${pin} cnv-lab-c1 192.168.104.2`, {
     DAEMON_ENV: 'PATH=/usr/bin\0CANAVERAL_CORE_LOSS_TIMING_PROFILE=/secret/path\0',
@@ -437,6 +483,41 @@ test('phase1 loss timing guest reads supervisor records on hosts and refuses uno
     assert.notEqual(result.status, 0, body);
     assert.match(result.stderr, message, body);
     assert.doesNotMatch(result.log, /systemctl (start|stop|restart|set-environment|daemon-reload)/, body);
+  }
+});
+
+test('phase1 loss timing guest reads only what the current installation logged on an unchanged boot', t => {
+  const receipt = execution => JSON.stringify({ target: 'canaveral::heartbeat_receipt', fields: { receipt: JSON.stringify(
+    { executionId: execution, sender: { nodeId: node(5) }, hostBootId: boot(5), workloadId: workload, outcome: 'granted' }) } });
+  const committed = version => JSON.stringify({ MESSAGE: JSON.stringify(
+    { fields: { condition: 'loss_timing_profile_committed', version } }) });
+  const voter = guest(t, `observe ${pin} cnv-lab-c1 192.168.104.2`, {
+    STALE_RECEIPTS: receipt(e2), RECEIPTS: receipt(e1), STALE_CONDITIONS: committed(7), CONDITIONS: committed(1),
+  });
+  assert.equal(voter.status, 0, voter.stderr);
+  const seen = JSON.parse(voter.stdout);
+  assert.deepEqual(seen.renewals.map(row => row.execution), [e1]);
+  assert.deepEqual(seen.conditions.map(row => row.version), [1]);
+  const none = guest(t, `observe ${pin} cnv-lab-c1 192.168.104.2`,
+    { STALE_RECEIPTS: receipt(e2), STALE_CONDITIONS: committed(1) });
+  assert.equal(none.status, 0, none.stderr);
+  assert.deepEqual([JSON.parse(none.stdout).renewals, JSON.parse(none.stdout).conditions], [[], []]);
+
+  const record = execution => JSON.stringify({ target: 'canaveral::vm_placement_evidence',
+    fields: { execution, boot: boot(5), deadline_ns: '9' } });
+  const host = guest(t, `
+    echo '{"build_sha256":"${pin}","guest":"cnv-lab-h1","address":"192.168.104.6"}' > "$owner"
+    echo '{"installation_id":"${installation}","node_id":"${node(5)}"}' > "$dir/node-enrolment.json"
+    observe ${pin} cnv-lab-h1 192.168.104.6`, { STALE_SUPERVISOR: record(e2), SUPERVISOR: record(e1), SLOT_BOOT: 5 });
+  assert.equal(host.status, 0, host.stderr);
+  assert.deepEqual(JSON.parse(host.stdout).executions.map(row => row.execution), [e1]);
+
+  // Without a certain boundary the guest reports nothing rather than the whole boot.
+  for (const env of [{ BORN: '0' }, { BORN: '-' }, { BORN: '' }, { INVOCATION: '' }]) {
+    const refused = guest(t, `observe ${pin} cnv-lab-c1 192.168.104.2`, env);
+    assert.notEqual(refused.status, 0, JSON.stringify(env));
+    assert.equal(refused.stdout, '');
+    assert.match(refused.stderr, /installation began|invocation ID/);
   }
 });
 

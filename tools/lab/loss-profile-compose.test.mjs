@@ -136,7 +136,7 @@ function guests(scenario = {}) {
         boot_id: slot.boot_id, service_state: 'active', daemonRunning: true, mesh: { gate: 'open', peers },
         ...(slot.role === 'control' ? {
           raftLeader: { status: 'known', nodeId: node(1), term: 4 }, bootstrapOptions: { labLossTiming: true },
-          storePresent: true, raftRunning: true, lossTiming: { status: 'absent' },
+          storePresent: true, raftRunning: true, lossTiming: scenario.committed ?? { status: 'absent' },
           renewalRosterPin: { membershipChanged: false },
         } : { memberRunning: true }),
       };
@@ -266,6 +266,18 @@ test('phase1 loss profile leaves out an idle host\'s receipts and passes the app
   await assert.rejects(apply(['apply', receiptPath, profilePath, '2', ...result.apply_receipts],
     { io, log: () => {} }), /preflight passed/);
   assert.equal(io.calls.filter(call => call[0] === 'inspect').length, 4, 'three voters, then the first again');
+});
+
+test('phase1 loss profile starts again at version one unless a voter holds that version', async t => {
+  const { directory, run } = await workspace(t);
+  const fresh = await run({}, { version: '1' });
+  assert.equal(fresh.code, 0, JSON.stringify(fresh.result));
+  assert.equal(parseLossTimingProfile(readFileSync(fresh.profilePath), 1).version, 1);
+
+  const committed = { status: 'applied', version: '1', provenance: 'measured-lab', sha256: 'c'.repeat(64), meshDrain: true };
+  await assert.rejects(run({ committed }, { name: 'held.json', version: '1' }), /different profile with version 1/);
+  assert.equal(existsSync(join(directory, 'held.json')), false);
+  assert.equal((await run({ committed }, { name: 'next.json' })).code, 0);
 });
 
 test('phase1 loss profile writes nothing without complete, matching and current evidence', async t => {
