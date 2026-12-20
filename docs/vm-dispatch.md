@@ -253,7 +253,11 @@ withdraws it and requests Stop once more. A restarted daemon reconnects with
 no attestations and no pending challenges. The restart itself grants no time.
 
 Each heartbeat attempt starts with the control that last answered. It then
-tries the other enrolment endpoints within the heartbeat contact budget. A
+tries the other enrolment endpoints within the heartbeat contact budget, which
+ends the whole round at one deadline. Discovery at each endpoint is bounded by
+an equal share of the time left. A leader that has answered `RenewalReady`
+may use the rest of the round for its submission, except one equal share kept
+for the other endpoints. A
 deposed or partitioned leader that the host can still reach therefore receives
 each round and records a refusal receipt. The supervisor keeps the deadline
 set by the last grant, because an unsigned refusal never reaches it.

@@ -12723,6 +12723,12 @@ coverage:
           - canaverald-bin::node_enrolment::member::tests::heartbeat_worker_retries_at_five_seconds_with_the_original_request
           - canaverald-bin::node_enrolment::member::tests::heartbeat_ignores_hint_for_a_trusted_nonvoter
           - canaverald-bin::node_enrolment::member::tests::heartbeat_rejects_a_valid_signature_from_the_wrong_term
+          - canaverald-bin::node_enrolment::member::renewal_schedule_tests::four_voter_round_grants_when_the_leader_path_outlasts_an_equal_share
+          - canaverald-bin::node_enrolment::member::renewal_schedule_tests::a_leader_that_dies_after_ready_leaves_a_share_for_the_others
+          - canaverald-bin::node_enrolment::member::renewal_schedule_tests::deposed_and_unfresh_contacts_do_not_hold_the_round
+          - canaverald-bin::node_enrolment::member::renewal_schedule_tests::two_voters_without_a_majority_end_the_round_in_time_for_promises
+          - canaverald-bin::node_enrolment::member::renewal_schedule_tests::the_round_never_outlasts_its_contact_budget
+          - canaverald-bin::node_enrolment::member::renewal_schedule_tests::schedule_windows_stay_inside_the_round_and_the_lease
   - capabilities:
       - renewal-op:sign_renewal_with_check
       - feature:lease-control-clock-progress-at-signing

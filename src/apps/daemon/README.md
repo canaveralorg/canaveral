@@ -977,9 +977,16 @@ a VM binding and activates the private socket transport. The installed
 listener rejects VM renewal requests while it has no binding.
 
 The host renews over the enrolled mutual-TLS connection on a five-second
-cadence. It divides the contact budget among the advertised endpoints,
-rotates the starting endpoint and prefers the most recent endpoint that
-answered over authenticated TLS. The worker counts failures by condition
+cadence. Each round has one 4.75-second contact budget and ends at one
+deadline. The host rotates the starting endpoint and prefers the most recent
+endpoint that answered over authenticated TLS. Each endpoint gets an equal
+share of the time still left for discovery: its probe and one hinted probe of
+the leader it names. Once a probe returns `RenewalReady` for an acceptable
+term, the submission to that leader may run until the round's deadline, less
+one equal share of the budget kept for the endpoints not yet tried. A leader
+that dies or is deposed after `RenewalReady` therefore still leaves time to
+reach its successor. Every window also ends by the heartbeat's own lease
+deadline. The worker counts failures by condition
 and logs the first occurrence and subsequent powers of two. It checks
 follower hints against the verified voter roster and endpoints.
 
@@ -988,8 +995,8 @@ heartbeat. The control listener queues up to 64 authenticated submissions in
 order of admission, including the active writer. A full lane returns `busy`
 and reserves no place.
 Waiting ends when the connection closes or the advertised budget expires.
-The host divides 4.75 seconds among its endpoints and sends the remaining
-time for the current endpoint, allowing time to receive the reply. A timed-out
+The host sends the time left in its submission window, less 50 ms to receive
+the reply. A timed-out
 submission may still finish committing and keeps its daemon turn until the
 store finishes. The store queues up to eight commands, including the active
 write. A full store queue returns `unavailable` with an explicit

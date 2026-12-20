@@ -1239,9 +1239,10 @@ async fn submit_heartbeat_wire(
     {
         endpoints[..=index].rotate_right(1);
     }
-    let budget = renewal::contact_budget() / count as u32;
+    let budget = renewal::contact_budget();
+    let schedule = ContactSchedule::new(tokio::time::Instant::now(), budget, count);
     let mut last_failure = ContactFailure::Timeout;
-    for endpoint in endpoints {
+    for (tried, endpoint) in endpoints.into_iter().enumerate() {
         let Some((origin, now)) = clock.and_then(BootClock::sample_non_decreasing) else {
             worker.condition(ContactFailure::ClockUnavailable);
             return Err(last_failure.prefer(ContactFailure::ClockUnavailable));
@@ -1255,15 +1256,18 @@ async fn submit_heartbeat_wire(
             worker.condition(ContactFailure::ClockUnavailable);
             return Err(last_failure.prefer(ContactFailure::ClockUnavailable));
         };
-        let deadline = tokio::time::Instant::now() + budget.min(Duration::from_nanos(remaining));
+        let Some(window) = schedule.window(
+            tokio::time::Instant::now(),
+            tried,
+            Duration::from_nanos(remaining),
+        ) else {
+            // The overall contact budget is spent. Untried endpoints wait
+            // for the next round rather than extend this one.
+            break;
+        };
         let result = tokio::time::timeout_at(
-            deadline,
-            contact.attempt(
-                endpoint,
-                deadline,
-                &mut worker.pending,
-                &mut worker.preferred,
-            ),
+            window.submission,
+            contact.attempt(endpoint, window, &mut worker.pending, &mut worker.preferred),
         )
         .await;
         let failure = match result {
@@ -1301,6 +1305,70 @@ async fn submit_heartbeat_wire(
     Err(last_failure)
 }
 
+/// How one heartbeat round spends its single contact budget.
+///
+/// The round ends at one deadline. Each endpoint first gets a fair share of
+/// what is left for discovery: the probe, and one hinted probe of the leader
+/// it names. A probe that returns `RenewalReady` for an acceptable term is
+/// a contact authenticated over TLS as the leader of that term. Its
+/// submission may then run until the round's deadline, less one equal share
+/// that stays for the endpoints not yet tried, so a dead or deposed leader
+/// still leaves time to find its successor. Nothing here extends the lease,
+/// the round or any control-side check: every window ends at the earlier of
+/// the round's deadline and the heartbeat's own lease deadline.
+#[derive(Clone, Copy, Debug)]
+struct ContactSchedule {
+    end: tokio::time::Instant,
+    share: Duration,
+    count: usize,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct ContactWindow {
+    discovery: tokio::time::Instant,
+    submission: tokio::time::Instant,
+}
+
+impl ContactSchedule {
+    fn new(start: tokio::time::Instant, budget: Duration, count: usize) -> Self {
+        let count = count.max(1);
+        Self {
+            end: start + budget,
+            share: budget / u32::try_from(count).unwrap_or(u32::MAX),
+            count,
+        }
+    }
+
+    /// The window for the endpoint at position `tried`, or `None` once the
+    /// round's budget or the lease is spent.
+    fn window(
+        &self,
+        now: tokio::time::Instant,
+        tried: usize,
+        lease_remaining: Duration,
+    ) -> Option<ContactWindow> {
+        let end = self.end.min(now + lease_remaining);
+        let left = end
+            .checked_duration_since(now)
+            .filter(|left| !left.is_zero())?;
+        let untried = self.count.saturating_sub(tried).max(1);
+        let discovery = now + left / u32::try_from(untried).unwrap_or(u32::MAX);
+        let reserve = if untried > 1 {
+            self.share
+        } else {
+            Duration::ZERO
+        };
+        let submission = end
+            .checked_sub(reserve)
+            .map_or(discovery, |latest| latest.max(discovery))
+            .min(end);
+        Some(ContactWindow {
+            discovery,
+            submission,
+        })
+    }
+}
+
 fn renewal_connect_failure(failure: Failure) -> ContactFailure {
     match failure {
         Failure::Local(CONTROL_ENDPOINT_UNREACHABLE | CONTROL_TLS_INCOMPLETE) => {
@@ -1314,7 +1382,7 @@ impl HeartbeatContact<'_> {
     async fn attempt(
         &self,
         mut endpoint: SocketAddr,
-        deadline: tokio::time::Instant,
+        window: ContactWindow,
         pending: &mut PendingHeartbeat,
         preferred: &mut Option<SocketAddr>,
     ) -> Result<HeartbeatReply, ContactFailure> {
@@ -1323,20 +1391,26 @@ impl HeartbeatContact<'_> {
             attempt: None,
         };
         let mut roots = self.roots.as_slice();
-        let mut reply = self.exchange(endpoint, roots, &probe).await?;
-        *preferred = Some(endpoint);
-        if let Reply::RenewalRefused {
-            reason: renewal::Refused::NotLeader,
-            leader: Some(leader),
-            ..
-        } = reply
-        {
-            let authority = self.hint(&leader)?;
-            roots = std::slice::from_ref(authority);
-            endpoint = leader.address;
-            reply = self.exchange(endpoint, roots, &probe).await?;
+        let discovery = async {
+            let mut reply = self.exchange(endpoint, roots, &probe).await?;
             *preferred = Some(endpoint);
-        }
+            if let Reply::RenewalRefused {
+                reason: renewal::Refused::NotLeader,
+                leader: Some(leader),
+                ..
+            } = reply
+            {
+                let authority = self.hint(&leader)?;
+                roots = std::slice::from_ref(authority);
+                endpoint = leader.address;
+                reply = self.exchange(endpoint, roots, &probe).await?;
+                *preferred = Some(endpoint);
+            }
+            Ok(reply)
+        };
+        let reply = tokio::time::timeout_at(window.discovery, discovery)
+            .await
+            .map_err(|_| ContactFailure::Timeout)??;
         let Reply::RenewalReady { term } = reply else {
             return Err(reply_failure(reply));
         };
@@ -1353,7 +1427,8 @@ impl HeartbeatContact<'_> {
         let previous = pending.submitted_term;
         // Reserve time for the response and carry only a relative work budget.
         // The sender's boot clock is not comparable across nodes.
-        let budget = deadline
+        let budget = window
+            .submission
             .saturating_duration_since(tokio::time::Instant::now())
             .saturating_sub(Duration::from_millis(50));
         if budget.as_millis() == 0 {
@@ -2373,6 +2448,9 @@ pub(super) async fn recover_fixture(
 }
 
 #[cfg(test)]
+mod renewal_schedule_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use canaverald::control_renewal::SupervisorHeartbeat;
@@ -2804,7 +2882,17 @@ mod tests {
                     assert_eq!(attempt.term, term);
                     assert_eq!(attempt.retry, round > 1);
                     assert!(!attempt.budget().is_zero());
-                    assert!(attempt.budget() < Duration::from_millis(1584));
+                    // The first round reaches this control last, within the
+                    // third of the budget the stalled ones left. Later rounds
+                    // start with it and, after its `RenewalReady`, may
+                    // submit until a third before the round's end.
+                    let share = renewal::contact_budget() / 3;
+                    if round == 0 {
+                        assert!(attempt.budget() < share);
+                    } else {
+                        assert!(attempt.budget() > share);
+                        assert!(attempt.budget() < renewal::contact_budget() - share);
+                    }
                     if round == 0 {
                         write_frame(
                             &mut stream,
