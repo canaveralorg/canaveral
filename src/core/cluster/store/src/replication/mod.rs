@@ -2394,42 +2394,63 @@ pub(crate) async fn assert_old_epoch_vote_and_append(
     store: &crate::SqliteStore,
     peer: PeerIdentity,
 ) {
-    let lane = store.replication.as_ref().unwrap();
-    let node = lane.node().unwrap();
+    assert_eq!(check_old_epoch_vote_and_append(store, peer).await, Ok(()));
+}
+
+/// Offer `store` a higher-term vote and an append from `peer`, and require
+/// the old-epoch refusal for both with the vote left unchanged. A failure
+/// names only the check, never an identity or a vote.
+#[cfg(test)]
+pub(crate) async fn check_old_epoch_vote_and_append(
+    store: &crate::SqliteStore,
+    peer: PeerIdentity,
+) -> Result<(), &'static str> {
+    const UNREADABLE: &str = "the Raft state could not be read";
+    let lane = store.replication.as_ref().ok_or(UNREADABLE)?;
+    let node = lane.node().map_err(|_| UNREADABLE)?;
     let before = node
         .with_raft_state(|state| *state.vote_ref())
         .await
-        .unwrap();
+        .map_err(|_| UNREADABLE)?;
     let term = before.leader_id().term() + 10;
-    for request in [
-        Request::Vote {
-            request: VoteRequest {
-                vote: Vote::new(term, peer.node_id),
-                last_log_id: None,
-                leadership_transfer_from: None,
+    for (request, failure) in [
+        (
+            Request::Vote {
+                request: VoteRequest {
+                    vote: Vote::new(term, peer.node_id),
+                    last_log_id: None,
+                    leadership_transfer_from: None,
+                },
+                pre_vote: false,
             },
-            pre_vote: false,
-        },
-        Request::Append(
-            openraft::raft::AppendEntriesRequest {
-                vote: Vote::new_committed(term, peer.node_id),
-                prev_log_id: None,
-                entries: vec![],
-                leader_commit: None,
-            },
-            false,
+            "the old-epoch vote was not refused as old",
+        ),
+        (
+            Request::Append(
+                openraft::raft::AppendEntriesRequest {
+                    vote: Vote::new_committed(term, peer.node_id),
+                    prev_log_id: None,
+                    entries: vec![],
+                    leader_commit: None,
+                },
+                false,
+            ),
+            "the old-epoch append was not refused as old",
         ),
     ] {
-        let refusal = lane.dispatch(peer, request, &mut None).await.err().unwrap();
-        assert_eq!(
-            refusal.to_string(),
-            "old recovery epoch; rejoin is required"
-        );
+        let refusal = lane.dispatch(peer, request, &mut None).await.err();
+        if refusal.map(|error| error.to_string()).as_deref()
+            != Some("old recovery epoch; rejoin is required")
+        {
+            return Err(failure);
+        }
     }
-    assert_eq!(
-        node.with_raft_state(|state| *state.vote_ref())
-            .await
-            .unwrap(),
-        before
-    );
+    let after = node
+        .with_raft_state(|state| *state.vote_ref())
+        .await
+        .map_err(|_| UNREADABLE)?;
+    if after != before {
+        return Err("an old-epoch request changed the vote");
+    }
+    Ok(())
 }

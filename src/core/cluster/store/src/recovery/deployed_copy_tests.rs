@@ -216,7 +216,9 @@ async fn run_in(
                 match (stage, published) {
                     (Stage::Restart | Stage::Compete | Stage::Crash, Some(published)) => {
                         let expected = Expected::of(&cut, receipts.candidate, &published.receipt)?;
-                        restart_published(&published, &expected, &mut report).await?;
+                        let fenced = FencedSurvivor::of(&cut, receipts.candidate)?;
+                        restart_published(&published, &expected, fenced.as_ref(), &mut report)
+                            .await?;
                         if stage == Stage::Crash {
                             report.put("crash_winner_restart", "verified");
                         }
@@ -1679,9 +1681,65 @@ async fn seed_and_publish(
     }))
 }
 
+/// The other survivor of two of four: its copy, its original marker and
+/// its old-epoch peer identity under the frozen roster's incarnation.
+struct FencedSurvivor {
+    path: PathBuf,
+    marker: StoreMarker,
+    identity: PeerIdentity,
+}
+
+impl FencedSurvivor {
+    /// None with one survivor. It must be a voter of the selected frozen
+    /// roster, so its refusal is not merely that of a non-voter.
+    fn of(cut: &Cut, candidate: usize) -> Result<Option<Self>, Refusal> {
+        if cut.survivors.len() != 2 {
+            return Ok(None);
+        }
+        let copy = &cut.survivors[1 - candidate].copy;
+        let roster = &cut.survivors[cut.selected].inspection.membership;
+        let node = copy.marker.node_id;
+        let Some(member) = roster
+            .get_node(&node)
+            .filter(|_| roster.voter_ids().any(|id| id == node))
+        else {
+            return refuse("the other survivor is not a voter of the frozen roster");
+        };
+        Ok(Some(Self {
+            path: copy.path.clone(),
+            marker: copy.marker,
+            identity: PeerIdentity::from_marker(copy.marker, member.incarnation()),
+        }))
+    }
+
+    /// Beside the started candidate: the survivor's own replicated open is
+    /// refused as surrendered, and its old-epoch vote and append are
+    /// refused by the recovered leader.
+    async fn check(&self, leader: &SqliteStore) -> Result<(), Refusal> {
+        let network = MemoryNetwork::new(1, Arc::new(TokioClock));
+        let transport = network
+            .attach(self.identity)
+            .or_else(|_| refuse("could not attach the isolated test transport"))?;
+        let options = ReplicationOptions::new(transport);
+        match SqliteStore::open_replicated(&self.path, self.marker, options).await {
+            Err(OpenError::RecoverySurrendered) => {}
+            Err(_) => return refuse("the other survivor's open failed for another reason"),
+            Ok(store) => {
+                let _ = store.shutdown().await;
+                return refuse("the other survivor opened its old epoch");
+            }
+        }
+        // The open above waited for this sole voter to lead.
+        crate::replication::check_old_epoch_vote_and_append(leader, self.identity)
+            .await
+            .or_else(refuse)
+    }
+}
+
 async fn restart_published(
     published: &VerifiedPublication,
     expected: &Expected<'_>,
+    fenced: Option<&FencedSurvivor>,
     report: &mut Report,
 ) -> Result<(), Refusal> {
     use tokio::time::timeout;
@@ -1690,6 +1748,7 @@ async fn restart_published(
     let local = PeerIdentity::from_marker(marker, expected.incarnation);
     let limit = crate::STARTUP_TIMEOUT;
     report.put("copied_renewal_samples", published.copied_renewal_samples);
+    let mut fenced_starts = 0;
     for phase in ["first_start", "restart"] {
         let network = MemoryNetwork::new(1, Arc::new(TokioClock));
         let transport = network
@@ -1715,7 +1774,14 @@ async fn restart_published(
             refuse(format!("{phase} refused the verified image {reason}"))
         })?;
 
-        let checked = timeout(limit, check_started(&store, local, expected)).await;
+        let checked = timeout(limit, async {
+            check_started(&store, local, expected).await?;
+            match fenced {
+                Some(survivor) => survivor.check(&store).await,
+                None => Ok(()),
+            }
+        })
+        .await;
         // Shut down even if a check refused or timed out.
         timeout(limit, store.shutdown())
             .await
@@ -1723,6 +1789,12 @@ async fn restart_published(
             .or_else(|_| refuse(format!("{phase} shutdown failed")))?;
         checked.or_else(|_| refuse(format!("{phase} checks timed out")))??;
         report.put(phase, "verified");
+        fenced_starts += usize::from(fenced.is_some());
+    }
+    if fenced.is_some() {
+        report.put("fenced_open_refusals", fenced_starts);
+        report.put("fenced_vote_refusals", fenced_starts);
+        report.put("fenced_append_refusals", fenced_starts);
     }
     Ok(())
 }
@@ -2458,6 +2530,12 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+const FENCED_COUNTERS: [&str; 3] = [
+    "fenced_open_refusals",
+    "fenced_vote_refusals",
+    "fenced_append_refusals",
+];
+
 #[tokio::test]
 async fn the_driver_takes_two_of_four_through_conversion_and_publication_on_copies() {
     let candidate = Survivor::with_snapshot(CANDIDATE, false).await;
@@ -2508,6 +2586,13 @@ async fn the_driver_takes_two_of_four_through_conversion_and_publication_on_copi
     assert_eq!(published.get("readback_dispatch"), Some("absent"));
     assert_eq!(published.get("inputs_unchanged"), Some("true"));
 
+    assert_eq!(published.get("fenced_open_refusals"), None);
+    let restarted = root.run(Stage::Restart, &digest).await.unwrap();
+    assert_eq!(restarted.get("restart"), Some("verified"));
+    for field in FENCED_COUNTERS {
+        assert_eq!(restarted.get(field), Some("2"), "{field}");
+    }
+
     // The fixture stores the inputs were copied from are untouched too.
     assert_eq!([frozen_bytes(&candidate), frozen_bytes(&source)], originals);
     // Nothing printed identifies a node or carries key material.
@@ -2553,6 +2638,9 @@ async fn the_driver_converges_competing_approvals_and_only_starts_the_winner() {
     assert_eq!(competed.get("first_start"), Some("verified"));
     assert_eq!(competed.get("restart"), Some("verified"));
     assert_eq!(competed.get("inputs_unchanged"), Some("true"));
+    for field in FENCED_COUNTERS {
+        assert_eq!(competed.get(field), Some("2"), "{field}");
+    }
     assert_eq!([frozen_bytes(&candidate), frozen_bytes(&source)], originals);
 
     // Competition still runs when the selected log has a replay tail.
@@ -2567,6 +2655,9 @@ async fn the_driver_converges_competing_approvals_and_only_starts_the_winner() {
     assert_eq!(stopped.get("readback"), None);
     assert_eq!(stopped.get("first_start"), None);
     assert_eq!(stopped.get("restart"), Some("skipped:publication-skipped"));
+    for field in FENCED_COUNTERS {
+        assert_eq!(stopped.get(field), None, "{field}");
+    }
 }
 
 #[tokio::test]
@@ -2602,6 +2693,9 @@ async fn the_driver_replays_a_conversion_whose_process_died_before_the_receipt_w
         ("first_start", "verified"),
         ("restart", "verified"),
         ("crash_winner_restart", "verified"),
+        ("fenced_open_refusals", "2"),
+        ("fenced_vote_refusals", "2"),
+        ("fenced_append_refusals", "2"),
         ("inputs_unchanged", "true"),
     ] {
         assert_eq!(crashed.get(field), Some(value), "{field}");
@@ -2635,6 +2729,9 @@ async fn the_driver_replays_a_conversion_whose_process_died_before_the_receipt_w
     assert_eq!(stopped.get("publish"), Some("skipped"));
     assert_eq!(stopped.get("restart"), Some("skipped:publication-skipped"));
     assert_eq!(stopped.get("crash_winner_restart"), None);
+    for field in FENCED_COUNTERS {
+        assert_eq!(stopped.get(field), None, "{field}");
+    }
 }
 
 #[tokio::test]
@@ -2833,6 +2930,10 @@ async fn the_driver_starts_and_restarts_the_verified_publication() {
     assert_eq!(restarted.get("copied_renewal_samples"), Some("1"));
     assert_eq!(restarted.get("first_start"), Some("verified"));
     assert_eq!(restarted.get("restart"), Some("verified"));
+    // One of two has no other survivor to fence.
+    for field in FENCED_COUNTERS {
+        assert_eq!(restarted.get(field), None, "{field}");
+    }
     assert_eq!(restarted.get("inputs_unchanged"), Some("true"));
 }
 
