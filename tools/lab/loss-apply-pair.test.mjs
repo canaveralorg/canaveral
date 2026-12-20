@@ -24,7 +24,7 @@ const workload2 = '50000000-0000-0000-0000-000000000002';
 const pin = 'a'.repeat(64);
 const commit = 'b'.repeat(40);
 const limits = { poll_ms: 1000, stable_polls: 3, ready_ms: 20_000, recovery_ms: 30_000, lease_margin_ms: 15_000,
-  confirm_ms: 10_000, journal_window_s: 300 };
+  lease_wait_ms: 10_000, confirm_ms: 10_000, journal_window_s: 300 };
 const voters = ['cnv-lab-c1', 'cnv-lab-c2'];
 const revision = { term: 2, index: 9, leader: node(1) };
 
@@ -335,6 +335,106 @@ test('phase1 pair apply refuses before any change', async () => {
   assert.deepEqual(result.missing, [`lostHostNs for cnv-lab-h2 (execution ${e2}).`]);
   assert.deepEqual(changes(missing), []);
   assert.equal(pairExitCodes.missing_evidence, 3);
+});
+
+// A pair whose hosts report short leases before a restart. From the first
+// gated read of the named step, every lease reads leftMs until forMs passed on
+// the simulated clock. The reads before the inspection, which carry no lease
+// threshold, stay as they are.
+function shortPair({ step = 'cnv-lab-c2', forMs = Infinity, leftMs = 40_000, ...scenario } = {}) {
+  const io = pair(scenario);
+  const guest = io.guest;
+  let boottime;
+  io.guest = async (slot, operation, since) => {
+    const value = await guest(slot, operation, since);
+    if (operation === 'host') {
+      boottime = BigInt(value.before.boottime_ns);
+      return value;
+    }
+    const due = io.calls.some(([verb]) => verb === 'inspect') &&
+      (step === 'cnv-lab-c2' || io.sim.voters['cnv-lab-c2'].loaded.state === 'loaded' &&
+        io.calls.filter(([verb]) => verb === 'inspect').length >= 4);
+    if (due) io.sim.shortAt ??= io.sim.clock;
+    if (io.sim.shortAt === undefined || io.sim.clock >= io.sim.shortAt + forMs) return value;
+    return value.map(row => row.event === 'deadline'
+      ? { ...row, deadline_ns: String(boottime + BigInt(leftMs) * 1_000_000n) } : row);
+  };
+  return io;
+}
+
+test('phase1 pair apply waits for a short lease to refresh and rechecks every gate before restarting', async () => {
+  for (const [step, index] of [['cnv-lab-c2', 0], ['cnv-lab-c1', 1]]) {
+    const io = shortPair({ step, forMs: 4000 });
+    const result = await applyPairTiming(input(), io, limits);
+    assert.equal(result.status, 'applied', result.error);
+    assert.deepEqual(changes(io), [['place', 'cnv-lab-c2'], ['restart', 'cnv-lab-c2'], ['place', 'cnv-lab-c1'],
+      ['restart', 'cnv-lab-c1']]);
+    const waited = result.steps[index];
+    assert.ok(waited.lease_waited_ms >= 4000 && waited.lease_waited_ms < limits.lease_wait_ms, String(waited.lease_waited_ms));
+    assert.equal(result.steps[1 - index].lease_waited_ms, 0);
+    assert.ok(waited.lease_ms >= limits.recovery_ms + limits.lease_margin_ms, String(waited.lease_ms));
+    assert.ok(waited.recovered_ms <= limits.recovery_ms, String(waited.recovered_ms));
+    // The last sample before the placement follows fresh status, build, grant and inspection reads.
+    const place = io.calls.findIndex(([verb, guest]) => verb === 'place' && guest === step);
+    const sample = io.calls.slice(0, place).map(([verb]) => verb).lastIndexOf('inspect');
+    const before = io.calls.slice(0, sample).map(([verb]) => verb);
+    const last = before.slice(before.lastIndexOf('supervisor') + 1);
+    for (const verb of ['status', 'build', 'observe']) assert.ok(last.includes(verb), verb);
+    assert.deepEqual(io.calls.slice(sample + 1, place).map(([verb]) => verb), ['host', 'supervisor', 'host', 'supervisor']);
+  }
+});
+
+test('phase1 pair apply never restarts on a lease that stays short or has run out', async () => {
+  const follower = shortPair();
+  await assert.rejects(applyPairTiming(input(), follower, limits),
+    /Before restarting cnv-lab-c2: the earliest live lease runs out in 40 s, less than the 45 s .* within 10 s/);
+  assert.deepEqual(changes(follower), []);
+  const waited = follower.sim.clock - follower.sim.shortAt;
+  assert.ok(waited >= limits.lease_wait_ms && waited < limits.lease_wait_ms + 4000, String(waited));
+
+  const leader = shortPair({ step: 'cnv-lab-c1' });
+  const result = await applyPairTiming(input(), leader, limits);
+  assert.equal(result.status, 'aborted');
+  assert.match(result.error, /Before restarting cnv-lab-c1: the earliest live lease runs out in 40 s/);
+  assert.deepEqual(changes(leader), [['place', 'cnv-lab-c2'], ['restart', 'cnv-lab-c2']]);
+
+  // A lapsed lease is not waited for, and a limit that is missing allows no wait.
+  const lapsed = shortPair({ leftMs: 0 });
+  await assert.rejects(applyPairTiming(input(), lapsed, limits), /has run out/);
+  assert.equal(lapsed.sim.clock, lapsed.sim.shortAt);
+  const unbounded = shortPair();
+  await assert.rejects(applyPairTiming(input(), unbounded, { ...limits, lease_wait_ms: undefined }), /earliest live lease/);
+  assert.equal(unbounded.sim.clock, unbounded.sim.shortAt);
+  assert.deepEqual([...changes(lapsed), ...changes(unbounded)], []);
+});
+
+test('phase1 pair apply stops a lease wait when a gate fails or the state changes', async () => {
+  const during = sim => sim.shortAt !== undefined && sim.clock > sim.shortAt;
+  const onStatus = change => ({ onStatus: (sim, slot, state) => { if (during(sim) && slot.role === 'control') change(state, slot); } });
+  const onBuild = change => ({ onBuild: (sim, slot, row) => { if (during(sim) && slot.role === 'control') change(row); } });
+  const onSleep = change => ({ onSleep: sim => { if (during(sim)) change(sim); } });
+  const cases = [
+    [onStatus(state => { state.raftLeader.term = 9; }), /the leader changed to .* in term 9/],
+    [onStatus(state => { state.lossPins = { status: 'pinned', count: 1, oldest: [] }; }), /holds 1 unresolved loss pin/],
+    [onStatus(state => { state.renewalRosterPin.revision.index = 10; }), /renewal pin changed/],
+    [onStatus(state => { state.raftRunning = false; }), /not ready within the bound.*running Raft store/],
+    [onStatus(state => { state.lossTiming = { ...expected, sha256: 'd'.repeat(64) }; }), /committed loss timing changed/],
+    [onBuild(row => { row.build_sha256 = 'c'.repeat(64); }), /does not run the receipt's build/],
+    [onBuild(row => { row.lab_settings.lab_raft_cuts = true; }), /lab control settings differ/],
+    [onSleep(sim => { sim.extraRenewal = { execution: e3, node: node(6), host_boot: boot(6), workload: workload2, grants: 1 }; }),
+      /granted renewal to an execution that did not hold one before/],
+    [onSleep(sim => { sim.supervisorPid['cnv-lab-h2'] = '801'; }), /VM supervisor restarted/],
+    [onSleep(sim => { sim.stops = [e2]; }), /recorded a stop of execution/],
+    [onSleep(sim => { sim.scopes['cnv-lab-h1'] = [e1, e3]; }), /not exactly its live execution/],
+    [onSleep(sim => { sim.voters['cnv-lab-c2'].invocation = 'e'.repeat(32); }), /daemon or its lab file changed/],
+    [onSleep(sim => { sim.voters['cnv-lab-c2'].file = 'stale'; }), /daemon or its lab file changed/],
+  ];
+  for (const [scenario, message] of cases) {
+    // The leases would refresh in time, so only the changed state refuses.
+    const io = shortPair({ forMs: 4000, ...scenario });
+    await assert.rejects(applyPairTiming(input(), io, limits), message, String(message));
+    assert.deepEqual(changes(io), [], String(message));
+  }
 });
 
 test('phase1 pair apply aborts when recovery outlasts its bound, a pin appears, grants stop or the executions change', async () => {

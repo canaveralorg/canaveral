@@ -14,7 +14,8 @@
 // healthy under one steady leader, and a live lease on every execution that
 // outlasts the bounded recovery plus a margin. Ordinary grants pause while one
 // voter restarts, so the lease must carry the hosts until both voters are back,
-// a leader holds and ordinary grants resume.
+// a leader holds and ordinary grants resume. A short lease before a restart
+// gets a bounded wait for ordinary grants, never a restart.
 //
 // It changes only what loss-apply.mjs changes: the lab file on each voter,
 // through the same authenticated guest script and atomic writer, and a restart
@@ -38,9 +39,11 @@ export const pairExitCodes = { applied: 0, refused: 1, aborted: 2, unconfirmed: 
 // moment before it is requested until both voters are healthy under a steady
 // leader and every live execution has an ordinary grant again. A restart is
 // requested only when every live lease outlasts recovery_ms plus
-// lease_margin_ms, the 15-second loss margin proof 7 uses.
+// lease_margin_ms, the 15-second loss margin proof 7 uses. A shorter lease gets
+// lease_wait_ms, from the first short read, for ordinary grants to refresh it.
 export const pairLimits = Object.freeze({
-  poll_ms: 1000, stable_polls: 3, ready_ms: 60_000, recovery_ms: 60_000, lease_margin_ms: 15_000, confirm_ms: 60_000,
+  poll_ms: 1000, stable_polls: 3, ready_ms: 60_000, recovery_ms: 60_000, lease_margin_ms: 15_000, lease_wait_ms: 60_000,
+  confirm_ms: 60_000,
   journal_window_s: 300,
 });
 
@@ -343,20 +346,41 @@ export async function applyPairTiming({ receipt, profileBytes, version, measurem
       }
 
       // Before placing and restarting: both healthy under the same leader
-      // and term, no pin, the exact builds, and a lease that outlasts the
-      // bounded recovery plus its margin, counted from before the placement.
+      // and term, no pin, the exact builds, no new grant, and a lease that
+      // outlasts the bounded recovery plus its margin, counted from before the
+      // placement. A short lease waits for ordinary grants, and each new sample
+      // passes every gate again. Changed state stops the wait.
       const what = `Before restarting ${slot.guest}`;
-      await pairSteady(io, deployment, pins, leader => same(leader, current) || 'fatal', io.now() + limits.ready_ms,
-        limits, what);
-      await checkBuilds(io, deployment, what);
-      const lease = await hostLeases(io, deployment, live, supervisors, limits, what);
-      const now = io.now();
       const needed = limits.recovery_ms + limits.lease_margin_ms;
-      need(lease.lapseAt - now >= needed, `${what}: the earliest live lease runs out in ` +
-        `${Math.max(0, Math.floor((lease.lapseAt - now) / 1000))} s, less than the ${needed / 1000} s that the bounded ` +
-        'recovery and its margin need. Wait until ordinary grants renew every execution, then rerun.');
+      let shortAt = null;
+      let lease;
+      let now;
+      for (;;) {
+        const gate = await pairSteady(io, deployment, pins, leader => same(leader, current) || 'fatal',
+          io.now() + limits.ready_ms, limits, what);
+        await checkBuilds(io, deployment, what);
+        noNewGrants(grants, await grantCounts(io, deployment, live, what), what);
+        if (shortAt !== null) {
+          deployment.controls.forEach((voter, i) => need(
+            ['absent', 'older', 'current'].includes(classifyTiming(gate.states[i].lossTiming, expected)),
+            `${what}: ${voter.guest}: the committed loss timing changed while waiting.`));
+          need(same(inspected(slot, await io.inspect(identity(slot))), seen),
+            `${what}: the daemon or its lab file changed while waiting.`);
+        }
+        // Read last, so the sample is fresh when it allows the restart.
+        lease = await hostLeases(io, deployment, live, supervisors, limits, what);
+        now = io.now();
+        if (lease.lapseAt - now >= needed) break;
+        shortAt ??= now;
+        need(now - shortAt < limits.lease_wait_ms, `${what}: the earliest live lease runs out in ` +
+          `${Math.max(0, Math.floor((lease.lapseAt - now) / 1000))} s, less than the ${needed / 1000} s that the ` +
+          `bounded recovery and its margin need, and ordinary grants did not refresh it within ` +
+          `${limits.lease_wait_ms / 1000} s. Wait until ordinary grants renew every execution, then rerun.`);
+        await io.sleep(limits.poll_ms);
+      }
       const wasLeader = slot.node_id === current.nodeId;
-      Object.assign(step, { leader: wasLeader, leader_before: current, lease_ms: Math.floor(lease.lapseAt - now) });
+      Object.assign(step, { leader: wasLeader, leader_before: current, lease_ms: Math.floor(lease.lapseAt - now),
+        lease_waited_ms: shortAt === null ? 0 : Math.ceil(now - shortAt) });
       const deadline = now + limits.recovery_ms;
       await place();
       // The file can also be in place from an earlier run; the restart is a change either way.

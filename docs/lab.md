@@ -748,14 +748,26 @@ restart it checks again that both voters are ready under the same leader and
 term with no pin, that every guest still runs the receipt's build, and that
 the hosts run the same executions under the same supervisors. It reads each
 execution's latest lease deadline from the host's supervisor records and
-compares it with the host's boot clock. Every lease must outlast 60 seconds
-of recovery plus the 15-second loss margin, or the command stops and asks
-you to wait for ordinary grants.
+compares it with the host's boot clock. No voter may have granted renewal to
+an execution that held none before. Every lease must outlast 60 seconds of
+recovery plus the 15-second loss margin.
 
-The 60 seconds start before the placement. In that time the restarted daemon
-must load the profile, both voters must be ready under one leader for three
-polls, and every live execution must receive a new ordinary grant, read as
-growth in the voters' granted heartbeat receipts. Only a leader with a
+A shorter lease does not allow the restart. The command waits for ordinary
+grants to refresh it, for up to 60 seconds from the first short read. It
+takes a new sample every few seconds, and each one repeats every check
+above with fresh reads, ending with the leases. It also requires the same
+inspection receipt for the voter it is about to restart, and no newer,
+conflicting or unreadable committed profile. Any changed state stops the
+command at once, and so does a lease that has run out. A round that starts
+inside the 60 seconds may finish after them. If the lease is still short, the
+command stops and asks you to wait for ordinary grants. Each restarted step
+records the time spent as `lease_waited_ms`, zero when the first sample was
+long enough. This bound is a harness limit, not a measurement.
+
+The 60 seconds of recovery start before the placement, after any wait. In
+that time the restarted daemon must load the profile, both voters must be
+ready under one leader for three polls, and every live execution must receive
+a new ordinary grant, read as growth in the voters' granted heartbeat receipts. Only a leader with a
 committing quorum grants, so the growth shows that the pair is back. A
 restarted leader comes back as a follower, so the leader's step needs a
 higher term. A follower's restart may also raise the term, because the
@@ -773,10 +785,10 @@ builds and executions again and requires that no voter granted renewal to
 an execution that held none before. It prints each voter's `lossTiming` and
 `lossPins` and exits 0.
 
-A recovery that misses its bound, a pin, a stopped, missing or new
-execution, a restarted supervisor, a changed renewal roster pin or an
-unjustified leader change stops the command. It exits 2 with status
-`aborted`, the steps it completed and the error, or with `unconfirmed` when
+A recovery that misses its bound, a lease that stays short, a pin, a
+stopped, missing or new execution, a restarted supervisor, a changed renewal
+roster pin or an unjustified leader change stops the command. It exits 2 with
+status `aborted`, the steps it completed and the error, or with `unconfirmed` when
 the profile is not committed in time. Placed files and restarted voters stay
 as they are. Check that both protected executions still run and that no
 voter holds a pin, then rerun the same command: it skips a voter that
