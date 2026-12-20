@@ -462,12 +462,12 @@ accepts none. It also gives the local observation a short cutoff, with the
 update running and with it skipped, and checks that the kernel itself then
 refuses new local connections while an open local stream and the remote
 backend continue. Its nft wrapper lives in a root-only directory under
-`/opt`. It injects failures before a valid update, after the replacement
-commits and on readback. After a possible commit no backend is reported and neither is
-reachable, and while the read back keeps failing nothing is reported or
-installed until a closure is confirmed. The fixture supplies the
-observations. It runs no executor loop or probes, and no observation expires
-between the daemon's read and the installation.
+`/var/lib`. It injects failures before a valid update, after the replacement
+commits and on readback. After a possible commit the fixture checks that
+neither backend is reported or reachable. While readback keeps failing,
+nothing is reported or installed until closure is confirmed.
+The fixture supplies the observations. It runs no executor loop or probes,
+and no observation expires between the daemon's read and installation.
 
 The missed-revocation test checks all three backend listeners for silence
 concurrently. After catch-up it also checks the admission deadline at the
