@@ -1924,13 +1924,23 @@ The registry's HTTP 401 challenge confirms HTTPS with system trust
 before a pull.
 
 A `systemd-networkd` restart during unattended upgrades can remove
-the mesh peer routes. Install these two drop-ins on each host before the
-mesh is prepared:
+the mesh peer routes. The `cluster` profile deliberately leaves networkd
+unchanged so you can rehearse that failure. Wait for any update to finish
+before a trial. Check `ip -4 route show proto 99` and every direct path in
+both directions. If routes are missing, dry-run
+`tools/lab/mesh/provision-linux.sh prepare` with the host's original
+arguments, review the plan and rerun prepare.
+
+For the positive restart rehearsal on these disposable Ubuntu guests only,
+first verify that the active `Network File` in `networkctl status eth0` is
+`/run/systemd/network/10-netplan-eth0.network`. Start with these static
+settings before preparing the mesh. Stop if a target is already occupied
+by different configuration.
 
 ```ini
 # /etc/systemd/networkd.conf.d/canaveral-mesh.conf
 [Network]
-ManageForeignRoutes=no
+ManageForeignRoutes=yes
 ManageForeignRoutingPolicyRules=no
 ```
 
@@ -1941,14 +1951,25 @@ ManageForeignRoutingPolicyRules=no
 KeepConfiguration=dhcp
 ```
 
-Both files kept the peer routes through a standalone networkd restart in
-the cluster rehearsal. A package upgrade can still interrupt a running
-trial and remove peer routes. Wait for any update to finish and check
-`ip -4 route show proto 99` and every direct path in both directions. If
-routes are missing, dry-run `tools/lab/mesh/provision-linux.sh prepare`
-with the host's original arguments, review the plan and rerun prepare.
-For managed Phase 1 guests use the
-[receipt checks](../../docs/lab.md#restore-routes-on-a-deployed-guest).
+After preparation, match the ownership marker to the original arguments.
+For each peer, check that its next hop is directly reachable on `eth0`.
+Declare exactly the owned peer /32s in a boot-scoped drop-in. The example
+shows one peer. Repeat the section for each peer with that peer's actual
+endpoint and management address. Leave the host's own endpoint on its veth.
+
+```ini
+# /run/systemd/network/10-netplan-eth0.network.d/90-cvl-peer-routes.conf
+[Route]
+Destination=198.18.124.1/32
+Gateway=192.168.104.1
+Protocol=99
+```
+
+Check at least two restarts. The previous `ManageForeignRoutes=no`
+recipe survived only the first one on a fresh Ubuntu guest. On teardown
+remove only your exact file and reload networkd if it was loaded. The
+[managed phase 1 recipe](../../docs/lab.md#phase-1-mesh-routes-and-networkd)
+performs the ownership checks and handles the file automatically.
 
 ## Start the direct runtime and verify the image
 

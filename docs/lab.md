@@ -244,8 +244,10 @@ recreate such a guest.
 On a guest with both settings, the mesh worker writes one route per mesh peer,
 after it has prepared the mesh, to
 `/run/systemd/network/10-netplan-eth0.network.d/90-cvl-peer-routes.conf`.
-It writes the file only when the mesh ownership marker matches the deployed
-topology, and never replaces a file that differs. A boot clears the file and
+It checks the mesh ownership marker against the deployed topology, verifies
+that the same netplan file still manages `eth0` and checks that every next
+hop is directly reachable on it. It never replaces a file that differs.
+A boot clears the file and
 the next mesh worker start writes it again. Other guests, and deployments made
 before this change, get no such file until they are reset and deployed again.
 
@@ -257,9 +259,11 @@ and then `lab start` on each new guest before its first deployment. Do not
 reboot a deployed guest for this: a new boot no longer matches the deployment
 receipt. Check every mesh path after package updates, before starting a trial.
 
-`lab reset` refuses a route file it did not write. After mesh teardown it
-removes its own file and, only if `networkd` had loaded it, runs
-`networkctl reload`.
+`lab reset` refuses a route file it did not write. Teardown accepts a
+missing route when the ownership marker and links still match. It checks
+every remaining route before removing any. After teardown, reset removes
+the owned file and runs `networkctl reload` if `networkd` still has it
+loaded. Reset can repeat that check after an interrupted reload.
 
 #### Restore routes on a deployed guest
 

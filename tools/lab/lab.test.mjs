@@ -3233,6 +3233,25 @@ esac
   writeFileSync(marker, owned.replace('192.168.104.12', '192.168.104.13'));
   assert.match(worker().stderr, /require the owned mesh marker/);
   writeFileSync(marker, owned);
+  lab.executable('networkctl', '#!/bin/sh\necho "Network File: /etc/systemd/network/shadow.network"\n');
+  assert.match(worker().stderr, /eth0 network file changed/);
+  lab.executable('networkctl', `#!/bin/sh
+[ "$1" = status ] && echo "    Network File: ${network}"
+`);
+  const guestIp = read(join(lab.root, 'bin/ip'));
+  const nextHop = result => lab.executable('ip', `#!/bin/sh
+if [ "$1 $2 $3 $4" = "-j -4 route get" ]; then
+  if [ "$5" = 192.168.104.15 ]; then echo '${JSON.stringify(result)}'; else echo '[{"dev":"eth0"}]'; fi
+  exit 0
+fi
+${guestIp}
+`);
+  for (const route of [[], [{ dev: 'eth1' }], [{ dev: 'eth0', gateway: '192.168.104.2' }]]) {
+    nextHop(route);
+    assert.match(worker().stderr, /not directly reachable on eth0/);
+    assert.ok(!existsSync(routes));
+  }
+  nextHop([{ dev: 'eth0' }]);
   for (const peer of ['198.18.124.2=192.168.104.12 x', '198.18.124.1=192.168.104.12']) {
     writeFileSync(join(base, 'mesh.json'), JSON.stringify({ ...topology, peers: [peer] }));
     assert.match(worker().stderr, /invalid mesh peer route topology/, peer);
@@ -3252,7 +3271,8 @@ esac
   lab.executable('systemctl', '#!/bin/sh\nprintf "%s\\n" "$*" >> "$LAB_GUEST/systemctl.log"\n');
   lab.executable('networkctl', `#!/bin/sh
 case $1 in
-  status) if [ -f "$LAB_GUEST/loaded" ]; then cat "$LAB_GUEST/loaded"; fi ;;
+  status) echo "    Network File: ${network}"
+    if [ -f "$LAB_GUEST/loaded" ]; then cat "$LAB_GUEST/loaded"; fi ;;
   reload)
     [ ! -f "${marker}" ] && [ ! -e "${routes}" ] && [ ! -f "$LAB_GUEST/fail-reload" ] || exit 1
     echo reload >> "$LAB_GUEST/reload.log"

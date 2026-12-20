@@ -87,7 +87,7 @@ owned_peer_routes() {
 # Lets the next networkd start keep the mesh peer routes. Nothing here reloads
 # or restarts networkd.
 publish_peer_routes() (
-  local content expected parent="${peer_routes_dir%/*}"
+  local content expected active hop hops parent="${peer_routes_dir%/*}"
   local root_only='^0:[0-7]?[0-7][0145][0145]$'
   if ! peer_route_guest; then
     printf 'lab deploy: no persistent peer routes without the phase1 networkd settings\n' >&2
@@ -99,6 +99,17 @@ publish_peer_routes() (
     "169.254.241.1", (.peers | sort[])' "$base/mesh.json") || die 'invalid mesh peer route topology'
   [[ -f $mesh_marker && ! -L $mesh_marker && $(stat -c '%u:%a' -- "$mesh_marker") == 0:600 &&
     $(cat "$mesh_marker") == "$expected" ]] || die 'peer routes require the owned mesh marker'
+  # Provisioning can precede deployment by days. Make sure networkd still
+  # manages the interface the routes use with exactly this netplan file.
+  active=$(networkctl status eth0 --no-pager --full --lines=0 | sed -n 's/^ *Network File: //p') ||
+    die 'cannot inspect the current eth0 network file'
+  [[ $active == "$uplink_network" ]] || die 'eth0 network file changed since provisioning'
+  hops=$(jq -er '.peers[] | split("=")[1]' "$base/mesh.json") || die 'cannot read peer next hops'
+  while IFS= read -r hop; do
+    ip -j -4 route get "$hop" |
+      jq -e 'length == 1 and (.[0] | .dev == "eth0" and .gateway == null and (.type // "unicast") == "unicast")' >/dev/null ||
+      die 'mesh peer next hop is not directly reachable on eth0'
+  done <<< "$hops"
   [[ -d $parent && ! -L $parent && $(stat -c '%u:%a' -- "$parent") =~ $root_only ]] ||
     die 'unexpected networkd runtime directory'
   if ! exists "$peer_routes_dir"; then mkdir -m 0755 -- "$peer_routes_dir"; fi
@@ -368,8 +379,11 @@ reset_deployment() (
     done
     provision_mesh teardown >&2
   fi
-  # Without a deployed topology this guest never published peer routes.
-  if [[ -f $base/mesh.json ]]; then forget_peer_routes; fi
+  # A retry may have unlinked the file just before a failed reload.
+  # Older guests never published one and need no networkctl inspection.
+  if [[ -f $base/mesh.json ]] && { exists "$peer_routes" || peer_route_guest; }; then
+    forget_peer_routes
+  fi
   "$temp/canaverald" uninstall --purge-all-state-without-confirmation >&2
   rm -f -- "${removed[@]}"
   if $routes_removed; then removed+=("$peer_routes"); fi
