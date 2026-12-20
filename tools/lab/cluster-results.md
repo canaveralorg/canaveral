@@ -1296,3 +1296,40 @@ ae4c80447cd26ab77b3833e867efce274d55396f0610781bb9fd4737cab1101b  clock samples
 ab61bf7ade0d0dff9f80e7169a4639886141309d56e3f03f18ac72450ad05c44  applied profile
 b8cefe10cd4a2b1fd6c07fca5dc3649993b8ae2950101beccf3af2f645d3324b  proof 2, daemon running
 ```
+
+### Proof 2 with the daemon paused
+
+From 01:49:38 to 01:52:51 UTC on 20 December, the same Linux build ran
+on a fresh three-voter installation. A new 300-second clock series and
+two h1 watchdog samples yielded 26 bounds for the running execution and
+mesh. The initial profile check found grants and an earlier profile from
+the previous installation on the same boots. After matching the old host
+against the previous deployment and confirming all current voters had
+no applied profile, the operator limited the profile reader to the new
+installation's journal window. All three voters then reported the same
+version 2 and digest. The trial used the host-loss driver at `a4385d856`.
+
+The cut isolated h1 and its daemon stayed paused for 190 seconds. Its
+supervisor confirmed an empty VM scope at 1,649,850,381,230 ns on h1's
+boot clock. The earliest possible replacement authority request on h2
+followed at least **50.887 seconds** later. The leader recorded loss,
+revoked the key, waited for mesh exclusion and placed the VM on h2.
+Elapsed time from the final heartbeat to the running observation was
+140.660–145.368 seconds including clock uncertainty.
+
+This variant passed. Both fault helpers confirmed cleanup. A separate
+read found all five daemons active and unfrozen, no fault tables, and
+only h2 holding a VM scope. The API showed permit 2 ready at generation
+1. The operator deleted the VM, checked both hosts empty and reset the
+installation.
+
+SHA-256 digests of the private receipts follow.
+
+```text
+a529503755ba64dcde95e98fe2cbd6df3c8684912b76f91a028fdeb8e7f78af2  deployment
+88b02570cd2e6e1d25bbe88bdb0eae4ea414751a5dff773066425d65f301996d  clock samples
+ccbdc175d6c23e8d175dde89637d70252c51f9ec225c414a99563b6d56ba8ab8  h1 watchdog
+42375d745b528ca278c2550e043d6ca4fef06fc7dfd074810436ae6f822926e6  measured profile
+71036f00685cdad4e41d6a045e1b627dbb0fc54169e71fe48b9582334669d4d4  applied profile
+02867b77b3a268afe119f7ad67236fee9b6189daa4b322502ff4685373cb20ad  proof 2, daemon paused
+```
