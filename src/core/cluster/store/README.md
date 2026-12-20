@@ -588,8 +588,8 @@ for domain operations and has no replicated membership API.
 | Transport entry point | Who may call | What is checked and where | Regression test |
 | --- | --- | --- | --- |
 | `Vote` / `PreVote` | Raft voter the receiver lists or a voter vouched for | `request_policy`, bound candidate, the receiver itself a member with its own incarnation, whatever its role, durable history and gate admission in `dispatch` | `learner_transport_admits_only_its_own_proposals`, `stale_voter_cannot_elect_with_a_wiped_incarnation`, `durable_hold_defers_duplicate_vote`, `disjoint_transition_finishes_when_the_leader_stops_before_followers_learn_the_joint_commit`, `a_member_that_missed_the_joint_entry_votes_for_the_next_leader` |
-| `Append` (including heartbeat) | Raft voter the receiver lists, a voter vouched for, or configured seed before enrollment | `request_policy`, authenticated leader vote, history or learner bootstrap, valid membership and gate admission in `dispatch` | `learner_transport_admits_only_its_own_proposals`, `idle_learner_receives_only_paced_heartbeats`, `authenticated_leader_is_gated_and_failed_preflight_cannot_change_vote`, `a_replaced_voter_that_returns_admits_the_new_leader_through_a_voter_it_lists` |
-| `SnapshotBegin` | Raft voter the receiver lists, a voter vouched for, or configured seed before enrollment | `request_policy`, authenticated leader vote, history or learner bootstrap, limits and gate admission | `learner_transport_admits_only_its_own_proposals`, `durable_hold_defers_already_covered_snapshot_at_finish` |
+| `Append` (including heartbeat) | Raft voter the receiver lists, a voter vouched for, or configured seed before enrollment or before its committed configuration reaches the verified admission | `request_policy`, authenticated leader vote, history or learner bootstrap, valid membership and gate admission in `dispatch` | `learner_transport_admits_only_its_own_proposals`, `idle_learner_receives_only_paced_heartbeats`, `authenticated_leader_is_gated_and_failed_preflight_cannot_change_vote`, `a_replaced_voter_that_returns_admits_the_new_leader_through_a_voter_it_lists` |
+| `SnapshotBegin` | Raft voter the receiver lists, a voter vouched for, or configured seed before enrollment or before its committed configuration reaches the verified admission | `request_policy`, authenticated leader vote, history or learner bootstrap, limits and gate admission | `learner_transport_admits_only_its_own_proposals`, `durable_hold_defers_already_covered_snapshot_at_finish` |
 | `SnapshotChunk` | Same peer as the snapshot begin, still admitted for Raft | `request_policy`, active per-session transfer, exact offset and size | `learner_transport_admits_only_its_own_proposals`, `lagging_member_restarts_cut_snapshot_stream` |
 | `SnapshotFinish` | Same peer as the snapshot begin, still admitted for Raft | `request_policy`, snapshot validation, membership recheck, vote, committed position and gate before install | `learner_transport_admits_only_its_own_proposals`, `slow_snapshot_install_keeps_channel_live_and_rechecks_removed_peer` |
 | `Voters` | Current member, or a voter vouched for | `request_policy`. The responder reports only the Raft voters of its committed configuration and that configuration's log ID, never an uncommitted proposal. The asker believes the answer only from a Raft voter it lists or already vouched for. | `only_a_listed_voter_vouches_and_only_for_voters`, `a_replaced_voter_that_returns_admits_the_new_leader_through_a_voter_it_lists`, `an_abandoned_promotion_never_vouches_for_its_voter` |
@@ -797,7 +797,10 @@ configuration follows only its committed joint configuration.
 - It admits votes, appends and snapshots only from a sender that is, with
   its exact incarnation, a Raft voter of its committed or effective
   configuration, or that such a voter vouched for while that configuration
-  is unchanged. An empty learner admits only its explicit seeds.
+  is unchanged. An empty learner admits only its explicit seeds. A learner
+  whose transport pinned them from a verified admission checkpoint keeps
+  admitting them, and dials them as its leader, until its committed
+  configuration reaches that checkpoint.
 - A learner cannot campaign, lead or vouch, so it cannot write the log.
   Like any authenticated member it can open a channel, ask a voter for the
   voter list that every member holds, forward its own node's commands and
@@ -1082,6 +1085,20 @@ boundary, producing leader and optional committed HTTP API address. A local
 leader can repair its endpoint while its address is absent. A forwarding
 daemon needs a remote leader's address and handles its absence separately
 from failure to establish a quorum.
+
+A learner whose TLS transport was configured with
+`TlsTransport::pin_seed_issuers` treats the verified admission checkpoint's
+revision as a floor. Catch-up replays configurations older than that
+checkpoint, whose issuers can omit the voters that now lead the learner.
+Applied trust below the floor is not installed, because the newer
+checkpoint already reflects every change it records. Applied trust at the
+floor's index from a different entry is refused as another history. The
+first applied trust at or past the floor replaces the seed issuers for
+good, including any withdrawal or revocation it records. The daemon pins
+again from the same checkpoint on every start until the learner is ready,
+so a restart behind the floor keeps the seed and a restart past it drops
+the seed at once. `Transport::seed_revision` reports the floor to the lane
+for seed admission; transports without one report none.
 
 Managed control CAs use ECDSA P-256 for checkpoint signatures. The final
 joint step reports `CheckpointRequired(position)` until the cluster holds a

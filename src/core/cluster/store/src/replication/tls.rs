@@ -30,6 +30,11 @@ pub struct TlsTransport {
     listener: TcpListener,
     credentials: Mutex<Credentials>,
     trust_revision: tokio::sync::watch::Sender<u64>,
+    /// The verified admission revision `pin_seed_issuers` installed.
+    seed: std::sync::OnceLock<super::Revision>,
+    /// Whether applied trust has reached `seed` and replaced its issuers.
+    /// Changed only under the `credentials` lock.
+    seed_reached: std::sync::atomic::AtomicBool,
     handshakes: Mutex<HashMap<IpAddr, usize>>,
     #[cfg(test)]
     pub(super) handshake_timeout: Duration,
@@ -130,6 +135,8 @@ impl TlsTransport {
             listener,
             credentials: Mutex::new(credentials),
             trust_revision,
+            seed: std::sync::OnceLock::new(),
+            seed_reached: std::sync::atomic::AtomicBool::new(false),
             handshakes: Mutex::default(),
             identity,
             #[cfg(test)]
@@ -141,6 +148,15 @@ impl TlsTransport {
 
     /// Configure an empty learner using an admission checkpoint whose
     /// quorum proof the daemon has verified against its pinned anchor.
+    ///
+    /// The admission's revision becomes a floor. A learner catching up
+    /// replays configurations older than the checkpoint, whose issuers may
+    /// omit the voters that now lead it. Applied trust below the floor is
+    /// therefore not installed: every change it records is already reflected
+    /// in the newer checkpoint. Applied trust at or past the floor replaces
+    /// the seed issuers for good. The daemon pins again from the same
+    /// checkpoint on each start until the learner is ready, so a restart
+    /// behind the floor keeps the seed and one past it drops it at once.
     pub fn pin_seed_issuers(
         &self,
         admission: &super::Configuration,
@@ -168,8 +184,12 @@ impl TlsTransport {
                     .ok_or_else(refused)
             })
             .collect::<io::Result<_>>()?;
+        let revision = admission.revision.ok_or_else(refused)?;
         let mut credentials = self.credentials.lock().unwrap();
-        if credentials.enrolled.is_none() || credentials.applied.is_some() {
+        if credentials.enrolled.is_none()
+            || credentials.applied.is_some()
+            || self.seed.get().is_some()
+        {
             return Err(refused());
         }
         self.install_trust(
@@ -183,7 +203,8 @@ impl TlsTransport {
                 alternate_leaf_pins: admission.alternate_leaf_pins.clone(),
                 staged_key: None,
             },
-        )
+        )?;
+        self.seed.set(revision).map_err(|_| refused())
     }
 
     fn install_trust(&self, credentials: &mut Credentials, trust: &AppliedTrust) -> io::Result<()> {
@@ -376,6 +397,19 @@ impl Transport for TlsTransport {
         {
             return Ok(());
         }
+        let floor = self
+            .seed
+            .get()
+            .filter(|_| !self.seed_reached.load(std::sync::atomic::Ordering::Acquire));
+        if let Some(seed) = floor {
+            match trust.revision {
+                Some(revision) if revision == *seed || revision.index > seed.index => {}
+                // A different entry at the admitted position: another history.
+                Some(revision) if revision.index == seed.index => return Err(refused()),
+                // Replayed history older than the verified admission.
+                _ => return Ok(()),
+            }
+        }
         if let Some(primary) = trust.leaf_pins.get(&self.identity.node_id) {
             let current = leaf_spki(&credentials.leaf)?;
             let old = trust.alternate_leaf_pins.get(&self.identity.node_id);
@@ -385,7 +419,16 @@ impl Transport for TlsTransport {
                 return Err(refused());
             }
         }
-        self.install_trust(&mut credentials, trust)
+        self.install_trust(&mut credentials, trust)?;
+        if floor.is_some() {
+            self.seed_reached
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        Ok(())
+    }
+
+    fn seed_revision(&self) -> Option<super::Revision> {
+        self.seed.get().copied()
     }
 
     fn active_leaf_pin(&self) -> Option<Vec<u8>> {

@@ -1135,6 +1135,193 @@ async fn empty_learner_uses_the_admitted_issuers_and_voter_pins() {
     assert_eq!(outbound.unwrap().peer, learner);
 }
 
+/// A learner replaying history from before its verified admission keeps the
+/// admitted issuers until its applied configuration reaches that admission,
+/// then follows applied trust, and pins again from the admission on restart.
+#[tokio::test]
+async fn learner_keeps_admitted_issuers_until_replay_reaches_its_admission() {
+    use canaveral_domain::PublicControlCa;
+    let fixture = Fixture::new();
+    let [founder, leader, learner] = fixture.identities;
+    let (founder_ca, leader_ca, learner_ca) = (
+        named_issuer("founder"),
+        named_issuer("leader"),
+        named_issuer("learner"),
+    );
+    let public =
+        |issuer: &CertifiedIssuer<'_, KeyPair>| PublicControlCa::from_der(issuer.der()).unwrap();
+    let spki = |leaf: &CertificateDer<'_>| {
+        let (_, parsed) = x509_parser::parse_x509_certificate(leaf).unwrap();
+        parsed.public_key().raw.to_vec()
+    };
+    let (learner_leaf, learner_key) = certificate(&learner_ca, learner);
+    let (leader_leaf, leader_key) = certificate(&leader_ca, leader);
+    let (founder_leaf, _) = certificate(&founder_ca, founder);
+    let peer = |identity| Peer {
+        identity,
+        addresses: Vec::new(),
+    };
+    let admitted = Revision {
+        index: 90,
+        term: 3,
+        leader: leader.node_id,
+    };
+    let admission = Configuration {
+        revision: Some(admitted),
+        voter_sets: vec![BTreeSet::from([leader.node_id])],
+        learners: [(learner.node_id, peer(learner))].into_iter().collect(),
+        peers: [
+            (leader.node_id, peer(leader)),
+            (learner.node_id, peer(learner)),
+        ]
+        .into_iter()
+        .collect(),
+        leaf_pins: [
+            (leader.node_id, spki(&leader_leaf)),
+            (learner.node_id, spki(&learner_leaf)),
+        ]
+        .into_iter()
+        .collect(),
+        alternate_leaf_pins: Default::default(),
+        endpoints: Default::default(),
+        api_endpoints: Default::default(),
+    };
+    let authorities = [
+        (leader.node_id, public(&leader_ca)),
+        (learner.node_id, public(&learner_ca)),
+    ]
+    .into_iter()
+    .collect();
+    // Applied trust at a replayed position: only the founder issues.
+    let applied = |revision: Option<Revision>,
+                   issuers: &[(PeerIdentity, PublicControlCa, Vec<u8>)]| {
+        AppliedTrust {
+            revision,
+            issuers: issuers
+                .iter()
+                .map(|(identity, ca, _)| (identity.node_id, (*identity, ca.clone())))
+                .collect(),
+            pending_learner: None,
+            endpoints: Default::default(),
+            leaf_pins: issuers
+                .iter()
+                .map(|(identity, _, pin)| (identity.node_id, pin.clone()))
+                .chain([(learner.node_id, spki(&learner_leaf))])
+                .collect(),
+            alternate_leaf_pins: Default::default(),
+            staged_key: None,
+        }
+    };
+    let founder_only = [(founder, public(&founder_ca), spki(&founder_leaf))];
+    let with_leader = [
+        (leader, public(&leader_ca), spki(&leader_leaf)),
+        (learner, public(&learner_ca), spki(&learner_leaf)),
+    ];
+    let replayed = |index| {
+        Some(Revision {
+            index,
+            term: 1,
+            leader: founder.node_id,
+        })
+    };
+    let connector = TlsTransport::bind(
+        "127.0.0.1:0".parse().unwrap(),
+        roots(learner_ca.der().clone()),
+        vec![leader_leaf.clone()],
+        leader_key.clone_key(),
+    )
+    .await
+    .unwrap();
+    let start = || async {
+        let transport = TlsTransport::bind_enrolled(
+            "127.0.0.1:0".parse().unwrap(),
+            roots(learner_ca.der().clone()),
+            learner_leaf.clone(),
+            learner_key.clone_key(),
+            EnrolledPeers::new(),
+        )
+        .await
+        .unwrap();
+        transport
+            .pin_seed_issuers(&admission, &authorities)
+            .unwrap();
+        transport
+    };
+    let reaches = async |transport: &TlsTransport| {
+        let destination = Peer {
+            identity: learner,
+            addresses: vec![transport.local_addr().unwrap()],
+        };
+        let (inbound, outbound) = tokio::time::timeout(TEST_TIMEOUT, async {
+            tokio::join!(transport.accept(), connector.open(&destination))
+        })
+        .await
+        .unwrap();
+        match (inbound, outbound) {
+            (Ok(inbound), Ok(_)) => inbound.peer == leader,
+            _ => false,
+        }
+    };
+
+    let transport = start().await;
+    assert!(reaches(&transport).await);
+    // Replayed trust from before the admission narrows nothing.
+    for index in [1, 7, admitted.index - 1] {
+        transport
+            .apply_trust(&applied(replayed(index), &founder_only))
+            .unwrap();
+        assert!(reaches(&transport).await, "replayed trust at {index}");
+    }
+    transport.apply_trust(&applied(None, &[])).unwrap();
+    assert!(reaches(&transport).await);
+    // A different entry at the admitted position is another history.
+    let forked = Revision {
+        term: admitted.term + 1,
+        ..admitted
+    };
+    assert!(transport
+        .apply_trust(&applied(Some(forked), &with_leader))
+        .is_err());
+    assert!(reaches(&transport).await);
+    // At the admission, applied trust governs, here dropping the leader.
+    transport
+        .apply_trust(&applied(Some(admitted), &founder_only))
+        .unwrap();
+    assert!(!reaches(&transport).await, "applied trust at the admission");
+    // The floor is spent: no replayed state brings the seed back.
+    transport
+        .apply_trust(&applied(replayed(7), &with_leader))
+        .unwrap();
+    assert!(reaches(&transport).await);
+    transport
+        .apply_trust(&applied(replayed(8), &founder_only))
+        .unwrap();
+    assert!(!reaches(&transport).await);
+    drop(transport);
+
+    // Restart behind the admission: the daemon pins it again first.
+    let transport = start().await;
+    transport
+        .apply_trust(&applied(replayed(7), &founder_only))
+        .unwrap();
+    assert!(reaches(&transport).await, "restart behind the admission");
+    drop(transport);
+    // Restart past the admission: stored applied trust governs at once.
+    let transport = start().await;
+    let later = Revision {
+        index: admitted.index + 5,
+        ..admitted
+    };
+    transport
+        .apply_trust(&applied(Some(later), &founder_only))
+        .unwrap();
+    assert!(!reaches(&transport).await, "restart past the admission");
+    transport
+        .apply_trust(&applied(replayed(7), &with_leader))
+        .unwrap();
+    assert!(reaches(&transport).await);
+}
+
 #[tokio::test]
 async fn trust_bundle_replacement_disconnects_removed_authority() {
     let seed = 193;

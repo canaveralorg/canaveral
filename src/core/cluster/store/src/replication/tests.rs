@@ -1,5 +1,6 @@
 use super::*;
 mod grant_recovery;
+mod learner_catch_up;
 mod liveness;
 mod loss_inventory;
 mod loss_wait;

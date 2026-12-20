@@ -12576,6 +12576,9 @@ coverage:
         tests:
           - canaveral_store::replication::tests::managed_rotation_requires_resolving_unpromoted_learners
           - canaveral_store::replication::tests::tls_processes::empty_learner_uses_the_admitted_issuers_and_voter_pins
+          - canaveral_store::replication::tests::tls_processes::learner_keeps_admitted_issuers_until_replay_reaches_its_admission
+          - canaveral_store::replication::tests::learner_catch_up::learner_catches_up_and_joins_under_a_non_founder_leader_after_the_founder_left
+          - canaveral_store::replication::tests::learner_catch_up::learner_restarted_behind_its_admission_catches_up_from_the_pinned_seed
   - capabilities:
       - feature:committed-control-endpoints
     checks:

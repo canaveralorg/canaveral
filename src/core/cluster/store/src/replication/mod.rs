@@ -18,7 +18,11 @@
 //!   configuration, or one that such a voter vouched for, from its own
 //!   committed configuration only, while that configuration is unchanged
 //!   (see `vouch`). An empty learner admits only
-//!   its explicit seeds. A learner therefore cannot campaign, lead or vouch,
+//!   its explicit seeds. A learner whose transport reports the verified
+//!   admission it pinned them from (`Transport::seed_revision`) keeps
+//!   admitting them until its committed configuration reaches that
+//!   admission: replayed configurations are older and can list none of the
+//!   voters that now lead it. A learner therefore cannot campaign, lead or vouch,
 //!   and cannot write the log. Like any authenticated member, it can open a
 //!   channel, ask a voter for the voter list every member holds, forward its
 //!   own node's commands and grant its vote.
@@ -814,7 +818,8 @@ impl Replication {
             .now()
             .saturating_duration_since(*self.last_contact.lock().unwrap())
             >= election_age;
-        let (campaign, leader, basis, is_leader) = node
+        let seed = self.options.transport.seed_revision();
+        let (campaign, leader, basis, is_leader, behind) = node
             .with_raft_state(move |state| {
                 let (committed, effective) = memberships(state);
                 let local_voter = consensus_voter(local, state);
@@ -836,15 +841,25 @@ impl Replication {
                     leader,
                     *effective.log_id(),
                     is_leader && local_voter,
+                    behind_seed(seed, committed),
                 )
             })
             .await
             .map_err(|_| unavailable())?;
         let established = basis.is_some();
-        // A leader this node's own configurations do not list, which a
-        // trusted voter vouched for.
+        // A leader this node's own configurations do not list: a seed while
+        // they are older than the verified admission, or one a trusted voter
+        // vouched for.
         let leader = leader.and_then(|leader| {
             leader
+                .or_else(|id| {
+                    self.options
+                        .seed_peers
+                        .iter()
+                        .find(|seed| behind && seed.identity.node_id == id)
+                        .cloned()
+                        .ok_or(id)
+                })
                 .or_else(|id| self.vouched.lock().unwrap().peer(basis, id).ok_or(()))
                 .ok()
         });
@@ -869,7 +884,7 @@ impl Replication {
         }
         if let Some(leader) = leader {
             let _ = self.sessions.connect(self, &leader).await;
-        } else if !established && !self.options.seed_peers.is_empty() {
+        } else if (!established || behind) && !self.options.seed_peers.is_empty() {
             let index = tick as usize % self.options.seed_peers.len();
             let _ = self
                 .sessions
@@ -893,6 +908,7 @@ impl Replication {
             .seed_peers
             .iter()
             .any(|seed| seed.identity == peer);
+        let seed = self.options.transport.seed_revision();
         let (allowed, basis) = self
             .node()?
             .with_raft_state(move |state| {
@@ -900,6 +916,11 @@ impl Replication {
                 let allowed = match role {
                     PeerRole::Connection | PeerRole::Consensus if effective.log_id().is_none() => {
                         seeded
+                    }
+                    PeerRole::Connection | PeerRole::Consensus
+                        if seeded && behind_seed(seed, committed) =>
+                    {
+                        true
                     }
                     PeerRole::Connection => {
                         admission::member(peer, effective) || admission::member(peer, committed)
@@ -2312,6 +2333,15 @@ fn raft_voter(peer: PeerIdentity, membership: &crate::raft::Membership) -> bool 
 fn consensus_voter(peer: PeerIdentity, state: &openraft::RaftState<Types>) -> bool {
     let (committed, effective) = memberships(state);
     raft_voter(peer, effective) || raft_voter(peer, committed)
+}
+
+/// Whether `committed` precedes the verified admission checkpoint `seed`.
+/// Committed configurations of all members lie on one chain, so one with a
+/// lower index is older than the checkpoint, whose voters are the seeds.
+/// Until then those seeds keep the Raft admission an empty learner gives
+/// them. Once it reaches the checkpoint, its own configuration governs.
+fn behind_seed(seed: Option<Revision>, committed: &crate::raft::Membership) -> bool {
+    seed.is_some_and(|seed| committed.log_id().is_none_or(|id| id.index < seed.index))
 }
 
 fn voter_authority(peer: PeerIdentity, state: &openraft::RaftState<Types>) -> bool {
