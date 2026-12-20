@@ -904,8 +904,11 @@ keys, positions and content must agree with the source. Admission and
 permit rows must match byte for byte, with no extras. Require all five
 checkpoints, `held_return_new_executions=0`, `held_return=verified` and
 `return_lost=returned:control-role-not-restored`. A skipped return also
-skips the combined result. These checks cover assignment records in a
-private store. They cannot count running VMs on either host.
+skips the combined result. The positive controls can update existing
+`receipt_queue`, `budget_receipt` and `prune_queue` entries at the same
+keys in this stage. That allowance never applies to grants, admissions
+or permits. These checks cover assignment records in a private store.
+They cannot count running VMs on either host.
 
 The opt-in `compete` stage requires two survivors of four and uses the two
 existing CLI-signed approvals, one naming each survivor. Two tasks in the

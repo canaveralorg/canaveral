@@ -3420,7 +3420,11 @@ clients received guest replies for more than seven seconds after c1
 recorded the revocation. On h1 the last successful new connection
 returned at 241.89 s. The next one was refused at 242.04 s. The first
 request after the last reply on the established guest stream went out
-at 255.79 s. The guest received 655 requests on 18 connections. Each
+at 255.79 s. Its timeout ended 2.13 s before h1's mesh deadline. The
+observations show that traffic stopped early. They do not identify
+which restriction first interrupted the stream.
+
+The guest received 655 requests on 18 connections. Each
 request matched a unique client tag. Its final request arrived at guest
 boot time 18.293874008 s. All 532 independent reads reached the same
 boot, through 82.000685122 s, with no later connection or request.
