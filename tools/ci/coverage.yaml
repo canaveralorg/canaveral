@@ -1130,6 +1130,18 @@ coverage:
           - "lab::service upgrade grading is inconclusive on missing evidence or an unseen fence"
           - "lab::service upgrade grading credits a watched stop only when it binds the old permit and the watch was read to its checkpoint"
           - "lab::service upgrade grading fails evidence that carries credentials"
+  # Loopback and fragmented frames. The KVM and Linux packet paths need the lab.
+  - capabilities:
+      - feature:lab_linux_ingress_stream_witness
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::ingress stream tags separate retained requests from new connections"
+          - "lab::ingress stream probes reject incomplete or mismatched replies and retain the guest witness"
+      - job: core/lab-macos
+        tests:
+          - "lab::ingress stream tags separate retained requests from new connections"
+          - "lab::ingress stream probes reject incomplete or mismatched replies and retain the guest witness"
   # The cross-host service probe loads the client embedded in
   # tools/lab/service-probe-guest.sh into the test process and drives it with a
   # virtual clock and fake transports. It proves the guards, checks, records and
