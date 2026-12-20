@@ -59,7 +59,7 @@ const identity = probe.parseIdentity(['4242', '987654', '4026532999', '/canavera
 // virtual time the sample began; `cost` is charged once per sample and
 // `oversleep` delays a sample past its slot.
 async function record({ args = [], dns = (check, at) => healthy(check, at), http = ok200, cost = () => s(0.01),
-  oversleep = () => 0n, alive = () => ({ alive: true }), stopAfter = Infinity } = {}) {
+  oversleep = () => 0n, inspection = () => 0n, alive = () => ({ alive: true }), stopAfter = Infinity } = {}) {
   const plan = probe.parsePlan(['cnv-lab-c2', NAMESPACE, 'cvl-client-1', SERVICE, LOCAL, REMOTE, '0', ...args]);
   let now = 0n;
   let at = 0n;
@@ -75,7 +75,7 @@ async function record({ args = [], dns = (check, at) => healthy(check, at), http
     stopped: () => seq >= stopAfter,
     write: entry => lines.push(JSON.stringify(entry)),
     sleepUntil: async due => { if (due > now) now = due; now += oversleep(seq + 1); },
-    clientAlive: () => { seq += 1; charged = false; at = now; return alive(seq); },
+    clientAlive: () => { seq += 1; charged = false; at = now; now += inspection(seq); return alive(seq); },
     dns: async check => { charge(); return dns(check, at); },
     http: async target => { charge(); return http(target, at); },
   };
@@ -169,6 +169,16 @@ test('service probe analysis tells resolver silence from SERVFAIL and a lost loc
     quiet.windows.during.signals.local_name_lost], [0, 0, 0]);
   assert.deepEqual(quiet.checks['service.cnv'].windows.during.failures, { silent: quiet.windows.during.samples });
 
+  for (const [rcode, expected] of [[2, 'servfail'], [3, 'nxdomain']]) {
+    const errors = await record({ args: ['--samples', '240', '--interval-ms', '250', '--timeout-ms', '200', '--set', 'rapid'],
+      dns: (check, at) => (check.kind === 'service' && at >= s(20) && at < s(30) ? reply(check, { rcode }) : healthy(check)) });
+    const report = run(errors.text, outage(20, 30, '10s'));
+    const { signals, samples } = report.windows.during;
+    assert.equal(signals.servfail, rcode === 2 ? samples : 0);
+    assert.deepEqual([signals.local_name_lost, signals.remote_answer_lost], [0, 0]);
+    assert.deepEqual(report.checks['service.cvl'].windows.during.failures, { [expected]: samples });
+  }
+
   const local = await record({ args: ['--samples', '240', '--interval-ms', '250', '--timeout-ms', '200', '--set', 'rapid'],
     dns: (check, at) => {
       if (at < s(20) || at >= s(30)) return healthy(check);
@@ -195,6 +205,13 @@ test('service probe analysis tells resolver silence from SERVFAIL and a lost loc
 
 test('service probe analysis classes the windows by boot clock and flags thin coverage against the run guidance', async () => {
   const { text } = await record({ args: ['--samples', '200', '--interval-ms', '250', '--timeout-ms', '200', '--set', 'rapid'] });
+  // Inspection of the client's PID and a fraction of a microsecond spent in
+  // the sample both count against the time available before the outage.
+  const slow = await record({ args: ['--samples', '60', '--interval-ms', '1000'],
+    inspection: () => 20_000_001n });
+  assert.equal(JSON.parse(slow.lines[1]).elapsed_us, 30_001);
+  assert.equal(run(slow.text, outage(5.03, 45.03)).windows.edge_start.samples, 1);
+
   // The samples run from 0 to 49.75 s on the virtual clock.
   const straddle = run(text, outage(5.005, 45.005));
   assert.deepEqual([straddle.windows.edge_start.samples, straddle.windows.edge_end.samples], [1, 1]);
@@ -274,6 +291,7 @@ test('service probe analysis refuses malformed or inconsistent evidence', async 
     [`${lines.slice(1).join('\n')}\n`, /does not begin with a start record/],
     [`${lines[0]}\n${lines[1]}\n${lines.slice(1).join('\n')}\n`, /seq 1 is out of order or repeated/],
     [`${text}${lines[5]}\n`, /a record follows the summary/],
+    [edit(text, 0, entry => { entry.checks[0].expect = 'SERVFAIL'; }), /unexpected status expectation/],
     [edit(text, 3, entry => { entry.schema = 'other/v1'; }), /line 4: not a/],
     [edit(text, 3, entry => { entry.kind = 'note'; }), /unknown record kind/],
     [edit(text, 3, entry => { entry.verdict = 'fail'; }), /verdict disagrees with its records/],

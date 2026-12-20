@@ -582,9 +582,11 @@ function exitCode(summary) {
 }
 
 async function sample(plan, identity, io, list, targets, seq, slot) {
+  // Include the boot stamp and PID check in the upper bound on this
+  // sample, even if a /proc read stalls across an outage boundary.
+  const started = io.monotonicNs();
   const clock = io.clock();
   const client = io.clientAlive(identity);
-  const started = io.monotonicNs();
   const [dns, http] = await Promise.all([
     Promise.all(list.map(check => io.dns(check).then(outcome => classify(check, outcome),
       error => classify(check, { kind: 'error', code: errorCode(error) })))),
@@ -595,7 +597,7 @@ async function sample(plan, identity, io, list, targets, seq, slot) {
   if (!client.alive) failed.unshift('client');
   return { kind: 'sample', schema: SCHEMA, label: plan.label, seq, slot, ...clock, client,
     verdict: failed.length ? 'fail' : 'pass', failed, dns, http,
-    elapsed_us: Number((io.monotonicNs() - started) / 1000n) };
+    elapsed_us: Number((io.monotonicNs() - started + 999n) / 1000n) };
 }
 
 // Samples on a fixed schedule: slot k is due interval_ms * k after the start.

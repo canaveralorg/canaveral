@@ -80,6 +80,8 @@ function parseStart(r, lineNo) {
     check.id === ids[i] && typeof check.expect === 'string' && Array.isArray(check.addresses)),
   at(`checks differ from the ${p.set} set`));
   const checks = r.checks.map(check => {
+    const status = check.id === 'bad-label.cvl' ? 'NXDOMAIN' : check.id === 'unknown.cvl' ? 'SERVFAIL' : 'NOERROR';
+    need(check.expect === status, at(`check ${check.id} has an unexpected status expectation`));
     const expected = check.id.startsWith('service.') ? [local, remote]
       : check.id.startsWith('ordinal') ? [o[Number(check.id[7])].address] : [];
     need(check.addresses.join(',') === expected.join(','), at(`check ${check.id} expects other addresses`));
@@ -229,7 +231,7 @@ export function httpClass(entry) {
 }
 
 // What one sample observed, across checks: a name or answer is lost only
-// when a reply came back without it; silence is its own signal.
+// when a successful reply omits it. Count resolver errors separately.
 function signals(sample, probe) {
   const seen = new Set();
   sample.dns.forEach((entry, i) => {
@@ -237,7 +239,7 @@ function signals(sample, probe) {
     if (entry.status === 'timeout') seen.add('resolver_silent');
     else if (entry.status === 'unreachable' || entry.status === 'error' || entry.status === 'malformed') seen.add('dns_transport');
     if (entry.answered && entry.status === 'SERVFAIL' && check.expect !== 'SERVFAIL') seen.add('servfail');
-    if (!entry.answered) return;
+    if (!entry.answered || entry.status !== check.expect) return;
     if (check.addresses.includes(probe.local) && present(entry, probe.local) === false) seen.add('local_name_lost');
     if (check.addresses.includes(probe.remote) && present(entry, probe.remote) === false) seen.add('remote_answer_lost');
   });

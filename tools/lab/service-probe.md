@@ -125,9 +125,18 @@ file, full or rapid set, offline on the Mac and prints one JSON report,
 schema `canaveral-lab-service-probe-analysis/v1`. It covers the controlled
 10 s and 40 s cuts healed by normal cleanup. Give it the outage start (the
 cut) and end (the cleanup's heal) as recorded on the probe guest's own boot
-clock, `CLOCK_BOOTTIME` in nanoseconds, with that guest's boot ID. Read
-both on the probe guest in the same step as the cut and the heal, for
-example from `/proc/sys/kernel/random/boot_id` and `/proc/uptime`:
+clock, `CLOCK_BOOTTIME` in nanoseconds, with that guest's boot ID.
+Bracket the rule installation and removal on the guest itself. Record
+`/proc/sys/kernel/random/boot_id` and read the boot clock immediately
+before and after each operation in the same guest process. Use the reading
+after the cut took effect for `CUT_NS` and the one before requesting the
+heal for `HEAL_NS`. Confirm that neither a timeout nor a competing heal
+ended the cut earlier. If using `/proc/uptime`, round the former up by
+10 ms and use the latter as read. Allow for that rounding when scheduling
+the cut. Keep the two outer readings too. The analyser treats the supplied
+instants as exact and cannot include the rule-change delays in its bounds.
+Exclude samples overlapping either operation before drawing conclusions
+about the baseline or recovery.
 
 ```sh
 node tools/lab/service-probe-analyze.mjs "$EVIDENCE/cut-40s.jsonl" \
@@ -139,14 +148,17 @@ node tools/lab/service-probe-analyze.mjs "$EVIDENCE/cut-40s.jsonl" \
 name is accepted. The window must end after it starts and last at least the
 named cut; `beyond_cut_ms` reports the rest without judging it.
 
-The analyser refuses the evidence (exit 3, `status: invalid`) when a line
-is not a probe record, except a last line cut off before its newline, the start record is missing or
-inconsistent with its plan, a sample repeats or reorders its `seq` or
-`slot`, carries another label or boot, disagrees with its own verdicts or
-check list, or the boot clock runs behind the monotonic clock, and when the
-summary disagrees with the samples. A probe `refused` record gives
-`status: probe_refused`, also exit 3. Otherwise it reports, and exits 1 when
-there is any finding and 0 when there is none:
+The analyser refuses invalid evidence (exit 3, `status: invalid`). Every
+line must be a probe record (except a truncated final line with no newline).
+The start record must match the plan, including each expected DNS status.
+Sample and slot numbers must increase, the boot and label must stay the
+same, and the results and summary must agree with the checks. The boot
+clock may not run behind the monotonic clock. A probe `refused` record
+gives `status: probe_refused`, also exit 3.
+
+`complete` means there were no evidence or coverage findings (exit 0).
+Any finding makes it false (exit 1). The individual service results are
+reported separately.
 
 | Finding | Meaning |
 | --- | --- |
@@ -161,14 +173,17 @@ there is any finding and 0 when there is none:
 | `baseline_short`, `after_short` | Sampling began less than 10 s before the outage or ended less than 30 s after it, against the run guidance above. |
 
 A sample's work happened somewhere between its boot stamp and the stamp
-plus one 10 ms step and its elapsed time. A sample lies in `baseline` when
+plus one 10 ms step and its elapsed time. The probe starts the timer before
+reading the clock and checking the client, and rounds elapsed time up to a
+whole microsecond. A sample lies in `baseline` when
 all of that is before the outage start, in `during` when all of it is inside
 the window and in `after` when it starts at or after the end; one that
 crosses a boundary is counted in `edge_start` or `edge_end` and nowhere else.
 Each window counts samples, failed samples and samples whose:
 
-- reply lacked the local address (`local_name_lost`) or the remote one
-  (`remote_answer_lost`), from the service names and each ordinal;
+- successful NOERROR reply lacked the local address (`local_name_lost`)
+  or the remote one (`remote_answer_lost`) on a service or ordinal check.
+  A SERVFAIL or NXDOMAIN cannot establish either omission.
 - query got no answer (`resolver_silent`) or a transport error
   (`dns_transport`), which is not the same as an unexpected `servfail`;
 - HTTP fetch got no response (`http_local_unreachable`,
@@ -179,7 +194,8 @@ Each check also gets its failures per window by class: `silent`,
 `lost_remote`, `no_address` or `wrong_answer` for DNS, and
 `connect_timeout`, `stalled`, `refused`, `unreachable`, `reset`, `error`,
 `malformed` or `status` for HTTP. For each check it gives the first failure
-not wholly before the outage start, the first pass after it with bounds from the
+not wholly before the outage start (which can continue a baseline failure),
+the first pass after it with bounds from the
 last failing sample to the end of the passing one, the failures after that
 recovery, whether the run ended failing, and the longest run of failing
 samples. That run has a lower bound (from the end of its first failing

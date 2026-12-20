@@ -247,8 +247,9 @@ path before starting a trial.
 
 #### Restore routes on a deployed guest
 
-Guests provisioned before this change have no drop-ins, and a restart of the
-guest does not add them. When a deployed guest has lost its peer routes,
+Guests provisioned without the two drop-ins still lack them after a
+restart. If a guest rebooted, rebuild the deployment before running a new
+trial. When a deployed guest on its original boot has lost its peer routes,
 restore them with the provisioner that the deployment installed. Start from
 the pinned receipt of the current deployment and use its
 `CANAVERAL_LAB_HOME` and `CANAVERAL_LAB_PROFILE=phase1`. The commands stop
