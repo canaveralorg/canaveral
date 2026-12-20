@@ -197,7 +197,8 @@ supervisor() {
   journalctl -b -u "$supervisor_unit" --since="@$since" -o json --no-pager |
     jq -sc '[.[] | . as $entry | (.MESSAGE | strings | fromjson? | objects) as $line |
       select($line.target == "canaveral::vm_placement_evidence") | $line.fields |
-      {execution, boot, deadline_ns, stopped_ns, cause:(.cause // null), message:(.message // null),
+      {event, execution, boot, permit, deadline_ns, requested_ns, stopped_ns, dispatched_ns, returned_ns, state,
+       cause:(.cause // null), message:(.message // null),
        journal_boot:$entry._BOOT_ID, realtime_us:$entry.__REALTIME_TIMESTAMP, monotonic_us:$entry.__MONOTONIC_TIMESTAMP}]'
 }
 
@@ -214,8 +215,17 @@ receipts() {
        outcome, reason, cause, grantDeadlineHostBootNs}]'
 }
 
-# Permit commits for the workload. No daemon emits this target yet; see the
-# instrumentation list in drain-move.mjs. An empty list is expected today.
+withdrawals() {
+  local name=$1 since=$2
+  [[ $name == cnv-lab-h[12] ]] || die 'withdrawals exist only on a VM host'
+  since_ok "$since"
+  journalctl -b -u "$unit" --since="@$since" -o cat --no-pager |
+    jq -Rsc '[split("\n")[] | fromjson? | objects |
+      select(.target == "canaveral::vm_withdrawal_evidence") | .fields | select(.event == "withdrawal") |
+      {event, node, incarnation, execution, permit, boot, asked_ns, boot_ns, refusal, state}]'
+}
+
+# On the proposing leader the permit commit falls between the two clock reads.
 permits() {
   local workload=$1 since=$2
   [[ $workload =~ $uuid_re ]] || die 'invalid workload selector'
@@ -223,7 +233,8 @@ permits() {
   journalctl -b -u "$unit" --since="@$since" -o cat --no-pager |
     jq -Rsc --arg workload "$workload" '[split("\n")[] | fromjson? | objects |
       select(.target == "canaveral::vm_permit_evidence") | .fields | select(.workload == $workload) |
-      {workload, permit, node, incarnation, generation, boot, boot_ns}]'
+      select(.event == "permit_committed") |
+      {event, workload, permit, node, incarnation, generation, boot, boot_ns, committed_by_ns, index}]'
 }
 
 conditions() {
@@ -256,7 +267,7 @@ drain_main() {
     drain|undrain) [[ $# == 3 ]] || die "$operation takes a node, version and operation ID"
       verify_cli "$pin" >/dev/null; hold "$operation" "$@" ;;
     host) [[ $# == 0 ]] || die 'host takes no arguments'; host "$name" ;;
-    supervisor) [[ $# == 1 ]] || die 'supervisor takes a journal lower bound'; supervisor "$name" "$1" ;;
+    supervisor|withdrawals) [[ $# == 1 ]] || die "$operation takes a journal lower bound"; "$operation" "$name" "$1" ;;
     receipts|permits) [[ $# == 2 && $name == cnv-lab-c[1-4] ]] || die "$operation takes a workload and lower bound on a control"
       "$operation" "$@" ;;
     conditions) [[ $# == 1 ]] || die 'conditions takes a journal lower bound'; conditions "$1" ;;

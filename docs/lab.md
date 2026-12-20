@@ -322,6 +322,9 @@ The [drain move](../tools/lab/cluster.md#planned-drain-move) uses the same
 six managed guests. It takes the VM resource UUID and derives its
 reservation from the media descriptor. If the installed CLI lacks the
 drain operations, the command exits with status 4 before making a change.
+The same status applies when VM dispatch is unavailable and the source is
+confirmed undrained. The runner compares the source stop with the destination
+permit proposal, first authority request and launch on calibrated clocks.
 
 ```sh
 tools/lab/lab drain-move cnv-lab-h1 DEPLOY_RECEIPT DESCRIPTOR VM_UUID EVIDENCE_DIR

@@ -804,31 +804,30 @@ new operation ID. It never removes a hold it did not apply.
 A hold it applied but could not remove makes the command fail and names the
 reason.
 
-The run fails on a refused drain, no move, an overlapping destination
-deadline or scope, a stop at or after the source's authority deadline or with
-a `deadline` or `revoked` cause, a changed specification or placement
-generation, a reused execution or another sender, loss, replacement or
-revocation conditions, or a changed boot or incarnation. A poll round that
-sees both scopes populated maps each host's own before and after stamps onto
-the Mac clock: a destination read that ends before the source read begins is
-an overlap, and any other such round is inconclusive. It passes only with a
-cooperative stop: the supervisor's own empty-scope proof before its deadline
-with an explicit `cooperative` cause on the old execution's stop record, the
-API's `exit_confirmed` report for the old permit and the stop ordered before
-the destination's first authority request and before the destination permit
-commit. Any gap makes it inconclusive (exit 3).
+A refused drain, no move, a changed generation, loss, replacement,
+revocation or a changed boot or incarnation fails the run. A poll that sees
+both scopes populated maps each host's read interval onto the Mac clock.
+If the destination read ends before the source read begins, the executions
+overlapped and the run fails. Any other such round is inconclusive.
 
-The current daemon cannot show every step, so a run on it is at best
-inconclusive. No record says when the destination permit was committed, and
-no stop record carries its cause. The evidence file lists the
-instrumentation that closes the gaps:
+A pass needs the [planned move records](../../docs/vm-dispatch.md#planned-move-evidence)
+for the exact permits and executions on the deployed boots.
 
-- a control record `canaveral::vm_permit_evidence` on permit apply, with
-  workload, permit, node, incarnation, generation, boot and `boot_ns`. The
-  driver already reads it;
-- a stop cause and permit on the supervisor's stop record;
-- a supervisor launch record for each execution;
-- a host record when the daemon sees its drain hold and requests the stop.
+- On the source, the host withdrew renewal after control refused its report
+  authority. The supervisor received a Stop request and confirmed the scope
+  empty strictly before its last **applied** deadline. A grant lost in
+  transit cannot extend that deadline. The API also returned
+  `exit_confirmed` for the old permit.
+- The destination has a `ready` report at the same generation. The source
+  stop must precede the leader's permit proposal, the first authority
+  request and the supervisor's launch dispatch, including clock uncertainty.
+  The permit commit is bracketed by the proposal and its return. A return
+  strictly before the stop fails the run. A bracket that overlaps the stop
+  leaves the order unknown.
+
+Missing or ambiguous evidence makes the run inconclusive (exit 3). If the
+drain outcome is unknown and the host is still drained, the runner leaves
+the hold in place, reports it and exits 1.
 
 This is a single-Mac VM rehearsal. It does not drive a guest workload, a
 network fault or native hardware.

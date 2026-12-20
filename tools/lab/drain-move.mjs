@@ -22,22 +22,6 @@ const exitCodes = { passed: 0, failed: 1, inconclusive: 3, unsupported: 4 };
 const resourceKeys = ['cpuMillicores', 'memoryBytes', 'diskBytes', 'gpuMemoryBytes'];
 const adminKeys = ['name', 'state', 'incarnation', 'roles', 'budgets', 'tenancy'];
 
-// What the daemon would have to record for this driver to pass a run. The
-// driver reads the first item already; the others are named so a gap stays
-// visible in every evidence file.
-export const instrumentationNeeded = Object.freeze([
-  'Control: on applying a new permanent permit for a protected VM, log target canaveral::vm_permit_evidence ' +
-    'with fields workload (replica-zero reservation UUID), permit (decimal permit ID), node and incarnation ' +
-    '(reservation holder), generation (placement generation), boot (applying replica boot ID) and boot_ns ' +
-    '(CLOCK_BOOTTIME at apply). Without it no record orders the new permit after the source stop.',
-  'Supervisor: add cause (cooperative, deadline or revoked) and permit to the canaveral::vm_placement_evidence ' +
-    'stop record. Without an explicit cooperative cause on the old execution\'s stop no run passes.',
-  'Supervisor: log the first launch of an execution (execution, boot, launched_ns on CLOCK_BOOTTIME), so the ' +
-    'destination start is bounded by its own record rather than by its first authority request.',
-  'Host daemon: log when it observes its committed drain hold and requests the stop (node, incarnation, ' +
-    'execution, boot, boot_ns), so the drain-to-stop interval is measured on the source clock.',
-]);
-
 function requireMove(condition, message) {
   if (!condition) throw new Error(message);
 }
@@ -53,7 +37,7 @@ const problemCode = error => error?.apiCode ?? error?.code ?? null;
 // answers a drain with unavailable. That is missing support, not a refusal.
 export const dispatchUnavailable = attempt => attempt?.ok === false && problemCode(attempt.error) === 'unavailable';
 const versionConflict = attempt => attempt?.ok === false && problemCode(attempt.error) === 'version_conflict';
-const failedCauses = new Set(['deadline', 'revoked']);
+const failedCauses = new Set(['deadline', 'revoked', 'released', 'unrequested']);
 
 // Validate the receipt, the chosen source and the descriptor, and derive the
 // reservation the heartbeat and supervisor evidence call the workload.
@@ -235,44 +219,49 @@ export function assessDrainMove(plan, evidence) {
   const destinationRows = Array.isArray(evidence.supervisor?.[destination.guest]) ? evidence.supervisor[destination.guest] : null;
   if (!sourceRows) missing.push(`${source.guest}: no supervisor records.`);
   if (!destinationRows) missing.push(`${destination.guest}: no supervisor records.`);
-  const stops = sourceRows?.filter(row => row.execution === oldExecution && row.boot === source.boot_id && ns.test(row.stopped_ns ?? '')) ?? [];
-  const stop = stops[0];
-  const appliedDeadline = sourceRows?.filter(row => row.execution === oldExecution && row.boot === source.boot_id &&
-    ns.test(row.deadline_ns ?? '')).map(row => row.deadline_ns).reduce((a, b) => (a && big(a) > big(b) ? a : b), null);
-  const authorityUntil = [appliedDeadline, lastOldDeadline].filter(Boolean).reduce((a, b) => (a && big(a) > big(b) ? a : b), null);
-  let sourceStop = null;
-  let cooperative = 'inconclusive';
-  if (!stop) {
-    if (sourceRows) missing.push('The source supervisor recorded no confirmed-empty scope for the old execution.');
-  } else {
-    sourceStop = map(source.guest, source.boot_id, stop.stopped_ns);
-    if (!authorityUntil) missing.push('No applied deadline or renewal grant bounds the old execution.');
-    else if (big(stop.stopped_ns) >= big(authorityUntil)) {
-      failures.not_cooperative.push('The source stopped at or after its authority deadline, not cooperatively.');
-      cooperative = 'failed';
-    }
-    // Only the old execution's own stop record counts. Its cause must say
-    // cooperative; a deadline or revocation stop fails, and a missing or
-    // unknown cause cannot pass.
-    const causes = [...new Set(stops.map(row => row.cause ?? null))];
-    const forced = causes.filter(cause => failedCauses.has(cause));
-    if (forced.length) {
-      failures.not_cooperative.push(`The supervisor recorded stop cause ${forced.join(', ')} for the old execution.`);
-      cooperative = 'failed';
-    } else if (causes.length !== 1 || causes[0] !== 'cooperative') {
-      missing.push(`The source stop record for the old execution carries no cooperative cause (${causes.map(cause => cause ?? 'none').join(', ')}).`);
-    }
-  }
+  const stops = sourceRows?.filter(row => row.event === 'stop' && row.execution === oldExecution &&
+    row.boot === source.boot_id && row.permit === String(pre.permit) && ns.test(row.stopped_ns ?? '')) ?? [];
+  const stop = stops.length === 1 ? stops[0] : null;
+  // A grant can be lost in flight. Only the supervisor can say which
+  // deadline the watchdog had at the point it confirmed an empty scope.
+  const authorityUntil = stop?.deadline_ns;
+  const sourceStop = stop && map(source.guest, source.boot_id, stop.stopped_ns);
   const apiStop = (evidence.rounds ?? []).find(round => round.vm?.observed?.some(report => report.replica === 0 &&
-    report.permitId === pre.permit && report.stopEvidence === 'exit_confirmed'));
-  if (cooperative !== 'failed') {
-    if (stop?.cause === 'cooperative' && stops.every(row => row.cause === 'cooperative') && authorityUntil &&
-      big(stop.stopped_ns) < big(authorityUntil) && apiStop && drain.applied === true) cooperative = 'pass';
-    else if (stop && !apiStop) missing.push('No API report confirmed the source exit for the old permit.');
+    report.permitId === pre.permit && report.generation === pre.vm?.generation && report.state === 'stopped' &&
+    report.stopEvidence === 'exit_confirmed'));
+  let cooperative = 'inconclusive';
+  const withdrawals = evidence.withdrawals?.[source.guest];
+  const withdrawal = Array.isArray(withdrawals) && withdrawals.find(row => row.event === 'withdrawal' &&
+    row.execution === oldExecution && row.boot === source.boot_id && row.permit === String(pre.permit) &&
+    row.node === source.node_id && row.incarnation === String(source.incarnation) &&
+    row.refusal === 'permanent_report_authority' && row.state === 'running' &&
+    ns.test(row.asked_ns ?? '') && atLeast(row.boot_ns, row.asked_ns) && atLeast(stop?.requested_ns, row.boot_ns));
+  if (!stop) {
+    missing.push('Expected one confirmed-empty scope for the exact old execution and permit on the source boot.');
+  } else {
+    if (!ns.test(authorityUntil ?? '')) missing.push('The source supervisor stop has no applied deadline.');
+    else if (big(stop.stopped_ns) >= big(authorityUntil)) {
+      failures.not_cooperative.push('The source stopped at or after its authority deadline.');
+      cooperative = 'failed';
+    }
+    if (failedCauses.has(stop.cause)) {
+      failures.not_cooperative.push(`The supervisor recorded stop cause ${stop.cause} for the old execution.`);
+      cooperative = 'failed';
+    } else if (stop.cause !== 'requested') {
+      missing.push(`The source stop record for the old execution carries no cooperative cause (${stop.cause ?? 'none'}).`);
+    }
+    if (!ns.test(stop.requested_ns ?? '') || big(stop.requested_ns) >= big(stop.stopped_ns)) {
+      missing.push('No exact Stop request precedes the source empty-scope proof.');
+    } else if (!withdrawal) {
+      missing.push('No matching host withdrawal before the source Stop request.');
+    } else if (!apiStop) {
+      missing.push('No API report confirmed the source exit for the old permit.');
+    } else if (stop.cause === 'requested' && ns.test(authorityUntil ?? '') &&
+      big(stop.stopped_ns) < big(authorityUntil) && drain.applied === true) cooperative = 'pass';
   }
 
   // Destination events, each with its Mac interval.
-  const destFirst = destinationRows?.filter(row => row.execution === newExecution && row.boot === destination.boot_id &&
+  const destFirst = destinationRows?.filter(row => row.event === 'deadline' && row.execution === newExecution && row.boot === destination.boot_id &&
     ns.test(row.deadline_ns ?? ''))[0];
   const destDeadline = destFirst && journalNs(destFirst.monotonic_us)
     ? map(destination.guest, destination.boot_id, journalNs(destFirst.monotonic_us), 'monotonic_ns', 1000n) : null;
@@ -295,24 +284,42 @@ export function assessDrainMove(plan, evidence) {
     }
   }
 
-  // Stop before the new permit needs a permit commit record.
-  const permits = controls.flatMap(slot => (Array.isArray(evidence.permits?.[slot.guest]) ? evidence.permits[slot.guest] : [])
-    .map(row => ({ ...row, control: slot.guest })))
-    .filter(row => row.node === destination.node_id && ns.test(String(row.permit ?? '')) &&
-      big(String(row.permit)) > big(String(pre.permit ?? 0)));
-  let permitOrder = 'inconclusive';
-  if (!permits.length) {
-    missing.push('No record shows when the destination permit was committed, so the cooperative stop is not ' +
-      'ordered before the new permit (needs canaveral::vm_permit_evidence).');
-  } else if (sourceStop) {
-    const at = map(permits[0].control, permits[0].boot, String(permits[0].boot_ns));
-    const order = at && phase1Ordering(sourceStop, at);
-    if (order?.status === 'pass') permitOrder = 'pass';
-    else if (at && big(at.latest_ns) < big(sourceStop.earliest_ns)) {
-      failures.not_cooperative.push('The destination permit was committed before the source stop.');
-      permitOrder = 'failed';
-    } else missing.push('The source stop and the destination permit overlap within clock uncertainty.');
+  // Bind the permit to the final Ready report and the exact new execution.
+  // An unrelated, higher permit number cannot establish the move's order.
+  const ready = vmAfter?.observed?.filter(row => row.replica === 0 && row.state === 'ready' &&
+    row.generation === pre.vm?.generation && Number.isSafeInteger(row.permitId) && row.permitId > pre.permit) ?? [];
+  const permit = ready.length === 1 ? String(ready[0].permitId) : null;
+  if (!permit) missing.push('No unique ready report for a new permit at the original generation.');
+  const launches = destinationRows?.filter(row => row.event === 'launch' && row.execution === newExecution &&
+    row.boot === destination.boot_id && row.permit === permit && ns.test(row.dispatched_ns ?? '') &&
+    atLeast(row.returned_ns, row.dispatched_ns)) ?? [];
+  const launch = launches.length === 1 ? launches[0] : null;
+  const dispatch = launch && map(destination.guest, launch.boot, launch.dispatched_ns);
+  if (!sourceStop || !dispatch || phase1Ordering(sourceStop, dispatch).status !== 'pass') {
+    missing.push('No unique destination launch ordered strictly after the source stop.');
   }
+
+  // The actual commit can fall anywhere from the start of the proposal
+  // through its return. Use opposite ends to prove pass and failure.
+  const permits = controls.flatMap(slot => (Array.isArray(evidence.permits?.[slot.guest]) ? evidence.permits[slot.guest] : [])
+    .filter(row => row.event === 'permit_committed' && row.workload === plan.workload && row.permit === permit &&
+      row.node === destination.node_id && row.incarnation === String(destination.incarnation) &&
+      row.generation === String(pre.vm?.generation) && row.boot === slot.boot_id &&
+      ns.test(row.boot_ns ?? '') && atLeast(row.committed_by_ns, row.boot_ns) &&
+      Number.isSafeInteger(row.index) && row.index > 0)
+    .map(row => ({ ...row, control: slot.guest })));
+  const commit = permits.length === 1 ? permits[0] : null;
+  const proposed = commit && map(commit.control, commit.boot, commit.boot_ns);
+  const returned = commit && map(commit.control, commit.boot, commit.committed_by_ns);
+  let permitOrder = 'inconclusive';
+  if (!commit) {
+    missing.push('No unique proposal bracket for the exact destination permit.');
+  } else if (sourceStop && proposed && returned && phase1Ordering(sourceStop, proposed).status === 'pass') {
+    permitOrder = 'pass';
+  } else if (sourceStop && returned && big(returned.latest_ns) < big(sourceStop.earliest_ns)) {
+    failures.not_cooperative.push('The destination permit was committed before the source stop.');
+    permitOrder = 'failed';
+  } else missing.push('The source stop and the destination permit overlap within clock uncertainty.');
 
   // Loss, replacement, revocation and disruption.
   for (const slot of guests) {
@@ -350,6 +357,9 @@ export function assessDrainMove(plan, evidence) {
     cooperative_stop: cooperative, stop_before_permit: permitOrder,
     timeline: {
       source_stop: stop ? { boottime_ns: stop.stopped_ns, authority_until_ns: authorityUntil, mac: sourceStop } : null,
+      source_withdrawal: withdrawal || null,
+      destination_launch: launch && { ...launch, dispatched_mac: dispatch },
+      destination_permit: commit && { ...commit, proposal_mac: proposed, committed_by_mac: returned },
       api_stop_report_round: apiStop?.index ?? null,
       destination_first_authority: firstNew ? { control: firstNew.row.control, stage: firstNew.row.stage,
         boottime_ns: firstNew.row.received.boot_ns, mac: firstNew.at } : null,
@@ -367,7 +377,7 @@ export function defaultIo(receipt) {
       [pin, slot.guest, slot.endpoint, operation, ...args], [], 7000, 4 << 20),
     guest: (slot, operation, ...args) => transfer(slot.guest, 'drain-move-guest',
       [pin, slot.guest, slot.management_ipv4, receipt.installation_id, slot.node_id, operation, ...args], [],
-      ['supervisor', 'receipts', 'permits', 'conditions'].includes(operation) ? 30_000 : 20_000, 4 << 20),
+      ['supervisor', 'withdrawals', 'receipts', 'permits', 'conditions'].includes(operation) ? 30_000 : 20_000, 4 << 20),
     hrtime: () => process.hrtime.bigint(),
     now: () => performance.now(),
     utc: () => new Date().toISOString(),
@@ -391,8 +401,8 @@ export async function runDrainMove({ receipt, hostName, descriptor, vmId, output
     vm: { organisationId: plan.organisationId, projectId: plan.projectId, imageId: plan.imageId, vmId, workloadId: plan.workload },
     source: { guest: source.guest, node_id: source.node_id, boot_id: source.boot_id, incarnation: source.incarnation },
     destination: { guest: destination.guest, node_id: destination.node_id, boot_id: destination.boot_id, incarnation: destination.incarnation },
-    bootstrap_options: receipt.bootstrap_options, limits: moveLimits, instrumentation_needed: instrumentationNeeded,
-    preflight: {}, rounds: [], after: {}, supervisor: {}, receipts: {}, permits: {}, conditions: {}, clocks: {},
+    bootstrap_options: receipt.bootstrap_options, limits: moveLimits,
+    preflight: {}, rounds: [], after: {}, supervisor: {}, withdrawals: {}, receipts: {}, permits: {}, conditions: {}, clocks: {},
     calibration_realtime_ns: {}, errors: [],
   };
   const onSignal = signal => {
@@ -502,8 +512,8 @@ export async function runDrainMove({ receipt, hostName, descriptor, vmId, output
     requireMove(vm.id === vmId && vm.spec?.workload?.kind === 'vm' && config?.boot?.platform === 'linux' &&
       Array.isArray(config.volumes) && !config.volumes.length && Array.isArray(config.secrets) && !config.secrets.length &&
       config.resources?.gpuMemoryBytes === 0, 'Expected a stateless Linux VM without volumes, secrets or GPU memory.');
-    const running = vm.observed?.filter(report => report.replica === 0 && report.state === 'running');
-    requireMove(running?.length === 1 && Number.isSafeInteger(running[0].permitId), 'Expected one running replica-zero report.');
+    const running = vm.observed?.filter(report => report.replica === 0 && report.state === 'ready');
+    requireMove(running?.length === 1 && Number.isSafeInteger(running[0].permitId), 'Expected one ready replica-zero report.');
     evidence.preflight.vm = vm;
     evidence.preflight.permit = running[0].permitId;
     evidence.preflight.hosts = { [source.guest]: sourceHost, [destination.guest]: destinationHost };
@@ -573,7 +583,7 @@ export async function runDrainMove({ receipt, hostName, descriptor, vmId, output
       const moved = !src.error && !dst.error && !vmRead.error &&
         !src.value.scopes.some(row => row.populated) &&
         dst.value.scopes.filter(row => row.populated && row.execution !== evidence.preflight.execution).length === 1 &&
-        vmRead.value.observed.some(report => report.replica === 0 && report.state === 'running' && report.permitId > evidence.preflight.permit);
+        vmRead.value.observed.some(report => report.replica === 0 && report.state === 'ready' && report.permitId > evidence.preflight.permit);
       if (moved && settledAt === null) settledAt = io.now();
       await io.sleep(moveLimits.poll_ms, abort.signal);
     }
@@ -613,7 +623,7 @@ export async function runDrainMove({ receipt, hostName, descriptor, vmId, output
           evidence.undrain.status = 'kept';
         }
       } else {
-        evidence.undrain.status = evidence.drain.applied ? 'kept' : 'not-owned';
+        evidence.undrain.status = evidence.drain.applied || evidence.undrain.current?.placement?.draining ? 'kept' : 'not-owned';
       }
     }
     evidence.finished_utc = io.utc();
@@ -629,6 +639,7 @@ export async function runDrainMove({ receipt, hostName, descriptor, vmId, output
           rows.forEach((row, i) => { evidence[key][slots[i].guest] = row.error ? { error: row.error } : row.value; });
         };
         await collect('supervisor', [source, destination], 'supervisor');
+        await collect('withdrawals', [source], 'withdrawals');
         await collect('receipts', controls, 'receipts', plan.workload);
         await collect('permits', controls, 'permits', plan.workload);
         await collect('conditions', guests, 'conditions');

@@ -115,9 +115,9 @@ function harness(scenario = {}) {
     id: vmId, generation: 3, version: 5, state: 'ready', spec_sha256: 'c'.repeat(64),
     spec: { workload: { kind: 'vm', config: { boot: { platform: 'linux', image: { id: image } }, volumes: scenario.volumes ?? [],
       secrets: [], resources } } },
-    observed: at('auth') ? [{ replica: 0, generation: 3, permitId: 8, sequence: 1, state: 'running', stopEvidence: null }]
+    observed: at('auth') ? [{ replica: 0, generation: 3, permitId: 8, sequence: 1, state: 'ready', stopEvidence: null }]
       : at('stop') ? [{ replica: 0, generation: 3, permitId: 7, sequence: 9, state: 'stopped', stopEvidence: 'exit_confirmed' }]
-        : [{ replica: 0, generation: 3, permitId: 7, sequence: 8, state: 'running', stopEvidence: null }],
+        : [{ replica: 0, generation: 3, permitId: 7, sequence: 8, state: 'ready', stopEvidence: null }],
     before: { boot: boot(1), boottime_ns: rounded() }, after: { boot: boot(1), boottime_ns: rounded() },
   });
   const receipt5 = (atNs, extra = {}) => ({ workloadId: workload, executionId: oldExecution, placementGeneration: 3,
@@ -225,18 +225,27 @@ function harness(scenario = {}) {
         }
         case 'permits':
           return scenario.permit && slot.guest === 'cnv-lab-c1' && move
-            ? [{ workload, permit: 8, node: node(6), incarnation: 1, generation: 3, boot: boot(1), boot_ns: rounded(move.permit) }] : [];
+            ? [{ event: 'permit_committed', workload, permit: '8', node: node(6), incarnation: '1', generation: '3',
+              boot: boot(1), boot_ns: rounded(move.permit), committed_by_ns: rounded(move.permit + 100_000_000n), index: 42 }] : [];
+        case 'withdrawals':
+          return move ? [{ event: 'withdrawal', node: node(5), incarnation: '1', execution: oldExecution, permit: '7',
+            boot: boot(5), asked_ns: rounded(move.stop - 600_000_000n), boot_ns: rounded(move.stop - 400_000_000n),
+            state: 'running', refusal: 'permanent_report_authority' }] : [];
         case 'supervisor': {
           if (slot.guest === 'cnv-lab-h2') {
-            return move ? [{ execution: newExecution, boot: boot(6), deadline_ns: String(move.deadline + 90_000_000_000n),
-              monotonic_us: String((scenario.earlyDestination ? move.stop - 500_000_000n : move.deadline) / 1000n) }] : [];
+            return move ? [{ event: 'deadline', execution: newExecution, boot: boot(6), deadline_ns: String(move.deadline + 90_000_000_000n),
+              monotonic_us: String((scenario.earlyDestination ? move.stop - 500_000_000n : move.deadline) / 1000n) },
+            { event: 'launch', execution: newExecution, boot: boot(6), permit: '8', state: 'running',
+              dispatched_ns: rounded(move.deadline + 100_000_000n), returned_ns: rounded(move.deadline + 200_000_000n) }] : [];
           }
-          const rows = [{ execution: oldExecution, boot: boot(5), deadline_ns: String(scenario.lateStop && move ? BigInt(rounded(move.stop)) - 1n : clock + 60_000_000_000n) }];
-          const cause = 'cause' in scenario ? scenario.cause : 'cooperative';
-          if (move) rows.push({ execution: oldExecution, boot: boot(5), stopped_ns: rounded(move.stop), cause });
+          const deadline_ns = String(scenario.lateStop && move ? BigInt(rounded(move.stop)) - 1n : clock + 60_000_000_000n);
+          const rows = [{ event: 'deadline', execution: oldExecution, boot: boot(5), deadline_ns }];
+          const cause = 'cause' in scenario ? scenario.cause : 'requested';
+          if (move) rows.push({ event: 'stop', execution: oldExecution, boot: boot(5), permit: '7', deadline_ns,
+            requested_ns: rounded(move.stop - 300_000_000n), stopped_ns: rounded(move.stop), cause });
           // A cooperative stop of another execution on the same host.
           if (move && scenario.foreignCause) {
-            rows.push({ execution: '40000000-0000-0000-0000-000000000003', boot: boot(5), stopped_ns: rounded(move.stop), cause: 'cooperative' });
+            rows.push({ execution: '40000000-0000-0000-0000-000000000003', boot: boot(5), stopped_ns: rounded(move.stop), cause: 'requested' });
           }
           return rows;
         }
@@ -269,8 +278,7 @@ test('phase1 drain move drains once from c1, records both clocks and undoes its 
   const io = harness();
   const evidence = await run(io);
   assert.equal(evidence.status, 'inconclusive');
-  assert.deepEqual(evidence.result.missing, ['No record shows when the destination permit was committed, so the ' +
-    'cooperative stop is not ordered before the new permit (needs canaveral::vm_permit_evidence).']);
+  assert.deepEqual(evidence.result.missing, ['No unique proposal bracket for the exact destination permit.']);
   assert.equal(evidence.result.cooperative_stop, 'pass');
   assert.equal(evidence.result.stop_before_permit, 'inconclusive');
   assert.deepEqual(evidence.result.execution, { old: oldExecution, new: newExecution, generations: [3] });
@@ -292,7 +300,7 @@ test('phase1 drain move drains once from c1, records both clocks and undoes its 
   assert.ok(BigInt(round.source.mac_received_ns) - BigInt(round.source.mac_sent_ns) >= 20_000_000n);
   assert.deepEqual(evidence.result.timeline.double_populated_rounds, []);
   assert.deepEqual(Object.keys(evidence.clocks).sort(), ['cnv-lab-c1', 'cnv-lab-c2', 'cnv-lab-c3', 'cnv-lab-c4', 'cnv-lab-h1', 'cnv-lab-h2']);
-  assert.equal(evidence.instrumentation_needed.length, 4);
+  assert.equal(evidence.result.timeline.destination_launch.permit, '8');
   assert.deepEqual(evidenceOf(io).result, JSON.parse(JSON.stringify(evidence.result)));
 });
 
@@ -300,6 +308,43 @@ test('phase1 drain move passes only with a permit record after the cooperative s
   const evidence = await run(harness({ permit: true }));
   assert.equal(evidence.status, 'passed', JSON.stringify(evidence.result.missing));
   assert.equal(evidence.result.stop_before_permit, 'pass');
+});
+
+test('phase1 drain move binds withdrawal, stop, permit bracket and launch to one move', async () => {
+  const evidence = await run(harness({ permit: true }));
+  assert.equal(evidence.status, 'passed');
+  const plan = drainPlan(receipt(), 'cnv-lab-h1', descriptor, vmId);
+  const old = 'cnv-lab-h1', next = 'cnv-lab-h2', leader = 'cnv-lab-c1';
+  const reassess = change => {
+    const sample = structuredClone(evidence);
+    change(sample, sample.permits[leader][0], sample.supervisor[old][1], sample.supervisor[next][1]);
+    return assessDrainMove(plan, sample);
+  };
+  for (const change of [
+    sample => { sample.withdrawals[old][0].permit = '17'; },
+    sample => { sample.withdrawals[old][0].refusal = 'not_found'; },
+    (_, permit) => { permit.incarnation = '2'; },
+    (_, permit) => { permit.permit = '9'; },
+    (_, permit) => { permit.generation = '4'; },
+    (_, permit) => { permit.workload = vmId; },
+    (_, permit) => { delete permit.index; },
+    (_, permit) => { delete permit.committed_by_ns; },
+    (_, permit) => { permit.committed_by_ns = '1'; },
+    (_, permit, stop) => { permit.boot_ns = String(BigInt(stop.stopped_ns) - 100_000_000n); },
+    (_, permit, stop) => { stop.requested_ns = stop.stopped_ns; },
+    (_, permit, stop) => { delete stop.deadline_ns; },
+    (_, permit, stop) => { stop.permit = '6'; },
+    (_, permit, stop, launch) => { launch.permit = '9'; },
+    (_, permit, stop, launch) => { launch.dispatched_ns = stop.stopped_ns; },
+  ]) assert.equal(reassess(change).verdict, 'inconclusive', String(change));
+  const early = reassess((_, permit, stop) => {
+    permit.boot_ns = String(BigInt(stop.stopped_ns) - 600_000_000n);
+    permit.committed_by_ns = String(BigInt(stop.stopped_ns) - 300_000_000n);
+  });
+  assert.equal(early.stop_before_permit, 'failed');
+  assert.equal(early.verdict, 'failed');
+  const late = reassess((_, permit, stop) => { stop.deadline_ns = stop.stopped_ns; });
+  assert.equal(late.cooperative_stop, 'failed', 'a longer grant does not change the applied deadline');
 });
 
 test('phase1 drain move reports overlap, deadline stops, loss, spec changes and the same host as failures', async () => {
@@ -404,7 +449,7 @@ test('phase1 drain move fails a definite scope overlap and is inconclusive on an
 });
 
 test('phase1 drain move requires an explicit cooperative stop cause on the old execution', async () => {
-  for (const cause of ['deadline', 'revoked']) {
+  for (const cause of ['deadline', 'revoked', 'released', 'unrequested']) {
     const evidence = await run(harness({ permit: true, cause }));
     assert.equal(evidence.status, 'failed', cause);
     assert.equal(evidence.result.cooperative_stop, 'failed');
@@ -609,19 +654,26 @@ test('phase1 drain move guest reads host scopes, supervisor records and workload
   const entry = fields => JSON.stringify({ MESSAGE: JSON.stringify({ target: 'canaveral::vm_placement_evidence', fields }),
     _BOOT_ID: 'b', __REALTIME_TIMESTAMP: '1766000000000001', __MONOTONIC_TIMESTAMP: '9000' });
   const journal = [entry({ execution: oldExecution, boot: boot(5), deadline_ns: '5' }),
-    entry({ execution: oldExecution, boot: boot(5), stopped_ns: '4' }), JSON.stringify({ MESSAGE: 'noise' })].join('\n');
+    entry({ event: 'stop', execution: oldExecution, boot: boot(5), stopped_ns: '4', cause: 'requested', permit: '7', requested_ns: '3' }), JSON.stringify({ MESSAGE: 'noise' })].join('\n');
   const supervised = guest(t, `journalctl() { printf '%s\\n' "$JOURNAL"; }
     drain_main ${h1} supervisor 1766000000`, { ...hostOwner, env: { JOURNAL: journal } });
   assert.equal(supervised.status, 0, supervised.stderr);
   const rows = JSON.parse(supervised.stdout);
   assert.equal(rows.length, 2);
   assert.equal(rows[1].stopped_ns, '4');
+  assert.equal(rows[1].requested_ns, '3');
+  assert.equal(rows[1].cause, 'requested');
+  assert.equal(rows[1].permit, '7');
   assert.equal(rows[1].monotonic_us, '9000');
 
   const receipt = (workloadId, extra = {}) => JSON.stringify({ target: 'canaveral::heartbeat_receipt',
     fields: { receipt: JSON.stringify({ workloadId, executionId: newExecution, placementGeneration: 3, stage: 'initial_authority',
       sender: { nodeId: node(6), certificate: 'x' }, hostBootId: boot(6), outcome: 'granted', ...extra }) } });
-  const lines = [receipt(workload), receipt(vmId), 'noise'].join('\n');
+  const permit = { event: 'permit_committed', workload, permit: '8', node: node(6), incarnation: '1', generation: '3',
+    boot: boot(1), boot_ns: '123', committed_by_ns: '456', index: 42 };
+  const lines = [receipt(workload), receipt(vmId), 'noise',
+    JSON.stringify({ target: 'canaveral::vm_permit_evidence', fields: permit }),
+    JSON.stringify({ target: 'canaveral::vm_permit_evidence', fields: { ...permit, workload: vmId } })].join('\n');
   const receipts = guest(t, `journalctl() { printf '%s\\n' "$JOURNAL"; }
     drain_main ${c1} receipts ${workload} 1766000000
     drain_main ${c1} permits ${workload} 1766000000
@@ -631,5 +683,5 @@ test('phase1 drain move guest reads host scopes, supervisor records and workload
   assert.equal(found.length, 1);
   assert.equal(found[0].placementGeneration, 3);
   assert.deepEqual(found[0].sender, { nodeId: node(6) });
-  assert.deepEqual(permits, []);
+  assert.deepEqual(permits, [permit]);
 });
