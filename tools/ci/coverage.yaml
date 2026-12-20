@@ -12517,6 +12517,7 @@ coverage:
       - job: core/foundation
         tests:
           - canaverald-bin::node_enrolment::control::loss_detector::tests::protected_suspicion_survives_election_and_committed_renewal_clears_it
+          - canaverald-bin::node_enrolment::control::loss_detector::cadence::a_renewal_inside_an_interval_cancels_only_that_interval
   - capabilities:
       - feature:lab-loss-timing-profile-guest-file
       - feature:lease-loss-timing-profile-committed-event
@@ -12536,6 +12537,11 @@ coverage:
           - canaverald-bin::node_enrolment::control::loss_detector::turnover::timed_loss_refuses_missing_bounds_and_waits_out_pins_and_turnover
           - canaverald-bin::node_enrolment::control::loss_detector::replacement::silence_to_replacement_survives_turnover_and_reopen
           - canaverald-bin::node_enrolment::control::loss_detector::replacement::enablement::opted_out_installation_stays_disabled_when_successor_requests_failover
+          - canaverald-bin::node_enrolment::control::loss_detector::cadence::the_leader_records_loss_and_places_within_a_second_of_admission
+          - canaverald-bin::node_enrolment::control::loss_detector::cadence::lost_leadership_pauses_loss_and_replacement_until_it_returns
+          - canaverald-bin::node_enrolment::control::loss_detector::cadence::a_run_of_committed_steps_stops_at_the_budget
+          - canaverald-bin::node_enrolment::control::loss_detector::cadence::every_pass_schedules_the_next_one_in_the_future
+          - canaverald-bin::node_enrolment::control::loss_detector::cadence::committed_steps_continue_at_once_and_waits_are_bounded
           - canaverald::control_renewal::tests::loss_timing_gate_requires_committed_lab_mode_for_lab_bounds
       - job: core/foundation-store
         tests:

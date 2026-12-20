@@ -852,9 +852,24 @@ boot from reaching a new cluster. The setting never turns on lab timing
 mode. A `measured-lab` profile authorizes loss only in an installation
 bootstrapped with `loss_timing_lab`.
 
-Loss proposals are serialized before the next silence sample. A slow
-proposal can delay suspect detection. Only full intervals after a sample
-can count toward suspicion.
+Only full five-second intervals after a sample count toward suspicion.
+The leader samples the start of each interval before it proposes any loss,
+and it completes the interval only after a full interval on the boot clock.
+A slow proposal can delay the next sample but cannot shorten an interval.
+
+Between interval boundaries the detector retries a loss that Raft has not
+admitted yet about once a second, from a fresh read behind a barrier in the
+leader's term. A missing, unqualified or incomplete profile is checked again
+only at the next interval. After a committed loss closes a host's authority,
+the leader starts mesh revocation in the same pass and asks for the next
+replacement step as soon as each step commits. While survivors have not
+acknowledged the revocation it reads them back every 250 ms. A run of
+committed steps for one host stops after eight and resumes after a
+readback. A step the store could not serve is retried after a second, and
+a rejected or settled step with the heartbeat. Calls never overlap, the
+loop sleeps at least 10 ms between passes, and every write still passes the
+store's lease, profile, quorum, membership and mesh exclusion checks. These
+intervals pace the detector only; they are not installation settings.
 
 For staged VM execution, `ProtectedVmHost::prepare_for_renewal` pins the
 verified placement roster and lease duration when it creates the

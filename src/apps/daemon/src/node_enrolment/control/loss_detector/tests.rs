@@ -8,6 +8,41 @@ use canaveral_domain::{
 use canaveral_store::replication::MemoryNetwork;
 use std::sync::Arc;
 
+/// The replicated fixtures share stores, so the tests pass them as they are.
+impl Control for Arc<SqliteStore> {
+    async fn failover(&self) -> bool {
+        <SqliteStore as Control>::failover(self).await
+    }
+
+    async fn authority(&self) -> Option<LeaderCommandAuthority> {
+        <SqliteStore as Control>::authority(self).await
+    }
+
+    async fn barrier(&self, authority: LeaderCommandAuthority) -> bool {
+        <SqliteStore as Control>::barrier(self, authority).await
+    }
+
+    async fn state(&self) -> Option<DetectorState> {
+        <SqliteStore as Control>::state(self).await
+    }
+
+    async fn propose(&self, authority: LeaderCommandAuthority, command: Command) -> bool {
+        <SqliteStore as Control>::propose(self, authority, command).await
+    }
+
+    async fn loss_applied(&self, command: Command) -> bool {
+        <SqliteStore as Control>::loss_applied(self, command).await
+    }
+
+    async fn advance(
+        &self,
+        node: NodeActor,
+        observation: &mut ReplacementObservation,
+    ) -> ReplacementStep {
+        <SqliteStore as Control>::advance(self, node, observation).await
+    }
+}
+
 pub(super) const SECOND: u64 = 1_000_000_000;
 pub(super) const ORIGIN: Uuid = Uuid::from_u128(871);
 
