@@ -26,7 +26,7 @@ mesh_report=/run/canaveral-core/mesh-status.json
 # execution here: a root-owned regular file in a root-owned directory that
 # neither group nor others can write.
 sleep_dir=/run/canaveral-lab-sleep
-private_dir='^0:[0-7]?[0-7][0145][0145]$'
+reader_gid=
 # The supervisor refuses a request with less than 30 s left; the helper
 # leaves it 5 s more to read the file.
 sleep_lead_ns=35000000000
@@ -254,12 +254,22 @@ verify_armed() {
   fi
 }
 
-# A root-owned directory that neither group nor others can write, created
-# private when it is missing.
+# Publish the directory with its final group and mode. An inaccessible
+# directory can use up the worker's single poll even before a request exists.
 safe_dir() {
-  if [[ ! -e $sleep_dir && ! -L $sleep_dir && ${1:-} == create ]]; then mkdir -m 0700 -- "$sleep_dir"; fi
-  [[ -d $sleep_dir && ! -L $sleep_dir && $(stat -c '%u:%a' -- "$sleep_dir") =~ $private_dir ]] ||
-    die 'the lab sleep directory is not root-owned and private'
+  local staging
+  reader_gid=$(id -g canaveral-supervisor) || die 'no supervisor group'
+  [[ $reader_gid =~ ^[1-9][0-9]{0,9}$ ]] || die 'invalid supervisor group'
+  if [[ ! -e $sleep_dir && ! -L $sleep_dir && ${1:-} == create ]]; then
+    staging=$(mktemp -d -- "$sleep_dir.XXXXXXXX")
+    if ! chgrp -- "$reader_gid" "$staging" || ! chmod 0750 "$staging" ||
+       ! mv -n -T -- "$staging" "$sleep_dir" || [[ -d $staging ]]; then
+      rmdir -- "$staging" 2>/dev/null || true
+      die 'could not publish the supervisor request directory'
+    fi
+  fi
+  [[ -d $sleep_dir && ! -L $sleep_dir && $(stat -c '%u:%g:%a' -- "$sleep_dir") == "0:$reader_gid:750" ]] ||
+    die 'the lab sleep directory is not root-owned and private to the supervisor group'
 }
 
 # Create the request exclusively and atomically. The body goes into a
@@ -269,7 +279,7 @@ safe_dir() {
 # link: while two names share the file it has two links, and a supervisor
 # that reads it then refuses it and uses up the execution's only request.
 # The supervisor never sees a partial request, and nothing is replaced. The
-# published file is then read back: one link, root-owned, mode 0600, these
+# published file is then read back: one link, root-owned, mode 0640, these
 # exact bytes. sleep-clear removes either name after any interruption.
 sleep_request() {
   local execution=$1 permit=$2 boot=$3 nonce=$4 not_after=$5 installation=$6 node=$7 core=$8 supervisor=$9
@@ -293,19 +303,24 @@ sleep_request() {
     --arg not_after "$not_after" '{execution:$execution, permit:$permit, boot:$boot, nonce:$nonce, not_after_ns:$not_after}')
   (set -o noclobber; printf '%s' "$body" > "$temp") || die 'cannot create the temporary sleep request'
   [[ -f $temp && ! -L $temp && $(stat -c '%u:%a:%h' -- "$temp") == 0:600:1 ]] || die 'unexpected temporary sleep request'
+  if ! chgrp -- "$reader_gid" "$temp" || ! chmod 0640 "$temp" ||
+     [[ $(stat -c '%u:%g:%a:%h' -- "$temp") != "0:$reader_gid:640:1" ]]; then
+    rm -f -- "$temp"
+    die 'incorrect sleep request group or mode'
+  fi
   mv -n -T -- "$temp" "$request" 2>/dev/null || true
   if [[ -e $temp || -L $temp ]]; then
     rm -f -- "$temp"
     die 'a sleep request for this execution already exists'
   fi
   written=$(boottime_ns)
-  published=$(stat -c '%u:%a:%h:%s' -- "$request" 2>/dev/null) || published=
-  [[ -f $request && ! -L $request && $published == "0:600:1:${#body}" && $(cat -- "$request") == "$body" ]] ||
+  published=$(stat -c '%u:%g:%a:%h:%s' -- "$request" 2>/dev/null) || published=
+  [[ -f $request && ! -L $request && $published == "0:$reader_gid:640:1:${#body}" && $(cat -- "$request") == "$body" ]] ||
     die 'the published sleep request differs from the one written'
   jq -nc --arg boot "$boot" --arg before "$before" --arg written "$written" --arg path "$request" --argjson body "$body" \
     --argjson size "${#body}" '
     {boot:$boot, sampled_boottime_ns:$before, written_boottime_ns:$written, path:$path, request:$body,
-     published:{owner:0, mode:"600", links:1, size:$size}}'
+     published:{owner:0, mode:"640", group:"canaveral-supervisor", links:1, size:$size}}'
 }
 
 # Remove only the request this nonce wrote, and its temporary file. Running

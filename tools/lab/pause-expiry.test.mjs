@@ -376,7 +376,7 @@ function world(planned, scenario = {}) {
           const body = { execution: exec, permit: granted, boot: bootArg, nonce: requestNonce, not_after_ns: notAfter };
           return { boot: target.boot_id, sampled_boottime_ns: sampled, written_boottime_ns: String(round10(clock)),
             path: scenario.otherPath ? '/run/canaveral-lab-sleep/other.json' : sleepRequestPath(exec), request: body,
-            published: { owner: 0, mode: '600', links: scenario.linked ? 2 : 1, size: JSON.stringify(body).length } };
+            published: { owner: 0, mode: '640', group: 'canaveral-supervisor', links: scenario.linked ? 2 : 1, size: JSON.stringify(body).length } };
         }
         case 'sleep-clear': {
           state.clears++;
@@ -499,7 +499,7 @@ test('phase1 pause expiry passes on the supervisor\'s paused, empty and woke rec
   assert.deepEqual(io.calls[sent].slice(3), [execution, permit, boot(4), nonce, deadline, installation, node(4),
     '4'.repeat(32), 'a'.repeat(32), '321', '99']);
   assert.equal(evidence.records.armed[0].armed.at(-1).deadline_ns, deadline);
-  assert.deepEqual(evidence.request.result.published, { owner: 0, mode: '600', links: 1,
+  assert.deepEqual(evidence.request.result.published, { owner: 0, mode: '640', group: 'canaveral-supervisor', links: 1,
     size: JSON.stringify(evidence.request.body).length });
   // Only read verbs and the request pair reach the guests: no QMP, signal, rule or unit change.
   const verbs = new Set(io.calls.filter(call => call[0] === 'deploy' || call[0] === 'guest').map(call => call[2]));
@@ -778,12 +778,16 @@ function helperFixture(t) {
   journal(...armed);
   const stub = (name, body) => writeFileSync(join(bin, name), body, { mode: 0o755 });
   stub('uname', '#!/bin/sh\ncase "$1" in -s) echo Linux ;; -m) echo aarch64 ;; esac\n');
+  stub('id', '#!/bin/sh\n[ "$1" = -g ] && [ "$2" = canaveral-supervisor ] || exit 9\necho "${LAB_GID:-601}"\n');
+  stub('chgrp', '#!/bin/sh\n[ "$1" = -- ] && [ "$2" = 601 ] && [ -e "$3" ] || exit 9\n');
   stub('stat', `#!/bin/bash
 path=\${@: -1}
 case $2 in
   '%u:%a') if [[ -d $path ]]; then echo "\${LAB_DIR_STAT:-0:700}"; else echo "\${LAB_FILE_STAT:-0:600}"; fi ;;
   '%u:%a:%h') echo "\${LAB_FILE_STAT:-0:600}:$(ls -ld "$path" | awk '{print $2}')" ;;
-  '%u:%a:%h:%s') echo "\${LAB_FILE_STAT:-0:600}:$(ls -ld "$path" | awk '{print $2}'):$(wc -c < "$path" | tr -d ' ')" ;;
+  '%u:%g:%a') echo "\${LAB_DIR_STAT:-0:601:750}" ;;
+  '%u:%g:%a:%h') echo "\${LAB_READY_STAT:-0:601:640}:$(ls -ld "$path" | awk '{print $2}')" ;;
+  '%u:%g:%a:%h:%s') echo "\${LAB_PUBLISHED_STAT:-0:601:640}:$(ls -ld "$path" | awk '{print $2}'):$(wc -c < "$path" | tr -d ' ')" ;;
   '%u:%s') echo "\${LAB_FILE_UID:-0}:$(wc -c < "$path" | tr -d ' ')" ;;
   '%u') echo "\${LAB_FILE_UID:-0}" ;;
   '%s') wc -c < "$path" | tr -d ' ' ;;
@@ -808,6 +812,7 @@ esac
   // changes the published bytes after it.
   stub('mv', `#!/bin/bash
 [[ $1 == -n && $2 == -T && $3 == -- && $# == 5 ]] || exit 9
+if [[ -d $4 && ! -e $5 ]]; then exec /bin/mv -- "$4" "$5"; fi
 printf '%s\\n' "$4 $5" >> "${join(root, 'mv-args')}"
 [[ -z \${LAB_RACE:-} ]] || printf '{}' > "$5"
 if [[ -e $5 || -L $5 ]]; then exit 1; fi
@@ -907,14 +912,14 @@ test('phase1 pause expiry guest writes one exact private sleep request only for 
   const body = { execution, permit, boot: boot(4), nonce, not_after_ns: '200000000000' };
   assert.deepEqual(JSON.parse(made.stdout.replaceAll(fixture.guest, '')), { boot: boot(4), sampled_boottime_ns: '100000000000',
     written_boottime_ns: '100000000000', path: sleepRequestPath(execution), request: body,
-    published: { owner: 0, mode: '600', links: 1, size: JSON.stringify(body).length } });
+    published: { owner: 0, mode: '640', group: 'canaveral-supervisor', links: 1, size: JSON.stringify(body).length } });
   // Published by one no-clobber rename of the temporary name, never by a second link.
   assert.deepEqual(readFileSync(join(fixture.root, 'mv-args'), 'utf8').split('\n'), [`${fixture.temp} ${fixture.request}`, '']);
   assert.equal(readFileSync(fixture.request, 'utf8'), JSON.stringify(body));
   assert.deepEqual(Object.keys(JSON.parse(readFileSync(fixture.request, 'utf8'))), ['execution', 'permit', 'boot', 'nonce', 'not_after_ns']);
-  assert.equal(statSync(fixture.request).mode & 0o777, 0o600);
+  assert.equal(statSync(fixture.request).mode & 0o777, 0o640);
   assert.equal(statSync(fixture.request).nlink, 1);
-  assert.equal(statSync(fixture.sleepDir).mode & 0o777, 0o700);
+  assert.equal(statSync(fixture.sleepDir).mode & 0o777, 0o750);
   assert.ok(!existsSync(fixture.temp));
   assert.equal(JSON.parse(fixture.call('h1', 'vm', [execution]).stdout).request.nonce, nonce);
   // A second request for the execution is refused and leaves the first.
@@ -948,6 +953,11 @@ test('phase1 pause expiry guest writes one exact private sleep request only for 
     ['stopped', requestArgs(), f => f.journal(...f.armed, f.placement({ event: 'stop', permit, stopped_ns: '1', cause: 'unrequested' })),
       {}, /not the one the supervisor armed/],
     ['too close', requestArgs(), f => writeFileSync(join(f.guest, 'proc/uptime'), '166.00 1.00\n'), {}, /too close/],
+    ['worker in root group', requestArgs(), () => {}, { LAB_GID: '0' }, /invalid supervisor group/],
+    ['other directory group', requestArgs(), f => mkdirSync(f.sleepDir), { LAB_DIR_STAT: '0:199:750' }, /not root-owned and private/],
+    ['unreadable directory', requestArgs(), f => mkdirSync(f.sleepDir), { LAB_DIR_STAT: '0:601:700' }, /not root-owned and private/],
+    ['unreadable request', requestArgs(), () => {}, { LAB_READY_STAT: '0:601:600' }, /incorrect sleep request group/],
+    ['foreign published group', requestArgs(), () => {}, { LAB_PUBLISHED_STAT: '0:198:640' }, /published sleep request differs/],
     ['unsafe directory', requestArgs(), f => mkdirSync(f.sleepDir), { LAB_DIR_STAT: '0:777' }, /not root-owned and private/],
     ['foreign directory', requestArgs(), f => mkdirSync(f.sleepDir), { LAB_DIR_STAT: '1000:700' }, /not root-owned and private/],
     ['linked directory', requestArgs(), f => symlinkSync(f.root, f.sleepDir), {}, /not root-owned and private/],
@@ -964,7 +974,7 @@ test('phase1 pause expiry guest writes one exact private sleep request only for 
     assert.match(result.stderr, pattern, `${label}: ${result.stderr}`);
     // A racing request stays as it was and the temporary name is gone.
     if (label === 'racing request') assert.equal(readFileSync(each.request, 'utf8'), '{}');
-    else assert.ok(!existsSync(each.request) || ['linked directory', 'changed bytes'].includes(label), label);
+    else assert.ok(!existsSync(each.request) || ['linked directory', 'changed bytes', 'foreign published group'].includes(label), label);
     assert.ok(!existsSync(each.temp) || label === 'leftover temporary', label);
   }
   assert.match(fixture.call('h1', 'sleep-request', requestArgs().slice(1)).stderr, /eleven arguments/);

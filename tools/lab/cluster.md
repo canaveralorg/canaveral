@@ -1153,8 +1153,9 @@ Preflight refuses before any fault unless all of these hold:
 
 The supervisor reads `/run/canaveral-lab-sleep/<execution>.json` only on a
 guest with `/etc/canaveral-lab-guest`, only for a protected VM it is running
-with at least 30 seconds left. The directory and file must be root-owned,
-and neither group nor others may write them. The file holds exactly these
+with at least 30 seconds left. Root owns both paths. The supervisor's
+primary group can traverse and read the directory and read the file.
+Only root can change them. The file holds exactly these
 keys, every value a string:
 
 ```json
@@ -1188,16 +1189,18 @@ target, all of these:
   other lab sleep record (any of them means the execution's one request is
   used up);
 - at least 35 seconds left;
-- a root-owned private directory, created with mode 0700 if it is missing;
+- a root-owned directory with group `canaveral-supervisor` and mode `0750`,
+  renamed into place only after those permissions are set;
 - no request for the execution yet.
 
 It creates the body in `.<execution>.<nonce>.tmp` with `O_EXCL`, mode 0600,
-then renames it to the request name with `mv -n -T`, which renames with
+sets the supervisor group and mode `0640`, then publishes it with
+`mv -n -T`. This uses
 `RENAME_NOREPLACE` and leaves the temporary name if any file has the request
 name; the helper then removes the temporary name and refuses. It never
 hard-links: while two names share the file it has two links, and a
 supervisor that reads it then refuses it and uses up the execution's only
-request. The helper reads the published file back, root-owned, mode 0600,
+request. The helper checks root ownership, the supervisor group, mode `0640`,
 one link and the exact bytes, and returns its path, body and that check; the
 runner requires all of them. The supervisor never sees a partial file and
 nothing is replaced. `sleep-clear EXECUTION NONCE` removes the

@@ -485,7 +485,7 @@ export async function runPauseExpiry(plan, io, output) {
     requirePause(!sent.error && JSON.stringify(sent.value?.request) === JSON.stringify(request) &&
       sent.value.path === evidence.request.path && sent.value.boot === target.boot_id &&
       ns.test(sent.value.sampled_boottime_ns ?? '') && ns.test(sent.value.written_boottime_ns ?? '') &&
-      published?.owner === 0 && published.mode === '600' && published.links === 1 &&
+      published?.owner === 0 && published.mode === '640' && published.group === 'canaveral-supervisor' && published.links === 1 &&
       published.size === Buffer.byteLength(JSON.stringify(request)),
     `The sleep request was not confirmed written${sent.error ? `: ${sent.error}` : ''}.`);
     evidence.request.created = true;
