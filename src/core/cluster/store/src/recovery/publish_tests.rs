@@ -4,12 +4,89 @@
 
 use super::intake::{approval, dump, operator_key, sign, NOW};
 use super::*;
-use crate::replication::{control_state, save_control_state, ControlState};
-use canaveral_domain::Store as _;
+use crate::replication::{control_state, save_control_state, ControlState, MembershipDomainEffect};
+use canaveral_domain::{
+    persistence::{Reader as _, Record, RecordKey, Transaction as _},
+    Collection, Node, Object, PublicControlCa, Resource, Store as _, Subject,
+};
 use std::path::Path;
 
 const CANDIDATE: u128 = 1;
 const SOURCE: u128 = 2;
+const EFFECT: &str = "test-control-role/1";
+
+/// The daemon's control-role effect under a version: Cluster's own rule
+/// clears the control role and the recorded CA of the exact incarnation.
+struct ControlEffect(&'static str);
+
+impl MembershipDomainEffect for ControlEffect {
+    fn version(&self) -> &str {
+        self.0
+    }
+
+    fn eligible_learner(
+        &self,
+        _: Option<&canaveral_domain::Node>,
+        _: &crate::replication::Peer,
+        _: &canaveral_domain::PublicControlCa,
+        _: Option<&[u8]>,
+    ) -> bool {
+        true
+    }
+
+    fn remove_control_authority(
+        &self,
+        rows: &mut dyn canaveral_domain::persistence::Transaction,
+        identity: PeerIdentity,
+        _: LogPosition,
+    ) -> StorageResult<()> {
+        canaveral_domain::remove_control_authority(
+            rows,
+            canaveral_domain::NodeActor {
+                node_id: identity.node_id,
+                incarnation: identity.incarnation,
+            },
+        )
+    }
+}
+
+/// An effect that projects nothing, or fails, under the right version.
+struct BrokenEffect {
+    fail: bool,
+}
+
+impl MembershipDomainEffect for BrokenEffect {
+    fn version(&self) -> &str {
+        EFFECT
+    }
+
+    fn eligible_learner(
+        &self,
+        _: Option<&canaveral_domain::Node>,
+        _: &crate::replication::Peer,
+        _: &canaveral_domain::PublicControlCa,
+        _: Option<&[u8]>,
+    ) -> bool {
+        true
+    }
+
+    fn remove_control_authority(
+        &self,
+        _: &mut dyn canaveral_domain::persistence::Transaction,
+        _: PeerIdentity,
+        _: LogPosition,
+    ) -> StorageResult<()> {
+        if self.fail {
+            Err(StoreError::Unavailable)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn effect() -> Arc<dyn MembershipDomainEffect> {
+    Arc::new(ControlEffect(EFFECT))
+}
 
 /// A replicated store that ran its own installation, frozen on a stable
 /// roster with the operator's recovery key registered.
@@ -261,6 +338,7 @@ async fn publish_to(candidate: &Survivor, target: &Path) -> Result<PublishReceip
         &candidate.path,
         candidate.local,
         target,
+        effect(),
     )
     .await
 }
@@ -299,6 +377,179 @@ fn entries(directory: &Path) -> Vec<String> {
     names
 }
 
+fn node_key(id: Uuid) -> RecordKey {
+    RecordKey::Subject(Subject::Object(Object {
+        collection: Collection::Nodes,
+        id,
+    }))
+}
+
+/// Every node row of a store.
+fn nodes(path: &Path) -> BTreeMap<Uuid, Node> {
+    let db = Connection::open(path).unwrap();
+    let rows = crate::records::Rows::new(&db, None);
+    let mut nodes = BTreeMap::new();
+    let mut after = None;
+    loop {
+        let page = rows.objects(Collection::Nodes, after, 128).unwrap();
+        let Some((last, _)) = page.last() else {
+            return nodes;
+        };
+        after = Some(last.id);
+        for (_, record) in page {
+            if let Record::Resource(Resource::Node(node)) = record {
+                nodes.insert(node.id, node);
+            }
+        }
+    }
+}
+
+/// Every domain record except the committed epoch and the named nodes.
+fn records_except(path: &Path, ids: &[Uuid]) -> Vec<Vec<rusqlite::types::Value>> {
+    let keys: Vec<_> = ids
+        .iter()
+        .map(|id| rusqlite::types::Value::Blob(encode(&node_key(*id)).unwrap()))
+        .collect();
+    let mut rows = records(path);
+    rows.retain(|row| !keys.contains(&row[0]));
+    rows
+}
+
+/// D34: the published nodes are the replayed ones, with exactly `revoked`
+/// stripped of the control role and CA as Cluster's rule does it.
+fn assert_authority(path: &Path, before: &BTreeMap<Uuid, Node>, revoked: &[Uuid]) {
+    let after = nodes(path);
+    assert_eq!(
+        after.keys().collect::<Vec<_>>(),
+        before.keys().collect::<Vec<_>>()
+    );
+    for (id, node) in before {
+        let mut expected = node.clone();
+        if revoked.contains(id) {
+            assert!(node.cluster.roles.control || node.cluster.control_ca.is_some());
+            expected.cluster.roles.control = false;
+            expected.cluster.control_ca = None;
+            expected.version += 1;
+        }
+        assert_eq!(after[id], expected, "{id}");
+    }
+}
+
+/// The authorities a joining node would be given, as the control API
+/// builds them from the node rows.
+fn join_authorities(installation_id: Uuid, nodes: &[Node]) -> Vec<PublicControlCa> {
+    canaveral_domain::JoinMaterial::from_nodes(installation_id, nodes).authorities
+}
+
+fn control_ca() -> PublicControlCa {
+    let key = rcgen::KeyPair::generate().unwrap();
+    let mut params = rcgen::CertificateParams::default();
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    PublicControlCa::from_der(params.self_signed(&key).unwrap().der()).unwrap()
+}
+
+fn snapshot_bytes(path: &Path) -> Vec<u8> {
+    let db = Connection::open(path).unwrap();
+    let mut statement = db
+        .prepare("SELECT data FROM snapshot_chunks ORDER BY position")
+        .unwrap();
+    let chunks = statement
+        .query_map([], |row| row.get::<_, Vec<u8>>(0))
+        .unwrap();
+    chunks.flat_map(Result::unwrap).collect()
+}
+
+fn holds(haystack: &[u8], needle: &str) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle.as_bytes())
+}
+
+/// Two survivors of four on a trusted roster. Every voter and the learner
+/// hold a CA. The selected image's domain grants control authority to each
+/// of them, to voter 4 under a newer incarnation than the roster names and
+/// to node 6, which the roster does not name; host 7 has no control role.
+async fn trusted_pair() -> (Survivor, Survivor, BTreeMap<Uuid, PublicControlCa>) {
+    let candidate = Survivor::new(CANDIDATE).await;
+    let source = Survivor::with_snapshot(SOURCE, true).await;
+    let activation = candidate.membership().log_id().unwrap();
+    let intent = intent(4, [3, 4], activation);
+    let cas: BTreeMap<_, _> = (1..=6)
+        .map(|node| (Uuid::from_u128(node), control_ca()))
+        .collect();
+    let members: BTreeMap<_, _> = (1..=5)
+        .map(|node| {
+            let id = Uuid::from_u128(node);
+            let mut member = raft::Member::new(id);
+            member.ca = Some(cas[&id].clone());
+            (id, member)
+        })
+        .collect();
+    let roster = Membership::new(
+        Some(activation),
+        raft::Voters::new(vec![intent.voters.clone()], members).unwrap(),
+    );
+    let template = nodes(&source.path).remove(&source.local.node_id).unwrap();
+    assert_eq!(template.cluster.incarnation, 1);
+    for survivor in [&candidate, &source] {
+        save_raft_state(&survivor.db(), raft::MEMBERSHIP, &roster).unwrap();
+    }
+    let db = source.db();
+    let mut rows = crate::records::Rows::new(&db, None);
+    for node in 1..=7 {
+        let id = Uuid::from_u128(node);
+        let mut row = template.clone();
+        row.id = id;
+        row.name = format!("Node {node}");
+        row.cluster.roles.control = node <= 6;
+        row.cluster.control_ca = cas.get(&id).cloned();
+        if node == 4 {
+            row.cluster.incarnation = 2;
+        }
+        rows.put(node_key(id), Record::Resource(Resource::Node(row)))
+            .unwrap();
+    }
+    drop(db);
+    source.extend(candidate.applied().committed_leader_id().term + 1);
+    pledge(&candidate, Some(&source), &intent).await;
+    seed(&candidate, &source).await;
+    (candidate, source, cas)
+}
+
+/// Leave the stale files an interrupted conversion of the staging database
+/// could leave: a write-ahead log with a committed transaction that would
+/// remove the publication record, its index and a journal.
+fn plant_stale_sidecars(target: &Path) {
+    let staging = crate::recovery::publish::sibling(target, ".publish");
+    let scratch = tempfile::tempdir().unwrap();
+    let copy = scratch.path().join("copy.db");
+    std::fs::copy(&staging, &copy).unwrap();
+    let db = Connection::open(&copy).unwrap();
+    let mode: String = db
+        .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+    db.execute_batch("PRAGMA wal_autocheckpoint=0").unwrap();
+    db.execute(
+        "DELETE FROM raft_state WHERE key = ?1",
+        [crate::recovery::publish::PUBLICATION],
+    )
+    .unwrap();
+    for suffix in ["-wal", "-shm"] {
+        std::fs::copy(
+            crate::recovery::publish::sibling(&copy, suffix),
+            crate::recovery::publish::sibling(&staging, suffix),
+        )
+        .unwrap();
+    }
+    drop(db);
+    std::fs::write(
+        crate::recovery::publish::sibling(&staging, "-journal"),
+        b"stale",
+    )
+    .unwrap();
+}
+
 #[tokio::test]
 async fn the_candidate_boots_another_survivors_image_under_its_own_id_as_sole_voter() {
     let (candidate, source, seed) = seeded_pair().await;
@@ -309,8 +560,9 @@ async fn the_candidate_boots_another_survivors_image_under_its_own_id_as_sole_vo
     assert_eq!(seed.boot_node_id, candidate.local.node_id, "D123");
     assert!(seed.selected.snapshot_base.is_some());
     let frozen = (frozen_bytes(&candidate), frozen_bytes(&source));
-    let replayed = source.records();
-    assert_ne!(replayed, candidate.records());
+    let replayed = records_except(&source.path, &[source.local.node_id]);
+    let replayed_nodes = nodes(&source.path);
+    assert_ne!(source.records(), candidate.records());
 
     let (_directory, path) = target();
     let receipt = publish_to(&candidate, &path).await.unwrap();
@@ -325,9 +577,11 @@ async fn the_candidate_boots_another_survivors_image_under_its_own_id_as_sole_vo
     assert!(receipt.membership.term > seed.selected.last_log.term);
 
     // The published image keeps the selected survivor's replayed state and
-    // none of its local recovery journal or old-epoch snapshot.
+    // none of its local recovery journal or old-epoch snapshot. The source
+    // voter's own row loses the control role it held in the old epoch (D34).
     let published = dump(&path);
-    assert_eq!(records(&path), replayed);
+    assert_eq!(records_except(&path, &[source.local.node_id]), replayed);
+    assert_authority(&path, &replayed_nodes, &[source.local.node_id]);
     assert_eq!(committed_epoch(&path), marker.epoch);
     for table in [
         "recovery_surrender",
@@ -425,7 +679,7 @@ async fn publish_crash_child() {
         node_id: Uuid::from_u128(CANDIDATE),
         epoch: canaveral_domain::INITIAL_EPOCH,
     };
-    let _ = publish(RecoveryEntry::Enabled, path, candidate, target).await;
+    let _ = publish(RecoveryEntry::Enabled, path, candidate, target, effect()).await;
     panic!("expected a crash inside the publication");
 }
 
@@ -454,6 +708,20 @@ async fn publication_completes_or_confirms_after_a_crash_and_after_start() {
             if point == "staged" { &staged } else { &renamed },
             "{point}"
         );
+        if point == "staged" {
+            // A conversion interrupted beside the staged file leaves its
+            // write-ahead log and index; the retry discards them unread.
+            plant_stale_sidecars(&path);
+            assert_eq!(
+                entries(directory.path()),
+                [
+                    "recovered.db.publish",
+                    "recovered.db.publish-journal",
+                    "recovered.db.publish-shm",
+                    "recovered.db.publish-wal",
+                ]
+            );
+        }
 
         // The retry finishes or confirms the same publication.
         assert_eq!(publish_to(&candidate, &path).await.unwrap(), expected);
@@ -509,6 +777,7 @@ async fn publish_refuses_each_missing_premise_and_leaves_no_store() {
                     epoch: 1
                 },
                 &path,
+                effect(),
             )
             .await
             .unwrap_err()
@@ -556,9 +825,15 @@ async fn publish_refuses_each_missing_premise_and_leaves_no_store() {
     // Only the approved candidate publishes.
     assert_eq!(
         refuse(
-            publish(RecoveryEntry::Enabled, &source.path, source.local, &path)
-                .await
-                .unwrap_err()
+            publish(
+                RecoveryEntry::Enabled,
+                &source.path,
+                source.local,
+                &path,
+                effect()
+            )
+            .await
+            .unwrap_err()
         ),
         SurrenderError::ReceiptMismatch
     );
@@ -635,9 +910,15 @@ async fn publish_refuses_each_missing_premise_and_leaves_no_store() {
         .unwrap();
     let (directory, path) = target();
     assert_eq!(
-        publish(RecoveryEntry::Enabled, &bare.path, bare.local, &path)
-            .await
-            .unwrap_err(),
+        publish(
+            RecoveryEntry::Enabled,
+            &bare.path,
+            bare.local,
+            &path,
+            effect()
+        )
+        .await
+        .unwrap_err(),
         SurrenderError::InstallationUnrecorded
     );
     assert!(entries(directory.path()).is_empty());
@@ -677,4 +958,276 @@ async fn a_trusted_roster_starts_a_trust_chain_of_its_own_epoch() {
     assert_eq!(first["epoch"], 2);
     assert!(first["predecessor"].is_null());
     assert_eq!(trust["voter_activations"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn publication_takes_control_authority_from_every_old_issuer() {
+    let (candidate, source, cas) = trusted_pair().await;
+    let installation = candidate.local.installation_id;
+    let frozen = (frozen_bytes(&candidate), frozen_bytes(&source));
+    let before = nodes(&source.path);
+    let all: Vec<_> = before.values().cloned().collect();
+    assert_eq!(join_authorities(installation, &all).len(), 6);
+    let revoked: Vec<_> = (2..=6).map(Uuid::from_u128).collect();
+    let untouched = records_except(&source.path, &revoked);
+    let changes = dump(&source.path)["changes"].len();
+
+    let (_directory, path) = target();
+    let receipt = publish_to(&candidate, &path).await.unwrap();
+    assert_eq!(receipt.domain_effect, EFFECT);
+    let own = cas[&candidate.local.node_id].clone();
+
+    // The removed voters, the learner, the voter row of a newer incarnation
+    // and the node outside the roster all lose the control role and CA in
+    // the publication itself; the candidate's row and the host stay as
+    // they were, and so does every other record.
+    assert_authority(&path, &before, &revoked);
+    assert_eq!(records_except(&path, &revoked), untouched);
+    let published: Vec<_> = nodes(&path).into_values().collect();
+    assert_eq!(
+        join_authorities(installation, &published),
+        std::slice::from_ref(&own)
+    );
+    let feed = dump(&path).remove("changes").unwrap();
+    assert_eq!(feed.len(), changes + revoked.len());
+    let announced: BTreeSet<_> = feed[changes..]
+        .iter()
+        .map(|row| {
+            let rusqlite::types::Value::Blob(data) = &row[1] else {
+                panic!("change data is a blob");
+            };
+            match decode::<canaveral_domain::ChangeRecord>(data).unwrap() {
+                canaveral_domain::ChangeRecord {
+                    subject: Subject::Object(object),
+                    change: canaveral_domain::Change::Upsert { .. },
+                    ..
+                } => object.id,
+                other => panic!("unexpected change {other:?}"),
+            }
+        })
+        .collect();
+    assert_eq!(announced, revoked.iter().copied().collect());
+    let db = Connection::open(&path).unwrap();
+    let trust = crate::replication::applied_trust(&db, receipt.marker).unwrap();
+    assert_eq!(
+        trust.issuers.keys().copied().collect::<Vec<_>>(),
+        [candidate.local.node_id]
+    );
+    drop(db);
+
+    // Started, the store trusts only the candidate for mesh TLS and join
+    // material, and the snapshot Raft rebuilds carries no other authority.
+    let (_network, store) = start(&path, receipt.marker).await;
+    assert_eq!(
+        store
+            .applied_trust()
+            .borrow()
+            .issuers
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
+        [candidate.local.node_id]
+    );
+    let control = store.read_control_snapshot().await.unwrap().unwrap();
+    assert_eq!(
+        join_authorities(installation, &control.nodes),
+        std::slice::from_ref(&own)
+    );
+    store
+        .propose(crate::tests::initialise(store.identity()))
+        .await
+        .unwrap();
+    let health = store.health().await.unwrap();
+    assert!(health.snapshot_last_index >= Some(receipt.membership.index));
+    store.shutdown().await.unwrap();
+    let image = snapshot_bytes(&path);
+    assert!(holds(&image, own.certificate()));
+    for id in &revoked {
+        assert!(!holds(&image, cas[id].certificate()), "{id}");
+    }
+
+    // After a restart nothing returns.
+    let (_network, store) = start(&path, receipt.marker).await;
+    let control = store.read_control_snapshot().await.unwrap().unwrap();
+    assert_eq!(join_authorities(installation, &control.nodes), [own]);
+    assert_eq!(store.applied_trust().borrow().issuers.len(), 1);
+    store.shutdown().await.unwrap();
+
+    // A retry confirms the publication; one under another effect version
+    // is a different publication. Neither writes anything.
+    let started = dump(&path);
+    assert_eq!(publish_to(&candidate, &path).await.unwrap(), receipt);
+    assert_eq!(
+        publish(
+            RecoveryEntry::Enabled,
+            &candidate.path,
+            candidate.local,
+            &path,
+            Arc::new(ControlEffect("other/1")),
+        )
+        .await,
+        Err(SurrenderError::ConflictingPublication)
+    );
+    assert_eq!(dump(&path), started);
+    // The frozen stores keep their old authority as evidence, untouched.
+    assert_eq!((frozen_bytes(&candidate), frozen_bytes(&source)), frozen);
+    assert_eq!(nodes(&source.path), before);
+}
+
+#[tokio::test]
+async fn publication_refuses_when_an_old_issuer_would_keep_authority() {
+    let (candidate, source, _) = trusted_pair().await;
+    let frozen = (frozen_bytes(&candidate), frozen_bytes(&source));
+    for (effect, refusal) in [
+        (
+            Arc::new(BrokenEffect { fail: false }) as Arc<dyn MembershipDomainEffect>,
+            SurrenderError::ControlAuthorityRetained,
+        ),
+        (
+            Arc::new(BrokenEffect { fail: true }),
+            SurrenderError::Storage(StoreError::Unavailable),
+        ),
+    ] {
+        let (directory, path) = target();
+        assert_eq!(
+            publish(
+                RecoveryEntry::Enabled,
+                &candidate.path,
+                candidate.local,
+                &path,
+                effect,
+            )
+            .await,
+            Err(refusal)
+        );
+        assert!(entries(directory.path()).is_empty(), "{refusal:?}");
+    }
+    assert_eq!((frozen_bytes(&candidate), frozen_bytes(&source)), frozen);
+    let (_directory, path) = target();
+    assert!(publish_to(&candidate, &path).await.is_ok());
+}
+
+#[tokio::test]
+async fn publication_runs_the_domain_effect_version_the_old_epoch_recorded() {
+    let candidate = Survivor::new(CANDIDATE).await;
+    let activation = candidate.membership().log_id().unwrap();
+    let intent = intent(2, [2], activation);
+    candidate.freeze(activation, &intent.voters);
+    // The activation entry is a control entry that recorded its version.
+    let position = LogPosition::from_log_id(&activation);
+    let effect: crate::replication::MembershipEffect = serde_json::from_value(serde_json::json!({
+        "operation_id": Uuid::from_u128(5),
+        "intent_position": position,
+        "previous": position,
+        "step": "Final",
+        "domain_effect": "recorded/1",
+    }))
+    .unwrap();
+    let entry = Entry {
+        log_id: activation,
+        payload: Payload::Control(candidate.membership().membership().clone(), effect),
+    };
+    candidate
+        .db()
+        .execute(
+            "UPDATE raft_log SET entry = ?1 WHERE position = ?2",
+            params![
+                encode(&entry).unwrap(),
+                sql_index(activation.index).unwrap()
+            ],
+        )
+        .unwrap();
+    pledge(&candidate, None, &intent).await;
+    seed(&candidate, &candidate).await;
+
+    let (directory, path) = target();
+    assert_eq!(
+        publish_to(&candidate, &path).await,
+        Err(SurrenderError::DomainEffectMismatch)
+    );
+    assert!(entries(directory.path()).is_empty());
+    let receipt = publish(
+        RecoveryEntry::Enabled,
+        &candidate.path,
+        candidate.local,
+        &path,
+        Arc::new(ControlEffect("recorded/1")),
+    )
+    .await
+    .unwrap();
+    assert_eq!(receipt.domain_effect, "recorded/1");
+}
+
+#[tokio::test]
+async fn the_rebase_keeps_old_membership_receipts_only_under_a_trusted_roster() {
+    use crate::replication::{MembershipChange, MembershipIntent, MembershipReceipt, Revision};
+    for trusted in [false, true] {
+        let fixture = Fixture::new(1, 2).await;
+        let marker = StoreMarker {
+            epoch: fixture.local.epoch + 1,
+            ..fixture.local
+        };
+        let leader = Uuid::from_u128(1);
+        let at = |index| LogPosition {
+            term: 2,
+            leader,
+            index,
+        };
+        let intent = |operation| MembershipIntent {
+            operation_id: Uuid::from_u128(operation),
+            expected_revision: Revision {
+                term: 2,
+                leader,
+                index: 1,
+            },
+            change: MembershipChange::RemoveLearner {
+                identity: PeerIdentity {
+                    node_id: Uuid::from_u128(3),
+                    ..PeerIdentity::from_marker(fixture.local, 1)
+                },
+            },
+        };
+        let receipt = |operation, index| MembershipReceipt {
+            operation_id: Uuid::from_u128(operation),
+            position: at(index),
+            aborted: false,
+        };
+        let db = fixture.db();
+        let mut state = serde_json::to_value(control_state(&db).unwrap()).unwrap();
+        // A well-formed receipt, and one filed under another index.
+        state["receipts"] = serde_json::json!({
+            "3": [intent(50), at(2), receipt(50, 3)],
+            "4": [intent(51), at(2), receipt(51, 3)],
+        });
+        save_control_state(&db, &serde_json::from_value(state).unwrap()).unwrap();
+
+        let mut member = raft::Member::new(marker.node_id);
+        member.ca = trusted.then(control_ca);
+        let id = position(3, 1, 9);
+        let membership = Membership::new(
+            Some(id),
+            raft::Voters::new(
+                vec![BTreeSet::from([marker.node_id])],
+                BTreeMap::from([(marker.node_id, member)]),
+            )
+            .unwrap(),
+        );
+        assert!(crate::replication::rebase_for_recovery(&db, marker, &membership).unwrap());
+        let state = control_state(&db).unwrap();
+        assert!(state.valid_snapshot(marker, id, &membership), "{trusted}");
+        let kept: Vec<_> = serde_json::to_value(&state).unwrap()["receipts"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        assert_eq!(
+            kept,
+            if trusted {
+                vec!["3".to_owned()]
+            } else {
+                vec![]
+            }
+        );
+    }
 }

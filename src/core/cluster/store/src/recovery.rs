@@ -83,6 +83,13 @@ pub enum SurrenderError {
     InstallationUnrecorded,
     /// The target already holds a different publication.
     ConflictingPublication,
+    /// The domain effect offered for publication is not the version the
+    /// last control membership entry of the frozen log recorded (D34).
+    DomainEffectMismatch,
+    /// After the domain effect ran, a node other than the candidate still
+    /// holds the control role or a CA, so the old roster would keep control
+    /// authority in the recovery epoch (D34).
+    ControlAuthorityRetained,
 }
 
 impl fmt::Display for SurrenderError {
@@ -113,6 +120,8 @@ impl fmt::Display for SurrenderError {
             Self::ControlChangeInFlight => out.write_str("the frozen cut has a membership change, seal or leader command in flight and cannot start a recovery epoch"),
             Self::InstallationUnrecorded => out.write_str("the replayed state has no installation record and cannot start a recovery epoch"),
             Self::ConflictingPublication => out.write_str("the recovery target already holds a different publication"),
+            Self::DomainEffectMismatch => out.write_str("the control domain effect differs from the version the frozen log recorded; publish with the version the old epoch provisioned"),
+            Self::ControlAuthorityRetained => out.write_str("a node other than the candidate would keep control authority in the recovery epoch"),
         }
     }
 }
@@ -504,6 +513,8 @@ fn refusal_reason(error: SurrenderError) -> &'static str {
         SurrenderError::ControlChangeInFlight => "control-change-in-flight",
         SurrenderError::InstallationUnrecorded => "installation-unrecorded",
         SurrenderError::ConflictingPublication => "conflicting-publication",
+        SurrenderError::DomainEffectMismatch => "domain-effect-mismatch",
+        SurrenderError::ControlAuthorityRetained => "control-authority-retained",
     }
 }
 

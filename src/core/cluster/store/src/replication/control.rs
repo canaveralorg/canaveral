@@ -1082,7 +1082,10 @@ impl ControlState {
 /// recovery epoch (D123). Trust evidence belongs to one epoch, so the old
 /// epoch's chain stays in the frozen stores and the new epoch starts its own
 /// chain at `membership`. Overrides and pins are kept for the nodes the
-/// roster still names, as an applied membership change keeps them.
+/// roster still names, as an applied membership change keeps them. Old
+/// membership receipts stay only under a trusted roster, which is the only
+/// one whose snapshot may carry them. The caller removes the dropped
+/// issuers' control authority from the domain in the same transaction.
 /// Maintenance offers, renewal and VM dispatch state are left untouched.
 /// Returns `false` and writes nothing while a membership change or its seal
 /// is in flight: the frozen cut is then not one stable roster.
@@ -1110,7 +1113,19 @@ pub(crate) fn rebase_for_recovery(
     }
     state.voter_activations = vec![Revision::from_log_id(id)];
     state.evidence.clear();
-    if trusted(membership) {
+    // A receipt keeps answering a retried operation of the old epoch, whose
+    // effect is part of the replayed state. Only a trusted roster has the
+    // trust chain a snapshot needs to carry receipts, and only receipts
+    // that are well formed and precede the new roster are kept.
+    let trusted = trusted(membership);
+    state.receipts.retain(|index, (intent, prepared, receipt)| {
+        trusted
+            && *index == receipt.position.index
+            && *index < id.index
+            && prepared.index < *index
+            && intent.operation_id == receipt.operation_id
+    });
+    if trusted {
         let local = PeerIdentity::from_marker(marker, 1);
         let evidence = CommittedTrustEvidence {
             installation_id: marker.installation_id,

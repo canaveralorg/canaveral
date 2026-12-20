@@ -172,10 +172,38 @@ membership entry in a fresh term that makes the candidate the sole voter,
 also when another survivor supplied the log. It keeps every replayed pin,
 hold, offer and revocation and never writes the frozen stores. It stages,
 syncs and renames the result, so a crash leaves no store or the complete
-one and a retry confirms the same receipt. The [tests](../../store/src/recovery/publish_tests.rs)
-cover a candidate booting the other survivor's image, the lone survivor,
-crashes before and after the rename, a retry after start, each missing
-premise and byte-identical frozen stores.
+one and a retry confirms the same receipt. A retry first removes the
+staging file with any write-ahead log, index or journal an interrupted
+attempt left beside it, because a stale log would replay into the fresh
+copy.
+
+The sole-voter roster drops every other old issuer's CA from the trust
+bundle, so the same transaction removes their control authority from the
+domain (D34), as an applied membership change does. The caller supplies
+the membership domain effect, which must be the version the last control
+entry of the frozen log recorded. It runs for every old voter and learner
+the new roster no longer trusts, then for any other node row that still
+carries the control role or a CA, such as a row of another incarnation or
+a node outside the old roster. The candidate's row is left as it is. If any
+other row still grants control authority afterwards, publication refuses
+and leaves no store, so mesh TLS, join material and report admission in
+the new epoch trust only the candidate. Old membership receipts stay only
+under a trusted roster, whose snapshot can carry them.
+
+Every publication to a new target creates a store with the same identity
+and epoch. The runtime must durably bind one fixed target per candidate
+store before the first attempt, and only ever publish to and start from
+that path, so two independent stores of the recovery epoch never run.
+
+The [tests](../../store/src/recovery/publish_tests.rs) cover a candidate
+booting the other survivor's image, the lone survivor, crashes before and
+after the rename with stale sidecars, a retry after start, each missing
+premise and byte-identical frozen stores. With a trusted roster they
+show removed voters, a learner, a row of a newer incarnation and a node
+outside the roster losing control authority in the publication, its
+snapshot, a restart and the join material, while the candidate keeps its
+own. A domain effect that removes nothing, fails or has another version is
+refused.
 
 These gates remain before recovery by approval can be enabled:
 
@@ -193,8 +221,10 @@ These gates remain before recovery by approval can be enabled:
    anchor. The runtime must show that each is either honoured or replaced
    by a fresh full wait when the candidate's clock origin differs.
 4. **Runtime.** A production entry point, the fixed epochs listed below,
-   revocation of the listed nodes' mesh keys, survivor rejoin (`Join`,
-   `Clean`, `Promote`) and acceptance on real machines.
+   one durably bound publication target per candidate store, the
+   daemon's control domain effect passed to publication, revocation of the
+   listed nodes' mesh keys, survivor rejoin (`Join`, `Clean`, `Promote`)
+   and acceptance on real machines.
 
 The older `RecoveryProof` timing model assumes an approval-time
 anchor and covers a joint cut given independent authentication of both

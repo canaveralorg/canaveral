@@ -1563,6 +1563,10 @@ coverage:
           - canaveral_store::recovery::tests::publish::publication_completes_or_confirms_after_a_crash_and_after_start
           - canaveral_store::recovery::tests::publish::publish_refuses_each_missing_premise_and_leaves_no_store
           - canaveral_store::recovery::tests::publish::a_trusted_roster_starts_a_trust_chain_of_its_own_epoch
+          - canaveral_store::recovery::tests::publish::publication_takes_control_authority_from_every_old_issuer
+          - canaveral_store::recovery::tests::publish::publication_refuses_when_an_old_issuer_would_keep_authority
+          - canaveral_store::recovery::tests::publish::publication_runs_the_domain_effect_version_the_old_epoch_recorded
+          - canaveral_store::recovery::tests::publish::the_rebase_keeps_old_membership_receipts_only_under_a_trusted_roster
   - capabilities:
       - feature:lease-recovery-old-epoch-refusal
     checks:
