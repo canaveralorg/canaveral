@@ -15,6 +15,13 @@
 //! the stop overhead on the boot clock, and fails if that overhead exceeded
 //! the stop tail the gate was given. The operator relaunches the real
 //! deployed service on the same state afterwards.
+//!
+//! With `CVL_TEST_PHASE1_PROOF10_CASE=pre-ack-negative-control` set on both
+//! guests, this same entry runs the opt-in pre-acknowledgement negative
+//! control instead (see `node_enrolment::lab_proof10`): it writes the
+//! `proof10-preack.json` marker and parks, serving, for the operator's abrupt
+//! stop. It writes no clearance or stop marker and decides nothing. The
+//! controller refuses to start if that marker is already there.
 
 use super::{compose, run, Composition, Launch, ResolvedServe, Settings, Signals};
 use crate::{

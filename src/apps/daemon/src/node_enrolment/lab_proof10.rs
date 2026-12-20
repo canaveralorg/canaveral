@@ -29,6 +29,17 @@
 //!    composition, plus a controller task that drives the store's offer,
 //!    acknowledgement, activation, solicitation and planned shutdown gate.
 //!
+//! Optional negative control, selected on BOTH `c1` and `h1` by also setting
+//! [`CASE_ENV`] to `pre-ack-negative-control`: the real offer is committed and
+//! prepared on `h1`, which never acknowledges it and sends only a distinct
+//! LAB-ONLY notice. `c1` checks that no activation was committed, the applied
+//! execution is untouched and no placement is in flight, writes the one-shot
+//! `proof10-preack.json` marker (ids, positions and clock values, no key
+//! material), tells `h1`, which then prints `proof10 preack negative
+//! confirmed marker=<id>` and exits, and keeps serving for up to ten minutes
+//! for the operator's abrupt stop. It makes no clearance or shutdown decision
+//! and then fails if it was not stopped. Nothing here stops a process.
+//!
 //! The controller names the sender of every reply from the certificate the
 //! cluster's real client verifier admitted, never from a message field. Only
 //! the exact enrolled `h1` incarnation the operator's request names is
@@ -115,6 +126,36 @@ const CONNECT: Duration = Duration::from_secs(300);
 /// The longest the controller waits for the operator's trigger.
 pub(crate) const TRIGGER_WAIT: Duration = Duration::from_secs(1800);
 
+/// The explicit, opt-in negative control, selected on BOTH guests with the
+/// same value of [`CASE_ENV`] next to the usual [`LAB_ENV`]. Unset, every
+/// entry behaves as before. Any other value is refused.
+pub(crate) const CASE_ENV: &str = "CVL_TEST_PHASE1_PROOF10_CASE";
+const PREACK_CASE: &str = "pre-ack-negative-control";
+/// The one-shot marker of the pre-acknowledgement case, on `c1`.
+pub(crate) const PREACK_FILE: &str = "proof10-preack.json";
+/// How long `c1` stays up, serving, for the operator's abrupt stop after it
+/// wrote the marker. No clearance or shutdown decision is made meanwhile.
+const PARK: Duration = Duration::from_secs(600);
+/// How long `c1` listens for a stray frame from `h1` after the notice.
+const QUIET: Duration = Duration::from_secs(3);
+
+/// Whether the pre-acknowledgement negative control was requested. Call it
+/// only after [`lab_guest`] and [`daemon_user_guard`] passed.
+fn preack_requested() -> bool {
+    match std::env::var(CASE_ENV) {
+        Err(std::env::VarError::NotPresent) => false,
+        Ok(case) if case == PREACK_CASE => true,
+        _ => panic!("the proof 10 case is not one this entry knows"),
+    }
+}
+
+fn utc_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
 /// The lab file names, relative to the controller's base directory.
 pub(crate) const TRIGGER_FILE: &str = "proof10.once";
 pub(crate) const CLEARED_FILE: &str = "proof10-cleared.json";
@@ -157,6 +198,30 @@ enum Command {
     },
     /// Nothing more follows.
     Done,
+    /// Pre-acknowledgement case only: prepare the committed offer exactly as
+    /// `Prepare` does, but never return the acknowledgement. The answer is a
+    /// distinct LAB-ONLY notice that counts as nothing.
+    PrepareWithheld { offer: CommittedMaintenanceOffer },
+    /// Pre-acknowledgement case only: the controller confirmed the negative
+    /// case and wrote the marker with this id. Nothing more follows.
+    NegativeConfirmed { marker: Uuid },
+}
+
+/// LAB-ONLY attestation that the host durably prepared the offer and has
+/// withheld its acknowledgement. Never an acknowledgement, never counted.
+/// Safe fields only: positions, ids and clock values.
+#[derive(Deserialize, Serialize)]
+struct PreparedNotice {
+    offer: LogPosition,
+    execution_generation: Uuid,
+    /// The supervisor's original request sample, on its clock.
+    request_sent: u64,
+    request_boot: Uuid,
+    duration_ns: u64,
+    /// The host's own boot clock and UTC at the end of the preparation.
+    boot_origin: Uuid,
+    boot_ns: u64,
+    utc_ms: u64,
 }
 
 /// The companion's answer. A refusal names a fixed step, never a secret.
@@ -172,6 +237,8 @@ enum Answer {
         confirmation: WireConfirmation,
     },
     Refused(String),
+    /// Pre-acknowledgement case only. See [`PreparedNotice`].
+    PreparedWithheld(PreparedNotice),
 }
 
 /// The store's solicitation, field for field.
@@ -395,6 +462,7 @@ pub(crate) fn daemon_user_guard() {
 async fn h1_companion() {
     lab_guest(H1_HOST, H1_VALUE);
     daemon_user_guard();
+    let preack = preack_requested();
     let state = MemberState::read(Path::new(H1_STATE))
         .expect("the host state is unreadable")
         .expect("the host is not enrolled");
@@ -429,9 +497,22 @@ async fn h1_companion() {
 
     let mut round: Option<Round> = None;
     let mut offer: Option<CommittedMaintenanceOffer> = None;
+    let mut pinned_exact: Option<Exact> = None;
+    // After the withheld preparation only the controller's confirmation of
+    // the negative case may follow. Nothing is ever acknowledged or installed.
+    let mut withheld = false;
     loop {
-        let answer = match get::<Command>(&mut wire).await {
+        let command = get::<Command>(&mut wire).await;
+        if withheld {
+            let Command::NegativeConfirmed { marker } = command else {
+                panic!("the controller sent more after the withheld preparation");
+            };
+            eprintln!("proof10 preack negative confirmed marker={marker}");
+            return;
+        }
+        let answer = match command {
             Command::Done => return,
+            Command::NegativeConfirmed { .. } => panic!("a confirmation before a notice"),
             Command::Collect if round.is_none() => {
                 // Pin the one running execution on this host incarnation.
                 // A pin is no permission.
@@ -455,6 +536,7 @@ async fn h1_companion() {
                 match Round::collect(&client, pinned).await {
                     Ok(collected) => {
                         let requests = collected.requests();
+                        pinned_exact = Some(exact);
                         round = Some(collected);
                         Answer::Collected { exact, requests }
                     }
@@ -462,6 +544,55 @@ async fn h1_companion() {
                         eprintln!("proof10 collect refused: {error:?}");
                         Answer::Refused("collect".into())
                     }
+                }
+            }
+            Command::Prepare { .. } if preack => {
+                Answer::Refused("prepare in the pre-ack case".into())
+            }
+            Command::PrepareWithheld { .. } if !preack => {
+                Answer::Refused("withheld outside the pre-ack case".into())
+            }
+            Command::PrepareWithheld { offer: committed } => {
+                match (round.as_mut(), pinned_exact) {
+                    (Some(collected), Some(exact)) => {
+                        // The same real durable preparation as `Prepare`. The
+                        // acknowledgement it returns is dropped here, never sent.
+                        match collected
+                            .prepare(&client, &committed, Some(TEST_ONLY_MAINTENANCE_BOUND))
+                            .await
+                        {
+                            Ok(_withheld) => {
+                                let request = collected
+                                    .request(exact.key.slot())
+                                    .expect("the pinned execution has a request");
+                                let (origin, at) = BootClock::open()
+                                    .expect("open the Linux boot clock")
+                                    .sample()
+                                    .expect("sample the boot clock");
+                                withheld = true;
+                                let notice = PreparedNotice {
+                                    offer: committed.position,
+                                    execution_generation: exact.execution.execution_generation,
+                                    request_sent: request.sent.0,
+                                    request_boot: request.origin.boot,
+                                    duration_ns: committed.proposal.duration_ns,
+                                    boot_origin: origin,
+                                    boot_ns: at.0,
+                                    utc_ms: utc_ms(),
+                                };
+                                eprintln!(
+                                    "proof10 preack h1 prepared offer index {} at utc_ms {} boot_ns {}, acknowledgement withheld",
+                                    notice.offer.index, notice.utc_ms, notice.boot_ns
+                                );
+                                Answer::PreparedWithheld(notice)
+                            }
+                            Err(error) => {
+                                eprintln!("proof10 prepare refused: {error:?}");
+                                Answer::Refused("prepare".into())
+                            }
+                        }
+                    }
+                    _ => Answer::Refused("prepare before collect".into()),
                 }
             }
             Command::Prepare { offer: committed } => match round.as_mut() {
@@ -567,6 +698,12 @@ pub(crate) async fn controller(
     state: &Path,
     relay: SocketAddr,
 ) -> Cleared {
+    let preack = preack_requested();
+    assert!(
+        matches!(std::fs::symlink_metadata(base.join(PREACK_FILE)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound),
+        "a pre-acknowledgement marker is already there"
+    );
     let request = base.join(TRIGGER_FILE);
     let pause = Duration::from_millis(50);
     while !request.try_exists().unwrap() {
@@ -651,6 +788,80 @@ pub(crate) async fn controller(
         .await
         .unwrap()
         .expect("the store refused the offer");
+    if preack {
+        // Negative control: the real offer is committed and prepared on the
+        // host, whose acknowledgement is positively withheld. No activation
+        // is built, committed or solicited on this path, and it never falls
+        // through to the one below. It ends in the park and then a panic.
+        drop(listener);
+        put(
+            &mut wire,
+            &Command::PrepareWithheld {
+                offer: committed.clone(),
+            },
+        )
+        .await;
+        let Answer::PreparedWithheld(notice) = get(&mut wire).await else {
+            panic!("the companion sent no preparation notice");
+        };
+        assert_eq!(notice.offer, committed.position);
+        assert_eq!(notice.execution_generation, live.execution_generation);
+        assert_eq!(notice.duration_ns, EXTENSION);
+        // Nothing else may arrive from the host: no acknowledgement.
+        let stray: Result<Result<Answer, _>, _> =
+            timeout(QUIET, read_frame(&mut wire, REPLY_LIMIT)).await;
+        assert!(
+            stray.is_err(),
+            "the host sent a frame after its withheld preparation"
+        );
+        // Fresh applied state: the offer, no activation, the one untouched
+        // protected execution and no placement that could still be admitted.
+        let applied = store.applied_maintenance().await.unwrap();
+        assert_eq!(applied.offer(), Some(&committed));
+        assert!(
+            applied.activation().is_none(),
+            "an activation exists in the pre-acknowledgement case"
+        );
+        assert_eq!(
+            applied.protected_executions().copied().collect::<Vec<_>>(),
+            [*live]
+        );
+        assert!(applied.in_flight_placements().is_empty());
+        let (origin, at) = clock.sample().expect("sample the boot clock");
+        let marker_id = Uuid::new_v4();
+        let marker = serde_json::json!({
+            "schema": "proof10-preack/1",
+            "test_only": true,
+            "lab_only": true,
+            "reason": PREACK_CASE,
+            "marker_id": marker_id,
+            "boot_origin": origin,
+            "boot_ns": at.0,
+            "utc_ms": utc_ms(),
+            "execution_generation": live.execution_generation,
+            "offer_index": committed.position.index,
+            "host_request_sent": notice.request_sent,
+            "host_request_boot": notice.request_boot,
+            "duration_ns": EXTENSION,
+            "no_activation": true,
+            "h1_boot_origin": notice.boot_origin,
+            "h1_prepared_boot_ns": notice.boot_ns,
+            "h1_prepared_utc_ms": notice.utc_ms,
+        });
+        // One shot: it is never replaced.
+        private_file::write_durable(
+            &base.join(PREACK_FILE),
+            marker.to_string().as_bytes(),
+            false,
+        )
+        .unwrap();
+        eprintln!("proof10 preack marker {marker_id} written, parking for the operator's stop");
+        put(&mut wire, &Command::NegativeConfirmed { marker: marker_id }).await;
+        drop(wire);
+        // Keep serving. No clearance and no shutdown decision follow.
+        tokio::time::sleep(PARK).await;
+        panic!("the pre-acknowledgement control was not stopped within the park window");
+    }
     put(
         &mut wire,
         &Command::Prepare {
