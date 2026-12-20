@@ -26,7 +26,8 @@ use crate::{
 use uuid::Uuid;
 
 pub use crate::apply::compose::{
-    lost_vm_needs_release, release_lost_vm, replace_stateless_vm, replacement_receipt,
+    lost_vm_needs_release, promote_rejoined_node, rejoin_node, release_lost_vm,
+    replace_stateless_vm, replacement_receipt, RejoinCertificate, RejoinCleanup, RejoinRequest,
 };
 pub use crate::apply::{
     PruneTarget, Reader, ReceiptBudget, ReceiptKey, ReceiptPrincipal, Record, RecordKey,

@@ -1847,6 +1847,18 @@ coverage:
           - canaveral_store::recovery::tests::publish::one_frozen_candidate_publishes_to_one_fixed_target_through_every_alias
           - canaveral_store::recovery::tests::publish::a_trusted_candidate_keeps_its_control_authority_or_publication_refuses
   - capabilities:
+      - feature:lease-recovery-survivor-rejoin
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::a_returning_survivor_rejoins_quarantined_and_keeps_stale_copies
+          - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::commands_for_the_earlier_incarnation_or_before_cleanup_are_refused
+          - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::promotion_needs_exact_cleanup_at_the_current_revision
+          - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::a_cleanup_report_goes_stale_when_the_copies_change
+          - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::rejoin_refuses_without_a_recovery_proof_or_a_clean_ledger
+          - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::rejoin_and_promotion_need_an_epoch_a_recovery_started
+          - canaveral_domain::apply::cluster_tests::storage_tests::rejoin_tests::quarantine_survives_a_copy_of_the_records_and_corrupt_fences_fail_closed
+  - capabilities:
       - feature:lease-recovery-old-epoch-refusal
     checks:
       - job: core/foundation-store

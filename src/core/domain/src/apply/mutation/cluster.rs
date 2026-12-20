@@ -1,5 +1,6 @@
 use super::*;
 
+pub(in crate::apply) mod rejoin;
 pub(in crate::apply) mod view;
 
 // Ports Cluster consumes.
@@ -813,6 +814,11 @@ pub(in crate::apply) fn prepare(
             let mut value = view::node_at(reader, *node)?;
             if value.cluster.state != NodeState::Joining {
                 return Err(ErrorCode::NodeNotActive.into());
+            }
+            // A survivor returning after recovery is promoted only with its
+            // confirmed cleanup (D32).
+            if rejoin::quarantined(reader, &value)? {
+                return Err(ErrorCode::Forbidden.into());
             }
             validate_public(certificate_fingerprint)?;
             if value.cluster.roles.control != control_ca.is_some() {

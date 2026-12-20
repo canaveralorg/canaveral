@@ -13,6 +13,8 @@ pub(super) use cluster::{
 };
 // Cluster's typed view: peers read nodes and ledgers through it.
 pub(super) use cluster::view as cluster_view;
+// Cluster's half of a survivor's return after recovery (D32).
+pub(super) use cluster::rejoin as cluster_rejoin;
 // Cluster's reservation port for Environment, with `cluster_view::node_at`,
 // `assignment_reserved` and `compose::cluster`'s assignment handoff.
 pub(super) use cluster::{

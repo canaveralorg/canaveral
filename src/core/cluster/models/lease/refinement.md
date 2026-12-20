@@ -223,6 +223,43 @@ own. A domain effect that removes nothing, fails, has another version or
 also strips the candidate is refused, and so is a trusted candidate row
 without the control role, with another CA or at another incarnation.
 
+The domain [rejoin transition](../../../domain/src/apply/compose/rejoin.rs)
+covers `Join`, `Clean` and `Promote` for a non-control survivor (D32). It
+refuses outside an epoch a recovery started, so it cannot run while
+`RECOVERY_ENTRY` keeps publication refused, and no command reaches it.
+`Join` takes an older-epoch offer (D122: an epochless one counts as epoch
+1) for the node's current incarnation, with its recorded enrolment key and
+a fresh mesh key that no node or revocation holds. It refuses a node that
+still has control authority, a reservation or a project network slice. In
+one write it makes the node the next incarnation in `Joining`, clears its
+certificate, bumps its ledger revision, revokes the earlier incarnation's
+mesh key, marks the copies that incarnation held stale while keeping their
+bytes charged, and drops its cleanup-run tracking. Commands for the earlier
+incarnation are refused as stale, and `ActivateNode` refuses the new one
+while a revocation of an earlier incarnation is open in a recovered epoch.
+`Promote` checks the cleanup report against the current state in the same
+write that activates the node: the exact incarnation and keys, the current
+ledger revision, a revocation journal at least as new as the committed one,
+no execution outside its assignments, no ephemeral leftover, no attached
+volume, exactly the charged copies kept stale, a new unique certificate
+fingerprint and an issuer that is an active control node's current CA. It
+then closes the open revocations with the new incarnation, which admits
+only the fresh mesh key. Both steps are idempotent, change nothing when
+refused and read only committed records, so a restart or snapshot keeps
+the quarantine. The [tests](../../../domain/src/apply/rejoin_tests.rs)
+cover each refusal, stale commands, a copy discarded after the report,
+replay from the same records and corrupt fences.
+
+The runtime still has to commit both steps through Raft at a log position,
+authenticate the returning node's enrolment key over the join path and the
+cleanup report as the new incarnation, confirm the earlier key's mesh
+exclusion with the gate, issue the certificate from the candidate's CA, move
+or release the earlier incarnation's assignments and network slices first,
+make the node discard its old store and persist the new epoch and
+incarnation before it takes commands, and readmit a former control node to
+the control role through membership. Former control nodes without a
+recorded enrolment key need another identity proof.
+
 These gates remain before recovery by approval can be enabled:
 
 1. **Old readers (met).** Publication writes the first noninitial epoch
@@ -243,9 +280,9 @@ These gates remain before recovery by approval can be enabled:
    by a fresh full wait when the candidate's clock origin differs.
 4. **Runtime.** A production entry point, the fixed epochs listed below,
    starting the recovery epoch from the candidate's fixed publication
-   target, the daemon's control domain effect passed to publication, revocation of the
-   listed nodes' mesh keys, survivor rejoin (`Join`, `Clean`, `Promote`)
-   and acceptance on real machines.
+   target, the daemon's control domain effect passed to publication,
+   revocation of the listed nodes' mesh keys, the runtime wiring of
+   survivor rejoin listed above and acceptance on real machines.
 
 The older `RecoveryProof` timing model assumes an approval-time
 anchor and covers a joint cut given independent authentication of both
