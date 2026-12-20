@@ -175,7 +175,7 @@ impl Worker {
         journal: Journal,
         bound: canaveral_supervisor::MaintenanceClockBound,
     ) -> io::Result<Self> {
-        let mut state = Live::open(directory, journal)?;
+        let mut state = Live::open_with(directory, journal, Device::prepare_installed_trial)?;
         state.maintenance = maintenance::Gate::qualified_for_test(Some(bound));
         Self::start(state)
     }
@@ -223,8 +223,19 @@ struct Live {
     maintenance: maintenance::Gate,
 }
 
+type PrepareDevice = fn(
+    &Path,
+    AppliedPlacement,
+    PreparedSpec,
+    canaveral_supervisor::renewal::ConfigurationInput<'_>,
+) -> io::Result<Device>;
+
 impl Live {
     fn open(directory: &Path, journal: Journal) -> io::Result<Self> {
+        Self::open_with(directory, journal, Device::prepare)
+    }
+
+    fn open_with(directory: &Path, journal: Journal, prepare: PrepareDevice) -> io::Result<Self> {
         let read = |file: &Path| {
             private_file::open_owned_credential(file).and_then(|pin| {
                 serde_json::from_reader(pin.take(FRAME_LIMIT as u64)).map_err(io::Error::other)
@@ -275,7 +286,7 @@ impl Live {
             runs: BTreeMap::new(),
             maintenance: maintenance::Gate::default(),
             scope_empty: Arc::new(generation_scope_empty),
-            new_run: Box::new(|key, generation, spec, trust, root, probe| {
+            new_run: Box::new(move |key, generation, spec, trust, root, probe| {
                 let clock = Arc::new(BootClock::open().ok_or(io::ErrorKind::Unsupported)?);
                 spawn_run(
                     key,
@@ -288,7 +299,7 @@ impl Live {
                         scope_empty: probe,
                         rehearsal: sleep_rehearsal::installed(),
                     },
-                    Device::prepare,
+                    prepare,
                 )
             }),
         })

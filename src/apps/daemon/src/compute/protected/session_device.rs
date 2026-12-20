@@ -170,6 +170,24 @@ impl Device<NativeDriver> {
         let driver = open_driver(applied.target.installation, root, &spec.0)?;
         Device::prepare_with(root, applied, spec, trust, driver)
     }
+
+    /// The installed daemon can re-exec itself to supervise QEMU. The Linux
+    /// trial worker is a test harness, so use the installed helper directly.
+    #[cfg(all(test, target_os = "linux", feature = "native-host-fixture"))]
+    pub fn prepare_installed_trial(
+        root: &Path,
+        applied: AppliedPlacement,
+        spec: PreparedSpec,
+        trust: ConfigurationInput<'_>,
+    ) -> io::Result<Self> {
+        let driver = qemu_driver(
+            applied.target.installation,
+            root,
+            &spec.0,
+            "/usr/lib/canaveral-core/canaveral-supervisor".into(),
+        )?;
+        Device::prepare_with(root, applied, spec, trust, driver)
+    }
 }
 
 impl<D: Driver + Send + Sync + 'static> Device<D> {
@@ -254,12 +272,22 @@ fn open_driver(
     root: &Path,
     spec: &canaveral_vm::VmSpec,
 ) -> io::Result<NativeDriver> {
+    qemu_driver(installation, root, spec, std::env::current_exe()?)
+}
+
+#[cfg(target_os = "linux")]
+fn qemu_driver(
+    installation: Uuid,
+    root: &Path,
+    spec: &canaveral_vm::VmSpec,
+    helper: PathBuf,
+) -> io::Result<NativeDriver> {
     QemuDriver::new(Config {
         installation,
         root: root.into(),
         qemu_system: PathBuf::from(format!("/usr/bin/qemu-system-{}", std::env::consts::ARCH)),
         qemu_img: "/usr/bin/qemu-img".into(),
-        helper: std::env::current_exe()?,
+        helper,
         cgroup_subtree: None,
         limits: Limits {
             vcpus: spec.vcpus,
