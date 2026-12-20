@@ -12575,6 +12575,7 @@ coverage:
   - capabilities:
       - feature:managed-learner-rotation
       - feature:committed-learner-seed-pins
+      - trait:Transport.seed_revision
     checks:
       - job: core/foundation-store
         tests:
