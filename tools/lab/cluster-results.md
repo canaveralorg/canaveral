@@ -1116,3 +1116,37 @@ SHA-256 digests of the private receipts follow.
 6e5ff6b66db680d35f918cc270bc0ab02adc56ce9c7a7c6ebd0a8dc5df2beded  deployment
 675f52c02791ca042fb0657ab9a295edf2f221c08cb8fb81d764a2919d6f32f5  soak.json
 ```
+
+## Linux ARM64 upgrade from 0.10.0-rc.1 to 0f8659b33
+
+On 20 December 2026, from 00:58:19 to 00:58:58 UTC, a disposable ARM64
+guest ran the published RC1 daemon and a local supervised build of
+`0f8659b33`. The guest used systemd and Linux 6.8.0-147-generic. The RC1
+archive matched the signed release checksums. The installer for the new
+build came from the working branch and read an archive of the local
+binaries from a loopback mirror with `--checksum-only`. This exercises the
+upgrade path. The signed release candidate still needs its separate
+[installer trials](../../docs/releasing.md).
+
+| Step | Result |
+| --- | --- |
+| RC1 | Installed on an empty guest. The initial operator created an organisation and read it back through the API. |
+| Ordinary upgrade | Refused without `--allow-state-format-change`. The service PID, executable and installation journal stayed unchanged. The operator could still read the organisation. |
+| Explicit migration | Schema 50 became 55 and snapshot format CNVSNP42 became CNVSNP43. Raft format stayed at 47. The UID, GID, original `cnv-` group, account record and digest, database ownership and organisation survived. |
+| CLI and reboot | Two installs from the local mirror left the daemon PID unchanged. Both CLI names resolved to the expected executable. After a guest reboot, the original operator session read the same organisation with `cvl`. |
+| Removal | Removing the CLI left the service active. Purging the disposable installation removed its account, group and state. |
+
+This trial covered one control node. It did not exercise a running container,
+a failed start followed by rollback, or a mixed-version cluster.
+
+SHA-256 digests of the inputs and private receipts follow.
+
+```text
+7118ca46fa19a6d36b3b97cb50f5ef8147254f80316633517af7117ab91006c0  RC1 Linux ARM64 archive
+457bc744b79e8213d68ba562fe349279eb06a34c57e6f8144b07298b328af06f  phase1.json
+5e05cb9324fcc12486c60e6f4f4b877ccd4ee0ef95a31872433d5aabbfd5e2c7  install.sh
+aaa313a2c6264f81fa2141c6fa0837ff729e50c76cd64ab5541e2572e446cdb4  guest trial script
+246a7fc5743744466e7e4f26dd3b021695af59f51b4c4132717f229369e1052d  install and upgrade
+6299fb348d566f8d2bc8fb57039529a79993dd2acbe3d619d1968281dbd0f574  after reboot
+8f102b10d5ebdb21938cd05698b1e60ac0aaa0e8e191d21aec71b195ac459f91  removal
+```
