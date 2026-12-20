@@ -1802,6 +1802,41 @@ test('phase1 drain move wrapper checks the source, media, VM and profile before 
   assert.ok(!existsSync(output));
 });
 
+test('phase1 apply-timing checks inputs and locks the exact managed voter topology', t => {
+  const { lab, env } = deployFixture(t, true, { voters: 3 });
+  const receipt = lab.path('deployment.json');
+  const profile = lab.path('timing profile.json');
+  const measurement = lab.path('host timing.json');
+  const args = ['apply-timing', receipt, profile, '12', measurement];
+  for (const file of [receipt, profile, measurement]) writeFileSync(file, '{}');
+  const calls = lab.calls().length;
+  for (const invalid of [args.slice(0, -1), [...args, lab.path('missing')], args.with(1, lab.path('absent')),
+    ...['', '00', '0', '-1', '1.2', '1e9', '1234567890123456'].map(version => args.with(3, version))]) {
+    const result = lab.run(invalid, env);
+    assert.equal(result.status, 2, invalid.join(' '));
+    assert.match(result.stderr, /apply-timing requires/);
+  }
+  assert.match(lab.run(args, { ...env, CANAVERAL_LAB_PROFILE: 'default' }).stderr, /requires the phase1 profile/);
+  assert.equal(lab.calls().length, calls);
+  const lock = lab.path('.canaveral-lab-lock');
+  mkdirSync(lock);
+  assert.match(lab.run(args, env).stderr, /another lab lifecycle command is active/);
+  rmSync(lock, { recursive: true });
+  writeFileSync(receipt, '{"voters":2}');
+  assert.match(lab.run(args, env).stderr, /three or four voters/);
+  writeFileSync(receipt, '{"voters":4}');
+  assert.match(lab.run(args, env).stderr, /cnv-lab-c4/);
+  writeFileSync(receipt, '{"voters":3}');
+  const result = lab.run(args, env);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /lab apply-timing: Expected a managed phase1 deployment receipt/);
+  assert.equal(JSON.parse(result.stdout).changed, false);
+  assert.ok(!existsSync(lock));
+  unlinkSync(lab.path('cnv-lab-h2', '.canaveral-lab-owner'));
+  assert.match(lab.run(args, env).stderr, /not owned.*h2/);
+  assert.ok(lab.calls().slice(calls).every(call => !call.includes('shell')));
+});
+
 test('phase1 soak wrapper validates the host, duration and profile before dispatch', t => {
   const { lab, env } = deployFixture(t);
   const receipt = lab.path('soak-receipt.json');

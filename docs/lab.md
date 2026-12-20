@@ -543,7 +543,7 @@ voter's daemon reads it at startup, restarts the voters one at a time and
 confirms that every voter reports the profile as committed. Deploy a build
 that reports `lossTiming` in `status --local`, with at least three
 voters, ordinary renewal, protected host failover, `--lab-loss-timing`
-and the lab loss timing profile control. The receipt then records
+and `--lab-loss-profile`. The receipt then records
 `lab_controls.lossTimingProfile` as `true`, and each voter is installed
 with [`lab_loss_timing_profile`](../src/apps/daemon/install/INTEGRATION.md#install-a-member-into-an-existing-cluster).
 Start the protected executions the profile covers, then run:

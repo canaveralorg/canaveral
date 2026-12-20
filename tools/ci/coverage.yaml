@@ -673,6 +673,7 @@ coverage:
           - "lab::phase1 loss timing apply aborts at the first change and reports partial work"
           - "lab::phase1 loss timing apply classifies the status summary exactly"
           - "lab::phase1 loss timing apply command validates its arguments and the lab home before any guest call"
+          - "lab::phase1 apply-timing checks inputs and locks the exact managed voter topology"
           - "lab::phase1 loss timing apply guest places the canonical envelope atomically in a trusted directory"
           - "lab::phase1 loss timing apply guest refuses foreign files, unmanaged installs and unexpected restarts"
       - job: core/lab-macos
@@ -683,6 +684,7 @@ coverage:
           - "lab::phase1 loss timing apply aborts at the first change and reports partial work"
           - "lab::phase1 loss timing apply classifies the status summary exactly"
           - "lab::phase1 loss timing apply command validates its arguments and the lab home before any guest call"
+          - "lab::phase1 apply-timing checks inputs and locks the exact managed voter topology"
           - "lab::phase1 loss timing apply guest places the canonical envelope atomically in a trusted directory"
           - "lab::phase1 loss timing apply guest refuses foreign files, unmanaged installs and unexpected restarts"
   - capabilities:
