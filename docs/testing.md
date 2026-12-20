@@ -452,6 +452,30 @@ voter. The child opens only its own fixture's temporary directory, and only
 through the test-only `Enabled` entry, with in-memory transports in one
 process tree. Real machines, the daemon and the TLS transport are not part of
 this test.
+That test and the other recovery fixtures plant the frozen roster, the old
+node rows and the recovery key. The
+[two-store approval test](../src/core/cluster/store/src/replication/tests/two_store_approval.rs)
+plants none of them. Four replicated stores grow from one bootstrap in the
+daemon's order. The bootstrap control node publishes its control CA, and
+each joining control node enrols with a join token and is activated with its
+own CA. Only then does the managed learner admission accept it, under a
+control-eligibility effect that refuses a node not yet activated. One managed
+transition makes four voters. The operator registers the recovery key through
+an ordinary command forwarded by a follower, and each store mirrors it.
+Raft stops cleanly on the four separate store files. Each of two survivors
+reads its own committed configuration, node rows and key, all identical. Each
+takes in its own signed approval for that configuration, and the higher
+survivor converts to the lower candidate and replays the reply. Both old
+voters refuse the ordinary entry. The competing intent is refused, and the
+candidate collects once, seeds from its own equal log and publishes once.
+Only the candidate keeps a control role and CA, both lost voters' enrolled
+mesh keys are revoked at the one cut, and the sole voter restarts twice with
+the key intact. The fixture signing key, control CAs, leaf pins, mesh keys,
+the seed's clock samples and caller-asserted survivor authentication remain
+stand-ins, with the in-memory network and test gate, in one process. Without
+the CA publication and enrolment, the managed admission alone records a CA
+that no node row carries, and publication refuses with
+`CandidateAuthorityInconsistent`.
 `recovery_records_authenticated_receipts_idempotently` verifies that the
 candidate retains one immutable receipt per peer. The
 [signed intake tests](../src/core/cluster/store/src/recovery/intake_tests.rs)

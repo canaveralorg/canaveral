@@ -11,6 +11,7 @@ mod planned_shutdown;
 mod promises;
 mod recovery_key;
 mod tls_processes;
+mod two_store_approval;
 pub(super) mod vm_dispatch;
 use crate::{
     tests::{bootstrap, edit, leader_test_command, read_installation, sign_in_command},
