@@ -708,7 +708,8 @@ function systemIo(plan, identity) {
           resolve({ ...outcome, strays, elapsed_us: since(started) });
         };
         const timer = setTimeout(() => finish({ kind: 'timeout' }), plan.timeout_ms);
-        socket.on('error', error => finish({ kind: 'error', code: errorCode(error) }));
+        const failed = error => finish({ kind: 'error', code: errorCode(error) });
+        socket.on('error', failed);
         socket.on('message', (buffer, from) => {
           if (from.address !== identity.resolver || from.port !== DNS_PORT) { strays += 1; return; }
           let reply;
@@ -720,11 +721,19 @@ function systemIo(plan, identity) {
           if (match === 'stray') strays += 1;
           else finish(match === 'match' ? { kind: 'reply', reply } : { kind: 'malformed' });
         });
-        socket.connect(DNS_PORT, identity.resolver, () => {
-          socket.send(encodeQuery(id, check.name, check.type), error => {
-            if (error) finish({ kind: 'error', code: errorCode(error) });
-          });
-        });
+        // A disappearing attachment can fail connect through its callback.
+        // Sending on that unconnected socket interprets the callback as a
+        // port. A late success must not send after the timer closed it either.
+        const connected = error => {
+          if (done) return;
+          if (error) { failed(error); return; }
+          try {
+            socket.send(encodeQuery(id, check.name, check.type), error => {
+              if (error) failed(error);
+            });
+          } catch (error) { failed(error); }
+        };
+        try { socket.connect(DNS_PORT, identity.resolver, connected); } catch (error) { failed(error); }
       });
     },
     http(target) {
@@ -814,7 +823,7 @@ module.exports = {
   SCHEMA, MODE_CHECK, MODE_RUN, MAX_QUERIES_PER_SECOND, ANSWER_CAP, HTTP_BYTE_CAP, TYPES, UsageError, MalformedError,
   isPrivateIPv4, parsePlan, parseIdentity, projectRoute, checks, httpTargets, encodeName, encodeQuery, decodeReply, matchReply,
   classify, compareAddresses, parseStatusLine, httpRequest, httpRecord, startTicksFromStat, newStats, updateStats,
-  summaryRecord, exitCode, runProbe, startRecord, refusal,
+  summaryRecord, exitCode, runProbe, startRecord, refusal, systemIo,
 };
 
 if (process.argv[1] === MODE_CHECK || process.argv[1] === MODE_RUN) {

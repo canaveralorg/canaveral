@@ -14,10 +14,10 @@ const clientStart = script.indexOf(begin) + begin.length;
 const clientEnd = script.indexOf(end, clientStart);
 const source = script.slice(clientStart, clientEnd);
 
-function load() {
+function load(requireModule = createRequire(import.meta.url), runtime = process) {
   const module = { exports: {} };
   // eslint-disable-next-line no-new-func
-  new Function('module', 'exports', 'require', source)(module, module.exports, createRequire(import.meta.url));
+  new Function('module', 'exports', 'require', 'process', source)(module, module.exports, requireModule, runtime);
   return module.exports;
 }
 const probe = load();
@@ -374,6 +374,41 @@ test('service probe passes a single healthy iteration with every full check and 
   assert.equal(probe.exitCode(io.written[2]), 0);
 });
 
+test('service probe handles a failed or late UDP connect after the task loses its network', async () => {
+  const check = probe.checks(probe.parsePlan(base))[0];
+  for (const stage of ['connect', 'send', 'timeout', 'open']) {
+    let connecting;
+    let sends = 0;
+    let closes = 0;
+    const failure = Object.assign(new Error('no route'), { code: 'ENETUNREACH' });
+    const socket = {
+      on() {},
+      connect(port, address, cb) {
+        assert.equal(port, 53);
+        assert.equal(address, '10.81.0.1');
+        if (stage === 'open') throw failure;
+        connecting = cb;
+      },
+      send() { sends += 1; throw failure; },
+      close() { closes += 1; },
+    };
+    const fake = load(name => {
+      if (name === 'node:dgram') return { createSocket: () => socket };
+      if (name === 'node:fs') return { readFileSync: () => BOOT };
+      return createRequire(import.meta.url)(name);
+    }, { argv: [], hrtime: process.hrtime, stdout: { on() {} }, on() {} });
+    const io = fake.systemIo({ timeout_ms: stage === 'timeout' ? 1 : 100 }, { resolver: '10.81.0.1' });
+    const pending = io.dns(check);
+    if (stage === 'timeout') await pending;
+    if (connecting) connecting(stage === 'connect' ? failure : undefined);
+    const result = await pending;
+    assert.equal(result.kind, stage === 'timeout' ? 'timeout' : 'error');
+    if (stage !== 'timeout') assert.equal(result.code, failure.code);
+    assert.equal(sends, stage === 'send' ? 1 : 0);
+    assert.equal(closes, 1);
+  }
+});
+
 test('service probe records a gone or replaced client and an interruption, and still writes the summary', async () => {
   const plan = probe.parsePlan([...base, '--samples', '5', '--interval-ms', '400', '--timeout-ms', '300']);
   const gone = fakeIo({ alive: seq => (seq === 2 ? { alive: false, reason: 'gone' } : { alive: true }), stopAfter: 3 });
@@ -430,7 +465,7 @@ test('service probe guest script stays read-only: no writes, signals, units, rul
     assert.doesNotMatch(source, pattern);
   }
   assert.deepEqual([...source.matchAll(/\b(?:net\.connect|socket\.connect)\(([^)]*)/g)].map(match => match[1].trim()),
-    ['DNS_PORT, identity.resolver, (', '{ host: target.address, port: HTTP_PORT, family: 4 }']);
+    ['DNS_PORT, identity.resolver, connected', '{ host: target.address, port: HTTP_PORT, family: 4 }']);
 });
 
 test('service probe guest script guards the guest before reading the task and runs the client unprivileged in the task namespace', () => {

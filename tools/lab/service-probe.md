@@ -245,6 +245,9 @@ later.
   operator records those, and their times, beside the probe output.
 - Boot time has 10 ms steps. Each record's `monotonic_ns` orders samples
   more finely within one run.
+- If the task disappears, the probe stays in its original network
+  namespace. It marks the client check failed and records UDP connection
+  and send errors. Later samples cannot establish what a replacement sees.
 - Exactly two replicas, one local. More replicas or a client on a third host
   need another plan.
 - A hard stop or a lost `lab run` connection can end the run without its

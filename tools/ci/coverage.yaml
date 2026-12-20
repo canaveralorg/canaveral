@@ -1176,6 +1176,7 @@ coverage:
           - "lab::service probe reads the start time from /proc stat text with spaces and parentheses in the name"
           - "lab::service probe samples on a fixed schedule, skips overrun slots and summarises the longest failed run"
           - "lab::service probe passes a single healthy iteration with every full check and exits 0"
+          - "lab::service probe handles a failed or late UDP connect after the task loses its network"
           - "lab::service probe records a gone or replaced client and an interruption, and still writes the summary"
       - job: core/lab-macos
         tests:
@@ -1183,6 +1184,7 @@ coverage:
           - "lab::service probe reads the start time from /proc stat text with spaces and parentheses in the name"
           - "lab::service probe samples on a fixed schedule, skips overrun slots and summarises the longest failed run"
           - "lab::service probe passes a single healthy iteration with every full check and exits 0"
+          - "lab::service probe handles a failed or late UDP connect after the task loses its network"
           - "lab::service probe records a gone or replaced client and an interruption, and still writes the summary"
   # The offline service probe analysis reads JSONL that the embedded probe
   # client writes under a virtual clock. It proves the parsing, windows,
