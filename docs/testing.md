@@ -1480,15 +1480,21 @@ protection before considering a serialized merge.
 
 For a GitHub stack, Actions can name the stack target while the pull
 request API names the branch directly below. The gate checks the open
-layers in GitHub’s stack record against the tested merge commits. For
-each lower layer its live branch tip must be the second parent. The
+layers in GitHub’s stack record against the tested merge commits.
+GitHub still counts merged PRs in the stack size and position. The
+gate locates the PR by that position, then checks each open lower
+layer’s live branch tip against the corresponding second parent. The
 first-parent chain must end at the live stack target. A missing layer,
 moved branch or incomplete chain requires a fresh run. The ready gate
-still checks the queue rule on that target. A metadata edit can reuse
+still checks the queue rule on that target.
+
+While the PR depends on another open layer, a metadata edit can reuse
 the proof only for the same stack, position, target and immediate base
-branch and commit. If the PR moves directly onto the target, an older
-run must prove its first parent is an ancestor of the current target
-before the queue can cover a base advance.
+branch and commit. Once the PR targets the trunk directly, a metadata
+edit can reuse a validation against that trunk even if the PR retains
+its original position. A proof against the preceding branch no longer
+counts. An older run must prove its first parent is an ancestor of the
+current target before the queue can cover a base advance.
 
 ### The merge queue
 

@@ -357,6 +357,43 @@ for (const [label, change] of [
   assert.ok(freshnessErrors(tested, current).length);
 });
 
+test('a closed prefix keeps its stack positions but contributes no synthetic merge', async () => {
+  const { answers, layers, read } = stackFixture();
+  layers[0].state = 'closed';
+  layers[1].base = { ...layers[0].base };
+  answers[`commits/${sha('6')}`].parents[0].sha = sha('1');
+  delete answers[`commits/${sha('5')}`];
+  delete answers['git/ref/heads/layers/first'];
+  const { tested, current } = await read();
+  assert.deepEqual(freshnessErrors(tested, current), []);
+  assert.equal(tested.layer.position, 3);
+  assert.equal(tested.layer.ref, 'second');
+  assert.equal(tested.base, sha('1'));
+  answers['git/ref/heads/second'].object.sha = sha('9');
+  assert.equal((await read()).tested, undefined);
+});
+
+test('a direct target proof survives a metadata edit after the preceding PR merges', async () => {
+  const { answers, pull, layers, read } = stackFixture();
+  layers[0].state = layers[1].state = 'closed';
+  layers[2].base = pull.base = { ...pull.stack.base };
+  answers[`commits/${sha('7')}`].parents[0].sha = pull.base.sha;
+  const { tested, current } = await read();
+  assert.deepEqual(freshnessErrors(tested, current), []);
+  assert.equal(tested.layer, undefined);
+  const run = { id: 17, run_attempt: 1 };
+  const proof = gateProof({ repository: 'owner/repo', pr: 7, run: 17, attempt: 1, tested, ref: 'main', passed: true });
+  const verdict = () => proofVerdict(run, { passed: true }, proof, {
+    repository: 'owner/repo', pr: 7, head: pull.head.sha, base: pull.base.ref, pull,
+  }).state;
+  assert.equal(verdict(), 'pass');
+  proof.passed = false;
+  assert.equal(verdict(), 'fail');
+  proof.passed = true;
+  pull.stack.base.ref = 'release';
+  assert.equal(verdict(), 'skip');
+});
+
 test('retargeting a stack layer to the trunk cannot reuse its synthetic first parent', async () => {
   const { answers, pull, read } = stackFixture();
   delete pull.stack;
@@ -632,9 +669,13 @@ test('a carried run waits for the full run and fails closed', async t => {
   state.tip = sha('4');
   assert.match((await carryForward(context))[0], /No full validation run of this pull request against layer/);
   state.base = 'main';
+  // The merged predecessor still counts in the position. Its proof cannot
+  // substitute for a fresh run against the target, even on the same head.
+  assert.match((await carryForward(context))[0], /No full validation run/);
+  state.proofs[10] = proofOf(running);
+  assert.deepEqual(await carryForward(context), []);
   delete state.stack;
   delete state.tip;
-  state.proofs[10] = proofOf(running);
   running.status = 'in_progress';
   assert.match((await carryForward(context))[0], /Gave up waiting/);
   running.status = 'completed';

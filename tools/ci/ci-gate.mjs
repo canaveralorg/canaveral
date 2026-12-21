@@ -175,12 +175,16 @@ async function stackBase(get, pull, pr, ref, base) {
   const stack = await get(`stacks/${meta.number}`);
   if (stack?.id !== meta.id || stack.number !== meta.number || stack.open !== true || stack.base?.ref !== ref
       || !Array.isArray(stack.pull_requests)) return;
-  const layers = stack.pull_requests.filter(layer => layer.state === 'open');
-  const index = meta.position - 1;
-  const top = layers[index];
-  if (layers.length !== meta.size || top?.number !== Number(pr) || top.head?.sha !== pull.head?.sha
-      || top.base?.ref !== pull.base?.ref || top.base?.sha !== pull.base?.sha) return;
-  for (let i = index; i > 0; i--) {
+  // GitHub counts merged PRs in both size and position. Locate this PR
+  // before selecting the open layers that still contribute merge parents.
+  const top = stack.pull_requests[meta.position - 1];
+  if (stack.pull_requests.length !== meta.size || top?.state !== 'open' || top.number !== Number(pr)
+      || top.head?.sha !== pull.head?.sha || top.base?.ref !== pull.base?.ref || top.base?.sha !== pull.base?.sha) return;
+  const prefix = stack.pull_requests.slice(0, meta.position);
+  if (prefix.some(layer => !['open', 'closed'].includes(layer?.state))) return;
+  const layers = prefix.filter(layer => layer.state === 'open');
+  if (layers.length < 2) return;
+  for (let i = layers.length - 1; i > 0; i--) {
     const { head } = layers[i - 1];
     const expected = layers[i].base;
     if (!head?.ref || head.ref !== expected?.ref || head.sha !== expected.sha
@@ -322,8 +326,11 @@ export function proofVerdict(run, gate, proof, { repository, pr, head, base, pul
     return { state: 'fail', message: `The ${proofName} artifact of run ${run.id} does not describe that run.` };
   }
   if (proof.pr !== pr || proof.baseRef !== base) return { state: 'skip' };
-  if (proof.stack || pull?.stack?.position > 1) {
-    if (!proof.stack || !pull?.stack || proof.stack.id !== pull.stack.id || proof.stack.position !== pull.stack.position
+  // Match readFreshness: a PR can target the trunk directly while still
+  // occupying position two or higher after its predecessors have merged.
+  const upperLayer = pull?.stack && pull.stack.base?.ref !== base;
+  if (proof.stack || upperLayer) {
+    if (!proof.stack || !upperLayer || proof.stack.id !== pull.stack.id || proof.stack.position !== pull.stack.position
         || proof.stack.target !== pull.stack.base?.ref || proof.baseSha !== pull.base?.sha) return { state: 'skip' };
   }
   if (!proof.passed || !gate.passed || proof.head !== head) {
