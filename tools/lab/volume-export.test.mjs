@@ -11,7 +11,6 @@
 // and vol-c's nvme connect works only with exactly the owner's export.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import {
   appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
@@ -20,6 +19,7 @@ import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { confirmToken, labRunner } from './remote-volume.mjs';
+import { checkAttachment, namesFor } from './volume-service.mjs';
 
 const scriptPath = fileURLToPath(new URL('./volume-export.sh', import.meta.url));
 const scriptText = readFileSync(scriptPath, 'utf8');
@@ -30,23 +30,6 @@ const sectors = 6291160; // the DRBD volume on a 3 GiB loop file, less internal 
 const scratch = [];
 const scratchDir = prefix => { const dir = mkdtempSync(join(tmpdir(), prefix)); scratch.push(dir); return dir; };
 after(() => { for (const dir of scratch) rmSync(dir, { recursive: true, force: true }); });
-
-// ------------------------------------------------- the derivation contract
-// The same derivation the guests use, so the orchestrator can predict names.
-function deriveUuid(runId, owner, label) {
-  const h = createHash('sha256').update(`canaveral-lab-volume-export:v1:${runId}:${owner}:${label}`).digest('hex').slice(0, 32);
-  const variant = ((parseInt(h[16], 16) & 3) | 8).toString(16);
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-8${h.slice(13, 16)}-${variant}${h.slice(17, 20)}-${h.slice(20, 32)}`;
-}
-function namesFor(runId, owner) {
-  const hostUuid = deriveUuid(runId, owner, 'host');
-  return {
-    nqn: `nqn.2026-12.studio.seventwo.canaveral:lab-volume-export:${runId}-${owner}`,
-    hostUuid,
-    hostnqn: `nqn.2014-08.org.nvmexpress:uuid:${hostUuid}`,
-    nsUuid: deriveUuid(runId, owner, 'namespace'),
-  };
-}
 
 // ------------------------------------------------------------ fake kernel
 // $\{ keeps bash parameter expansions out of JavaScript interpolation.
@@ -240,6 +223,8 @@ function makeGuest(slot, options = {}) {
   put('fake/wg-peers', 'pEErOnE=\npEErTwO=\n');
   put('fake/drbd.json', drbdJson(slot, options));
   put('etc/canaveral-lab-guest', '');
+  put('proc/sys/kernel/random/boot_id', '684f5cf7-9358-43b6-9f31-f309a968c901\n');
+  put('proc/uptime', '401.25 378.77\n');
   put('sys/module/drbd/version', '9.3.4\n');
   put('sys/class/net/cvlvol0/ifalias', 'canaveral-storage-lab\n');
   put('sys/block/drbd71/dev', '147:71\n');
@@ -429,7 +414,7 @@ test('volume export: serve from A, detach, withdraw, fail over and serve the sam
   // A exports /dev/drbd71 to vol-c's derived host NQN only.
   const exported = ok(A, 'export', 'a');
   assert.deepEqual(exported, {
-    ok: true, run, slot: 'a', verb: 'export', owner: 'a', subsystem_nqn: a.nqn, host_nqn: a.hostnqn, namespace_uuid: a.nsUuid,
+    ok: true, boot: '684f5cf7-9358-43b6-9f31-f309a968c901', uptime: '401.25', run, slot: 'a', verb: 'export', owner: 'a', subsystem_nqn: a.nqn, host_nqn: a.hostnqn, namespace_uuid: a.nsUuid,
     transport: 'tcp', traddr: '10.77.0.1', trsvcid: 4420, result: 'exported', device: '/dev/drbd71', device_numbers: '147:71',
     size_bytes: sectors * 512, namespace_id: 1, namespace_enabled: true, allow_any_host: false, allowed_hosts: [a.hostnqn],
     controller_limit: 1, listener: '10.77.0.1:4420', connected_peers: [],
@@ -452,7 +437,7 @@ test('volume export: serve from A, detach, withdraw, fail over and serve the sam
   publish(C, exported);
   const attached = ok(C, 'attach', 'a');
   assert.deepEqual(attached, {
-    ok: true, run, slot: 'c', verb: 'attach', owner: 'a', subsystem_nqn: a.nqn, host_nqn: a.hostnqn, namespace_uuid: a.nsUuid,
+    ok: true, boot: '684f5cf7-9358-43b6-9f31-f309a968c901', uptime: '401.25', run, slot: 'c', verb: 'attach', owner: 'a', subsystem_nqn: a.nqn, host_nqn: a.hostnqn, namespace_uuid: a.nsUuid,
     transport: 'tcp', traddr: '10.77.0.1', trsvcid: 4420, result: 'attached', controller: 'nvme0', controller_state: 'live',
     controller_id: 1, src_addr: '10.77.0.3', device: 'nvme0n1', size_bytes: sectors * 512, sectors, logical_block_bytes: 512,
     blocks: sectors, tcp_connections: 2, mounts: 0, users: 0,
@@ -477,7 +462,8 @@ test('volume export: serve from A, detach, withdraw, fail over and serve the sam
 
   // A refuses to withdraw while vol-c is still connected.
   refused(A, 'withdraw', 'a', /still connected; detach on vol-c first/);
-  assert.equal(ok(C, 'detach', 'a').result, 'detached');
+  const detached = ok(C, 'detach', 'a');
+  assert.equal(detached.result, 'detached');
   assert.deepEqual(C.log().split('\n').slice(-3), ['flush /dev/nvme0n1', 'disconnect --device=nvme0', '']);
   assert.deepEqual(C.ls('sys/class/nvme'), []);
   assert.ok(workGone(C));
@@ -507,6 +493,28 @@ test('volume export: serve from A, detach, withdraw, fail over and serve the sam
   assert.equal(ok(C, 'detach', 'b').result, 'detached');
   assert.equal(ok(B, 'withdraw', 'b').result, 'withdrawn');
   assert.ok(nvmetEmpty(B) && workGone(B) && workGone(C));
+
+  // Grade the actual shell receipts. Changes to a single field must never
+  // let the controller advance to the next storage operation.
+  const state = {};
+  const validate = (facts, changes, mounted = false) => {
+    for (const patch of [{ ok: false }, { result: 'absent' }, { host_nqn: 'foreign' },
+      { namespace_uuid: b.nsUuid === facts.namespace_uuid ? a.nsUuid : b.nsUuid }, ...changes]) {
+      assert.throws(() => checkAttachment({ ...facts, ...patch }, { ...state }, mounted));
+    }
+    checkAttachment(facts, state, mounted);
+  };
+  validate(exported, [{ allow_any_host: true }, { controller_limit: 2 }, { allowed_hosts: [] },
+    { drbd: { ...exported.drbd, quorum: false } }, { namespace_enabled: false }, { device: '/dev/drbd72' }]);
+  validate(attached, [{ users: 1 }, { mounts: 1 }, { controller_state: 'dead' },
+    { drbd: { ...attached.drbd, owner_disk: 'Outdated' } }, { sectors: attached.sectors - 1 }]);
+  assert.throws(() => checkAttachment(withdrawn, { ...state }));
+  assert.throws(() => checkAttachment(busy, { ...state }));
+  validate(busy, [{ mounts: 0 }, { controller: 'nvme1' }, { device: 'nvme0n2' }], true);
+  validate(detached, [{ controller: 'nvme1' }, { device: 'nvme1n1' }]);
+  validate(withdrawn, [{ listener: exported.listener }, { drbd: { ...withdrawn.drbd, open: true } }]);
+  validate(fromB, [{ size_bytes: fromB.size_bytes + 512 }, { traddr: exported.traddr }]);
+  validate(viaB, [{ subsystem_nqn: a.nqn }]);
 });
 
 // ---------------------------------------------------------------- guards

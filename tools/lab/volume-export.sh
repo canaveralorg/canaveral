@@ -91,12 +91,16 @@ on_exit() {
 }
 # Print the success line: common fields plus the verb's own (jq args, filter).
 emit() {
-  local filter=$1 line
+  local filter=$1 line boot uptime
   shift
+  boot=$(read_line /proc/sys/kernel/random/boot_id)
+  uptime=$(read_line /proc/uptime)
+  uptime=${uptime%% *}
+  [[ $boot =~ $uuid_re && $uptime =~ ^[0-9]+\.[0-9]{2}$ ]] || fail 'missing clock sample'
   line=$(jq -cn --arg run "$run" --arg slot "$slot" --arg verb "$verb" --arg owner "$owner" \
     --arg nqn "$nqn" --arg hostnqn "$hostnqn" --arg uuid "$ns_uuid" --arg traddr "$owner_addr" \
-    --argjson trsvcid "$nvme_port" "$@" \
-    "{ok: true, run: \$run, slot: \$slot, verb: \$verb, owner: \$owner, subsystem_nqn: \$nqn, host_nqn: \$hostnqn,
+    --arg boot "$boot" --arg uptime "$uptime" --argjson trsvcid "$nvme_port" "$@" \
+    "{ok: true, boot: \$boot, uptime: \$uptime, run: \$run, slot: \$slot, verb: \$verb, owner: \$owner, subsystem_nqn: \$nqn, host_nqn: \$hostnqn,
       namespace_uuid: \$uuid, transport: \"tcp\", traddr: \$traddr, trsvcid: \$trsvcid} + ($filter)") ||
     fail 'cannot render the result'
   [[ $line == '{'*'}' && $line != *$'\n'* ]] || fail 'cannot render the result'

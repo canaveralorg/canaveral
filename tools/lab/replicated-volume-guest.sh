@@ -5,7 +5,17 @@ set -euo pipefail
 export LANG=C LC_ALL=C
 umask 077
 fail() { echo "replica guest refused: $*" >&2; exit 1; }
-[[ $# == 4 && $4 == disposable-lab-volume-guests && $2 =~ ^[a-f0-9]{16}$ ]] || fail arguments
+[[ ( $# == 4 || ( $# == 5 && $5 == service ) ) && $4 == disposable-lab-volume-guests &&
+   $2 =~ ^[a-f0-9]{16}$ ]] || fail arguments
+mode=${5:-partition}
+bytes=134217728
+if [[ $mode == service ]]; then
+  bytes=3221225472
+  case $1 in
+    preflight|prepare|up|status|seed|primary|secondary|cut-secondary|heal|down|cold|pre-clean|cleanup) ;;
+    *) fail 'raw writes forbidden on service backing' ;;
+  esac
+fi
 # Keep the NVMe runner's slot names on the wire. Here A and B have disks
 # and C is a diskless third vote.
 case "$3" in target) slot=a ;; first) slot=b ;; second) slot=c ;; *) fail slot ;; esac
@@ -31,7 +41,8 @@ report() { printf '%s %s %s %s %s %s\n' "$run" "$slot" "$verb" "$boot" "$(cut -d
 owned() {
   [[ -d $dir && ! -L $dir && $(realpath -e "$dir") == "$dir" &&
      $(stat -c %u:%g:%a "$dir") == 0:0:700 &&
-     -f $dir/id && ! -L $dir/id && $(cat "$dir/id") == "$run" ]] || fail ownership
+     -f $dir/id && ! -L $dir/id && $(cat "$dir/id") == "$run" &&
+     -f $dir/mode && ! -L $dir/mode && $(cat "$dir/mode") == "$mode" ]] || fail ownership
   cd "$dir"
 }
 fresh() {
@@ -40,14 +51,14 @@ fresh() {
   ip -j link show cvlvol0 | jq -e '.[0].flags | index("UP") != null' >/dev/null || fail link
   [[ -z $(ls -A /sys/class/nvme) && ! -e /var/lib/canaveral-lab-volume ]] || fail 'other volumes'
   [[ ! -d /sys/kernel/config/nvmet/subsystems || -z $(ls -A /sys/kernel/config/nvmet/subsystems) ]] || fail 'exports present'
-  [[ $(df -m --output=avail /var/lib | tail -1) -gt 1024 ]] || fail capacity
+  [[ $(df -m --output=avail /var/lib | tail -1) -gt $((bytes / 1048576 + 512)) ]] || fail capacity
   [[ $(wg show cvlvol0 peers | wc -l) == 2 ]] || fail peers
 }
 backing() {
   [[ $slot != c && -f disk && ! -L disk && -f loop && ! -L loop ]] || fail 'no owned backing'
   local node
   node=$(cat loop)
-  [[ $node =~ ^/dev/loop[0-9]+$ && -b $node && $(stat -c %u:%g:%a:%h:%s disk) == 0:0:600:1:134217728 &&
+  [[ $node =~ ^/dev/loop[0-9]+$ && -b $node && $(stat -c %u:%g:%a:%h:%s disk) == 0:0:600:1:"$bytes" &&
      $(losetup -ln -O BACK-FILE "$node") == "$dir/disk" ]] || fail 'backing changed'
   printf '%s\n' "$node"
 }
@@ -74,12 +85,13 @@ init() {
   mkdir -m 700 -- "$dir"
   cd "$dir"
   echo "$run" >id
+  echo "$mode" >mode
   if [[ $slot != c ]]; then
     (set -C; : >disk)
-    fallocate -l 128M disk
+    fallocate -l "$bytes" disk
     losetup --find --show --nooverlap --direct-io=on "$dir/disk" >loop
     ln -s "$(backing)" backing
-    cmp -n 134217728 "$(backing)" /dev/zero || fail 'backing not blank'
+    cmp -n "$bytes" "$(backing)" /dev/zero || fail 'backing not blank'
   fi
   cat >resource.res <<CONFIG
 global { usage-count no; }
@@ -118,7 +130,7 @@ CONFIG
   if [[ $slot != c ]]; then
     adm create-md >format.log
   fi
-  if [[ $slot == a ]]; then
+  if [[ $slot == a && $mode == partition ]]; then
     cc -std=c11 -O2 -Wall -Wextra -Werror -x c -o writer - << 'WRITER'
 /* VOLUME_WRITER */
 WRITER
@@ -203,7 +215,7 @@ retire() {
     if status | jq -e '.role == "Primary"' >/dev/null; then adm secondary; fi
     status | jq -e '.role == "Secondary" and (.devices[0].open|not)' >/dev/null
   fi
-  if [[ $slot == a && -d partition ]]; then
+  if [[ $slot != c && -d partition ]]; then
     ip link set dev cvlvol0 up
     rmdir partition
   fi
@@ -214,12 +226,18 @@ cleanup() {
     return
   fi
   owned
+  if [[ $mode == service ]]; then
+    [[ -z $(ls -A /sys/class/nvme) && ! -e /srv/cvl-pilot ]] || fail 'consumer still present'
+    [[ ! -d /sys/kernel/config/nvmet/subsystems || -z $(ls -A /sys/kernel/config/nvmet/subsystems) ]] || fail exported
+    [[ -z $(find . -mindepth 1 -maxdepth 1 -type d ! -name initialized ! -name partition -print -quit) ]] ||
+      fail 'consumer state remains'
+  fi
   retire
   if [[ -e /sys/block/drbd71 ]]; then adm down; fi
   no_children
   if [[ -e $hint ]]; then
     [[ $slot != c && -f $hint && ! -L $hint &&
-      $(head -1 "$hint") == "134217728"$'\t'"$dir/backing" ]] || fail 'unrelated last-known disk'
+      $(head -1 "$hint") == "$bytes"$'\t'"$dir/backing" ]] || fail 'unrelated last-known disk'
     rm -- "$hint"
   fi
   if [[ -s loop ]]; then
@@ -240,8 +258,9 @@ cleanup() {
   for marker in try1 try2 initialized release; do
     if [[ -d $marker ]]; then rmdir "$marker"; fi
   done
-  [[ $(ls -A) == id ]] || fail 'unexpected files'
-  rm -- id
+  rm -f -- capacity
+  [[ $(ls -A) == $'id\nmode' ]] || fail 'unexpected files'
+  rm -- id mode
   cd /
   rmdir "$dir"
   fresh
@@ -285,6 +304,29 @@ case "$verb" in
     adm primary
     guard_role Primary true
     report primary ;;
+  cut-secondary)
+    owned; [[ $mode == service && $slot != c ]]
+    guard_role Secondary true
+    status | jq -e '(.devices[0].open|not) and (.devices[0]."disk-state" == "UpToDate")' >/dev/null
+    mkdir partition
+    ip link set dev cvlvol0 down
+    report isolated ;;
+  cold)
+    owned; [[ $mode == service && $slot != c && -f capacity ]]
+    no_children
+    length=$(cat capacity)
+    [[ $length =~ ^[0-9]+$ && $length -gt 3000000000 && $length -lt $bytes ]]
+    # Compare exactly DRBD's logical address space. The end of each backing
+    # file contains local metadata that must differ between the two nodes.
+    raw=$(backing)
+    # Probing the entire backing would find DRBD's own end signature.
+    [[ $(blkid -p -S "$length" -s TYPE -o value "$raw") == ext4 ]]
+    LC_ALL=C dumpe2fs -h "$raw" 2>/dev/null | awk -v length_bytes="$length" '
+      /^Block count:/ { n=$3 }
+      /^Block size:/ { size=$3 }
+      END { exit !(n && size && n * size == length_bytes) }'
+    e2fsck -fn "$raw" >/dev/null
+    report "$(head -c "$length" "$raw" | sha256sum | cut -d' ' -f1)" ;;
   hold)
     owned; guard_role Primary true; holder; report "$(digest "$device")" ;;
   raw)
@@ -315,7 +357,7 @@ case "$verb" in
     owned; current; adm secondary; status | jq -e '.role=="Secondary" and (.devices[0].open|not)' >/dev/null
     report secondary ;;
   heal)
-    owned; [[ $slot == a && -d partition ]]
+    owned; [[ $slot != c && -d partition ]]
     if systemctl is-active --quiet "$unit"; then fail 'holder busy'; fi
     if [[ -e /sys/block/drbd71 ]]; then
       status | jq -e '.role=="Secondary" and (.devices[0].open|not)' >/dev/null
@@ -326,9 +368,26 @@ case "$verb" in
   down)
     owned; current
     status | jq -e '.role=="Secondary" and (.devices[0].open|not)' >/dev/null
+    if [[ $mode == service && $slot != c ]]; then
+      status | jq -e '.devices[0]."disk-state"=="UpToDate"' >/dev/null
+      echo "$(( $(cat /sys/class/block/drbd71/size) * 512 ))" >capacity
+    fi
     adm down
     no_children
     report down ;;
+  pre-clean)
+    [[ $mode == service && ! -e /srv/cvl-pilot && -z $(ls -A /sys/class/nvme) ]]
+    [[ ! -d /sys/kernel/config/nvmet/subsystems || -z $(ls -A /sys/kernel/config/nvmet/subsystems) ]]
+    if [[ -e $dir ]]; then
+      owned
+      if [[ -e /sys/block/drbd71 ]]; then
+        current
+        status | jq -e '.role=="Secondary" and (.devices[0].open|not)' >/dev/null
+      fi
+    else
+      fresh
+    fi
+    report idle ;;
   cleanup) cleanup; report clean ;;
   *) fail 'unknown operation' ;;
 esac

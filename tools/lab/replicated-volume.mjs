@@ -52,17 +52,18 @@ export function record(line, slot, verb, run, boots) {
 
 // A role alone cannot show whether a primary can write. During the cut
 // both kernels call themselves Primary, but only B should have quorum.
-export function converged(views, { primary, partition = false, blank = false }) {
+export function converged(views, { primary, partition = false, blank = false,
+  isolated = partition ? 'a' : undefined, held = (partition || primary === 'a') ? 'a' : null }) {
   const role = s => s === primary || (s === 'a' && partition) ? 'Primary' : 'Secondary';
   const disk = s => s === 'c' ? 'Diskless' : blank ? 'Inconsistent' : 'UpToDate';
   return slots.every(s => {
     const v = views[s];
-    if (v?.role !== role(s) || v.disk !== disk(s) || v.quorum !== !(partition && s === 'a') ||
-        v.open !== (s === 'a' && role(s) === 'Primary')) return false;
+    if (v?.role !== role(s) || v.disk !== disk(s) || v.quorum !== (s !== isolated) ||
+        v.open !== (s === held)) return false;
     return slots.every(p => {
       if (p === s) return true;
       const link = v.peers[p];
-      if (partition && (s === 'a' || p === 'a')) {
+      if (s === isolated || p === isolated) {
         return ['Unconnected', 'Connecting'].includes(link.connection) && link.established === false &&
           link.role === 'Unknown' && link.disk === 'DUnknown';
       }
@@ -72,7 +73,7 @@ export function converged(views, { primary, partition = false, blank = false }) 
   });
 }
 
-export async function prove({ run, call, observe, maxSamples = 100, pause = delay }) {
+export async function prove({ run, call, observe, maxSamples = 100, pause = delay, service }) {
   const expect = async (slot, verb, value) => {
     need(await call(slot, verb) === value, slot + ' unexpected ' + verb);
   };
@@ -103,6 +104,10 @@ export async function prove({ run, call, observe, maxSamples = 100, pause = dela
   await settle('blank', { blank: true });
   await expect('a', 'seed', 'seeded');
   await settle('in-sync', {});
+  if (service) {
+    await service({ expect, call, settle, observe });
+    return;
+  }
   await expect('a', 'primary', 'primary');
   await expect('a', 'hold', first);
   await settle('flushed', { primary: 'a' });
@@ -131,7 +136,7 @@ export async function prove({ run, call, observe, maxSamples = 100, pause = dela
   await copies(second, second);
 }
 
-export async function main(argv, env = process.env, { runnerFor, maxSamples, pause } = {}) {
+export async function main(argv, env = process.env, { runnerFor, maxSamples, pause, serviceFor, serviceClaim } = {}) {
   let options;
   let evidence;
   try {
@@ -142,10 +147,11 @@ export async function main(argv, env = process.env, { runnerFor, maxSamples, pau
     return exitCodes.refused;
   }
   const run = options.cleanupRun ?? randomBytes(8).toString('hex');
-  const mode = options.cleanupRun ? 'cleanup' : 'partition';
+  const mode = options.cleanupRun ? 'cleanup' : serviceFor ? 'service' : 'partition';
+  const scope = serviceFor ? serviceClaim : claim;
   const started = new Date().toISOString();
   const checkpoints = [];
-  evidence.write('run.json', { run, mode, started, claim });
+  evidence.write('run.json', { run, mode, started, claim: scope });
   console.error('replicated-volume run ' + run + ' (resume cleanup with --cleanup=' + run + ')');
   const script = readFileSync(new URL('./replicated-volume-guest.sh', import.meta.url), 'utf8')
     .replace('/* VOLUME_WRITER */', () => readFileSync(new URL('./volume-write.c', import.meta.url), 'utf8'));
@@ -159,7 +165,7 @@ export async function main(argv, env = process.env, { runnerFor, maxSamples, pau
     const signal = verb === 'cleanup' ? undefined : control.signal;
     if (signal?.aborted) throw new VolumeError('interrupted', 'interrupted');
     if (verb === 'prepare') touched.add(slot);
-    const result = await invoke({ role: roles[slot], verb, args: [], timeoutS: 90, signal });
+    const result = await invoke({ role: roles[slot], verb, args: serviceFor ? ['service'] : [], timeoutS: 90, signal });
     if (result.code !== 0 || result.aborted || result.timedOut) {
       evidence.event('error', { slot, verb, exit: result.code, stderr: result.stderr });
       throw new VolumeError(result.aborted ? 'interrupted' : result.timedOut ? 'inconclusive' :
@@ -176,14 +182,23 @@ export async function main(argv, env = process.env, { runnerFor, maxSamples, pau
   let status = 'passed';
   let message;
   const residues = [];
+  let readyForCleanup = !serviceFor;
   try {
-    if (!options.cleanupRun) await prove({ run, call, observe, maxSamples, pause });
+    const service = serviceFor?.({ run, env, evidence, boots, signal: control.signal });
+    if (!options.cleanupRun) await prove({ run, call, observe, maxSamples, pause, service });
+    // Stop before removing either replica when any service or export is
+    // still present. An interrupted handoff needs operator inspection.
+    if (serviceFor) {
+      for (const slot of slots) need(await call(slot, 'pre-clean') === 'idle', slot + ' still in use');
+      readyForCleanup = true;
+    }
   } catch (error) {
     status = error instanceof VolumeError ? error.kind : 'failed';
     message = error.message;
   } finally {
     for (const slot of ['a', 'b', 'c']) {
       if (!touched.has(slot)) continue;
+      if (!readyForCleanup) { residues.push(slot); continue; }
       try {
         need(await call(slot, 'cleanup') === 'clean', 'guest still busy');
       } catch {
@@ -195,7 +210,7 @@ export async function main(argv, env = process.env, { runnerFor, maxSamples, pau
   if (control.signal.aborted) status = 'interrupted';
   if (residues.length) status = 'failed';
   const cleanup = { clean: residues.length === 0, residues };
-  evidence.write('result.json', { run, mode, started, finished: new Date().toISOString(), claim,
+  evidence.write('result.json', { run, mode, started, finished: new Date().toISOString(), claim: scope,
     status, message, checkpoints, cleanup });
   console.error('replicated-volume ' + status + (message ? ' (' + message + ')' : ''));
   if (!cleanup.clean) console.error('Inspect leftover resources on slots ' + residues.join(', '));

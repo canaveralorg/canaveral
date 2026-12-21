@@ -1299,6 +1299,56 @@ coverage:
           - "lab::storage link rollback covers only attempted links and teardown refuses a busy guest"
           - "lab::storage driver setup rejects unrelated guests and checks packages before loading either module"
   - capabilities:
+      - feature:lab_replicated_volume_service
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::storage service binds results to the run, guest, storage owner, operation and clock"
+          - "lab::storage service stops on incomplete, interrupted, duplicated or failed guest results"
+          - "lab::storage service isolates each secondary during playback and unmounts before moving the export"
+          - "lab::storage service never advances past a failed step or retires mismatching cold filesystems"
+          - "lab::storage service requires idle consumers and both exports gone before cleanup on any guest"
+          - "lab::storage service embeds the exact guest guards, limits formatting to the first mount and refuses other guests"
+      - job: core/lab-macos
+        tests:
+          - "lab::storage service binds results to the run, guest, storage owner, operation and clock"
+          - "lab::storage service stops on incomplete, interrupted, duplicated or failed guest results"
+          - "lab::storage service isolates each secondary during playback and unmounts before moving the export"
+          - "lab::storage service never advances past a failed step or retires mismatching cold filesystems"
+          - "lab::storage service requires idle consumers and both exports gone before cleanup on any guest"
+          - "lab::storage service embeds the exact guest guards, limits formatting to the first mount and refuses other guests"
+  - capabilities:
+      - feature:lab_replicated_volume_export
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::volume export: the script parses and passes shellcheck"
+          - "lab::volume export: it has no broad, data or host-affecting operations"
+          - "lab::volume export: names derive from the run and owner alone, as canonical UUIDs"
+          - "lab::volume export: remote-volume labRunner passes exactly verb, run, role, token and owner"
+          - "lab::volume export: arguments are refused before anything else"
+          - "lab::volume export: serve from A, detach, withdraw, fail over and serve the same volume from B"
+          - "lab::volume export: every guest guard refuses without changing anything"
+          - "lab::volume export: vol-c guards refuse before any connect"
+          - "lab::volume export: a failed export rolls back exactly what it made"
+          - "lab::volume export: a wrong or surprising attachment is rolled back by exact controller"
+          - "lab::volume export: withdraw and check-export touch only an exact, owned export"
+          - "lab::volume export: detach is orderly and exclusive"
+      - job: core/lab-macos
+        tests:
+          - "lab::volume export: the script parses and passes shellcheck"
+          - "lab::volume export: it has no broad, data or host-affecting operations"
+          - "lab::volume export: names derive from the run and owner alone, as canonical UUIDs"
+          - "lab::volume export: remote-volume labRunner passes exactly verb, run, role, token and owner"
+          - "lab::volume export: arguments are refused before anything else"
+          - "lab::volume export: serve from A, detach, withdraw, fail over and serve the same volume from B"
+          - "lab::volume export: every guest guard refuses without changing anything"
+          - "lab::volume export: vol-c guards refuse before any connect"
+          - "lab::volume export: a failed export rolls back exactly what it made"
+          - "lab::volume export: a wrong or surprising attachment is rolled back by exact controller"
+          - "lab::volume export: withdraw and check-export touch only an exact, owned export"
+          - "lab::volume export: detach is orderly and exclusive"
+  - capabilities:
       - feature:lab_apple_maintenance_evidence
     checks:
       - job: core/lab-linux
