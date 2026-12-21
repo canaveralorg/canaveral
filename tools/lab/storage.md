@@ -289,10 +289,14 @@ consumer needs manual review. Preserve the trial while that review runs.
 
 A successful cleanup-only run records `cleaned` with a null claim. Read
 `mode`, `status` and the cleanup disposition together. An interruption
-can leave residue on all three guests. If any pre-clean probe fails, no
-disk is removed. If a later cleanup fails, the host stops at that guest
-and lists every remaining guest that needs inspection. Clearing a marker
-by hand would discard the evidence the guards need.
+can leave residue on all three guests. Keep all ownership markers intact.
+
+- The service runner checks every guest before removing any disk. If a
+  probe fails it keeps both copies. If cleanup then fails on one guest,
+  it stops there and lists the remaining guests for inspection.
+- The remote block and partition runners attempt cleanup on each guest
+  independently. A refusal on one guest can leave residue there while
+  another guest removes its disposable backing file. Check each result.
 
 For an interrupted service trial, inspect the following in order.
 

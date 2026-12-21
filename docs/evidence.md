@@ -151,7 +151,7 @@ describes a single-machine rehearsal and appears as `fixture only` in the
 | `apple` | `not claimed` (macOS only) | `not claimed` (macOS only) | `hosted CI job` (`core/apple-helper`, `core/swift-package`, `core/vm-driver`, `core/apple-native`); `fixture only` (fifteen Swift suites run by hand on a Mac, listed in [core testing](testing.md#full-validation-jobs)) |
 | `capability` | `hosted CI job` (`core/capability-agent`) | `hosted CI job` (`core/linux-agent`: the agent's tests and a start check of the shipped binary, with no image boot) | `hosted CI job` (`core/capability-agent`) |
 | `mobile` | `hosted CI job` (`core/mobile-native`) | `not claimed` | `hosted CI job` (`core/mobile-native`, with the real supervisor and stand-in tools) |
-| `volume` | `hosted CI job` (`core/storage-local`) | `fixture only` ([Jellyfin and storage](../tools/lab/cluster-results.md#jellyfin-and-storage-on-21-december-2026) at `d260cfb15` checked NVMe/TCP withdrawal, DRBD quorum loss and a planned handover on Linux guests sharing one Mac) | `hosted CI job` (`core/storage-local`) |
+| `volume` | `hosted CI job` (`core/storage-local`) | `not claimed` | `hosted CI job` (`core/storage-local`) |
 | `image` | `hosted CI job` (`core/storage-image`) | `not claimed` | `hosted CI job` (`core/storage-image`) |
 | `boot` | `hosted CI job` (`core/boot-bundle`) | `not claimed` (no built image has been booted from `main`) | `hosted CI job` (`core/boot-bundle`) |
 | `sdk` | `hosted CI job` (`core/sdk`) | `not claimed` | `hosted CI job` (`core/sdk`) |
@@ -172,7 +172,7 @@ file are on revisions the matrix does not cite; the
 
 | Record | Revision | Families |
 | --- | --- | --- |
-| [Jellyfin and storage](../tools/lab/cluster-results.md#jellyfin-and-storage-on-21-december-2026) | `da9d88c63`, `920971249`, `046af31de`, `cb10a4974`, `d260cfb15` | `container`, `volume` |
+| [Jellyfin and storage](../tools/lab/cluster-results.md#jellyfin-and-storage-on-21-december-2026) | `cb10a4974`, `d260cfb15`, `842658362` | `container` |
 | [Result at e9c6a447](../tools/lab/cluster-results.md#result-at-e9c6a447-single-machine-rehearsal) | `e9c6a447` | `cluster` |
 | [Result at e48b202e](../tools/lab/cluster-results.md#result-at-e48b202e-single-machine-rehearsal) | `e48b202e` | `container` |
 | [Result at 8d4053b0](../tools/lab/cluster-results.md#result-at-8d4053b0-single-machine-rehearsal) | `8d4053b0` | `daemon`, `cluster`, `project-network` |

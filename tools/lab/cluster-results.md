@@ -4538,6 +4538,8 @@ checked block. Cleanup completed at 17:07:41.204.
 ### Replicated configuration under Jellyfin
 
 The first automated run at `046af31de` passed at 16:52:43.392 UTC.
+The runner did not yet record its source revision or the installed
+binary digest. The evidence matrix excludes that run.
 A full repeat used `cb10a4974` for both the Mac runner and C's build.
 It recorded the installed replica binary and playback script digests.
 Each disk had 3 GiB of backing. The exported logical size was
@@ -4606,3 +4608,32 @@ and `d2802347d7707c2e96d0b02b4947c32df880bd11629019fe6528937eae3e0335`.
 All 17 checkpoints passed and all three guests confirmed cleanup. Both
 cold copies of this new filesystem had SHA-256
 `5e0f7929a418ab1d2598124daeee1af9c84855619870f86474e4ca6215994e1f`.
+
+### Repeat with the revised container owner
+
+After the change to handle a lost Create reply, the service trial ran
+again at `842658362` from 17:44:22.366 to 17:47:48.010 UTC. The
+operator recreated both storage guests and rebuilt the replica on C.
+This was a normal handover. Separate failure tests exercised the lost
+reply. All 17 checkpoints passed and all three guests confirmed cleanup.
+
+| UTC | Guest and uptime | Observation |
+| --- | --- | --- |
+| 17:45:51.591 | B 171.14 | Disconnected the secondary |
+| 17:46:02.482 | C 1633.03 | Playback, software transcode and saved position verified on A |
+| 17:46:08.328 | C 1638.88 | Destroyed the first execution and unmounted after resync |
+| 17:46:08.900 | C 1639.45 | Detached the first namespace |
+| 17:46:09.076 | A 263.35 | Withdrew the export |
+| 17:46:09.503 | A 263.78 | Demoted A |
+| 17:46:09.943 | B 189.49 | Promoted B |
+| 17:47:22.505 | C 1713.05 | Replacement healthy on the existing filesystem |
+| 17:47:23.002 | A 337.27 | Disconnected the new secondary |
+| 17:47:34.949 | C 1725.49 | Verified resume at 30% and software transcode on B |
+| 17:47:44.880 | A 359.15 | Checked the filesystem after shutdown |
+| 17:47:47.035 | B 286.58 | Confirmed identical filesystem bytes after shutdown |
+
+The installed replica had SHA-256
+`581732cfe9ca27a17c33854d8d598265717c0439e63b24f23a83c39238ef5006`.
+The playback script retained its previous digest. The two cold copies
+of this run’s filesystem had SHA-256
+`1b32b162d60bb3e9500260240e470fea3d69e704603ba55cdc3fcef3ad0f2e50`.
