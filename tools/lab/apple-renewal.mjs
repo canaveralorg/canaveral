@@ -110,7 +110,7 @@ export function gradeRenewal(test, output) {
   return checkRecord(records[0].values);
 }
 
-function checkRecord(values) {
+export function checkRecord(values) {
   const numbers = values.map(value => {
     const number = BigInt(value);
     if (number > U64) fail('a counter exceeds 64 bits');

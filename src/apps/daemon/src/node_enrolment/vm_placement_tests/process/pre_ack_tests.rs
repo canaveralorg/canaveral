@@ -227,7 +227,7 @@ pub(super) fn exercise<G: Guest>(module: &str, case: &str, native: bool, scenari
         let private = tempfile::Builder::new()
             .prefix("cvl-ack-")
             .permissions(std::fs::Permissions::from_mode(0o700))
-            .tempdir_in("/tmp")
+            .tempdir_in(G::scratch_parent())
             .unwrap();
         let path = private.path().join("control.sock");
         let listener = UnixListener::bind(&path).unwrap();

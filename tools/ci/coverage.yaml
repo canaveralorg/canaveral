@@ -1188,6 +1188,39 @@ coverage:
           - "lab::Apple renewal command checks a list and a log without running anything"
           - "lab::tools/lab/apple opts in to renewal as a separate case and keeps the four relay cases"
           - "lab::tools/lab/apple renewal takes no extra arguments and still needs development signing first"
+  - capabilities:
+      - feature:lab_apple_maintenance_evidence
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::Apple maintenance runs the three cases in a fixed order with distinct exact names"
+          - "lab::Apple maintenance grades each case and returns only numeric clock fields"
+          - "lab::Apple maintenance lets the restart relay finish before it is killed but no other"
+          - "lab::Apple maintenance requires Control, the supervisor and the killed relay, and exact success"
+          - "lab::Apple maintenance needs the case's exact evidence lines in order"
+          - "lab::Apple maintenance checks the unacknowledged case against the renewal and the prepared deadline"
+          - "lab::Apple maintenance checks the installed extension across both of its lines and the halt"
+          - "lab::Apple maintenance checks both windows and the halt of the restart"
+          - "lab::Apple maintenance ties every line to one generation and one helper"
+          - "lab::Apple maintenance command checks a name, a list and a log without running anything"
+          - "lab::tools/lab/apple opts in to maintenance as a separate mode over the same three cases"
+          - "lab::tools/lab/apple picks each case's entry and grader from its mode"
+          - "lab::tools/lab/apple maintenance takes no extra arguments and still needs development signing first"
+      - job: core/lab-macos
+        tests:
+          - "lab::Apple maintenance runs the three cases in a fixed order with distinct exact names"
+          - "lab::Apple maintenance grades each case and returns only numeric clock fields"
+          - "lab::Apple maintenance lets the restart relay finish before it is killed but no other"
+          - "lab::Apple maintenance requires Control, the supervisor and the killed relay, and exact success"
+          - "lab::Apple maintenance needs the case's exact evidence lines in order"
+          - "lab::Apple maintenance checks the unacknowledged case against the renewal and the prepared deadline"
+          - "lab::Apple maintenance checks the installed extension across both of its lines and the halt"
+          - "lab::Apple maintenance checks both windows and the halt of the restart"
+          - "lab::Apple maintenance ties every line to one generation and one helper"
+          - "lab::Apple maintenance command checks a name, a list and a log without running anything"
+          - "lab::tools/lab/apple opts in to maintenance as a separate mode over the same three cases"
+          - "lab::tools/lab/apple picks each case's entry and grader from its mode"
+          - "lab::tools/lab/apple maintenance takes no extra arguments and still needs development signing first"
   # Loopback and fragmented frames. The KVM and Linux packet paths need the lab.
   - capabilities:
       - feature:lab_linux_ingress_stream_frames

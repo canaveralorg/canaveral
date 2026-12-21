@@ -6,6 +6,8 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { exactEntry, gradeRenewal, recordLine, renewalCase } from './apple-renewal.mjs';
+// The maintenance mode's grader and script tests run with these.
+import './apple-maintenance.test.mjs';
 
 const path = `canaverald::node_enrolment::renewal_tests::vm_placement_tests::process::${renewalCase}`;
 const start = `test ${path} ... `;
