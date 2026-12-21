@@ -1406,7 +1406,26 @@ fn samples() -> Golden {
         proof_id: Some(id),
         size_bytes: None,
     };
+    let database = database_object(project, id);
+    let database_spec = DatabaseSpec {
+        name: "fixture-db".into(),
+        engine: DatabaseEngine::Postgresql,
+    };
     let storage_mutations = [
+        (
+            Actor::Session(verifier),
+            Mutation::CreateDatabase {
+                object: database,
+                spec: database_spec.clone(),
+            },
+        ),
+        (
+            Actor::Session(verifier),
+            Mutation::BindDatabase {
+                object: database,
+                service_id: Some(id),
+            },
+        ),
         (
             Actor::Session(verifier),
             Mutation::CreateVolume {
@@ -1580,6 +1599,13 @@ fn samples() -> Golden {
         }))
     });
     let resources = [
+        Resource::Database(Box::new(Database {
+            id,
+            project,
+            version,
+            spec: database_spec,
+            service_id: Some(id),
+        })),
         Resource::Volume(Box::new(Volume {
             id,
             project,

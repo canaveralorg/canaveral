@@ -320,6 +320,8 @@ fn credential_authorized(mutation: &Mutation) -> bool {
         | Mutation::EditPermanent { .. }
         | Mutation::DeletePermanent { .. }
         | Mutation::ManagePermanent { .. }
+        | Mutation::CreateDatabase { .. }
+        | Mutation::BindDatabase { .. }
         | Mutation::CreateVolume { .. }
         | Mutation::GrowVolume { .. }
         | Mutation::DeleteVolume { .. }

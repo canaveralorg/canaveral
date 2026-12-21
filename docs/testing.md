@@ -1322,14 +1322,15 @@ recorded, or that is filed under another execution, and leaves no store;
 snapshot validation refuses the first.
 
 The [old-reader tests](../src/core/cluster/store/src/tests/old_readers.rs)
-pin the gate that keeps a store of a new epoch, and maintenance
-activations, away from earlier binaries. Schema 56, `CNVSNP44` and
-`canaveral-store/32` change together. A store moved to epoch 2 is at schema
-56, which a binary with schema 55 refuses at open, and its snapshot carries
-a marker that binary does not install. Neither current ALPN negotiates with
-it. `schema_upgrade_reseals_the_first_release_snapshot` upgrades the
-0.10.0-rc.1 image from schema 52 and a `CNVSNP43` image from schema 55 to
-the same resealed golden, and the earlier markers and ALPNs are refused.
+pin the gate for managed database records and bindings. Schema 57,
+`CNVSNP45` and `canaveral-store/33` change together. A binary with schema 56
+refuses the current store at open, refuses its snapshot marker and cannot
+negotiate either current ALPN.
+`schema_upgrade_reseals_the_first_release_snapshot` upgrades the 0.10.0-rc.1
+image at schema 52, `CNVSNP43` at schema 55 and `CNVSNP44` at schema 56 to the
+same current image. `database_binding_and_receipts_survive_restart_and_snapshot`
+checks database records, name uniqueness, service deletion and the original
+operation outcomes after reopen or snapshot install.
 
 The [clock tests](../src/core/cluster/store/src/recovery/clock_tests.rs)
 cover gate 3 of recovery. They publish another survivor's image and a lone

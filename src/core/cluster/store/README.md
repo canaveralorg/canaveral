@@ -34,6 +34,9 @@ replicated maintenance activations exist only from this schema, with
 the store, its snapshots and its peers instead of ignoring the epoch record
 or dropping activations. Its tables are unchanged; the upgrade reseals the
 stored snapshot under `CNVSNP44`.
+Schema 57 adds managed database declarations, name indexes and service binding
+counts to the same record tables. It gates the new record, command, receipt
+and watch variants with `CNVSNP45` and ALPN `canaveral-store/33`.
 Opening a schema 50 database with Raft format 47
 migrates it in place. Raft format 47 is unchanged. Schema 50 added hostname
 claims and certificate orders. Formats 49, 46 and `CNVSNP41` persist ingress delegations, claims and attachments. Formats 48, 45 and `CNVSNP40` persist project network
@@ -111,9 +114,9 @@ Older WAL frames may retain prior page images until checkpoint and reuse.
 
 ## Snapshots and compaction
 
-Snapshot install requires the exact marker `CNVSNP44` and Raft format 47.
-`CNVSNP44` has the body of `CNVSNP43` and `CNVSNP42`; opening an older store
-reseals its stored image under the new marker.
+Snapshot install requires the exact marker `CNVSNP45` and Raft format 47.
+`CNVSNP45` keeps the framing of `CNVSNP44`, `CNVSNP43` and `CNVSNP42`.
+Opening an older store reseals its stored image inside the schema transaction.
 The header includes committed control membership state. `CNVSNP37` adds
 remote placement progress. `CNVSNP36` adds
 protected execution ledgers to `CNVSNP35`, which added
@@ -382,7 +385,7 @@ socket's existing address, so a port can be handed over without a
 release-and-rebind gap.
 
 Each TLS connection uses TLS 1.3, client and server certificate validation,
-and ALPN `canaveral-store/32`, or `canaveral-store/32-vm-dispatch` from a
+and ALPN `canaveral-store/33`, or `canaveral-store/33-vm-dispatch` from a
 peer that supports protected VM dispatch. Version 2 carried the membership entries and
 reports applied positions in append replies. Version 3 adds leaf pins,
 endpoint updates, trust archives and the `ActiveLeafPin` query. Its single leaf needs the URI SAN
@@ -489,6 +492,7 @@ encoding; forwarded entries wrap it with the member's identity.
 | `RefreshHostnameProof`, `AuthorizeHostnameServing`, `CheckHostnameWrappingKey`, `UpdateHostnameAcmeAccount`, `BeginHostnameOrder`, `UpdateHostnameOrder`, `FinishHostnameOrder` | Local internal command | Never forwarded by a peer | None |
 | `SetIngressLimits`, `SetIngressAddresses`, `SetIngressDelegation`, `SetIngressPermission`, `PublishIngress`, `WithdrawIngress` | Voter | Client credential checked by the domain | None |
 | `CreateVolume`, `GrowVolume`, `DeleteVolume`, `ClearVolumeHold`, `DiscardVolumeCopy` | Voter | Client credential checked by the domain | None |
+| `CreateDatabase`, `BindDatabase` | Voter | Project owner or member session checked by the domain | None |
 | `AllocateVolume` | Voter | The domain checks the actor's active control role | None |
 | `BeginVolumeOperation`, `ReportVolume`, `GrantVolumeAttachments`, `RefreshPermanentVolumes` | Current member | Authenticated node and incarnation, with copy or execution authority checked by the domain | Own node only |
 | `RelativeTime` | Whoever may forward the wrapped mutation | The rule of the wrapped mutation; a nested wrapper is refused | What the wrapped mutation allows |

@@ -36,6 +36,8 @@ pub enum Action {
     ReadPermanent,
     ReadVolume,
     WriteVolume,
+    ReadDatabase,
+    WriteDatabase,
     WritePermanent,
     PublishIngress,
     ConfigureIngress,
@@ -196,14 +198,15 @@ pub fn authorise(
             Session {
                 project: Some(_), ..
             },
-            ReadProject | WatchProject | ReadEphemeral | ReadPermanent | ReadVolume,
+            ReadProject | WatchProject | ReadEphemeral | ReadPermanent | ReadVolume | ReadDatabase,
         ) => true,
         (
             Session {
                 project: Some(ProjectRole::Owner | ProjectRole::Member),
                 ..
             },
-            UseProject | UseEphemeral | WritePermanent | WriteVolume | PublishIngress,
+            UseProject | UseEphemeral | WritePermanent | WriteVolume | WriteDatabase
+            | PublishIngress,
         ) => true,
         (
             Session {

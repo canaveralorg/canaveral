@@ -717,6 +717,10 @@ fn resource_event_and_problem_samples_match_the_contract() {
                     value.id,
                 ),
             ),
+            Resource::Database(value) => (
+                "DatabaseResource",
+                Subject::Object(canaveral_domain::database_object(value.project, value.id)),
+            ),
             Resource::Volume(value) => (
                 "VolumeResource",
                 Subject::Object(canaveral_domain::volume_object(value.project, value.id)),
@@ -784,6 +788,7 @@ fn resource_event_and_problem_samples_match_the_contract() {
         BTreeSet::from([
             "EphemeralRequest",
             "VmResource",
+            "DatabaseResource",
             "VolumeResource",
             "ServiceResource",
             "RouteResource",

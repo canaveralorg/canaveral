@@ -1359,7 +1359,7 @@ fn migrate(
                      ) STRICT;",
                 )
                 .map_err(open_sql)?;
-                snapshot::migrate_recovery_format(&tx, directory)
+                snapshot::migrate_snapshot_format(&tx, directory)
                     .map_err(|_| OpenError::InvalidSchema)?;
             }
             // Format 54 keeps a local copy of the applied installation recovery
@@ -1396,14 +1396,11 @@ fn migrate(
                 )
                 .map_err(open_sql)?;
             }
-            // Format 56 is the old-reader gate. A noninitial epoch record and
-            // maintenance activations may appear only at this format, which
-            // every earlier binary refuses to open, so none of them can start
-            // a store of a new epoch or drop its activation history. The
-            // tables are unchanged. The stored snapshot is resealed under
-            // `CNVSNP44`, whose body is that of `CNVSNP43`.
-            56 => {
-                snapshot::migrate_recovery_format(&tx, directory)
+            // Format 56 gates noninitial epochs and maintenance activations.
+            // Format 57 gates managed database declarations and bindings.
+            // Both add record types without changing SQLite tables.
+            56 | 57 => {
+                snapshot::migrate_snapshot_format(&tx, directory)
                     .map_err(|_| OpenError::InvalidSchema)?;
             }
             3 => {

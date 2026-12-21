@@ -1,7 +1,7 @@
 use super::*;
 use std::cell::Cell;
 
-fn spec(kind: PermanentKind, cpu: u64) -> PermanentSpec {
+pub(super) fn spec(kind: PermanentKind, cpu: u64) -> PermanentSpec {
     let image = ImageRef { id: id(990) };
     let resources = amounts([cpu, 0, 0, 0]);
     let workload = match kind {

@@ -24,6 +24,7 @@ pub enum Resource {
     Ephemeral(Box<EphemeralRequest>),
     Permanent(Box<PermanentResource>),
     Volume(Box<crate::Volume>),
+    Database(Box<crate::Database>),
     Organisation(Organisation),
     OrganisationMember(OrganisationMember),
     Project(Project),
@@ -42,6 +43,7 @@ impl Resource {
             Self::JoinToken(value) => value.version,
             Self::Permanent(value) => value.version,
             Self::Volume(value) => value.version,
+            Self::Database(value) => value.version,
             Self::Ephemeral(value) => value.version,
             Self::Organisation(value) => value.version,
             Self::OrganisationMember(value) => value.version,
@@ -61,6 +63,7 @@ impl Resource {
             Self::JoinToken(value) => value.version = version,
             Self::Permanent(value) => value.version = version,
             Self::Volume(value) => value.version = version,
+            Self::Database(value) => value.version = version,
             Self::Ephemeral(value) => value.version = version,
             Self::Organisation(value) => value.version = version,
             Self::OrganisationMember(value) => value.version = version,
@@ -185,6 +188,14 @@ pub enum Mutation {
         controller: NodeActor,
         time: crate::PlacementTime,
         action: Box<crate::RemotePlacement>,
+    },
+    CreateDatabase {
+        object: Object,
+        spec: crate::DatabaseSpec,
+    },
+    BindDatabase {
+        object: Object,
+        service_id: Option<Uuid>,
     },
     CreateVolume {
         object: Object,

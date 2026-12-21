@@ -2,6 +2,39 @@ use crate::{NodeActor, Object, PermanentWork, ProjectScope, Version};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+/// The engine Canaveral is asked to provision for a project.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DatabaseEngine {
+    Postgresql,
+    Sqlite,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DatabaseSpec {
+    pub name: String,
+    pub engine: DatabaseEngine,
+}
+
+/// A committed database declaration and its requested service binding.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Database {
+    pub id: Uuid,
+    pub project: ProjectScope,
+    pub version: Version,
+    pub spec: DatabaseSpec,
+    pub service_id: Option<Uuid>,
+}
+
+pub const fn database_object(project: ProjectScope, id: Uuid) -> Object {
+    Object {
+        collection: crate::Collection::Databases { project },
+        id,
+    }
+}
+
 pub const MAX_VOLUME_BYTES: u64 = 1 << 40;
 pub const PROJECT_VOLUME_BYTES: u64 = 4 << 40;
 pub const ORGANISATION_VOLUME_BYTES: u64 = 16 << 40;

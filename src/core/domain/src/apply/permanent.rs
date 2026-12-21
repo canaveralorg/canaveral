@@ -2645,6 +2645,9 @@ pub(super) fn prepare(
             }
         }
         DeletePermanent { .. } => {
+            if kind == PermanentKind::Service {
+                database::require_unbound(reader, object)?;
+            }
             if value.managed_by != PermanentManager::Direct || value.drift.is_some() {
                 return Err(ErrorCode::PermanentManagementConflict.into());
             }
@@ -2880,6 +2883,9 @@ pub(super) fn prepare(
             prune_runs(&mut plan, reader, object, &value, &mut runs, |_| true)?;
             if !runs.is_empty() {
                 return Err(ErrorCode::PermanentBusy.into());
+            }
+            if kind == PermanentKind::Service {
+                database::require_unbound(reader, object)?;
             }
             ensure_unbound(&mut plan, reader, object, &value, 0)?;
             update_quota(&mut plan, reader, quota, project, Some(&value.spec), None)?;

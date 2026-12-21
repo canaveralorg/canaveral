@@ -218,6 +218,12 @@ pub(super) fn mutation_access(mutation: &Mutation) -> Decision<Access> {
                 path: String::new(),
             })
         }
+        CreateDatabase { object, .. } => {
+            return database::access(object, route(OperationId::CreateDatabase), true)
+        }
+        BindDatabase { object, .. } => {
+            return database::access(object, route(OperationId::BindDatabase), false)
+        }
         CreateVolume { object, .. } => {
             return storage::access(object, route(OperationId::CreateVolume), true)
         }
@@ -622,6 +628,9 @@ pub(super) fn prepare(
             *time,
             action,
         ),
+        Mutation::CreateDatabase { .. } | Mutation::BindDatabase { .. } => {
+            database::prepare(reader, command)
+        }
         Mutation::CreateVolume { .. }
         | Mutation::GrowVolume { .. }
         | Mutation::DeleteVolume { .. }
@@ -857,18 +866,18 @@ fn tenant(reader: &impl Reader, identity: Identity, command: &CommandV2) -> Deci
                     id,
                 },
         } => {
-            let scope = EphemeralScope::Project {
-                project: ProjectScope {
-                    organisation_id,
-                    project_id: id,
-                },
+            let project = ProjectScope {
+                organisation_id,
+                project_id: id,
             };
+            let scope = EphemeralScope::Project { project };
             let usage = environment::usage(reader, scope)?;
             if usage.waiting.count != 0
                 || usage.held.count != 0
                 || storage::project_volume_usage(&super::scope::OwnerView::reader(reader), scope)?
                     != 0
                 || permanent::usage(reader, scope)?.count != 0
+                || database::project_has_databases(reader, project)?
             {
                 ProjectEmpty::InUse
             } else {

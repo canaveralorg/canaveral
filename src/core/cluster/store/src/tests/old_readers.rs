@@ -1,11 +1,4 @@
-//! The old-reader gate for recovery publication and maintenance activation.
-//!
-//! A store of a noninitial epoch, and replicated maintenance activations,
-//! exist only at schema 56, `CNVSNP44` and `canaveral-store/32`. A binary
-//! from before the gate checks each with the code pinned here: it refuses a
-//! newer schema at open, accepts only its exact snapshot marker, and
-//! negotiates only its own ALPN. So it fails closed instead of opening the
-//! new epoch's store or dropping activation history it cannot represent.
+//! The old-reader gate for managed database declarations and service bindings.
 
 use super::epoch::set_fixture_epoch;
 use super::*;

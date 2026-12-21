@@ -40,6 +40,9 @@ pub enum Collection {
     Volumes {
         project: ProjectScope,
     },
+    Databases {
+        project: ProjectScope,
+    },
     LiveVolumes {
         project: ProjectScope,
     },
@@ -129,6 +132,7 @@ impl Collection {
             | Self::Permanent { project, .. }
             | Self::PermanentLive { project, .. }
             | Self::Volumes { project }
+            | Self::Databases { project }
             | Self::LiveVolumes { project }
             | Self::VolumeReferences { project, .. }
             | Self::Ephemeral { project } => Some(project.organisation_id),
@@ -142,6 +146,7 @@ impl Collection {
             | Self::Permanent { project, .. }
             | Self::PermanentLive { project, .. }
             | Self::Volumes { project }
+            | Self::Databases { project }
             | Self::LiveVolumes { project }
             | Self::VolumeReferences { project, .. }
             | Self::Ephemeral { project } => Some(project),

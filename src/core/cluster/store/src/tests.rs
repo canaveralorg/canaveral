@@ -590,7 +590,7 @@ async fn foreign_or_newer_store_refused() {
             }
         );
         assert_eq!(error.to_string(), format!(
-            "store has schema {schema} and Raft format {found}, expected schema 50 through 56 and Raft format 47. Recreate the store in a fresh state directory."
+            "store has schema {schema} and Raft format {found}, expected schema 50 through 57 and Raft format 47. Recreate the store in a fresh state directory."
         ));
         if [(22, 19), (23, 20)].contains(&(schema, found)) {
             use crate::replication::{MemoryNetwork, PeerIdentity, ReplicationOptions, TokioClock};
@@ -2570,7 +2570,7 @@ async fn current_layout_can_snapshot_and_restore() {
         database::require_supported_schema(version, 2)
             .unwrap_err()
             .to_string(),
-        "store schema 56 is newer than supported schema 2"
+        "store schema 57 is newer than supported schema 2"
     );
     drop(newer);
     let built = snapshot::build(&reopened.database).await.unwrap();
@@ -4319,7 +4319,7 @@ async fn assert_snapshot_restores(source: &SqliteStore, keys: impl IntoIterator<
     image.snapshot.rewind().unwrap();
     let mut magic = [0; 8];
     image.snapshot.read_exact(&mut magic).unwrap();
-    assert_eq!(&magic, b"CNVSNP44");
+    assert_eq!(&magic, b"CNVSNP45");
     let dir = tempdir().unwrap();
     let restored = SqliteStore::create_empty_member(dir.path().join("restored.db"), marker)
         .await

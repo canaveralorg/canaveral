@@ -9,6 +9,7 @@ use uuid::Uuid;
 pub(crate) mod compose;
 pub(crate) mod compute;
 mod container;
+mod database;
 mod endpoint_projection;
 mod environment;
 pub(crate) mod execution;
@@ -129,7 +130,9 @@ pub enum RecordKey {
     PermanentFence(NodeActor),
     PermanentDrain(NodeActor),
     PermanentRuns(Object),
-    // Storage's keys are sealed: only Storage builds their payloads.
+    DatabaseName(ProjectScope, String),
+    DatabaseService(Object),
+    // Storage's volume keys are sealed: only Storage builds their payloads.
     VolumeCopy(storage::keys::VolumeCopyKey),
     VolumeCopyIdentity(storage::keys::CopyIdentityKey),
     VolumeRecoveryAudit(storage::keys::RecoveryAuditKey),
@@ -330,6 +333,8 @@ pub struct SetupRecord {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum Record {
+    DatabaseName(Uuid),
+    DatabaseServiceCount(u64),
     HostnameLimits(HostnameLimits),
     SharedWebListeners(NodeActor, SharedWebListeners),
     HostnameClaim(Box<HostnameClaim>),
@@ -597,6 +602,7 @@ impl CollectionAccess for Collection {
         match self {
             Self::Permanent { .. } => return Action::ReadPermanent,
             Self::Volumes { .. } => return Action::ReadVolume,
+            Self::Databases { .. } => route(OperationId::GetDatabase),
             Self::LiveVolumes { .. }
             | Self::VolumeReferences { .. }
             | Self::VolumeEngineFloors { .. } => return Action::Internal,
@@ -626,6 +632,7 @@ impl CollectionAccess for Collection {
 
     fn list_action(self) -> Action {
         match self {
+            Self::Databases { .. } => route(OperationId::ListDatabases),
             Self::Permanent { .. } => return Action::ReadPermanent,
             Self::Volumes { .. } => return Action::ReadVolume,
             Self::LiveVolumes { .. }
@@ -1773,6 +1780,7 @@ fn list(
         | Collection::HostnameReconcile
         | Collection::PermanentRuns { .. } => None,
         Collection::Volumes { project }
+        | Collection::Databases { project }
         | Collection::Permanent { project, .. }
         | Collection::ProjectMembers { project }
         | Collection::ProjectKeys { project } => Some(WatchScope::Project { project }),

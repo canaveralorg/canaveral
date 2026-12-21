@@ -706,12 +706,26 @@ lives elsewhere (D5).
 | **Database** | A managed database instance | Created per project with credentials, backup and restore |
 | **Share** | A network filesystem (NFS, SMB) | Created per project, mountable by workloads and by devices on the mesh |
 
+Database declarations and their optional service binding are committed project
+resources. The database name is a lowercase DNS label unique in its project.
+Project owners and members may create and bind a database. Viewers may list,
+read and watch it. A binding can reference one permanent service in the same
+project. Deletion of a bound service is refused until the database is unbound or
+rebound. The declaration and binding express desired state.
+
 For each storage role the operator says which nodes contribute and how much.
 A volume has a placement policy: one copy on a named node, one copy anywhere,
 or several copies on different nodes. Only volumes with more than one copy, or
 with a copy that survives the lost node, allow failover, and only when that
 copy is in sync and its engine can exclude the old writer (see
 [what can fail over](#what-can-fail-over)).
+
+Managed database records, commands and receipts require SQLite schema and state
+format 57, snapshot marker `CNVSNP45`, and store ALPN `canaveral-store/33`
+(`canaveral-store/33-vm-dispatch` for protected VM dispatch). Raft format 47
+and frame magic `CNVV` are unchanged. A local upgrade reseals previously
+stored snapshots inside the schema migration. Mixed versions cannot replicate
+across this format boundary.
 
 **Backup** is separate from replication. Any volume, bucket or database can be
 backed up on a schedule to another node or to an external S3 target, and
