@@ -129,9 +129,12 @@ pub enum Stage {
     Sending,
     /// The answer was lost. Try again sends the same change.
     Uncertain(Wording),
+    /// A fixed version is stale. Close and reopen from the refreshed row.
+    Stale,
 }
 
 pub struct ChangeDialog {
+    fixed_version: bool,
     title: &'static str,
     intro: &'static str,
     submit: &'static str,
@@ -166,6 +169,19 @@ pub fn open_then(
     cx: &mut App,
 ) -> Entity<ChangeDialog> {
     open_form(change, Form::default(), on_done, window, cx)
+}
+
+/// The send closure captures a single revision. After a conflict only
+/// reopening the form can supply a fresh revision and confirmation.
+pub fn open_versioned(
+    change: Change,
+    form: Form,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<ChangeDialog> {
+    let dialog = open_form(change, form, None, window, cx);
+    dialog.update(cx, |dialog, _| dialog.fixed_version = true);
+    dialog
 }
 
 /// Opens the dialog for `change` with the choices and boxes of `form`, as
@@ -229,6 +245,7 @@ impl ChangeDialog {
         // in the store, so its outcome still lands.
         subscriptions.push(cx.on_release(|this, cx| this.forget_settled(cx)));
         Self {
+            fixed_version: false,
             title: change.title,
             intro: change.intro,
             submit: change.submit,
@@ -343,6 +360,11 @@ impl ChangeDialog {
             Some(MutationState::Failed(error)) => {
                 let wording = (self.describe)(&error);
                 match &error {
+                    _ if self.fixed_version
+                        && error.code() == Some(&canaveral_sdk::ErrorCode::VersionConflict) =>
+                    {
+                        self.stage = Stage::Stale;
+                    }
                     Error::UncertainMutation(uncertain) if uncertain.can_retry() => {
                         self.stage = Stage::Uncertain(wording);
                     }
@@ -401,6 +423,7 @@ impl Render for ChangeDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let problem = match &self.stage {
             Stage::Editing(Some(wording)) | Stage::Uncertain(wording) => Some(wording.clone()),
+            Stage::Stale => Some(errors::REOPEN_CHANGED),
             _ => None,
         };
         let sending = self.stage == Stage::Sending;
@@ -422,7 +445,7 @@ impl Render for ChangeDialog {
                     self.submit
                 },
                 None,
-                !sending,
+                matches!(self.stage, Stage::Editing(_)),
                 cx.listener(|this, _, window, cx| this.submit(window, cx)),
             )
             .into_any_element()

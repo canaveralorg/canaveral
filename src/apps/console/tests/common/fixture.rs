@@ -794,9 +794,9 @@ pub fn databases() -> Value {
 }
 
 /// A service of Example Website, as `listServices` lists it. The Databases
-/// screen reads only its ID and name, so the rest of its spec is left out.
+/// screen reads only its state, ID and name, so the rest of its spec is left out.
 pub fn service(id: &str, name: &str) -> Value {
-    json!({ "id": id, "version": 1, "spec": { "name": name, "schemaVersion": 1 } })
+    json!({ "id": id, "version": 1, "state": "desired", "spec": { "name": name, "schemaVersion": 1 } })
 }
 
 /// The services of Example Website, as `listServices` answers.

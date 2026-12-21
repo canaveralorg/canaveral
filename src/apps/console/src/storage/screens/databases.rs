@@ -222,7 +222,7 @@ impl DatabasesScreen {
             }],
             ..Form::default()
         };
-        let dialog = change_dialog::open_form(change, form, None, window, cx);
+        let dialog = change_dialog::open_versioned(change, form, window, cx);
         self.dialog = Some(dialog.downgrade());
     }
 
@@ -255,7 +255,7 @@ impl DatabasesScreen {
                 )
             }),
         );
-        let dialog = change_dialog::open(change, window, cx);
+        let dialog = change_dialog::open_versioned(change, Form::default(), window, cx);
         self.dialog = Some(dialog.downgrade());
     }
 

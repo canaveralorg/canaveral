@@ -124,7 +124,7 @@ async fn the_databases_of_a_project_are_listed_with_their_service_by_name(cx: &m
 }
 
 #[gpui_kit::test]
-async fn every_page_of_databases_and_services_is_read(cx: &mut TestAppContext) {
+async fn same_named_services_on_different_pages_include_their_ids(cx: &mut TestAppContext) {
     let fixture = Fixture::signed_in();
     let (window, _) = on_databases(cx, &fixture, |fixture| {
         fixture.answer_projects();
@@ -146,7 +146,7 @@ async fn every_page_of_databases_and_services_is_read(cx: &mut TestAppContext) {
             "listServices",
             FakeResponse::new(
                 200,
-                json!({ "items": [common::service(WORKER, "Example Worker")],
+                json!({ "items": [common::service(WORKER, "Example API")],
                         "nextCursor": "s2", "watchCursor": null }),
             ),
         );
@@ -177,12 +177,18 @@ async fn every_page_of_databases_and_services_is_read(cx: &mut TestAppContext) {
         );
     }
     let tree = spoken(cx, window);
-    // The service of orders is on the second page of services.
-    for expected in [
-        "orders, PostgreSQL, Connected to Example API",
-        "cache, SQLite",
-    ] {
-        assert!(tree.contains(expected), "lacks {expected}: {tree}");
+    // A name collision is visible only after reading both pages.
+    assert!(
+        tree.contains(&format!(
+            "orders, PostgreSQL, Connected to Example API ({SERVICE})"
+        )),
+        "{tree}"
+    );
+    assert!(tree.contains("cache, SQLite"), "{tree}");
+    click(cx, window, format!("connect-{ORDERS}"));
+    let picker = spoken(cx, window);
+    for id in [SERVICE, WORKER] {
+        assert!(picker.contains(&format!("Example API ({id})")), "{picker}");
     }
 }
 
@@ -268,6 +274,28 @@ async fn loading_empty_and_failed_reads_say_so_and_refresh_reads_again(cx: &mut 
         screen.services().unwrap().read(cx).state().clone()
     });
     assert!(matches!(state, LiveState::Loaded(ref services) if services.len() == 2));
+
+    // A project with only deleting services has no eligible choice.
+    let mut retiring = common::service(WORKER, "Retiring");
+    retiring["state"] = json!("deleting");
+    fixture
+        .api
+        .reply("listDatabases", FakeResponse::new(200, common::databases()));
+    fixture.api.reply(
+        "listServices",
+        FakeResponse::new(
+            200,
+            json!({
+                "items": [retiring], "nextCursor": null, "watchCursor": null
+            }),
+        ),
+    );
+    click(cx, window, "refresh-databases");
+    assert!(spoken(cx, window).contains(words::NO_SERVICE));
+    assert_eq!(
+        disabled(cx, window, &format!("connect-{CACHE}")),
+        Some(true)
+    );
 
     // A project without services says so.
     fixture
@@ -416,9 +444,7 @@ async fn a_database_is_connected_to_a_chosen_service(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn connecting_to_the_same_service_is_refused_and_a_conflict_reads_again(
-    cx: &mut TestAppContext,
-) {
+async fn a_binding_conflict_requires_reopening_on_the_refreshed_version(cx: &mut TestAppContext) {
     let fixture = Fixture::signed_in();
     let (window, shell) = on_databases(cx, &fixture, Fixture::answer_databases).await;
     click(cx, window, format!("connect-{ORDERS}"));
@@ -439,14 +465,30 @@ async fn connecting_to_the_same_service_is_refused_and_a_conflict_reads_again(
         "bindDatabase",
         FakeResponse::problem(412, "version_conflict"),
     );
-    answer_reload(&fixture, common::databases());
+    let mut latest = common::databases();
+    latest["items"][0]["version"] = json!(5);
+    answer_reload(&fixture, latest.clone());
     click(cx, window, "submit");
-    assert_eq!(
-        stage(cx, &change),
-        Stage::Editing(Some(errors::CHANGED_MEANWHILE))
-    );
+    assert_eq!(stage(cx, &change), Stage::Stale);
     assert_eq!(count(&fixture, "listDatabases"), 2);
-    assert!(dialog_open(cx, window));
+    assert!(spoken(cx, window).contains(errors::REOPEN_CHANGED.then.as_ref()));
+    assert_eq!(disabled(cx, window, "submit"), Some(true));
+    assert_eq!(count(&fixture, "bindDatabase"), 1);
+    click(cx, window, "cancel");
+
+    // Reopening takes the current version. A second conflict must block
+    // resubmission of Disconnect in exactly the same way.
+    click(cx, window, format!("disconnect-{ORDERS}"));
+    let disconnect = dialog(cx, &shell);
+    fixture.api.reply(
+        "bindDatabase",
+        FakeResponse::problem(412, "version_conflict"),
+    );
+    answer_reload(&fixture, latest);
+    click(cx, window, "submit");
+    assert_eq!(last(&fixture, "bindDatabase").expected_version, Some(5));
+    assert_eq!(stage(cx, &disconnect), Stage::Stale);
+    assert_eq!(disabled(cx, window, "submit"), Some(true));
 }
 
 #[gpui_kit::test]

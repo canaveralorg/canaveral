@@ -432,9 +432,10 @@ Who sees an action follows the operation's `x-authorization` in the contract.
 - **Databases**, under Storage in the navigation. With the same choices,
   `listDatabases` lists the project's managed databases, every page, with each
   one's name, engine and the service it is connected to. The service is named
-  from `listServices`, every page, which the screen reads for its ID and name
-  only; before that read, or for a service it does not list, the connection
-  names the service's ID. **Refresh** reads both again, and a failed read of
+  from `listServices` across all pages. The picker offers only services in
+  the desired state. When names repeat, both the picker and the database
+  row include the service ID. Before the list loads or if the service is
+  missing, the row shows the ID. **Refresh** reads both again, and a failed read of
   either is worded where it would show, with Try again. **New database** asks
   for a name, a DNS label of 1 to 63 lowercase letters, digits and hyphens, and
   an engine, PostgreSQL or SQLite, checks them before sending, and sends
@@ -446,8 +447,9 @@ Who sees an action follows the operation's `x-authorization` in the contract.
   with the service's ID on the version that was read; choosing the service it
   is already connected to is refused before sending. **Disconnect** sends
   `bindDatabase` with `serviceId` as an explicit null. A version that changed
-  meanwhile reads the list again. Connect is disabled until the services are
-  read, and while the project has none. The contract lets an owner or a member
+  meanwhile refreshes the list and disables submission. Cancel the dialog
+  and review the current connection before reopening it. Connect is disabled
+  until the project has at least one eligible service. The contract lets an owner or a member
   of the project create and connect a database, and a viewer only read; the
   Console cannot learn a person's role in a project, so it offers the changes
   and words the API's `permission_denied`. A connection is saved intent, and

@@ -112,6 +112,11 @@ pub const INVITATION_REFUSED: Wording = w(
 
 /// An edit on a version that someone changed meanwhile. The Console has read
 /// it again.
+pub const REOPEN_CHANGED: Wording = w(
+    "Someone changed this while you were editing it.",
+    "Cancel this dialog and check the refreshed list before making a new change.",
+);
+
 pub const CHANGED_MEANWHILE: Wording = w(
     "Someone changed this while you were editing it.",
     "The Console has read it again. Make your change on the new version.",

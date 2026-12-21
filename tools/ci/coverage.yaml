@@ -7993,12 +7993,12 @@ coverage:
       - job: core/console
         tests:
           - databases::the_databases_of_a_project_are_listed_with_their_service_by_name
-          - databases::every_page_of_databases_and_services_is_read
+          - databases::same_named_services_on_different_pages_include_their_ids
           - databases::loading_empty_and_failed_reads_say_so_and_refresh_reads_again
           - databases::a_failed_read_of_the_databases_is_worded_and_tried_again
           - databases::a_database_is_created_from_the_form
           - databases::a_database_is_connected_to_a_chosen_service
-          - databases::connecting_to_the_same_service_is_refused_and_a_conflict_reads_again
+          - databases::a_binding_conflict_requires_reopening_on_the_refreshed_version
           - databases::a_database_is_disconnected_with_an_explicit_null
           - canaveral_console::model::databases::tests::a_database_name_is_a_dns_label
           - canaveral_console::model::databases::tests::a_connection_names_one_of_the_services_offered

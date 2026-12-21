@@ -16,6 +16,20 @@ pub struct ServiceName {
     pub name: String,
 }
 
+impl ServiceName {
+    pub fn disambiguate(services: &mut [Self]) {
+        let mut counts = std::collections::HashMap::new();
+        for service in services.iter() {
+            *counts.entry(service.name.clone()).or_insert(0usize) += 1;
+        }
+        for service in services {
+            if counts[&service.name] > 1 {
+                service.name = format!("{} ({})", service.name, service.id);
+            }
+        }
+    }
+}
+
 /// A new database, as its form describes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DatabaseEntry {
