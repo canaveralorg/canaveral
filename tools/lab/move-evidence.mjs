@@ -1,3 +1,5 @@
+import { phase1ClockMapping, phase1Ordering } from './phase1-evidence.mjs';
+
 const uuidPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const nil = '00000000-0000-0000-0000-000000000000';
 const maxU64 = 0xffffffffffffffffn;
@@ -141,4 +143,35 @@ export function mixedMoveEvidence(options) {
     source: apple === 'source' ? appleBound : kvmBound,
     destination: apple === 'destination' ? appleBound : kvmBound,
   });
+}
+
+// The Apple owner's BootClock is already on the Mac's continuous timeline.
+// Bracket the Linux reads with that clock, including when KVM is the source.
+// A committed retirement alone says nothing about a cross-clock time gap.
+export function mixedMoveOrdering(options, { mac, linux }) {
+  const { apple } = options;
+  const evidence = mixedMoveEvidence(options);
+  const native = evidence[apple];
+  for (const sample of [mac.before, mac.after]) {
+    requireEvidence(sample.boot === native.boot && typeof sample.ns === 'string' &&
+      /^[1-9][0-9]{0,19}$/.test(sample.ns) && BigInt(sample.ns) <= maxU64, 'Apple clock sample');
+  }
+  const start = BigInt(mac.before.ns);
+  const end = BigInt(mac.after.ns);
+  requireEvidence(start <= BigInt(native.first_sent_ns) &&
+    end >= BigInt(native.confirmed_ns) && end >= BigInt(native.native_halt.stopped_ns) &&
+    start <= BigInt(linux.before.mac_sent_ns) && end >= BigInt(linux.after.mac_received_ns),
+    'Apple clock window');
+  const guest = phase1ClockMapping(linux);
+  const onHost = (role, ns) => role === apple
+    ? { earliest_ns: ns, latest_ns: ns }
+    : guest.map(evidence[role].boot, ns);
+  const { confirmed_ns, native_halt: { stopped_ns } } = evidence.source;
+  const source = onHost('source', BigInt(confirmed_ns) > BigInt(stopped_ns) ? confirmed_ns : stopped_ns);
+  const destination = onHost('destination', evidence.destination.first_sent_ns);
+  return {
+    ...phase1Ordering(source, destination),
+    source_last_execution_by: source,
+    destination_start_not_before: destination,
+  };
 }

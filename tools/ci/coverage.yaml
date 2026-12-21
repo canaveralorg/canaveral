@@ -1226,6 +1226,8 @@ coverage:
     checks:
       - job: core/lab-linux
         tests:
+          - "lab::mixed move ordering projects only the KVM owner onto the continuous Mac clock"
+          - "lab::mixed move ordering rejects changes of either boot and unbracketed stops"
           - "lab::mixed move grade accepts an Apple source and a KVM destination"
           - "lab::mixed move grade accepts a KVM source and an Apple destination"
           - "lab::mixed move grade refuses swapped roles in both directions"
@@ -1236,6 +1238,8 @@ coverage:
           - "lab::mixed and plain grades return evidence of the same shape"
       - job: core/lab-macos
         tests:
+          - "lab::mixed move ordering projects only the KVM owner onto the continuous Mac clock"
+          - "lab::mixed move ordering rejects changes of either boot and unbracketed stops"
           - "lab::mixed move grade accepts an Apple source and a KVM destination"
           - "lab::mixed move grade accepts a KVM source and an Apple destination"
           - "lab::mixed move grade refuses swapped roles in both directions"
