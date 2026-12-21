@@ -27,7 +27,7 @@ fn declared_image_directories_require_each_exact_writable_destination() {
         "Env":["HOME=/config"],"Volumes":{"/cache":{},"/config":{}}
     }});
     let parse = |image: &Value, mounts: &[VolumeMount]| {
-        document::image_process_with_mounts(&serde_json::to_vec(image).unwrap(), mounts)
+        document::image_process_with_mounts(&serde_json::to_vec(image).unwrap(), mounts, None)
     };
     let mounts = [config.clone(), cache.clone(), media];
     let process = parse(&image, &mounts).unwrap();
@@ -47,6 +47,17 @@ fn declared_image_directories_require_each_exact_writable_destination() {
     }
     image["config"]["Healthcheck"] = json!({"Test":["CMD","/check"]});
     assert_eq!(parse(&image, &mounts), Err(Healthcheck));
+    let replace = |image: &Value, expected: &[&str]| {
+        document::image_process_with_mounts(
+            &serde_json::to_vec(image).unwrap(),
+            &mounts,
+            Some(expected),
+        )
+    };
+    assert_eq!(replace(&image, &["CMD", "/check"]), Ok(process));
+    assert_eq!(replace(&image, &["CMD-SHELL", "/check"]), Err(Healthcheck));
+    image["config"]["Healthcheck"] = Value::Null;
+    assert_eq!(replace(&image, &["CMD", "/check"]), Err(Healthcheck));
     image["config"]["Volumes"]["/config"] = json!({"source":"/untrusted"});
     assert_eq!(parse(&image, &mounts), Err(Volumes));
 }

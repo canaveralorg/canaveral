@@ -455,19 +455,18 @@ impl PulledImage {
         self.process.as_ref().map_err(|refusal| *refusal)
     }
 
-    /// Interpret image defaults with explicitly supplied writable destinations.
+    /// Interpret defaults with explicit writable destinations. A lab owner
+    /// providing an independent health probe names the exact image check it
+    /// replaces. No command from an image health check is run on the host.
     /// This does not grant attachments. The runtime verifies each binding at
     /// create and start. Ordinary service launches still use `checked_process`.
     #[cfg(feature = "native-fixture")]
     pub fn process_for_mounts(
         &self,
         mounts: &[crate::VolumeMount],
+        replaced_check: Option<&[&str]>,
     ) -> Result<ImageProcess, ImageProcessRefusal> {
-        if self.process == Err(ImageProcessRefusal::Volumes) {
-            document::image_process_with_mounts(&self.config_bytes, mounts)
-        } else {
-            self.process.clone()
-        }
+        document::image_process_with_mounts(&self.config_bytes, mounts, replaced_check)
     }
 }
 

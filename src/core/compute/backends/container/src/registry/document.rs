@@ -300,7 +300,7 @@ impl ImageConfiguration {
 /// This projection controls only the process defaults and environment. The caller still
 /// supplies the sandbox policy, including user, mounts and readiness probes.
 pub(super) fn image_process(bytes: &[u8]) -> Result<ImageProcess, ImageProcessRefusal> {
-    image_process_with_mounts(bytes, &[])
+    image_process_with_mounts(bytes, &[], None)
 }
 
 /// An image declaration can require an existing writable guest destination.
@@ -308,6 +308,7 @@ pub(super) fn image_process(bytes: &[u8]) -> Result<ImageProcess, ImageProcessRe
 pub(super) fn image_process_with_mounts(
     bytes: &[u8],
     mounts: &[crate::VolumeMount],
+    replaced_check: Option<&[&str]>,
 ) -> Result<ImageProcess, ImageProcessRefusal> {
     use ImageProcessRefusal as Refusal;
 
@@ -380,12 +381,14 @@ pub(super) fn image_process_with_mounts(
             }
         }
     }
-    if config
+    let check = config
         .healthcheck
         .and_then(|check| check.test)
-        .is_some_and(|test| !test.is_empty() && test != ["NONE"])
-    {
-        return Err(Refusal::Healthcheck);
+        .filter(|test| !test.is_empty() && test != &["NONE"]);
+    match (check, replaced_check) {
+        (None, None) => {}
+        (Some(test), Some(expected)) if test == expected => {}
+        _ => return Err(Refusal::Healthcheck),
     }
     let entrypoint = config.entrypoint.unwrap_or_default();
     let cmd = config.cmd.unwrap_or_default();

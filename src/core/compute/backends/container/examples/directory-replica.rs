@@ -222,8 +222,24 @@ mod pilot {
         let volumes = attach(&mut runtime, project, execution, &member)?;
         let pulled = fetch(project, &image)?;
         let process = pulled
-            .process_for_mounts(&volumes)
+            // The guest owner probes /health on the task loopback before
+            // opening its socket. Never run an image's shell command here.
+            .process_for_mounts(
+                &volumes,
+                Some(&[
+                    "CMD-SHELL",
+                    r#"curl --noproxy 'localhost' -Lk -fsS "${HEALTHCHECK_URL}" || exit 1"#,
+                ]),
+            )
             .map_err(|why| why.field())?;
+        if process
+            .environment
+            .get("HEALTHCHECK_URL")
+            .map(String::as_str)
+            != Some("http://localhost:8096/health")
+        {
+            return Err("unsupported image probe target".into());
+        }
         let command = process
             .command()
             .ok_or("image requires an explicit command")?;
