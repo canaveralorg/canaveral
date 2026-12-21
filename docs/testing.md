@@ -50,16 +50,26 @@ it again.
 | Multi-process integration | Start the real `canaverald` executable on loopback with an ephemeral port and isolated state. Drive it with the real CLI and prove that acknowledged writes survive kill and restart. Wait for structured readiness and verify the restarted state independently. | Core foundation |
 | Installer | Use a fake root and service manager to verify install, repair, upgrade and rollback, permissions, bootstrap credential delivery and removal. Run the daemon separately to check the contract at the service boundary. | Core installer on Linux and macOS. Windows runs CLI feature gating and unsupported-platform checks. |
 | Model checking | Run bounded TLA+ configurations for node and lease protocols. Check invariants for fencing and forced recovery, and keep counterexamples as replayable regressions. | Core lease protocol model, Linux. Seven jobs run proofs, loss composition, joint lease composition and signing, projections, mutations and witnesses. |
-| Privileged Linux | Create a disposable network namespace and verify loopback inside it. Add mesh dataplane tests in isolated namespaces and KVM smoke tests on runners where the device is usable. | Not run in hosted CI yet. See the [Linux rehearsal lab](lab.md). |
+| Privileged Linux | Exercise container and ingress paths in disposable network namespaces. Run the installed supervisor lifecycle and two-voter split with KVM. | Hosted Linux host executor and foundation jobs. See the [Linux rehearsal lab](lab.md) for multi-guest trials. |
 | Hardware trials | Record real boot, guest isolation, host loss, suspend and resume, partition, failover timing and storage writer exclusion as specified in the architecture. | Explicit trials on real Linux and Apple hardware, recorded separately from CI coverage |
 
 Standard fully virtualized `ubuntu-24.04` runners provide passwordless
 `sudo` and the namespace tooling. Nested virtualization on GitHub-hosted
 runners is experimental and GitHub provides no availability or stability
-guarantee. No hosted CI job creates a namespace or probes `/dev/kvm` yet. A
-future KVM smoke test must report an explicit skip when the device is absent
-and fail when an available device cannot run the test. [GitHub-hosted runner support](https://docs.github.com/en/actions/concepts/runners/github-hosted-runners)
+guarantee. The [installed supervisor fixture](../tools/ci/check-protected-vm-lifecycle.sh)
+reports a missing `/dev/kvm` and fails the required split step in that case.
+See [GitHub-hosted runner support](https://docs.github.com/en/actions/concepts/runners/github-hosted-runners)
 and [Ubuntu 24.04 runner image](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md).
+
+The installed split first requires both original guests to outlive their
+ordinary leases. Before reconnecting the two voters, the test closes their
+renewal listeners and waits for pending renewals to finish. The leader must
+establish the start of its loss wait before the test advances its simulated
+clock. The follower defers the confirmation. Only the leader may hold a pin,
+and neither voter may record a committed loss. The second split restores the
+listeners and checks that only the pinned guest stops. Both supervisors and
+their watchdogs use real clocks throughout. The portable pair test exercises
+the same pin step after a voter restart and a final ordinary renewal.
 
 The [Linux rehearsal lab](lab.md) runs privileged Linux suites in disposable
 Lima guests on Apple silicon, including nested KVM when available.

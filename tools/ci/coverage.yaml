@@ -2761,6 +2761,7 @@ coverage:
     checks:
       - job: core/foundation
         tests:
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::authenticated_pair_promises_cross_a_voter_restart_heal_and_second_cut
           - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::loss_pin::follower_reservation_defers_a_real_confirmation_and_pins_only_the_leader
       - job: core/foundation-store
         tests:

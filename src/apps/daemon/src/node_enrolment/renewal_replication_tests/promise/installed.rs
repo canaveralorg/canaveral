@@ -370,10 +370,10 @@ async fn installed_supervisors_keep_both_kvm_guests_running_in_a_two_voter_split
                 .is_none());
         }
     }
-    // Heal before staging an uncommitted, durable loss on exactly one voter.
-    // The following cut leaves the old execution alive to test its watchdog.
-    split(&network, &voters, false);
-    let pinned_side = elected(&voters, &stores, None).await;
+    // Withdraw the host endpoints before healing. A watch update alone cannot
+    // recall a heartbeat already sent. Drain both listeners while the voters
+    // are still split so a late grant cannot invalidate the loss observation.
+    // Both installed supervisors, their clocks and their guests keep running.
     for (watch, issued, _) in &daemons {
         watch.send_replace(MemberState::vm_pair_fixture(
             issued.clone(),
@@ -381,16 +381,27 @@ async fn installed_supervisors_keep_both_kvm_guests_running_in_a_two_voter_split
             Vec::new(),
         ));
     }
-    let writer = stores[pinned_side].clone();
+    for (stop, server) in servers.drain(..) {
+        stop.send(()).unwrap();
+        server.await.unwrap();
+    }
+    split(&network, &voters, false);
+    let pinned_side = elected(&voters, &stores, None).await;
+    let writer = &stores[pinned_side];
     let affected = exact[pinned_side].execution.node;
     let before_pin = live_deadline(&clients[pinned_side], exact[pinned_side]).await;
-    let submit = stage_loss_pin(writer.clone(), &simulation, pinned_side, affected).await;
+    let submit = loss_pin::stage_loss_pin(&stores, &simulation, pinned_side, affected).await;
     let pinned_at = clock.sample_non_decreasing().unwrap().1;
     for (i, client) in clients.iter().enumerate() {
         assert!(live_deadline(client, exact[i]).await.due > pinned_at);
         assert!(scope_populated(exact[i]));
     }
     split(&network, &voters, true);
+    // Reopen the same addresses only after the second cut is in force.
+    for (i, voter) in voters.iter_mut().enumerate() {
+        voter.listener = Some(TcpListener::bind(endpoints[i]).await.unwrap());
+        servers.push(voter.serve_with(stores[i].clone(), OrdinaryRenewal::LeaseAware));
+    }
     // Both hosts now ask the same voter. Its clock and contact history are
     // identical for both targets, so only the pinned target should expire.
     for (watch, issued, _) in &daemons {
@@ -458,7 +469,6 @@ async fn installed_supervisors_keep_both_kvm_guests_running_in_a_two_voter_split
     assert!(writer.oldest_historical_loss_pin().await.unwrap().is_some());
     submit.abort();
     let _ = submit.await;
-    drop(writer);
 
     for ((_, _, daemon), (client, session)) in daemons.into_iter().zip(clients.iter().zip(exact)) {
         daemon.abort();
@@ -510,106 +520,6 @@ fn has_reservation(voter: &TestVoter, exact: Exact, after: Instant) -> bool {
             request["execution"] == execution
                 && request["sent"]["elapsed_nanos"].as_u64().unwrap() > after.0
         })
-}
-
-async fn stage_loss_pin(
-    writer: Arc<SqliteStore>,
-    simulation: &LossVoters,
-    index: usize,
-    affected: NodeActor,
-) -> tokio::task::JoinHandle<()> {
-    // The synthetic control clock makes only the test's loss preflight due.
-    // The installed supervisor and QEMU watchdog keep their native clock.
-    let target = || async {
-        writer
-            .loss_detector_state()
-            .await
-            .unwrap()
-            .0
-            .into_iter()
-            .find(|row| row.node == affected)
-            .expect("running protected VM")
-    };
-    let authority = writer.leader_command_authority().await.unwrap();
-    let suspect = tokio::time::timeout(Duration::from_secs(20), async {
-        loop {
-            let row = target().await;
-            if row.liveness.suspect() {
-                break row;
-            }
-            let mutation = Mutation::ObserveProtectedHostSilence {
-                node: row.node,
-                execution: row.execution,
-                expected: row.liveness,
-            };
-            writer
-                .propose_leader_command(
-                    authority,
-                    Command::V2(CommandV2 {
-                        actor: Actor::Internal,
-                        at: 0,
-                        if_match: None,
-                        operation: Some(canaveral_domain::loss_detector_operation(&mutation)),
-                        mutation,
-                    }),
-                )
-                .await
-                .unwrap();
-        }
-    })
-    .await
-    .expect("the target's ordinary contact did not stop");
-    simulation.defer_confirmation[1 - index].store(true, Ordering::Release);
-    let mutation = Mutation::DeclareProtectedHostLost {
-        node: suspect.node,
-        execution: suspect.execution,
-        expected: suspect.liveness,
-        profile_version: 1,
-        close_authority: true,
-    };
-    let command = Command::V2(CommandV2 {
-        actor: Actor::Internal,
-        at: 0,
-        if_match: None,
-        operation: Some(canaveral_domain::loss_detector_operation(&mutation)),
-        mutation,
-    });
-    // The first attempt installs the leader's timing anchor. The later
-    // attempt can store a confirmation after the simulated wait.
-    let _ = writer
-        .propose_leader_command(authority, command.clone())
-        .await;
-    assert!(writer.oldest_historical_loss_pin().await.unwrap().is_none());
-    simulation.now[index].fetch_add(4 * LEASE_DURATION_NS, Ordering::AcqRel);
-    let submit = tokio::spawn({
-        let writer = writer.clone();
-        async move {
-            let result = writer.propose_leader_command(authority, command).await;
-            eprintln!("pending loss proposal returned {result:?}");
-        }
-    });
-    tokio::time::timeout(Duration::from_secs(12), async {
-        loop {
-            if let Some(position) = writer.oldest_historical_loss_pin().await.unwrap() {
-                let pins = writer.historical_loss_pins(position).await.unwrap();
-                assert!(pins.iter().any(|pin| pin.subject == affected.into()));
-                assert!(writer
-                    .recorded_protected_host_loss(affected)
-                    .await
-                    .unwrap()
-                    .is_none());
-                break;
-            }
-            assert!(
-                !submit.is_finished(),
-                "loss proposal finished without a durable pending pin"
-            );
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .expect("durable pending loss pin");
-    submit
 }
 
 fn write_manifest(
