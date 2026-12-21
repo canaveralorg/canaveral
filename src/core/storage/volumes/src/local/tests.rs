@@ -1519,10 +1519,16 @@ fn limits_and_private_root_are_enforced() {
 
 #[test]
 fn rejects_writable_ancestors_on_open_and_on_existing_engine() {
+    use std::os::unix::fs::DirBuilderExt;
+
     let (_dir, parent) = private_root();
     let root = parent.join("intermediate").join("volume-root");
-    std::fs::create_dir_all(&root).unwrap();
-    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // Make the initial path private even when the runner's umask is 0002.
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&root)
+        .unwrap();
     let engine = LocalVolumes::open(&root, LIMITS, NO).unwrap();
     for mode in [0o720, 0o702, 0o1777] {
         std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(mode)).unwrap();
