@@ -11946,6 +11946,7 @@ coverage:
           - canaveral_volume::local::tests::observe_leaves_pending_journal_for_recovery
   - capabilities:
       - feature:local-volume-provision-nonce-recovery
+      - volume-operation:confirms_unprovisioned_delete
     checks:
       - job: core/storage-local
         tests:
