@@ -4089,3 +4089,154 @@ applied position, sign an approval or start either worker.
 The first empty scope observations came at 02:27:28.880 on h1
 (1136.45 s) and 02:27:28.878 on h2 (1104.45 s). Both original
 database files and identity markers matched their cold copies.
+
+## Competing survivors on a deployed four-voter cut on 21 December 2026
+
+Only c1 published a recovered store. The c3 worker remained
+surrendered after two process deaths, including one after receipt
+confirmation. On c3's next boot a test service rejoined the private
+store through quarantine and cleanup. This is Linux VM evidence for
+[proof 8](../../docs/architecture.md#what-phase-1-must-prove).
+
+The [earlier attempt](#two-surviving-voters-with-an-unapplied-entry-on-21-december-2026)
+ended before approval. In the next three fresh deployments, only c1
+was a voter in the other controllers' saved admission checkpoints,
+and c1 had the highest node ID. No pair met both the returner's
+trust check and the candidate ordering rule. We discarded those
+setups before timing, workload placement or fault injection.
+
+In the fourth fresh deployment, c1 could pair with c2 or c3.
+Four Linux controllers and two Linux workload hosts shared one
+Apple silicon Mac. All ran the installation from `923374e74`.
+Each host ran one stateless Linux VM under nested KVM. The lab
+profile combined 32 clock receipts and four stop receipts. All
+four voters reported version 1 with the same digest and no loss
+pin. The leader after rollout was c1. Both eligible pairs
+needed it. We restarted c1 while all four voters were available.
+They agreed on c2 in term 5. Both workloads were Ready in the same
+generations with no exit or restart.
+
+The [offline selector](cluster.md#competing-workers-on-stopped-voter-copies)
+from `ae7ac58bc` chose c1 and c3 as survivors. We powered off c4
+and then the leader. We stopped the two remaining voter services
+cleanly and kept them off. Each private copy had two renewal
+confirmations, no loss pin and no unapplied entry. The CLI signed
+two trial approvals for this cut, one naming each candidate.
+
+| Test executable | Source | SHA-256 |
+| --- | --- | --- |
+| Store workers and private recovery | `bc4126a8a` | `46a44da50a71a07ad143f549bf566ac895d8d6aa395987856d8bc98709356793` |
+| Companions on c1 and c3 | `dd239296a` | `b31ef8216066fa43aa84ba9924d0b39a41362a661f182b6712ac26c37df53110` |
+
+### Two worker crashes
+
+Each worker used its own voter's cold copy. Each first pledged to
+itself and then sent its claim over mutual TLS with fresh trial
+certificates. c1 had the lower node ID. c3 converted its pledge,
+withheld the reply and was killed. c1 had no receipt from c3.
+After restart c3 served the same receipt twice. c1 read it back
+from its own store and sent it to c3 for confirmation. The runner
+required the exact marker and a SIGKILL exit on both occasions.
+
+Boot times are seconds on the named guest. UTC marks when each
+process recorded its observation. For example, c3 logged conversion
+after checking the durable state, 11 ms after c1 logged the missing
+reply on its clock. The exchange and the local checks establish
+the order of operations.
+
+| Event | Clock | Boot | UTC |
+| --- | --- | ---: | --- |
+| Power-off scheduled | c4 | 1134.63 | 03:13:27.597 |
+| First guest off | observer | | 03:13:32.228 |
+| Witness after first power-off | c1 | 1242.50 | 03:13:32.292 |
+| Power-off scheduled | c2 | 1206.38 | 03:13:32.799 |
+| Leader off | observer | | 03:13:37.322 |
+| Witness after leader power-off | c1 | 1247.59 | 03:13:37.382 |
+| Original service stopped | c3 | 1178.19 | 03:13:37.888 |
+| Original service stopped | c1 | 1248.39 | 03:13:38.180 |
+| Pledged locally | c1 | 1275.97 | 03:14:05.759 |
+| Pledged locally | c3 | 1206.12 | 03:14:05.818 |
+| Started claim | c3 | 1206.13 | 03:14:05.823 |
+| Started claim | c1 | 1276.18 | 03:14:05.969 |
+| Refused c3's claim | c1 | 1276.20 | 03:14:05.987 |
+| Claim unanswered, no peer receipt | c1 | 1276.20 | 03:14:05.989 |
+| Conversion durable, reply withheld | c3 | 1206.31 | 03:14:06.000 |
+| First worker death | c3 | 1206.31 | 03:14:06.002 |
+| Old epoch refused on restart | c1 | 1276.65 | 03:14:06.442 |
+| Old epoch refused on restart | c3 | 1206.81 | 03:14:06.508 |
+| Collected replay | c1 | 1276.90 | 03:14:06.691 |
+| Served identical replay | c3 | 1207.01 | 03:14:06.702 |
+| Receipt confirmed | c1 | 1276.91 | 03:14:06.704 |
+| Receipt confirmed | c3 | 1207.02 | 03:14:06.716 |
+| Second worker death | c3 | 1207.27 | 03:14:06.968 |
+| Reopened surrendered | c3 | 1207.49 | 03:14:07.182 |
+| Both receipts durable | c1 | 1277.62 | 03:14:07.410 |
+| Refused old authority and publication | c3 | 1207.75 | 03:14:07.441 |
+
+Both workers exported their stores from cold processes. Neither
+worker published. On c1 the store test independently replayed the
+approvals on throwaway reference copies. It compared each export
+with its reference as rows, except for the refusal audit table.
+It required the consumed approvals, surrender records and receipts
+to match. Only copies of the worker exports could then seed the
+new epoch. c3 could neither collect a winning set nor publish.
+
+### Return of the surrendered survivor
+
+We stopped the c3 guest after exporting its store. On c1 the
+store test sampled 1,283.20 s and 1,408.23 s on the same boot clock
+around the seed wait, a 125.03 s interval. We powered c3 back on
+once both host inventories were empty and the private store was
+ready. The boot times below are local to each guest. The new c3
+boot has a different origin.
+
+| Event | Clock | Boot | UTC |
+| --- | --- | ---: | --- |
+| Approvals and both exports accepted | c1 | 1283.189 | 03:14:12.976 |
+| Last original QEMU observed | h2 | 1161.54 | 03:15:03.447 |
+| Last original QEMU observed | h1 | 1192.38 | 03:15:03.641 |
+| First empty inventory | h2 | 1161.75 | 03:15:03.657 |
+| First empty inventory | h1 | 1192.58 | 03:15:03.841 |
+| Published store waiting for c3 | c1 | 1408.930 | 03:16:18.716 |
+| Boot service started | c3 | 4.154 | 03:16:36.575 |
+| Empty controller inspection passed | c3 | 5.161 | 03:16:37.583 |
+| Returning node proved its enrolment | c1 | 1427.843 | 03:16:37.630 |
+| Companion observed promotion | c1 | 1491.540 | 03:17:41.326 |
+| New incarnation confirmed | c3 | 68.969 | 03:17:41.390 |
+| Store test passed | c1 | 1491.604 | 03:17:41.390 |
+| Boot service finished | c3 | 68.972 | 03:17:41.393 |
+
+The [one-shot service](cluster.md#return-a-control-only-voter-on-its-first-boot)
+on c3 ran the returner entry named `c2_return_trial` with the pair
+selector set to `c1,c3`. It completed on the first boot with no
+restart. The store test and both companion tests each passed with
+exit 0. The private store reported `guest_return=verified`.
+
+- c1 was the sole voter in epoch 2. On three starts during return,
+  the old c3 copy remained surrendered. Its old-epoch vote and
+  append were refused. The two lost voters' revocations stayed intact.
+- c3 entered quarantine. It could not gain admission early, including
+  after a restart. Four incorrect cleanup reports failed. After exact
+  cleanup and the mesh drain, c3 became Active without a control role
+  or a vote. Four commands for the earlier incarnation were refused
+  and all four controls for the new incarnation applied.
+- The selected store kept two execution records, two permits and two
+  renewal confirmations through five return checks and shutdown.
+  Both original databases and identity markers matched the cold
+  copies. Both worker exports still matched their recorded digests.
+
+The host scopes matched the two executions in the timing profile.
+From 03:13:17 to 03:21:32 UTC each host recorded 2,476 samples.
+The largest gap between sample starts was 210 ms. The same QEMU
+process was visible in 533 samples on h1 and 532 on h2. Neither
+host reported a read race or a second execution. Once empty, the
+scopes stayed empty through the end of sampling. The observations
+cannot rule out activity between samples.
+
+The workers used trial credentials. The returning companion used its
+installed enrolment on a separate connection. The private store trusted
+a same-user companion for that evidence and ran Raft in memory. The
+cleanup watermark came from the trial. Surrender and the epoch change
+applied only to the copies. The installed daemons stayed in epoch 1.
+No VM started under the recovered authority. All six disposable
+guests were removed.
