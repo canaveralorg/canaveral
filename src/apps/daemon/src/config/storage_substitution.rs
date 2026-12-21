@@ -576,6 +576,62 @@ async fn lost_report_replays_the_recorded_answer(root: impl Root) {
     );
 }
 
+async fn lost_grow_and_delete_reports_replay_after_a_restart(root: impl Root) {
+    let f = Fixture::new().await;
+    let mut host = root.host(f.node);
+    f.provision(&mut host).await;
+    let lose_report = || Losing {
+        store: &f.store,
+        lose: |mutation| matches!(mutation, Mutation::ReportVolume { .. }),
+        lost: AtomicUsize::new(0),
+    };
+
+    // The engine grew the copy and the report never committed.
+    assert!(matches!(f.grow(4 * BLOCK).await, Applied::Resource(_)));
+    assert!(matches!(
+        host.step(&lose_report(), f.object).await,
+        Err(StorageHostError::Store(StoreError::Unavailable))
+    ));
+    assert_eq!(f.volume().await.1, Some((4 * BLOCK, Some(2 * BLOCK), true)));
+    // A restarted host opens with the floors committed so far and replays
+    // the outstanding dispatch by its operation ID.
+    drop(host);
+    let (mut host, calls) = root.counted(f.node);
+    assert_eq!(
+        host.step(&f.store, f.object).await.unwrap(),
+        grown(4 * BLOCK)
+    );
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    assert_eq!(
+        f.volume().await.1,
+        Some((4 * BLOCK, Some(4 * BLOCK), false))
+    );
+
+    // The engine deleted the copy and the report never committed. Running
+    // the delete again would find nothing to delete; a replay answers as the
+    // first run did.
+    f.delete().await;
+    assert!(matches!(
+        host.step(&lose_report(), f.object).await,
+        Err(StorageHostError::Store(StoreError::Unavailable))
+    ));
+    drop(host);
+    let (mut host, calls) = root.counted(f.node);
+    assert_eq!(
+        host.step(&f.store, f.object).await.unwrap(),
+        StorageStep::Reported {
+            operation: VolumeOperation::Delete,
+            event: VolumeEvent::Deleted,
+        }
+    );
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    assert_eq!(
+        host.step(&f.store, f.object).await.unwrap(),
+        StorageStep::Gone
+    );
+    assert!(f.floor().await.unwrap().deleted);
+}
+
 async fn out_of_date_dispatch_is_refused_before_the_engine(root: impl Root) {
     let f = Fixture::new().await;
     let (mut host, calls) = root.counted(f.node);
@@ -677,7 +733,98 @@ macro_rules! both {
 both!(
     provision_grow_restart_and_delete,
     lost_report_replays_the_recorded_answer,
+    lost_grow_and_delete_reports_replay_after_a_restart,
     out_of_date_dispatch_is_refused_before_the_engine,
     superseded_incarnation_cannot_step,
     a_root_behind_committed_floors_is_held,
 );
+
+/// Cases that need the real root's directory, where the fake has no
+/// counterpart.
+mod local_root {
+    use super::{Calls, Fixture, Local, Root, BLOCK};
+    use crate::storage_host::{StorageStep, VolumeEffect};
+    use canaveral_domain::{
+        volume_engine_id, VolumeEngineState, VolumeEvent, VolumeOperation, VolumeRefusal,
+    };
+
+    fn refused_as_unowned() -> StorageStep {
+        StorageStep::Reported {
+            operation: VolumeOperation::Provision,
+            event: VolumeEvent::Refused {
+                reason: VolumeRefusal::OwnershipMismatch,
+            },
+        }
+    }
+
+    fn observed(state: VolumeEngineState) -> StorageStep {
+        StorageStep::Reported {
+            operation: VolumeOperation::Observe,
+            event: VolumeEvent::Observed {
+                state,
+                size_bytes: None,
+            },
+        }
+    }
+
+    /// A file the engine did not create sits where the copy would live. The
+    /// host must not report the copy missing and provision into the same
+    /// refusal again: each refusal is a receipt in the root's journal.
+    #[tokio::test]
+    async fn an_unowned_entry_is_never_reported_missing_or_provisioned_again() {
+        let f = Fixture::new().await;
+        let root = Local::new();
+        let (mut host, calls) = root.counted(f.node);
+        let StorageStep::Allocated { copy } = host.allocate(&f.store, f.object).await.unwrap()
+        else {
+            panic!("the host did not allocate");
+        };
+        let taken = root
+            .path
+            .join(format!("volume-{}-{}-1", volume_engine_id(f.object), copy));
+        std::fs::write(&taken, b"unowned").unwrap();
+        assert_eq!(
+            host.step(&f.store, f.object).await.unwrap(),
+            refused_as_unowned()
+        );
+        for _ in 0..3 {
+            assert_eq!(
+                host.step(&f.store, f.object).await.unwrap(),
+                observed(VolumeEngineState::Unowned)
+            );
+        }
+        let provisions = |calls: &Calls| {
+            calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|call| matches!(call.effect, VolumeEffect::Provision { .. }))
+                .count()
+        };
+        assert_eq!(provisions(&calls), 1);
+        assert_eq!(std::fs::read(&taken).unwrap(), b"unowned");
+        assert_eq!(f.volume().await.1, Some((2 * BLOCK, None, false)));
+
+        // Once the operator frees the name the copy is absent, and the next
+        // provision succeeds.
+        std::fs::remove_file(&taken).unwrap();
+        assert_eq!(
+            host.step(&f.store, f.object).await.unwrap(),
+            observed(VolumeEngineState::Missing)
+        );
+        assert_eq!(
+            host.step(&f.store, f.object).await.unwrap(),
+            StorageStep::Reported {
+                operation: VolumeOperation::Provision,
+                event: VolumeEvent::Provisioned {
+                    size_bytes: 2 * BLOCK
+                },
+            }
+        );
+        assert_eq!(provisions(&calls), 2);
+        assert_eq!(
+            host.step(&f.store, f.object).await.unwrap(),
+            StorageStep::Idle
+        );
+    }
+}

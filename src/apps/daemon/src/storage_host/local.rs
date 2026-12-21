@@ -50,22 +50,19 @@ fn nonzero(value: u64) -> Result<NonZeroU64, VolumeFault> {
     NonZeroU64::new(value).ok_or_else(|| diverged("zero sequence"))
 }
 
-/// The engine form of a committed floor. The engine issues `CopyFloor` and
-/// offers no other constructor, so the committed values take its serialized
-/// form.
+/// The engine form of a committed live floor: the copy's fixed engine
+/// generation and the epoch the engine last confirmed. A copy the engine has
+/// not answered yet has none, and a deleted volume is retired separately.
 fn copy_floor(floor: &VolumeEngineFloor) -> Result<Option<CopyFloor>, VolumeFault> {
     let Some(epoch) = floor.answered_epoch.filter(|_| !floor.deleted) else {
         return Ok(None);
     };
-    serde_json::from_value(serde_json::json!({
-        "volume": floor.volume_id,
-        "copy": floor.copy_id,
-        "generation": floor.generation,
-        "epoch": epoch,
-        "deleted": false,
-    }))
-    .map(Some)
-    .map_err(|error| VolumeFault::Diverged(error.to_string()))
+    Ok(Some(CopyFloor::live(
+        VolumeId::try_from(floor.volume_id).map_err(fault)?,
+        CopyId::try_from(floor.copy_id).map_err(fault)?,
+        nonzero(floor.generation)?,
+        nonzero(epoch)?,
+    )))
 }
 
 fn floors(committed: &[VolumeEngineFloor]) -> Result<Floors, VolumeFault> {
@@ -202,7 +199,9 @@ impl VolumeDriver for LocalVolumeDriver {
                     size_bytes: observation.usage.map(|usage| usage.logical),
                 })
             }
-            // The root has no record of the copy: definite absence.
+            // The root has no record of the copy and no entry with its name:
+            // definite absence. An entry the engine did not create answers
+            // `Observed` as unowned above.
             (VolumeEffect::Observe, Outcome::Refused(Refusal::Missing)) => {
                 Ok(VolumeEvent::Observed {
                     state: VolumeEngineState::Missing,
@@ -216,5 +215,89 @@ impl VolumeDriver for LocalVolumeDriver {
             },
             (_, other) => Err(diverged(other)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn committed(volume: u128, generation: u64, answered: Option<u64>) -> VolumeEngineFloor {
+        VolumeEngineFloor {
+            volume_id: Uuid::from_u128(volume),
+            copy_id: Uuid::from_u128(volume + 100),
+            generation,
+            epoch: answered.unwrap_or(1) + 1,
+            deleted: false,
+            attach_authorized: false,
+            answered_epoch: answered,
+        }
+    }
+
+    fn live(volume: u128, generation: u64, epoch: u64) -> CopyFloor {
+        CopyFloor::live(
+            VolumeId::try_from(Uuid::from_u128(volume)).unwrap(),
+            CopyId::try_from(Uuid::from_u128(volume + 100)).unwrap(),
+            nonzero(generation).unwrap(),
+            nonzero(epoch).unwrap(),
+        )
+    }
+
+    #[test]
+    fn a_floor_is_the_confirmed_epoch_and_never_the_committed_one() {
+        // The committed epoch can run ahead of what the engine confirmed;
+        // only the confirmed one is a floor the engine can meet.
+        let ahead = committed(1, 3, Some(1));
+        assert_eq!(ahead.epoch, 2);
+        assert_eq!(copy_floor(&ahead), Ok(Some(live(1, 3, 1))));
+        // A copy the engine has not answered yet has no floor.
+        assert_eq!(copy_floor(&committed(1, 3, None)), Ok(None));
+    }
+
+    #[test]
+    fn a_deleted_volume_is_retired_apart_from_the_live_floors() {
+        let retired = VolumeEngineFloor {
+            deleted: true,
+            ..committed(2, 1, Some(1))
+        };
+        // A deleted floor never becomes a live copy floor, whatever epoch
+        // the engine confirmed before the deletion.
+        assert_eq!(copy_floor(&retired), Ok(None));
+        let both = [committed(1, 3, Some(2)), retired, committed(3, 1, None)];
+        assert_eq!(
+            floors(&both),
+            Ok(Floors::committed(
+                [live(1, 3, 2)],
+                [VolumeId::try_from(Uuid::from_u128(2)).unwrap()]
+            ))
+        );
+        assert_eq!(floors(&[]), Ok(Floors::unplaced()));
+    }
+
+    #[test]
+    fn an_impossible_committed_floor_is_not_replaced_by_a_default() {
+        let nil = VolumeEngineFloor {
+            volume_id: Uuid::nil(),
+            ..committed(1, 1, Some(1))
+        };
+        assert!(matches!(copy_floor(&nil), Err(VolumeFault::Engine(_))));
+        let no_copy = VolumeEngineFloor {
+            copy_id: Uuid::nil(),
+            ..committed(1, 1, Some(1))
+        };
+        assert!(matches!(copy_floor(&no_copy), Err(VolumeFault::Engine(_))));
+        assert!(matches!(
+            copy_floor(&committed(1, 0, Some(1))),
+            Err(VolumeFault::Diverged(_))
+        ));
+        assert!(matches!(
+            copy_floor(&committed(1, 1, Some(0))),
+            Err(VolumeFault::Diverged(_))
+        ));
+        let retired = VolumeEngineFloor {
+            deleted: true,
+            ..nil
+        };
+        assert!(matches!(floors(&[retired]), Err(VolumeFault::Engine(_))));
     }
 }

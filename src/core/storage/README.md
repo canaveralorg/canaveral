@@ -176,6 +176,47 @@ the same epoch and invalidates earlier Attach replay, while detached
 metadata operations continue using that epoch. Deleted IDs remain retired
 across inventory changes, node incarnation changes and snapshots.
 
+## Storage host
+
+`canaverald::storage_host` is the daemon side of the host contract for one
+node's detached single copies. `canaverald::storage_compose` registers its
+driver through one port, the real local volume engine on Linux and macOS or an
+in-memory substitute in tests, and the same lifecycle and refusal tests run
+against both. Nothing in `serve` starts the host: it has no loop, and each
+call advances one volume by at most one engine call.
+
+| Call | What it does |
+| --- | --- |
+| `allocate` | Reads `PlanVolume` and commits `AllocateVolume` only when placement picks this node. |
+| `step` | Reads the committed copy, commits `BeginVolumeOperation`, runs the engine, then commits `ReportVolume`. It picks Provision, Grow, Observe or Delete and never Attach, Detach or ResolveDetach. |
+
+- **Floors.** The first step opens the root with every committed floor of the
+  node, read at one floor revision. A copy the engine has confirmed becomes a
+  `CopyFloor::live` of its fixed engine generation and its `answeredEpoch`,
+  never its committed epoch, which a grant can raise ahead of the engine. A
+  copy with no answered epoch has no floor. A deleted floor retires its whole
+  volume and is never rebuilt as a live copy. A root that is behind them is
+  held as `Behind` with no dispatch committed, and is not reinitialised.
+- **Replay.** A dispatch stays outstanding until its report commits. A lost
+  report, a failed engine call or a restarted host replays the same operation
+  ID and the engine returns its recorded answer, so a grow or delete never
+  runs twice. The answer is checked against the floor the cluster will commit
+  from the report before it is sent. A fault closes the driver, and the next
+  step reopens the root.
+- **Holds.** The host makes no engine call for a copy with an attachment
+  grant, for a stale copy, for a final refusal other than `missing`, or when
+  the committed floor does not match the dispatch. An engine answer that
+  names other state than the dispatch is held as diverged and not reported.
+- **Unowned entries.** The root observes a name that the engine would create
+  for the copy but did not create as `unowned`, not `missing`, as provision
+  refuses it. The host does not provision it again. The copy stays uncertain,
+  and each step observes it again until the operator frees the name.
+
+Not yet done: attachment and detach, any automatic loop, and compaction of
+the engine's receipts. A root at the engine's `max_receipts` or `max_volumes`
+(deleted copy identities count) refuses further changes, and the host holds it
+as an engine fault.
+
 ## Operator recovery
 
 The operator can read `GET …/volumes/{resourceId}/recovery` or
