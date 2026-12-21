@@ -108,6 +108,19 @@ impl Guest for Apple {
             .unwrap_or_else(|| "/tmp".into())
     }
 
+    fn move_media() -> Option<[u8; 32]> {
+        let marker = env::var("CNV_APPLE_MOVE_MARKER").expect("set CNV_APPLE_MOVE_MARKER");
+        assert!(marker
+            .strip_prefix("CANAVERAL_PHASE1_BOOT_")
+            .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())));
+        Some(handoff::media_identity(
+            verified_media(&required_path("CNV_APPLE_ARTIFACTS"), true),
+            env::consts::ARCH,
+            COMMAND_LINE,
+            &marker,
+        ))
+    }
+
     fn setup(root: &Path, installation: Uuid) -> (Self, Self::Backend, VmSpec) {
         assert_eq!(
             env::var("CNV_APPLE_DRIVER_RENEWAL").as_deref(),
@@ -129,36 +142,7 @@ impl Guest for Apple {
             fs::metadata(&helper).unwrap().is_file(),
             "CNV_APPLE_HELPER must be the pre-signed helper binary"
         );
-        // Every digest is the operator's pin: the staged files must match it.
-        let base = pinned_digest("CNV_APPLE_BASE_SHA256");
-        let staged = fs::read_to_string(artifacts.join("raw.sha256")).expect("read raw.sha256");
-        assert_eq!(
-            staged.get(..64).map(str::to_ascii_lowercase),
-            Some(hex(&base)),
-            "raw.sha256 does not match CNV_APPLE_BASE_SHA256"
-        );
-        for (name, file) in [
-            ("CNV_APPLE_BASE_SHA256", "base.raw"),
-            ("CNV_APPLE_KERNEL_SHA256", "kernel"),
-            ("CNV_APPLE_INITRD_SHA256", "rehearsal-initrd"),
-        ] {
-            let mut reader = fs::File::open(artifacts.join(file)).unwrap();
-            assert!(reader.metadata().unwrap().is_file());
-            let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
-            let mut buffer = vec![0; 1024 * 1024];
-            loop {
-                let count = reader.read(&mut buffer).unwrap();
-                if count == 0 {
-                    break;
-                }
-                digest.update(&buffer[..count]);
-            }
-            assert_eq!(
-                digest.finish().as_ref(),
-                pinned_digest(name),
-                "{file} is not pinned"
-            );
-        }
+        let [base, ..] = verified_media(&artifacts, false);
         let backend = NativeBackend::new(helper).expect("configure the Apple helper");
         let driver = AppleDriver::new(root.to_path_buf(), installation, backend)
             .expect("configure the Apple driver");
@@ -213,11 +197,17 @@ impl Guest for Apple {
         self.helper.set(Some(pid));
 
         // The rehearsal's readiness: the root mounted and userspace up.
+        let marker = env::var("CNV_APPLE_MOVE_MARKER").ok();
         let limit = BootInstant(self.now().0 + READY_LIMIT.as_nanos() as u64);
         let ready = loop {
             let now = self.now();
             assert!(now < limit, "guest not ready within the rehearsal limit");
-            if ready(&fs::read(&serial).expect("read the Apple serial log")) {
+            let log = fs::read(&serial).expect("read the Apple serial log");
+            if ready(&log)
+                && marker
+                    .as_ref()
+                    .is_none_or(|m| handoff::has_line(&log, m.as_bytes()))
+            {
                 break now;
             }
             thread::sleep(POLL_INTERVAL);
@@ -559,6 +549,44 @@ fn probe(path: &Path, payload: &[u8; 19]) -> io::Result<()> {
         return Err(io::Error::other("guest replied with different bytes"));
     }
     Ok(())
+}
+
+fn verified_media(artifacts: &Path, for_move: bool) -> [[u8; 32]; 3] {
+    // Every digest is the operator's pin: the staged files must match it.
+    let base = pinned_digest("CNV_APPLE_BASE_SHA256");
+    let staged = fs::read_to_string(artifacts.join("raw.sha256")).expect("read raw.sha256");
+    assert_eq!(
+        staged.get(..64).map(str::to_ascii_lowercase),
+        Some(hex(&base)),
+        "raw.sha256 does not match CNV_APPLE_BASE_SHA256"
+    );
+    [
+        ("CNV_APPLE_BASE_SHA256", "base.raw"),
+        ("CNV_APPLE_KERNEL_SHA256", "kernel"),
+        ("CNV_APPLE_INITRD_SHA256", "rehearsal-initrd"),
+    ]
+    .map(|(name, file)| {
+        let path = artifacts.join(file);
+        let meta = fs::symlink_metadata(&path).unwrap();
+        assert!(meta.is_file());
+        if for_move {
+            assert!(meta.permissions().readonly());
+            assert!((1..=256 * 1024 * 1024).contains(&meta.len()));
+        }
+        let mut reader = fs::File::open(path).unwrap();
+        let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+        let mut buffer = vec![0; 1024 * 1024];
+        loop {
+            let count = reader.read(&mut buffer).unwrap();
+            if count == 0 {
+                break;
+            }
+            digest.update(&buffer[..count]);
+        }
+        let pinned = pinned_digest(name);
+        assert_eq!(digest.finish().as_ref(), pinned, "{file} is not pinned");
+        pinned
+    })
 }
 
 fn required_path(name: &str) -> PathBuf {
