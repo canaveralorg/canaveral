@@ -1576,8 +1576,9 @@ mod tests {
         assert_eq!(pin(&[[peer].into(), [peer, local].into()]), None);
     }
 
-    const WINNER_ID: &str = "00000000-0000-4000-8000-000000000002";
-    const OTHER_ID: &str = "00000000-0000-4000-8000-000000000003";
+    // Both IDs need letters so changing case really changes the input.
+    const WINNER_ID: &str = "00000000-0000-4000-8000-0000000000a2";
+    const OTHER_ID: &str = "00000000-0000-4000-8000-0000000000b3";
 
     fn selected(pair: &str) -> Result<Option<Pair>, &'static str> {
         parse_pair(Some(pair), Some(WINNER_ID), Some(OTHER_ID))
@@ -1672,7 +1673,9 @@ mod tests {
         assert!(with(OTHER_ID, WINNER_ID).is_err());
         assert!(with("not-a-uuid", OTHER_ID).is_err());
         assert!(with(WINNER_ID, "").is_err());
+        assert!(with(WINNER_ID, OTHER_ID).is_ok());
         assert!(with(&WINNER_ID.to_uppercase(), OTHER_ID).is_err());
+        assert!(with(WINNER_ID, &OTHER_ID.to_uppercase()).is_err());
         assert!(with(&WINNER_ID.replace('-', ""), OTHER_ID).is_err());
         assert!(with(&format!("{{{WINNER_ID}}}"), OTHER_ID).is_err());
         assert!(with(&format!("urn:uuid:{WINNER_ID}"), OTHER_ID).is_err());
