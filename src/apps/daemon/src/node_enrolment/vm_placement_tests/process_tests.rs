@@ -15,6 +15,10 @@ use tokio::runtime::Runtime;
 #[path = "process/kvm_tests.rs"]
 pub(in crate::node_enrolment) mod kvm;
 
+#[cfg(all(target_os = "macos", feature = "native-host-fixture"))]
+#[path = "process/apple_tests.rs"]
+mod apple;
+
 #[path = "process/move_tests.rs"]
 mod handoff;
 
@@ -45,6 +49,22 @@ fn separate_supervisor_confirms_renewed_vm_halt_after_transport_closes() {
 #[ignore = "requires an operator-approved Linux KVM host and pinned stateless guest"]
 fn separate_supervisor_confirms_real_kvm_watchdog_halt() {
     exercise::<kvm::Kvm>("separate_supervisor_confirms_real_kvm_watchdog_halt", true);
+}
+
+/// Inputs, all absolute paths or digests: `CNV_APPLE_DRIVER_RENEWAL=1`,
+/// `CNV_APPLE_HELPER` (the pre-signed helper), `CNV_APPLE_ARTIFACTS` (the
+/// rehearsal's `base.raw`, `raw.sha256`, `kernel` and `rehearsal-initrd`) and
+/// the pins `CNV_APPLE_BASE_SHA256`, `CNV_APPLE_KERNEL_SHA256` and
+/// `CNV_APPLE_INITRD_SHA256`. See [`apple`].
+#[cfg(all(target_os = "macos", feature = "native-host-fixture"))]
+#[test]
+#[ignore = "requires an operator-approved Apple silicon Mac, a pre-signed helper and pinned guest media"]
+fn separate_supervisor_echoes_past_the_first_lease_after_renewal_then_confirms_apple_framework_stop(
+) {
+    exercise::<apple::Apple>(
+        "separate_supervisor_echoes_past_the_first_lease_after_renewal_then_confirms_apple_framework_stop",
+        true,
+    );
 }
 
 /// Child of the Linux ingress rehearsal. Only this test uses its TAP. All
