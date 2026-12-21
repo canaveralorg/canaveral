@@ -13,8 +13,8 @@
 //! mode 0600 marker the operator puts on a disposable lab guest, the
 //! unprivileged daemon user, the two lab addresses in [`C1_ENV`] and
 //! [`C2_ENV`], and the daemon state directory's own lock, so no regular
-//! daemon runs there. It never touches the guest's replica, store or control
-//! CA files, and nothing it prints names a key, a certificate or a token.
+//! daemon runs there. It reads the local provisioning and control CA in
+//! place and never writes to those files or opens the installed store.
 //!
 //! Two entries, one per fresh guest, started by the operator:
 //!
@@ -38,7 +38,8 @@
 //! carries the node's last incarnation, epoch, enrolment key (as the CSR the
 //! enrolment protocol uses) and a fresh mesh key generated in memory on `c2`.
 //! The claim is signed with the enrolment key over the exporter and the claim
-//! (`verify_csr`'s proof). The cleanup report is signed over the exporter, the
+//! (`verify_csr`'s proof). Both the claim and cleanup also require fresh
+//! mesh key confirmation on this connection. The cleanup report is signed over the exporter, the
 //! challenge that `c1` issued and the report, so it answers that challenge on
 //! that stream only. The confirmation is signed the same way.
 //!
@@ -59,7 +60,7 @@
 //! ```
 //!
 //! Stand-ins and limits. The certificate is issued from `c1`'s own installed
-//! control CA for the returning incarnation and its enrolment key only so the
+//! control CA for the returning incarnation, enrolment and fresh mesh key so the
 //! store's `IssuedRejoinCertificate` precondition holds. It lives only in
 //! `c1`'s memory, is never sent to `c2`, any member or a Raft peer, and is
 //! dropped once the store reports the promotion. `c2`'s empty report rests on
@@ -102,7 +103,7 @@ const STATE: &str = "/var/lib/canaveral-core";
 const TRIAL_DIR: &str = "/var/lib/canaveral-core/return-trial";
 const SOCKET: &str = "/var/lib/canaveral-core/return-trial/store.sock";
 /// The operator's preflight report for `c2`'s current boot.
-const CLEAN_FILE: &str = "/run/canaveral-lab/return-clean.json";
+const CLEAN_FILE: &str = "/run/cvl-return-trial/return-clean.json";
 /// The epoch a recovery started, which the store test must name.
 const RECOVERY_EPOCH: u64 = 2;
 /// How long the test-only certificate lives. It is never delivered.
@@ -224,6 +225,7 @@ struct Challenge {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Report {
+    mesh_tag: String,
     cleanup: RejoinCleanup,
     proof: String,
 }
@@ -493,6 +495,120 @@ fn check_claim(
     }
 }
 
+/// The trial has no WireGuard interface. Confirm possession of the fresh
+/// X25519 key separately from the enrolment signature. Each peer generates
+/// a one-use key in memory. Only the public parts cross the TLS connection.
+struct TrialMesh(ring::agreement::EphemeralPrivateKey);
+
+impl TrialMesh {
+    fn new() -> Self {
+        Self(
+            ring::agreement::EphemeralPrivateKey::generate(
+                &ring::agreement::X25519,
+                &ring::rand::SystemRandom::new(),
+            )
+            .expect("cannot generate a trial mesh key"),
+        )
+    }
+
+    fn public(&self) -> String {
+        STANDARD.encode(
+            self.0
+                .compute_public_key()
+                .expect("cannot read trial public key"),
+        )
+    }
+
+    fn confirm(self, peer: &str, exporter: &[u8; 32]) -> Result<ring::hmac::Key, Failure> {
+        use ring::{agreement, hkdf, hmac};
+        let public = STANDARD.decode(peer).map_err(|_| crypto_error())?;
+        let remote = agreement::UnparsedPublicKey::new(&agreement::X25519, public);
+        agreement::agree_ephemeral(self.0, &remote, |shared| {
+            let salt = hkdf::Salt::new(hkdf::HKDF_SHA256, exporter);
+            let prk = salt.extract(shared);
+            let okm = prk
+                .expand(
+                    &[b"canaveral-d106-return/mesh-confirmation/1"],
+                    hmac::HMAC_SHA256,
+                )
+                .map_err(|_| crypto_error())?;
+            Ok(ring::hmac::Key::from(okm))
+        })
+        .map_err(|_| crypto_error())?
+    }
+}
+
+fn mesh_tag<T: Serialize>(
+    key: &ring::hmac::Key,
+    exporter: &[u8; 32],
+    purpose: &str,
+    value: &T,
+) -> String {
+    let input =
+        bound_input(exporter, purpose, value).expect("cannot encode trial mesh confirmation");
+    STANDARD.encode(ring::hmac::sign(key, &input))
+}
+
+fn mesh_confirmed<T: Serialize>(
+    key: &ring::hmac::Key,
+    exporter: &[u8; 32],
+    purpose: &str,
+    value: &T,
+    tag: &str,
+) -> bool {
+    let (Ok(input), Ok(tag)) = (bound_input(exporter, purpose, value), STANDARD.decode(tag)) else {
+        return false;
+    };
+    ring::hmac::verify(key, &input, &tag).is_ok()
+}
+
+/// Use a single lab-only URI so this leaf cannot identify an epoch-one
+/// member. Bind the promoted identity and fresh mesh key to the enrolled
+/// public key. The only value forwarded to the local store is its digest
+/// with the identity of the already checked issuer.
+fn trial_certificate(
+    authority: &Authority,
+    subject: SubjectId,
+    enrolment: &impl PublicKeyData,
+    mesh: &str,
+) -> Result<rcgen::Certificate, Failure> {
+    let mut params = leaf_params(CERTIFICATE_SECONDS, now())?;
+    let mesh: [u8; 32] = STANDARD
+        .decode(mesh)
+        .map_err(|_| crypto_error())?
+        .try_into()
+        .map_err(|_| crypto_error())?;
+    let name = format!(
+        "urn:canaveral:lab-return:{}:{}:{}:{}:{}",
+        subject.installation_id,
+        RECOVERY_EPOCH,
+        subject.node_id,
+        subject.incarnation,
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(mesh)
+    );
+    params.subject_alt_names = vec![SanType::URI(
+        name.clone().try_into().map_err(|_| crypto_error())?,
+    )];
+    let certificate = params
+        .signed_by(enrolment, &authority.issuer()?)
+        .map_err(|_| crypto_error())?;
+    let (tail, parsed) =
+        x509_parser::parse_x509_certificate(certificate.der()).map_err(|_| crypto_error())?;
+    let san = parsed
+        .subject_alternative_name()
+        .map_err(|_| crypto_error())?
+        .ok_or_else(crypto_error)?;
+    if !tail.is_empty()
+        || parsed.is_ca()
+        || STANDARD.encode(parsed.public_key().raw) != public_key(enrolment)
+        || !matches!(san.value.general_names.as_slice(), [x509_parser::extensions::GeneralName::URI(uri)] if *uri == name)
+        || decode_claim(certificate.der()).is_ok()
+    {
+        return Err(crypto_error());
+    }
+    Ok(certificate)
+}
+
 /// Wait for the one returning node: the right address, a TLS handshake with
 /// this guest's control CA and a claim proven on that stream. Strays are
 /// dropped. A proven claim that is not the committed identity ends the trial.
@@ -585,6 +701,22 @@ async fn c1_return_trial() {
     let acceptor = acceptor(&authority);
     let arrival = Instant::now() + RETURN_WAIT;
     let (mut wire, exporter, claim, key) = await_return(&tls, &acceptor, c2, &hello, arrival).await;
+    let mesh = TrialMesh::new();
+    timeout(C2_STEP, write_frame(&mut wire, &mesh.public(), REPLY_LIMIT))
+        .await
+        .expect("mesh challenge timed out")
+        .unwrap_or_else(|_| panic!("cannot write mesh challenge"));
+    let tag: String = timeout(C2_STEP, read_frame(&mut wire, REQUEST_LIMIT))
+        .await
+        .expect("mesh confirmation timed out")
+        .unwrap_or_else(|_| panic!("missing mesh confirmation"));
+    let confirmation = mesh
+        .confirm(&claim.mesh_public_key, &exporter)
+        .unwrap_or_else(|_| panic!("invalid trial mesh public key"));
+    assert!(
+        mesh_confirmed(&confirmation, &exporter, LABEL_CLAIM, &claim, &tag),
+        "mesh key not confirmed for this claim"
+    );
     eprintln!("return trial c1 proved the returning node on the stream");
 
     // `Join` through the store, on the node's genuine original epoch.
@@ -639,6 +771,16 @@ async fn c1_return_trial() {
     )
     .unwrap_or_else(|_| panic!("the cleanup report is not bound to the challenge and stream"));
 
+    assert!(
+        mesh_confirmed(
+            &confirmation,
+            &exporter,
+            LABEL_CLEANUP,
+            &(&challenge, cleanup),
+            &report.mesh_tag
+        ),
+        "cleanup does not confirm the same trial mesh key"
+    );
     // The test-only certificate for this rehearsal, from this guest's own
     // control CA, for the returning incarnation and its enrolment key. It is
     // held here only. It is not sent to `c2` or anyone else.
@@ -647,17 +789,9 @@ async fn c1_return_trial() {
         node_id: challenge.node.node_id,
         incarnation: challenge.node.incarnation,
     };
-    let issued = authority
-        .issue(subject, &key, CERTIFICATE_SECONDS)
+    let issued = trial_certificate(&authority, subject, &key, &cleanup.mesh_public_key)
         .unwrap_or_else(|_| panic!("the test certificate could not be issued"));
-    let leaf = leaf_der(&issued.certificate).unwrap_or_else(|_| panic!("the leaf is unreadable"));
-    let (named, bound, _) =
-        decode_claim(&leaf).unwrap_or_else(|_| panic!("the leaf does not name its subject"));
-    assert!(
-        named == subject && bound == hello.enrolment,
-        "the test certificate is not bound to the returning identity"
-    );
-    let fingerprint = ring::digest::digest(&ring::digest::SHA256, &leaf)
+    let fingerprint = ring::digest::digest(&ring::digest::SHA256, issued.der())
         .as_ref()
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -681,7 +815,6 @@ async fn c1_return_trial() {
     assert!(promoted.promoted, "the store did not promote the node");
     drop(certificate);
     drop(issued);
-    drop(leaf);
     eprintln!("return trial c1 saw the store promote the returned incarnation");
 
     timeout(
@@ -748,10 +881,10 @@ fn check_clean(bytes: &[u8], boot: Uuid) -> Result<(), &'static str> {
 }
 
 /// Read the preflight file, which must be a root-owned ordinary file of mode
-/// 0600 or 0644, in a root-owned directory no one else can write.
+/// 0644, in a root-owned directory no one else can write.
 fn read_clean(boot: Uuid) {
     use std::io::Read;
-    let directory = std::fs::symlink_metadata("/run/canaveral-lab")
+    let directory = std::fs::symlink_metadata(Path::new(CLEAN_FILE).parent().unwrap())
         .expect("the preflight directory is missing");
     assert!(
         directory.is_dir() && directory.uid() == 0 && directory.mode() & 0o022 == 0,
@@ -759,13 +892,11 @@ fn read_clean(boot: Uuid) {
     );
     let named = std::fs::symlink_metadata(CLEAN_FILE).expect("the preflight file is missing");
     let acceptable = |metadata: &std::fs::Metadata| {
-        metadata.is_file()
-            && metadata.uid() == 0
-            && matches!(metadata.mode() & 0o7777, 0o600 | 0o644)
+        metadata.is_file() && metadata.uid() == 0 && metadata.mode() & 0o7777 == 0o644
     };
     assert!(
         acceptable(&named),
-        "the preflight file is not a root-owned 0600 or 0644 ordinary file"
+        "the preflight file is not a root-owned 0644 ordinary file"
     );
     let file = std::fs::OpenOptions::new()
         .read(true)
@@ -889,14 +1020,14 @@ async fn c2_return_trial() {
 
     // Prove the enrolment key on this stream, with a fresh mesh key made
     // here. The mesh key's private half never leaves this process.
-    let mesh = mesh::LocalKey::generate().unwrap_or_else(|_| panic!("no mesh key was made"));
+    let mesh = TrialMesh::new();
     let enrolment = public_key(&key);
     let claim = Claim {
         installation_id: marker.installation_id,
         epoch: EPOCH,
         node: previous,
         enrolment_public_key: enrolment.clone(),
-        mesh_public_key: mesh.public_string(),
+        mesh_public_key: mesh.public(),
     };
     let request = Hello {
         csr: STANDARD.encode(
@@ -910,6 +1041,19 @@ async fn c2_return_trial() {
         .await
         .expect("the claim timed out")
         .unwrap_or_else(|_| panic!("the claim was not written"));
+
+    let peer: String = timeout(C2_STEP, read_frame(&mut stream, REPLY_LIMIT))
+        .await
+        .expect("no mesh challenge")
+        .unwrap_or_else(|_| panic!("cannot read mesh challenge"));
+    let confirmation = mesh
+        .confirm(&peer, &exporter)
+        .unwrap_or_else(|_| panic!("invalid trial mesh challenge"));
+    let tag = mesh_tag(&confirmation, &exporter, LABEL_CLAIM, &request.claim);
+    timeout(C2_STEP, write_frame(&mut stream, &tag, REQUEST_LIMIT))
+        .await
+        .expect("mesh confirmation timed out")
+        .unwrap_or_else(|_| panic!("cannot write mesh confirmation"));
 
     // The challenge names the next incarnation and the watermark the report
     // must answer.
@@ -933,7 +1077,7 @@ async fn c2_return_trial() {
     // Controller-only and empty, by the operator's preflight for this boot.
     let cleanup = RejoinCleanup {
         node: challenge.node,
-        mesh_public_key: mesh.public_string(),
+        mesh_public_key: request.claim.mesh_public_key,
         enrolment_public_key: enrolment,
         ledger_revision: trial_ledger,
         revocations_through: trial_revocations,
@@ -943,6 +1087,12 @@ async fn c2_return_trial() {
         stale_copies: BTreeSet::new(),
     };
     let report = Report {
+        mesh_tag: mesh_tag(
+            &confirmation,
+            &exporter,
+            LABEL_CLEANUP,
+            &(&challenge, &cleanup),
+        ),
         proof: sign_bound(&key, &exporter, LABEL_CLEANUP, &(&challenge, &cleanup))
             .unwrap_or_else(|_| panic!("the cleanup report was not signed")),
         cleanup,
@@ -1108,6 +1258,86 @@ mod tests {
     }
 
     #[test]
+    fn the_mesh_confirmation_is_bound_to_both_keys_the_session_and_the_report() {
+        let exporter = [14; 32];
+        let client = TrialMesh::new();
+        let server = TrialMesh::new();
+        let client_public = client.public();
+        let server_public = server.public();
+        let sender = client.confirm(&server_public, &exporter).unwrap();
+        let receiver = server.confirm(&client_public, &exporter).unwrap();
+        let body = (23, 8);
+        let tag = mesh_tag(&sender, &exporter, LABEL_CLEANUP, &body);
+        assert!(mesh_confirmed(
+            &receiver,
+            &exporter,
+            LABEL_CLEANUP,
+            &body,
+            &tag
+        ));
+        assert!(!mesh_confirmed(
+            &receiver,
+            &exporter,
+            LABEL_CLAIM,
+            &body,
+            &tag
+        ));
+        assert!(!mesh_confirmed(
+            &receiver,
+            &[3; 32],
+            LABEL_CLEANUP,
+            &body,
+            &tag
+        ));
+        assert!(!mesh_confirmed(
+            &receiver,
+            &exporter,
+            LABEL_CLEANUP,
+            &(23, 7),
+            &tag
+        ));
+        let other = TrialMesh::new().confirm(&client_public, &exporter).unwrap();
+        assert!(!mesh_confirmed(
+            &other,
+            &exporter,
+            LABEL_CLEANUP,
+            &body,
+            &tag
+        ));
+    }
+
+    #[test]
+    fn a_trial_leaf_names_the_recovered_incarnation_and_mesh_without_member_authority() {
+        let (authority, _) = lab_authority();
+        let subject = SubjectId {
+            installation_id: authority.installation,
+            node_id: Uuid::new_v4(),
+            incarnation: 2,
+        };
+        let enrolment = key().unwrap();
+        let mesh = TrialMesh::new().public();
+        let leaf = trial_certificate(&authority, subject, &enrolment, &mesh).unwrap();
+        assert!(decode_claim(leaf.der()).is_err());
+        let (_, cert) = x509_parser::parse_x509_certificate(leaf.der()).unwrap();
+        let san = cert.subject_alternative_name().unwrap().unwrap();
+        let [x509_parser::extensions::GeneralName::URI(uri)] = san.value.general_names.as_slice()
+        else {
+            panic!("missing trial subject");
+        };
+        let expected = format!(
+            "urn:canaveral:lab-return:{}:2:{}:2:",
+            authority.installation, subject.node_id
+        );
+        let payload = uri.strip_prefix(&expected).unwrap();
+        assert_eq!(
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(payload)
+                .unwrap(),
+            STANDARD.decode(mesh).unwrap()
+        );
+    }
+
+    #[test]
     fn the_preflight_is_exact_for_this_boot() {
         let boot = Uuid::new_v4();
         let text = |boot: Uuid, executions: u64, control_only: bool| {
@@ -1145,9 +1375,11 @@ mod tests {
             frame.push(b'\n');
             frame
         };
-        let mut limit = BufReader::new(&padded(LOCAL_LIMIT)[..]);
+        let accepted = padded(LOCAL_LIMIT);
+        let mut limit = BufReader::new(accepted.as_slice());
         assert!(read_local::<Promoted>(&mut limit, wait()).await.is_ok());
-        let mut beyond = BufReader::new(&padded(LOCAL_LIMIT + 1)[..]);
+        let rejected = padded(LOCAL_LIMIT + 1);
+        let mut beyond = BufReader::new(rejected.as_slice());
         assert!(read_local::<Promoted>(&mut beyond, wait()).await.is_err());
     }
 }
