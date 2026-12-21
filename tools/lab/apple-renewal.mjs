@@ -120,7 +120,7 @@ function checkRecord(values) {
   if (!(first < echo && echo < renewed)) fail('the echo is not past the first lease and inside the renewed one');
   if (renewed < first + AFTER_FIRST) fail('the renewed lease does not outlast the first by an echo');
   if (!(renewed <= proof && proof <= completeBy)) fail('the stop proof is outside the renewed completion window');
-  if (!(proof <= stopped)) fail('Stopped was observed before the stop proof');
+  if (!(proof <= stopped && stopped <= completeBy)) fail('Stopped was observed outside the proof window');
   return Object.fromEntries(KEYS.map((key, index) => [key, numbers[index]]));
 }
 

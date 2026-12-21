@@ -18,7 +18,7 @@
 //! `raw.sha256`, `kernel`, `rehearsal-initrd`), the same guest command line,
 //! machine size, serial readiness test and timeouts, no network, and no
 //! privilege. The test signs nothing, builds nothing and runs no power event.
-//! The harness owns the driver root, a private directory under `/tmp`, and
+//! The harness owns the driver root, a private temporary directory, and
 //! removes it after the driver lists no instance. Nothing else is created.
 
 use super::*;
@@ -73,6 +73,12 @@ struct StopProof {
 
 impl Guest for Apple {
     type Backend = AppleDriver<NativeBackend>;
+
+    fn scratch_parent() -> PathBuf {
+        env::var_os("CNV_APPLE_DRIVER_SCRATCH")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| "/tmp".into())
+    }
 
     fn setup(root: &Path, installation: Uuid) -> (Self, Self::Backend, VmSpec) {
         assert_eq!(

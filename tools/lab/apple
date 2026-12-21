@@ -590,6 +590,7 @@ run_renewal() {
   printf 'Exact entry: %s\n' "$full"
   env -i PATH="$PATH" HOME="$HOME" TMPDIR="$state" RUST_BACKTRACE=0 \
     CNV_APPLE_DRIVER_RENEWAL=1 CNV_APPLE_HELPER="$helper" CNV_APPLE_ARTIFACTS="$work" \
+    CNV_APPLE_DRIVER_SCRATCH="$state" \
     CNV_APPLE_BASE_SHA256="$base" CNV_APPLE_KERNEL_SHA256="$kernel" CNV_APPLE_INITRD_SHA256="$initrd" \
     /usr/bin/perl -e 'alarm shift; exec @ARGV or die "exec failed"' "$renewal_timeout" \
     "$runner" --exact "$full" --ignored --nocapture --test-threads=1 > "$case_evidence/libtest.log" 2>&1 || status=$?
@@ -749,6 +750,10 @@ for mode in "${modes[@]}"; do
     fail 'trial process still live'
   fi
   printf '%s\n' 'No private helper or runner process remains.' >> "$case_evidence/cleanup.log"
+  if [[ $mode == renewal && -n $(find "$state" -name 'cvl-vm-*' -print -quit) ]]; then
+    keep_work=true
+    fail 'the renewal supervisor retained its driver directory'
+  fi
   if [[ -n $(find "$state" \( -type s -o -type p -o -name disk.raw -o -name run.json \) -print -quit) ]]; then
     if [[ $mode == renewal ]]; then keep_work=true; fi
     fail 'stop proof or runtime cleanup is incomplete; further cases withheld'

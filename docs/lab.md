@@ -1550,7 +1550,20 @@ the renewed completion bound. The proof names the helper and generation.
 It carries no boot timestamp. The 25 ms polling interval and scheduling
 delay limit what the first observation can establish about stop time.
 
-Use the ignored test only on an approved host. Pass `CNV_APPLE_DRIVER_RENEWAL=1`,
+On an approved host, run the following command with the same signing
+identity and guest prerequisites as the launcher-loss rehearsal.
+
+```sh
+tools/lab/apple WORKTREE REF EVIDENCE_DIRECTORY renewal
+```
+
+The `renewal` mode runs separately from `all`. It checks the exact test
+entry and grades the child and parent results together with one timing
+record. Keep the test listing and full test log with the receipt.
+If cleanup is uncertain, keep the working directory for inspection.
+
+To run the ignored test directly with previously staged inputs on an
+approved host, pass `CNV_APPLE_DRIVER_RENEWAL=1`,
 an absolute `CNV_APPLE_HELPER` path and a private `CNV_APPLE_ARTIFACTS`
 directory containing `base.raw`, `raw.sha256`, `kernel` and
 `rehearsal-initrd`. Set `CNV_APPLE_BASE_SHA256`, `CNV_APPLE_KERNEL_SHA256`

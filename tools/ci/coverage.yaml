@@ -1130,6 +1130,30 @@ coverage:
           - "lab::service upgrade grading is inconclusive on missing evidence or an unseen fence"
           - "lab::service upgrade grading credits a watched stop only when it binds the old permit and the watch was read to its checkpoint"
           - "lab::service upgrade grading fails evidence that carries credentials"
+  # Output grading runs offline. The Apple helper and guest need a physical Mac.
+  - capabilities:
+      - feature:lab_apple_renewal_evidence
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::Apple renewal lists exactly one libtest entry"
+          - "lab::Apple renewal grades two completed libtest processes and one timing line"
+          - "lab::Apple renewal refuses a run that is not exact success"
+          - "lab::Apple renewal needs one well-formed record with decimal counters"
+          - "lab::Apple renewal checks the lease and stop relations"
+          - "lab::Apple renewal command checks a list and a log without running anything"
+          - "lab::tools/lab/apple opts in to renewal as a separate case and keeps the four relay cases"
+          - "lab::tools/lab/apple renewal takes no extra arguments and still needs development signing first"
+      - job: core/lab-macos
+        tests:
+          - "lab::Apple renewal lists exactly one libtest entry"
+          - "lab::Apple renewal grades two completed libtest processes and one timing line"
+          - "lab::Apple renewal refuses a run that is not exact success"
+          - "lab::Apple renewal needs one well-formed record with decimal counters"
+          - "lab::Apple renewal checks the lease and stop relations"
+          - "lab::Apple renewal command checks a list and a log without running anything"
+          - "lab::tools/lab/apple opts in to renewal as a separate case and keeps the four relay cases"
+          - "lab::tools/lab/apple renewal takes no extra arguments and still needs development signing first"
   # Loopback and fragmented frames. The KVM and Linux packet paths need the lab.
   - capabilities:
       - feature:lab_linux_ingress_stream_frames

@@ -83,7 +83,7 @@ test('Apple renewal checks the lease and stop relations', () => {
   const lines = text => body(text);
   const patch = (key, value) => record.replace(new RegExp(`${key}=\\d+`), `${key}=${value}`);
   gradeRenewal(path, lines(patch('proof_seen_ns', '1013000000000')));
-  gradeRenewal(path, lines(patch('proof_seen_ns', '1015200000000').replace('stopped_seen_ns=1013200000000', 'stopped_seen_ns=1015200000001')));
+  gradeRenewal(path, lines(patch('proof_seen_ns', '1015200000000').replace('stopped_seen_ns=1013200000000', 'stopped_seen_ns=1015200000000')));
   // The echo must follow the first lease and precede the renewed due.
   refuse(lines(patch('echo_ns', '1000000000000')));
   refuse(lines(patch('echo_ns', '999999999999')));
@@ -95,6 +95,7 @@ test('Apple renewal checks the lease and stop relations', () => {
   refuse(lines(patch('proof_seen_ns', '1015200000001')));
   // Stopped is not seen before the proof.
   refuse(lines(patch('stopped_seen_ns', '1013099999999')));
+  refuse(lines(patch('stopped_seen_ns', '1015200000001')));
 });
 
 test('Apple renewal command checks a list and a log without running anything', () => {

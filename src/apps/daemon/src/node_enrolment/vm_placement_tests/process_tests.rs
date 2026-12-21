@@ -85,6 +85,12 @@ struct NativeHalt {
 }
 
 trait Guest {
+    // Keep Unix socket paths short. A native harness can supply its own
+    // private parent so an interrupted run is visible to its cleanup check.
+    fn scratch_parent() -> std::path::PathBuf {
+        "/tmp".into()
+    }
+
     fn move_media() -> Option<[u8; 32]> {
         None
     }
@@ -513,7 +519,7 @@ fn run_guest<G: Guest>(
     let root = tempfile::Builder::new()
         .prefix("cvl-vm-")
         .permissions(std::fs::Permissions::from_mode(0o700))
-        .tempdir_in("/tmp")
+        .tempdir_in(G::scratch_parent())
         .unwrap();
     let (guest, driver, spec) = G::setup(root.path(), subject.installation_id);
     let driver = Arc::new(driver);
