@@ -176,6 +176,11 @@ the same epoch and invalidates earlier Attach replay, while detached
 metadata operations continue using that epoch. Deleted IDs remain retired
 across inventory changes, node incarnation changes and snapshots.
 
+The [three-guest storage trials](../../../tools/lab/storage.md) exercise
+remote block access, replicated writes and an application with a remote
+configuration directory. Those trials drive the kernel devices directly.
+They confer no placement, attachment or failover authority on this host.
+
 ## Storage host
 
 `canaverald::storage_host` is the daemon side of the host contract for one

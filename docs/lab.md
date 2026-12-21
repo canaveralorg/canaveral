@@ -9,6 +9,11 @@ and [macOS](#phase-0-macos-installer-trial) installer trials (D108 and D107).
 The remaining phase 1 items and Mac-host workload runs still require real machines. Phase 2
 requires leasing each environment kind on real hardware.
 
+For the separate [Jellyfin and volume trials](../tools/lab/storage.md),
+use a private Linux container guest or three dedicated storage guests.
+The storage trials use throwaway disks and a private link on one Mac.
+They leave physical failure testing and production dispatch open.
+
 ## Harness invariants
 
 `tools/lab/lab` holds these invariants. The `core/lab-linux` and

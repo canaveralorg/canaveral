@@ -1284,6 +1284,21 @@ coverage:
           - "lab::replicated volume refuses a guest before preparation and cleans failures on every touched guest"
           - "lab::replicated volume uses the guest byte pattern and refuses an unmarked machine"
   - capabilities:
+      - feature:lab_storage_link_ownership
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::storage links require a dedicated home and three distinct private addresses before creation"
+          - "lab::storage links use one peer per other guest and verify all three links"
+          - "lab::storage link rollback covers only attempted links and teardown refuses a busy guest"
+          - "lab::storage driver setup rejects unrelated guests and checks packages before loading either module"
+      - job: core/lab-macos
+        tests:
+          - "lab::storage links require a dedicated home and three distinct private addresses before creation"
+          - "lab::storage links use one peer per other guest and verify all three links"
+          - "lab::storage link rollback covers only attempted links and teardown refuses a busy guest"
+          - "lab::storage driver setup rejects unrelated guests and checks packages before loading either module"
+  - capabilities:
       - feature:lab_apple_maintenance_evidence
     checks:
       - job: core/lab-linux

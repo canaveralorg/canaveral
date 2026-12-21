@@ -17,8 +17,20 @@ guest() {
     [[ $EUID -eq 0 && $(hostname) == "lima-cvl-lab-vol-$1" ]]
     marker=/etc/canaveral-lab-guest
     [[ -f $marker && ! -L $marker && $(stat -c %u:%g:%a:%s "$marker") == 0:0:600:0 ]]
+    idle() {
+      [[ ! -e /var/lib/cvl-drbd-proof && ! -e /var/lib/canaveral-lab-volume && ! -e /srv/cvl-pilot &&
+         ! -e /sys/block/drbd71 && ! -e /dev/drbd71 ]]
+      [[ ! -d /sys/class/nvme || -z $(ls -A /sys/class/nvme) ]]
+      [[ ! -d /sys/kernel/config/nvmet/subsystems || -z $(ls -A /sys/kernel/config/nvmet/subsystems) ]]
+      if [[ -d /sys/class/net/cvlvol0 ]]; then
+        [[ $(cat /sys/class/net/cvlvol0/ifalias) == canaveral-storage-lab ]]
+        [[ $(wg show cvlvol0 listen-port) == 41963 ]]
+      fi
+    }
     case "$2" in
+      idle) idle ;;
       preflight)
+        idle
         command -v wg >/dev/null
         ! ip link show cvlvol0 >/dev/null 2>&1 || exit 1
         [[ -z $(ip route show 10.77.0.0/24) ]]
@@ -36,11 +48,8 @@ guest() {
       peer) wg set cvlvol0 peer "$3" allowed-ips "10.77.0.$4/32" endpoint "$5:41963" ;;
       check) ping -n -I cvlvol0 -W 2 -c 2 "10.77.0.$3" >/dev/null ;;
       close)
-        if [[ -d /sys/class/net/cvlvol0 ]]; then
-          [[ $(cat /sys/class/net/cvlvol0/ifalias) == canaveral-storage-lab ]]
-          [[ $(wg show cvlvol0 listen-port) == 41963 ]]
-          ip link delete dev cvlvol0
-        fi
+        idle
+        if [[ -d /sys/class/net/cvlvol0 ]]; then ip link delete dev cvlvol0; fi
         ;;
       *) exit 2 ;;
     esac
@@ -48,6 +57,7 @@ guest() {
 }
 
 if [[ $1 == down ]]; then
+  for slot in "${slots[@]}"; do guest "$slot" idle; done
   for slot in "${slots[@]}"; do guest "$slot" close; done
   echo 'Removed storage links.'
   exit
@@ -62,7 +72,8 @@ for i in 0 1 2; do
   underlay[i]=${ip%/*}
 done
 [[ ${underlay[0]} != "${underlay[1]}" && ${underlay[1]} != "${underlay[2]}" &&
-   ${underlay[0]} != "${underlay[2]}" ]]
+   ${underlay[0]} != "${underlay[2]}" ]] ||
+  { echo 'Storage guests must have distinct addresses.' >&2; exit 1; }
 
 opened=()
 rollback() {
