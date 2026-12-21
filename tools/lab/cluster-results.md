@@ -4099,9 +4099,9 @@ store through quarantine and cleanup. This is Linux VM evidence for
 [proof 8](../../docs/architecture.md#what-phase-1-must-prove).
 
 The [earlier attempt](#two-surviving-voters-with-an-unapplied-entry-on-21-december-2026)
-ended before approval. In the next three fresh deployments, only c1
-was a voter in the other controllers' saved admission checkpoints,
-and c1 had the highest node ID. No pair met both the returner's
+ended before approval. In each of the next three deployments, c1
+had the highest node ID and was the only voter in the other
+controllers' saved admission checkpoints. No pair met both the returner's
 trust check and the candidate ordering rule. We discarded those
 setups before timing, workload placement or fault injection.
 
@@ -4132,8 +4132,9 @@ two trial approvals for this cut, one naming each candidate.
 
 Each worker used its own voter's cold copy. Each first pledged to
 itself and then sent its claim over mutual TLS with fresh trial
-certificates. c1 had the lower node ID. c3 converted its pledge,
-withheld the reply and was killed. c1 had no receipt from c3.
+certificates. In the chosen pair c1 had the lower node ID.
+c3 converted its pledge, withheld the reply and was killed.
+c1 had no receipt from c3.
 After restart c3 served the same receipt twice. c1 read it back
 from its own store and sent it to c3 for confirmation. The runner
 required the exact marker and a SIGKILL exit on both occasions.
@@ -4164,8 +4165,9 @@ the order of operations.
 | First worker death | c3 | 1206.31 | 03:14:06.002 |
 | Old epoch refused on restart | c1 | 1276.65 | 03:14:06.442 |
 | Old epoch refused on restart | c3 | 1206.81 | 03:14:06.508 |
+| Served first replay | c3 | 1206.99 | 03:14:06.681 |
 | Collected replay | c1 | 1276.90 | 03:14:06.691 |
-| Served identical replay | c3 | 1207.01 | 03:14:06.702 |
+| Served identical second replay | c3 | 1207.01 | 03:14:06.702 |
 | Receipt confirmed | c1 | 1276.91 | 03:14:06.704 |
 | Receipt confirmed | c3 | 1207.02 | 03:14:06.716 |
 | Second worker death | c3 | 1207.27 | 03:14:06.968 |
@@ -4207,9 +4209,10 @@ boot has a different origin.
 | Boot service finished | c3 | 68.972 | 03:17:41.393 |
 
 The [one-shot service](cluster.md#return-a-control-only-voter-on-its-first-boot)
-on c3 ran the returner entry named `c2_return_trial` with the pair
-selector set to `c1,c3`. It completed on the first boot with no
-restart. The store test and both companion tests each passed with
+on c3 ran `c2_return_trial`. The name identifies the second companion
+role. The pair selector `c1,c3` assigned it to c3. The two lost voters,
+c4 and c2, stayed off. The returning service completed on the first
+boot with no restart. The store test and both companion tests passed with
 exit 0. The private store reported `guest_return=verified`.
 
 - c1 was the sole voter in epoch 2. On three starts during return,
