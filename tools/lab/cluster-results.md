@@ -3743,8 +3743,9 @@ The run grants no production shutdown authority.
 ## Direct ingress to a protected VM on 21 December 2026
 
 **The Linux lab passed the ingress case of item 9.** The ingress
-host missed a committed revocation. Forwarding stopped before its mesh
-lease expired. When forwarding resumed, only the retained backend
+host missed a committed revocation. On the compared host clocks the
+last VM reply preceded the ingress deadline. The guest received no
+further requests. When forwarding resumed, only the retained backend
 answered. A comparison without a revocation saw the VM answer again.
 
 Three Ubuntu 24.04 ARM64 guests on one Mac ran the
@@ -3857,3 +3858,47 @@ The VM attachment, supervisor grant and administrative revocation
 were test inputs. The Route still names a Service. This trial covers
 Linux ingress only. It does not establish a public VM Route API,
 operator revocation command or a working relay.
+
+## A crash after the recovery receipt was confirmed on 21 December 2026
+
+The [two-guest trial](cluster.md#race-two-recovery-claims-proof-8)
+ran from 00:51:52 to 00:52:00 UTC. Guests a and b ran Ubuntu 24.04 on
+ARM64 on one Mac. The store test executable built on b from `6deeec98d`
+had SHA-256
+`5ad92938baa459ff3c84b5d073210099ab6e9bf7cafea74877937eae20fab121`.
+The runner and peer exchange sources matched `d28fe7268`. Guest a held
+the higher candidate ID, b the lower one. Boot readings are in seconds
+on the named guest. The process observer recorded only UTC for each kill.
+
+| Event | Guest | Boot | UTC |
+| --- | --- | ---: | --- |
+| Durable self-pledge | b | 157.10 | 00:51:54.310 |
+| Durable self-pledge | a | 207.77 | 00:51:54.485 |
+| Claim unanswered, receipt missing | b | 157.32 | 00:51:54.532 |
+| Durable conversion, reply withheld | a | 207.83 | 00:51:54.539 |
+| First worker killed | a | | 00:51:54.541 |
+| Two identical replies on fresh connections | a | 208.37 | 00:51:55.087 |
+| Recorded receipt confirmed on the channel | b | 157.88 | 00:51:55.093 |
+| Issuer confirmed its own receipt | a | 208.39 | 00:51:55.101 |
+| Publication refused | a | 208.40 | 00:51:55.113 |
+| Second worker killed | a | | 00:51:55.115 |
+| Winner started from its publication | b | 158.67 | 00:51:55.880 |
+| Normal replicated open refused on a fresh process | a | 209.29 | 00:51:56.002 |
+| Collection and publication still refused | a | 209.30 | 00:51:56.015 |
+| Sole voter restarted | b | 159.55 | 00:51:56.760 |
+| Quarantine survived restart | b | 161.36 | 00:51:58.573 |
+| Earlier incarnation refused on a new channel | a | 212.93 | 00:51:59.645 |
+| Return verified | b | 163.27 | 00:52:00.484 |
+
+The second kill required the receipt that b read back from disk to
+match the one a had issued. The protocol establishes that ordering
+without comparing guest clocks. Both kills targeted the higher worker
+and ended it with SIGKILL. A fresh worker had to get
+`RecoverySurrendered` when it opened the original store, with the
+records unchanged. The runner exited successfully. Neither guest
+retained a test directory or a listener on the trial port.
+
+These are store test processes with a four-voter fixture, fresh TLS
+credentials and a test clock. The trial shows exclusion at store open
+after acknowledgement. It did not attempt an election between deployed
+daemons, reboot a guest or run a workload.
