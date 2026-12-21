@@ -13,7 +13,7 @@
 
 use std::{cell::RefCell, ops::Deref, rc::Rc};
 
-use canaveral_sdk::{Error, Secret};
+use canaveral_sdk::{Error, ErrorCode, Secret};
 use gpui_kit::{
     div, prelude::FluentBuilder as _, App, AppContext as _, Context, Entity, IntoElement,
     ParentElement as _, Render, Styled as _, Subscription, Window,
@@ -361,7 +361,7 @@ impl ChangeDialog {
                 let wording = (self.describe)(&error);
                 match &error {
                     _ if self.fixed_version
-                        && error.code() == Some(&canaveral_sdk::ErrorCode::VersionConflict) =>
+                        && error.code() == Some(&ErrorCode::VersionConflict) =>
                     {
                         self.stage = Stage::Stale;
                     }
