@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { checkRange, checkResume, localEndpoint } from './media-playback.mjs';
@@ -50,6 +52,24 @@ test('directory replica requires a live task and read-only media before serving 
   const path = fileURLToPath(new URL('./directory-replica.sh', import.meta.url));
   const script = readFileSync(path, 'utf8');
   assert.match(script, /mount_flags media ro/);
+  const dir = mkdtempSync(join(tmpdir(), 'replica-start-'));
+  try {
+    mkdirSync(join(dir, 'run'));
+    const functions = script.slice(script.indexOf('cancel_start()'), script.indexOf('healthy()'));
+    const launch = generation => spawnSync('bash', ['-c', [
+      'set -euo pipefail', 'root="$PWD"; service=cvl-pilot', functions,
+      'mount_flags() { :; }; mountpoint() { :; }; findmnt() { echo ext4; }; stat() { echo 0:0:700; }',
+      'systemd-run() { :; }; systemctl() { SECONDS=1000; }',
+      'start ' + generation + ' image@sha256:' + '1'.repeat(64),
+    ].join('\n')], { cwd: dir, encoding: 'utf8' });
+    // The owner is still pulling at the deadline, so there is no running marker.
+    const timeout = launch(8);
+    assert.equal(timeout.status, 1);
+    assert.match(timeout.stderr, /Launch cancelled/);
+    assert.ok(existsSync(join(dir, 'run/cancel-8')));
+    assert.ok(!existsSync(join(dir, 'run/closed-8')));
+    assert.doesNotMatch(launch(8).stderr, /Launch cancelled/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
   assert.match(script, /NetworkNamespacePath=\/proc\/\$pid\/ns\/net/);
   assert.match(script, /--socket-property=ListenStream=127\.0\.0\.1:8096/);
   const listen = script.slice(script.indexOf('listen()'), script.indexOf('stop()'));

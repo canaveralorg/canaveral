@@ -180,6 +180,16 @@ mod pilot {
         Ok(())
     }
 
+    // Keep the initiating failure and the cleanup disposition. Neither an
+    // earlier error nor a changed backing releases the owner from containment.
+    fn finish(result: Result<()>, contain: impl FnOnce() -> Result<()>) -> Result<()> {
+        match (result, contain()) {
+            (result, Ok(())) => result,
+            (Ok(()), Err(problem)) => Err(problem),
+            (Err(first), Err(problem)) => Err(format!("{first}; cleanup failed: {problem}").into()),
+        }
+    }
+
     pub(super) fn run() -> Result<()> {
         check_guest()?;
         let args: Vec<_> = std::env::args().skip(1).collect();
@@ -215,7 +225,12 @@ mod pilot {
         let closed = run.join(format!("closed-{generation}"));
         let running = run.join("running");
         let stop = run.join("stop");
-        if closed.try_exists()? || running.try_exists()? || stop.try_exists()? {
+        let cancel = run.join(format!("cancel-{generation}"));
+        if closed.try_exists()?
+            || running.try_exists()?
+            || stop.try_exists()?
+            || cancel.try_exists()?
+        {
             return Err("previous run or stop marker present".into());
         }
         let (mut runtime, _) = open(project, &floors)?;
@@ -264,6 +279,9 @@ mod pilot {
                 secrets: Vec::new(),
             }],
         };
+        if cancel.try_exists()? {
+            return Err("launch cancelled during pull".into());
+        }
         applied(
             runtime.create_with_registry_images(
                 project,
@@ -275,22 +293,56 @@ mod pilot {
             Effect::Create,
         )?;
         drop(runtime);
-        // Re-establish ownership from disk before any task can run.
-        let (mut runtime, output) = open(project, &floors)?;
-        if attach(&mut runtime, project, execution, &member)? != volumes {
-            return Err("directory identity changed on reopen".into());
-        }
-        println!("pilot bindings verified after reopen");
+        // Only a verified stop authorizes destruction. A held result
+        // preserves the journal and leaves the generation without a seal.
+        let contain = |runtime: &mut Runtime| -> Result<()> {
+            applied(runtime.stop(request(3), &floors)?, Effect::Stop)?;
+            applied(runtime.destroy(request(4), &floors)?, Effect::Destroy)?;
+            if running.try_exists()? {
+                fs::remove_file(&running)?;
+            }
+            if stop.is_dir() {
+                fs::remove_dir(&stop)?;
+            }
+            fs::File::create_new(&closed)?;
+            Ok(())
+        };
+        // Re-establish ownership from disk before any task can run. If that
+        // open fails, try one fresh open exclusively for Stop and Destroy.
+        let (mut runtime, output) = match open(project, &floors) {
+            Ok(pair) => pair,
+            Err(error) => {
+                return finish(Err(error), || {
+                    let (mut owner, _) = open(project, &floors)?;
+                    contain(&mut owner)
+                });
+            }
+        };
         let result = (|| -> Result<()> {
+            if attach(&mut runtime, project, execution, &member)? != volumes {
+                return Err("directory identity changed on reopen".into());
+            }
+            println!("pilot bindings verified after reopen");
+            if cancel.try_exists()? {
+                return Err("launch cancelled before start".into());
+            }
             applied(runtime.start(request(2), &floors)?, Effect::Start)?;
             let mut announced = false;
             while !stop.try_exists()? {
+                if cancel.try_exists()? {
+                    return Err("launch cancelled during start".into());
+                }
                 let state = runtime.observe_current(execution, &floors)?;
                 if state.held || state.replica != Lifecycle::Running || !state.foreign.is_empty() {
                     return Err(format!("pilot inventory: {:?}", state.replica).into());
                 }
                 if !announced {
-                    writeln!(fs::File::create_new(&running)?, "{generation}")?;
+                    let ready = run.join(format!("ready-{generation}"));
+                    writeln!(fs::File::create_new(&ready)?, "{generation}")?;
+                    // Publish the complete generation number without replacing
+                    // a marker that another execution has already written.
+                    fs::hard_link(&ready, &running)?;
+                    fs::remove_file(ready)?;
                     announced = true;
                 }
                 thread::sleep(Duration::from_secs(2));
@@ -305,15 +357,34 @@ mod pilot {
                 }
             }
         }
-        applied(runtime.stop(request(3), &floors)?, Effect::Stop)?;
-        applied(runtime.destroy(request(4), &floors)?, Effect::Destroy)?;
-        if running.try_exists()? {
-            fs::remove_file(running)?;
-        }
-        if stop.is_dir() {
-            fs::remove_dir(stop)?;
-        }
-        fs::File::create_new(closed)?;
-        result
+        finish(result, || contain(&mut runtime))
+    }
+
+    #[test]
+    fn containment_runs_after_failure_and_preserves_both_errors() {
+        let mut attempted = false;
+        let failure = finish(Err("binding lost".into()), || {
+            attempted = true;
+            Err("stop held".into())
+        })
+        .unwrap_err();
+        assert!(attempted);
+        assert_eq!(
+            failure.to_string(),
+            "binding lost; cleanup failed: stop held"
+        );
+        assert_eq!(
+            finish(Err("open".into()), || Ok(()))
+                .unwrap_err()
+                .to_string(),
+            "open"
+        );
+        assert_eq!(
+            finish(Ok(()), || Err("destroy".into()))
+                .unwrap_err()
+                .to_string(),
+            "destroy"
+        );
+        finish(Ok(()), || Ok(())).unwrap();
     }
 }

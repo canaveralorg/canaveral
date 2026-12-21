@@ -218,7 +218,7 @@ async function playback(mode, userId) {
   stage = 'read saved position';
   need((await data()).PlaybackPositionTicks === position, 'missing progress');
   write(marker, JSON.stringify({ generation, id: movie.Id, ticks: position, segment }));
-  console.log('direct_play=verified decoded=3 ranges=2 range_match=true position_saved=true');
+  console.log('direct_stream=verified decoded=3 ranges=2 range_match=true position_saved=true');
 }
 
 async function transcode(movie, source) {

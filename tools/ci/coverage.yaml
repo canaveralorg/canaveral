@@ -12317,8 +12317,10 @@ coverage:
         tests: [containerd_native::containerd_directory_bindings_survive_reopen_and_gate_task_release]
   - capabilities:
       - feature:container-directory-replica-example-build
+      - feature:container-directory-replica-cleanup-after-error
     checks:
       - job: core/container-native
+        tests: [directory-replica::pilot::containment_runs_after_failure_and_preserves_both_errors]
         commands: [source tools/ci/container-fixture.sh]
 
   - capabilities:

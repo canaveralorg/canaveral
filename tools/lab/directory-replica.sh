@@ -86,10 +86,21 @@ task() {
          END {if(n != 1 || pid == "") exit 1; print pid}'
 }
 
+# Ask the runtime owner to contain its own task, including while it is
+# still pulling or starting. Killing the parent could strand a live task.
+cancel_start() {
+  local generation=$1
+  [[ $generation =~ ^[1-9][0-9]{0,8}$ ]] || return 1
+  if [[ ! -e run/closed-$generation ]]; then
+    mkdir "run/cancel-$generation" || [[ -d run/cancel-$generation ]]
+    echo "Launch cancelled. Confirm the owner and task have stopped before releasing storage." >&2
+  fi
+}
+
 start() {
   local generation=$1 image=$2
-  [[ $generation =~ ^[1-9][0-9]{0,8}$ && $image =~ ^[a-z0-9./_-]+@sha256:[a-f0-9]{64}$ ]]
-  [[ ! -e run/stop && ! -e run/running && ! -e run/closed-$generation ]]
+  [[ $generation =~ ^[1-9][0-9]{0,8}$ && $image =~ ^[a-z0-9./_-]+@sha256:[a-f0-9]{64}$ ]] || return 1
+  [[ ! -e run/stop && ! -e run/running && ! -e run/closed-$generation && ! -e run/cancel-$generation ]] || return 1
   mount_flags config rw
   mount_flags cache rw
   mount_flags media ro
@@ -98,6 +109,8 @@ start() {
   [[ $(stat -c %u:%g:%a replica) == 0:0:700 && ! -L replica ]]
   systemd-run --quiet --unit="$service-replica" --collect -p UMask=0077 \
     "$root/replica" serve "$generation" "$image"
+  # shellcheck disable=SC2064 # Capture the validated number while start still owns it.
+  trap "cancel_start $generation" EXIT
   local deadline=$((SECONDS+420))
   until [[ -f run/running ]]; do
     systemctl is-active --quiet "$service-replica" && (( SECONDS < deadline )) || exit 1
@@ -114,6 +127,7 @@ start() {
     [[ -f run/running && $(task) == "$pid" ]] && (( SECONDS < deadline )) || exit 1
     sleep 1
   done
+  trap - EXIT
 }
 
 healthy() {
