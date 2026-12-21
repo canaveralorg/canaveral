@@ -12291,11 +12291,14 @@ coverage:
 
   - capabilities:
       - container-operation:Runtime.bind_directory
+      - container-operation:Runtime.discard_unused_directory_bindings
+      - feature:container-directory-binding-loss-containment
       - feature:container-directory-binding-authority-and-reopen
       - feature:container-directory-mount-verification-before-task-release
     checks:
       - job: core/container
         tests:
+          - canaveral_container::runtime::tests::directory_authority_loss_keeps_start_held_and_retries_containment
           - canaveral_container::attached_volumes::tests::attachment_identity_changes_with_backing_and_authority
           - canaveral_container::attached_volumes::tests::task_mount_must_have_exact_identity_destination_and_flags
           - canaveral_container::oci::tests::oci_directory_binds_require_exact_mounts_and_keep_the_sandbox
@@ -12303,6 +12306,7 @@ coverage:
         tests:
           - canaveral_container::attached_volumes::linux::tests::source_path_rejects_noncanonical_paths_and_missing_backing
           - containerd_native::containerd_directory_bindings_survive_reopen_and_gate_task_release
+          - containerd_native::containerd_directory_loss_allows_only_owned_containment
   - capabilities:
       - registry-operation:PulledImage.process_for_mounts
       - feature:container-image-defaults-require-explicit-writable-mounts
