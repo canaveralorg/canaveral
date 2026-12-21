@@ -1189,6 +1189,101 @@ coverage:
           - "lab::tools/lab/apple opts in to renewal as a separate case and keeps the four relay cases"
           - "lab::tools/lab/apple renewal takes no extra arguments and still needs development signing first"
   - capabilities:
+      - feature:lab_private_media_playback
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::media playback accepts only an exact partial response at both source offsets"
+          - "lab::media playback needs a later generation and the saved item and position in both API views"
+          - "lab::media playback keeps requests on loopback and refuses outside the disposable guest"
+          - "lab::directory replica requires a live task and read-only media before serving on guest loopback"
+          - "lab::media access requires an interactive owner and never prints or passes a code in arguments"
+      - job: core/lab-macos
+        tests:
+          - "lab::media playback accepts only an exact partial response at both source offsets"
+          - "lab::media playback needs a later generation and the saved item and position in both API views"
+          - "lab::media playback keeps requests on loopback and refuses outside the disposable guest"
+          - "lab::directory replica requires a live task and read-only media before serving on guest loopback"
+          - "lab::media access requires an interactive owner and never prints or passes a code in arguments"
+  - capabilities:
+      - feature:lab_remote_volume_handover
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::a full rehearsal passes only on exact read-back and cleans every guest afterwards"
+          - "lab::a hung write or a failed seek cannot establish writer exclusion even with exact read-back"
+          - "lab::a stale write reported as successful, or that reaches the file while reported as an error, fails the run and still cleans up"
+          - "lab::the second host connecting early, a missing refusal log, or a live controller after withdrawal each fail closed"
+          - "lab::exposure beyond the overlay address fails: a wildcard listener, an open local address or an open probe"
+          - "lab::reservations are neither used nor assumed: advertised fails and unknown is inconclusive"
+          - "lab::a guard refusal stops before anything is created and touches no guest that refused"
+          - "lab::truncated, repeated, unanswered, missing-status and timed-out output is inconclusive, never a pass"
+          - "lab::a failure keeps the guest's exit status and stderr tail, and a timeout is recorded as such"
+          - "lab::an interrupt aborts the step, then cleans every guest the run touched"
+          - "lab::cleanup residue turns a pass into a failure and names where it is"
+          - "lab::cleanup-only mode asks each guest to clean and does nothing else"
+          - "lab::opt-in, profile, lab home and a new evidence directory are required before any guest call"
+          - "lab::run.json is written before the first guest call"
+          - "lab::region bytes are distinct per tag and per run, and the digests are stable"
+          - "lab::assessments reject what the claim cannot cover"
+          - "lab::record parsing refuses anything that is not a complete, unrepeated answer"
+          - "lab::guest script: syntax is valid and it does not use broad or host-affecting operations"
+          - "lab::guest script: it emits every key the host reads"
+          - "lab::guest script: region bytes match the Mac's digests"
+          - "lab::guest script: the marker, host, kernel, nvme-cli and overlay predicates"
+          - "lab::guest script: the listener must be the overlay address alone, and exposure lists are exact"
+          - "lab::guest script: every guard refuses with status 2 and a record the host can read, before any change"
+          - "lab::the claim names its limits"
+      - job: core/lab-macos
+        tests:
+          - "lab::a full rehearsal passes only on exact read-back and cleans every guest afterwards"
+          - "lab::a hung write or a failed seek cannot establish writer exclusion even with exact read-back"
+          - "lab::a stale write reported as successful, or that reaches the file while reported as an error, fails the run and still cleans up"
+          - "lab::the second host connecting early, a missing refusal log, or a live controller after withdrawal each fail closed"
+          - "lab::exposure beyond the overlay address fails: a wildcard listener, an open local address or an open probe"
+          - "lab::reservations are neither used nor assumed: advertised fails and unknown is inconclusive"
+          - "lab::a guard refusal stops before anything is created and touches no guest that refused"
+          - "lab::truncated, repeated, unanswered, missing-status and timed-out output is inconclusive, never a pass"
+          - "lab::a failure keeps the guest's exit status and stderr tail, and a timeout is recorded as such"
+          - "lab::an interrupt aborts the step, then cleans every guest the run touched"
+          - "lab::cleanup residue turns a pass into a failure and names where it is"
+          - "lab::cleanup-only mode asks each guest to clean and does nothing else"
+          - "lab::opt-in, profile, lab home and a new evidence directory are required before any guest call"
+          - "lab::run.json is written before the first guest call"
+          - "lab::region bytes are distinct per tag and per run, and the digests are stable"
+          - "lab::assessments reject what the claim cannot cover"
+          - "lab::record parsing refuses anything that is not a complete, unrepeated answer"
+          - "lab::guest script: syntax is valid and it does not use broad or host-affecting operations"
+          - "lab::guest script: it emits every key the host reads"
+          - "lab::guest script: region bytes match the Mac's digests"
+          - "lab::guest script: the marker, host, kernel, nvme-cli and overlay predicates"
+          - "lab::guest script: the listener must be the overlay address alone, and exposure lists are exact"
+          - "lab::guest script: every guard refuses with status 2 and a record the host can read, before any change"
+          - "lab::the claim names its limits"
+  - capabilities:
+      - feature:lab_replicated_volume_partition
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::replicated volume checks both physical copies before healing and after stopping"
+          - "lab::replicated volume requires the right disk, both peer views and a diskless vote"
+          - "lab::replicated volume requires quorum on the replacement and its loss on the old primary"
+          - "lab::replicated volume refuses a closed writer, hung write or error outside pwrite"
+          - "lab::replicated volume catches stale bytes even if a later resync would mask them"
+          - "lab::replicated volume rejects a stale boot, alias guest, wrong run or malformed record"
+          - "lab::replicated volume refuses a guest before preparation and cleans failures on every touched guest"
+          - "lab::replicated volume uses the guest byte pattern and refuses an unmarked machine"
+      - job: core/lab-macos
+        tests:
+          - "lab::replicated volume checks both physical copies before healing and after stopping"
+          - "lab::replicated volume requires the right disk, both peer views and a diskless vote"
+          - "lab::replicated volume requires quorum on the replacement and its loss on the old primary"
+          - "lab::replicated volume refuses a closed writer, hung write or error outside pwrite"
+          - "lab::replicated volume catches stale bytes even if a later resync would mask them"
+          - "lab::replicated volume rejects a stale boot, alias guest, wrong run or malformed record"
+          - "lab::replicated volume refuses a guest before preparation and cleans failures on every touched guest"
+          - "lab::replicated volume uses the guest byte pattern and refuses an unmarked machine"
+  - capabilities:
       - feature:lab_apple_maintenance_evidence
     checks:
       - job: core/lab-linux
