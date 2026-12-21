@@ -18,6 +18,8 @@ use uuid::Uuid;
 
 #[path = "cluster/cluster.rs"]
 mod cluster;
+#[path = "storage/database.rs"]
+mod database;
 #[path = "networking/ingress_client.rs"]
 mod ingress_client;
 #[path = "mcp/mod.rs"]
@@ -149,6 +151,15 @@ enum Operation {
         organisation: Uuid,
         #[command(subcommand)]
         command: resources::Project,
+    },
+    /// Manage project databases and their service connections.
+    Database {
+        #[arg(long)]
+        organisation: Uuid,
+        #[arg(long)]
+        project: Uuid,
+        #[command(subcommand)]
+        command: database::Command,
     },
     Volume {
         #[arg(long)]
@@ -738,6 +749,11 @@ pub async fn run(args: Args) -> Result<Option<Value>, Failure> {
             organisation,
             command,
         } => command.run(&api, organisation).await?,
+        Operation::Database {
+            organisation,
+            project,
+            command,
+        } => command.run(&api, organisation, project).await?,
         Operation::Volume {
             organisation,
             project,

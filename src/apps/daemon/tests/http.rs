@@ -1717,6 +1717,15 @@ fn route_case(template: &str, operation: &str, actor: &str, f: &Fixture) -> Case
         "manageControlMembership" => {
             Some(json!({"action":"withdraw","intentPosition":{"term":1,"index":0,"leader":id(1)}}))
         }
+        "createDatabase" => {
+            let resource = volume_actor_id(actor);
+            ids.insert("resourceId", resource);
+            Some(json!({"name":format!("db-{resource}"),"engine":"postgresql"}))
+        }
+        "bindDatabase" => {
+            ids.insert("resourceId", volume_actor_id(actor));
+            Some(json!({"serviceId":id(995)}))
+        }
         "createVolume" => {
             ids.insert("resourceId", volume_actor_id(actor));
             Some(json!({"sizeBytes": 4096, "placement": {"kind":"scheduled"}}))
@@ -2371,6 +2380,28 @@ async fn tenant_matrix() {
         } else if let Some(kind) = kind {
             seed_permanent_matrix(&mut f, kind).await;
         }
+        let databases = template.contains("/databases");
+        if databases {
+            seed_permanent_matrix(&mut f, PermanentKind::Service).await;
+            if name != "createDatabase" {
+                for number in 995..=998 {
+                    proposal(
+                        &f.s,
+                        session_actor(f.auth("project_owner")),
+                        Mutation::CreateDatabase {
+                            object: database_object(f.project, id(number)),
+                            spec: DatabaseSpec {
+                                name: format!("database-{number}"),
+                                engine: DatabaseEngine::Sqlite,
+                            },
+                        },
+                        None,
+                        time(),
+                    )
+                    .await;
+                }
+            }
+        }
         let volumes = template.contains("/volumes");
         if volumes {
             let owner = session_actor(f.auth("project_owner"));
@@ -2544,7 +2575,7 @@ async fn tenant_matrix() {
                             f.auth("project_owner")
                         }
                         "editMe" => f.auth(actor),
-                        _ if kind.is_some() || volumes => f.auth("project_owner"),
+                        _ if kind.is_some() || volumes || databases => f.auth("project_owner"),
                         _ => f.auth("organisation_owner"),
                     };
                     if name == "revokeJoinToken" {
@@ -6077,6 +6108,141 @@ mod compute_vm_cases;
 mod reconcile_cases;
 #[path = "http/reconcile_dispatch.rs"]
 mod reconcile_dispatch;
+
+#[tokio::test]
+async fn database_http_replay_scope_and_binding_versions() {
+    let mut f = Fixture::build().await;
+    seed_permanent_matrix(&mut f, PermanentKind::Service).await;
+    let server = f.serve().await;
+    let owner = f.auth("project_owner");
+    let base = format!("{}/databases", f.project_path());
+    let path = format!("{base}/{}", id(6060));
+    let create = || {
+        server.send_id(
+            Method::PUT,
+            &path,
+            owner,
+            Some(json!({"name":"library","engine":"postgresql"})),
+            None,
+            id(6061),
+        )
+    };
+    let result = create().await;
+    result.assert_status(201);
+    assert_eq!(result.bytes, create().await.bytes);
+    assert_eq!(result.headers["etag"], "\"1\"");
+    assert_eq!(result.json()["serviceId"], Value::Null);
+    let list = server
+        .send(Method::GET, &base, f.auth("viewer"), None, None)
+        .await
+        .json();
+    assert_eq!(list["items"][0], result.json());
+    for candidate in [&path, &format!("{base}/{}", id(6062))] {
+        server
+            .send(
+                Method::GET,
+                candidate,
+                f.auth("foreign_organisation_owner"),
+                None,
+                None,
+            )
+            .await
+            .code(ErrorCode::NotFound);
+    }
+    let mut watch = server.watch(&watch_path("project", &f), owner).await;
+    assert_eq!(frame(&mut watch).await["type"], "checkpoint");
+    let bind = json!({"serviceId":id(995)});
+    server
+        .send(Method::PATCH, &path, owner, Some(bind.clone()), None)
+        .await
+        .code(ErrorCode::PreconditionRequired);
+    let patch = |body, version| server.send(Method::PATCH, &path, owner, Some(body), Some(version));
+    for malformed in [json!({}), json!({"serviceId":null,"password":"invalid"})] {
+        patch(malformed, 1).await.code(ErrorCode::InvalidRequest);
+    }
+    let updated = patch(bind, 1).await;
+    updated.assert_status(200);
+    assert_eq!(updated.headers["etag"], "\"2\"");
+    assert_eq!(updated.json()["serviceId"], json!(id(995)));
+    let event = frame(&mut watch).await;
+    assert_eq!(event["subject"]["kind"], "database");
+    assert_eq!(event["resource"], updated.json());
+    let disconnect = json!({"serviceId":null});
+    patch(disconnect.clone(), 1)
+        .await
+        .code(ErrorCode::VersionConflict);
+    let changed = patch(disconnect, 2).await;
+    changed.assert_status(200);
+    assert_eq!(changed.json()["serviceId"], Value::Null);
+    assert_eq!(changed.json()["version"], 3);
+    drop(watch);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn database_cli_connects_and_disconnects_the_project_service() {
+    let mut f = Fixture::build().await;
+    seed_permanent_matrix(&mut f, PermanentKind::Service).await;
+    let server = f.serve().await;
+    let directory = tempfile::tempdir().unwrap();
+    let session = directory.path().join("session");
+    let token = f
+        .auth("project_owner")
+        .0
+        .as_deref()
+        .unwrap()
+        .strip_prefix("Bearer ")
+        .unwrap();
+    private_test_file(
+        &session,
+        &json!({"token":token, "origin":server.base}).to_string(),
+    );
+    let org = f.org.to_string();
+    let project = f.project.project_id.to_string();
+    let object = id(6020).to_string();
+    let base = ["database", "--organisation", &org, "--project", &project];
+    let call = |tail: &[&str]| {
+        base.iter()
+            .copied()
+            .chain(tail.iter().copied())
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let invoke = |args: Vec<String>| {
+        let session = &session;
+        let server = &server;
+        async move {
+            cli(
+                server,
+                session,
+                &args.iter().map(String::as_str).collect::<Vec<_>>(),
+            )
+            .await
+        }
+    };
+    let created = invoke(call(&[
+        "create", &object, "--name", "queue", "--engine", "sqlite",
+    ]))
+    .await;
+    assert_eq!(created["spec"]["engine"], "sqlite");
+    assert_eq!(invoke(call(&["show", &object])).await, created);
+    assert_eq!(invoke(call(&["list"])).await["items"][0], created);
+    let service = id(995).to_string();
+    let connected = invoke(call(&[
+        "connect",
+        &object,
+        "--version",
+        "1",
+        "--service",
+        &service,
+    ]))
+    .await;
+    assert_eq!(connected["serviceId"], service);
+    let disconnected = invoke(call(&["disconnect", &object, "--version", "2"])).await;
+    assert_eq!(disconnected["version"], 3);
+    assert_eq!(disconnected["serviceId"], Value::Null);
+    server.stop().await;
+}
 
 #[tokio::test]
 async fn volume_http_replay_watch_and_missing_foreign_match() {

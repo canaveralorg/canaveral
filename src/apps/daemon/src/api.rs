@@ -161,6 +161,8 @@ enum Endpoint {
     IngressPublication,
     Installation,
     Diagnostics,
+    Databases,
+    Database,
     Volumes,
     Volume,
     VolumeRecovery,
@@ -593,6 +595,9 @@ impl Endpoint {
                 project: ids.project()?,
                 resource_kind,
             },
+            Self::Database | Self::Databases => Collection::Databases {
+                project: ids.project()?,
+            },
             Self::Volume
             | Self::Volumes
             | Self::VolumeRecovery
@@ -629,7 +634,8 @@ impl Endpoint {
 
     fn object(self, ids: &Ids) -> ApiResult<Object> {
         let id = match self {
-            Self::Volume
+            Self::Database
+            | Self::Volume
             | Self::VolumeRecovery
             | Self::ClearVolumeHold
             | Self::DiscardVolumeCopy
@@ -1507,13 +1513,17 @@ mod tests {
             (
                 storage::BINDINGS,
                 &[
+                    "bindDatabase",
                     "clearVolumeHold",
+                    "createDatabase",
                     "createVolume",
                     "deleteVolume",
                     "discardVolumeCopy",
+                    "getDatabase",
                     "getVolume",
                     "getVolumeRecovery",
                     "growVolume",
+                    "listDatabases",
                     "listVolumes",
                 ],
             ),
