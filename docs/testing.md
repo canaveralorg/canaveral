@@ -1842,3 +1842,13 @@ and cache refreshes.
   request changes only lockfiles.
 - [ ] A deliberately failing dispatched run on a test branch produces the
   GitHub failure notification.
+
+## Project databases and app connections
+
+The daemon HTTP tests exercise create replay, explicit disconnect, stale
+versions, watch delivery and project visibility. The store tests cover the
+binding and its receipts across restart and snapshot installation. Use
+`node --test tools/lab/watchlist/*.test.mjs` for the queue, offline API
+and page tests. The [watchlist trial](../tools/lab/watchlist/README.md)
+uses real PostgreSQL and SQLite on one guest. Only the trial's private
+owner turns the two bindings into a running application.

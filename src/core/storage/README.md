@@ -1,4 +1,20 @@
-# Volumes
+# Storage
+
+## Project databases
+
+The [API contract](../../../docs/api-contract.md#project-databases) covers
+PostgreSQL and SQLite declarations, project permissions, watch events and
+conditional service binding. A database belongs to one project and points to
+at most one service. Multiple databases can refer to the same service.
+The store updates the binding and the service reference count together.
+A service with any such reference cannot enter deletion.
+
+The [Linux pilot](../../../tools/lab/watchlist/README.md) uses separate local
+filesystems for PostgreSQL and the application's SQLite file. The installed
+storage host does not yet allocate or attach them. The cluster records no
+password, socket address, host path or runtime health in a database resource.
+
+## Volumes
 
 A volume belongs to one project and has a stable UUID, desired logical size
 and placement, an optimistic version and a desired generation. Create, list,
@@ -8,7 +24,7 @@ Growth advances the desired generation. Size is a multiple of 4 KiB, from
 4 KiB to 1 TiB. Each project can reserve 4 TiB and each organisation can
 reserve 16 TiB. A named node or a scheduled single copy can satisfy intent.
 The reserved replicated placement class returns `volume_topology_unsupported`.
-`StorageKind` reserves bucket, database, share, image, snapshot and backup.
+`StorageKind` also names bucket, database, share, image, snapshot and backup.
 Volume permissions apply only to volumes. Each future kind has its own
 permission boundary before it gets routes or project-key grants.
 

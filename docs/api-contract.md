@@ -199,6 +199,11 @@ explicit JSON null when you pass `DatabaseBinding { service_id: None }`.
 Create and bind use the same resource or version-only receipt responses as
 volume mutations. Preserve `Operation-Id` when retrying the same intent.
 
+A binding prevents deletion of its service. Disconnect first. Database
+deletion is unavailable, so a project with even one database cannot yet be
+deleted. Keep experimental declarations in a disposable project. Update watch
+consumers to handle the `database` subject before creating one.
+
 ## One operation, definition to handler
 
 `src/apps/daemon/tests/generated_handler.rs` implements the generated
