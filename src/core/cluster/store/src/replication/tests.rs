@@ -1054,12 +1054,8 @@ impl Group {
                 .position
                 .index
         } else {
-            group
-                .node(0)
-                .transition(vec![target.clone()], rev)
-                .await
-                .unwrap_or_else(|error| panic!("seed {seed}: promote learners: {error:?}"))
-                .index
+            let promotion = group.node(0).transition(vec![target.clone()], rev).await;
+            group.promotion_revision(&target, promotion).await.index
         };
         for index in 0..count {
             group.applied(index, final_index).await;
@@ -1315,14 +1311,39 @@ impl Group {
         .unwrap_or_else(|_| panic!("seed {seed}: membership view at {index}"))
     }
 
+    /// An interrupted promotion has already committed the joint entry. Let
+    /// the leader finish it on its normal resume loop before starting the
+    /// test. No other setup failure is recoverable here.
+    async fn promotion_revision(
+        &self,
+        target: &BTreeSet<Uuid>,
+        promotion: Result<Revision, MembershipError>,
+    ) -> Revision {
+        let seed = self.seed;
+        match promotion {
+            Ok(revision) => revision,
+            Err(MembershipError::Interrupted(joint)) => {
+                eprintln!("seed {seed}: waiting for promotion from {joint:?} to {target:?}");
+                let finished = self.await_configuration(0, target).await;
+                assert!(finished.index > joint.index, "seed {seed}");
+                assert_eq!(finished.leader, self.id(0), "seed {seed}");
+                finished
+            }
+            Err(error) => panic!("seed {seed}: promote learners: {error:?}"),
+        }
+    }
+
     /// Waits until `index` has committed exactly `target` with nothing pending.
-    async fn await_configuration(&self, index: usize, target: &BTreeSet<Uuid>) {
+    async fn await_configuration(&self, index: usize, target: &BTreeSet<Uuid>) -> Revision {
         self.await_view(index, |view| {
             view.committed.voter_sets == [target.clone()]
                 && view.effective.voter_sets == [target.clone()]
                 && view.pending.is_none()
         })
-        .await;
+        .await
+        .committed
+        .revision
+        .unwrap()
     }
 
     /// Finishes the transition to `target` from the joint revision through
@@ -1778,6 +1799,34 @@ async fn interrupt(group: &Group, target: &BTreeSet<Uuid>) -> membership::Revisi
         "seed {seed}"
     );
     joint
+}
+
+#[tokio::test(start_paused = true)]
+async fn fixture_waits_for_the_final_revision_after_interrupted_learner_promotion() {
+    let group = Group::start_members(334, 3, 2, GateMode::Test).await;
+    let target = group.ids(&[0, 1, 2]);
+    let revision = group.revision(0).await;
+    let gate = &group.gates[0].postpone_uniform;
+    gate.store(true, Ordering::Release);
+    let promotion = group
+        .node(0)
+        .transition(vec![target.clone()], revision)
+        .await;
+    let Err(MembershipError::Interrupted(joint)) = promotion else {
+        panic!("expected an interrupted promotion, got {promotion:?}");
+    };
+    assert_eq!(group.revision(0).await, joint);
+    gate.store(false, Ordering::Release);
+    let finished = group.promotion_revision(&target, promotion).await;
+    assert!(finished.index > joint.index);
+    for replica in 0..3 {
+        group.applied(replica, finished.index).await;
+        let view = group.node(replica).view().await.unwrap();
+        assert_eq!(view.committed.revision, Some(finished));
+        assert_eq!(view.committed.voter_sets, std::slice::from_ref(&target));
+        assert_eq!(view.pending, None);
+    }
+    group.close().await;
 }
 
 #[tokio::test(start_paused = true)]

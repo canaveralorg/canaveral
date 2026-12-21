@@ -2652,6 +2652,7 @@ coverage:
           - canaveral_store::replication::tests::elect_forward_and_restart_three
           - canaveral_store::replication::tests::resume_joint_configuration_after_leader_restart
           - canaveral_store::replication::tests::rejects_lagging_promotion_and_serializes_leader_removal
+          - canaveral_store::replication::tests::fixture_waits_for_the_final_revision_after_interrupted_learner_promotion
           - canaveral_store::replication::tests::interrupted_transition_resumes_on_the_old_leader
   - capabilities:
       - trait:MembershipDomainEffect.eligible_learner
