@@ -3688,8 +3688,10 @@ After a three-second quiet interval, c1 found the offer at index 1096,
 no activation, the same single admitted execution and no placement in
 flight. The companion confirmed the same marker and exited successfully.
 Only then did the operator send SIGKILL to the test voter. Systemd
-reported signal 9 and no remaining main PID. There was no shutdown
-clearance or clean-stop marker.
+reported `Result=signal`, `ExecMainStatus=9` and `MainPID=0`. We
+verified that the process was gone. There was no shutdown clearance
+or clean-stop marker. We did not collect a libtest summary from that
+process. Its termination by signal was the required outcome.
 
 | Observation | Guest | Time since boot (s) |
 | --- | --- | ---: |
@@ -3717,8 +3719,11 @@ down to 25 ms. The supervisor confirmed an unrequested halt 120.046834 ms
 after that calculated time. We did not observe the watchdog timer
 directly. Both hosts were empty before the installed voter started.
 
-The installed voter returned in term 3. We did not inspect the old
-unacknowledged offer after restart. The next execution launched
+The single execution stopped 107.405 s before the hypothetical
+extension. The lack of activation, the supervisor's last ordinary
+deadline and the observed halt show that the offer never extended that
+lease. The installed voter returned in term 3. We did not inspect the
+old offer after restart. The next execution launched
 at 00:08:38.243184 UTC. Control recorded 64 successful renewals for
 that execution. The supervisor recorded 65 distinct ordinary deadlines
 including the initial one. The final control read showed one Ready
@@ -3745,8 +3750,8 @@ answered. A comparison without a revocation saw the VM answer again.
 Three Ubuntu 24.04 ARM64 guests on one Mac ran the
 [direct attachment trial](cluster.md#phase-1-proof-9-ingress-expiry-and-catch-up).
 They used the supervised binaries built from `923374e74`. The guest
-image came from `0cdba9c51` and the clients from `b4e21695d`. The same
-image and binaries served both runs. The installation had one voter
+image came from `0cdba9c51`. Both runs used the same VM image and
+supervised binaries. The installation had one voter
 on c1, ingress and the retained responder on h1, and the protected VM
 on h2. We published a TCP Route to the Service on h1's port 9000,
 reachable only by c1 and h1.
@@ -3766,8 +3771,9 @@ The first run used clients from `0cdba9c51`. The runner required the
 listener to report serving again during the interruption. Control
 already reported pending during the cut. The runner exited with an
 error, and we verified that there was no request, commit or
-acknowledgement file. The voter test ended with an error when we
-stopped it before a revocation. This run cannot establish revocation.
+acknowledgement file. The voter test on c1 exited with status 101 when
+we stopped it before a revocation. This run is a reachability check
+only. The later run used different clients.
 
 The two 34 s cuts still showed what happened without it. Both clients'
 persistent connections initially went to the retained backend. New
@@ -3779,8 +3785,10 @@ during the cut.
 
 ### Revocation while both hosts missed control
 
-We interrupted only the TCP connection to port 18443 on c1 from
-each host. The cuts dropped 250 packets on h1 and 196 on h2. The
+The clients in this run came from `b4e21695d`. We interrupted only
+TCP traffic to and from c1's port 18443 on each host. The ingress daemon
+kept running. We did not test a daemon stall. The cuts dropped 250
+packets on h1 and 196 on h2. The
 test voter committed the revocation of h2's mesh key through the store,
 checked that h1 still owed an acknowledgement, and recorded receipt
 of that acknowledgement against the same revision. Neither host saw
@@ -3815,7 +3823,8 @@ stream to the VM timed out about 1.96 s before the mesh deadline.
 The live samples do not isolate which restriction stopped traffic first.
 The recorded uptime resolution was 10 ms. Paired UTC and boot readings
 on each host varied in offset by at most 10 ms. The two mesh deadlines
-were about 10.1 s apart, with the backend expiring later. The first
+were about 10.1 s apart on the paired UTC readings, with the backend
+expiring later. The first
 successful post-gap request on c1 started at 278.02 s, over 6.42 s
 after c1 read back the acknowledgement on that same clock.
 
@@ -3828,13 +3837,18 @@ The VM processed 769 tagged requests on 44 connections. Its final
 request was at 31.327320181 s on the nested guest clock. All 532
 independent counter reads reached the same boot. The final 336 saw
 no change to either count through 81.834170663 s. The independent
-reader finished about 11.2 s before the clients. The clients saw only
+reader on h2 first saw the final counts at 00:30:55.316 UTC. The
+ingress deadline maps to about 00:30:57.74 UTC on h1. This compares
+observations on the outer hosts without equating the nested guest clock
+to either host clock. The reader finished about 11.2 s before the clients.
+The clients saw only
 retained replies in that final interval. All 525 packet
 gate reads succeeded. Each showed three default-drop chains. Both
 backend tuples appeared together before expiry. No later read after
-expiry showed the revoked tuple. Both control cuts were gone, the
-listener closed on withdrawal and the voter and VM tests exited
-successfully.
+expiry showed the revoked tuple. Both control cuts were gone and the
+listener closed on withdrawal. The two VM test processes passed.
+We stopped the c1 voter only after its acknowledgement read-back.
+Its test summary reported one pass and systemd reported exit 0.
 
 The [message-level fixture](../../docs/testing.md#ingress-revocation-catch-up-evidence)
 separately checks the precise lease boundary and a stale snapshot
