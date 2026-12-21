@@ -1692,10 +1692,17 @@ Both workers use unprivileged TCP port 21846 on the private lab network.
 Each worker initiates a claim and answers one using mutual TLS. The
 runner kills only a's worker after it reports a durable conversion and
 a lost reply. A cold export of that store travels over the lab management
-channel. Fresh workers replay the claim twice. Require a zero exit,
-`higher-cannot-publish` on a and `lower-published-verified` on b.
+channel. Fresh workers replay the claim twice. The candidate on b
+reads the committed receipt back and asks a to confirm it over a new
+connection. Require `receipt-confirmed` on both guests. The runner
+kills the worker on a a second time, only after it confirmed the exact
+receipt and refused publication. Require `killed-after-confirmation`
+on a and `lower-published-verified` on b. In the network-free `reopen`
+phase require `reopened-surrendered` and `higher-cannot-help` on a and
+`winner-restarted` on b.
 The runner then starts a new pair of workers on the same stores. Require
-`own-store-unchanged` and `returned` on a and `return-verified` on b.
+`own-store-unchanged` and `returned` on a, `return-verified` on b and
+a zero exit from the runner.
 The higher candidate presents its enrolled identity again. Only the
 new incarnation can report after promotion. The old store on a stays
 surrendered. Use fresh fixtures for each repetition.

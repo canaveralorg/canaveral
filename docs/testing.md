@@ -649,9 +649,14 @@ uses the same transport in two independent processes. A self-pledge must
 be durable before the peer can connect. The higher candidate converts,
 loses its reply and dies before the lower candidate collects it. A cold
 process exports the selected image. On restart both stores refuse an
-ordinary open in the old epoch. Two authenticated replays must agree,
-only the lower candidate may publish, and its image must start with
-one voter. The default regression runs these process boundaries on
+ordinary open in the old epoch. Two authenticated replays must agree.
+The lower candidate reads the recorded receipt back from disk and sends
+it to its issuer. Only a match with the issuer's own receipt permits the
+second crash marker. The runner then kills that worker again. Fresh
+processes reopen both stores. The surrendered voter must still refuse
+the old epoch and publication, and the winner must restart as the sole
+voter. A wrong receipt must never produce the marker.
+The default regression runs these process boundaries on
 loopback. The two ignored entries run them across guests. Both use a
 test roster, a test clock for seeding and an in-memory Raft transport
 for the final start. Neither drives a running cluster through recovery.
