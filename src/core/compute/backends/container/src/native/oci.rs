@@ -330,6 +330,26 @@ fn render(
         },
         "annotations": {OWNER: owner, "canaveral.network": annotation}
     });
+    // The directory pilot has only its own loopback interface. The .NET
+    // network-change listener and libc getifaddrs use NETLINK_ROUTE. Allow
+    // those two socket forms only in an isolated lab namespace, never on a
+    // project network. No administrative capability is added.
+    #[cfg(any(test, feature = "native-fixture"))]
+    if network.is_none() && !directories.is_empty() {
+        let rules = value["linux"]["seccomp"]["syscalls"]
+            .as_array_mut()
+            .unwrap();
+        for kind in [3, 3 | 0x80000] {
+            // SOCK_RAW, optionally SOCK_CLOEXEC
+            rules.push(json!({"names":["socket"],"action":"SCMP_ACT_ALLOW",
+                "args":[
+                    {"index":0,"value":16,"op":"SCMP_CMP_EQ"},
+                    {"index":1,"value":kind,"op":"SCMP_CMP_EQ"},
+                    {"index":2,"value":0,"op":"SCMP_CMP_EQ"}
+                ]
+            }));
+        }
+    }
     // Libc can retry newer syscalls such as pwritev2 through allowed older
     // interfaces when the kernel reports ENOSYS.
     value["linux"]["seccomp"]["defaultErrnoRet"] = json!(LINUX_ENOSYS);
@@ -402,7 +422,42 @@ mod tests {
         let doc: Value = serde_json::from_slice(&actual).unwrap();
         let original = actual_for(std::env::consts::ARCH);
         assert_eq!(doc["root"], original["root"]);
-        assert_eq!(doc["linux"], original["linux"]);
+        assert_eq!(
+            doc["process"]["capabilities"],
+            original["process"]["capabilities"]
+        );
+        let mut policy = doc["linux"].clone();
+        let rules = policy["seccomp"]["syscalls"].as_array_mut().unwrap();
+        for kind in [0x80003, 3] {
+            assert_eq!(
+                rules.pop().unwrap(),
+                json!({
+                    "names":["socket"], "action":"SCMP_ACT_ALLOW","args":[
+                        {"index":0,"value":16,"op":"SCMP_CMP_EQ"},
+                        {"index":1,"value":kind,"op":"SCMP_CMP_EQ"},
+                        {"index":2,"value":0,"op":"SCMP_CMP_EQ"}
+                    ]
+                })
+            );
+        }
+        assert_eq!(policy, original["linux"]);
+        let network = crate::attached_network::fixture_network(
+            id(1),
+            crate::Execution {
+                organisation: id(2),
+                workload: id(3),
+                generation: std::num::NonZeroU64::MIN,
+                slot: 0,
+                node_incarnation: std::num::NonZeroU64::MIN,
+                permit: id(4),
+            },
+            1,
+        );
+        let attached: Value = serde_json::from_slice(
+            &spec(&member, cgroup, owner, Some(&network), &directories).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(attached["linux"]["seccomp"], original["linux"]["seccomp"]);
         for (index, (destination, source, access)) in [
             ("/config", "/run/pilot/config", "rw"),
             ("/media", "/run/pilot/media", "ro"),
