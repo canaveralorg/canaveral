@@ -160,7 +160,9 @@ mod tests {
             | "confirm_permanent_removal"
             | "sign_in"
             | "unassign" => Some(Relay::Voter),
-            "create_volume"
+            "create_database"
+            | "bind_database"
+            | "create_volume"
             | "grow_volume"
             | "delete_volume"
             | "clear_volume_hold"
