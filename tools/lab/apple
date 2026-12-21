@@ -571,6 +571,27 @@ if [[ -n $external ]]; then
   fi
 fi
 
+# A timeout can end the outer test while its supervisor is still exiting.
+# Give it five seconds. Require two complete, quiet process listings before
+# removing anything. Treat the two private paths literally, including spaces.
+renewal_quiet() {
+  local quiet=0 attempt
+  for ((attempt=0; attempt<=20; attempt++)); do
+    if ps -axww -o command= | CVL_HELPER="$helper" CVL_RUNNER="$runner" awk '
+      function runs(path) { return $0 == path || index($0, path " ") == 1 }
+      runs(ENVIRON["CVL_HELPER"]) || runs(ENVIRON["CVL_RUNNER"]) { live = 1 }
+      END { exit !(NR > 0 && !live) }
+    '; then
+      quiet=$((quiet + 1))
+      if ((quiet >= 2)); then return 0; fi
+    else
+      quiet=0
+    fi
+    if ((attempt < 20)); then sleep 0.25 || return 1; fi
+  done
+  return 1
+}
+
 # The renewal case uses only the helper and media prepared above. The pins are
 # computed from those files now; the test checks them again against its inputs.
 run_renewal() {
@@ -588,6 +609,8 @@ run_renewal() {
     > "$case_evidence/libtest-list.log" 2>&1 || return 1
   full=$(node "$script_dir/apple-renewal.mjs" entry "$case_evidence/libtest-list.log") || return 1
   printf 'Exact entry: %s\n' "$full"
+  # A signal can run the EXIT trap before the process and state checks.
+  keep_work=true
   env -i PATH="$PATH" HOME="$HOME" TMPDIR="$state" RUST_BACKTRACE=0 \
     CNV_APPLE_DRIVER_RENEWAL=1 CNV_APPLE_HELPER="$helper" CNV_APPLE_ARTIFACTS="$work" \
     CNV_APPLE_DRIVER_SCRATCH="$state" \
@@ -596,6 +619,8 @@ run_renewal() {
     "$runner" --exact "$full" --ignored --nocapture --test-threads=1 > "$case_evidence/libtest.log" 2>&1 || status=$?
   cat "$case_evidence/libtest.log"
   (( status == 0 )) || { printf 'Renewal test exit %d\n' "$status" >&2; return "$status"; }
+  printf '%s  %s\n' "$kernel" "$work/kernel" "$initrd" "$work/rehearsal-initrd" |
+    shasum -a 256 -c - >> "$case_evidence/cleanup.log" || return 1
   # Success is only what the output proves: exact libtest results and one timing line.
   node "$script_dir/apple-renewal.mjs" grade "$full" "$case_evidence/libtest.log" > "$case_evidence/renewal.txt" || {
     printf '%s\n' 'The renewal run completed without an observed, well-formed proof; it is not passed.' >&2
@@ -745,19 +770,23 @@ for mode in "${modes[@]}"; do
     case_result=1
   fi
   if [[ $case_result != 0 ]]; then result=$case_result; fi
-  if pgrep -f "^($helper|$runner)([[:space:]]|$)" >/dev/null; then
-    if [[ $mode == renewal ]]; then keep_work=true; fi
+  if [[ $mode == renewal ]]; then
+    renewal_quiet || fail 'could not confirm renewal supervisor and helper exit'
+  elif pgrep -f "^($helper|$runner)([[:space:]]|$)" >/dev/null; then
     fail 'trial process still live'
   fi
   printf '%s\n' 'No private helper or runner process remains.' >> "$case_evidence/cleanup.log"
-  if [[ $mode == renewal && -n $(find "$state" -name 'cvl-vm-*' -print -quit) ]]; then
+  if [[ $mode == renewal ]]; then
     keep_work=true
-    fail 'the renewal supervisor retained its driver directory'
+    driver_left=$(find "$state" -name 'cvl-vm-*' -print -quit) || fail 'could not check the renewal driver directory'
+    [[ -z $driver_left ]] || fail 'the renewal supervisor retained its driver directory'
   fi
-  if [[ -n $(find "$state" \( -type s -o -type p -o -name disk.raw -o -name run.json \) -print -quit) ]]; then
-    if [[ $mode == renewal ]]; then keep_work=true; fi
+  runtime_left=$(find "$state" \( -type s -o -type p -o -name disk.raw -o -name run.json \) -print -quit) ||
+    fail 'could not inspect the runtime directory'
+  if [[ -n $runtime_left ]]; then
     fail 'stop proof or runtime cleanup is incomplete; further cases withheld'
   fi
+  keep_work=false
   rm -rf -- "$state"
   state=''
   printf '%s\n' 'Removed private runtime directory.' >> "$case_evidence/cleanup.log"

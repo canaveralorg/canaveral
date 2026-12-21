@@ -1560,7 +1560,10 @@ tools/lab/apple WORKTREE REF EVIDENCE_DIRECTORY renewal
 The `renewal` mode runs separately from `all`. It checks the exact test
 entry and grades the child and parent results together with one timing
 record. Keep the test listing and full test log with the receipt.
-If cleanup is uncertain, keep the working directory for inspection.
+The runner rechecks all three media digests after a successful test.
+It allows up to five seconds for two consecutive process listings
+without a private helper or test runner. An interrupted or uncertain
+cleanup retains the private working directories for inspection.
 
 To run the ignored test directly with previously staged inputs on an
 approved host, pass `CNV_APPLE_DRIVER_RENEWAL=1`,

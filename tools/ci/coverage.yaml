@@ -1137,6 +1137,7 @@ coverage:
       - job: core/lab-linux
         tests:
           - "lab::Apple renewal lists exactly one libtest entry"
+          - "lab::Apple renewal cleanup waits for two quiet observations and refuses uncertainty"
           - "lab::Apple renewal grades two completed libtest processes and one timing line"
           - "lab::Apple renewal refuses a run that is not exact success"
           - "lab::Apple renewal needs one well-formed record with decimal counters"
@@ -1147,6 +1148,7 @@ coverage:
       - job: core/lab-macos
         tests:
           - "lab::Apple renewal lists exactly one libtest entry"
+          - "lab::Apple renewal cleanup waits for two quiet observations and refuses uncertainty"
           - "lab::Apple renewal grades two completed libtest processes and one timing line"
           - "lab::Apple renewal refuses a run that is not exact success"
           - "lab::Apple renewal needs one well-formed record with decimal counters"

@@ -1,5 +1,5 @@
-// Offline tests for the Apple renewal grading. None starts a VM, a helper or a
-// process; every time below is a test input, not a measurement.
+// The tests use synthetic transcripts and process listings. No VM or
+// helper runs here.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -114,6 +114,33 @@ test('tools/lab/apple opts in to renewal as a separate case and keeps the four r
   assert.ok(script.includes(`${renewalCase}`));
   assert.ok(script.includes('cargo test --locked -p canaverald --features native-host-fixture --bin canaverald --no-run'));
   assert.ok(script.includes('CNV_APPLE_DRIVER_RENEWAL=1'));
+  assert.ok(script.indexOf('keep_work=true') > 0);
+  assert.ok(script.indexOf('keep_work=true') < script.indexOf('CNV_APPLE_DRIVER_RENEWAL=1'));
+  assert.ok(script.lastIndexOf('keep_work=false') > script.indexOf('renewal_quiet || fail'));
+});
+
+test('Apple renewal cleanup waits for two quiet observations and refuses uncertainty', () => {
+  const script = readFileSync(new URL('./apple', import.meta.url), 'utf8');
+  const guard = script.match(/^renewal_quiet\(\) \{[\s\S]*?^\}/m)?.[0];
+  assert.ok(guard);
+  const observe = list => spawnSync('bash', ['-euc', `
+    set -o pipefail
+    helper="/tmp/cvl trial (one)/helper"
+    runner="/tmp/cvl trial (one)/runner"
+    step=0
+    sleep() { step=$((step + 1)); }
+    ps() { ${list}; }
+    ${guard}
+    renewal_quiet
+    echo "$step"
+  `], { encoding: 'utf8' });
+  const linger = observe('echo unrelated; if ((step == 1)); then echo "$runner --exact"; fi');
+  assert.equal(linger.status, 0, linger.stderr);
+  assert.equal(linger.stdout.trim(), '3');
+  for (const list of ['echo "$helper"', 'echo "$runner --exact"', 'return 0', 'echo unrelated; return 2']) {
+    assert.equal(observe(list).status, 1, list);
+  }
+  assert.equal(observe('echo "$helper-other"').status, 0);
 });
 
 test('tools/lab/apple renewal takes no extra arguments and still needs development signing first', () => {
