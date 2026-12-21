@@ -3980,3 +3980,79 @@ used an isolated Raft transport. The test companions reported a
 trial watermark and issued no usable member credentials. The
 returning node became Active with no control role or vote. Neither
 original daemon ran the new epoch. All four guests were removed.
+
+## Return on the first boot on 21 December 2026
+
+On a fresh two-voter deployment the lost controller rejoined the
+private recovered store on **its first boot**. Its boot service ran
+once, with no restart or manual retry. Both original VM scopes
+emptied before the return. The recovered store issued no new VM
+execution.
+
+This repeated the [previous trial](#return-from-a-second-boot-on-21-december-2026)
+with fresh data. Both controllers used the corrected companion from
+`87a6d5b75` from the start. The private store test came from
+`1fa0b7d46`. The two executable digests match those in the previous
+table for the corrected companion and store. The installed binaries
+came from `923374e74`. There was no rebuild during this trial.
+Four Linux guests shared one Apple silicon Mac. Both hosts ran nested
+KVM. The 20 clock receipts and two stop trials per host supplied lab
+profile 1. Both executions renewed after each voter restart. Neither
+voter had a loss pin, and each host had one Ready VM with no restarts.
+
+Each boot column is in seconds on the named guest. The two c2 boots
+have different origins. The observer recorded power-off and the
+journals recorded arrival of the test messages. UTC is rounded to
+milliseconds.
+
+| Event | Guest | Boot | UTC |
+| --- | --- | ---: | --- |
+| Last marker on the original boot | c2 | 1019.44 | 01:55:03.971 |
+| Guest off | observer | | 01:55:08.730 |
+| Witness after power-off | c1 | 1057.37 | 01:55:08.798 |
+| Original service stopped cleanly | c1 | 1057.82 | 01:55:09.245 |
+| CLI approval accepted on the copy | c1 | 1072.414 | 01:55:23.835 |
+| Last observed original QEMU on h1 | h1 | 1069.84 | 01:56:35.750 |
+| Last observed original QEMU on h2 | h2 | 1037.50 | 01:56:35.753 |
+| First empty inventory on h1 | h1 | 1070.05 | 01:56:35.953 |
+| First empty inventory on h2 | h2 | 1037.71 | 01:56:35.954 |
+| Recovered store waiting for the returning voter | c1 | 1198.437 | 01:57:29.858 |
+| Boot service started | c2 | 4.839 | 01:57:39.262 |
+| Empty controller inspection passed | c2 | 6.014 | 01:57:40.438 |
+| Enrolment proof accepted on the connection | c1 | 1209.526 | 01:57:40.947 |
+| Promotion observed | c1 | 1273.290 | 01:58:44.712 |
+| New incarnation confirmed | c2 | 70.316 | 01:58:44.740 |
+| Store test passed | c1 | 1273.346 | 01:58:44.767 |
+
+The [one-shot service](cluster.md#return-a-control-only-voter-on-its-first-boot)
+ran with c2's original daemon and mesh inactive. Both were disabled
+for that boot. The installed enrolment and a fresh mesh key were
+proved on a connection to the surviving controller. The returning
+node entered quarantine, and the recovered store restarted. Four
+incorrect cleanup reports were refused. Promotion required the
+matching report and the drain on c1's boot clock. Four commands to
+the earlier incarnation failed and all four controls on the new
+incarnation applied across a further restart. The two old-epoch Raft
+requests were refused.
+
+Both companions and the store test exited successfully. The store
+reported `guest_return=verified`. All five checkpoints and the final
+read found the same two protected executions, permits and
+confirmations. The original c1 database and marker remained
+byte-identical.
+
+Each host supplied 1,901 scope observations, from
+01:54:58.349 to 02:01:18.359 on h1 and 01:54:58.352 to 02:01:18.356
+on h2. The largest observed interval between sample starts was
+210 ms. Each host had 488 samples of its own original QEMU
+process, then only empty inventories. No sample raced a process
+change. The observations exclude a second execution at those
+samples only.
+
+The check used the measured lab profile and a boot clock. The
+private store ran Raft in memory and trusted a same-user companion
+for the peer evidence. The cleanup watermark came from the trial.
+The returning node became Active with no control role or vote.
+Neither installed daemon entered the new epoch. No workload
+restarted under recovered authority. All four disposable guests
+were removed.

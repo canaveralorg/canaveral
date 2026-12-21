@@ -1662,6 +1662,60 @@ from starting; it shows the pin directly in A's status. `proof7-pin.json`
 keeps every round, fault record, ping, record read and calibration, and the
 claim with what it does not prove.
 
+### Return a control-only voter on its first boot
+
+Use fresh, dedicated phase1 guests. Keep both supervisors on separate
+Linux hosts. Use two voters, ordinary renewal, protected host failover,
+lab loss timing and a measured profile. Prepare the renewal pins. Get
+one Ready stateless VM on each host. Check that the measured profile
+applies and both executions renew after each voter restarts. Stop here
+if either voter has a pending loss pin.
+
+Use the Linux `canaverald` test executable built with
+`native-host-fixture` on both controllers. Use the store library test
+executable on c1. Pin both digests before the fault. The
+[companion tests](../../src/apps/daemon/src/node_enrolment/control/lab_return.rs)
+are `node_enrolment::control::lab_return::c1_return_trial` and
+`node_enrolment::control::lab_return::c2_return_trial`. All three
+processes run as the daemon user with the exact ignored test selected.
+Set `CVL_RETURN_C1` and `CVL_RETURN_C2` to the two guest addresses and
+`CVL_TEST_PHASE1_RETURN` to `disposable-c1-only` or
+`disposable-c2-only` on the corresponding guest.
+
+1. Before power-off, prepare a one-shot service on c2 for the next boot.
+   Start it after the network is up, without retries. Disable automatic
+   startup of the original daemon and lab mesh on c2. Verify that both
+   are still running on this boot. Record the boot ID.
+2. The service must first check the guest marker, changed boot ID,
+   expected node and address, control-only configuration, test binary
+   digest and absence of the original service and mesh. Inspect for host
+   services, execution scopes, guest processes, ephemeral state, storage
+   and mounts. This trial can report only an empty host. Refuse any
+   unexpected state. On success write the current boot's inspection to
+   `/run/cvl-return-trial/return-clean.json` as root, mode 0644, and
+   run the c2 companion. A persistent attempt marker prevents a retry.
+3. Begin continuous scope sampling on both VM hosts. Power off c2 with
+   the guest fault command. Stop c1's original daemon cleanly. Follow
+   the [private copy and approval procedure](../../docs/testing.md#recovery-by-approval)
+   using `TMPDIR=/var/lib/canaveral-core/return-trial`. Require a clean
+   copied frontier and both renewal confirmations. Keep the original
+   database closed and compare it with the original input after the run.
+4. Start the c1 companion and the store test ending in
+   `guest::installed_voter_returns_to_a_private_held_publication` on
+   c1. Use the offline opt-in and sums digest and leave the stage unset.
+   Wait for `GUEST waiting-for-return` and empty scopes on both hosts.
+   Start c2 once, without starting its original service or intervening
+   in the return.
+5. Require a zero exit and an exact passing test summary from all three
+   processes, no service restart, `guest_return=verified` and unchanged
+   inputs. Keep the scope traces through promotion, report gaps and
+   check for any second execution. Remove the disposable guests.
+
+The boot service exercises the test client on a controller without
+workloads or volumes. The new incarnation joins the private store as
+an active node without a vote. There is no workload dispatch from
+that store.
+
 ## Race two recovery claims (proof 8)
 
 Use two disposable, running default-profile ARM64 guests in a dedicated
