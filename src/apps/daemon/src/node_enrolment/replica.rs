@@ -886,6 +886,42 @@ impl BootstrapReplica {
     }
 }
 
+/// What a disposable lab replica's saved provisioning names, for the D106
+/// return trial only (see `control::lab_return`). Compiled only into the
+/// Linux `native-host-fixture` test binary. It lends the trial the node's own
+/// enrolment key in memory and nothing else; it never writes, copies or prints
+/// the key.
+#[cfg(all(test, target_os = "linux", feature = "native-host-fixture"))]
+pub(in crate::node_enrolment) struct LabReturning {
+    pub(in crate::node_enrolment) marker: StoreMarker,
+    pub(in crate::node_enrolment) key: KeyPair,
+    pub(in crate::node_enrolment) admission: Option<Checkpoint>,
+}
+
+/// The installation and node a lab replica was provisioned for. Loads no key.
+#[cfg(all(test, target_os = "linux", feature = "native-host-fixture"))]
+pub(in crate::node_enrolment) fn lab_marker(
+    directory: &Path,
+) -> Result<Option<StoreMarker>, Failure> {
+    Ok(load::<Provision>(&directory.join(BOOTSTRAP_FILE))?.map(|provision| provision.marker))
+}
+
+/// The stopped lab replica's own enrolment key and its last admitted
+/// checkpoint.
+#[cfg(all(test, target_os = "linux", feature = "native-host-fixture"))]
+pub(in crate::node_enrolment) fn lab_returning(
+    directory: &Path,
+) -> Result<Option<LabReturning>, Failure> {
+    let Some(provision) = load::<Provision>(&directory.join(BOOTSTRAP_FILE))? else {
+        return Ok(None);
+    };
+    Ok(Some(LabReturning {
+        marker: provision.marker,
+        key: key_from_base64(&provision.node_key)?,
+        admission: provision.admission,
+    }))
+}
+
 fn present(path: &Path) -> Result<bool, Failure> {
     match path.symlink_metadata() {
         Ok(_) => Ok(true),

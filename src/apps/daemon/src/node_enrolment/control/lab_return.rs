@@ -1,0 +1,1153 @@
+//! The Linux daemon side of the controlled D106 return trial on the
+//! disposable lab guests: a control-only `c2`, after an actual power-off,
+//! returns to the surviving `c1` as the node it enrolled as, over a genuine
+//! authenticated connection, while a private store test binary on `c1` runs
+//! the committed `Join` and `Promote` (D32, D119, D122, D123, D124).
+//!
+//! Everything here compiles only into a Linux test binary built with
+//! `native-host-fixture`, and both entries are `#[ignore]`. Nothing here is
+//! part of a shipping build, adds a shipping wire or storage format, enables
+//! recovery or opens a gate. It adds no control API and restores no role. Each
+//! entry refuses to start unless all of these hold: the explicit lab value in
+//! [`LAB_ENV`] for that guest, the exact Lima hostname, the root-owned, empty,
+//! mode 0600 marker the operator puts on a disposable lab guest, the
+//! unprivileged daemon user, the two lab addresses in [`C1_ENV`] and
+//! [`C2_ENV`], and the daemon state directory's own lock, so no regular
+//! daemon runs there. It never touches the guest's replica, store or control
+//! CA files, and nothing it prints names a key, a certificate or a token.
+//!
+//! Two entries, one per fresh guest, started by the operator:
+//!
+//! 1. `c1`, as the daemon user: [`c1_return_trial`]. It validates the store
+//!    test's committed identity against this guest's own replica and control
+//!    CA, waits for `c2` on the private TLS port [`PORT`], mediates the
+//!    exchange below to the store test binary over a Unix socket, and issues
+//!    the test-only certificate.
+//! 2. `c2`, as the daemon user: [`c2_return_trial`]. It proves the enrolment
+//!    key of its own stopped replica's provisioning on the same TLS stream,
+//!    reports an empty cleanup and confirms the result.
+//!
+//! The authenticated connection. `c2` dials `c1` with no client certificate,
+//! as a returning node must: its old certificate and mesh key are revoked or
+//! from an older epoch. `c2` pins the server instead. The leaf must chain to
+//! the one control CA that `c2`'s own last admitted checkpoint recorded for
+//! the one other voter, and must name that voter (the join path's
+//! `pinned_voter`). `c1` serves with its own control CA, loaded from the
+//! installed `control-ca.json`. Every message that follows is bound to that
+//! TLS stream with the same exporter the enrolment protocol uses. The claim
+//! carries the node's last incarnation, epoch, enrolment key (as the CSR the
+//! enrolment protocol uses) and a fresh mesh key generated in memory on `c2`.
+//! The claim is signed with the enrolment key over the exporter and the claim
+//! (`verify_csr`'s proof). The cleanup report is signed over the exporter, the
+//! challenge that `c1` issued and the report, so it answers that challenge on
+//! that stream only. The confirmation is signed the same way.
+//!
+//! Local protocol on `c1`, newline-delimited JSON, at most [`LOCAL_LIMIT`]
+//! bytes a frame, over [`SOCKET`] in the same-user mode 0700 directory
+//! [`TRIAL_DIR`], one connection from the same user only:
+//!
+//! ```text
+//! store -> c1  {"installation","epoch":2,"leader","issuer","previous","enrolment"}
+//! c1 -> store  RejoinRequest, with the genuine original epoch Some(1)
+//! store -> c1  {"node","ledgerRevision","revocationsThrough"}
+//! c1 -> c2     the same challenge, over TLS
+//! c2 -> c1     RejoinCleanup, bound to the challenge and the stream
+//! c1 -> store  {"sender","cleanup","certificate"}
+//! store -> c1  {"promoted":true}
+//! c1 -> c2     {"promoted":true}; c2 -> c1 the signed confirmation
+//! c1 -> store  {"confirmed":true}
+//! ```
+//!
+//! Stand-ins and limits. The certificate is issued from `c1`'s own installed
+//! control CA for the returning incarnation and its enrolment key only so the
+//! store's `IssuedRejoinCertificate` precondition holds. It lives only in
+//! `c1`'s memory, is never sent to `c2`, any member or a Raft peer, and is
+//! dropped once the store reports the promotion. `c2`'s empty report rests on
+//! the operator's preflight file [`CLEAN_FILE`] for this boot, because `c2` is
+//! control-only with no workload, attachment or mesh to inspect. The report's
+//! watermark is `c2`'s in-memory trial watermark taken from `c1`'s challenge.
+//! It refreshes no production mesh.
+
+use super::*;
+use canaveral_domain::persistence::{RejoinCertificate, RejoinCleanup, RejoinRequest};
+use canaveral_store::StoreMarker;
+use std::{
+    collections::BTreeSet,
+    net::{IpAddr, Ipv4Addr},
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+};
+use tokio::{
+    io::{AsyncBufRead, AsyncBufReadExt, BufReader},
+    net::{
+        unix::{OwnedReadHalf, OwnedWriteHalf},
+        UnixListener,
+    },
+    time::{timeout, timeout_at},
+};
+
+/// The explicit lab value each entry requires, per guest role.
+const LAB_ENV: &str = "CVL_TEST_PHASE1_RETURN";
+const VALUE_C1: &str = "disposable-c1-only";
+const VALUE_C2: &str = "disposable-c2-only";
+const HOST_C1: &str = "lima-cvl-lab-c1";
+const HOST_C2: &str = "lima-cvl-lab-c2";
+const C1_ENV: &str = "CVL_RETURN_C1";
+const C2_ENV: &str = "CVL_RETURN_C2";
+const MARKER: &str = "/etc/canaveral-lab-guest";
+/// The private test-only TLS port `c1` listens on, on its lab address.
+const PORT: u16 = 18467;
+/// The installed daemon user's state directory on the lab guests. Only the
+/// replica provisioning and the control CA are read, and only in memory.
+const STATE: &str = "/var/lib/canaveral-core";
+const TRIAL_DIR: &str = "/var/lib/canaveral-core/return-trial";
+const SOCKET: &str = "/var/lib/canaveral-core/return-trial/store.sock";
+/// The operator's preflight report for `c2`'s current boot.
+const CLEAN_FILE: &str = "/run/canaveral-lab/return-clean.json";
+/// The epoch a recovery started, which the store test must name.
+const RECOVERY_EPOCH: u64 = 2;
+/// How long the test-only certificate lives. It is never delivered.
+const CERTIFICATE_SECONDS: u64 = 600;
+/// The most one local frame holds, without its newline.
+const LOCAL_LIMIT: usize = 64 * 1024;
+
+/// How long `c1` waits for the local store test to connect and say who
+/// returns.
+const STORE_WAIT: Duration = Duration::from_secs(480);
+/// How long `c1` then waits for `c2`, from the store test's first frame.
+const RETURN_WAIT: Duration = Duration::from_secs(300);
+/// How long `c1` waits for the store's challenge after the join request.
+const CHALLENGE_WAIT: Duration = Duration::from_secs(120);
+/// How long `c1` waits for the store's promotion, which includes any mesh
+/// drain (over 20 seconds).
+const PROMOTE_WAIT: Duration = Duration::from_secs(180);
+/// How long `c1` waits for one frame of `c2` once `c2` is connected.
+const C2_STEP: Duration = Duration::from_secs(60);
+/// How long `c1` waits for a stray connection's claim.
+const CLAIM_WAIT: Duration = Duration::from_secs(20);
+/// How long `c2` keeps dialing `c1`.
+const DIAL_WAIT: Duration = Duration::from_secs(300);
+/// How long `c2` waits for the challenge, which covers `c1`'s `Join`.
+const CHALLENGE_C2_WAIT: Duration = Duration::from_secs(180);
+/// How long `c2` waits for the outcome, which covers `c1`'s promotion.
+const OUTCOME_C2_WAIT: Duration = Duration::from_secs(300);
+const LOCAL_WRITE: Duration = Duration::from_secs(30);
+
+const LABEL_CLAIM: &str = "canaveral-d106-return/claim/1";
+const LABEL_CLEANUP: &str = "canaveral-d106-return/cleanup/1";
+const LABEL_CONFIRMATION: &str = "canaveral-d106-return/confirmation/1";
+
+/// Refuse to run anywhere but the marked, disposable, named lab guest with
+/// the explicit value for its role.
+fn guest(hostname: &str, value: &str) {
+    assert_eq!(
+        std::env::var(LAB_ENV).as_deref(),
+        Ok(value),
+        "the explicit lab value is not set for this guest"
+    );
+    assert_eq!(
+        std::fs::read_to_string("/proc/sys/kernel/hostname")
+            .unwrap()
+            .trim(),
+        hostname,
+        "this is not the named lab guest"
+    );
+    let marker = std::fs::symlink_metadata(MARKER).expect("no lab guest marker");
+    assert!(
+        marker.is_file() && marker.uid() == 0 && marker.mode() & 0o7777 == 0o600,
+        "the lab guest marker is not a root-owned 0600 file"
+    );
+    assert_eq!(marker.len(), 0, "the lab guest marker is not empty");
+}
+
+/// The two lab addresses, distinct and on the lab network.
+fn addresses() -> (Ipv4Addr, Ipv4Addr) {
+    let read = |name: &str| -> Ipv4Addr {
+        let value = std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
+        let address: Ipv4Addr = value
+            .parse()
+            .unwrap_or_else(|_| panic!("{name} is not an IPv4 address"));
+        assert!(
+            matches!(address.octets(), [192, 168, 104, 1..=254]),
+            "{name} is not on the lab network"
+        );
+        address
+    };
+    let (c1, c2) = (read(C1_ENV), read(C2_ENV));
+    assert_ne!(c1, c2, "the two lab addresses are the same");
+    (c1, c2)
+}
+
+fn local_boot() -> Uuid {
+    std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .expect("the boot id is unreadable")
+        .trim()
+        .parse()
+        .expect("the boot id is not a UUID")
+}
+
+// ---------------------------------------------------------------------------
+// Stream-bound messages.
+// ---------------------------------------------------------------------------
+
+/// What `c2` claims, signed over the TLS exporter. The CSR carries the same
+/// enrolment key, with its own signature, as in the enrolment protocol.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Claim {
+    installation_id: Uuid,
+    /// The epoch the node last ran in.
+    epoch: u64,
+    /// The incarnation the node last ran as.
+    node: NodeActor,
+    enrolment_public_key: String,
+    mesh_public_key: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Hello {
+    claim: Claim,
+    csr: String,
+    proof: String,
+}
+
+/// The store's answer to `Join`, for the next incarnation. `c1` hands it to
+/// `c2` unchanged.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Challenge {
+    node: NodeActor,
+    ledger_revision: u64,
+    revocations_through: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Report {
+    cleanup: RejoinCleanup,
+    proof: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Outcome {
+    promoted: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Confirmation {
+    node: NodeActor,
+    promoted: bool,
+    proof: String,
+}
+
+/// The 64 bytes a signature covers: the stream's exporter and the hash of the
+/// purpose and message.
+fn bound_input<T: Serialize + ?Sized>(
+    exporter: &[u8; 32],
+    label: &str,
+    message: &T,
+) -> Result<[u8; 64], Failure> {
+    let bytes = serde_json::to_vec(&(label, message)).map_err(|_| crypto_error())?;
+    Ok(proof_input(exporter, &bytes))
+}
+
+fn sign_bound<T: Serialize + ?Sized>(
+    key: &KeyPair,
+    exporter: &[u8; 32],
+    label: &str,
+    message: &T,
+) -> Result<String, Failure> {
+    let signature = key
+        .sign(&bound_input(exporter, label, message)?)
+        .map_err(|_| crypto_error())?;
+    Ok(STANDARD.encode(signature))
+}
+
+/// Check `proof` against the committed enrolment key (base64 SPKI).
+fn verify_bound<T: Serialize + ?Sized>(
+    enrolment: &str,
+    exporter: &[u8; 32],
+    label: &str,
+    message: &T,
+    proof: &str,
+) -> Result<(), Failure> {
+    use x509_parser::{prelude::FromDer, x509::SubjectPublicKeyInfo};
+    let der = STANDARD.decode(enrolment).map_err(|_| crypto_error())?;
+    let (tail, spki) = SubjectPublicKeyInfo::from_der(&der).map_err(|_| crypto_error())?;
+    if !tail.is_empty() {
+        return Err(crypto_error());
+    }
+    let signature = STANDARD.decode(proof).map_err(|_| crypto_error())?;
+    ring::signature::UnparsedPublicKey::new(
+        &ring::signature::ECDSA_P256_SHA256_ASN1,
+        &spki.subject_public_key.data,
+    )
+    .verify(&bound_input(exporter, label, message)?, &signature)
+    .map_err(|_| crypto_error())
+}
+
+// ---------------------------------------------------------------------------
+// The local store protocol, `c1` only.
+// ---------------------------------------------------------------------------
+
+/// The store test's first frame: the committed identity of the return.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoreHello {
+    installation: Uuid,
+    epoch: u64,
+    leader: NodeActor,
+    issuer: ControlCaIssuer,
+    previous: NodeActor,
+    enrolment: String,
+}
+
+/// What `c1` hands the store to promote.
+#[derive(Serialize)]
+struct Promotion<'a> {
+    sender: NodeActor,
+    cleanup: &'a RejoinCleanup,
+    certificate: &'a RejoinCertificate,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Promoted {
+    promoted: bool,
+}
+
+#[derive(Serialize)]
+struct Confirmed {
+    confirmed: bool,
+}
+
+/// Read one bounded, newline-terminated JSON frame.
+async fn read_local<T: DeserializeOwned>(
+    reader: &mut (impl AsyncBufRead + Unpin),
+    deadline: Instant,
+) -> Result<T, &'static str> {
+    let mut line = Vec::new();
+    let read = timeout_at(
+        deadline,
+        (&mut *reader)
+            .take(LOCAL_LIMIT as u64 + 1)
+            .read_until(b'\n', &mut line),
+    )
+    .await
+    .map_err(|_| "a local frame timed out")?
+    .map_err(|_| "a local frame was not read")?;
+    if read == 0 {
+        return Err("the local store closed the connection");
+    }
+    if line.pop() != Some(b'\n') || line.len() > LOCAL_LIMIT {
+        return Err("a local frame is unterminated or too large");
+    }
+    serde_json::from_slice(&line).map_err(|_| "a local frame is not the expected object")
+}
+
+async fn get_local<T: DeserializeOwned>(
+    reader: &mut (impl AsyncBufRead + Unpin),
+    wait: Duration,
+) -> T {
+    match read_local(reader, Instant::now() + wait).await {
+        Ok(frame) => frame,
+        Err(reason) => panic!("{reason}"),
+    }
+}
+
+async fn put_local<T: Serialize>(writer: &mut (impl AsyncWrite + Unpin), message: &T) {
+    let mut bytes = serde_json::to_vec(message).expect("a local frame was not encoded");
+    assert!(bytes.len() <= LOCAL_LIMIT, "a local frame is too large");
+    bytes.push(b'\n');
+    timeout(LOCAL_WRITE, async {
+        writer.write_all(&bytes).await?;
+        writer.flush().await
+    })
+    .await
+    .expect("a local frame timed out")
+    .expect("a local frame was not written");
+}
+
+/// Removes the socket this process created when the entry ends or panics.
+struct SocketGuard;
+
+impl Drop for SocketGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(SOCKET);
+    }
+}
+
+fn bind_store_socket() -> (UnixListener, SocketGuard) {
+    let euid = rustix::process::geteuid().as_raw();
+    let directory =
+        std::fs::symlink_metadata(TRIAL_DIR).expect("the return-trial directory is missing");
+    assert!(
+        directory.is_dir() && directory.uid() == euid && directory.mode() & 0o7777 == 0o700,
+        "the return-trial directory is not a same-user mode 0700 directory"
+    );
+    assert!(
+        matches!(std::fs::symlink_metadata(SOCKET),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound),
+        "a store socket is already there"
+    );
+    let listener = UnixListener::bind(SOCKET).expect("the store socket could not be bound");
+    let guard = SocketGuard;
+    std::fs::set_permissions(SOCKET, std::fs::Permissions::from_mode(0o600))
+        .expect("the store socket mode could not be set");
+    (listener, guard)
+}
+
+/// Take the one connection of the same user.
+async fn accept_store(listener: &UnixListener) -> (BufReader<OwnedReadHalf>, OwnedWriteHalf) {
+    let euid = rustix::process::geteuid().as_raw();
+    loop {
+        let (stream, _) = listener.accept().await.expect("the store socket failed");
+        if stream.peer_cred().is_ok_and(|peer| peer.uid() == euid) {
+            let (read, write) = stream.into_split();
+            return (BufReader::new(read), write);
+        }
+        eprintln!("return trial c1 refused a local peer of another user");
+    }
+}
+
+/// The store test's identity against this guest's own replica and control CA.
+fn check_hello(
+    hello: &StoreHello,
+    authority: &Authority,
+    marker: StoreMarker,
+) -> Result<(), &'static str> {
+    if marker.epoch != EPOCH
+        || marker.node_id != authority.node.node_id
+        || marker.installation_id != authority.installation
+    {
+        return Err("the replica and its control CA disagree");
+    }
+    if hello.installation != authority.installation {
+        return Err("the installation is not this lab installation");
+    }
+    if hello.epoch != RECOVERY_EPOCH {
+        return Err("the epoch is not the recovery epoch");
+    }
+    if hello.leader != authority.node {
+        return Err("the leader is not this guest's replica");
+    }
+    let issuer = ControlCaIssuer {
+        node_id: authority.node.node_id,
+        ca_fingerprint: authority.certificate.fingerprint().to_owned(),
+    };
+    if hello.issuer != issuer {
+        return Err("the issuer is not this guest's control CA");
+    }
+    if hello.previous.node_id == authority.node.node_id || hello.previous.incarnation == 0 {
+        return Err("the returning node is not another node's incarnation");
+    }
+    match STANDARD.decode(&hello.enrolment) {
+        Ok(der) if !der.is_empty() => Ok(()),
+        _ => Err("the committed enrolment key is unreadable"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// `c1`.
+// ---------------------------------------------------------------------------
+
+fn acceptor(authority: &Authority) -> tokio_rustls::TlsAcceptor {
+    let key = authority
+        .server_key()
+        .unwrap_or_else(|_| panic!("the control CA could not make a server certificate"));
+    let mut config = rustls::ServerConfig::builder_with_provider(provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap_or_else(|_| panic!("TLS 1.3 is unavailable"))
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(key)));
+    config.send_tls13_tickets = 0;
+    Arc::new(config).into()
+}
+
+/// Check what `c2` claimed against what the store committed, on this stream.
+/// Returns the proven enrolment key.
+fn check_claim(
+    exporter: &[u8; 32],
+    request: &Hello,
+    hello: &StoreHello,
+) -> Result<rcgen::PublicKey, &'static str> {
+    let claim = &request.claim;
+    if claim.installation_id != hello.installation
+        || claim.epoch != EPOCH
+        || claim.node != hello.previous
+    {
+        return Err("the claim is not the committed returning node");
+    }
+    let input = bound_input(exporter, LABEL_CLAIM, claim).map_err(|_| "the claim is unreadable")?;
+    let key = verify_csr(&input, claim.node.node_id, &request.csr, &request.proof)
+        .map_err(|_| "the claim is not proven on this stream")?;
+    let enrolment = public_key(&key);
+    if enrolment != hello.enrolment || claim.enrolment_public_key != hello.enrolment {
+        return Err("the claim's enrolment key is not the committed one");
+    }
+    match STANDARD.decode(&claim.mesh_public_key) {
+        Ok(mesh) if mesh.len() == 32 => Ok(key),
+        _ => Err("the claim's mesh key is not a mesh key"),
+    }
+}
+
+/// Wait for the one returning node: the right address, a TLS handshake with
+/// this guest's control CA and a claim proven on that stream. Strays are
+/// dropped. A proven claim that is not the committed identity ends the trial.
+async fn await_return(
+    listener: &TcpListener,
+    acceptor: &tokio_rustls::TlsAcceptor,
+    c2: Ipv4Addr,
+    hello: &StoreHello,
+    deadline: Instant,
+) -> (
+    tokio_rustls::server::TlsStream<TcpStream>,
+    [u8; 32],
+    Claim,
+    rcgen::PublicKey,
+) {
+    loop {
+        let (tcp, peer) = timeout_at(deadline, listener.accept())
+            .await
+            .expect("c2 never returned")
+            .expect("the return listener failed");
+        if peer.ip() != IpAddr::V4(c2) {
+            eprintln!("return trial c1 refused a peer at another address");
+            continue;
+        }
+        let Ok(Ok(mut stream)) = timeout(DEADLINE, acceptor.accept(tcp)).await else {
+            eprintln!("return trial c1 dropped a failed handshake");
+            continue;
+        };
+        let Ok(exporter) = stream
+            .get_ref()
+            .1
+            .export_keying_material([0; 32], EXPORTER, None)
+        else {
+            continue;
+        };
+        let Ok(Ok(request)) =
+            timeout(CLAIM_WAIT, read_frame::<Hello>(&mut stream, REQUEST_LIMIT)).await
+        else {
+            eprintln!("return trial c1 dropped a connection with no claim");
+            continue;
+        };
+        match check_claim(&exporter, &request, hello) {
+            Ok(key) => return (stream, exporter, request.claim, key),
+            Err(reason) => panic!("{reason}"),
+        }
+    }
+}
+
+/// The controller's side. Run it as the daemon user on a freshly created
+/// `c1`, with no regular daemon running, after or before the store test
+/// binary starts, and `c2` within the return window.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires the disposable lab: a fresh c1 with the private store test binary and a returning c2"]
+async fn c1_return_trial() {
+    guest(HOST_C1, VALUE_C1);
+    crate::node_enrolment::daemon_user_guard();
+    let (c1, c2) = addresses();
+    let state = Path::new(STATE);
+    let _daemon_lock = lock_state(state)
+        .unwrap_or_else(|_| panic!("a regular daemon or another trial holds the state directory"));
+
+    // This guest's own replica and control CA, as the installed loaders read
+    // them. Nothing is written.
+    let authority: Authority = load(&state.join(CA_FILE))
+        .unwrap_or_else(|_| panic!("the control CA is unreadable"))
+        .expect("this guest has no control CA");
+    let marker = replica::lab_marker(state)
+        .unwrap_or_else(|_| panic!("the replica provisioning is unreadable"))
+        .expect("this guest has no replica provisioning");
+
+    // The store test says who returns. Nothing else is accepted.
+    let (listener, _socket) = bind_store_socket();
+    let first = Instant::now() + STORE_WAIT;
+    let (mut reader, mut writer) = timeout_at(first, accept_store(&listener))
+        .await
+        .expect("the local store test never connected");
+    let hello: StoreHello = match read_local(&mut reader, first).await {
+        Ok(frame) => frame,
+        Err(reason) => panic!("{reason}"),
+    };
+    if let Err(reason) = check_hello(&hello, &authority, marker) {
+        panic!("{reason}");
+    }
+    eprintln!("return trial c1 has the committed identity of one returning node");
+
+    // The returning node, on a genuine authenticated connection.
+    let tls = TcpListener::bind(SocketAddr::new(IpAddr::V4(c1), PORT))
+        .await
+        .expect("the return port is not free");
+    let acceptor = acceptor(&authority);
+    let arrival = Instant::now() + RETURN_WAIT;
+    let (mut wire, exporter, claim, key) = await_return(&tls, &acceptor, c2, &hello, arrival).await;
+    eprintln!("return trial c1 proved the returning node on the stream");
+
+    // `Join` through the store, on the node's genuine original epoch.
+    put_local(
+        &mut writer,
+        &RejoinRequest {
+            node: hello.previous,
+            epoch: Some(EPOCH),
+            enrolment_public_key: hello.enrolment.clone(),
+            mesh_public_key: claim.mesh_public_key.clone(),
+        },
+    )
+    .await;
+    let challenge: Challenge = get_local(&mut reader, CHALLENGE_WAIT).await;
+    assert_eq!(
+        challenge.node,
+        NodeActor {
+            node_id: hello.previous.node_id,
+            incarnation: hello.previous.incarnation + 1,
+        },
+        "the store named another incarnation"
+    );
+
+    // The actual challenge to the returning node, and its bound report.
+    timeout(C2_STEP, write_frame(&mut wire, &challenge, REPLY_LIMIT))
+        .await
+        .expect("the challenge timed out")
+        .unwrap_or_else(|_| panic!("the challenge was not written"));
+    let report: Report = timeout(C2_STEP, read_frame(&mut wire, REQUEST_LIMIT))
+        .await
+        .expect("the cleanup report timed out")
+        .unwrap_or_else(|_| panic!("the cleanup report was not read"));
+    let cleanup = &report.cleanup;
+    assert!(
+        cleanup.node == challenge.node
+            && cleanup.mesh_public_key == claim.mesh_public_key
+            && cleanup.enrolment_public_key == hello.enrolment
+            && cleanup.ledger_revision == challenge.ledger_revision
+            && cleanup.revocations_through == challenge.revocations_through
+            && cleanup.executions.is_empty()
+            && cleanup.ephemeral.is_empty()
+            && cleanup.attached.is_empty()
+            && cleanup.stale_copies.is_empty(),
+        "the cleanup report is not the exact empty report for the challenge"
+    );
+    verify_bound(
+        &hello.enrolment,
+        &exporter,
+        LABEL_CLEANUP,
+        &(&challenge, cleanup),
+        &report.proof,
+    )
+    .unwrap_or_else(|_| panic!("the cleanup report is not bound to the challenge and stream"));
+
+    // The test-only certificate for this rehearsal, from this guest's own
+    // control CA, for the returning incarnation and its enrolment key. It is
+    // held here only. It is not sent to `c2` or anyone else.
+    let subject = SubjectId {
+        installation_id: hello.installation,
+        node_id: challenge.node.node_id,
+        incarnation: challenge.node.incarnation,
+    };
+    let issued = authority
+        .issue(subject, &key, CERTIFICATE_SECONDS)
+        .unwrap_or_else(|_| panic!("the test certificate could not be issued"));
+    let leaf = leaf_der(&issued.certificate).unwrap_or_else(|_| panic!("the leaf is unreadable"));
+    let (named, bound, _) =
+        decode_claim(&leaf).unwrap_or_else(|_| panic!("the leaf does not name its subject"));
+    assert!(
+        named == subject && bound == hello.enrolment,
+        "the test certificate is not bound to the returning identity"
+    );
+    let fingerprint = ring::digest::digest(&ring::digest::SHA256, &leaf)
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let certificate = RejoinCertificate {
+        fingerprint,
+        issuer: hello.issuer.clone(),
+    };
+
+    // `Promote` through the store, then the result to `c2`.
+    put_local(
+        &mut writer,
+        &Promotion {
+            sender: challenge.node,
+            cleanup,
+            certificate: &certificate,
+        },
+    )
+    .await;
+    let promoted: Promoted = get_local(&mut reader, PROMOTE_WAIT).await;
+    assert!(promoted.promoted, "the store did not promote the node");
+    drop(certificate);
+    drop(issued);
+    drop(leaf);
+    eprintln!("return trial c1 saw the store promote the returned incarnation");
+
+    timeout(
+        C2_STEP,
+        write_frame(&mut wire, &Outcome { promoted: true }, REPLY_LIMIT),
+    )
+    .await
+    .expect("the outcome timed out")
+    .unwrap_or_else(|_| panic!("the outcome was not written"));
+    let confirmation: Confirmation = timeout(C2_STEP, read_frame(&mut wire, REQUEST_LIMIT))
+        .await
+        .expect("the confirmation timed out")
+        .unwrap_or_else(|_| panic!("the confirmation was not read"));
+    assert!(
+        confirmation.node == challenge.node && confirmation.promoted,
+        "c2 did not confirm the returned incarnation"
+    );
+    verify_bound(
+        &hello.enrolment,
+        &exporter,
+        LABEL_CONFIRMATION,
+        &(confirmation.node, confirmation.promoted),
+        &confirmation.proof,
+    )
+    .unwrap_or_else(|_| panic!("the confirmation is not bound to the stream"));
+    put_local(&mut writer, &Confirmed { confirmed: true }).await;
+    eprintln!("return trial c1 done");
+}
+
+// ---------------------------------------------------------------------------
+// `c2`.
+// ---------------------------------------------------------------------------
+
+/// The operator's preflight report: nothing but the controller is here.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Clean {
+    boot_id: Uuid,
+    executions: u64,
+    ephemeral: u64,
+    attached: u64,
+    stale_copies: u64,
+    mesh_absent: bool,
+    core_stopped: bool,
+    control_only: bool,
+}
+
+fn check_clean(bytes: &[u8], boot: Uuid) -> Result<(), &'static str> {
+    let clean: Clean = serde_json::from_slice(bytes).map_err(|_| "the preflight is not exact")?;
+    if clean.boot_id != boot {
+        return Err("the preflight is not for this boot");
+    }
+    if clean.executions != 0
+        || clean.ephemeral != 0
+        || clean.attached != 0
+        || clean.stale_copies != 0
+        || !clean.mesh_absent
+        || !clean.core_stopped
+        || !clean.control_only
+    {
+        return Err("the preflight does not report an empty controller-only guest");
+    }
+    Ok(())
+}
+
+/// Read the preflight file, which must be a root-owned ordinary file of mode
+/// 0600 or 0644, in a root-owned directory no one else can write.
+fn read_clean(boot: Uuid) {
+    use std::io::Read;
+    let directory = std::fs::symlink_metadata("/run/canaveral-lab")
+        .expect("the preflight directory is missing");
+    assert!(
+        directory.is_dir() && directory.uid() == 0 && directory.mode() & 0o022 == 0,
+        "the preflight directory is not a root-owned directory"
+    );
+    let named = std::fs::symlink_metadata(CLEAN_FILE).expect("the preflight file is missing");
+    let acceptable = |metadata: &std::fs::Metadata| {
+        metadata.is_file()
+            && metadata.uid() == 0
+            && matches!(metadata.mode() & 0o7777, 0o600 | 0o644)
+    };
+    assert!(
+        acceptable(&named),
+        "the preflight file is not a root-owned 0600 or 0644 ordinary file"
+    );
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(CLEAN_FILE)
+        .expect("the preflight file is unreadable by the daemon user");
+    let opened = file
+        .metadata()
+        .expect("the preflight file is uninspectable");
+    assert!(
+        acceptable(&opened) && opened.dev() == named.dev() && opened.ino() == named.ino(),
+        "the preflight file changed while it was opened"
+    );
+    let mut bytes = Vec::new();
+    file.take(4097)
+        .read_to_end(&mut bytes)
+        .expect("the preflight file was not read");
+    assert!(bytes.len() <= 4096, "the preflight file is too large");
+    if let Err(reason) = check_clean(&bytes, boot) {
+        panic!("{reason}");
+    }
+}
+
+/// The returning node's side. Run it as the daemon user on a freshly created
+/// `c2`, after its actual power-off and power-on, with no regular daemon
+/// running and the operator's preflight file in place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires the disposable lab: a powered-off and restarted control-only c2 and the c1 trial"]
+async fn c2_return_trial() {
+    guest(HOST_C2, VALUE_C2);
+    crate::node_enrolment::daemon_user_guard();
+    let (c1, c2) = addresses();
+    let state = Path::new(STATE);
+    let _daemon_lock = lock_state(state)
+        .unwrap_or_else(|_| panic!("a regular daemon or another trial holds the state directory"));
+    read_clean(local_boot());
+
+    // Its own stopped replica's provisioning: the enrolment key and the last
+    // admitted checkpoint. The key stays in this process.
+    let replica::LabReturning {
+        marker,
+        key,
+        admission,
+    } = replica::lab_returning(state)
+        .unwrap_or_else(|_| panic!("the replica provisioning is unreadable"))
+        .expect("this guest has no replica provisioning");
+    let checkpoint = admission.expect("this replica was never admitted to a cluster");
+    assert!(
+        marker.epoch == EPOCH
+            && checkpoint.installation_id == marker.installation_id
+            && checkpoint.epoch == EPOCH,
+        "the replica is not of the initial epoch of its installation"
+    );
+    let own = checkpoint
+        .peers
+        .get(&marker.node_id)
+        .expect("the checkpoint does not name this node")
+        .identity;
+    assert!(
+        own.installation_id == marker.installation_id
+            && own.node_id == marker.node_id
+            && own.epoch == EPOCH
+            && own.incarnation >= 1,
+        "the checkpoint names another identity for this node"
+    );
+    let previous = NodeActor {
+        node_id: marker.node_id,
+        incarnation: own.incarnation,
+    };
+    let voters: BTreeSet<Uuid> = checkpoint.voter_sets.iter().flatten().copied().collect();
+    let others: Vec<Uuid> = voters
+        .iter()
+        .copied()
+        .filter(|node| *node != marker.node_id)
+        .collect();
+    let [survivor] = others[..] else {
+        panic!("expected exactly one other control node");
+    };
+    assert!(
+        voters.contains(&marker.node_id),
+        "this node was not a control node"
+    );
+
+    // Dial `c1`, pinned to the CA the checkpoint recorded for that survivor.
+    let endpoint = SocketAddr::new(IpAddr::V4(c1), PORT);
+    let (_, authorities) = checkpoint.enrolment_material();
+    let mut stream = timeout(DIAL_WAIT, async {
+        loop {
+            match member::connect(&[endpoint], &authorities, None).await {
+                Ok(stream) => return stream,
+                Err(error)
+                    if member::control_contact_condition(&error)
+                        == Some("control_authentication_failed") =>
+                {
+                    panic!("the far end is not authenticated by the pinned authority");
+                }
+                Err(_) => tokio::time::sleep(Duration::from_secs(1)).await,
+            }
+        }
+    })
+    .await
+    .expect("c1 never accepted the return");
+    assert_eq!(
+        stream.get_ref().0.peer_addr().map(|peer| peer.ip()).ok(),
+        Some(IpAddr::V4(c1)),
+        "connected to another address"
+    );
+    let voter = member::lab_pinned_voter(&stream, marker.installation_id, &checkpoint)
+        .unwrap_or_else(|_| panic!("the far end is not the pinned surviving control node"));
+    assert_eq!(voter.node_id, survivor, "the far end is not the survivor");
+    let exporter = stream
+        .get_ref()
+        .1
+        .export_keying_material([0; 32], EXPORTER, None)
+        .unwrap_or_else(|_| panic!("the stream has no exporter"));
+    assert_eq!(
+        stream.get_ref().0.local_addr().map(|local| local.ip()).ok(),
+        Some(IpAddr::V4(c2)),
+        "connected from another address"
+    );
+
+    // Prove the enrolment key on this stream, with a fresh mesh key made
+    // here. The mesh key's private half never leaves this process.
+    let mesh = mesh::LocalKey::generate().unwrap_or_else(|_| panic!("no mesh key was made"));
+    let enrolment = public_key(&key);
+    let claim = Claim {
+        installation_id: marker.installation_id,
+        epoch: EPOCH,
+        node: previous,
+        enrolment_public_key: enrolment.clone(),
+        mesh_public_key: mesh.public_string(),
+    };
+    let request = Hello {
+        csr: STANDARD.encode(
+            csr(&key, marker.node_id).unwrap_or_else(|_| panic!("no certificate request was made")),
+        ),
+        proof: sign_bound(&key, &exporter, LABEL_CLAIM, &claim)
+            .unwrap_or_else(|_| panic!("the claim was not signed")),
+        claim,
+    };
+    timeout(C2_STEP, write_frame(&mut stream, &request, REQUEST_LIMIT))
+        .await
+        .expect("the claim timed out")
+        .unwrap_or_else(|_| panic!("the claim was not written"));
+
+    // The challenge names the next incarnation and the watermark the report
+    // must answer.
+    let challenge: Challenge = timeout(CHALLENGE_C2_WAIT, read_frame(&mut stream, REPLY_LIMIT))
+        .await
+        .expect("c1 sent no challenge")
+        .unwrap_or_else(|_| panic!("the challenge was not read"));
+    assert_eq!(
+        challenge.node,
+        NodeActor {
+            node_id: previous.node_id,
+            incarnation: previous.incarnation + 1,
+        },
+        "the challenge names another incarnation"
+    );
+    // The trial watermark: this process's memory only, taken from `c1`'s
+    // challenge. No production mesh is refreshed.
+    let (trial_ledger, trial_revocations) =
+        (challenge.ledger_revision, challenge.revocations_through);
+
+    // Controller-only and empty, by the operator's preflight for this boot.
+    let cleanup = RejoinCleanup {
+        node: challenge.node,
+        mesh_public_key: mesh.public_string(),
+        enrolment_public_key: enrolment,
+        ledger_revision: trial_ledger,
+        revocations_through: trial_revocations,
+        executions: BTreeSet::new(),
+        ephemeral: BTreeSet::new(),
+        attached: BTreeSet::new(),
+        stale_copies: BTreeSet::new(),
+    };
+    let report = Report {
+        proof: sign_bound(&key, &exporter, LABEL_CLEANUP, &(&challenge, &cleanup))
+            .unwrap_or_else(|_| panic!("the cleanup report was not signed")),
+        cleanup,
+    };
+    timeout(C2_STEP, write_frame(&mut stream, &report, REQUEST_LIMIT))
+        .await
+        .expect("the cleanup report timed out")
+        .unwrap_or_else(|_| panic!("the cleanup report was not written"));
+
+    // Wait for the store's promotion, then confirm it on this stream.
+    let outcome: Outcome = timeout(OUTCOME_C2_WAIT, read_frame(&mut stream, REPLY_LIMIT))
+        .await
+        .expect("c1 reported no outcome")
+        .unwrap_or_else(|_| panic!("the outcome was not read"));
+    assert!(outcome.promoted, "c1 did not report a promotion");
+    let confirmation = Confirmation {
+        node: challenge.node,
+        promoted: true,
+        proof: sign_bound(&key, &exporter, LABEL_CONFIRMATION, &(challenge.node, true))
+            .unwrap_or_else(|_| panic!("the confirmation was not signed")),
+    };
+    timeout(
+        C2_STEP,
+        write_frame(&mut stream, &confirmation, REQUEST_LIMIT),
+    )
+    .await
+    .expect("the confirmation timed out")
+    .unwrap_or_else(|_| panic!("the confirmation was not written"));
+    eprintln!("return trial c2 confirmed the promoted incarnation");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hello_for(authority: &Authority, previous: NodeActor) -> StoreHello {
+        StoreHello {
+            installation: authority.installation,
+            epoch: RECOVERY_EPOCH,
+            leader: authority.node,
+            issuer: ControlCaIssuer {
+                node_id: authority.node.node_id,
+                ca_fingerprint: authority.certificate.fingerprint().to_owned(),
+            },
+            previous,
+            enrolment: STANDARD.encode(b"spki"),
+        }
+    }
+
+    fn lab_authority() -> (Authority, StoreMarker) {
+        let installation = Uuid::new_v4();
+        let node = NodeActor {
+            node_id: Uuid::new_v4(),
+            incarnation: 1,
+        };
+        let authority = Authority::generate(node, installation).unwrap();
+        let marker = StoreMarker {
+            installation_id: installation,
+            node_id: node.node_id,
+            epoch: EPOCH,
+        };
+        (authority, marker)
+    }
+
+    #[test]
+    fn the_committed_identity_must_be_this_guests_own() {
+        let (authority, marker) = lab_authority();
+        let previous = NodeActor {
+            node_id: Uuid::new_v4(),
+            incarnation: 1,
+        };
+        let good = hello_for(&authority, previous);
+        assert_eq!(check_hello(&good, &authority, marker), Ok(()));
+
+        let mut other = good.clone();
+        other.epoch = 1;
+        assert!(check_hello(&other, &authority, marker).is_err());
+        let mut other = good.clone();
+        other.installation = Uuid::new_v4();
+        assert!(check_hello(&other, &authority, marker).is_err());
+        let mut other = good.clone();
+        other.leader.incarnation += 1;
+        assert!(check_hello(&other, &authority, marker).is_err());
+        let mut other = good.clone();
+        other.issuer.ca_fingerprint = "0".repeat(64);
+        assert!(check_hello(&other, &authority, marker).is_err());
+        let mut other = good.clone();
+        other.previous = authority.node;
+        assert!(check_hello(&other, &authority, marker).is_err());
+        let mut disagreeing = marker;
+        disagreeing.node_id = Uuid::new_v4();
+        assert!(check_hello(&good, &authority, disagreeing).is_err());
+    }
+
+    #[test]
+    fn a_proof_binds_the_stream_the_label_and_the_message() {
+        let key = key().unwrap();
+        let enrolment = public_key(&key);
+        let exporter = [7; 32];
+        let message = ("challenge", 3u64);
+        let proof = sign_bound(&key, &exporter, LABEL_CLEANUP, &message).unwrap();
+        assert!(verify_bound(&enrolment, &exporter, LABEL_CLEANUP, &message, &proof).is_ok());
+        assert!(verify_bound(&enrolment, &[8; 32], LABEL_CLEANUP, &message, &proof).is_err());
+        assert!(verify_bound(&enrolment, &exporter, LABEL_CONFIRMATION, &message, &proof).is_err());
+        assert!(verify_bound(
+            &enrolment,
+            &exporter,
+            LABEL_CLEANUP,
+            &("challenge", 4u64),
+            &proof
+        )
+        .is_err());
+        let other = public_key(&self::key().unwrap());
+        assert!(verify_bound(&other, &exporter, LABEL_CLEANUP, &message, &proof).is_err());
+    }
+
+    #[test]
+    fn a_claim_is_proven_on_its_stream_for_the_committed_identity_only() {
+        let (authority, _) = lab_authority();
+        let previous = NodeActor {
+            node_id: Uuid::new_v4(),
+            incarnation: 2,
+        };
+        let enrolling = key().unwrap();
+        let hello = StoreHello {
+            enrolment: public_key(&enrolling),
+            ..hello_for(&authority, previous)
+        };
+        let mesh = STANDARD.encode([9u8; 32]);
+        let claim = Claim {
+            installation_id: authority.installation,
+            epoch: EPOCH,
+            node: previous,
+            enrolment_public_key: hello.enrolment.clone(),
+            mesh_public_key: mesh,
+        };
+        let exporter = [5; 32];
+        let request = Hello {
+            csr: STANDARD.encode(csr(&enrolling, previous.node_id).unwrap()),
+            proof: sign_bound(&enrolling, &exporter, LABEL_CLAIM, &claim).unwrap(),
+            claim: claim.clone(),
+        };
+        assert!(check_claim(&exporter, &request, &hello).is_ok());
+        assert!(check_claim(&[6; 32], &request, &hello).is_err());
+
+        let mut other = claim.clone();
+        other.epoch = 2;
+        let moved = Hello {
+            proof: sign_bound(&enrolling, &exporter, LABEL_CLAIM, &other).unwrap(),
+            claim: other,
+            csr: request.csr.clone(),
+        };
+        assert!(check_claim(&exporter, &moved, &hello).is_err());
+
+        // Another node's key cannot stand in for the committed one.
+        let thief = key().unwrap();
+        let stolen = Hello {
+            csr: STANDARD.encode(csr(&thief, previous.node_id).unwrap()),
+            proof: sign_bound(&thief, &exporter, LABEL_CLAIM, &claim).unwrap(),
+            claim,
+        };
+        assert!(check_claim(&exporter, &stolen, &hello).is_err());
+    }
+
+    #[test]
+    fn the_preflight_is_exact_for_this_boot() {
+        let boot = Uuid::new_v4();
+        let text = |boot: Uuid, executions: u64, control_only: bool| {
+            format!(
+                "{{\"bootId\":\"{boot}\",\"executions\":{executions},\"ephemeral\":0,\"attached\":0,\"staleCopies\":0,\"meshAbsent\":true,\"coreStopped\":true,\"controlOnly\":{control_only}}}"
+            )
+        };
+        assert_eq!(check_clean(text(boot, 0, true).as_bytes(), boot), Ok(()));
+        assert!(check_clean(text(Uuid::new_v4(), 0, true).as_bytes(), boot).is_err());
+        assert!(check_clean(text(boot, 1, true).as_bytes(), boot).is_err());
+        assert!(check_clean(text(boot, 0, false).as_bytes(), boot).is_err());
+        let extra = text(boot, 0, true).replace('}', ",\"more\":1}");
+        assert!(check_clean(extra.as_bytes(), boot).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_local_frame_is_one_bounded_line() {
+        let wait = || Instant::now() + Duration::from_secs(5);
+        let mut one = BufReader::new(&b"{\"promoted\":true}\n{\"promoted\":false}\n"[..]);
+        let first: Promoted = read_local(&mut one, wait()).await.unwrap();
+        let second: Promoted = read_local(&mut one, wait()).await.unwrap();
+        assert!(first.promoted && !second.promoted);
+        assert!(read_local::<Promoted>(&mut one, wait()).await.is_err());
+
+        let mut open = BufReader::new(&b"{\"promoted\":true}"[..]);
+        assert!(read_local::<Promoted>(&mut open, wait()).await.is_err());
+
+        let mut unknown = BufReader::new(&b"{\"promoted\":true,\"more\":1}\n"[..]);
+        assert!(read_local::<Promoted>(&mut unknown, wait()).await.is_err());
+
+        // Exactly the limit passes; one more byte does not.
+        let padded = |size: usize| {
+            let mut frame = b"{\"promoted\":true}".to_vec();
+            frame.resize(size, b' ');
+            frame.push(b'\n');
+            frame
+        };
+        let mut limit = BufReader::new(&padded(LOCAL_LIMIT)[..]);
+        assert!(read_local::<Promoted>(&mut limit, wait()).await.is_ok());
+        let mut beyond = BufReader::new(&padded(LOCAL_LIMIT + 1)[..]);
+        assert!(read_local::<Promoted>(&mut beyond, wait()).await.is_err());
+    }
+}
