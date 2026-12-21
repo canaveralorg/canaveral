@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
-  appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync,
+  appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -677,7 +677,7 @@ test('volume export: withdraw and check-export touch only an exact, owned export
   refused(g, 'withdraw', 'a', /files this tool did not make/);
   rmSync(g.at('var/lib/cvl-drbd-proof/volume-export/notes'));
 
-  rmSync(g.at(`sys/kernel/config/nvmet/ports/1/subsystems/${a.nqn}`));
+  unlinkSync(g.at(`sys/kernel/config/nvmet/ports/1/subsystems/${a.nqn}`));
   refused(g, 'withdraw', 'a', /not complete; it changed outside this tool/);
   symlinkSync(g.at(`sys/kernel/config/nvmet/subsystems/${a.nqn}`), g.at(`sys/kernel/config/nvmet/ports/1/subsystems/${a.nqn}`));
 
