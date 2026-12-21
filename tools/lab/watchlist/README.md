@@ -25,6 +25,11 @@ the default profile and no existing guest of this name. This single-tenant
 test trusts the guest, the synced revision and the pinned image. Keep the
 guest private. Do not mount personal files or use live credentials.
 
+Use the default guest profile. Its [provisioner](../provision.sh) installs
+Node and npm in `/opt/canaveral-lab/bin`. The setup script uses that npm
+to install the locked client dependencies with lifecycle scripts disabled.
+The running app uses Node from the pinned container image.
+
 ```bash
 export CANAVERAL_LAB_HOME="$(mktemp -d "$HOME/.cvl-db.XXXXXXXX")"
 export CANAVERAL_LAB_PROFILE=default
@@ -75,7 +80,9 @@ and permits offline edits.
 To stop the experiment, interrupt the forward, stop
 `cvl-watchlist-bindings.timer` in the guest if enabled and wait for its
 service to exit. Use `control stop` if a replica is running. Confirm the
-matching `closed-N` in `/srv/cvl-pilot/run` before stopping the guest.
+matching `closed-N` in `/srv/cvl-pilot/run` before stopping the container
+engine (`cvl-pilot-engine`), PostgreSQL (`cvl-watchlist`) and the daemon
+(`cvl-watchlist-control`). Then shut down the guest.
 Keep the guest if its data is needed. The units and mounts are temporary.
 Do not rerun initialization on an existing data directory.
 
