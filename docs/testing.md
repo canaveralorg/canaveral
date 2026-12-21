@@ -353,6 +353,27 @@ node tools/ci/check-links.mjs   # every relative Markdown link and heading ancho
 node tools/ci/check-coverage.mjs
 ```
 
+## Jellyfin and storage
+
+The [storage runbook](../tools/lab/storage.md) separates the private
+media pilot from the destructive tests on generated data. The latter run
+only on the three named storage guests. The [results](../tools/lab/cluster-results.md#jellyfin-and-storage-on-21-december-2026)
+distinguish the running workload from tests of the storage driver port.
+
+| Scope | Repeatable check | Evidence |
+| --- | --- | --- |
+| Detached copies | `cargo test --locked -p canaverald --lib storage` and `cargo test --locked -p canaveral-volume` | Substitute and local drivers receive the same committed operations. Check replay, retirement, an interrupted allocation, a stale root and uncertain deletion. |
+| Container sandbox | `core/container` and `core/container-native` | The Linux job starts the pinned runtime and checks live mounts inside the staged task. It replaces a backing, refuses startup and checks that containment still requires the exact recorded container. |
+| Lab procedures | `node --test tools/lab/lab.test.mjs` | Both lab jobs exercise the guards and the evidence checks with substitutes, including interrupted cleanup, clock changes, stale writes and a mismatch between the cold copies. No CI job loads DRBD, mounts private media or starts Jellyfin. |
+
+On an opted-in Linux test machine, the native runner accepts
+`--directories-only` after the test executable's `--` separator.
+Use the same [fixture setup](../tools/ci/container-fixture.sh) and final
+cleanup check as the [container job](../.github/workflows/core.yaml).
+A native directory test does not grant the scheduler permission to attach
+a service volume. The workload and the kernel handovers remain separate
+operator-run checks.
+
 ## Maintenance lease evidence
 
 | Model property | Runtime evidence |

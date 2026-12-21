@@ -133,6 +133,12 @@ the same server, item, stored position in both user data and Continue
 Watching, and the same middle range. Leave the owner account untouched
 after that check.
 
+If startup fails, check the guest's replica unit and the task inventory.
+A `run/cancel-N` directory asks the owner to contain that generation.
+It can appear during the image pull, before the task exists. Only the
+owner can write `run/closed-N` after confirming stop and destruction.
+Keep all mounts and the journal in place if that outcome is uncertain.
+
 For a planned stop, end the forward and use `pilot stop`. Check the
 `run/closed-N` marker and empty task inventory before unmounting anything.
 While the guest and its private engine remain up, use a fresh, higher
@@ -176,7 +182,11 @@ confirm=--confirm=disposable-lab-volume-guests
 
 Run the trials one at a time. Each command needs a new directory and
 writes private `run.json`, `events.jsonl` and `result.json` files. Keep
-the run ID in case of interruption. A pass requires successful teardown
+the run ID in case of interruption. The runner requires a clean checkout
+and records the Git revision in `run.json`. The service trial records
+SHA-256 digests of the installed replica and playback script on C and
+checks the script against the host checkout. Keep the binary digest with
+its build record. A pass requires successful teardown
 as well as the observations below. A refusal, incomplete run, ambiguous
 reply, timeout or residue is never a pass.
 
@@ -273,6 +283,41 @@ runner preserves both copies if it cannot prove the consumer and exports
 are gone. Check for mounted filesystems, the workload, controllers,
 exports and the DRBD roles before acting. A failed trial with an active
 consumer needs manual review. Preserve the trial while that review runs.
+
+A successful cleanup-only run records `cleaned` with a null claim. Read
+`mode`, `status` and the cleanup disposition together. An interruption
+can leave residue on all three guests. If any pre-clean probe fails, no
+disk is removed. If a later cleanup fails, the host stops at that guest
+and lists every remaining guest that needs inspection. Clearing a marker
+by hand would discard the evidence the guards need.
+
+For an interrupted service trial, inspect the following in order.
+
+1. Match the private evidence directory and run ID to each guest's
+   `/var/lib/cvl-drbd-proof/id`, the `service` mode and C's
+   `/srv/cvl-pilot/trial` if it exists. Confirm the guest boots still
+   match. Wait for any timed-out guest verb to release its marker lock.
+2. On C, inspect the transient replica unit, its cgroup, the pilot
+   containerd task inventory, the generation and any destruction marker.
+   Use the pilot owner's normal stop for a live generation. Never infer
+   destruction from an absent PID or a timed-out launch. If staging ended
+   before any launch, also verify that no replica container was created.
+3. Identify the exact export, controller and device by the recorded owner,
+   namespace UUID and subsystem name. Only after confirming the workload
+   is gone, flush and unmount that configuration filesystem. Check all
+   mount namespaces, descriptors, holders and swap. Detach the owned
+   controller before withdrawing the export. Require no remaining peer or
+   listener and a closed DRBD device. Never force a disconnect.
+4. Check the two roles, quorum and link state. Demote a closed primary
+   before restoring a partition. Leave any ambiguous disk or diverged
+   primary for inspection. Use normal retirement only with both
+   destruction markers and the saved playback check. A partially staged
+   C needs separate operator cleanup of its own engine, cache and image
+   loops, media bind, cgroup and private tree. Verify each path and
+   backing before removing it. Do not remove any mount's parent.
+5. When no consumer or export remains, use the same service runner's
+   cleanup mode. Check each guest for leftover devices, exports, loop
+   bindings and state before deleting the disposable guests.
 
 After clean teardown, remove the link and only the disposable guests you
 created in the storage lab home. Keep the private media guest separate.
