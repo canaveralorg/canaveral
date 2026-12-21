@@ -3991,10 +3991,14 @@ execution.
 
 This repeated the [previous trial](#return-from-a-second-boot-on-21-december-2026)
 with fresh data. Both controllers used the corrected companion from
-`87a6d5b75` from the start. The private store test came from
-`1fa0b7d46`. The two executable digests match those in the previous
-table for the corrected companion and store. The installed binaries
-came from `923374e74`. There was no rebuild during this trial.
+the start. The installed binaries came from `923374e74`. There was
+no rebuild during this trial.
+
+| Test executable | Source | SHA-256 |
+| --- | --- | --- |
+| Private store on c1 | `1fa0b7d46` | `87592d36b808b937cab7c3742eb814893e0f336e166e4aea78c6f4dc48afc332` |
+| Companion on c1 and c2 | `87a6d5b75` | `79d5300f976daa9cb5746e7f1ed31ddd0467ff571c90e12fb3a36a9d4b2ede49` |
+
 Four Linux guests shared one Apple silicon Mac. Both hosts ran nested
 KVM. The 20 clock receipts and two stop trials per host supplied lab
 profile 1. Both executions renewed after each voter restart. Neither
