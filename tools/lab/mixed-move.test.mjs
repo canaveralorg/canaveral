@@ -57,7 +57,7 @@ const grade = (appleSide, parts = {}, extra = {}) =>
   mixedMoveEvidence({ run, media, receipts: receipts(parts), apple: appleSide, ...extra });
 const refuse = (call, pattern) => assert.throws(call, pattern);
 
-function clocks(side, offset) {
+function clocks(side, offset, { start = 9800n, middle, end = 10600n } = {}) {
   const macBoot = side === 'source' ? uuid(5) : uuid(6);
   const boot = side === 'source' ? uuid(6) : uuid(5);
   const anchor = seconds => {
@@ -67,16 +67,18 @@ function clocks(side, offset) {
       mac_sent_ns: String(time + offset), mac_received_ns: String(time + offset + 1_000_000n),
     };
   };
+  const before = anchor(start);
+  const after = anchor(end);
   return {
     mac: {
-      before: { boot: macBoot, ns: String(9000n * second) },
-      after: { boot: macBoot, ns: String(12000n * second) },
+      before: { boot: macBoot, ns: before.mac_sent_ns },
+      after: { boot: macBoot, ns: after.mac_received_ns },
     },
-    linux: { before: anchor(9800n), permit: anchor(side === 'source' ? 10400n : 10104n), after: anchor(10600n) },
+    linux: { before, permit: anchor(middle ?? (side === 'source' ? 10400n : 10104n)), after },
   };
 }
 
-const trial = side => ({ apple: side, run, media, receipts: receipts({ [side]: apple }) });
+const trial = (side, change) => ({ apple: side, run, media, receipts: receipts({ [side]: apple, change }) });
 
 test('mixed move ordering projects only the KVM owner onto the continuous Mac clock', () => {
   for (const side of ['source', 'destination']) {
@@ -107,6 +109,69 @@ test('mixed move ordering rejects changes of either boot and unbracketed stops',
     shortened.mac.after.ns = String(10100n * second);
     refuse(() => mixedMoveOrdering(trial(side), shortened), /Apple clock window/);
   }
+});
+
+test('mixed move ordering charges any sampler offset and refuses distant or reversed brackets', () => {
+  for (const side of ['source', 'destination']) {
+    const direction = side === 'source' ? -1n : 1n;
+    const input = trial(side);
+    // At first the two clocks appear to leave about 100 ms of separation.
+    const times = clocks(side, direction * 295_900_000_000n);
+    const initial = mixedMoveOrdering(input, times);
+    assert.equal(initial.status, 'pass');
+    const outer = times.mac[side === 'source' ? 'before' : 'after'];
+    const base = BigInt(outer.ns);
+    outer.ns = String(base + direction * 200_000_000n);
+    const padded = mixedMoveOrdering(input, times);
+    assert.equal(padded.status, 'inconclusive');
+    assert.equal(BigInt(initial.minimum_gap_ns) - BigInt(padded.minimum_gap_ns), 200_000_000n);
+    for (const delta of [-1n, second + 1n]) {
+      outer.ns = String(base + direction * delta);
+      refuse(() => mixedMoveOrdering(input, times), /closely bracket/);
+    }
+  }
+});
+
+test('mixed move ordering checks the complete Apple run and takes the later source bound', () => {
+  const times = clocks('source', 0n);
+  const start = 10_000n * second;
+  const last = start + 104n * second;
+  const later = last + 2_000_000n;
+  const halt = owner('source', start, apple).native_halt;
+  for (const source of [
+    { confirmed_ns: later },
+    { native_halt: { ...halt, stopped_ns: later } },
+  ]) {
+    const input = trial('source', { source });
+    const result = mixedMoveOrdering(input, times);
+    assert.equal(result.source_last_execution_by.latest_ns, String(later));
+    // The Mac sample falls between confirmation and the stopped observation.
+    const clipped = clocks('source', 0n, { middle: 10103n, end: 10104n });
+    refuse(() => mixedMoveOrdering(input, clipped), /Apple clock window/);
+  }
+  const clipped = clocks('source', 0n, { start: 10001n });
+  refuse(() => mixedMoveOrdering(trial('source'), clipped), /Apple clock window/);
+});
+
+test('mixed move ordering requires canonical samples and the actual calibrated KVM event', () => {
+  const input = trial('source');
+  for (const ns of ['0', '01', '100000000000000000000', '18446744073709551616', 123, undefined]) {
+    const t = clocks('source', 0n);
+    t.mac.before.ns = ns;
+    refuse(() => mixedMoveOrdering(input, t), /Apple clock sample/);
+  }
+  const missing = clocks('source', 0n);
+  delete missing.mac.after;
+  refuse(() => mixedMoveOrdering(input, missing), /Apple clock sample/);
+  const wrongBoot = clocks('source', 0n);
+  for (const point of Object.values(wrongBoot.linux)) point.boot = uuid(99);
+  refuse(() => mixedMoveOrdering(input, wrongBoot), /event boot ID changed/);
+  // The KVM first request is one second beyond the end of the calibration.
+  const outside = clocks('source', 0n, { middle: 10104n, end: 10399n });
+  refuse(() => mixedMoveOrdering(input, outside), /event outside calibration/);
+  const invalid = clocks('source', 0n);
+  delete invalid.linux.permit;
+  refuse(() => mixedMoveOrdering(input, invalid), /Linux clock bracket/);
 });
 
 test('mixed move grade accepts an Apple source and a KVM destination', () => {

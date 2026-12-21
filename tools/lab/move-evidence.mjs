@@ -7,6 +7,8 @@ const lease = 90_000_000_000n;
 // The grace beyond renewed_due_ns in which a native halt must be confirmed.
 const kvmBound = 2_200_000_000n;
 const appleBound = 3_200_000_000n;
+// Lab sanity check on the two outer samples, never a stop allowance.
+const maximumBracket = 1_000_000_000n;
 const roles = ['source', 'destination'];
 const positions = [
   'source_grant', 'after_source_retirement', 'after_destination_permit',
@@ -148,29 +150,48 @@ export function mixedMoveEvidence(options) {
 // The Apple owner's BootClock is already on the Mac's continuous timeline.
 // Bracket the Linux reads with that clock, including when KVM is the source.
 // A committed retirement alone says nothing about a cross-clock time gap.
-export function mixedMoveOrdering(options, { mac, linux }) {
-  const { apple } = options;
+export function mixedMoveOrdering(options, calibrations) {
   const evidence = mixedMoveEvidence(options);
+  const { apple } = options;
+  const { mac, linux } = calibrations ?? {};
   const native = evidence[apple];
-  for (const sample of [mac.before, mac.after]) {
-    requireEvidence(sample.boot === native.boot && typeof sample.ns === 'string' &&
-      /^[1-9][0-9]{0,19}$/.test(sample.ns) && BigInt(sample.ns) <= maxU64, 'Apple clock sample');
+  const timestamp = ns => typeof ns === 'string' &&
+    /^[1-9][0-9]{0,19}$/.test(ns) && BigInt(ns) <= maxU64;
+  for (const sample of [mac?.before, mac?.after]) {
+    requireEvidence(sample?.boot === native.boot && timestamp(sample.ns), 'Apple clock sample');
+  }
+  for (const sample of [linux?.before, linux?.permit, linux?.after]) {
+    requireEvidence(timestamp(sample?.mac_sent_ns) && timestamp(sample.mac_received_ns) &&
+      BigInt(sample.mac_sent_ns) <= BigInt(sample.mac_received_ns), 'Linux clock bracket');
   }
   const start = BigInt(mac.before.ns);
   const end = BigInt(mac.after.ns);
   requireEvidence(start <= BigInt(native.first_sent_ns) &&
-    end >= BigInt(native.confirmed_ns) && end >= BigInt(native.native_halt.stopped_ns) &&
-    start <= BigInt(linux.before.mac_sent_ns) && end >= BigInt(linux.after.mac_received_ns),
+    end >= BigInt(native.confirmed_ns) && end >= BigInt(native.native_halt.stopped_ns),
     'Apple clock window');
+  // The Mac samples immediately enclose the Linux calibration sequence.
+  // Even a small offset between the two samplers could turn overlap into
+  // apparent separation. Charge the full possible offset in each direction.
+  const leading = BigInt(linux.before.mac_sent_ns) - start;
+  const trailing = end - BigInt(linux.after.mac_received_ns);
+  requireEvidence([leading, trailing].every(n => n >= 0n && n <= maximumBracket),
+    'Mac samples must closely bracket Linux calibration');
   const guest = phase1ClockMapping(linux);
-  const onHost = (role, ns) => role === apple
-    ? { earliest_ns: ns, latest_ns: ns }
-    : guest.map(evidence[role].boot, ns);
+  const onHost = (role, ns) => {
+    if (role === apple) return { earliest_ns: ns, latest_ns: ns };
+    const mapped = guest.map(evidence[role].boot, ns);
+    return {
+      earliest_ns: String(BigInt(mapped.earliest_ns) - leading),
+      latest_ns: String(BigInt(mapped.latest_ns) + trailing),
+    };
+  };
   const { confirmed_ns, native_halt: { stopped_ns } } = evidence.source;
   const source = onHost('source', BigInt(confirmed_ns) > BigInt(stopped_ns) ? confirmed_ns : stopped_ns);
   const destination = onHost('destination', evidence.destination.first_sent_ns);
   return {
     ...phase1Ordering(source, destination),
+    leading_bracket_ns: String(leading),
+    trailing_bracket_ns: String(trailing),
     source_last_execution_by: source,
     destination_start_not_before: destination,
   };
