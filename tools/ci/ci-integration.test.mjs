@@ -319,7 +319,8 @@ test('the actual gate re-reads the pull request base on ready pull requests', as
     const body = path === `commits/${tested.merge}` ? { parents: [{ sha: tested.base }, { sha: tested.head }] }
       : path === 'pulls/7' ? { base: { ref: live.ref }, head: { sha: live.head } }
         : path === `git/ref/heads/${live.ref}` ? { object: { sha: live.base } }
-          : path === 'rules/branches/main' ? live.rules ?? [] : undefined;
+          : path === `compare/${tested.base}...${live.base}` ? { status: 'ahead', merge_base_commit: { sha: tested.base } }
+            : path === 'rules/branches/main' ? live.rules ?? [] : undefined;
     response.writeHead(body ? live.status : 404, { 'content-type': 'application/json' });
     response.end(JSON.stringify(body ?? {}));
   });

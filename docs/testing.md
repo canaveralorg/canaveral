@@ -1484,7 +1484,11 @@ layers in GitHub’s stack record against the tested merge commits. For
 each lower layer its live branch tip must be the second parent. The
 first-parent chain must end at the live stack target. A missing layer,
 moved branch or incomplete chain requires a fresh run. The ready gate
-still checks the queue rule on that target.
+still checks the queue rule on that target. A metadata edit can reuse
+the proof only for the same stack, position, target and immediate base
+branch and commit. If the PR moves directly onto the target, an older
+run must prove its first parent is an ancestor of the current target
+before the queue can cover a base advance.
 
 ### The merge queue
 

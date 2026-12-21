@@ -208,6 +208,7 @@ export async function readFreshness({ api, token, repository, sha, pr, ref, requ
       const root = await stackBase(get, pull, pr, ref, tested.base);
       if (!root) return {};
       tested.base = root;
+      tested.layer = { id: pull.stack.id, position: pull.stack.position, target: ref, ref: branch, sha: pull.base.sha };
       current.base = await branchTip(get, ref);
       if (current.base !== root) return {};
       current.ref = ref;
@@ -229,6 +230,14 @@ export async function readFreshness({ api, token, repository, sha, pr, ref, requ
       } catch {
         // Keep the base-moved error when the queue cannot be confirmed.
       }
+    }
+    // A previous upper-layer run also names the trunk, even if the PR has
+    // since moved directly onto it. Only a genuine ancestor can be an
+    // older trunk tip. A synthetic merge of lower layers is not one.
+    if (current.mergeQueue && tested.base !== current.base) {
+      if (![tested.base, current.base].every(value => /^[\da-f]{40}$/i.test(value))) return {};
+      const comparison = await get(`compare/${tested.base}...${current.base}?per_page=1`);
+      if (comparison?.status !== 'ahead' || comparison.merge_base_commit?.sha !== tested.base) return {};
     }
     return { tested, current };
   } catch {
@@ -258,7 +267,9 @@ export const proofName = 'ci-required-proof';
 export const proofFile = 'ci-required-proof.json';
 export function gateProof({ repository, pr, run, attempt, tested, ref, passed }) {
   return { version: 1, repository, pr: Number(pr), run: Number(run), attempt: Number(attempt),
-    head: tested?.head ?? null, baseRef: ref ?? null, baseSha: tested?.base ?? null, passed: passed === true };
+    head: tested?.head ?? null, baseRef: tested?.layer?.ref ?? ref ?? null, baseSha: tested?.layer?.sha ?? tested?.base ?? null,
+    ...(tested?.layer ? { stack: { id: tested.layer.id, position: tested.layer.position, target: tested.layer.target } } : {}),
+    passed: passed === true };
 }
 
 // Runs that may hold the full result for this head: pull request runs of this
@@ -302,7 +313,7 @@ export function carryVerdict(run, jobs) {
 // stacked pull request from the same branch) or for an earlier base of this
 // one (before a retarget) passes the run over. A missing or inconsistent proof
 // fails closed. The run passes only if its gate job and its proof both passed.
-export function proofVerdict(run, gate, proof, { repository, pr, head, base }) {
+export function proofVerdict(run, gate, proof, { repository, pr, head, base, pull }) {
   if (!object(proof)) {
     return { state: 'fail', message: `Full run ${run.id} for this head has no readable ${proofName} artifact. Push a commit or add the ci:full label.` };
   }
@@ -311,6 +322,10 @@ export function proofVerdict(run, gate, proof, { repository, pr, head, base }) {
     return { state: 'fail', message: `The ${proofName} artifact of run ${run.id} does not describe that run.` };
   }
   if (proof.pr !== pr || proof.baseRef !== base) return { state: 'skip' };
+  if (proof.stack || pull?.stack?.position > 1) {
+    if (!proof.stack || !pull?.stack || proof.stack.id !== pull.stack.id || proof.stack.position !== pull.stack.position
+        || proof.stack.target !== pull.stack.base?.ref || proof.baseSha !== pull.base?.sha) return { state: 'skip' };
+  }
   if (!proof.passed || !gate.passed || proof.head !== head) {
     return { state: 'fail', message: `ci-required in full run ${run.id} for this head concluded ${gate.passed && !proof.passed ? 'failure' : gate.conclusion}. `
       + 'After a re-run of that run passes, re-run this job.' };
@@ -379,7 +394,7 @@ export async function carryForward({ api, token, repository, run, pr, request = 
         // A run still in progress is not read job by job; its jobs can still change.
         verdict = carryVerdict(candidate, candidate.status === 'completed' ? await jobs(candidate.id) : undefined);
         if (verdict.state === 'proof') {
-          verdict = proofVerdict(candidate, verdict, await proof(candidate), { repository, pr: Number(pr), head, base });
+          verdict = proofVerdict(candidate, verdict, await proof(candidate), { repository, pr: Number(pr), head, base, pull });
         }
         if (verdict.state !== 'skip') break;
       }
