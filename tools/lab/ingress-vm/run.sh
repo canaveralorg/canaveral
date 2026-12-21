@@ -41,7 +41,9 @@ install -m 0555 /bin/busybox "$work/initramfs/bin/"
 install -m 0555 tools/lab/ingress-vm/init "$work/initramfs/init"
 cc -static -O2 -Wall -Wextra -Werror tools/lab/ingress-vm/echo.c -o "$work/initramfs/bin/guest-probe"
 cd "$work"
-marker=CANAVERAL_PHASE1_BOOT_$(sha256sum initramfs/bin/guest-probe | cut -d' ' -f1)
+# The init script selects the guest address and routes. Bind the serial
+# marker to that script as well as to the process answering requests.
+marker=CANAVERAL_PHASE1_BOOT_$(sha256sum initramfs/init initramfs/bin/guest-probe | sha256sum | cut -d' ' -f1)
 echo "$marker" > initramfs/marker
 (cd initramfs && find . -print0 | cpio --null -o -H newc --quiet) > initrd
 chmod 0444 base.raw Image initrd

@@ -1921,6 +1921,32 @@ Keep the witness connection on the separate port 8011.
 This tests the VM through a fixture network attachment. The public
 Route still names the Service.
 
+For the direct variant keep the h1 responder. On h2 **omit the byte
+forwarder**. Use only a fresh disposable task namespace with a single
+verified project veth. Match its peer and alias against the project
+bridge in the mesh namespace. Refuse an unexpected address, another
+port, a default route or a different task. Keep the namespace open
+through the trial and check that its task still owns it.
+
+| Assigned h2 address | Kernel option | Project gateway | Allowed h1 ingress source |
+| --- | --- | --- | --- |
+| `10.128.0.2/26` | `cvl_streams=first` | `10.128.0.1` | `10.128.0.67` |
+| `10.128.0.66/26` | `cvl_streams=second` | `10.128.0.65` | `10.128.0.3` |
+
+Pass the original veth MAC as `cvl_mac` to the guest with the matching
+option in place of `cvl_streams=1`. Inside the task namespace, remove
+the assigned IPv4 address, bring the veth down and change its MAC to
+`02:ce:00:00:00:01`. Bridge that veth to `cvl-probe` on a new private
+`cvl-wire` bridge. The existing project bridge still provides the
+gateway and enforces the port rules. Give `cvl-wire` the witness address
+`198.18.250.1/30`. Add a host route to the assigned project address via
+`198.18.250.2` with that witness source so the executor's TCP check
+on port 8080 reaches the VM. Leave port 8090 unbound in the outer task.
+The guest accepts data only from the h1 ingress source. It counts
+neither health checks nor witness requests as data. Verify readiness
+again after boot. This attachment is a lab fixture. It does not add a
+VM backend type to the Route API.
+
 Restrict TCP 9000 on h1 to c1 and h1 in the guest firewall before
 publishing. Verify both backends from both clients. Cut only TCP 18443
 between h1 and c1 for 34 s, then begin the same cut on h2 about 7 s
