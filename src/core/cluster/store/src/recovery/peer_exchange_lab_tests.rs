@@ -27,18 +27,27 @@
 //!   parks), `export` (higher side only, no network: a cold process that
 //!   writes a consistent copy of its converted store as `export.db`, which
 //!   the operator carries to the lower side as `selected.db`, as the
-//!   frozen image recovery selects) or `restart` (a cold process: the old
+//!   frozen image recovery selects), `restart` (a cold process: the old
 //!   epoch is refused, the higher side serves a fresh authenticated replay
-//!   twice, and only the lower side collects the receipts, seeds from
-//!   `selected.db` and publishes a verified image) or, optionally after
-//!   `restart` on both sides, `return` (cold processes again: the converted
-//!   higher survivor rejoins the lower survivor's published store as its
-//!   next incarnation over a new enrolled channel, behind cleanup-gated
-//!   rejoin; see [`ret`]). Run `return` once, with the environment of
-//!   `restart` and `CANAVERAL_LAB_PHASE=return`, on both guests.
+//!   twice, and only the lower side collects the receipts. Once the lower
+//!   side has durably recorded the higher receipt it names that exact
+//!   receipt over the enrolled channel and the higher side confirms it; only
+//!   then does the higher side print a second marker and park, for the
+//!   driver to end it. The lower side then seeds from `selected.db` and
+//!   publishes a verified image), `reopen` (both sides, cold processes, no
+//!   network, after that second death: the surrendered store still cannot
+//!   vote or help the old epoch, and the winner starts its published store
+//!   afresh as the sole voter) or, optionally after those on both sides,
+//!   `return` (cold processes again: the converted higher survivor rejoins
+//!   the lower survivor's published store as its next incarnation over a
+//!   new enrolled channel, behind cleanup-gated rejoin; see [`ret`]). Run
+//!   `return` once, with the environment of `restart` and
+//!   `CANAVERAL_LAB_PHASE=return`, on both guests. Every phase starts cold
+//!   from the fixture directory alone, so a guest may restart between any
+//!   two of them.
 //! - `lab_address_policy` and `local_loopback_rehearsal_of_proof_eight`
-//!   check the address policy and run the same two phases over loopback
-//!   with the exact higher process killed at the marker.
+//!   check the address policy and run the same phases over loopback
+//!   with the exact higher process killed at each of its markers.
 //!   `local_loopback_return_of_the_converted_survivor` then runs `return`,
 //!   and `lab_return_materials_bind_the_committed_enrolment` checks what
 //!   prepare writes for it.
@@ -48,10 +57,10 @@
 //!
 //! - `CANAVERAL_LAB_DIR`: the side's fixture directory
 //! - `CANAVERAL_LAB_BIND`: the exact IPv4 `address:port` to listen on
-//!   (not for `export`)
+//!   (not for `export` or `reopen`)
 //! - `CANAVERAL_LAB_PEER`: the exact IPv4 `address:port` of the only peer
-//!   (not for `export`)
-//! - `CANAVERAL_LAB_PHASE`: `claim`, `restart` or `return`
+//!   (not for `export` or `reopen`)
+//! - `CANAVERAL_LAB_PHASE`: `claim`, `export`, `restart`, `reopen` or `return`
 //! - `CANAVERAL_LAB_DEADLINE_SECS`: overall bound, default 120, at most 600
 //! - `CANAVERAL_LAB_PARK_SECS`: how long the higher side parks after the
 //!   marker, default 300, at most 900
@@ -66,7 +75,8 @@ use super::deployed_copy::rejoin_stage::lab_bridge;
 use super::intake::{approval, sign, NOW};
 use super::*;
 use crate::recovery::peer_exchange::{
-    enrolled_transport, leaf_key, marker, Endpoint, ExchangeError, Reply, ReplyFate, Served,
+    enrolled_transport, leaf_key, marker, Endpoint, ExchangeError, Reply, ReplyFate, Request,
+    Served,
 };
 use crate::replication::{Peer, PeerIdentity};
 use base64::Engine as _;
@@ -86,6 +96,7 @@ use tokio::time::Instant;
 
 const WORKER_TEST: &str = "recovery::tests::publish::peer_exchange_lab::lab_worker";
 const MARKER: &str = "LAB-MARKER higher-converted-durable";
+const CONFIRMED_MARKER: &str = "LAB-MARKER higher-receipt-confirmed";
 const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(15);
 const LOWER_INCARNATION: u64 = 3;
 const HIGHER_INCARNATION: u64 = 5;
@@ -476,11 +487,17 @@ async fn wait_for_peer(peer: SocketAddr, deadline: Instant) {
     }
 }
 
-/// Serve one authenticated claim. Handshakes that fail, such as a probe or
-/// a stranger, never reach the store; the wait stays inside the deadline.
-async fn serve(endpoint: &Endpoint, fate: ReplyFate, deadline: Instant) -> Served {
+/// Serve one authenticated request. Handshakes that fail, such as a probe
+/// or a stranger, never reach the store; the wait stays inside the deadline.
+/// `held` is the receipt a `Received` statement may confirm.
+async fn serve(
+    endpoint: &Endpoint,
+    fate: ReplyFate,
+    held: Option<&Receipt>,
+    deadline: Instant,
+) -> Served {
     loop {
-        match endpoint.serve_one(fate.clone()).await {
+        match endpoint.serve_with(fate.clone(), held).await {
             Ok(served) => return served,
             Err(ExchangeError::Transport(_) | ExchangeError::Timeout)
                 if Instant::now() < deadline => {}
@@ -518,6 +535,17 @@ fn bound(fixture_role: Role) -> (SocketAddr, SocketAddr) {
     check(bind != peer, "bind-equals-peer");
     log(fixture_role, &format!("endpoints bind={bind} peer={peer}"));
     (bind, peer)
+}
+
+/// Print one fixed marker and wait for the driver to end this process. A
+/// worker that is not ended within the bound fails.
+async fn park(marker: &str) {
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{marker}");
+    let _ = out.flush();
+    drop(out);
+    tokio::time::sleep(seconds("CANAVERAL_LAB_PARK_SECS", 300, 900)).await;
+    panic!("lab check failed: park-expired");
 }
 
 async fn claim_phase(fixture: Fixture, bind: SocketAddr, peer: SocketAddr, deadline: Instant) {
@@ -559,7 +587,8 @@ async fn claim_phase(fixture: Fixture, bind: SocketAddr, peer: SocketAddr, deadl
     };
     match role {
         Role::Lower => {
-            let (claim, served) = tokio::join!(claim, serve(&endpoint, ReplyFate::Send, deadline));
+            let (claim, served) =
+                tokio::join!(claim, serve(&endpoint, ReplyFate::Send, None, deadline));
             // The higher survivor converted and its reply never arrived.
             check(
                 matches!(claim, Err(ExchangeError::Transport(_))),
@@ -582,7 +611,8 @@ async fn claim_phase(fixture: Fixture, bind: SocketAddr, peer: SocketAddr, deadl
             log(role, "claim-unanswered-nothing-collected");
         }
         Role::Higher => {
-            let (claim, served) = tokio::join!(claim, serve(&endpoint, ReplyFate::Lose, deadline));
+            let (claim, served) =
+                tokio::join!(claim, serve(&endpoint, ReplyFate::Lose, None, deadline));
             check(
                 claim.err() == Some(ExchangeError::Refused(REFUSAL.to_owned())),
                 "higher-claim-not-refused",
@@ -600,14 +630,92 @@ async fn claim_phase(fixture: Fixture, bind: SocketAddr, peer: SocketAddr, deadl
             // Commit is durable. The harness ends this worker here, before
             // the winner records any receipt.
             log(role, "converted");
-            let mut out = std::io::stdout().lock();
-            let _ = writeln!(out, "{MARKER}");
-            let _ = out.flush();
-            drop(out);
-            tokio::time::sleep(seconds("CANAVERAL_LAB_PARK_SECS", 300, 900)).await;
-            panic!("lab check failed: park-expired");
+            park(MARKER).await;
         }
     }
+}
+
+/// The converted survivor cannot help the old epoch: it holds no receipts, will
+/// not publish, has no target and cannot take its own approval in again, and
+/// the old voter's entry is refused.
+async fn assert_cannot_help(fixture: &Fixture) {
+    check(
+        collected_receipts(fixture.store(), fixture.local())
+            .await
+            .err()
+            == Some(SurrenderError::ReceiptMismatch),
+        "higher-collected",
+    );
+    check(
+        publish(
+            RecoveryEntry::Enabled,
+            fixture.store(),
+            fixture.local(),
+            effect(),
+        )
+        .await
+        .err()
+            == Some(SurrenderError::ReceiptMismatch),
+        "higher-published",
+    );
+    check(
+        fixture
+            .directory
+            .join(TARGET_DIRECTORY)
+            .symlink_metadata()
+            .is_err(),
+        "higher-has-target",
+    );
+    check(
+        intake(
+            RecoveryEntry::Enabled,
+            fixture.store(),
+            fixture.local(),
+            fixture.approval.clone(),
+            None,
+            NOW,
+        )
+        .await
+        .err()
+            == Some(SurrenderError::ApprovalReplayed),
+        "higher-own-approval-live",
+    );
+    assert_old_epoch_refused(fixture).await;
+}
+
+/// The candidate's publication, which is the same one every time.
+async fn published(fixture: &Fixture) -> PublishReceipt {
+    let published = must(
+        publish(
+            RecoveryEntry::Enabled,
+            fixture.store(),
+            fixture.local(),
+            effect(),
+        )
+        .await,
+        "publish",
+    );
+    check(
+        published.marker.epoch == fixture.local().epoch + 1,
+        "publish-epoch",
+    );
+    published
+}
+
+/// Start the published store in this process and require it to be the sole
+/// voter of the new epoch.
+async fn start_published(fixture: &Fixture, published: StoreMarker) {
+    let target = must(publication_target(fixture.store()), "target");
+    check(
+        committed_epoch(&target) == published.epoch,
+        "published-epoch",
+    );
+    let (_network, store) = start(&target, published).await;
+    check(
+        must(store.is_sole_voter().await, "sole-voter"),
+        "not-sole-voter",
+    );
+    must(store.shutdown().await, "shutdown");
 }
 
 async fn restart_phase(fixture: Fixture, bind: SocketAddr, peer: SocketAddr, deadline: Instant) {
@@ -622,9 +730,9 @@ async fn restart_phase(fixture: Fixture, bind: SocketAddr, peer: SocketAddr, dea
     match role {
         Role::Higher => {
             check(surrendered(&fixture), "higher-not-durable");
-            let first = serve(&endpoint, ReplyFate::Send, deadline).await;
+            let first = serve(&endpoint, ReplyFate::Send, None, deadline).await;
             log(role, "replay-served");
-            let second = serve(&endpoint, ReplyFate::Send, deadline).await;
+            let second = serve(&endpoint, ReplyFate::Send, None, deadline).await;
             log(role, "replay-served");
             check(
                 first == second
@@ -637,49 +745,26 @@ async fn restart_phase(fixture: Fixture, bind: SocketAddr, peer: SocketAddr, dea
             );
             log(role, "replay-identical");
 
+            // The lower side durably recorded the receipt it replayed and now
+            // names it. Only this exact receipt, which this survivor issued,
+            // is confirmed over the enrolled channel.
+            let Reply::Converted(issued) = first.reply.clone() else {
+                panic!("lab check failed: replay-not-converted");
+            };
+            let confirmation = serve(&endpoint, ReplyFate::Send, Some(&issued), deadline).await;
             check(
-                collected_receipts(fixture.store(), fixture.local())
-                    .await
-                    .err()
-                    == Some(SurrenderError::ReceiptMismatch),
-                "higher-collected",
+                confirmation.peer == fixture.peer()
+                    && confirmation.reply == Reply::Confirmed(issued)
+                    && confirmation.delivered,
+                "receipt-not-confirmed",
             );
-            check(
-                publish(
-                    RecoveryEntry::Enabled,
-                    fixture.store(),
-                    fixture.local(),
-                    effect(),
-                )
-                .await
-                .err()
-                    == Some(SurrenderError::ReceiptMismatch),
-                "higher-published",
-            );
-            check(
-                fixture
-                    .directory
-                    .join(TARGET_DIRECTORY)
-                    .symlink_metadata()
-                    .is_err(),
-                "higher-has-target",
-            );
-            check(
-                intake(
-                    RecoveryEntry::Enabled,
-                    fixture.store(),
-                    fixture.local(),
-                    fixture.approval.clone(),
-                    None,
-                    NOW,
-                )
-                .await
-                .err()
-                    == Some(SurrenderError::ApprovalReplayed),
-                "higher-own-approval-live",
-            );
-            assert_old_epoch_refused(&fixture).await;
+            log(role, "receipt-confirmed");
+
+            assert_cannot_help(&fixture).await;
             log(role, "higher-cannot-publish");
+            // Confirmed and checked. The harness ends this worker here for the
+            // second time, before it is ever started again.
+            park(CONFIRMED_MARKER).await;
         }
         Role::Lower => {
             let pledge = must(endpoint.pledge(fixture.approval.clone()).await, "pledge");
@@ -701,6 +786,13 @@ async fn restart_phase(fixture: Fixture, bind: SocketAddr, peer: SocketAddr, dea
                     && first[1].intent == pledge.intent,
                 "receipts-not-durable",
             );
+            // The higher receipt is durable here. Say so to its issuer over
+            // the enrolled channel and require it to confirm that exact one.
+            check(
+                must(endpoint.confirm().await, "receipt-confirmation") == first[1],
+                "confirmation-not-exact",
+            );
+            log(role, "receipt-confirmed");
 
             // Seed from the other survivor's frozen log, publish once and
             // confirm the published image starts as the sole voter.
@@ -738,20 +830,7 @@ async fn restart_phase(fixture: Fixture, bind: SocketAddr, peer: SocketAddr, dea
             let seeded = must(prepared.journal(clock_sample(1, 10)).await, "seed-journal");
             check(seeded.is_some(), "seed-not-ready");
             log(role, "seeded");
-            let published = must(
-                publish(
-                    RecoveryEntry::Enabled,
-                    fixture.store(),
-                    fixture.local(),
-                    effect(),
-                )
-                .await,
-                "publish",
-            );
-            check(
-                published.marker.epoch == fixture.local().epoch + 1,
-                "publish-epoch",
-            );
+            let published = published(&fixture).await;
             let again = must(
                 publish(
                     RecoveryEntry::Enabled,
@@ -763,18 +842,29 @@ async fn restart_phase(fixture: Fixture, bind: SocketAddr, peer: SocketAddr, dea
                 "publish-again",
             );
             check(again == published, "publish-not-idempotent");
-            let target = must(publication_target(fixture.store()), "target");
-            check(
-                committed_epoch(&target) == published.marker.epoch,
-                "published-epoch",
-            );
-            let (_network, store) = start(&target, published.marker).await;
-            check(
-                must(store.is_sole_voter().await, "sole-voter"),
-                "not-sole-voter",
-            );
-            must(store.shutdown().await, "shutdown");
+            start_published(&fixture, published.marker).await;
             log(role, "lower-published-verified");
+        }
+    }
+}
+
+/// Cold processes after the converted survivor was ended for the second
+/// time, before `return`. Only files survived, and no network is used: the
+/// surrendered store cannot vote or help the old epoch, and the winner's
+/// published store starts afresh as the sole voter.
+async fn reopen_phase(fixture: Fixture) {
+    let role = fixture.role();
+    match role {
+        Role::Higher => {
+            check(surrendered(&fixture), "higher-not-durable");
+            log(role, "reopened-surrendered");
+            assert_cannot_help(&fixture).await;
+            log(role, "higher-cannot-help");
+        }
+        Role::Lower => {
+            let published = published(&fixture).await;
+            start_published(&fixture, published.marker).await;
+            log(role, "winner-restarted");
         }
     }
 }
@@ -808,6 +898,10 @@ async fn lab_worker() {
     let fixture = Fixture::load(Path::new(&environment("CANAVERAL_LAB_DIR")));
     if phase == "export" {
         export_phase(fixture);
+        return;
+    }
+    if phase == "reopen" {
+        reopen_phase(fixture).await;
         return;
     }
     let (bind, peer) = bound(fixture.role());
@@ -924,6 +1018,17 @@ async fn read_until(child: &mut tokio::process::Child, stop: Option<&str>) -> (S
     (text, stopped)
 }
 
+/// End the exact process this test spawned at its marker, as the lab driver
+/// does: any other end, such as an exit or a timeout, fails. Returns its lines.
+async fn end_at(mut child: tokio::process::Child, marker: &str) -> String {
+    let (text, marked) = read_until(&mut child, Some(marker)).await;
+    assert!(marked, "a worker never reached {marker}");
+    child.kill().await.unwrap();
+    assert!(!child.wait().await.unwrap().success());
+    assert_eq!(text.lines().last(), Some(marker));
+    text
+}
+
 async fn finish(mut child: tokio::process::Child) -> (String, bool) {
     let (text, _) = read_until(&mut child, None).await;
     let status = tokio::time::timeout(Duration::from_secs(30), child.wait())
@@ -938,7 +1043,7 @@ async fn finish(mut child: tokio::process::Child) -> (String, bool) {
 fn assert_clean_lines(text: &str, root: &Path) {
     assert!(!text.contains(root.to_str().unwrap()));
     for line in lab_lines(text) {
-        if line == MARKER {
+        if line == MARKER || line == CONFIRMED_MARKER {
             continue;
         }
         assert!(line.contains(" boot=") && line.contains(" utc="), "{line}");
@@ -946,10 +1051,11 @@ fn assert_clean_lines(text: &str, root: &Path) {
     }
 }
 
-/// Both phases of proof eight over loopback, with every assertion of the
-/// original rehearsal, on fresh fixtures below `work`. Returns the lower and
-/// the higher fixture directories, after the lower side published.
-async fn rehearse_to_restart(work: &Path) -> (PathBuf, PathBuf) {
+/// The first phase of proof eight over loopback and the operator's carry of
+/// the converted store, with every assertion of the original rehearsal, on
+/// fresh fixtures below `work`. Returns the lower and the higher fixture
+/// directories, the higher side converted and ended with its reply lost.
+async fn rehearse_to_claimed(work: &Path) -> (PathBuf, PathBuf) {
     let root = work.join("fixtures");
     prepare(&root).await;
     let (lower, higher) = (root.join("lower"), root.join("higher"));
@@ -983,13 +1089,10 @@ async fn rehearse_to_restart(work: &Path) -> (PathBuf, PathBuf) {
     let lower_child = worker(&lower, "claim", lower_port, higher_port)
         .spawn()
         .unwrap();
-    let mut higher_child = worker(&higher, "claim", higher_port, lower_port)
+    let higher_child = worker(&higher, "claim", higher_port, lower_port)
         .spawn()
         .unwrap();
-    let (higher_text, marked) = read_until(&mut higher_child, Some(MARKER)).await;
-    assert!(marked, "the higher worker never reached its marker");
-    higher_child.kill().await.unwrap();
-    assert!(!higher_child.wait().await.unwrap().success());
+    let higher_text = end_at(higher_child, MARKER).await;
     let (lower_text, lower_ok) = finish(lower_child).await;
     assert!(lower_ok, "the lower worker failed");
     assert_clean_lines(&lower_text, work);
@@ -1020,7 +1123,6 @@ async fn rehearse_to_restart(work: &Path) -> (PathBuf, PathBuf) {
             "converted",
         ]
     );
-    assert_eq!(higher_text.lines().last(), Some(MARKER));
 
     // The operator carries the converted store, exported by a cold higher
     // process, to the candidate as the selected frozen image.
@@ -1035,9 +1137,19 @@ async fn rehearse_to_restart(work: &Path) -> (PathBuf, PathBuf) {
         0o600
     );
     private_file(&lower.join(SELECTED), &image);
+    (lower, higher)
+}
+
+/// Every phase up to the return, over loopback. Returns the lower and the
+/// higher fixture directories, after the lower side published and both sides
+/// reopened cold.
+async fn rehearse_to_restart(work: &Path) -> (PathBuf, PathBuf) {
+    let (lower, higher) = rehearse_to_claimed(work).await;
 
     // Phase 2: cold processes. The higher side proves the old epoch open is
-    // refused and replays identically; only the lower side publishes.
+    // refused and replays identically, then serves the lower side's
+    // confirmation of the receipt it recorded and is ended a second time,
+    // only after that; only the lower side publishes.
     let (lower_port, higher_port) = free_ports();
     let lower_child = worker(&lower, "restart", lower_port, higher_port)
         .spawn()
@@ -1045,28 +1157,54 @@ async fn rehearse_to_restart(work: &Path) -> (PathBuf, PathBuf) {
     let higher_child = worker(&higher, "restart", higher_port, lower_port)
         .spawn()
         .unwrap();
-    let ((lower_text, lower_ok), (higher_text, higher_ok)) =
-        tokio::join!(finish(lower_child), finish(higher_child));
-    assert!(lower_ok && higher_ok, "a restarted worker failed");
+    let ((lower_text, lower_ok), higher_text) =
+        tokio::join!(finish(lower_child), end_at(higher_child, CONFIRMED_MARKER));
+    assert!(lower_ok, "the restarted lower worker failed");
     assert_clean_lines(&lower_text, work);
     assert_clean_lines(&higher_text, work);
     let lower_events = events(&lab_lines(&lower_text));
-    let higher_events = events(&lab_lines(&higher_text));
+    let position = |event: &str| lower_events.iter().position(|seen| *seen == event);
     for event in [
         "old-epoch-refused",
         "replay-collected",
+        "receipt-confirmed",
         "seeded",
         "lower-published-verified",
     ] {
-        assert!(lower_events.contains(&event), "{event}");
+        assert!(position(event).is_some(), "{event}");
     }
-    for event in [
-        "old-epoch-refused",
-        "replay-identical",
-        "higher-cannot-publish",
-    ] {
-        assert!(higher_events.contains(&event), "{event}");
-    }
+    assert!(position("replay-collected") < position("receipt-confirmed"));
+    assert!(position("receipt-confirmed") < position("seeded"));
+    assert_eq!(
+        events(&lab_lines(&higher_text)),
+        [
+            "endpoints",
+            "start",
+            "old-epoch-refused",
+            "listening",
+            "replay-served",
+            "replay-served",
+            "replay-identical",
+            "receipt-confirmed",
+            "higher-cannot-publish",
+        ]
+    );
+
+    // Phase 3: fresh processes on the same files after that death. Neither
+    // opens a network: the surrendered store still cannot vote or help the
+    // old epoch, and the winner's published store starts as the sole voter.
+    let lower_child = worker(&lower, "reopen", 0, 0).spawn().unwrap();
+    let higher_child = worker(&higher, "reopen", 0, 0).spawn().unwrap();
+    let ((lower_text, lower_ok), (higher_text, higher_ok)) =
+        tokio::join!(finish(lower_child), finish(higher_child));
+    assert!(lower_ok && higher_ok, "a reopened worker failed");
+    assert_clean_lines(&lower_text, work);
+    assert_clean_lines(&higher_text, work);
+    assert_eq!(events(&lab_lines(&lower_text)), ["winner-restarted"]);
+    assert_eq!(
+        events(&lab_lines(&higher_text)),
+        ["reopened-surrendered", "higher-cannot-help"]
+    );
     (lower, higher)
 }
 
@@ -1076,6 +1214,49 @@ async fn local_loopback_rehearsal_of_proof_eight() {
     let (lower, higher) = rehearse_to_restart(work.path()).await;
     assert!(higher.join("store.db").is_file() && !higher.join(TARGET_DIRECTORY).exists());
     assert!(lower.join(TARGET_DIRECTORY).exists());
+}
+
+#[tokio::test]
+async fn local_loopback_higher_is_not_ended_on_a_receipt_it_did_not_issue() {
+    let work = tempfile::tempdir().unwrap();
+    let (lower, higher) = rehearse_to_claimed(work.path()).await;
+    let (lower_port, higher_port) = free_ports();
+    let higher_address = SocketAddr::from(([127, 0, 0, 1], higher_port));
+    // Its expected failure is a panic message nobody needs in a test log.
+    let higher_child = worker(&higher, "restart", higher_port, lower_port)
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+
+    // This test plays the lower side with its real fixture, so that only the
+    // confirmation differs from the genuine one.
+    let fixture = Fixture::load(&lower);
+    let listener = TcpListener::bind(("127.0.0.1", lower_port)).await.unwrap();
+    let endpoint = fixture.endpoint(listener, higher_address);
+    let pledge = endpoint.pledge(fixture.approval.clone()).await.unwrap();
+    wait_for_peer(higher_address, Instant::now() + Duration::from_secs(60)).await;
+    let first = endpoint.claim().await.unwrap();
+    assert_eq!(first, endpoint.claim().await.unwrap());
+    assert_eq!(first[0], pledge);
+
+    // The lower side's own receipt is a valid receipt, but not the higher
+    // survivor's. The higher process refuses it and must not be parked.
+    let (peer, reply) = endpoint
+        .exchange(&Request::Received(pledge.clone()))
+        .await
+        .unwrap();
+    assert_eq!(peer, fixture.peer());
+    assert_eq!(
+        reply,
+        Reply::Refused(refusal_reason(SurrenderError::ReceiptMismatch).to_owned())
+    );
+    let (text, ok) = finish(higher_child).await;
+    assert!(!ok, "the higher worker went on after a wrong confirmation");
+    assert!(!text.contains("LAB-MARKER"), "{text}");
+    let seen = events(&lab_lines(&text));
+    assert!(seen.contains(&"replay-identical"), "{seen:?}");
+    assert!(!seen.contains(&"receipt-confirmed"), "{seen:?}");
+    assert!(!seen.contains(&"higher-cannot-publish"), "{seen:?}");
 }
 
 /// The events of a worker's lines, without the handshakes a probe or a

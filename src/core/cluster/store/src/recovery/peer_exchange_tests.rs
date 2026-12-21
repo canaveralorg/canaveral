@@ -500,6 +500,66 @@ async fn a_lost_acknowledgement_is_recovered_by_a_fresh_authenticated_replay() {
 }
 
 #[tokio::test]
+async fn a_recorded_receipt_is_confirmed_by_its_issuer_only_when_exact() {
+    let rig = Rig::new().await;
+    let (lower, higher) = rig.endpoints().await;
+    let (lower_pledge, higher_pledge) = rig.pledge(&lower, &higher).await;
+    let converted = Rig::converted(&lower_pledge, &higher_pledge);
+
+    // Nothing is recorded yet, so there is nothing to confirm and nothing
+    // reaches the wire.
+    assert_eq!(
+        lower.confirm().await,
+        Err(ExchangeError::Surrender(
+            SurrenderError::IncompleteSurrenders
+        ))
+    );
+
+    let (claim, served) = tokio::join!(lower.claim(), higher.serve_one(ReplyFate::Send));
+    assert_eq!(claim.unwrap(), [lower_pledge.clone(), converted.clone()]);
+    assert!(served.unwrap().delivered);
+
+    // The issuer holds exactly this receipt and confirms exactly it.
+    let (confirmed, served) = tokio::join!(
+        lower.confirm(),
+        higher.serve_with(ReplyFate::Send, Some(&converted))
+    );
+    assert_eq!(confirmed.unwrap(), converted);
+    assert_eq!(
+        served.unwrap(),
+        Served {
+            peer: rig.lower.local,
+            reply: Reply::Confirmed(converted.clone()),
+            delivered: true,
+        }
+    );
+
+    // An issuer that holds another receipt, or none, refuses, and the
+    // claimant learns it as a refusal.
+    for held in [Some(&lower_pledge), None] {
+        let (confirmed, served) =
+            tokio::join!(lower.confirm(), higher.serve_with(ReplyFate::Send, held));
+        assert_eq!(
+            confirmed,
+            Err(ExchangeError::Refused(
+                refusal_reason(SurrenderError::ReceiptMismatch).to_owned()
+            ))
+        );
+        assert!(matches!(served.unwrap().reply, Reply::Refused(_)));
+    }
+
+    // A plain serve never confirms, and the record stays as it was.
+    let (confirmed, _) = tokio::join!(lower.confirm(), higher.serve_one(ReplyFate::Send));
+    assert!(matches!(confirmed, Err(ExchangeError::Refused(_))));
+    assert_eq!(
+        collected_receipts(&rig.lower.path, rig.lower.local)
+            .await
+            .unwrap(),
+        [lower_pledge, converted]
+    );
+}
+
+#[tokio::test]
 async fn a_body_that_disagrees_with_the_authenticated_peer_is_refused_and_changes_nothing() {
     let rig = Rig::new().await;
     let (lower, higher) = rig.endpoints().await;

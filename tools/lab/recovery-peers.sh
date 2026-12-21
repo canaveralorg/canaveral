@@ -60,31 +60,42 @@ digest=$(lower sha256sum "$left/test" | cut -d' ' -f1)
 [[ $digest =~ ^[0-9a-f]{64}$ && $(higher sha256sum "$right/test" | cut -d' ' -f1) == "$digest" ]]
 echo "store test sha256 $digest"
 
+# Kill only the worker this guest process created, on its flushed marker. A
+# timeout, ordinary exit or unrelated kill fails. Uses the caller's `args`
+# (environment and timeout) and `test` (the store test command).
+kill_higher() {
+  local marker=$1 event=$2
+  higher "${args[@]}" node --input-type=module - "$marker" "$event" "${test[@]}" <<'NODE'
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { once } from 'node:events';
+const [marker, event, command, ...rest] = process.argv.slice(2);
+const child = spawn(command, rest, { stdio: ['ignore', 'pipe', 'ignore'] });
+const exit = once(child, 'close');
+let killed = false;
+for await (const line of createInterface({ input: child.stdout })) {
+  if (line.startsWith('LAB ')) console.log(line);
+  if (line === marker && !killed) {
+    killed = child.kill('SIGKILL');
+  }
+}
+const [code, signal] = await exit;
+if (!killed || signal !== 'SIGKILL' || code !== null) process.exit(1);
+console.log('LAB higher ' + event + ' utc=' + Date.now() / 1000);
+NODE
+}
+
 worker() {
   local role=$1 stage=$2 dir=$3 bind=$4 peer=$5
   local args=(env CANAVERAL_LAB_DIR="$dir/pair/$role" CANAVERAL_LAB_PHASE="$stage"
     CANAVERAL_LAB_BIND="$bind:21846" CANAVERAL_LAB_PEER="$peer:21846" timeout -k 5 180)
   local test=("$dir/test" --exact --ignored "$id::lab_worker" --nocapture --test-threads=2)
   if [[ $role == higher && $stage == claim ]]; then
-    # Kill only the worker this guest process created, on its flushed
-    # conversion marker. A timeout, ordinary exit or unrelated kill fails.
-    higher "${args[@]}" node --input-type=module - "${test[@]}" <<'NODE'
-import { spawn } from 'node:child_process';
-import { createInterface } from 'node:readline';
-import { once } from 'node:events';
-const child = spawn(process.argv[2], process.argv.slice(3), { stdio: ['ignore', 'pipe', 'ignore'] });
-const exit = once(child, 'close');
-let killed = false;
-for await (const line of createInterface({ input: child.stdout })) {
-  if (line.startsWith('LAB ')) console.log(line);
-  if (line === 'LAB-MARKER higher-converted-durable' && !killed) {
-    killed = child.kill('SIGKILL');
-  }
-}
-const [code, signal] = await exit;
-if (!killed || signal !== 'SIGKILL' || code !== null) process.exit(1);
-console.log('LAB higher killed-after-conversion utc=' + Date.now() / 1000);
-NODE
+    kill_higher 'LAB-MARKER higher-converted-durable' killed-after-conversion
+  elif [[ $role == higher && $stage == restart ]]; then
+    # Printed only after the lower side durably recorded the higher receipt
+    # and the higher side confirmed that exact receipt over the channel.
+    kill_higher 'LAB-MARKER higher-receipt-confirmed' killed-after-confirmation
   else
     "$role" "${args[@]}" "${test[@]}" >"$log/$role-$stage" || return 1
     grep -E '^LAB ' "$log/$role-$stage" || return 1
@@ -106,8 +117,15 @@ worker higher export "$right" "$high" "$low"
 higher cat "$right/pair/higher/export.db" |
   lower bash -ec 'umask 077; set -C; cat >"$1"' guest "$left/pair/lower/selected.db"
 both restart
+grep -q '^LAB lower receipt-confirmed ' "$log/lower"
 grep -q '^LAB lower lower-published-verified ' "$log/lower"
+grep -q '^LAB higher receipt-confirmed ' "$log/higher"
 grep -q '^LAB higher higher-cannot-publish ' "$log/higher"
+grep -q '^LAB higher killed-after-confirmation ' "$log/higher"
+# Fresh processes after that second death, before the return; no network.
+both reopen
+grep -q '^LAB lower winner-restarted ' "$log/lower"
+grep -q '^LAB higher higher-cannot-help ' "$log/higher"
 both return
 grep -q '^LAB lower return-verified ' "$log/lower"
 grep -q '^LAB higher own-store-unchanged ' "$log/higher"

@@ -23,6 +23,11 @@
 //!   a lower candidate can convert, and the store decides that.
 //! - `Converted`: the receiver's durable receipt, which the claimant
 //!   records under the identity the channel authenticated.
+//! - `Received`: the claimant's statement that it durably recorded this
+//!   exact receipt of the peer. The peer answers `Confirmed` with the same
+//!   receipt only if it is the one it holds (its caller says which), and
+//!   refuses any other. The claimant sends it only from its own durable
+//!   receipt set, so it cannot precede the record.
 //! - `Refused`: a fixed code from the store's refusal table. No payload.
 //!
 //! Every wait is bounded by the endpoint's timeout. Errors carry fixed
@@ -32,8 +37,8 @@
 //! through [`RecoveryEntry::Enabled`], which only test builds have.
 
 use super::{
-    intake, record_receipt, refusal_reason, CandidateProof, Receipt, RecoveryEntry, StoreMarker,
-    SurrenderError,
+    collected_receipts, intake, record_receipt, refusal_reason, CandidateProof, Receipt,
+    RecoveryEntry, StoreMarker, SurrenderError,
 };
 use crate::replication::{EnrolledPeers, Peer, PeerIdentity, TlsTransport, Transport};
 use canaveral_domain::SignedRecoveryApproval;
@@ -57,8 +62,12 @@ pub(super) struct Claim {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+// A test-only message that is built once per exchange.
+#[allow(clippy::large_enum_variant)]
 pub(super) enum Request {
     Claim(Claim),
+    /// The sender durably recorded this receipt, which the receiver issued.
+    Received(Receipt),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -68,6 +77,8 @@ pub(super) enum Request {
 pub(super) enum Reply {
     /// The receiver's durable receipt after it took the claimant's approval.
     Converted(Receipt),
+    /// The receiver's own receipt, echoed: the sender's record is exact.
+    Confirmed(Receipt),
     /// A fixed refusal code, such as `already-surrendered`.
     Refused(String),
 }
@@ -254,6 +265,29 @@ impl Endpoint {
         self.collect(peer, reply).await
     }
 
+    /// Tell the peer which of its receipts this survivor has durably
+    /// recorded, and require it to confirm that exact receipt. The receipt
+    /// is read back from this survivor's own store, never from memory, so
+    /// the confirmation cannot precede the record.
+    pub(super) async fn confirm(&self) -> Result<Receipt, ExchangeError> {
+        let receipts = collected_receipts(&self.store, self.local)
+            .await
+            .map_err(ExchangeError::Surrender)?;
+        let receipt = match receipts.as_slice() {
+            [_, receipt] if receipt.local == marker(self.peer.identity) => receipt.clone(),
+            _ => {
+                return Err(ExchangeError::Surrender(
+                    SurrenderError::IncompleteSurrenders,
+                ))
+            }
+        };
+        match self.exchange(&Request::Received(receipt.clone())).await? {
+            (_, Reply::Confirmed(echo)) if echo == receipt => Ok(receipt),
+            (_, Reply::Refused(code)) => Err(ExchangeError::Refused(code)),
+            _ => Err(ExchangeError::Malformed),
+        }
+    }
+
     /// Record a reply from an authenticated peer.
     pub(super) async fn collect(
         &self,
@@ -265,12 +299,23 @@ impl Endpoint {
                 .await
                 .map_err(ExchangeError::Surrender),
             Reply::Refused(code) => Err(ExchangeError::Refused(code)),
+            Reply::Confirmed(_) => Err(ExchangeError::Malformed),
         }
     }
 
     /// Accept one connection, require it to authenticate as the expected
     /// peer, handle its one request and answer as `fate` says.
     pub(super) async fn serve_one(&self, fate: ReplyFate) -> Result<Served, ExchangeError> {
+        self.serve_with(fate, None).await
+    }
+
+    /// As [`Self::serve_one`]. A `Received` statement is confirmed only for
+    /// the `held` receipt, and refused when none is held or it differs.
+    pub(super) async fn serve_with(
+        &self,
+        fate: ReplyFate,
+        held: Option<&Receipt>,
+    ) -> Result<Served, ExchangeError> {
         let mut channel = self.within(self.transport.accept()).await?;
         if channel.peer != self.peer.identity {
             return Err(ExchangeError::WrongPeer);
@@ -279,6 +324,12 @@ impl Endpoint {
         let frame = self.within(channel.receive.receive()).await?;
         let reply = match serde_json::from_slice(&frame) {
             Ok(Request::Claim(claim)) => self.convert(peer, claim).await,
+            Ok(Request::Received(receipt)) => match held {
+                Some(held) if *held == receipt && receipt.local == self.local => {
+                    Reply::Confirmed(receipt)
+                }
+                _ => Reply::Refused(refusal_reason(SurrenderError::ReceiptMismatch).to_owned()),
+            },
             Err(_) => Reply::Refused("malformed".to_owned()),
         };
         let sent = match fate {
