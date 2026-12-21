@@ -15,6 +15,10 @@ use tokio::runtime::Runtime;
 #[path = "process/kvm_tests.rs"]
 pub(in crate::node_enrolment) mod kvm;
 
+#[cfg(all(target_os = "macos", feature = "native-host-fixture"))]
+#[path = "process/apple_tests.rs"]
+mod apple;
+
 #[path = "process/move_tests.rs"]
 mod handoff;
 
@@ -23,6 +27,9 @@ mod pre_ack;
 
 #[path = "process/extension_tests.rs"]
 mod extension;
+
+#[path = "process/restart_tests.rs"]
+mod restart;
 
 const CHILD: &str = "CNV_TEST_VM_SUPERVISOR_CHILD";
 const SETUP: Duration = Duration::from_secs(45);
@@ -44,6 +51,32 @@ fn separate_supervisor_confirms_real_kvm_watchdog_halt() {
     exercise::<kvm::Kvm>("separate_supervisor_confirms_real_kvm_watchdog_halt", true);
 }
 
+/// Inputs, all absolute paths or digests: `CNV_APPLE_DRIVER_RENEWAL=1`,
+/// `CNV_APPLE_HELPER` (the pre-signed helper), `CNV_APPLE_ARTIFACTS` (the
+/// rehearsal's `base.raw`, `raw.sha256`, `kernel` and `rehearsal-initrd`) and
+/// the pins `CNV_APPLE_BASE_SHA256`, `CNV_APPLE_KERNEL_SHA256` and
+/// `CNV_APPLE_INITRD_SHA256`. See [`apple`].
+#[cfg(all(target_os = "macos", feature = "native-host-fixture"))]
+#[test]
+#[ignore = "requires an operator-approved Apple silicon Mac, a pre-signed helper and pinned guest media"]
+fn separate_supervisor_echoes_past_the_first_lease_after_renewal_then_confirms_apple_framework_stop(
+) {
+    exercise::<apple::Apple>(
+        "separate_supervisor_echoes_past_the_first_lease_after_renewal_then_confirms_apple_framework_stop",
+        true,
+    );
+}
+
+/// Child of the Linux ingress rehearsal. Only this test uses its TAP. All
+/// other KVM cases, including the renewal probe, keep an isolated guest.
+#[cfg(all(target_os = "linux", feature = "native-host-fixture"))]
+#[test]
+#[ignore = "launched by the routed ingress rehearsal inside its private attachment"]
+fn separate_supervisor_hosts_the_routed_ingress_probe() {
+    assert_eq!(std::env::var("CVL_ROUTED_PROBE").as_deref(), Ok("1"));
+    exercise::<kvm::NativeGuest<true>>("separate_supervisor_hosts_the_routed_ingress_probe", true);
+}
+
 #[derive(Serialize)]
 struct NativeHalt {
     running_ns: u64,
@@ -52,6 +85,12 @@ struct NativeHalt {
 }
 
 trait Guest {
+    // Keep Unix socket paths short. A native harness can supply its own
+    // private parent so an interrupted run is visible to its cleanup check.
+    fn scratch_parent() -> std::path::PathBuf {
+        "/tmp".into()
+    }
+
     fn move_media() -> Option<[u8; 32]> {
         None
     }
@@ -78,6 +117,28 @@ trait Guest {
         run: &RunRef,
         ordinary: Deadline,
         extended: Deadline,
+        observe: impl Fn() -> Observation,
+    ) -> Option<NativeHalt>;
+    /// With every supervisor tick withheld, pass `window.complete_by` while
+    /// `before` is still ahead, and observe the same generation `Running`
+    /// through the scoped handle. Return the boot-clock nanoseconds of the
+    /// observation where the guest has real time.
+    fn live_beyond(
+        &self,
+        driver: &Self::Backend,
+        run: &RunRef,
+        window: Deadline,
+        before: Deadline,
+        observe: impl Fn() -> Observation,
+    ) -> Option<u64>;
+    /// Return only once the driver's own watchdog has halted the run at
+    /// `armed`, the deadline it carries. `running` is `live_beyond`'s answer.
+    fn halt_at(
+        &self,
+        driver: &Self::Backend,
+        run: &RunRef,
+        armed: Deadline,
+        running: Option<u64>,
         observe: impl Fn() -> Observation,
     ) -> Option<NativeHalt>;
 }
@@ -165,6 +226,51 @@ impl Guest for Portable {
         live();
         driver.advance(Duration::from_nanos(1));
         assert_eq!(now(), extended.due.0);
+        None
+    }
+
+    fn live_beyond(
+        &self,
+        driver: &MemoryDriver,
+        run: &RunRef,
+        window: Deadline,
+        before: Deadline,
+        observe: impl Fn() -> Observation,
+    ) -> Option<u64> {
+        let now = || driver.continuous_now().unwrap().elapsed().as_nanos() as u64;
+        assert!(now() < window.due.0);
+        assert!(window.complete_by.0 + 1 < before.due.0);
+        // One nanosecond past the whole window, completion included.
+        driver.advance(Duration::from_nanos(window.complete_by.0 + 1 - now()));
+        assert_eq!(
+            observe(),
+            Observation::new(VmState::Running, Some(run.generation))
+        );
+        // A live protected run redacts its state on the unscoped handle.
+        assert_eq!(
+            driver.observe(&run.instance).unwrap(),
+            Observation::new(VmState::Unknown, Some(run.generation))
+        );
+        None
+    }
+
+    fn halt_at(
+        &self,
+        driver: &MemoryDriver,
+        run: &RunRef,
+        armed: Deadline,
+        _: Option<u64>,
+        observe: impl Fn() -> Observation,
+    ) -> Option<NativeHalt> {
+        let now = || driver.continuous_now().unwrap().elapsed().as_nanos() as u64;
+        assert!(now() < armed.due.0);
+        driver.advance(Duration::from_nanos(armed.due.0 - 1 - now()));
+        assert_eq!(
+            observe(),
+            Observation::new(VmState::Running, Some(run.generation))
+        );
+        driver.advance(Duration::from_nanos(1));
+        assert_eq!(now(), armed.due.0);
         None
     }
 }
@@ -413,7 +519,7 @@ fn run_guest<G: Guest>(
     let root = tempfile::Builder::new()
         .prefix("cvl-vm-")
         .permissions(std::fs::Permissions::from_mode(0o700))
-        .tempdir_in("/tmp")
+        .tempdir_in(G::scratch_parent())
         .unwrap();
     let (guest, driver, spec) = G::setup(root.path(), subject.installation_id);
     let driver = Arc::new(driver);

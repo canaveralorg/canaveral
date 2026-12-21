@@ -99,7 +99,7 @@ fn read(
 /// Require `held` exactly in a store of the next epoch: each confirmation
 /// with its key, position and content, nothing more, and the same results
 /// from the store's own checks. `place` is fixed text.
-fn compare(
+pub(super) fn compare(
     db: &Connection,
     marker: StoreMarker,
     old_epoch: u64,
@@ -205,17 +205,12 @@ pub(super) async fn source(cut: &Cut, report: &mut Report) -> Result<HeldGrants,
     Ok(held)
 }
 
-/// Seed and publish only when every hold on every survivor is a keyed
-/// renewal confirmation and the selected source holds at least one, with
-/// no unapplied tail. Otherwise stop after intake, as the other stages do.
-pub(super) async fn seed_and_publish(
-    cut: &Cut,
-    taken: &Taken,
-    held: &HeldGrants,
-    report: &mut Report,
-) -> Result<Option<VerifiedPublication>, Refusal> {
+/// Why publication must be skipped: the selected log has an unapplied
+/// tail, another kind of hold is present, or the selected source holds no
+/// keyed confirmation. None when it may be attempted.
+pub(super) fn skip_reason(cut: &Cut, held: &HeldGrants) -> Option<&'static str> {
     let selected = &cut.survivors[cut.selected];
-    let skip = if selected.inspection.tail != selected.inspection.applied {
+    if selected.inspection.tail != selected.inspection.applied {
         Some("replay-tail-not-empty")
     } else if cut.survivors.iter().any(|survivor| {
         let holds = survivor.inspection.holds;
@@ -226,8 +221,19 @@ pub(super) async fn seed_and_publish(
         Some("no-held-grant")
     } else {
         None
-    };
-    if let Some(reason) = skip {
+    }
+}
+
+/// Seed and publish only when every hold on every survivor is a keyed
+/// renewal confirmation and the selected source holds at least one, with
+/// no unapplied tail. Otherwise stop after intake, as the other stages do.
+pub(super) async fn seed_and_publish(
+    cut: &Cut,
+    taken: &Taken,
+    held: &HeldGrants,
+    report: &mut Report,
+) -> Result<Option<VerifiedPublication>, Refusal> {
+    if let Some(reason) = skip_reason(cut, held) {
         report.put("seed", format!("skipped:{reason}"));
         report.put("publish", "skipped");
         report.put("held_grant", format!("skipped:{reason}"));
@@ -243,7 +249,7 @@ pub(super) async fn seed_and_publish(
 
 /// A real store whose leader admitted one protected execution and
 /// confirmed its renewal (see the `grant` tests), as a driver fixture.
-async fn renewed(node: u128) -> Survivor {
+pub(super) async fn renewed(node: u128) -> Survivor {
     let (survivor, _) = GrantSurvivor::renewed_as(node, false).await;
     Survivor {
         _directory: survivor._directory,

@@ -1,0 +1,41 @@
+#!/bin/busybox sh
+# PID 1 on the nested guest. There is no default route and no mounted disk.
+set -eu
+b=/bin/busybox
+$b mount -t proc proc /proc
+mac='' streams=0
+for option in $($b cat /proc/cmdline); do
+  case $option in
+    cvl_mac=*) mac=${option#cvl_mac=} ;;
+    cvl_streams=1) streams=1 ;;
+    cvl_streams=first) streams=first ;;
+    cvl_streams=second) streams=second ;;
+  esac
+done
+test -n "$mac"
+$b ip link set dev lo up
+$b ip link set dev eth0 address "$mac"
+if [ "$streams" != 0 ]; then
+  $b ip addr add 198.18.250.2/30 dev eth0
+  $b ip link set dev eth0 up
+  # In the direct trial the guest owns one assigned project port. Its
+  # only off-subnet route is to the ingress slice on the other host.
+  case "$streams" in
+    first)
+      $b ip addr add 10.128.0.2/26 dev eth0
+      $b ip route add 10.128.0.64/26 via 10.128.0.1 dev eth0 src 10.128.0.2
+      ;;
+    second)
+      $b ip addr add 10.128.0.66/26 dev eth0
+      $b ip route add 10.128.0.0/26 via 10.128.0.65 dev eth0 src 10.128.0.66
+      ;;
+  esac
+  $b cat /marker
+  if [ "$streams" != 1 ]; then exec /bin/guest-probe "$streams"; fi
+  exec /bin/guest-probe streams
+fi
+$b ip addr add 10.128.0.67/26 dev eth0
+$b ip link set dev eth0 up
+$b ip route add 10.128.0.0/26 via 10.128.0.65 dev eth0
+$b cat /marker
+exec /bin/guest-probe

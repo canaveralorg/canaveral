@@ -238,6 +238,19 @@ status in the deployment receipt. Then
 protected Linux VM in that project and image through the operator session
 on c1, and `lab workload-status` reads it back.
 
+### Phase 1 mesh worker lifetime
+
+The managed guest's core unit owns the directory containing
+`/run/canaveral-core/mesh.sock`. A core crash removes that directory.
+The mesh worker must exit too, even if it still has a listening socket
+open. New deployments bind the worker to the core unit with `BindsTo`
+and order it after the core. `PartOf` propagates explicit restarts.
+When the core starts again it brings up a new worker that creates a
+reachable socket. Check the socket and the verified peer paths after a
+crash. An active worker alone does not establish connectivity.
+
+Existing managed guests get the updated unit on reset and redeployment.
+
 ### Phase 1 mesh routes and networkd
 
 A `systemd-networkd` restart, for example by unattended upgrades, can drop the
@@ -1519,6 +1532,57 @@ launcher gone. Successful live reattachment, EFI, host sleep,
 bridged networking, timing guarantees under load and independent-machine
 acceptance require other trials.
 
+### Protected renewal on an Apple host
+
+The [separate supervisor test](../src/apps/daemon/src/node_enrolment/vm_placement_tests/process/apple_tests.rs)
+uses an Apple silicon Mac, a development-signed helper and the same
+isolated Linux guest as the echo rehearsal. It needs no host sleep
+or guest network. The four launcher-loss modes do not include renewal.
+
+The test checks the base disk, kernel and rehearsal initrd against
+their SHA-256 pins before launch. The operator must keep the staged
+files private and unchanged for the whole run. The test controller
+delivers a fresh grant over mutual TLS. The supervisor must observe the
+same generation running and a second guest echo after the original
+deadline and before the renewed deadline. It then withholds ticks and
+requires the matching framework proof and a stopped observation within
+the renewed completion bound. The proof names the helper and generation.
+It carries no boot timestamp. The 25 ms polling interval and scheduling
+delay limit what the first observation can establish about stop time.
+
+On an approved host, run the following command with the same signing
+identity and guest prerequisites as the launcher-loss rehearsal.
+
+```sh
+tools/lab/apple WORKTREE REF EVIDENCE_DIRECTORY renewal
+```
+
+The `renewal` mode runs separately from `all`. It checks the exact test
+entry and grades the child and parent results together with one timing
+record. Keep the test listing and full test log with the receipt.
+The runner rechecks all three media digests after a successful test.
+It allows up to five seconds for two consecutive process listings
+without a private helper or test runner. An interrupted or uncertain
+cleanup retains the private working directories for inspection.
+
+To run the ignored test directly with previously staged inputs on an
+approved host, pass `CNV_APPLE_DRIVER_RENEWAL=1`,
+an absolute `CNV_APPLE_HELPER` path and a private `CNV_APPLE_ARTIFACTS`
+directory containing `base.raw`, `raw.sha256`, `kernel` and
+`rehearsal-initrd`. Set `CNV_APPLE_BASE_SHA256`, `CNV_APPLE_KERNEL_SHA256`
+and `CNV_APPLE_INITRD_SHA256` to the corresponding digests.
+
+```sh
+cargo test --locked -p canaverald --features native-host-fixture --bin canaverald -- \
+  --ignored --exact --nocapture --test-threads=1 \
+  node_enrolment::control::renewal_tests::vm_placement_tests::process::separate_supervisor_echoes_past_the_first_lease_after_renewal_then_confirms_apple_framework_stop
+```
+
+Keep the final test result with the `APPLE_RENEWAL` boot-clock line.
+The line precedes supervisor confirmation and cleanup. This exercise
+does not qualify an installed Mac host, multi-machine timings or a
+controller handover between machines.
+
 ### macOS restore guests
 
 Fetch the IPSW to an empty private evidence directory. The fetch command
@@ -1914,6 +1978,130 @@ the check accepts the driver's `Stopped` report for that generation. This
 does not enable maintenance in a shipping build. It shows no planned
 shutdown, qualified timing, daemon crash or return of Control.
 
+### Ordinary renewal after an installed extension
+
+Run the portable test with loopback available. The second command needs
+the same unprivileged Linux KVM worker and `CNV_QEMU_*` media as the
+live session test above.
+
+```sh
+socket=node_enrolment::supervisor::sessions::live::tests::maintenance::socket
+cargo test --locked -p canaverald --bin canaverald \
+  "${socket}::ordinary_grants_resume_on_the_same_generation_after_an_installed_maintenance_extension" \
+  -- --exact --test-threads=1
+cargo test --locked -p canaverald --features native-host-fixture --bin canaverald \
+  "${socket}::kvm::a_native_session_resumes_ordinary_grants_after_an_installed_maintenance_extension" \
+  -- --ignored --exact --nocapture --test-threads=1
+```
+
+The host coordinator collects a request, prepares the offer and answers
+the store's solicitation over the session socket. A shorter ordinary grant
+leaves the installed deadline intact. After the first ordinary completion
+bound, a fresh ordinary grant extends the live arm and the durable record
+beyond the maintenance window. Replaying a signed message can return
+`Delivered`. The tests check the actual deadlines and the running
+generation after replay and past the old maintenance completion bound.
+They then request a controlled stop. The sibling expiry test withholds
+that fresh grant and checks that the VM stops.
+
+The signer, clock bound, controller samples and relay are fixtures. The
+control process never shuts down. The live session and QEMU observations
+establish the generation's state at those samples. They do not measure
+progress inside the guest. The store still refuses shutdown without
+qualified timing.
+
+### A voter restart during an installed extension
+
+The [restart test](../src/apps/daemon/src/node_enrolment/vm_placement_tests/process/restart_tests.rs)
+closes the renewal listener and the sole voter's store. The supervisor
+runs in a separate process and withholds ticks. Once it observes the same
+generation running beyond the ordinary completion bound, the controller
+reopens its database and starts a listener on the original port. The test
+requires a higher term, unchanged admission and activation, and a fresh
+renewal over mutual TLS. The supervisor checks the arm and durable record,
+observes the run beyond the maintenance completion bound and waits for
+the watchdog to halt it at the renewed deadline.
+
+Run the portable test first. The native test needs the same unprivileged
+Linux KVM worker and pinned media as the preceding trials.
+
+```sh
+restart=node_enrolment::control::renewal_tests::vm_placement_tests::process::restart
+cargo test --locked -p canaverald --bin canaverald \
+  "${restart}::separate_supervisor_renews_over_mtls_after_control_restarts_past_the_ordinary_deadline" \
+  -- --exact --test-threads=1
+cargo test --locked -p canaverald --features native-host-fixture --bin canaverald \
+  "${restart}::real_kvm_renews_over_mtls_after_control_restarts_past_the_ordinary_deadline" \
+  -- --ignored --exact --nocapture --test-threads=1
+```
+
+Before stopping the voter, the test sends the maintenance exchange over
+a dedicated mutual TLS connection. The relay uses the enrolled host's
+certificate and checks the exact voter against the checkpoint. A test
+listener uses the cluster's client verifier and adds a certificate
+requirement for this exchange. It passes the authenticated identity to
+the test's acknowledgement collector and shutdown gate. A second enrolled
+host cannot submit the first host's acknowledgement or answer its
+solicitation. Only the intended host's confirmation counts, once. This
+leaves the shipping maintenance protocol and delivery path untested.
+
+The test uses a 160 s offer. The shutdown gate refuses missing timing and
+a 200 s outage. To exercise the positive path, the test supplies clock
+rate bounds of 10% in each direction and a 10 s stop allowance. It checks
+that the gate clears 110 s, measures both the stop and outage against
+those limits, and requires the new term to refuse the old clearance.
+The portable run advances a simulated supervisor clock. Only the native
+run waits out the lease in real time and checks that the listener returns
+before the installed deadline. Both processes there share a boot clock.
+The rate bounds exercise the gate's arithmetic without inducing clock skew.
+
+The controller process and test channel stay alive. The voter store and
+ordinary renewal listener close and reopen. The relay carries the
+supervisor's frames directly, bypassing the host session worker. The
+timing bounds are fixture values. This run cannot qualify a clock or
+authorize a deployed shutdown.
+
+### Planned outage on an installed pair
+
+Use the [disposable three-guest procedure](../tools/lab/cluster.md#rehearse-a-planned-control-outage-proof-10).
+The [control entry](../src/apps/daemon/src/config/compose/proof10_trial.rs)
+runs in place of the installed voter as the daemon user. It opens the
+installed configuration and state, serves the installation, then waits for
+a single operator request. On h1 a test worker uses the supervisor journal,
+the installed QEMU watchdog and the private session socket. The host daemon
+continues to relay ordinary renewals. A [companion](../src/apps/daemon/src/node_enrolment/lab_proof10.rs)
+relays the maintenance request, preparation, activation and confirmation
+over a separate mutual TLS connection. These entries require an explicit
+test selection and the lab guest marker.
+
+The companion takes the host's session list as its inventory. The voter
+requires that exact single protected execution in its applied state and no
+in-flight placement. It identifies the sender from the enrolled certificate
+and checks the requested installation and host incarnation. The store
+must count the reply to its own solicitation. It must refuse missing timing
+and an excessive outage before clearing a shorter one under the supplied
+test bounds.
+
+The first stop measurement ends when serving returns. Verify the unit
+has stopped and the process has exited within the same bound. The
+subsequent startup uses the installed executable. Check for a fresh
+ordinary grant on the original execution, then follow that execution
+past the installed maintenance deadline. A clearance file alone cannot
+establish any of these results.
+
+The [crash case](../tools/lab/cluster.md#crash-the-voter-before-acknowledgement)
+uses `CVL_TEST_PHASE1_PROOF10_CASE=pre-ack-negative-control` on both
+guests. The host prepares the offer and withholds its acknowledgement.
+After three seconds with no further reply, c1 verifies the committed
+offer, absence of an activation and unchanged protected execution before
+writing `proof10-preack.json`. The operator checks both ends of the
+exchange before killing the test voter with SIGKILL. A clean stop cannot
+pass. The host must enforce its ordinary deadline.
+
+This test assumes clock bounds and uses a separate relay. The production
+worker still refuses maintenance. This procedure grants no authority to
+take down another installation.
+
 ## Move between separate VM supervisors
 
 Run the portable test on a development machine with loopback available.
@@ -1996,11 +2184,13 @@ loss while the supervisor remains runnable. A nested QEMU pause can
 exercise overdue admission. Host suspend, kernel clock behaviour and
 pre-sleep callbacks require their own trials.
 
-The components below name the crates, daemon modules and models each
-proof exercises. **Partly** means the lab can run
-a smaller proof or reproduce only part of the specified fault. The phase
-1 [acceptance list](architecture.md#what-phase-1-must-prove) defines
-the exact workload and timing requirements.
+The [phase 1 acceptance list](architecture.md#what-phase-1-must-prove)
+defines the workload and timing requirements. **Yes** records the
+outcome in the named lab setup. **Partly** means the lab can run a
+smaller proof or reproduce only part of the specified fault.
+**Private store** means that recovery used copies of the stopped
+voters' databases. The installed daemons stayed in their original
+epoch. A lab pass grants no production recovery or shutdown authority.
 
 | Proof | Lab | Components | Topology and remaining gap | Evidence row |
 | --- | --- | --- | --- | --- |
@@ -2011,10 +2201,10 @@ the exact workload and timing requirements.
 | 1.4 Deposed leader still receives heartbeats | Yes | `canaveral-store`, `canaverald` heartbeats, `canaveral-supervisor` | The [four-voter run](../tools/lab/cluster-results.md#proof-4-at-a76fe94e) recorded 22 refusals strictly after the election and confirmed the VM stopped 154.129 ms before expiry. | [`cluster`](evidence.md#matrix), [`lease`](evidence.md#matrix) |
 | 1.5 Sequential leader losses and one-way split | Yes | `canaverald`, `canaveral-store`, `src/core/cluster/models/lease`, `canaveral-mesh` | The [new single-Mac Linux VM run](../tools/lab/cluster-results.md#four-raw-preflight-reads-and-three-elections-on-20-december-2026) recorded all four preflight reads. Three elections completed within 6.2 seconds each. The same execution renewed under each successor and no replacement ran. The saved polls passed a separate assessment. | [`cluster`](evidence.md#matrix) |
 | 1.6 Leader and membership change within one lease | Yes | `canaveral-store` replication and membership, `canaverald` heartbeats | The [measured fourth voter](../tools/lab/cluster-results.md#the-measured-fourth-voter-wins-on-20-december-2026) won the election after promotion. Both changes took at most 10.122 s. The same execution renewed 39 times under c4 after both changes. Two loss admissions were refused and no loss was recorded. The single-Mac Linux VM evidence passed reassessment. | [`cluster`](evidence.md#matrix) |
-| 1.7 Two-node recovery with approval | Partly | `src/core/cluster/models/lease`, `canaveral-store`, `canaveral-supervisor` | The [measured split](../tools/lab/cluster-results.md#split-with-no-pending-loss-pin) kept both VMs running. In the [pinned split](../tools/lab/cluster-results.md#split-with-a-pending-loss-pin) only the target stopped. The other VM stayed up on 29 verified continuations. [One survivor](../tools/lab/cluster-results.md#detached-recovery-on-20-december-2026) published a verified copy under the test gate. The [isolated voter started twice](../tools/lab/cluster-results.md#isolated-first-start-on-20-december-2026) with its original roster pin. Live recovery, rejoin and duplicate-free restart remain open. | [`cluster`](evidence.md#matrix) |
-| 1.8 Two of four voters lost; concurrent recovery | Partly | `src/core/cluster/models/lease`, `canaveral-store` replication and membership | Two of four deployed voters powered off after a clean stop. [Competing approvals](../tools/lab/cluster-results.md#detached-recovery-on-20-december-2026) on the surviving copies converged on one candidate and both copies refused the old epoch. The driver called them in sequence. The [isolated voter](../tools/lab/cluster-results.md#isolated-first-start-on-20-december-2026) kept its renewal floor and cleared one copied clock sample. On [fresh copies](../tools/lab/cluster-results.md#competing-survivors-and-a-lost-reply-on-20-december-2026), two tasks each pledged before claims were exchanged. After a process death, replay returned the same receipt and only one survivor could publish. A [returning survivor](../tools/lab/cluster-results.md#a-returning-survivor-on-detached-linux-stores-on-20-december-2026) passed cleanup on private copies. It still lacked the control role and could not join as a learner. With [a VM running at voter loss](../tools/lab/cluster-results.md#losing-two-voters-with-a-running-vm-on-20-december-2026), both copies retained a renewal confirmation. The ordinary driver skipped seeding. An [opt-in rehearsal](../tools/lab/cluster-results.md#carrying-a-renewal-confirmation-on-detached-stores-on-20-december-2026) preserved the selected grant through publication and two isolated starts. Concurrent recovery between authenticated daemons and duplicate-free rejoin remain open. | [`cluster`](evidence.md#matrix) |
-| 1.9 Relay misses a revocation | Partly | `canaveral-mesh`, `canaverald` mesh control, `canaverald` heartbeats | The [native gate](../tools/lab/cluster-results.md#local-ingress-readiness-and-cleanup-on-20-december-2026) enforced a shorter local admission deadline and reopened only retained backends. The [deployed TCP Route](../tools/lab/cluster-results.md#tcp-ingress-across-linux-guests-on-20-december-2026) missed two withdrawals and closed during the cuts. Only the remote backend appeared in that run. The [repeat with both backends](../tools/lab/cluster-results.md#two-ingress-backends-and-selective-withdrawal-on-20-december-2026) alternated 88 requests and reopened only the retained listener. The [single-listener trial](../tools/lab/cluster-results.md#a-returning-tcp-listener-with-one-eligible-backend-20-december-2026) sent traffic only to the healthy replica after reconnection. These trials served a container Service. A protected VM on the workload network is still required. The [wire suite](../tools/lab/cluster-results.md#linux-mesh-wire-checks-on-20-december-2026) checks the relay boundary. A working relay and independent enforcement of its own deadline remain open. | [`mesh`](evidence.md#matrix) |
-| 1.10 Planned and unplanned single-control maintenance | Partly | `src/core/cluster/models/lease`, `canaverald` heartbeats, `canaveral-supervisor` | The [three-minute outage](../tools/lab/cluster-results.md#ordinary-expiry-with-one-voter-on-20-december-2026) stopped the VM at ordinary expiry. A new execution launched after control returned. [Two KVM tests](../tools/lab/cluster-results.md#relay-loss-on-either-side-of-maintenance-activation-on-20-december-2026) showed the ordinary and extended deadlines after relay loss. [Two live KVM sessions](../tools/lab/cluster-results.md#native-kvm-session-and-the-shutdown-gate-on-20-december-2026) each installed a store activation through the supervisor socket. The store counted the confirmation and refused shutdown without qualified timing. Planned shutdown and return with authenticated delivery and qualified timing remain open. | [`lease`](evidence.md#matrix) |
+| 1.7 Two-node recovery with approval | Yes (private store) | `src/core/cluster/models/lease`, `canaveral-store`, `canaveral-supervisor` | The [measured split](../tools/lab/cluster-results.md#split-with-no-pending-loss-pin) kept both VMs running. In the [pinned split](../tools/lab/cluster-results.md#split-with-a-pending-loss-pin) only the target stopped. The other VM stayed up on 29 verified continuations. [One survivor](../tools/lab/cluster-results.md#detached-recovery-on-20-december-2026) published a verified copy under the test gate. The [isolated voter started twice](../tools/lab/cluster-results.md#isolated-first-start-on-20-december-2026) with its original roster pin. A [lost voter returned on an approved copy](../tools/lab/cluster-results.md#a-returning-voter-with-a-held-execution-on-20-december-2026). Five checks found the same protected execution, permit and confirmation. The Linux hosts in the original installation restarted the workload in its original epoch. After a [checkpoint refusal](../tools/lab/cluster-results.md#return-from-a-second-boot-on-21-december-2026), a [fresh trial](../tools/lab/cluster-results.md#return-on-the-first-boot-on-21-december-2026) completed cleanup automatically on the first boot. Both VM scopes emptied before the return. The 1,901 samples per host showed no duplicate, with at most 210 ms between sample starts. The private store kept both execution records. The shipping daemon cannot yet run the recovered epoch or demonstrate a duplicate-free workload restart in it. | [`cluster`](evidence.md#matrix) |
+| 1.8 Two of four voters lost; concurrent recovery | Yes (private store) | `src/core/cluster/models/lease`, `canaveral-store` replication and membership, `canaverald` test companions | In the [four-voter trial](../tools/lab/cluster-results.md#competing-survivors-on-a-deployed-four-voter-cut-on-21-december-2026), two workers on different Linux guests started recovery from private copies of their stopped voters. Only c1 published. c3 remained surrendered after crashes before and after receipt delivery. It [rejoined on its next boot](../tools/lab/cluster-results.md#return-of-the-surrendered-survivor) through quarantine and cleanup. The two lost voters stayed off. The old epoch and commands for its old incarnation were refused. The store kept both protected executions and their original permits and confirmations. The installed daemons did not switch epochs. Live recovery and workload restart in the new epoch remain open. | [`cluster`](evidence.md#matrix) |
+| 1.9 Ingress or relay misses a revocation | Yes (ingress) | `canaveral-mesh`, `canaverald` mesh control, `canaverald` heartbeats | The [native gate](../tools/lab/cluster-results.md#local-ingress-readiness-and-cleanup-on-20-december-2026) enforced a shorter local admission deadline and reopened only retained backends. The [deployed TCP Route](../tools/lab/cluster-results.md#tcp-ingress-across-linux-guests-on-20-december-2026) missed two withdrawals and closed during the cuts. Only the remote backend appeared in that run. The [repeat with both backends](../tools/lab/cluster-results.md#two-ingress-backends-and-selective-withdrawal-on-20-december-2026) alternated 88 requests and reopened only the retained listener. The [single-listener trial](../tools/lab/cluster-results.md#a-returning-tcp-listener-with-one-eligible-backend-20-december-2026) sent traffic only to the healthy replica after reconnection. These trials served a container Service. A [protected guest](../tools/lab/cluster-results.md#ingress-into-a-protected-kvm-guest-on-20-december-2026) behind the native gate received no more traffic after expiry or catch-up with supplied plans. In a [live partition](../tools/lab/cluster-results.md#a-missed-revocation-with-a-live-kvm-backend-on-20-december-2026), a Service port forwarded to a protected VM. After expiry only the retained backend returned, following acknowledgement of the committed revocation. In the [direct trial](../tools/lab/cluster-results.md#direct-ingress-to-a-protected-vm-on-21-december-2026), a nested guest served the project address itself. The guest received no more requests after expiry. All 3,184 replies after reopening came from the retained backend. Item 9 allows either ingress or relay. This result uses Linux ingress with a test attachment and store-level revocation. The daemon stayed up. The [wire suite](../tools/lab/cluster-results.md#linux-mesh-wire-checks-on-20-december-2026) checks the relay boundary. Neither run shows forwarding through a live relay or enforcement during a daemon stall. | [`mesh`](evidence.md#matrix) |
+| 1.10 Planned and unplanned single-control maintenance | Yes | `src/core/cluster/models/lease`, `canaverald` heartbeats, `canaveral-supervisor` | The [three-minute outage](../tools/lab/cluster-results.md#ordinary-expiry-with-one-voter-on-20-december-2026) stopped the VM at ordinary expiry. A new execution launched after control returned. [Two KVM tests](../tools/lab/cluster-results.md#relay-loss-on-either-side-of-maintenance-activation-on-20-december-2026) showed the ordinary and extended deadlines after relay loss. [Two live KVM sessions](../tools/lab/cluster-results.md#native-kvm-session-and-the-shutdown-gate-on-20-december-2026) each installed a store activation through the supervisor socket. The store counted the confirmation and refused shutdown without qualified timing. A [further pair of runs](../tools/lab/cluster-results.md#ordinary-renewal-after-maintenance-on-20-december-2026) compared a fresh ordinary grant against expiry on the native supervisor socket. The first [voter restart](../tools/lab/cluster-results.md#a-voter-restart-during-maintenance-on-20-december-2026) was a fault. In the second, the voter was down for 92.575 seconds under a test clearance. The same VM renewed in a higher term. In an [installed-pair trial](../tools/lab/cluster-results.md#a-planned-outage-with-the-installed-supervisor-on-20-december-2026), the operator left c1 down for 104 seconds. Its listener returned 104.135 seconds after serving ended. The same QEMU process stayed up past the maintenance window. In a [crash before acknowledgement](../tools/lab/cluster-results.md#voter-crash-before-acknowledgement-on-21-december-2026), h1 stopped on its ordinary lease. A new execution reached Ready after the voter returned. **Yes** covers the three outcomes in the Linux VM lab. The maintenance exchange used a test voter, worker, companion and assumed timing. Production timing qualification and the shipping maintenance channel remain open. | [`lease`](evidence.md#matrix) |
 | 1.11 Default timing home-network soak | No | The integrated core | Two guests can soak traffic and leases over user-mode networking. Shared CPU, clocks, uplink and power cannot exercise an ordinary home network across independent machines. | [`cluster`](evidence.md#matrix), [`mesh`](evidence.md#matrix) |
 | 2. Linux sandboxes | Partly | `canaveral-domain` ephemeral apply, `canaveral-capability`, `canaveral-vm` Firecracker driver | Linux guest can host a nested KVM microVM if the device and Firecracker kernel work. Agent lease, isolated guest access and cleanup need the Firecracker driver and end-to-end queue integration. | [`firecracker`](evidence.md#matrix) |
 | 2. Mobile devices | No | `canaveral-domain` ephemeral apply, `canaveral-capability`, `canaveral-mobile` | iOS needs Xcode and a bootable macOS guest with compatible Simulator. Android needs a compatible emulator and acceleration. Neither is provisioned or integrated by this Linux lab. | [`mobile`](evidence.md#matrix) |

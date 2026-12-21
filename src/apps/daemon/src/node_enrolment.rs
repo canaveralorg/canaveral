@@ -24,6 +24,13 @@ mod control;
 pub(crate) mod executor;
 mod first_placement;
 mod ingress;
+#[cfg(all(test, target_os = "linux", feature = "native-host-fixture"))]
+mod lab_proof10;
+#[cfg(all(test, target_os = "linux", feature = "native-host-fixture"))]
+pub(crate) use lab_proof10::{
+    controller as planned_trial_controller, daemon_user_guard, lab_guest, C1_HOST, C1_VALUE,
+    CLEARED_FILE, RELAY_PORT, STOPPED_FILE, STOP_TAIL, TRIGGER_WAIT,
+};
 mod member;
 pub(crate) mod mesh;
 mod output;

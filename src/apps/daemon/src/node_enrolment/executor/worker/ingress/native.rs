@@ -12,6 +12,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::process::Command as Process;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+mod vm;
+
 type Controller = network::ProjectNetworks<network::Linux>;
 const MESH: &str = "mesh-fixture";
 const WAIT: Duration = Duration::from_secs(2);
@@ -1738,6 +1740,16 @@ async fn silent(backend: &tokio::net::TcpListener) {
 #[tokio::test]
 #[ignore = "requires isolated Linux network namespaces, nftables and conntrack"]
 async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_backends() {
+    revocation_trial(false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated Linux KVM guest, a disposable TAP and pinned boot media"]
+async fn routed_ingress_cuts_a_live_kvm_stream_before_reopening_other_backends() {
+    revocation_trial(true).await;
+}
+
+async fn revocation_trial(with_vm: bool) {
     assert_eq!(std::env::var("CNV_INGRESS_FIXTURE").as_deref(), Ok("1"));
     let defaults = IngressLimits::default();
     assert!(
@@ -1771,8 +1783,12 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
         .unwrap();
     let local_address = Ipv4Addr::new(10, 128, 0, 3);
     let remote_address = Ipv4Addr::new(10, 128, 0, 66);
-    let (local_guest, local_handle) = attach(&mut local, project, local_address, 11);
     let (remote_guest, _) = attach(&mut remote, project, remote_address, 13);
+    let mut vm = with_vm.then(|| vm::Probe::launch(&mut remote, project));
+    if let Some(probe) = &mut vm {
+        probe.wait_for_boot(&remote_guest).await;
+    }
+    let (local_guest, local_handle) = attach(&mut local, project, local_address, 11);
     // Route `retained` has a backend on this host and one on the remote host.
     // Route `revoked` has its only backend on the remote host, whose mesh key
     // control revokes while this host is cut off.
@@ -1784,8 +1800,8 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
         "/usr/sbin/ip",
         &["addr", "add", "192.0.2.27/32", "dev", "lo"],
     );
-    let reserved = [(); 2].map(|()| bind_public("192.0.2.27:0".parse().unwrap()).unwrap());
-    let [retained_public, revoked_public] = reserved
+    let reserved = [(); 3].map(|()| bind_public("192.0.2.27:0".parse().unwrap()).unwrap());
+    let [retained_public, revoked_public, vm_public] = reserved
         .each_ref()
         .map(|listener| listener.local_addr().unwrap());
     drop(reserved);
@@ -1813,6 +1829,7 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
         id: Uuid::from_u128(id),
     };
     let (retained, revoked) = (route(15), route(16));
+    let vm_route = route(17);
     let (retained_source, revoked_source) =
         (Ipv4Addr::new(10, 128, 0, 2), Ipv4Addr::new(10, 128, 0, 5));
     let backend =
@@ -1852,7 +1869,7 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
             valid_until: clock + 35,
             ..backend
         };
-        IngressProjection {
+        let mut projection = IngressProjection {
             version: INGRESS_PROJECTION_VERSION,
             node,
             revision,
@@ -1880,7 +1897,22 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
                     vec![valid(remote_only_backend)],
                 ),
             ],
+        };
+        if with_vm {
+            projection.publications.push(publication(
+                vm_route,
+                3,
+                vm_public,
+                Ipv4Addr::new(10, 128, 0, 6),
+                vec![valid(IngressBackend {
+                    permit: 4,
+                    address: vm::ADDRESS,
+                    port: vm::PORT,
+                    ..remote_only_backend
+                })],
+            ));
         }
+        projection
     };
     // Control issues every snapshot at a new revision on its own clock,
     // and the reactor refuses a revision it has restricted or applied. Its
@@ -2006,12 +2038,18 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
 
     let verify = async {
         // Positive control. The mesh worker renews before each snapshot, as
-        // its own loop does, until both listeners and all three gates hold.
-        // The first preparation builds both source attachments, about a
-        // second each, which can leave the second gate less than the one
+        // its own loop does, until every listener and gate holds.
+        // The first preparation builds the source attachments, about a
+        // second each, which can leave the last gate less than the one
         // second of admission the kernel gate requires. It then installs on
-        // the next snapshot, which reuses both attachments.
-        let all = BTreeSet::from([(retained, 1), (retained, 2), (revoked, 3)]);
+        // the next snapshot, which reuses those attachments.
+        let mut all = BTreeSet::from([(retained, 1), (retained, 2), (revoked, 3)]);
+        let generations: &[Version] = if with_vm {
+            all.insert((vm_route, 4));
+            &[1, 2, 3]
+        } else {
+            &[1, 2]
+        };
         let started = std::time::Instant::now();
         let (mut request, mut respond) = step(&mut requests, "the first snapshot request").await;
         let mut answered;
@@ -2042,7 +2080,7 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
                             <= answered + u64::try_from(MAX_SNAPSHOT_AGE.as_nanos()).unwrap()
                     );
                 }
-                if windows.keys().eq(all.iter()) && observed(&request) == listening(&[1, 2]) {
+                if windows.keys().eq(all.iter()) && observed(&request) == listening(generations) {
                     let earliest = windows.values().map(|gate| gate.flow_until).min().unwrap();
                     if deadline - earliest < 1_010_000_000 {
                         break (deadline, earliest);
@@ -2051,7 +2089,7 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
             }
             assert!(
                 started.elapsed() < Duration::from_secs(20),
-                "ingress never admitted both routes: {gates:?}, {:?}",
+                "ingress never admitted all routes: {gates:?}, {:?}",
                 observed(&request)
             );
         };
@@ -2060,6 +2098,11 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
         // The snapshot control issued for it, committed at index 11, takes
         // the next revision and the control clock of this moment.
         let held = issue();
+        let mut vm_stream = if let Some(vm) = &vm {
+            Some(vm.admit(vm_public, &clock, deadline).await)
+        } else {
+            None
+        };
         let mut streams = Vec::new();
         for (address, tag) in [
             (retained_public, b"retained seq 1"),
@@ -2125,6 +2168,12 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
         .await;
         public_closed(retained_public).await;
         public_closed(revoked_public).await;
+        if with_vm {
+            public_closed(vm_public).await;
+            let refused = clock.sample_non_decreasing().unwrap().1 .0;
+            assert!(refused < deadline);
+            eprintln!("KVM ingress new admission closed by {refused} host boot ns");
+        }
         for (listener, source, listen, backend) in [
             (
                 retained_listener,
@@ -2211,6 +2260,9 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
             };
             relays(client, server, &namespace(listener), address).await;
         }
+        if let Some((probe, stream)) = vm.as_ref().zip(vm_stream.as_mut()) {
+            probe.exchange(stream, &clock, deadline, 2).await;
+        }
         check_window("completed", streams.len());
         // Diagnostic only. Whether the bridge timeout has already fired
         // depends on the dispatch delay. No expiry claim relies on this read.
@@ -2232,6 +2284,11 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
         // gate expires with the reactor's window and can drop its FIN to a
         // backend, so a backend end must only stop receiving.
         sleep_until(&clock, deadline).await;
+        if let Some((probe, stream)) = vm.as_ref().zip(vm_stream.as_mut()) {
+            probe
+                .expired(stream, &remote_guest, vm_public, &clock, deadline)
+                .await;
+        }
         for (client, server, _) in &mut streams {
             closed(client).await;
             assert!(
@@ -2296,6 +2353,11 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
             Err(mpsc::error::TryRecvError::Empty)
         ));
         assert!(observed(&request).is_empty());
+        if let Some(probe) = &vm {
+            probe
+                .excluded(&remote_guest, vm_public, &clock, "stale")
+                .await;
+        }
         assert!(tokio::net::TcpStream::connect(retained_public)
             .await
             .is_err());
@@ -2388,9 +2450,17 @@ async fn routed_ingress_expires_a_missed_revocation_and_reopens_only_retained_ba
         .await;
         silent(&shared_listen).await;
         silent(&remote_only_listen).await;
+        if let Some(probe) = &vm {
+            probe
+                .excluded(&remote_guest, vm_public, &clock, "current")
+                .await;
+        }
     };
     tokio::select! {
         _ = driving => panic!("ingress driver exited"),
         _ = verify => {}
+    }
+    if let Some(vm) = vm {
+        vm.finish().await;
     }
 }

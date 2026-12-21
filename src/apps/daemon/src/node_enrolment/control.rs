@@ -30,6 +30,10 @@ const CA_FILE: &str = "control-ca.json";
 mod endpoints_control;
 mod heartbeat_receipt;
 mod ingress_control;
+#[cfg(all(test, target_os = "linux", feature = "native-host-fixture"))]
+pub(in crate::node_enrolment) mod lab_proof10;
+#[cfg(all(test, target_os = "linux", feature = "native-host-fixture"))]
+mod lab_return;
 pub(crate) mod loss_detector;
 #[path = "replica.rs"]
 pub(super) mod replica;

@@ -857,6 +857,21 @@ pub(crate) struct MemberServices {
     pub ingress: Option<Arc<dyn canaverald::ingress::Platform>>,
 }
 
+/// The D106 return trial's pin of the surviving control node: the server's
+/// leaf must chain to the one control CA that the returning node's own last
+/// admitted checkpoint recorded for that node, and name a voter of it.
+#[cfg(all(test, target_os = "linux", feature = "native-host-fixture"))]
+pub(super) fn lab_pinned_voter(
+    stream: &Connection,
+    installation: Uuid,
+    checkpoint: &Checkpoint,
+) -> Result<NodeActor, Failure> {
+    let (_, authorities) = checkpoint.enrolment_material();
+    pinned_voter(stream, installation, &authorities, Some(checkpoint))
+}
+
+#[cfg(all(test, target_os = "linux", feature = "native-host-fixture"))]
+mod lab_proof10;
 #[cfg(any(target_os = "linux", test))]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(super) mod vm_sessions;

@@ -36,6 +36,15 @@
 //! - `rejoin` runs as `restart`, then takes the losing survivor back on the
 //!   published work image up to the learner admission it cannot reach (see
 //!   the `rejoin_stage` module).
+//! - `return-lost` runs as `restart` on one survivor of two, then takes the
+//!   lost listed voter back as its next incarnation on the published work
+//!   image, naming it from the approved cut and the survivor's frozen row
+//!   (see the `return_lost` module). With two of four it refuses.
+//! - `held-return` runs `return-lost` on one survivor of two whose only holds
+//!   are keyed protected renewal confirmations, and requires each held
+//!   execution and confirmation unchanged, and no further execution, across
+//!   publication, read-back, both starts and the return (see the
+//!   `held_return` module). It skips as `held-grant` does.
 //! - `held-grant` runs `crash` on two of four survivors whose only holds are
 //!   keyed protected renewal confirmations, and carries the selected
 //!   source's confirmations through publication, read-back and both starts
@@ -105,13 +114,17 @@ enum Stage {
     Compete,
     Crash,
     Rejoin,
+    ReturnLost,
     HeldGrant,
+    HeldReturn,
 }
 
 impl Stage {
     fn name(self) -> String {
         match self {
             Self::HeldGrant => "held-grant".to_owned(),
+            Self::ReturnLost => "return-lost".to_owned(),
+            Self::HeldReturn => "held-return".to_owned(),
             other => format!("{other:?}").to_lowercase(),
         }
     }
@@ -161,10 +174,12 @@ async fn offline_rehearsal_on_detached_copies() {
         Ok("compete") => Stage::Compete,
         Ok("crash") => Stage::Crash,
         Ok("rejoin") => Stage::Rejoin,
+        Ok("return-lost") => Stage::ReturnLost,
         Ok("held-grant") => Stage::HeldGrant,
+        Ok("held-return") => Stage::HeldReturn,
         _ => panic!(
             "REHEARSAL refused: {STAGE} must be derive, intake, publish, restart, compete, crash, \
-             rejoin or held-grant"
+             rejoin, return-lost, held-grant or held-return"
         ),
     };
     let digest = std::env::var(SUMS_DIGEST)
@@ -181,8 +196,35 @@ async fn offline_rehearsal_on_detached_copies() {
     }
 }
 
+/// Only a synthetic store has the test suite's signed-in operator. A real
+/// copy must never supply an operator session to the rehearsal.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReturnCommands {
+    Nodes,
+    WithFixtureOperator,
+}
+
 /// One invocation under `root`, which stands for the OS temporary directory.
 async fn run(root: &Path, stage: Stage, digest: &str, now: u64) -> Result<Report, Refusal> {
+    run_with_commands(root, stage, digest, now, ReturnCommands::Nodes).await
+}
+
+async fn run_with_commands(
+    root: &Path,
+    stage: Stage,
+    digest: &str,
+    now: u64,
+    commands: ReturnCommands,
+) -> Result<Report, Refusal> {
+    let (root, work) = work_copy(root)?;
+    let result = run_in(&root, work.path(), stage, digest, now, commands).await;
+    // The copies may hold credentials: they never outlive the invocation.
+    work.close()
+        .or_else(|_| refuse("could not remove the private work directory"))?;
+    result
+}
+
+fn work_copy(root: &Path) -> Result<(PathBuf, tempfile::TempDir), Refusal> {
     let root =
         fs::canonicalize(root).or_else(|_| refuse("the temporary directory is unreadable"))?;
     for name in ["identity.json", STORE, "store"] {
@@ -195,11 +237,7 @@ async fn run(root: &Path, stage: Stage, digest: &str, now: u64) -> Result<Report
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(&root)
         .or_else(|_| refuse("could not create the private work directory"))?;
-    let result = run_in(&root, work.path(), stage, digest, now).await;
-    // The copies may hold credentials: they never outlive the invocation.
-    work.close()
-        .or_else(|_| refuse("could not remove the private work directory"))?;
-    result
+    Ok((root, work))
 }
 
 async fn run_in(
@@ -208,6 +246,7 @@ async fn run_in(
     stage: Stage,
     digest: &str,
     now: u64,
+    commands: ReturnCommands,
 ) -> Result<Report, Refusal> {
     let own = private_directory(work, None)?;
     let inputs = Inputs::open(root, own, digest)?;
@@ -227,7 +266,9 @@ async fn run_in(
         | Stage::Compete
         | Stage::Crash
         | Stage::Rejoin
-        | Stage::HeldGrant => {
+        | Stage::ReturnLost
+        | Stage::HeldGrant
+        | Stage::HeldReturn => {
             let flow = match stage {
                 Stage::Compete => Flow::Compete,
                 Stage::Crash | Stage::HeldGrant => Flow::Crash,
@@ -237,20 +278,37 @@ async fn run_in(
                 let name = stage.name();
                 return refuse(format!("{name} requires two survivors of four"));
             }
+            if stage == Stage::ReturnLost && cut.survivors.len() != 1 {
+                return refuse("return-lost requires one survivor of two");
+            }
+            if stage == Stage::HeldReturn && cut.survivors.len() != 1 {
+                return refuse("held-return requires one survivor of two");
+            }
             // Validate both frozen copies before intake and keep the selected grants.
-            let held = if stage == Stage::HeldGrant {
+            let held = if matches!(stage, Stage::HeldGrant | Stage::HeldReturn) {
                 Some(held_grant::source(&cut, &mut report).await?)
             } else {
                 None
             };
+            // Bind them to the durable executions they renew, also before intake.
+            let bound = match (&held, stage) {
+                (Some(held), Stage::HeldReturn) => {
+                    Some(held_return::bind(&cut, held, &mut report).await?)
+                }
+                _ => None,
+            };
             let approvals = inputs.approvals(&cut)?;
             let receipts = take_in(&cut, approvals, now, flow, &mut report).await?;
             if stage != Stage::Intake {
-                let published = match &held {
-                    Some(held) => {
+                let published = match (&held, &bound) {
+                    (Some(held), Some(bound)) => {
+                        held_return::seed_and_publish(&cut, &receipts, held, bound, &mut report)
+                            .await?
+                    }
+                    (Some(held), None) => {
                         held_grant::seed_and_publish(&cut, &receipts, held, &mut report).await?
                     }
-                    None => seed_and_publish(&cut, &receipts, &mut report).await?,
+                    _ => seed_and_publish(&cut, &receipts, &mut report).await?,
                 };
                 match (stage, published) {
                     (
@@ -258,7 +316,9 @@ async fn run_in(
                         | Stage::Compete
                         | Stage::Crash
                         | Stage::Rejoin
-                        | Stage::HeldGrant,
+                        | Stage::ReturnLost
+                        | Stage::HeldGrant
+                        | Stage::HeldReturn,
                         Some(published),
                     ) => {
                         let expected = Expected::of(&cut, receipts.candidate, &published.receipt)?
@@ -271,6 +331,28 @@ async fn run_in(
                         }
                         if stage == Stage::HeldGrant {
                             report.put("held_grant", "verified");
+                        }
+                        if stage == Stage::ReturnLost {
+                            rejoin_stage::return_lost::rehearse(
+                                &published,
+                                &cut,
+                                &expected,
+                                None,
+                                commands,
+                                &mut report,
+                            )
+                            .await?;
+                        }
+                        if let (Stage::HeldReturn, Some(Ok(executions))) = (stage, &bound) {
+                            held_return::rehearse(
+                                &published,
+                                &cut,
+                                &expected,
+                                executions,
+                                commands,
+                                &mut report,
+                            )
+                            .await?;
                         }
                         if stage == Stage::Rejoin {
                             match &fenced {
@@ -293,12 +375,17 @@ async fn run_in(
                         | Stage::Compete
                         | Stage::Crash
                         | Stage::Rejoin
-                        | Stage::HeldGrant,
+                        | Stage::ReturnLost
+                        | Stage::HeldGrant
+                        | Stage::HeldReturn,
                         None,
                     ) => {
                         report.put("restart", "skipped:publication-skipped");
                         if stage == Stage::Rejoin {
                             report.put("rejoin", "skipped:publication-skipped");
+                        }
+                        if matches!(stage, Stage::ReturnLost | Stage::HeldReturn) {
+                            report.put("return_lost", "skipped:publication-skipped");
                         }
                     }
                     _ => {}
@@ -1678,6 +1765,62 @@ async fn seed_publish_and_read_back(
     held: Option<&held_grant::HeldGrants>,
     report: &mut Report,
 ) -> Result<VerifiedPublication, Refusal> {
+    publish_after_wait(cut, taken, held, report, SeedWait::Fixture).await
+}
+
+enum SeedWait {
+    Fixture,
+    // Only the two-guest rehearsal elects a real wait. It refuses any
+    // maintenance hold before this point and certifies no stop allowance.
+    Guest(fn() -> Option<crate::replication::RenewalInstant>),
+}
+
+impl SeedWait {
+    fn first(&self) -> Result<crate::replication::RenewalInstant, Refusal> {
+        match self {
+            Self::Fixture => clock_sample(1, 0),
+            Self::Guest(sample) => sample(),
+        }
+        .filter(|value| !value.origin.is_nil())
+        .ok_or_else(|| Refusal("missing initial recovery clock".into()))
+    }
+
+    async fn last(
+        &self,
+        start: crate::replication::RenewalInstant,
+        ordinary_wait_ns: u64,
+        report: &mut Report,
+    ) -> Result<crate::replication::RenewalInstant, Refusal> {
+        match self {
+            Self::Fixture => Ok(clock_sample(1, ordinary_wait_ns).unwrap()),
+            Self::Guest(sample) => {
+                // Add two ticks beyond the required interval for the
+                // centisecond resolution of the guest's uptime.
+                tokio::time::sleep(std::time::Duration::from_nanos(
+                    ordinary_wait_ns + 20_000_000,
+                ))
+                .await;
+                let end = sample().ok_or_else(|| Refusal("missing final recovery clock".into()))?;
+                if end.origin != start.origin
+                    || !matches!(end.elapsed_nanos.checked_sub(start.elapsed_nanos), Some(n) if n >= ordinary_wait_ns)
+                {
+                    return refuse("the recovery clock changed boot or the drain was too short");
+                }
+                report.put("guest_seed_start_ns", start.elapsed_nanos);
+                report.put("guest_seed_end_ns", end.elapsed_nanos);
+                Ok(end)
+            }
+        }
+    }
+}
+
+async fn publish_after_wait(
+    cut: &Cut,
+    taken: &Taken,
+    held: Option<&held_grant::HeldGrants>,
+    report: &mut Report,
+    wait: SeedWait,
+) -> Result<VerifiedPublication, Refusal> {
     let selected = &cut.survivors[cut.selected];
     let candidate = &cut.survivors[taken.candidate].copy;
     let source = &selected.copy;
@@ -1694,6 +1837,10 @@ async fn seed_publish_and_read_back(
     let refused = |what: &str, error: SurrenderError| {
         Refusal(format!("{what} was refused ({})", refusal_reason(error)))
     };
+    let (ordinary_wait_ns, certified_hold_ns, maintenance_stop_tail_ns) = match wait {
+        SeedWait::Fixture => (10, 20, 2),
+        SeedWait::Guest(_) => (125_000_000_000, 0, 0),
+    };
     let mut prepared = prepare_seed(
         &candidate.path,
         candidate.marker,
@@ -1702,30 +1849,29 @@ async fn seed_publish_and_read_back(
             selected: PeerIdentity::from_marker(source.marker, incarnation),
             policy,
         },
-        // Stand-in timing: no maintenance offer is replayed, so only the
-        // ordinary wait applies, measured on the test clock below. A keyed
-        // renewal confirmation does not lengthen the drain.
         RecoveryTiming {
-            ordinary_wait_ns: 10,
-            certified_hold_ns: 20,
+            ordinary_wait_ns,
+            certified_hold_ns,
             slow_host_ppm: 1_000_000,
             fast_controller_ppm: 1_000_000,
-            maintenance_stop_tail_ns: 2,
+            maintenance_stop_tail_ns,
         },
         0,
     )
     .await
     .map_err(|error| refused("preparing the seed", error))?;
+    let start = wait.first()?;
     if prepared
-        .journal(clock_sample(1, 0))
+        .journal(Some(start))
         .await
         .map_err(|error| refused("the seed journal", error))?
         .is_some()
     {
         return refuse("the seed was written before the drain");
     }
+    let end = wait.last(start, ordinary_wait_ns, report).await?;
     let seed = prepared
-        .journal(clock_sample(1, 10))
+        .journal(Some(end))
         .await
         .map_err(|error| refused("the seed journal", error))?
         .ok_or_else(|| Refusal("the seed was not written after the drain".into()))?;
@@ -2645,7 +2791,14 @@ impl Root {
 
     async fn run(&self, stage: Stage, digest: &str) -> Result<Report, Refusal> {
         let before = self.snapshot();
-        let result = run(self.path(), stage, digest, NOW).await;
+        let result = run_with_commands(
+            self.path(),
+            stage,
+            digest,
+            NOW,
+            ReturnCommands::WithFixtureOperator,
+        )
+        .await;
         assert_eq!(self.snapshot(), before, "an invocation changed an input");
         self.assert_clean();
         result
@@ -3491,7 +3644,10 @@ async fn the_driver_refuses_unsafe_inputs_and_preserves_every_original() {
 }
 
 #[path = "rejoin_stage_tests.rs"]
-mod rejoin_stage;
+pub(super) mod rejoin_stage;
 
 #[path = "held_grant_tests.rs"]
 mod held_grant;
+
+#[path = "held_return_tests.rs"]
+mod held_return;

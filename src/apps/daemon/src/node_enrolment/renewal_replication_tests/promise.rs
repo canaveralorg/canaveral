@@ -550,12 +550,29 @@ async fn authenticated_pair_promises_cross_a_voter_restart_heal_and_second_cut()
     );
     assert_no_replacement(&stores[0], &hosts).await;
     assert_fresh_challenges_cannot_starve_another_host(&stores[0], &rounds).await;
-    split(&network, &voters, false);
-
     for (stop, server) in servers.into_iter().flatten() {
         stop.send(()).unwrap();
         server.await.unwrap();
     }
+    // Exercise the same transition as the installed KVM split, with real
+    // reservations on both sides and one reopened voter. A final ordinary
+    // renewal after the heal must be included in the leader's loss wait.
+    split(&network, &voters, false);
+    let writer = elected(&voters, &stores, None).await;
+    let mut last = rounds[writer];
+    last.request.challenge += 1;
+    last.request.sent.0 += 1;
+    admit_grant(&stores[writer], &checkpoint, last).await;
+    let submit = loss_pin::stage_loss_pin(
+        &stores,
+        &simulation,
+        writer,
+        hosts[writer].1.subject.actor(),
+    )
+    .await;
+    split(&network, &voters, true);
+    submit.abort();
+    let _ = submit.await;
     for store in stores {
         Arc::try_unwrap(store)
             .ok()

@@ -101,17 +101,10 @@ fn durable_deadline(trial: &Lifecycle, exact: Exact) -> Option<Deadline> {
     authority(trial, exact).load().unwrap().deadline
 }
 
-/// Record the outstanding heartbeat and deliver an ordinary signed grant.
-fn renew(trial: &mut Lifecycle, exact: Exact, renewal: u64) -> Heartbeat {
+/// An ordinary grant for `heartbeat`, signed with the fixture's key. It is
+/// the roster's signing path with a test key, not a control node's.
+fn signed_grant(signer: &rcgen::KeyPair, heartbeat: Heartbeat, renewal: u64) -> SignedRenewal {
     use rcgen::SigningKey;
-    let Reply::Heartbeat(heartbeat) = trial
-        .live
-        .apply(Operation::Record { exact, retry: None })
-        .unwrap()
-    else {
-        panic!("expected an outstanding heartbeat");
-    };
-    let heartbeat = *heartbeat;
     let log = heartbeat.policy.roster;
     let envelope = Message::Grant(RenewalGrant {
         heartbeat,
@@ -124,18 +117,26 @@ fn renew(trial: &mut Lifecycle, exact: Exact, renewal: u64) -> Heartbeat {
     })
     .encode()
     .unwrap();
-    let signature = trial
-        .signer
-        .sign(&Message::signing_bytes(&envelope))
-        .unwrap();
+    let signature = signer.sign(&Message::signing_bytes(&envelope)).unwrap();
+    SignedRenewal {
+        envelope,
+        signature,
+    }
+}
+
+/// Record the outstanding heartbeat and deliver an ordinary signed grant.
+fn renew(trial: &mut Lifecycle, exact: Exact, renewal: u64) -> Heartbeat {
+    let Reply::Heartbeat(heartbeat) = trial
+        .live
+        .apply(Operation::Record { exact, retry: None })
+        .unwrap()
+    else {
+        panic!("expected an outstanding heartbeat");
+    };
+    let heartbeat = *heartbeat;
+    let signed = signed_grant(&trial.signer, heartbeat, renewal);
     assert!(matches!(
-        trial.live.apply(Operation::Deliver {
-            exact,
-            signed: SignedRenewal {
-                envelope,
-                signature
-            },
-        }),
+        trial.live.apply(Operation::Deliver { exact, signed }),
         Ok(Reply::Delivered)
     ));
     heartbeat

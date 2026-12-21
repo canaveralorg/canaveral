@@ -7,6 +7,7 @@
 use super::*;
 use crate::node_enrolment::control::renewal_tests::{admit_heartbeat, placed_cluster_vm_store};
 use crate::node_enrolment::supervisor::sessions::{
+    coordinator::{self, Pinned, Round},
     maintenance::{
         log_id, Activation, CallError, Decline, Offer, Solicitation, MAX_OFFER_CHALLENGES,
     },
@@ -14,10 +15,11 @@ use crate::node_enrolment::supervisor::sessions::{
 };
 use canaveral_store::replication::{
     AuthenticatedMaintenanceAcknowledgement, AuthenticatedMaintenanceConfirmation,
-    ConfirmationSolicitation, LogPosition, MaintenanceAcknowledgement, MaintenanceAcknowledgements,
-    MaintenanceHostRequests, MaintenanceProposal, PlannedShutdownBlock,
-    PlannedShutdownConfirmations, RenewalInstant,
+    CommittedMaintenanceActivation, CommittedMaintenanceOffer, ConfirmationSolicitation,
+    LogPosition, MaintenanceAcknowledgement, MaintenanceAcknowledgements, MaintenanceHostRequests,
+    MaintenanceProposal, PlannedShutdownBlock, PlannedShutdownConfirmations, RenewalInstant,
 };
+use canaveral_store::SqliteStore;
 use tokio::{net::UnixListener, runtime::Runtime};
 
 #[cfg(all(target_os = "linux", feature = "native-host-fixture"))]
@@ -51,6 +53,11 @@ struct Served {
     path: PathBuf,
     client: Client,
     authority: PathBuf,
+    /// The fixture's grant signer, not a control node's key.
+    signer: rcgen::KeyPair,
+    /// The supervisor's fixture boot clock and the scope probe's mode.
+    clock_reads: Arc<std::sync::atomic::AtomicU64>,
+    scope: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 // Drop the sender before removing the socket directory or touching the
@@ -76,7 +83,14 @@ impl Drop for SocketWorker {
 /// turn, so a lost reply's call finishes before the next one is read.
 fn serve(runtime: &Runtime, trial: Lifecycle, exact: Exact) -> Served {
     let authority = authority_path(&trial, exact);
-    let Lifecycle { root, live, .. } = trial;
+    let Lifecycle {
+        root,
+        live,
+        signer,
+        clock_reads,
+        scope,
+        ..
+    } = trial;
     let (send, receive) = mpsc::sync_channel::<Job>(8);
     let path = root.path().join("sessions.sock");
     let uid = rustix::process::geteuid().as_raw();
@@ -103,6 +117,9 @@ fn serve(runtime: &Runtime, trial: Lifecycle, exact: Exact) -> Served {
         path,
         client,
         authority,
+        signer,
+        clock_reads,
+        scope,
     }
 }
 
@@ -152,6 +169,80 @@ impl Served {
         }
     }
 
+    /// The session's state, with or without a live deadline.
+    fn state(&self, runtime: &Runtime, exact: Exact) -> State {
+        match self.call(runtime, Operation::Observe { exact }) {
+            Reply::Live { session, .. } | Reply::Observation(session) => {
+                assert_eq!(session.exact, exact);
+                session.state
+            }
+            reply => panic!("expected an observation: {reply:?}"),
+        }
+    }
+
+    fn wait_state(&self, runtime: &Runtime, exact: Exact, wanted: State) {
+        let until = std::time::Instant::now() + Duration::from_secs(2);
+        while self.state(runtime, exact) != wanted {
+            assert!(
+                std::time::Instant::now() < until,
+                "the session never showed {wanted:?}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Wait for the arm to show the grant sent at `sent`.
+    fn wait_sent(&self, runtime: &Runtime, exact: Exact, sent: Instant) -> Deadline {
+        let until = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let deadline = self.deadline(runtime, exact);
+            if deadline.sent == sent {
+                return deadline;
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "the live arm never showed a grant sent at {sent:?}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Record is serviced on the same run loop as Deliver. Its sampled
+    /// time proves that loop has seen the latest clock advance.
+    fn record(&self, runtime: &Runtime, exact: Exact) -> Heartbeat {
+        let Reply::Heartbeat(heartbeat) =
+            self.call(runtime, Operation::Record { exact, retry: None })
+        else {
+            panic!("expected an outstanding heartbeat");
+        };
+        *heartbeat
+    }
+
+    fn grant(&self, runtime: &Runtime, exact: Exact, renewal: u64) -> (Heartbeat, SignedRenewal) {
+        let heartbeat = self.record(runtime, exact);
+        (heartbeat, signed_grant(&self.signer, heartbeat, renewal))
+    }
+
+    /// Deliver a signed renewal over the socket. A valid signature is
+    /// answered `Delivered` whether or not it moves the arm.
+    fn deliver(&self, runtime: &Runtime, exact: Exact, signed: &SignedRenewal) -> Reply {
+        let signed = SignedRenewal {
+            envelope: signed.envelope.clone(),
+            signature: signed.signature.clone(),
+        };
+        self.call(runtime, Operation::Deliver { exact, signed })
+    }
+
+    /// Move the supervisor's fixture clock and the memory driver's clock to
+    /// `to` nanoseconds together.
+    fn elapse_to(&self, driver: &MemoryDriver, to: u64) {
+        let now = driver.continuous_now().unwrap().elapsed().as_nanos() as u64;
+        assert!(to >= now, "the clock only moves forward");
+        self.clock_reads
+            .store(to, std::sync::atomic::Ordering::Release);
+        driver.advance(Duration::from_nanos(to - now));
+    }
+
     fn durable(&self) -> Option<Deadline> {
         canaveral_supervisor::FileStore::new(self.authority.clone())
             .load()
@@ -195,6 +286,177 @@ fn unissued(exact: Exact) -> MaintenanceRequest {
             supervisor: execution.supervisor_origin,
         },
         sent: canaveral_supervisor::Instant(1),
+    }
+}
+
+/// A running session on the memory driver for the store's placed work, whose
+/// exact execution the store admitted.
+fn admitted(
+    runtime: &Runtime,
+    store: &SqliteStore,
+    subject: crate::node_enrolment::SubjectId,
+    work: canaveral_domain::PermanentWork,
+    driver: &MemoryDriver,
+) -> (Lifecycle, Exact) {
+    let key = Key {
+        installation: subject.installation_id,
+        epoch: 1,
+        work,
+    };
+    let mut trial = Lifecycle::with_key(None, Some(driver.clone()), Some(key));
+    trial.live.maintenance = Gate::qualified_for_test(Some(BOUND));
+    let (exact, heartbeat) = trial.prepare(None);
+    runtime.block_on(admit_heartbeat(store, subject, heartbeat));
+    let start = trial.start(exact, heartbeat, 5, 1_000);
+    trial.live.apply(start).unwrap();
+    trial.observe_until(exact, State::Running);
+    (trial, exact)
+}
+
+/// A maintenance extension installed on a served session through the host
+/// coordinator's round, with the store's gate that counted its confirmation.
+/// The controller clock samples are fixture values, and the test relays each
+/// message itself in place of an authenticated channel.
+struct Extension {
+    round: Round,
+    offer: CommittedMaintenanceOffer,
+    activation: CommittedMaintenanceActivation,
+    gate: PlannedShutdownConfirmations,
+    host: canaveral_domain::NodeActor,
+    request: MaintenanceRequest,
+    /// The arm the installation put in force.
+    deadline: Deadline,
+}
+
+impl Extension {
+    /// A new solicitation for the installed request, answered through the
+    /// round with the same committed activation.
+    fn answer(
+        &mut self,
+        runtime: &Runtime,
+        served: &Served,
+        exact: Exact,
+        sample: u64,
+    ) -> Result<(), coordinator::Failure> {
+        let solicitation = self
+            .gate
+            .solicit(self.host, self.request.id, controller(sample))
+            .unwrap();
+        let answered = runtime.block_on(self.round.answer(
+            &served.client,
+            &self.offer,
+            &self.activation,
+            solicitation,
+        ));
+        assert_eq!(served.state(runtime, exact), State::Running);
+        answered.map(|_| ())
+    }
+
+    /// Check the original collection against a fresh authority and applied
+    /// inventory, just as a caller must do before deciding to stop.
+    fn assert_no_qualified_timing(&self, runtime: &Runtime, store: &SqliteStore, sample: u64) {
+        let authority = runtime.block_on(store.leader_command_authority()).unwrap();
+        let applied = runtime.block_on(store.applied_maintenance()).unwrap();
+        assert_eq!(
+            self.gate
+                .decide(authority, &applied, None, SECOND, controller(sample)),
+            Err(PlannedShutdownBlock::NoQualifiedTiming)
+        );
+    }
+}
+
+/// Request, offer, preparation, activation, solicitation and confirmation for
+/// the one admitted execution, each through the host coordinator's `Round`
+/// over the session socket and the real store's commits. The gate counts the
+/// installed confirmation and still refuses unqualified timing.
+fn extend(
+    runtime: &Runtime,
+    store: &SqliteStore,
+    served: &Served,
+    exact: Exact,
+    duration_ns: u64,
+) -> Extension {
+    let client = &served.client;
+    let host = exact.execution.node;
+    let authority = runtime.block_on(store.leader_command_authority()).unwrap();
+    let applied = runtime.block_on(store.applied_maintenance()).unwrap();
+    let pinned = runtime
+        .block_on(Pinned::derive(
+            client,
+            host,
+            exact.key.installation,
+            exact.key.epoch,
+            &applied,
+        ))
+        .unwrap();
+    let mut round = runtime.block_on(Round::collect(client, pinned)).unwrap();
+    let request = round.request(exact.key.slot()).unwrap();
+    let offer = runtime
+        .block_on(store.commit_maintenance_offer(
+            authority,
+            MaintenanceProposal {
+                hosts: vec![MaintenanceHostRequests {
+                    host,
+                    challenges: vec![request.id],
+                }],
+                duration_ns,
+            },
+        ))
+        .unwrap()
+        .unwrap();
+    let acknowledgement = runtime
+        .block_on(round.prepare(client, &offer, Some(BOUND)))
+        .unwrap();
+    let mut acknowledgements = MaintenanceAcknowledgements::new(offer.clone());
+    assert_eq!(
+        acknowledgements.record(AuthenticatedMaintenanceAcknowledgement::from_authenticated(
+            host,
+            acknowledgement,
+        )),
+        Ok(true)
+    );
+    let activation = runtime
+        .block_on(store.commit_maintenance_activation(authority, &acknowledgements))
+        .unwrap()
+        .unwrap();
+    let applied = runtime.block_on(store.applied_maintenance()).unwrap();
+    assert_eq!(
+        applied.protected_executions().copied().collect::<Vec<_>>(),
+        [exact.execution]
+    );
+    let mut gate = PlannedShutdownConfirmations::new(authority, &applied).unwrap();
+    let solicitation = gate.solicit(host, request.id, controller(10)).unwrap();
+    let (echoed, confirmation) = runtime
+        .block_on(round.answer(client, &offer, &activation, solicitation))
+        .unwrap();
+    assert_eq!(echoed, solicitation);
+    assert_eq!(confirmation.solicitation, solicitation.id);
+    assert_eq!(confirmation.offer, offer.position);
+    assert_eq!(confirmation.activation, activation.position);
+    assert_eq!(confirmation.request, request.id);
+    assert_eq!(
+        confirmation.execution.generation,
+        exact.execution.execution_generation
+    );
+    assert_eq!(
+        gate.record(
+            AuthenticatedMaintenanceConfirmation::from_authenticated(host, echoed, confirmation),
+            controller(20),
+        ),
+        Ok(true)
+    );
+    // The live arm and the durable record both show the installed deadline.
+    let installed = served.wait_sent(runtime, exact, Instant(confirmation.deadline.sent));
+    assert_eq!(installed.due.0, confirmation.deadline.due);
+    assert_eq!(served.durable(), Some(installed));
+    Extension {
+        round,
+        offer,
+        activation,
+        gate,
+        host,
+        request,
+        deadline: installed,
     }
 }
 
@@ -257,18 +519,7 @@ fn the_socket_carries_each_phase_through_lost_replies_into_the_store_gate() {
     // The live session runs the store's placed work, and the store admits
     // the exact execution the session prepared.
     let driver = MemoryDriver::new(Uuid::nil());
-    let key = Key {
-        installation: subject.installation_id,
-        epoch: 1,
-        work,
-    };
-    let mut trial = Lifecycle::with_key(None, Some(driver.clone()), Some(key));
-    trial.live.maintenance = Gate::qualified_for_test(Some(BOUND));
-    let (exact, heartbeat) = trial.prepare(None);
-    runtime.block_on(admit_heartbeat(&store, subject, heartbeat));
-    let start = trial.start(exact, heartbeat, 5, 1_000);
-    trial.live.apply(start).unwrap();
-    trial.observe_until(exact, State::Running);
+    let (mut trial, exact) = admitted(&runtime, &store, subject, work, &driver);
     let host = exact.execution.node;
     let ordinary = live_deadline(&mut trial, exact);
     let served = serve(&runtime, trial, exact);
@@ -543,6 +794,127 @@ fn the_socket_carries_each_phase_through_lost_replies_into_the_store_gate() {
     );
     assert_eq!(served.deadline(&runtime, exact), prepared.deadline);
 
+    drop(served);
+    runtime.block_on(async {
+        std::sync::Arc::try_unwrap(store)
+            .ok()
+            .unwrap()
+            .shutdown()
+            .await
+            .unwrap();
+    });
+}
+
+/// Ordinary authority returns on the same generation after an installed
+/// maintenance extension. The maintenance bound, the grant signer and the
+/// controller clock samples are fixture values; the grants take the real
+/// signed renewal path of the supervisor's `Record` and `Deliver`.
+#[test]
+fn ordinary_grants_resume_on_the_same_generation_after_an_installed_maintenance_extension() {
+    let runtime = runtime();
+    let (_directory, store, subject, work) = runtime.block_on(placed_cluster_vm_store());
+    let driver = MemoryDriver::new(Uuid::nil());
+    let (mut trial, exact) = admitted(&runtime, &store, subject, work, &driver);
+    let ordinary = live_deadline(&mut trial, exact);
+    let served = serve(&runtime, trial, exact);
+    served.elapse_to(&driver, SECOND);
+    let mut extension = extend(&runtime, &store, &served, exact, DURATION);
+    let installed = extension.deadline;
+    assert!(installed.due > ordinary.complete_by);
+    extension.assert_no_qualified_timing(&runtime, &store, 30);
+
+    // An ordinary grant during the extension cannot shorten the arm, in the
+    // live session or on disk. A grant recorded now stays unused for later.
+    served.elapse_to(&driver, 30 * SECOND);
+    let (early_request, early) = served.grant(&runtime, exact, 3);
+    assert_eq!(early_request.request.sent.0, 30 * SECOND);
+    assert!(early_request.request.sent.0 + LEASE_DURATION_NS < installed.due.0);
+    assert!(matches!(
+        served.deliver(&runtime, exact, &early),
+        Reply::Delivered
+    ));
+    let (stale_request, stale) = served.grant(&runtime, exact, 4);
+    assert_ne!(
+        early_request.request.challenge,
+        stale_request.request.challenge
+    );
+    assert_eq!(served.deadline(&runtime, exact), installed);
+    assert_eq!(served.durable(), Some(installed));
+
+    // Past the ordinary completion bound the same generation still runs.
+    served.elapse_to(&driver, ordinary.complete_by.0 + SECOND);
+    assert_eq!(
+        served.record(&runtime, exact).request.sent.0,
+        ordinary.complete_by.0 + SECOND
+    );
+    assert_eq!(served.state(&runtime, exact), State::Running);
+    assert_eq!(served.deadline(&runtime, exact), installed);
+    served.elapse_to(&driver, installed.due.0 - 40 * SECOND);
+    assert_eq!(served.state(&runtime, exact), State::Running);
+
+    // Control returns: a fresh ordinary grant sent after the return, valid
+    // beyond the maintenance deadline, replaces the installed arm.
+    let (heartbeat, fresh) = served.grant(&runtime, exact, 5);
+    assert_eq!(heartbeat.request.sent.0, installed.due.0 - 40 * SECOND);
+    assert!(heartbeat.request.sent > installed.sent);
+    assert!(matches!(
+        served.deliver(&runtime, exact, &fresh),
+        Reply::Delivered
+    ));
+    let returned = served.wait_sent(&runtime, exact, heartbeat.request.sent);
+    // The ordinary lease from the new request, less the timer's rounding.
+    let lease = heartbeat.request.sent.0 + LEASE_DURATION_NS;
+    assert!(returned.due.0 <= lease && returned.due.0 + SECOND > lease);
+    assert!(returned.due > installed.due);
+    assert!(returned.complete_by > installed.complete_by);
+    assert_eq!(served.durable(), Some(returned));
+
+    // Neither a replay of the return nor the grant recorded earlier, nor a
+    // tampered one, moves the arm, and the spent activation installs nothing.
+    assert!(matches!(
+        served.deliver(&runtime, exact, &fresh),
+        Reply::Delivered
+    ));
+    assert!(matches!(
+        served.deliver(&runtime, exact, &stale),
+        Reply::Delivered
+    ));
+    let mut forged = SignedRenewal {
+        envelope: fresh.envelope.clone(),
+        signature: fresh.signature.clone(),
+    };
+    forged.signature[7] ^= 1;
+    assert!(matches!(
+        served.deliver(&runtime, exact, &forged),
+        Reply::Refused(Refusal::InvalidGrant)
+    ));
+    assert_eq!(
+        extension.answer(&runtime, &served, exact, 50),
+        Err(coordinator::Failure::Call(
+            exact.key.slot(),
+            CallError::Declined(Decline::Supervisor)
+        ))
+    );
+    assert_eq!(served.deadline(&runtime, exact), returned);
+    assert_eq!(served.durable(), Some(returned));
+
+    // Past the old maintenance cutoff and its stop tail the run continues.
+    served.elapse_to(&driver, installed.complete_by.0 + SECOND);
+    assert_eq!(
+        served.record(&runtime, exact).request.sent.0,
+        installed.complete_by.0 + SECOND
+    );
+    assert_eq!(served.state(&runtime, exact), State::Running);
+    assert_eq!(served.deadline(&runtime, exact), returned);
+    extension.assert_no_qualified_timing(&runtime, &store, 60);
+
+    // A confirmed stop of the same generation, then cleanup.
+    assert!(matches!(
+        served.call(&runtime, Operation::Stop { exact }),
+        Reply::Uncertain
+    ));
+    served.scope.store(2, std::sync::atomic::Ordering::Release);
+    served.wait_state(&runtime, exact, State::Stopped);
     drop(served);
     runtime.block_on(async {
         std::sync::Arc::try_unwrap(store)

@@ -168,6 +168,8 @@ test('input discovery requires explicit sharing for Rust, script, workflow and f
   assert.ok(actual.get('src/core/compute/backends/vm/providers/apple/mod.rs').size);
   assert.ok(actual.get('src/core/api/openapi.yaml').size);
   assert.ok(actual.get('src/apps/daemon/tests/fixtures/lab-loss-timing.json').has('tools/lab/loss-apply.test.mjs'));
+  assert.ok(actual.get('src/core/cluster/store/src/recovery/guest_return_wire.json')
+    .has('src/apps/daemon/src/node_enrolment/control/lab_return.rs'));
   assert.deepEqual(undeclaredInputs(actual, config.sharedInputs, scopedPath), []);
   const edges = discoverInputs(new Map([
     ['crates/a/src/main.rs', ['#[path = "../../../fixtures/module.rs"]',

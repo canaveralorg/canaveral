@@ -1662,6 +1662,288 @@ from starting; it shows the pin directly in A's status. `proof7-pin.json`
 keeps every round, fault record, ping, record read and calibration, and the
 claim with what it does not prove.
 
+### Return a control-only voter on its first boot
+
+Use fresh, dedicated phase1 guests. Keep both supervisors on separate
+Linux hosts. Use two voters, ordinary renewal, protected host failover,
+lab loss timing and a measured profile. Prepare the renewal pins. Get
+one Ready stateless VM on each host. Check that the measured profile
+applies and both executions renew after each voter restarts. Stop here
+if either voter has a pending loss pin.
+
+Use the Linux `canaverald` test executable built with
+`native-host-fixture` on both controllers. Use the store library test
+executable on c1. Pin both digests before the fault. The
+[companion tests](../../src/apps/daemon/src/node_enrolment/control/lab_return.rs)
+are `node_enrolment::control::lab_return::c1_return_trial` and
+`node_enrolment::control::lab_return::c2_return_trial`. All three
+processes run as the daemon user with the exact ignored test selected.
+Set `CVL_RETURN_C1` and `CVL_RETURN_C2` to the two guest addresses and
+`CVL_TEST_PHASE1_RETURN` to `disposable-c1-only` or
+`disposable-c2-only` on the corresponding guest.
+
+1. Before power-off, prepare a one-shot service on c2 for the next boot.
+   Start it after the network is up, without retries. Disable automatic
+   startup of the original daemon and lab mesh on c2. Verify that both
+   are still running on this boot. Record the boot ID.
+2. The service must first check the guest marker, changed boot ID,
+   expected node and address, control-only configuration, test binary
+   digest and absence of the original service and mesh. Inspect for host
+   services, execution scopes, guest processes, ephemeral state, storage
+   and mounts. This trial can report only an empty host. Refuse any
+   unexpected state. On success write the current boot's inspection to
+   `/run/cvl-return-trial/return-clean.json` as root, mode 0644, and
+   run the c2 companion. A persistent attempt marker prevents a retry.
+3. Begin continuous scope sampling on both VM hosts. Power off c2 with
+   the guest fault command. Stop c1's original daemon cleanly. Follow
+   the [private copy and approval procedure](../../docs/testing.md#recovery-by-approval)
+   using `TMPDIR=/var/lib/canaveral-core/return-trial`. Require a clean
+   copied frontier and both renewal confirmations. Keep the original
+   database closed and compare it with the original input after the run.
+4. Start the c1 companion and the store test ending in
+   `guest::installed_voter_returns_to_a_private_held_publication` on
+   c1. Use the offline opt-in and sums digest and leave the stage unset.
+   Wait for `GUEST waiting-for-return` and empty scopes on both hosts.
+   Start c2 once, without starting its original service or intervening
+   in the return.
+5. Require a zero exit and an exact passing test summary from all three
+   processes, no service restart, `guest_return=verified` and unchanged
+   inputs. Keep the scope traces through promotion, report gaps and
+   check for any second execution. Remove the disposable guests.
+
+The boot service exercises the test client on a controller without
+workloads or volumes. The new incarnation joins the private store as
+an active node without a vote. There is no workload dispatch from
+that store.
+
+## Race two recovery claims (proof 8)
+
+Use two disposable, running default-profile ARM64 guests in a dedicated
+lab home. Create them once with `tools/lab/lab create cvl-lab-a` and
+`tools/lab/lab create cvl-lab-b`. Set `SOURCE` to this checkout and
+`REF` to the commit to test. Run from the checkout with no other lab
+operations in progress.
+
+```sh
+set -euo pipefail
+lab=tools/lab/lab
+"$lab" sync cvl-lab-b "$SOURCE" "$REF"
+store_test=$("$lab" run cvl-lab-b -- bash -ec '
+  set -o pipefail
+  export CARGO_BUILD_JOBS=1 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+  cargo test --locked -p canaveral-store --lib --no-run --message-format=json-render-diagnostics |
+    jq -ser "[.[] | select(.reason == \"compiler-artifact\" and
+      .target.name == \"canaveral_store\" and .profile.test and .executable != null)
+      | .executable] | select(length == 1) | first"
+')
+tools/lab/recovery-peers.sh "$store_test"
+```
+
+The [runner](recovery-peers.sh) generates two fresh stores with a
+four-voter roster in b. It transfers one private fixture to a, removes
+that copy from b and checks the test binary digest on each side.
+Both workers use unprivileged TCP port 21846 on the private lab network.
+Each worker initiates a claim and answers one using mutual TLS. The
+runner kills only a's worker after it reports a durable conversion and
+a lost reply. A cold export of that store travels over the lab management
+channel. Fresh workers replay the claim twice. The candidate on b
+reads the committed receipt back and asks a to confirm it over a new
+connection. Require `receipt-confirmed` on both guests. The runner
+kills the worker on a a second time, only after it confirmed the exact
+receipt and refused publication. Require `killed-after-confirmation`
+on a and `lower-published-verified` on b. In the network-free `reopen`
+phase require `reopened-surrendered` and `higher-cannot-help` on a and
+`winner-restarted` on b.
+The runner then starts a new pair of workers on the same stores. Require
+`own-store-unchanged` and `returned` on a, `return-verified` on b and
+a zero exit from the runner.
+The higher candidate presents its enrolled identity again. Only the
+new incarnation can report after promotion. The old store on a stays
+surrendered. Use fresh fixtures for each repetition.
+Compare the boot times only within each guest. The runner groups the
+logs by guest within each phase and cleans up the private directories.
+
+The keys, approvals and database contents are test fixtures. Keep this
+trial separate from the [detached store checks](../../docs/testing.md#recovery-by-approval).
+It exercises process death and recovery messages between Linux guests.
+Live daemon recovery and a returning workload need their own evidence.
+
+### Competing workers on stopped voter copies
+
+Use the [private copy procedure](../../docs/testing.md#recovery-by-approval)
+on a four-voter lab deployment with the measured profile already applied.
+Read the current leader after the last profile restart. Choose a pair
+of survivors where the lower voter is already in the other's admission
+checkpoint. Prefer to lose the current leader second. A surviving
+leader can append an intent after quorum is lost. See the
+[unapplied entry trial](cluster-results.md#two-surviving-voters-with-an-unapplied-entry-on-21-december-2026).
+
+Use `node tools/lab/recovery-pair.mjs < selection.json` twice, before
+timing measurements and again before either power-off. Supply only
+these fields in a private JSON file of at most 64 KiB.
+
+- `voters` lists four objects in slot order with `slot` (`c1` through
+  `c4`) and `nodeId` from the deployment receipt.
+- `checkpoints` maps each of `c2`, `c3` and `c4` to its saved admission's
+  `voter_sets` (an array of arrays of node IDs) and `peers` (only
+  the node IDs from the peer map). Every voter and peer must be one
+  of the four deployment IDs. A stale ID invalidates the entire input.
+  Keep the original credentials and checkpoint files on their own guests.
+- Omit `leader` to list eligible pairs. After rollout, confirm all
+  voters agree on the leader and term. Supply the leader's slot as
+  `leader` to select `winner`, `returner`, `firstLoss` and `secondLoss`.
+
+Exit 2 means invalid input. Exit 3 means no pair qualifies. Exit 4
+means every eligible pair includes the leader. On any failure, leave
+the voters up. A choice only plans the trial. The workers and the
+store still have to establish the result.
+
+Power off the two other voters and keep them off. Cleanly stop both
+survivors' normal services. Keep their original databases, credentials
+and identities in place. Index the lower node ID first. Derive both
+manifests from the same cut. If the selected log has an unapplied
+entry, record the incomplete attempt and use fresh guests. Never edit
+a log to make it eligible. Check both manifests before approval and
+allow time for all worker phases and the independent comparison.
+
+Run the following ignored entries in the store test binary, one exact
+test per process, with `--nocapture`. Keep directories private (0700),
+files at 0600 and each phase's full output private.
+
+1. Give `peer_exchange_lab::lab_prepare_pair` an absolute
+   `CANAVERAL_LAB_PAIR_INPUT` with only `lower.identity.json`,
+   `higher.identity.json`, `lower.approval.json` and `higher.approval.json`.
+   Set `CANAVERAL_LAB_PREPARE_DIR` to a new sibling path. This generates
+   fresh trial TLS credentials. Move each role directory to its own
+   guest and add a private copy of that voter's cold database as
+   `store.db`. No deployment key goes into either worker directory.
+2. Run `peer_exchange_lab::lab_pair_worker` on both guests together.
+   Set `CANAVERAL_LAB_DIR` to the guest's role directory,
+   `CANAVERAL_LAB_BIND` and `CANAVERAL_LAB_PEER` to the corresponding
+   guest addresses with port 21846, and `CANAVERAL_LAB_PHASE` to the
+   phase. Use the same binary on both sides. In `claim` require the
+   higher worker's exact `LAB-MARKER higher-converted-durable` line
+   before killing that worker. In `restart` require
+   `LAB-MARKER higher-receipt-confirmed` before killing it again.
+   Verify each child's signal exit and the lower worker's normal exit.
+   In `reopen` require both workers to exit successfully and each to
+   produce a new `export.db`. Neither worker publishes.
+3. Use the [competing worker check](../../docs/testing.md#recovery-by-approval)
+   on the winner. Put the original copies under
+   `$TMPDIR/canaveral-offline-rehearsal/` and the cold exports under
+   `$TMPDIR/workers/canaveral-offline-rehearsal/`. Use mode 0700 for
+   these directories and their parents. Use the same selectors on the
+   store and both companions.
+   Set `CVL_RETURN_PAIR` to the ordered slots (for example `c1,c3`),
+   `CVL_RETURN_WINNER` and `CVL_RETURN_OTHER` to the corresponding node
+   IDs, and `CVL_RETURN_C1` and `CVL_RETURN_C2` to their corresponding
+   addresses. Each role requires `CVL_TEST_PHASE1_RETURN` set to
+   `disposable-cN-only` for its own slot. The four-voter proof comes from
+   the frozen stores. The returner's checkpoint pins the destination.
+
+This is a test of the store and the guest companions. The workers use
+trial certificates. The return connection uses the installed enrolment.
+The losing store is a private copy, and its original installation does
+not switch epochs. Discard all trial materials and guests after grading.
+
+## Rehearse a planned control outage (proof 10)
+
+Use a fresh, disposable phase 1 installation on c1, h1 and h2. Keep
+the lab exclusive to this trial. Both the installed software and the
+test binary must come from trusted source. A test entry runs as root
+to start the normal sandbox. This procedure leaves the installation
+unsuitable for reuse. Discard these guests afterwards.
+
+1. Deploy one voter with ordinary renewal, protected host failover,
+   prepared renewal pins and the pinned VM media as for the unplanned
+   outage below. Build the Linux test executable with
+   `cargo test --locked -p canaverald --features native-host-fixture --bin canaverald --no-run`.
+   Check the SHA-256 digest on c1 and h1. Use a root-owned executable
+   where both service accounts can run it. Do not replace any installed
+   executable. The installed supervisor binary is the QEMU watchdog.
+2. Run each test as `EXE --ignored --exact TEST --nocapture --test-threads=1`.
+   Set `CVL_TEST_PHASE1_PROOF10` to `disposable-h1-only` on h1 and
+   `disposable-c1-only` on c1. For the unoptimised test harness set
+   `RUST_MIN_STACK=16777216` on c1. Set these only on the test units.
+   Use temporary systemd drop-ins in `/run/systemd/system`. Refuse
+   existing drop-ins. Check the original unit command, reset only
+   `ExecStart`, use the exact test invocation and set `Restart=no`.
+   Keep the installed users, directory settings, notification mode
+   and other unit restrictions. Reload systemd after each change.
+3. Before placing a workload, verify both hosts have empty VM scopes.
+   On h1 start `node_enrolment::supervisor::linux::lab_proof10::h1_supervisor_service`
+   in the supervisor unit. Preserve the installed command's leading
+   `+`. It launches `h1_supervisor_worker` as the supervisor user.
+   Keep the host daemon and all h2 software unchanged.
+4. Use the normal installed voter to [place the workload](#declare-the-lab-vm).
+   Give only h1 a budget. Require one Ready replica, a populated scope
+   on h1, no VM on h2 and ordinary grants for the same execution. Record
+   the boot IDs, term, execution identity, deadline and QEMU process
+   including its start time. Begin independent scope sampling on both hosts.
+5. On c1 make a fresh `proof10` directory under the installed daemon state
+   as `canaveral-core`, mode 0700. In the core unit run
+   `config::compose::proof10_trial::c1_sole_voter_clears_a_planned_outage_for_a_running_h1_vm`
+   as the installed daemon user. Confirm that it is serving and has
+   renewed the same execution. Start `node_enrolment::lab_proof10::h1_companion`
+   on h1 as `canaveral-core`. It connects to c1's lab enrolment address on
+   TCP 18460 after the request appears.
+6. In the private c1 directory publish `proof10.once` atomically, mode
+   0600, as the daemon user. Use the deployed installation ID and the
+   enrolled h1 node ID and incarnation. The shape for a new h1 is
+   `{"installation":"<uuid>","host":{"nodeId":"<uuid>","incarnation":1}}`.
+   Refuse stale files. Bound the wait and fail on any unit error.
+   The [confirmation procedure](../../docs/lab.md#planned-outage-on-an-installed-pair)
+   writes `proof10-cleared.json`. Check the test marker, positive margin
+   and expected bounds. Without clearance do not start an outage.
+7. Immediately stop the c1 core unit. Require `proof10-stopped.json`,
+   both test summaries (c1 and companion), the same controller boot,
+   a successful unit stop and the process gone within the ten-second
+   stop tail. Only remove the exact test override. Reload and verify
+   the original command. Leave the voter down for 104 seconds, longer
+   than the ordinary lease. Start the installed service. Require
+   the listener and renewal within the 120-second outage budget.
+8. Compare the voter receipts, supervisor records and scope samples
+   through the end of the extension. Reject a stop, replacement, second
+   execution or missed deadline. Measure times on their own boot clocks.
+   Report sample gaps and the assumed timing bounds with the results.
+   Keep the test channel, credential files and raw receipts private.
+
+### Crash the voter before acknowledgement
+
+On a **fresh** set of disposable guests, repeat steps 1 to 5. Add
+`CVL_TEST_PHASE1_PROOF10_CASE=pre-ack-negative-control` to the c1 and h1
+test units and the h1 companion. Use the same one-shot request as in
+step 6. This is a separate crash test. Never use a crash to start the
+planned outage above.
+
+The managed deploy script writes the mesh worker unit when it first
+installs the topology. A guest with an existing mesh keeps its old unit.
+On the fresh voter, verify that `canaveral-lab-mesh.service` has both
+`BindsTo` and `After` for `canaveral-core.service`. Starting the worker
+also starts the core, so install and configure the core first.
+
+1. Require the companion to report preparation, withholding of the
+   acknowledgement and successful completion. Match its confirmation ID
+   to the one in c1's new, private `proof10-preack.json`. Check the
+   schema `proof10-preack/1`, the case, the execution generation, the
+   200-second offer and `no_activation=true`. No marker means no result.
+   There must be no clearance or clean-stop marker.
+2. Verify the c1 unit still has the exact test override, `Restart=no`
+   and the test executable at its main PID. Send SIGKILL to that process
+   only, with `systemctl kill --kill-whom=main --signal=KILL canaveral-core.service`.
+   Require `Result=signal`, `ExecMainStatus=9`, no main PID and the original
+   process gone. A graceful stop, a panic or the ten-minute test timeout
+   fails the trial. There is no successful c1 libtest summary in this case.
+3. Keep sampling both hosts. Ordinary renewals may advance the deadline
+   until the crash. Check that the execution stops on its last ordinary
+   deadline and both scopes empty before the proposed extension would
+   end. Compare against the host request time on that same boot.
+4. Remove only the test override after verifying its contents. Reload
+   systemd and verify the original command. After 104 seconds down, start
+   the original service on the same state. Require a higher term, a single
+   Ready execution and fresh renewals for it. Record the scope sampling
+   gaps. Discard these guests.
+
 ## Prove an unplanned control outage (proof 10)
 
 `tools/lab/proof10-outage.mjs` rehearses the last sentence of
@@ -1749,14 +2031,91 @@ calibration and the claim, with what the run does not prove.
 
 ## Phase 1 proof 9 ingress expiry and catch-up
 
-This live trial remains open. Use the existing single-voter ingress issuer,
-an enrolled Linux ingress node, and separate client and backend paths.
+The [three-guest trial](cluster-results.md#a-missed-revocation-with-a-live-kvm-backend-on-20-december-2026)
+used a live voter and a Service port connected to a protected VM. Use
+the existing single-voter ingress issuer, an enrolled Linux ingress
+node and separate client and backend paths.
 Stage the phase 1 runtime above and use a control link that can be cut
 independently of the ingress data path. Phase 1 acceptance requires the
-stateless VM on the integrated workload network. The existing TCP service
-fixture can rehearse the cut while that integration is pending. The opaque
+stateless VM on the integrated workload network. The
+[direct variant](cluster-results.md#direct-ingress-to-a-protected-vm-on-21-december-2026)
+attaches the VM to a Service replica's allocated port in the lab. The opaque
 relay is disconnected in production. Run its trial separately once it has
 an integrated grant and packet path.
+
+The recorded trial used the [two-worker Service setup](#container-names-across-hosts)
+on fresh phase 1 slots c1, h1 and h2. Substitute h1 and h2 for c2 and
+c3 throughout, including their enrolled names. Install the restrictive
+transit rules **before** enabling forwarding on these guests. They start
+with forwarding off. Use the staged supervised binaries, keep the same
+mesh endpoints and give h1 both container and ingress roles. Enable
+`ingress` in its executor configuration and allow 65,536 open files.
+Declare a second port named `probe` at 8090 on the two-replica Service.
+Keep the original health check on port 8080.
+
+For the [recorded revocation](../../src/apps/daemon/src/config/compose/ingress_trial.rs),
+the ignored voter test takes the place of c1's final serve command.
+The [stream probe](ingress-vm/streams.mjs) runs as uid 65534 in each
+replica's network namespace. The h1 process answers tags. The h2 process
+copies bytes to port 8010 on a TAP connected only to the nested guest.
+Build that guest's media in the disposable ARM64 build guest with
+`bash tools/lab/ingress-vm/run.sh --media` and verify the included checksums
+after transfer. Use a TAP named `cvl-probe` with `198.18.250.1/30`
+inside the h2 task namespace. The guest uses `198.18.250.2`. Set
+`CNV_QEMU_CMDLINE='console=ttyAMA0 rdinit=/init panic=-1 cvl_mac=02:ce:00:00:00:04 cvl_streams=1'`.
+Keep the witness connection on the separate port 8011.
+This tests the VM through a fixture network attachment. The public
+Route still names the Service.
+
+For the direct variant keep the h1 responder. On h2 **omit the byte
+forwarder**. Use only a fresh disposable task namespace with a single
+verified project veth. Match its peer and alias against the project
+bridge in the mesh namespace. Refuse an unexpected address, another
+port, a default route or a different task. Keep the namespace open
+through the trial and check that its task still owns it.
+
+| Assigned h2 address | Kernel option | Project gateway | Allowed h1 ingress source |
+| --- | --- | --- | --- |
+| `10.128.0.2/26` | `cvl_streams=first` | `10.128.0.1` | `10.128.0.67` |
+| `10.128.0.66/26` | `cvl_streams=second` | `10.128.0.65` | `10.128.0.3` |
+
+Pass the original veth MAC as `cvl_mac` to the guest with the matching
+option in place of `cvl_streams=1`. Inside the task namespace, remove
+the assigned IPv4 address, bring the veth down and change its MAC to
+`02:ce:00:00:00:01`. Bridge that veth to `cvl-probe` on a new private
+`cvl-wire` bridge. The existing project bridge still provides the
+gateway and enforces the port rules. Give `cvl-wire` the witness address
+`198.18.250.1/30`. Add a host route to the assigned project address via
+`198.18.250.2` with that witness source so the executor's TCP check
+on port 8080 reaches the VM. Leave port 8090 unbound in the outer task.
+The guest accepts data only from the h1 ingress source. It counts
+neither health checks nor witness requests as data. Verify readiness
+again after boot. This attachment is a lab fixture. It does not add a
+VM backend type to the Route API.
+
+Restrict TCP 9000 on h1 to c1 and h1 in the guest firewall before
+publishing. The publisher permission requires the project member ID.
+Check for two Ready replicas and a serving listener before the cut.
+On each client, lane 0 opens new connections. Lane 1 seeks a stream
+to the retained responder and lane 2 seeks one to the VM. Each lane
+logs every attempt. After losing a held stream the client records
+whichever backend answers. Require repeated replies on the same
+connection from each intended backend before proceeding.
+
+Cut only TCP 18443
+between h1 and c1 for 34 s, then begin the same cut on h2 about 7 s
+later, leaving the mesh and the witness reachable. Check the actual
+deadline ordering before interpreting the result. Request the revocation
+only while both cuts are active. At this point the control view of the
+listener can already be pending. Check the original claim generation
+and both interruptions, then use the committed revocation and the
+acknowledgement records to judge whether the test ran.
+Compare each client's samples with
+the deadline or acknowledgement on its own machine. Save the two
+cut counters, mesh reports, ingress set observations, client tags,
+guest counters and both voter records. Withdraw the listener before
+stopping the responders, remove the TAP after the VM has stopped and
+stop the voter gracefully. Use fresh guests for a new run.
 
 1. Publish a TCP route with a backend to revoke and one to retain. From a
    separate client, keep streams active and attempt new connections. Tag
@@ -1789,6 +2148,47 @@ Record the actual workload, revisions, deadlines, clock uncertainty,
 captures, first and last delivery, and fault receipts in the
 [results log](cluster-results.md). A transport outage alone is insufficient
 evidence. The data path must remain available for the cut to test fencing.
+
+### A protected VM behind the Linux ingress gate
+
+This message-ordering trial uses one disposable ARM64 build guest
+with nested KVM. Use the default lab profile in a dedicated lab home.
+Set `SOURCE` to the checkout and `REF` to the commit to test. Create
+`cvl-lab-a` there once with `tools/lab/lab create cvl-lab-a`. Run the
+following from that checkout while the guest is running.
+
+```sh
+set -euo pipefail
+lab=tools/lab/lab
+worker=cvl-lab-a
+"$lab" sync "$worker" "$SOURCE" "$REF"
+"$lab" run "$worker" --root -- env DEBIAN_FRONTEND=noninteractive \
+  apt-get install -y --no-install-recommends conntrack ipxe-qemu
+test_bin=$("$lab" run "$worker" -- bash -ec '
+  set -o pipefail
+  export CARGO_BUILD_JOBS=1 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+  cargo build --locked -p canaveral-vm --example qemu-helper
+  cargo test --locked -p canaverald --features native-host-fixture --bin canaverald \
+    --no-run --message-format=json-render-diagnostics |
+    jq -ser "[.[] | select(.reason == \"compiler-artifact\" and
+      .target.name == \"canaverald\" and .profile.test and .executable != null)
+      | .executable] | select(length == 1) | first"
+')
+"$lab" run "$worker" --root -- bash tools/lab/ingress-vm/run.sh "$test_bin" \
+  /opt/canaveral-lab/target/debug/examples/qemu-helper
+```
+
+Use a fresh guest whose build user and tools you trust. The fixture
+runs the build user's test executable as root inside that guest.
+The [guest runner](ingress-vm/run.sh) uses the build guest's kernel,
+BusyBox and a static [probe](ingress-vm/echo.c). It records input hashes,
+runs the isolated network fixture in a bounded systemd unit and checks
+three test summaries. The protected VM runs under an unprivileged
+supervisor. Its only interface is a TAP bridged to a project attachment.
+The host leases, mesh plans and projections come from the respective
+test harnesses. The [checks](../../docs/testing.md#ingress-revocation-catch-up-evidence)
+cover a stale snapshot and the first current one. The trial leaves a
+deployed cut and a committed revocation to the procedure above.
 
 ## Provision and build
 

@@ -7,9 +7,9 @@
 //! confirmation and B defers it. In a second cut only A is reachable: A
 //! refuses H1 and keeps H2, while the unpinned B still promises to H1.
 //!
-//! No deferral hook, database edit or synthetic pin is used. The voters'
-//! simulated renewal clocks advance together and stand in for elapsed real
-//! time only to complete the waits in this isolated fixture.
+//! The follower-reservation test advances both simulated clocks together
+//! and uses no deferral hook. The installed split and its portable check
+//! use a separate helper below to defer the follower's confirmation.
 use super::*;
 use crate::node_enrolment::promise::Request as PromiseRequest;
 use canaveral_store::replication::{LossPinSlot, LossPinSummary, LossSubject};
@@ -84,6 +84,95 @@ async fn make_suspect(
     })
     .await
     .expect("the silent host did not become a suspect")
+}
+
+/// Stage the installed split's pending confirmation with the follower's
+/// deferral hook. The portable pair also exercises this after a voter restart.
+/// The callers have drained host traffic before restoring the quorum.
+pub(super) async fn stage_loss_pin(
+    stores: &[Arc<SqliteStore>],
+    simulation: &LossVoters,
+    index: usize,
+    affected: NodeActor,
+) -> tokio::task::JoinHandle<()> {
+    let writer = &stores[index];
+    let authority = writer.leader_command_authority().await.unwrap();
+    let suspect = make_suspect(writer, authority, affected).await;
+    simulation.defer_confirmation[1 - index].store(true, Ordering::Release);
+    // An unsuccessful proposal does not prove that the leader installed its
+    // wait. Require the store's own quorum barrier before advancing only this
+    // voter's simulated clock. No supervisor or guest clock moves with it.
+    writer
+        .prepare_loss_wait(authority)
+        .await
+        .expect("install the current leader's loss wait after the heal");
+    assert_eq!(
+        writer.loss_pin_summary().await.unwrap(),
+        LossPinSummary::default()
+    );
+    simulation.now[index].fetch_add(4 * LEASE_DURATION_NS, Ordering::AcqRel);
+    writer.refresh_promise_reservations().await.unwrap();
+    assert_eq!(writer.leader_command_authority().await.unwrap(), authority);
+    let command = loss(&suspect);
+    let submit = tokio::spawn({
+        let writer = writer.clone();
+        async move {
+            let result = writer.propose_leader_command(authority, command).await;
+            eprintln!("pending loss proposal returned {result:?}");
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(12), async {
+        loop {
+            // If completion races a read, take a final sample after it.
+            let finished = submit.is_finished();
+            if let Some(position) = writer.oldest_historical_loss_pin().await.unwrap() {
+                let pins = writer.historical_loss_pins(position).await.unwrap();
+                assert!(pins.iter().any(|pin| pin.subject == affected.into()));
+                assert_eq!(
+                    writer.loss_pin_summary().await.unwrap(),
+                    LossPinSummary {
+                        count: 1,
+                        oldest: vec![LossPinSlot {
+                            index: position,
+                            subject: affected.into()
+                        }],
+                    }
+                );
+                break;
+            }
+            if finished {
+                assert_eq!(writer.leader_command_authority().await.unwrap(), authority);
+                let current = writer
+                    .loss_detector_state()
+                    .await
+                    .unwrap()
+                    .0
+                    .into_iter()
+                    .find(|row| row.node == affected)
+                    .unwrap();
+                assert_eq!(
+                    current.liveness, suspect.liveness,
+                    "contact changed after the heal"
+                );
+                panic!("loss proposal finished without a durable pending pin");
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("durable pending loss pin");
+    assert_eq!(
+        stores[1 - index].loss_pin_summary().await.unwrap(),
+        LossPinSummary::default()
+    );
+    for store in stores {
+        assert!(store
+            .recorded_protected_host_loss(affected)
+            .await
+            .unwrap()
+            .is_none());
+    }
+    submit
 }
 
 async fn applied(store: &SqliteStore) -> u64 {

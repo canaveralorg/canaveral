@@ -984,6 +984,8 @@ fn eligible_frontier(
 }
 
 #[cfg(test)]
+mod peer_exchange;
+#[cfg(test)]
 mod tests;
 
 /// The installation recovery public key as this node last applied it.

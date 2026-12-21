@@ -3174,3 +3174,1072 @@ The private run logs have these SHA-256 digests.
 7ab3bc9fd86b0c8d1383c4777ea6eb2c059e729be0902a60ef70ba8e45764d60  held-grant
 79fa6c83850c4729235693e487ac11b11d649d43e6902962ac7d20a4480aa89b  crash
 ```
+
+## Two recovery workers on 20 December 2026
+
+At `bfde720c8`, [two store test processes](cluster.md#race-two-recovery-claims-proof-8)
+on separate ARM64 Ubuntu 24.04.5 guests exchanged competing claims using
+mutual TLS. Both guests ran kernel 6.8.0-147-generic on one Mac. The lower
+candidate ran on b, the higher on a. Each worker durably pledged to
+itself before opening its listener. The higher candidate converted to
+the lower candidate's pledge. Its own claim was refused.
+
+| Event | Guest | UTC reported by that guest | Seconds on that guest's boot clock |
+| --- | --- | --- | --- |
+| Self-pledge | b | 22:02:23.865 | 591.43 |
+| Self-pledge | a | 22:02:23.871 | 1750.45 |
+| Higher candidate started its claim | a | 22:02:23.875 | 1750.45 |
+| Higher candidate checked its own claim was refused | a | 22:02:24.070 | 1750.65 |
+| Conversion checked, reply withheld | a | 22:02:24.071 | 1750.65 |
+| Lower candidate started its claim | b | 22:02:24.072 | 591.64 |
+| Worker killed and reaped with SIGKILL | a | 22:02:24.073 | — |
+| Claim unanswered, receipt set incomplete | b | 22:02:24.086 | 591.65 |
+| Cold export of the selected image | a | 22:02:24.168 | 1750.74 |
+| Old-epoch open refused | a | 22:02:24.354 | 1750.93 |
+| Old-epoch open refused | b | 22:02:24.368 | 591.94 |
+| Identical reply on two fresh connections | a | 22:02:24.383 | 1750.96 |
+| Publication refused | a | 22:02:24.391 | 1750.97 |
+| Receipts collected | b | 22:02:24.399 | 591.97 |
+| Publication, retry and sole-voter start verified | b | 22:02:25.193 | 592.76 |
+
+Both guests ran the same test binary built from the pinned commit. The
+Mac waited for the runner to exit before starting the KVM trials below.
+The table records local observations. The clocks were not calibrated
+against one another, so the times do not order events across guests.
+The harness carried
+the frozen image separately over the management channel. The four-voter
+roster, stores, credentials, approvals and seed clock were fixtures. The
+first start used an in-memory Raft network. Neither guest was running a
+deployed recovery daemon, and the trial included no returning workload.
+The runner removed both private directories.
+
+```text
+8970a0204d41dc922e33438074ffeb0534207d88bf1efaaceaa46f094adc19af  store-test
+cd13fb6b9eefcc7377100eaab7cda3312961f65b427f68886765a6975c457d0c  private-run-log
+```
+
+## Ingress into a protected KVM guest on 20 December 2026
+
+At `bfde720c8`, [the nested KVM trial](cluster.md#a-protected-vm-behind-the-linux-ingress-gate)
+ran from 22:02:25 to 22:04:10 UTC in cvl-lab-a, an ARM64 Ubuntu 24.04.5
+guest on one Mac. The kernel was 6.8.0-147-generic and QEMU was 8.2.2.
+The VM answered twice on the same connection. It stayed reachable on a
+separate health port while the ingress path stopped delivering requests.
+All times below are nanoseconds since boot on the indicated machine.
+
+| Event | Ingress host | Guest counter sample | Guest connections / requests |
+| --- | ---: | ---: | ---: |
+| Baseline | — | 2048815084 | 0 / 0 |
+| First reply | 1764903930580 | 6019669086 | 1 / 1 |
+| New admissions observed closed | 1766188600276 | — | — |
+| Second reply on the established stream | 1777633727861 | 18749182175 | 1 / 2 |
+| Mesh deadline | 1783157676418 | — | — |
+| First post-deadline write attempted | 1783193762137 | — | — |
+| Established stream observed closed | 1783194013467 | — | — |
+| Fresh attempt refused after expiry | 1783194533961 | 24313283678 | 1 / 2 |
+| Refused with stale snapshot 11 | 1786460711812 | 27578272679 | 1 / 2 |
+| Refused with current snapshot 12 | 1789006523642 | 30126589389 | 1 / 2 |
+
+The first post-deadline check was 36.09 ms after expiry. This bounds
+the observation gap. It does not locate the exact instant of closure.
+Three connections to the retained backend succeeded after catch-up,
+the first at 1788039525435 on the host. The original guest boot
+answered every counter read. Its execution lease was separate. The VM
+was still running past its first due time. The renewed due time was
+1856487753127, the halt record appeared at 1856570674964 and the
+completion bound was 1858687753127. All three test processes passed.
+
+This exercised the packet filters, network namespaces, TAP, reactor and
+supervised VM with supplied mesh plans and ingress snapshots. No voter
+committed a revocation during a live partition. The trial used neither
+the production relay nor a VM Route in the public API.
+
+```text
+1594569ed2022036cd97782dc532caa6f3d4fbab61297a5de07a2b7bbcbbbc52  daemon-test
+a497ff5791dfff5169a174b73f586ba239ba53ce99c1295d6426d36bf9924357  private-run-log
+```
+
+## Ordinary renewal after maintenance on 20 December 2026
+
+At `bfde720c8`, the [supervisor socket tests](../../docs/lab.md#ordinary-renewal-after-an-installed-extension)
+ran serially on the same guest and daemon test binary as the ingress trial,
+from 22:04:10 to 22:08:22 UTC. Each ran one protected generation, counted
+one store confirmation and refused shutdown with `NoQualifiedTiming`.
+Each column is a separate run. Times are host boot-clock nanoseconds.
+
+| Event | Fresh ordinary grant | No further grant |
+| --- | ---: | ---: |
+| Original ordinary completion bound | 1957025500000 | 2087650500000 |
+| Installed maintenance due | 1977975000000 | 2108600000000 |
+| Installed maintenance completion bound | 1986475500000 | 2117100500000 |
+| Fresh request | 1957057836375 | — |
+| New ordinary due | 2046800000000 | — |
+| Same generation observed running | 1987495266479 | 2087684626223 |
+| Last execution upper bound on expiry | — | 2108677525601 |
+| Stopped observed | 1987636434819 | 2108733650138 |
+
+With a fresh grant, the live arm and durable record advanced together.
+The session and QEMU reported the original generation running more than
+one second beyond the maintenance completion bound. The test then
+requested a stop. Without the fresh grant the stop was automatic. Both
+tests exited successfully. These are VM state samples, with no workload
+progress counter. The signer, relay, controller samples and maintenance
+timing bound came from the fixture. The voter stayed up throughout.
+
+```text
+9505fd76f02a1d32a3db4ce721f289b4f552a2f0f59450986f2ba694d36f206c  private-renewal-log
+95e20dd4081d6d7192ffefd4a808c8d94c9c1e552e06293b339027c3a7777671  private-expiry-log
+```
+
+## A voter restart during maintenance on 20 December 2026
+
+On `cvl-lab-a`, the Ubuntu ARM64 worker, two runs of the
+[separate supervisor test](../../docs/lab.md#a-voter-restart-during-an-installed-extension)
+used a nested KVM guest and a single voter. Times are UTC for the outer
+command and nanoseconds on the worker's boot clock for VM events.
+The controller process remained alive in both runs. The test stopped
+its renewal listener and closed the voter store. Only after the
+supervisor saw the same generation running past its ordinary completion
+bound did the voter reopen, elect itself in a higher term and reopen the
+listener. The ordinary grant came over a fresh mutual TLS connection.
+
+### Store restart without clearance
+
+The `cb0f08030` test binary ran at 22:29:55–22:33:11. This revision
+stopped the voter as a fault, without asking for shutdown clearance.
+The host ran through a 120 s maintenance offer on the fixture bound.
+Both test processes passed.
+
+| Observation | Boot time | Bound |
+| --- | ---: | ---: |
+| Boot marker | 3410030517887 | Initial due 3493878840269 |
+| Running before voter restart | 3508114102348 | Ordinary completion 3508085095690 |
+| Running after the new grant | 3537327071686 | Maintenance completion 3537296740341 |
+| Watchdog halt record observed | 3598237725481 | Renewed due 3598114800510 |
+| Stopped observed | 3598241651331 | Renewed completion 3600314800510 |
+
+The same binary reran the [ingress trial](#ingress-into-a-protected-kvm-guest-on-20-december-2026)
+with the guest probe from `15ff29b12` at 22:33:18–22:35:04.
+The first write after the deadline at 3636767875652 came 32.33 ms
+later. The established stream was closed by 3636800434448. The guest
+reported one connection and two requests at expiry, with stale state
+and after catch-up. Three new admissions to the retained backend
+succeeded. All three test processes passed. This run still supplied
+the mesh plans and snapshots.
+
+```text
+37529bbb53760a4ce8dad05ffe1e4d4d6d98437eb205051e00787860726039ec  daemon-test-binary
+8929ab25d4b0c362febbd53da59eb1e62ba1f2f0e8df55e89d469aa118a107ed  private-restart-log
+508bd613615a84e931d9a77aa1a5ac8ad8dccc915dab62634010488666529ee8  private-ingress-repeat-log
+```
+
+### Store restart with authenticated confirmation
+
+The worker ran `46fe95e7c` from 22:37:33 to 22:40:49. The test
+listener refused an unauthenticated client. The store rejected the
+other enrolled host's acknowledgement and confirmation for the running
+host. It counted the real sender once. With fresh applied state the
+shutdown gate refused both missing timing and a 200 s outage. Using
+the 160 s offer and fixture timing, it allowed 110 s with 24.295 s
+to spare. Closing the voter took 1.535 ms. From that close to the
+return of the renewal listener took 92.575 s. After election, the
+gate refused the prior term's clearance.
+
+| Observation | Boot time | Bound |
+| --- | ---: | ---: |
+| Boot marker | 3868030369947 | Initial due 3951952158029 |
+| Running before voter restart | 3966180554167 | Ordinary completion 3966158323316 |
+| Running after the new grant | 4035350646361 | Maintenance completion 4035328349621 |
+| Watchdog halt record observed | 4056293682455 | Renewed due 4056182427904 |
+| Stopped observed | 4056295194486 | Renewed completion 4058382427904 |
+
+Both test processes passed. One execution remained admitted. Its arm
+and durable record carried the renewed deadline. The halt record
+appeared 111.25 ms after that deadline, within the 2.2 s allowance.
+
+The test listener and relay carried the maintenance frames over mutual
+TLS and stayed up during the stop. The supervisor used its binding
+directly. The real renewal listener handled the new ordinary grant.
+Both sides shared a boot clock. This demonstrates the shutdown decision
+under supplied timing and VM state at the recorded samples. It leaves
+independent clock qualification, the deployed maintenance channel and
+an actual controller process shutdown open.
+
+```text
+7586abe0d2f57408a056f7d0f21f19836234edb1c1f57ff9b05624c758887940  daemon-test-binary
+05a113c9ea1501d6c580736066501086bf4022837f7dbcb2c16603519aa2be5d  private-authenticated-restart-log
+```
+
+## A missed revocation with a live KVM backend on 20 December 2026
+
+At 22:45:43–22:47:26 UTC, three fresh ARM64 Ubuntu guests on one
+Mac ran [the single-voter ingress trial](cluster.md#phase-1-proof-9-ingress-expiry-and-catch-up).
+The supervised runtime came from `923374e74`. The clients came from
+`46fe95e7c` and the guest probe from `15ff29b12`. The voter on c1 and
+the ingress host h1 each ran a client. Each client opened new connections
+and kept two streams active. One stream reached the local responder,
+the other the VM.
+
+A TCP Route on h1 port 9000 selected the two Ready replicas of a Service
+on different hosts through their declared port 8090. The responders used
+the replicas' actual project network namespaces. On h1 a small responder
+echoed the request tags. On h2 a byte forwarder connected the Service
+port to a protected stateless KVM guest on a private TAP. Only the guest
+generated its replies. A separate connection from h2 to the guest sampled
+its boot, clock, last tag and counters without going through ingress.
+The ingress listener accepted only c1 and h1 in the lab.
+
+The guests cut only the host connections to c1's control port 18443.
+WireGuard, the client connection to port 9000 and the guest's observation
+path remained available. Cutting h2 later kept its last mesh deadline
+beyond h1's. The one-shot voter test called the store's administrative
+revocation operation on h2's mesh key. It read back the fence, the
+outstanding acknowledgement from h1 and then the committed acknowledgement.
+
+| Event | Machine | Time since boot (s) |
+| --- | --- | ---: |
+| Control cut active | h1 | 239.99 |
+| Control cut active | h2 | 201.64 |
+| Revocation 941 read back | c1 | 297.593876084 |
+| Last reply from the guest on the held stream | c1 | 304.71 |
+| Last reply from the guest on the held stream | h1 | 255.74 |
+| Both held requests timed out | h1 | 256.29 |
+| Last mesh deadline at revision 888 | h1 | 258.417885731 |
+| First sampled empty admission and flow sets after expiry | h1 | 258.56 |
+| Mesh report first showed expired | h1 | 258.94 |
+| Last mesh deadline at revision 918 | h2 | 217.899259170 |
+| Control link restored | h1 | 274.01 |
+| Mesh report open at revision 1006 | h1 | 274.64 |
+| Acknowledgement of 941 read back | c1 | 323.729835143 |
+| Control link restored | h2 | 235.65 |
+| First retained reply after the gap | c1 | 333.39 |
+| First retained reply after the gap | h1 | 284.41 |
+
+The 34 s cuts dropped 227 control packets on h1 and 191 on h2. Both
+clients received guest replies for more than seven seconds after c1
+recorded the revocation. On h1 the last successful new connection
+returned at 241.89 s. The next one was refused at 242.04 s. The first
+request after the last reply on the established guest stream went out
+at 255.79 s. Its timeout ended 2.13 s before h1's mesh deadline. The
+observations show that traffic stopped early. They do not identify
+which restriction first interrupted the stream.
+
+The guest received 655 requests on 18 connections. Each
+request matched a unique client tag. Its final request arrived at guest
+boot time 18.293874008 s. All 532 independent reads reached the same
+boot, through 82.000685122 s, with no later connection or request.
+
+| Client | Attempts | VM replies | Retained replies | No reply | Retained replies after reopening |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| h1 | 3,705 | 326 | 1,979 | 1,400 | 1,638 |
+| c1 | 3,633 | 329 | 1,935 | 1,369 | 1,620 |
+
+Neither client received a reply from expiry through the acknowledgement.
+Even on c1's own clock, the first successful post-cut request began more
+than 9.66 s after the acknowledgement read. Only h1's backend returned.
+The kernel observations showed both tuples before expiry and only h1's
+after reopening. Of 519 samples, one could not read the namespace at
+284.09 s during replacement. The adjacent tables at 283.94 and 284.26 s
+had three default-drop chains and no backend sets. The next sample, at
+284.41 s, had only h1's address. The listener closed on withdrawal and
+both temporary cut tables were gone. Both VM test processes and the
+voter test exited successfully.
+
+The client and filter samples use 10 ms uptime readings. The observed
+UTC minus uptime range on each worker was 10 ms. This gives no bound
+on inter-machine skew. The comparisons with the lease and acknowledgement
+use the corresponding machine's own clock. Sampling cannot pinpoint the
+last forwarded packet. The [separate stale-snapshot trial](#ingress-into-a-protected-kvm-guest-on-20-december-2026)
+checked reordering. This run exercised a real Service Route over the mesh,
+with a fixture connection from its backend to the VM. It did not expose a
+VM directly as a Route backend, test the opaque relay or call an operator
+revocation API.
+
+```text
+80cec5adce209c20788e8771c7af6983bff7d46860df3973ff6f8a423246f415  phase1.json
+a4abf39e6e3fb5206b997029bf74eededc458dde1b3a1339ae55b76c17170f08  private-log-checksums
+```
+
+## A returning voter with a held execution on 20 December 2026
+
+Four Ubuntu 24.04 ARM64 guests on one Mac ran the phase 1 build from
+`923374e74`. Two were voters and two were KVM hosts. The build manifest
+SHA-256 was
+`80cec5adce209c20788e8771c7af6983bff7d46860df3973ff6f8a423246f415`.
+The store test binary from `6c6eb8727` had SHA-256
+`6762a8878d177ef8fb5c18ee5e1c00ee638174ebc670f11a3949f982a6d32813`.
+Times below are UTC. Boot times in seconds are local to the specified guest.
+
+### Two approved copies
+
+In each trial the lab powered off c2 and stopped c1's daemon before
+copying the store. A short-lived CLI approval named the frozen cut.
+The [offline rehearsal](../../docs/testing.md#recovery-by-approval)
+ran without the network as uid 65534 on a fresh private copy on c1.
+The original store and identity hashes matched before and after each
+run. The deployed installation never opened a published copy.
+
+| Trial | c2 power-off request | Result on the copy |
+| --- | --- | --- |
+| `return-lost`, before placement | 22:57:02.108 | The lost node joined in quarantine, survived restart and passed cleanup and drain. |
+| `held-return`, c2 leading term 2 | 23:15:11.545 | The same sequence completed with a protected execution. Both isolated starts carried the old grant. |
+
+Both sources had zero unapplied entries. Each winner refused the old vote
+and append, early learner admission and four incorrect cleanup reports.
+The store refused four old-incarnation inventory and placement commands
+and accepted four matching controls at the new incarnation. The return
+restored no control role, CA or vote. Peer identity, the empty cleanup
+report and the timing profile were test inputs. Replication used an
+in-memory network.
+
+Two earlier attempts on the first image exposed assumptions in the
+rehearsal. Its operator command needed a synthetic session absent from
+the deployment. The existing voter receipt queue also had a prefix.
+The passing driver uses node-issued commands on deployed data and checks
+that expected receipts append without changing that prefix. The synthetic
+test still covers the operator command.
+
+During the second run, from 23:15:11 to 23:15:22 including the fault,
+the driver found one execution, one permit and one valid, restorable
+confirmation. All five comparisons through the returned node's restart
+matched the source. There was no new execution or new-epoch confirmation.
+The two private output files had SHA-256
+`ef1f3bf1ecc1d2bcf8740095f415cd5cdf8c73fd875853e4f5ebf6341225074d`
+and `f76d5433b438a0ceb8f4b8f35c990c5ea412add78ed6e530baa0b0f716fb50c9`
+in trial order.
+
+### The original installation after the second cut
+
+The supervisor on h1 recorded a stop at boot time 1315.832545248 with
+a last deadline of 1316.010074985. Restarting the original voters gave
+c1 term 3. The renewal pin stayed at index 62. The supervisor records
+on h1 and h2 named different executions. Six status reads showed the
+replica Ready at generation 1.
+
+| Host | Samples with a QEMU process in a VM scope | Adjacent sample without that process |
+| --- | --- | --- |
+| h1 | 415 from 23:14:59.445 to 23:16:42.947 | 23:16:43.199 |
+| h2 | 199 from 23:17:09.950 to 23:17:59.451 | 23:17:09.698 |
+
+There were 721 samples per host, with at most 270 ms from the start
+of one read to the end of the next. Neither series showed a second
+VM or an overlap. The samples leave gaps and the guest clocks were
+not calibrated against each other. These observations cover a restart
+in the original epoch. Automatic rejoin and a duplicate-free return
+after an approved live epoch change remain open.
+
+## Return over an enrolled channel on 20 December 2026
+
+At `77d8d6c20` the [two-worker rehearsal](cluster.md#race-two-recovery-claims-proof-8)
+ran from 23:20:49 to 23:20:56 UTC. Guest b built the store test executable
+with SHA-256 `6762a8878d177ef8fb5c18ee5e1c00ee638174ebc670f11a3949f982a6d32813`.
+The two Ubuntu ARM64 guests on one Mac used new four-voter fixture stores
+and certificates. Guest a had the higher candidate ID, b the lower.
+Each time is a guest's reading. Boot times are comparable within one guest.
+
+| Event | Guest | UTC | Boot seconds |
+| --- | --- | --- | ---: |
+| Pledged locally | b | 23:20:51.203 | 88.91 |
+| Pledged locally | a | 23:20:51.312 | 154.43 |
+| Claim went unanswered, no receipt collected | b | 23:20:51.427 | 89.13 |
+| Conversion durable, reply withheld | a | 23:20:51.433 | 154.56 |
+| Worker killed on that marker | a | 23:20:51.435 | — |
+| Old-epoch open refused | b | 23:20:51.701 | 89.41 |
+| Old-epoch open refused | a | 23:20:51.708 | 154.83 |
+| Replayed identical receipts | a | 23:20:51.738 | 154.86 |
+| Publication refused | a | 23:20:51.747 | 154.87 |
+| Sole-voter publication verified | b | 23:20:52.519 | 90.23 |
+| Joined in quarantine | a | 23:20:53.564 | 156.69 |
+| Quarantine survived restart | b | 23:20:54.336 | 92.04 |
+| Promotion survived restart | b | 23:20:55.500 | 93.21 |
+| Earlier incarnation refused on the channel | a | 23:20:55.520 | 158.64 |
+| Report from new incarnation applied | b | 23:20:55.537 | 93.24 |
+| Original store unchanged and surrendered | a | 23:20:55.550 | 158.67 |
+| Return verified | b | 23:20:56.278 | 93.98 |
+
+The winner pinned the returning peer's key from the committed node row.
+The old epoch, an unenrolled key and an early attempt to use the next
+incarnation failed on the channel. The winner rejected the wrong sender,
+a stale watermark and a wrong enrolment key before accepting the exact
+empty report. Its direct store checks also refused old-epoch Raft traffic
+and commands to the earlier incarnation. The return granted no control
+role or vote.
+
+The claim, replay and return crossed real mutual TLS connections. The
+runner transferred the selected database separately. The source roster,
+approvals, cleanup report, clock and drain bounds were fixtures. Raft
+used an in-memory network. The workers ran no deployed daemon or workload.
+
+## A planned outage with the installed supervisor on 20 December 2026
+
+Three Ubuntu 24.04 ARM64 guests on one Mac ran the
+[planned outage procedure](cluster.md#rehearse-a-planned-control-outage-proof-10)
+with one stateless Linux VM under nested KVM. The installed build was
+`923374e74`. The test executable from `1b25a806a` had SHA-256
+`d0d91854f90a7cf3f5af8bd513e4340e5365aff93f2651c6d26ba857989c4c04`.
+It ran in the supervisor unit on h1 and temporarily in the core unit
+on c1. The original core executable placed the workload and took over
+again after the outage. The trial checked the original unit command,
+including its config, state and runtime paths. The test read those paths
+from the system defaults and used the installed configuration.
+
+An earlier installation exposed three setup errors. The debug test
+exhausted its stack on c1. The placement tool correctly refused to
+use the test executable as the installed voter. On h1 the test worker
+tried to launch the test harness as a QEMU watchdog and the VM failed
+to start. No outage was credited. The successful run used a fresh
+installation, a 16 MiB test thread stack on c1, ordinary placement
+before replacing the voter and the installed watchdog on h1.
+
+### One execution across the stop
+
+The supervisor on h1 recorded one execution on one boot. Its
+last ordinary deadline before maintenance was 618.203736614 s since
+host boot. The test companion sent the maintenance exchange over a
+separate mutual TLS connection. The voter authenticated h1, matched
+the only running execution and found no placement in flight. It
+committed the offer at index 579 and the activation at 582. The
+confirmation satisfied the store's solicitation. The gate refused
+missing timing and 400 s of downtime. It cleared 120 s with a margin
+of 50.541122305 s under the test timing.
+
+| Observation | Guest | Time since boot (s) |
+| --- | --- | ---: |
+| Host sent the request for 200 s | h1 | 530.100569784 |
+| Clearance | c1 | 566.076349541 |
+| Serving returned after SIGTERM | c1 | 566.125637455 |
+| Unit inactive and process gone, upper bound | c1 | 566.14 |
+| Original QEMU process still present with voter down | h1 | 630.25 |
+| Original executable listening again, upper bound | c1 | 670.26 |
+| First ordinary grant decision after restart | c1 | 671.996368610 |
+| Decision matching the first new deadline applied by h1 | c1 | 676.048422828 |
+| Installed maintenance due time | h1 | 729.1 |
+| Deadline on the first ordinary extension after restart | h1 | 730.201331068 |
+| Maintenance completion bound | h1 | 737.6005 |
+| Final sample of the same QEMU process | h1 | 834.81 |
+
+The unit exit and listener bounds include one 10 ms tick for the
+resolution of the guest's uptime reading. The upper bound from clearance
+to confirmed process exit was 63.651 ms. The operator left c1 down for
+104 s. The listener was back 104.135 s after serving ended. Control
+was inactive on either side
+of the separate h1 observation at 630.25 s. The restored voter reported
+term 3. It granted 72 ordinary requests in the post-restart capture.
+The first two carried deadlines shorter than the extension. The
+supervisor logged 70 later deadlines, the first at 23:34:26.858 UTC.
+
+From 23:32:11 to 23:37:41 UTC each host recorded 1,651 samples. The
+largest gap from the start of one read to the end of the next was
+220 ms. Every h1 sample had one VM scope with the same execution
+generation, QEMU PID and process start time. Every h2 sample had none.
+The supervisor logged no stop and the final control read showed one
+Ready replica with zero exits and restarts. The joined clearance and
+stop markers had SHA-256
+`add84ee7ee607463277f53b3510ad7fd852e6a62ee997e515d21a876a7a7bfd2`.
+
+This measures a single installed pair with a test controller, companion
+and worker. The assumed bounds were one second of lost time on the host,
+a host clock up to 10% fast, a controller clock up to 10% slow and a
+ten-second stop tail. The run did not qualify those bounds or exercise
+a shipping shutdown command. The observations cover VM continuity,
+with gaps between samples. There was no in-guest progress counter.
+
+## Voter crash before acknowledgement on 21 December 2026
+
+**The original workload stopped on its ordinary lease. The first
+replacement became Ready after the voter restarted.** Together with the
+[planned stop](#a-planned-outage-with-the-installed-supervisor-on-20-december-2026)
+and the [unplanned outage](#ordinary-expiry-with-one-voter-on-20-december-2026),
+this covers the three outcomes of item 10 in the Linux VM lab.
+
+We followed the [crash procedure](cluster.md#crash-the-voter-before-acknowledgement)
+on fresh Ubuntu 24.04 ARM64 guests on one Mac. The sole voter c1 served
+two hosts. Only h1 had a placement budget. A single stateless Linux VM ran under
+nested KVM. The installed software came from `923374e74`. The unoptimised
+test executable from `f35b95238` had SHA-256
+`f33467ba436aec3b4dd6c7b79cdd77ff69fec1c03be251ad9d5a418a86756b45`.
+It used the same installed watchdog and test-only maintenance path as
+the planned stop. The supervisor passed its acknowledgement to the
+companion, which withheld it from c1. Preparation alone conferred no
+new lease.
+
+### A worker that survived the voter
+
+An earlier run on 20 December failed the return check. After a SIGKILL
+the core unit lost its runtime directory. The old mesh worker still
+listened in its namespace, but the socket at `/run/canaveral-core/mesh.sock`
+was gone. Both hosts reported no verified direct path to c1. The voter
+granted the same initial authority 23 times for the next execution.
+It never started. Restarting just the mesh worker restored both paths.
+A later execution started with under two seconds of authority left and
+stopped. The fourth permit reached Ready. We discarded those guests.
+
+The deploy script from `9218a52be` installed the new worker unit on
+fresh guests. The installed binaries stayed at `923374e74`. The fresh
+run observed its PID become zero and its socket disappear while c1 was
+down. Starting only the installed core service brought up a different
+worker, restored the socket and re-established both paths. No manual
+worker restart was needed.
+
+### The ordinary deadline still controlled the stop
+
+The supervisor on h1 prepared a 200 s offer at 00:06:30.125 UTC.
+After a three-second quiet interval, c1 found the offer at index 1096,
+no activation, the same single admitted execution and no placement in
+flight. The companion confirmed the same marker and exited successfully.
+Only then did the operator send SIGKILL to the test voter. Systemd
+reported `Result=signal`, `ExecMainStatus=9` and `MainPID=0`. We
+verified that the process was gone. There was no shutdown clearance
+or clean-stop marker. We did not collect a libtest summary from that
+process. Its termination by signal was the required outcome.
+
+| Observation | Guest | Time since boot (s) |
+| --- | --- | ---: |
+| Maintenance request sent | h1 | 395.620488024 |
+| Preparation complete | h1 | 395.702014384 |
+| No activation observed | c1 | 434.516071805 |
+| Voter process gone | c1 | 434.87 |
+| Last ordinary grant deadline | h1 | 487.329101480 |
+| Calculated watchdog deadline | h1 | 487.075 |
+| Supervisor confirmed the stop | h1 | 487.195046834 |
+| First sample after the stop with an empty scope list | h1 | 487.22 |
+| Installed voter listening again | c1 | 539.36 |
+| First replacement grant decision | c1 | 555.438940521 |
+| First sample of the new QEMU process | h1 | 523.81 |
+| Deadline had maintenance activated | h1 | 594.6 |
+
+Each clock is local to its guest. Uptime samples have 10 ms resolution.
+The operator held the voter down for 104 s. The interval from observing
+the old process gone to finding the listener was 104.49 s. On h1 ordinary
+renewals continued until the crash. The calculated watchdog deadline
+subtracts 250 ms from the last ordinary deadline and rounds down to
+25 ms. The hypothetical maintenance deadline instead adds 200 s to
+the request time, subtracts the one-second test allowance and rounds
+down to 25 ms. The supervisor confirmed an unrequested halt 120.046834 ms
+after that calculated time. We did not observe the watchdog timer
+directly. Both hosts were empty before the installed voter started.
+
+The single execution stopped 107.405 s before the hypothetical
+extension. The lack of activation, the supervisor's last ordinary
+deadline and the observed halt show that the offer never extended that
+lease. The installed voter returned in term 3. We did not inspect the
+old offer after restart. The next execution launched
+at 00:08:38.243184 UTC. Control recorded 64 successful renewals for
+that execution. The supervisor recorded 65 distinct ordinary deadlines
+including the initial one. The final control read showed one Ready
+replica with zero exits and restarts.
+
+From 00:06 to 00:11 UTC each host recorded 1,651 scope samples. On h1
+the final sample of the original VM was at 487.02 s, and the replacement
+was present through 698.02 s. On h2 every sample was empty. There were
+no observed overlaps or races. The largest sample gaps were 220 ms on
+h1 and 210 ms on h2. These observations cover process presence with
+gaps. They do not measure progress inside the VM. The pre-acknowledgement
+marker had SHA-256
+`c3f0c4ca90d6a42d8429d077033309b90e84bccae627d445322d42b8110d640f`.
+The maintenance path still uses a test companion and assumed timing.
+The run grants no production shutdown authority.
+
+## Direct ingress to a protected VM on 21 December 2026
+
+**The Linux lab passed the ingress case of item 9.** The ingress
+host missed a committed revocation. On the compared host clocks the
+last VM reply preceded the ingress deadline. The guest received no
+further requests. When forwarding resumed, only the retained backend
+answered. A comparison without a revocation saw the VM answer again.
+
+Three Ubuntu 24.04 ARM64 guests on one Mac ran the
+[direct attachment trial](cluster.md#phase-1-proof-9-ingress-expiry-and-catch-up).
+They used the supervised binaries built from `923374e74`. The guest
+image came from `0cdba9c51`. Both runs used the same VM image and
+supervised binaries. The installation had one voter
+on c1, ingress and the retained responder on h1, and the protected VM
+on h2. We published a TCP Route to the Service on h1's port 9000,
+reachable only by c1 and h1.
+
+The stateless nested KVM guest owned the Service replica's address
+`10.128.0.2`, its MAC and ports 8080 and 8090. The task namespace
+bridged the project veth to the TAP. No host process forwarded bytes
+to the VM. The guest accepted data only from the ingress attachment
+at `10.128.0.67`. Its health check and the independent counter reader
+used separate ports. The other backend was `10.128.0.66`. Both
+replicas reported Ready and the listener reported serving before
+the interruption.
+
+### Comparison without a revocation
+
+The first run used clients from `0cdba9c51`. The runner required the
+listener to report serving again during the interruption. Control
+already reported pending during the cut. The runner exited with an
+error, and we verified that there was no request, commit or
+acknowledgement file. The voter test on c1 exited with status 101 when
+we stopped it before a revocation. This run is a reachability check
+only. The later run used different clients.
+
+The two 34 s cuts still showed what happened without it. Both clients'
+persistent connections initially went to the retained backend. New
+connections reached the VM. The VM supplied 35 replies before expiry
+and 167 after reconnection. We repeated the trial with fresh guests
+and required a persistent stream to each backend on each client before
+interrupting control. The runner checked the original claim generation
+during the cut.
+
+### Revocation while both hosts missed control
+
+The clients in this run came from `b4e21695d`. We interrupted only
+TCP traffic to and from c1's port 18443 on each host. The ingress daemon
+kept running. We did not test a daemon stall. The cuts dropped 250
+packets on h1 and 196 on h2. The
+test voter committed the revocation of h2's mesh key through the store,
+checked that h1 still owed an acknowledgement, and recorded receipt
+of that acknowledgement against the same revision. Neither host saw
+revision 776 during its interruption. Both held VM streams still
+returned replies for over five seconds after the commit.
+
+| Event | Machine | Time since boot (s) |
+| --- | --- | ---: |
+| Ingress control cut active | h1 | 197.07 |
+| Last reply on a new connection before the gap | h1 | 198.74 |
+| Next new connection refused | h1 | 198.89 |
+| First empty admission set observed | h1 | 199.57 |
+| Backend control cut active | h2 | 164.32 |
+| Revocation 776 read back | c1 | 244.912527690 |
+| Last reply from the VM on the held stream | c1 | 250.67 |
+| Last reply from the VM on the held stream | h1 | 211.03 |
+| Next request on that stream timed out | h1 | 211.58 |
+| Mesh deadline at revision 716 | h1 | 213.544641515 |
+| First expired mesh report observed | h1 | 213.55 |
+| First empty flow set observed after expiry | h1 | 213.65 |
+| Mesh deadline at revision 769 | h2 | 183.784835575 |
+| Ingress control link restored | h1 | 231.08 |
+| Open mesh grant at revision 843 observed | h1 | 231.86 |
+| Acknowledgement of 776 read back | c1 | 271.595532821 |
+| Backend control link restored | h2 | 198.34 |
+| Only the retained address in the reopened packet gate | h1 | 238.35 |
+| First retained reply after the gap | h1 | 238.39 |
+| First retained reply after the gap | c1 | 278.03 |
+
+The ingress clock is the relevant clock for expiry. The next request on the held
+stream to the VM timed out about 1.96 s before the mesh deadline.
+The live samples do not isolate which restriction stopped traffic first.
+The recorded uptime resolution was 10 ms. Paired UTC and boot readings
+on each host varied in offset by at most 10 ms. The two mesh deadlines
+were about 10.1 s apart on the paired UTC readings, with the backend
+expiring later. The first
+successful post-gap request on c1 started at 278.02 s, over 6.42 s
+after c1 read back the acknowledgement on that same clock.
+
+| Client | Attempts | VM replies | Retained replies | No reply | Retained replies after reopening |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| h1 | 3,714 | 395 | 1,985 | 1,334 | 1,605 |
+| c1 | 3,643 | 374 | 1,968 | 1,301 | 1,579 |
+
+The VM processed 769 tagged requests on 44 connections. Its final
+request was at 31.327320181 s on the nested guest clock. All 532
+independent counter reads reached the same boot. The final 336 saw
+no change to either count through 81.834170663 s. The independent
+reader on h2 first saw the final counts at 00:30:55.316 UTC. The
+ingress deadline maps to about 00:30:57.74 UTC on h1. This compares
+observations on the outer hosts without equating the nested guest clock
+to either host clock. The reader finished about 11.2 s before the clients.
+The clients saw only
+retained replies in that final interval. All 525 packet
+gate reads succeeded. Each showed three default-drop chains. Both
+backend tuples appeared together before expiry. No later read after
+expiry showed the revoked tuple. Both control cuts were gone and the
+listener closed on withdrawal. The two VM test processes passed.
+We stopped the c1 voter only after its acknowledgement read-back.
+Its test summary reported one pass and systemd reported exit 0.
+
+The [message-level fixture](../../docs/testing.md#ingress-revocation-catch-up-evidence)
+separately checks the precise lease boundary and a stale snapshot
+arriving after a fresh mesh grant. The cut did not force that order.
+The VM attachment, supervisor grant and administrative revocation
+were test inputs. The Route still names a Service. This trial covers
+Linux ingress only. It does not establish a public VM Route API,
+operator revocation command or a working relay.
+
+## A crash after the recovery receipt was confirmed on 21 December 2026
+
+The [two-guest trial](cluster.md#race-two-recovery-claims-proof-8)
+ran from 00:51:52 to 00:52:00 UTC. Guests a and b ran Ubuntu 24.04 on
+ARM64 on one Mac. The store test executable built on b from `6deeec98d`
+had SHA-256
+`5ad92938baa459ff3c84b5d073210099ab6e9bf7cafea74877937eae20fab121`.
+The runner and peer exchange sources matched `d28fe7268`. Guest a held
+the higher candidate ID, b the lower one. Boot readings are in seconds
+on the named guest. The process observer recorded only UTC for each kill.
+
+| Event | Guest | Boot | UTC |
+| --- | --- | ---: | --- |
+| Durable self-pledge | b | 157.10 | 00:51:54.310 |
+| Durable self-pledge | a | 207.77 | 00:51:54.485 |
+| Claim unanswered, receipt missing | b | 157.32 | 00:51:54.532 |
+| Durable conversion, reply withheld | a | 207.83 | 00:51:54.539 |
+| First worker killed | a | | 00:51:54.541 |
+| Two identical replies on fresh connections | a | 208.37 | 00:51:55.087 |
+| Recorded receipt confirmed on the channel | b | 157.88 | 00:51:55.093 |
+| Issuer confirmed its own receipt | a | 208.39 | 00:51:55.101 |
+| Publication refused | a | 208.40 | 00:51:55.113 |
+| Second worker killed | a | | 00:51:55.115 |
+| Winner started from its publication | b | 158.67 | 00:51:55.880 |
+| Normal replicated open refused on a fresh process | a | 209.29 | 00:51:56.002 |
+| Collection and publication still refused | a | 209.30 | 00:51:56.015 |
+| Sole voter restarted | b | 159.55 | 00:51:56.760 |
+| Quarantine survived restart | b | 161.36 | 00:51:58.573 |
+| Earlier incarnation refused on a new channel | a | 212.93 | 00:51:59.645 |
+| Return verified | b | 163.27 | 00:52:00.484 |
+
+The second kill required the receipt that b read back from disk to
+match the one a had issued. The protocol establishes that ordering
+without comparing guest clocks. Both kills targeted the higher worker
+and ended it with SIGKILL. A fresh worker had to get
+`RecoverySurrendered` when it opened the original store, with the
+records unchanged. The runner exited successfully. Neither guest
+retained a test directory or a listener on the trial port.
+
+These are store test processes with a four-voter fixture, fresh TLS
+credentials and a test clock. The trial shows exclusion at store open
+after acknowledgement. It did not attempt an election between deployed
+daemons, reboot a guest or run a workload.
+
+## Return from a second boot on 21 December 2026
+
+The returning controller confirmed its new incarnation after a real
+power-off and a **second** boot. Its first boot failed before it
+connected. The failure and the correction belong to the same trial.
+The recovered store remained private and never dispatched a replacement.
+
+Two control-only guests and two Linux hosts ran on one Apple silicon
+Mac. Each host ran one stateless VM under nested KVM. The installed
+binaries came from `923374e74`. The two-host stop measurements and 20
+clock receipts yielded measured lab profile 1. Both voters applied it,
+both executions renewed after each voter restart, and neither voter
+reported a loss pin. Both VMs were Ready with no restarts.
+
+| Test executable | Source | SHA-256 |
+| --- | --- | --- |
+| Private store on c1 | `1fa0b7d46` | `87592d36b808b937cab7c3742eb814893e0f336e166e4aea78c6f4dc48afc332` |
+| c1 companion and first c2 boot | `93d1b05a3` | `0b79e4a00a13bfd142f0e010997a389d4aa3d489d054ce7df739741ea9adbe7c` |
+| Second c2 boot | `87a6d5b75` | `79d5300f976daa9cb5746e7f1ed31ddd0467ff571c90e12fb3a36a9d4b2ede49` |
+
+The guest columns use seconds since that guest booted. The fault
+observer recorded UTC for the power-off. Journal timestamps are
+observations of the test messages. UTC is rounded to milliseconds.
+
+| Event | Guest | Boot | UTC |
+| --- | --- | ---: | --- |
+| Last marker on the original boot | c2 | 1092.08 | 01:24:52.149 |
+| Guest off | observer | | 01:24:56.841 |
+| Peer marker after power-off | c1 | 1134.68 | 01:24:56.914 |
+| Installed voter stopped cleanly | c1 | 1135.14 | 01:24:57.372 |
+| CLI approval accepted on the copy | c1 | 1172.439 | 01:25:34.668 |
+| Last observed original QEMU on h2 | h2 | 1089.33 | 01:26:03.883 |
+| First empty scope inventory on h2 | h2 | 1089.53 | 01:26:04.079 |
+| Last observed original QEMU on h1 | h1 | 1128.60 | 01:26:05.474 |
+| First empty scope inventory on h1 | h1 | 1128.80 | 01:26:05.674 |
+| Recovered store waiting for the returning voter | c1 | 1298.410 | 01:27:40.639 |
+| First boot rejected its local checkpoint | c2 | 6.103 | 01:27:56.513 |
+| Corrected service started on a new boot | c2 | 4.638 | 01:31:33.063 |
+| Enrolment proof accepted on the connection | c1 | 1531.811 | 01:31:34.040 |
+| Promotion reported to the companion | c1 | 1595.638 | 01:32:37.867 |
+| New incarnation confirmed | c2 | 69.493 | 01:32:37.918 |
+| Store test passed | c1 | 1595.699 | 01:32:37.928 |
+
+The first c2 service exited with status 101. Its saved admission
+checkpoint named c1 as sole voter and c2 as a peer. It predated c2's
+promotion from learner. The [corrected check](../../src/apps/daemon/src/node_enrolment/control/lab_return.rs)
+uses that stable checkpoint to pin the one other voter. The store
+separately requires c2 to be a voter in the approved cut and frozen
+Raft roster. A capacity check held the next start until the build
+guest stopped. The new c2 service then started automatically on boot.
+It had no regular daemon, mesh or workload service running. A
+boot-specific inspection found no remaining resources on that
+control-only guest.
+
+The private store waited 125.02 s on c1's boot clock before seeding.
+Its same-user companion checked c2 on a TLS connection. Quarantine
+survived a store restart. Four incorrect cleanup reports failed.
+Boot samples at 1573.62 and 1593.86 bracketed the successful promotion
+attempt, including its mesh drain. Four earlier-incarnation commands
+failed and four corresponding current commands applied. Both
+companions exited successfully and the store reported
+`guest_return=verified`. The two executions, permits and carried
+confirmations matched at five checkpoints and after shutdown. The
+original c1 database and marker remained byte-identical.
+
+Two overlapping sampling periods covered 01:24:43.673–01:34:44.003
+on h1 and 01:24:43.677–01:34:44.006 on h2. Each host supplied 3,177
+observations. The largest observed gap between starts was 210 ms.
+Each had one original QEMU identity, followed by empty inventories
+through the return. No observation caught two copies of a workload.
+The samples cannot rule out events between reads.
+
+The [return test](../../docs/testing.md#recovery-by-approval)
+used an isolated Raft transport. The test companions reported a
+trial watermark and issued no usable member credentials. The
+returning node became Active with no control role or vote. Neither
+original daemon ran the new epoch. All four guests were removed.
+
+## Return on the first boot on 21 December 2026
+
+On a fresh two-voter deployment the lost controller rejoined the
+private recovered store on **its first boot**. Its boot service ran
+once, with no restart or manual retry. Both original VM scopes
+emptied before the return. The recovered store issued no new VM
+execution.
+
+This repeated the [previous trial](#return-from-a-second-boot-on-21-december-2026)
+with fresh data. Both controllers used the corrected companion from
+the start. The installed binaries came from `923374e74`. There was
+no rebuild during this trial.
+
+| Test executable | Source | SHA-256 |
+| --- | --- | --- |
+| Private store on c1 | `1fa0b7d46` | `87592d36b808b937cab7c3742eb814893e0f336e166e4aea78c6f4dc48afc332` |
+| Companion on c1 and c2 | `87a6d5b75` | `79d5300f976daa9cb5746e7f1ed31ddd0467ff571c90e12fb3a36a9d4b2ede49` |
+
+Four Linux guests shared one Apple silicon Mac. Both hosts ran nested
+KVM. The 20 clock receipts and two stop trials per host supplied lab
+profile 1. Both executions renewed after each voter restart. Neither
+voter had a loss pin, and each host had one Ready VM with no restarts.
+
+Each boot column is in seconds on the named guest. The two c2 boots
+have different origins. The observer recorded power-off and the
+journals recorded arrival of the test messages. UTC is rounded to
+milliseconds.
+
+| Event | Guest | Boot | UTC |
+| --- | --- | ---: | --- |
+| Last marker on the original boot | c2 | 1019.44 | 01:55:03.971 |
+| Guest off | observer | | 01:55:08.730 |
+| Witness after power-off | c1 | 1057.37 | 01:55:08.798 |
+| Original service stopped cleanly | c1 | 1057.82 | 01:55:09.245 |
+| CLI approval accepted on the copy | c1 | 1072.414 | 01:55:23.835 |
+| Last observed original QEMU on h1 | h1 | 1069.84 | 01:56:35.750 |
+| Last observed original QEMU on h2 | h2 | 1037.50 | 01:56:35.753 |
+| First empty inventory on h1 | h1 | 1070.05 | 01:56:35.953 |
+| First empty inventory on h2 | h2 | 1037.71 | 01:56:35.954 |
+| Recovered store waiting for the returning voter | c1 | 1198.437 | 01:57:29.858 |
+| Boot service started | c2 | 4.839 | 01:57:39.262 |
+| Empty controller inspection passed | c2 | 6.014 | 01:57:40.438 |
+| Enrolment proof accepted on the connection | c1 | 1209.526 | 01:57:40.947 |
+| Promotion observed | c1 | 1273.290 | 01:58:44.712 |
+| New incarnation confirmed | c2 | 70.316 | 01:58:44.740 |
+| Store test passed | c1 | 1273.346 | 01:58:44.767 |
+
+The [one-shot service](cluster.md#return-a-control-only-voter-on-its-first-boot)
+ran with c2's original daemon and mesh inactive. Both were disabled
+for that boot. The installed enrolment and a fresh mesh key were
+proved on a connection to the surviving controller. The returning
+node entered quarantine, and the recovered store restarted. Four
+incorrect cleanup reports were refused. Promotion required the
+matching report and the drain on c1's boot clock. Four commands to
+the earlier incarnation failed and all four controls on the new
+incarnation applied across a further restart. The two old-epoch Raft
+requests were refused.
+
+Both companions and the store test exited successfully. The store
+reported `guest_return=verified`. All five checkpoints and the final
+read found the same two protected executions, permits and
+confirmations. The original c1 database and marker remained
+byte-identical.
+
+Each host supplied 1,901 scope observations, from
+01:54:58.349 to 02:01:18.359 on h1 and 01:54:58.352 to 02:01:18.356
+on h2. The largest observed interval between sample starts was
+210 ms. Each host had 488 samples of its own original QEMU
+process, then only empty inventories. No sample raced a process
+change. The observations exclude a second execution at those
+samples only.
+
+The check used the measured lab profile and a boot clock. The
+private store ran Raft in memory and trusted a same-user companion
+for the peer evidence. The cleanup watermark came from the trial.
+The returning node became Active with no control role or vote.
+Neither installed daemon entered the new epoch. No workload
+restarted under recovered authority. All four disposable guests
+were removed.
+
+## Two surviving voters with an unapplied entry on 21 December 2026
+
+The first attempt on four deployed voters **stopped before approval**.
+Both surviving stores had an unapplied entry. This attempt gives no
+evidence of a winner or a return.
+
+Four Linux control guests and two Linux workload hosts shared one
+Apple silicon Mac. The installed binaries came from `923374e74`.
+All four voters confirmed measured lab profile 1. Both nested KVM
+VMs were Ready with no restarts after the voters restarted. The
+leader reported after applying the profile was c2 in term 5.
+
+The observer recorded c3 off at 02:25:55.762 UTC and c4 off at
+02:26:00.028. The remaining voter services stopped cleanly on c2
+at 02:26:00.569 (1153.60 s since boot) and c1 at 02:26:00.918
+(1186.13 s). The private store test from `bc4126a8a` found two
+renewal confirmations, no loss pin and one unapplied entry on
+each copy. A read-only check on each copy found
+`observe_protected_host_silence` at log position 622, after a
+renewal confirmation at 621.
+
+The [held execution check](../../docs/testing.md#recovery-by-approval)
+requires the selected log to be fully applied. We stopped at
+manifest derivation. We did not truncate the log, advance the
+applied position, sign an approval or start either worker.
+The first empty scope observations came at 02:27:28.880 on h1
+(1136.45 s) and 02:27:28.878 on h2 (1104.45 s). Both original
+database files and identity markers matched their cold copies.
+
+## Competing survivors on a deployed four-voter cut on 21 December 2026
+
+Only c1 published a recovered store. The c3 worker remained
+surrendered after two process deaths, including one after receipt
+confirmation. On c3's next boot a test service rejoined the private
+store through quarantine and cleanup. This is Linux VM evidence for
+[proof 8](../../docs/architecture.md#what-phase-1-must-prove).
+
+The [earlier attempt](#two-surviving-voters-with-an-unapplied-entry-on-21-december-2026)
+ended before approval. In each of the next three deployments, c1
+had the highest node ID and was the only voter in the other
+controllers' saved admission checkpoints. No pair met both the returner's
+trust check and the candidate ordering rule. We discarded those
+setups before timing, workload placement or fault injection.
+
+In the fourth fresh deployment, c1 could pair with c2 or c3.
+Four Linux controllers and two Linux workload hosts shared one
+Apple silicon Mac. All ran the installation from `923374e74`.
+Each host ran one stateless Linux VM under nested KVM. The lab
+profile combined 32 clock receipts and four stop receipts. All
+four voters reported version 1 with the same digest and no loss
+pin. The leader after rollout was c1. Both eligible pairs
+needed it. We restarted c1 while all four voters were available.
+They agreed on c2 in term 5. Both workloads were Ready in the same
+generations with no exit or restart.
+
+The [offline selector](cluster.md#competing-workers-on-stopped-voter-copies)
+from `ae7ac58bc` chose c1 and c3 as survivors. We powered off c4
+and then the leader. We stopped the two remaining voter services
+cleanly and kept them off. Each private copy had two renewal
+confirmations, no loss pin and no unapplied entry. The CLI signed
+two trial approvals for this cut, one naming each candidate.
+
+| Test executable | Source | SHA-256 |
+| --- | --- | --- |
+| Store workers and private recovery | `bc4126a8a` | `46a44da50a71a07ad143f549bf566ac895d8d6aa395987856d8bc98709356793` |
+| Companions on c1 and c3 | `dd239296a` | `b31ef8216066fa43aa84ba9924d0b39a41362a661f182b6712ac26c37df53110` |
+
+### Two worker crashes
+
+Each worker used its own voter's cold copy. Each first pledged to
+itself and then sent its claim over mutual TLS with fresh trial
+certificates. In the chosen pair c1 had the lower node ID.
+c3 converted its pledge, withheld the reply and was killed.
+c1 had no receipt from c3.
+After restart c3 served the same receipt twice. c1 read it back
+from its own store and sent it to c3 for confirmation. The runner
+required the exact marker and a SIGKILL exit on both occasions.
+
+Boot times are seconds on the named guest. UTC marks when each
+process recorded its observation. For example, c3 logged conversion
+after checking the durable state, 11 ms after c1 logged the missing
+reply on its clock. The exchange and the local checks establish
+the order of operations.
+
+| Event | Clock | Boot | UTC |
+| --- | --- | ---: | --- |
+| Power-off scheduled | c4 | 1134.63 | 03:13:27.597 |
+| First guest off | observer | | 03:13:32.228 |
+| Witness after first power-off | c1 | 1242.50 | 03:13:32.292 |
+| Power-off scheduled | c2 | 1206.38 | 03:13:32.799 |
+| Leader off | observer | | 03:13:37.322 |
+| Witness after leader power-off | c1 | 1247.59 | 03:13:37.382 |
+| Original service stopped | c3 | 1178.19 | 03:13:37.888 |
+| Original service stopped | c1 | 1248.39 | 03:13:38.180 |
+| Pledged locally | c1 | 1275.97 | 03:14:05.759 |
+| Pledged locally | c3 | 1206.12 | 03:14:05.818 |
+| Started claim | c3 | 1206.13 | 03:14:05.823 |
+| Started claim | c1 | 1276.18 | 03:14:05.969 |
+| Refused c3's claim | c1 | 1276.20 | 03:14:05.987 |
+| Claim unanswered, no peer receipt | c1 | 1276.20 | 03:14:05.989 |
+| Conversion durable, reply withheld | c3 | 1206.31 | 03:14:06.000 |
+| First worker death | c3 | 1206.31 | 03:14:06.002 |
+| Old epoch refused on restart | c1 | 1276.65 | 03:14:06.442 |
+| Old epoch refused on restart | c3 | 1206.81 | 03:14:06.508 |
+| Served first replay | c3 | 1206.99 | 03:14:06.681 |
+| Collected replay | c1 | 1276.90 | 03:14:06.691 |
+| Served identical second replay | c3 | 1207.01 | 03:14:06.702 |
+| Receipt confirmed | c1 | 1276.91 | 03:14:06.704 |
+| Receipt confirmed | c3 | 1207.02 | 03:14:06.716 |
+| Second worker death | c3 | 1207.27 | 03:14:06.968 |
+| Reopened surrendered | c3 | 1207.49 | 03:14:07.182 |
+| Both receipts durable | c1 | 1277.62 | 03:14:07.410 |
+| Refused old authority and publication | c3 | 1207.75 | 03:14:07.441 |
+
+Both workers exported their stores from cold processes. Neither
+worker published. On c1 the store test independently replayed the
+approvals on throwaway reference copies. It compared each export
+with its reference as rows, except for the refusal audit table.
+It required the consumed approvals, surrender records and receipts
+to match. Only copies of the worker exports could then seed the
+new epoch. c3 could neither collect a winning set nor publish.
+
+### Return of the surrendered survivor
+
+We stopped the c3 guest after exporting its store. On c1 the
+store test sampled 1,283.20 s and 1,408.23 s on the same boot clock
+around the seed wait, a 125.03 s interval. We powered c3 back on
+once both host inventories were empty and the private store was
+ready. The boot times below are local to each guest. The new c3
+boot has a different origin.
+
+| Event | Clock | Boot | UTC |
+| --- | --- | ---: | --- |
+| Approvals and both exports accepted | c1 | 1283.189 | 03:14:12.976 |
+| Last original QEMU observed | h2 | 1161.54 | 03:15:03.447 |
+| Last original QEMU observed | h1 | 1192.38 | 03:15:03.641 |
+| First empty inventory | h2 | 1161.75 | 03:15:03.657 |
+| First empty inventory | h1 | 1192.58 | 03:15:03.841 |
+| Published store waiting for c3 | c1 | 1408.930 | 03:16:18.716 |
+| Boot service started | c3 | 4.154 | 03:16:36.575 |
+| Empty controller inspection passed | c3 | 5.161 | 03:16:37.583 |
+| Returning node proved its enrolment | c1 | 1427.843 | 03:16:37.630 |
+| Companion observed promotion | c1 | 1491.540 | 03:17:41.326 |
+| New incarnation confirmed | c3 | 68.969 | 03:17:41.390 |
+| Store test passed | c1 | 1491.604 | 03:17:41.390 |
+| Boot service finished | c3 | 68.972 | 03:17:41.393 |
+
+The [one-shot service](cluster.md#return-a-control-only-voter-on-its-first-boot)
+on c3 ran `c2_return_trial`. The name identifies the second companion
+role. The pair selector `c1,c3` assigned it to c3. The two lost voters,
+c4 and c2, stayed off. The returning service completed on the first
+boot with no restart. The store test and both companion tests passed with
+exit 0. The private store reported `guest_return=verified`.
+
+- c1 was the sole voter in epoch 2. On three starts during return,
+  the old c3 copy remained surrendered. Its old-epoch vote and
+  append were refused. The two lost voters' revocations stayed intact.
+- c3 entered quarantine. It could not gain admission early, including
+  after a restart. Four incorrect cleanup reports failed. After exact
+  cleanup and the mesh drain, c3 became Active without a control role
+  or a vote. Four commands for the earlier incarnation were refused
+  and all four controls for the new incarnation applied.
+- The selected store kept two execution records, two permits and two
+  renewal confirmations through five return checks and shutdown.
+  Both original databases and identity markers matched the cold
+  copies. Both worker exports still matched their recorded digests.
+
+The host scopes matched the two executions in the timing profile.
+From 03:13:17 to 03:21:32 UTC each host recorded 2,476 samples.
+The largest gap between sample starts was 210 ms. The same QEMU
+process was visible in 533 samples on h1 and 532 on h2. Neither
+host reported a read race or a second execution. Once empty, the
+scopes stayed empty through the end of sampling. The observations
+cannot rule out activity between samples.
+
+The workers used trial credentials. The returning companion used its
+installed enrolment on a separate connection. The private store trusted
+a same-user companion for that evidence and ran Raft in memory. The
+cleanup watermark came from the trial. Surrender and the epoch change
+applied only to the copies. The installed daemons stayed in epoch 1.
+No VM started under the recovered authority. All six disposable
+guests were removed.

@@ -194,17 +194,17 @@ and gated ones under `uncovered`. None is proven on any platform.
 
 | Family | `unhosted` and `uncovered` capabilities |
 | --- | --- |
-| `cluster` | `bootstrap-host-native-dual-role-lifecycle` |
+| `cluster` | `bootstrap-host-native-dual-role-lifecycle`, `linux-recovery-installed-voter-return` |
 | `lease` | `supervisor-native-suspend-and-physical-stop`, `supervisor-native-replacement-worker-containment`, `supervisor-native-service-scope-freeze`, `feature:lease-promises`, `feature:lease-maintenance-authority`, `feature:lease-control-membership`, `feature:lease-failover-execution`, `feature:lease-recovery-and-return` |
 | `installer` | `installer-native-service-lifecycle`, `installer-native-read-only-usr` |
 | `mesh` | `mesh-physical-nat-and-durability` |
-| `linux-mesh` | `linux-mesh-physical-suspend`, `linux-mesh-downstream-nic-buffering`, `linux-mesh-integrated-trials` |
+| `linux-mesh` | `linux-mesh-physical-suspend`, `linux-mesh-downstream-nic-buffering`, `linux-mesh-integrated-trials`, `linux-mesh-ingress-revocation-voter` |
 | `macos-mesh` | `macos-mesh-physical-suspend`, `macos-mesh-downstream-buffering`, `macos-mesh-cross-host-interoperability-and-integrated-trials`, `macos-mesh-packet-filter-boot-provisioning`, `macos-mesh-packet-filter-real-interfaces-and-third-party-filters` |
 | `container` | `container-shared-host-and-macos-native` |
-| `vm-qemu` | `vm-native-kvm-boot`, `vm-native-kvm-supervised-move`, `vm-native-kvm-supervised-renewal`, `vm-native-kvm-maintenance-pre-acknowledgement-crash`, `vm-native-kvm-maintenance-installed-extension`, `vm-native-kvm-maintenance-live-session-gate`, `vm-native-firmware-tap-cgroup` |
+| `vm-qemu` | `vm-native-kvm-boot`, `vm-native-kvm-supervised-move`, `vm-native-kvm-supervised-renewal`, `vm-native-kvm-ingress-revocation`, `vm-native-kvm-maintenance-pre-acknowledgement-crash`, `vm-native-kvm-maintenance-installed-extension`, `vm-native-kvm-maintenance-restart`, `vm-native-kvm-maintenance-live-session-gate`, `vm-native-kvm-maintenance-planned`, `vm-native-firmware-tap-cgroup` |
 | `firecracker` | `firecracker-native-arm64`, `firecracker-physical-host-reboot` |
 | `windows` | `vm-windows-native-install-and-reboot` |
-| `apple` | `vm-apple-native-macos-restore-and-fencing`, `vm-apple-native-boot-and-guest-relay`, `vm-apple-native-fencing-sleep-and-failover` |
+| `apple` | `vm-apple-native-macos-restore-and-fencing`, `vm-apple-native-protected-renewal`, `vm-apple-native-boot-and-guest-relay`, `vm-apple-native-fencing-sleep-and-failover` |
 | `capability` | `agent-workspace-own-mount` |
 | `volume` | `local-volume-native-writer-handoff` |
 

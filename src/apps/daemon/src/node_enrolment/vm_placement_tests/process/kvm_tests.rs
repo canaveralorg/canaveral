@@ -16,12 +16,14 @@ use std::{
 const SERIAL_LIMIT: u64 = 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-pub(super) struct Kvm {
+pub(super) type Kvm = NativeGuest<false>;
+
+pub(super) struct NativeGuest<const ROUTED: bool> {
     clock: BootClock,
     marker: String,
 }
 
-impl Guest for Kvm {
+impl<const ROUTED: bool> Guest for NativeGuest<ROUTED> {
     type Backend = QemuDriver;
 
     fn move_media() -> Option<[u8; 32]> {
@@ -97,7 +99,11 @@ impl Guest for Kvm {
                 initrd: Some(required_path("CNV_QEMU_INITRD")),
                 command_line: env::var("CNV_QEMU_CMDLINE").expect("set CNV_QEMU_CMDLINE"),
             },
-            network: Network::None,
+            network: if ROUTED {
+                Network::NamedAttachment("cvl-probe".to_owned())
+            } else {
+                Network::None
+            },
             serial_log: true,
             agent_channel: true,
             additional_devices: Vec::new(),
@@ -278,9 +284,76 @@ impl Guest for Kvm {
             stopped_ns: stopped_observed.0,
         })
     }
+
+    fn live_beyond(
+        &self,
+        _: &Self::Backend,
+        run: &RunRef,
+        window: Deadline,
+        before: Deadline,
+        observe: impl Fn() -> Observation,
+    ) -> Option<u64> {
+        Some(self.live_beyond_window(run, window, before, observe))
+    }
+
+    fn halt_at(
+        &self,
+        driver: &Self::Backend,
+        run: &RunRef,
+        armed: Deadline,
+        running: Option<u64>,
+        _: impl Fn() -> Observation,
+    ) -> Option<NativeHalt> {
+        let (halt_observed, stopped_observed) = self.watchdog_halt(driver, run, armed);
+        eprintln!(
+            "QEMU run {} halt record observed at boot-clock {} ns (due {} ns, completion bound {} ns); Stopped observed at {} ns",
+            run.generation, halt_observed.0, armed.due.0, armed.complete_by.0, stopped_observed.0
+        );
+        Some(NativeHalt {
+            running_ns: running.expect("a native run has a live observation"),
+            halt_record_ns: halt_observed.0,
+            stopped_ns: stopped_observed.0,
+        })
+    }
 }
 
-impl Kvm {
+impl<const ROUTED: bool> NativeGuest<ROUTED> {
+    fn live_beyond_window(
+        &self,
+        run: &RunRef,
+        window: Deadline,
+        before: Deadline,
+        observe: impl Fn() -> Observation,
+    ) -> u64 {
+        assert!(
+            before.due > window.complete_by,
+            "the later deadline does not pass the completion bound"
+        );
+        assert!(self.now() < window.due, "the window already expired");
+        loop {
+            let now = self.now();
+            assert!(now < before.due, "missed live observation window");
+            if now > window.complete_by {
+                break;
+            }
+            poll_pause(now, window.complete_by);
+        }
+        assert_eq!(
+            observe(),
+            Observation::new(VmState::Running, Some(run.generation))
+        );
+        let running = self.now();
+        assert!(
+            running > window.complete_by && running < before.due,
+            "status observation fell outside the later window"
+        );
+        eprintln!(
+            "QEMU run {} reported Running at boot-clock {} ns past the completion bound {} ns (due {} ns, later due {} ns)",
+            run.generation, running.0, window.complete_by.0, window.due.0, before.due.0
+        );
+        running.0
+    }
+
     /// Wait for the watchdog's halt record of `run` between `armed.due` and
     /// `armed.complete_by`, then observe `Stopped`. Returns both boot-clock
     /// observation times.

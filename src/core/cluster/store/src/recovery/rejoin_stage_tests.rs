@@ -36,11 +36,16 @@ const CERTIFICATE: &str = "offline-rehearsal-rejoined-certificate";
 
 /// The renewal gate of the other starts, with a clock the stage sets.
 #[derive(Default)]
-struct RehearsalGate(Mutex<Option<RenewalInstant>>);
+struct RehearsalGate {
+    at: Mutex<Option<RenewalInstant>>,
+    // The guest path never falls back to the fixture clock.
+    boot: Option<fn() -> Option<RenewalInstant>>,
+}
 
 impl RehearsalGate {
     fn set(&self, elapsed_nanos: u64) {
-        *self.0.lock().unwrap() = Some(RenewalInstant {
+        assert!(self.boot.is_none());
+        *self.at.lock().unwrap() = Some(RenewalInstant {
             origin: Uuid::from_u128(1),
             elapsed_nanos,
         });
@@ -55,7 +60,10 @@ impl ConsensusGate for RehearsalGate {
     }
 
     fn renewal_clock(&self) -> Option<RenewalInstant> {
-        *self.0.lock().unwrap()
+        match self.boot {
+            Some(sample) => sample(),
+            None => *self.at.lock().unwrap(),
+        }
     }
 
     fn requires_leader_proof(&self, command: &Command) -> bool {
@@ -72,6 +80,32 @@ impl ConsensusGate for RehearsalGate {
 
     fn retired_renewal_execution_key(&self, command: &Command) -> Option<Uuid> {
         crate::recovery::tests::grant::RenewalGate.retired_renewal_execution_key(command)
+    }
+}
+
+/// The external samples bound a trial, not the store's internal drain.
+struct GuestWindow {
+    start: RenewalInstant,
+    last: RenewalInstant,
+}
+
+impl GuestWindow {
+    fn begin(sample: Option<RenewalInstant>) -> Result<Self, Refusal> {
+        let start = sample
+            .filter(|s| !s.origin.is_nil())
+            .ok_or_else(|| Refusal("missing guest clock".into()))?;
+        Ok(Self { start, last: start })
+    }
+    fn observe(&mut self, sample: Option<RenewalInstant>) -> Result<(), Refusal> {
+        let now = sample.ok_or_else(|| Refusal("missing guest clock".into()))?;
+        if now.origin != self.start.origin
+            || now.elapsed_nanos < self.last.elapsed_nanos
+            || now.elapsed_nanos - self.start.elapsed_nanos > 75 * SECOND
+        {
+            return refuse("guest clock discontinuity or mesh drain timeout");
+        }
+        self.last = now;
+        Ok(())
     }
 }
 
@@ -213,6 +247,15 @@ impl Session {
         cut: &Cut,
         expected: &Expected<'_>,
     ) -> Result<Self, Refusal> {
+        Self::open_with_gate(published, cut, expected, RehearsalGate::default()).await
+    }
+
+    async fn open_with_gate(
+        published: &VerifiedPublication,
+        cut: &Cut,
+        expected: &Expected<'_>,
+        gate: RehearsalGate,
+    ) -> Result<Self, Refusal> {
         let mut session = Self {
             path: published.target.clone(),
             marker: expected.marker,
@@ -221,7 +264,7 @@ impl Session {
                 publication: publication_effect(cut),
                 evaluated: Mutex::default(),
             }),
-            gate: Arc::default(),
+            gate: Arc::new(gate),
             store: None,
             network: None,
         };
@@ -330,15 +373,80 @@ impl Session {
     }
 
     async fn join(&self, node: &Returning, enrolment: &str) -> Result<Outcome, Refusal> {
+        self.join_offer(node, None, enrolment, MESH_KEY).await
+    }
+
+    /// `Join` with every offered field named.
+    async fn join_offer(
+        &self,
+        node: &Returning,
+        epoch: Option<u64>,
+        enrolment: &str,
+        mesh: &str,
+    ) -> Result<Outcome, Refusal> {
         self.store()?
             .rejoin_survivor(AuthenticatedRejoin::from_authenticated(RejoinRequest {
                 node: node.previous,
-                epoch: None,
+                epoch,
                 enrolment_public_key: enrolment.into(),
-                mesh_public_key: MESH_KEY.into(),
+                mesh_public_key: mesh.into(),
             }))
             .await
             .or_else(|_| refuse("the join could not be proposed"))
+    }
+
+    /// The exact, empty cleanup report of the returning incarnation: the
+    /// recovered state assigns the node nothing and charges it no volume
+    /// copy.
+    fn exact_cleanup(
+        node: &Returning,
+        row: &canaveral_domain::Node,
+        joined: &canaveral_domain::MeshFences,
+    ) -> RejoinCleanup {
+        RejoinCleanup {
+            node: node.next,
+            mesh_public_key: MESH_KEY.into(),
+            enrolment_public_key: node.enrolment.clone(),
+            ledger_revision: row.cluster.ledger_revision,
+            revocations_through: joined.latest_index().unwrap_or_default(),
+            executions: BTreeSet::new(),
+            ephemeral: BTreeSet::new(),
+            attached: BTreeSet::new(),
+            stale_copies: BTreeSet::new(),
+        }
+    }
+
+    /// A certificate from the recovered leader's recorded control CA.
+    fn leader_certificate(&self) -> Result<RejoinCertificate, Refusal> {
+        let leader = self.row(self.marker.node_id)?;
+        let Some(ca) = leader.cluster.control_ca.as_ref() else {
+            return refuse("the recovered leader has no recorded control CA");
+        };
+        Ok(RejoinCertificate {
+            fingerprint: CERTIFICATE.into(),
+            issuer: ControlCaIssuer {
+                node_id: self.marker.node_id,
+                ca_fingerprint: ca.fingerprint().to_owned(),
+            },
+        })
+    }
+
+    /// Commit the qualified test timing profile every promotion needs.
+    /// False if the store refused it.
+    async fn commit_profile(&self) -> Result<bool, Refusal> {
+        let profile = self
+            .store()?
+            .propose(crate::tests::command(
+                Actor::Internal,
+                0x7e_0001,
+                None,
+                Mutation::SetLossTimingProfile {
+                    profile: Box::new(test_profile()),
+                },
+            ))
+            .await
+            .or_else(|_| refuse("the test timing profile could not be proposed"))?;
+        Ok(profile == Applied::Empty.into())
     }
 
     async fn advance(
@@ -367,6 +475,33 @@ impl Session {
         start: u64,
     ) -> Result<RejoinPromotionStep, Refusal> {
         let mut observation = RejoinPromotionObservation::default();
+        if let Some(sample) = self.gate.boot {
+            // Each observation starts afresh. Only the store can end a drain.
+            let mut window = GuestWindow::begin(sample())?;
+            let first = self
+                .advance(cleanup.node, cleanup, certificate, &mut observation)
+                .await?;
+            if first != RejoinPromotionStep::WaitingForMesh {
+                return refuse("the guest did not enter the mesh drain");
+            }
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                window.observe(sample())?;
+                let step = self
+                    .advance(cleanup.node, cleanup, certificate, &mut observation)
+                    .await?;
+                if step != RejoinPromotionStep::WaitingForMesh {
+                    window.observe(sample())?;
+                    if step == RejoinPromotionStep::Promoted {
+                        println!(
+                            "GUEST promotion-observations before_ns={} after_ns={}",
+                            window.start.elapsed_nanos, window.last.elapsed_nanos
+                        );
+                    }
+                    return Ok(step);
+                }
+            }
+        }
         for elapsed in [start, start + DRAIN - 1] {
             self.gate.set(elapsed);
             let step = self
@@ -433,47 +568,13 @@ impl Session {
         self.refused_admission(node, 2).await?;
         report.put("rejoin_quarantine_admission", "refused");
 
-        let profile = self
-            .store()?
-            .propose(crate::tests::command(
-                Actor::Internal,
-                0x7e_0001,
-                None,
-                Mutation::SetLossTimingProfile {
-                    profile: Box::new(test_profile()),
-                },
-            ))
-            .await
-            .or_else(|_| refuse("the test timing profile could not be proposed"))?;
-        if profile != Applied::Empty.into() {
+        if !self.commit_profile().await? {
             report.put("rejoin", "skipped:test-timing-profile-refused");
             return Ok(());
         }
 
-        // An empty report: the recovered state assigns the node nothing
-        // and charges it no volume copy.
-        let cleanup = RejoinCleanup {
-            node: node.next,
-            mesh_public_key: MESH_KEY.into(),
-            enrolment_public_key: node.enrolment.clone(),
-            ledger_revision: row.cluster.ledger_revision,
-            revocations_through: joined.latest_index().unwrap_or_default(),
-            executions: BTreeSet::new(),
-            ephemeral: BTreeSet::new(),
-            attached: BTreeSet::new(),
-            stale_copies: BTreeSet::new(),
-        };
-        let leader = self.row(self.marker.node_id)?;
-        let Some(ca) = leader.cluster.control_ca.as_ref() else {
-            return refuse("the recovered leader has no recorded control CA");
-        };
-        let certificate = RejoinCertificate {
-            fingerprint: CERTIFICATE.into(),
-            issuer: ControlCaIssuer {
-                node_id: self.marker.node_id,
-                ca_fingerprint: ca.fingerprint().to_owned(),
-            },
-        };
+        let cleanup = Self::exact_cleanup(node, &row, &joined);
+        let certificate = self.leader_certificate()?;
 
         let before = self.records();
         self.gate.set(SECOND);
@@ -638,6 +739,12 @@ fn test_profile() -> LossTimingProfile {
 
 #[path = "rejoin_control_tests.rs"]
 mod control;
+
+#[path = "return_lost_tests.rs"]
+pub(super) mod return_lost;
+
+#[path = "rejoin_lab_bridge_tests.rs"]
+pub(in crate::recovery::tests::publish) mod lab_bridge;
 
 // ---------------------------------------------------------------------------
 // Regular tests on private fixture stores.

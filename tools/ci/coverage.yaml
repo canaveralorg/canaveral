@@ -1130,6 +1130,78 @@ coverage:
           - "lab::service upgrade grading is inconclusive on missing evidence or an unseen fence"
           - "lab::service upgrade grading credits a watched stop only when it binds the old permit and the watch was read to its checkpoint"
           - "lab::service upgrade grading fails evidence that carries credentials"
+  # Selection uses projections of a private deployment. Real returns require Linux guests.
+  - capabilities:
+      - feature:lab_recovery_pair_selection
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::recovery pair lists all eligible ordered pairs before the election"
+          - "lab::recovery pair refuses when only c1 is trusted and its ID is highest"
+          - "lab::recovery pair accepts c1 with a lower ID in the same checkpoints"
+          - "lab::recovery pair needs a new leader if every eligible pair contains it"
+          - "lab::recovery pair switches candidates to keep the current leader out"
+          - "lab::recovery pair always puts the current leader second among the losses"
+          - "lab::recovery pair accepts a checkpoint from before the returning voter was promoted"
+          - "lab::recovery pair excludes joint rosters, missing voters, missing peers and reversed IDs"
+          - "lab::recovery pair rejects malformed projections"
+          - "lab::recovery pair CLI keeps rejected input private"
+          - "lab::recovery pair CLI accepts exactly 64 KiB and rejects a longer valid projection"
+          - "lab::recovery pair CLI emits slot names and distinguishes the four outcomes"
+      - job: core/lab-macos
+        tests:
+          - "lab::recovery pair lists all eligible ordered pairs before the election"
+          - "lab::recovery pair refuses when only c1 is trusted and its ID is highest"
+          - "lab::recovery pair accepts c1 with a lower ID in the same checkpoints"
+          - "lab::recovery pair needs a new leader if every eligible pair contains it"
+          - "lab::recovery pair switches candidates to keep the current leader out"
+          - "lab::recovery pair always puts the current leader second among the losses"
+          - "lab::recovery pair accepts a checkpoint from before the returning voter was promoted"
+          - "lab::recovery pair excludes joint rosters, missing voters, missing peers and reversed IDs"
+          - "lab::recovery pair rejects malformed projections"
+          - "lab::recovery pair CLI keeps rejected input private"
+          - "lab::recovery pair CLI accepts exactly 64 KiB and rejects a longer valid projection"
+          - "lab::recovery pair CLI emits slot names and distinguishes the four outcomes"
+  # Output grading runs offline. The Apple helper and guest need a physical Mac.
+  - capabilities:
+      - feature:lab_apple_renewal_evidence
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::Apple renewal lists exactly one libtest entry"
+          - "lab::Apple renewal cleanup waits for two quiet observations and refuses uncertainty"
+          - "lab::Apple renewal grades two completed libtest processes and one timing line"
+          - "lab::Apple renewal refuses a run that is not exact success"
+          - "lab::Apple renewal needs one well-formed record with decimal counters"
+          - "lab::Apple renewal checks the lease and stop relations"
+          - "lab::Apple renewal command checks a list and a log without running anything"
+          - "lab::tools/lab/apple opts in to renewal as a separate case and keeps the four relay cases"
+          - "lab::tools/lab/apple renewal takes no extra arguments and still needs development signing first"
+      - job: core/lab-macos
+        tests:
+          - "lab::Apple renewal lists exactly one libtest entry"
+          - "lab::Apple renewal cleanup waits for two quiet observations and refuses uncertainty"
+          - "lab::Apple renewal grades two completed libtest processes and one timing line"
+          - "lab::Apple renewal refuses a run that is not exact success"
+          - "lab::Apple renewal needs one well-formed record with decimal counters"
+          - "lab::Apple renewal checks the lease and stop relations"
+          - "lab::Apple renewal command checks a list and a log without running anything"
+          - "lab::tools/lab/apple opts in to renewal as a separate case and keeps the four relay cases"
+          - "lab::tools/lab/apple renewal takes no extra arguments and still needs development signing first"
+  # Loopback and fragmented frames. The KVM and Linux packet paths need the lab.
+  - capabilities:
+      - feature:lab_linux_ingress_stream_frames
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::ingress clients hold one stream per backend before accepting either on reconnect"
+          - "lab::ingress stream tags separate retained requests from new connections"
+          - "lab::ingress stream probes reject incomplete or mismatched replies and retain the guest witness"
+      - job: core/lab-macos
+        tests:
+          - "lab::ingress clients hold one stream per backend before accepting either on reconnect"
+          - "lab::ingress stream tags separate retained requests from new connections"
+          - "lab::ingress stream probes reject incomplete or mismatched replies and retain the guest witness"
   # The cross-host service probe loads the client embedded in
   # tools/lab/service-probe-guest.sh into the test process and drives it with a
   # virtual clock and fake transports. It proves the guards, checks, records and
@@ -2228,6 +2300,27 @@ coverage:
           - canaveral_store::recovery::tests::recovery_selects_the_complete_frozen_source_by_full_log_id
           - canaveral_store::recovery::tests::recovery_refuses_mismatched_or_incomplete_surrenders
   - capabilities:
+      - feature:lease-recovery-enrolled-receipt-exchange
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::recovery::tests::publish::peer_exchange_race::competing_claims_race_over_enrolled_tls_and_only_the_lower_candidate_publishes
+          - canaveral_store::recovery::tests::publish::peer_exchange_race::a_lost_acknowledgement_is_recovered_by_a_fresh_authenticated_replay
+          - canaveral_store::recovery::tests::publish::peer_exchange_race::a_body_that_disagrees_with_the_authenticated_peer_is_refused_and_changes_nothing
+          - canaveral_store::recovery::tests::publish::peer_exchange_race::only_the_pinned_issuer_key_and_exact_identity_reach_the_store
+          - canaveral_store::recovery::tests::publish::peer_exchange_race::an_endpoint_refuses_an_identity_that_does_not_fit_its_survivor
+          - canaveral_store::recovery::tests::publish::peer_exchange_race::the_authenticated_identity_carries_no_incarnation_into_the_store
+          - canaveral_store::recovery::tests::publish::peer_exchange_race::a_recorded_receipt_is_confirmed_by_its_issuer_only_when_exact
+          - canaveral_store::recovery::tests::publish::peer_exchange_lab::lab_address_policy
+          - canaveral_store::recovery::tests::publish::peer_exchange_lab::pair::pair_prepare_writes_one_side_of_material_and_no_database
+          - canaveral_store::recovery::tests::publish::peer_exchange_lab::pair::pair_prepare_refuses_mixed_or_malformed_input_and_writes_nothing
+          - canaveral_store::recovery::tests::publish::peer_exchange_lab::pair::local_loopback_pair_trial_stops_before_seed_and_exports_both_images
+          - canaveral_store::recovery::tests::publish::peer_exchange_lab::pair::local_loopback_pair_worker_refuses_a_mixed_up_directory_before_touching_a_store
+          - canaveral_store::recovery::tests::publish::peer_exchange_lab::local_loopback_higher_is_not_ended_on_a_receipt_it_did_not_issue
+          - canaveral_store::recovery::tests::publish::peer_exchange_lab::local_loopback_rehearsal_of_proof_eight
+          - canaveral_store::recovery::tests::publish::peer_exchange_lab::local_loopback_return_of_the_converted_survivor
+          - canaveral_store::recovery::tests::publish::peer_exchange_lab::lab_return_materials_bind_the_committed_enrolment
+  - capabilities:
       - feature:lease-recovery-approval-and-receipts
     checks:
       - job: core/foundation-store
@@ -2249,12 +2342,37 @@ coverage:
           - canaveral_store::recovery::tests::publish::deployed_copy::the_driver_reads_back_a_publication_that_carries_retained_renewals_and_dispatch
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::the_driver_quarantines_and_promotes_the_losing_survivor_but_admits_no_learner
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::the_driver_skips_a_rejoin_it_cannot_rehearse_from_committed_state
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::the_driver_returns_the_lost_voter_of_one_of_two_through_the_actual_store
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::a_detached_return_needs_no_fixture_operator_session
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::a_leaders_existing_queue_accepts_only_the_two_matching_control_receipts
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::the_driver_returns_a_lost_voter_whose_key_was_already_revoked
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::the_driver_skips_a_return_it_cannot_rehearse_from_the_cut_and_frozen_row
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::the_driver_refuses_return_lost_unless_one_of_two_survived
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::the_stage_names_the_lost_voter_from_the_cut_and_refuses_a_published_image_that_departs
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::control::operator_configured_control_admits_the_rejoined_survivor_as_a_learner_across_restart
           - canaveral_store::recovery::tests::publish::deployed_copy::the_read_back_refuses_a_published_store_that_departs_from_the_approved_cut
           - canaveral_store::recovery::tests::publish::deployed_copy::held_grant::the_held_grant_stage_carries_keyed_confirmations_through_a_lost_reply_and_both_starts
           - canaveral_store::recovery::tests::publish::deployed_copy::held_grant::the_held_read_back_requires_each_keyed_confirmation_exactly_as_the_source_held_it
           - canaveral_store::recovery::tests::publish::deployed_copy::held_grant::the_held_grant_stage_refuses_forged_source_grants_and_leaves_no_publication
           - canaveral_store::recovery::tests::publish::deployed_copy::held_grant::the_held_grant_stage_validates_the_other_survivor_before_intake
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_return::the_held_return_stage_returns_the_lost_voter_with_every_held_execution_unchanged
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::a_guest_never_replaces_a_missing_boot_clock_with_fixture_time
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::a_guest_refuses_a_reboot_or_discontinuity_during_a_drain
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::a_guest_requires_measured_mesh_and_execution_bounds_in_a_lab_bootstrap
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::the_guest_return_frames_match_the_shared_example
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::competing::only_the_cold_worker_exports_seed_and_return_the_other_survivor
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::competing::the_competing_trial_only_accepts_named_controls_in_candidate_order
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::competing::a_missing_swapped_or_changed_worker_export_never_reaches_publication
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::the_guest_clock_keeps_hundredths_and_refuses_missing_or_malformed_samples
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::the_return_companion_refuses_partial_or_oversized_frames_and_a_missing_confirmation
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::a_local_companion_binds_the_return_to_the_approved_voter_and_cleanup
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_return::the_held_executions_after_the_return_equal_the_sources_by_independent_comparison
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_return::the_watch_refuses_an_execution_or_confirmation_that_differs_from_the_source
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_return::the_execution_comparison_names_each_way_the_return_could_differ
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_return::the_return_refuses_when_the_executions_it_must_keep_differ_at_its_first_checkpoint
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_return::the_held_return_stage_skips_what_it_cannot_bind_or_rehearse
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_return::the_held_return_stage_skips_the_return_but_still_carries_the_held_executions
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_return::the_held_return_stage_refuses_unless_one_of_two_survived_and_validates_the_source
           - canaveral_store::recovery::tests::publish::deployed_copy::held_grant::the_held_grant_stage_skips_or_refuses_what_it_cannot_rehearse
           - canaveral_store::recovery::tests::recovery_records_authenticated_receipts_idempotently
   - capabilities:
@@ -2310,6 +2428,21 @@ coverage:
           - canaveral_store::recovery::tests::publish::deployed_copy::held_grant::the_held_grant_stage_carries_keyed_confirmations_through_a_lost_reply_and_both_starts
           - canaveral_store::recovery::tests::publish::deployed_copy::held_grant::the_held_grant_stage_refuses_forged_source_grants_and_leaves_no_publication
           - canaveral_store::recovery::tests::publish::deployed_copy::held_grant::the_held_grant_stage_validates_the_other_survivor_before_intake
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_return::the_held_return_stage_returns_the_lost_voter_with_every_held_execution_unchanged
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::a_guest_never_replaces_a_missing_boot_clock_with_fixture_time
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::a_guest_refuses_a_reboot_or_discontinuity_during_a_drain
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::a_guest_requires_measured_mesh_and_execution_bounds_in_a_lab_bootstrap
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::the_guest_return_frames_match_the_shared_example
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::competing::only_the_cold_worker_exports_seed_and_return_the_other_survivor
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::competing::the_competing_trial_only_accepts_named_controls_in_candidate_order
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::competing::a_missing_swapped_or_changed_worker_export_never_reaches_publication
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::the_guest_clock_keeps_hundredths_and_refuses_missing_or_malformed_samples
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::the_return_companion_refuses_partial_or_oversized_frames_and_a_missing_confirmation
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::a_local_companion_binds_the_return_to_the_approved_voter_and_cleanup
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_return::the_held_executions_after_the_return_equal_the_sources_by_independent_comparison
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_return::the_watch_refuses_an_execution_or_confirmation_that_differs_from_the_source
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_return::the_execution_comparison_names_each_way_the_return_could_differ
+          - canaveral_store::recovery::tests::publish::deployed_copy::held_return::the_return_refuses_when_the_executions_it_must_keep_differ_at_its_first_checkpoint
           - canaveral_store::recovery::tests::publish::deployed_copy::the_driver_takes_one_of_two_to_publication_and_stops_before_a_replay_tail
           - canaveral_store::recovery::tests::publish::deployed_copy::the_driver_stops_after_intake_when_the_applied_image_has_maintenance_holds
           - canaveral_store::recovery::tests::publish::the_candidate_boots_another_survivors_image_under_its_own_id_as_sole_voter
@@ -2519,6 +2652,7 @@ coverage:
           - canaveral_store::replication::tests::elect_forward_and_restart_three
           - canaveral_store::replication::tests::resume_joint_configuration_after_leader_restart
           - canaveral_store::replication::tests::rejects_lagging_promotion_and_serializes_leader_removal
+          - canaveral_store::replication::tests::fixture_waits_for_the_final_revision_after_interrupted_learner_promotion
           - canaveral_store::replication::tests::interrupted_transition_resumes_on_the_old_leader
   - capabilities:
       - trait:MembershipDomainEffect.eligible_learner
@@ -2628,6 +2762,7 @@ coverage:
     checks:
       - job: core/foundation
         tests:
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::authenticated_pair_promises_cross_a_voter_restart_heal_and_second_cut
           - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::loss_pin::follower_reservation_defers_a_real_confirmation_and_pins_only_the_leader
       - job: core/foundation-store
         tests:
@@ -5392,6 +5527,7 @@ coverage:
         tests:
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::socket::a_closed_gate_answers_every_socket_phase_with_closed
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::socket::the_socket_carries_each_phase_through_lost_replies_into_the_store_gate
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::maintenance::socket::ordinary_grants_resume_on_the_same_generation_after_an_installed_maintenance_extension
           - canaverald-bin::node_enrolment::supervisor::sessions::maintenance::tests::existing_session_operations_keep_their_encoding
           - canaverald-bin::node_enrolment::supervisor::sessions::maintenance::tests::maintenance_operations_have_strict_tagged_encodings
           - canaverald-bin::node_enrolment::supervisor::sessions::maintenance::tests::an_offer_must_be_bounded_and_name_the_exact_execution
@@ -5431,6 +5567,12 @@ coverage:
       - job: core/foundation
         tests:
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::extension::separate_supervisor_outlives_the_ordinary_deadline_on_an_installed_extension_without_control
+  - capabilities:
+      - feature:lease-maintenance-restart-ordinary-renewal
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::restart::separate_supervisor_renews_over_mtls_after_control_restarts_past_the_ordinary_deadline
   - capabilities:
       - feature:lease-model-mutation-ordinary-renewal-deadline
     checks:
@@ -10908,6 +11050,7 @@ coverage:
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::separate_supervisor_confirms_renewed_vm_halt_after_transport_closes
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::pre_ack::separate_supervisor_keeps_its_ordinary_lease_when_the_relay_dies_before_the_last_acknowledgement
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::extension::separate_supervisor_outlives_the_ordinary_deadline_on_an_installed_extension_without_control
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::restart::separate_supervisor_renews_over_mtls_after_control_restarts_past_the_ordinary_deadline
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::vm_stop_acknowledgment_binds_the_host_request_and_controller
           # A host-only node's running report reaches a multi-voter roster.
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::running::four_voters_record_the_running_report_of_the_exact_protected_vm
@@ -15327,6 +15470,8 @@ unhosted:
     reason: Requires an authorized physical Apple silicon Mac, an entitled helper, and operator-supplied licensed macOS restore media
   - capability: vm-windows-native-install-and-reboot
     reason: Requires an approved x86-64 KVM host, pinned enrolled UEFI firmware and operator-supplied licensed Windows media
+  - capability: linux-recovery-installed-voter-return
+    reason: The c1_return_trial and c2_return_trial entries require disposable Linux voters, their installed enrolment and private copies with an approved recovery. The four-voter case also needs the cold exports of both competing workers. Run the native-host-fixture lab_return protocol and pair selection tests before the guest pair.
   - capability: bootstrap-host-native-dual-role-lifecycle
     reason: Requires a single Linux voter to prove self-admission with the real Linux clock and mesh worker kernel gate, then rehearse complete daemon and supervisor process restarts and control loss during a running workload.
   - capability: vm-native-kvm-boot
@@ -15335,12 +15480,20 @@ unhosted:
     reason: The real_kvm_move_between_supervisors test requires two approved KVM workers, private management relays and pinned stateless guest media
   - capability: vm-native-kvm-supervised-renewal
     reason: The separate_supervisor_confirms_real_kvm_watchdog_halt test requires an approved KVM worker and pinned stateless guest media
+  - capability: vm-native-kvm-ingress-revocation
+    reason: The routed_ingress_cuts_a_live_kvm_stream_before_reopening_other_backends test and its separate_supervisor_hosts_the_routed_ingress_probe child require a disposable Linux KVM worker, an isolated TAP and a stateless guest
+  - capability: linux-mesh-ingress-revocation-voter
+    reason: The serve_one_voter_and_commit_one_backend_revocation test requires an isolated ARM64 lab installation with an enrolled ingress host and a separate backend host
   - capability: vm-native-kvm-maintenance-pre-acknowledgement-crash
     reason: The real_kvm_keeps_the_ordinary_lease_when_the_relay_dies_before_the_last_acknowledgement test requires an approved KVM worker and pinned stateless guest media
   - capability: vm-native-kvm-maintenance-installed-extension
     reason: The real_kvm_outlives_the_ordinary_deadline_on_an_installed_extension_without_control test requires an approved KVM worker and pinned stateless guest media
+  - capability: vm-native-kvm-maintenance-restart
+    reason: The real_kvm_renews_over_mtls_after_control_restarts_past_the_ordinary_deadline test requires a disposable KVM worker and pinned stateless guest media
   - capability: vm-native-kvm-maintenance-live-session-gate
-    reason: The a_native_session_installs_a_store_activation_and_outlives_its_ordinary_lease_without_control test requires an approved KVM worker and pinned stateless guest media
+    reason: The a_native_session_installs_a_store_activation_and_outlives_its_ordinary_lease_without_control and a_native_session_resumes_ordinary_grants_after_an_installed_maintenance_extension tests require an approved KVM worker and pinned stateless guest media
+  - capability: vm-native-kvm-maintenance-planned
+    reason: The c1_sole_voter_clears_a_planned_outage_for_a_running_h1_vm, h1_supervisor_service, h1_supervisor_worker and h1_companion entries require a disposable Linux installation with a KVM worker and an enrolled sole voter
   - capability: vm-native-firmware-tap-cgroup
     reason: Requires native firmware, networking and delegated cgroup trials on approved hosts
   - capability: linux-mesh-physical-suspend
@@ -15361,6 +15514,8 @@ unhosted:
     reason: The installer that loads the block anchor at boot is specified, not built; the hosted fixture provisions pf itself
   - capability: macos-mesh-packet-filter-real-interfaces-and-third-party-filters
     reason: Real Wi-Fi or Ethernet egress, third-party VPNs, network extensions and MDM pf configuration need an approved real Mac
+  - capability: vm-apple-native-protected-renewal
+    reason: The separate_supervisor_echoes_past_the_first_lease_after_renewal_then_confirms_apple_framework_stop test needs a development-signed helper, pinned Linux media and an approved Apple silicon host
   - capability: vm-apple-native-boot-and-guest-relay
     reason: Requires an authorized physical Mac, an entitled helper, and pinned Linux boot inputs
   - capability: agent-workspace-own-mount

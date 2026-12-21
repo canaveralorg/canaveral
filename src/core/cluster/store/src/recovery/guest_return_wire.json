@@ -1,0 +1,38 @@
+{
+  "join": {
+    "node": {
+      "nodeId": "00000000-0000-4000-8000-000000000002",
+      "incarnation": 4
+    },
+    "epoch": 1,
+    "enrolmentPublicKey": "enrolled",
+    "meshPublicKey": "fresh"
+  },
+  "promotion": {
+    "sender": {
+      "nodeId": "00000000-0000-4000-8000-000000000002",
+      "incarnation": 5
+    },
+    "cleanup": {
+      "node": {
+        "nodeId": "00000000-0000-4000-8000-000000000002",
+        "incarnation": 5
+      },
+      "meshPublicKey": "fresh",
+      "enrolmentPublicKey": "enrolled",
+      "ledgerRevision": 7,
+      "revocationsThrough": 23,
+      "executions": [],
+      "ephemeral": [],
+      "attached": [],
+      "staleCopies": []
+    },
+    "certificate": {
+      "issuer": {
+        "nodeId": "00000000-0000-4000-8000-000000000001",
+        "caFingerprint": "issuer"
+      },
+      "fingerprint": "leaf"
+    }
+  }
+}

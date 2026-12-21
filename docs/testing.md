@@ -50,16 +50,26 @@ it again.
 | Multi-process integration | Start the real `canaverald` executable on loopback with an ephemeral port and isolated state. Drive it with the real CLI and prove that acknowledged writes survive kill and restart. Wait for structured readiness and verify the restarted state independently. | Core foundation |
 | Installer | Use a fake root and service manager to verify install, repair, upgrade and rollback, permissions, bootstrap credential delivery and removal. Run the daemon separately to check the contract at the service boundary. | Core installer on Linux and macOS. Windows runs CLI feature gating and unsupported-platform checks. |
 | Model checking | Run bounded TLA+ configurations for node and lease protocols. Check invariants for fencing and forced recovery, and keep counterexamples as replayable regressions. | Core lease protocol model, Linux. Seven jobs run proofs, loss composition, joint lease composition and signing, projections, mutations and witnesses. |
-| Privileged Linux | Create a disposable network namespace and verify loopback inside it. Add mesh dataplane tests in isolated namespaces and KVM smoke tests on runners where the device is usable. | Not run in hosted CI yet. See the [Linux rehearsal lab](lab.md). |
+| Privileged Linux | Exercise container and ingress paths in disposable network namespaces. Run the installed supervisor lifecycle and two-voter split with KVM. | Hosted Linux host executor and foundation jobs. See the [Linux rehearsal lab](lab.md) for multi-guest trials. |
 | Hardware trials | Record real boot, guest isolation, host loss, suspend and resume, partition, failover timing and storage writer exclusion as specified in the architecture. | Explicit trials on real Linux and Apple hardware, recorded separately from CI coverage |
 
 Standard fully virtualized `ubuntu-24.04` runners provide passwordless
 `sudo` and the namespace tooling. Nested virtualization on GitHub-hosted
 runners is experimental and GitHub provides no availability or stability
-guarantee. No hosted CI job creates a namespace or probes `/dev/kvm` yet. A
-future KVM smoke test must report an explicit skip when the device is absent
-and fail when an available device cannot run the test. [GitHub-hosted runner support](https://docs.github.com/en/actions/concepts/runners/github-hosted-runners)
+guarantee. The [installed supervisor fixture](../tools/ci/check-protected-vm-lifecycle.sh)
+reports a missing `/dev/kvm` and fails the required split step in that case.
+See [GitHub-hosted runner support](https://docs.github.com/en/actions/concepts/runners/github-hosted-runners)
 and [Ubuntu 24.04 runner image](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md).
+
+The installed split first requires both original guests to outlive their
+ordinary leases. Before reconnecting the two voters, the test closes their
+renewal listeners and waits for pending renewals to finish. The leader must
+establish the start of its loss wait before the test advances its simulated
+clock. The follower defers the confirmation. Only the leader may hold a pin,
+and neither voter may record a committed loss. The second split restores the
+listeners and checks that only the pinned guest stops. Both supervisors and
+their watchdogs use real clocks throughout. The portable pair test exercises
+the same pin step after a voter restart and a final ordinary renewal.
 
 The [Linux rehearsal lab](lab.md) runs privileged Linux suites in disposable
 Lima guests on Apple silicon, including nested KVM when available.
@@ -356,11 +366,25 @@ node tools/ci/check-coverage.mjs
 | `Guarantee` with maintenance at the loss gate | `loss_waits_through_the_activated_hold_despite_renewals_and_a_successor` keeps fresh loss of an activated host refused after later short renewals and a successor offer until the whole hold passes, and without a bound qualified over the interval. `maintenance_hold_starts_again_without_a_sample_or_after_a_break_restart_or_new_leader` restarts the whole hold from a new installation. Apply refuses an activation after a committed loss closed a named incarnation. Recovery keeps every retained offer's hold and refuses one without a certified stop allowance unless every holder is powered off. |
 | `SafePlannedShutdown` | The model covers missing and expired installation confirmations. The supervisor fixture confirms one execution after it reads back the armed deadline, sampled after the solicitation whose ID it binds. [`the_store_gate_counts_a_live_confirmation_only_for_its_own_solicitation`](../src/apps/daemon/src/node_enrolment/supervisor/sessions/live/tests/maintenance/planned_shutdown.rs) carries a live session's confirmation into the store's planned shutdown gate on a replicated store that applied the same protected execution, offer and activation: the gate counts it and refuses stale, unsolicited, cached, wrong-sender and wrong-execution replies. (../src/apps/daemon/src/node_enrolment/supervisor/sessions/live/tests/maintenance/socket.rs) takes the request, preparation and confirmation over the real private session socket through lost replies, refuses every mismatch before the record or arm moves, and the gate counts that reply; [`a_closed_gate_answers_every_socket_phase_with_closed`](../src/apps/daemon/src/node_enrolment/supervisor/sessions/live/tests/maintenance/socket.rs) shows the default gate refusing all three. An honest, authenticated relay between host daemon and controller and qualified shutdown timing are still needed, so no shutdown clears. |
 
+The [installed-pair trial](lab.md#planned-outage-on-an-installed-pair)
+runs the controller, companion and supervisor worker on separate control
+and KVM guests. The voter checks the sender's enrolled certificate,
+the complete applied inventory and the acknowledgement and confirmation
+before its test gate can clear the outage. The operator checks both the
+return from serving and the exit of the process. A successful restart
+also requires the original execution to renew under the installed voter.
+
 These fixtures supply a synthetic bound for time lost during maintenance.
-No deployed clock profile qualifies an extended interval. The tests do
-not authorise a planned shutdown.
+No deployed clock profile qualifies an extended interval. The tests grant
+no authority to shut down a production voter.
 
 ## Ingress revocation catch-up evidence
+
+The [Linux trial with a directly attached VM](../tools/lab/cluster-results.md#direct-ingress-to-a-protected-vm-on-21-december-2026)
+records the live interruption and recovery. The stream client tests
+check the frame format, the guest and retained replies, and the choice
+of one persistent connection per backend. A reply on a different
+connection after a timeout still counts towards that backend's total.
 
 [Proof 9](../tools/lab/cluster.md#phase-1-proof-9-ingress-expiry-and-catch-up)
 needs a message-level fixture beside the live cut. The
@@ -407,6 +431,31 @@ snapshot at index 11 prepares no gate after the mesh catches up. At index 12
 only the local retained backend is gated. The host keys are fixtures,
 not enrolment. The revocation is a plan the test delivers. There is no
 WireGuard, VM network or second machine.
+
+The [nested KVM variant](../tools/lab/cluster.md#a-protected-vm-behind-the-linux-ingress-gate)
+adds a third listener whose only backend is a supervised stateless guest
+on the revoked host's project slice. The guest owns the address and MAC
+behind a TAP. A second connection on the backend host's own slice reads
+the guest's counters before, during and after exclusion. Checks require
+the same boot, an advancing guest clock, exactly one ingress connection
+and no additional deliveries. Three successful connections to the
+retained backend show that forwarding resumed. The separate VM supervisor
+also checks that the original generation outlives its first execution
+deadline and stops on its renewed watchdog. The harness supplies both
+the ingress publication and the mesh plans. The live partition trial
+still needs an enrolled ingress node and a revocation committed on control.
+
+The [single-voter trial](../src/apps/daemon/src/config/compose/ingress_trial.rs)
+lets the lab exercise that last step. Only the ignored Linux
+`native-host-fixture` test starts this voter. It uses the daemon's normal
+serve path on an existing, disposable c1 and accepts one local request
+for its two named, enrolled hosts. It requires the installation, epoch,
+roles, incarnations and separate mesh keys to match before committing
+one administrative revocation through the store. A second observation
+requires the ingress host's committed mesh read-back. The timestamps
+record when control observed each fact. Separate packet observations
+are necessary to judge the deadline and the order of resumption.
+The installed daemon reads no trial request.
 
 
 ## Local ingress backend evidence
@@ -522,6 +571,8 @@ fixture checks cold-start pin reports on promoted voters. The native Phase 1
 timing and replacement trials remain in
 the [cluster rehearsal](../tools/lab/cluster.md).
 
+### Recovery by approval
+
 The [offline recovery tests](../src/core/cluster/store/src/recovery/tests.rs)
 map competing approvals to `SingleRecovery`, an abrupt exit after the
 SQLite commit to `SurrenderFences`, and preservation of an unapplied
@@ -590,6 +641,48 @@ approval signatures. Run it with
 `recovery_records_authenticated_receipts_idempotently` verifies that the
 candidate retains one immutable receipt per peer.
 
+The [peer exchange tests](../src/core/cluster/store/src/recovery/peer_exchange_tests.rs)
+run competing claims over two loopback TLS listeners. Each endpoint trusts
+one test issuer and enrols the other survivor's exact identity and public
+key. The channel identifies the candidate when it presents a claim and
+the survivor when it returns a receipt. Both sides pledge before sending.
+Only the lower candidate collects both receipts and publishes. A second
+test drops the reply after conversion and checks identical replay on a
+fresh connection. The suite also tries a different issuer, key, incarnation,
+epoch or installation in both directions and checks mismatched claims and
+receipts. The fixture supplies the keys, approvals, clock and stores.
+This exchange runs only in the store test binary. The daemon still refuses
+recovery entry.
+
+The [two-guest rehearsal](../tools/lab/cluster.md#race-two-recovery-claims-proof-8)
+uses the same transport in two independent processes. A self-pledge must
+be durable before the peer can connect. The higher candidate converts,
+loses its reply and dies before the lower candidate collects it. A cold
+process exports the selected image. On restart both stores refuse an
+ordinary open in the old epoch. Two authenticated replays must agree.
+The lower candidate reads the recorded receipt back from disk and sends
+it to its issuer. Only a match with the issuer's own receipt permits the
+second crash marker. The runner then kills that worker again. Fresh
+processes reopen both stores. The surrendered voter must still refuse
+the old epoch and publication, and the winner must restart as the sole
+voter. A wrong receipt must never produce the marker.
+The default regression runs these process boundaries on
+loopback. The two ignored entries run them across guests. Both use a
+test roster, a test clock for seeding and an in-memory Raft transport
+for the final start. Neither drives a running cluster through recovery.
+
+The [return phase](../src/core/cluster/store/src/recovery/peer_exchange_return_tests.rs)
+reopens the published image on the winner. It pins the other worker's
+public key from the committed node row. It refuses the old epoch, an
+unenrolled key and an early attempt to use the next incarnation. The
+returning worker joins, then supplies a cleanup report. The store rejects
+mismatched evidence and requires a drain on the test clock. Quarantine
+and promotion must each survive a restart. The worker must report under
+its new incarnation while the earlier identity is refused. The winner
+also checks stale commands against the store directly. The returning
+worker's original image stays surrendered. The cleanup report is a
+fixture and the returned node gains no control role or vote.
+
 The [offline rehearsal driver](../src/core/cluster/store/src/recovery/deployed_copy_tests.rs)
 is the ignored test `offline_rehearsal_on_detached_copies`. It serves a
 disposable Linux rehearsal on detached copies of one survivor of two or two
@@ -609,13 +702,14 @@ single-link regular files with the same owner and no group or other access.
   the stored marker.
 - `approval-0.json` and, for two survivors, `approval-1.json`, the output of
   `canaveral recovery-key approve` for the manifest with the same number, for
-  the intake, publish, restart, compete, crash, rejoin and
-  held-grant stages;
+  the intake, publish, restart, compete, crash, rejoin, return-lost,
+  held-return and held-grant stages;
 - `SHA256SUMS`, in `sha256sum` text format, for every other file.
 
 Any other file, link or SQLite sidecar is refused. Run one stage per
 invocation. Set `CANAVERAL_OFFLINE_REHEARSAL_STAGE` to `derive`, `intake`,
-`publish`, `restart`, `compete`, `crash`, `rejoin` or `held-grant`:
+`publish`, `restart`, `compete`, `crash`, `rejoin`, `return-lost`,
+`held-return` or `held-grant`:
 
 ```sh
 CANAVERAL_OFFLINE_REHEARSAL=disposable-copies-only \
@@ -813,6 +907,141 @@ The stage's stand-ins are an in-memory network, the test clock, a synthetic
 timing profile committed to the work image, a synthetic mesh key, certificate
 fingerprint and disposable P-256 CA, the empty cleanup report and
 caller-asserted authentication of the returning node.
+
+For one survivor of two, [`return-lost`](../src/core/cluster/store/src/recovery/return_lost_tests.rs)
+runs the same publication and restart checks, then tests the return of
+the voter named as lost in the approved cut. It uses that voter's frozen
+node row on the survivor. No image or private key from the lost voter is
+an input. The same test network, clock, profile and identity stand-ins
+as in `rejoin` apply. An unsupported source, including a node with volume
+copies, a missing enrolment key or a skipped publication, yields
+`return_lost=skipped:<reason>`. A skip gives no credit for a return.
+
+The driver checks old-epoch vote and append refusals, rejects a current
+or future epoch offer, the wrong enrolment key and the revoked mesh key,
+then verifies quarantine across a restart. Four invalid cleanup reports
+must fail before the exact empty report and the drain can promote the
+new incarnation. On both sides of another restart the driver sends an
+inventory report from the returning node and a placement hold from the
+leader. Each command must return `StaleIncarnation` for the earlier
+incarnation and apply for the current one. Require
+`return_lost_commands=inventory,placement`, four refusals and four
+successful controls on deployed copies. The synthetic tests also have
+an operator session and exercise `ConfigureNode`, giving six of each.
+The offline entry uses no operator session. An authentication failure
+cannot count as a stale-incarnation refusal.
+
+A sender can already have a receipt queue. A changed queue must retain
+its head, stay listed and advance its tail by two. Each appended entry
+must point to the matching successful command receipt for that sender.
+Removing or overwriting an earlier receipt or prune entry fails the check.
+The end marker is `return_lost=returned:control-role-not-restored`.
+The original survivor remains the sole voter. This checks store decisions.
+It cannot establish that a returning daemon authenticates, cleans up real
+workloads or resumes its control role automatically.
+
+For one survivor of two with a confirmed protected renewal, use the
+separate [`held-return` stage](../src/core/cluster/store/src/recovery/held_return_tests.rs).
+This stage binds each old-epoch confirmation to its stored execution
+admission before intake. An unapplied tail, another kind of hold, a
+missing grant or an unreadable or unbound execution gives no credit.
+The ordinary stages still skip publication on active holds.
+
+After publication and two isolated starts, the driver checks the same
+lost voter as `return-lost`. It reads the confirmation, admission and
+permit records before joining, after restarting in quarantine, after
+promotion, after restarting again and at the end. The confirmation
+keys, positions and content must agree with the source. Admission and
+permit rows must match byte for byte, with no extras. Require all five
+checkpoints, `held_return_new_executions=0`, `held_return=verified` and
+`return_lost=returned:control-role-not-restored`. A skipped return also
+skips the combined result. The same receipt checks as in `return-lost`
+apply. These checks cover assignment records in a private store.
+They cannot count running VMs on either host.
+
+The [two-guest return check](../src/core/cluster/store/src/recovery/guest_return_tests.rs)
+has a separate, ignored test entry. The offline driver never connects to
+another process for a return. This check requires one survivor of two,
+a held protected execution and a measured lab profile with mesh bounds
+already committed in a lab installation. It takes the same private
+inputs and verifies the CLI approval and the unchanged original files.
+Before intake it checks that the committed profile covers each held
+execution and that the installation opted in at bootstrap. The reopened
+store must carry the same profile. Seeding requires at least 125 s on the
+survivor's boot clock. The timer allows two extra 10 ms ticks for rounding.
+That interval is a trial choice for an ordinary lease. It certifies no
+maintenance hold or release timing.
+
+For two survivors of four, the [competing worker check](../src/core/cluster/store/src/recovery/competing_guest_tests.rs)
+requires both original images, both CLI approvals and the two cold worker
+exports from the same cut. Give the lower candidate index zero. Stage the
+exports with the same identity files in
+`$TMPDIR/workers/canaveral-offline-rehearsal/`, without the approvals.
+Use mode 0700 for both directories. Pin its sums file separately
+with `CANAVERAL_OFFLINE_WORKERS_SUMS_SHA256`. Both original images must
+carry the same measured profile. Use the ignored
+`installed_survivor_returns_after_the_two_worker_crashes` entry.
+
+The check independently replays the approvals on throwaway reference
+copies and compares both exported databases with them as logical rows.
+It excludes the refusal audit table because retry counts and times can
+differ. The approved nonces, surrender journals and complete receipt set
+must agree. Only copies of the cold exports can seed and publish. The
+higher survivor must still refuse publication. Its old store, vote and
+append must stay refused on all three starts during the return. The returning
+survivor's former mesh key is checked at Join. The two listed losses keep
+their revocations. The trial reports `return_survivor` for this path.
+Only the separate worker logs and exit observations establish network
+exchange and process deaths.
+
+The private store sends the frozen node identity and the recovered
+leader's issuer to a same-user companion on c1. The socket identifies a
+user. The store trusts that user's account of the network exchange and
+certificate issuance. It checks the incoming
+join against that frozen row. Only after a restart in quarantine does
+it challenge the next incarnation for the current ledger and revocation
+revisions. The report must come from that incarnation, match those
+revisions, cover the fresh mesh key and report no resources. Each report
+gets a fresh observation, reused while the store's mesh drain is pending.
+External boot samples bracket the promotion calls. They do not measure
+the store's internal drain. Missing samples, a reboot, a backwards step or
+a window longer than 75 s fail the trial. The companion must confirm
+promotion after the store checks
+the second restart and the stale and current commands. The five execution
+comparisons are repeated with a final read after shutdown.
+
+The portable regression supplies a peer on a local socket. It rejects a
+different enrolment key, earlier sender, stale watermark and foreign issuer.
+The installed trial uses a separate guest. Raft still runs in isolation,
+the original cluster never opens the recovered image, and a promoted node
+has no vote. Neither test starts workloads in the new epoch.
+
+The [two Linux companion entries](../src/apps/daemon/src/node_enrolment/control/lab_return.rs)
+require a test binary with `native-host-fixture`. Check their message,
+identity, clock and file preconditions on Linux before a guest run.
+
+```sh
+cargo test --locked -p canaverald --features native-host-fixture --bin canaverald -- \
+  node_enrolment::control::lab_return:: --test-threads=1
+```
+
+In the opt-in trial, c2 checks c1 against its admitted voter checkpoint.
+That stable checkpoint can name only c1 as a voter if c2 was a learner
+when admitted. It must name c2 as a peer. The store separately checks
+that the approved lost node was a voter in the frozen roster.
+The returning node proves its recorded enrolment key on that TLS session. A one-use
+X25519 exchange and confirmation on the same stream check possession
+of the fresh mesh key at both Join and cleanup. The guest has no active
+mesh. The revocation revision in its report is the trial watermark
+received from c1. A boot-specific inspection covers the empty resource
+sets. The companion on c1 signs a short-lived lab-only leaf naming the
+recovered epoch, returning incarnation and fresh mesh key. The regular
+node certificate decoder must refuse it. The store receives only the
+issuer and fingerprint, and c2 receives no certificate. This covers the
+test exchange. It grants no membership or runtime authority.
+Both crates check the [same two example frames](../src/core/cluster/store/src/recovery/guest_return_wire.json).
+The daemon serializes them, and the store decodes them into the domain
+types and checks the round trip. The store alone uses the persistence API.
 
 The opt-in `compete` stage requires two survivors of four and uses the two
 existing CLI-signed approvals, one naming each survivor. Two tasks in the

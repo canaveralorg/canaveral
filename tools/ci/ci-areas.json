@@ -474,6 +474,7 @@
     "src/core/networking/workloads/Cargo.toml",
     "src/core/networking/workloads/tests/project_network_native.rs",
     "src/core/cluster/store/src/lib.rs",
+    "src/core/cluster/store/src/recovery/guest_return_wire.json",
     "src/core/cluster/store/src/tests/first-release-records.jsonl",
     "src/core/compute/supervisor/src/driver.rs",
     "src/core/compute/backends/vm/Cargo.toml",
