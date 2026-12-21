@@ -17,7 +17,9 @@ The supervisor fences surviving VM scopes in `canaveral-vm.slice` before it
 accepts requests and again on stop. Keep-state removal preserves the supervisor
 journal and account. Purge removes them. The single-node bootstrap retains
 its existing unit, account and configuration bytes. Joining control nodes
-keep their existing service. Apple containment is tracked in CVRL-171.
+keep their existing service. The [Apple host trial](../../../../tools/lab/cluster-results.md#supervised-apple-host-on-21-december-2026)
+used a separate test supervisor. Installed macOS services still lack
+protected VM containment and admission.
 
 Upgrades compare the state formats of both releases: the SQLite schema, the Raft log format and the snapshot format. By default, all three must match and be known. `--allow-state-format-change` permits a change. The installer then copies the stopped state into its root-only asset directory before the new release starts. If the upgrade rolls back, it restores that copy before the previous release starts, so the previous release never opens state it cannot read. Writes the new release accepted after the copy are discarded by that rollback. The copy needs free space equal to the state's size, and a failed copy leaves the old release in place. A successful upgrade deletes the copy.
 

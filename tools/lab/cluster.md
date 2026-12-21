@@ -579,8 +579,10 @@ complete permit frame, which follows the session echo. It forwards the frame
 without waiting for calibration and exchanges clock frames alongside the running guest's
 traffic. The report stores this extra anchor as `calibrations.destination.permit`.
 
-To map an event, the harness projects the before and after anchors onto
-the Mac's monotonic timeline and intersects their intervals. The destination
+For two Linux owners the harness projects the before and after anchors
+onto the Mac's monotonic timeline and intersects their intervals. A
+[mixed move](#move-between-an-apple-host-and-nested-kvm) requires the
+Mac's continuous clock for every sample. The destination
 also intersects the permit anchor's projection when it is available.
 Without that sample, the before and after bounds alone must establish
 ordering. Each projection widens by up to
@@ -623,6 +625,78 @@ in `inputs.json`. Retain any reported private `.move-*` directory under
 directory for the next run. This rehearsal relies on a cooperative
 source, has no workload network or persistent disk, and leaves host loss,
 independent voter machines and production dispatch unverified.
+
+## Move between an Apple host and nested KVM
+
+The [mixed-owner trial](cluster-results.md#supervised-apple-host-on-21-december-2026)
+uses the same coordinator and two supervisor connections. This is a
+manual use of the ignored tests. The `move-probe` command above continues
+to require two Linux workers. Run only on an approved, awake Apple
+silicon Mac with the [signed helper and pinned guest](../../docs/lab.md#protected-renewal-on-an-apple-host).
+Use fresh private state for each direction.
+
+1. Build the `canaverald` test binary with `native-host-fixture` at the
+   same revision on the Mac and on arm64 Linux. Stage the Linux binary on
+   c1 and h1 and the QEMU helper on h1. Keep the executable hashes. Run
+   the Mac test in the signing user's session. Run the Linux tests as
+   unprivileged transient services, with KVM access only on h1.
+2. Supply *identical* `base.raw`, `kernel` and `rehearsal-initrd` on
+   both hosts. Make the raw disk's first partition a read-only guest
+   root labelled `cloudimg-rootfs`. The initramfs needs the virtio
+   devices and vsock transport for both platforms. Have `/cvl-lab-init`
+   mount the root read-only, print the agreed boot marker on the actual
+   serial device (`ttyAMA0` for QEMU and `hvc0` for Apple) and start the
+   [echo service](apple-echo.S). Both owners use
+   `root=LABEL=cloudimg-rootfs ro console=hvc0 rdinit=/cvl-lab-init`.
+   Check the three file hashes before and after each run.
+3. Use a fresh UUID as `CNV_TEST_MOVE_RUN`, a short private directory
+   per process as `CNV_TEST_MOVE_DIRECTORY` and a common
+   `CNV_TEST_MOVE_MEDIA_SHA256`. Compute it with
+   [the ordered media digest](../../src/apps/daemon/src/node_enrolment/vm_placement_tests/process/move_tests.rs).
+   Set `CNV_TEST_MOVE_ROLE` to `control` on c1 and to `source` and
+   `destination` on the two owners. Supply the renewal inputs and
+   `CNV_APPLE_MOVE_MARKER` on the Mac. Use the same marker for
+   `CNV_QEMU_SERIAL_MARKER` on h1 along with its usual QEMU inputs.
+4. Select each entry by its full name with
+   `--ignored --exact --nocapture --test-threads=1`. Under
+   `node_enrolment::control::renewal_tests::vm_placement_tests::process::handoff`
+   use `real_kvm_move_between_supervisors` on both Linux guests and
+   `real_apple_owner_moves_between_supervisors` on the Mac.
+   Use [the duplex relay](move-channel.mjs) over the existing management
+   pipes. Verify the half-close in both directions for each socket before
+   starting Control. Wait until it binds both sockets before starting the
+   owners. Forward frames by owner and preserve end-of-stream. Keep one
+   successful exact-test summary and one original JSON receipt per role.
+5. Call [`mixedMoveEvidence`](move-evidence.mjs) with `run`, `media`,
+   `apple` (the Mac's assigned role) and `receipts` (three original JSON
+   **strings** keyed by role). A successful grade binds the permits and
+   executions to the same workload and checks the committed retirement,
+   destination admission and release. The completion allowance is exactly
+   3.2 s on Apple and 2.2 s on KVM. Exchanging the roles must fail.
+6. To check for separation in time, take `mac.before` and `mac.after`
+   samples around the entire run. Each has the lower-case boot session
+   UUID as `boot` and continuous nanoseconds as the decimal string `ns`.
+   Convert `mach_continuous_time()` ticks with the Mach timebase using
+   integer arithmetic, as in the [supervisor clock](../../src/core/compute/supervisor/src/clock.rs).
+   Explicitly pass that same continuous clock to `phase1ClockCapture`
+   for both sides of each exchange with h1. The default Node clock can
+   exclude earlier host sleep. Take the two outer samples within a second
+   of the first and last brackets. The grader widens each Linux projection
+   by the full outer sampling delays in the respective directions.
+   Record the clock source and hashes of the sampler and relay. Keep the
+   Apple test's `APPLE_RENEWAL` line and check its echo against both
+   deadlines for the same owner.
+   Keep the `linux.before`, `linux.permit` and `linux.after`
+   anchors. Sample the middle anchor as soon as the relay forwards the
+   [destination setup frame](phase1-evidence-permit.mjs).
+   Pass the receipt inputs and `{ mac, linux }` to `mixedMoveOrdering`.
+   Require `status === 'pass'` and retain both intervals and
+   `minimum_gap_ns`. Only the Linux times need projection. Wall-clock
+   timestamps cannot establish this order.
+7. Check the two services, test processes, helper and driver inventories
+   have cleared. Repeat with the owners reversed. A planned cold move
+   exercises stop and placement. It does not simulate loss of the Mac,
+   resume guest memory or transfer a persistent volume.
 
 ## Declare the lab VM
 

@@ -25,6 +25,9 @@ mod handoff;
 #[path = "process/pre_ack_tests.rs"]
 mod pre_ack;
 
+#[path = "process/election_tests.rs"]
+mod election;
+
 #[path = "process/extension_tests.rs"]
 mod extension;
 
@@ -85,6 +88,10 @@ struct NativeHalt {
 }
 
 trait Guest {
+    // Keep an explicit trial budget. DriverBinding refuses a backend whose
+    // stop_bound exceeds this value before it issues any launch challenge.
+    const COMPLETION_HOST_NS: u64 = 2_000_000_000;
+
     // Keep Unix socket paths short. A native harness can supply its own
     // private parent so an interrupted run is visible to its cleanup check.
     fn scratch_parent() -> std::path::PathBuf {
@@ -94,6 +101,12 @@ trait Guest {
     fn move_media() -> Option<[u8; 32]> {
         None
     }
+
+    /// Four voters instead of one: Control cuts the leader off while the guest
+    /// runs, and the renewal comes from its successor. The supervisor is told
+    /// the issuer and term to expect before the grant arrives. See [`election`].
+    const SUCCESSION: bool = false;
+
     type Backend: Driver + 'static;
     fn setup(root: &Path, installation: Uuid) -> (Self, Self::Backend, VmSpec)
     where
@@ -131,6 +144,23 @@ trait Guest {
         before: Deadline,
         observe: impl Fn() -> Observation,
     ) -> Option<u64>;
+    /// Called once the renewal has reached the driver, so that a simulated
+    /// clock can move on before the supervisor's second challenge: a real
+    /// clock needs nothing. See [`election`].
+    fn before_second_request(&self, _: &Self::Backend) {}
+    /// As [`Guest::after_disconnect`], once the supervisor's second challenge
+    /// has drawn no grant: the armed deadline is still `renewed`, and
+    /// `first` is the lease the run must outlive.
+    fn after_succession(
+        &self,
+        driver: &Self::Backend,
+        run: &RunRef,
+        first: Deadline,
+        renewed: Deadline,
+        observe: impl Fn() -> Observation,
+    ) -> Option<NativeHalt> {
+        self.after_disconnect(driver, run, first, renewed, observe)
+    }
     /// Return only once the driver's own watchdog has halted the run at
     /// `armed`, the deadline it carries. `running` is `live_beyond`'s answer.
     fn halt_at(
@@ -195,6 +225,25 @@ impl Guest for Portable {
         );
         driver.advance(Duration::from_nanos(1));
         None
+    }
+
+    fn before_second_request(&self, driver: &MemoryDriver) {
+        // The next challenge must be stamped later than the granted one.
+        driver.advance(Duration::from_millis(1));
+    }
+
+    fn after_succession(
+        &self,
+        driver: &MemoryDriver,
+        run: &RunRef,
+        first: Deadline,
+        renewed: Deadline,
+        observe: impl Fn() -> Observation,
+    ) -> Option<NativeHalt> {
+        // Past the first lease, completion included, and still running; then
+        // halted exactly at the once-renewed deadline.
+        let running = self.live_beyond(driver, run, first, renewed, &observe);
+        self.halt_at(driver, run, renewed, running, observe)
     }
 
     fn after_extension(
@@ -310,6 +359,14 @@ fn exercise<G: Guest>(case: &str, native: bool) {
         return;
     }
     rt.block_on(async {
+        // Waiting behind other cluster tests can exceed the supervisor's
+        // setup deadline. Acquire the slot before spawning the child and
+        // hold it through voter shutdown.
+        let _cluster = if G::SUCCESSION {
+            Some(CLUSTER.lock().await)
+        } else {
+            None
+        };
         let module = module_path!().split_once("::").unwrap().1;
         let (mut channel, socket) = UnixStream::pair().unwrap();
         let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
@@ -336,7 +393,7 @@ fn exercise<G: Guest>(case: &str, native: bool) {
         let budget = SETUP + LEASE * 2 + CLEANUP + DEADLINE * 4;
         let result = std::panic::AssertUnwindSafe(tokio::time::timeout(
             budget,
-            Box::pin(control(&mut channel)),
+            controlling::<G>(&mut channel, native),
         ))
         .catch_unwind()
         .await;
@@ -345,11 +402,27 @@ fn exercise<G: Guest>(case: &str, native: bool) {
             .await
             .expect("supervisor did not exit")
             .unwrap();
-        result
+        let stop_event = result
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
             .expect("transport test timed out");
         assert!(status.success(), "supervisor process failed: {status}");
+        if let Some(line) = stop_event {
+            eprintln!("{line}");
+        }
     });
+}
+
+/// Control's half of the run. Erased: inline, the four-voter lab's future
+/// overflows the compiler's layout depth.
+fn controlling<G: Guest>(
+    channel: &mut UnixStream,
+    native: bool,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + '_>> {
+    if G::SUCCESSION {
+        Box::pin(election::control(channel, native))
+    } else {
+        Box::pin(control(channel))
+    }
 }
 
 async fn send<T: Serialize>(stream: &mut UnixStream, message: &T) {
@@ -366,7 +439,7 @@ async fn receive<T: serde::de::DeserializeOwned>(stream: &mut UnixStream) -> T {
         .unwrap()
 }
 
-async fn control(stream: &mut UnixStream) {
+async fn control(stream: &mut UnixStream) -> Option<String> {
     let RenewalFixture {
         directory,
         store,
@@ -423,6 +496,7 @@ async fn control(stream: &mut UnixStream) {
         .shutdown()
         .await
         .unwrap();
+    None
 }
 
 struct ControlLink<'a> {
@@ -528,7 +602,7 @@ fn run_guest<G: Guest>(
         fast_rate_ppm: 1_000_000,
         max_duration_ns: LEASE_DURATION_NS,
         initiation_real_ns: 200_000_000,
-        completion_host_ns: 2_000_000_000,
+        completion_host_ns: G::COMPLETION_HOST_NS,
         lost_host_ns: 0,
         timer_quantum_ns: 1,
     })
@@ -584,6 +658,8 @@ fn run_guest<G: Guest>(
             let request = binding.renewal_client().record_request(None).unwrap();
             assert_eq!(renewal::execution(request), admitted.execution);
             rt.block_on(send(channel, &request));
+            let successor = G::SUCCESSION
+                .then(|| rt.block_on(election::expectation(channel, &checkpoint, controller)));
             let Reply::Renewal {
                 envelope,
                 signature,
@@ -607,7 +683,10 @@ fn run_guest<G: Guest>(
                         panic!("no grant");
                     };
                     assert_eq!(grant.heartbeat, request);
-                    assert_eq!(grant.issuer, controller.node_id);
+                    match successor {
+                        None => assert_eq!(grant.issuer, controller.node_id),
+                        Some(successor) => successor.assert_grant(grant),
+                    }
                     assert_eq!(grant.required_revocation, admitted.required_revocation);
                     binding.renewal_client().deliver(&verified)
                 },
@@ -619,13 +698,29 @@ fn run_guest<G: Guest>(
             assert_eq!(inventory.armed().unwrap().deadline, renewed);
             assert_eq!(inventory.armed().unwrap().request, Some(request.request));
 
-            let eof = rt.block_on(async {
-                tokio::time::timeout(DEADLINE, channel.read(&mut [0]))
-                    .await
-                    .unwrap()
-                    .unwrap()
-            });
-            assert_eq!(eof, 0, "renewal transport still open");
+            if let Some(successor) = successor {
+                // The supervisor's own second challenge. Control deposes the
+                // successor too, so nothing may renew or replace the deadline.
+                guest.before_second_request(&driver);
+                let second = binding.renewal_client().record_request(None).unwrap();
+                successor.assert_next(request, second);
+                rt.block_on(send(channel, &second));
+                rt.block_on(election::no_later_grant(channel));
+                let inventory = binding.report().inventory;
+                assert_eq!(inventory.generation(), Some(run.generation));
+                assert_eq!(inventory.state(), VmState::Running);
+                assert_eq!(inventory.armed().unwrap().deadline, renewed);
+                assert_eq!(inventory.armed().unwrap().request, Some(request.request));
+            } else {
+                let eof = rt.block_on(async {
+                    tokio::time::timeout(DEADLINE, channel.read(&mut [0]))
+                        .await
+                        .unwrap()
+                        .unwrap()
+                });
+                assert_eq!(eof, 0, "renewal transport still open");
+            }
+
             eprintln!(
                 "run {} first due {} ns, renewed request {} ns, renewed due {} ns",
                 run.generation, first.due.0, renewed.sent.0, renewed.due.0
@@ -633,9 +728,12 @@ fn run_guest<G: Guest>(
 
             // Withhold all supervisor ticks. Require the independent driver
             // timer to halt the exact generation before asking for a report.
-            let halt = guest.after_disconnect(&driver, &run, first, renewed, || {
-                host.observe_fixture(&*driver, work).unwrap()
-            });
+            let observe = || host.observe_fixture(&*driver, work).unwrap();
+            let halt = if G::SUCCESSION {
+                guest.after_succession(&driver, &run, first, renewed, observe)
+            } else {
+                guest.after_disconnect(&driver, &run, first, renewed, observe)
+            };
             assert_eq!(
                 driver.observe(&run.instance).unwrap(),
                 Observation::new(VmState::Stopped, Some(run.generation))

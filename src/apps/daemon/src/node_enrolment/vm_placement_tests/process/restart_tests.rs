@@ -66,3 +66,16 @@ fn real_kvm_renews_over_mtls_after_control_restarts_past_the_ordinary_deadline()
         Scenario::Restarted,
     );
 }
+
+/// Inputs and pins: see the Apple entry in `process_tests.rs`.
+#[cfg(all(target_os = "macos", feature = "native-host-fixture"))]
+#[test]
+#[ignore = "requires an operator-approved Apple silicon Mac, a pre-signed helper and pinned guest media"]
+fn real_apple_renews_over_mtls_after_control_restarts_past_the_ordinary_deadline() {
+    exercise::<super::apple::Apple>(
+        module_path!(),
+        "real_apple_renews_over_mtls_after_control_restarts_past_the_ordinary_deadline",
+        true,
+        Scenario::Restarted,
+    );
+}

@@ -1,7 +1,7 @@
 use super::*;
 
 impl Partition<'_> {
-    async fn wait_for_replicas(&self) {
+    pub(super) async fn wait_for_replicas(&self) {
         let leader = &self.stores[self.old];
         let barrier = leader.leader_barrier().await.unwrap();
         assert_eq!(barrier.leader, self.authority.leader);
@@ -29,9 +29,10 @@ impl Partition<'_> {
     ) -> VerifiedEnvelope {
         self.wait_for_replicas().await;
         let store = &self.stores[self.old];
-        let issuer = self.voters[self.old].subject.replication_identity();
-        assert_eq!(self.authority.leader, issuer);
-        let command = renewal::prepare(request, self.roster, admitted, self.authority).unwrap();
+        assert_eq!(
+            self.authority.leader,
+            self.voters[self.old].subject.replication_identity()
+        );
         let calls = &self.lane.signing_calls;
 
         let verified = tokio::time::timeout(DEADLINE, async {
@@ -57,6 +58,54 @@ impl Partition<'_> {
         })
         .await
         .expect("listener and boot clock did not permit renewal within the deadline");
+        self.confirm_renewal(request, admitted, verified).await
+    }
+
+    /// The renewal as the host's supervisor receives it: the elected leader's
+    /// reply over the real mTLS listener, checked against the checkpoint's
+    /// roster. No boot-clock gate, so a simulated request stamp is accepted as
+    /// in `until_halt`.
+    pub(super) async fn renew_over_wire(
+        &self,
+        request: Heartbeat,
+        admitted: LeaseAdmission,
+    ) -> Reply {
+        self.wait_for_replicas().await;
+        let calls = &self.lane.signing_calls;
+        let before = calls.load(Ordering::SeqCst);
+        let ca = &self.voters[self.old].ca.certificate;
+        let reply = renew_over_mtls(self.endpoint, ca, self.source, request, None).await;
+        let Reply::Renewal {
+            envelope,
+            signature,
+        } = &reply
+        else {
+            panic!("elected leader refused renewal");
+        };
+        let verified = VerifiedEnvelope::verify(
+            &STANDARD.decode(envelope).unwrap(),
+            &STANDARD.decode(signature).unwrap(),
+            self.roster,
+        )
+        .expect("the elected leader's grant verifies against the checkpoint roster");
+        assert_eq!(calls.load(Ordering::SeqCst), before + 1);
+        self.confirm_renewal(request, admitted, verified).await;
+        reply
+    }
+
+    /// What must hold of a grant from the elected leader, however it arrived:
+    /// its issuer and term, its committed confirmation, and every voter
+    /// having applied it.
+    async fn confirm_renewal(
+        &self,
+        request: Heartbeat,
+        admitted: LeaseAdmission,
+        verified: VerifiedEnvelope,
+    ) -> VerifiedEnvelope {
+        let store = &self.stores[self.old];
+        let issuer = self.voters[self.old].subject.replication_identity();
+        assert_eq!(self.authority.leader, issuer);
+        let command = renewal::prepare(request, self.roster, admitted, self.authority).unwrap();
 
         let Message::Grant(grant) = verified.message() else {
             panic!("elected leader refused renewal");

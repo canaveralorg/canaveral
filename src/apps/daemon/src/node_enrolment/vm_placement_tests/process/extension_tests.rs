@@ -61,3 +61,16 @@ fn real_kvm_outlives_the_ordinary_deadline_on_an_installed_extension_without_con
         Scenario::Activated,
     );
 }
+
+/// Inputs and pins: see the Apple entry in `process_tests.rs`.
+#[cfg(all(target_os = "macos", feature = "native-host-fixture"))]
+#[test]
+#[ignore = "requires an operator-approved Apple silicon Mac, a pre-signed helper and pinned guest media"]
+fn real_apple_outlives_the_ordinary_deadline_on_an_installed_extension_without_control() {
+    exercise::<super::apple::Apple>(
+        module_path!(),
+        "real_apple_outlives_the_ordinary_deadline_on_an_installed_extension_without_control",
+        true,
+        Scenario::Activated,
+    );
+}

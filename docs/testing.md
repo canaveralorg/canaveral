@@ -378,6 +378,19 @@ These fixtures supply a synthetic bound for time lost during maintenance.
 No deployed clock profile qualifies an extended interval. The tests grant
 no authority to shut down a production voter.
 
+The [Apple-host cases](lab.md#maintenance-and-elections-on-an-awake-apple-host)
+run the same supervisor in a separate process with the native Apple driver.
+Its stop bound is three seconds. The portable and KVM cases retain their
+two-second bound. All three add 200 ms to initiate a stop. The ordinary
+lease stays at 90 seconds. Hosted tests cover the reserved launch, the
+portable election and the offline grading of maintenance and move receipts.
+The election test waits for exclusive use of the shared cluster fixture
+before spawning the supervisor. Its 45-second setup window starts in the
+child, so it only covers the test's own setup.
+Only a signed native run exercises the helper, guest echo and framework
+stop. Record it [separately](../tools/lab/cluster-results.md#supervised-apple-host-on-21-december-2026)
+from the Linux VM trials.
+
 ## Ingress revocation catch-up evidence
 
 The [Linux trial with a directly attached VM](../tools/lab/cluster-results.md#direct-ingress-to-a-protected-vm-on-21-december-2026)

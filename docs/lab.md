@@ -1583,6 +1583,63 @@ The line precedes supervisor confirmation and cleanup. This exercise
 does not qualify an installed Mac host, multi-machine timings or a
 controller handover between machines.
 
+### Maintenance and elections on an awake Apple host
+
+The [single-Mac results](../tools/lab/cluster-results.md#supervised-apple-host-on-21-december-2026)
+use the physical Mac as the VM host. Keep it awake with the approved
+Linux lab guests running alongside it. Use the same media and signing
+prerequisites as for [renewal](#protected-renewal-on-an-apple-host).
+Run one trial at a time. Use a new private evidence directory outside
+the checkout for each invocation.
+
+```sh
+tools/lab/apple WORKTREE REF EVIDENCE_DIRECTORY maintenance
+```
+
+This mode reuses one test build, signed helper and Linux image across
+three separate guests. Each case gets fresh supervisor and controller
+directories. The four modes selected by `all` remain unchanged.
+
+| Case directory | What must happen |
+| --- | --- |
+| `maintenance-pre_ack` | Control ends the relay before it receives the last acknowledgement. The guest answers past the first lease and stops on the renewed ordinary deadline, before the proposed extension. |
+| `maintenance-extension` | The supervisor installs the activation. With no further grant, the same guest answers after ordinary completion and stops on the extension. |
+| `maintenance-restart` | The test voter closes its store and listener. The guest answers after ordinary completion. The voter reopens the store, wins a higher term and renews the same execution. The guest answers past maintenance completion, then stops at the renewed deadline. |
+
+Keep the exact test listing, `libtest.log`, `maintenance.txt` and
+`cleanup.log` for each case. The [grader](../tools/lab/apple-maintenance.mjs)
+checks the child and parent results, which relay can exit normally and
+the order of the deadline, echo and stop observations. An uncertain
+cleanup blocks the next case. Check the command's exit status as well as
+the timing records. The test relay and assumed clock limits cannot clear
+a production shutdown.
+
+For the four-voter election case, use the direct renewal inputs above
+and a private `CNV_APPLE_DRIVER_SCRATCH` with a short absolute path.
+
+```sh
+cargo test --locked -p canaverald --features native-host-fixture --bin canaverald -- \
+  --ignored --exact --nocapture --test-threads=1 \
+  node_enrolment::control::renewal_tests::vm_placement_tests::process::election::separate_supervisor_echoes_past_the_first_lease_after_an_elected_leader_renews_then_confirms_apple_framework_stop
+```
+
+Keep the two successful libtest summaries, the `APPLE_ELECTION` events
+and the `APPLE_RENEWAL` record. Four SQLite voters share a process and
+an in-memory Raft network. The original leader must refuse the guest's
+request after the cut. The elected voter must renew that exact request
+in a higher term. After the host installs that renewal, cut the new
+leader off in both directions. It must refuse the supervisor's second
+challenge. Every voter must retain the first renewal as its cutoff,
+and the supervisor must keep its deadline. Check the guest echo,
+framework stop, report and permit release under the next leader.
+Control records the stop report's arrival time when it reads the report
+and prints that event after the supervisor process exits. This keeps
+the child's test summary intact. The test pins the voter set. Use the
+Linux rehearsal for a membership change with active host-loss detection.
+
+For a move between Apple and nested KVM, follow the
+[mixed-owner procedure](../tools/lab/cluster.md#move-between-an-apple-host-and-nested-kvm).
+
 ### macOS restore guests
 
 Fetch the IPSW to an empty private evidence directory. The fetch command
@@ -2211,8 +2268,15 @@ epoch. A lab pass grants no production recovery or shutdown authority.
 | 2. Full desktops | Partly | `canaveral-vm` QEMU and macOS guests, `canaveral-capability` | Nested QEMU and the signed Apple helper can boot Linux. The macOS restore rehearsal targets framework installation, lifecycle and admission. Desktop setup, display and guest-agent wiring still need integration. | [`vm-qemu`](evidence.md#matrix), [`apple`](evidence.md#matrix) |
 | 2. Browser sessions | Partly | `canaveral-domain` ephemeral apply, `canaveral-capability`; browser driver pending | A Linux guest can run an isolated browser process. The browser driver, leased target and capability integration are needed to rehearse the agent-facing proof. | [`capability`](evidence.md#matrix) |
 
-The native Apple rehearsal ran the driver and helper on the Mac and
-booted Linux via Virtualization.framework. The [macOS restore preflight](../tools/lab/cluster-results.md#apple-restore-preflight-on-20-december-2026)
+The [supervised Apple runs](../tools/lab/cluster-results.md#supervised-apple-host-on-21-december-2026)
+booted Linux via Virtualization.framework on the awake physical Mac.
+The host ran a separate test supervisor with ordinary and maintenance
+deadlines and moved a stateless workload to and from nested Linux KVM.
+This is the single-host subset of Phase 1. The Linux proof rows above
+retain their own scope. Mac power loss, sleep and wake, installed Mac
+daemon integration and an independent physical network remain unverified.
+
+The [macOS restore preflight](../tools/lab/cluster-results.md#apple-restore-preflight-on-20-december-2026)
 verified the image and the resource plan, then refused the legacy slot
 records. The [installer and lifecycle](#macos-restore-guests) still need
 a verified slot journal. Running the installer, mesh tunnel and route operations
@@ -2228,6 +2292,7 @@ independent-machine behavior. **Cited** marks a record the matrix uses.
 | Record | Revision | Evidence rows |
 | --- | --- | --- |
 | [Native Apple helper, four modes](../tools/lab/cluster-results.md#apple-helper-on-20-december-2026) | `18541b1b4` | `apple` |
+| [Supervised Apple host on one Mac](../tools/lab/cluster-results.md#supervised-apple-host-on-21-december-2026) | `b79c9a344`, `6af2fa187`, `743c7854d`, `bac811582`, `e65e14ae2`, `ad0c84c5c`, `a9e6bc0b7` | `apple`, `lease`, `cluster` |
 | [Voter promotion, inconclusive](../tools/lab/cluster-results.md#adding-the-fourth-voter-on-20-december-2026) | `e1a55cac6` | `cluster`, `lease` |
 | [One-way cut and leader changes](../tools/lab/cluster-results.md#one-way-raft-cut-through-three-leader-changes-on-20-december-2026) | `e1a55cac6` | `cluster`, `lease` |
 | [Measured host loss](../tools/lab/cluster-results.md#measured-host-loss-at-e1a55cac6) | `e1a55cac6` | `cluster`, `lease`, `mesh` |

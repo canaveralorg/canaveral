@@ -29,9 +29,7 @@ impl<const ROUTED: bool> Guest for NativeGuest<ROUTED> {
     fn move_media() -> Option<[u8; 32]> {
         // Hash the actual inputs before either owner is given work. The
         // launcher keeps them immutable for the duration of both boots.
-        let mut identity = ring::digest::Context::new(&ring::digest::SHA256);
-        identity.update(b"canaveral-vm-move-v1\0");
-        for name in ["CNV_QEMU_BASE", "CNV_QEMU_KERNEL", "CNV_QEMU_INITRD"] {
+        let files = ["CNV_QEMU_BASE", "CNV_QEMU_KERNEL", "CNV_QEMU_INITRD"].map(|name| {
             let path = required_path(name);
             assert_eq!(path.canonicalize().unwrap(), path);
             let mut file = fs::File::open(&path).unwrap();
@@ -55,16 +53,14 @@ impl<const ROUTED: bool> Guest for NativeGuest<ROUTED> {
                 remaining -= take as u64;
             }
             assert_eq!(file.read(&mut buffer[..1]).unwrap(), 0);
-            identity.update(hash.finish().as_ref());
-        }
-        for item in [
-            env::consts::ARCH.to_owned(),
-            env::var("CNV_QEMU_CMDLINE").unwrap(),
-            env::var("CNV_QEMU_SERIAL_MARKER").unwrap(),
-        ] {
-            identity.update(ring::digest::digest(&ring::digest::SHA256, item.as_bytes()).as_ref());
-        }
-        Some(identity.finish().as_ref().try_into().unwrap())
+            hash.finish().as_ref().try_into().unwrap()
+        });
+        Some(handoff::media_identity(
+            files,
+            env::consts::ARCH,
+            &env::var("CNV_QEMU_CMDLINE").unwrap(),
+            &env::var("CNV_QEMU_SERIAL_MARKER").unwrap(),
+        ))
     }
 
     fn setup(root: &Path, installation: Uuid) -> (Self, Self::Backend, VmSpec) {
@@ -165,7 +161,7 @@ impl<const ROUTED: bool> Guest for NativeGuest<ROUTED> {
                 now < boot_limit,
                 "no complete boot marker within 30 seconds"
             );
-            if has_line(&bytes, self.marker.as_bytes()) {
+            if handoff::has_line(&bytes, self.marker.as_bytes()) {
                 break now;
             }
             poll_pause(now, boot_limit);
@@ -479,11 +475,4 @@ fn read_serial(path: &Path) -> Vec<u8> {
         "QEMU serial log exceeded read limit"
     );
     bytes
-}
-
-fn has_line(bytes: &[u8], expected: &[u8]) -> bool {
-    bytes.split_inclusive(|byte| *byte == b'\n').any(|line| {
-        line.strip_suffix(b"\n")
-            .is_some_and(|line| line.strip_suffix(b"\r").unwrap_or(line) == expected)
-    })
 }

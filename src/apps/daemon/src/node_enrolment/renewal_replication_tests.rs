@@ -360,7 +360,21 @@ async fn commit_membership(
         loop {
             stage = String::from("apply");
             match store.apply_membership(id, revision).await {
-                Ok(_) => return,
+                Ok(receipt) => {
+                    assert_eq!(receipt.operation_id, id);
+                    assert!(
+                        !receipt.aborted,
+                        "seed {SEED}: aborted membership {sequence}"
+                    );
+                    return;
+                }
+                Err(MembershipError::InProgress) => {
+                    // The joint or final entry can still be in flight. Resume
+                    // this same intent from the committed revision below.
+                    stage = format!("apply in progress at {revision:?}");
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    wait_for_local_quorum(store, local, &mut barrier).await;
+                }
                 Err(MembershipError::CheckpointRequired(position)) => {
                     stage = format!("archive {position:?}");
                     let evidence = store.committed_trust_evidence(position).await.unwrap();
@@ -422,6 +436,14 @@ async fn lease_renewed(
         matches!(error, MembershipError::Unavailable),
         "seed {SEED}: membership {stage} failed: {error:?}"
     );
+    wait_for_local_quorum(store, local, barrier).await;
+}
+
+async fn wait_for_local_quorum(
+    store: &SqliteStore,
+    local: Uuid,
+    barrier: &mut Option<Result<LeaderBarrier, LeaderBarrierError>>,
+) {
     let mut poll = tokio::time::interval(Duration::from_millis(20));
     loop {
         poll.tick().await;
@@ -892,6 +914,8 @@ async fn departed_voter_listener_drops_its_ca_after_applying_its_departure() {
     let store = &stores[departing];
     let (stop, server) = voters[departing].serve_with(store.clone(), OrdinaryRenewal::Disabled);
     assert!(store.applied_departure().await.unwrap().is_none());
+    let mut trust = store.applied_trust();
+    assert!(trust.borrow().issuers.contains_key(&departing_id));
     assert!(ca_file.is_file(), "the departing voter has no CA to drop");
 
     let remaining = voters
@@ -922,22 +946,28 @@ async fn departed_voter_listener_drops_its_ca_after_applying_its_departure() {
         .committed
         .revision
         .unwrap();
-    let departure = tokio::time::timeout(DEADLINE, async {
-        loop {
-            if let Some(position) = store.applied_departure().await.unwrap() {
-                return position;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("the departing voter did not apply its committed departure");
-    assert_eq!(departure.index, committed.index);
-    assert!(!store
-        .applied_trust()
-        .borrow()
-        .issuers
-        .contains_key(&departing_id));
+    // The SQLite commit is visible before the store publishes trust. Wait
+    // for the revision, then check its issuers without waiting for removal.
+    {
+        let published = tokio::time::timeout(
+            DEADLINE,
+            trust.wait_for(|view| view.revision.is_some_and(|r| r.index >= committed.index)),
+        )
+        .await
+        .expect("the departing voter did not publish the final trust revision")
+        .expect("the trust channel closed before publication");
+        assert_eq!(published.revision, Some(committed));
+        assert!(!published.issuers.contains_key(&departing_id));
+    }
+    let departure = store
+        .applied_departure()
+        .await
+        .unwrap()
+        .expect("the published departure was missing from the store");
+    assert_eq!(
+        (departure.term, departure.leader, departure.index),
+        (committed.term, committed.leader, committed.index)
+    );
     // A departed voter cannot confirm its departure with a fresh read.
     assert!(store.read_control_snapshot().await.is_err());
     tokio::time::timeout(DEADLINE, async {

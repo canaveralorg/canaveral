@@ -1087,9 +1087,15 @@ unpinned member cannot gain its first pin through an endpoint update.
 `applied_trust()` publishes the committed issuers, pending learner, leaf pins,
 alternate pins and endpoints on a watch channel. The store reconciles it on
 reopen, membership apply and snapshot install, and passes it to
-`Transport::apply_trust`. The TLS transport in this crate reports its active
-leaf SPKI. It still authenticates peers by trust chain and identity: binding
-each peer to its own issuer and pin belongs with the enrolment change that
+`Transport::apply_trust`. On membership apply, SQLite commits before the
+store updates the transport and publishes the watch value. A snapshot
+can therefore show a departure while the watch still names the voter.
+To check the issuers for a particular membership change, wait for the
+watch to reach its revision and check the revision and issuers together.
+
+The TLS transport in this crate reports its active leaf SPKI. It still
+authenticates peers by trust chain and identity. Binding each peer to
+its own issuer and pin belongs with the enrolment change that
 provisions pins on the daemon. `leader_barrier()` returns the quorum
 boundary, producing leader and optional committed HTTP API address. A local
 leader can repair its endpoint while its address is absent. A forwarding

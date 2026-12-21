@@ -6,6 +6,7 @@ set -euo pipefail
 usage() {
   printf '%s\n' 'Usage: tools/lab/apple WORKTREE REF EVIDENCE_DIRECTORY [exchange|half-close|late-close|control|all]' \
     '       tools/lab/apple WORKTREE REF EVIDENCE_DIRECTORY renewal' \
+    '       tools/lab/apple WORKTREE REF EVIDENCE_DIRECTORY maintenance' \
     '       tools/lab/apple WORKTREE REF EVIDENCE_DIRECTORY macos RESTORE_IPSW SHA256' \
     '       tools/lab/apple macos-fetch EVIDENCE_DIRECTORY' \
     '       tools/lab/apple macos-plan FREE_KIB IPSW_BYTES' \
@@ -14,7 +15,8 @@ usage() {
     '       tools/lab/apple macos-slot-roots ROOTS_JSON RUN_ROOT' \
     'Runs an unprivileged Apple VM rehearsal. Set CNV_APPLE_SIGN_IDENTITY in the calling session.' \
     'Optionally set CNV_APPLE_SIGN_KEYCHAIN to the operator-selected keychain.' \
-    'The renewal case is separate from all: it runs the daemon test for the pinned ref, bounded, with the just-prepared helper and media.'
+    'The renewal case is separate from all: it runs the daemon test for the pinned ref, bounded, with the just-prepared helper and media.' \
+    'The maintenance mode is separate too: it runs the pre_ack, extension and restart daemon cases in turn, each bounded, on one build of the helper, media and test binary.'
 }
 fail() { printf 'apple lab: %s\n' "$*" >&2; exit 1; }
 
@@ -29,6 +31,8 @@ slot_roots() {
 }
 renewal_case=separate_supervisor_echoes_past_the_first_lease_after_renewal_then_confirms_apple_framework_stop
 renewal_timeout=900
+# The maintenance mode's cases, in order. Their libtest names are apple-maintenance.mjs's.
+maintenance_cases=(pre_ack extension restart)
 if [[ $# == 3 && $1 == macos-slot-roots ]]; then
   slot_roots "$2" "$3"
   exit
@@ -88,10 +92,15 @@ else
   case "${4:-exchange}" in
     all) modes=(exchange half-close late-close control) ;;
     exchange|half-close|late-close|control|renewal|macos) modes=("${4:-exchange}") ;;
+    maintenance) modes=("${maintenance_cases[@]/#/maintenance-}") ;;
     *) usage >&2; exit 2 ;;
   esac
   evidence_arg=$3
 fi
+# The renewal case and every maintenance case run one daemon test, not an example.
+daemon_case=false
+if [[ ${modes[0]} == renewal || ${modes[0]} == maintenance-* ]]; then daemon_case=true; fi
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 identity=${CNV_APPLE_SIGN_IDENTITY:-}
 sign_keychain=${CNV_APPLE_SIGN_KEYCHAIN:-}
 unset CNV_APPLE_SIGN_IDENTITY CNV_APPLE_SIGN_KEYCHAIN
@@ -121,6 +130,14 @@ if ! $fetch_restore; then
     command -v node >/dev/null || fail 'node is required to grade the renewal case'
     git -C "$source_tree" grep -qw -e "$renewal_case" "$ref" -- src/apps/daemon/src 2>/dev/null ||
       missing+=("$renewal_case in src/apps/daemon/src")
+  elif $daemon_case; then
+    # Each maintenance case is one daemon test of the pinned tree.
+    command -v node >/dev/null || fail 'node is required to grade the maintenance cases'
+    for name in "${maintenance_cases[@]}"; do
+      test_name=$(node "$script_dir/apple-maintenance.mjs" name "$name") || fail 'unknown maintenance case'
+      git -C "$source_tree" grep -qw -e "$test_name" "$ref" -- src/apps/daemon/src 2>/dev/null ||
+        missing+=("$test_name in src/apps/daemon/src")
+    done
   fi
   git -C "$source_tree" cat-file -e "$ref:$vm/Cargo.toml" 2>/dev/null ||
     missing+=("$vm/Cargo.toml")
@@ -146,7 +163,6 @@ fi
 
 umask 077
 ulimit -c 0
-script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 restore=''
 external=''
 external_build=''
@@ -485,7 +501,7 @@ fi
   swift build --package-path "$swift_package" --scratch-path "$build_work/swift-build" \
     --cache-path "$work/swift-cache" --config-path "$work/swift-config" \
     --security-path "$work/swift-security" --disable-sandbox --show-bin-path > "$work/swift-bin"
-  if [[ ${modes[0]} == renewal ]]; then
+  if $daemon_case; then
     # Build only the daemon test binary; nothing runs here.
     cargo test --locked -p canaverald --features native-host-fixture --bin canaverald --no-run \
       --message-format=json-render-diagnostics > "$work/test-build.json"
@@ -555,14 +571,14 @@ GUEST
 fi
 
 runner="$CARGO_TARGET_DIR/$runner_profile/examples/lab_apple_rehearsal"
-if [[ ${modes[0]} == renewal ]]; then
+if $daemon_case; then
   # Exactly one daemon test executable must have been built.
   runner=$(jq -r 'select(.reason == "compiler-artifact" and .profile.test == true and .target.name == "canaverald"
     and (.target.kind | index("bin"))) | .executable // empty' "$work/test-build.json")
   [[ -n $runner && $runner != *$'\n'* && -x $runner && ! -L $runner ]] || fail 'expected exactly one canaverald test executable'
 fi
 if [[ -n $external ]]; then
-  if [[ ${modes[0]} == renewal ]]; then
+  if $daemon_case; then
     cp "$runner" "$work/canaverald-test"
     runner="$work/canaverald-test"
   else
@@ -592,10 +608,28 @@ renewal_quiet() {
   return 1
 }
 
-# The renewal case uses only the helper and media prepared above. The pins are
-# computed from those files now; the test checks them again against its inputs.
-run_renewal() {
-  local full base kernel initrd listed status=0
+# The libtest entry and the grade of the current case. A maintenance mode is
+# `maintenance-CASE`, and its grader names the case.
+daemon_entry() {
+  if [[ $mode == renewal ]]; then
+    node "$script_dir/apple-renewal.mjs" entry "$1"
+  else
+    node "$script_dir/apple-maintenance.mjs" entry "${mode#maintenance-}" "$1"
+  fi
+}
+daemon_grade() {
+  if [[ $mode == renewal ]]; then
+    node "$script_dir/apple-renewal.mjs" grade "$1" "$2"
+  else
+    node "$script_dir/apple-maintenance.mjs" grade "${mode#maintenance-}" "$1" "$2"
+  fi
+}
+
+# Each daemon case uses only the helper and media prepared above, and a fresh
+# private runtime directory. The pins are computed from those files now; the
+# test checks them again against its inputs.
+run_daemon_case() {
+  local full base kernel initrd listed status=0 graded="$case_evidence/${mode%%-*}.txt"
   shasum -a 256 -c "$work/raw.sha256" >> "$case_evidence/cleanup.log" || return 1
   base=$(awk '{ print $1; exit }' "$work/raw.sha256")
   kernel=$(shasum -a 256 "$work/kernel"); kernel=${kernel%% *}
@@ -604,10 +638,10 @@ run_renewal() {
   [[ $base =~ ^[0-9a-f]{64}$ && $kernel =~ ^[0-9a-f]{64}$ && $initrd =~ ^[0-9a-f]{64}$ ]] ||
     { printf '%s\n' 'a guest media digest is missing' >&2; return 1; }
   [[ $initrd == "$listed" ]] || { printf '%s\n' 'rehearsal initrd differs from the recorded overlay digest' >&2; return 1; }
-  # The harness's process model is two libtest processes; name the one exact entry.
+  # The harness runs several libtest processes of one entry; name that exact entry.
   env -i PATH="$PATH" HOME="$HOME" TMPDIR="$state" RUST_BACKTRACE=0 "$runner" --list --ignored \
     > "$case_evidence/libtest-list.log" 2>&1 || return 1
-  full=$(node "$script_dir/apple-renewal.mjs" entry "$case_evidence/libtest-list.log") || return 1
+  full=$(daemon_entry "$case_evidence/libtest-list.log") || return 1
   printf 'Exact entry: %s\n' "$full"
   # A signal can run the EXIT trap before the process and state checks.
   keep_work=true
@@ -618,16 +652,16 @@ run_renewal() {
     /usr/bin/perl -e 'alarm shift; exec @ARGV or die "exec failed"' "$renewal_timeout" \
     "$runner" --exact "$full" --ignored --nocapture --test-threads=1 > "$case_evidence/libtest.log" 2>&1 || status=$?
   cat "$case_evidence/libtest.log"
-  (( status == 0 )) || { printf 'Renewal test exit %d\n' "$status" >&2; return "$status"; }
+  (( status == 0 )) || { printf 'Daemon test exit %d\n' "$status" >&2; return "$status"; }
   printf '%s  %s\n' "$kernel" "$work/kernel" "$initrd" "$work/rehearsal-initrd" |
     shasum -a 256 -c - >> "$case_evidence/cleanup.log" || return 1
-  # Success is only what the output proves: exact libtest results and one timing line.
-  node "$script_dir/apple-renewal.mjs" grade "$full" "$case_evidence/libtest.log" > "$case_evidence/renewal.txt" || {
-    printf '%s\n' 'The renewal run completed without an observed, well-formed proof; it is not passed.' >&2
-    rm -f -- "$case_evidence/renewal.txt"
+  # Success is only what the output proves: exact libtest results and the case's timing lines.
+  daemon_grade "$full" "$case_evidence/libtest.log" > "$graded" || {
+    printf 'The %s run completed without an observed, well-formed proof; it is not passed.\n' "${mode%%-*}" >&2
+    rm -f -- "$graded"
     return 1
   }
-  cat "$case_evidence/renewal.txt"
+  cat "$graded"
 }
 capture_events() {
   local pid=$1 start=$2 end=$3 category=$4
@@ -728,8 +762,8 @@ for mode in "${modes[@]}"; do
   touch "$case_evidence/window-start"
   {
     printf 'Case %s, UTC start %s\n' "$mode" "$start"
-    if [[ $mode == renewal ]]; then
-      run_renewal || case_result=$?
+    if $daemon_case; then
+      run_daemon_case || case_result=$?
     else
       "$runner" "$work" "$state" "$helper" "$case_evidence" "$probe" "$mode" || case_result=$?
     fi
@@ -738,7 +772,7 @@ for mode in "${modes[@]}"; do
   } > "$case_evidence/run.log" 2>&1
   end=$(date -u -v+1S '+%Y-%m-%d %H:%M:%S+0000')
   cat "$case_evidence/run.log"
-  if [[ $mode == renewal ]]; then
+  if $daemon_case; then
     # Recheck the base image; a mismatch fails the case but does not skip the process check.
     shasum -a 256 -c "$work/raw.sha256" >> "$case_evidence/cleanup.log" || case_result=1
   else
@@ -765,21 +799,26 @@ for mode in "${modes[@]}"; do
       capture_crash "$pid" "$case_evidence/window-start" "$case_evidence/helper-crash$suffix.ips"
     done < "$case_evidence/helper.pid"
   fi
-  if [[ $case_result == 0 && $mode != macos && $mode != renewal ]] && ! case_stop_proven "$case_evidence"; then
+  if [[ $case_result == 0 && $mode != macos ]] && ! $daemon_case && ! case_stop_proven "$case_evidence"; then
     printf '%s\n' 'The successful VM run lacks a stop proof for its generation from its recorded helper.' >&2
     case_result=1
   fi
   if [[ $case_result != 0 ]]; then result=$case_result; fi
-  if [[ $mode == renewal ]]; then
+  if $daemon_case; then
     renewal_quiet || fail 'could not confirm renewal supervisor and helper exit'
   elif pgrep -f "^($helper|$runner)([[:space:]]|$)" >/dev/null; then
     fail 'trial process still live'
   fi
   printf '%s\n' 'No private helper or runner process remains.' >> "$case_evidence/cleanup.log"
-  if [[ $mode == renewal ]]; then
+  if $daemon_case; then
     keep_work=true
     driver_left=$(find "$state" -name 'cvl-vm-*' -print -quit) || fail 'could not check the renewal driver directory'
     [[ -z $driver_left ]] || fail 'the renewal supervisor retained its driver directory'
+    if [[ $mode == maintenance-* ]]; then
+      ack_left=$(find "$state" -name 'cvl-ack-*' -print -quit) || fail 'could not check the maintenance control directory'
+      [[ -z $ack_left ]] ||
+        fail 'the maintenance harness retained its private control directory'
+    fi
   fi
   runtime_left=$(find "$state" \( -type s -o -type p -o -name disk.raw -o -name run.json \) -print -quit) ||
     fail 'could not inspect the runtime directory'

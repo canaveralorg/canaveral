@@ -1188,6 +1188,72 @@ coverage:
           - "lab::Apple renewal command checks a list and a log without running anything"
           - "lab::tools/lab/apple opts in to renewal as a separate case and keeps the four relay cases"
           - "lab::tools/lab/apple renewal takes no extra arguments and still needs development signing first"
+  - capabilities:
+      - feature:lab_apple_maintenance_evidence
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::Apple maintenance runs the three cases in a fixed order with distinct exact names"
+          - "lab::Apple maintenance grades each case and returns only numeric clock fields"
+          - "lab::Apple maintenance lets the restart relay finish before it is killed but no other"
+          - "lab::Apple maintenance requires Control, the supervisor and the killed relay, and exact success"
+          - "lab::Apple maintenance needs the case's exact evidence lines in order"
+          - "lab::Apple maintenance checks the unacknowledged case against the renewal and the prepared deadline"
+          - "lab::Apple maintenance checks the installed extension across both of its lines and the halt"
+          - "lab::Apple maintenance checks both windows and the halt of the restart"
+          - "lab::Apple maintenance ties every line to one generation and one helper"
+          - "lab::Apple maintenance command checks a name, a list and a log without running anything"
+          - "lab::tools/lab/apple opts in to maintenance as a separate mode over the same three cases"
+          - "lab::tools/lab/apple picks each case's entry and grader from its mode"
+          - "lab::tools/lab/apple maintenance takes no extra arguments and still needs development signing first"
+      - job: core/lab-macos
+        tests:
+          - "lab::Apple maintenance runs the three cases in a fixed order with distinct exact names"
+          - "lab::Apple maintenance grades each case and returns only numeric clock fields"
+          - "lab::Apple maintenance lets the restart relay finish before it is killed but no other"
+          - "lab::Apple maintenance requires Control, the supervisor and the killed relay, and exact success"
+          - "lab::Apple maintenance needs the case's exact evidence lines in order"
+          - "lab::Apple maintenance checks the unacknowledged case against the renewal and the prepared deadline"
+          - "lab::Apple maintenance checks the installed extension across both of its lines and the halt"
+          - "lab::Apple maintenance checks both windows and the halt of the restart"
+          - "lab::Apple maintenance ties every line to one generation and one helper"
+          - "lab::Apple maintenance command checks a name, a list and a log without running anything"
+          - "lab::tools/lab/apple opts in to maintenance as a separate mode over the same three cases"
+          - "lab::tools/lab/apple picks each case's entry and grader from its mode"
+          - "lab::tools/lab/apple maintenance takes no extra arguments and still needs development signing first"
+  - capabilities:
+      - feature:lab_mixed_move_evidence
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::mixed move ordering projects only the KVM owner onto the continuous Mac clock"
+          - "lab::mixed move ordering rejects changes of either boot and unbracketed stops"
+          - "lab::mixed move ordering charges any sampler offset and refuses distant or reversed brackets"
+          - "lab::mixed move ordering checks the complete Apple run and takes the later source bound"
+          - "lab::mixed move ordering requires canonical samples and the actual calibrated KVM event"
+          - "lab::mixed move grade accepts an Apple source and a KVM destination"
+          - "lab::mixed move grade accepts a KVM source and an Apple destination"
+          - "lab::mixed move grade refuses swapped roles in both directions"
+          - "lab::mixed move grade refuses a bound that is not exact for either side"
+          - "lab::mixed move grade refuses a missing or bogus Apple role"
+          - "lab::mixed move grade shares the identity, position, timing and media checks"
+          - "lab::plain move grade stays KVM on both sides whatever else it is given"
+          - "lab::mixed and plain grades return evidence of the same shape"
+      - job: core/lab-macos
+        tests:
+          - "lab::mixed move ordering projects only the KVM owner onto the continuous Mac clock"
+          - "lab::mixed move ordering rejects changes of either boot and unbracketed stops"
+          - "lab::mixed move ordering charges any sampler offset and refuses distant or reversed brackets"
+          - "lab::mixed move ordering checks the complete Apple run and takes the later source bound"
+          - "lab::mixed move ordering requires canonical samples and the actual calibrated KVM event"
+          - "lab::mixed move grade accepts an Apple source and a KVM destination"
+          - "lab::mixed move grade accepts a KVM source and an Apple destination"
+          - "lab::mixed move grade refuses swapped roles in both directions"
+          - "lab::mixed move grade refuses a bound that is not exact for either side"
+          - "lab::mixed move grade refuses a missing or bogus Apple role"
+          - "lab::mixed move grade shares the identity, position, timing and media checks"
+          - "lab::plain move grade stays KVM on both sides whatever else it is given"
+          - "lab::mixed and plain grades return evidence of the same shape"
   # Loopback and fragmented frames. The KVM and Linux packet paths need the lab.
   - capabilities:
       - feature:lab_linux_ingress_stream_frames
@@ -10212,6 +10278,14 @@ coverage:
       - job: core/vm-driver
         tests: [apple_driver::protected_launch_refused_before_any_helper_keeps_never_launched_proof]
   - capabilities:
+      - feature:vm-apple-reserved-first-placement
+    checks:
+      - job: core/vm-driver
+        tests:
+          - apple_driver::reserved_apple_start_uses_the_exact_generation_once_and_still_requires_an_arm
+          - apple_driver::reserved_apple_start_keeps_the_generation_after_a_failed_or_uncertain_launch
+          - apple_driver::reserved_apple_start_refuses_unowned_unprotected_and_unsupported_runs_before_launch
+  - capabilities:
       - feature:vm-apple-unconfigured-launch-exit-proof
     checks:
       - job: core/vm-driver
@@ -11045,9 +11119,11 @@ coverage:
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::one_way_raft_cut_deposes_the_old_leader_before_the_live_vm_moves
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::live_vm_renews_between_two_elections_and_moves_only_after_the_second_deadline
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::handoff::endpoints::move_endpoints_require_private_distinct_sockets
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::handoff::both_native_move_owners_bind_the_ordered_media_and_boot_settings
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::handoff::move_rejects_crossed_roles_and_stale_runs_before_placement
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::handoff::separate_supervisors_move_only_after_a_committed_halt
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::separate_supervisor_confirms_renewed_vm_halt_after_transport_closes
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::election::separate_supervisor_renews_from_the_elected_leader_after_a_one_way_raft_cut
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::pre_ack::separate_supervisor_keeps_its_ordinary_lease_when_the_relay_dies_before_the_last_acknowledgement
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::extension::separate_supervisor_outlives_the_ordinary_deadline_on_an_installed_extension_without_control
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::restart::separate_supervisor_renews_over_mtls_after_control_restarts_past_the_ordinary_deadline
@@ -13139,6 +13215,8 @@ coverage:
   - capabilities:
       - membership-op:applied_departure
     checks:
+      # The departing voter's trust watch must publish the exact committed
+      # revision without its issuer. The SQLite departure must match it.
       - job: core/foundation
         tests:
           - canaverald-bin::node_enrolment::control::renewal_replication_tests::departed_voter_listener_drops_its_ca_after_applying_its_departure
@@ -13177,6 +13255,7 @@ coverage:
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::handoff::move_rejects_crossed_roles_and_stale_runs_before_placement
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::handoff::separate_supervisors_move_only_after_a_committed_halt
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::separate_supervisor_confirms_renewed_vm_halt_after_transport_closes
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::election::separate_supervisor_renews_from_the_elected_leader_after_a_one_way_raft_cut
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::pre_ack::separate_supervisor_keeps_its_ordinary_lease_when_the_relay_dies_before_the_last_acknowledgement
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::vm_stop_acknowledgment_binds_the_host_request_and_controller
       - job: core/foundation-store
@@ -15516,6 +15595,12 @@ unhosted:
     reason: Real Wi-Fi or Ethernet egress, third-party VPNs, network extensions and MDM pf configuration need an approved real Mac
   - capability: vm-apple-native-protected-renewal
     reason: The separate_supervisor_echoes_past_the_first_lease_after_renewal_then_confirms_apple_framework_stop test needs a development-signed helper, pinned Linux media and an approved Apple silicon host
+  - capability: vm-apple-native-election
+    reason: The separate_supervisor_echoes_past_the_first_lease_after_an_elected_leader_renews_then_confirms_apple_framework_stop case requires an approved Apple silicon host, a development-signed helper and pinned media
+  - capability: vm-apple-native-maintenance
+    reason: The three real_apple cases for pre-acknowledgement loss, installed extension and voter restart need an approved Apple silicon host, a development-signed helper and pinned Linux media
+  - capability: vm-apple-native-supervised-move
+    reason: The real_apple_owner_moves_between_supervisors test needs a development-signed helper, private management relays, a Linux coordinator and matching ARM64 media on both hosts
   - capability: vm-apple-native-boot-and-guest-relay
     reason: Requires an authorized physical Mac, an entitled helper, and pinned Linux boot inputs
   - capability: agent-workspace-own-mount

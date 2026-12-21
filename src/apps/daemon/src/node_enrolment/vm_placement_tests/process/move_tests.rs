@@ -13,6 +13,67 @@ const ROLE: &str = "CNV_TEST_MOVE_ROLE";
 const RUN: &str = "CNV_TEST_MOVE_RUN";
 const WINDOW: Duration = Duration::from_secs(300);
 
+pub(super) fn has_line(bytes: &[u8], expected: &[u8]) -> bool {
+    bytes.split_inclusive(|byte| *byte == b'\n').any(|line| {
+        line.strip_suffix(b"\n")
+            .is_some_and(|line| line.strip_suffix(b"\r").unwrap_or(line) == expected)
+    })
+}
+
+// Both drivers authenticate the same ordered inputs as move-phase1.mjs.
+// Check the marker too. Otherwise the destination could report readiness
+// for a different workload even with byte-identical disks.
+pub(super) fn media_identity(
+    files: [[u8; 32]; 3],
+    architecture: &str,
+    command_line: &str,
+    marker: &str,
+) -> [u8; 32] {
+    let mut identity = ring::digest::Context::new(&ring::digest::SHA256);
+    identity.update(b"canaveral-vm-move-v1\0");
+    for digest in files {
+        identity.update(&digest);
+    }
+    for item in [architecture, command_line, marker] {
+        identity.update(ring::digest::digest(&ring::digest::SHA256, item.as_bytes()).as_ref());
+    }
+    identity.finish().as_ref().try_into().unwrap()
+}
+
+#[test]
+fn both_native_move_owners_bind_the_ordered_media_and_boot_settings() {
+    let files = [[1; 32], [2; 32], [3; 32]];
+    let marker = format!("CANAVERAL_PHASE1_BOOT_{}", "a".repeat(64));
+    assert!(has_line(
+        format!("log\n{marker}\r\n").as_bytes(),
+        marker.as_bytes()
+    ));
+    assert!(!has_line(marker.as_bytes(), marker.as_bytes()));
+    assert!(!has_line(
+        format!("{marker}-stale\n").as_bytes(),
+        marker.as_bytes()
+    ));
+    let expected = media_identity(files, "aarch64", "console=hvc0", &marker);
+    // Independent vector computed with node:crypto in the lab format.
+    assert_eq!(
+        expected
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>(),
+        "d592810e989fdc832acec797300b4a50ff0bb34ea302aef28a36511bea961005"
+    );
+    let mut swapped = files;
+    swapped.swap(1, 2);
+    for other in [
+        media_identity(swapped, "aarch64", "console=hvc0", &marker),
+        media_identity(files, "x86_64", "console=hvc0", &marker),
+        media_identity(files, "aarch64", "console=ttyAMA0", &marker),
+        media_identity(files, "aarch64", "console=hvc0", "other"),
+    ] {
+        assert_ne!(other, expected);
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Slot {
@@ -166,6 +227,19 @@ fn real_kvm_move_between_supervisors() {
     } else {
         owner::<kvm::Kvm>(&rt);
     }
+}
+
+/// Run either owner on the Mac. The existing Linux coordinator checks both
+/// owners' inputs and withholds the destination permit through retirement.
+#[cfg(all(target_os = "macos", feature = "native-host-fixture"))]
+#[test]
+#[ignore = "requires an approved Apple host, signed helper and Linux move coordinator"]
+fn real_apple_owner_moves_between_supervisors() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    owner::<apple::Apple>(&rt);
 }
 
 fn directory() -> std::path::PathBuf {
