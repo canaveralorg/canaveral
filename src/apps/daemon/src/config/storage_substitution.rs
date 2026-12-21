@@ -1,0 +1,683 @@
+//! The storage host with the driver selected by composition. Every test runs
+//! the same committed lifecycle and refusals against the fake root and the
+//! real local volume engine.
+
+use super::{local_storage_host, storage_host};
+use crate::storage_host::{
+    fake::FakeVolumes, local::LocalVolumeDriver, StorageHost, StorageHostError, StorageStep,
+    VolumeCall, VolumeDriver, VolumeFault, VolumeHold,
+};
+use canaveral_domain::*;
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc, Mutex,
+};
+use uuid::Uuid;
+
+const BLOCK: u64 = 4096;
+const LIMITS: canaveral_volume::Limits = canaveral_volume::Limits {
+    max_volumes: 8,
+    max_receipts: 64,
+    max_logical_bytes: 64 * 1024 * 1024,
+};
+
+/// Counts the calls that reach a driver, so a test can prove that a refused
+/// step made none.
+struct Counted<D> {
+    inner: D,
+    calls: Calls,
+}
+
+impl<D: VolumeDriver> VolumeDriver for Counted<D> {
+    fn open(&mut self, floors: &[VolumeEngineFloor]) -> Result<(), VolumeFault> {
+        self.inner.open(floors)
+    }
+
+    fn call(
+        &mut self,
+        call: VolumeCall,
+        floor: VolumeEngineFloor,
+    ) -> Result<VolumeEvent, VolumeFault> {
+        self.calls.lock().unwrap().push(call);
+        self.inner.call(call, floor)
+    }
+}
+
+/// A root that a test can reopen, as after a restart, or lose.
+trait Root {
+    type Driver: VolumeDriver;
+    fn driver(&self) -> Self::Driver;
+    /// Replace the root with an empty one, as a restore from an old backup.
+    fn lose(&mut self);
+
+    fn host(&self, node: NodeActor) -> StorageHost<Self::Driver> {
+        storage_host(node, self.driver())
+    }
+
+    fn counted(&self, node: NodeActor) -> (StorageHost<Counted<Self::Driver>>, Calls) {
+        let calls = Calls::default();
+        let driver = Counted {
+            inner: self.driver(),
+            calls: Arc::clone(&calls),
+        };
+        (storage_host(node, driver), calls)
+    }
+}
+
+type Calls = Arc<Mutex<Vec<VolumeCall>>>;
+
+struct Fake(FakeVolumes);
+
+impl Root for Fake {
+    type Driver = FakeVolumes;
+
+    fn driver(&self) -> FakeVolumes {
+        self.0.reopen()
+    }
+
+    fn lose(&mut self) {
+        self.0.lose_root();
+    }
+}
+
+struct Local {
+    _directory: tempfile::TempDir,
+    path: std::path::PathBuf,
+}
+
+impl Local {
+    fn new() -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        // The engine refuses tmpfs, which Linux runners often mount at /tmp.
+        #[cfg(target_os = "linux")]
+        let directory = tempfile::tempdir_in(std::env::var_os("HOME").unwrap()).unwrap();
+        #[cfg(target_os = "macos")]
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().canonicalize().unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        Self {
+            _directory: directory,
+            path,
+        }
+    }
+}
+
+impl Root for Local {
+    type Driver = LocalVolumeDriver;
+
+    fn driver(&self) -> LocalVolumeDriver {
+        LocalVolumeDriver::new(self.path.clone(), LIMITS)
+    }
+
+    fn lose(&mut self) {
+        *self = Self::new();
+    }
+
+    fn host(&self, node: NodeActor) -> StorageHost<LocalVolumeDriver> {
+        local_storage_host(node, self.path.clone(), LIMITS)
+    }
+}
+
+struct Fixture {
+    store: MemoryStore,
+    node: NodeActor,
+    owner: Actor,
+    object: Object,
+}
+
+async fn apply(
+    store: &MemoryStore,
+    actor: Actor,
+    mutation: Mutation,
+    if_match: Option<Version>,
+) -> Applied {
+    let Outcome::V1(applied) = store
+        .propose(Command::V2(CommandV2 {
+            actor,
+            at: 1,
+            operation: Some(Operation {
+                id: Uuid::new_v4(),
+                fingerprint: Fingerprint::of(b"storage composition fixture"),
+            }),
+            if_match,
+            mutation,
+        }))
+        .await
+        .unwrap();
+    applied
+}
+
+async fn commit(
+    store: &MemoryStore,
+    actor: Actor,
+    mutation: Mutation,
+    if_match: Option<Version>,
+) -> Applied {
+    let applied = apply(store, actor, mutation, if_match).await;
+    assert!(
+        !matches!(
+            applied,
+            Applied::Rejected(_) | Applied::PermanentVersionConflict { .. }
+        ),
+        "{applied:?}"
+    );
+    applied
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let store = MemoryStore::default();
+        let setup = CredentialKind::Setup
+            .verifier(&CredentialKind::Setup.generate().unwrap())
+            .unwrap();
+        let Applied::Resource(Resource::Node(local)) = commit(
+            &store,
+            Actor::Internal,
+            Mutation::Initialise {
+                control_only: false,
+                lab_loss_timing: false,
+                protected_host_failover: false,
+                installation_id: Uuid::from_u128(10),
+                node_id: Uuid::from_u128(11),
+                installation_name: "Canaveral".into(),
+                node_name: "fixture".into(),
+                inventory: NodeInventory {
+                    platform: HostPlatform::Linux,
+                    architecture: "aarch64".into(),
+                    logical_cpus: 2,
+                    memory_bytes: 4096,
+                    disk: Some(DiskInventory {
+                        total_bytes: 1 << 30,
+                        available_bytes: 1 << 30,
+                    }),
+                    os_name: None,
+                    os_version: None,
+                    health: None,
+                    gpu_memory_bytes: None,
+                    virtualisation: None,
+                    reported_at: 1,
+                },
+                operator_setup: SetupGrant {
+                    id: Uuid::from_u128(12),
+                    verifier: setup,
+                    expires_at: 1801,
+                },
+            },
+            None,
+        )
+        .await
+        else {
+            panic!("bootstrap did not create its node");
+        };
+        let node = NodeActor {
+            node_id: local.id,
+            incarnation: local.cluster.incarnation,
+        };
+        let account_id = setup.setup_account_id();
+        commit(
+            &store,
+            Actor::Setup(setup),
+            Mutation::RedeemSetup {
+                account_id,
+                display_name: "Operator".into(),
+                password: PasswordHash::prepare("fixture storage password").unwrap(),
+            },
+            None,
+        )
+        .await;
+        let verifier = CredentialKind::Session
+            .verifier(&CredentialKind::Session.generate().unwrap())
+            .unwrap();
+        let owner = Actor::Session(verifier);
+        commit(
+            &store,
+            Actor::Internal,
+            Mutation::SignIn {
+                account_id,
+                checked_version: 1,
+                session_id: Uuid::new_v4(),
+                verifier,
+                expires_at: 1801,
+            },
+            None,
+        )
+        .await;
+        let project = ProjectScope {
+            organisation_id: Uuid::from_u128(1),
+            project_id: Uuid::from_u128(2),
+        };
+        commit(
+            &store,
+            owner,
+            Mutation::CreateOrganisation {
+                organisation_id: project.organisation_id,
+                name: "fixture".into(),
+                first_owner_id: Uuid::from_u128(5),
+                setup: None,
+            },
+            None,
+        )
+        .await;
+        commit(
+            &store,
+            owner,
+            Mutation::CreateProject {
+                project,
+                name: "fixture".into(),
+                first_owner_id: Uuid::from_u128(6),
+            },
+            None,
+        )
+        .await;
+        commit(
+            &store,
+            owner,
+            Mutation::ConfigureNode {
+                node,
+                name: None,
+                roles: Some(NodeRoles {
+                    control: true,
+                    host: [HostRole::Volume].into(),
+                }),
+                tenancy: Some(NodeTenancy::Dedicated {
+                    organisation_id: project.organisation_id,
+                }),
+                budgets: Some(NodeBudgets {
+                    volume_bytes: 1 << 20,
+                    ..NodeBudgets::default()
+                }),
+            },
+            Some(local.version),
+        )
+        .await;
+        let object = volume_object(project, Uuid::from_u128(20));
+        commit(
+            &store,
+            owner,
+            Mutation::CreateVolume {
+                object,
+                spec: VolumeSpec {
+                    size_bytes: 2 * BLOCK,
+                    placement: VolumePlacement::Scheduled,
+                },
+            },
+            None,
+        )
+        .await;
+        Self {
+            store,
+            node,
+            owner,
+            object,
+        }
+    }
+
+    async fn volume(&self) -> (Volume, Option<(u64, Option<u64>, bool)>) {
+        let View::VolumeCopy { volume, copy } = self
+            .store
+            .read(Query {
+                actor: Actor::Node(self.node),
+                at: 1,
+                kind: QueryKind::VolumeCopy {
+                    object: self.object,
+                },
+            })
+            .await
+            .unwrap()
+            .unwrap()
+            .value
+        else {
+            panic!("expected the volume copy view");
+        };
+        let copy = copy.map(|copy| {
+            (
+                copy.reserved_bytes,
+                copy.observed_bytes,
+                copy.dispatch.is_some(),
+            )
+        });
+        (*volume, copy)
+    }
+
+    async fn floor(&self) -> Option<VolumeEngineFloor> {
+        let View::VolumeEngineFloor(floor) = self
+            .store
+            .read(Query {
+                actor: Actor::Node(self.node),
+                at: 1,
+                kind: QueryKind::VolumeEngineFloor {
+                    volume_id: volume_engine_id(self.object),
+                },
+            })
+            .await
+            .unwrap()
+            .unwrap()
+            .value
+        else {
+            panic!("expected the engine floor view");
+        };
+        floor
+    }
+
+    async fn grow(&self, size_bytes: u64) -> Applied {
+        let (volume, _) = self.volume().await;
+        apply(
+            &self.store,
+            self.owner,
+            Mutation::GrowVolume {
+                object: self.object,
+                size_bytes,
+            },
+            Some(volume.version),
+        )
+        .await
+    }
+
+    async fn delete(&self) {
+        let (volume, _) = self.volume().await;
+        commit(
+            &self.store,
+            self.owner,
+            Mutation::DeleteVolume {
+                object: self.object,
+            },
+            Some(volume.version),
+        )
+        .await;
+    }
+
+    /// Allocate on this node and provision through `host`.
+    async fn provision<D: VolumeDriver>(&self, host: &mut StorageHost<D>) {
+        assert!(matches!(
+            host.allocate(&self.store, self.object).await.unwrap(),
+            StorageStep::Allocated { .. }
+        ));
+        assert_eq!(
+            host.step(&self.store, self.object).await.unwrap(),
+            StorageStep::Reported {
+                operation: VolumeOperation::Provision,
+                event: VolumeEvent::Provisioned {
+                    size_bytes: 2 * BLOCK
+                },
+            }
+        );
+    }
+}
+
+fn grown(size_bytes: u64) -> StorageStep {
+    StorageStep::Reported {
+        operation: VolumeOperation::Grow,
+        event: VolumeEvent::Grown { size_bytes },
+    }
+}
+
+/// Fails the first matching proposal before it reaches the store.
+struct Losing<'a> {
+    store: &'a MemoryStore,
+    lose: fn(&Mutation) -> bool,
+    lost: AtomicUsize,
+}
+
+impl Store for Losing<'_> {
+    async fn propose(&self, command: Command) -> StorageResult<Outcome> {
+        let Command::V2(inner) = &command;
+        if (self.lose)(&inner.mutation) && self.lost.fetch_add(1, Ordering::Relaxed) == 0 {
+            return Err(StoreError::Unavailable);
+        }
+        self.store.propose(command).await
+    }
+
+    async fn read(&self, query: Query) -> ReadResult<Versioned<View>> {
+        self.store.read(query).await
+    }
+
+    async fn changes(&self, scope: Scope, cursor: Cursor) -> ReadResult<Batch> {
+        self.store.changes(scope, cursor).await
+    }
+}
+
+/// Commits the owner's grow just before the host's first dispatch.
+struct GrowFirst<'a> {
+    fixture: &'a Fixture,
+    size_bytes: u64,
+    done: AtomicUsize,
+}
+
+impl Store for GrowFirst<'_> {
+    async fn propose(&self, command: Command) -> StorageResult<Outcome> {
+        if matches!(
+            &command,
+            Command::V2(CommandV2 {
+                mutation: Mutation::BeginVolumeOperation { .. },
+                ..
+            })
+        ) && self.done.fetch_add(1, Ordering::Relaxed) == 0
+        {
+            assert!(matches!(
+                self.fixture.grow(self.size_bytes).await,
+                Applied::Resource(_)
+            ));
+        }
+        self.fixture.store.propose(command).await
+    }
+
+    async fn read(&self, query: Query) -> ReadResult<Versioned<View>> {
+        self.fixture.store.read(query).await
+    }
+
+    async fn changes(&self, scope: Scope, cursor: Cursor) -> ReadResult<Batch> {
+        self.fixture.store.changes(scope, cursor).await
+    }
+}
+
+async fn provision_grow_restart_and_delete(root: impl Root) {
+    let f = Fixture::new().await;
+    let mut host = root.host(f.node);
+    assert_eq!(
+        host.step(&f.store, f.object).await.unwrap(),
+        StorageStep::Unallocated
+    );
+    f.provision(&mut host).await;
+    assert_eq!(
+        host.step(&f.store, f.object).await.unwrap(),
+        StorageStep::Idle
+    );
+    let floor = f.floor().await.unwrap();
+    assert_eq!(floor.answered_epoch, Some(1));
+    assert!(!floor.deleted && !floor.attach_authorized);
+
+    assert!(matches!(f.grow(4 * BLOCK).await, Applied::Resource(_)));
+    assert_eq!(
+        host.step(&f.store, f.object).await.unwrap(),
+        grown(4 * BLOCK)
+    );
+    let (volume, copy) = f.volume().await;
+    assert_eq!(volume.generation, 2);
+    assert_eq!(copy, Some((4 * BLOCK, Some(4 * BLOCK), false)));
+
+    // A restarted host opens the same root with the committed floors.
+    drop(host);
+    let mut host = root.host(f.node);
+    assert!(matches!(f.grow(5 * BLOCK).await, Applied::Resource(_)));
+    assert_eq!(
+        host.step(&f.store, f.object).await.unwrap(),
+        grown(5 * BLOCK)
+    );
+    assert_eq!(
+        host.step(&f.store, f.object).await.unwrap(),
+        StorageStep::Idle
+    );
+
+    f.delete().await;
+    assert_eq!(
+        host.step(&f.store, f.object).await.unwrap(),
+        StorageStep::Reported {
+            operation: VolumeOperation::Delete,
+            event: VolumeEvent::Deleted,
+        }
+    );
+    assert_eq!(
+        host.step(&f.store, f.object).await.unwrap(),
+        StorageStep::Gone
+    );
+    assert!(f.floor().await.unwrap().deleted);
+    // The deleted volume stays retired when the root is opened again.
+    let mut host = root.host(f.node);
+    assert_eq!(
+        host.step(&f.store, f.object).await.unwrap(),
+        StorageStep::Gone
+    );
+}
+
+async fn lost_report_replays_the_recorded_answer(root: impl Root) {
+    let f = Fixture::new().await;
+    let (mut host, calls) = root.counted(f.node);
+    assert!(matches!(
+        host.allocate(&f.store, f.object).await.unwrap(),
+        StorageStep::Allocated { .. }
+    ));
+    let losing = Losing {
+        store: &f.store,
+        lose: |mutation| matches!(mutation, Mutation::ReportVolume { .. }),
+        lost: AtomicUsize::new(0),
+    };
+    assert!(matches!(
+        host.step(&losing, f.object).await,
+        Err(StorageHostError::Store(StoreError::Unavailable))
+    ));
+    // The dispatch stays outstanding, so the owner cannot grow meanwhile.
+    assert_eq!(f.volume().await.1, Some((2 * BLOCK, None, true)));
+    assert_eq!(
+        f.grow(4 * BLOCK).await,
+        Applied::Rejected(ErrorCode::VolumeWriterBusy)
+    );
+    assert_eq!(
+        host.step(&losing, f.object).await.unwrap(),
+        StorageStep::Reported {
+            operation: VolumeOperation::Provision,
+            event: VolumeEvent::Provisioned {
+                size_bytes: 2 * BLOCK
+            },
+        }
+    );
+    let calls = calls.lock().unwrap().clone();
+    let [first, replay] = calls.as_slice() else {
+        panic!("expected one call and its replay, got {calls:?}");
+    };
+    assert_eq!(first, replay);
+    assert_eq!(
+        f.volume().await.1,
+        Some((2 * BLOCK, Some(2 * BLOCK), false))
+    );
+    assert!(matches!(f.grow(4 * BLOCK).await, Applied::Resource(_)));
+    assert_eq!(
+        host.step(&f.store, f.object).await.unwrap(),
+        grown(4 * BLOCK)
+    );
+}
+
+async fn out_of_date_dispatch_is_refused_before_the_engine(root: impl Root) {
+    let f = Fixture::new().await;
+    let (mut host, calls) = root.counted(f.node);
+    f.provision(&mut host).await;
+    assert!(matches!(f.grow(4 * BLOCK).await, Applied::Resource(_)));
+    let racing = GrowFirst {
+        fixture: &f,
+        size_bytes: 6 * BLOCK,
+        done: AtomicUsize::new(0),
+    };
+    assert_eq!(
+        host.step(&racing, f.object).await.unwrap(),
+        StorageStep::Rejected(ErrorCode::VolumeReportStale)
+    );
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    assert_eq!(
+        f.volume().await.1,
+        Some((6 * BLOCK, Some(2 * BLOCK), false))
+    );
+    assert_eq!(
+        host.step(&f.store, f.object).await.unwrap(),
+        grown(6 * BLOCK)
+    );
+    assert_eq!(calls.lock().unwrap().len(), 2);
+}
+
+async fn superseded_incarnation_cannot_step(root: impl Root) {
+    let f = Fixture::new().await;
+    let mut host = root.host(f.node);
+    f.provision(&mut host).await;
+    assert!(matches!(f.grow(4 * BLOCK).await, Applied::Resource(_)));
+    let other = NodeActor {
+        incarnation: f.node.incarnation + 1,
+        ..f.node
+    };
+    let (mut competing, calls) = root.counted(other);
+    assert!(matches!(
+        competing.step(&f.store, f.object).await.unwrap(),
+        StorageStep::Rejected(_)
+    ));
+    assert!(matches!(
+        competing.allocate(&f.store, f.object).await.unwrap(),
+        StorageStep::Rejected(_)
+    ));
+    assert!(calls.lock().unwrap().is_empty());
+    assert_eq!(
+        f.volume().await.1,
+        Some((4 * BLOCK, Some(2 * BLOCK), false))
+    );
+    assert_eq!(
+        host.step(&f.store, f.object).await.unwrap(),
+        grown(4 * BLOCK)
+    );
+}
+
+async fn a_root_behind_committed_floors_is_held(mut root: impl Root) {
+    let f = Fixture::new().await;
+    let mut host = root.host(f.node);
+    f.provision(&mut host).await;
+    drop(host);
+    root.lose();
+    assert!(matches!(f.grow(4 * BLOCK).await, Applied::Resource(_)));
+    let (mut host, calls) = root.counted(f.node);
+    for _ in 0..2 {
+        assert_eq!(
+            host.step(&f.store, f.object).await.unwrap(),
+            StorageStep::Held(VolumeHold::Fault(VolumeFault::Behind))
+        );
+    }
+    assert!(calls.lock().unwrap().is_empty());
+    // No dispatch was committed, so the copy stays as committed.
+    assert_eq!(
+        f.volume().await.1,
+        Some((4 * BLOCK, Some(2 * BLOCK), false))
+    );
+}
+
+macro_rules! both {
+    ($($test:ident),* $(,)?) => {
+        mod fake {
+            $(
+                #[tokio::test]
+                async fn $test() {
+                    super::$test(super::Fake(super::FakeVolumes::default())).await;
+                }
+            )*
+        }
+        mod local {
+            $(
+                #[tokio::test]
+                async fn $test() {
+                    super::$test(super::Local::new()).await;
+                }
+            )*
+        }
+    };
+}
+
+both!(
+    provision_grow_restart_and_delete,
+    lost_report_replays_the_recorded_answer,
+    out_of_date_dispatch_is_refused_before_the_engine,
+    superseded_incarnation_cannot_step,
+    a_root_behind_committed_floors_is_held,
+);

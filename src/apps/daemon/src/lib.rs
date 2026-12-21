@@ -40,6 +40,20 @@ pub mod reconcile;
 #[cfg(not(feature = "testing"))]
 #[allow(dead_code, unreachable_pub, unused_imports)]
 mod reconcile;
+// The storage host and its composition are public only to the tests, through
+// the `testing` feature. Nothing in `serve` starts them.
+#[cfg(feature = "testing")]
+#[path = "config/storage.rs"]
+pub mod storage_compose;
+#[cfg(not(feature = "testing"))]
+#[allow(dead_code, unreachable_pub, unused_imports)]
+#[path = "config/storage.rs"]
+mod storage_compose;
+#[cfg(feature = "testing")]
+pub mod storage_host;
+#[cfg(not(feature = "testing"))]
+#[allow(dead_code, unreachable_pub, unused_imports)]
+mod storage_host;
 mod transport;
 mod watch;
 #[cfg(feature = "testing")]
