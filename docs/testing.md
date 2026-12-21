@@ -984,6 +984,27 @@ The installed trial uses a separate guest. Raft still runs in isolation,
 the original cluster never opens the recovered image, and a promoted node
 has no vote. Neither test starts workloads in the new epoch.
 
+The [two Linux companion entries](../src/apps/daemon/src/node_enrolment/control/lab_return.rs)
+require a test binary with `native-host-fixture`. Check their message,
+identity, clock and file preconditions on Linux before a guest run.
+
+```sh
+cargo test --locked -p canaverald --features native-host-fixture --bin canaverald -- \
+  node_enrolment::control::lab_return:: --test-threads=1
+```
+
+In the opt-in trial, c2 checks c1 against its admitted voter checkpoint.
+It proves its recorded enrolment key on that TLS session. A one-use
+X25519 exchange and confirmation on the same stream check possession
+of the fresh mesh key at both Join and cleanup. The guest has no active
+mesh. The revocation revision in its report is the trial watermark
+received from c1. A boot-specific inspection covers the empty resource
+sets. The companion on c1 signs a short-lived lab-only leaf naming the
+recovered epoch, returning incarnation and fresh mesh key. The regular
+node certificate decoder must refuse it. The store receives only the
+issuer and fingerprint, and c2 receives no certificate. This covers the
+test exchange. It grants no membership or runtime authority.
+
 The opt-in `compete` stage requires two survivors of four and uses the two
 existing CLI-signed approvals, one naming each survivor. Two tasks in the
 same test process wait at a bounded rendezvous and then independently take in

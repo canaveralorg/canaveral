@@ -70,7 +70,6 @@
 //! It refreshes no production mesh.
 
 use super::*;
-use canaveral_domain::persistence::{RejoinCertificate, RejoinCleanup, RejoinRequest};
 use canaveral_store::StoreMarker;
 use std::{
     collections::BTreeSet,
@@ -222,11 +221,28 @@ struct Challenge {
     revocations_through: u64,
 }
 
+/// This lab protocol only supports the empty control-only case. A report
+/// with even one remaining resource cannot decode. The store independently
+/// decodes the wire fields into its own records and checks the ledger.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EmptyCleanup {
+    node: NodeActor,
+    mesh_public_key: String,
+    enrolment_public_key: String,
+    ledger_revision: u64,
+    revocations_through: u64,
+    executions: [(); 0],
+    ephemeral: [(); 0],
+    attached: [(); 0],
+    stale_copies: [(); 0],
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Report {
     mesh_tag: String,
-    cleanup: RejoinCleanup,
+    cleanup: EmptyCleanup,
     proof: String,
 }
 
@@ -306,12 +322,27 @@ struct StoreHello {
     enrolment: String,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct JoinFrame<'a> {
+    node: NodeActor,
+    epoch: u64,
+    enrolment_public_key: &'a str,
+    mesh_public_key: &'a str,
+}
+
+#[derive(Serialize)]
+struct CertificateFrame {
+    issuer: ControlCaIssuer,
+    fingerprint: String,
+}
+
 /// What `c1` hands the store to promote.
 #[derive(Serialize)]
 struct Promotion<'a> {
     sender: NodeActor,
-    cleanup: &'a RejoinCleanup,
-    certificate: &'a RejoinCertificate,
+    cleanup: &'a EmptyCleanup,
+    certificate: &'a CertificateFrame,
 }
 
 #[derive(Deserialize)]
@@ -722,11 +753,11 @@ async fn c1_return_trial() {
     // `Join` through the store, on the node's genuine original epoch.
     put_local(
         &mut writer,
-        &RejoinRequest {
+        &JoinFrame {
             node: hello.previous,
-            epoch: Some(EPOCH),
-            enrolment_public_key: hello.enrolment.clone(),
-            mesh_public_key: claim.mesh_public_key.clone(),
+            epoch: EPOCH,
+            enrolment_public_key: &hello.enrolment,
+            mesh_public_key: &claim.mesh_public_key,
         },
     )
     .await;
@@ -755,11 +786,7 @@ async fn c1_return_trial() {
             && cleanup.mesh_public_key == claim.mesh_public_key
             && cleanup.enrolment_public_key == hello.enrolment
             && cleanup.ledger_revision == challenge.ledger_revision
-            && cleanup.revocations_through == challenge.revocations_through
-            && cleanup.executions.is_empty()
-            && cleanup.ephemeral.is_empty()
-            && cleanup.attached.is_empty()
-            && cleanup.stale_copies.is_empty(),
+            && cleanup.revocations_through == challenge.revocations_through,
         "the cleanup report is not the exact empty report for the challenge"
     );
     verify_bound(
@@ -796,7 +823,7 @@ async fn c1_return_trial() {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
-    let certificate = RejoinCertificate {
+    let certificate = CertificateFrame {
         fingerprint,
         issuer: hello.issuer.clone(),
     };
@@ -1075,16 +1102,16 @@ async fn c2_return_trial() {
         (challenge.ledger_revision, challenge.revocations_through);
 
     // Controller-only and empty, by the operator's preflight for this boot.
-    let cleanup = RejoinCleanup {
+    let cleanup = EmptyCleanup {
         node: challenge.node,
         mesh_public_key: request.claim.mesh_public_key,
         enrolment_public_key: enrolment,
         ledger_revision: trial_ledger,
         revocations_through: trial_revocations,
-        executions: BTreeSet::new(),
-        ephemeral: BTreeSet::new(),
-        attached: BTreeSet::new(),
-        stale_copies: BTreeSet::new(),
+        executions: [],
+        ephemeral: [],
+        attached: [],
+        stale_copies: [],
     };
     let report = Report {
         mesh_tag: mesh_tag(
@@ -1335,6 +1362,31 @@ mod tests {
                 .unwrap(),
             STANDARD.decode(mesh).unwrap()
         );
+    }
+
+    #[test]
+    fn a_control_only_return_rejects_all_remaining_resources() {
+        let empty = EmptyCleanup {
+            node: NodeActor {
+                node_id: Uuid::new_v4(),
+                incarnation: 2,
+            },
+            mesh_public_key: "mesh".into(),
+            enrolment_public_key: "enrolled".into(),
+            ledger_revision: 3,
+            revocations_through: 4,
+            executions: [],
+            ephemeral: [],
+            attached: [],
+            stale_copies: [],
+        };
+        let value = serde_json::to_value(empty).unwrap();
+        serde_json::from_value::<EmptyCleanup>(value.clone()).unwrap();
+        for field in ["executions", "ephemeral", "attached", "staleCopies"] {
+            let mut changed = value.clone();
+            changed[field] = serde_json::json!([Uuid::new_v4()]);
+            assert!(serde_json::from_value::<EmptyCleanup>(changed).is_err());
+        }
     }
 
     #[test]
