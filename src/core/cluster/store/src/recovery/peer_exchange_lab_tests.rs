@@ -383,10 +383,17 @@ struct Fixture {
     directory: PathBuf,
     manifest: Manifest,
     approval: SignedRecoveryApproval,
+    /// Unix seconds for approval windows: the fixed test time, or the wall
+    /// clock for genuine approvals.
+    now: u64,
 }
 
 impl Fixture {
     fn load(directory: &Path) -> Self {
+        Self::load_at(directory, NOW)
+    }
+
+    fn load_at(directory: &Path, now: u64) -> Self {
         let meta = must(std::fs::symlink_metadata(directory), "fixture-missing");
         check(
             meta.file_type().is_dir() && meta.mode() & 0o077 == 0,
@@ -422,6 +429,7 @@ impl Fixture {
             directory: directory.to_owned(),
             manifest,
             approval,
+            now,
         }
     }
 
@@ -467,7 +475,7 @@ impl Fixture {
                     addresses: vec![peer],
                 },
                 EXCHANGE_TIMEOUT,
-                NOW,
+                self.now,
             ),
             "endpoint",
         )
@@ -560,7 +568,7 @@ async fn claim_phase(fixture: Fixture, bind: SocketAddr, peer: SocketAddr, deadl
             fixture.local(),
             fixture.approval.clone(),
             None,
-            NOW,
+            fixture.now,
         )
         .await,
         "initial-pledge",
@@ -673,7 +681,7 @@ async fn assert_cannot_help(fixture: &Fixture) {
             fixture.local(),
             fixture.approval.clone(),
             None,
-            NOW,
+            fixture.now,
         )
         .await
         .err()
@@ -718,7 +726,22 @@ async fn start_published(fixture: &Fixture, published: StoreMarker) {
     must(store.shutdown().await, "shutdown");
 }
 
-async fn restart_phase(fixture: Fixture, bind: SocketAddr, peer: SocketAddr, deadline: Instant) {
+/// What the lower side does once the higher receipt is durable and confirmed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Winner {
+    /// Seed from the carried frozen image and publish (the synthetic trial).
+    Publishes,
+    /// Stop here: the operator seeds and publishes from the exported images.
+    Stops,
+}
+
+async fn restart_phase(
+    fixture: Fixture,
+    bind: SocketAddr,
+    peer: SocketAddr,
+    deadline: Instant,
+    winner: Winner,
+) {
     let role = fixture.role();
     // A cold start: only the files of the fixture directory survived.
     assert_old_epoch_refused(&fixture).await;
@@ -793,6 +816,9 @@ async fn restart_phase(fixture: Fixture, bind: SocketAddr, peer: SocketAddr, dea
                 "confirmation-not-exact",
             );
             log(role, "receipt-confirmed");
+            if winner == Winner::Stops {
+                return;
+            }
 
             // Seed from the other survivor's frozen log, publish once and
             // confirm the published image starts as the sole voter.
@@ -872,9 +898,15 @@ async fn reopen_phase(fixture: Fixture) {
 /// The higher side's converted store as one consistent file, for the
 /// operator to carry to the candidate as the selected frozen image.
 fn export_phase(fixture: Fixture) {
-    let role = fixture.role();
-    check(role == Role::Higher, "export-not-higher");
+    check(fixture.role() == Role::Higher, "export-not-higher");
     check(surrendered(&fixture), "higher-not-durable");
+    write_export(&fixture);
+}
+
+/// One consistent, owner-only `export.db` of the side's store, which must
+/// not exist yet.
+fn write_export(fixture: &Fixture) {
+    let role = fixture.role();
     let target = fixture.directory.join(EXPORT);
     check(target.symlink_metadata().is_err(), "export-exists");
     must(
@@ -908,14 +940,32 @@ async fn lab_worker() {
     log(fixture.role(), &format!("start phase={phase}"));
     match phase.as_str() {
         "claim" => claim_phase(fixture, bind, peer, deadline).await,
-        "restart" => restart_phase(fixture, bind, peer, deadline).await,
+        "restart" => restart_phase(fixture, bind, peer, deadline, Winner::Publishes).await,
         "return" => ret::phase(fixture, bind, peer, deadline).await,
         _ => panic!("lab check failed: phase"),
     }
 }
 
+#[path = "peer_exchange_pair_tests.rs"]
+mod pair;
 #[path = "peer_exchange_return_tests.rs"]
 mod ret;
+
+/// Prepare the pair trial's fixtures from a sibling input directory (see
+/// [`pair`]). It touches no database and reads no key.
+#[test]
+#[ignore = "opt-in lab rehearsal: set CANAVERAL_LAB_PREPARE_DIR and CANAVERAL_LAB_PAIR_INPUT"]
+fn lab_prepare_pair() {
+    pair::prepare_entry();
+}
+
+/// One side of the pair trial from one fixture directory: `claim`, `restart`
+/// or `reopen`. The same environment as `lab_worker`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "opt-in lab rehearsal: set CANAVERAL_LAB_DIR, _BIND, _PEER and _PHASE"]
+async fn lab_pair_worker() {
+    pair::worker_entry().await;
+}
 
 // ------------------------------------------------------------ regression
 
@@ -960,12 +1010,22 @@ fn free_ports() -> (u16, u16) {
 }
 
 fn worker(directory: &Path, phase: &str, bind: u16, peer: u16) -> tokio::process::Command {
+    worker_of(WORKER_TEST, directory, phase, bind, peer)
+}
+
+fn worker_of(
+    test: &str,
+    directory: &Path,
+    phase: &str,
+    bind: u16,
+    peer: u16,
+) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
     command
         .args([
             "--ignored",
             "--exact",
-            WORKER_TEST,
+            test,
             "--nocapture",
             "--test-threads=2",
         ])
