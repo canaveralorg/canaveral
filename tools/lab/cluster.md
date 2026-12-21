@@ -1748,8 +1748,11 @@ files at 0600 and each phase's full output private.
    In `reopen` require both workers to exit successfully and each to
    produce a new `export.db`. Neither worker publishes.
 3. Use the [competing worker check](../../docs/testing.md#recovery-by-approval)
-   on the winner. Keep the two original filesets and cold exports
-   separate. Use the same selectors on the store and both companions.
+   on the winner. Put the original copies under
+   `$TMPDIR/canaveral-offline-rehearsal/` and the cold exports under
+   `$TMPDIR/workers/canaveral-offline-rehearsal/`. Use mode 0700 for
+   these directories and their parents. Use the same selectors on the
+   store and both companions.
    Set `CVL_RETURN_PAIR` to the ordered slots (for example `c1,c3`),
    `CVL_RETURN_WINNER` and `CVL_RETURN_OTHER` to the corresponding node
    IDs, and `CVL_RETURN_C1` and `CVL_RETURN_C2` to their corresponding

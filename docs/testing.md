@@ -965,8 +965,9 @@ maintenance hold or release timing.
 For two survivors of four, the [competing worker check](../src/core/cluster/store/src/recovery/competing_guest_tests.rs)
 requires both original images, both CLI approvals and the two cold worker
 exports from the same cut. Give the lower candidate index zero. Stage the
-exports with the same identity files in a second private input directory
-under `workers/`, without the approvals. Pin its sums file separately
+exports with the same identity files in
+`$TMPDIR/workers/canaveral-offline-rehearsal/`, without the approvals.
+Use mode 0700 for both directories. Pin its sums file separately
 with `CANAVERAL_OFFLINE_WORKERS_SUMS_SHA256`. Both original images must
 carry the same measured profile. Use the ignored
 `installed_survivor_returns_after_the_two_worker_crashes` entry.
@@ -977,7 +978,7 @@ It excludes the refusal audit table because retry counts and times can
 differ. The approved nonces, surrender journals and complete receipt set
 must agree. Only copies of the cold exports can seed and publish. The
 higher survivor must still refuse publication. Its old store, vote and
-append must stay refused on all three starts of the winner. The returning
+append must stay refused on all three starts during the return. The returning
 survivor's former mesh key is checked at Join. The two listed losses keep
 their revocations. The trial reports `return_survivor` for this path.
 Only the separate worker logs and exit observations establish network

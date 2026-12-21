@@ -15435,7 +15435,7 @@ unhosted:
   - capability: vm-windows-native-install-and-reboot
     reason: Requires an approved x86-64 KVM host, pinned enrolled UEFI firmware and operator-supplied licensed Windows media
   - capability: linux-recovery-installed-voter-return
-    reason: The c1_return_trial and c2_return_trial entries require two disposable Linux voters, the installed enrolment and a private copy with an approved recovery. Run the native-host-fixture lab_return protocol tests before the guest pair.
+    reason: The c1_return_trial and c2_return_trial entries require disposable Linux voters, their installed enrolment and private copies with an approved recovery. The four-voter case also needs the cold exports of both competing workers. Run the native-host-fixture lab_return protocol and pair selection tests before the guest pair.
   - capability: bootstrap-host-native-dual-role-lifecycle
     reason: Requires a single Linux voter to prove self-admission with the real Linux clock and mesh worker kernel gate, then rehearse complete daemon and supervisor process restarts and control loss during a running workload.
   - capability: vm-native-kvm-boot

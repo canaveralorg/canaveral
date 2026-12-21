@@ -503,11 +503,13 @@ impl Session {
         let revision = roster(self.store()?).await?;
         let before = self.records();
         self.checkpoint(watch, &mut checks, "returning")?;
+        let mut fenced_starts = 0;
 
         // The old epoch's identity is refused outright, and so is any offer
         // that is not from an earlier epoch.
         if let Some(copy) = &lost.surrendered {
             copy.check(self.store()?).await?;
+            fenced_starts += 1;
         } else {
             crate::replication::check_old_epoch_vote_and_append(self.store()?, lost.old)
                 .await
@@ -602,6 +604,7 @@ impl Session {
         self.start().await?;
         if let Some(copy) = &lost.surrendered {
             copy.check(self.store()?).await?;
+            fenced_starts += 1;
         }
         if self.row(id)? != row || fences(&self.path) != joined {
             return refuse("the quarantine did not survive a restart");
@@ -727,7 +730,8 @@ impl Session {
         self.start().await?;
         if let Some(copy) = &lost.surrendered {
             copy.check(self.store()?).await?;
-            report.put("survivor_fenced_starts", 3);
+            fenced_starts += 1;
+            report.put("survivor_fenced_starts", fenced_starts);
         }
         if self.row(id)?.cluster.state != NodeState::Active
             || actor(&self.row(id)?) != node.next
