@@ -156,8 +156,21 @@ failed writeback lost guest data.
 A provision intent records a nonce before the file is created. The engine
 marks and flushes the file under a staging name before publishing it under
 the copy's name. Recovery can finish sizing a private file whose volume
-record matches the intent, including its nonce. Recovery leaves files it
-cannot verify as unowned. Interrupted grow and delete roll forward only with
+record matches the intent, including its nonce. A committed retirement
+blocks recovery even if the file appeared before the journal recorded its
+binding. For an interrupted creation with no published name, the engine
+checks the entire copy prefix and syncs the directory before answering
+`Missing`. A later request can then retry. Recovery leaves files it
+cannot verify as unowned.
+
+After a refused first provision, `confirms_unprovisioned_delete` requires
+a durable no-effect provision refusal and the exact missing-delete receipt
+on the same identity, no entry and no remaining names for that copy. The
+caller must also check that the cluster has never confirmed that copy or
+authorised an attachment. This check issues no copy floor. The cluster
+retires the volume as a whole.
+
+Interrupted grow and delete roll forward only with
 the durable intent and ownership checks. If an attach intent survives, recovery
 treats the holder as recorded even when the descriptor was never delivered.
 Interrupted detach and resolution retain the holder. A stopped execution

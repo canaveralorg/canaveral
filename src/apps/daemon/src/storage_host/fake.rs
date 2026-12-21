@@ -128,7 +128,11 @@ impl VolumeDriver for FakeVolumes {
                     state: VolumeEngineState::Missing,
                     size_bytes: None,
                 },
-                Some(entry) if entry.generation != call.generation => {
+                Some(entry)
+                    if entry.generation != call.generation
+                        || call.epoch < entry.epoch
+                        || (call.epoch == entry.epoch && call.consumer != entry.consumer) =>
+                {
                     return Err(VolumeFault::Diverged("stale observe".into()))
                 }
                 Some(entry) => VolumeEvent::Observed {
@@ -197,6 +201,25 @@ impl VolumeDriver for FakeVolumes {
             (VolumeEffect::Delete, Some(mut entry)) => {
                 entry.deleted = true;
                 root.copies.insert(key, entry);
+                VolumeEvent::Deleted
+            }
+            (VolumeEffect::Delete, None)
+                if entry.is_none()
+                    && floor.answered_epoch.is_none()
+                    && !floor.attach_authorized
+                    && root
+                        .receipts
+                        .range(..call.operation_id)
+                        .any(|(_, (prior, event))| {
+                            matches!(prior.effect, VolumeEffect::Provision { .. })
+                                && prior.volume == call.volume
+                                && prior.copy == call.copy
+                                && prior.epoch == call.epoch
+                                && prior.consumer == call.consumer
+                                && prior.generation == call.generation
+                                && *event == rejected
+                        }) =>
+            {
                 VolumeEvent::Deleted
             }
             (VolumeEffect::Grow { .. } | VolumeEffect::Delete, None) => VolumeEvent::Refused {

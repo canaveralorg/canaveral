@@ -183,6 +183,17 @@ impl VolumeDriver for LocalVolumeDriver {
                 issued(floor, kept, false)?;
                 Ok(VolumeEvent::Grown { size_bytes })
             }
+            // A refused first provision created no copy and issued no floor.
+            // A bare Missing reply is insufficient, e.g. after losing a root.
+            (VolumeEffect::Delete, Outcome::Refused(Refusal::Missing))
+                if floor.answered_epoch.is_none()
+                    && !floor.attach_authorized
+                    && engine
+                        .confirms_unprovisioned_delete(request, &floors)
+                        .map_err(fault)? =>
+            {
+                Ok(VolumeEvent::Deleted)
+            }
             (VolumeEffect::Delete, Outcome::Deleted(floor)) => {
                 issued(floor, kept, true)?;
                 Ok(VolumeEvent::Deleted)

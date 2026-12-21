@@ -273,6 +273,120 @@ fn operation_replay_and_compaction_are_durable() {
 }
 
 #[test]
+fn a_retired_volume_blocks_an_unbound_provision_before_recovery_touches_data() {
+    for (position, boundary) in [(3, Boundary::JournalDurable), (4, Boundary::Created)] {
+        let (_dir, engine) = fixture();
+        engine.cut.set(Some(position));
+        assert!(engine.provision(req(1, 1), BLOCK, NO).is_err());
+        assert_eq!(engine.trace.borrow().last(), Some(&boundary));
+        let before = std::fs::metadata(path(&engine)).ok().map(|m| m.len());
+        assert_eq!(before, (position == 4).then_some(0));
+        let retired = Floors::committed([], [id(1).volume]);
+        assert!(matches!(
+            LocalVolumes::open(&engine.root.path, LIMITS, &retired),
+            Err(Error::JournalBehind)
+        ));
+        assert!(matches!(
+            engine.recover(&retired),
+            Err(Error::JournalBehind)
+        ));
+        assert_eq!(
+            std::fs::metadata(path(&engine)).ok().map(|m| m.len()),
+            before
+        );
+    }
+}
+
+#[test]
+fn interrupted_provision_with_no_published_name_can_be_retried() {
+    let (_dir, engine) = fixture();
+    engine.cut.set(Some(3));
+    assert!(engine.provision(req(1, 1), BLOCK, NO).is_err());
+    assert_eq!(
+        engine.trace.borrow().last(),
+        Some(&Boundary::JournalDurable)
+    );
+    assert!(!path(&engine).exists());
+    let restored = reopen(&engine).unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            restored.provision(req(1, 1), BLOCK, NO).unwrap(),
+            Outcome::Refused(Refusal::Missing)
+        );
+    }
+    assert!(matches!(
+        restored.provision(req(2, 1), BLOCK, NO).unwrap(),
+        Outcome::Provisioned(..)
+    ));
+}
+
+#[test]
+fn retiring_an_unprovisioned_copy_requires_same_copy_receipts_and_an_empty_prefix() {
+    let (_dir, engine) = fixture();
+    let delete = req(3, 1);
+    assert!(!engine.confirms_unprovisioned_delete(delete, NO).unwrap());
+    assert_eq!(
+        engine.delete(req(1, 1), NO).unwrap(),
+        Outcome::Refused(Refusal::Missing)
+    );
+    assert!(!engine.confirms_unprovisioned_delete(req(1, 1), NO).unwrap());
+    assert_eq!(
+        engine.provision(req(2, 1), BLOCK + 1, NO).unwrap(),
+        Outcome::Refused(Refusal::InvalidSize)
+    );
+    assert_eq!(
+        engine.delete(delete, NO).unwrap(),
+        Outcome::Refused(Refusal::Missing)
+    );
+    let restored = reopen(&engine).unwrap();
+    assert!(restored.confirms_unprovisioned_delete(delete, NO).unwrap());
+    assert!(!restored
+        .confirms_unprovisioned_delete(req(1, 1), NO)
+        .unwrap());
+    assert!(!restored
+        .confirms_unprovisioned_delete(req(2, 1), NO)
+        .unwrap());
+    assert!(!restored
+        .confirms_unprovisioned_delete(req(3, 2), NO)
+        .unwrap());
+    assert_eq!(
+        restored.delete(req(4, 2), NO).unwrap(),
+        Outcome::Refused(Refusal::Missing)
+    );
+    assert!(!restored
+        .confirms_unprovisioned_delete(req(4, 2), NO)
+        .unwrap());
+
+    let other = restored.root.path.join(format!("{}99", id(1).prefix()));
+    std::fs::write(&other, b"unowned").unwrap();
+    assert!(!restored.confirms_unprovisioned_delete(delete, NO).unwrap());
+    assert_eq!(std::fs::read(&other).unwrap(), b"unowned");
+    std::fs::remove_file(other).unwrap();
+    assert!(matches!(
+        restored.provision(req(5, 1), BLOCK, NO).unwrap(),
+        Outcome::Provisioned(..)
+    ));
+    std::fs::remove_file(path(&restored)).unwrap();
+    assert!(!restored.confirms_unprovisioned_delete(delete, NO).unwrap());
+}
+
+#[test]
+fn an_interrupted_provision_with_another_generation_present_is_uncertain() {
+    let (_dir, engine) = fixture();
+    engine.cut.set(Some(3));
+    assert!(engine.provision(req(1, 1), BLOCK, NO).is_err());
+    let other = engine.root.path.join(format!("{}99", id(1).prefix()));
+    std::fs::write(&other, b"foreign").unwrap();
+    let restored = reopen(&engine).unwrap();
+    assert_eq!(
+        restored.provision(req(1, 1), BLOCK, NO).unwrap(),
+        Outcome::Refused(Refusal::Ownership)
+    );
+    assert_eq!(std::fs::read(&other).unwrap(), b"foreign");
+    assert!(!path(&restored).exists());
+}
+
+#[test]
 fn crash_at_each_publication_boundary() {
     use Boundary::{Created, Effect, JournalDurable, JournalPinned, JournalRenamed, JournalStaged};
     let journal = [JournalStaged, JournalPinned, JournalRenamed, JournalDurable];
@@ -329,7 +443,12 @@ fn crash_at_each_publication_boundary() {
                 || (matches!(action, Action::Provision(_)) && (1..4).contains(&position))
             {
                 let replay = restored.run(req(3, 2), action, None, NO).unwrap();
-                assert_eq!(replay.outcome, Outcome::Refused(Refusal::Interrupted));
+                let refusal = if matches!(action, Action::Provision(_)) {
+                    Refusal::Missing
+                } else {
+                    Refusal::Interrupted
+                };
+                assert_eq!(replay.outcome, Outcome::Refused(refusal));
                 assert!(replay.attachment.is_none());
             }
             let state = known(&restored).map(|observation| observation.state);
@@ -1725,7 +1844,7 @@ fn failed_provision_cleans_up_only_the_inode_it_created() {
         let restored = reopen(&engine).unwrap();
         assert_eq!(
             restored.provision(req(1, 1), BLOCK, NO).unwrap(),
-            Outcome::Refused(Refusal::Interrupted)
+            Outcome::Refused(Refusal::Missing)
         );
         assert!(matches!(
             restored.provision(req(2, 1), BLOCK, NO).unwrap(),

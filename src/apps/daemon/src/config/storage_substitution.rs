@@ -521,12 +521,45 @@ async fn provision_grow_restart_and_delete(root: impl Root) {
         StorageStep::Gone
     );
     assert!(f.floor().await.unwrap().deleted);
-    // The deleted volume stays retired when the root is opened again.
-    let mut host = root.host(f.node);
-    assert_eq!(
-        host.step(&f.store, f.object).await.unwrap(),
-        StorageStep::Gone
-    );
+    // Stepping a deleted object never opens the driver. Place a different
+    // volume so the next open has to receive the retired floor too.
+    struct CheckRetired<D>(D, VolumeEngineFloor);
+    impl<D: VolumeDriver> VolumeDriver for CheckRetired<D> {
+        fn open(&mut self, floors: &[VolumeEngineFloor]) -> Result<(), VolumeFault> {
+            assert!(floors.contains(&self.1));
+            self.0.open(floors)
+        }
+        fn call(
+            &mut self,
+            call: VolumeCall,
+            floor: VolumeEngineFloor,
+        ) -> Result<VolumeEvent, VolumeFault> {
+            self.0.call(call, floor)
+        }
+    }
+    let retired = f.floor().await.unwrap();
+    let next = Fixture {
+        object: Object {
+            id: Uuid::from_u128(21),
+            ..f.object
+        },
+        ..f
+    };
+    commit(
+        &next.store,
+        next.owner,
+        Mutation::CreateVolume {
+            object: next.object,
+            spec: VolumeSpec {
+                size_bytes: 2 * BLOCK,
+                placement: VolumePlacement::Scheduled,
+            },
+        },
+        None,
+    )
+    .await;
+    let mut host = storage_host(next.node, CheckRetired(root.driver(), retired));
+    next.provision(&mut host).await;
 }
 
 async fn lost_report_replays_the_recorded_answer(root: impl Root) {
@@ -768,6 +801,84 @@ async fn ready_without_a_confirmed_provision_never_publishes_a_copy(root: impl R
     assert_eq!(calls[0].effect, crate::storage_host::VolumeEffect::Observe);
 }
 
+async fn detached_observation_checks_epoch_and_consumer(root: impl Root) {
+    use crate::storage_host::VolumeEffect;
+    let f = Fixture::new().await;
+    let (mut host, calls) = root.counted(f.node);
+    f.provision(&mut host).await;
+    let original = calls.lock().unwrap()[0];
+    let floor = f.floor().await.unwrap();
+    let mut driver = root.driver();
+    driver.open(&[floor]).unwrap();
+    let observe = VolumeCall {
+        effect: VolumeEffect::Observe,
+        ..original
+    };
+    assert!(matches!(
+        driver.call(observe, floor),
+        Ok(VolumeEvent::Observed {
+            state: VolumeEngineState::Ready,
+            ..
+        })
+    ));
+    for changed in [
+        VolumeCall {
+            consumer: Uuid::new_v4(),
+            ..observe
+        },
+        VolumeCall {
+            epoch: 0,
+            ..observe
+        },
+    ] {
+        assert!(matches!(
+            driver.call(changed, floor),
+            Err(VolumeFault::Diverged(_))
+        ));
+    }
+}
+
+async fn failed_delete_replays_the_same_dispatch_and_keeps_the_reservation(root: impl Root) {
+    struct Refuse<D>(D);
+    impl<D: VolumeDriver> VolumeDriver for Refuse<D> {
+        fn open(&mut self, floors: &[VolumeEngineFloor]) -> Result<(), VolumeFault> {
+            self.0.open(floors)
+        }
+        fn call(
+            &mut self,
+            call: VolumeCall,
+            _: VolumeEngineFloor,
+        ) -> Result<VolumeEvent, VolumeFault> {
+            assert_eq!(call.effect, crate::storage_host::VolumeEffect::Delete);
+            Ok(VolumeEvent::Refused {
+                reason: VolumeRefusal::Missing,
+            })
+        }
+    }
+    let f = Fixture::new().await;
+    f.provision(&mut root.host(f.node)).await;
+    f.delete().await;
+    let calls = Calls::default();
+    for _ in 0..3 {
+        let mut host = storage_host(
+            f.node,
+            Counted {
+                inner: Refuse(root.driver()),
+                calls: calls.clone(),
+            },
+        );
+        assert_eq!(
+            host.step(&f.store, f.object).await.unwrap(),
+            StorageStep::Held(VolumeHold::Refused(VolumeRefusal::Missing))
+        );
+        assert_eq!(f.volume().await.1, Some((2 * BLOCK, Some(2 * BLOCK), true)));
+        assert!(!f.floor().await.unwrap().deleted);
+    }
+    let log = calls.lock().unwrap();
+    assert_eq!(log.len(), 3);
+    assert!(log.iter().all(|call| *call == log[0]));
+}
+
 macro_rules! both {
     ($($test:ident),* $(,)?) => {
         mod fake {
@@ -797,6 +908,8 @@ both!(
     superseded_incarnation_cannot_step,
     a_root_behind_committed_floors_is_held,
     ready_without_a_confirmed_provision_never_publishes_a_copy,
+    failed_delete_replays_the_same_dispatch_and_keeps_the_reservation,
+    detached_observation_checks_epoch_and_consumer,
 );
 
 /// Cases that need the real root's directory, where the fake has no
@@ -825,6 +938,52 @@ mod local_root {
                 size_bytes: None,
             },
         }
+    }
+
+    #[tokio::test]
+    async fn a_rejected_first_provision_can_be_retired_without_repeated_deletes() {
+        let f = Fixture::new().await;
+        let root = Local::new();
+        let host = || {
+            super::local_storage_host(
+                f.node,
+                root.path.clone(),
+                canaveral_volume::Limits {
+                    max_logical_bytes: BLOCK,
+                    ..super::LIMITS
+                },
+            )
+        };
+        let mut first = host();
+        assert!(matches!(
+            first.allocate(&f.store, f.object).await.unwrap(),
+            StorageStep::Allocated { .. }
+        ));
+        assert_eq!(
+            first.step(&f.store, f.object).await.unwrap(),
+            StorageStep::Reported {
+                operation: VolumeOperation::Provision,
+                event: VolumeEvent::Refused {
+                    reason: VolumeRefusal::Rejected
+                },
+            }
+        );
+        assert_eq!(f.floor().await.unwrap().answered_epoch, None);
+        drop(first);
+        f.delete().await;
+        let mut second = host();
+        assert_eq!(
+            second.step(&f.store, f.object).await.unwrap(),
+            StorageStep::Reported {
+                operation: VolumeOperation::Delete,
+                event: VolumeEvent::Deleted,
+            }
+        );
+        assert!(f.floor().await.unwrap().deleted);
+        assert_eq!(
+            second.step(&f.store, f.object).await.unwrap(),
+            StorageStep::Gone
+        );
     }
 
     /// A file the engine did not create sits where the copy would live. The

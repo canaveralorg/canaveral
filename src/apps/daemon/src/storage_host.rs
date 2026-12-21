@@ -68,8 +68,9 @@ pub enum VolumeFault {
     Engine(String),
 }
 
-/// The storage port. A driver runs each committed call at most once per
-/// operation ID: a replay returns the recorded answer.
+/// The storage port. A driver performs each mutation at most once per
+/// operation ID. Observations sample the current copy. A refusal may require
+/// a fresh absence check before an unprovisioned allocation can retire.
 pub trait VolumeDriver {
     /// Open the root with every committed floor of this node, read at one
     /// floor revision. Called before the first call and after a fault.
@@ -442,6 +443,13 @@ impl<D: VolumeDriver> StorageHost<D> {
                 return Ok(StorageStep::Held(VolumeHold::Fault(fault)));
             }
         };
+        // A refusal is not proof of deletion. Preserve this dispatch so
+        // repeated steps cannot fill the journal with fresh failed deletes.
+        if effect == VolumeEffect::Delete {
+            if let VolumeEvent::Refused { reason } = event {
+                return Ok(StorageStep::Held(VolumeHold::Refused(reason)));
+            }
+        }
         // An observation carries no engine-confirmed epoch. Publishing Ready
         // after an uncertain first provision would allow use of the copy
         // without any floor to reject an older root on the next open.

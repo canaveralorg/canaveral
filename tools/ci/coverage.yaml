@@ -11831,6 +11831,9 @@ coverage:
           - canaverald::storage_compose::substitution::local::lost_report_replays_the_recorded_answer
           - canaverald::storage_compose::substitution::fake::lost_grow_and_delete_reports_replay_after_a_restart
           - canaverald::storage_compose::substitution::local::lost_grow_and_delete_reports_replay_after_a_restart
+          - canaverald::storage_compose::substitution::local_root::a_rejected_first_provision_can_be_retired_without_repeated_deletes
+          - canaverald::storage_compose::substitution::fake::failed_delete_replays_the_same_dispatch_and_keeps_the_reservation
+          - canaverald::storage_compose::substitution::local::failed_delete_replays_the_same_dispatch_and_keeps_the_reservation
   - capabilities:
       - feature:volume-storage-host-floors
     checks:
@@ -11843,6 +11846,8 @@ coverage:
           - canaverald::storage_compose::substitution::local::a_root_behind_committed_floors_is_held
           - canaverald::storage_compose::substitution::fake::ready_without_a_confirmed_provision_never_publishes_a_copy
           - canaverald::storage_compose::substitution::local::ready_without_a_confirmed_provision_never_publishes_a_copy
+          - canaverald::storage_compose::substitution::fake::detached_observation_checks_epoch_and_consumer
+          - canaverald::storage_compose::substitution::local::detached_observation_checks_epoch_and_consumer
   - capabilities:
       - feature:volume-storage-host-unowned-entry
     checks:
@@ -11946,6 +11951,10 @@ coverage:
         tests:
           - canaveral_volume::local::tests::crash_at_each_publication_boundary
           - canaveral_volume::local::tests::failed_provision_cleans_up_only_the_inode_it_created
+          - canaveral_volume::local::tests::a_retired_volume_blocks_an_unbound_provision_before_recovery_touches_data
+          - canaveral_volume::local::tests::interrupted_provision_with_no_published_name_can_be_retried
+          - canaveral_volume::local::tests::retiring_an_unprovisioned_copy_requires_same_copy_receipts_and_an_empty_prefix
+          - canaveral_volume::local::tests::an_interrupted_provision_with_another_generation_present_is_uncertain
           - canaveral_volume::local::tests::provision_recovery_refuses_a_replacement_without_the_intent_nonce
   - capabilities:
       - feature:local-volume-trusted-ancestors
