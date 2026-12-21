@@ -78,10 +78,14 @@ test('recovery pair excludes joint rosters, missing voters, missing peers and re
   assert.ok(!joint.pairs.some(([, r]) => r === 'c2'));
   const noWinnerVoter = selectRecoveryPair(input({ sets: { 2: [[n(3)]] }, peers: { 2: [n(3), n(2)] } }));
   assert.ok(!noWinnerVoter.pairs.some(([, r]) => r === 'c2'));
-  const noPeer = selectRecoveryPair(input({ peers: { 2: [n(2)] } }));
-  assert.ok(!noPeer.pairs.some(([, r]) => r === 'c2'));
-  const unknownVoter = selectRecoveryPair(input({ sets: { 4: [[n(1), n(2)]] }, peers: { 4: [n(1), n(4)] } }));
-  assert.ok(!unknownVoter.pairs.some(([, r]) => r === 'c4'));
+  const allPairs = selectRecoveryPair(input()).pairs;
+  const missingWinner = selectRecoveryPair(input({ peers: { 2: [n(2)] } }));
+  assert.deepEqual(missingWinner.pairs, allPairs.filter(([, r]) => r !== 'c2'));
+  const missingReturner = selectRecoveryPair(input({ peers: { 2: [n(1)] } }));
+  assert.deepEqual(missingReturner.pairs, allPairs.filter(([, r]) => r !== 'c2'));
+  // Even c1 cannot pair with c4 when c4 knows c1 but lacks a peer for fellow voter c2.
+  const missingVoterPeer = selectRecoveryPair(input({ sets: { 4: [[n(1), n(2)]] }, peers: { 4: [n(1), n(4)] } }));
+  assert.deepEqual(missingVoterPeer.pairs, allPairs.filter(([, r]) => r !== 'c4'));
   const higher = selectRecoveryPair(input({ ids: [1, 3, 2, 4] }));
   assert.ok(!higher.pairs.some(([w, r]) => w === 'c2' && r === 'c3'));
 });

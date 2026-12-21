@@ -1786,8 +1786,9 @@ these fields in a private JSON file of at most 64 KiB.
   `c4`) and `nodeId` from the deployment receipt.
 - `checkpoints` maps each of `c2`, `c3` and `c4` to its saved admission's
   `voter_sets` (an array of arrays of node IDs) and `peers` (only
-  the node IDs from the peer map). Keep the original credentials and
-  checkpoint files on their own guests.
+  the node IDs from the peer map). Every voter and peer must be one
+  of the four deployment IDs. A stale ID invalidates the entire input.
+  Keep the original credentials and checkpoint files on their own guests.
 - Omit `leader` to list eligible pairs. After rollout, confirm all
   voters agree on the leader and term. Supply the leader's slot as
   `leader` to select `winner`, `returner`, `firstLoss` and `secondLoss`.
