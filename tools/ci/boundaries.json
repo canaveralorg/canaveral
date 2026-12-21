@@ -147,6 +147,10 @@
     "canaverald::reconcile::compute": "compute converted",
     "canaverald::reconcile::journal": "host converted",
     "canaverald::reconcile::slot": "host converted",
+    "canaverald::storage_compose": "composition converted",
+    "canaverald::storage_host": "host converted",
+    "canaverald::storage_host::fake": "storage converted",
+    "canaverald::storage_host::local": "storage converted",
     "canaverald::transport": "foundation converted",
     "canaverald::watch": "foundation converted",
     "canaverald::workload_host": "unsplit host compute CVRL-97"

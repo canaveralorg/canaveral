@@ -11651,6 +11651,50 @@ coverage:
           - canaveral_domain::testing::tests::memory_store_conforms
           - canaveral_store::tests::domain_conformance
   - capabilities:
+      - feature:volume-storage-host-lifecycle
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald::storage_host::tests::the_host_never_chooses_attachment_work_and_holds_final_refusals
+          - canaverald::storage_compose::substitution::fake::provision_grow_restart_and_delete
+          - canaverald::storage_compose::substitution::local::provision_grow_restart_and_delete
+          - canaverald::storage_compose::substitution::fake::superseded_incarnation_cannot_step
+          - canaverald::storage_compose::substitution::local::superseded_incarnation_cannot_step
+          - canaverald::storage_compose::substitution::fake::out_of_date_dispatch_is_refused_before_the_engine
+          - canaverald::storage_compose::substitution::local::out_of_date_dispatch_is_refused_before_the_engine
+  - capabilities:
+      - feature:volume-storage-host-replay
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald::storage_compose::substitution::fake::lost_report_replays_the_recorded_answer
+          - canaverald::storage_compose::substitution::local::lost_report_replays_the_recorded_answer
+          - canaverald::storage_compose::substitution::fake::lost_grow_and_delete_reports_replay_after_a_restart
+          - canaverald::storage_compose::substitution::local::lost_grow_and_delete_reports_replay_after_a_restart
+          - canaverald::storage_compose::substitution::local_root::a_rejected_first_provision_can_be_retired_without_repeated_deletes
+          - canaverald::storage_compose::substitution::fake::failed_delete_replays_the_same_dispatch_and_keeps_the_reservation
+          - canaverald::storage_compose::substitution::local::failed_delete_replays_the_same_dispatch_and_keeps_the_reservation
+  - capabilities:
+      - feature:volume-storage-host-floors
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald::storage_host::local::tests::a_floor_is_the_confirmed_epoch_and_never_the_committed_one
+          - canaverald::storage_host::local::tests::a_deleted_volume_is_retired_apart_from_the_live_floors
+          - canaverald::storage_host::local::tests::an_impossible_committed_floor_is_not_replaced_by_a_default
+          - canaverald::storage_compose::substitution::fake::a_root_behind_committed_floors_is_held
+          - canaverald::storage_compose::substitution::local::a_root_behind_committed_floors_is_held
+          - canaverald::storage_compose::substitution::fake::ready_without_a_confirmed_provision_never_publishes_a_copy
+          - canaverald::storage_compose::substitution::local::ready_without_a_confirmed_provision_never_publishes_a_copy
+          - canaverald::storage_compose::substitution::fake::detached_observation_checks_epoch_and_consumer
+          - canaverald::storage_compose::substitution::local::detached_observation_checks_epoch_and_consumer
+  - capabilities:
+      - feature:volume-storage-host-unowned-entry
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald::storage_compose::substitution::local_root::an_unowned_entry_is_never_reported_missing_or_provisioned_again
+  - capabilities:
       - volume-operation:provision
       - volume-operation:observe
       - volume-operation:compact
@@ -11742,11 +11786,16 @@ coverage:
           - canaveral_volume::local::tests::observe_leaves_pending_journal_for_recovery
   - capabilities:
       - feature:local-volume-provision-nonce-recovery
+      - volume-operation:confirms_unprovisioned_delete
     checks:
       - job: core/storage-local
         tests:
           - canaveral_volume::local::tests::crash_at_each_publication_boundary
           - canaveral_volume::local::tests::failed_provision_cleans_up_only_the_inode_it_created
+          - canaveral_volume::local::tests::a_retired_volume_blocks_an_unbound_provision_before_recovery_touches_data
+          - canaveral_volume::local::tests::interrupted_provision_with_no_published_name_can_be_retried
+          - canaveral_volume::local::tests::retiring_an_unprovisioned_copy_requires_same_copy_receipts_and_an_empty_prefix
+          - canaveral_volume::local::tests::an_interrupted_provision_with_another_generation_present_is_uncertain
           - canaveral_volume::local::tests::provision_recovery_refuses_a_replacement_without_the_intent_nonce
   - capabilities:
       - feature:local-volume-trusted-ancestors
@@ -11785,6 +11834,19 @@ coverage:
     checks:
       - job: core/storage-local
         tests: [canaveral_volume::local::tests::outcomes_issue_the_floor_to_commit]
+  - capabilities:
+      - feature:local-volume-rebuilt-live-floors
+    checks:
+      - job: core/storage-local
+        tests:
+          - canaveral_volume::local::tests::a_rebuilt_live_floor_equals_the_floor_the_engine_issued
+          - canaveral_volume::local::tests::rebuilt_live_floors_keep_the_generation_and_deletion_ranking
+          - canaveral_volume::local::tests::rebuilt_live_floors_refuse_a_root_that_is_behind
+  - capabilities:
+      - feature:local-volume-unowned-name-observation
+    checks:
+      - job: core/storage-local
+        tests: [canaveral_volume::local::tests::observing_a_copy_whose_name_is_taken_reports_it_unowned]
   - capabilities:
       - volume-confinement:OtherUser
       - volume-confinement:Sandbox

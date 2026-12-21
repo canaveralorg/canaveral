@@ -273,6 +273,128 @@ fn operation_replay_and_compaction_are_durable() {
 }
 
 #[test]
+fn a_retired_volume_blocks_an_unbound_provision_before_recovery_touches_data() {
+    for (position, boundary) in [(3, Boundary::JournalDurable), (4, Boundary::Created)] {
+        let (_dir, engine) = fixture();
+        engine.cut.set(Some(position));
+        assert!(engine.provision(req(1, 1), BLOCK, NO).is_err());
+        assert_eq!(engine.trace.borrow().last(), Some(&boundary));
+        let before = std::fs::metadata(path(&engine)).ok().map(|m| m.len());
+        assert_eq!(before, (position == 4).then_some(0));
+        let retired = Floors::committed([], [id(1).volume]);
+        assert!(matches!(
+            LocalVolumes::open(&engine.root.path, LIMITS, &retired),
+            Err(Error::JournalBehind)
+        ));
+        assert!(matches!(
+            engine.recover(&retired),
+            Err(Error::JournalBehind)
+        ));
+        assert_eq!(
+            std::fs::metadata(path(&engine)).ok().map(|m| m.len()),
+            before
+        );
+    }
+}
+
+#[test]
+fn interrupted_provision_with_no_published_name_can_be_retried() {
+    let (_dir, engine) = fixture();
+    engine.cut.set(Some(3));
+    assert!(engine.provision(req(1, 1), BLOCK, NO).is_err());
+    assert_eq!(
+        engine.trace.borrow().last(),
+        Some(&Boundary::JournalDurable)
+    );
+    assert!(!path(&engine).exists());
+    let restored = reopen(&engine).unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            restored.provision(req(1, 1), BLOCK, NO).unwrap(),
+            Outcome::Refused(Refusal::Missing)
+        );
+    }
+    assert!(matches!(
+        restored.provision(req(2, 1), BLOCK, NO).unwrap(),
+        Outcome::Provisioned(..)
+    ));
+}
+
+#[test]
+fn retiring_an_unprovisioned_copy_requires_same_copy_receipts_and_an_empty_prefix() {
+    let (_dir, engine) = fixture();
+    let delete = req(3, 1);
+    assert!(!engine.confirms_unprovisioned_delete(delete, NO).unwrap());
+    assert_eq!(
+        engine.delete(req(1, 1), NO).unwrap(),
+        Outcome::Refused(Refusal::Missing)
+    );
+    assert!(!engine.confirms_unprovisioned_delete(req(1, 1), NO).unwrap());
+    assert_eq!(
+        engine.provision(req(2, 1), BLOCK + 1, NO).unwrap(),
+        Outcome::Refused(Refusal::InvalidSize)
+    );
+    assert_eq!(
+        engine.delete(delete, NO).unwrap(),
+        Outcome::Refused(Refusal::Missing)
+    );
+    let restored = reopen(&engine).unwrap();
+    assert!(restored.confirms_unprovisioned_delete(delete, NO).unwrap());
+    // Once control has committed retirement, even the exact old receipts
+    // must not serve as fresh proof, including after a caller omits the floor.
+    let retired = reopen(&engine).unwrap();
+    let floor = Floors::committed([], [delete.identity.volume]);
+    assert!(!retired
+        .confirms_unprovisioned_delete(delete, &floor)
+        .unwrap());
+    assert!(!retired.confirms_unprovisioned_delete(delete, NO).unwrap());
+    assert!(!restored
+        .confirms_unprovisioned_delete(req(1, 1), NO)
+        .unwrap());
+    assert!(!restored
+        .confirms_unprovisioned_delete(req(2, 1), NO)
+        .unwrap());
+    assert!(!restored
+        .confirms_unprovisioned_delete(req(3, 2), NO)
+        .unwrap());
+    assert_eq!(
+        restored.delete(req(4, 2), NO).unwrap(),
+        Outcome::Refused(Refusal::Missing)
+    );
+    assert!(!restored
+        .confirms_unprovisioned_delete(req(4, 2), NO)
+        .unwrap());
+
+    let other = restored.root.path.join(format!("{}99", id(1).prefix()));
+    std::fs::write(&other, b"unowned").unwrap();
+    assert!(!restored.confirms_unprovisioned_delete(delete, NO).unwrap());
+    assert_eq!(std::fs::read(&other).unwrap(), b"unowned");
+    std::fs::remove_file(other).unwrap();
+    assert!(matches!(
+        restored.provision(req(5, 1), BLOCK, NO).unwrap(),
+        Outcome::Provisioned(..)
+    ));
+    std::fs::remove_file(path(&restored)).unwrap();
+    assert!(!restored.confirms_unprovisioned_delete(delete, NO).unwrap());
+}
+
+#[test]
+fn an_interrupted_provision_with_another_generation_present_is_uncertain() {
+    let (_dir, engine) = fixture();
+    engine.cut.set(Some(3));
+    assert!(engine.provision(req(1, 1), BLOCK, NO).is_err());
+    let other = engine.root.path.join(format!("{}99", id(1).prefix()));
+    std::fs::write(&other, b"foreign").unwrap();
+    let restored = reopen(&engine).unwrap();
+    assert_eq!(
+        restored.provision(req(1, 1), BLOCK, NO).unwrap(),
+        Outcome::Refused(Refusal::Ownership)
+    );
+    assert_eq!(std::fs::read(&other).unwrap(), b"foreign");
+    assert!(!path(&restored).exists());
+}
+
+#[test]
 fn crash_at_each_publication_boundary() {
     use Boundary::{Created, Effect, JournalDurable, JournalPinned, JournalRenamed, JournalStaged};
     let journal = [JournalStaged, JournalPinned, JournalRenamed, JournalDurable];
@@ -329,7 +451,12 @@ fn crash_at_each_publication_boundary() {
                 || (matches!(action, Action::Provision(_)) && (1..4).contains(&position))
             {
                 let replay = restored.run(req(3, 2), action, None, NO).unwrap();
-                assert_eq!(replay.outcome, Outcome::Refused(Refusal::Interrupted));
+                let refusal = if matches!(action, Action::Provision(_)) {
+                    Refusal::Missing
+                } else {
+                    Refusal::Interrupted
+                };
+                assert_eq!(replay.outcome, Outcome::Refused(refusal));
                 assert!(replay.attachment.is_none());
             }
             let state = known(&restored).map(|observation| observation.state);
@@ -940,6 +1067,123 @@ fn committed_floors_refuse_a_consistent_restore() {
     ));
 }
 
+/// The live floor a caller rebuilds from committed identifiers and counters.
+fn live(generation: u64, epoch: u64) -> CopyFloor {
+    CopyFloor::live(
+        id(1).volume,
+        id(1).copy,
+        sequence(generation),
+        sequence(epoch),
+    )
+}
+
+#[test]
+fn a_rebuilt_live_floor_equals_the_floor_the_engine_issued() {
+    let (_dir, engine) = fixture();
+    let provisioned = issued(&provision(&engine));
+    let grown = issued(&engine.grow(req(2, 5), 16 * BLOCK, NO).unwrap());
+    let reply = engine.attach(req(3, 2), SEALED, NO).unwrap();
+    let attached = issued(&reply.outcome);
+    let mut holder = reply.attachment.unwrap();
+    let detached = issued(&detach(&engine, req(4, 2), &mut holder));
+    for floor in [provisioned, grown, attached, detached] {
+        let rebuilt = CopyFloor::live(
+            floor.volume(),
+            floor.copy(),
+            floor.generation(),
+            floor.epoch(),
+        );
+        assert_eq!(rebuilt, floor);
+        assert!(!rebuilt.deleted());
+        // The committed form is the serialized form of the engine's floor.
+        assert_eq!(
+            serde_json::to_value(rebuilt).unwrap(),
+            serde_json::to_value(floor).unwrap()
+        );
+    }
+    // The grow's request epoch was above the copy's own; its floor was not.
+    assert_eq!(live(1, 1), grown);
+    assert_eq!(live(1, 2), detached);
+    // A rebuilt floor is never the deleted floor of a deleted copy.
+    let removed = issued(&engine.delete(req(5, 2), NO).unwrap());
+    assert!(removed.deleted());
+    assert_ne!(live(1, 2), removed);
+    assert_eq!(live(1, 2).key(), removed.key());
+}
+
+#[test]
+fn rebuilt_live_floors_keep_the_generation_and_deletion_ranking() {
+    let key = live(1, 1).key();
+    let only = |floors: Floors| *floors.copies.get(&key).unwrap();
+    // A higher generation wins whatever epochs the lower one carries, in
+    // either order of arrival.
+    assert_eq!(
+        only(Floors::committed([live(2, 1), live(1, 9)], [])),
+        live(2, 1)
+    );
+    assert_eq!(
+        only(Floors::committed([live(1, 9), live(2, 1)], [])),
+        live(2, 1)
+    );
+    // Within one generation the higher epoch wins.
+    assert_eq!(
+        only(Floors::committed([live(1, 3), live(1, 2)], [])),
+        live(1, 3)
+    );
+    // A live floor never lifts the deleted floor the engine issued.
+    for floors in [
+        Floors::committed([fl(1, 1, true), live(1, 9)], []),
+        Floors::committed([live(1, 9), fl(1, 1, true)], []),
+    ] {
+        assert_eq!(only(floors), fl(1, 1, true));
+    }
+    // It does not stand in for a retired volume either: that is committed
+    // apart, and bars every copy of the volume whatever floors exist.
+    let retired = Floors::committed([live(1, 1)], [id(1).volume]);
+    assert!(retired.copies.contains_key(&key));
+    assert!(!retired.admits(id(1)));
+    assert!(Floors::committed([live(1, 1)], []).admits(id(1)));
+}
+
+#[test]
+fn rebuilt_live_floors_refuse_a_root_that_is_behind() {
+    let (_dir, engine) = fixture();
+    let provisioned = issued(&provision(&engine));
+    let rebuilt = |floors: &[CopyFloor], retired: &[VolumeId]| {
+        LocalVolumes::open(
+            &engine.root.path,
+            LIMITS,
+            &Floors::committed(floors.iter().copied(), retired.iter().copied()),
+        )
+        .map(drop)
+    };
+    assert_eq!(live(1, 1), provisioned);
+    assert!(rebuilt(&[live(1, 1)], &[]).is_ok());
+    // The root has not seen this epoch or generation: it is behind.
+    assert!(matches!(
+        rebuilt(&[live(1, 2)], &[]),
+        Err(Error::JournalBehind)
+    ));
+    assert!(matches!(
+        rebuilt(&[live(2, 1)], &[]),
+        Err(Error::JournalBehind)
+    ));
+    // A live copy of a volume whose deletion committed is behind as well.
+    assert!(matches!(
+        rebuilt(&[live(1, 1)], &[id(1).volume]),
+        Err(Error::JournalBehind)
+    ));
+    // A copy the root has never held is behind. A fresh root is.
+    let (_fresh, root) = private_root();
+    assert!(matches!(
+        LocalVolumes::open(&root, LIMITS, &Floors::committed([live(1, 1)], [])),
+        Err(Error::JournalBehind)
+    ));
+    // The deletion's own floor lets the root open once the copy is deleted.
+    let removed = issued(&engine.delete(req(2, 1), NO).unwrap());
+    assert!(rebuilt(&[removed], &[id(1).volume]).is_ok());
+}
+
 #[test]
 fn confinement_is_recorded_and_never_exposes_the_path() {
     let (_dir, engine) = fixture();
@@ -1222,6 +1466,63 @@ fn unowned_and_missing_are_distinct_and_never_adopted() {
 }
 
 #[test]
+fn observing_a_copy_whose_name_is_taken_reports_it_unowned() {
+    let (_dir, engine) = fixture();
+    assert_eq!(
+        engine.observe(req(1, 1), NO).unwrap(),
+        Outcome::Refused(Refusal::Missing)
+    );
+    let taken = path(&engine);
+    std::fs::write(&taken, b"unowned").unwrap();
+    // Provision refuses the name as unowned, so a caller that is told the
+    // copy is missing would only provision again and be refused again.
+    assert_eq!(
+        engine.provision(req(1, 1), 8 * BLOCK, NO).unwrap(),
+        Outcome::Refused(Refusal::Ownership)
+    );
+    let unowned = Outcome::Observed(Observation {
+        identity: None,
+        state: VolumeState::Unowned,
+        usage: None,
+        unowned_name: Some(id(1).name().into_bytes()),
+    });
+    assert_eq!(engine.observe(req(2, 1), NO).unwrap(), unowned);
+    // Observing writes nothing and never adopts the entry.
+    assert_eq!(engine.observe(req(2, 1), NO).unwrap(), unowned);
+    assert_eq!(std::fs::read(&taken).unwrap(), b"unowned");
+    // The entry belongs to one copy: another copy of the volume is absent.
+    let other = Identity {
+        copy: CopyId::try_from(Uuid::from_u128(3)).unwrap(),
+        ..id(1)
+    };
+    let neighbour = Request {
+        operation: sequence(3),
+        identity: other,
+    };
+    assert_eq!(
+        engine.observe(neighbour, NO).unwrap(),
+        Outcome::Refused(Refusal::Missing)
+    );
+    // Once the name is free the copy is absent again, then provisioned.
+    std::fs::remove_file(&taken).unwrap();
+    assert_eq!(
+        engine.observe(req(2, 1), NO).unwrap(),
+        Outcome::Refused(Refusal::Missing)
+    );
+    assert!(matches!(
+        engine.provision(req(4, 1), 8 * BLOCK, NO).unwrap(),
+        Outcome::Provisioned(..)
+    ));
+    assert!(matches!(
+        engine.observe(req(2, 1), NO).unwrap(),
+        Outcome::Observed(Observation {
+            state: VolumeState::Ready,
+            ..
+        })
+    ));
+}
+
+#[test]
 fn sparse_usage_tracks_physical_blocks_and_grow_preserves_bytes() {
     let (_dir, engine) = fixture();
     let Outcome::Provisioned(empty, _) = engine.provision(req(1, 1), 4 * 1024 * 1024, NO).unwrap()
@@ -1345,10 +1646,16 @@ fn limits_and_private_root_are_enforced() {
 
 #[test]
 fn rejects_writable_ancestors_on_open_and_on_existing_engine() {
+    use std::os::unix::fs::DirBuilderExt;
+
     let (_dir, parent) = private_root();
     let root = parent.join("intermediate").join("volume-root");
-    std::fs::create_dir_all(&root).unwrap();
-    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // Make the initial path private even when the runner's umask is 0002.
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&root)
+        .unwrap();
     let engine = LocalVolumes::open(&root, LIMITS, NO).unwrap();
     for mode in [0o720, 0o702, 0o1777] {
         std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(mode)).unwrap();
@@ -1545,7 +1852,7 @@ fn failed_provision_cleans_up_only_the_inode_it_created() {
         let restored = reopen(&engine).unwrap();
         assert_eq!(
             restored.provision(req(1, 1), BLOCK, NO).unwrap(),
-            Outcome::Refused(Refusal::Interrupted)
+            Outcome::Refused(Refusal::Missing)
         );
         assert!(matches!(
             restored.provision(req(2, 1), BLOCK, NO).unwrap(),
