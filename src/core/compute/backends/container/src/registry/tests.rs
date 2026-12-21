@@ -9,6 +9,59 @@ use std::sync::Mutex;
 use tempfile::TempDir;
 use uuid::Uuid;
 
+#[test]
+fn declared_image_directories_require_each_exact_writable_destination() {
+    use crate::{AttachmentId, VolumeMount};
+    use ImageProcessRefusal::{Healthcheck, Volumes};
+
+    let mount = |id, path: &str, read_only| VolumeMount {
+        attachment: AttachmentId(Uuid::from_u128(id).try_into().unwrap()),
+        destination: path.into(),
+        read_only,
+    };
+    let config = mount(1, "/config", false);
+    let cache = mount(2, "/cache", false);
+    let media = mount(3, "/media", true);
+    let mut image = json!({"os":"linux","config":{
+        "Entrypoint":["/server"],"Cmd":["--foreground"],
+        "Env":["HOME=/config"],"Volumes":{"/cache":{},"/config":{}}
+    }});
+    let parse = |image: &Value, mounts: &[VolumeMount]| {
+        document::image_process_with_mounts(&serde_json::to_vec(image).unwrap(), mounts, None)
+    };
+    let mounts = [config.clone(), cache.clone(), media];
+    let process = parse(&image, &mounts).unwrap();
+    assert_eq!(process.command().unwrap(), ["/server", "--foreground"]);
+    assert_eq!(process.environment["HOME"], "/config");
+    assert_eq!(
+        document::image_process(&serde_json::to_vec(&image).unwrap()),
+        Err(Volumes)
+    );
+    for rejected in [
+        vec![config.clone()],
+        vec![config.clone(), mount(4, "/cache", true)],
+        vec![config.clone(), mount(5, "/cache/subdir", false)],
+        vec![config, cache, mount(6, "/config", false)],
+    ] {
+        assert_eq!(parse(&image, &rejected), Err(Volumes));
+    }
+    image["config"]["Healthcheck"] = json!({"Test":["CMD","/check"]});
+    assert_eq!(parse(&image, &mounts), Err(Healthcheck));
+    let replace = |image: &Value, expected: &[&str]| {
+        document::image_process_with_mounts(
+            &serde_json::to_vec(image).unwrap(),
+            &mounts,
+            Some(expected),
+        )
+    };
+    assert_eq!(replace(&image, &["CMD", "/check"]), Ok(process));
+    assert_eq!(replace(&image, &["CMD-SHELL", "/check"]), Err(Healthcheck));
+    image["config"]["Healthcheck"] = Value::Null;
+    assert_eq!(replace(&image, &["CMD", "/check"]), Err(Healthcheck));
+    image["config"]["Volumes"]["/config"] = json!({"source":"/untrusted"});
+    assert_eq!(parse(&image, &mounts), Err(Volumes));
+}
+
 #[path = "../../tests/support/registry.rs"]
 mod fixture;
 

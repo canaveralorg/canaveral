@@ -45,9 +45,10 @@ active entry returns `DestroyFloorConflict` for that execution.
 At receipt capacity it reserves 64 durable refusal receipts. Exhausting that
 reserve produces admission backpressure before a request receives an outcome.
 
-Use a blocking worker for the synchronous runtime. Typed volume and secret
-references are accepted as declarations and refused for execution until
-attachment and delivery exist. Environment literals must contain no secrets.
+Use a blocking worker for the synchronous runtime. Ordinary service launches
+accept volume and secret declarations and refuse execution until attachment
+and delivery exist. The [directory fixture](#explicit-directory-bindings-on-a-disposable-guest)
+is opt-in. Environment literals must contain no secrets.
 Ports are declarations with no host listener or publication.
 
 ## Ownership and recovery
@@ -274,6 +275,52 @@ A shared host needs one Linux execution VM per organisation (A4). Every Mac
 needs that Linux kernel, including a dedicated Mac. Shared-host isolation,
 the Mac execution path and physical recovery require authorized native trials.
 
+### Explicit directory bindings on a disposable guest
+
+The [directory replica trial](../../../../../tools/lab/storage.md) uses the
+Linux `native-fixture` build and an operator-owned runtime. Regular service
+placement still refuses attached inputs. The API accepts no host paths from
+a service, and an image can neither choose a source nor create a volume.
+
+1. Open a private runtime. Call `Runtime::bind_directory` once per mount
+   with the project, execution, member, destination, source and access mode.
+   Use the returned `VolumeMount` values on that member. The destination is
+   one lower-case, non-system name directly below `/`. Keep the absolute
+   source stable and visible to both containerd and runc through destruction.
+   Use root-owned ancestors with no group or other write access, a direct
+   parent at mode 0700 and a writable leaf owned by UID 65534.
+2. Use the registry image create path. The fixture's `process_for_mounts`
+   requires each image volume to have exactly one writable destination.
+   The pilot also matches the image's exact health command and URL, then
+   probes HTTP itself. It never executes a registry-supplied shell probe.
+3. The journal and replica spec contain opaque attachment IDs. The private
+   OCI record includes host paths. Before Create, the journal also records
+   the exact rendered OCI spec digest for each member with a directory.
+   Binds are non-recursive and carry
+   `nosuid,nodev,noexec` plus the chosen read or write mode. Before releasing
+   any staged member the runtime checks the actual mounted directory and
+   flags inside its mount namespace. A mismatch fails the replica.
+4. After reopening, supply the bindings again before creating, starting or
+   confirming execution.
+   The runtime checks the original project, execution, member, destination,
+   access mode and backing identity. Reopening requires the same boot,
+   unique kernel mount IDs and either inode birth time or a separate mount
+   root. Otherwise an attachment lasts for one runtime session only.
+5. If the backing goes away, Stop and Destroy can still finish using the
+   journaled OCI digests and the ordinary object, task and cgroup ownership
+   checks. This includes a reopened runtime after a reboot. For an older
+   entry with a surviving container and no recorded digest, supply the
+   original bindings so the runtime can verify the exact spec.
+   `Runtime::discard_unused_directory_bindings` releases pins for one
+   execution with no current or pending replica.
+
+The isolated fixture with directories adds `fchmod`, `utimensat` and
+`AF_NETLINK` route notification sockets for .NET. It keeps the read-only root,
+UID and GID 65534, empty capabilities and no-new-privileges. These additions
+do not apply to a member on the project network. The runtime checks for
+overlapping sources in its current binding set. A storage owner must enforce
+single-writer access across runtimes and hosts.
+
 ## Registry resolution and pull
 
 The project's reading of the architecture is that the registry is an import
@@ -325,8 +372,8 @@ control API's argument rule (absolute executable, at most 64 items of at
 most 4096 bytes each, 16384 bytes in total, no NUL) with
 `host_executor_process_invalid`. The runtime sets UID and GID 65534,
 mounts, ports and stop handling independently of image defaults. Image
-labels and build directives have no effect on launch. A declared image
-volume or active image healthcheck is refused by field. Configure
+labels and build directives have no effect on launch. Ordinary service
+launches refuse a declared image volume or active image healthcheck by field. Configure
 readiness on the service.
 
 Pull enforces a deadline and per-project concurrency for transfers and

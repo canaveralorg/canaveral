@@ -1189,6 +1189,166 @@ coverage:
           - "lab::tools/lab/apple opts in to renewal as a separate case and keeps the four relay cases"
           - "lab::tools/lab/apple renewal takes no extra arguments and still needs development signing first"
   - capabilities:
+      - feature:lab_private_media_playback
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::media playback accepts only an exact partial response at both source offsets"
+          - "lab::media playback needs a later generation and the saved item and position in both API views"
+          - "lab::media playback keeps requests on loopback and refuses outside the disposable guest"
+          - "lab::directory replica requires a live task and read-only media before serving on guest loopback"
+          - "lab::media access requires an interactive owner and never prints or passes a code in arguments"
+      - job: core/lab-macos
+        tests:
+          - "lab::media playback accepts only an exact partial response at both source offsets"
+          - "lab::media playback needs a later generation and the saved item and position in both API views"
+          - "lab::media playback keeps requests on loopback and refuses outside the disposable guest"
+          - "lab::directory replica requires a live task and read-only media before serving on guest loopback"
+          - "lab::media access requires an interactive owner and never prints or passes a code in arguments"
+  - capabilities:
+      - feature:lab_remote_volume_handover
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::a full rehearsal passes only on exact read-back and cleans every guest afterwards"
+          - "lab::a hung write or a failed seek cannot establish writer exclusion even with exact read-back"
+          - "lab::a stale write reported as successful, or that reaches the file while reported as an error, fails the run and still cleans up"
+          - "lab::the second host connecting early, a missing refusal log, or a live controller after withdrawal each fail closed"
+          - "lab::exposure beyond the overlay address fails: a wildcard listener, an open local address or an open probe"
+          - "lab::reservations are neither used nor assumed: advertised fails and unknown is inconclusive"
+          - "lab::a guard refusal stops before anything is created and touches no guest that refused"
+          - "lab::truncated, repeated, unanswered, missing-status and timed-out output is inconclusive, never a pass"
+          - "lab::a failure keeps the guest's exit status and stderr tail, and a timeout is recorded as such"
+          - "lab::an interrupt aborts the step, then cleans every guest the run touched"
+          - "lab::cleanup residue turns a pass into a failure and names where it is"
+          - "lab::cleanup-only mode asks each guest to clean and does nothing else"
+          - "lab::opt-in, profile, lab home and a new evidence directory are required before any guest call"
+          - "lab::run.json is written before the first guest call"
+          - "lab::region bytes are distinct per tag and per run, and the digests are stable"
+          - "lab::assessments reject what the claim cannot cover"
+          - "lab::record parsing refuses anything that is not a complete, unrepeated answer"
+          - "lab::guest script: syntax is valid and it does not use broad or host-affecting operations"
+          - "lab::guest script: it emits every key the host reads"
+          - "lab::guest script: region bytes match the Mac's digests"
+          - "lab::guest script: the marker, host, kernel, nvme-cli and overlay predicates"
+          - "lab::guest script: the listener must be the overlay address alone, and exposure lists are exact"
+          - "lab::guest script: every guard refuses with status 2 and a record the host can read, before any change"
+          - "lab::the claim names its limits"
+      - job: core/lab-macos
+        tests:
+          - "lab::a full rehearsal passes only on exact read-back and cleans every guest afterwards"
+          - "lab::a hung write or a failed seek cannot establish writer exclusion even with exact read-back"
+          - "lab::a stale write reported as successful, or that reaches the file while reported as an error, fails the run and still cleans up"
+          - "lab::the second host connecting early, a missing refusal log, or a live controller after withdrawal each fail closed"
+          - "lab::exposure beyond the overlay address fails: a wildcard listener, an open local address or an open probe"
+          - "lab::reservations are neither used nor assumed: advertised fails and unknown is inconclusive"
+          - "lab::a guard refusal stops before anything is created and touches no guest that refused"
+          - "lab::truncated, repeated, unanswered, missing-status and timed-out output is inconclusive, never a pass"
+          - "lab::a failure keeps the guest's exit status and stderr tail, and a timeout is recorded as such"
+          - "lab::an interrupt aborts the step, then cleans every guest the run touched"
+          - "lab::cleanup residue turns a pass into a failure and names where it is"
+          - "lab::cleanup-only mode asks each guest to clean and does nothing else"
+          - "lab::opt-in, profile, lab home and a new evidence directory are required before any guest call"
+          - "lab::run.json is written before the first guest call"
+          - "lab::region bytes are distinct per tag and per run, and the digests are stable"
+          - "lab::assessments reject what the claim cannot cover"
+          - "lab::record parsing refuses anything that is not a complete, unrepeated answer"
+          - "lab::guest script: syntax is valid and it does not use broad or host-affecting operations"
+          - "lab::guest script: it emits every key the host reads"
+          - "lab::guest script: region bytes match the Mac's digests"
+          - "lab::guest script: the marker, host, kernel, nvme-cli and overlay predicates"
+          - "lab::guest script: the listener must be the overlay address alone, and exposure lists are exact"
+          - "lab::guest script: every guard refuses with status 2 and a record the host can read, before any change"
+          - "lab::the claim names its limits"
+  - capabilities:
+      - feature:lab_replicated_volume_partition
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::replicated volume checks both physical copies before healing and after stopping"
+          - "lab::replicated volume requires the right disk, both peer views and a diskless vote"
+          - "lab::replicated volume requires quorum on the replacement and its loss on the old primary"
+          - "lab::replicated volume refuses a closed writer, hung write or error outside pwrite"
+          - "lab::replicated volume catches stale bytes even if a later resync would mask them"
+          - "lab::replicated volume rejects a stale boot, alias guest, wrong run or malformed record"
+          - "lab::replicated volume refuses a guest before preparation and cleans failures on every touched guest"
+          - "lab::replicated volume uses the guest byte pattern and refuses an unmarked machine"
+      - job: core/lab-macos
+        tests:
+          - "lab::replicated volume checks both physical copies before healing and after stopping"
+          - "lab::replicated volume requires the right disk, both peer views and a diskless vote"
+          - "lab::replicated volume requires quorum on the replacement and its loss on the old primary"
+          - "lab::replicated volume refuses a closed writer, hung write or error outside pwrite"
+          - "lab::replicated volume catches stale bytes even if a later resync would mask them"
+          - "lab::replicated volume rejects a stale boot, alias guest, wrong run or malformed record"
+          - "lab::replicated volume refuses a guest before preparation and cleans failures on every touched guest"
+          - "lab::replicated volume uses the guest byte pattern and refuses an unmarked machine"
+  - capabilities:
+      - feature:lab_storage_link_ownership
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::storage links require a dedicated home and three distinct private addresses before creation"
+          - "lab::storage links use one peer per other guest and verify all three links"
+          - "lab::storage link rollback covers only attempted links and teardown refuses a busy guest"
+          - "lab::storage driver setup rejects unrelated guests and checks packages before loading either module"
+      - job: core/lab-macos
+        tests:
+          - "lab::storage links require a dedicated home and three distinct private addresses before creation"
+          - "lab::storage links use one peer per other guest and verify all three links"
+          - "lab::storage link rollback covers only attempted links and teardown refuses a busy guest"
+          - "lab::storage driver setup rejects unrelated guests and checks packages before loading either module"
+  - capabilities:
+      - feature:lab_replicated_volume_service
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::storage service binds results to the run, guest, storage owner, operation and clock"
+          - "lab::storage service stops on incomplete, interrupted, duplicated or failed guest results"
+          - "lab::storage service isolates each secondary during playback and unmounts before moving the export"
+          - "lab::storage service never advances past a failed step or retires mismatching cold filesystems"
+          - "lab::storage service requires idle consumers and both exports gone before cleanup on any guest"
+          - "lab::storage service embeds the exact guest guards, limits formatting to the first mount and refuses other guests"
+      - job: core/lab-macos
+        tests:
+          - "lab::storage service binds results to the run, guest, storage owner, operation and clock"
+          - "lab::storage service stops on incomplete, interrupted, duplicated or failed guest results"
+          - "lab::storage service isolates each secondary during playback and unmounts before moving the export"
+          - "lab::storage service never advances past a failed step or retires mismatching cold filesystems"
+          - "lab::storage service requires idle consumers and both exports gone before cleanup on any guest"
+          - "lab::storage service embeds the exact guest guards, limits formatting to the first mount and refuses other guests"
+  - capabilities:
+      - feature:lab_replicated_volume_export
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::volume export: the script parses and passes shellcheck"
+          - "lab::volume export: it has no broad, data or host-affecting operations"
+          - "lab::volume export: names derive from the run and owner alone, as canonical UUIDs"
+          - "lab::volume export: remote-volume labRunner passes exactly verb, run, role, token and owner"
+          - "lab::volume export: arguments are refused before anything else"
+          - "lab::volume export: serve from A, detach, withdraw, fail over and serve the same volume from B"
+          - "lab::volume export: every guest guard refuses without changing anything"
+          - "lab::volume export: vol-c guards refuse before any connect"
+          - "lab::volume export: a failed export rolls back exactly what it made"
+          - "lab::volume export: a wrong or surprising attachment is rolled back by exact controller"
+          - "lab::volume export: withdraw and check-export touch only an exact, owned export"
+          - "lab::volume export: detach is orderly and exclusive"
+      - job: core/lab-macos
+        tests:
+          - "lab::volume export: the script parses and passes shellcheck"
+          - "lab::volume export: it has no broad, data or host-affecting operations"
+          - "lab::volume export: names derive from the run and owner alone, as canonical UUIDs"
+          - "lab::volume export: remote-volume labRunner passes exactly verb, run, role, token and owner"
+          - "lab::volume export: arguments are refused before anything else"
+          - "lab::volume export: serve from A, detach, withdraw, fail over and serve the same volume from B"
+          - "lab::volume export: every guest guard refuses without changing anything"
+          - "lab::volume export: vol-c guards refuse before any connect"
+          - "lab::volume export: a failed export rolls back exactly what it made"
+          - "lab::volume export: a wrong or surprising attachment is rolled back by exact controller"
+          - "lab::volume export: withdraw and check-export touch only an exact, owned export"
+          - "lab::volume export: detach is orderly and exclusive"
+  - capabilities:
       - feature:lab_apple_maintenance_evidence
     checks:
       - job: core/lab-linux
@@ -12131,6 +12291,44 @@ coverage:
     checks:
       - job: core/container-native
         tests: [containerd_native::pinned_containerd_replica_lifecycle]
+
+  - capabilities:
+      - container-operation:Runtime.bind_directory
+      - container-operation:Runtime.discard_unused_directory_bindings
+      - feature:container-directory-binding-loss-containment
+      - feature:container-directory-binding-authority-and-reopen
+      - feature:container-directory-mount-verification-before-task-release
+    checks:
+      - job: core/container
+        tests:
+          - canaveral_container::runtime::tests::directory_authority_loss_keeps_start_held_and_retries_containment
+          - canaveral_container::runtime::tests::a_lost_create_reply_allows_only_containment_after_directory_loss
+          - canaveral_container::attached_volumes::tests::attachment_identity_changes_with_backing_and_authority
+          - canaveral_container::attached_volumes::tests::task_mount_must_have_exact_identity_destination_and_flags
+          - canaveral_container::oci::tests::oci_directory_binds_require_exact_mounts_and_keep_the_sandbox
+      - job: core/container-native
+        tests:
+          - canaveral_container::attached_volumes::linux::tests::source_path_rejects_noncanonical_paths_and_missing_backing
+          - containerd_native::containerd_directory_bindings_survive_reopen_and_gate_task_release
+          - containerd_native::containerd_directory_loss_allows_only_owned_containment
+          - canaveral_container::native::only_cleanup_may_use_an_exact_recorded_directory_spec
+  - capabilities:
+      - registry-operation:PulledImage.process_for_mounts
+      - feature:container-image-defaults-require-explicit-writable-mounts
+    checks:
+      - job: core/container
+        tests: [canaveral_container::registry::tests::declared_image_directories_require_each_exact_writable_destination]
+      - job: core/container-native
+        tests: [containerd_native::containerd_directory_bindings_survive_reopen_and_gate_task_release]
+  - capabilities:
+      - feature:container-directory-replica-example-build
+      - feature:container-directory-replica-cleanup-after-error
+    checks:
+      - job: core/container-native
+        tests:
+          - directory-replica::pilot::containment_runs_after_failure_and_preserves_both_errors
+          - directory-replica::pilot::uncertain_create_requires_containment_and_never_authorises_start
+        commands: [source tools/ci/container-fixture.sh]
 
   - capabilities:
       - container-outcome:Failed

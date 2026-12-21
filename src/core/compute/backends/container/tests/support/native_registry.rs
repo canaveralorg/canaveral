@@ -7,7 +7,7 @@ use canaveral_container::registry::{
     RegistryProject, RegistryReference,
 };
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-use serde_json::json;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
@@ -94,7 +94,7 @@ pub fn check(reference: &str) {
     println!("Verified {}", verified.image_digest().as_str());
 }
 
-pub fn loopback(root: &Path, project: RegistryProject) -> PulledImage {
+pub fn loopback(root: &Path, project: RegistryProject, defaults: Option<Value>) -> PulledImage {
     // Build the layer with Go's PAX writer, including the fractional
     // mtime that makes it emit a local extended header.
     let layer = Command::new(root.join("tar-header"))
@@ -103,7 +103,7 @@ pub fn loopback(root: &Path, project: RegistryProject) -> PulledImage {
         .output()
         .unwrap();
     assert!(layer.status.success(), "Go PAX fixture writer failed");
-    serve_layer(root, project, layer.stdout).unwrap()
+    serve_layer(root, project, layer.stdout, defaults).unwrap()
 }
 
 pub fn refuses_ambiguous_tar(root: &Path, project: RegistryProject) {
@@ -119,7 +119,7 @@ pub fn refuses_ambiguous_tar(root: &Path, project: RegistryProject) {
             "Go framing case: {}",
             case.name
         );
-        let result = serve_layer(root, project, case.bytes);
+        let result = serve_layer(root, project, case.bytes, None);
         assert!(
             matches!(result, Err(PullError::UnpackBudget(ref refusal))
             if refusal.rule == case.rule),
@@ -133,6 +133,7 @@ fn serve_layer(
     root: &Path,
     project: RegistryProject,
     layer: Vec<u8>,
+    defaults: Option<Value>,
 ) -> Result<PulledImage, PullError> {
     let layer_digest = digest(&layer);
     let arch = match std::env::consts::ARCH {
@@ -140,11 +141,14 @@ fn serve_layer(
         "aarch64" => "arm64",
         _ => panic!("unsupported architecture"),
     };
-    let config = serde_json::to_vec(&json!({
+    let mut config = json!({
         "os":"linux", "architecture":arch,
         "rootfs":{"type":"layers","diff_ids":[layer_digest]},
-    }))
-    .unwrap();
+    });
+    if let Some(defaults) = defaults {
+        config["config"] = defaults;
+    }
+    let config = serde_json::to_vec(&config).unwrap();
     let config_digest = digest(&config);
     let manifest = serde_json::to_vec(&json!({
         "schemaVersion":2, "mediaType":MANIFEST,

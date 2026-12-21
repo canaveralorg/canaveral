@@ -293,6 +293,140 @@ for (const [label, change, expected] of [
   expected.forEach((pattern, index) => assert.match(errors[index], pattern));
 });
 
+function stackFixture() {
+  const branch = (ref, digit) => ({ ref, sha: sha(digit) });
+  const merge = (a, b) => ({ parents: [{ sha: sha(a) }, { sha: sha(b) }] });
+  const root = branch('main', '1');
+  const first = branch('layers/first', '2');
+  const second = branch('second', '3');
+  const third = branch('third', '4');
+  const layer = (number, base, head) => ({ number, state: 'open', base: { ...base }, head: { ...head } });
+  const layers = [layer(5, root, first), layer(6, first, second), layer(7, second, third)];
+  const pull = { ...layer(7, second, third), stack: { number: 8, id: 80, position: 3, size: 3, base: root } };
+  const stack = { number: 8, id: 80, open: true, base: { ref: 'main' }, pull_requests: layers };
+  const answers = {
+    'pulls/7': pull, 'stacks/8': stack,
+    [`commits/${sha('7')}`]: merge('6', '4'),
+    [`commits/${sha('6')}`]: merge('5', '3'),
+    [`commits/${sha('5')}`]: merge('1', '2'),
+    'git/ref/heads/main': { object: { sha: root.sha } },
+    'git/ref/heads/layers/first': { object: { sha: first.sha } },
+    'git/ref/heads/second': { object: { sha: second.sha } },
+    'rules/branches/main': [{ type: 'merge_queue' }],
+  };
+  const request = async url => {
+    const value = answers[url.pathname.replace('/repos/owner/repo/', '')];
+    return { ok: !!value, json: async () => value };
+  };
+  const read = () => readFreshness({ api: 'https://example.test', token: 'fixture', repository: 'owner/repo',
+    sha: sha('7'), pr: '7', ref: 'main', requireQueue: true, request, delays: [] });
+  return { answers, pull, stack, layers, read };
+}
+
+test('the ready gate verifies the synthetic merge of each lower layer against the live stack', async () => {
+  const { answers, read } = stackFixture();
+  const result = await read();
+  assert.deepEqual(freshnessErrors(result.tested, result.current), []);
+  assert.equal(result.tested.base, sha('1'));
+  assert.equal(result.current.mergeQueue, true);
+  delete answers['rules/branches/main'];
+  assert.notEqual((await read()).current?.mergeQueue, true);
+});
+
+for (const [label, change] of [
+  ['not a stack', ({ pull }) => { delete pull.stack; }],
+  ['another stack', ({ stack }) => { stack.id++; }],
+  ['closed stack', ({ stack }) => { stack.open = false; }],
+  ['wrong position', ({ pull }) => { pull.stack.position--; }],
+  ['other target', ({ stack }) => { stack.base.ref = 'other'; }],
+  ['other PR', ({ layers }) => { layers[2].number++; }],
+  ['closed lower layer', ({ layers }) => { layers[0].state = 'closed'; }],
+  ['retargeted layer', ({ layers }) => { layers[1].base.ref = 'main'; }],
+  ['changed PR head', ({ pull }) => { pull.head.sha = sha('9'); }],
+  ['moved intermediate branch', ({ answers }) => { answers['git/ref/heads/layers/first'].object.sha = sha('9'); }],
+  ['moved immediate base', ({ answers }) => { answers['git/ref/heads/second'].object.sha = sha('9'); }],
+  ['stale stack metadata', ({ answers }) => { answers['git/ref/heads/main'].object.sha = sha('9'); }],
+  ['wrong intermediate parent', ({ answers }) => { answers[`commits/${sha('6')}`].parents[1].sha = sha('9'); }],
+  ['missing ancestor', ({ answers }) => { delete answers[`commits/${sha('5')}`]; }],
+  ['wrong trunk parent', ({ answers }) => { answers[`commits/${sha('5')}`].parents[0].sha = sha('9'); }],
+  ['extra parent', ({ answers }) => { answers[`commits/${sha('5')}`].parents.push({ sha: sha('9') }); }],
+]) test('stack freshness refuses ' + label, async () => {
+  const input = stackFixture();
+  change(input);
+  const { tested, current } = await input.read();
+  assert.ok(freshnessErrors(tested, current).length);
+});
+
+test('a closed prefix keeps its stack positions but contributes no synthetic merge', async () => {
+  const { answers, layers, read } = stackFixture();
+  layers[0].state = 'closed';
+  layers[1].base = { ...layers[0].base };
+  answers[`commits/${sha('6')}`].parents[0].sha = sha('1');
+  delete answers[`commits/${sha('5')}`];
+  delete answers['git/ref/heads/layers/first'];
+  const { tested, current } = await read();
+  assert.deepEqual(freshnessErrors(tested, current), []);
+  assert.equal(tested.layer.position, 3);
+  assert.equal(tested.layer.ref, 'second');
+  assert.equal(tested.base, sha('1'));
+  answers['git/ref/heads/second'].object.sha = sha('9');
+  assert.equal((await read()).tested, undefined);
+});
+
+test('a direct target proof survives a metadata edit after the preceding PR merges', async () => {
+  const { answers, pull, layers, read } = stackFixture();
+  layers[0].state = layers[1].state = 'closed';
+  layers[2].base = pull.base = { ...pull.stack.base };
+  answers[`commits/${sha('7')}`].parents[0].sha = pull.base.sha;
+  const { tested, current } = await read();
+  assert.deepEqual(freshnessErrors(tested, current), []);
+  assert.equal(tested.layer, undefined);
+  const run = { id: 17, run_attempt: 1 };
+  const proof = gateProof({ repository: 'owner/repo', pr: 7, run: 17, attempt: 1, tested, ref: 'main', passed: true });
+  const verdict = () => proofVerdict(run, { passed: true }, proof, {
+    repository: 'owner/repo', pr: 7, head: pull.head.sha, base: pull.base.ref, pull,
+  }).state;
+  assert.equal(verdict(), 'pass');
+  proof.passed = false;
+  assert.equal(verdict(), 'fail');
+  proof.passed = true;
+  pull.base.sha = sha('9');
+  assert.equal(verdict(), 'skip');
+  delete pull.base.sha;
+  assert.equal(verdict(), 'skip');
+  pull.base.sha = proof.baseSha;
+  pull.stack.base.ref = 'release';
+  assert.equal(verdict(), 'skip');
+});
+
+test('retargeting a stack layer to the trunk cannot reuse its synthetic first parent', async () => {
+  const { answers, pull, read } = stackFixture();
+  delete pull.stack;
+  pull.base = { ref: 'main', sha: sha('1') };
+  answers[`compare/${sha('6')}...${sha('1')}`] = { status: 'behind', merge_base_commit: { sha: sha('1') } };
+  const { tested, current } = await read();
+  assert.ok(freshnessErrors(tested, current).length);
+});
+
+test('a metadata edit carries a stack proof only for the same immediate base and stack', async () => {
+  const { read, pull } = stackFixture();
+  const { tested } = await read();
+  const run = { id: 17, run_attempt: 1 };
+  const proof = gateProof({ repository: 'owner/repo', pr: 7, run: 17, attempt: 1, tested, ref: 'main', passed: true });
+  const verdict = () => proofVerdict(run, { passed: true }, proof, {
+    repository: 'owner/repo', pr: 7, head: pull.head.sha, base: pull.base.ref, pull,
+  }).state;
+  assert.equal(verdict(), 'pass');
+  pull.base.sha = sha('9');
+  assert.equal(verdict(), 'skip');
+  pull.base.sha = sha('3');
+  pull.stack.id++;
+  assert.equal(verdict(), 'skip');
+  delete pull.stack;
+  pull.base.ref = 'main';
+  assert.equal(verdict(), 'skip');
+});
+
 test('gate freshness fails closed when the pull request cannot be re-read', async () => {
   assert.equal(freshnessErrors(undefined, undefined).length, 1);
   const paths = [];
@@ -330,6 +464,7 @@ for (const [label, rules, expectedRequests] of [
     [`commits/${sha('3')}`]: { parents: [{ sha: sha('1') }, { sha: sha('2') }] },
     'pulls/7': { base: { ref }, head: { sha: sha('2') } },
     'git/ref/heads/release/v1': { object: { sha: sha('9') } },
+    [`compare/${sha('1')}...${sha('9')}`]: { status: 'ahead', merge_base_commit: { sha: sha('1') } },
   };
   const lookups = [];
   const request = async (url, options) => {
@@ -505,7 +640,7 @@ test('a carried run waits for the full run and fails closed', async t => {
     const download = /^actions\/artifacts\/(\d+)\/zip$/.exec(path);
     if (download && state.proofs[download[1]]) return { ok: true, arrayBuffer: async () => zip(state.proofs[download[1]]) };
     const body = path === 'actions/runs/11' ? { id: 11, head_sha: head, workflow_id: 5, head_repository: { id: 100 }, head_branch: 'feat/x' }
-      : path === 'pulls/7' ? { head: { sha: state.head }, base: { ref: state.base } }
+      : path === 'pulls/7' ? { head: { sha: state.head }, base: { ref: state.base, sha: state.tip }, stack: state.stack }
         : path === 'actions/workflows/5/runs' ? { workflow_runs: state.runs }
           : jobs && state.jobs[jobs[1]] ? { total_count: state.jobs[jobs[1]].length, jobs: state.jobs[jobs[1]] }
             : artifacts ? { artifacts: state.proofs[artifacts[1]] && url.searchParams.get('name') === 'ci-required-proof-1'
@@ -528,6 +663,26 @@ test('a carried run waits for the full run and fails closed', async t => {
   assert.deepEqual(logs, ['Waiting for run 10 to finish.', 'Full run 10 for this head and base passed ci-required.']);
   assert.equal(state.paths.filter(path => path === 'actions/runs/10/jobs').length, 1);
   assert.equal(state.paths.filter(path => path === 'actions/artifacts/10/zip').length, 1);
+  // A body edit on an upper layer reads the proof against the immediate
+  // branch. Advancing that layer makes the same artifact unusable.
+  state.base = 'layer';
+  state.tip = sha('1');
+  state.stack = { id: 8, position: 2, base: { ref: 'main' } };
+  state.proofs[10] = gateProof({ repository: 'owner/repo', pr: 7, run: 10, attempt: 1, ref: 'main', passed: true,
+    tested: { head, layer: { id: 8, position: 2, target: 'main', ref: state.base, sha: state.tip } } });
+  assert.deepEqual(await carryForward(context), []);
+  state.tip = sha('4');
+  assert.match((await carryForward(context))[0], /No full validation run of this pull request against layer/);
+  state.base = 'main';
+  // The merged predecessor still counts in the position. Its proof cannot
+  // substitute for a fresh run against the target, even on the same head.
+  assert.match((await carryForward(context))[0], /No full validation run/);
+  state.proofs[10] = proofOf(running);
+  assert.match((await carryForward(context))[0], /No full validation run/);
+  state.proofs[10] = proofOf(running, { baseSha: state.tip });
+  assert.deepEqual(await carryForward(context), []);
+  delete state.stack;
+  delete state.tip;
   running.status = 'in_progress';
   assert.match((await carryForward(context))[0], /Gave up waiting/);
   running.status = 'completed';

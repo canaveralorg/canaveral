@@ -162,6 +162,41 @@ function repositoryReader({ api, token, repository, request, delays, deadline, t
   };
 }
 
+const branchTip = async (get, name) =>
+  (await get('git/ref/heads/' + name.split('/').map(encodeURIComponent).join('/')))?.object?.sha;
+
+// Actions uses the stack's target as GITHUB_BASE_REF. The REST pull names
+// the preceding layer instead. Walk the tested merge's first-parent chain
+// back to the target, checking each second parent against the live branch.
+async function stackBase(get, pull, pr, ref, base) {
+  const meta = pull.stack;
+  if (!Number.isSafeInteger(meta?.number) || !Number.isSafeInteger(meta.id) || meta.base?.ref !== ref
+      || !Number.isSafeInteger(meta.position) || meta.position < 2) return;
+  const stack = await get(`stacks/${meta.number}`);
+  if (stack?.id !== meta.id || stack.number !== meta.number || stack.open !== true || stack.base?.ref !== ref
+      || !Array.isArray(stack.pull_requests)) return;
+  // GitHub counts merged PRs in both size and position. Locate this PR
+  // before selecting the open layers that still contribute merge parents.
+  const top = stack.pull_requests[meta.position - 1];
+  if (stack.pull_requests.length !== meta.size || top?.state !== 'open' || top.number !== Number(pr)
+      || top.head?.sha !== pull.head?.sha || top.base?.ref !== pull.base?.ref || top.base?.sha !== pull.base?.sha) return;
+  const prefix = stack.pull_requests.slice(0, meta.position);
+  if (prefix.some(layer => !['open', 'closed'].includes(layer?.state))) return;
+  const layers = prefix.filter(layer => layer.state === 'open');
+  if (layers.length < 2) return;
+  for (let i = layers.length - 1; i > 0; i--) {
+    const { head } = layers[i - 1];
+    const expected = layers[i].base;
+    if (!head?.ref || head.ref !== expected?.ref || head.sha !== expected.sha
+        || !/^[\da-f]{40}$/i.test(base) || !/^[\da-f]{40}$/i.test(head.sha)) return;
+    const merge = await get(`commits/${base}`);
+    if (merge?.parents?.length !== 2 || merge.parents[1].sha !== head.sha
+        || await branchTip(get, head.ref) !== head.sha) return;
+    base = merge.parents[0].sha;
+  }
+  if (layers[0].base?.ref === ref && layers[0].base.sha === base && meta.base.sha === base) return base;
+}
+
 export async function readFreshness({ api, token, repository, sha, pr, ref, requireQueue = false, request = fetch, delays = [500, 1500] }) {
   if (!api || !token || !/^[\w.-]+\/[\w.-]+$/.test(repository ?? '') || !/^[\da-f]{40}$/i.test(sha ?? '')
       || !/^[1-9]\d*$/.test(String(pr ?? ''))) return {};
@@ -170,13 +205,23 @@ export async function readFreshness({ api, token, repository, sha, pr, ref, requ
     const commit = await get(`commits/${sha}`);
     const pull = await get(`pulls/${pr}`);
     const branch = String(pull?.base?.ref ?? '');
-    const tip = branch && await get('git/ref/heads/' + branch.split('/').map(encodeURIComponent).join('/'));
     const parents = Array.isArray(commit?.parents) ? commit.parents.map(parent => parent?.sha) : [];
     const tested = { parents: parents.length, base: parents[0], head: parents[1], ref };
-    const current = { ref: branch, head: pull?.head?.sha, base: tip?.object?.sha };
-    if (branch && branch === ref && (requireQueue || current.base !== tested.base)) {
+    const current = { ref: branch, head: pull?.head?.sha };
+    if (branch && branch !== ref && pull.stack) {
+      const root = await stackBase(get, pull, pr, ref, tested.base);
+      if (!root) return {};
+      tested.base = root;
+      tested.layer = { id: pull.stack.id, position: pull.stack.position, target: ref, ref: branch, sha: pull.base.sha };
+      current.base = await branchTip(get, ref);
+      if (current.base !== root) return {};
+      current.ref = ref;
+    } else {
+      current.base = branch && await branchTip(get, branch);
+    }
+    if (current.ref && current.ref === ref && (requireQueue || current.base !== tested.base)) {
       try {
-        const path = 'rules/branches/' + encodeURIComponent(branch);
+        const path = 'rules/branches/' + encodeURIComponent(current.ref);
         for (let page = 1; ; page++) {
           const rules = await get(`${path}?per_page=100&page=${page}`);
           if (!Array.isArray(rules)) break;
@@ -189,6 +234,14 @@ export async function readFreshness({ api, token, repository, sha, pr, ref, requ
       } catch {
         // Keep the base-moved error when the queue cannot be confirmed.
       }
+    }
+    // A previous upper-layer run also names the trunk, even if the PR has
+    // since moved directly onto it. Only a genuine ancestor can be an
+    // older trunk tip. A synthetic merge of lower layers is not one.
+    if (current.mergeQueue && tested.base !== current.base) {
+      if (![tested.base, current.base].every(value => /^[\da-f]{40}$/i.test(value))) return {};
+      const comparison = await get(`compare/${tested.base}...${current.base}?per_page=1`);
+      if (comparison?.status !== 'ahead' || comparison.merge_base_commit?.sha !== tested.base) return {};
     }
     return { tested, current };
   } catch {
@@ -218,7 +271,9 @@ export const proofName = 'ci-required-proof';
 export const proofFile = 'ci-required-proof.json';
 export function gateProof({ repository, pr, run, attempt, tested, ref, passed }) {
   return { version: 1, repository, pr: Number(pr), run: Number(run), attempt: Number(attempt),
-    head: tested?.head ?? null, baseRef: ref ?? null, baseSha: tested?.base ?? null, passed: passed === true };
+    head: tested?.head ?? null, baseRef: tested?.layer?.ref ?? ref ?? null, baseSha: tested?.layer?.sha ?? tested?.base ?? null,
+    ...(tested?.layer ? { stack: { id: tested.layer.id, position: tested.layer.position, target: tested.layer.target } } : {}),
+    passed: passed === true };
 }
 
 // Runs that may hold the full result for this head: pull request runs of this
@@ -262,7 +317,7 @@ export function carryVerdict(run, jobs) {
 // stacked pull request from the same branch) or for an earlier base of this
 // one (before a retarget) passes the run over. A missing or inconsistent proof
 // fails closed. The run passes only if its gate job and its proof both passed.
-export function proofVerdict(run, gate, proof, { repository, pr, head, base }) {
+export function proofVerdict(run, gate, proof, { repository, pr, head, base, pull }) {
   if (!object(proof)) {
     return { state: 'fail', message: `Full run ${run.id} for this head has no readable ${proofName} artifact. Push a commit or add the ci:full label.` };
   }
@@ -271,6 +326,16 @@ export function proofVerdict(run, gate, proof, { repository, pr, head, base }) {
     return { state: 'fail', message: `The ${proofName} artifact of run ${run.id} does not describe that run.` };
   }
   if (proof.pr !== pr || proof.baseRef !== base) return { state: 'skip' };
+  // Match readFreshness: a PR can target the trunk directly while still
+  // occupying position two or higher after its predecessors have merged.
+  // Carry-forward does not repeat the queue and ancestry checks. Require
+  // the exact base commit for every stack position, including the trunk.
+  if (pull?.stack && (!/^[\da-f]{40}$/i.test(proof.baseSha) || proof.baseSha !== pull.base?.sha)) return { state: 'skip' };
+  const upperLayer = pull?.stack && pull.stack.base?.ref !== base;
+  if (proof.stack || upperLayer) {
+    if (!proof.stack || !upperLayer || proof.stack.id !== pull.stack.id || proof.stack.position !== pull.stack.position
+        || proof.stack.target !== pull.stack.base?.ref) return { state: 'skip' };
+  }
   if (!proof.passed || !gate.passed || proof.head !== head) {
     return { state: 'fail', message: `ci-required in full run ${run.id} for this head concluded ${gate.passed && !proof.passed ? 'failure' : gate.conclusion}. `
       + 'After a re-run of that run passes, re-run this job.' };
@@ -339,7 +404,7 @@ export async function carryForward({ api, token, repository, run, pr, request = 
         // A run still in progress is not read job by job; its jobs can still change.
         verdict = carryVerdict(candidate, candidate.status === 'completed' ? await jobs(candidate.id) : undefined);
         if (verdict.state === 'proof') {
-          verdict = proofVerdict(candidate, verdict, await proof(candidate), { repository, pr: Number(pr), head, base });
+          verdict = proofVerdict(candidate, verdict, await proof(candidate), { repository, pr: Number(pr), head, base, pull });
         }
         if (verdict.state !== 'skip') break;
       }

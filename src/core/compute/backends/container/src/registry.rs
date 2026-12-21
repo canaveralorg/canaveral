@@ -370,6 +370,8 @@ pub struct PulledImage {
     project: RegistryProject,
     image: ImageDigest,
     process: Result<ImageProcess, ImageProcessRefusal>,
+    #[cfg(feature = "native-fixture")]
+    config_bytes: Vec<u8>,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) archive: File,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -451,6 +453,20 @@ impl PulledImage {
 
     pub fn checked_process(&self) -> Result<&ImageProcess, ImageProcessRefusal> {
         self.process.as_ref().map_err(|refusal| *refusal)
+    }
+
+    /// Interpret defaults with explicit writable destinations. A lab owner
+    /// providing an independent health probe names the exact image check it
+    /// replaces. No command from an image health check is run on the host.
+    /// This does not grant attachments. The runtime verifies each binding at
+    /// create and start. Ordinary service launches still use `checked_process`.
+    #[cfg(feature = "native-fixture")]
+    pub fn process_for_mounts(
+        &self,
+        mounts: &[crate::VolumeMount],
+        replaced_check: Option<&[&str]>,
+    ) -> Result<ImageProcess, ImageProcessRefusal> {
+        document::image_process_with_mounts(&self.config_bytes, mounts, replaced_check)
     }
 }
 
@@ -758,6 +774,8 @@ impl RegistryClient {
             project: self.project,
             image,
             process: document::image_process(&config_bytes),
+            #[cfg(feature = "native-fixture")]
+            config_bytes,
             archive,
             archive_bytes,
             compressed,
@@ -902,6 +920,8 @@ pub(crate) fn fixture_image_with_process(
         project,
         image,
         process,
+        #[cfg(feature = "native-fixture")]
+        config_bytes: Vec::new(),
         archive: tempfile::tempfile().unwrap(),
         archive_bytes: 0,
         compressed: 0,

@@ -13,6 +13,13 @@ export const rustRuns = [
   },
   {
     job: 'core/container-native',
+    command: 'source tools/ci/container-fixture.sh',
+    inventoryCommand: 'cargo test -p canaveral-container --features native-fixture --lib --example directory-replica --locked',
+    targets: ['canaveral_container', 'directory-replica'],
+    platformJob: true,
+  },
+  {
+    job: 'core/container-native',
     command: 'cargo test -p canaveral-container --features native-fixture --test containerd_native --locked',
     targets: ['containerd_native'],
     customTargets: ['containerd_native'],

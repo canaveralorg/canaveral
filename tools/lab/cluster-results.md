@@ -4434,3 +4434,206 @@ framework proof and stopped observation followed by 34.596 and
 Physical sleep and wake were outside the approved session. The installed
 Mac daemon did not admit a VM. These results leave production timing,
 installed Mac containment and the independent-machine soak unverified.
+
+## Jellyfin and storage on 21 December 2026
+
+A real Jellyfin container resumed playback from the same configuration
+filesystem after a planned change of storage node. It could also serve
+and transcode a video with one secondary disconnected. A separate
+quorum test kept a writer open across a partition and checked what it
+could write after the other disk took over.
+
+These were [single-machine trials](storage.md) on arm64 Linux guests.
+All guests shared one Mac. The Canaveral runtime used the pinned
+containerd and runc. A fixture supplied the execution and directories.
+The host scripts drove the storage devices directly. No installed daemon
+scheduled a stateful replacement. No test cut power to the Mac or
+established a production timing bound.
+
+The tables give UTC when the Mac received a reply. Guest values are
+seconds since boot from the guest that produced the reply. Each runner
+checked that a guest kept its boot and that its samples did not go
+backwards. Do not subtract readings from different guests. The order
+comes from waiting for the required observations before the next step.
+
+### Workload and local configuration
+
+A separate replica at `da9d88c63` used writable local configuration, a
+bounded transcode cache and a read-only media mount. Its pinned arm64
+manifest was `sha256:c9f6c6d162f8eedc7344a7c66fb4a2f1fe5c871322794ba477a38ca04add9405`.
+The first attempts exposed an image health check, missing configuration
+polling, insufficient cache space and system calls needed for network
+notifications and file metadata. The working replica ran as UID 65534
+with a read-only root. The extra system calls apply only to the isolated
+directory fixture. The guest checked the HTTP health endpoint before
+allowing a loopback connection.
+
+The client compared an initial 8 MiB and a 128 KiB range halfway through
+a movie against the mounted file. It decoded three frames from the
+original and three from a lower-resolution software transcode starting
+at 30%. It recorded that position and stopped the session. These are
+checks of delivered bytes and frames. The client supplied the play
+method in its progress report.
+
+At 16:13:47.823 UTC the owner requested a stop. At 16:13:50.138 it had
+the destruction marker and the old task and listener were gone. By
+16:14:58.720 a new generation answered the health check. The same
+server and item returned the saved position in user data and Continue
+Watching. The client verified both ranges and decoded frames again.
+The first scan and playback used a development copy of the probe.
+The committed [probe](media-playback.mjs) also ran against generated
+media in the storage trial below.
+
+### Remote writes and loss of quorum
+
+Both trials ran at `920971249` on kernel `6.8.0-147-generic`. The
+storage link used WireGuard within the lab. In the first trial, A served
+a 32 MiB file through NVMe/TCP. The kernel reported no reservations.
+An initiator identifier restricted access and A synchronously disabled
+the namespace before exporting the same file under another name.
+
+| UTC | Guest and uptime | Observation |
+| --- | --- | --- |
+| 17:07:15.163 | B 5527.71 | Held the descriptor open after a successful direct write and flush |
+| 17:07:15.519 | C 5498.19 | Early connection refused, matched to a denial at A |
+| 17:07:15.757 | A 5557.63 | Withdrew the first export without a cooperative disconnect |
+| 17:07:16.197 | B 5528.75 | Write on the original descriptor failed with `ENOSPC` |
+| 17:07:17.120 | C 5499.79 | Wrote and flushed after verifying the original data |
+| 17:07:17.699 | B 5530.25 | Write at another offset on the same descriptor failed with `ENOSPC` |
+| 17:07:19.070 | A 5560.94 | Final read matched the expected bytes, including both untouched offsets |
+
+The target and C saw neither stale write. B could not connect to either
+export. All 34 checks passed and cleanup completed at 17:07:19.498.
+An earlier attempt could not attribute a refusal to A while the old
+controller was reconnecting. The passing run retained the descriptor
+through both writes, then removed the stale controller and required
+target-side evidence for a new connection attempt. This tests a
+responsive target and distinct, trusted initiators. It establishes
+neither reservation support nor fencing when the target itself is lost.
+
+In the second trial A and B each held a 128 MiB backing file. DRBD 9.3.4
+used protocol C, majority quorum and I/O errors on quorum loss. C cast
+a third vote without a local copy. A retained a writable descriptor when
+its storage link went down. Two guests reported a primary role during
+the cut. Only B had quorum after its promotion.
+
+| UTC | Guest and uptime | Observation |
+| --- | --- | --- |
+| 17:07:23.525 | A 5565.40 | Isolated after matching reads from both disks |
+| 17:07:35.370 | A 5577.25 | First direct write failed with `EIO` after loss of quorum |
+| 17:07:35.708 | B 5548.26 | Promoted normally with C present |
+| 17:07:36.280 | B 5548.83 | Read the prior data, wrote and flushed replacement bytes |
+| 17:07:36.515 | A 5578.39 | Second direct write on the old descriptor failed with `EIO` |
+| 17:07:36.622 | A 5578.50 | Raw data still matched the first write |
+| 17:07:36.726 | B 5549.28 | Raw data matched the replacement |
+| 17:07:37.625 | A 5579.50 | Demoted after releasing the descriptor, before reconnecting |
+| 17:07:40.684 | A 5582.56 | Replacement bytes still present after shutdown |
+| 17:07:40.791 | B 5553.34 | Same bytes after shutdown |
+
+Both final 4 KiB reads had SHA-256
+`797df3b315128776d1df77d89852368794c37814db1f89a1978d6624601d16f0`.
+The pre-heal reads rule out resynchronisation hiding a stale write in the
+checked block. Cleanup completed at 17:07:41.204.
+
+### Replicated configuration under Jellyfin
+
+The first automated run at `046af31de` passed at 16:52:43.392 UTC.
+The runner did not yet record its source revision or the installed
+binary digest. The evidence matrix excludes that run.
+A full repeat used `cb10a4974` for both the Mac runner and C's build.
+It recorded the installed replica binary and playback script digests.
+Each disk had 3 GiB of backing. The exported logical size was
+3,221,090,304 bytes. C was both the compute guest and the diskless voter.
+The media was generated on C. Only the server configuration, database
+and viewing state were on the replicated filesystem.
+
+| UTC | Guest and uptime | Observation |
+| --- | --- | --- |
+| 17:13:12.271 | A 5914.15 | Exported the current primary |
+| 17:14:29.396 | C 5932.06 | First generation healthy on the newly formatted filesystem |
+| 17:14:29.907 | B 5962.46 | Isolated the secondary |
+| 17:14:43.406 | C 5946.07 | Verified original stream, saved progress, transcoded and flushed while B was isolated |
+| 17:14:47.535 | C 5950.20 | Same task healthy after reconnection and resynchronisation |
+| 17:14:48.958 | C 5951.63 | Stopped, destroyed, verified empty inventory and unmounted |
+| 17:14:49.579 | C 5952.25 | Flushed and detached the controller |
+| 17:14:49.762 | A 6011.64 | Withdrew the export and verified the device closed |
+| 17:14:50.228 | A 6012.10 | Demoted |
+| 17:14:50.753 | B 5983.31 | Promoted |
+| 17:14:52.728 | C 5955.40 | Checked and remounted the same filesystem UUID from B without formatting |
+| 17:15:59.642 | C 6022.31 | Second generation healthy with the original library |
+| 17:16:00.133 | A 6082.01 | Isolated the new secondary |
+| 17:16:13.640 | C 6036.31 | Verified the same server, item, 30% position, two ranges and software transcode during the cut |
+| 17:16:22.911 | C 6045.58 | Same task healthy after A returned and replication caught up |
+| 17:16:24.111 | C 6046.78 | Second execution destroyed and filesystem unmounted |
+| 17:16:28.529 | A 6110.40 | Clean filesystem and digest after both devices went down |
+| 17:16:30.775 | B 6083.33 | Same bytes and clean filesystem |
+
+The cold checks read the full logical length and excluded the per-disk
+DRBD metadata. Both copies had SHA-256
+`dba63e628cb1a86033d8810dce3f1b727f3e0e5a83a215ecf7e51f745b2f87ea`.
+All 17 checkpoints passed and all three guests confirmed cleanup by
+17:16:31.885. The interruption between first shutdown and second
+readiness included a fresh image pull. The test sampled service during
+each secondary outage. It did not measure uninterrupted availability,
+loss of the active export, loss of compute or automatic recovery.
+
+### Repeat from three empty guests
+
+At `d260cfb15` the operator recreated all three guests, built the driver
+from the pinned sources, brought up a new private link and rebuilt C's
+replica from the same commit. The NVMe/TCP run passed all 34 checks at
+17:24:25.208 UTC. The DRBD partition run passed all seven checkpoints
+at 17:24:47.159. Each confirmed cleanup before the next run.
+
+The service trial ran from 17:24:47.222 to 17:28:17.838 UTC. The
+installed replica and playback script matched the previous run. Their
+respective SHA-256 digests were
+`5b9d11ecf3e3caccb185673898428bc2ff02231b492dfcfdcff339ff7077fad6`
+and `d2802347d7707c2e96d0b02b4947c32df880bd11629019fe6528937eae3e0335`.
+
+| UTC | Guest and uptime | Observation |
+| --- | --- | --- |
+| 17:26:16.952 | B 377.81 | Lost contact as the secondary |
+| 17:26:27.153 | C 457.70 | Streamed, transcoded and saved progress on A |
+| 17:26:33.898 | C 464.44 | First execution destroyed and filesystem unmounted after resync |
+| 17:26:34.652 | A 568.62 | Export withdrawn after C detached |
+| 17:26:35.088 | A 569.06 | Demoted |
+| 17:26:35.546 | B 396.40 | Promoted |
+| 17:27:48.580 | C 539.12 | Second execution healthy on B |
+| 17:27:49.066 | A 643.04 | Lost contact as the secondary |
+| 17:28:02.579 | C 553.12 | Resume and transcode passed on B |
+| 17:28:14.911 | A 668.88 | Clean filesystem after shutdown |
+| 17:28:16.871 | B 497.73 | Same filesystem bytes after shutdown |
+
+All 17 checkpoints passed and all three guests confirmed cleanup. Both
+cold copies of this new filesystem had SHA-256
+`5e0f7929a418ab1d2598124daeee1af9c84855619870f86474e4ca6215994e1f`.
+
+### Repeat with the revised container owner
+
+After the change to handle a lost Create reply, the service trial ran
+again at `842658362` from 17:44:22.366 to 17:47:48.010 UTC. The
+operator recreated both storage guests and rebuilt the replica on C.
+This was a normal handover. Separate failure tests exercised the lost
+reply. All 17 checkpoints passed and all three guests confirmed cleanup.
+
+| UTC | Guest and uptime | Observation |
+| --- | --- | --- |
+| 17:45:51.591 | B 171.14 | Disconnected the secondary |
+| 17:46:02.482 | C 1633.03 | Playback, software transcode and saved position verified on A |
+| 17:46:08.328 | C 1638.88 | Destroyed the first execution and unmounted after resync |
+| 17:46:08.900 | C 1639.45 | Detached the first namespace |
+| 17:46:09.076 | A 263.35 | Withdrew the export |
+| 17:46:09.503 | A 263.78 | Demoted A |
+| 17:46:09.943 | B 189.49 | Promoted B |
+| 17:47:22.505 | C 1713.05 | Replacement healthy on the existing filesystem |
+| 17:47:23.002 | A 337.27 | Disconnected the new secondary |
+| 17:47:34.949 | C 1725.49 | Verified resume at 30% and software transcode on B |
+| 17:47:44.880 | A 359.15 | Checked the filesystem after shutdown |
+| 17:47:47.035 | B 286.58 | Confirmed identical filesystem bytes after shutdown |
+
+The installed replica had SHA-256
+`581732cfe9ca27a17c33854d8d598265717c0439e63b24f23a83c39238ef5006`.
+The playback script retained its previous digest. The two cold copies
+of this run’s filesystem had SHA-256
+`1b32b162d60bb3e9500260240e470fea3d69e704603ba55cdc3fcef3ad0f2e50`.

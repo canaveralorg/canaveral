@@ -300,6 +300,16 @@ impl ImageConfiguration {
 /// This projection controls only the process defaults and environment. The caller still
 /// supplies the sandbox policy, including user, mounts and readiness probes.
 pub(super) fn image_process(bytes: &[u8]) -> Result<ImageProcess, ImageProcessRefusal> {
+    image_process_with_mounts(bytes, &[], None)
+}
+
+/// An image declaration can require an existing writable guest destination.
+/// It can never pick the backing store or ask the engine to allocate one.
+pub(super) fn image_process_with_mounts(
+    bytes: &[u8],
+    mounts: &[crate::VolumeMount],
+    replaced_check: Option<&[&str]>,
+) -> Result<ImageProcess, ImageProcessRefusal> {
     use ImageProcessRefusal as Refusal;
 
     #[derive(Deserialize)]
@@ -358,15 +368,27 @@ pub(super) fn image_process(bytes: &[u8]) -> Result<ImageProcess, ImageProcessRe
     if !matches!(config.working_dir.as_deref(), None | Some("" | "/")) {
         return Err(Refusal::WorkingDirectory);
     }
-    if config.volumes.is_some_and(|volumes| !volumes.is_empty()) {
-        return Err(Refusal::Volumes);
+    if let Some(volumes) = config.volumes {
+        for (destination, options) in volumes {
+            let mut matching = mounts
+                .iter()
+                .filter(|mount| mount.destination == destination);
+            if !options.as_object().is_some_and(|map| map.is_empty())
+                || !matching.next().is_some_and(|mount| !mount.read_only)
+                || matching.next().is_some()
+            {
+                return Err(Refusal::Volumes);
+            }
+        }
     }
-    if config
+    let check = config
         .healthcheck
         .and_then(|check| check.test)
-        .is_some_and(|test| !test.is_empty() && test != ["NONE"])
-    {
-        return Err(Refusal::Healthcheck);
+        .filter(|test| !test.is_empty() && test != &["NONE"]);
+    match (check, replaced_check) {
+        (None, None) => {}
+        (Some(test), Some(expected)) if test == expected => {}
+        _ => return Err(Refusal::Healthcheck),
     }
     let entrypoint = config.entrypoint.unwrap_or_default();
     let cmd = config.cmd.unwrap_or_default();

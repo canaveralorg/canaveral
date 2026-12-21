@@ -1,3 +1,4 @@
+use crate::attached_volumes::{self, DirectoryMount};
 use crate::{AttachedNetwork, ContainerSpec, Error};
 use serde_json::json;
 
@@ -46,19 +47,29 @@ pub(super) fn spec(
     cgroup: &str,
     owner: &str,
     network: Option<&AttachedNetwork>,
+    directories: &[DirectoryMount<'_>],
 ) -> Result<Vec<u8>, Error> {
-    render(member, cgroup, owner, network, std::env::consts::ARCH)
+    render(
+        member,
+        cgroup,
+        owner,
+        network,
+        directories,
+        std::env::consts::ARCH,
+    )
 }
 
-pub(super) fn matches_spec(
+#[cfg(test)]
+fn matches_spec(
     member: &ContainerSpec,
     cgroup: &str,
     owner: &str,
     network: Option<&AttachedNetwork>,
+    directories: &[DirectoryMount<'_>],
     actual: &[u8],
     architecture: &str,
 ) -> Result<bool, Error> {
-    Ok(actual == render(member, cgroup, owner, network, architecture)?)
+    Ok(actual == render(member, cgroup, owner, network, directories, architecture)?)
 }
 
 fn render(
@@ -66,8 +77,12 @@ fn render(
     cgroup: &str,
     owner: &str,
     network: Option<&AttachedNetwork>,
+    directories: &[DirectoryMount<'_>],
     arch: &str,
 ) -> Result<Vec<u8>, Error> {
+    if !attached_volumes::matches(member, directories) {
+        return Err(Error::PrivateDirectory);
+    }
     let annotation = if network.is_some() {
         "attached-project"
     } else {
@@ -252,6 +267,19 @@ fn render(
             "options":["bind","ro","nosuid","nodev","noexec"]
         }));
     }
+    for directory in directories {
+        let access = if directory.mount.read_only {
+            "ro"
+        } else {
+            "rw"
+        };
+        mounts.push(json!({
+            "destination":directory.mount.destination,
+            "type":"bind",
+            "source":directory.source,
+            "options":["bind",access,"nosuid","nodev","noexec"]
+        }));
+    }
     let mut value = json!({
         "ociVersion": "1.1.0",
         "process": {
@@ -303,6 +331,29 @@ fn render(
         },
         "annotations": {OWNER: owner, "canaveral.network": annotation}
     });
+    // The directory pilot has only its own loopback interface. The .NET
+    // network-change listener and libc getifaddrs use NETLINK_ROUTE. Allow
+    // those two socket forms only in an isolated lab namespace, never on a
+    // project network. No administrative capability is added.
+    #[cfg(any(test, feature = "native-fixture"))]
+    if network.is_none() && !directories.is_empty() {
+        let rules = value["linux"]["seccomp"]["syscalls"]
+            .as_array_mut()
+            .unwrap();
+        // A .NET File.Copy backup restores mode and timestamps on the
+        // new file. The root and read-only mounts stay immutable.
+        rules.push(json!({"names":["utimensat","fchmod"],"action":"SCMP_ACT_ALLOW"}));
+        for kind in [3, 3 | 0x80000] {
+            // SOCK_RAW, optionally SOCK_CLOEXEC
+            rules.push(json!({"names":["socket"],"action":"SCMP_ACT_ALLOW",
+                "args":[
+                    {"index":0,"value":16,"op":"SCMP_CMP_EQ"},
+                    {"index":1,"value":kind,"op":"SCMP_CMP_EQ"},
+                    {"index":2,"value":0,"op":"SCMP_CMP_EQ"}
+                ]
+            }));
+        }
+    }
     // Libc can retry newer syscalls such as pwritev2 through allowed older
     // interfaces when the kernel reports ENOSYS.
     value["linux"]["seccomp"]["defaultErrnoRet"] = json!(LINUX_ENOSYS);
@@ -341,10 +392,144 @@ mod tests {
                 "/canaveral-fixture/r-fixture/member",
                 "execution-fixture",
                 None,
+                &[],
             )
             .unwrap(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn oci_directory_binds_require_exact_mounts_and_keep_the_sandbox() {
+        use crate::{AttachmentId, Id, SecretId, SecretReference, VolumeMount};
+        let id = |id| Id::try_from(uuid::Uuid::from_u128(id)).unwrap();
+        let mounted = |id_number, destination: &str, read_only| VolumeMount {
+            attachment: AttachmentId(id(id_number)),
+            destination: destination.into(),
+            read_only,
+        };
+        let mut member = member();
+        member.volumes = vec![mounted(1, "/config", false), mounted(2, "/media", true)];
+        let directories = [
+            DirectoryMount {
+                mount: &member.volumes[0],
+                source: "/run/pilot/config",
+            },
+            DirectoryMount {
+                mount: &member.volumes[1],
+                source: "/run/pilot/media",
+            },
+        ];
+        let cgroup = "/canaveral-fixture/r-fixture/member";
+        let owner = "execution-fixture";
+        let actual = spec(&member, cgroup, owner, None, &directories).unwrap();
+        let doc: Value = serde_json::from_slice(&actual).unwrap();
+        let original = actual_for(std::env::consts::ARCH);
+        assert_eq!(doc["root"], original["root"]);
+        assert_eq!(
+            doc["process"]["capabilities"],
+            original["process"]["capabilities"]
+        );
+        let mut policy = doc["linux"].clone();
+        let rules = policy["seccomp"]["syscalls"].as_array_mut().unwrap();
+        for kind in [0x80003, 3] {
+            assert_eq!(
+                rules.pop().unwrap(),
+                json!({
+                    "names":["socket"], "action":"SCMP_ACT_ALLOW","args":[
+                        {"index":0,"value":16,"op":"SCMP_CMP_EQ"},
+                        {"index":1,"value":kind,"op":"SCMP_CMP_EQ"},
+                        {"index":2,"value":0,"op":"SCMP_CMP_EQ"}
+                    ]
+                })
+            );
+        }
+        assert_eq!(
+            rules.pop().unwrap(),
+            json!({"names":["utimensat","fchmod"],"action":"SCMP_ACT_ALLOW"})
+        );
+        assert_eq!(policy, original["linux"]);
+        let network = crate::attached_network::fixture_network(
+            id(1),
+            crate::Execution {
+                organisation: id(2),
+                workload: id(3),
+                generation: std::num::NonZeroU64::MIN,
+                slot: 0,
+                node_incarnation: std::num::NonZeroU64::MIN,
+                permit: id(4),
+            },
+            1,
+        );
+        let attached: Value = serde_json::from_slice(
+            &spec(&member, cgroup, owner, Some(&network), &directories).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(attached["linux"]["seccomp"], original["linux"]["seccomp"]);
+        for (index, (destination, source, access)) in [
+            ("/config", "/run/pilot/config", "rw"),
+            ("/media", "/run/pilot/media", "ro"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                doc["mounts"][index + 3],
+                json!({
+                    "destination": destination, "source": source, "type": "bind",
+                    "options": ["bind", access, "nosuid", "nodev", "noexec"]
+                })
+            );
+        }
+        let compares = |bindings: &[DirectoryMount<'_>], bytes: &[u8]| {
+            matches_spec(
+                &member,
+                cgroup,
+                owner,
+                None,
+                bindings,
+                bytes,
+                std::env::consts::ARCH,
+            )
+        };
+        assert!(compares(&directories, &actual).unwrap());
+        assert!(compares(&directories[..1], &actual).is_err());
+        let mut changed = doc;
+        changed["mounts"][3]["source"] = json!("/run/pilot/replacement");
+        assert!(!compares(&directories, &serde_json::to_vec(&changed).unwrap()).unwrap());
+        changed["mounts"][3]["source"] = json!("/run/pilot/config");
+        changed["mounts"][3]["options"][0] = json!("rbind");
+        assert!(!compares(&directories, &serde_json::to_vec(&changed).unwrap()).unwrap());
+
+        let mut invalid = member.clone();
+        invalid.secrets.push(SecretReference {
+            secret: SecretId(id(3)),
+            destination: "/secret".into(),
+        });
+        assert!(spec(&invalid, cgroup, owner, None, &directories).is_err());
+        invalid.secrets.clear();
+        invalid.volumes.clear();
+        assert!(spec(&invalid, cgroup, owner, None, &directories).is_err());
+
+        for mount in [
+            mounted(3, "/config", true),
+            mounted(1, "/media", true),
+            mounted(3, "/etc", true),
+            mounted(3, "/config/subdir", true),
+        ] {
+            invalid.volumes = vec![member.volumes[0].clone(), mount];
+            let bindings = [
+                DirectoryMount {
+                    mount: &invalid.volumes[0],
+                    source: "/run/pilot/config",
+                },
+                DirectoryMount {
+                    mount: &invalid.volumes[1],
+                    source: "/run/pilot/media",
+                },
+            ];
+            assert!(spec(&invalid, cgroup, owner, None, &bindings).is_err());
+        }
     }
 
     #[test]
@@ -373,6 +558,7 @@ mod tests {
                 "/canaveral-fixture/r-fixture/member",
                 "execution-fixture",
                 None,
+                &[],
                 arch,
             )
             .unwrap(),
@@ -396,7 +582,7 @@ mod tests {
         let member = member();
         let cgroup = "/canaveral-fixture/r-fixture/member";
         let owner = "execution-fixture";
-        let attached = spec(&member, cgroup, owner, Some(&network)).unwrap();
+        let attached = spec(&member, cgroup, owner, Some(&network), &[]).unwrap();
         let document: Value = serde_json::from_slice(&attached).unwrap();
         assert_eq!(
             document["annotations"]["canaveral.network"],
@@ -418,6 +604,7 @@ mod tests {
             cgroup,
             owner,
             None,
+            &[],
             &attached,
             std::env::consts::ARCH,
         )
@@ -429,9 +616,9 @@ mod tests {
         let member = member();
         let cgroup = "/canaveral-fixture/r-fixture/member";
         let owner = "execution-fixture";
-        let current = render(&member, cgroup, owner, None, "x86_64").unwrap();
-        assert!(matches_spec(&member, cgroup, owner, None, &current, "x86_64").unwrap());
-        assert!(!matches_spec(&member, cgroup, "foreign", None, &current, "x86_64").unwrap());
+        let current = render(&member, cgroup, owner, None, &[], "x86_64").unwrap();
+        assert!(matches_spec(&member, cgroup, owner, None, &[], &current, "x86_64").unwrap());
+        assert!(!matches_spec(&member, cgroup, "foreign", None, &[], &current, "x86_64").unwrap());
         let x86 = actual_for("x86_64");
         let arm = actual_for("aarch64");
         for (profile, allow_fork) in [(x86, true), (arm, false)] {

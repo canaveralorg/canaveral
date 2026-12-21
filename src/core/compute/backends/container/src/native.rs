@@ -2,6 +2,9 @@ mod disk;
 use disk::Disk;
 pub use disk::ImageDiskBudget;
 mod cgroup;
+#[cfg(feature = "native-fixture")]
+use crate::attached_volumes::DirectoryBindings;
+use crate::attached_volumes::DirectoryMount;
 use crate::oci;
 use crate::registry::PulledImage;
 use cgroup::Cgroups;
@@ -18,7 +21,8 @@ use crate::runtime::{
     PruneResult, Target,
 };
 use crate::{
-    spec, AttachedNetwork, AuthorityFloors, ContainerSpec, Effect, Error, Id, PruneFailure, Runtime,
+    spec, AttachedNetwork, AuthorityFloors, ContainerSpec, Effect, Error, Id, MemberName,
+    PruneFailure, Runtime,
 };
 use prost::Message;
 use sha2::{Digest, Sha256};
@@ -104,6 +108,8 @@ pub type Containerd = Runtime;
 
 struct Native {
     shared: Arc<Shared>,
+    #[cfg(feature = "native-fixture")]
+    directories: DirectoryBindings,
     executor: tokio::runtime::Runtime,
     exit_watches: Mutex<BTreeMap<String, rpc::ExitWatch>>,
     output: Arc<OnceLock<output::Collector>>,
@@ -159,6 +165,8 @@ impl Runtime {
         let config_key = config.supervisor_key;
         let output = Arc::new(OnceLock::new());
         let native = Native {
+            #[cfg(feature = "native-fixture")]
+            directories: DirectoryBindings::new(),
             shared: Arc::new(Shared {
                 config,
                 cgroups,
@@ -215,6 +223,11 @@ fn verify_socket(path: &Path, uid: u32) -> Result<(), Error> {
 }
 
 impl Engine for Native {
+    #[cfg(feature = "native-fixture")]
+    fn directory_bindings(&mut self) -> Option<&mut DirectoryBindings> {
+        Some(&mut self.directories)
+    }
+
     fn image_preparer(&self) -> Option<Arc<dyn PrepareImages>> {
         Some(self.shared.clone())
     }
@@ -238,6 +251,23 @@ impl Engine for Native {
 
     fn probe(&mut self, target: &Target<'_>) -> Result<Probe, Error> {
         self.executor.block_on(self.inspect(target))
+    }
+
+    fn directory_spec_digests(
+        &self,
+        target: &Target<'_>,
+    ) -> Result<BTreeMap<MemberName, [u8; 32]>, Error> {
+        target
+            .spec
+            .containers
+            .iter()
+            .filter(|member| !member.volumes.is_empty())
+            .map(|member| {
+                let id = target.object(&member.name);
+                let spec = self.member_spec(target, member, &id)?;
+                Ok((member.name.clone(), Sha256::digest(spec).into()))
+            })
+            .collect()
     }
 
     fn namespace_claim(
@@ -558,6 +588,41 @@ fn predecessor_lookup_preserves_transient_errors() {
     ));
 }
 
+fn matches_member_spec(
+    actual: &[u8],
+    recorded: Option<&[u8; 32]>,
+    cleanup: bool,
+    render: impl FnOnce() -> Result<Vec<u8>, Error>,
+) -> Result<bool, Error> {
+    if let (true, Some(expected)) = (cleanup, recorded) {
+        let digest: [u8; 32] = Sha256::digest(actual).into();
+        return Ok(digest == *expected);
+    }
+    // A live start and older journal entries require the original bindings.
+    Ok(actual == render()?)
+}
+
+#[cfg(test)]
+#[test]
+fn only_cleanup_may_use_an_exact_recorded_directory_spec() {
+    let owned = br#"{"mounts":[{"destination":"/config","source":"/original"}]}"#;
+    let changed = br#"{"mounts":[{"destination":"/config","source":"/other"}]}"#;
+    let recorded: [u8; 32] = Sha256::digest(owned).into();
+    let unavailable = || Err(Error::PrivateDirectory);
+    assert!(matches_member_spec(owned, Some(&recorded), true, unavailable).unwrap());
+    // A mismatched digest cannot fall back to a newly rendered spec.
+    assert!(!matches_member_spec(changed, Some(&recorded), true, || Ok(changed.to_vec())).unwrap());
+    assert!(matches!(
+        matches_member_spec(owned, Some(&recorded), false, unavailable),
+        Err(Error::PrivateDirectory)
+    ));
+    assert!(matches!(
+        matches_member_spec(owned, None, true, unavailable),
+        Err(Error::PrivateDirectory)
+    ));
+    assert!(matches_member_spec(owned, None, true, || Ok(owned.to_vec())).unwrap());
+}
+
 fn labels(target: &Target<'_>) -> BTreeMap<String, String> {
     BTreeMap::from([
         (ROOT.into(), target.root.to_string()),
@@ -726,18 +791,48 @@ impl Native {
         cgroup::empty(&group)
     }
 
+    #[cfg(feature = "native-fixture")]
+    fn directory_mounts<'a>(
+        &'a self,
+        target: &Target<'_>,
+        member: &ContainerSpec,
+    ) -> Result<Vec<DirectoryMount<'a>>, Error> {
+        self.directories.mounts(target.execution, member)
+    }
+
+    #[cfg(not(feature = "native-fixture"))]
+    fn directory_mounts(
+        &self,
+        _: &Target<'_>,
+        _: &ContainerSpec,
+    ) -> Result<Vec<DirectoryMount<'_>>, Error> {
+        Ok(Vec::new())
+    }
+
+    fn verify_directories(&self, target: &Target<'_>) -> Result<(), Error> {
+        #[cfg(feature = "native-fixture")]
+        return self.directories.verify(target.execution, target.spec);
+        #[cfg(not(feature = "native-fixture"))]
+        if target.spec.needs_delivery() {
+            Err(Error::PrivateDirectory)
+        } else {
+            Ok(())
+        }
+    }
+
     fn owns_container(
         &self,
         target: &Target<'_>,
         member: &ContainerSpec,
         id: &str,
         container: &w::Container,
+        cleanup: bool,
     ) -> Result<bool, Error> {
         let Some(spec) = &container.spec else {
             return Ok(false);
         };
         let runtime = self.runc_options()?;
-        Ok(container.id == id
+        let owned = container.id == id
             && has(&container.labels, &labels(target))
             && container
                 .labels
@@ -747,20 +842,36 @@ impl Native {
             && container.snapshot_key == id
             && container.image == member.image.as_str()
             && spec.type_url == oci::SPEC_TYPE
-            && oci::matches_spec(
-                member,
-                &self.cgroups.oci_path(target.root, target.execution, id),
-                &target.execution.owner(),
-                target.network,
-                &spec.value,
-                std::env::consts::ARCH,
-            )?
             && container.runtime.as_ref().is_some_and(|actual| {
                 actual.name == RUNTIME
                     && actual.options.as_ref().is_some_and(|options| {
                         options.type_url == runtime.type_url && options.value == runtime.value
                     })
-            }))
+            });
+        if !owned {
+            return Ok(false);
+        }
+        matches_member_spec(
+            &spec.value,
+            target.directory_spec_digests.get(&member.name),
+            cleanup,
+            || self.member_spec(target, member, id),
+        )
+    }
+
+    fn member_spec(
+        &self,
+        target: &Target<'_>,
+        member: &ContainerSpec,
+        id: &str,
+    ) -> Result<Vec<u8>, Error> {
+        oci::spec(
+            member,
+            &self.cgroups.oci_path(target.root, target.execution, id),
+            &target.execution.owner(),
+            target.network,
+            &self.directory_mounts(target, member)?,
+        )
     }
 
     fn runc_options(&self) -> Result<w::Any, Error> {
@@ -779,6 +890,12 @@ impl Native {
 
     async fn inspect(&self, target: &Target<'_>) -> Result<Probe, Error> {
         use EngineMember::*;
+        let directory_fixture = cfg!(feature = "native-fixture") && target.spec.needs_delivery();
+        let directory_authority_lost = match self.verify_directories(target) {
+            Ok(()) => false,
+            Err(_) if directory_fixture => true,
+            Err(error) => return Err(error),
+        };
         let org = target.execution.namespace();
         let namespace = self.namespace(&org).await?;
         if namespace
@@ -789,6 +906,7 @@ impl Native {
                 states: vec![Foreign; target.spec.containers.len()],
                 other: vec![org],
                 owned_artifacts: false,
+                directory_authority_lost,
             });
         }
         if namespace.is_none() {
@@ -812,6 +930,7 @@ impl Native {
                 states,
                 other,
                 owned_artifacts: false,
+                directory_authority_lost,
             });
         }
         let mut states = Vec::new();
@@ -830,11 +949,38 @@ impl Native {
             }
             let state = match (container, snapshot) {
                 (Some(container), Some(snapshot))
-                    if self.owns_container(target, member, &id, &container)?
-                        && Self::owns_snapshot(target, &id, &snapshot) =>
+                    if self.owns_container(
+                        target,
+                        member,
+                        &id,
+                        &container,
+                        directory_authority_lost,
+                    )? && Self::owns_snapshot(target, &id, &snapshot) =>
                 {
                     if container.labels.get(STAMP) != Some(&target.stamp.to_string()) {
                         Unknown
+                    } else if directory_authority_lost {
+                        match self.task(&org, &id).await? {
+                            None if self.cgroup_empty(target, &id)? => {
+                                if container.labels.get(PHASE).map(String::as_str)
+                                    == Some("stopped")
+                                {
+                                    Stopped
+                                } else {
+                                    Containable
+                                }
+                            }
+                            Some(task)
+                                if matches!(task.state, 1 | 2)
+                                    && self.task_in_cgroup(target, &id, task.pid)? =>
+                            {
+                                Containable
+                            }
+                            Some(task) if task.state == 3 && task.exited_at.is_some() => {
+                                Containable
+                            }
+                            _ => Unknown,
+                        }
                     } else {
                         match self.task(&org, &id).await {
                             Ok(Some(task))
@@ -867,7 +1013,13 @@ impl Native {
                     }
                 }
                 (Some(container), _)
-                    if !self.owns_container(target, member, &id, &container)? =>
+                    if !self.owns_container(
+                        target,
+                        member,
+                        &id,
+                        &container,
+                        directory_authority_lost,
+                    )? =>
                 {
                     Foreign
                 }
@@ -937,14 +1089,19 @@ impl Native {
         target.hold_alternates(&mut states, &mut other, &committed, |member| {
             self.other_group_present(target, member)
         })?;
+        if directory_fixture && !directory_authority_lost {
+            self.verify_directories(target)?;
+        }
         Ok(Probe {
             states,
             other,
             owned_artifacts,
+            directory_authority_lost,
         })
     }
 
     async fn create(&self, target: &Target<'_>) -> Result<(), Error> {
+        self.verify_directories(target)?;
         let _network_pins = target
             .network
             .map(AttachedNetwork::verify)
@@ -952,10 +1109,11 @@ impl Native {
             .map_err(|_| Error::NoEffect)?;
         let org = target.execution.namespace();
         let probe = self.inspect(target).await?;
-        if !probe
-            .states
-            .iter()
-            .all(|state| matches!(state, EngineMember::Missing | EngineMember::Removed))
+        if probe.directory_authority_lost
+            || !probe
+                .states
+                .iter()
+                .all(|state| matches!(state, EngineMember::Missing | EngineMember::Removed))
         {
             return Err(Error::EngineUnavailable);
         }
@@ -1045,12 +1203,7 @@ impl Native {
                 }),
                 spec: Some(w::Any {
                     type_url: oci::SPEC_TYPE.into(),
-                    value: oci::spec(
-                        member,
-                        &self.cgroups.oci_path(target.root, target.execution, &id),
-                        &target.execution.owner(),
-                        target.network,
-                    )?,
+                    value: self.member_spec(target, member, &id)?,
                 }),
                 snapshotter: SNAPSHOTTER.into(),
                 snapshot_key: id,
@@ -1221,6 +1374,7 @@ impl Native {
         prior: uuid::Uuid,
         effect: Effect,
     ) -> Result<(), Error> {
+        self.verify_directories(target)?;
         let containers = self.preceding_containers(target, prior).await?;
         if effect != Effect::Start {
             return self.contain(target, prior, effect).await;
@@ -1254,10 +1408,7 @@ impl Native {
             self.mark(&org, target, container, "starting").await?;
         }
         for (container, member) in containers.iter().zip(&target.spec.containers) {
-            match self
-                .prepare_task(target, &org, &container.id, member.name.as_str())
-                .await
-            {
+            match self.prepare_task(target, &org, &container.id, member).await {
                 Ok(()) => {}
                 Err(Error::EngineRejected) => {
                     // The pinned shim returned a terminal create error. No
@@ -1281,6 +1432,16 @@ impl Native {
                 return Err(Error::NoEffect);
             }
         }
+        #[cfg(feature = "native-fixture")]
+        if self
+            .verify_task_directories(target, &org, &containers)
+            .await
+            .is_err()
+        {
+            self.abort_start(target, prior, &org, &mut containers)
+                .await?;
+            return Err(Error::NoEffect);
+        }
         for container in &containers {
             if let Some(watchdog) = target.watchdog {
                 watchdog
@@ -1288,6 +1449,28 @@ impl Native {
                     .map_err(|_| Error::EngineUnavailable)?;
             }
             self.start_task(target, &org, &container.id).await?;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "native-fixture")]
+    async fn verify_task_directories(
+        &self,
+        target: &Target<'_>,
+        org: &str,
+        containers: &[w::Container],
+    ) -> Result<(), Error> {
+        self.verify_directories(target)?;
+        for (container, member) in containers.iter().zip(&target.spec.containers) {
+            if member.volumes.is_empty() {
+                continue;
+            }
+            let task = required(self.task(org, &container.id).await?)?;
+            if task.state != 1 || !self.task_in_cgroup(target, &container.id, task.pid)? {
+                return Err(Error::EngineUnavailable);
+            }
+            self.directories
+                .verify_task(target.execution, &member.name, task.pid)?;
         }
         Ok(())
     }
@@ -1363,7 +1546,7 @@ impl Native {
             let id = target.object(&member.name);
             let container = require_predecessor(self.container(&org, &id).await, |container| {
                 Ok(container.labels.get(STAMP) == Some(&prior)
-                    && self.owns_container(target, member, &id, container)?)
+                    && self.owns_container(target, member, &id, container, false)?)
             })?;
             require_predecessor(self.snapshot(&org, &id).await, |snapshot| {
                 Ok(Self::owns_snapshot(target, &id, snapshot))
@@ -1387,15 +1570,29 @@ impl Native {
         {
             return Err(Error::EngineUnavailable);
         }
+        let directory_fixture = cfg!(feature = "native-fixture") && target.spec.needs_delivery();
+        if !directory_fixture {
+            self.verify_directories(target)?;
+        }
         let stamps = [preceding.to_string(), target.stamp.to_string()];
         let mut objects = Vec::new();
         for member in &target.spec.containers {
             let id = target.object(&member.name);
+            if directory_fixture {
+                let alternate = target.other_object(&member.name);
+                if self.other_group_present(target, member)?
+                    || self.container(&org, &alternate).await?.is_some()
+                    || self.snapshot(&org, &alternate).await?.is_some()
+                    || self.task(&org, &alternate).await?.is_some()
+                {
+                    return Err(Error::EngineUnavailable);
+                }
+            }
             let container = self.container(&org, &id).await?;
             let snapshot = self.snapshot(&org, &id).await?;
             if let Some(container) = &container {
                 if namespace.is_none()
-                    || !self.owns_container(target, member, &id, container)?
+                    || !self.owns_container(target, member, &id, container, true)?
                     || !container
                         .labels
                         .get(STAMP)
@@ -1499,7 +1696,7 @@ impl Native {
         target: &Target<'_>,
         org: &str,
         id: &str,
-        member: &str,
+        member: &ContainerSpec,
     ) -> Result<(), Error> {
         if self.task(org, id).await?.is_some() || !self.cgroup_empty(target, id)? {
             return Err(Error::EngineUnavailable);
@@ -1513,10 +1710,11 @@ impl Native {
         if rootfs.is_empty() {
             return Err(Error::EngineUnavailable);
         }
+        self.directory_mounts(target, member)?;
         let [stdout, stderr] = output::task_streams(
             self.output
                 .get()
-                .and_then(|output| output.open_member(target.execution, member, id)),
+                .and_then(|output| output.open_member(target.execution, member.name.as_str(), id)),
             || (self.capture_unavailable)(target.execution),
         );
         required(

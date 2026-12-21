@@ -353,6 +353,27 @@ node tools/ci/check-links.mjs   # every relative Markdown link and heading ancho
 node tools/ci/check-coverage.mjs
 ```
 
+## Jellyfin and storage
+
+The [storage runbook](../tools/lab/storage.md) separates the private
+media pilot from the destructive tests on generated data. The latter run
+only on the three named storage guests. The [results](../tools/lab/cluster-results.md#jellyfin-and-storage-on-21-december-2026)
+distinguish the running workload from tests of the storage driver port.
+
+| Scope | Repeatable check | Evidence |
+| --- | --- | --- |
+| Detached copies | `cargo test --locked -p canaverald --lib storage` and `cargo test --locked -p canaveral-volume` | Substitute and local drivers receive the same committed operations. Check replay, retirement, an interrupted allocation, a stale root and uncertain deletion. |
+| Container sandbox | `core/container` and `core/container-native` | The Linux job starts the pinned runtime and checks live mounts inside the staged task. It replaces a backing, refuses startup and checks that containment still requires the exact recorded container. |
+| Lab procedures | `node --test tools/lab/lab.test.mjs` | Both lab jobs exercise the guards and the evidence checks with substitutes, including interrupted cleanup, clock changes, stale writes and a mismatch between the cold copies. No CI job loads DRBD, mounts private media or starts Jellyfin. |
+
+On an opted-in Linux test machine, the native runner accepts
+`--directories-only` after the test executable's `--` separator.
+Use the same [fixture setup](../tools/ci/container-fixture.sh) and final
+cleanup check as the [container job](../.github/workflows/core.yaml).
+A native directory test does not grant the scheduler permission to attach
+a service volume. The workload and the kernel handovers remain separate
+operator-run checks.
+
 ## Maintenance lease evidence
 
 | Model property | Runtime evidence |
@@ -1456,6 +1477,24 @@ group lets the original finish. Retargeting the base starts fresh validation.
 The gate reads live PR and branch data. If it cannot confirm the queue,
 a staged ready run fails. Use full validation and strict up-to-date branch
 protection before considering a serialized merge.
+
+For a GitHub stack, Actions can name the stack target while the pull
+request API names the branch directly below. The gate checks the open
+layers in GitHub’s stack record against the tested merge commits.
+GitHub still counts merged PRs in the stack size and position. The
+gate locates the PR by that position, then checks each open lower
+layer’s live branch tip against the corresponding second parent. The
+first-parent chain must end at the live stack target. A missing layer,
+moved branch or incomplete chain requires a fresh run. The ready gate
+still checks the queue rule on that target.
+
+While the PR depends on another open layer, a metadata edit can reuse
+the proof only for the same stack, position, target and immediate base
+branch and commit. Once the PR targets the trunk directly, a metadata
+edit can reuse a validation against the exact trunk commit even if the
+PR retains its original position. Proofs against the preceding branch
+or a different trunk commit no longer count. Only the original validation
+checks ancestry and the queue rule to allow a base advance.
 
 ### The merge queue
 

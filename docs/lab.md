@@ -9,6 +9,11 @@ and [macOS](#phase-0-macos-installer-trial) installer trials (D108 and D107).
 The remaining phase 1 items and Mac-host workload runs still require real machines. Phase 2
 requires leasing each environment kind on real hardware.
 
+For the separate [Jellyfin and volume trials](../tools/lab/storage.md),
+use a private Linux container guest or three dedicated storage guests.
+The storage trials use throwaway disks and a private link on one Mac.
+They leave physical failure testing and production dispatch open.
+
 ## Harness invariants
 
 `tools/lab/lab` holds these invariants. The `core/lab-linux` and
@@ -2291,6 +2296,7 @@ independent-machine behavior. **Cited** marks a record the matrix uses.
 
 | Record | Revision | Evidence rows |
 | --- | --- | --- |
+| [Jellyfin and storage](../tools/lab/cluster-results.md#jellyfin-and-storage-on-21-december-2026), **cited** | `cb10a4974`, `d260cfb15`, `842658362` | `container` |
 | [Native Apple helper, four modes](../tools/lab/cluster-results.md#apple-helper-on-20-december-2026) | `18541b1b4` | `apple` |
 | [Supervised Apple host on one Mac](../tools/lab/cluster-results.md#supervised-apple-host-on-21-december-2026) | `b79c9a344`, `6af2fa187`, `743c7854d`, `bac811582`, `e65e14ae2`, `ad0c84c5c`, `a9e6bc0b7` | `apple`, `lease`, `cluster` |
 | [Voter promotion, inconclusive](../tools/lab/cluster-results.md#adding-the-fourth-voter-on-20-december-2026) | `e1a55cac6` | `cluster`, `lease` |
