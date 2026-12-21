@@ -553,11 +553,20 @@ verb_holder_start() {
   dev=$(device_for_role)
   write_pattern stale1
   write_pattern stale2
+  write_pattern base1
+  write_pattern base3
+  cc -std=c11 -O2 -Wall -Wextra -Werror -x c -o "$run_dir/write" - << 'WRITER'
+/* VOLUME_WRITER */
+WRITER
   cat > "$run_dir/holder.sh" << 'HOLDER'
 #!/usr/bin/env bash
 set -u
 dir=$1 dev=$2 started=$SECONDS
 exec 9<> "/dev/$dev" || exit 1
+# Prove this descriptor and this exact writer work before withdrawal.
+"$dir/write" 0 < "$dir/pattern-first.bin" || exit 1
+"$dir/write" 1 < "$dir/pattern-base1.bin" || exit 1
+"$dir/write" 3 < "$dir/pattern-base3.bin" || exit 1
 : > "$dir/holder.ready"
 for n in 1 2; do
   while [[ ! -e $dir/go.$n ]]; do
@@ -565,8 +574,9 @@ for n in 1 2; do
     sleep 0.2
   done
   read -r region tag < "$dir/go.$n"
-  dd bs=4096 count=1 seek=$((region * 256)) conv=fsync status=none < "$dir/pattern-$tag.bin" >&9 2> "$dir/holder-err.$n"
-  echo $? > "$dir/holder-rc.$n"
+  "$dir/write" "$region" < "$dir/pattern-$tag.bin" 2> "$dir/holder-err.$n"
+  echo $? > "$dir/holder-rc.$n.tmp"
+  mv -- "$dir/holder-rc.$n.tmp" "$dir/holder-rc.$n"
 done
 HOLDER
   setsid bash "$run_dir/holder.sh" "$run_dir" "$dev" < /dev/null > /dev/null 2> "$run_dir/holder.log" &
@@ -577,6 +587,7 @@ HOLDER
   [[ $(readlink "/proc/$pid/fd/9") == "/dev/$dev" ]] || fail 'the holder does not hold the device open'
   state_put holder.pid "$pid"
   state_put holder.start "$start"
+  emit holder_write flushed
   emit holder_fd "/dev/$dev"
   emit holder_alive 1
 }
@@ -673,7 +684,7 @@ remove_run_files() {
   for f in "$run_dir"/*; do
     [[ -e $f || -L $f ]] || continue
     case ${f##*/} in
-      state | volume.img | holder.sh | holder.ready | holder.log | pattern-*.bin | go.? | go.?.tmp | holder-rc.? | holder-err.?)
+      state | volume.img | write | holder-rc.?.tmp | holder.sh | holder.ready | holder.log | pattern-*.bin | go.? | go.?.tmp | holder-rc.? | holder-err.?)
         if [[ -f $f && ! -L $f ]]; then rm -- "$f"; else residue=1; fi ;;
       *) residue=1 ;;
     esac

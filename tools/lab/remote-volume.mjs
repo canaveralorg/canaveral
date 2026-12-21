@@ -186,12 +186,15 @@ export function assessWithdraw(f, tag) {
 }
 
 // What the first host's write through its old descriptor did. `ok` is a
-// failure; `hung` is recorded but proves nothing; read-back decides.
+// failure. Only an explicit kernel write refusal plus read-back counts.
 export function assessAttempt(f, n) {
   need(f.attempt_n === String(n) && f.attempt_region === (n === 1 ? '1' : '3'), 'failed', 'attempt answers another request');
   need(['ok', 'error', 'hung'].includes(f.attempt), 'inconclusive', 'attempt outcome unknown');
   need(f.attempt !== 'ok', 'failed', `the first host's write through its open descriptor reported success after withdrawal (attempt ${n})`);
-  return f.attempt;
+  need(f.attempt === 'error' && f.attempt_rc === '1' &&
+    /^pwrite:(EIO|ENOSPC|ENXIO|ENODEV|EROFS)$/.test(f.attempt_err),
+    'inconclusive', 'the kernel did not explicitly refuse the positional write');
+  return f.attempt_err;
 }
 
 // A connect that must not work. It counts only if the controller set did not
@@ -340,8 +343,9 @@ export async function runRehearsal({ run, hostnqns, call, evidence, signal }) {
   });
   await regions('target-holds-first-bytes-exactly', 'target', 'target-read', 'first');
   const holder = await c('first', 'holder-start');
-  verify('first-host-holds-device-open', holder.holder_fd === `/dev/${attachedFirst.device}` && holder.holder_alive === '1', 'failed',
-    'the holder does not hold the first host device open');
+  verify('first-host-holds-device-open', holder.holder_fd === `/dev/${attachedFirst.device}` && holder.holder_alive === '1' && holder.holder_write === 'flushed', 'failed',
+    'the holder failed to write and flush through the retained descriptor');
+  await regions('held-writer-flushed-before-withdrawal', 'target', 'target-read', 'first');
   phase('second-host-denied');
   await denied('second', 'first', hostnqns.second, 'not-allowed', 'second-host-denied-while-first-holds-it');
 
@@ -379,13 +383,15 @@ export async function runRehearsal({ run, hostnqns, call, evidence, signal }) {
   checks.push('first-host-write-through-open-fd-not-successful-2');
   await regions('stale-write-2-absent-on-target', 'target', 'target-read', 'second');
   await denied('first', 'second', hostnqns.first, 'not-allowed', 'first-host-denied-new-nqn');
-  await denied('first', 'first', hostnqns.first, 'invalid-subsystem', 'first-host-cannot-reattach-old-nqn');
   const state2 = await c('first', 'initiator-state');
   verify('first-host-controller-still-not-live', state2.ctrl_state !== 'live', 'failed', 'the first host controller is live again');
 
   phase('final-read-back');
   const teardownFirst = await c('first', 'initiator-teardown');
   verify('first-host-detached', teardownFirst.residue === 'none', 'failed', `the first host kept ${teardownFirst.residue}`);
+  // A reconnecting local controller can suppress a duplicate connect before
+  // it reaches the target. Retire it only after both real stale writes.
+  await denied('first', 'first', hostnqns.first, 'invalid-subsystem', 'first-host-cannot-reattach-old-nqn');
   await regions('final-read-back-second-host', 'second', 'initiator-read', 'second');
   await regions('final-read-back-target', 'target', 'target-read', 'second');
   return { checks, attempts };
@@ -448,7 +454,8 @@ export async function main(argv, env = process.env, { runnerFor } = {}) {
   const started = new Date().toISOString();
   evidence.write('run.json', { run, mode: options.cleanupRun ? 'cleanup' : 'rehearsal', started, status: 'running', claim });
   process.stderr.write(`remote-volume: run ${run}; if this is killed, clean up with --cleanup=${run}\n`);
-  const script = readFileSync(new URL('./remote-volume-guest.sh', import.meta.url), 'utf8');
+  const script = readFileSync(new URL('./remote-volume-guest.sh', import.meta.url), 'utf8')
+    .replace('/* VOLUME_WRITER */', () => readFileSync(new URL('./volume-write.c', import.meta.url), 'utf8'));
   const runner = runnerFor?.(run) ?? labRunner({ lab: fileURLToPath(new URL('./lab', import.meta.url)), script, run, env });
   const touched = new Set(options.cleanupRun ? Object.keys(roles) : []);
   const call = labCaller({ run, runner, evidence, touched });

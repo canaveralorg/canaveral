@@ -109,7 +109,7 @@ function fakeLab(run, faults = {}) {
       if (!live(role)) throw new GuestFailure('read on a withdrawn export');
       return hashes();
     },
-    'holder-start': () => ({ holder_fd: '/dev/nvme0n1', holder_alive: '1' }),
+    'holder-start': () => ({ holder_fd: '/dev/nvme0n1', holder_alive: '1', holder_write: faults.noControl ? '' : 'flushed' }),
     'holder-attempt': ({ args: [n] }) => {
       const region = n === '1' ? 1 : 3;
       const tag = `stale${n}`;
@@ -117,7 +117,7 @@ function fakeLab(run, faults = {}) {
       if (faults.stale === 'hang') return { ...base, attempt: 'hung', attempt_rc: 'none', attempt_err: 'none' };
       if (faults.stale === 'lands') { tags[region] = tag; return { ...base, attempt: 'ok', attempt_rc: '0', attempt_err: '' }; }
       if (faults.stale === 'silent') tags[region] = tag; // reported as an error, yet it reached the file
-      return { ...base, attempt: 'error', attempt_rc: '1', attempt_err: 'dd:_fsync_failed:_Input/output_error' };
+      return { ...base, attempt: 'error', attempt_rc: '1', attempt_err: 'pwrite:EIO' };
     },
     'initiator-state': () => ({
       controller: 'nvme0', ctrl_state: faults.stillLive ? 'live' : 'connecting', subsystems: '0', holder_alive: '1',
@@ -190,7 +190,7 @@ test('a full rehearsal passes only on exact read-back and cleans every guest aft
   assert.equal(code, exitCodes.passed, JSON.stringify(result?.failure));
   assert.equal(result.status, 'passed');
   assert.deepEqual(result.cleanup, { clean: true, residues: { first: 'none', second: 'none', target: 'none' } });
-  assert.deepEqual(result.stale_write_attempts, { stale1: 'error', stale2: 'error' });
+  assert.deepEqual(result.stale_write_attempts, { stale1: 'pwrite:EIO', stale2: 'pwrite:EIO' });
   for (const name of [
     'second-host-denied-while-first-holds-it', 'first-host-flushed-and-read-back', 'target-holds-first-bytes-exactly',
     'storage-side-withdrawal', 'stale-write-1-absent-on-target', 'second-host-reads-exact-old-bytes-and-no-stale-bytes',
@@ -207,6 +207,9 @@ test('a full rehearsal passes only on exact read-back and cleans every guest aft
   assert.ok(at('first:holder-start') < at('target:target-withdraw'));
   assert.ok(at('target:target-withdraw') < at('first:holder-attempt'));
   assert.ok(at('first:holder-attempt') < at('second:initiator-connect'));
+  const retired = at('first:initiator-teardown');
+  assert.ok(retired > at('second:initiator-write'));
+  assert.ok(lab.calls.slice(retired + 1).some(call => call.role === 'first' && call.verb === 'initiator-attempt' && call.args[0] === 'first'));
   // No request to the first host between the withdrawal and the second host's attach asks it to disconnect.
   const between = lab.calls.slice(at('target:target-withdraw'), at('second:initiator-connect'));
   assert.ok(!between.some(call => call.role === 'first' && call.verb === 'initiator-teardown'));
@@ -220,10 +223,12 @@ test('a full rehearsal passes only on exact read-back and cleans every guest aft
   assert.ok(!readFileSync(join(evidence, 'events.jsonl'), 'utf8').includes(env.CANAVERAL_LAB_HOME));
 });
 
-test('a hung write is recorded but only read-back decides, so a hang alone still passes only with exact bytes', async () => {
-  const { code, result } = await execute({ stale: 'hang' });
-  assert.equal(code, 0);
-  assert.deepEqual(result.stale_write_attempts, { stale1: 'hung', stale2: 'hung' });
+test('a hung write or a failed seek cannot establish writer exclusion even with exact read-back', async () => {
+  assert.equal((await execute({ noControl: true })).code, exitCodes.failed);
+  const { code } = await execute({ stale: 'hang' });
+  assert.equal(code, exitCodes.inconclusive);
+  assert.throws(() => assessAttempt({ attempt_n: '1', attempt_region: '1', attempt: 'error',
+    attempt_rc: '1', attempt_err: 'dd:cannot_seek' }, 1), /positional write/);
 });
 
 // ------------------------------------------------------- fail-closed paths
@@ -384,7 +389,7 @@ test('assessments reject what the claim cannot cover', () => {
   assert.throws(() => assessWithdraw({ ...wd, first_order: 'ns-acl-unlink-remove', first_ns_disabled_ns: '1766000000000000000' }, 'first'), /in order/);
   assert.throws(() => assessAttempt({ attempt_n: '2', attempt_region: '3', attempt: 'ok' }, 2), /success/);
   assert.throws(() => assessAttempt({ attempt_n: '1', attempt_region: '1', attempt: 'maybe' }, 1), /unknown/);
-  assert.equal(assessAttempt({ attempt_n: '1', attempt_region: '1', attempt: 'hung' }, 1), 'hung');
+  assert.throws(() => assessAttempt({ attempt_n: '1', attempt_region: '1', attempt: 'hung' }, 1), /positional write/);
   const attempt = { result: 'refused', before: '', after: '', connect_rc: '1' };
   assert.doesNotThrow(() => assessDenied(attempt, { matches: '0' }, { matches: '1' }, 'case'));
   assert.throws(() => assessDenied(attempt, { matches: '1' }, { matches: '1' }, 'case'), /did not log/);
