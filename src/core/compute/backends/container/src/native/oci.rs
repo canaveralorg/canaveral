@@ -339,6 +339,9 @@ fn render(
         let rules = value["linux"]["seccomp"]["syscalls"]
             .as_array_mut()
             .unwrap();
+        // A .NET File.Copy backup restores mode and timestamps on the
+        // new file. The root and read-only mounts stay immutable.
+        rules.push(json!({"names":["utimensat","fchmod"],"action":"SCMP_ACT_ALLOW"}));
         for kind in [3, 3 | 0x80000] {
             // SOCK_RAW, optionally SOCK_CLOEXEC
             rules.push(json!({"names":["socket"],"action":"SCMP_ACT_ALLOW",
@@ -440,6 +443,10 @@ mod tests {
                 })
             );
         }
+        assert_eq!(
+            rules.pop().unwrap(),
+            json!({"names":["utimensat","fchmod"],"action":"SCMP_ACT_ALLOW"})
+        );
         assert_eq!(policy, original["linux"]);
         let network = crate::attached_network::fixture_network(
             id(1),
