@@ -144,6 +144,9 @@ function fakeLab(run, faults = {}) {
       if (error instanceof GuestFailure) return { code: 1, stdout: records(run, role, verb, {}, false), stderr: `${error.message}\n`, timedOut: false };
       throw error;
     }
+    facts.boot = '4284665f-404b-476a-bb78-e49c457690a' + Object.keys(roles).indexOf(role);
+    facts.uptime = '10.05';
+    if (verb === 'target-read') Object.assign(facts, faults.clock);
     emitted.set(verb, new Set([...(emitted.get(verb) ?? []), ...Object.keys(facts)]));
     let stdout = records(run, role, verb, facts);
     if (faults.truncateOn === verb) stdout = stdout.slice(0, -1);
@@ -285,6 +288,10 @@ test('truncated, repeated, unanswered, missing-status and timed-out output is in
   for (const faults of [
     { truncateOn: 'target-read' }, { repeatOn: 'target-read' }, { otherRunOn: 'target-read' }, { noStatusOn: 'target-read' },
     { timeoutOn: 'target-read' },
+    { clock: { boot: '4284665f-404b-476a-bb78-e49c457690a1' } },
+    { clock: { boot: '4284665f-404b-476a-bb78-e49c457690a4' } },
+    { clock: { boot: '00000000-0000-0000-0000-000000000000' } },
+    { clock: { uptime: '10.04' } }, { clock: { uptime: 'invalid' } },
   ]) {
     const { code, result, lab } = await execute(faults);
     assert.equal(code, exitCodes.inconclusive, JSON.stringify(faults));

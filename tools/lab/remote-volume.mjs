@@ -231,6 +231,7 @@ const verbLimitS = { preflight: 120, 'target-prepare': 120, 'initiator-connect':
 // parsed facts or throws a VolumeError: refused (a guard said no), inconclusive
 // (timeout, cut or odd output, exit 3) or failed.
 export function labCaller({ run, runner, evidence, touched }) {
+  const clocks = new Map();
   return async function call(role, verb, args = [], { signal } = {}) {
     evidence.event('step', { role, guest: roles[role].guest, verb, args: args.join(' ') });
     const result = await runner({ role, verb, args, timeoutS: verbLimitS[verb] ?? 90, signal });
@@ -251,6 +252,17 @@ export function labCaller({ run, runner, evidence, touched }) {
     if (result.code === 3) fail('inconclusive', 'the guest could not decide');
     if (result.code !== 0) fail('failed', `exit ${result.code}`);
     if (facts.status !== 'ok') fail('inconclusive', 'no status=ok');
+    // Every successful step carries a boot sample from the guest. Keep
+    // these clocks separate. The Mac timestamps the receipt of each reply.
+    const { boot, uptime } = facts;
+    const previous = clocks.get(role);
+    const time = Number(uptime);
+    if (!uuidRe.test(boot ?? '') || /^0[-0]+$/.test(boot) || !/^\d+\.\d{2}$/.test(uptime) ||
+        !Number.isFinite(time) || (previous && (previous.boot !== boot || time < previous.time)) ||
+        [...clocks].some(([name, seen]) => name !== role && seen.boot === boot)) {
+      fail('inconclusive', 'bad guest clock or changed boot');
+    }
+    clocks.set(role, { boot, time });
     evidence.event('facts', { role, verb, facts });
     if (verb === 'preflight') touched.add(role);
     return facts;

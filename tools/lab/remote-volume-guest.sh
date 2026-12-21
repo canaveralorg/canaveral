@@ -754,6 +754,8 @@ main() {
     cleanup:0) verb_cleanup ;;
     *) refuse usage "unknown verb or wrong argument count: $verb" ;;
   esac
+  emit boot "$(cat /proc/sys/kernel/random/boot_id)"
+  emit uptime "$(cut -d' ' -f1 /proc/uptime)"
   emit status ok
 }
 
