@@ -46,7 +46,10 @@ impl<D: VolumeDriver> VolumeDriver for Counted<D> {
 /// A root that a test can reopen, as after a restart, or lose.
 trait Root {
     type Driver: VolumeDriver;
-    fn driver(&self) -> Self::Driver;
+    fn driver_with_limit(&self, max_logical_bytes: u64) -> Self::Driver;
+    fn driver(&self) -> Self::Driver {
+        self.driver_with_limit(LIMITS.max_logical_bytes)
+    }
     /// Replace the root with an empty one, as a restore from an old backup.
     fn lose(&mut self);
 
@@ -71,8 +74,8 @@ struct Fake(FakeVolumes);
 impl Root for Fake {
     type Driver = FakeVolumes;
 
-    fn driver(&self) -> FakeVolumes {
-        self.0.reopen()
+    fn driver_with_limit(&self, max_logical_bytes: u64) -> FakeVolumes {
+        self.0.reopen(max_logical_bytes)
     }
 
     fn lose(&mut self) {
@@ -105,8 +108,14 @@ impl Local {
 impl Root for Local {
     type Driver = LocalVolumeDriver;
 
-    fn driver(&self) -> LocalVolumeDriver {
-        LocalVolumeDriver::new(self.path.clone(), LIMITS)
+    fn driver_with_limit(&self, max_logical_bytes: u64) -> LocalVolumeDriver {
+        LocalVolumeDriver::new(
+            self.path.clone(),
+            canaveral_volume::Limits {
+                max_logical_bytes,
+                ..LIMITS
+            },
+        )
     }
 
     fn lose(&mut self) {
@@ -879,6 +888,41 @@ async fn failed_delete_replays_the_same_dispatch_and_keeps_the_reservation(root:
     assert!(log.iter().all(|call| *call == log[0]));
 }
 
+async fn a_rejected_first_provision_can_be_retired_without_repeated_deletes(root: impl Root) {
+    let f = Fixture::new().await;
+    let host = || storage_host(f.node, root.driver_with_limit(BLOCK));
+    let mut first = host();
+    assert!(matches!(
+        first.allocate(&f.store, f.object).await.unwrap(),
+        StorageStep::Allocated { .. }
+    ));
+    assert_eq!(
+        first.step(&f.store, f.object).await.unwrap(),
+        StorageStep::Reported {
+            operation: VolumeOperation::Provision,
+            event: VolumeEvent::Refused {
+                reason: VolumeRefusal::Rejected
+            },
+        }
+    );
+    assert_eq!(f.floor().await.unwrap().answered_epoch, None);
+    drop(first);
+    f.delete().await;
+    let mut second = host();
+    assert_eq!(
+        second.step(&f.store, f.object).await.unwrap(),
+        StorageStep::Reported {
+            operation: VolumeOperation::Delete,
+            event: VolumeEvent::Deleted,
+        }
+    );
+    assert!(f.floor().await.unwrap().deleted);
+    assert_eq!(
+        second.step(&f.store, f.object).await.unwrap(),
+        StorageStep::Gone
+    );
+}
+
 macro_rules! both {
     ($($test:ident),* $(,)?) => {
         mod fake {
@@ -902,6 +946,7 @@ macro_rules! both {
 
 both!(
     provision_grow_restart_and_delete,
+    a_rejected_first_provision_can_be_retired_without_repeated_deletes,
     lost_report_replays_the_recorded_answer,
     lost_grow_and_delete_reports_replay_after_a_restart,
     out_of_date_dispatch_is_refused_before_the_engine,
@@ -941,39 +986,48 @@ mod local_root {
     }
 
     #[tokio::test]
-    async fn a_rejected_first_provision_can_be_retired_without_repeated_deletes() {
+    async fn a_declined_provision_retires_only_after_the_operator_frees_the_name() {
         let f = Fixture::new().await;
         let root = Local::new();
-        let host = || {
-            super::local_storage_host(
+        let (mut host, calls) = root.counted(f.node);
+        let StorageStep::Allocated { copy } = host.allocate(&f.store, f.object).await.unwrap()
+        else {
+            panic!("the host did not allocate");
+        };
+        let name = root
+            .path
+            .join(format!("volume-{}-{}-1", volume_engine_id(f.object), copy));
+        std::fs::write(&name, b"unowned").unwrap();
+        assert_eq!(
+            host.step(&f.store, f.object).await.unwrap(),
+            refused_as_unowned()
+        );
+        assert_eq!(f.floor().await.unwrap().answered_epoch, None);
+        drop(host);
+        f.delete().await;
+
+        let reopen = || {
+            super::storage_host(
                 f.node,
-                root.path.clone(),
-                canaveral_volume::Limits {
-                    max_logical_bytes: BLOCK,
-                    ..super::LIMITS
+                super::Counted {
+                    inner: root.driver(),
+                    calls: calls.clone(),
                 },
             )
         };
-        let mut first = host();
-        assert!(matches!(
-            first.allocate(&f.store, f.object).await.unwrap(),
-            StorageStep::Allocated { .. }
-        ));
+        for _ in 0..2 {
+            assert_eq!(
+                reopen().step(&f.store, f.object).await.unwrap(),
+                StorageStep::Held(super::VolumeHold::Refused(VolumeRefusal::Missing))
+            );
+            assert_eq!(std::fs::read(&name).unwrap(), b"unowned");
+            assert_eq!(f.volume().await.1, Some((2 * BLOCK, None, true)));
+            assert!(!f.floor().await.unwrap().deleted);
+        }
+        // Only the operator can clear a name the engine did not create.
+        std::fs::remove_file(&name).unwrap();
         assert_eq!(
-            first.step(&f.store, f.object).await.unwrap(),
-            StorageStep::Reported {
-                operation: VolumeOperation::Provision,
-                event: VolumeEvent::Refused {
-                    reason: VolumeRefusal::Rejected
-                },
-            }
-        );
-        assert_eq!(f.floor().await.unwrap().answered_epoch, None);
-        drop(first);
-        f.delete().await;
-        let mut second = host();
-        assert_eq!(
-            second.step(&f.store, f.object).await.unwrap(),
+            reopen().step(&f.store, f.object).await.unwrap(),
             StorageStep::Reported {
                 operation: VolumeOperation::Delete,
                 event: VolumeEvent::Deleted,
@@ -981,9 +1035,13 @@ mod local_root {
         );
         assert!(f.floor().await.unwrap().deleted);
         assert_eq!(
-            second.step(&f.store, f.object).await.unwrap(),
+            reopen().step(&f.store, f.object).await.unwrap(),
             StorageStep::Gone
         );
+        let log = calls.lock().unwrap();
+        assert_eq!(log.len(), 4);
+        assert_eq!(log[1].effect, VolumeEffect::Delete);
+        assert!(log[1..].iter().all(|call| *call == log[1]));
     }
 
     /// A file the engine did not create sits where the copy would live. The

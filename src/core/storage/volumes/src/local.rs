@@ -730,14 +730,24 @@ impl LocalVolumes {
                         && matches!(
                             prior.outcome,
                             Outcome::Refused(
-                                Refusal::Capacity | Refusal::InvalidSize | Refusal::Missing
+                                Refusal::Capacity
+                                    | Refusal::InvalidSize
+                                    | Refusal::Missing
+                                    | Refusal::Ownership
                             )
                         )
                 })
         {
             return Ok(false);
         }
-        Ok(self.unowned_name(id)?.is_none())
+        // Ownership can mean that an unrelated name blocked provision.
+        // Leave it untouched. A later check of the same delete can complete
+        // only after the entire prefix is empty and that absence is durable.
+        if self.unowned_name(id)?.is_some() {
+            return Ok(false);
+        }
+        self.root.sync_names()?;
+        Ok(true)
     }
 
     fn unowned_name(&self, id: Identity) -> Result<Option<Vec<u8>>, Error> {

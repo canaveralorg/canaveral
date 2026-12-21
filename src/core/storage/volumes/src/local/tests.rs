@@ -379,6 +379,34 @@ fn retiring_an_unprovisioned_copy_requires_same_copy_receipts_and_an_empty_prefi
 }
 
 #[test]
+fn a_conflicting_name_must_be_durably_absent_before_retirement() {
+    let (_dir, engine) = fixture();
+    let other = engine.root.path.join(format!("{}99", id(1).prefix()));
+    std::fs::write(&other, b"unowned").unwrap();
+    assert_eq!(
+        engine.provision(req(1, 1), BLOCK, NO).unwrap(),
+        Outcome::Refused(Refusal::Ownership)
+    );
+    let delete = req(2, 1);
+    assert_eq!(
+        engine.delete(delete, NO).unwrap(),
+        Outcome::Refused(Refusal::Missing)
+    );
+    let restored = reopen(&engine).unwrap();
+    assert!(!restored.confirms_unprovisioned_delete(delete, NO).unwrap());
+    assert_eq!(std::fs::read(&other).unwrap(), b"unowned");
+    std::fs::remove_file(&other).unwrap();
+    events(&restored);
+    assert!(restored.confirms_unprovisioned_delete(delete, NO).unwrap());
+    assert!(events(&restored).contains(&FsEvent::DataDirectorySync));
+
+    // The proof is sampled again on replay.
+    std::fs::write(&other, b"another").unwrap();
+    assert!(!restored.confirms_unprovisioned_delete(delete, NO).unwrap());
+    assert_eq!(std::fs::read(other).unwrap(), b"another");
+}
+
+#[test]
 fn an_interrupted_provision_with_another_generation_present_is_uncertain() {
     let (_dir, engine) = fixture();
     engine.cut.set(Some(3));

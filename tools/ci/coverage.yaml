@@ -11671,7 +11671,9 @@ coverage:
           - canaverald::storage_compose::substitution::local::lost_report_replays_the_recorded_answer
           - canaverald::storage_compose::substitution::fake::lost_grow_and_delete_reports_replay_after_a_restart
           - canaverald::storage_compose::substitution::local::lost_grow_and_delete_reports_replay_after_a_restart
-          - canaverald::storage_compose::substitution::local_root::a_rejected_first_provision_can_be_retired_without_repeated_deletes
+          - canaverald::storage_compose::substitution::fake::a_rejected_first_provision_can_be_retired_without_repeated_deletes
+          - canaverald::storage_compose::substitution::local::a_rejected_first_provision_can_be_retired_without_repeated_deletes
+          - canaverald::storage_compose::substitution::local_root::a_declined_provision_retires_only_after_the_operator_frees_the_name
           - canaverald::storage_compose::substitution::fake::failed_delete_replays_the_same_dispatch_and_keeps_the_reservation
           - canaverald::storage_compose::substitution::local::failed_delete_replays_the_same_dispatch_and_keeps_the_reservation
   - capabilities:
@@ -11795,6 +11797,7 @@ coverage:
           - canaveral_volume::local::tests::a_retired_volume_blocks_an_unbound_provision_before_recovery_touches_data
           - canaveral_volume::local::tests::interrupted_provision_with_no_published_name_can_be_retried
           - canaveral_volume::local::tests::retiring_an_unprovisioned_copy_requires_same_copy_receipts_and_an_empty_prefix
+          - canaveral_volume::local::tests::a_conflicting_name_must_be_durably_absent_before_retirement
           - canaveral_volume::local::tests::an_interrupted_provision_with_another_generation_present_is_uncertain
           - canaveral_volume::local::tests::provision_recovery_refuses_a_replacement_without_the_intent_nonce
   - capabilities:

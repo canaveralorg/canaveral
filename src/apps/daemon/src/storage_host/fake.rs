@@ -32,6 +32,7 @@ struct Root {
 pub struct FakeVolumes {
     root: Arc<Mutex<Root>>,
     open: bool,
+    max_logical_bytes: Option<u64>,
     floors: BTreeMap<(Uuid, Uuid), (Version, Version)>,
     deleted: BTreeSet<Uuid>,
 }
@@ -44,9 +45,10 @@ impl FakeVolumes {
     }
 
     /// A closed driver on the same root, as after a host restart.
-    pub fn reopen(&self) -> Self {
+    pub fn reopen(&self, max_logical_bytes: u64) -> Self {
         Self {
             root: Arc::clone(&self.root),
+            max_logical_bytes: Some(max_logical_bytes),
             ..Self::default()
         }
     }
@@ -169,7 +171,11 @@ impl VolumeDriver for FakeVolumes {
             reason: VolumeRefusal::Rejected,
         };
         let live = entry.filter(|entry| !entry.deleted);
-        let valid = |size: u64| size > 0 && size.is_multiple_of(4096);
+        let valid = |size: u64| {
+            size > 0
+                && size.is_multiple_of(4096)
+                && this.max_logical_bytes.is_none_or(|limit| size <= limit)
+        };
         let event = match (call.effect, live) {
             (VolumeEffect::Provision { size_bytes }, None) if entry.is_none() => {
                 if valid(size_bytes) {

@@ -209,10 +209,13 @@ per step. The daemon does not start a reconciliation loop in `serve`.
   from the report before it is sent. A fault closes the driver, and the next
   step reopens the root. Observe samples the current state on every call.
 - **Deletion.** If the first provision was refused before allocating a
-  copy, the local driver checks both receipts and the whole copy prefix
-  before reporting deletion. A missing file by itself never frees a
-  reservation. The host keeps an unconfirmed delete outstanding and
-  reuses its operation ID, so repeated steps consume no new receipts.
+  copy, the local driver checks both receipts and the whole copy prefix.
+  If a conflicting name blocked creation, only the operator can free it.
+  The next check verifies that the prefix is empty and syncs the
+  directory before reporting deletion.
+  A missing file by itself never frees a reservation. The host keeps an
+  unconfirmed delete outstanding and reuses its operation ID, so repeated
+  steps consume no new receipts.
 - **Holds.** The host blocks dispatch for a copy with an attachment grant,
   a stale copy or a floor that disagrees with the dispatch. The host
   holds a final rejection until deletion. It also withholds an answer
