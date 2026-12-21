@@ -3049,47 +3049,38 @@ async fn database_binding_and_receipts_survive_restart_and_snapshot() {
     let Command::V2(create_database) = create_database;
     let Command::V2(bind) = bind;
     for database in [store, receiver] {
-        let versioned = database
-            .read(Query {
+        let queries = [
+            (
+                QueryKind::Get(Subject::Object(object)),
+                View::Resource(desired(2, Some(service.id))),
+            ),
+            (
+                QueryKind::Replay(Box::new(create_database.clone())),
+                View::Replay(Some(unbound.clone())),
+            ),
+            (
+                QueryKind::Replay(Box::new(bind.clone())),
+                View::Replay(Some(bound.clone())),
+            ),
+        ];
+        for (kind, expected) in queries {
+            let query = Query {
                 actor: operator(),
                 at: 0,
-                kind: QueryKind::Get(Subject::Object(object)),
-            })
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            versioned.value,
-            View::Resource(desired(2, Some(service.id)))
-        );
-        assert_eq!(
-            database
-                .read(Query {
-                    actor: operator(),
-                    at: 0,
-                    kind: QueryKind::Replay(Box::new(create_database.clone()))
-                })
-                .await
-                .unwrap()
-                .unwrap()
-                .value,
-            View::Replay(Some(unbound.clone()))
-        );
-        assert_eq!(
-            database
-                .read(Query {
-                    actor: operator(),
-                    at: 0,
-                    kind: QueryKind::Replay(Box::new(bind.clone()))
-                })
-                .await
-                .unwrap()
-                .unwrap()
-                .value,
-            View::Replay(Some(bound.clone()))
-        );
-        // Apply through the store only on the reopened leader. The restored
-        // member serves reads but cannot propose until it is promoted.
+                kind,
+            };
+            // Snapshot installation in this test bypasses the Raft engine.
+            // Inspect the persisted state of that member without a read barrier.
+            let result = if database.marker() == marker {
+                database.read(query).await
+            } else {
+                database
+                    .database
+                    .snapshot(move |rows| read_view(rows, query))
+                    .await
+            };
+            assert_eq!(result.unwrap().unwrap().value, expected);
+        }
         if database.marker() == marker {
             let duplicate = Mutation::CreateDatabase {
                 object: database_object(project, Uuid::from_u128(713)),
