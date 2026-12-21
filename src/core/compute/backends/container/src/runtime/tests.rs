@@ -1532,6 +1532,43 @@ fn refusal_reserve_exhaustion_is_transport_backpressure() {
 }
 
 #[test]
+fn a_lost_create_reply_allows_only_containment_after_directory_loss() {
+    let (dir, fake, mut driver) = fixture();
+    let floors = AuthorityFloors::empty();
+    fake.0.lock().unwrap().lose_reply = true;
+    assert_eq!(
+        driver.create(req(1), replica(), &floors).unwrap(),
+        Outcome::Held
+    );
+    drop(driver);
+    {
+        let mut engine = fake.0.lock().unwrap();
+        assert_eq!(engine.objects.len(), replica().containers.len());
+        engine.directory_authority_lost = true;
+        for object in engine.objects.values_mut() {
+            assert_eq!(object.state, EngineMember::Prepared);
+            object.state = EngineMember::Containable;
+        }
+    }
+    let mut driver = reopen(&dir, &fake);
+    assert_eq!(driver.start(req(2), &floors).unwrap(), Outcome::Held);
+    assert_eq!(
+        driver.stop(req(3), &floors).unwrap(),
+        Outcome::Applied(Effect::Stop)
+    );
+    assert_eq!(
+        driver.destroy(req(4), &floors).unwrap(),
+        Outcome::Applied(Effect::Destroy)
+    );
+    let engine = fake.0.lock().unwrap();
+    assert!(engine.objects.is_empty());
+    assert_eq!(
+        engine.calls,
+        [Effect::Create, Effect::Stop, Effect::Destroy]
+    );
+}
+
+#[test]
 fn directory_authority_loss_keeps_start_held_and_retries_containment() {
     let (dir, fake, mut runtime) = fixture();
     advance(&mut runtime, 1);

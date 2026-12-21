@@ -137,7 +137,10 @@ If startup fails, check the guest's replica unit and the task inventory.
 A `run/cancel-N` directory asks the owner to contain that generation.
 It can appear during the image pull, before the task exists. Only the
 owner can write `run/closed-N` after confirming stop and destruction.
-Keep all mounts and the journal in place if that outcome is uncertain.
+If the engine might have created an object before losing its reply, the
+owner reopens the journal and attempts the same stop and destruction
+without starting a task. It still reports the failed launch. Keep all
+mounts and the journal in place if containment is uncertain.
 
 For a planned stop, end the forward and use `pilot stop`. Check the
 `run/closed-N` marker and empty task inventory before unmounting anything.

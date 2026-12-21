@@ -190,6 +190,19 @@ mod pilot {
         }
     }
 
+    // An uncertain reply can follow an actual engine create. Attempt
+    // containment from the journal even when no task was started.
+    fn require_created(
+        creation: std::result::Result<Outcome, Error>,
+        contain: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        match creation {
+            Ok(Outcome::Held) => finish(applied(Outcome::Held, Effect::Create), contain),
+            Err(error) => finish(Err(error.into()), contain),
+            Ok(outcome) => applied(outcome, Effect::Create),
+        }
+    }
+
     pub(super) fn run() -> Result<()> {
         check_guest()?;
         let args: Vec<_> = std::env::args().skip(1).collect();
@@ -282,16 +295,8 @@ mod pilot {
         if cancel.try_exists()? {
             return Err("launch cancelled during pull".into());
         }
-        applied(
-            runtime.create_with_registry_images(
-                project,
-                request(1),
-                spec,
-                vec![pulled],
-                &floors,
-            )?,
-            Effect::Create,
-        )?;
+        let creation =
+            runtime.create_with_registry_images(project, request(1), spec, vec![pulled], &floors);
         drop(runtime);
         // Only a verified stop authorizes destruction. A held result
         // preserves the journal and leaves the generation without a seal.
@@ -309,14 +314,14 @@ mod pilot {
         };
         // Re-establish ownership from disk before any task can run. If that
         // open fails, try one fresh open exclusively for Stop and Destroy.
+        let recover = || {
+            let (mut owner, _) = open(project, &floors)?;
+            contain(&mut owner)
+        };
+        require_created(creation, recover)?;
         let (mut runtime, output) = match open(project, &floors) {
             Ok(pair) => pair,
-            Err(error) => {
-                return finish(Err(error), || {
-                    let (mut owner, _) = open(project, &floors)?;
-                    contain(&mut owner)
-                });
-            }
+            Err(error) => return finish(Err(error), recover),
         };
         let result = (|| -> Result<()> {
             if attach(&mut runtime, project, execution, &member)? != volumes {
@@ -358,6 +363,33 @@ mod pilot {
             }
         }
         finish(result, || contain(&mut runtime))
+    }
+
+    #[test]
+    fn uncertain_create_requires_containment_and_never_authorises_start() {
+        for creation in [Ok(Outcome::Held), Err(Error::EngineUnavailable)] {
+            let mut attempted = false;
+            let failure = require_created(creation, || {
+                attempted = true;
+                Err("stop held".into())
+            })
+            .unwrap_err();
+            assert!(attempted);
+            assert!(failure.to_string().contains("cleanup failed: stop held"));
+        }
+        let mut closed = false;
+        assert!(require_created(Ok(Outcome::Held), || {
+            closed = true;
+            Ok(())
+        })
+        .is_err());
+        assert!(closed);
+        let unexpected = || panic!("a definitive result needs no recovery");
+        require_created(Ok(Outcome::Applied(Effect::Create)), unexpected).unwrap();
+        assert!(require_created(Ok(Outcome::Failed(Effect::Create)), unexpected).is_err());
+        assert!(
+            require_created(Ok(Outcome::Refused(Refusal::StaleExecution)), unexpected).is_err()
+        );
     }
 
     #[test]

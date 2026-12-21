@@ -588,6 +588,41 @@ fn predecessor_lookup_preserves_transient_errors() {
     ));
 }
 
+fn matches_member_spec(
+    actual: &[u8],
+    recorded: Option<&[u8; 32]>,
+    cleanup: bool,
+    render: impl FnOnce() -> Result<Vec<u8>, Error>,
+) -> Result<bool, Error> {
+    if let (true, Some(expected)) = (cleanup, recorded) {
+        let digest: [u8; 32] = Sha256::digest(actual).into();
+        return Ok(digest == *expected);
+    }
+    // A live start and older journal entries require the original bindings.
+    Ok(actual == render()?)
+}
+
+#[cfg(test)]
+#[test]
+fn only_cleanup_may_use_an_exact_recorded_directory_spec() {
+    let owned = br#"{"mounts":[{"destination":"/config","source":"/original"}]}"#;
+    let changed = br#"{"mounts":[{"destination":"/config","source":"/other"}]}"#;
+    let recorded: [u8; 32] = Sha256::digest(owned).into();
+    let unavailable = || Err(Error::PrivateDirectory);
+    assert!(matches_member_spec(owned, Some(&recorded), true, unavailable).unwrap());
+    // A mismatched digest cannot fall back to a newly rendered spec.
+    assert!(!matches_member_spec(changed, Some(&recorded), true, || Ok(changed.to_vec())).unwrap());
+    assert!(matches!(
+        matches_member_spec(owned, Some(&recorded), false, unavailable),
+        Err(Error::PrivateDirectory)
+    ));
+    assert!(matches!(
+        matches_member_spec(owned, None, true, unavailable),
+        Err(Error::PrivateDirectory)
+    ));
+    assert!(matches_member_spec(owned, None, true, || Ok(owned.to_vec())).unwrap());
+}
+
 fn labels(target: &Target<'_>) -> BTreeMap<String, String> {
     BTreeMap::from([
         (ROOT.into(), target.root.to_string()),
@@ -816,15 +851,12 @@ impl Native {
         if !owned {
             return Ok(false);
         }
-        if cleanup {
-            if let Some(expected) = target.directory_spec_digests.get(&member.name) {
-                let actual: [u8; 32] = Sha256::digest(&spec.value).into();
-                return Ok(actual == *expected);
-            }
-        }
-        // Older journal entries require their original bindings to render
-        // the spec. The container record cannot supply its own expected spec.
-        Ok(spec.value == self.member_spec(target, member, id)?)
+        matches_member_spec(
+            &spec.value,
+            target.directory_spec_digests.get(&member.name),
+            cleanup,
+            || self.member_spec(target, member, id),
+        )
     }
 
     fn member_spec(
