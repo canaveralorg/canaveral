@@ -1778,6 +1778,25 @@ checkpoint. Prefer to lose the current leader second. A surviving
 leader can append an intent after quorum is lost. See the
 [unapplied entry trial](cluster-results.md#two-surviving-voters-with-an-unapplied-entry-on-21-december-2026).
 
+Use `node tools/lab/recovery-pair.mjs < selection.json` twice, before
+timing measurements and again before either power-off. Supply only
+these fields in a private JSON file of at most 64 KiB.
+
+- `voters` lists four objects in slot order with `slot` (`c1` through
+  `c4`) and `nodeId` from the deployment receipt.
+- `checkpoints` maps each of `c2`, `c3` and `c4` to its saved admission's
+  `voter_sets` (an array of arrays of node IDs) and `peers` (only
+  the node IDs from the peer map). Keep the original credentials and
+  checkpoint files on their own guests.
+- Omit `leader` to list eligible pairs. After rollout, confirm all
+  voters agree on the leader and term. Supply the leader's slot as
+  `leader` to select `winner`, `returner`, `firstLoss` and `secondLoss`.
+
+Exit 2 means invalid input. Exit 3 means no pair qualifies. Exit 4
+means every eligible pair includes the leader. On any failure, leave
+the voters up. A choice only plans the trial. The workers and the
+store still have to establish the result.
+
 Power off the two other voters and keep them off. Cleanly stop both
 survivors' normal services. Keep their original databases, credentials
 and identities in place. Index the lower node ID first. Derive both

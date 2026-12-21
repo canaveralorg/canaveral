@@ -16,6 +16,7 @@ import './proof5.test.mjs';
 import './pause-expiry.test.mjs';
 import './proof7-split.test.mjs';
 import './proof7-pin.test.mjs';
+import './recovery-pair.test.mjs';
 import './proof10-outage.test.mjs';
 import './service-upgrade.test.mjs';
 import './service-probe.test.mjs';

@@ -1130,6 +1130,38 @@ coverage:
           - "lab::service upgrade grading is inconclusive on missing evidence or an unseen fence"
           - "lab::service upgrade grading credits a watched stop only when it binds the old permit and the watch was read to its checkpoint"
           - "lab::service upgrade grading fails evidence that carries credentials"
+  # Selection uses projections of a private deployment. Real returns require Linux guests.
+  - capabilities:
+      - feature:lab_recovery_pair_selection
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::recovery pair lists all eligible ordered pairs before the election"
+          - "lab::recovery pair refuses when only c1 is trusted and its ID is highest"
+          - "lab::recovery pair accepts c1 with a lower ID in the same checkpoints"
+          - "lab::recovery pair needs a new leader if every eligible pair contains it"
+          - "lab::recovery pair switches candidates to keep the current leader out"
+          - "lab::recovery pair always puts the current leader second among the losses"
+          - "lab::recovery pair accepts a checkpoint from before the returning voter was promoted"
+          - "lab::recovery pair excludes joint rosters, missing voters, missing peers and reversed IDs"
+          - "lab::recovery pair rejects malformed projections"
+          - "lab::recovery pair CLI keeps rejected input private"
+          - "lab::recovery pair CLI accepts exactly 64 KiB and rejects a longer valid projection"
+          - "lab::recovery pair CLI emits slot names and distinguishes the four outcomes"
+      - job: core/lab-macos
+        tests:
+          - "lab::recovery pair lists all eligible ordered pairs before the election"
+          - "lab::recovery pair refuses when only c1 is trusted and its ID is highest"
+          - "lab::recovery pair accepts c1 with a lower ID in the same checkpoints"
+          - "lab::recovery pair needs a new leader if every eligible pair contains it"
+          - "lab::recovery pair switches candidates to keep the current leader out"
+          - "lab::recovery pair always puts the current leader second among the losses"
+          - "lab::recovery pair accepts a checkpoint from before the returning voter was promoted"
+          - "lab::recovery pair excludes joint rosters, missing voters, missing peers and reversed IDs"
+          - "lab::recovery pair rejects malformed projections"
+          - "lab::recovery pair CLI keeps rejected input private"
+          - "lab::recovery pair CLI accepts exactly 64 KiB and rejects a longer valid projection"
+          - "lab::recovery pair CLI emits slot names and distinguishes the four outcomes"
   # Output grading runs offline. The Apple helper and guest need a physical Mac.
   - capabilities:
       - feature:lab_apple_renewal_evidence

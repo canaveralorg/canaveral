@@ -7,7 +7,7 @@ import { EXIT, MESSAGES, run, selectRecoveryPair } from './recovery-pair.mjs';
 
 const script = fileURLToPath(new URL('./recovery-pair.mjs', import.meta.url));
 const n = k => `10000000-0000-0000-0000-00000000000${k}`;
-const SECRET = 'hunter2-s3cret';
+const SECRET = 'private-test-field-must-not-be-echoed';
 
 // Ascending IDs by slot; every returner lists the lower slots as voters.
 function input({ ids = [1, 2, 3, 4], sets = {}, peers = {}, leader } = {}) {
@@ -21,12 +21,12 @@ function input({ ids = [1, 2, 3, 4], sets = {}, peers = {}, leader } = {}) {
 }
 const cli = (text, args = []) => spawnSync(process.execPath, [script, ...args], { input: text, encoding: 'utf8' });
 
-test('lists every eligible ordered pair without a leader', () => {
+test('recovery pair lists all eligible ordered pairs before the election', () => {
   const r = selectRecoveryPair(input());
   assert.deepEqual(r.pairs, [['c1', 'c2'], ['c1', 'c3'], ['c2', 'c3'], ['c1', 'c4'], ['c2', 'c4'], ['c3', 'c4']]);
 });
 
-test('control: only c1 in every checkpoint but with the largest ID is no pair', () => {
+test('recovery pair refuses when only c1 is trusted and its ID is highest', () => {
   const only = { ids: [4, 1, 2, 3], sets: { 2: [[n(4)]], 3: [[n(4)]], 4: [[n(4)]] },
     peers: { 2: [n(4), n(1)], 3: [n(4), n(2)], 4: [n(4), n(3)] } };
   assert.equal(selectRecoveryPair(input(only)).kind, 'none');
@@ -35,12 +35,12 @@ test('control: only c1 in every checkpoint but with the largest ID is no pair', 
   assert.equal(r.stderr, `${MESSAGES.none}\n`);
 });
 
-test('control: a lower c1 ID makes the same checkpoints eligible', () => {
+test('recovery pair accepts c1 with a lower ID in the same checkpoints', () => {
   const only = { sets: { 2: [[n(1)]], 3: [[n(1)]], 4: [[n(1)]] } };
   assert.deepEqual(selectRecoveryPair(input(only)).pairs, [['c1', 'c2'], ['c1', 'c3'], ['c1', 'c4']]);
 });
 
-test('control: c1,c2 eligible but c2 leads and nothing else is eligible', () => {
+test('recovery pair needs a new leader if every eligible pair contains it', () => {
   const joint = { sets: { 2: [[n(1)]], 3: [[n(1)], [n(1), n(2)]], 4: [[n(1)], [n(1), n(2)]] }, leader: 'c2' };
   assert.equal(selectRecoveryPair(input(joint)).kind, 'leader-change');
   const r = run(JSON.stringify(input(joint)));
@@ -49,7 +49,7 @@ test('control: c1,c2 eligible but c2 leads and nothing else is eligible', () => 
   assert.equal(r.stderr, `${MESSAGES.leaderChange}\n`);
 });
 
-test('control: c1,c2 eligible but c2 leads, another pair is chosen', () => {
+test('recovery pair switches candidates to keep the current leader out', () => {
   const r = selectRecoveryPair(input({ leader: 'c2' }));
   assert.deepEqual(r, { kind: 'chosen', winner: 'c1', returner: 'c3', firstLoss: 'c4', secondLoss: 'c2' });
   const out = run(JSON.stringify(input({ leader: 'c2' })));
@@ -57,7 +57,7 @@ test('control: c1,c2 eligible but c2 leads, another pair is chosen', () => {
   assert.deepEqual(JSON.parse(out.stdout), { winner: 'c1', returner: 'c3', firstLoss: 'c4', secondLoss: 'c2' });
 });
 
-test('with a leader, the other loss comes first and the leader second', () => {
+test('recovery pair always puts the current leader second among the losses', () => {
   for (const leader of ['c1', 'c2', 'c3', 'c4']) {
     const r = selectRecoveryPair(input({ leader }));
     assert.equal(r.kind, 'chosen');
@@ -66,14 +66,14 @@ test('with a leader, the other loss comes first and the leader second', () => {
   }
 });
 
-test('control: a checkpoint before the returner own promotion is bounded and eligible', () => {
+test('recovery pair accepts a checkpoint from before the returning voter was promoted', () => {
   // c2 only knows c1 as voter; its own ID is not in the roster.
   const r = selectRecoveryPair(input({ sets: { 2: [[n(1)]], 3: [[n(2)]], 4: [[n(3)]] } }));
   assert.ok(r.pairs.some(([w, x]) => w === 'c1' && x === 'c2'));
   assert.ok(r.pairs.some(([w, x]) => w === 'c2' && x === 'c3'));
 });
 
-test('joint rosters, a missing winner or peer, and ID order make a pair ineligible', () => {
+test('recovery pair excludes joint rosters, missing voters, missing peers and reversed IDs', () => {
   const joint = selectRecoveryPair(input({ sets: { 2: [[n(1)], [n(1), n(2)]] } }));
   assert.ok(!joint.pairs.some(([, r]) => r === 'c2'));
   const noWinnerVoter = selectRecoveryPair(input({ sets: { 2: [[n(3)]] }, peers: { 2: [n(3), n(2)] } }));
@@ -86,7 +86,7 @@ test('joint rosters, a missing winner or peer, and ID order make a pair ineligib
   assert.ok(!higher.pairs.some(([w, r]) => w === 'c2' && r === 'c3'));
 });
 
-test('rejects malformed input without a pair', () => {
+test('recovery pair rejects malformed projections', () => {
   const good = input();
   const mutate = f => { const x = structuredClone(good); f(x); return x; };
   const cases = [
@@ -122,7 +122,7 @@ test('rejects malformed input without a pair', () => {
   }
 });
 
-test('control: malformed, missing or secret-bearing input is never echoed', () => {
+test('recovery pair CLI keeps rejected input private', () => {
   const withSecret = { ...input(), password: SECRET };
   const idSecret = input(); idSecret.voters[0].nodeId = SECRET;
   const leaderSecret = { ...input(), leader: SECRET };
@@ -140,7 +140,16 @@ test('control: malformed, missing or secret-bearing input is never echoed', () =
   assert.ok(!arg.stderr.includes(SECRET));
 });
 
-test('CLI prints exactly one ID-free JSON object per phase with distinct exits', () => {
+test('recovery pair CLI accepts exactly 64 KiB and rejects a longer valid projection', () => {
+  const padded = JSON.stringify(input()).padEnd(64 * 1024);
+  assert.equal(cli(padded).status, EXIT.ok);
+  const tooLarge = cli(padded + ' ');
+  assert.equal(tooLarge.status, EXIT.invalid);
+  assert.equal(tooLarge.stdout, '');
+  assert.equal(tooLarge.stderr, `${MESSAGES.invalid}\n`);
+});
+
+test('recovery pair CLI emits slot names and distinguishes the four outcomes', () => {
   const first = cli(JSON.stringify(input()));
   assert.equal(first.status, 0);
   assert.equal(first.stderr, '');

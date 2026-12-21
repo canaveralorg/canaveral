@@ -14,7 +14,7 @@
 //   with leader     {"winner":"c1","returner":"c2","firstLoss":"c3","secondLoss":"c4"}
 // Exits: 0 chosen, 2 invalid input, 3 no eligible pair, 4 eligible only if
 // the leader changes. Messages are fixed text; input is never echoed.
-import { readFileSync } from 'node:fs';
+import { readSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 export const SLOTS = ['c1', 'c2', 'c3', 'c4'];
@@ -127,8 +127,19 @@ export function run(text, argv = []) {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  // Read one byte past the limit to distinguish an exact fit from a
+  // truncated projection. Never buffer the rest of an oversized input.
   let text = '';
-  try { text = readFileSync(0, 'utf8'); } catch { /* treated as invalid */ }
+  try {
+    const bytes = Buffer.alloc(MAX_BYTES + 1);
+    let used = 0;
+    while (used < bytes.length) {
+      const count = readSync(0, bytes, used, bytes.length - used);
+      if (count === 0) break;
+      used += count;
+    }
+    if (used <= MAX_BYTES) text = bytes.toString('utf8', 0, used);
+  } catch { /* treated as invalid */ }
   const { code, stdout, stderr } = run(text, process.argv.slice(2));
   process.stdout.write(stdout);
   process.stderr.write(stderr);
