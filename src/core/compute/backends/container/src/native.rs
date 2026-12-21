@@ -2,6 +2,9 @@ mod disk;
 use disk::Disk;
 pub use disk::ImageDiskBudget;
 mod cgroup;
+#[cfg(feature = "native-fixture")]
+use crate::attached_volumes::DirectoryBindings;
+use crate::attached_volumes::DirectoryMount;
 use crate::oci;
 use crate::registry::PulledImage;
 use cgroup::Cgroups;
@@ -104,6 +107,8 @@ pub type Containerd = Runtime;
 
 struct Native {
     shared: Arc<Shared>,
+    #[cfg(feature = "native-fixture")]
+    directories: DirectoryBindings,
     executor: tokio::runtime::Runtime,
     exit_watches: Mutex<BTreeMap<String, rpc::ExitWatch>>,
     output: Arc<OnceLock<output::Collector>>,
@@ -159,6 +164,8 @@ impl Runtime {
         let config_key = config.supervisor_key;
         let output = Arc::new(OnceLock::new());
         let native = Native {
+            #[cfg(feature = "native-fixture")]
+            directories: DirectoryBindings::new(),
             shared: Arc::new(Shared {
                 config,
                 cgroups,
@@ -215,6 +222,11 @@ fn verify_socket(path: &Path, uid: u32) -> Result<(), Error> {
 }
 
 impl Engine for Native {
+    #[cfg(feature = "native-fixture")]
+    fn directory_bindings(&mut self) -> Option<&mut DirectoryBindings> {
+        Some(&mut self.directories)
+    }
+
     fn image_preparer(&self) -> Option<Arc<dyn PrepareImages>> {
         Some(self.shared.clone())
     }
@@ -726,6 +738,35 @@ impl Native {
         cgroup::empty(&group)
     }
 
+    #[cfg(feature = "native-fixture")]
+    fn directory_mounts<'a>(
+        &'a self,
+        target: &Target<'_>,
+        member: &ContainerSpec,
+    ) -> Result<Vec<DirectoryMount<'a>>, Error> {
+        self.directories.mounts(target.execution, member)
+    }
+
+    #[cfg(not(feature = "native-fixture"))]
+    fn directory_mounts(
+        &self,
+        _: &Target<'_>,
+        _: &ContainerSpec,
+    ) -> Result<Vec<DirectoryMount<'_>>, Error> {
+        Ok(Vec::new())
+    }
+
+    fn verify_directories(&self, target: &Target<'_>) -> Result<(), Error> {
+        #[cfg(feature = "native-fixture")]
+        return self.directories.verify(target.execution, target.spec);
+        #[cfg(not(feature = "native-fixture"))]
+        if target.spec.needs_delivery() {
+            Err(Error::PrivateDirectory)
+        } else {
+            Ok(())
+        }
+    }
+
     fn owns_container(
         &self,
         target: &Target<'_>,
@@ -752,6 +793,7 @@ impl Native {
                 &self.cgroups.oci_path(target.root, target.execution, id),
                 &target.execution.owner(),
                 target.network,
+                &self.directory_mounts(target, member)?,
                 &spec.value,
                 std::env::consts::ARCH,
             )?
@@ -779,6 +821,7 @@ impl Native {
 
     async fn inspect(&self, target: &Target<'_>) -> Result<Probe, Error> {
         use EngineMember::*;
+        self.verify_directories(target)?;
         let org = target.execution.namespace();
         let namespace = self.namespace(&org).await?;
         if namespace
@@ -945,6 +988,7 @@ impl Native {
     }
 
     async fn create(&self, target: &Target<'_>) -> Result<(), Error> {
+        self.verify_directories(target)?;
         let _network_pins = target
             .network
             .map(AttachedNetwork::verify)
@@ -1050,6 +1094,7 @@ impl Native {
                         &self.cgroups.oci_path(target.root, target.execution, &id),
                         &target.execution.owner(),
                         target.network,
+                        &self.directory_mounts(target, member)?,
                     )?,
                 }),
                 snapshotter: SNAPSHOTTER.into(),
@@ -1221,6 +1266,7 @@ impl Native {
         prior: uuid::Uuid,
         effect: Effect,
     ) -> Result<(), Error> {
+        self.verify_directories(target)?;
         let containers = self.preceding_containers(target, prior).await?;
         if effect != Effect::Start {
             return self.contain(target, prior, effect).await;
@@ -1254,10 +1300,7 @@ impl Native {
             self.mark(&org, target, container, "starting").await?;
         }
         for (container, member) in containers.iter().zip(&target.spec.containers) {
-            match self
-                .prepare_task(target, &org, &container.id, member.name.as_str())
-                .await
-            {
+            match self.prepare_task(target, &org, &container.id, member).await {
                 Ok(()) => {}
                 Err(Error::EngineRejected) => {
                     // The pinned shim returned a terminal create error. No
@@ -1281,6 +1324,16 @@ impl Native {
                 return Err(Error::NoEffect);
             }
         }
+        #[cfg(feature = "native-fixture")]
+        if self
+            .verify_task_directories(target, &org, &containers)
+            .await
+            .is_err()
+        {
+            self.abort_start(target, prior, &org, &mut containers)
+                .await?;
+            return Err(Error::NoEffect);
+        }
         for container in &containers {
             if let Some(watchdog) = target.watchdog {
                 watchdog
@@ -1288,6 +1341,28 @@ impl Native {
                     .map_err(|_| Error::EngineUnavailable)?;
             }
             self.start_task(target, &org, &container.id).await?;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "native-fixture")]
+    async fn verify_task_directories(
+        &self,
+        target: &Target<'_>,
+        org: &str,
+        containers: &[w::Container],
+    ) -> Result<(), Error> {
+        self.verify_directories(target)?;
+        for (container, member) in containers.iter().zip(&target.spec.containers) {
+            if member.volumes.is_empty() {
+                continue;
+            }
+            let task = required(self.task(org, &container.id).await?)?;
+            if task.state != 1 || !self.task_in_cgroup(target, &container.id, task.pid)? {
+                return Err(Error::EngineUnavailable);
+            }
+            self.directories
+                .verify_task(target.execution, &member.name, task.pid)?;
         }
         Ok(())
     }
@@ -1387,6 +1462,7 @@ impl Native {
         {
             return Err(Error::EngineUnavailable);
         }
+        self.verify_directories(target)?;
         let stamps = [preceding.to_string(), target.stamp.to_string()];
         let mut objects = Vec::new();
         for member in &target.spec.containers {
@@ -1499,7 +1575,7 @@ impl Native {
         target: &Target<'_>,
         org: &str,
         id: &str,
-        member: &str,
+        member: &ContainerSpec,
     ) -> Result<(), Error> {
         if self.task(org, id).await?.is_some() || !self.cgroup_empty(target, id)? {
             return Err(Error::EngineUnavailable);
@@ -1513,10 +1589,11 @@ impl Native {
         if rootfs.is_empty() {
             return Err(Error::EngineUnavailable);
         }
+        self.directory_mounts(target, member)?;
         let [stdout, stderr] = output::task_streams(
             self.output
                 .get()
-                .and_then(|output| output.open_member(target.execution, member, id)),
+                .and_then(|output| output.open_member(target.execution, member.name.as_str(), id)),
             || (self.capture_unavailable)(target.execution),
         );
         required(

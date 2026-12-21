@@ -6,6 +6,8 @@
 #[cfg(any(target_os = "linux", test))]
 mod attached_network;
 #[cfg(any(target_os = "linux", test))]
+mod attached_volumes;
+#[cfg(any(target_os = "linux", test))]
 mod journal;
 pub mod launch;
 #[cfg(target_os = "linux")]

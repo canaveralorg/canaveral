@@ -161,6 +161,11 @@ impl ImagePreparer {
 }
 
 pub(crate) trait Engine: Send {
+    #[cfg(all(target_os = "linux", feature = "native-fixture"))]
+    fn directory_bindings(&mut self) -> Option<&mut crate::attached_volumes::DirectoryBindings> {
+        None
+    }
+
     fn needs_registry_images(&self) -> bool {
         true
     }
@@ -387,6 +392,59 @@ impl Runtime {
         Ok(runtime)
     }
 
+    /// Bind one trusted, dedicated host directory to this exact execution.
+    /// Keep its path and backing mount stable and visible to containerd and
+    /// runc through confirmed destruction. Call this after opening the
+    /// runtime and before creating or recovering a replica with these mounts.
+    /// A recovered execution accepts only its original attachment identity.
+    #[cfg(all(target_os = "linux", feature = "native-fixture"))]
+    pub fn bind_directory(
+        &mut self,
+        project: RegistryProject,
+        execution: Execution,
+        member: &MemberName,
+        destination: &str,
+        source: &Path,
+        read_only: bool,
+    ) -> Result<VolumeMount, Error> {
+        if project.organisation != self.state.organisation
+            || execution.organisation != project.organisation
+        {
+            return Err(Error::PrivateDirectory);
+        }
+        let recorded = if let Some(index) = self.find(execution) {
+            let entry = &self.state.replicas[index];
+            if entry.phase == Phase::Destroyed {
+                return Err(Error::PrivateDirectory);
+            }
+            Some(
+                entry
+                    .spec
+                    .containers
+                    .iter()
+                    .find(|container| container.name == *member)
+                    .and_then(|container| {
+                        container
+                            .volumes
+                            .iter()
+                            .find(|mount| mount.destination == destination)
+                    })
+                    .ok_or(Error::PrivateDirectory)?,
+            )
+        } else {
+            None
+        };
+        self.engine
+            .directory_bindings()
+            .ok_or(Error::PrivateDirectory)?
+            .bind(
+                (self.root, project, execution),
+                member,
+                (destination, source, read_only),
+                recorded,
+            )
+    }
+
     /// Supplies one-use bundles for the same project as the committed
     /// placement, then invokes the ordinary journaled create entry point.
     pub fn create_with_registry_images(
@@ -492,7 +550,7 @@ impl Runtime {
             return Ok(Outcome::Refused(Refusal::ImageNotPrepared));
         }
         self.prepared_images = Some(images);
-        let result = self.create_inner(request, spec, network, floors);
+        let result = self.create_inner(request, spec, network, Some(project), floors);
         self.prepared_images = None;
         result
     }
@@ -853,6 +911,12 @@ impl Runtime {
         {
             return Err(Error::Journal);
         }
+        #[cfg(all(target_os = "linux", feature = "native-fixture"))]
+        if pending.effect == Effect::Destroy {
+            if let Some(bindings) = self.engine.directory_bindings() {
+                bindings.remove(self.state.replicas[index].execution);
+            }
+        }
         Ok(())
     }
 
@@ -1199,11 +1263,26 @@ fn assign_sequence(
 }
 
 impl Runtime {
+    fn delivery_admitted(
+        &mut self,
+        execution: Execution,
+        project: Option<RegistryProject>,
+        spec: &ReplicaSpec,
+    ) -> bool {
+        #[cfg(all(target_os = "linux", feature = "native-fixture"))]
+        if let Some(bindings) = self.engine.directory_bindings() {
+            return bindings.admits(execution, project, spec);
+        }
+        let _ = (execution, project);
+        !spec.needs_delivery()
+    }
+
     fn create_inner(
         &mut self,
         request: Request,
         spec: ReplicaSpec,
         network: Option<AttachedNetwork>,
+        project: Option<RegistryProject>,
         floors: &AuthorityFloors,
     ) -> Result<Outcome, Error> {
         use sha2::{Digest, Sha256};
@@ -1213,12 +1292,29 @@ impl Runtime {
         }
         .map_err(|_| Error::Journal)?;
         let operation = Operation::Create(Sha256::digest(&spec_bytes).into());
-        if let Some(outcome) = self.reply(request, &operation, floors)? {
+        let reply = self.reply(request, &operation, floors)?;
+        let delivery = self.delivery_admitted(request.execution, project, &spec);
+        if let Some(outcome) = reply {
+            if matches!(outcome, Outcome::Applied(Effect::Create) | Outcome::Held) {
+                if !delivery {
+                    return Ok(Outcome::Held);
+                }
+                if outcome == Outcome::Held && spec.needs_delivery() {
+                    if let Some(index) = self.find(request.execution) {
+                        if self.state.replicas[index]
+                            .pending
+                            .is_some_and(|pending| pending.operation == request.operation)
+                        {
+                            return self.retry(index);
+                        }
+                    }
+                }
+            }
             return Ok(outcome);
         }
         let refusal = if spec_bytes.len() > MAX_SPEC_BYTES || !spec.validate() {
             Some(Refusal::InvalidSpec)
-        } else if spec.needs_delivery() {
+        } else if !delivery {
             Some(Refusal::UnsupportedInput)
         } else if self.state.replicas.iter().any(|entry| {
             entry.execution.same_slot(request.execution)
@@ -1308,7 +1404,7 @@ impl ContainerRuntime for Runtime {
         spec: ReplicaSpec,
         floors: &AuthorityFloors,
     ) -> Result<Outcome, Error> {
-        self.create_inner(request, spec, None, floors)
+        self.create_inner(request, spec, None, None, floors)
     }
 
     fn start(&mut self, request: Request, floors: &AuthorityFloors) -> Result<Outcome, Error> {
