@@ -186,7 +186,10 @@
       "apple": "2ad5286f046cf84e6e6d1a85a2ca153a23d8f539f0c3bb6bd8b0ccf8599cdd81",
       "linux": "000f98b9721f39399eed9067ea68706bc9a304a4677f02d6180a46f70bad8263",
       "qemu": "b2db6d07730efc61b169b39b1611cfbcbf8ad6a59a7683d56896fc922febc501",
-      "helper": "f09a19b3470c1cf8d53ca5149b7bd4f3f1725cc8fcd2088d81e927470f28013c"
+      "helper": "f09a19b3470c1cf8d53ca5149b7bd4f3f1725cc8fcd2088d81e927470f28013c",
+      "clock_sampler": "d785185559689948a4d71e06662b6f0ea83ed627e8b4637bf7d43b35d3467db8",
+      "clock_capture": "8d6433edef4e30d0e974240c7846d2164cbdecdfaca251f8648b18f2d8549fec",
+      "move_relay": "92ca00c01f67a18192b9a1f742676a0f0d056a09407dcd27ab3bbfcc3b03e4b7"
     },
     "ordered_media_sha256": "a3df735979a48b8b57576266377353d1a3c870afeea624c2c7b2bfc5597e0495",
     "trials": [
@@ -208,6 +211,7 @@
             "renewed_due_ns": "37875134118500",
             "complete_by_ns": "37878334118500",
             "confirmed_ns": "37875159283125",
+            "echo_ns": "37863165650875",
             "running_ns": "37863177639083",
             "halt_record_ns": "37875147409625",
             "stopped_ns": "37875152121250"
@@ -271,7 +275,8 @@
         },
         "start_utc": "2026-12-21T10:13:38.354Z",
         "end_utc": "2026-12-21T10:17:13.624Z",
-        "original_receipts_sha256": "3056672a2b0f3950e67377beb750feff43d18a41e3f509f01e1140433cc12964"
+        "original_receipts_sha256": "3056672a2b0f3950e67377beb750feff43d18a41e3f509f01e1140433cc12964",
+        "apple_log_sha256": "bcdc595537fcfb7debcd210424ce8ad95b60b8646035bb21586ab35b906e9c9c"
       },
       {
         "apple": "destination",
@@ -303,6 +308,7 @@
             "renewed_due_ns": "38202679766666",
             "complete_by_ns": "38205879766666",
             "confirmed_ns": "38202715048208",
+            "echo_ns": "38190711565833",
             "running_ns": "38190722817666",
             "halt_record_ns": "38202707075000",
             "stopped_ns": "38202709731208"
@@ -354,10 +360,12 @@
         },
         "start_utc": "2026-12-21T10:17:23.259Z",
         "end_utc": "2026-12-21T10:20:58.574Z",
-        "original_receipts_sha256": "7eceba4531d53a73a90c328c5605a147cbf291d073f2dc70b9c49497e8087b52"
+        "original_receipts_sha256": "7eceba4531d53a73a90c328c5605a147cbf291d073f2dc70b9c49497e8087b52",
+        "apple_log_sha256": "0646a1bdd1f159c8779e14aee3a9ea84662f51efcac49e369fb9db07c52a6ff8"
       }
     ],
-    "capture_ref": "bac811582"
+    "capture_ref": "bac811582",
+    "mac_clock_source": "mach_continuous_time"
   },
   "elections": [
     {

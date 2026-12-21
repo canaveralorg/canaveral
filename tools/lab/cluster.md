@@ -579,8 +579,10 @@ complete permit frame, which follows the session echo. It forwards the frame
 without waiting for calibration and exchanges clock frames alongside the running guest's
 traffic. The report stores this extra anchor as `calibrations.destination.permit`.
 
-To map an event, the harness projects the before and after anchors onto
-the Mac's monotonic timeline and intersects their intervals. The destination
+For two Linux owners the harness projects the before and after anchors
+onto the Mac's monotonic timeline and intersects their intervals. A
+[mixed move](#move-between-an-apple-host-and-nested-kvm) requires the
+Mac's continuous clock for every sample. The destination
 also intersects the permit anchor's projection when it is available.
 Without that sample, the before and after bounds alone must establish
 ordering. Each projection widens by up to
@@ -681,6 +683,9 @@ Use fresh private state for each direction.
    exclude earlier host sleep. Take the two outer samples within a second
    of the first and last brackets. The grader widens each Linux projection
    by the full outer sampling delays in the respective directions.
+   Record the clock source and hashes of the sampler and relay. Keep the
+   Apple test's `APPLE_RENEWAL` line and check its echo against both
+   deadlines for the same owner.
    Keep the `linux.before`, `linux.permit` and `linux.after`
    anchors. Sample the middle anchor as soon as the relay forwards the
    [destination setup frame](phase1-evidence-permit.mjs).

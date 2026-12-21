@@ -4351,8 +4351,10 @@ We repeated both directions with the clock comparison from `bac811582`.
 The source grant was at log index 63. We read back retirement at 67,
 the new permit at 70, the destination grant at 76 and release at 80.
 These are separate runs with fresh stores. Each guest booted and ran
-past its first lease. The Apple guest answered an echo after that
-deadline. Neither supervisor received further grants after its renewal.
+past its first lease. The Apple guest answered an echo 32.232 ms after
+that deadline as the source and 33.289 ms after it as the destination.
+The timing record includes both `echo_ns` readings from the Apple test
+logs. Neither supervisor received further grants after its renewal.
 
 | Direction | Coordinator UTC | Latest source bound (Mac s) | Earliest destination request (Mac s) | Minimum separation (ms) |
 | --- | --- | ---: | ---: | ---: |
@@ -4366,11 +4368,14 @@ Mac's continuous clock. The three round trips on h1 took 0.512, 0.372
 and 0.452 ms in the first run and 0.531, 0.548 and 0.506 ms in the
 second. The bounds include the 10 ms Linux uptime resolution and the
 lab's 2,000 ppm relative rate allowance. The table uses the stricter
-grader at `ad0c84c5c` on the same receipts. Both the outer samples and
-the relay used the Mac's continuous clock. Even allowing for a constant
-offset up to the full outer sampling delays, the two owners' intervals
-remained separate. This measures a cooperative restart from identical
-media. It does not show replacement after a physical host failure.
+grader at `ad0c84c5c` on the same receipts. We configured the outer
+samples and the relay to use `mach_continuous_time`. The timing record
+identifies that choice and the hashes of the sampler, capture script
+and relay. The timestamps alone cannot identify the clock. The two
+intervals remained separate after allowing for a constant offset up to
+the full outer sampling delays. This measures a cooperative restart from
+identical media. Replacement after a physical host failure remains untested
+on the Mac.
 
 ### Two leader changes within one lease
 
