@@ -165,10 +165,13 @@ cannot verify as unowned.
 
 After a refused first provision, `confirms_unprovisioned_delete` requires
 a durable no-effect provision refusal and the exact missing-delete receipt
-on the same identity, no entry and no remaining names for that copy. The
-caller must also check that the cluster has never confirmed that copy or
-authorised an attachment. This check issues no copy floor. The cluster
-retires the volume as a whole.
+on the same identity, no entry and no remaining names for that copy.
+An ownership refusal can qualify only after the conflicting names have
+gone. The engine scans the whole copy prefix on every check and flushes
+the directory before accepting the absence. The caller must also check
+that the cluster has never confirmed that copy or authorised an
+attachment. This check issues no copy floor. The cluster retires the
+volume as a whole.
 
 Interrupted grow and delete roll forward only with
 the durable intent and ownership checks. If an attach intent survives, recovery
