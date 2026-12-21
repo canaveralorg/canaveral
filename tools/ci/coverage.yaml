@@ -1189,6 +1189,19 @@ coverage:
           - "lab::tools/lab/apple opts in to renewal as a separate case and keeps the four relay cases"
           - "lab::tools/lab/apple renewal takes no extra arguments and still needs development signing first"
   - capabilities:
+      - feature:lab_watchlist_sync
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::watchlist replays SQLite edits in order after a lost commit reply and restart"
+          - "lab::watchlist keeps edits made during a PostgreSQL snapshot and serializes sync"
+          - "lab::watchlist serves private offline edits and rejects foreign origins and malformed changes"
+      - job: core/lab-macos
+        tests:
+          - "lab::watchlist replays SQLite edits in order after a lost commit reply and restart"
+          - "lab::watchlist keeps edits made during a PostgreSQL snapshot and serializes sync"
+          - "lab::watchlist serves private offline edits and rejects foreign origins and malformed changes"
+  - capabilities:
       - feature:lab_private_media_playback
     checks:
       - job: core/lab-linux
@@ -11598,6 +11611,40 @@ coverage:
           - http::reconcile_dispatch::late_absence_for_an_old_permit_cannot_clean_the_replacement
           - http::reconcile_dispatch::no_second_writer_while_the_old_volume_run_is_held
 
+  - capabilities:
+      - command:CreateDatabase
+      - command:BindDatabase
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::apply::cluster_tests::database_tests::database_roles_scope_and_watch
+          - canaveral_domain::apply::cluster_tests::database_tests::database_intent_validates_scoped_names_and_replays_committed_operations
+          - canaveral_domain::apply::cluster_tests::database_tests::database_binding_requires_current_version_and_live_service_in_project
+          - canaveral_store::snapshot::database_binding_and_receipts_survive_restart_and_snapshot
+  - capabilities:
+      - api:listDatabases
+      - api:getDatabase
+      - api:createDatabase
+      - api:bindDatabase
+    checks:
+      - job: core/foundation
+        tests:
+          - http::tenant_matrix
+          - http::database_http_replay_scope_and_binding_versions
+      - job: core/foundation-store
+        tests:
+          - contract_lint::contract_lint
+  - capabilities:
+      - cli:database
+      - cli:database list
+      - cli:database show
+      - cli:database create
+      - cli:database connect
+      - cli:database disconnect
+    checks:
+      - job: core/foundation
+        tests:
+          - http::database_cli_connects_and_disconnects_the_project_service
   - capabilities:
       - api:listVolumes
       - api:getVolume
