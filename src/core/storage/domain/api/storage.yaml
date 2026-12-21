@@ -1,4 +1,170 @@
 paths:
+  /organisations/{organisationId}/projects/{projectId}/databases:
+    parameters:
+      - {$ref: "#/components/parameters/organisationId"}
+      - {in: path, name: projectId, required: true, schema: {$ref: "#/components/schemas/Id"}}
+    get:
+      operationId: listDatabases
+      x-domain-binding: "QueryKind::List(Databases)"
+      summary: List databases
+      x-authorization:
+        - action: read_database
+          actors: [project_owner, member, viewer]
+          scope: project
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      parameters:
+        - {$ref: "#/components/parameters/ListCursor"}
+        - {$ref: "#/components/parameters/Limit"}
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/DatabasePage"}
+        "400": {$ref: "#/components/responses/Problem400"}
+        "401": {$ref: "#/components/responses/Problem401"}
+        "403": {$ref: "#/components/responses/Problem403"}
+        "404": {$ref: "#/components/responses/Problem404"}
+        "405": {$ref: "#/components/responses/Problem405"}
+        "408": {$ref: "#/components/responses/Problem408"}
+        "409": {$ref: "#/components/responses/Problem409"}
+        "410": {$ref: "#/components/responses/Problem410"}
+        "413": {$ref: "#/components/responses/Problem413"}
+        "415": {$ref: "#/components/responses/Problem415"}
+        "429": {$ref: "#/components/responses/Problem429"}
+        "500": {$ref: "#/components/responses/Problem500"}
+        "503": {$ref: "#/components/responses/Problem503"}
+  /organisations/{organisationId}/projects/{projectId}/databases/{resourceId}:
+    parameters:
+      - {$ref: "#/components/parameters/organisationId"}
+      - {in: path, name: projectId, required: true, schema: {$ref: "#/components/schemas/Id"}}
+      - {in: path, name: resourceId, required: true, schema: {$ref: "#/components/schemas/Id"}}
+    get:
+      operationId: getDatabase
+      x-domain-binding: "QueryKind::Get(Databases)"
+      summary: Read a database
+      x-authorization:
+        - action: read_database
+          actors: [project_owner, member, viewer]
+          scope: project
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/DatabaseResource"}
+          headers:
+            ETag:
+              schema: {type: string, pattern: '^"[1-9][0-9]*"$'}
+        "400": {$ref: "#/components/responses/Problem400"}
+        "401": {$ref: "#/components/responses/Problem401"}
+        "403": {$ref: "#/components/responses/Problem403"}
+        "404": {$ref: "#/components/responses/Problem404"}
+        "405": {$ref: "#/components/responses/Problem405"}
+        "408": {$ref: "#/components/responses/Problem408"}
+        "409": {$ref: "#/components/responses/Problem409"}
+        "410": {$ref: "#/components/responses/Problem410"}
+        "413": {$ref: "#/components/responses/Problem413"}
+        "415": {$ref: "#/components/responses/Problem415"}
+        "429": {$ref: "#/components/responses/Problem429"}
+        "500": {$ref: "#/components/responses/Problem500"}
+        "503": {$ref: "#/components/responses/Problem503"}
+    put:
+      operationId: createDatabase
+      x-domain-binding: "Mutation::CreateDatabase"
+      summary: Create a database
+      description: Records the desired database name and engine. The database starts without a service binding.
+      x-authorization:
+        - action: write_database
+          actors: [project_owner, member]
+          scope: project
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      parameters:
+        - {$ref: "#/components/parameters/OperationId"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/DatabaseSpec"}
+      responses:
+        "201":
+          description: Success
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - {$ref: "#/components/schemas/DatabaseResource"}
+                  - {$ref: "#/components/schemas/PermanentWriteReceipt"}
+          headers:
+            ETag:
+              schema: {type: string, pattern: '^"[1-9][0-9]*"$'}
+        "400": {$ref: "#/components/responses/Problem400"}
+        "401": {$ref: "#/components/responses/Problem401"}
+        "403": {$ref: "#/components/responses/Problem403"}
+        "404": {$ref: "#/components/responses/Problem404"}
+        "405": {$ref: "#/components/responses/Problem405"}
+        "408": {$ref: "#/components/responses/Problem408"}
+        "409": {$ref: "#/components/responses/Problem409"}
+        "410": {$ref: "#/components/responses/Problem410"}
+        "413": {$ref: "#/components/responses/Problem413"}
+        "415": {$ref: "#/components/responses/Problem415"}
+        "429": {$ref: "#/components/responses/Problem429"}
+        "500": {$ref: "#/components/responses/Problem500"}
+        "503": {$ref: "#/components/responses/Problem503"}
+    patch:
+      operationId: bindDatabase
+      x-domain-binding: "Mutation::BindDatabase"
+      summary: Set a database service binding
+      description: Records one desired connection to a service in the same project. Send serviceId as null to disconnect the service.
+      x-authorization:
+        - action: write_database
+          actors: [project_owner, member]
+          scope: project
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      parameters:
+        - {$ref: "#/components/parameters/OperationId"}
+        - {$ref: "#/components/parameters/IfMatch"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/DatabaseBinding"}
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - {$ref: "#/components/schemas/DatabaseResource"}
+                  - {$ref: "#/components/schemas/PermanentWriteReceipt"}
+          headers:
+            ETag:
+              schema: {type: string, pattern: '^"[1-9][0-9]*"$'}
+        "400": {$ref: "#/components/responses/Problem400"}
+        "401": {$ref: "#/components/responses/Problem401"}
+        "403": {$ref: "#/components/responses/Problem403"}
+        "404": {$ref: "#/components/responses/Problem404"}
+        "405": {$ref: "#/components/responses/Problem405"}
+        "408": {$ref: "#/components/responses/Problem408"}
+        "409": {$ref: "#/components/responses/Problem409"}
+        "410": {$ref: "#/components/responses/Problem410"}
+        "412": {$ref: "#/components/responses/Problem412"}
+        "413": {$ref: "#/components/responses/Problem413"}
+        "415": {$ref: "#/components/responses/Problem415"}
+        "428": {$ref: "#/components/responses/Problem428"}
+        "429": {$ref: "#/components/responses/Problem429"}
+        "500": {$ref: "#/components/responses/Problem500"}
+        "503": {$ref: "#/components/responses/Problem503"}
   /organisations/{organisationId}/projects/{projectId}/volumes:
     parameters:
       - {$ref: "#/components/parameters/organisationId"}
@@ -328,6 +494,60 @@ paths:
 
 components:
   schemas:
+    DatabaseBinding:
+      type: object
+      additionalProperties: false
+      required: [serviceId]
+      properties:
+        serviceId:
+          description: The same-project service ID, or null to disconnect.
+          anyOf:
+            - {$ref: '#/components/schemas/Id'}
+            - type: "null"
+    DatabaseEngine:
+      type: string
+      enum: [postgresql, sqlite]
+    DatabaseSpec:
+      type: object
+      additionalProperties: false
+      required: [name, engine]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 63
+          pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+        engine: {$ref: '#/components/schemas/DatabaseEngine'}
+    DatabaseResource:
+      type: object
+      description: Desired database settings and service binding.
+      additionalProperties: false
+      required: [id, project, version, spec, serviceId]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        project: {$ref: '#/components/schemas/ProjectScope'}
+        version: {$ref: '#/components/schemas/Version'}
+        spec: {$ref: '#/components/schemas/DatabaseSpec'}
+        serviceId:
+          anyOf:
+            - {$ref: '#/components/schemas/Id'}
+            - type: "null"
+    DatabasePage:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor, watchCursor]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/DatabaseResource'}
+        nextCursor:
+          anyOf:
+            - {$ref: '#/components/schemas/Cursor'}
+            - type: "null"
+        watchCursor:
+          anyOf:
+            - {$ref: '#/components/schemas/Cursor'}
+            - type: "null"
     VolumeRef:
       type: object
       required: [ id ]

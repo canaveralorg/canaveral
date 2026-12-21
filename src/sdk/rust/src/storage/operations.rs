@@ -11,6 +11,30 @@
 use crate::generated::options::{ListOptions};
 
 crate::operations::operations! {
+    /// List databases.
+    ///
+    /// `listDatabases`: `GET /organisations/{organisationId}/projects/{projectId}/databases`
+    list_databases: LIST_DATABASES
+        (organisation_id, project_id) query [page: ListOptions]
+        -> crate::types::DatabasePage;
+    /// Read a database.
+    ///
+    /// `getDatabase`: `GET /organisations/{organisationId}/projects/{projectId}/databases/{resourceId}`
+    get_database: GET_DATABASE
+        (organisation_id, project_id, resource_id)
+        -> crate::types::DatabaseResource;
+    /// Create a database.
+    ///
+    /// `createDatabase`: `PUT /organisations/{organisationId}/projects/{projectId}/databases/{resourceId}`
+    create_database: CREATE_DATABASE
+        (organisation_id, project_id, resource_id) json [body: crate::types::DatabaseSpec]
+        -> crate::types::CreateDatabaseResponse;
+    /// Set a database service binding.
+    ///
+    /// `bindDatabase`: `PATCH /organisations/{organisationId}/projects/{projectId}/databases/{resourceId}`
+    bind_database: BIND_DATABASE
+        (organisation_id, project_id, resource_id) if_match [version] json [body: crate::types::DatabaseBinding]
+        -> crate::types::BindDatabaseResponse;
     /// List volumes.
     ///
     /// `listVolumes`: `GET /organisations/{organisationId}/projects/{projectId}/volumes`

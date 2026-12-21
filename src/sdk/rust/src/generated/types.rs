@@ -224,6 +224,13 @@ impl Fits for BearerSession {
     }
 }
 
+union! {
+    BindDatabaseResponse {
+        DatabaseResource(DatabaseResource),
+        PermanentWriteReceipt(PermanentWriteReceipt),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BrowserSession {
     #[serde(rename = "delivery")]
@@ -1964,6 +1971,13 @@ string_enum! {
 }
 
 union! {
+    CreateDatabaseResponse {
+        DatabaseResource(DatabaseResource),
+        PermanentWriteReceipt(PermanentWriteReceipt),
+    }
+}
+
+union! {
     CreateRouteResponse {
         RouteResource(RouteResource),
         PermanentWriteReceipt(PermanentWriteReceipt),
@@ -1992,6 +2006,86 @@ union! {
 }
 
 pub type Cursor = String;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DatabaseBinding {
+    #[serde(rename = "serviceId")]
+    pub service_id: Option<Id>,
+}
+
+impl Fits for DatabaseBinding {
+    fn fits(&self) -> bool {
+        true
+            && self.service_id.fits()
+    }
+}
+
+string_enum! {
+    DatabaseEngine {
+        Postgresql => "postgresql",
+        Sqlite => "sqlite",
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DatabasePage {
+    #[serde(rename = "items")]
+    pub items: Vec<DatabaseResource>,
+    #[serde(rename = "nextCursor")]
+    pub next_cursor: Option<Cursor>,
+    #[serde(rename = "watchCursor")]
+    pub watch_cursor: Option<Cursor>,
+}
+
+impl Fits for DatabasePage {
+    fn fits(&self) -> bool {
+        true
+            && self.items.fits()
+            && self.next_cursor.fits()
+            && self.watch_cursor.fits()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DatabaseResource {
+    #[serde(rename = "id")]
+    pub id: Id,
+    #[serde(rename = "project")]
+    pub project: ProjectScope,
+    #[serde(rename = "serviceId")]
+    pub service_id: Option<Id>,
+    #[serde(rename = "spec")]
+    pub spec: DatabaseSpec,
+    #[serde(rename = "version")]
+    pub version: Version,
+}
+
+impl Fits for DatabaseResource {
+    fn fits(&self) -> bool {
+        true
+            && self.id.fits()
+            && self.project.fits()
+            && self.service_id.fits()
+            && self.spec.fits()
+            && self.version.fits()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DatabaseSpec {
+    #[serde(rename = "engine")]
+    pub engine: DatabaseEngine,
+    #[serde(rename = "name")]
+    pub name: String,
+}
+
+impl Fits for DatabaseSpec {
+    fn fits(&self) -> bool {
+        true
+            && self.engine.fits()
+            && self.name.fits()
+    }
+}
 
 union! {
     DeleteRouteResponse {
@@ -7326,6 +7420,7 @@ string_enum! {
         Service => "service",
         Route => "route",
         Volume => "volume",
+        Database => "database",
     }
 }
 
@@ -7372,6 +7467,7 @@ union! {
         ServiceResource(ServiceResource),
         RouteResource(RouteResource),
         VolumeResource(VolumeResource),
+        DatabaseResource(DatabaseResource),
     }
 }
 
@@ -7404,6 +7500,7 @@ pub fn round_trip(
         "AppList" => again::<AppList>(value),
         "AppPage" => again::<AppPage>(value),
         "BearerSession" => again::<BearerSession>(value),
+        "BindDatabaseResponse" => again::<BindDatabaseResponse>(value),
         "BrowserSession" => again::<BrowserSession>(value),
         "BucketUsage" => again::<BucketUsage>(value),
         "CaFingerprint" => again::<CaFingerprint>(value),
@@ -7503,11 +7600,17 @@ pub fn round_trip(
         "ControlSetReportPendingKind" => again::<ControlSetReportPendingKind>(value),
         "ControlSetReportProgressItem" => again::<ControlSetReportProgressItem>(value),
         "ControlSetReportProgressItemPromotionBlocker" => again::<ControlSetReportProgressItemPromotionBlocker>(value),
+        "CreateDatabaseResponse" => again::<CreateDatabaseResponse>(value),
         "CreateRouteResponse" => again::<CreateRouteResponse>(value),
         "CreateServiceResponse" => again::<CreateServiceResponse>(value),
         "CreateVmResponse" => again::<CreateVmResponse>(value),
         "CreateVolumeResponse" => again::<CreateVolumeResponse>(value),
         "Cursor" => again::<Cursor>(value),
+        "DatabaseBinding" => again::<DatabaseBinding>(value),
+        "DatabaseEngine" => again::<DatabaseEngine>(value),
+        "DatabasePage" => again::<DatabasePage>(value),
+        "DatabaseResource" => again::<DatabaseResource>(value),
+        "DatabaseSpec" => again::<DatabaseSpec>(value),
         "DeleteRouteResponse" => again::<DeleteRouteResponse>(value),
         "DeleteServiceResponse" => again::<DeleteServiceResponse>(value),
         "DeleteVmResponse" => again::<DeleteVmResponse>(value),

@@ -19,6 +19,61 @@ use serde::{Deserialize, Serialize};
 use crate::validate::{self, Check, Invalid, Num, Validate};
 use super::types::*;
 
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum BindDatabaseOkBody {
+    DatabaseResource(DatabaseResource),
+    PermanentWriteReceipt(PermanentWriteReceipt),
+}
+
+impl<'de> Deserialize<'de> for BindDatabaseOkBody {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let mut fallback = None;
+        if let Some((variant, valid)) = validate::variant::<DatabaseResource>(&value) {
+            if valid {
+                return Ok(Self::DatabaseResource(variant));
+            }
+            fallback.get_or_insert(Self::DatabaseResource(variant));
+        }
+        if let Some((variant, valid)) = validate::variant::<PermanentWriteReceipt>(&value) {
+            if valid {
+                return Ok(Self::PermanentWriteReceipt(variant));
+            }
+            fallback.get_or_insert(Self::PermanentWriteReceipt(variant));
+        }
+        fallback.ok_or_else(|| serde::de::Error::custom("the value matches no variant of BindDatabaseOkBody"))
+    }
+}
+
+impl Validate for BindDatabaseOkBody {
+    fn validate(&self) -> Result<(), Invalid> {
+        match self {
+            Self::DatabaseResource(value) => value.validate(),
+            Self::PermanentWriteReceipt(value) => value.validate(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BindDatabaseParams {
+    pub organisation_id: Id,
+    pub project_id: Id,
+    pub resource_id: Id,
+}
+
+impl Validate for BindDatabaseParams {
+    fn validate(&self) -> Result<(), Invalid> {
+        self.organisation_id.validate().map_err(|e| e.within("organisationId"))?;
+        self.project_id.validate().map_err(|e| e.within("projectId"))?;
+        self.resource_id.validate().map_err(|e| e.within("resourceId"))?;
+        Ok(())
+    }
+}
+
+pub type BindDatabaseRequest = DatabaseBinding;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CancelEphemeralParams {
@@ -75,6 +130,61 @@ impl Validate for ClearVolumeHoldParams {
 }
 
 pub type ClearVolumeHoldRequest = VolumeRecoveryInput;
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum CreateDatabaseCreatedBody {
+    DatabaseResource(DatabaseResource),
+    PermanentWriteReceipt(PermanentWriteReceipt),
+}
+
+impl<'de> Deserialize<'de> for CreateDatabaseCreatedBody {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let mut fallback = None;
+        if let Some((variant, valid)) = validate::variant::<DatabaseResource>(&value) {
+            if valid {
+                return Ok(Self::DatabaseResource(variant));
+            }
+            fallback.get_or_insert(Self::DatabaseResource(variant));
+        }
+        if let Some((variant, valid)) = validate::variant::<PermanentWriteReceipt>(&value) {
+            if valid {
+                return Ok(Self::PermanentWriteReceipt(variant));
+            }
+            fallback.get_or_insert(Self::PermanentWriteReceipt(variant));
+        }
+        fallback.ok_or_else(|| serde::de::Error::custom("the value matches no variant of CreateDatabaseCreatedBody"))
+    }
+}
+
+impl Validate for CreateDatabaseCreatedBody {
+    fn validate(&self) -> Result<(), Invalid> {
+        match self {
+            Self::DatabaseResource(value) => value.validate(),
+            Self::PermanentWriteReceipt(value) => value.validate(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateDatabaseParams {
+    pub organisation_id: Id,
+    pub project_id: Id,
+    pub resource_id: Id,
+}
+
+impl Validate for CreateDatabaseParams {
+    fn validate(&self) -> Result<(), Invalid> {
+        self.organisation_id.validate().map_err(|e| e.within("organisationId"))?;
+        self.project_id.validate().map_err(|e| e.within("projectId"))?;
+        self.resource_id.validate().map_err(|e| e.within("resourceId"))?;
+        Ok(())
+    }
+}
+
+pub type CreateDatabaseRequest = DatabaseSpec;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1126,6 +1236,23 @@ impl Validate for GetControlSetParams {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetDatabaseParams {
+    pub organisation_id: Id,
+    pub project_id: Id,
+    pub resource_id: Id,
+}
+
+impl Validate for GetDatabaseParams {
+    fn validate(&self) -> Result<(), Invalid> {
+        self.organisation_id.validate().map_err(|e| e.within("organisationId"))?;
+        self.project_id.validate().map_err(|e| e.within("projectId"))?;
+        self.resource_id.validate().map_err(|e| e.within("resourceId"))?;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GetEphemeralParams {
     pub organisation_id: Id,
     pub project_id: Id,
@@ -1877,6 +2004,28 @@ impl Validate for IssueSetupCredentialParams {
 }
 
 pub type IssueSetupCredentialRequest = SetupIssuePut;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListDatabasesParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u64>,
+    pub organisation_id: Id,
+    pub project_id: Id,
+}
+
+impl Validate for ListDatabasesParams {
+    fn validate(&self) -> Result<(), Invalid> {
+        self.cursor.validate().map_err(|e| e.within("cursor"))?;
+        validate::field(&self.limit, "limit", &[Check::Minimum(Num::Int(1)), Check::Maximum(Num::Int(200))])?;
+        self.limit.validate().map_err(|e| e.within("limit"))?;
+        self.organisation_id.validate().map_err(|e| e.within("organisationId"))?;
+        self.project_id.validate().map_err(|e| e.within("projectId"))?;
+        Ok(())
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -3961,6 +4110,98 @@ pub enum CreateProjectResponse {
 }
 
 impl CreateProjectResponse {
+    /// The HTTP status.
+    pub fn status(&self) -> u16 {
+        match self {
+            Self::Created(_) => 201,
+        }
+    }
+
+    /// The JSON body, or `None` for a status without one.
+    pub fn to_json(&self) -> Result<Option<Vec<u8>>, serde_json::Error> {
+        match self {
+            Self::Created(body) => serde_json::to_vec(body).map(Some),
+        }
+    }
+}
+
+/// The successes of `listDatabases`, one variant per status.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ListDatabasesResponse {
+    /// 200
+    Ok(DatabasePage),
+}
+
+impl ListDatabasesResponse {
+    /// The HTTP status.
+    pub fn status(&self) -> u16 {
+        match self {
+            Self::Ok(_) => 200,
+        }
+    }
+
+    /// The JSON body, or `None` for a status without one.
+    pub fn to_json(&self) -> Result<Option<Vec<u8>>, serde_json::Error> {
+        match self {
+            Self::Ok(body) => serde_json::to_vec(body).map(Some),
+        }
+    }
+}
+
+/// The successes of `getDatabase`, one variant per status.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GetDatabaseResponse {
+    /// 200
+    Ok(DatabaseResource),
+}
+
+impl GetDatabaseResponse {
+    /// The HTTP status.
+    pub fn status(&self) -> u16 {
+        match self {
+            Self::Ok(_) => 200,
+        }
+    }
+
+    /// The JSON body, or `None` for a status without one.
+    pub fn to_json(&self) -> Result<Option<Vec<u8>>, serde_json::Error> {
+        match self {
+            Self::Ok(body) => serde_json::to_vec(body).map(Some),
+        }
+    }
+}
+
+/// The successes of `bindDatabase`, one variant per status.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BindDatabaseResponse {
+    /// 200
+    Ok(BindDatabaseOkBody),
+}
+
+impl BindDatabaseResponse {
+    /// The HTTP status.
+    pub fn status(&self) -> u16 {
+        match self {
+            Self::Ok(_) => 200,
+        }
+    }
+
+    /// The JSON body, or `None` for a status without one.
+    pub fn to_json(&self) -> Result<Option<Vec<u8>>, serde_json::Error> {
+        match self {
+            Self::Ok(body) => serde_json::to_vec(body).map(Some),
+        }
+    }
+}
+
+/// The successes of `createDatabase`, one variant per status.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CreateDatabaseResponse {
+    /// 201
+    Created(CreateDatabaseCreatedBody),
+}
+
+impl CreateDatabaseResponse {
     /// The HTTP status.
     pub fn status(&self) -> u16 {
         match self {

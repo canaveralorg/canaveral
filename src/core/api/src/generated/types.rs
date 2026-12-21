@@ -2982,6 +2982,103 @@ impl Validate for Cursor {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DatabaseBinding {
+    #[serde(deserialize_with = "validate::present")]
+    pub service_id: Option<Id>,
+}
+
+impl Validate for DatabaseBinding {
+    fn validate(&self) -> Result<(), Invalid> {
+        self.service_id.validate().map_err(|e| e.within("serviceId"))?;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum DatabaseEngine {
+    #[serde(rename = "postgresql")]
+    Postgresql,
+    #[serde(rename = "sqlite")]
+    Sqlite,
+}
+
+impl DatabaseEngine {
+    pub const ALL: &'static [Self] = &[Self::Postgresql, Self::Sqlite];
+
+    /// The value on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Postgresql => "postgresql",
+            Self::Sqlite => "sqlite",
+        }
+    }
+}
+
+impl Validate for DatabaseEngine {
+    fn validate(&self) -> Result<(), Invalid> {
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DatabasePage {
+    pub items: Vec<DatabaseResource>,
+    #[serde(deserialize_with = "validate::present")]
+    pub next_cursor: Option<Cursor>,
+    #[serde(deserialize_with = "validate::present")]
+    pub watch_cursor: Option<Cursor>,
+}
+
+impl Validate for DatabasePage {
+    fn validate(&self) -> Result<(), Invalid> {
+        self.items.validate().map_err(|e| e.within("items"))?;
+        self.next_cursor.validate().map_err(|e| e.within("nextCursor"))?;
+        self.watch_cursor.validate().map_err(|e| e.within("watchCursor"))?;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DatabaseResource {
+    pub id: Id,
+    pub project: ProjectScope,
+    #[serde(deserialize_with = "validate::present")]
+    pub service_id: Option<Id>,
+    pub spec: DatabaseSpec,
+    pub version: Version,
+}
+
+impl Validate for DatabaseResource {
+    fn validate(&self) -> Result<(), Invalid> {
+        self.id.validate().map_err(|e| e.within("id"))?;
+        self.project.validate().map_err(|e| e.within("project"))?;
+        self.service_id.validate().map_err(|e| e.within("serviceId"))?;
+        self.spec.validate().map_err(|e| e.within("spec"))?;
+        self.version.validate().map_err(|e| e.within("version"))?;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DatabaseSpec {
+    pub engine: DatabaseEngine,
+    pub name: String,
+}
+
+impl Validate for DatabaseSpec {
+    fn validate(&self) -> Result<(), Invalid> {
+        self.engine.validate().map_err(|e| e.within("engine"))?;
+        validate::field(&self.name, "name", &[Check::MinLength(1), Check::MaxLength(63), Check::Pattern("^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")])?;
+        self.name.validate().map_err(|e| e.within("name"))?;
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum DisplayControl {
@@ -11076,10 +11173,12 @@ pub enum WatchSubjectKind {
     Route,
     #[serde(rename = "volume")]
     Volume,
+    #[serde(rename = "database")]
+    Database,
 }
 
 impl WatchSubjectKind {
-    pub const ALL: &'static [Self] = &[Self::Installation, Self::Node, Self::Organisation, Self::OrganisationMember, Self::Project, Self::ProjectMember, Self::ProjectKey, Self::SetupAudit, Self::Ephemeral, Self::Vm, Self::Service, Self::Route, Self::Volume];
+    pub const ALL: &'static [Self] = &[Self::Installation, Self::Node, Self::Organisation, Self::OrganisationMember, Self::Project, Self::ProjectMember, Self::ProjectKey, Self::SetupAudit, Self::Ephemeral, Self::Vm, Self::Service, Self::Route, Self::Volume, Self::Database];
 
     /// The value on the wire.
     pub fn as_str(self) -> &'static str {
@@ -11097,6 +11196,7 @@ impl WatchSubjectKind {
             Self::Service => "service",
             Self::Route => "route",
             Self::Volume => "volume",
+            Self::Database => "database",
         }
     }
 }
@@ -11148,6 +11248,7 @@ pub enum WatchUpsertResource {
     ServiceResource(ServiceResource),
     RouteResource(RouteResource),
     VolumeResource(VolumeResource),
+    DatabaseResource(DatabaseResource),
 }
 
 impl<'de> Deserialize<'de> for WatchUpsertResource {
@@ -11232,6 +11333,12 @@ impl<'de> Deserialize<'de> for WatchUpsertResource {
             }
             fallback.get_or_insert(Self::VolumeResource(variant));
         }
+        if let Some((variant, valid)) = validate::variant::<DatabaseResource>(&value) {
+            if valid {
+                return Ok(Self::DatabaseResource(variant));
+            }
+            fallback.get_or_insert(Self::DatabaseResource(variant));
+        }
         fallback.ok_or_else(|| serde::de::Error::custom("the value matches no variant of WatchUpsertResource"))
     }
 }
@@ -11252,6 +11359,7 @@ impl Validate for WatchUpsertResource {
             Self::ServiceResource(value) => value.validate(),
             Self::RouteResource(value) => value.validate(),
             Self::VolumeResource(value) => value.validate(),
+            Self::DatabaseResource(value) => value.validate(),
         }
     }
 }
