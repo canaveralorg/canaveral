@@ -370,6 +370,12 @@ no authority to shut down a production voter.
 
 ## Ingress revocation catch-up evidence
 
+The [Linux trial with a directly attached VM](../tools/lab/cluster-results.md#direct-ingress-to-a-protected-vm-on-21-december-2026)
+records the live interruption and recovery. The stream client tests
+check the frame format, the guest and retained replies, and the choice
+of one persistent connection per backend. A reply on a different
+connection after a timeout still counts towards that backend's total.
+
 [Proof 9](../tools/lab/cluster.md#phase-1-proof-9-ingress-expiry-and-catch-up)
 needs a message-level fixture beside the live cut. The
 [catch-up fixture](../src/apps/daemon/src/node_enrolment/ingress/catch_up_tests.rs)

@@ -1898,8 +1898,9 @@ the existing single-voter ingress issuer, an enrolled Linux ingress
 node and separate client and backend paths.
 Stage the phase 1 runtime above and use a control link that can be cut
 independently of the ingress data path. Phase 1 acceptance requires the
-stateless VM on the integrated workload network. The existing TCP service
-fixture can rehearse the cut while that integration is pending. The opaque
+stateless VM on the integrated workload network. The
+[direct variant](cluster-results.md#direct-ingress-to-a-protected-vm-on-21-december-2026)
+attaches the VM to a Service replica's allocated port in the lab. The opaque
 relay is disconnected in production. Run its trial separately once it has
 an integrated grant and packet path.
 

@@ -3734,3 +3734,112 @@ marker had SHA-256
 `c3f0c4ca90d6a42d8429d077033309b90e84bccae627d445322d42b8110d640f`.
 The maintenance path still uses a test companion and assumed timing.
 The run grants no production shutdown authority.
+
+## Direct ingress to a protected VM on 21 December 2026
+
+**The Linux lab passed the ingress case of item 9.** The ingress
+host missed a committed revocation. Forwarding stopped before its mesh
+lease expired. When forwarding resumed, only the retained backend
+answered. A comparison without a revocation saw the VM answer again.
+
+Three Ubuntu 24.04 ARM64 guests on one Mac ran the
+[direct attachment trial](cluster.md#phase-1-proof-9-ingress-expiry-and-catch-up).
+They used the supervised binaries built from `923374e74`. The guest
+image came from `0cdba9c51` and the clients from `b4e21695d`. The same
+image and binaries served both runs. The installation had one voter
+on c1, ingress and the retained responder on h1, and the protected VM
+on h2. We published a TCP Route to the Service on h1's port 9000,
+reachable only by c1 and h1.
+
+The stateless nested KVM guest owned the Service replica's address
+`10.128.0.2`, its MAC and ports 8080 and 8090. The task namespace
+bridged the project veth to the TAP. No host process forwarded bytes
+to the VM. The guest accepted data only from the ingress attachment
+at `10.128.0.67`. Its health check and the independent counter reader
+used separate ports. The other backend was `10.128.0.66`. Both
+replicas reported Ready and the listener reported serving before
+the interruption.
+
+### Comparison without a revocation
+
+The first run used clients from `0cdba9c51`. The runner required the
+listener to report serving again during the interruption. Control
+already reported pending during the cut. The runner exited with an
+error, and we verified that there was no request, commit or
+acknowledgement file. The voter test ended with an error when we
+stopped it before a revocation. This run cannot establish revocation.
+
+The two 34 s cuts still showed what happened without it. Both clients'
+persistent connections initially went to the retained backend. New
+connections reached the VM. The VM supplied 35 replies before expiry
+and 167 after reconnection. We repeated the trial with fresh guests
+and required a persistent stream to each backend on each client before
+interrupting control. The runner checked the original claim generation
+during the cut.
+
+### Revocation while both hosts missed control
+
+We interrupted only the TCP connection to port 18443 on c1 from
+each host. The cuts dropped 250 packets on h1 and 196 on h2. The
+test voter committed the revocation of h2's mesh key through the store,
+checked that h1 still owed an acknowledgement, and recorded receipt
+of that acknowledgement against the same revision. Neither host saw
+revision 776 during its interruption. Both held VM streams still
+returned replies for over five seconds after the commit.
+
+| Event | Machine | Time since boot (s) |
+| --- | --- | ---: |
+| Ingress control cut active | h1 | 197.07 |
+| Last reply on a new connection before the gap | h1 | 198.74 |
+| Next new connection refused | h1 | 198.89 |
+| First empty admission set observed | h1 | 199.57 |
+| Backend control cut active | h2 | 164.32 |
+| Revocation 776 read back | c1 | 244.912527690 |
+| Last reply from the VM on the held stream | c1 | 250.67 |
+| Last reply from the VM on the held stream | h1 | 211.03 |
+| Next request on that stream timed out | h1 | 211.58 |
+| Mesh deadline at revision 716 | h1 | 213.544641515 |
+| First expired mesh report observed | h1 | 213.55 |
+| First empty flow set observed after expiry | h1 | 213.65 |
+| Mesh deadline at revision 769 | h2 | 183.784835575 |
+| Ingress control link restored | h1 | 231.08 |
+| Open mesh grant at revision 843 observed | h1 | 231.86 |
+| Acknowledgement of 776 read back | c1 | 271.595532821 |
+| Backend control link restored | h2 | 198.34 |
+| Only the retained address in the reopened packet gate | h1 | 238.35 |
+| First retained reply after the gap | h1 | 238.39 |
+| First retained reply after the gap | c1 | 278.03 |
+
+The ingress clock is the relevant clock for expiry. The next request on the held
+stream to the VM timed out about 1.96 s before the mesh deadline.
+The live samples do not isolate which restriction stopped traffic first.
+The recorded uptime resolution was 10 ms. Paired UTC and boot readings
+on each host varied in offset by at most 10 ms. The two mesh deadlines
+were about 10.1 s apart, with the backend expiring later. The first
+successful post-gap request on c1 started at 278.02 s, over 6.42 s
+after c1 read back the acknowledgement on that same clock.
+
+| Client | Attempts | VM replies | Retained replies | No reply | Retained replies after reopening |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| h1 | 3,714 | 395 | 1,985 | 1,334 | 1,605 |
+| c1 | 3,643 | 374 | 1,968 | 1,301 | 1,579 |
+
+The VM processed 769 tagged requests on 44 connections. Its final
+request was at 31.327320181 s on the nested guest clock. All 532
+independent counter reads reached the same boot. The final 336 saw
+no change to either count through 81.834170663 s. The independent
+reader finished about 11.2 s before the clients. The clients saw only
+retained replies in that final interval. All 525 packet
+gate reads succeeded. Each showed three default-drop chains. Both
+backend tuples appeared together before expiry. No later read after
+expiry showed the revoked tuple. Both control cuts were gone, the
+listener closed on withdrawal and the voter and VM tests exited
+successfully.
+
+The [message-level fixture](../../docs/testing.md#ingress-revocation-catch-up-evidence)
+separately checks the precise lease boundary and a stale snapshot
+arriving after a fresh mesh grant. The cut did not force that order.
+The VM attachment, supervisor grant and administrative revocation
+were test inputs. The Route still names a Service. This trial covers
+Linux ingress only. It does not establish a public VM Route API,
+operator revocation command or a working relay.
