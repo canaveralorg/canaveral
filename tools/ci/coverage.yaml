@@ -13215,6 +13215,8 @@ coverage:
   - capabilities:
       - membership-op:applied_departure
     checks:
+      # The departing voter's trust watch must publish the exact committed
+      # revision without its issuer. The SQLite departure must match it.
       - job: core/foundation
         tests:
           - canaverald-bin::node_enrolment::control::renewal_replication_tests::departed_voter_listener_drops_its_ca_after_applying_its_departure
