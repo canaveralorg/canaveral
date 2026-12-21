@@ -130,6 +130,10 @@ pub(super) struct Endpoint {
     /// This node's wall clock in Unix seconds, for approval windows.
     now: u64,
     pledge: Mutex<Option<Claim>>,
+    // Each offline store operation opens the file exclusively. A claim's
+    // reply and the peer's rival claim can arrive at the same endpoint in
+    // either order. Serialize only local opens, never the network exchange.
+    local_open: tokio::sync::Mutex<()>,
 }
 
 /// The store identity a channel proved.
@@ -199,6 +203,7 @@ impl Endpoint {
             timeout,
             now,
             pledge: Mutex::new(None),
+            local_open: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -208,6 +213,7 @@ impl Endpoint {
         &self,
         approval: SignedRecoveryApproval,
     ) -> Result<Receipt, SurrenderError> {
+        let _open = self.local_open.lock().await;
         let receipt = intake(
             RecoveryEntry::Enabled,
             &self.store,
@@ -270,9 +276,12 @@ impl Endpoint {
     /// is read back from this survivor's own store, never from memory, so
     /// the confirmation cannot precede the record.
     pub(super) async fn confirm(&self) -> Result<Receipt, ExchangeError> {
-        let receipts = collected_receipts(&self.store, self.local)
-            .await
-            .map_err(ExchangeError::Surrender)?;
+        let receipts = {
+            let _open = self.local_open.lock().await;
+            collected_receipts(&self.store, self.local)
+                .await
+                .map_err(ExchangeError::Surrender)?
+        };
         let receipt = match receipts.as_slice() {
             [_, receipt] if receipt.local == marker(self.peer.identity) => receipt.clone(),
             _ => {
@@ -294,6 +303,7 @@ impl Endpoint {
         peer: StoreMarker,
         reply: Reply,
     ) -> Result<[Receipt; 2], ExchangeError> {
+        let _open = self.local_open.lock().await;
         match reply {
             Reply::Converted(receipt) => record_receipt(&self.store, self.local, peer, receipt)
                 .await
@@ -360,6 +370,7 @@ impl Endpoint {
         if claim.receipt.intent != super::approval_intent(&claim.approval.approval) {
             return Reply::Refused(refusal_reason(SurrenderError::ReceiptMismatch).to_owned());
         }
+        let _open = self.local_open.lock().await;
         match intake(
             RecoveryEntry::Enabled,
             &self.store,

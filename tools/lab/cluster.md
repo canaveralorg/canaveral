@@ -1714,6 +1714,54 @@ trial separate from the [detached store checks](../../docs/testing.md#recovery-b
 It exercises process death and recovery messages between Linux guests.
 Live daemon recovery and a returning workload need their own evidence.
 
+### Competing workers on stopped voter copies
+
+Use the [private copy procedure](../../docs/testing.md#recovery-by-approval)
+on a four-voter lab deployment with the measured profile already applied.
+Stop two voters and keep them off. Cleanly stop both survivors' normal
+services. Keep their original databases, credentials and identities in
+place. Index the lower node ID first. For the return trial, choose a pair
+where the lower voter is already in the other's admission checkpoint.
+Derive and approve each candidate on the same cut. Give the two approvals
+enough time for all worker phases and the independent comparison.
+
+Run the following ignored entries in the store test binary, one exact
+test per process, with `--nocapture`. Keep directories private (0700),
+files at 0600 and each phase's full output private.
+
+1. Give `peer_exchange_lab::lab_prepare_pair` an absolute
+   `CANAVERAL_LAB_PAIR_INPUT` with only `lower.identity.json`,
+   `higher.identity.json`, `lower.approval.json` and `higher.approval.json`.
+   Set `CANAVERAL_LAB_PREPARE_DIR` to a new sibling path. This generates
+   fresh trial TLS credentials. Move each role directory to its own
+   guest and add a private copy of that voter's cold database as
+   `store.db`. No deployment key goes into either worker directory.
+2. Run `peer_exchange_lab::lab_pair_worker` on both guests together.
+   Set `CANAVERAL_LAB_DIR` to the guest's role directory,
+   `CANAVERAL_LAB_BIND` and `CANAVERAL_LAB_PEER` to the corresponding
+   guest addresses with port 21846, and `CANAVERAL_LAB_PHASE` to the
+   phase. Use the same binary on both sides. In `claim` require the
+   higher worker's exact `LAB-MARKER higher-converted-durable` line
+   before killing that worker. In `restart` require
+   `LAB-MARKER higher-receipt-confirmed` before killing it again.
+   Verify each child's signal exit and the lower worker's normal exit.
+   In `reopen` require both workers to exit successfully and each to
+   produce a new `export.db`. Neither worker publishes.
+3. Use the [competing worker check](../../docs/testing.md#recovery-by-approval)
+   on the winner. Keep the two original filesets and cold exports
+   separate. Use the same selectors on the store and both companions.
+   Set `CVL_RETURN_PAIR` to the ordered slots (for example `c1,c3`),
+   `CVL_RETURN_WINNER` and `CVL_RETURN_OTHER` to the corresponding node
+   IDs, and `CVL_RETURN_C1` and `CVL_RETURN_C2` to their corresponding
+   addresses. Each role requires `CVL_TEST_PHASE1_RETURN` set to
+   `disposable-cN-only` for its own slot. The four-voter proof comes from
+   the frozen stores. The returner's checkpoint pins the destination.
+
+This is a test of the store and the guest companions. The workers use
+trial certificates. The return connection uses the installed enrolment.
+The losing store is a private copy, and its original installation does
+not switch epochs. Discard all trial materials and guests after grading.
+
 ## Rehearse a planned control outage (proof 10)
 
 Use a fresh, disposable phase 1 installation on c1, h1 and h2. Keep

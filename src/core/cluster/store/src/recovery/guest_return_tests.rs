@@ -1,4 +1,5 @@
-//! One real returning guest, restricted to a disposable c1 and a private copy.
+//! One real returning guest, restricted to disposable lab control slots and
+//! a private copy.
 //!
 //! The store trusts evidence supplied by a same-user companion over a
 //! private Unix socket. The peer UID does not identify a particular process
@@ -256,7 +257,7 @@ pub(super) async fn require_lab_profile(
     Ok(())
 }
 
-fn guard(root: &Path) -> Result<u32, Refusal> {
+fn guard(root: &Path, slot: &str) -> Result<u32, Refusal> {
     let marker = Path::new("/etc/canaveral-lab-guest")
         .symlink_metadata()
         .or_else(|_| refuse("missing disposable guest marker"))?;
@@ -272,8 +273,8 @@ fn guard(root: &Path) -> Result<u32, Refusal> {
             .as_deref()
             .ok()
             .map(str::trim)
-            != Some("lima-cvl-lab-c1")
-        || std::env::var("CVL_TEST_PHASE1_RETURN").as_deref() != Ok("disposable-c1-only")
+            != Some(format!("lima-cvl-lab-{slot}").as_str())
+        || std::env::var("CVL_TEST_PHASE1_RETURN").ok() != Some(format!("disposable-{slot}-only"))
         || std::env::var(OPT_IN).as_deref() != Ok(OPT_IN_VALUE)
         || std::env::var_os(STAGE).is_some()
         || root != Path::new(DIR)
@@ -288,7 +289,7 @@ async fn run_guest(
     root: &Path,
     work: &Path,
     owner: u32,
-    workers: Option<&Inputs>,
+    workers: Option<&competing::Trial>,
 ) -> Result<Report, Refusal> {
     let digest = std::env::var(SUMS_DIGEST).map_err(|_| Refusal("missing input digest".into()))?;
     let inputs = Inputs::open(root, private_directory(work, Some(owner))?, &digest)?;
@@ -337,13 +338,14 @@ async fn run_guest(
         .as_secs();
     let taken = match workers {
         None => take_in(&cut, approvals, now, Flow::Sequential, &mut report).await?,
-        Some(exports) => {
+        Some(trial) => {
             let directory = work.join("workers");
             fs::DirBuilder::new()
                 .mode(0o700)
                 .create(&directory)
                 .or_else(|_| refuse("could not create the worker copy directory"))?;
-            let copies = exports.copy_survivors(&directory).await?;
+            let copies = trial.exports.copy_survivors(&directory).await?;
+            trial.check(&copies)?;
             competing::accept_exports(&mut cut, approvals, now, copies, &mut report).await?
         }
     };
@@ -415,8 +417,8 @@ async fn run_guest(
     result.or_else(|_| refuse("guest trial timed out"))??;
     watch.unchanged(&published.target, expected.marker, "stopped")?;
     inputs.unchanged()?;
-    if let Some(exports) = workers {
-        exports.unchanged()?;
+    if let Some(trial) = workers {
+        trial.exports.unchanged()?;
         if report.get("survivor_fenced_starts") != Some("3") {
             return refuse("the other survivor was not excluded on every start");
         }
@@ -434,7 +436,7 @@ async fn run_guest(
 #[ignore = "requires two disposable Linux voters and a private approved copy"]
 async fn installed_voter_returns_to_a_private_held_publication() {
     let root = std::env::temp_dir();
-    let owner = guard(&root).expect("refused guest trial");
+    let owner = guard(&root, "c1").expect("refused guest trial");
     let (root, work) = work_copy(&root).expect("missing private work directory");
     let result = run_guest(&root, work.path(), owner, None).await;
     work.close().expect("could not remove private work");

@@ -7,15 +7,69 @@ use super::*;
 
 const EXPORT_SUMS: &str = "CANAVERAL_OFFLINE_WORKERS_SUMS_SHA256";
 
+pub(super) struct Trial {
+    pub(super) exports: Inputs,
+    ids: [Uuid; 2],
+}
+
+fn selection(pair: &str, ids: [Uuid; 2]) -> Result<&str, Refusal> {
+    let Some((winner, other)) = pair.split_once(',') else {
+        return refuse("missing survivor slots");
+    };
+    let controls = ["c1", "c2", "c3", "c4"];
+    if !controls.contains(&winner)
+        || !controls.contains(&other)
+        || winner >= other
+        || ids[0].is_nil()
+        || ids[0] >= ids[1]
+    {
+        return refuse("expected an earlier enrolled lab control as the lower candidate");
+    }
+    Ok(winner)
+}
+
+impl Trial {
+    pub(super) fn check(&self, copies: &[CopiedStore]) -> Result<(), Refusal> {
+        if self.exports.seen.contains_key(&approval_file(0))
+            || self.exports.seen.contains_key(&approval_file(1))
+            || copies.iter().map(|copy| copy.marker.node_id).ne(self.ids)
+        {
+            return refuse("the worker directory must contain exactly the selected exports");
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn the_competing_trial_only_accepts_named_controls_in_candidate_order() {
+    let ids = [Uuid::from_u128(4), Uuid::from_u128(7)];
+    assert_eq!(selection("c2,c4", ids).unwrap(), "c2");
+    for pair in ["", "c1,c1", "c4,c1", "c1,h1", "c2,c5", "c2,c4,c1", "c01,c2"] {
+        assert!(selection(pair, ids).is_err());
+    }
+    for pair in [[Uuid::nil(), ids[1]], [ids[1], ids[0]], [ids[1], ids[1]]] {
+        assert!(selection("c1,c2", pair).is_err());
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires two surrendered Linux worker exports and two original private copies"]
 async fn installed_survivor_returns_after_the_two_worker_crashes() {
     let root = std::env::temp_dir();
-    let owner = guard(&root).expect("refused competing guest trial");
+    let pair = std::env::var("CVL_RETURN_PAIR").expect("missing survivor pair");
+    let ids = ["CVL_RETURN_WINNER", "CVL_RETURN_OTHER"].map(|name| {
+        std::env::var(name)
+            .ok()
+            .and_then(|id| id.parse().ok())
+            .expect("missing survivor id")
+    });
+    let slot = selection(&pair, ids).expect("refused guest selection");
+    let owner = guard(&root, slot).expect("refused competing guest trial");
     let exports = root.join("workers");
     private_directory(&exports, Some(owner)).expect("refused worker directory");
     let digest = std::env::var(EXPORT_SUMS).expect("missing worker input digest");
-    let workers = Inputs::open(&exports, owner, &digest).expect("invalid worker inputs");
+    let exports = Inputs::open(&exports, owner, &digest).expect("invalid worker inputs");
+    let workers = Trial { exports, ids };
     let (root, work) = work_copy(&root).expect("missing private work directory");
     let result = run_guest(&root, work.path(), owner, Some(&workers)).await;
     work.close().expect("could not remove private work");
