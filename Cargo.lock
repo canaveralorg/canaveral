@@ -936,6 +936,7 @@ dependencies = [
  "canaveral-store",
  "canaveral-supervisor",
  "canaveral-vm",
+ "canaveral-volume",
  "canaverald",
  "clap",
  "curve25519-dalek 5.1.0",

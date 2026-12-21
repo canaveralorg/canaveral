@@ -176,6 +176,60 @@ the same epoch and invalidates earlier Attach replay, while detached
 metadata operations continue using that epoch. Deleted IDs remain retired
 across inventory changes, node incarnation changes and snapshots.
 
+## Storage host
+
+`canaverald::storage_host` is the daemon side of the host contract for one
+node's detached single copies. `canaverald::storage_compose` registers its
+driver through one port, the real local volume engine on Linux and macOS or an
+in-memory substitute in tests, and the same lifecycle and refusal tests run
+against both. The caller advances a named volume by at most one mutation
+per step. The daemon does not start a reconciliation loop in `serve`.
+
+| Call | What it does |
+| --- | --- |
+| `allocate` | On a node with both control and storage roles, reads `PlanVolume` and commits `AllocateVolume` only when placement picks this node. Placement on a separate host needs control-side dispatch. |
+| `step` | Reads the committed copy, commits `BeginVolumeOperation`, runs the engine, then commits `ReportVolume`. It picks Provision, Grow, Observe or Delete and never Attach, Detach or ResolveDetach. |
+
+- **Floors.** The first step opens the root with every committed floor of the
+  node, read at one floor revision. A copy the engine has confirmed becomes a
+  `CopyFloor::live` of its fixed engine generation and its `answeredEpoch`,
+  never its committed epoch, which a grant can raise ahead of the engine. A
+  copy with no answered epoch has no floor. If a first provision ends in
+  doubt and the driver later observes `Ready`, the host holds the observation
+  for inspection. Only a confirmed provision can establish the first floor.
+  The host also holds any provisioned copy that lacks this confirmation.
+  A deleted floor retires its whole volume. A root behind its floors is held
+  as `Behind` before dispatch and stays intact. These counters cannot
+  detect a coherent restore to an earlier size within the same generation
+  and epoch.
+- **Replay.** A dispatch stays outstanding until its report commits. A lost
+  report, a failed engine call or a restarted host replays the same operation
+  ID and the engine returns its recorded answer, so a grow or delete never
+  runs twice. The answer is checked against the floor the cluster will commit
+  from the report before it is sent. A fault closes the driver, and the next
+  step reopens the root. Observe samples the current state on every call.
+- **Deletion.** If the first provision was refused before allocating a
+  copy, the local driver checks both receipts and the whole copy prefix.
+  If a conflicting name blocked creation, only the operator can free it.
+  The next check verifies that the prefix is empty and syncs the
+  directory before reporting deletion.
+  A missing file by itself never frees a reservation. The host keeps an
+  unconfirmed delete outstanding and reuses its operation ID, so repeated
+  steps consume no new receipts.
+- **Holds.** The host blocks dispatch for a copy with an attachment grant,
+  a stale copy or a floor that disagrees with the dispatch. The host
+  holds a final rejection until deletion. It also withholds an answer
+  that belongs to a different copy or operation.
+- **Unowned entries.** The root observes a name that the engine would create
+  for the copy but did not create as `unowned`, not `missing`, as provision
+  refuses it. The host does not provision it again. The copy stays uncertain,
+  and each step observes it again until the operator frees the name.
+
+Attachment, detach, automatic dispatch and receipt compaction remain open.
+At `max_receipts` the engine cannot store a new mutation receipt. At
+`max_volumes` it refuses new copy identities. Retired entries count toward
+that limit.
+
 ## Operator recovery
 
 The operator can read `GET …/volumes/{resourceId}/recovery` or

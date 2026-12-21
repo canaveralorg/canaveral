@@ -14,9 +14,10 @@ volume API.
 | `detach` | Supply the exact attachment on the first attempt. A path exposure also requires the stop attestation for the exact holder. The engine flushes and closes the descriptor, independently locks the file, then durably releases the data file's record before recording detach. A duplicate of the writer descriptor keeps detach unconfirmed. |
 | `resolve_detach` | Supply a trusted stop attestation for the recorded volume, copy, generation, epoch and consumer. The engine also requires exclusive access and a successful full flush. |
 | `delete` | Record intent and verify detached state, the journal binding and the data file's ownership and fencing record before unlinking. |
-| `observe`, `compact` | Observe takes a fresh sample without writing the journal or using the operation ID. It returns `Error::Busy` if an interrupted publication or intent needs recovery. Compact retires the caller's acknowledged operation-ID prefix and keeps the remaining receipts and generation floors. |
+| `observe`, `compact` | Observe takes a fresh sample without writing the journal or using the operation ID. It returns `Error::Busy` if an interrupted publication or intent needs recovery. A copy with no journal record is `Refused(Missing)` only when no directory entry carries its name; an entry that does is observed `Unowned`, the answer provision gives it as `Ownership`. Compact retires the caller's acknowledged operation-ID prefix and keeps the remaining receipts and generation floors. |
 | `Attachment::disk`, `path` | The locked regular-file descriptor carries `O_NONBLOCK`. `path` is absent for a descriptor attachment. |
 | Outcomes | `Provisioned`, `Attached`, `Detached`, `Grown`, `Resolved` and `Deleted` carry the `CopyFloor` to commit. `Refused`, `Observed` and `Compacted` carry none. A replay returns the same floor. |
+| `CopyFloor::live` | Rebuild the floor of a live copy from committed typed IDs, the copy's fixed generation and the epoch the engine confirmed. It equals the floor the engine issued for that state and is never deleted. |
 
 Volume, copy, consumer and proof IDs are non-nil UUIDs with a canonical text
 form. The caller allocates nonzero generations, attachment epochs and
@@ -37,9 +38,11 @@ cluster's committed state is the authority, and the daemon passes it in.
 1. **Floors from committed state.** Pass `Floors` to `open` and to every
    call. Build them with `Floors::committed` from the `CopyFloor` values
    the engine issued in successful outcomes the cluster committed, and the
-   volumes whose deletion it committed. Only an issued floor is ever
-   committed: never derive one from a request, from a refusal or from an
-   operation the engine has not answered. A request epoch is not a floor;
+   volumes whose deletion it committed. A caller that holds only
+   the committed generation and confirmed epoch rebuilds the floor with
+   `CopyFloor::live`, never from a hand-written serialized form. Only an
+   issued floor is ever committed: never derive one from a request, from a
+   refusal or from an operation the engine has not answered. A request epoch is not a floor;
    a grow at a higher request epoch leaves the copy's epoch where it was,
    and a floor taken from it would refuse the whole root. Use
    `Floors::unplaced()` only for a root the cluster has never placed a copy
@@ -147,14 +150,30 @@ failed writeback lost guest data.
 | JournalBehind | The data file's record disagrees with the journal. Hold the copy and refuse every change until an operator repairs it. |
 | Missing | A current binding has no data file. |
 | OwnershipMismatch | File type, owner, mode, ACL, link count, device, inode, ownership record or expected length differs. |
-| Unowned | The directory entry has no current binding. Report it without adopting or deleting it. |
+| Unowned | The directory entry has no current binding, or carries the name of a copy that has none. Report it without adopting or deleting it. |
 | Deleted | The durable delete completed and the generation floor remains. |
 
 A provision intent records a nonce before the file is created. The engine
 marks and flushes the file under a staging name before publishing it under
 the copy's name. Recovery can finish sizing a private file whose volume
-record matches the intent, including its nonce. Recovery leaves files it
-cannot verify as unowned. Interrupted grow and delete roll forward only with
+record matches the intent, including its nonce. A committed retirement
+blocks recovery even if the file appeared before the journal recorded its
+binding. For an interrupted creation with no published name, the engine
+checks the entire copy prefix and syncs the directory before answering
+`Missing`. A later request can then retry. Recovery leaves files it
+cannot verify as unowned.
+
+After a refused first provision, `confirms_unprovisioned_delete` requires
+a durable no-effect provision refusal and the exact missing-delete receipt
+on the same identity, no entry and no remaining names for that copy.
+An ownership refusal can qualify only after the conflicting names have
+gone. The engine scans the whole copy prefix on every check and flushes
+the directory before accepting the absence. The caller must also check
+that the cluster has never confirmed that copy or authorised an
+attachment. This check issues no copy floor. The cluster retires the
+volume as a whole.
+
+Interrupted grow and delete roll forward only with
 the durable intent and ownership checks. If an attach intent survives, recovery
 treats the holder as recorded even when the descriptor was never delivered.
 Interrupted detach and resolution retain the holder. A stopped execution

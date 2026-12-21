@@ -66,6 +66,9 @@ url = "2"
 uuid = { workspace = true, features = ["v4"] }
 zeroize = "1"
 
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+canaveral-volume = { path = "../../core/storage/volumes" }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 canaveral-network = { path = "../../core/networking/workloads" }
 nix = { version = "0.31", features = ["fs", "socket", "user"] }

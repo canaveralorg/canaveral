@@ -120,6 +120,26 @@ impl CopyFloor {
         }
     }
 
+    /// The floor of a live copy, rebuilt from committed state: the copy's
+    /// fixed engine generation and the epoch the engine last confirmed for
+    /// it. Typed identifiers and non-zero counters are the only checks the
+    /// caller owes; the engine still compares the floor with its root and
+    /// refuses a root that is older.
+    ///
+    /// A rebuilt floor is never deleted. A deleted volume is committed
+    /// separately and passed to [`Floors::committed`] as a retired volume,
+    /// which bars every copy of it whatever its generation. The engine's own
+    /// outcomes remain the only source of a deleted copy floor.
+    pub fn live(volume: VolumeId, copy: CopyId, generation: NonZeroU64, epoch: NonZeroU64) -> Self {
+        Self {
+            volume,
+            copy,
+            generation,
+            epoch,
+            deleted: false,
+        }
+    }
+
     fn key(self) -> (VolumeId, CopyId) {
         (self.volume, self.copy)
     }
@@ -215,7 +235,12 @@ impl Floors {
 
     /// True when the journal is older than committed state.
     fn behind(&self, journal: &Journal) -> bool {
-        journal
+        // A provision can have an intent and even a published inode before
+        // its binding is recorded. Do not recover it past a retirement.
+        journal.pending.is_some_and(|intent| {
+            self.deleted_volumes
+                .contains(&intent.request.identity.volume)
+        }) || journal
             .entries
             .iter()
             .any(|entry| self.deleted_volumes.contains(&entry.identity.volume) && !entry.deleted)
@@ -671,10 +696,71 @@ impl LocalVolumes {
         self.mutate(request, Action::Delete, floors)
     }
 
-    /// Sample the copy without using the operation ID or writing to disk.
-    /// Returns `Error::Busy` if an interrupted operation needs recovery.
-    pub fn observe(&self, request: Request, floors: &Floors) -> Result<Outcome, Error> {
+    /// Check a refused delete of a copy whose first provision never took
+    /// effect. This is a fresh check for an unallocated name, not a delete
+    /// receipt for a provisioned copy. The caller must also have no confirmed
+    /// provision or attachment and must retire the volume in committed state.
+    pub fn confirms_unprovisioned_delete(
+        &self,
+        request: Request,
+        floors: &Floors,
+    ) -> Result<bool, Error> {
         let _lock = self.root.lock_existing()?;
+        let (journal, known) = self.current_journal(floors)?;
+        let id = request.identity;
+        if !known.admits(id) {
+            return Ok(false);
+        }
+        let Some(receipt) = journal.receipts.get(&request.operation) else {
+            return Ok(false);
+        };
+        // A missing root or a missing file on an existing copy is never
+        // enough. Require the exact delete and durable evidence that the
+        // same copy's provision failed before publishing a binding.
+        if receipt.identity != id
+            || receipt.action != Action::Delete
+            || receipt.outcome != Outcome::Refused(Refusal::Missing)
+            || journal.slot(id).is_some()
+            || !journal
+                .receipts
+                .range(..request.operation)
+                .any(|(_, prior)| {
+                    prior.identity == id
+                        && matches!(prior.action, Action::Provision(_))
+                        && matches!(
+                            prior.outcome,
+                            Outcome::Refused(
+                                Refusal::Capacity
+                                    | Refusal::InvalidSize
+                                    | Refusal::Missing
+                                    | Refusal::Ownership
+                            )
+                        )
+                })
+        {
+            return Ok(false);
+        }
+        // Ownership can mean that an unrelated name blocked provision.
+        // Leave it untouched. A later check of the same delete can complete
+        // only after the entire prefix is empty and that absence is durable.
+        if self.unowned_name(id)?.is_some() {
+            return Ok(false);
+        }
+        self.root.sync_names()?;
+        Ok(true)
+    }
+
+    fn unowned_name(&self, id: Identity) -> Result<Option<Vec<u8>>, Error> {
+        let prefix = id.prefix();
+        Ok(self
+            .root
+            .scan(self.limits.directory_entries())?
+            .into_iter()
+            .find(|name| name.starts_with(prefix.as_bytes())))
+    }
+
+    // The caller holds the root lock through the subsequent directory checks.
+    fn current_journal(&self, floors: &Floors) -> Result<(Journal, Floors), Error> {
         let floors = self.raise(floors);
         let bytes = self.root.read_current(self.limits.journal_bytes())?;
         let journal = Journal::decode(&bytes, self.limits)?;
@@ -684,9 +770,28 @@ impl LocalVolumes {
         if journal.pending.is_some() {
             return Err(Error::Busy);
         }
+        Ok((journal, floors))
+    }
+
+    /// Sample the copy without using the operation ID or writing to disk.
+    /// Returns `Error::Busy` if an interrupted operation needs recovery.
+    pub fn observe(&self, request: Request, floors: &Floors) -> Result<Outcome, Error> {
+        let _lock = self.root.lock_existing()?;
+        let (journal, _) = self.current_journal(floors)?;
         let id = request.identity;
         let Some(slot) = journal.slot(id) else {
-            return Ok(Outcome::Refused(Refusal::Missing));
+            // A name the engine would create for this copy that it did not
+            // create is unowned, not absent: provision refuses it the same
+            // way, so reporting it missing would invite the same refusal.
+            return Ok(match self.unowned_name(id)? {
+                Some(name) => Outcome::Observed(Observation {
+                    identity: None,
+                    state: VolumeState::Unowned,
+                    usage: None,
+                    unowned_name: Some(name),
+                }),
+                None => Outcome::Refused(Refusal::Missing),
+            });
         };
         let entry = journal.entries[slot];
         if !entry.accepts(id) {
@@ -1151,7 +1256,16 @@ impl LocalVolumes {
         let id = intent.request.identity;
         let binding = match self.root.marked_data(&id.name(), nonce, None)? {
             Ok((_, binding, marker)) if marker == Self::provision_marker(id) => binding,
-            Err(Refusal::Missing) => return Ok(Outcome::Refused(Refusal::Interrupted)),
+            Err(Refusal::Missing) => {
+                // A nonce-bearing intent proves we had not bound this
+                // provision. Confirm the whole copy prefix is still empty
+                // and make the absence durable before authorising a retry.
+                if self.unowned_name(id)?.is_some() {
+                    return Ok(Outcome::Refused(Refusal::Ownership));
+                }
+                self.root.sync_names()?;
+                return Ok(Outcome::Refused(Refusal::Missing));
+            }
             Ok(_) | Err(_) => return Ok(Outcome::Refused(Refusal::Ownership)),
         };
         Self::bind_provision(journal, id, size, binding);
