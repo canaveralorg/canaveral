@@ -547,7 +547,8 @@ test('volume export: every guest guard refuses without changing anything', () =>
     ['disk owner', g => g.meta('/var/lib/cvl-drbd-proof/disk', 'regular file|1000|0|600|1|3221225472'), /private 3 GiB disk/],
     ['loop node', g => g.put('var/lib/cvl-drbd-proof/loop', '/dev/vda\n'), /does not name a loop device/],
     ['backing', g => {
-      rmSync(g.at('var/lib/cvl-drbd-proof/backing'));
+      // Node 24.11 on macOS leaves a dangling device link in place with rmSync.
+      unlinkSync(g.at('var/lib/cvl-drbd-proof/backing'));
       symlinkSync('/dev/loop4', g.at('var/lib/cvl-drbd-proof/backing'));
     }, /backing does not link \/dev\/loop3/],
     ['second loop', g => g.put('fake/losetup', '/dev/loop3 /var/lib/cvl-drbd-proof/disk\n/dev/loop4 /var/lib/cvl-drbd-proof/disk\n'),
