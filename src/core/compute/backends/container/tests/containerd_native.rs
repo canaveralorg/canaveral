@@ -1,4 +1,7 @@
 #[cfg(target_os = "linux")]
+#[path = "support/native_directories.rs"]
+mod native_directories;
+#[cfg(target_os = "linux")]
 #[path = "support/native_registry.rs"]
 mod native_registry;
 #[cfg(target_os = "linux")]
@@ -29,7 +32,7 @@ mod linux {
         "registry-1.docker.io/library/busybox@sha256:f6a95d611e0a8780fabdb2aec43e31275b2720dfefa3e41b16835bfc42454478";
     const NAMESPACE: &str = "org-00000000000000000000000000000001";
 
-    fn require_started(root: &Path, outcome: Result<Outcome, Error>) {
+    pub(super) fn require_started(root: &Path, outcome: Result<Outcome, Error>) {
         if !matches!(outcome, Ok(Outcome::Applied(Effect::Start))) {
             if let Ok(mut log) = File::open(root.join("runc.stderr")) {
                 let mut tail = Vec::new();
@@ -86,7 +89,7 @@ mod linux {
         }
     }
 
-    fn ctr(root: &Path, args: &[&str]) -> String {
+    pub(super) fn ctr(root: &Path, args: &[&str]) -> String {
         let listing = Command::new(root.join("bin/ctr"))
             .env_clear()
             .arg("--address")
@@ -261,6 +264,7 @@ mod linux {
             println!("{REGISTRY_CASE}: test");
             println!("{NETWORK_CASE}: test");
             println!("{DEADLINE_CASE}: test");
+            println!("{}: test", crate::native_directories::CASE);
             return;
         }
         if let [option, reference] = arguments.as_slice() {
@@ -275,8 +279,12 @@ mod linux {
         };
         let root = PathBuf::from(root);
         let registry_only = arguments.iter().any(|arg| arg == "--registry-only");
+        let directories_only = arguments.iter().any(|arg| arg == "--directories-only");
         if !arguments.iter().any(|arg| arg == "--privileged") {
             for registry in [true, false] {
+                if directories_only && !registry {
+                    continue;
+                }
                 let mut child = Command::new("sudo");
                 child
                     .args(["-n", "env"])
@@ -290,6 +298,9 @@ mod linux {
                 child.arg(env::current_exe().unwrap()).arg("--privileged");
                 if registry {
                     child.arg("--registry-only");
+                }
+                if directories_only {
+                    child.arg("--directories-only");
                 }
                 assert!(
                     child.status().unwrap().success(),
@@ -356,11 +367,22 @@ mod linux {
             organisation: id(1),
             project: id(8),
         };
+        if registry_only || directories_only {
+            let directory_request = |operation| {
+                let mut request = request(operation, 1);
+                request.execution.workload = id(9);
+                request
+            };
+            crate::native_directories::run(&root, project, directory_request, open, &floors);
+            if directories_only {
+                return;
+            }
+        }
         if registry_only {
             crate::native_registry::refuses_ambiguous_tar(&root, project);
             assert!(ctr(&root, &["images", "list", "--quiet"]).is_empty());
             assert!(ctr(&root, &["containers", "list", "--quiet"]).is_empty());
-            let pulled = crate::native_registry::loopback(&root, project);
+            let pulled = crate::native_registry::loopback(&root, project, None);
             let image = pulled.image_digest().clone();
             let request = |operation| {
                 let mut request = request(operation, 1);

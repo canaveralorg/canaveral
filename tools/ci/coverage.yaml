@@ -12068,6 +12068,34 @@ coverage:
         tests: [containerd_native::pinned_containerd_replica_lifecycle]
 
   - capabilities:
+      - container-operation:Runtime.bind_directory
+      - feature:container-directory-binding-authority-and-reopen
+      - feature:container-directory-mount-verification-before-task-release
+    checks:
+      - job: core/container
+        tests:
+          - canaveral_container::attached_volumes::tests::attachment_identity_changes_with_backing_and_authority
+          - canaveral_container::attached_volumes::tests::task_mount_must_have_exact_identity_destination_and_flags
+          - canaveral_container::oci::tests::oci_directory_binds_require_exact_mounts_and_keep_the_sandbox
+      - job: core/container-native
+        tests:
+          - canaveral_container::attached_volumes::linux::tests::source_path_rejects_noncanonical_paths_and_missing_backing
+          - containerd_native::containerd_directory_bindings_survive_reopen_and_gate_task_release
+  - capabilities:
+      - registry-operation:PulledImage.process_for_mounts
+      - feature:container-image-defaults-require-explicit-writable-mounts
+    checks:
+      - job: core/container
+        tests: [canaveral_container::registry::tests::declared_image_directories_require_each_exact_writable_destination]
+      - job: core/container-native
+        tests: [containerd_native::containerd_directory_bindings_survive_reopen_and_gate_task_release]
+  - capabilities:
+      - feature:container-directory-replica-example-build
+    checks:
+      - job: core/container-native
+        commands: [source tools/ci/container-fixture.sh]
+
+  - capabilities:
       - container-outcome:Failed
       - container-error:NoEffect
     checks:

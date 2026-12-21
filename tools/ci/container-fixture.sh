@@ -2,6 +2,9 @@
 # Source inside the native hosted job. Own a separate containerd socket and state.
 set -euo pipefail
 
+# Exercise feature-gated unit tests and compile the Linux directory example.
+cargo test -p canaveral-container --features native-fixture --lib --example directory-replica --locked
+
 downloads=$(mktemp -d)
 CNV_CONTAINER_FIXTURE=$(sudo mktemp -d /var/lib/canaveral-container.XXXXXXXX)
 export CNV_CONTAINER_FIXTURE
@@ -113,7 +116,24 @@ cat >"$downloads/diagnostic-runc" <<'RUNC'
 set -euo pipefail
 bin=${BASH_SOURCE[0]%/*}
 fault=$bin/../fail-runc-create
+directories=$bin/../directory-bindings
+substitute=$bin/../substitute-directory-mount
 for arg in "$@"; do
+  if [[ $arg == create && -f $substitute ]]; then
+    rm -- "$substitute"
+    mv -- "$directories/media" "$directories/saved"
+    mv -- "$directories/replacement" "$directories/media"
+    # Restore the host path before Canaveral checks the prepared task. The
+    # task keeps the substitute's inode pinned in its mount namespace.
+    result=0
+    "$bin/runc.real" "$@" 2> >(tee -a "$bin/../runc.stderr" >&2) || result=$?
+    mv -- "$directories/media" "$directories/replacement"
+    mv -- "$directories/saved" "$directories/media"
+    if (( result == 0 )); then
+      touch -- "$bin/../directory-mount-substituted"
+    fi
+    exit "$result"
+  fi
   if [[ $arg == create && -f $fault ]]; then
     read -r remaining < "$fault"
     if (( remaining == 0 )); then
