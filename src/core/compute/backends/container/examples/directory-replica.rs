@@ -245,6 +245,7 @@ mod pilot {
             .ok_or("image requires an explicit command")?;
         let mut environment = process.environment;
         environment.insert("HOME".into(), "/config".into());
+        environment.insert("TMPDIR".into(), "/cache".into());
         // ASP.NET can poll its configuration without requesting inotify on
         // the media tree. Keep the standard container syscall profile.
         environment.insert("DOTNET_USE_POLLING_FILE_WATCHER".into(), "1".into());

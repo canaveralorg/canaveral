@@ -55,8 +55,11 @@ prepare() {
   fi
   new_disk images 8G exec
   chmod 0700 images
-  mkdir cache
-  mount -t tmpfs -o 'size=768m,mode=0700,uid=65534,gid=65534,nosuid,nodev,noexec' tmpfs cache
+  # Jellyfin requires at least 2 GiB free in the cache. Use a separate,
+  # bounded filesystem so transcodes never compete with the resident set.
+  new_disk cache 4G noexec
+  chown 65534:65534 cache
+  chmod 0700 cache
   mkdir -m 700 journal run staging
   mkdir "$group"
   cat >config.toml <<CONFIG
@@ -91,7 +94,7 @@ start() {
   mount_flags cache rw
   mount_flags media ro
   mountpoint -q images
-  [[ $(findmnt -rnM "$root/cache" -o FSTYPE) == tmpfs ]]
+  [[ $(findmnt -rnM "$root/cache" -o FSTYPE) == ext4 ]]
   [[ $(stat -c %u:%g:%a replica) == 0:0:700 && ! -L replica ]]
   systemd-run --quiet --unit="$service-replica" --collect -p UMask=0077 \
     "$root/replica" serve "$generation" "$image"
