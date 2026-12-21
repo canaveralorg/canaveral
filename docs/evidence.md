@@ -42,6 +42,13 @@ the move probe's clock bounds and a separate four-voter deployment. The
 deployed VM received grants while its CLI observation remained pending.
 Independent-machine failover and release support remain unverified.
 
+The [awake Apple-host trials](../tools/lab/cluster-results.md#supervised-apple-host-on-21-december-2026)
+record native guest progress and framework stops on the Mac, including
+renewal across two elections and maintenance. They also cover supervised
+moves in both directions between the Mac and a nested KVM host.
+The test controllers share one machine. Host sleep, deployed Mac admission
+and production clock qualification remain unverified.
+
 A [mandatory proof](#mandatory-proof) row whose cell has neither a
 `trial record` nor the alternative the row names is a release blocker: the
 checker lists it, also in the job summary, and passes. With
@@ -190,7 +197,8 @@ OS](../src/os/README.md#evidence)); it has no coverage family and no cell.
 ## Not claimed on purpose
 
 The coverage map lists capabilities that need a native trial under `unhosted`
-and gated ones under `uncovered`. None is proven on any platform.
+and gated ones under `uncovered`. Hosted checks do not prove these capabilities.
+Separate lab records describe the subset observed on each machine.
 
 | Family | `unhosted` and `uncovered` capabilities |
 | --- | --- |

@@ -1,0 +1,520 @@
+{
+  "native": {
+    "ref": "b79c9a344",
+    "test_sha256": "24314391ce5870ecbd44fac054f769d0eda8e5daa9270fca64b00ac82fb1c755",
+    "helper_sha256": "f09a19b3470c1cf8d53ca5149b7bd4f3f1725cc8fcd2088d81e927470f28013c",
+    "media_sha256": {
+      "base.raw": "70c4b0a60310b3a995a359b2a85258590608057f90b81567bbe27ac650aa00f4",
+      "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
+      "rehearsal-initrd": "0ecfa33671cb273a9c018b17d11d1df795e85279d394e02899130b7157042ef7"
+    }
+  },
+  "cases": [
+    {
+      "ref": "b79c9a344",
+      "case": "renewal",
+      "start_utc": "2026-12-21T09:34:17.316Z",
+      "end_utc": "2026-12-21T09:36:02.078Z",
+      "c1_uptime_s": [
+        "596.59",
+        "709.08"
+      ],
+      "c2_uptime_s": [
+        "565.95",
+        "678.45"
+      ],
+      "log_sha256": "b16c19c829219cce68eb7384bce4bf0a918b83f7389dbd9dd04c7d854c10dae8",
+      "clock_ns": {
+        "first_due_ns": "35494448257375",
+        "renewed_due_ns": "35506452390583",
+        "echo_ns": "35494495037791",
+        "proof_seen_ns": "35506476205625",
+        "complete_by_ns": "35509652390583",
+        "stopped_seen_ns": "35506479183583"
+      }
+    },
+    {
+      "ref": "b79c9a344",
+      "case": "pre_ack",
+      "start_utc": "2026-12-21T09:36:19.785Z",
+      "end_utc": "2026-12-21T09:38:04.674Z",
+      "c1_uptime_s": [
+        "719.03",
+        "832.62"
+      ],
+      "c2_uptime_s": [
+        "688.39",
+        "801.98"
+      ],
+      "log_sha256": "239367b60d4261d3bd215743895a8aa304151588f656bc520bbbade4a3984305",
+      "clock_ns": {
+        "first_due_ns": "35616996272916",
+        "renewed_due_ns": "35629002825208",
+        "echo_ns": "35617052244125",
+        "proof_seen_ns": "35629031177416",
+        "complete_by_ns": "35632202825208",
+        "stopped_seen_ns": "35629034359916",
+        "prepared_due_ns": "36138196203000"
+      }
+    },
+    {
+      "ref": "b79c9a344",
+      "case": "restart",
+      "start_utc": "2026-12-21T09:38:16.018Z",
+      "end_utc": "2026-12-21T09:41:34.221Z",
+      "c1_uptime_s": [
+        "835.27",
+        "1041.21"
+      ],
+      "c2_uptime_s": [
+        "804.64",
+        "1010.57"
+      ],
+      "log_sha256": "93924e848edfc36f9c7bfd7064b279c39579fee5ee2a88d350a4540eb7fedcd3",
+      "clock_ns": {
+        "ordinary_due_ns": "35745290095458",
+        "ordinary_complete_by_ns": "35748490095458",
+        "extended_due_ns": "35814478448333",
+        "extended_complete_by_ns": "35817678448333",
+        "outage_echo_ns": "35748505150291",
+        "outage_running_ns": "35748513348625",
+        "renewed_due_ns": "35838515025250",
+        "renewed_echo_ns": "35817718047916",
+        "renewed_running_ns": "35817730770583",
+        "renewed_complete_by_ns": "35841715025250",
+        "proof_seen_ns": "35838559541000",
+        "stopped_seen_ns": "35838561448333",
+        "cleared_ns": "110000000000",
+        "margin_ns": "24254429600",
+        "stop_overhead_ns": "8686709",
+        "outage_ns": "93506980208"
+      }
+    },
+    {
+      "ref": "b79c9a344",
+      "case": "extension",
+      "start_utc": "2026-12-21T09:41:46.070Z",
+      "end_utc": "2026-12-21T09:44:00.122Z",
+      "c1_uptime_s": [
+        "1045.34",
+        "1188.06"
+      ],
+      "c2_uptime_s": [
+        "1014.70",
+        "1157.42"
+      ],
+      "log_sha256": "45a853098326ae0e9d23d3705250d86b56b76c90e8c9b3f0f74bd62570253182",
+      "clock_ns": {
+        "ordinary_due_ns": "35955210126291",
+        "ordinary_complete_by_ns": "35958410126291",
+        "extended_due_ns": "35984396044000",
+        "extended_complete_by_ns": "35987596044000",
+        "echo_ns": "35958443740041",
+        "running_ns": "35958455751291",
+        "proof_seen_ns": "35984436765750",
+        "stopped_seen_ns": "35984438054750"
+      }
+    },
+    {
+      "ref": "743c7854d",
+      "case": "pre_ack",
+      "start_utc": "2026-12-21T10:05:27.000Z",
+      "end_utc": "2026-12-21T10:07:19Z",
+      "log_sha256": "73a43aee8a216e0206990926d45a92a751e97a17c63e7773cac14dda34337722",
+      "clock_ns": {
+        "first_due_ns": "37371248017041",
+        "renewed_due_ns": "37383251904250",
+        "echo_ns": "37371264001541",
+        "proof_seen_ns": "37383263396416",
+        "complete_by_ns": "37386451904250",
+        "stopped_seen_ns": "37383269083166",
+        "prepared_due_ns": "37892445619291"
+      }
+    },
+    {
+      "ref": "743c7854d",
+      "case": "extension",
+      "start_utc": "2026-12-21T10:07:26.000Z",
+      "end_utc": "2026-12-21T10:09:47Z",
+      "log_sha256": "d20568913de7aea08436a8111c5733acda72abbb3a0c612ff00c4a3a0bc0b5a0",
+      "clock_ns": {
+        "ordinary_due_ns": "37502646272791",
+        "ordinary_complete_by_ns": "37505846272791",
+        "extended_due_ns": "37531827350458",
+        "extended_complete_by_ns": "37535027350458",
+        "echo_ns": "37505869687125",
+        "running_ns": "37505882984791",
+        "proof_seen_ns": "37531841057208",
+        "stopped_seen_ns": "37531844381166"
+      }
+    },
+    {
+      "ref": "743c7854d",
+      "case": "restart",
+      "start_utc": "2026-12-21T10:09:55.000Z",
+      "end_utc": "2026-12-21T10:13:20Z",
+      "log_sha256": "e1365364238df6aa993546d3edb7bf37e34b21dbc14ed07ed461246a85a90431",
+      "clock_ns": {
+        "ordinary_due_ns": "37651493742666",
+        "ordinary_complete_by_ns": "37654693742666",
+        "extended_due_ns": "37720706609333",
+        "extended_complete_by_ns": "37723906609333",
+        "outage_echo_ns": "37654733991375",
+        "outage_running_ns": "37654745053666",
+        "renewed_due_ns": "37744748610833",
+        "renewed_echo_ns": "37723946931000",
+        "renewed_running_ns": "37723958946041",
+        "renewed_complete_by_ns": "37747948610833",
+        "proof_seen_ns": "37744773828250",
+        "stopped_seen_ns": "37744777304791",
+        "cleared_ns": "110000000000",
+        "margin_ns": "24253869684",
+        "stop_overhead_ns": "12509667",
+        "outage_ns": "93509306292"
+      }
+    }
+  ],
+  "mixed": {
+    "ref": "6af2fa187",
+    "grading_ref": "ad0c84c5c",
+    "media_sha256": {
+      "base.raw": "ac21c0f1268c5e422a093d3385e66290890825bbce0801bca27ee622a4ce02b8",
+      "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
+      "rehearsal-initrd": "28eec808063aa0ff7048331977410872d205cee9a3a20d3f41108cdab1dc9964"
+    },
+    "tools_sha256": {
+      "apple": "2ad5286f046cf84e6e6d1a85a2ca153a23d8f539f0c3bb6bd8b0ccf8599cdd81",
+      "linux": "000f98b9721f39399eed9067ea68706bc9a304a4677f02d6180a46f70bad8263",
+      "qemu": "b2db6d07730efc61b169b39b1611cfbcbf8ad6a59a7683d56896fc922febc501",
+      "helper": "f09a19b3470c1cf8d53ca5149b7bd4f3f1725cc8fcd2088d81e927470f28013c"
+    },
+    "ordered_media_sha256": "a3df735979a48b8b57576266377353d1a3c870afeea624c2c7b2bfc5597e0495",
+    "trials": [
+      {
+        "apple": "source",
+        "control_positions": {
+          "source_grant": "63",
+          "after_source_retirement": "67",
+          "after_destination_permit": "70",
+          "destination_grant": "76",
+          "after_destination_release": "80"
+        },
+        "owners": {
+          "source": {
+            "first_sent_ns": "37773133419166",
+            "first_due_ns": "37863133419166",
+            "marker_ns": "37773945240500",
+            "renewed_sent_ns": "37785134118500",
+            "renewed_due_ns": "37875134118500",
+            "complete_by_ns": "37878334118500",
+            "confirmed_ns": "37875159283125",
+            "running_ns": "37863177639083",
+            "halt_record_ns": "37875147409625",
+            "stopped_ns": "37875152121250"
+          },
+          "destination": {
+            "first_sent_ns": "1702337064994",
+            "first_due_ns": "1792337064994",
+            "marker_ns": "1705911930713",
+            "renewed_sent_ns": "1714339194869",
+            "renewed_due_ns": "1804339194869",
+            "complete_by_ns": "1806539194869",
+            "confirmed_ns": "1804459620824",
+            "running_ns": "1792359244610",
+            "halt_record_ns": "1804454878098",
+            "stopped_ns": "1804456508104"
+          }
+        },
+        "mac": {
+          "before_ns": "37762597600083",
+          "after_ns": "37978234637500"
+        },
+        "linux": {
+          "before": {
+            "boottime_ns": "1589220000000",
+            "monotonic_ns": "1589229902978",
+            "monotonic_after_ns": "1589229930978",
+            "mac_sent_ns": "37762617089958",
+            "mac_received_ns": "37762617601833",
+            "round_trip_ns": "511875"
+          },
+          "permit": {
+            "boottime_ns": "1702270000000",
+            "monotonic_ns": "1702273794039",
+            "monotonic_after_ns": "1702273813164",
+            "mac_sent_ns": "37875660614166",
+            "mac_received_ns": "37875660986666",
+            "round_trip_ns": "372500"
+          },
+          "after": {
+            "boottime_ns": "1804840000000",
+            "monotonic_ns": "1804847246623",
+            "monotonic_after_ns": "1804847269665",
+            "mac_sent_ns": "37978233622125",
+            "mac_received_ns": "37978234073958",
+            "round_trip_ns": "451833"
+          }
+        },
+        "order": {
+          "status": "pass",
+          "minimum_gap_ns": "538772030",
+          "leading_bracket_ns": "19489875",
+          "trailing_bracket_ns": "563542",
+          "source_last_execution_by": {
+            "earliest_ns": "37875159283125",
+            "latest_ns": "37875159283125"
+          },
+          "destination_start_not_before": {
+            "earliest_ns": "37875698055155",
+            "latest_ns": "37875728749332"
+          }
+        },
+        "start_utc": "2026-12-21T10:13:38.354Z",
+        "end_utc": "2026-12-21T10:17:13.624Z",
+        "original_receipts_sha256": "3056672a2b0f3950e67377beb750feff43d18a41e3f509f01e1140433cc12964"
+      },
+      {
+        "apple": "destination",
+        "control_positions": {
+          "source_grant": "63",
+          "after_source_retirement": "67",
+          "after_destination_permit": "70",
+          "destination_grant": "76",
+          "after_destination_release": "80"
+        },
+        "owners": {
+          "source": {
+            "first_sent_ns": "1824550088906",
+            "first_due_ns": "1914550088906",
+            "marker_ns": "1828309141115",
+            "renewed_sent_ns": "1836560397409",
+            "renewed_due_ns": "1926560397409",
+            "complete_by_ns": "1928760397409",
+            "confirmed_ns": "1926678403436",
+            "running_ns": "1914574663300",
+            "halt_record_ns": "1926673835878",
+            "stopped_ns": "1926675455050"
+          },
+          "destination": {
+            "first_sent_ns": "38100678276416",
+            "first_due_ns": "38190678276416",
+            "marker_ns": "38101529934416",
+            "renewed_sent_ns": "38112679766666",
+            "renewed_due_ns": "38202679766666",
+            "complete_by_ns": "38205879766666",
+            "confirmed_ns": "38202715048208",
+            "running_ns": "38190722817666",
+            "halt_record_ns": "38202707075000",
+            "stopped_ns": "38202709731208"
+          }
+        },
+        "mac": {
+          "before_ns": "37987527068166",
+          "after_ns": "38203185815416"
+        },
+        "linux": {
+          "before": {
+            "boottime_ns": "1814150000000",
+            "monotonic_ns": "1814159171210",
+            "monotonic_after_ns": "1814159189669",
+            "mac_sent_ns": "37987545437791",
+            "mac_received_ns": "37987545968875",
+            "round_trip_ns": "531084"
+          },
+          "permit": {
+            "boottime_ns": "1927140000000",
+            "monotonic_ns": "1927146788949",
+            "monotonic_after_ns": "1927146815574",
+            "mac_sent_ns": "38100532660875",
+            "mac_received_ns": "38100533208541",
+            "round_trip_ns": "547666"
+          },
+          "after": {
+            "boottime_ns": "2029790000000",
+            "monotonic_ns": "2029799613935",
+            "monotonic_after_ns": "2029799636227",
+            "mac_sent_ns": "38203185193791",
+            "mac_received_ns": "38203185699833",
+            "round_trip_ns": "506042"
+          }
+        },
+        "order": {
+          "status": "pass",
+          "minimum_gap_ns": "605605662",
+          "leading_bracket_ns": "18369625",
+          "trailing_bracket_ns": "115583",
+          "source_last_execution_by": {
+            "earliest_ns": "38100041751492",
+            "latest_ns": "38100072670754"
+          },
+          "destination_start_not_before": {
+            "earliest_ns": "38100678276416",
+            "latest_ns": "38100678276416"
+          }
+        },
+        "start_utc": "2026-12-21T10:17:23.259Z",
+        "end_utc": "2026-12-21T10:20:58.574Z",
+        "original_receipts_sha256": "7eceba4531d53a73a90c328c5605a147cbf291d073f2dc70b9c49497e8087b52"
+      }
+    ],
+    "capture_ref": "bac811582"
+  },
+  "elections": [
+    {
+      "ref": "e65e14ae2",
+      "test_sha256": "6ae59c81264057842921c60623ef4dd3f58deffa71c1aa017e05addb513006c0",
+      "log_sha256": "fd710cc750dffb51e3b85a7c095bef425eb911f6d14e5eedd55a04102d4416a1",
+      "start_utc": "2026-12-21T10:21:10.663Z",
+      "end_utc": "2026-12-21T10:23:05.082Z",
+      "events": {
+        "cut": {
+          "boot_ns": "38227493990916",
+          "old_voter": "1",
+          "old_term": "3"
+        },
+        "request": {
+          "boot_ns": "38239330766625",
+          "sent_ns": "38239300807666",
+          "term_floor": "3"
+        },
+        "refused": {
+          "boot_ns": "38249395100125",
+          "old_voter": "1",
+          "old_term": "3",
+          "new_voter": "0",
+          "new_term": "4"
+        },
+        "granted": {
+          "boot_ns": "38249616081541",
+          "new_voter": "0",
+          "grant_term": "4",
+          "grant_index": "65",
+          "old_term": "3"
+        },
+        "delivered": {
+          "boot_ns": "38249616180791",
+          "new_voter": "0"
+        },
+        "second_cut": {
+          "boot_ns": "38249649980250",
+          "old_voter": "0",
+          "old_term": "4"
+        },
+        "second_request": {
+          "boot_ns": "38250452672791",
+          "sent_ns": "38249717841625",
+          "term_floor": "4"
+        },
+        "second_refused": {
+          "boot_ns": "38251340229458",
+          "old_voter": "0",
+          "old_term": "4",
+          "new_voter": "3",
+          "new_term": "5"
+        },
+        "closed": {
+          "boot_ns": "38251343291833",
+          "new_voter": "3"
+        },
+        "halt": {
+          "first_due_ns": "38317300475791",
+          "renewed_due_ns": "38329300807666",
+          "complete_by_ns": "38332500807666",
+          "running_ns": "38317365702916",
+          "proof_seen_ns": "38329336300916",
+          "stopped_seen_ns": "38329337751708"
+        },
+        "stopped": {
+          "boot_ns": "38329453558208",
+          "new_voter": "3"
+        }
+      },
+      "renewal": {
+        "first_due_ns": "38317300475791",
+        "renewed_due_ns": "38329300807666",
+        "echo_ns": "38317356767375",
+        "proof_seen_ns": "38329336300916",
+        "complete_by_ns": "38332500807666",
+        "stopped_seen_ns": "38329337751708"
+      }
+    },
+    {
+      "ref": "a9e6bc0b7",
+      "test_sha256": "7986208bd1fd1376e9cf7db733e4e6c3f6c4b9a40520c01a6d0ca5abc3582950",
+      "log_sha256": "7bbc534ea728a9d68f9f67ecfd06b674af6917ea7377be7aa2a09ebaef84e628",
+      "start_utc": "2026-12-21T10:30:57.466Z",
+      "end_utc": "2026-12-21T10:32:51.776Z",
+      "events": {
+        "cut": {
+          "boot_ns": "38813998869375",
+          "old_voter": "1",
+          "old_term": "3"
+        },
+        "request": {
+          "boot_ns": "38825863947416",
+          "sent_ns": "38825798969291",
+          "term_floor": "3"
+        },
+        "refused": {
+          "boot_ns": "38835955436958",
+          "old_voter": "1",
+          "old_term": "3",
+          "new_voter": "0",
+          "new_term": "4"
+        },
+        "granted": {
+          "boot_ns": "38837274225291",
+          "new_voter": "0",
+          "grant_term": "4",
+          "grant_index": "65",
+          "old_term": "3"
+        },
+        "delivered": {
+          "boot_ns": "38837274331833",
+          "new_voter": "0"
+        },
+        "second_cut": {
+          "boot_ns": "38837302198250",
+          "old_voter": "0",
+          "old_term": "4"
+        },
+        "second_request": {
+          "boot_ns": "38837989827458",
+          "sent_ns": "38837370081666",
+          "term_floor": "4"
+        },
+        "second_refused": {
+          "boot_ns": "38838854100666",
+          "old_voter": "0",
+          "old_term": "4",
+          "new_voter": "2",
+          "new_term": "5"
+        },
+        "closed": {
+          "boot_ns": "38838854901708",
+          "new_voter": "2"
+        },
+        "halt": {
+          "first_due_ns": "38903794214625",
+          "renewed_due_ns": "38915798969291",
+          "complete_by_ns": "38918998969291",
+          "running_ns": "38903838607208",
+          "proof_seen_ns": "38915833565291",
+          "stopped_seen_ns": "38915836794458"
+        },
+        "stopped": {
+          "boot_ns": "38916066926250",
+          "new_voter": "2"
+        }
+      },
+      "renewal": {
+        "first_due_ns": "38903794214625",
+        "renewed_due_ns": "38915798969291",
+        "echo_ns": "38903825449291",
+        "proof_seen_ns": "38915833565291",
+        "complete_by_ns": "38918998969291",
+        "stopped_seen_ns": "38915836794458"
+      }
+    }
+  ]
+}

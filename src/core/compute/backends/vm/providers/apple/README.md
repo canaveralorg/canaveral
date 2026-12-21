@@ -31,6 +31,14 @@ fresh driver checked the stop proof against the generation and helper PID
 and verified cleanup. [Apple driver qualification](../../TRIAL-apple.md)
 still requires the wider hardware trials, including sleep and wake.
 
+On [21 December](../../../../../../../tools/lab/cluster-results.md#supervised-apple-host-on-21-december-2026)
+the supervisor started a protected Linux guest on the physical Mac with
+its reserved generation. It armed that generation before resuming it.
+The guest answered over vsock after the first deadline and the helper
+recorded a framework stop at expiry of the later grant. Further cases
+covered an unacknowledged offer, an installed extension, a test voter
+restart and moves in both directions with nested KVM. The Mac stayed awake.
+
 The 0.9 trials below used `CanaveralVMRunner`, which was deleted on
 15 December 2026 and is available at tag `v0.9.0`.
 
@@ -54,11 +62,11 @@ entitlement, mostly with one guest at a time.
 
 | Behaviour | Why hardware evidence is missing |
 | --- | --- |
-| Protected renewal, reattachment to a running instance, pause and resume across a sleep | The four Linux guest modes used a single arm. They exercised launcher loss and cleanup. |
+| Reattachment to a running instance | The protected renewal kept the same helper and supervisor throughout. |
 | macOS guests: install, boot, slots, the assigned guest app and its TLS server, display, input, files, shells, accessibility | The 0.9 macOS trial [did not run][macos]. The new install path was merged without a hardware run. |
 | `AppleDriver` removal after a crash | Covered by the Rust driver tests, which interrupt a destroy. |
 | Host sleep and wake across a deadline | Not exercised in any record. |
-| Host power loss, and a daemon or controller restart during an operation | Listed as open in the 0.9 records. |
+| Host power loss and installed daemon restart | Only the test voter's store and listener restarted during the Apple maintenance trial. |
 | Several VMs at once, and one root disk shared by running VMs | Listed as open in the 0.9 records. |
 | Loss of only the data channel, and a relay connection from another user | Listed as open in the 0.9 records. |
 | Reconciliation of work held after the parent was lost | The plan and the harness case exist. No native run is recorded. |

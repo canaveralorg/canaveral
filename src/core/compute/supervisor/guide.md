@@ -34,8 +34,9 @@ requires fresh authority and a new start after halt proof.
 If only the daemon or supervisor stops making progress, the QEMU watchdog
 enforces its installed deadline on `CLOCK_BOOTTIME`. A freeze that also takes
 the watchdog cgroup out of execution is an open policy decision. macOS
-protected-service admission stays closed pending the Apple Virtualization
-containment path in CVRL-171.
+protected-service admission stays closed. The [Apple host trial](../../../../tools/lab/cluster-results.md#supervised-apple-host-on-21-december-2026)
+used a test supervisor on an awake Mac. Installed service containment
+and physical sleep remain unverified.
 
 Hosted Linux and macOS run the deterministic driver and recovery tests through
 `core/host-supervisor` and the separate-process fixtures through

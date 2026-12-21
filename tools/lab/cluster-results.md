@@ -4243,3 +4243,189 @@ cleanup watermark came from the trial. Surrender and the epoch change
 applied only to the copies. The installed daemons stayed in epoch 1.
 No VM started under the recovered authority. All six disposable
 guests were removed.
+
+## Supervised Apple host on 21 December 2026
+
+The physical Mac hosted a protected stateless Linux VM under
+Virtualization.framework. On this one machine the supervisor renewed
+the guest, enforced the deadline that was actually installed in each
+maintenance case and moved the workload in both directions with a Linux
+KVM supervisor. The [Linux VM proofs](../../docs/lab.md#rehearsal-map)
+have their own records.
+
+AMS Studio was an Apple M4 Max running macOS 27.2.1 (26B131). It stayed
+awake. The workload had two vCPUs, 2 GiB of RAM, direct kernel boot,
+no NIC and a vsock echo server. The helper had a verified Apple
+Development signature and the virtualization entitlement. Two Lima
+guests, c1 and c2, were running alongside the first four cases. Their
+uptimes advanced from 596.59 to 1188.06 s and 565.95 to 1157.42 s
+respectively across those cases. A third guest, h1, hosted nested KVM
+for the moves. All three ran Ubuntu 24.04.5 LTS arm64 with kernel
+`6.8.0-147-generic`. Their clocks, power and CPU capacity share one
+physical failure domain.
+
+The [timing record](apple-2026-12-21.json) preserves the observations
+in nanoseconds, selected file hashes and the log positions. The direct
+tests and elections used the same signed helper and Linux media. The
+maintenance command built its own artifacts. The mixed moves used a
+separate disk and initramfs. The receipt graders checked the original
+identities and boot sessions before we omitted them from this record.
+The reduced record can be used to check the arithmetic, but cannot
+repeat the identity checks.
+
+### Renewal and maintenance
+
+At `2ec639274` the first attempt failed before guest launch. The
+fixture allowed two seconds for a driver stop and the Apple driver
+requires three. The driver also lacked a way to start paused with the
+supervisor's reserved generation. At `b79c9a344` we used a new instance
+for each run, armed the reserved generation before resume and allowed
+3.2 s from deadline to observed stop, including 200 ms to initiate it.
+The KVM allowance stayed at 2.2 s. The direct runs used the helper built
+at `2ec639274`. Its source was unchanged.
+
+The [maintenance command](../../docs/lab.md#maintenance-and-elections-on-an-awake-apple-host)
+then repeated the three cases at `743c7854d` with its own build and
+freshly signed helper. The Mac hosted the test voter and supervisor
+in separate processes. The Linux guests did not vote in these cases.
+
+The last echo and armed deadline below are seconds on the Mac's
+continuous clock. The last two columns measure from that deadline
+to the first observation of the matching framework proof and then to
+the driver's stopped observation. The proof carries a generation and
+helper PID but no timestamp. A stop shortly before the deadline could
+fall between polls, which were scheduled 25 ms apart. The UTC ranges
+cover the test process for the direct runs and the full case for the
+command runs.
+
+| Revision | Case | UTC | Last echo (s) | Deadline (s) | Proof seen (ms) | Stopped seen (ms) |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| `b79c9a344` | Renewal | 09:34:17–09:36:02 | 35494.495 | 35506.452 | 23.815 | 26.793 |
+| `b79c9a344` | Before acknowledgement | 09:36:19–09:38:04 | 35617.052 | 35629.003 | 28.352 | 31.535 |
+| `b79c9a344` | Voter restart | 09:38:16–09:41:34 | 35817.718 | 35838.515 | 44.516 | 46.423 |
+| `b79c9a344` | Extension | 09:41:46–09:44:00 | 35958.444 | 35984.396 | 40.722 | 42.011 |
+| `743c7854d` | Before acknowledgement | 10:05:27–10:07:19 | 37371.264 | 37383.252 | 11.492 | 17.179 |
+| `743c7854d` | Extension | 10:07:26–10:09:47 | 37505.870 | 37531.827 | 13.707 | 17.031 |
+| `743c7854d` | Voter restart | 10:09:55–10:13:20 | 37723.947 | 37744.749 | 25.217 | 28.694 |
+
+The ordinary renewal kept the same generation running beyond its first
+deadline at 35494.448 s. Losing the relay before acknowledgement left
+the ordinary deadline intact in both attempts. The proposed deadlines
+were 36138.196 and 37892.446 s. With activation installed, both guests
+answered after ordinary completion (35958.410 and 37505.846 s) and
+stopped on the extension when no new grant arrived.
+
+In the restart cases the test voter closed its listener and store. It
+returned after 93.507 and 93.509 s respectively. The supervisor received
+replies at 35748.505 and 37654.734 s while the voter was down, after
+the ordinary completion bounds at 35748.490 and 37654.694 s. A fresh
+request over mutual TLS obtained a higher-term renewal for the same
+execution. Each guest answered again after the extension's completion
+bound (35817.678 and 37723.907 s). Each run ended with one admission,
+one confirmed halt and release of the permit.
+
+The 110 s clearance used assumed clock limits, a test relay and a
+test acceptor for maintenance messages. Ordinary renewal used the
+restarted voter's actual listener. The test gate refused missing timing
+and a 200 s outage. None of these trials qualifies a production shutdown.
+
+### A cold move in each direction
+
+The [mixed-owner procedure](cluster.md#move-between-an-apple-host-and-nested-kvm)
+used Mac and Linux executables from `6af2fa187` and the same signed
+helper as the direct runs. Four SQLite voters in one c1 process used
+in-memory Raft links. The supervisors ran on the physical Mac and on h1.
+The relays used the lab management connections. The controller refused
+reassignment before the halt. After the move, replaying the source
+report left the destination's admission intact.
+
+The first Apple-to-KVM attempt timed out waiting for the KVM boot
+marker. With the common kernel command line, writing to the default
+console did not reach QEMU's serial log. We changed the guest initramfs
+to write directly to the detected serial device and checked a standalone
+boot. Fresh runs in both directions passed the identity, media, deadline
+and log-position checks. The ordered media digest for both owners was
+`a3df735979a48b8b57576266377353d1a3c870afeea624c2c7b2bfc5597e0495`.
+
+We repeated both directions with the clock comparison from `bac811582`.
+The source grant was at log index 63. We read back retirement at 67,
+the new permit at 70, the destination grant at 76 and release at 80.
+These are separate runs with fresh stores. Each guest booted and ran
+past its first lease. The Apple guest answered an echo after that
+deadline. Neither supervisor received further grants after its renewal.
+
+| Direction | Coordinator UTC | Latest source bound (Mac s) | Earliest destination request (Mac s) | Minimum separation (ms) |
+| --- | --- | ---: | ---: | ---: |
+| Apple to KVM | 10:13:38–10:17:13 | 37875.159283 | 37875.698055 | 538.772 |
+| KVM to Apple | 10:17:23–10:20:58 | 38100.072671 | 38100.678276 | 605.606 |
+
+We took the later of the source's native stopped observation and
+supervisor confirmation and the destination's first lease request,
+which precedes launch. Only the Linux side needed projection onto the
+Mac's continuous clock. The three round trips on h1 took 0.512, 0.372
+and 0.452 ms in the first run and 0.531, 0.548 and 0.506 ms in the
+second. The bounds include the 10 ms Linux uptime resolution and the
+lab's 2,000 ppm relative rate allowance. The table uses the stricter
+grader at `ad0c84c5c` on the same receipts. Both the outer samples and
+the relay used the Mac's continuous clock. Even allowing for a constant
+offset up to the full outer sampling delays, the two owners' intervals
+remained separate. This measures a cooperative restart from identical
+media. It does not show replacement after a physical host failure.
+
+### Two leader changes within one lease
+
+The Apple election case at `e65e14ae2` ran from 10:21:10 to 10:23:05
+UTC. The physical Mac ran the separate supervisor and the same guest
+through both cuts. Four SQLite voters shared an in-memory Raft network
+in the test controller on the Mac. The controller used the renewal
+listener over mutual TLS. A private socket connected the supervisor
+to the test relay. The voter numbers are local to the test. The Linux
+guests ran alongside it.
+
+| Mac continuous time (s) | Observation |
+| ---: | --- |
+| 38227.494 | One-way cut at voter 1, term 3. |
+| 38239.331 | Control read the supervisor's renewal request with term floor 3. |
+| 38249.395 | Voter 1 refused that request. Voter 0 led in term 4. |
+| 38249.616 | Voter 0 renewed the same request. All four voters applied the grant at index 65. |
+| 38249.650 | The test isolated voter 0 in both directions. |
+| 38250.453 | Control read a fresh challenge with term floor 4. The supervisor had installed the renewal. |
+| 38251.340 | Voter 0 refused. Voter 3 led in term 5. Control closed its reply stream without a further grant. |
+| 38317.357 | The same guest answered an echo after the original deadline at 38317.300 s. |
+| 38329.301 | The one renewal came due. |
+| 38329.336 | The supervisor saw the framework proof. The driver observed Stopped at 38329.338 s. |
+| 38329.454 | Control read the stop report. Voter 3 accepted it and the admission cleared on all four voters. |
+
+These are observation times, including the time spent waiting for a
+refusal. They do not measure election duration. Neither deposed voter
+signed the request it refused. The supervisor retained the one renewed
+deadline and every voter's last renewal position still matched that
+grant after healing. No replacement ran during these cuts.
+
+We added an independent host check that the renewal term exceeded
+the floor in the supervisor's own request. The test at `f88001a17`
+exited successfully, but the parent's last log message interrupted the
+child's result line. We excluded that transcript. At `a9e6bc0b7`
+Control sampled the same receipt event and deferred printing it until
+the child exited. A new run from 10:30:57 to 10:32:51 UTC passed both
+processes and the timing checks. Voter 1 refused in term 3, voter 0
+renewed in term 4 and then refused the next request, and voter 2 took
+the stop report in term 5. The echo at 38903.825 s followed the first
+deadline at 38903.794 s. The renewed deadline was 38915.799 s. The
+framework proof and stopped observation followed by 34.596 and
+37.825 ms respectively.
+
+### Scope of the Apple result
+
+| Phase 1 item | What the awake Mac contributed |
+| --- | --- |
+| 1 and 2 | Native expiry and a timed cold move in each direction. The host was never powered off, partitioned, paused or killed. |
+| 4 and 5 | The native supervisor kept one generation through two elections, one asymmetric split and two refusals. The cuts affected the test voters. |
+| 6 | The voter roster was fixed and loss detection was inactive. The membership and early-loss checks belong to the Linux VM trial. |
+| 7 and 8 | Recovery and rejoin used private stores in the Linux lab. The Apple guest did not enter a recovered epoch. |
+| 9 | The Apple guest had no NIC. The Linux ingress result remains separate. |
+| 10 | The Apple supervisor enforced ordinary, extended and renewed deadlines with a test controller. Restarting a replacement after a longer outage was shown on Linux. |
+
+Physical sleep and wake were outside the approved session. The installed
+Mac daemon did not admit a VM. These results leave production timing,
+installed Mac containment and the independent-machine soak unverified.

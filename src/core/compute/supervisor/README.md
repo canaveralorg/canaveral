@@ -555,8 +555,9 @@ replacement belongs to package 16.
 
 A process stop or a freeze of only the supervisor unit leaves the VM-scope
 watchdog runnable. The policy for a freeze that includes both cgroups remains
-open. The macOS service must satisfy the same proven-halt gate. Its Apple
-Virtualization containment path remains in CVRL-171, so installed macOS
+open. The macOS service must satisfy the same proven-halt gate. The
+[Apple host trial](../../../../tools/lab/cluster-results.md#supervised-apple-host-on-21-december-2026)
+verified the separate test supervisor with a signed helper. Installed macOS
 services provide no protected VM admission. VM dispatch must attach admitted
 bindings to the Linux renewal service in the next package. Native timing and
 physical-containment trials remain open.
