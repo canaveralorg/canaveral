@@ -43,6 +43,9 @@ impl Succession {
         assert_eq!(grant.issuer, self.issuer, "wrong issuer of the renewal");
         assert_eq!(grant.renewal.leader, self.issuer);
         assert_eq!(grant.renewal.term, self.term, "wrong term of the renewal");
+        // The child already matched the signed heartbeat to its own request.
+        // Its term floor is independent of Control's expected term.
+        assert!(grant.renewal.term > grant.heartbeat.term_floor);
     }
 
     /// The supervisor's second challenge, after the grant of this succession:
