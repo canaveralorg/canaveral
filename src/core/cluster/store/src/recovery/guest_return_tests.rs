@@ -21,6 +21,9 @@ const DIR: &str = "/var/lib/canaveral-core/return-trial";
 const FRAME_LIMIT: usize = 64 * 1024;
 const INTERVAL: Duration = Duration::from_secs(305);
 
+#[path = "competing_guest_tests.rs"]
+mod competing;
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Context {
@@ -112,7 +115,7 @@ impl Companion {
     pub(super) async fn join(
         &mut self,
         session: &Session,
-        lost: &Lost,
+        lost: &ReturningVoter,
     ) -> Result<RejoinRequest, Refusal> {
         let leader = actor(&session.row(session.marker.node_id)?);
         if leader.incarnation != session.incarnation
@@ -281,14 +284,24 @@ fn guard(root: &Path) -> Result<u32, Refusal> {
     private_directory(root, Some(owner))
 }
 
-async fn run_guest(root: &Path, work: &Path, owner: u32) -> Result<Report, Refusal> {
+async fn run_guest(
+    root: &Path,
+    work: &Path,
+    owner: u32,
+    workers: Option<&Inputs>,
+) -> Result<Report, Refusal> {
     let digest = std::env::var(SUMS_DIGEST).map_err(|_| Refusal("missing input digest".into()))?;
     let inputs = Inputs::open(root, private_directory(work, Some(owner))?, &digest)?;
     let mut report = Report::default();
     let survivors = inputs.copy_survivors(work).await?;
-    let cut = Cut::check(&survivors, &mut report).await?;
-    if cut.survivors.len() != 1 || cut.voters.len() != 2 || cut.lost.len() != 1 || cut.epoch != 1 {
-        return refuse("guest return requires one survivor of two in the original epoch");
+    let mut cut = Cut::check(&survivors, &mut report).await?;
+    let count = if workers.is_some() { 2 } else { 1 };
+    if cut.survivors.len() != count
+        || cut.voters.len() != count * 2
+        || cut.lost.len() != count
+        || cut.epoch != 1
+    {
+        return refuse("the guest return does not match the requested recovery cut");
     }
     let held = held_grant::source(&cut, &mut report).await?;
     if let Some(reason) = held_grant::skip_reason(&cut, &held) {
@@ -297,7 +310,18 @@ async fn run_guest(root: &Path, work: &Path, owner: u32) -> Result<Report, Refus
     let executions = held_return::bind(&cut, &held, &mut report)
         .await?
         .map_err(|reason| Refusal(reason.into()))?;
-    let profile = frozen_profile(&cut.survivors[0].copy.path, held.grants.keys().copied())?;
+    let profile = frozen_profile(
+        &cut.survivors[cut.selected].copy.path,
+        held.grants.keys().copied(),
+    )?;
+    if workers.is_some()
+        && frozen_profile(
+            &cut.survivors[1 - cut.selected].copy.path,
+            held.grants.keys().copied(),
+        )? != profile
+    {
+        return refuse("the survivors have different timing profiles");
+    }
     // The shared source readers label the old offline stages separately.
     report
         .0
@@ -311,7 +335,18 @@ async fn run_guest(root: &Path, work: &Path, owner: u32) -> Result<Report, Refus
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|_| Refusal("no wall clock".into()))?
         .as_secs();
-    let taken = take_in(&cut, approvals, now, Flow::Sequential, &mut report).await?;
+    let taken = match workers {
+        None => take_in(&cut, approvals, now, Flow::Sequential, &mut report).await?,
+        Some(exports) => {
+            let directory = work.join("workers");
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&directory)
+                .or_else(|_| refuse("could not create the worker copy directory"))?;
+            let copies = exports.copy_survivors(&directory).await?;
+            competing::accept_exports(&mut cut, approvals, now, copies, &mut report).await?
+        }
+    };
     println!("GUEST approval-accepted");
     let published = publish_after_wait(
         &cut,
@@ -323,7 +358,11 @@ async fn run_guest(root: &Path, work: &Path, owner: u32) -> Result<Report, Refus
     .await?;
     let expected =
         Expected::of(&cut, taken.candidate, &published.receipt)?.holding(published.held.as_ref());
-    let lost = lost_voter(&published, &cut, &expected)?.map_err(|reason| Refusal(reason.into()))?;
+    let lost = if workers.is_some() {
+        competing::returning_survivor(&published, &cut, taken.candidate)?
+    } else {
+        lost_voter(&published, &cut, &expected)?.map_err(|reason| Refusal(reason.into()))?
+    };
     let watch = held_return::Watch {
         held: &held,
         executions: &executions,
@@ -376,6 +415,16 @@ async fn run_guest(root: &Path, work: &Path, owner: u32) -> Result<Report, Refus
     result.or_else(|_| refuse("guest trial timed out"))??;
     watch.unchanged(&published.target, expected.marker, "stopped")?;
     inputs.unchanged()?;
+    if let Some(exports) = workers {
+        exports.unchanged()?;
+        if report.get("survivor_fenced_starts") != Some("3") {
+            return refuse("the other survivor was not excluded on every start");
+        }
+        for (field, _) in &mut report.0 {
+            *field = field.replacen("return_lost", "return_survivor", 1);
+        }
+        report.put("worker_exports_unchanged", true);
+    }
     report.put("inputs_unchanged", true);
     report.put("guest_return", "verified");
     Ok(report)
@@ -387,7 +436,7 @@ async fn installed_voter_returns_to_a_private_held_publication() {
     let root = std::env::temp_dir();
     let owner = guard(&root).expect("refused guest trial");
     let (root, work) = work_copy(&root).expect("missing private work directory");
-    let result = run_guest(&root, work.path(), owner).await;
+    let result = run_guest(&root, work.path(), owner, None).await;
     work.close().expect("could not remove private work");
     match result {
         Ok(report) => report.print(),

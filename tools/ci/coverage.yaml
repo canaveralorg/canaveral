@@ -2322,6 +2322,8 @@ coverage:
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::a_guest_refuses_a_reboot_or_discontinuity_during_a_drain
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::a_guest_requires_measured_mesh_and_execution_bounds_in_a_lab_bootstrap
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::the_guest_return_frames_match_the_shared_example
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::competing::only_the_cold_worker_exports_seed_and_return_the_other_survivor
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::competing::a_missing_swapped_or_changed_worker_export_never_reaches_publication
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::the_guest_clock_keeps_hundredths_and_refuses_missing_or_malformed_samples
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::the_return_companion_refuses_partial_or_oversized_frames_and_a_missing_confirmation
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::a_local_companion_binds_the_return_to_the_approved_voter_and_cleanup
@@ -2392,6 +2394,8 @@ coverage:
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::a_guest_refuses_a_reboot_or_discontinuity_during_a_drain
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::a_guest_requires_measured_mesh_and_execution_bounds_in_a_lab_bootstrap
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::the_guest_return_frames_match_the_shared_example
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::competing::only_the_cold_worker_exports_seed_and_return_the_other_survivor
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::competing::a_missing_swapped_or_changed_worker_export_never_reaches_publication
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::the_guest_clock_keeps_hundredths_and_refuses_missing_or_malformed_samples
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::the_return_companion_refuses_partial_or_oversized_frames_and_a_missing_confirmation
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::a_local_companion_binds_the_return_to_the_approved_voter_and_cleanup

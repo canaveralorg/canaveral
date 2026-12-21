@@ -34,13 +34,15 @@ use canaveral_domain::{Node, PlacementHold};
 #[path = "guest_return_tests.rs"]
 mod guest;
 
-/// The lost voter, as the cut and the frozen survivor name it.
-struct Lost {
+/// A lost voter or the other survivor of an approved cut.
+struct ReturningVoter {
     node: Returning,
-    /// The mesh key the frozen row recorded, now revoked.
+    /// The old key. Join must refuse its reuse even on a surviving voter.
     frozen_mesh_key: String,
     /// Its old-epoch peer identity, under the frozen roster's incarnation.
     old: PeerIdentity,
+    /// Only a survivor has a surrendered store we can try opening.
+    surrendered: Option<FencedSurvivor>,
 }
 
 /// The lost voter from the approved cut only, or the fixed reason it cannot
@@ -50,7 +52,7 @@ fn lost_voter(
     published: &VerifiedPublication,
     cut: &Cut,
     expected: &Expected<'_>,
-) -> Result<Result<Lost, &'static str>, Refusal> {
+) -> Result<Result<ReturningVoter, &'static str>, Refusal> {
     if cut.survivors.len() != 1 || cut.voters.len() != 2 || cut.lost.len() != 1 {
         return refuse("return-lost requires one survivor of two");
     }
@@ -59,6 +61,18 @@ fn lost_voter(
     };
     if expected.lost != &cut.lost || !cut.voters.contains(&id) {
         return refuse("the lost node is not a listed voter of the approved cut");
+    }
+    frozen_voter(published, cut, id, None)
+}
+
+fn frozen_voter(
+    published: &VerifiedPublication,
+    cut: &Cut,
+    id: Uuid,
+    surrendered: Option<FencedSurvivor>,
+) -> Result<Result<ReturningVoter, &'static str>, Refusal> {
+    if cut.lost.contains(&id) != surrendered.is_none() {
+        return refuse("the returning voter's status conflicts with the approved cut");
     }
     let selected = &cut.survivors[cut.selected];
     let roster = &selected.inspection.membership;
@@ -103,6 +117,9 @@ fn lost_voter(
         .values()
         .find(|fence| fence.target == previous)
     {
+        // Only listed losses must already have been revoked by publication.
+        // For a survivor we check the new fence at Join instead.
+        None if surrendered.is_some() => {}
         None => return Ok(Err("no-lost-revocation")),
         Some(fence) if fence.public_key != *frozen_mesh_key => {
             return refuse("the lost node's revocation names another key");
@@ -117,10 +134,18 @@ fn lost_voter(
         node_id: id,
         epoch: cut.epoch,
     };
-    Ok(Ok(Lost {
+    let old = PeerIdentity::from_marker(marker, member.incarnation());
+    if surrendered
+        .as_ref()
+        .is_some_and(|copy| copy.identity != old)
+    {
+        return refuse("the surrendered voter does not match the frozen roster");
+    }
+    Ok(Ok(ReturningVoter {
         node,
         frozen_mesh_key: frozen_mesh_key.clone(),
-        old: PeerIdentity::from_marker(marker, member.incarnation()),
+        old,
+        surrendered,
     }))
 }
 
@@ -453,7 +478,7 @@ impl Session {
 
     async fn returned(
         &mut self,
-        lost: &Lost,
+        lost: &ReturningVoter,
         watch: Option<&super::super::held_return::Watch<'_>>,
         commands: ReturnCommands,
         report: &mut Report,
@@ -481,9 +506,13 @@ impl Session {
 
         // The old epoch's identity is refused outright, and so is any offer
         // that is not from an earlier epoch.
-        crate::replication::check_old_epoch_vote_and_append(self.store()?, lost.old)
-            .await
-            .or_else(refuse)?;
+        if let Some(copy) = &lost.surrendered {
+            copy.check(self.store()?).await?;
+        } else {
+            crate::replication::check_old_epoch_vote_and_append(self.store()?, lost.old)
+                .await
+                .or_else(refuse)?;
+        }
         report.put("return_lost_old_epoch_refusals", 2);
         let current = self.marker.epoch;
         for (epoch, code) in [
@@ -512,9 +541,13 @@ impl Session {
             != rejected(ErrorCode::InvalidCredentials)
             || self.records() != before
         {
-            return refuse("the revoked mesh key was accepted or changed domain records");
+            return refuse("the old mesh key was accepted or changed domain records");
         }
-        report.put("return_lost_revoked_mesh_key", "refused");
+        if lost.surrendered.is_some() {
+            report.put("survivor_old_mesh_key", "refused");
+        } else {
+            report.put("return_lost_revoked_mesh_key", "refused");
+        }
         self.refused_admission(node, 1).await?;
         report.put("return_lost_early_admission", "refused");
 
@@ -543,6 +576,13 @@ impl Session {
             _ => return refuse("the store refused the join for another reason"),
         }
         let joined = self.fences_after_join(node, &journal)?;
+        if !joined
+            .revocations
+            .values()
+            .any(|fence| fence.target == node.previous && fence.public_key == lost.frozen_mesh_key)
+        {
+            return refuse("join did not fence the old mesh key");
+        }
         let row = self.row(id)?;
         if row.cluster.state != NodeState::Joining
             || row.cluster.incarnation != node.next.incarnation
@@ -560,6 +600,9 @@ impl Session {
 
         self.close().await?;
         self.start().await?;
+        if let Some(copy) = &lost.surrendered {
+            copy.check(self.store()?).await?;
+        }
         if self.row(id)? != row || fences(&self.path) != joined {
             return refuse("the quarantine did not survive a restart");
         }
@@ -682,6 +725,10 @@ impl Session {
         let applied = self.unrelated(id);
         self.close().await?;
         self.start().await?;
+        if let Some(copy) = &lost.surrendered {
+            copy.check(self.store()?).await?;
+            report.put("survivor_fenced_starts", 3);
+        }
         if self.row(id)?.cluster.state != NodeState::Active
             || actor(&self.row(id)?) != node.next
             || !fences(&self.path).allows(node.next, &mesh)
