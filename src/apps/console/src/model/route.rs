@@ -31,6 +31,8 @@ pub enum Route {
     /// One route: its organisation, its project and itself, below
     /// [`Route::Routes`].
     RouteDetail(Id, Id, Id),
+    /// The managed databases of a project.
+    Databases,
 }
 
 /// A named group of screens in the navigation.
@@ -58,6 +60,10 @@ pub const SECTIONS: &[Section] = &[
             Route::Queue,
             Route::Routes,
         ],
+    },
+    Section {
+        title: "Storage",
+        routes: &[Route::Databases],
     },
 ];
 
@@ -87,6 +93,7 @@ impl Route {
             Route::Ephemeral(..) => "Ephemeral request",
             Route::Routes => "Routes",
             Route::RouteDetail(..) => "Route",
+            Route::Databases => "Databases",
         }
     }
 

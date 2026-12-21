@@ -124,7 +124,7 @@ async fn the_navigation_works_from_the_keyboard(cx: &mut TestAppContext) {
         press(window, cx, &["enter"]);
         assert_eq!(shell.read(cx).route(), Route::Installation);
         press(window, cx, &["end", "space"]);
-        assert_eq!(shell.read(cx).route(), Route::Routes);
+        assert_eq!(shell.read(cx).route(), Route::Databases);
         press(window, cx, &["home", "enter"]);
         assert_eq!(shell.read(cx).route(), Route::Connection);
         assert_eq!(focus(window), "navigation", "the focus stays in place");

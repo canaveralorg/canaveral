@@ -11,11 +11,11 @@ use std::{future::Future, pin::Pin, sync::Arc};
 use canaveral_sdk::{
     collect_pages,
     types::{
-        ControlSetReport, EphemeralPlacement, EphemeralPolicy, EphemeralQueue, EphemeralRequest,
-        GrantCandidate, HostnameStatus, Id, IngressStatus, Installation, InstallationDiagnostics,
-        JoinMaterial, JoinToken, Node, NodeDefaults, NodeUsage, Organisation, OrganisationListItem,
-        OrganisationMember, PlacementExplanation, Project, ProjectKey, ProjectMember,
-        RouteResource, SetupAudit, VmResource,
+        ControlSetReport, DatabaseResource, EphemeralPlacement, EphemeralPolicy, EphemeralQueue,
+        EphemeralRequest, GrantCandidate, HostnameStatus, Id, IngressStatus, Installation,
+        InstallationDiagnostics, JoinMaterial, JoinToken, Node, NodeDefaults, NodeUsage,
+        Organisation, OrganisationListItem, OrganisationMember, PlacementExplanation, Project,
+        ProjectKey, ProjectMember, RouteResource, SetupAudit, VmResource,
     },
     Call, CanaveralClient, Error, ErrorCode, ExplainPlacementBucket, ExplainPlacementOptions,
     InvalidResponseError, ListGrantCandidatesOptions, ListOptions,
@@ -27,6 +27,7 @@ use super::Session;
 use crate::{
     bridge,
     model::{
+        databases::ServiceName,
         errors,
         forms::{Bucket, PlacementQuery},
         live::LiveState,
@@ -417,8 +418,20 @@ decode!(
     EphemeralPlacement,
     EphemeralPolicy,
     EphemeralQueue,
-    IngressStatus
+    IngressStatus,
+    DatabaseResource
 );
+
+/// A service of a project, by its ID and name only. A service whose spec this
+/// version cannot read in full is still one that a database can be connected
+/// to, so the rest of it is not decoded.
+impl Decode for ServiceName {
+    fn decode(value: Value) -> Option<Self> {
+        let id = value.get("id")?.as_str()?.parse().ok()?;
+        let name = value.get("spec")?.get("name")?.as_str()?.to_owned();
+        Some(Self { id, name })
+    }
+}
 
 /// Every page of a list of `T`, read with `page` for a list option.
 fn list<T: Decode + Send + 'static, R: 'static>(
@@ -807,4 +820,39 @@ pub fn organisation_ephemeral_ceiling(
         move |client| client.get_organisation_ephemeral_ceiling(organisation),
         cx,
     )
+}
+
+/// The managed databases of a project: `listDatabases`, every page, shared.
+pub fn databases(
+    organisation: Id,
+    project: Id,
+    cx: &mut App,
+) -> Entity<Live<Vec<DatabaseResource>>> {
+    project_list(
+        organisation,
+        project,
+        move |client, page| client.list_databases(organisation, project, page),
+        cx,
+    )
+}
+
+/// Reads the databases of a project again.
+pub fn reload_databases(organisation: Id, project: Id, cx: &mut App) {
+    reload_project_list::<DatabaseResource>(organisation, project, cx);
+}
+
+/// The services of a project, by name, that a database can be connected to:
+/// `listServices`, every page, shared.
+pub fn services(organisation: Id, project: Id, cx: &mut App) -> Entity<Live<Vec<ServiceName>>> {
+    project_list(
+        organisation,
+        project,
+        move |client, page| client.list_services(organisation, project, page),
+        cx,
+    )
+}
+
+/// Reads the services of a project again.
+pub fn reload_services(organisation: Id, project: Id, cx: &mut App) {
+    reload_project_list::<ServiceName>(organisation, project, cx);
 }

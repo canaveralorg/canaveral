@@ -3,6 +3,8 @@
 
 #[path = "../access/model/account.rs"]
 pub mod account;
+#[path = "../storage/model/databases.rs"]
+pub mod databases;
 pub mod errors;
 pub mod format;
 pub mod forms;

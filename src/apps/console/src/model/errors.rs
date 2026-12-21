@@ -286,6 +286,30 @@ pub const SPEC_UNKNOWN: Wording = w(
     "Check the spec against the contract, then try again.",
 );
 
+/// A database name that is not a DNS label, as the contract asks.
+pub const DATABASE_NAME_INVALID: Wording = w(
+    "A database name is 1 to 63 lowercase letters, digits and hyphens, and starts and ends with a letter or a digit.",
+    "Enter a name such as orders or app-cache.",
+);
+
+/// A new database without an engine.
+pub const ENGINE_MISSING: Wording = w(
+    "A database needs an engine.",
+    "Choose PostgreSQL or SQLite.",
+);
+
+/// A connection without a service chosen.
+pub const SERVICE_MISSING: Wording = w(
+    "No service is chosen.",
+    "Choose the service of this project that the database is meant for.",
+);
+
+/// A connection to the service the database is already connected to.
+pub const ALREADY_CONNECTED: Wording = w(
+    "The database is already connected to that service.",
+    "Choose another service, or close the dialog.",
+);
+
 /// A TCP port that is not between 1 and 65535.
 pub const PORT_INVALID: Wording = w(
     "The port must be a whole number from 1 to 65535.",

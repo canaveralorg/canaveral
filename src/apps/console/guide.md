@@ -20,7 +20,9 @@ edits, manages and deletes a project's permanent virtual machines. The queue
 screen shows the installation's queue, a project's ephemeral requests and
 their leases, and the policies that bound them. The routes screen lists,
 creates, edits, manages and deletes a project's routes, and claims hostnames
-and publishes TCP ports for them. There is no release, bundle or installer,
+and publishes TCP ports for them. The databases screen lists and creates a
+project's managed PostgreSQL and SQLite databases, and connects each to a
+service of the same project or disconnects it. There is no release, bundle or installer,
 and the application has not been accepted in a real window, against a real
 installation or with a screen reader on any platform.
 
@@ -107,6 +109,7 @@ the `model/` layer and wire types: no file outside the `api/` layer derives `Ser
 | `src/model/` | Routes, history, session, account, form checks, palette, error text and every string |
 | `src/model/live.rs` | The states of data that a screen reads |
 | `src/model/specs.rs` | The checks of the virtual machine and route forms, and the specs, binds and lifetimes they make |
+| `src/storage/model/databases.rs` | The checks of the database forms: a new database's name and engine, and the service chosen for a connection |
 | `src/model/text/` and each area’s `model/text/` | Shared wording and per-screen wording, such as `members.rs` and `projects.rs`; `permanent.rs` holds what virtual machines and routes share |
 | `src/kit/` | The controls, such as buttons, text fields, choices, boxes to tick and dialogs, the states of read data, and the theme, on GPUI Kit |
 | `src/bridge.rs` | The tokio runtime and the step from an SDK future to a GPUI task |
@@ -116,6 +119,7 @@ the `model/` layer and wire types: no file outside the `api/` layer derives `Ser
 | `src/cluster/api/nodes.rs` | The changes of the node screens: a node, its identity and removal, the defaults, join tokens and the control membership |
 | `src/compute/api/permanent.rs` | The changes of virtual machines and routes: create, edit with the spec as read, manage and delete |
 | `src/networking/api/ingress.rs` | A route's hostname claim and its TCP publication |
+| `src/storage/api/databases.rs` | Creating a managed database, and connecting it to a service or disconnecting it |
 | `src/compute/api/ephemeral.rs` | Cancelling an ephemeral request, and renewing or releasing its lease |
 | `src/access/api/sign_in.rs` | Signing in and out, and setting up an account |
 | `src/access/api/profiles.rs` | Listing, choosing, adding and removing profiles |
@@ -133,6 +137,7 @@ the `model/` layer and wire types: no file outside the `api/` layer derives `Ser
 | `src/compute/screens/vms.rs` and `vm.rs` | The virtual machines of a project, a new one, and one machine |
 | `src/compute/screens/queue.rs` and `ephemeral.rs` | The queue, a project's requests and policies, and one request with its lease |
 | `src/networking/screens/routes.rs` and `route.rs` | The routes of a project, a new one, and one route with its hostname or publication |
+| `src/storage/screens/databases.rs` | The managed databases of a project, a new one, and each one's connection to a service |
 | `src/screens/change_dialog.rs` and `secret_dialog.rs` | The dialog that sends a change, and the one that shows a secret once |
 | `tests/` | Tests of the whole window, without a display |
 | `examples/snapshot/` | Draws a screen to a PNG file, for development |
@@ -424,6 +429,34 @@ Who sees an action follows the operation's `x-authorization` in the contract.
   the route's generation; **Withdraw publication** sends `withdrawIngress` on
   the claim's generation. Every refusal, such as `hostname_unavailable` or
   `ingress_port_taken`, is worded in the dialog.
+- **Databases**, under Storage in the navigation. With the same choices,
+  `listDatabases` lists the project's managed databases, every page, with each
+  one's name, engine and the service it is connected to. The service is named
+  from `listServices`, every page, which the screen reads for its ID and name
+  only; before that read, or for a service it does not list, the connection
+  names the service's ID. **Refresh** reads both again, and a failed read of
+  either is worded where it would show, with Try again. **New database** asks
+  for a name, a DNS label of 1 to 63 lowercase letters, digits and hyphens, and
+  an engine, PostgreSQL or SQLite, checks them before sending, and sends
+  `createDatabase` with a new ID; it starts without a connection. The dialog
+  says first that a database cannot be deleted yet, and that a project that
+  holds one cannot be deleted either. **Connect**,
+  or **Change service** for a database that is connected, offers the project's
+  services by name, the current one chosen first, and sends `bindDatabase`
+  with the service's ID on the version that was read; choosing the service it
+  is already connected to is refused before sending. **Disconnect** sends
+  `bindDatabase` with `serviceId` as an explicit null. A version that changed
+  meanwhile reads the list again. Connect is disabled until the services are
+  read, and while the project has none. The contract lets an owner or a member
+  of the project create and connect a database, and a viewer only read; the
+  Console cannot learn a person's role in a project, so it offers the changes
+  and words the API's `permission_denied`. A connection is saved intent, and
+  the screen says so: it records which service the database is meant for, and
+  the installation acts on it when it provisions the database and runs the
+  service. The screen shows what the API keeps, never whether a database runs,
+  is healthy or has been used by its service, and no credential: the contract
+  carries none. It does not delete a database, which the contract does not
+  offer yet.
 
 ## Theme
 
@@ -515,8 +548,8 @@ except `cargo run`.
 ## Plan
 
 The Console includes sign-in, profiles, account setup, organisation and
-project administration, nodes, placement, virtual machines, the queue
-and routes. See the [original delivery checklist](https://github.com/seventwo-studio/canaveral/blob/18541b1b44e590ebf21abfc5b38069e89e3663ae/src/apps/console/guide.md#plan)
+project administration, nodes, placement, virtual machines, the queue,
+routes and databases. See the [original delivery checklist](https://github.com/seventwo-studio/canaveral/blob/18541b1b44e590ebf21abfc5b38069e89e3663ae/src/apps/console/guide.md#plan)
 for the order in which the screens landed. Maintainers track upcoming
 work separately. The [API gaps](#gaps-in-the-api) below describe this
 revision.
@@ -535,6 +568,9 @@ storage supports it.
 - No operation starts or stops a virtual machine, and there is none for an image
   library or an overview.
 - Permanent virtual machines have no capability routes.
+- A database has no runtime state, credentials, deletion or a screen of its
+  own in the contract: `DatabaseResource` is its name, engine and the service
+  it is meant for.
 - The Apple driver does not advertise the display capability.
 - The daemon does not yet start permanent virtual machines or admit queued
   requests.

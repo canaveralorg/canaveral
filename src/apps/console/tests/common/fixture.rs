@@ -761,3 +761,60 @@ impl Fixture {
         }
     }
 }
+
+/// The ID of orders, a PostgreSQL database of Example Website, connected to
+/// Example API.
+pub const ORDERS: &str = "3d000000-0000-4000-8000-000000000001";
+/// The ID of cache, an SQLite database of Example Website, not connected.
+pub const CACHE: &str = "3d000000-0000-4000-8000-000000000002";
+/// The services of Example Website that a database can be connected to.
+/// [`SERVICE`] is Example API.
+pub const WORKER: &str = "2c000000-0000-4000-8000-000000000002";
+
+/// A database of Example Website, as `getDatabase` answers.
+pub fn managed_database(id: &str, name: &str, engine: &str, service: Option<&str>) -> Value {
+    json!({
+        "id": id, "version": 4, "project": scope(),
+        "spec": { "name": name, "engine": engine },
+        "serviceId": service,
+    })
+}
+
+pub fn orders() -> Value {
+    managed_database(ORDERS, "orders", "postgresql", Some(SERVICE))
+}
+
+pub fn cache() -> Value {
+    managed_database(CACHE, "cache", "sqlite", None)
+}
+
+/// The databases of Example Website, as `listDatabases` answers.
+pub fn databases() -> Value {
+    json!({ "items": [orders(), cache()], "nextCursor": null, "watchCursor": "d1" })
+}
+
+/// A service of Example Website, as `listServices` lists it. The Databases
+/// screen reads only its ID and name, so the rest of its spec is left out.
+pub fn service(id: &str, name: &str) -> Value {
+    json!({ "id": id, "version": 1, "spec": { "name": name, "schemaVersion": 1 } })
+}
+
+/// The services of Example Website, as `listServices` answers.
+pub fn services() -> Value {
+    json!({
+        "items": [service(SERVICE, "Example API"), service(WORKER, "Example Worker")],
+        "nextCursor": null, "watchCursor": null,
+    })
+}
+
+impl Fixture {
+    /// The projects of Example Lab, and the databases and services of
+    /// Example Website, once each.
+    pub fn answer_databases(&self) {
+        self.answer_projects();
+        self.api
+            .reply("listDatabases", FakeResponse::new(200, databases()));
+        self.api
+            .reply("listServices", FakeResponse::new(200, services()));
+    }
+}
