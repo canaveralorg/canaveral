@@ -1954,11 +1954,23 @@ again after boot. This attachment is a lab fixture. It does not add a
 VM backend type to the Route API.
 
 Restrict TCP 9000 on h1 to c1 and h1 in the guest firewall before
-publishing. Verify both backends from both clients. Cut only TCP 18443
+publishing. The publisher permission requires the project member ID.
+Check for two Ready replicas and a serving listener before the cut.
+On each client, lane 0 opens new connections. Lane 1 seeks a stream
+to the retained responder and lane 2 seeks one to the VM. Each lane
+logs every attempt. After losing a held stream the client records
+whichever backend answers. Require repeated replies on the same
+connection from each intended backend before proceeding.
+
+Cut only TCP 18443
 between h1 and c1 for 34 s, then begin the same cut on h2 about 7 s
 later, leaving the mesh and the witness reachable. Check the actual
 deadline ordering before interpreting the result. Request the revocation
-only while both cuts are active. Compare each client's samples with
+only while both cuts are active. At this point the control view of the
+listener can already be pending. Check the original claim generation
+and both interruptions, then use the committed revocation and the
+acknowledgement records to judge whether the test ran.
+Compare each client's samples with
 the deadline or acknowledgement on its own machine. Save the two
 cut counters, mesh reports, ingress set observations, client tags,
 guest counters and both voter records. Withdraw the listener before

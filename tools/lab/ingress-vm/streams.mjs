@@ -1,5 +1,6 @@
-// The task on h1 answers locally. The task on h2 only copies bytes to
-// and from the nested VM. A separate socket reads the VM's own counters.
+// The task on h1 answers locally. On h2 the guest either serves the
+// project address itself or receives bytes from the optional forwarder.
+// A separate socket reads the VM's own counters.
 import { strict as assert } from 'node:assert';
 import { readFileSync, lstatSync } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
@@ -90,9 +91,22 @@ export function request(stream, tag, timeout = 500) {
   });
 }
 
+// A load balancer can give both persistent connections to the same backend.
+// Choose one of each at startup. After a disconnect, let either one answer
+// so the replacement stream still measures which backend received traffic.
+export function holdPolicy(lane) {
+  let matched = false;
+  return result => {
+    if (lane === 0 || result.error || !result.nonce) return false;
+    if (lane === 1 ? result.nonce === '0' : result.nonce !== '0') matched = true;
+    return matched;
+  };
+}
+
 async function series(role, lane, address, end) {
   const witness = role === 'h2';
   const held = !witness && lane > 0;
+  const keep = holdPolicy(lane);
   const base = (role === 'h1' ? 1000000 : 2000000) + lane * 10000;
   let stream;
   let sequence = 0;
@@ -110,7 +124,7 @@ async function series(role, lane, address, end) {
     }
     const result = await request(stream, tag).catch(error => ({ error: error.message }));
     emit({ role, lane, connection, tag, sent, received: sample(), ...result });
-    if (!held || result.error) stream.destroy();
+    if (!keep(result)) stream.destroy();
     await delay(Math.max(0, next - performance.now()));
   }
   stream?.destroy();

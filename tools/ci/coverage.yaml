@@ -1136,10 +1136,12 @@ coverage:
     checks:
       - job: core/lab-linux
         tests:
+          - "lab::ingress clients hold one stream per backend before accepting either on reconnect"
           - "lab::ingress stream tags separate retained requests from new connections"
           - "lab::ingress stream probes reject incomplete or mismatched replies and retain the guest witness"
       - job: core/lab-macos
         tests:
+          - "lab::ingress clients hold one stream per backend before accepting either on reconnect"
           - "lab::ingress stream tags separate retained requests from new connections"
           - "lab::ingress stream probes reject incomplete or mismatched replies and retain the guest witness"
   # The cross-host service probe loads the client embedded in

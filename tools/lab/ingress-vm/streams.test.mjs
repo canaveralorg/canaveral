@@ -2,7 +2,28 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createConnection, createServer } from 'node:net';
 import test from 'node:test';
-import { request, retained } from './streams.mjs';
+import { holdPolicy, request, retained } from './streams.mjs';
+
+test('ingress clients hold one stream per backend before accepting either on reconnect', () => {
+  const fresh = holdPolicy(0);
+  const local = holdPolicy(1);
+  const remote = holdPolicy(2);
+  const retainedReply = { nonce: '0' };
+  const guestReply = { nonce: '7b' };
+  const timeout = { error: 'timeout' };
+  assert.equal(fresh(retainedReply), false);
+  assert.equal(fresh(guestReply), false);
+  assert.equal(local(guestReply), false);
+  assert.equal(remote(timeout), false);
+  assert.equal(remote({}), false);
+  assert.equal(remote(retainedReply), false);
+  assert.equal(local(retainedReply), true);
+  assert.equal(remote(guestReply), true);
+  assert.equal(remote(timeout), false);
+  assert.equal(remote(retainedReply), true);
+  assert.equal(local(timeout), false);
+  assert.equal(local(guestReply), true);
+});
 
 async function fixture(t, server) {
   const sockets = new Set();
