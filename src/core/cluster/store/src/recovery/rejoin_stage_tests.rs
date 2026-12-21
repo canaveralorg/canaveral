@@ -83,6 +83,32 @@ impl ConsensusGate for RehearsalGate {
     }
 }
 
+/// The external samples bound a trial, not the store's internal drain.
+struct GuestWindow {
+    start: RenewalInstant,
+    last: RenewalInstant,
+}
+
+impl GuestWindow {
+    fn begin(sample: Option<RenewalInstant>) -> Result<Self, Refusal> {
+        let start = sample
+            .filter(|s| !s.origin.is_nil())
+            .ok_or_else(|| Refusal("missing guest clock".into()))?;
+        Ok(Self { start, last: start })
+    }
+    fn observe(&mut self, sample: Option<RenewalInstant>) -> Result<(), Refusal> {
+        let now = sample.ok_or_else(|| Refusal("missing guest clock".into()))?;
+        if now.origin != self.start.origin
+            || now.elapsed_nanos < self.last.elapsed_nanos
+            || now.elapsed_nanos - self.start.elapsed_nanos > 75 * SECOND
+        {
+            return refuse("guest clock discontinuity or mesh drain timeout");
+        }
+        self.last = now;
+        Ok(())
+    }
+}
+
 /// The publication's stand-in effect, with the domain's own learner rule.
 struct DomainRuleEffect {
     publication: Arc<dyn crate::replication::MembershipDomainEffect>,
@@ -451,7 +477,7 @@ impl Session {
         let mut observation = RejoinPromotionObservation::default();
         if let Some(sample) = self.gate.boot {
             // Each observation starts afresh. Only the store can end a drain.
-            let initial = sample().ok_or_else(|| Refusal("missing guest clock".into()))?;
+            let mut window = GuestWindow::begin(sample())?;
             let first = self
                 .advance(cleanup.node, cleanup, certificate, &mut observation)
                 .await?;
@@ -460,21 +486,16 @@ impl Session {
             }
             loop {
                 tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                let now = sample().ok_or_else(|| Refusal("missing guest clock".into()))?;
-                if now.origin != initial.origin
-                    || now.elapsed_nanos < initial.elapsed_nanos
-                    || now.elapsed_nanos - initial.elapsed_nanos > 75 * SECOND
-                {
-                    return refuse("guest clock discontinuity or mesh drain timeout");
-                }
+                window.observe(sample())?;
                 let step = self
                     .advance(cleanup.node, cleanup, certificate, &mut observation)
                     .await?;
                 if step != RejoinPromotionStep::WaitingForMesh {
+                    window.observe(sample())?;
                     if step == RejoinPromotionStep::Promoted {
                         println!(
-                            "GUEST mesh-drain start_ns={} observed_ns={}",
-                            initial.elapsed_nanos, now.elapsed_nanos
+                            "GUEST promotion-observations before_ns={} after_ns={}",
+                            window.start.elapsed_nanos, window.last.elapsed_nanos
                         );
                     }
                     return Ok(step);

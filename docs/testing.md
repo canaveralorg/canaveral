@@ -955,18 +955,26 @@ another process for a return. This check requires one survivor of two,
 a held protected execution and a measured lab profile with mesh bounds
 already committed in a lab installation. It takes the same private
 inputs and verifies the CLI approval and the unchanged original files.
-It waits at least 125 s on the survivor's boot clock before seeding.
+Before intake it checks that the committed profile covers each held
+execution and that the installation opted in at bootstrap. The reopened
+store must carry the same profile. Seeding requires at least 125 s on the
+survivor's boot clock. The timer allows two extra 10 ms ticks for rounding.
 That interval is a trial choice for an ordinary lease. It certifies no
 maintenance hold or release timing.
 
 The private store sends the frozen node identity and the recovered
-leader's issuer to a same-user companion on c1. It checks the incoming
+leader's issuer to a same-user companion on c1. The socket identifies a
+user. The store trusts that user's account of the network exchange and
+certificate issuance. It checks the incoming
 join against that frozen row. Only after a restart in quarantine does
 it challenge the next incarnation for the current ledger and revocation
 revisions. The report must come from that incarnation, match those
-revisions, cover the fresh mesh key and report no resources. Each
-promotion attempt uses a new observation and the store's own mesh
-drain rule. The companion must confirm promotion after the store checks
+revisions, cover the fresh mesh key and report no resources. Each report
+gets a fresh observation, reused while the store's mesh drain is pending.
+External boot samples bracket the promotion calls. They do not measure
+the store's internal drain. Missing samples, a reboot, a backwards step or
+a window longer than 75 s fail the trial. The companion must confirm
+promotion after the store checks
 the second restart and the stale and current commands. The five execution
 comparisons are repeated with a final read after shutdown.
 

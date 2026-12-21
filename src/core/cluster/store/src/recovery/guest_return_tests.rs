@@ -1,8 +1,9 @@
 //! One real returning guest, restricted to a disposable c1 and a private copy.
 //!
-//! The daemon test on c1 authenticates the returning voter over the lab
-//! network. This test talks only to that companion, on a private Unix
-//! socket. It never loads an enrolment secret, opens a live database or
+//! The store trusts evidence supplied by a same-user companion over a
+//! private Unix socket. The peer UID does not identify a particular process
+//! or verify what happened on the network. The store test never loads an
+//! enrolment secret, opens a live database or
 //! signs a grant. The recovered voter still runs on a private MemoryNetwork.
 //! No fixture clock, operator session or synthetic profile is available to
 //! the ignored entry. The portable tests supply their own local peer.
@@ -194,6 +195,44 @@ fn boot() -> Option<RenewalInstant> {
     })
 }
 
+fn measured_profile(
+    lab: bool,
+    profile: Option<LossTimingProfile>,
+    executions: impl Iterator<Item = Uuid>,
+) -> Result<LossTimingProfile, Refusal> {
+    let Some(profile) = profile.filter(|profile| {
+        lab && profile.valid()
+            && profile.provenance == LossTimingProvenance::MeasuredLab
+            && profile.mesh_drain.is_some()
+    }) else {
+        return refuse("a lab installation and its measured mesh drain bounds are required");
+    };
+    for execution in executions {
+        if !profile.executions.contains_key(&execution) {
+            return refuse("the measured profile does not cover every held execution");
+        }
+    }
+    Ok(profile)
+}
+
+/// Fail before intake and the long seed wait. Only read the disposable
+/// copy and compare the selected profile again on the running image.
+fn frozen_profile(
+    path: &Path,
+    executions: impl Iterator<Item = Uuid>,
+) -> Result<LossTimingProfile, Refusal> {
+    use canaveral_domain::persistence::{lab_loss_timing, loss_timing_profile};
+    let db =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|_| Refusal("cannot open the frozen timing snapshot".into()))?;
+    let rows = crate::records::Rows::new(&db, None);
+    measured_profile(
+        lab_loss_timing(&rows).map_err(|_| Refusal("cannot read the lab marker".into()))?,
+        loss_timing_profile(&rows).map_err(|_| Refusal("cannot read the frozen profile".into()))?,
+        executions,
+    )
+}
+
 pub(super) async fn require_lab_profile(
     session: &Session,
     report: &mut Report,
@@ -258,6 +297,7 @@ async fn run_guest(root: &Path, work: &Path, owner: u32) -> Result<Report, Refus
     let executions = held_return::bind(&cut, &held, &mut report)
         .await?
         .map_err(|reason| Refusal(reason.into()))?;
+    let profile = frozen_profile(&cut.survivors[0].copy.path, held.grants.keys().copied())?;
     // The shared source readers label the old offline stages separately.
     report
         .0
@@ -300,6 +340,17 @@ async fn run_guest(root: &Path, work: &Path, owner: u32) -> Result<Report, Refus
     )
     .await?;
     let result = tokio::time::timeout(Duration::from_secs(550), async {
+        if session
+            .store()?
+            .applied_loss_timing_profile()
+            .await
+            .ok()
+            .flatten()
+            .as_ref()
+            != Some(&profile)
+        {
+            return refuse("the published timing profile differs from the frozen one");
+        }
         let companion = Companion::connect(owner).await?;
         watch.unchanged(&session.path, session.marker, "published")?;
         println!("GUEST waiting-for-return");
@@ -342,6 +393,74 @@ async fn installed_voter_returns_to_a_private_held_publication() {
         Ok(report) => report.print(),
         Err(Refusal(reason)) => panic!("GUEST refused: {reason}"),
     }
+}
+
+#[tokio::test]
+async fn a_guest_never_replaces_a_missing_boot_clock_with_fixture_time() {
+    let gate = RehearsalGate {
+        boot: Some(|| None),
+        at: std::sync::Mutex::new(clock_sample(1, SECOND)),
+    };
+    assert_eq!(gate.renewal_clock(), None);
+    assert!(std::panic::catch_unwind(|| gate.set(1)).is_err());
+    let missing = SeedWait::Guest(|| None);
+    assert!(missing.first().is_err());
+    assert!(missing
+        .last(clock_sample(1, 0).unwrap(), 1, &mut Report::default())
+        .await
+        .is_err());
+    assert!(GuestWindow::begin(gate.renewal_clock()).is_err());
+    let mut window = GuestWindow::begin(clock_sample(1, 0)).unwrap();
+    assert!(window.observe(gate.renewal_clock()).is_err());
+}
+
+#[tokio::test]
+async fn a_guest_refuses_a_reboot_or_discontinuity_during_a_drain() {
+    let start = clock_sample(1, 0).unwrap();
+    let mut report = Report::default();
+    for invalid in [
+        SeedWait::Guest(|| clock_sample(2, 1)),
+        SeedWait::Guest(|| clock_sample(1, 0)),
+    ] {
+        assert!(invalid.last(start, 1, &mut report).await.is_err());
+    }
+    assert!(report.0.is_empty());
+    let valid = SeedWait::Guest(|| clock_sample(1, 1));
+    assert_eq!(
+        valid
+            .last(start, 1, &mut report)
+            .await
+            .unwrap()
+            .elapsed_nanos,
+        1
+    );
+    let mut window = GuestWindow::begin(Some(start)).unwrap();
+    window.observe(clock_sample(1, SECOND)).unwrap();
+    window.observe(clock_sample(1, SECOND)).unwrap();
+    assert!(window.observe(clock_sample(2, 2 * SECOND)).is_err());
+    assert!(window.observe(clock_sample(1, SECOND - 1)).is_err());
+    window.observe(clock_sample(1, 75 * SECOND)).unwrap();
+    assert!(window.observe(clock_sample(1, 75 * SECOND + 1)).is_err());
+}
+
+#[test]
+fn a_guest_requires_measured_mesh_and_execution_bounds_in_a_lab_bootstrap() {
+    let mut profile = test_profile();
+    let execution = Uuid::from_u128(1);
+    let check = |lab, profile: Option<LossTimingProfile>, id| {
+        measured_profile(lab, profile, std::iter::once(id))
+    };
+    assert!(check(true, None, execution).is_err());
+    assert!(check(true, Some(profile.clone()), execution).is_err());
+    profile.provenance = LossTimingProvenance::MeasuredLab;
+    assert!(check(false, Some(profile.clone()), execution).is_err());
+    assert!(check(true, Some(profile.clone()), Uuid::from_u128(2)).is_err());
+    assert_eq!(
+        check(true, Some(profile.clone()), execution).unwrap(),
+        profile
+    );
+    profile.mesh_drain = None;
+    assert!(check(true, Some(profile), execution).is_err());
 }
 
 #[test]

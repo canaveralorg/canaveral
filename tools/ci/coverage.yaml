@@ -2294,6 +2294,9 @@ coverage:
           - canaveral_store::recovery::tests::publish::deployed_copy::held_grant::the_held_grant_stage_refuses_forged_source_grants_and_leaves_no_publication
           - canaveral_store::recovery::tests::publish::deployed_copy::held_grant::the_held_grant_stage_validates_the_other_survivor_before_intake
           - canaveral_store::recovery::tests::publish::deployed_copy::held_return::the_held_return_stage_returns_the_lost_voter_with_every_held_execution_unchanged
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::a_guest_never_replaces_a_missing_boot_clock_with_fixture_time
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::a_guest_refuses_a_reboot_or_discontinuity_during_a_drain
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::a_guest_requires_measured_mesh_and_execution_bounds_in_a_lab_bootstrap
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::the_guest_clock_keeps_hundredths_and_refuses_missing_or_malformed_samples
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::the_return_companion_refuses_partial_or_oversized_frames_and_a_missing_confirmation
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::a_local_companion_binds_the_return_to_the_approved_voter_and_cleanup
@@ -2360,6 +2363,9 @@ coverage:
           - canaveral_store::recovery::tests::publish::deployed_copy::held_grant::the_held_grant_stage_refuses_forged_source_grants_and_leaves_no_publication
           - canaveral_store::recovery::tests::publish::deployed_copy::held_grant::the_held_grant_stage_validates_the_other_survivor_before_intake
           - canaveral_store::recovery::tests::publish::deployed_copy::held_return::the_held_return_stage_returns_the_lost_voter_with_every_held_execution_unchanged
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::a_guest_never_replaces_a_missing_boot_clock_with_fixture_time
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::a_guest_refuses_a_reboot_or_discontinuity_during_a_drain
+          - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::a_guest_requires_measured_mesh_and_execution_bounds_in_a_lab_bootstrap
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::the_guest_clock_keeps_hundredths_and_refuses_missing_or_malformed_samples
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::the_return_companion_refuses_partial_or_oversized_frames_and_a_missing_confirmation
           - canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::a_local_companion_binds_the_return_to_the_approved_voter_and_cleanup

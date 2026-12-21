@@ -1775,6 +1775,45 @@ enum SeedWait {
     Guest(fn() -> Option<crate::replication::RenewalInstant>),
 }
 
+impl SeedWait {
+    fn first(&self) -> Result<crate::replication::RenewalInstant, Refusal> {
+        match self {
+            Self::Fixture => clock_sample(1, 0),
+            Self::Guest(sample) => sample(),
+        }
+        .filter(|value| !value.origin.is_nil())
+        .ok_or_else(|| Refusal("missing initial recovery clock".into()))
+    }
+
+    async fn last(
+        &self,
+        start: crate::replication::RenewalInstant,
+        ordinary_wait_ns: u64,
+        report: &mut Report,
+    ) -> Result<crate::replication::RenewalInstant, Refusal> {
+        match self {
+            Self::Fixture => Ok(clock_sample(1, ordinary_wait_ns).unwrap()),
+            Self::Guest(sample) => {
+                // Add two ticks beyond the required interval for the
+                // centisecond resolution of the guest's uptime.
+                tokio::time::sleep(std::time::Duration::from_nanos(
+                    ordinary_wait_ns + 20_000_000,
+                ))
+                .await;
+                let end = sample().ok_or_else(|| Refusal("missing final recovery clock".into()))?;
+                if end.origin != start.origin
+                    || !matches!(end.elapsed_nanos.checked_sub(start.elapsed_nanos), Some(n) if n >= ordinary_wait_ns)
+                {
+                    return refuse("the recovery clock changed boot or the drain was too short");
+                }
+                report.put("guest_seed_start_ns", start.elapsed_nanos);
+                report.put("guest_seed_end_ns", end.elapsed_nanos);
+                Ok(end)
+            }
+        }
+    }
+}
+
 async fn publish_after_wait(
     cut: &Cut,
     taken: &Taken,
@@ -1800,8 +1839,7 @@ async fn publish_after_wait(
     };
     let (ordinary_wait_ns, certified_hold_ns, maintenance_stop_tail_ns) = match wait {
         SeedWait::Fixture => (10, 20, 2),
-        // Allow two extra 10 ms ticks for the guest uptime's precision.
-        SeedWait::Guest(_) => (125_020_000_000, 0, 0),
+        SeedWait::Guest(_) => (125_000_000_000, 0, 0),
     };
     let mut prepared = prepare_seed(
         &candidate.path,
@@ -1822,11 +1860,7 @@ async fn publish_after_wait(
     )
     .await
     .map_err(|error| refused("preparing the seed", error))?;
-    let start = match wait {
-        SeedWait::Fixture => clock_sample(1, 0),
-        SeedWait::Guest(sample) => sample(),
-    }
-    .ok_or_else(|| Refusal("missing initial recovery clock".into()))?;
+    let start = wait.first()?;
     if prepared
         .journal(Some(start))
         .await
@@ -1835,21 +1869,9 @@ async fn publish_after_wait(
     {
         return refuse("the seed was written before the drain");
     }
-    let end = match wait {
-        SeedWait::Fixture => clock_sample(1, ordinary_wait_ns),
-        SeedWait::Guest(sample) => {
-            tokio::time::sleep(std::time::Duration::from_nanos(ordinary_wait_ns)).await;
-            let end = sample().ok_or_else(|| Refusal("missing final recovery clock".into()))?;
-            if end.origin != start.origin {
-                return refuse("the recovery clock changed boot");
-            }
-            report.put("guest_seed_start_ns", start.elapsed_nanos);
-            report.put("guest_seed_end_ns", end.elapsed_nanos);
-            Some(end)
-        }
-    };
+    let end = wait.last(start, ordinary_wait_ns, report).await?;
     let seed = prepared
-        .journal(end)
+        .journal(Some(end))
         .await
         .map_err(|error| refused("the seed journal", error))?
         .ok_or_else(|| Refusal("the seed was not written after the drain".into()))?;
