@@ -11,6 +11,9 @@ verb=$1 run=$2 owner=$5
 [[ $EUID == 0 && $(hostname) == lima-cvl-lab-vol-c ]] || fail guest
 marker=/etc/canaveral-lab-guest
 [[ -f $marker && ! -L $marker && $(stat -c %u:%g:%a:%s "$marker") == 0:0:600:0 ]] || fail marker
+# Serialize the entire compute verb with the DRBD and NVMe/TCP guards.
+exec 8<"$marker"
+flock -w 30 8 || fail busy
 proof=/var/lib/cvl-drbd-proof
 root=/srv/cvl-pilot
 [[ -d $proof && $(realpath -e "$proof") == "$proof" && $(stat -c %u:%g:%a "$proof") == 0:0:700 &&
@@ -19,8 +22,6 @@ root=/srv/cvl-pilot
 # externally supplied directory, device, unit name or image is accepted.
 image=registry-1.docker.io/jellyfin/jellyfin@sha256:c9f6c6d162f8eedc7344a7c66fb4a2f1fe5c871322794ba477a38ca04add9405
 if [[ $owner == a ]]; then generation=1; else generation=2; fi
-exec 8<"$proof/mode"
-flock -w 15 8 || fail busy
 report() {
   jq -nc --arg run "$run" --arg verb "$verb" --arg owner "$owner" --arg boot "$(cat /proc/sys/kernel/random/boot_id)" \
     --arg uptime "$(cut -d' ' -f1 /proc/uptime)" --arg result "$1" \
@@ -33,9 +34,9 @@ private() {
 }
 stage() {
   [[ $owner == a && ! -e $root && ! -L $root && $(realpath -e /srv) == /srv ]] || fail 'existing pilot'
-  [[ ! -e /sys/fs/cgroup/canaveral-pilot && -z $(ss -H -tlpn "sport = :8096") ]]
+  [[ ! -e /sys/fs/cgroup/canaveral-pilot && -z $(ss -H -tlpn "sport = :8096") ]] || fail 'existing cgroup or listener'
   for unit in cvl-pilot-engine cvl-pilot-replica; do
-    [[ $(systemctl show -p LoadState --value "$unit") == not-found ]]
+    [[ $(systemctl show -p LoadState --value "$unit") == not-found ]] || fail 'existing unit'
   done
   [[ $(df -m --output=avail /srv | tail -1) -gt 5500 ]] || fail capacity
   mkdir -m 700 "$root"
@@ -54,11 +55,15 @@ stage() {
     -pix_fmt yuv420p -g 24 -crf 27 -c:a aac -b:a 64k sample.mkv
   ffmpeg -nostdin -loglevel error -n -stream_loop 92 -i sample.mkv -c copy "$item"
   rm sample.mkv
-  [[ $(stat -c %s "$item") -gt 33554432 ]]
+  [[ $(stat -c %s "$item") -gt 33554432 ]] || fail 'sample too small'
   chmod 0444 "$item"
   mount --bind stock media
   mount -o remount,bind,ro,nosuid,nodev,noexec media
-  report staged
+  local replica_sha media_sha
+  replica_sha=$(sha256sum replica | cut -d' ' -f1)
+  media_sha=$(sha256sum media-playback.mjs | cut -d' ' -f1)
+  report staged | jq -c --arg replica "$replica_sha" --arg media "$media_sha" \
+    '. + {replica_sha256:$replica,media_sha256:$media}'
 }
 pilot() {
   bash -s -- disposable-guest "$@" <<'PILOT'
@@ -92,7 +97,7 @@ mounted() {
 }
 mount_volume() {
   identify
-  [[ ! -e run/running && ! -e run/stop && -d config && ! -L config && -z $(ls -A config) ]]
+  [[ ! -e run/running && ! -e run/stop && -d config && ! -L config && -z $(ls -A config) ]] || fail 'config or replica busy'
   if mountpoint -q config || findmnt -rnS "$device" >/dev/null; then fail busy; fi
   if [[ $owner == a ]]; then
     # Both storage nodes have already checked every byte of the new files.
@@ -122,7 +127,7 @@ mount_volume() {
   report mounted
 }
 idle() {
-  [[ ! -e run/running && ! -e run/stop && -e run/closed-$generation ]]
+  [[ ! -e run/running && ! -e run/stop && -e run/closed-$generation ]] || fail 'missing replica destruction proof'
   if systemctl is-active --quiet cvl-pilot-replica.service; then fail 'service still running'; fi
   local inventory
   inventory=$(ctr --address "$root/run/containerd.sock" --timeout 5s \
@@ -131,26 +136,26 @@ idle() {
 }
 media() {
   local pid
-  [[ $(cat run/running) == "$generation" ]]
+  [[ $(cat run/running) == "$generation" ]] || fail 'unexpected generation'
   pid=$(pilot task)
-  grep -q '^0::/canaveral-pilot/r-' "/proc/$pid/cgroup"
+  grep -q '^0::/canaveral-pilot/r-' "/proc/$pid/cgroup" || fail 'unexpected task cgroup'
   nsenter -t "$pid" -n "$root/node" "$root/media-playback.mjs" "$1" disposable-guest
 }
 verify_guest() {
   local pid
   pid=$(pilot task)
-  [[ $(cat run/running) == "$generation" && $(cat "task-$generation") == "$pid" ]]
-  [[ $(stat -Lc %d:%i "/proc/$pid/root/config") == "$(stat -c %d:%i config)" ]]
-  [[ $(stat -Lc %d:%i "/proc/$pid/root/media") == "$(stat -c %d:%i media)" ]]
-  [[ $(awk '/^Uid:/ {print $2}' "/proc/$pid/status") == 65534 ]]
+  [[ $(cat run/running) == "$generation" && $(cat "task-$generation") == "$pid" ]] || fail 'task or generation changed'
+  [[ $(stat -Lc %d:%i "/proc/$pid/root/config") == "$(stat -c %d:%i config)" ]] || fail 'wrong configuration directory'
+  [[ $(stat -Lc %d:%i "/proc/$pid/root/media") == "$(stat -c %d:%i media)" ]] || fail 'wrong media directory'
+  [[ $(awk '/^Uid:/ {print $2}' "/proc/$pid/status") == 65534 ]] || fail 'unexpected task identity'
   awk '$5=="/media" && $6 ~ /^ro,/ {media++}
        $5=="/config" && $6 ~ /^rw,/ {config++}
        $5=="/" && $6 ~ /^ro,/ {root++}
-       END {exit !(media==1 && config==1 && root==1)}' "/proc/$pid/mountinfo"
+       END {exit !(media==1 && config==1 && root==1)}' "/proc/$pid/mountinfo" || fail 'unexpected task mounts'
 }
 start() {
   mounted
-  [[ ! -e task-$generation && ! -e run/closed-$generation ]]
+  [[ ! -e task-$generation && ! -e run/closed-$generation ]] || fail 'generation already used'
   pilot start "$generation" "$image"
   pilot task >"task-$generation"
   verify_guest
@@ -179,13 +184,13 @@ stop() {
   report unmounted
 }
 retire() {
-  [[ $owner == b && -f run/closed-1 && -f run/closed-2 && -f private/view ]]
+  [[ $owner == b && -f run/closed-1 && -f run/closed-2 && -f private/view ]] || fail 'incomplete retirement evidence'
   idle
-  [[ -z $(ls -A /sys/class/nvme) && -z $(ls -A config) ]]
+  [[ -z $(ls -A /sys/class/nvme) && -z $(ls -A config) ]] || fail 'namespace or config remains'
   if mountpoint -q config; then fail 'still mounted'; fi
   local pid proc=/opt/canaveral-container-runtime/bin/containerd
   pid=$(systemctl show -p MainPID --value cvl-pilot-engine.service)
-  [[ $pid =~ ^[1-9][0-9]*$ && $(readlink "/proc/$pid/exe") == "$proc" ]]
+  [[ $pid =~ ^[1-9][0-9]*$ && $(readlink "/proc/$pid/exe") == "$proc" ]] || fail 'engine identity changed'
   systemctl stop cvl-pilot-engine.service
   if [[ -d /proc/$pid ]]; then fail 'engine still present'; fi
   # The only local writable mounts are the image cache and transcodes.
@@ -195,22 +200,22 @@ retire() {
     [[ $loop =~ ^/dev/loop[0-9]+$ && $(losetup -ln -O BACK-FILE "$loop") == "$root/$path.ext4" ]] || fail 'foreign mount'
     umount "$path"
   done
-  [[ $(stat -c %d:%i stock) == "$(stat -c %d:%i media)" ]]
+  [[ $(stat -c %d:%i stock) == "$(stat -c %d:%i media)" ]] || fail 'media binding changed'
   umount media
   local mounts
   mounts=$(findmnt -rn -o TARGET)
   if grep -Eq '^/srv/cvl-pilot(/|$)' <<<"$mounts"; then fail 'unexpected mount'; fi
-  [[ -z $(losetup -j "$root/images.ext4") && -z $(losetup -j "$root/cache.ext4") ]]
+  [[ -z $(losetup -j "$root/images.ext4") && -z $(losetup -j "$root/cache.ext4") ]] || fail 'loop devices remain'
   rmdir /sys/fs/cgroup/canaveral-pilot
   # This is the generated-media guest only. Preserve the guard and never
   # traverse or clean an unrecognised directory.
   rmdir config images cache media
   rm -- replica node media-playback.mjs config.toml cache.ext4 images.ext4 task-1 task-2 filesystem
   for path in run journal private stock staging; do
-    [[ -d $path && ! -L $path && $(realpath -e "$path") == "$root/$path" ]]
+    [[ -d $path && ! -L $path && $(realpath -e "$path") == "$root/$path" ]] || fail 'unexpected state directory'
     find "$path" -xdev -depth -delete
   done
-  [[ $(ls -A) == trial ]]
+  [[ $(ls -A) == trial ]] || fail 'unexpected files'
   rm -- trial
   cd /
   rmdir "$root"
@@ -231,7 +236,7 @@ case $verb in
     report played ;;
   verify)
     mounted; verify_guest
-    [[ $(media status) == 'health=Healthy admin=verified movies=1 episodes=0' ]]
+    [[ $(media status) == 'health=Healthy admin=verified movies=1 episodes=0' ]] || fail 'expected library unavailable'
     report healthy ;;
   stop) stop ;;
   retire) retire ;;

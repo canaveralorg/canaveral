@@ -128,6 +128,8 @@ guard_identity() {
   [[ $EUID -eq 0 ]] || refuse not-root 'the verb must run as root'
   host_ok "$role" "$(hostname)" || refuse hostname "this guest is not $(role_hostname "$role")"
   marker_ok "$(stat_of "$marker")" || refuse marker "$marker is not a root:root regular mode 0600 file"
+  exec 8<"$marker"
+  flock -w 30 8 || refuse busy 'another lab operation holds this guest'
 }
 guard_full() {
   guard_identity
@@ -579,7 +581,7 @@ for n in 1 2; do
   mv -- "$dir/holder-rc.$n.tmp" "$dir/holder-rc.$n"
 done
 HOLDER
-  setsid bash "$run_dir/holder.sh" "$run_dir" "$dev" < /dev/null > /dev/null 2> "$run_dir/holder.log" &
+  setsid bash "$run_dir/holder.sh" "$run_dir" "$dev" 8<&- < /dev/null > /dev/null 2> "$run_dir/holder.log" &
   pid=$!
   wait_for 10 test -e "$run_dir/holder.ready" || fail 'the holder did not open the device'
   start=$(awk '{ print $22 }' "/proc/$pid/stat")

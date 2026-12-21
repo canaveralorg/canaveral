@@ -176,7 +176,9 @@ guard_guest() {
   is_root || refuse 'the verb must run as root'
   [[ $(hostname) == "lima-cvl-lab-vol-$slot" ]] || refuse "this guest is not lima-cvl-lab-vol-$slot"
   private_file "$marker" 0 || refuse "$marker is not an empty root:root 0600 regular file"
-  exec 8< "$R$marker"
+  # The compute probe runs check-attach under the same open lock. Flocking
+  # its inherited file description again is safe and still requires the lock.
+  if [[ ! /proc/self/fd/8 -ef "$R$marker" ]]; then exec 8< "$R$marker"; fi
   flock -w 30 8 || refuse 'another lab operation holds this guest'
   [[ $(uname -r) == "$kernel_prefix"* ]] || refuse "the kernel is not $kernel_prefix*"
   [[ $(read_line /sys/module/drbd/version) == "$drbd_version" ]] || refuse "DRBD $drbd_version is required"
@@ -378,10 +380,11 @@ emit_export() { # result
   emit '{result: $result, device: $device, device_numbers: $devnum, size_bytes: $size, namespace_id: $nsid,
       namespace_enabled: true, allow_any_host: false, allowed_hosts: [$hostnqn], controller_limit: 1, listener: $listener,
       connected_peers: ($peers | if . == "" then [] else split(",") end),
-      drbd: {resource: $resource, minor: $minor, role: $role, disk: $disk, quorum: true, open: true}}' \
+      drbd: {resource: $resource, minor: $minor, role: $role, disk: $disk, quorum: $quorum, open: $open}}' \
     --arg result "$1" --arg device "$drbd_dev" --arg devnum "$drbd_devnum" --argjson size "$drbd_size" --argjson nsid "$nsid" \
     --arg listener "$owner_addr:$nvme_port" --arg peers "$export_peers" --arg resource "$drbd_name" \
-    --argjson minor "$drbd_minor" --arg role "$(drbd_field 0)" --arg disk "$(drbd_field 1)"
+    --argjson minor "$drbd_minor" --arg role "$(drbd_field 0)" --arg disk "$(drbd_field 1)" \
+    --argjson quorum "$(drbd_field 2)" --argjson open "$(drbd_field 3)"
 }
 
 verb_export() {
@@ -490,8 +493,8 @@ verb_withdraw() {
   wait_until 10 drbd_closed || fail "$drbd_dev is still open after withdrawal"
   [[ -z $(port_peers) ]] || fail 'a connection survived the withdrawal'
   drop_state || fail "$work could not be removed"
-  emit '{result: "withdrawn", listener: null, drbd: {resource: $resource, role: $role, open: false}}' \
-    --arg resource "$drbd_name" --arg role "$(drbd_field 0)"
+  emit '{result: "withdrawn", listener: null, drbd: {resource: $resource, role: $role, open: $open}}' \
+    --arg resource "$drbd_name" --arg role "$(drbd_field 0)" --argjson open "$(drbd_field 3)"
 }
 
 # ------------------------------------------------------------- vol-c side
@@ -592,15 +595,20 @@ device_users() { # -> mounts users
   printf '%s %s' "$(mounts_of "${nums[@]}")" "$(($(fds_of "${devs[@]}") + $(holders_of $b) + $(swaps_of "${devs[@]}")))"
 }
 emit_attach() { # result
-  local use
+  local use seen owner_role owner_disk
   use=$(device_users)
+  seen=$(owner_seen)
+  [[ $seen == Connected:Primary:UpToDate ]] || fail 'owner changed during attachment'
+  IFS=: read -r _ owner_role owner_disk <<< "$seen"
   emit '{result: $result, controller: $ctrl, controller_state: "live", controller_id: 1, src_addr: (if $src == "" then null else $src end),
       device: $dev, size_bytes: $bytes, sectors: $sectors, logical_block_bytes: $lbs, blocks: $blocks, tcp_connections: $tcp,
       mounts: $mounts, users: $users,
-      drbd: {resource: $resource, role: "Secondary", disk: "Diskless", owner_role: "Primary", owner_disk: "UpToDate", size_bytes: $bytes}}' \
+      drbd: {resource: $resource, role: $role, disk: $disk, owner_role: $owner_role, owner_disk: $owner_disk, size_bytes: $drbd_bytes}}' \
     --arg result "$1" --arg ctrl "$ctrl" --arg src "$src_addr" --arg dev "$dev" --argjson bytes "$((sectors * 512))" \
     --argjson sectors "$sectors" --argjson lbs "$lbs" --argjson blocks "$((sectors * 512 / lbs))" --argjson tcp "$tcp_count" \
-    --argjson mounts "${use% *}" --argjson users "${use#* }" --arg resource "$drbd_name"
+    --argjson mounts "${use% *}" --argjson users "${use#* }" --arg resource "$drbd_name" \
+    --arg role "$(drbd_field 0)" --arg disk "$(drbd_field 1)" --argjson drbd_bytes "$drbd_size" \
+    --arg owner_role "$owner_role" --arg owner_disk "$owner_disk"
 }
 
 verb_attach() {

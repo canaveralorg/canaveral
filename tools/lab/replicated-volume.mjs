@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createEvidence, exitCodes, labRunner, parseArgs, sha256, VolumeError } from './remote-volume.mjs';
+import { createEvidence, exitCodes, labRunner, parseArgs, sha256, trialSource, VolumeError } from './remote-volume.mjs';
 
 const roles = { a: 'target', b: 'first', c: 'second' };
 const slots = Object.keys(roles);
@@ -139,19 +139,22 @@ export async function prove({ run, call, observe, maxSamples = 100, pause = dela
 export async function main(argv, env = process.env, { runnerFor, maxSamples, pause, serviceFor, serviceClaim } = {}) {
   let options;
   let evidence;
+  let source;
   try {
     options = parseArgs(argv, env);
+    source = trialSource(options, runnerFor);
     evidence = createEvidence(options.evidenceDir);
   } catch {
-    console.error('Expected an explicit disposable cluster and a fresh evidence directory.');
+    console.error('Expected an explicit disposable cluster, a clean revision for live runs and a fresh evidence directory.');
     return exitCodes.refused;
   }
   const run = options.cleanupRun ?? randomBytes(8).toString('hex');
   const mode = options.cleanupRun ? 'cleanup' : serviceFor ? 'service' : 'partition';
-  const scope = serviceFor ? serviceClaim : claim;
+  const scope = options.cleanupRun ? null : serviceFor ? serviceClaim : claim;
   const started = new Date().toISOString();
   const checkpoints = [];
-  evidence.write('run.json', { run, mode, started, claim: scope });
+  const metadata = { run, mode, started, source, claim: scope };
+  evidence.write('run.json', metadata);
   console.error('replicated-volume run ' + run + ' (resume cleanup with --cleanup=' + run + ')');
   const script = readFileSync(new URL('./replicated-volume-guest.sh', import.meta.url), 'utf8')
     .replace('/* VOLUME_WRITER */', () => readFileSync(new URL('./volume-write.c', import.meta.url), 'utf8'));
@@ -165,7 +168,8 @@ export async function main(argv, env = process.env, { runnerFor, maxSamples, pau
     const signal = verb === 'cleanup' ? undefined : control.signal;
     if (signal?.aborted) throw new VolumeError('interrupted', 'interrupted');
     if (verb === 'prepare') touched.add(slot);
-    const result = await invoke({ role: roles[slot], verb, args: serviceFor ? ['service'] : [], timeoutS: 90, signal });
+    const timeoutS = serviceFor ? ({ prepare: 300, cold: 600 }[verb] ?? 90) : 90;
+    const result = await invoke({ role: roles[slot], verb, args: serviceFor ? ['service'] : [], timeoutS, signal });
     if (result.code !== 0 || result.aborted || result.timedOut) {
       evidence.event('error', { slot, verb, exit: result.code, stderr: result.stderr });
       throw new VolumeError(result.aborted ? 'interrupted' : result.timedOut ? 'inconclusive' :
@@ -203,14 +207,16 @@ export async function main(argv, env = process.env, { runnerFor, maxSamples, pau
         need(await call(slot, 'cleanup') === 'clean', 'guest still busy');
       } catch {
         residues.push(slot);
+        if (serviceFor) readyForCleanup = false;
       }
     }
     for (const name of ['SIGINT', 'SIGTERM']) process.off(name, abort);
   }
   if (control.signal.aborted) status = 'interrupted';
-  if (residues.length) status = 'failed';
+  if (status !== 'interrupted' && residues.length) status = 'failed';
+  if (status === 'passed' && options.cleanupRun) status = 'cleaned';
   const cleanup = { clean: residues.length === 0, residues };
-  evidence.write('result.json', { run, mode, started, finished: new Date().toISOString(), claim: scope,
+  evidence.write('result.json', { ...metadata, finished: new Date().toISOString(),
     status, message, checkpoints, cleanup });
   console.error('replicated-volume ' + status + (message ? ' (' + message + ')' : ''));
   if (!cleanup.clean) console.error('Inspect leftover resources on slots ' + residues.join(', '));

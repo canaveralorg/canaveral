@@ -220,18 +220,34 @@ retire() {
     rmdir partition
   fi
 }
-cleanup() {
+# Check all three guests before the first cleanup, then repeat the same
+# checks inside the guest lock immediately before releasing each disk.
+service_idle() {
+  [[ $mode == service && ! -e /srv/cvl-pilot && ! -L /srv/cvl-pilot &&
+     -z $(ls -A /sys/class/nvme) ]] || fail 'consumer still present'
+  local part pending
+  for part in hosts subsystems ports; do
+    [[ ! -d /sys/kernel/config/nvmet/$part || -z $(ls -A "/sys/kernel/config/nvmet/$part") ]] || fail exported
+  done
   if [[ ! -e $dir && ! -L $dir ]]; then
     fresh
     return
   fi
   owned
-  if [[ $mode == service ]]; then
-    [[ -z $(ls -A /sys/class/nvme) && ! -e /srv/cvl-pilot ]] || fail 'consumer still present'
-    [[ ! -d /sys/kernel/config/nvmet/subsystems || -z $(ls -A /sys/kernel/config/nvmet/subsystems) ]] || fail exported
-    [[ -z $(find . -mindepth 1 -maxdepth 1 -type d ! -name initialized ! -name partition -print -quit) ]] ||
-      fail 'consumer state remains'
+  pending=$(find . -mindepth 1 -maxdepth 1 -type d ! -name initialized ! -name partition -print -quit)
+  [[ -z $pending && ! -e volume-export && ! -L volume-export ]] || fail 'consumer state remains'
+  if [[ -e /sys/block/drbd71 ]]; then
+    current
+    status | jq -e '.role=="Secondary" and .devices[0].open==false' >/dev/null || fail 'resource still in use'
   fi
+}
+cleanup() {
+  if [[ $mode == service ]]; then service_idle; fi
+  if [[ ! -e $dir && ! -L $dir ]]; then
+    fresh
+    return
+  fi
+  owned
   retire
   if [[ -e /sys/block/drbd71 ]]; then adm down; fi
   no_children
@@ -376,17 +392,7 @@ case "$verb" in
     no_children
     report down ;;
   pre-clean)
-    [[ $mode == service && ! -e /srv/cvl-pilot && -z $(ls -A /sys/class/nvme) ]]
-    [[ ! -d /sys/kernel/config/nvmet/subsystems || -z $(ls -A /sys/kernel/config/nvmet/subsystems) ]]
-    if [[ -e $dir ]]; then
-      owned
-      if [[ -e /sys/block/drbd71 ]]; then
-        current
-        status | jq -e '.role=="Secondary" and (.devices[0].open|not)' >/dev/null
-      fi
-    else
-      fresh
-    fi
+    service_idle
     report idle ;;
   cleanup) cleanup; report clean ;;
   *) fail 'unknown operation' ;;

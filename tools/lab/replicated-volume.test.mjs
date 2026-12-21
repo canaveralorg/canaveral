@@ -156,6 +156,8 @@ test('replicated volume refuses a guest before preparation and cleans failures o
   assert.deepEqual(residue.data.cleanup, { clean: false, residues: ['b'] });
   const clean = await trial(undefined, true);
   assert.equal(clean.code, 0);
+  assert.equal(clean.data.status, 'cleaned');
+  assert.equal(clean.data.claim, null);
   assert.deepEqual(clean.calls, ['a:cleanup', 'b:cleanup', 'c:cleanup']);
 });
 test('replicated volume uses the guest byte pattern and refuses an unmarked machine', () => {

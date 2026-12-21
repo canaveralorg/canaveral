@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { sha256 } from './remote-volume.mjs';
 import { main as replicate } from './replicated-volume.mjs';
 import { client, exercise, serviceScripts } from './volume-service.mjs';
 
@@ -30,6 +31,13 @@ function testClient(mutate) {
 
 test('storage service binds results to the run, guest, storage owner, operation and clock', async () => {
   const probe = o => o.ask('compute', 'c', 'probe', 'b', 'played');
+  const stage = facts => testClient(data => Object.assign(data, { result: 'staged' }, facts))
+    .ask('compute', 'c', 'stage', 'a', 'staged');
+  const media = sha256(readFileSync(new URL('./media-playback.mjs', import.meta.url)));
+  await stage({ media_sha256: media, replica_sha256: digest });
+  await assert.rejects(stage({ media_sha256: media }), /unverified/);
+  await assert.rejects(stage({ media_sha256: media, replica_sha256: 'unverified' }), /unverified/);
+  await assert.rejects(stage({ media_sha256: digest, replica_sha256: digest }), /unverified/);
   const success = testClient();
   await probe(success);
   assert.deepEqual(success.events.map(([name]) => name), ['step', 'checked']);
@@ -113,7 +121,7 @@ test('storage service never advances past a failed step or retires mismatching c
 });
 
 test('storage service requires idle consumers and both exports gone before cleanup on any guest', async () => {
-  for (const blocked of [null, 'a', 'b', 'c']) {
+  for (const blocked of [null, 'a', 'b', 'c', 'cleanup-a', 'cleanup-b', 'interrupt']) {
     const root = mkdtempSync(join(tmpdir(), 'cvl-service-'));
     const dir = join(root, 'evidence');
     const calls = [];
@@ -122,6 +130,8 @@ test('storage service requires idle consumers and both exports gone before clean
       calls.push(slot + ':' + verb);
       assert.deepEqual(args, ['service']);
       assert.equal(trial, run);
+      if (verb === 'cleanup' && blocked === 'cleanup-' + slot) return { code: 1 };
+      if (verb === 'pre-clean' && blocked === 'interrupt') return { code: null, aborted: true };
       const value = verb === 'cleanup' ? 'clean' : slot === blocked ? 'busy' : 'idle';
       const clock = boot.slice(0, -1) + slot;
       return { code: 0, stdout: [run, slot, verb, clock, '5.00', value].join(' ') + '\n' };
@@ -131,10 +141,16 @@ test('storage service requires idle consumers and both exports gone before clean
         { CANAVERAL_LAB_PROFILE: 'cluster', CANAVERAL_LAB_HOME: '/private/lab' },
         { runnerFor, serviceFor: () => { return () => assert.fail('unexpected service start'); }, serviceClaim: 'test' });
       const evidence = JSON.parse(readFileSync(join(dir, 'result.json'), 'utf8'));
-      assert.equal(result, blocked ? 1 : 0);
+      assert.equal(result, blocked === 'interrupt' ? 4 : blocked ? 1 : 0);
+      assert.equal(evidence.status, blocked === 'interrupt' ? 'interrupted' : blocked ? 'failed' : 'cleaned');
+      assert.equal(evidence.claim, null);
+      assert.equal(JSON.parse(readFileSync(join(dir, 'run.json'), 'utf8')).claim, null);
       assert.equal(evidence.cleanup.clean, !blocked);
-      assert.deepEqual(evidence.cleanup.residues, blocked ? ['a', 'b', 'c'] : []);
-      if (blocked) assert.ok(!calls.some(step => step.endsWith(':cleanup')));
+      assert.deepEqual(evidence.cleanup.residues, blocked === 'cleanup-b' ? ['b', 'c'] : blocked ? ['a', 'b', 'c'] : []);
+      const cleanup = calls.filter(step => step.endsWith(':cleanup'));
+      if (blocked === 'cleanup-a') assert.deepEqual(cleanup, ['a:cleanup']);
+      else if (blocked === 'cleanup-b') assert.deepEqual(cleanup, ['a:cleanup', 'b:cleanup']);
+      else if (blocked) assert.deepEqual(cleanup, []);
       else assert.deepEqual(calls, ['a:pre-clean', 'b:pre-clean', 'c:pre-clean', 'a:cleanup', 'b:cleanup', 'c:cleanup']);
     } finally {
       rmSync(root, { force: true, recursive: true });

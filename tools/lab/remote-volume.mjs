@@ -29,13 +29,13 @@
 // Cleanup runs on every exit and removes only what this run created.
 //
 // What this proves and does not prove is in `claim` below and in result.json.
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const confirmToken = 'disposable-lab-volume-guests';
-export const exitCodes = Object.freeze({ passed: 0, failed: 1, refused: 2, inconclusive: 3, interrupted: 4 });
+export const exitCodes = Object.freeze({ passed: 0, cleaned: 0, failed: 1, refused: 2, inconclusive: 3, interrupted: 4 });
 export const roles = Object.freeze({
   target: { guest: 'cvl-lab-vol-a', hostname: 'lima-cvl-lab-vol-a', address: '10.77.0.1' },
   first: { guest: 'cvl-lab-vol-b', hostname: 'lima-cvl-lab-vol-b', address: '10.77.0.2' },
@@ -426,6 +426,18 @@ export async function cleanupRun({ call, evidence, roles: wanted }) {
   return { clean, residues };
 }
 
+// Bind live evidence to the code under test. Cleanup never depends on a
+// healthy checkout. The injected test transport does not collect evidence.
+export function trialSource(options, runnerFor, read = args => execFileSync('git', args, {
+  cwd: new URL('../../', import.meta.url), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+}).trim()) {
+  if (options.cleanupRun || runnerFor) return null;
+  const revision = read(['rev-parse', '--verify', 'HEAD^{commit}']);
+  const edits = read(['status', '--porcelain', '--untracked-files=normal']);
+  need(/^[0-9a-f]{40}$/.test(revision) && edits === '', 'refused', 'Use a clean checkout for a live storage trial.');
+  return { revision, dirty: false };
+}
+
 // ------------------------------------------------------------------- CLI
 export function parseArgs(argv, env) {
   const flags = {};
@@ -448,8 +460,10 @@ export function parseArgs(argv, env) {
 
 export async function main(argv, env = process.env, { runnerFor } = {}) {
   let options;
+  let source;
   try {
     options = parseArgs(argv, env);
+    source = trialSource(options, runnerFor);
   } catch (error) {
     process.stderr.write(`remote-volume: ${error.message}\n`);
     return exitCodes.refused;
@@ -464,7 +478,9 @@ export async function main(argv, env = process.env, { runnerFor } = {}) {
     return exitCodes.refused;
   }
   const started = new Date().toISOString();
-  evidence.write('run.json', { run, mode: options.cleanupRun ? 'cleanup' : 'rehearsal', started, status: 'running', claim });
+  const metadata = { run, mode: options.cleanupRun ? 'cleanup' : 'rehearsal', started, source,
+    claim: options.cleanupRun ? null : claim };
+  evidence.write('run.json', { ...metadata, status: 'running' });
   process.stderr.write(`remote-volume: run ${run}; if this is killed, clean up with --cleanup=${run}\n`);
   const script = readFileSync(new URL('./remote-volume-guest.sh', import.meta.url), 'utf8')
     .replace('/* VOLUME_WRITER */', () => readFileSync(new URL('./volume-write.c', import.meta.url), 'utf8'));
@@ -499,11 +515,12 @@ export async function main(argv, env = process.env, { runnerFor } = {}) {
     if (status === 'passed') status = 'failed';
     failure ??= { kind: 'failed', message: 'cleanup left residue; rerun with --cleanup after fixing the guest' };
   }
+  if (status === 'passed' && options.cleanupRun) status = 'cleaned';
   evidence.write('result.json', {
-    run, status, started, finished: new Date().toISOString(), failure, checks: outcome.checks ?? [], stale_write_attempts: outcome.attempts ?? {},
-    cleanup, claim,
+    ...metadata, status, finished: new Date().toISOString(), failure, checks: outcome.checks ?? [],
+    stale_write_attempts: outcome.attempts ?? {}, cleanup,
   });
-  evidence.write('run.json', { run, mode: options.cleanupRun ? 'cleanup' : 'rehearsal', started, status, claim });
+  evidence.write('run.json', { ...metadata, status });
   process.stderr.write(`remote-volume: ${status}${failure ? `: ${failure.message}` : ''}\n`);
   return exitCodes[status] ?? exitCodes.failed;
 }

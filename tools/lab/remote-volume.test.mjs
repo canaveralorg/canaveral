@@ -14,7 +14,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   assessAttempt, assessConnect, assessDenied, assessExposure, assessPreflight, assessRegions, assessWithdraw, claim, confirmToken,
-  createEvidence, exitCodes, expectedRegions, hostnqnFor, main, nqnFor, parseArgs, parseRecords, pattern, roles, sha256, VolumeError,
+  createEvidence, exitCodes, expectedRegions, hostnqnFor, main, nqnFor, parseArgs, parseRecords, pattern, roles, sha256, trialSource, VolumeError,
   volumeBytes,
 } from './remote-volume.mjs';
 
@@ -333,8 +333,14 @@ test('cleanup residue turns a pass into a failure and names where it is', async 
 });
 
 test('cleanup-only mode asks each guest to clean and does nothing else', async () => {
-  const { code, lab, result } = await execute({}, { cleanupRun: '0123456789abcdef' });
-  assert.equal(code, exitCodes.passed);
+  const { code, lab, result, evidence } = await execute({}, { cleanupRun: '0123456789abcdef' });
+  assert.equal(code, exitCodes.cleaned);
+  const header = JSON.parse(readFileSync(join(evidence, 'run.json'), 'utf8'));
+  for (const record of [result, header]) {
+    assert.equal(record.mode, 'cleanup');
+    assert.equal(record.status, 'cleaned');
+    assert.equal(record.claim, null);
+  }
   assert.deepEqual(verbsOf(lab), ['first:cleanup', 'second:cleanup', 'target:cleanup']);
   assert.equal(result.cleanup.clean, true);
 });
@@ -342,6 +348,13 @@ test('cleanup-only mode asks each guest to clean and does nothing else', async (
 // ---------------------------------------------------------- arguments
 test('opt-in, profile, lab home and a new evidence directory are required before any guest call', async () => {
   const calls = [];
+  const revision = 'ab'.repeat(20);
+  const status = (edits, head = revision) => ([verb]) => verb === 'rev-parse' ? head : edits;
+  assert.deepEqual(trialSource({}, null, status('')), { revision, dirty: false });
+  assert.throws(() => trialSource({}, null, status(' M guest.sh')), /clean checkout/);
+  assert.throws(() => trialSource({}, null, status('?? new.mjs')), /clean checkout/);
+  assert.throws(() => trialSource({}, null, status('', 'HEAD')), /clean checkout/);
+  assert.equal(trialSource({ cleanupRun: '0123456789abcdef' }, null, () => assert.fail('cleanup requires git')), null);
   const probe = argv => main(argv, env, { runnerFor: () => () => { calls.push(1); throw new Error('no guest call'); } });
   const quiet = async fn => {
     const write = process.stderr.write;

@@ -107,11 +107,15 @@ export function client({ run, env, evidence, boots, signal, invoke }) {
     const timeoutS = { start: 780, probe: 240, stop: 150, stage: 180, mount: 300 }[verb] ?? 150;
     const label = slot + ' ' + verb + ' on ' + owner;
     if (signal.aborted) throw new VolumeError('interrupted', label);
-    evidence.event('step', { kind, slot, verb, owner });
+    evidence.event('step', { source: kind, slot, verb, owner });
     const output = await invoke[kind]({ role: slots[slot], verb, args: [owner], timeoutS, signal });
     if (output.aborted) throw new VolumeError('interrupted', label);
     if (output.timedOut) throw new VolumeError('inconclusive', label + ' timed out');
-    required(output.code === 0, label + ' refused');
+    if (output.code !== 0) {
+      // A child can also print application output. Keep only the guest guard's fixed diagnostic.
+      const reason = /^service guest refused: ([a-z0-9 -]{1,72})$/m.exec(output.stderr ?? '')?.[1];
+      throw new VolumeError('failed', label + ' refused' + (reason ? ' (' + reason + ')' : ''));
+    }
     let facts;
     try { facts = JSON.parse(output.stdout); }
     catch { throw new VolumeError('inconclusive', label + ' missing facts'); }
@@ -119,11 +123,16 @@ export function client({ run, env, evidence, boots, signal, invoke }) {
     const current = boots[slot];
     required(current && facts.boot === current.boot && typeof facts.uptime === 'string' && /^\d+\.\d{2}$/.test(facts.uptime) &&
       Number.isFinite(Number(facts.uptime)) && Number(facts.uptime) >= current.time, label + ' wrong guest or time');
+    if (kind === 'compute' && verb === 'stage') {
+      required(typeof facts.replica_sha256 === 'string' && /^[a-f0-9]{64}$/.test(facts.replica_sha256) &&
+        facts.media_sha256 === sha256(load('./media-playback.mjs')), label + ' unverified replica or playback script');
+    }
     if (kind === 'compute') required(facts.result === expected, label + ' wrong result');
     else checkAttachment(facts, attachmentState, expected === 'mounted');
     current.time = Number(facts.uptime);
     evidence.event('checked', { slot, verb, owner, outcome: facts.result, boot: facts.boot, uptime: facts.uptime,
-      device: facts.device, size_bytes: facts.size_bytes, mounts: facts.mounts });
+      device: facts.device, size_bytes: facts.size_bytes, mounts: facts.mounts,
+      replica_sha256: facts.replica_sha256, media_sha256: facts.media_sha256 });
     return facts;
   };
 }
