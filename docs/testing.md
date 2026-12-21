@@ -994,7 +994,10 @@ cargo test --locked -p canaverald --features native-host-fixture --bin canaveral
 ```
 
 In the opt-in trial, c2 checks c1 against its admitted voter checkpoint.
-It proves its recorded enrolment key on that TLS session. A one-use
+That stable checkpoint can name only c1 as a voter if c2 was a learner
+when admitted. It must name c2 as a peer. The store separately checks
+that the approved lost node was a voter in the frozen roster.
+The returning node proves its recorded enrolment key on that TLS session. A one-use
 X25519 exchange and confirmation on the same stream check possession
 of the fresh mesh key at both Join and cleanup. The guest has no active
 mesh. The revocation revision in its report is the trial watermark

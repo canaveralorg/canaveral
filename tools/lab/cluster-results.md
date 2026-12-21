@@ -3902,3 +3902,81 @@ These are store test processes with a four-voter fixture, fresh TLS
 credentials and a test clock. The trial shows exclusion at store open
 after acknowledgement. It did not attempt an election between deployed
 daemons, reboot a guest or run a workload.
+
+## Return from a second boot on 21 December 2026
+
+The returning controller confirmed its new incarnation after a real
+power-off and a **second** boot. Its first boot failed before it
+connected. The failure and the correction belong to the same trial.
+The recovered store remained private and never dispatched a replacement.
+
+Two control-only guests and two Linux hosts ran on one Apple silicon
+Mac. Each host ran one stateless VM under nested KVM. The installed
+binaries came from `923374e74`. The two-host stop measurements and 20
+clock receipts yielded measured lab profile 1. Both voters applied it,
+both executions renewed after each voter restart, and neither voter
+reported a loss pin. Both VMs were Ready with no restarts.
+
+| Test executable | Source | SHA-256 |
+| --- | --- | --- |
+| Private store on c1 | `1fa0b7d46` | `87592d36b808b937cab7c3742eb814893e0f336e166e4aea78c6f4dc48afc332` |
+| c1 companion and first c2 boot | `93d1b05a3` | `0b79e4a00a13bfd142f0e010997a389d4aa3d489d054ce7df739741ea9adbe7c` |
+| Second c2 boot | `87a6d5b75` | `79d5300f976daa9cb5746e7f1ed31ddd0467ff571c90e12fb3a36a9d4b2ede49` |
+
+The guest columns use seconds since that guest booted. The fault
+observer recorded UTC for the power-off. Journal timestamps are
+observations of the test messages. UTC is rounded to milliseconds.
+
+| Event | Guest | Boot | UTC |
+| --- | --- | ---: | --- |
+| Last marker on the original boot | c2 | 1092.08 | 01:24:52.149 |
+| Guest off | observer | | 01:24:56.841 |
+| Peer marker after power-off | c1 | 1134.68 | 01:24:56.914 |
+| Installed voter stopped cleanly | c1 | 1135.14 | 01:24:57.372 |
+| CLI approval accepted on the copy | c1 | 1172.439 | 01:25:34.668 |
+| Last observed original QEMU on h2 | h2 | 1089.33 | 01:26:03.883 |
+| First empty scope inventory on h2 | h2 | 1089.53 | 01:26:04.079 |
+| Last observed original QEMU on h1 | h1 | 1128.60 | 01:26:05.474 |
+| First empty scope inventory on h1 | h1 | 1128.80 | 01:26:05.674 |
+| Recovered store waiting for the returning voter | c1 | 1298.410 | 01:27:40.639 |
+| First boot rejected its local checkpoint | c2 | 6.103 | 01:27:56.513 |
+| Corrected service started on a new boot | c2 | 4.638 | 01:31:33.063 |
+| Enrolment proof accepted on the connection | c1 | 1531.811 | 01:31:34.040 |
+| Promotion reported to the companion | c1 | 1595.638 | 01:32:37.867 |
+| New incarnation confirmed | c2 | 69.493 | 01:32:37.918 |
+| Store test passed | c1 | 1595.699 | 01:32:37.928 |
+
+The first c2 service exited with status 101. Its saved admission
+checkpoint named c1 as sole voter and c2 as a peer. It predated c2's
+promotion from learner. The [corrected check](../../src/apps/daemon/src/node_enrolment/control/lab_return.rs)
+uses that stable checkpoint to pin the one other voter. The store
+separately requires c2 to be a voter in the approved cut and frozen
+Raft roster. A capacity check held the next start until the build
+guest stopped. The new c2 service then started automatically on boot.
+It had no regular daemon, mesh or workload service running. A
+boot-specific inspection found no remaining resources on that
+control-only guest.
+
+The private store waited 125.02 s on c1's boot clock before seeding.
+Its same-user companion checked c2 on a TLS connection. Quarantine
+survived a store restart. Four incorrect cleanup reports failed.
+Boot samples at 1573.62 and 1593.86 bracketed the successful promotion
+attempt, including its mesh drain. Four earlier-incarnation commands
+failed and four corresponding current commands applied. Both
+companions exited successfully and the store reported
+`guest_return=verified`. The two executions, permits and carried
+confirmations matched at five checkpoints and after shutdown. The
+original c1 database and marker remained byte-identical.
+
+Two overlapping sampling periods covered 01:24:43.673–01:34:44.003
+on h1 and 01:24:43.677–01:34:44.006 on h2. Each host supplied 3,177
+observations. The largest observed gap between starts was 210 ms.
+Each had one original QEMU identity, followed by empty inventories
+through the return. No observation caught two copies of a workload.
+The samples cannot rule out events between reads.
+
+The [return test](../../docs/testing.md#recovery-by-approval)
+used an isolated Raft transport. The test companions reported a
+trial watermark and issued no usable member credentials. The
+returning node became Active with no control role or vote. Neither
+original daemon ran the new epoch. All four guests were removed.
