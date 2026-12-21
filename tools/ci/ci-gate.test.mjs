@@ -390,6 +390,11 @@ test('a direct target proof survives a metadata edit after the preceding PR merg
   proof.passed = false;
   assert.equal(verdict(), 'fail');
   proof.passed = true;
+  pull.base.sha = sha('9');
+  assert.equal(verdict(), 'skip');
+  delete pull.base.sha;
+  assert.equal(verdict(), 'skip');
+  pull.base.sha = proof.baseSha;
   pull.stack.base.ref = 'release';
   assert.equal(verdict(), 'skip');
 });
@@ -673,6 +678,8 @@ test('a carried run waits for the full run and fails closed', async t => {
   // substitute for a fresh run against the target, even on the same head.
   assert.match((await carryForward(context))[0], /No full validation run/);
   state.proofs[10] = proofOf(running);
+  assert.match((await carryForward(context))[0], /No full validation run/);
+  state.proofs[10] = proofOf(running, { baseSha: state.tip });
   assert.deepEqual(await carryForward(context), []);
   delete state.stack;
   delete state.tip;

@@ -1491,10 +1491,10 @@ still checks the queue rule on that target.
 While the PR depends on another open layer, a metadata edit can reuse
 the proof only for the same stack, position, target and immediate base
 branch and commit. Once the PR targets the trunk directly, a metadata
-edit can reuse a validation against that trunk even if the PR retains
-its original position. A proof against the preceding branch no longer
-counts. An older run must prove its first parent is an ancestor of the
-current target before the queue can cover a base advance.
+edit can reuse a validation against the exact trunk commit even if the
+PR retains its original position. Proofs against the preceding branch
+or a different trunk commit no longer count. Only the original validation
+checks ancestry and the queue rule to allow a base advance.
 
 ### The merge queue
 

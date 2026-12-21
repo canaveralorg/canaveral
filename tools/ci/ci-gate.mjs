@@ -328,10 +328,13 @@ export function proofVerdict(run, gate, proof, { repository, pr, head, base, pul
   if (proof.pr !== pr || proof.baseRef !== base) return { state: 'skip' };
   // Match readFreshness: a PR can target the trunk directly while still
   // occupying position two or higher after its predecessors have merged.
+  // Carry-forward does not repeat the queue and ancestry checks. Require
+  // the exact base commit for every stack position, including the trunk.
+  if (pull?.stack && (!/^[\da-f]{40}$/i.test(proof.baseSha) || proof.baseSha !== pull.base?.sha)) return { state: 'skip' };
   const upperLayer = pull?.stack && pull.stack.base?.ref !== base;
   if (proof.stack || upperLayer) {
     if (!proof.stack || !upperLayer || proof.stack.id !== pull.stack.id || proof.stack.position !== pull.stack.position
-        || proof.stack.target !== pull.stack.base?.ref || proof.baseSha !== pull.base?.sha) return { state: 'skip' };
+        || proof.stack.target !== pull.stack.base?.ref) return { state: 'skip' };
   }
   if (!proof.passed || !gate.passed || proof.head !== head) {
     return { state: 'fail', message: `ci-required in full run ${run.id} for this head concluded ${gate.passed && !proof.passed ? 'failure' : gate.conclusion}. `
