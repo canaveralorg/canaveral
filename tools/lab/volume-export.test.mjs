@@ -323,7 +323,8 @@ function cluster(primary = 'a') {
 test('volume export: the script parses and passes shellcheck', t => {
   assert.equal(spawnSync('bash', ['-n', scriptPath]).status, 0);
   const check = spawnSync('shellcheck', ['-x', scriptPath], { encoding: 'utf8' });
-  if (check.error?.code === 'ENOENT') { t.skip('shellcheck is not installed'); return; }
+  if (!process.env.CI && check.error?.code === 'ENOENT') { t.skip('shellcheck is not installed'); return; }
+  assert.ifError(check.error);
   assert.equal(check.status, 0, check.stdout);
 });
 

@@ -199,8 +199,12 @@ guard_proof() {
   private_dir "$proof" || refuse "$proof is not a root-owned 0700 directory"
   if [[ -n $R ]]; then root=$(canon_dir "$R"); fi
   [[ $(canon_dir "$R$proof") == "$root$proof" ]] || refuse "$proof is reached through a link"
-  private_file "$proof/id" '*' && [[ $(cat -- "$R$proof/id") == "$run" ]] || refuse "$proof/id does not name this run"
-  private_file "$proof/mode" '*' && [[ $(cat -- "$R$proof/mode") == service ]] || refuse "$proof/mode is not service"
+  if ! private_file "$proof/id" '*' || [[ $(cat -- "$R$proof/id") != "$run" ]]; then
+    refuse "$proof/id does not name this run"
+  fi
+  if ! private_file "$proof/mode" '*' || [[ $(cat -- "$R$proof/mode") != service ]]; then
+    refuse "$proof/mode is not service"
+  fi
 }
 # The owner's private loop disk, and the backing link DRBD was given.
 guard_backing() {
@@ -559,7 +563,9 @@ verify_attach() {
   [[ $names =~ ^nvme[0-9]+n[0-9]+$ ]] || fail 'expected exactly one namespace'
   [[ -z $dev || $dev == "$names" ]] || fail "the namespace is no longer $dev"
   dev=$names
-  block_ready "$dev" && [[ $(read_line "/sys/block/$dev/dev") == "$(probe_devnum "/dev/$dev")" ]] || fail "/dev/$dev is not its block device"
+  if ! block_ready "$dev" || [[ $(read_line "/sys/block/$dev/dev") != "$(probe_devnum "/dev/$dev")" ]]; then
+    fail "/dev/$dev is not its block device"
+  fi
   [[ $(read_line "/sys/block/$dev/uuid" | tr A-F a-f) == "$ns_uuid" ]] || fail "$dev does not carry the derived namespace UUID"
   sectors=$(read_line "/sys/block/$dev/size")
   lbs=$(read_line "/sys/block/$dev/queue/logical_block_size")
@@ -666,8 +672,9 @@ verb_detach() {
   [[ $(entries /sys/class/nvme) == "$ctrl" && $(controllers_of) == "$ctrl" ]] ||
     refuse "vol-c has controllers other than this run's $ctrl"
   ctrl_live "$ctrl" || refuse "$ctrl is not live; an unconfirmed path is left for the operator"
-  block_ready "$dev" && [[ $(read_line "/sys/block/$dev/uuid" | tr A-F a-f) == "$ns_uuid" ]] ||
+  if ! block_ready "$dev" || [[ $(read_line "/sys/block/$dev/uuid" | tr A-F a-f) != "$ns_uuid" ]]; then
     refuse "$dev is no longer the derived namespace"
+  fi
   local use
   use=$(device_users)
   [[ $use == '0 0' ]] || refuse "$dev is in use (mounts and users: $use); unmount and stop its users first"
