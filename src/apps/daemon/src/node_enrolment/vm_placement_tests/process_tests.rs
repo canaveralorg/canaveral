@@ -85,6 +85,10 @@ struct NativeHalt {
 }
 
 trait Guest {
+    // Keep an explicit trial budget. DriverBinding refuses a backend whose
+    // stop_bound exceeds this value before it issues any launch challenge.
+    const COMPLETION_HOST_NS: u64 = 2_000_000_000;
+
     // Keep Unix socket paths short. A native harness can supply its own
     // private parent so an interrupted run is visible to its cleanup check.
     fn scratch_parent() -> std::path::PathBuf {
@@ -528,7 +532,7 @@ fn run_guest<G: Guest>(
         fast_rate_ppm: 1_000_000,
         max_duration_ns: LEASE_DURATION_NS,
         initiation_real_ns: 200_000_000,
-        completion_host_ns: 2_000_000_000,
+        completion_host_ns: G::COMPLETION_HOST_NS,
         lost_host_ns: 0,
         timer_quantum_ns: 1,
     })

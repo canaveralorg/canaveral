@@ -10212,6 +10212,13 @@ coverage:
       - job: core/vm-driver
         tests: [apple_driver::protected_launch_refused_before_any_helper_keeps_never_launched_proof]
   - capabilities:
+      - feature:vm-apple-reserved-first-placement
+    checks:
+      - job: core/vm-driver
+        tests:
+          - apple_driver::reserved_apple_start_uses_the_exact_generation_once_and_still_requires_an_arm
+          - apple_driver::reserved_apple_start_refuses_unowned_unprotected_and_unsupported_runs_before_launch
+  - capabilities:
       - feature:vm-apple-unconfigured-launch-exit-proof
     checks:
       - job: core/vm-driver
@@ -15516,6 +15523,8 @@ unhosted:
     reason: Real Wi-Fi or Ethernet egress, third-party VPNs, network extensions and MDM pf configuration need an approved real Mac
   - capability: vm-apple-native-protected-renewal
     reason: The separate_supervisor_echoes_past_the_first_lease_after_renewal_then_confirms_apple_framework_stop test needs a development-signed helper, pinned Linux media and an approved Apple silicon host
+  - capability: vm-apple-native-maintenance
+    reason: The three real_apple cases for pre-acknowledgement loss, installed extension and voter restart need an approved Apple silicon host, a development-signed helper and pinned Linux media
   - capability: vm-apple-native-boot-and-guest-relay
     reason: Requires an authorized physical Mac, an entitled helper, and pinned Linux boot inputs
   - capability: agent-workspace-own-mount

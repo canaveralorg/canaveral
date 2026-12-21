@@ -204,7 +204,7 @@ and gated ones under `uncovered`. None is proven on any platform.
 | `vm-qemu` | `vm-native-kvm-boot`, `vm-native-kvm-supervised-move`, `vm-native-kvm-supervised-renewal`, `vm-native-kvm-ingress-revocation`, `vm-native-kvm-maintenance-pre-acknowledgement-crash`, `vm-native-kvm-maintenance-installed-extension`, `vm-native-kvm-maintenance-restart`, `vm-native-kvm-maintenance-live-session-gate`, `vm-native-kvm-maintenance-planned`, `vm-native-firmware-tap-cgroup` |
 | `firecracker` | `firecracker-native-arm64`, `firecracker-physical-host-reboot` |
 | `windows` | `vm-windows-native-install-and-reboot` |
-| `apple` | `vm-apple-native-macos-restore-and-fencing`, `vm-apple-native-protected-renewal`, `vm-apple-native-boot-and-guest-relay`, `vm-apple-native-fencing-sleep-and-failover` |
+| `apple` | `vm-apple-native-macos-restore-and-fencing`, `vm-apple-native-protected-renewal`, `vm-apple-native-maintenance`, `vm-apple-native-boot-and-guest-relay`, `vm-apple-native-fencing-sleep-and-failover` |
 | `capability` | `agent-workspace-own-mount` |
 | `volume` | `local-volume-native-writer-handoff` |
 

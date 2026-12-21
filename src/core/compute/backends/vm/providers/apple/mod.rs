@@ -4,7 +4,7 @@
 use crate::{
     apple_protocol::{Frame, Reply, Request, VERSION},
     Boot, ContinuousInstant, Driver, DriverError, ErrorCode, InstanceHandle, Observation, Prepared,
-    Probe, Result, RunRef, StopOutcome, VmSpec, VmState,
+    Probe, ReservedRun, Result, RunRef, StopOutcome, VmSpec, VmState,
 };
 use crate::{authorize_supervisor, OwnerFile, SupervisorToken};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 const RPC_BOUND: Duration = Duration::from_secs(2);
 const STOP_BOUND: Duration = Duration::from_secs(3);
+
 const LOCK_BOUND: Duration = Duration::from_millis(250);
 /// A removal intent in the root, `.removal-<id>.json`, names the handle whose
 /// destroy began. It stays until the detached directory is gone.
@@ -32,6 +33,12 @@ pub const DESTROY_CUT: &str = "fixture-apple-destroy-cut";
 /// removal intent and before it detached the directory.
 #[cfg(feature = "testing")]
 pub const DETACH_CUT: &str = "fixture-apple-detach-cut";
+
+enum StartMode {
+    Running,
+    Paused,
+    Reserved(Uuid),
+}
 
 fn detached_name(id: Uuid) -> String {
     format!(".removing-{id}")
@@ -909,9 +916,23 @@ impl<B: Backend> AppleDriver<B> {
         observed
     }
 
-    fn start_inner(&self, instance: &InstanceHandle, supervised: bool) -> Result<RunRef> {
+    fn start_inner(&self, instance: &InstanceHandle, mode: StartMode) -> Result<RunRef> {
         let (_lock, directory, mut owner) = self.lock_owned(instance)?;
         authorize_supervisor(owner.supervisor_verifier, self.supervisor)?;
+        let supervised = !matches!(mode, StartMode::Running);
+        if let StartMode::Reserved(generation) = mode {
+            if owner.supervisor_verifier.is_none() {
+                return Err(DriverError::Refused(ErrorCode::SupervisorTokenRequired));
+            }
+            if !matches!(owner.spec.boot, Boot::Kernel { .. }) {
+                return Err(DriverError::Refused(ErrorCode::DeadlineUnsupported));
+            }
+            if generation.is_nil() {
+                return Err(DriverError::Refused(
+                    ErrorCode::DeadlineOrLaunchGenerationExpired,
+                ));
+            }
+        }
         if owner.spec.boot == Boot::MacOs {
             return Err(DriverError::Refused(ErrorCode::MacOsRestoreRequired));
         }
@@ -926,6 +947,13 @@ impl<B: Backend> AppleDriver<B> {
         let mut sessions = cache.lock().map_err(|_| unknown())?;
         let prior = load_run(&directory, &owner)?;
         if let Some(mut run) = prior {
+            // A reservation is for first placement on a fresh instance. Never
+            // adopt a helper or reuse a previous generation's stop evidence.
+            if matches!(mode, StartMode::Reserved(_)) {
+                return Err(DriverError::Refused(
+                    ErrorCode::DeadlineOrLaunchGenerationExpired,
+                ));
+            }
             match self.observe_run(&mut sessions, &directory, &run)? {
                 VmState::Stopped => {
                     if run.macos {
@@ -974,7 +1002,10 @@ impl<B: Backend> AppleDriver<B> {
         }
         let reference = RunRef {
             instance: instance.clone(),
-            generation: Uuid::new_v4(),
+            generation: match mode {
+                StartMode::Reserved(generation) => generation,
+                _ => Uuid::new_v4(),
+            },
         };
         let run = Run {
             reference: reference.clone(),
@@ -1303,10 +1334,14 @@ impl<B: Backend> Driver for AppleDriver<B> {
         Ok(record.prepared(&directory))
     }
     fn start(&self, instance: &InstanceHandle) -> Result<RunRef> {
-        self.start_inner(instance, false)
+        self.start_inner(instance, StartMode::Running)
     }
     fn start_paused(&self, instance: &InstanceHandle) -> Result<RunRef> {
-        self.start_inner(instance, true)
+        self.start_inner(instance, StartMode::Paused)
+    }
+    fn start_reserved_paused(&self, reserved: ReservedRun) -> Result<RunRef> {
+        let run = reserved.reference();
+        self.start_inner(&run.instance, StartMode::Reserved(run.generation))
     }
     fn continuous_now(&self) -> Result<ContinuousInstant> {
         self.backend.now()

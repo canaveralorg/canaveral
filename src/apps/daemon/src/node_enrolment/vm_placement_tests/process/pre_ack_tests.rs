@@ -196,6 +196,19 @@ fn real_kvm_keeps_the_ordinary_lease_when_the_relay_dies_before_the_last_acknowl
     );
 }
 
+/// Inputs and pins: see the Apple entry in `process_tests.rs`.
+#[cfg(all(target_os = "macos", feature = "native-host-fixture"))]
+#[test]
+#[ignore = "requires an operator-approved Apple silicon Mac, a pre-signed helper and pinned guest media"]
+fn real_apple_keeps_the_ordinary_lease_when_the_relay_dies_before_the_last_acknowledgement() {
+    exercise::<super::apple::Apple>(
+        module_path!(),
+        "real_apple_keeps_the_ordinary_lease_when_the_relay_dies_before_the_last_acknowledgement",
+        true,
+        Scenario::Unacknowledged,
+    );
+}
+
 /// Run `case`, a test in `module` that calls this with the same arguments,
 /// as Control, then again in each child process in its role.
 pub(super) fn exercise<G: Guest>(module: &str, case: &str, native: bool, scenario: Scenario) {
@@ -1125,7 +1138,7 @@ fn run<G: Guest>(
     let root = tempfile::Builder::new()
         .prefix("cvl-vm-")
         .permissions(std::fs::Permissions::from_mode(0o700))
-        .tempdir_in("/tmp")
+        .tempdir_in(G::scratch_parent())
         .unwrap();
     let (guest, driver, spec) = G::setup(root.path(), subject.installation_id);
     let driver = Arc::new(driver);
@@ -1134,7 +1147,7 @@ fn run<G: Guest>(
         fast_rate_ppm: 1_000_000,
         max_duration_ns: LEASE_DURATION_NS,
         initiation_real_ns: 200_000_000,
-        completion_host_ns: 2_000_000_000,
+        completion_host_ns: G::COMPLETION_HOST_NS,
         lost_host_ns: 0,
         timer_quantum_ns: 1,
     })
