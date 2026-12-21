@@ -394,10 +394,13 @@ fn exercise<G: Guest>(case: &str, native: bool) {
             .await
             .expect("supervisor did not exit")
             .unwrap();
-        result
+        let stop_event = result
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
             .expect("transport test timed out");
         assert!(status.success(), "supervisor process failed: {status}");
+        if let Some(line) = stop_event {
+            eprintln!("{line}");
+        }
     });
 }
 
@@ -406,7 +409,7 @@ fn exercise<G: Guest>(case: &str, native: bool) {
 fn controlling<G: Guest>(
     channel: &mut UnixStream,
     native: bool,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + '_>> {
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + '_>> {
     if G::SUCCESSION {
         Box::pin(election::control(channel, native))
     } else {
@@ -428,7 +431,7 @@ async fn receive<T: serde::de::DeserializeOwned>(stream: &mut UnixStream) -> T {
         .unwrap()
 }
 
-async fn control(stream: &mut UnixStream) {
+async fn control(stream: &mut UnixStream) -> Option<String> {
     let RenewalFixture {
         directory,
         store,
@@ -485,6 +488,7 @@ async fn control(stream: &mut UnixStream) {
         .shutdown()
         .await
         .unwrap();
+    None
 }
 
 struct ControlLink<'a> {

@@ -223,7 +223,7 @@ fn separate_supervisor_echoes_past_the_first_lease_after_an_elected_leader_renew
 }
 
 /// The controlling half. `native` selects the `APPLE_ELECTION` lines.
-pub(super) async fn control(stream: &mut UnixStream, native: bool) {
+pub(super) async fn control(stream: &mut UnixStream, native: bool) -> Option<String> {
     let _cluster = CLUSTER.lock().await;
     let FourVoterLab {
         voters,
@@ -431,7 +431,15 @@ pub(super) async fn control(stream: &mut UnixStream, native: bool) {
             .await
             .expect("missing halt report after lease and cleanup window")
             .unwrap();
-    note("stopped", format!("new_voter={third}"));
+    // Sample on receipt. The supervisor may already be writing its libtest
+    // summary to the shared log, so let the parent print this after it exits.
+    let stop_event = native.then(|| {
+        let (_, now) = clock.sample_non_decreasing().unwrap();
+        format!(
+            "APPLE_ELECTION phase=stopped boot_ns={} new_voter={third}",
+            now.0
+        )
+    });
     assert_eq!(report.work, work);
     assert_eq!(report.execution, renewal::execution(request));
     assert_eq!(
@@ -460,4 +468,5 @@ pub(super) async fn control(stream: &mut UnixStream, native: bool) {
         Applied::Recorded { .. }
     ));
     stop_four_voter_lab(listeners, stores).await;
+    stop_event
 }
