@@ -483,6 +483,140 @@ fn check_hello(
 }
 
 // ---------------------------------------------------------------------------
+// Explicit pair mode for the clocked four-voter rehearsal.
+// ---------------------------------------------------------------------------
+
+const PAIR_ENV: &str = "CVL_RETURN_PAIR";
+const WINNER_ENV: &str = "CVL_RETURN_WINNER";
+const OTHER_ENV: &str = "CVL_RETURN_OTHER";
+/// The largest voting roster of the four-guest lab.
+const PAIR_VOTERS: usize = 4;
+
+/// The opted-in winner and returner: any ordered pair of the four lab slots,
+/// the winner an earlier admitted control with the lower node ID.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Pair {
+    winner_slot: u8,
+    other_slot: u8,
+    winner: Uuid,
+    other: Uuid,
+}
+
+fn pair_slot(text: &str) -> Result<u8, &'static str> {
+    match text {
+        "c1" => Ok(1),
+        "c2" => Ok(2),
+        "c3" => Ok(3),
+        "c4" => Ok(4),
+        _ => Err("the pair names a slot that is not exactly c1, c2, c3 or c4"),
+    }
+}
+
+fn pair_id(text: &str) -> Result<Uuid, &'static str> {
+    let id = Uuid::parse_str(text).map_err(|_| "a pair node ID is not a UUID")?;
+    if id.is_nil() || id.to_string() != text {
+        return Err("a pair node ID is nil or not in canonical lowercase form");
+    }
+    Ok(id)
+}
+
+/// All three selectors or none. `None` keeps the exact two-guest defaults.
+fn parse_pair(
+    pair: Option<&str>,
+    winner: Option<&str>,
+    other: Option<&str>,
+) -> Result<Option<Pair>, &'static str> {
+    let (pair, winner, other) = match (pair, winner, other) {
+        (None, None, None) => return Ok(None),
+        (Some(pair), Some(winner), Some(other)) => (pair, winner, other),
+        _ => return Err("the pair selectors must be all set or all unset"),
+    };
+    let (low, high) = pair
+        .split_once(',')
+        .ok_or("the pair is not <lower slot>,<higher slot>")?;
+    let (winner_slot, other_slot) = (pair_slot(low)?, pair_slot(high)?);
+    if winner_slot >= other_slot {
+        return Err("the winner slot is not earlier than the returner slot");
+    }
+    let (winner, other) = (pair_id(winner)?, pair_id(other)?);
+    if winner >= other {
+        return Err("the winner ID is not lower than the returner ID");
+    }
+    Ok(Some(Pair {
+        winner_slot,
+        other_slot,
+        winner,
+        other,
+    }))
+}
+
+fn pair_from_env() -> Option<Pair> {
+    let read = |name: &str| match std::env::var(name) {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(_) => Some(String::from("\u{fffd}")),
+    };
+    let (pair, winner, other) = (read(PAIR_ENV), read(WINNER_ENV), read(OTHER_ENV));
+    parse_pair(pair.as_deref(), winner.as_deref(), other.as_deref())
+        .unwrap_or_else(|reason| panic!("{reason}"))
+}
+
+/// The exact hostname and lab value of one slot.
+fn slot_guest(slot: u8) -> (String, String) {
+    (
+        format!("lima-cvl-lab-c{slot}"),
+        format!("disposable-c{slot}-only"),
+    )
+}
+
+/// The guest a role requires: the original `c1` or `c2` by default, the named
+/// slot in pair mode.
+fn role_guest(pair: Option<Pair>, winner_role: bool) -> (String, String) {
+    match (pair, winner_role) {
+        (Some(pair), true) => slot_guest(pair.winner_slot),
+        (Some(pair), false) => slot_guest(pair.other_slot),
+        (None, true) => (HOST_C1.into(), VALUE_C1.into()),
+        (None, false) => (HOST_C2.into(), VALUE_C2.into()),
+    }
+}
+
+/// Pair mode on the winner: this guest is the winner and the frozen hello
+/// names the returner as the returning node.
+fn check_pair_hello(
+    pair: Pair,
+    hello: &StoreHello,
+    marker: StoreMarker,
+) -> Result<(), &'static str> {
+    if marker.node_id != pair.winner || hello.leader.node_id != pair.winner {
+        return Err("this guest is not the selected winner");
+    }
+    if hello.previous.node_id != pair.other {
+        return Err("the frozen hello does not name the selected returner");
+    }
+    Ok(())
+}
+
+/// Pair mode on the returner: its one stable last admitted checkpoint names
+/// the winner as a voter. It may predate the returner's own promotion and
+/// later enrolments, so the roster is only bounded and known, not exact.
+/// Eligibility for the four-voter cut is proven by the store test's separate
+/// frozen store, not here.
+fn pinned_pair_survivor(
+    voter_sets: &[BTreeSet<Uuid>],
+    known: &BTreeSet<Uuid>,
+    local: Uuid,
+    pair: Pair,
+) -> Option<Uuid> {
+    let [voters] = voter_sets else {
+        return None;
+    };
+    (local == pair.other
+        && voters.len() <= PAIR_VOTERS
+        && voters.contains(&pair.winner)
+        && voters.iter().all(|id| !id.is_nil() && known.contains(id)))
+    .then_some(pair.winner)
+}
+// ---------------------------------------------------------------------------
 // `c1`.
 // ---------------------------------------------------------------------------
 
@@ -694,7 +828,9 @@ async fn await_return(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires the disposable lab: a fresh c1 with the private store test binary and a returning c2"]
 async fn c1_return_trial() {
-    guest(HOST_C1, VALUE_C1);
+    let pair = pair_from_env();
+    let (host, value) = role_guest(pair, true);
+    guest(&host, &value);
     crate::node_enrolment::daemon_user_guard();
     let (c1, c2) = addresses();
     let state = Path::new(STATE);
@@ -722,6 +858,11 @@ async fn c1_return_trial() {
     };
     if let Err(reason) = check_hello(&hello, &authority, marker) {
         panic!("{reason}");
+    }
+    if let Some(pair) = pair {
+        if let Err(reason) = check_pair_hello(pair, &hello, marker) {
+            panic!("{reason}");
+        }
     }
     eprintln!("return trial c1 has the committed identity of one returning node");
 
@@ -965,7 +1106,9 @@ fn pinned_survivor(voter_sets: &[BTreeSet<Uuid>], local: Uuid) -> Option<Uuid> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires the disposable lab: a powered-off and restarted control-only c2 and the c1 trial"]
 async fn c2_return_trial() {
-    guest(HOST_C2, VALUE_C2);
+    let pair = pair_from_env();
+    let (host, value) = role_guest(pair, false);
+    guest(&host, &value);
     crate::node_enrolment::daemon_user_guard();
     let (c1, c2) = addresses();
     let state = Path::new(STATE);
@@ -1005,8 +1148,15 @@ async fn c2_return_trial() {
         node_id: marker.node_id,
         incarnation: own.incarnation,
     };
-    let survivor = pinned_survivor(&checkpoint.voter_sets, marker.node_id)
-        .expect("expected one stable checkpoint with exactly one other voter");
+    let survivor = match pair {
+        None => pinned_survivor(&checkpoint.voter_sets, marker.node_id)
+            .expect("expected one stable checkpoint with exactly one other voter"),
+        Some(pair) => {
+            let known: BTreeSet<Uuid> = checkpoint.peers.keys().copied().collect();
+            pinned_pair_survivor(&checkpoint.voter_sets, &known, marker.node_id, pair)
+                .expect("the checkpoint does not pin the selected winner as a bounded known voter")
+        }
+    };
 
     // Dial `c1`, pinned to the CA the checkpoint recorded for that survivor.
     let endpoint = SocketAddr::new(IpAddr::V4(c1), PORT);
@@ -1424,6 +1574,176 @@ mod tests {
         assert_eq!(pin(&[[Uuid::nil()].into()]), None);
         assert_eq!(pin(&[[peer, third].into()]), None);
         assert_eq!(pin(&[[peer].into(), [peer, local].into()]), None);
+    }
+
+    const WINNER_ID: &str = "00000000-0000-4000-8000-000000000002";
+    const OTHER_ID: &str = "00000000-0000-4000-8000-000000000003";
+
+    fn selected(pair: &str) -> Result<Option<Pair>, &'static str> {
+        parse_pair(Some(pair), Some(WINNER_ID), Some(OTHER_ID))
+    }
+
+    fn the_pair() -> Pair {
+        selected("c1,c3").unwrap().unwrap()
+    }
+
+    #[test]
+    fn no_pair_selector_keeps_the_two_guest_defaults() {
+        assert_eq!(parse_pair(None, None, None), Ok(None));
+        assert_eq!(
+            role_guest(None, true),
+            (HOST_C1.to_string(), VALUE_C1.to_string())
+        );
+        assert_eq!(
+            role_guest(None, false),
+            (HOST_C2.to_string(), VALUE_C2.to_string())
+        );
+    }
+
+    #[test]
+    fn a_pair_names_any_ordered_slots_and_their_exact_guests() {
+        let pair = the_pair();
+        assert_eq!((pair.winner_slot, pair.other_slot), (1, 3));
+        assert_eq!(pair.winner, Uuid::parse_str(WINNER_ID).unwrap());
+        assert_eq!(pair.other, Uuid::parse_str(OTHER_ID).unwrap());
+        assert_eq!(
+            role_guest(Some(pair), true),
+            (
+                "lima-cvl-lab-c1".to_string(),
+                "disposable-c1-only".to_string()
+            )
+        );
+        assert_eq!(
+            role_guest(Some(pair), false),
+            (
+                "lima-cvl-lab-c3".to_string(),
+                "disposable-c3-only".to_string()
+            )
+        );
+        for (text, low, high) in [("c1,c2", 1, 2), ("c2,c4", 2, 4), ("c3,c4", 3, 4)] {
+            let pair = selected(text).unwrap().unwrap();
+            assert_eq!((pair.winner_slot, pair.other_slot), (low, high));
+        }
+    }
+
+    #[test]
+    fn partial_pair_selectors_are_refused() {
+        assert!(parse_pair(Some("c1,c3"), None, None).is_err());
+        assert!(parse_pair(None, Some(WINNER_ID), Some(OTHER_ID)).is_err());
+        assert!(parse_pair(Some("c1,c3"), Some(WINNER_ID), None).is_err());
+        assert!(parse_pair(Some("c1,c3"), None, Some(OTHER_ID)).is_err());
+        assert!(parse_pair(None, Some(WINNER_ID), None).is_err());
+        assert!(parse_pair(None, None, Some(OTHER_ID)).is_err());
+    }
+
+    #[test]
+    fn wrong_pair_slots_are_refused() {
+        for text in [
+            "",
+            "c1",
+            "c1,",
+            ",c3",
+            "c1,c1",
+            "c3,c1",
+            "c4,c2",
+            "c0,c2",
+            "c1,c5",
+            "C1,C3",
+            "c1, c3",
+            " c1,c3",
+            "c1,c3 ",
+            "c1,c3,c4",
+            "c01,c3",
+            "c1;c3",
+            "1,3",
+            "lima-cvl-lab-c1,c3",
+        ] {
+            assert!(selected(text).is_err(), "{text:?} was accepted");
+        }
+    }
+
+    #[test]
+    fn wrong_pair_node_ids_are_refused() {
+        let with = |winner: &str, other: &str| parse_pair(Some("c1,c3"), Some(winner), Some(other));
+        let nil = Uuid::nil().to_string();
+        assert!(with(&nil, OTHER_ID).is_err());
+        assert!(with(WINNER_ID, &nil).is_err());
+        assert!(with(WINNER_ID, WINNER_ID).is_err());
+        assert!(with(OTHER_ID, WINNER_ID).is_err());
+        assert!(with("not-a-uuid", OTHER_ID).is_err());
+        assert!(with(WINNER_ID, "").is_err());
+        assert!(with(&WINNER_ID.to_uppercase(), OTHER_ID).is_err());
+        assert!(with(&WINNER_ID.replace('-', ""), OTHER_ID).is_err());
+        assert!(with(&format!("{{{WINNER_ID}}}"), OTHER_ID).is_err());
+        assert!(with(&format!("urn:uuid:{WINNER_ID}"), OTHER_ID).is_err());
+        assert!(with(&format!(" {WINNER_ID}"), OTHER_ID).is_err());
+    }
+
+    #[test]
+    fn the_winner_binds_the_marker_and_the_frozen_hello() {
+        let pair = the_pair();
+        let (mut authority, mut marker) = lab_authority();
+        authority.node.node_id = pair.winner;
+        marker.node_id = pair.winner;
+        let returning = NodeActor {
+            node_id: pair.other,
+            incarnation: 1,
+        };
+        let hello = hello_for(&authority, returning);
+        assert_eq!(check_pair_hello(pair, &hello, marker), Ok(()));
+
+        let mut elsewhere = marker;
+        elsewhere.node_id = Uuid::from_u128(9);
+        assert!(check_pair_hello(pair, &hello, elsewhere).is_err());
+        let mut other_leader = hello.clone();
+        other_leader.leader.node_id = Uuid::from_u128(9);
+        assert!(check_pair_hello(pair, &other_leader, marker).is_err());
+        let mut other_returner = hello.clone();
+        other_returner.previous.node_id = Uuid::from_u128(9);
+        assert!(check_pair_hello(pair, &other_returner, marker).is_err());
+        let mut swapped = hello;
+        swapped.previous.node_id = pair.winner;
+        assert!(check_pair_hello(pair, &swapped, marker).is_err());
+    }
+
+    #[test]
+    fn the_returner_pins_the_selected_winner_in_one_bounded_known_roster() {
+        let pair = the_pair();
+        let (winner, local) = (pair.winner, pair.other);
+        let (third, fourth, fifth, unknown) = (
+            Uuid::from_u128(4),
+            Uuid::from_u128(5),
+            Uuid::from_u128(6),
+            Uuid::from_u128(7),
+        );
+        let known: BTreeSet<Uuid> = [winner, local, third, fourth, fifth].into();
+        let pin = |sets: &[BTreeSet<Uuid>], local| pinned_pair_survivor(sets, &known, local, pair);
+        // Before and after promotion, and with later enrolments, up to four.
+        assert_eq!(pin(&[[winner].into()], local), Some(winner));
+        assert_eq!(pin(&[[winner, local].into()], local), Some(winner));
+        assert_eq!(pin(&[[winner, local, third].into()], local), Some(winner));
+        assert_eq!(
+            pin(&[[winner, local, third, fourth].into()], local),
+            Some(winner)
+        );
+        // More than four, none, joint, nil, unknown, or without the winner.
+        let five: BTreeSet<Uuid> = [winner, local, third, fourth, fifth].into();
+        assert_eq!(pin(&[five], local), None);
+        assert_eq!(pin(&[], local), None);
+        assert_eq!(pin(&[[winner].into(), [winner, local].into()], local), None);
+        assert_eq!(pin(&[[winner, Uuid::nil()].into()], local), None);
+        assert_eq!(pin(&[[winner, unknown].into()], local), None);
+        assert_eq!(pin(&[[local, third].into()], local), None);
+        assert_eq!(pin(&[BTreeSet::new()], local), None);
+        // A mismatched local node is not the selected returner.
+        assert_eq!(pin(&[[winner, local].into()], third), None);
+        assert_eq!(pin(&[[winner, local].into()], winner), None);
+        // A winner the checkpoint does not know is refused.
+        let without: BTreeSet<Uuid> = [local, third].into();
+        assert_eq!(
+            pinned_pair_survivor(&[[winner, local].into()], &without, local, pair),
+            None
+        );
     }
 
     #[test]
