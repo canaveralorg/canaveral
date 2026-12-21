@@ -60,18 +60,17 @@ on it sits in the one fragment.
 | Owner | Fragment | Operations |
 | --- | --- | --- |
 | Access | [`src/core/access/api/access.yaml`](../src/core/access/api/access.yaml) | 3 |
-| Cluster | [`src/core/cluster/placement/api/cluster.yaml`](../src/core/cluster/placement/api/cluster.yaml) | 23 |
+| Cluster | [`src/core/cluster/placement/api/cluster.yaml`](../src/core/cluster/placement/api/cluster.yaml) | 22 |
 | Compute | [`src/core/compute/domain/api/compute.yaml`](../src/core/compute/domain/api/compute.yaml) | 6 |
 | Container | [`src/core/compute/backends/container/domain/api/container.yaml`](../src/core/compute/backends/container/domain/api/container.yaml) | 6 |
 | Environment | [`src/core/compute/environments/api/environment.yaml`](../src/core/compute/environments/api/environment.yaml) | 14 |
 | Foundation | [`src/core/foundation/api/foundation.yaml`](../src/core/foundation/api/foundation.yaml) (`GET /watch`, `GET /openapi.json` and the `Watch*` schemas) | 2 |
 | Identity | [`src/core/access/identity/api/identity.yaml`](../src/core/access/identity/api/identity.yaml) | 34 |
 | Network | [`src/core/networking/domain/api/network.yaml`](../src/core/networking/domain/api/network.yaml) | 25 |
-| Storage | [`src/core/storage/domain/api/storage.yaml`](../src/core/storage/domain/api/storage.yaml) | 8 |
-| | Total in [`src/core/api/openapi.yaml`](../src/core/api/openapi.yaml) | 121 |
+| Storage | [`src/core/storage/domain/api/storage.yaml`](../src/core/storage/domain/api/storage.yaml) | 12 |
+| | Total in [`src/core/api/openapi.yaml`](../src/core/api/openapi.yaml) | 124 |
 
-The counts are the `operationId` keys of each fragment on 15 December 2026;
-the generated `OPERATIONS` table is the live count. `src/core/api/root.yaml` keeps
+The generated `OPERATIONS` table is the live count. `src/core/api/root.yaml` keeps
 what no single owner holds: the version, the server prefix, the security
 schemes and the shared definitions listed above.
 
@@ -179,6 +178,26 @@ generated from `src/core/api/openapi.yaml`; the helpers for watches, capability
 sessions and pages stay handwritten. Another language binds the Rust SDK
 rather than getting a generator of its own, and the CLI, the MCP server and
 the Console reach the API through it.
+
+## Project databases
+
+The database operations in the [API reference](api-reference.md) record a project's
+desired database settings. A database has a lowercase DNS label of 1–63
+characters and an engine of `postgresql` or `sqlite`. The resource describes
+the desired settings and binding. Runtime readiness and credentials are
+outside this representation.
+
+| Action | Project roles | Request |
+| --- | --- | --- |
+| List or read | Owner, member, viewer | Use `listDatabases` with the usual list cursor and limit, or `getDatabase` for one ID. |
+| Create | Owner, member | Use `createDatabase` with a client-chosen ID, `Operation-Id` and a `DatabaseSpec`. |
+| Connect or disconnect | Owner, member | Use `bindDatabase` with `Operation-Id`, the current version in `If-Match` and `{"serviceId": "<uuid>"}` or `{"serviceId": null}`. The service must belong to the same project. |
+
+These operations require a user session. Database upserts in a project watch
+require `read_database` and use subject kind `database`. The SDK sends an
+explicit JSON null when you pass `DatabaseBinding { service_id: None }`.
+Create and bind use the same resource or version-only receipt responses as
+volume mutations. Preserve `Operation-Id` when retrying the same intent.
 
 ## One operation, definition to handler
 

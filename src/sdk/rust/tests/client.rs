@@ -40,6 +40,48 @@ fn uncertain<T>(result: Result<T, Error>) -> UncertainMutationError {
 }
 
 #[tokio::test]
+async fn database_binding_sends_explicit_null_and_decodes_a_write_receipt() {
+    use canaveral_sdk::types::{BindDatabaseResponse, DatabaseBinding};
+
+    let api = FakeApi::new();
+    let organisation = Uuid::new_v4();
+    let project = Uuid::new_v4();
+    let database = Uuid::new_v4();
+    let service = Uuid::new_v4();
+    for (version, service_id) in [(1, Some(service)), (2, None)] {
+        api.reply(
+            "bindDatabase",
+            FakeResponse::new(200, json!({"version": version + 1}))
+                .header("ETag", &format!("\"{}\"", version + 1)),
+        );
+        let response = client(&api)
+            .bind_database(
+                organisation,
+                project,
+                database,
+                version,
+                DatabaseBinding { service_id },
+            )
+            .await
+            .unwrap();
+        let BindDatabaseResponse::PermanentWriteReceipt(receipt) = response.value().unwrap().value
+        else {
+            panic!("expected a database write receipt");
+        };
+        assert_eq!(receipt.version, version + 1);
+        assert_eq!(response.untyped().version, Some(version + 1));
+        let request = api.requests().pop().unwrap();
+        assert_eq!(
+            request.path,
+            format!("/organisations/{organisation}/projects/{project}/databases/{database}")
+        );
+        assert_eq!(request.expected_version, Some(version));
+        assert!(request.operation_id.is_some());
+        assert_eq!(request.body, json!({"serviceId": service_id}));
+    }
+}
+
+#[tokio::test]
 async fn a_response_keeps_unknown_fields_and_reports_its_headers() {
     let api = FakeApi::new();
     let body = json!({"name": "Research", "introducedLater": {"deep": [1]}});
