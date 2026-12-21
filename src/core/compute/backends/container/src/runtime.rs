@@ -21,6 +21,8 @@ pub(crate) enum EngineMember {
     Running,
     Exited(u32),
     Stopped,
+    /// Owned inventory can be stopped, but cannot establish execution evidence.
+    Containable,
     Unknown,
     Foreign,
 }
@@ -66,6 +68,7 @@ pub(crate) struct Probe {
     pub(crate) states: Vec<EngineMember>,
     pub(crate) other: Vec<String>,
     pub(crate) owned_artifacts: bool,
+    pub(crate) directory_authority_lost: bool,
 }
 
 pub(crate) enum ExclusionInventory {
@@ -84,6 +87,8 @@ pub(crate) struct Target<'a> {
     pub(crate) execution: Execution,
     pub(crate) namespace_owner: Option<Execution>,
     pub(crate) spec: &'a ReplicaSpec,
+    #[cfg(target_os = "linux")]
+    pub(crate) directory_spec_digests: &'a BTreeMap<MemberName, [u8; 32]>,
     pub(crate) network: Option<&'a AttachedNetwork>,
     pub(crate) stamp: Uuid,
     pub(crate) images: Option<&'a [PulledImage]>,
@@ -186,6 +191,12 @@ pub(crate) trait Engine: Send {
         Ok(false)
     }
     fn probe(&mut self, target: &Target<'_>) -> Result<Probe, Error>;
+    fn directory_spec_digests(
+        &self,
+        _: &Target<'_>,
+    ) -> Result<BTreeMap<MemberName, [u8; 32]>, Error> {
+        Ok(BTreeMap::new())
+    }
     /// Reads the journal label on the organisation's namespace, with no effect.
     fn namespace_claim(
         &mut self,
@@ -242,6 +253,9 @@ struct Pending {
 struct Entry {
     execution: Execution,
     spec: ReplicaSpec,
+    /// Exact rendered OCI digests, captured from verified bindings before dispatch.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    directory_spec_digests: BTreeMap<MemberName, [u8; 32]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     network: Option<AttachedNetwork>,
     phase: Phase,
@@ -289,6 +303,8 @@ impl Entry {
             execution: self.execution,
             namespace_owner,
             spec: &self.spec,
+            #[cfg(target_os = "linux")]
+            directory_spec_digests: &self.directory_spec_digests,
             network: self.network.as_ref(),
             stamp: self.pending.map_or(self.stamp, |pending| pending.stamp),
             images: None,
@@ -443,6 +459,29 @@ impl Runtime {
                 (destination, source, read_only),
                 recorded,
             )
+    }
+
+    /// Release the fixture's directory pins for one execution with no live
+    /// or pending journal entry. Returns whether any bindings were removed.
+    #[cfg(all(target_os = "linux", feature = "native-fixture"))]
+    pub fn discard_unused_directory_bindings(
+        &mut self,
+        execution: Execution,
+    ) -> Result<bool, Error> {
+        self.journal.healthy()?;
+        if execution.organisation != self.state.organisation
+            || self.find(execution).is_some_and(|index| {
+                let entry = &self.state.replicas[index];
+                entry.phase != Phase::Destroyed || entry.pending.is_some()
+            })
+        {
+            return Err(Error::PrivateDirectory);
+        }
+        Ok(self
+            .engine
+            .directory_bindings()
+            .ok_or(Error::PrivateDirectory)?
+            .remove(execution))
     }
 
     /// Supplies one-use bundles for the same project as the committed
@@ -981,27 +1020,31 @@ impl Runtime {
         if probe.states.contains(&EngineMember::Foreign) {
             return self.record(request, operation, Outcome::Refused(Refusal::Ownership));
         }
+        if effect == Effect::Start && probe.directory_authority_lost {
+            return Ok(Outcome::Held);
+        }
         let accounted = probe.states.len() == entry.spec.containers.len()
-            && probe.states.iter().all(|member| match entry.phase {
-                Phase::Created => matches!(member, EngineMember::Prepared | EngineMember::Stopped),
-                Phase::Started => matches!(
-                    member,
-                    EngineMember::Running | EngineMember::Exited(_) | EngineMember::Stopped
-                ),
-                Phase::Stopped => matches!(
-                    member,
-                    EngineMember::Stopped | EngineMember::Removed | EngineMember::Missing
-                ),
-                _ => false,
+            && probe.states.iter().all(|member| {
+                use EngineMember::*;
+                if effect == Effect::Stop && probe.directory_authority_lost {
+                    return matches!(member, Containable | Stopped | Missing | Removed);
+                }
+                match entry.phase {
+                    Phase::Created => matches!(member, Prepared | Stopped),
+                    Phase::Started => matches!(member, Running | Exited(_) | Stopped),
+                    Phase::Stopped => matches!(member, Stopped | Removed | Missing),
+                    _ => false,
+                }
             });
         if !accounted {
             return Ok(Outcome::Held);
         }
-        let converging = effect == Effect::Destroy
-            && probe
-                .states
-                .iter()
-                .any(|member| *member != EngineMember::Stopped);
+        let converging = probe.directory_authority_lost
+            || (effect == Effect::Destroy
+                && probe
+                    .states
+                    .iter()
+                    .any(|member| *member != EngineMember::Stopped));
         self.dispatch(index, request, operation, effect, converging)
     }
 
@@ -1029,7 +1072,8 @@ impl Runtime {
         }
         target.stamp = entry.stamp;
         if self.engine.probe(&target).is_ok_and(|probe| {
-            probe.states.len() == entry.spec.containers.len()
+            !probe.directory_authority_lost
+                && probe.states.len() == entry.spec.containers.len()
                 && probe
                     .states
                     .iter()
@@ -1072,6 +1116,8 @@ impl Runtime {
                 execution,
                 namespace_owner: self.namespace_owner(execution),
                 spec: &empty,
+                #[cfg(target_os = "linux")]
+                directory_spec_digests: &BTreeMap::new(),
                 network: None,
                 stamp: Uuid::nil(),
                 images: None,
@@ -1098,6 +1144,7 @@ impl Runtime {
             states: vec![EngineMember::Unknown; entry.spec.containers.len()],
             other: Vec::new(),
             owned_artifacts: false,
+            directory_authority_lost: false,
         });
         let mut foreign: BTreeSet<_> = self.untracked(execution, probe.other).into_iter().collect();
         let correct_count = probe.states.len() == entry.spec.containers.len();
@@ -1355,12 +1402,13 @@ impl Runtime {
         {
             return Ok(Outcome::Refused(Refusal::ImageNotPrepared));
         }
-        let candidate = Entry {
+        let mut candidate = Entry {
             execution: request.execution,
             evidence: vec![Lifecycle::Unknown; spec.containers.len()],
             replica_evidence: Lifecycle::Unknown,
             exclusion: None,
             spec,
+            directory_spec_digests: BTreeMap::new(),
             network,
             phase: Phase::Creating,
             stamp: Uuid::nil(),
@@ -1371,9 +1419,11 @@ impl Runtime {
         let prior = self.engine.probe(&target);
         match prior {
             Ok(probe)
-                if probe.states.iter().all(|state| {
-                    matches!(state, EngineMember::Missing | EngineMember::Removed)
-                }) && probe.states.len() == candidate.spec.containers.len() => {}
+                if !probe.directory_authority_lost
+                    && probe.states.iter().all(|state| {
+                        matches!(state, EngineMember::Missing | EngineMember::Removed)
+                    })
+                    && probe.states.len() == candidate.spec.containers.len() => {}
             Ok(probe)
                 if probe.states.iter().any(|state| {
                     matches!(
@@ -1389,6 +1439,12 @@ impl Runtime {
                 return self.record(request, operation, Outcome::Refused(Refusal::Ownership));
             }
             _ => return Ok(Outcome::Held),
+        }
+        if candidate.spec.needs_delivery() {
+            candidate.directory_spec_digests = match self.engine.directory_spec_digests(&target) {
+                Ok(digests) => digests,
+                Err(_) => return Ok(Outcome::Held),
+            };
         }
         let index = self.state.replicas.len();
         self.state.namespace_owner.get_or_insert(request.execution);

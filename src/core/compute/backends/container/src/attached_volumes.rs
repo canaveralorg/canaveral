@@ -336,8 +336,8 @@ mod linux {
             Ok(mount)
         }
 
-        pub(crate) fn remove(&mut self, execution: Execution) {
-            self.entries.remove(&execution);
+        pub(crate) fn remove(&mut self, execution: Execution) -> bool {
+            self.entries.remove(&execution).is_some()
         }
 
         pub(crate) fn admits(

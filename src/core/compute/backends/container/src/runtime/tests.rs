@@ -74,6 +74,7 @@ struct Fixture {
     fail_without_effect: bool,
     prune_unavailable: bool,
     extra_owned_artifact: bool,
+    directory_authority_lost: bool,
     start_preflight_unavailable: bool,
     interrupt_start_after_prepare: bool,
     replica_groups: BTreeSet<Execution>,
@@ -112,6 +113,7 @@ impl Engine for Fake {
                 states: vec![EngineMember::Foreign; target.spec.containers.len()],
                 other: Vec::new(),
                 owned_artifacts: false,
+                directory_authority_lost: false,
             });
         }
         let states = target
@@ -149,6 +151,7 @@ impl Engine for Fake {
             states,
             other: fixture.objects.keys().cloned().collect(),
             owned_artifacts: fixture.extra_owned_artifact,
+            directory_authority_lost: fixture.directory_authority_lost,
         })
     }
 
@@ -1529,6 +1532,45 @@ fn refusal_reserve_exhaustion_is_transport_backpressure() {
 }
 
 #[test]
+fn directory_authority_loss_keeps_start_held_and_retries_containment() {
+    let (dir, fake, mut runtime) = fixture();
+    advance(&mut runtime, 1);
+    {
+        let mut fixture = fake.0.lock().unwrap();
+        fixture.directory_authority_lost = true;
+        for object in fixture.objects.values_mut() {
+            object.state = EngineMember::Stopped;
+        }
+    }
+    let floors = AuthorityFloors::empty();
+    assert_eq!(runtime.start(req(2), &floors).unwrap(), Outcome::Held);
+    assert_eq!(fake.0.lock().unwrap().calls, [Effect::Create]);
+    for object in fake.0.lock().unwrap().objects.values_mut() {
+        object.state = EngineMember::Containable;
+    }
+    let observation = runtime.observe_current(req(2).execution, &floors).unwrap();
+    assert!(observation.held);
+    assert_eq!(observation.replica, Lifecycle::Unknown);
+
+    fake.0.lock().unwrap().stop_after = Some(1);
+    assert_eq!(runtime.stop(req(3), &floors).unwrap(), Outcome::Held);
+    drop(runtime);
+    let mut runtime = reopen(&dir, &fake);
+    assert_eq!(
+        runtime.stop(req(3), &floors).unwrap(),
+        Outcome::Applied(Effect::Stop)
+    );
+    assert_eq!(
+        runtime.destroy(req(4), &floors).unwrap(),
+        Outcome::Applied(Effect::Destroy)
+    );
+    assert_eq!(
+        fake.0.lock().unwrap().calls,
+        [Effect::Create, Effect::Stop, Effect::Stop, Effect::Destroy]
+    );
+}
+
+#[test]
 fn already_stopped_tasks_need_complete_cgroup_witness() {
     let (dir, fake, mut driver) = fixture();
     advance(&mut driver, 2);
@@ -2460,6 +2502,8 @@ fn alternate_collisions_name_the_conflicting_object() {
         execution,
         namespace_owner: None,
         spec: &spec,
+        #[cfg(target_os = "linux")]
+        directory_spec_digests: &BTreeMap::new(),
         network: None,
         stamp: Uuid::nil(),
         images: None,

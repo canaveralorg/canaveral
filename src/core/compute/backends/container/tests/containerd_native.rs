@@ -265,6 +265,7 @@ mod linux {
             println!("{NETWORK_CASE}: test");
             println!("{DEADLINE_CASE}: test");
             println!("{}: test", crate::native_directories::CASE);
+            println!("{}: test", crate::native_directories::RECOVERY_CASE);
             return;
         }
         if let [option, reference] = arguments.as_slice() {
@@ -374,6 +375,12 @@ mod linux {
                 request
             };
             crate::native_directories::run(&root, project, directory_request, open, &floors);
+            let recovery_request = |operation| {
+                let mut request = request(operation, 1);
+                request.execution.workload = id(10);
+                request
+            };
+            crate::native_directories::recover(&root, project, recovery_request, open, &floors);
             if directories_only {
                 return;
             }

@@ -21,7 +21,8 @@ use crate::runtime::{
     PruneResult, Target,
 };
 use crate::{
-    spec, AttachedNetwork, AuthorityFloors, ContainerSpec, Effect, Error, Id, PruneFailure, Runtime,
+    spec, AttachedNetwork, AuthorityFloors, ContainerSpec, Effect, Error, Id, MemberName,
+    PruneFailure, Runtime,
 };
 use prost::Message;
 use sha2::{Digest, Sha256};
@@ -250,6 +251,23 @@ impl Engine for Native {
 
     fn probe(&mut self, target: &Target<'_>) -> Result<Probe, Error> {
         self.executor.block_on(self.inspect(target))
+    }
+
+    fn directory_spec_digests(
+        &self,
+        target: &Target<'_>,
+    ) -> Result<BTreeMap<MemberName, [u8; 32]>, Error> {
+        target
+            .spec
+            .containers
+            .iter()
+            .filter(|member| !member.volumes.is_empty())
+            .map(|member| {
+                let id = target.object(&member.name);
+                let spec = self.member_spec(target, member, &id)?;
+                Ok((member.name.clone(), Sha256::digest(spec).into()))
+            })
+            .collect()
     }
 
     fn namespace_claim(
@@ -773,12 +791,13 @@ impl Native {
         member: &ContainerSpec,
         id: &str,
         container: &w::Container,
+        cleanup: bool,
     ) -> Result<bool, Error> {
         let Some(spec) = &container.spec else {
             return Ok(false);
         };
         let runtime = self.runc_options()?;
-        Ok(container.id == id
+        let owned = container.id == id
             && has(&container.labels, &labels(target))
             && container
                 .labels
@@ -788,21 +807,39 @@ impl Native {
             && container.snapshot_key == id
             && container.image == member.image.as_str()
             && spec.type_url == oci::SPEC_TYPE
-            && oci::matches_spec(
-                member,
-                &self.cgroups.oci_path(target.root, target.execution, id),
-                &target.execution.owner(),
-                target.network,
-                &self.directory_mounts(target, member)?,
-                &spec.value,
-                std::env::consts::ARCH,
-            )?
             && container.runtime.as_ref().is_some_and(|actual| {
                 actual.name == RUNTIME
                     && actual.options.as_ref().is_some_and(|options| {
                         options.type_url == runtime.type_url && options.value == runtime.value
                     })
-            }))
+            });
+        if !owned {
+            return Ok(false);
+        }
+        if cleanup {
+            if let Some(expected) = target.directory_spec_digests.get(&member.name) {
+                let actual: [u8; 32] = Sha256::digest(&spec.value).into();
+                return Ok(actual == *expected);
+            }
+        }
+        // Older journal entries require their original bindings to render
+        // the spec. The container record cannot supply its own expected spec.
+        Ok(spec.value == self.member_spec(target, member, id)?)
+    }
+
+    fn member_spec(
+        &self,
+        target: &Target<'_>,
+        member: &ContainerSpec,
+        id: &str,
+    ) -> Result<Vec<u8>, Error> {
+        oci::spec(
+            member,
+            &self.cgroups.oci_path(target.root, target.execution, id),
+            &target.execution.owner(),
+            target.network,
+            &self.directory_mounts(target, member)?,
+        )
     }
 
     fn runc_options(&self) -> Result<w::Any, Error> {
@@ -821,7 +858,12 @@ impl Native {
 
     async fn inspect(&self, target: &Target<'_>) -> Result<Probe, Error> {
         use EngineMember::*;
-        self.verify_directories(target)?;
+        let directory_fixture = cfg!(feature = "native-fixture") && target.spec.needs_delivery();
+        let directory_authority_lost = match self.verify_directories(target) {
+            Ok(()) => false,
+            Err(_) if directory_fixture => true,
+            Err(error) => return Err(error),
+        };
         let org = target.execution.namespace();
         let namespace = self.namespace(&org).await?;
         if namespace
@@ -832,6 +874,7 @@ impl Native {
                 states: vec![Foreign; target.spec.containers.len()],
                 other: vec![org],
                 owned_artifacts: false,
+                directory_authority_lost,
             });
         }
         if namespace.is_none() {
@@ -855,6 +898,7 @@ impl Native {
                 states,
                 other,
                 owned_artifacts: false,
+                directory_authority_lost,
             });
         }
         let mut states = Vec::new();
@@ -873,11 +917,38 @@ impl Native {
             }
             let state = match (container, snapshot) {
                 (Some(container), Some(snapshot))
-                    if self.owns_container(target, member, &id, &container)?
-                        && Self::owns_snapshot(target, &id, &snapshot) =>
+                    if self.owns_container(
+                        target,
+                        member,
+                        &id,
+                        &container,
+                        directory_authority_lost,
+                    )? && Self::owns_snapshot(target, &id, &snapshot) =>
                 {
                     if container.labels.get(STAMP) != Some(&target.stamp.to_string()) {
                         Unknown
+                    } else if directory_authority_lost {
+                        match self.task(&org, &id).await? {
+                            None if self.cgroup_empty(target, &id)? => {
+                                if container.labels.get(PHASE).map(String::as_str)
+                                    == Some("stopped")
+                                {
+                                    Stopped
+                                } else {
+                                    Containable
+                                }
+                            }
+                            Some(task)
+                                if matches!(task.state, 1 | 2)
+                                    && self.task_in_cgroup(target, &id, task.pid)? =>
+                            {
+                                Containable
+                            }
+                            Some(task) if task.state == 3 && task.exited_at.is_some() => {
+                                Containable
+                            }
+                            _ => Unknown,
+                        }
                     } else {
                         match self.task(&org, &id).await {
                             Ok(Some(task))
@@ -910,7 +981,13 @@ impl Native {
                     }
                 }
                 (Some(container), _)
-                    if !self.owns_container(target, member, &id, &container)? =>
+                    if !self.owns_container(
+                        target,
+                        member,
+                        &id,
+                        &container,
+                        directory_authority_lost,
+                    )? =>
                 {
                     Foreign
                 }
@@ -980,10 +1057,14 @@ impl Native {
         target.hold_alternates(&mut states, &mut other, &committed, |member| {
             self.other_group_present(target, member)
         })?;
+        if directory_fixture && !directory_authority_lost {
+            self.verify_directories(target)?;
+        }
         Ok(Probe {
             states,
             other,
             owned_artifacts,
+            directory_authority_lost,
         })
     }
 
@@ -996,10 +1077,11 @@ impl Native {
             .map_err(|_| Error::NoEffect)?;
         let org = target.execution.namespace();
         let probe = self.inspect(target).await?;
-        if !probe
-            .states
-            .iter()
-            .all(|state| matches!(state, EngineMember::Missing | EngineMember::Removed))
+        if probe.directory_authority_lost
+            || !probe
+                .states
+                .iter()
+                .all(|state| matches!(state, EngineMember::Missing | EngineMember::Removed))
         {
             return Err(Error::EngineUnavailable);
         }
@@ -1089,13 +1171,7 @@ impl Native {
                 }),
                 spec: Some(w::Any {
                     type_url: oci::SPEC_TYPE.into(),
-                    value: oci::spec(
-                        member,
-                        &self.cgroups.oci_path(target.root, target.execution, &id),
-                        &target.execution.owner(),
-                        target.network,
-                        &self.directory_mounts(target, member)?,
-                    )?,
+                    value: self.member_spec(target, member, &id)?,
                 }),
                 snapshotter: SNAPSHOTTER.into(),
                 snapshot_key: id,
@@ -1438,7 +1514,7 @@ impl Native {
             let id = target.object(&member.name);
             let container = require_predecessor(self.container(&org, &id).await, |container| {
                 Ok(container.labels.get(STAMP) == Some(&prior)
-                    && self.owns_container(target, member, &id, container)?)
+                    && self.owns_container(target, member, &id, container, false)?)
             })?;
             require_predecessor(self.snapshot(&org, &id).await, |snapshot| {
                 Ok(Self::owns_snapshot(target, &id, snapshot))
@@ -1462,16 +1538,29 @@ impl Native {
         {
             return Err(Error::EngineUnavailable);
         }
-        self.verify_directories(target)?;
+        let directory_fixture = cfg!(feature = "native-fixture") && target.spec.needs_delivery();
+        if !directory_fixture {
+            self.verify_directories(target)?;
+        }
         let stamps = [preceding.to_string(), target.stamp.to_string()];
         let mut objects = Vec::new();
         for member in &target.spec.containers {
             let id = target.object(&member.name);
+            if directory_fixture {
+                let alternate = target.other_object(&member.name);
+                if self.other_group_present(target, member)?
+                    || self.container(&org, &alternate).await?.is_some()
+                    || self.snapshot(&org, &alternate).await?.is_some()
+                    || self.task(&org, &alternate).await?.is_some()
+                {
+                    return Err(Error::EngineUnavailable);
+                }
+            }
             let container = self.container(&org, &id).await?;
             let snapshot = self.snapshot(&org, &id).await?;
             if let Some(container) = &container {
                 if namespace.is_none()
-                    || !self.owns_container(target, member, &id, container)?
+                    || !self.owns_container(target, member, &id, container, true)?
                     || !container
                         .labels
                         .get(STAMP)

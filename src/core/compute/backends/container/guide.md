@@ -294,15 +294,25 @@ a service, and an image can neither choose a source nor create a volume.
    The pilot also matches the image's exact health command and URL, then
    probes HTTP itself. It never executes a registry-supplied shell probe.
 3. The journal and replica spec contain opaque attachment IDs. The private
-   OCI record includes host paths. Binds are non-recursive and carry
+   OCI record includes host paths. Before Create, the journal also records
+   the exact rendered OCI spec digest for each member with a directory.
+   Binds are non-recursive and carry
    `nosuid,nodev,noexec` plus the chosen read or write mode. Before releasing
    any staged member the runtime checks the actual mounted directory and
    flags inside its mount namespace. A mismatch fails the replica.
-4. After reopening, supply the bindings again before recovery or start.
+4. After reopening, supply the bindings again before creating, starting or
+   confirming execution.
    The runtime checks the original project, execution, member, destination,
    access mode and backing identity. Reopening requires the same boot,
    unique kernel mount IDs and either inode birth time or a separate mount
    root. Otherwise an attachment lasts for one runtime session only.
+5. If the backing goes away, Stop and Destroy can still finish using the
+   journaled OCI digests and the ordinary object, task and cgroup ownership
+   checks. This includes a reopened runtime after a reboot. For an older
+   entry with a surviving container and no recorded digest, supply the
+   original bindings so the runtime can verify the exact spec.
+   `Runtime::discard_unused_directory_bindings` releases pins for one
+   execution with no current or pending replica.
 
 The isolated fixture with directories adds `fchmod`, `utimensat` and
 `AF_NETLINK` route notification sockets for .NET. It keeps the read-only root,

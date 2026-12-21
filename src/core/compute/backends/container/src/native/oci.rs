@@ -59,7 +59,8 @@ pub(super) fn spec(
     )
 }
 
-pub(super) fn matches_spec(
+#[cfg(test)]
+fn matches_spec(
     member: &ContainerSpec,
     cgroup: &str,
     owner: &str,
