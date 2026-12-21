@@ -360,7 +360,9 @@ pub trait Driver: Send + Sync {
     /// Consume the reservation to launch exactly its generation on a stopped,
     /// protected instance owned by this supervisor. The guest remains paused
     /// until a separate deadline arm and resume. After an uncertain outcome,
-    /// use the reserved reference to identify the run.
+    /// use the reserved reference to identify the run. A stopped observation
+    /// alone does not guarantee a fresh reservation can be launched. The Apple
+    /// driver accepts only the first launch on a prepared Linux kernel instance.
     fn start_reserved_paused(&self, _reserved: ReservedRun) -> Result<RunRef> {
         Err(DriverError::Refused(ErrorCode::DeadlineUnsupported))
     }

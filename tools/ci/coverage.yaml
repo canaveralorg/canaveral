@@ -10273,6 +10273,7 @@ coverage:
       - job: core/vm-driver
         tests:
           - apple_driver::reserved_apple_start_uses_the_exact_generation_once_and_still_requires_an_arm
+          - apple_driver::reserved_apple_start_keeps_the_generation_after_a_failed_or_uncertain_launch
           - apple_driver::reserved_apple_start_refuses_unowned_unprotected_and_unsupported_runs_before_launch
   - capabilities:
       - feature:vm-apple-unconfigured-launch-exit-proof

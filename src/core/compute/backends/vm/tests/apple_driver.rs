@@ -1083,6 +1083,63 @@ fn reserved_apple_start_uses_the_exact_generation_once_and_still_requires_an_arm
 }
 
 #[test]
+fn reserved_apple_start_keeps_the_generation_after_a_failed_or_uncertain_launch() {
+    for (failure, never_launched) in [
+        (DriverError::Failed(ErrorCode::CannotLaunchWatchdog), true),
+        (
+            DriverError::OutcomeUnknown(ErrorCode::InterruptedLaunch),
+            false,
+        ),
+    ] {
+        let mut fixture = TestFixture::new();
+        fixture.backend.helper_exit_unknown = true;
+        let driver = fixture.reopen();
+        let owner = SupervisorToken::issue();
+        let scoped = driver.for_supervisor(&owner);
+        let id = Uuid::new_v4();
+        let instance = scoped
+            .prepare(id, &kernel_spec(&fixture, id))
+            .unwrap()
+            .instance;
+        let reserved = ReservedRun::new(instance.clone());
+        let run = reserved.reference().clone();
+        *fixture.backend.refuse_launch.lock().unwrap() = Some(failure);
+        assert_eq!(scoped.start_reserved_paused(reserved), Err(failure));
+        let path = fixture.root.path().join(id.to_string()).join("run.json");
+        let saved = fs::read(&path).unwrap();
+        let record: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(record["reference"], serde_json::to_value(&run).unwrap());
+        assert_eq!(record["never_launched"], never_launched);
+        let reopened = fixture.reopen();
+        let next = reopened.for_supervisor(&owner);
+        for generation in [run.generation, Uuid::new_v4()] {
+            assert_eq!(
+                next.start_reserved_paused(ReservedRun::with_generation(
+                    instance.clone(),
+                    generation
+                )),
+                Err(DriverError::Refused(
+                    ErrorCode::DeadlineOrLaunchGenerationExpired
+                ))
+            );
+        }
+        assert_eq!(fs::read(path).unwrap(), saved);
+        assert!(fixture.backend.live.lock().unwrap().is_empty());
+        if never_launched {
+            assert_eq!(
+                next.observe(&instance).unwrap(),
+                Observation::new(VmState::Stopped, Some(run.generation))
+            );
+            next.destroy(&instance).unwrap();
+        } else {
+            let unknown = DriverError::OutcomeUnknown(ErrorCode::CannotObserveHypervisorState);
+            assert_eq!(next.observe(&instance), Err(unknown));
+            assert_eq!(next.destroy(&instance), Err(unknown));
+        }
+    }
+}
+
+#[test]
 fn reserved_apple_start_refuses_unowned_unprotected_and_unsupported_runs_before_launch() {
     let fixture = TestFixture::new();
     let driver = fixture.reopen();

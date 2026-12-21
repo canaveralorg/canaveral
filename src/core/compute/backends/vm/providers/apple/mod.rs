@@ -20,7 +20,6 @@ use uuid::Uuid;
 
 const RPC_BOUND: Duration = Duration::from_secs(2);
 const STOP_BOUND: Duration = Duration::from_secs(3);
-
 const LOCK_BOUND: Duration = Duration::from_millis(250);
 /// A removal intent in the root, `.removal-<id>.json`, names the handle whose
 /// destroy began. It stays until the detached directory is gone.
