@@ -36,12 +36,21 @@ extended:
   - test: canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::installed_voter_returns_to_a_private_held_publication
     job: core/foundation-store
     reason: A disposable Linux voter, a booted peer and a measured profile are required for an authenticated return on a private publication
+  - test: canaveral_store::recovery::tests::publish::deployed_copy::rejoin_stage::return_lost::guest::competing::installed_survivor_returns_after_the_two_worker_crashes
+    job: core/foundation-store
+    reason: Requires two original voter copies, both cold worker exports and a returning Linux peer
   - test: canaveral_store::recovery::tests::publish::peer_exchange_lab::lab_prepare
     job: core/foundation-store
     reason: Generates disposable survivor fixtures for two Linux guests in a fresh private directory
   - test: canaveral_store::recovery::tests::publish::peer_exchange_lab::lab_worker
     job: core/foundation-store
     reason: Runs one side of the peer exchange with a bound private address and a coordinated process kill
+  - test: canaveral_store::recovery::tests::publish::peer_exchange_lab::lab_prepare_pair
+    job: core/foundation-store
+    reason: Requires two real lab voter identities, offline approvals and a fresh private output directory
+  - test: canaveral_store::recovery::tests::publish::peer_exchange_lab::lab_pair_worker
+    job: core/foundation-store
+    reason: Runs a coordinated phase on one of two disposable Linux voters with a cold store copy
   - test: durable::durable_request_latency
     job: core/foundation
     reason: Local release-mode measurement against SQLite
