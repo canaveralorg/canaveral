@@ -1777,6 +1777,12 @@ test units and the h1 companion. Use the same one-shot request as in
 step 6. This is a separate crash test. Never use a crash to start the
 planned outage above.
 
+The managed deploy script writes the mesh worker unit when it first
+installs the topology. A guest with an existing mesh keeps its old unit.
+On the fresh voter, verify that `canaveral-lab-mesh.service` has both
+`BindsTo` and `After` for `canaveral-core.service`. Starting the worker
+also starts the core, so install and configure the core first.
+
 1. Require the companion to report preparation, withholding of the
    acknowledgement and successful completion. Match its confirmation ID
    to the one in c1's new, private `proof10-preack.json`. Check the
@@ -1786,7 +1792,7 @@ planned outage above.
 2. Verify the c1 unit still has the exact test override, `Restart=no`
    and the test executable at its main PID. Send SIGKILL to that process
    only, with `systemctl kill --kill-whom=main --signal=KILL canaveral-core.service`.
-   Require a signal exit with status 9, no main PID and the original
+   Require `Result=signal`, `ExecMainStatus=9`, no main PID and the original
    process gone. A graceful stop, a panic or the ten-minute test timeout
    fails the trial. There is no successful c1 libtest summary in this case.
 3. Keep sampling both hosts. Ordinary renewals may advance the deadline

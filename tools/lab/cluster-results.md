@@ -3674,7 +3674,8 @@ It never started. Restarting just the mesh worker restored both paths.
 A later execution started with under two seconds of authority left and
 stopped. The fourth permit reached Ready. We discarded those guests.
 
-With `9218a52be` the managed worker stops on a core failure. The fresh
+The deploy script from `9218a52be` installed the new worker unit on
+fresh guests. The installed binaries stayed at `923374e74`. The fresh
 run observed its PID become zero and its socket disappear while c1 was
 down. Starting only the installed core service brought up a different
 worker, restored the socket and re-established both paths. No manual
@@ -3710,11 +3711,14 @@ The operator held the voter down for 104 s. The interval from observing
 the old process gone to finding the listener was 104.49 s. On h1 ordinary
 renewals continued until the crash. The calculated watchdog deadline
 subtracts 250 ms from the last ordinary deadline and rounds down to
-25 ms. The supervisor confirmed an unrequested halt 120.046834 ms
+25 ms. The hypothetical maintenance deadline instead adds 200 s to
+the request time, subtracts the one-second test allowance and rounds
+down to 25 ms. The supervisor confirmed an unrequested halt 120.046834 ms
 after that calculated time. We did not observe the watchdog timer
 directly. Both hosts were empty before the installed voter started.
 
-The installed voter returned in term 3. The next execution launched
+The installed voter returned in term 3. We did not inspect the old
+unacknowledged offer after restart. The next execution launched
 at 00:08:38.243184 UTC. Control recorded 64 successful renewals for
 that execution. The supervisor recorded 65 distinct ordinary deadlines
 including the initial one. The final control read showed one Ready
