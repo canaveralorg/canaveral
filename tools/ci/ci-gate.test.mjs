@@ -293,6 +293,70 @@ for (const [label, change, expected] of [
   expected.forEach((pattern, index) => assert.match(errors[index], pattern));
 });
 
+function stackFixture() {
+  const branch = (ref, digit) => ({ ref, sha: sha(digit) });
+  const merge = (a, b) => ({ parents: [{ sha: sha(a) }, { sha: sha(b) }] });
+  const root = branch('main', '1');
+  const first = branch('layers/first', '2');
+  const second = branch('second', '3');
+  const third = branch('third', '4');
+  const layer = (number, base, head) => ({ number, state: 'open', base: { ...base }, head: { ...head } });
+  const layers = [layer(5, root, first), layer(6, first, second), layer(7, second, third)];
+  const pull = { ...layer(7, second, third), stack: { number: 8, id: 80, position: 3, size: 3, base: root } };
+  const stack = { number: 8, id: 80, open: true, base: { ref: 'main' }, pull_requests: layers };
+  const answers = {
+    'pulls/7': pull, 'stacks/8': stack,
+    [`commits/${sha('7')}`]: merge('6', '4'),
+    [`commits/${sha('6')}`]: merge('5', '3'),
+    [`commits/${sha('5')}`]: merge('1', '2'),
+    'git/ref/heads/main': { object: { sha: root.sha } },
+    'git/ref/heads/layers/first': { object: { sha: first.sha } },
+    'git/ref/heads/second': { object: { sha: second.sha } },
+    'rules/branches/main': [{ type: 'merge_queue' }],
+  };
+  const request = async url => {
+    const value = answers[url.pathname.replace('/repos/owner/repo/', '')];
+    return { ok: !!value, json: async () => value };
+  };
+  const read = () => readFreshness({ api: 'https://example.test', token: 'fixture', repository: 'owner/repo',
+    sha: sha('7'), pr: '7', ref: 'main', requireQueue: true, request, delays: [] });
+  return { answers, pull, stack, layers, read };
+}
+
+test('the ready gate verifies the synthetic merge of each lower layer against the live stack', async () => {
+  const { answers, read } = stackFixture();
+  const result = await read();
+  assert.deepEqual(freshnessErrors(result.tested, result.current), []);
+  assert.equal(result.tested.base, sha('1'));
+  assert.equal(result.current.mergeQueue, true);
+  delete answers['rules/branches/main'];
+  assert.notEqual((await read()).current?.mergeQueue, true);
+});
+
+for (const [label, change] of [
+  ['not a stack', ({ pull }) => { delete pull.stack; }],
+  ['another stack', ({ stack }) => { stack.id++; }],
+  ['closed stack', ({ stack }) => { stack.open = false; }],
+  ['wrong position', ({ pull }) => { pull.stack.position--; }],
+  ['other target', ({ stack }) => { stack.base.ref = 'other'; }],
+  ['other PR', ({ layers }) => { layers[2].number++; }],
+  ['closed lower layer', ({ layers }) => { layers[0].state = 'closed'; }],
+  ['retargeted layer', ({ layers }) => { layers[1].base.ref = 'main'; }],
+  ['changed PR head', ({ pull }) => { pull.head.sha = sha('9'); }],
+  ['moved intermediate branch', ({ answers }) => { answers['git/ref/heads/layers/first'].object.sha = sha('9'); }],
+  ['moved immediate base', ({ answers }) => { answers['git/ref/heads/second'].object.sha = sha('9'); }],
+  ['stale stack metadata', ({ answers }) => { answers['git/ref/heads/main'].object.sha = sha('9'); }],
+  ['wrong intermediate parent', ({ answers }) => { answers[`commits/${sha('6')}`].parents[1].sha = sha('9'); }],
+  ['missing ancestor', ({ answers }) => { delete answers[`commits/${sha('5')}`]; }],
+  ['wrong trunk parent', ({ answers }) => { answers[`commits/${sha('5')}`].parents[0].sha = sha('9'); }],
+  ['extra parent', ({ answers }) => { answers[`commits/${sha('5')}`].parents.push({ sha: sha('9') }); }],
+]) test('stack freshness refuses ' + label, async () => {
+  const input = stackFixture();
+  change(input);
+  const { tested, current } = await input.read();
+  assert.ok(freshnessErrors(tested, current).length);
+});
+
 test('gate freshness fails closed when the pull request cannot be re-read', async () => {
   assert.equal(freshnessErrors(undefined, undefined).length, 1);
   const paths = [];

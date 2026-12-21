@@ -162,6 +162,37 @@ function repositoryReader({ api, token, repository, request, delays, deadline, t
   };
 }
 
+const branchTip = async (get, name) =>
+  (await get('git/ref/heads/' + name.split('/').map(encodeURIComponent).join('/')))?.object?.sha;
+
+// Actions uses the stack's target as GITHUB_BASE_REF. The REST pull names
+// the preceding layer instead. Walk the tested merge's first-parent chain
+// back to the target, checking each second parent against the live branch.
+async function stackBase(get, pull, pr, ref, base) {
+  const meta = pull.stack;
+  if (!Number.isSafeInteger(meta?.number) || !Number.isSafeInteger(meta.id) || meta.base?.ref !== ref
+      || !Number.isSafeInteger(meta.position) || meta.position < 2) return;
+  const stack = await get(`stacks/${meta.number}`);
+  if (stack?.id !== meta.id || stack.number !== meta.number || stack.open !== true || stack.base?.ref !== ref
+      || !Array.isArray(stack.pull_requests)) return;
+  const layers = stack.pull_requests.filter(layer => layer.state === 'open');
+  const index = meta.position - 1;
+  const top = layers[index];
+  if (layers.length !== meta.size || top?.number !== Number(pr) || top.head?.sha !== pull.head?.sha
+      || top.base?.ref !== pull.base?.ref || top.base?.sha !== pull.base?.sha) return;
+  for (let i = index; i > 0; i--) {
+    const { head } = layers[i - 1];
+    const expected = layers[i].base;
+    if (!head?.ref || head.ref !== expected?.ref || head.sha !== expected.sha
+        || !/^[\da-f]{40}$/i.test(base) || !/^[\da-f]{40}$/i.test(head.sha)) return;
+    const merge = await get(`commits/${base}`);
+    if (merge?.parents?.length !== 2 || merge.parents[1].sha !== head.sha
+        || await branchTip(get, head.ref) !== head.sha) return;
+    base = merge.parents[0].sha;
+  }
+  if (layers[0].base?.ref === ref && layers[0].base.sha === base && meta.base.sha === base) return base;
+}
+
 export async function readFreshness({ api, token, repository, sha, pr, ref, requireQueue = false, request = fetch, delays = [500, 1500] }) {
   if (!api || !token || !/^[\w.-]+\/[\w.-]+$/.test(repository ?? '') || !/^[\da-f]{40}$/i.test(sha ?? '')
       || !/^[1-9]\d*$/.test(String(pr ?? ''))) return {};
@@ -170,13 +201,22 @@ export async function readFreshness({ api, token, repository, sha, pr, ref, requ
     const commit = await get(`commits/${sha}`);
     const pull = await get(`pulls/${pr}`);
     const branch = String(pull?.base?.ref ?? '');
-    const tip = branch && await get('git/ref/heads/' + branch.split('/').map(encodeURIComponent).join('/'));
     const parents = Array.isArray(commit?.parents) ? commit.parents.map(parent => parent?.sha) : [];
     const tested = { parents: parents.length, base: parents[0], head: parents[1], ref };
-    const current = { ref: branch, head: pull?.head?.sha, base: tip?.object?.sha };
-    if (branch && branch === ref && (requireQueue || current.base !== tested.base)) {
+    const current = { ref: branch, head: pull?.head?.sha };
+    if (branch && branch !== ref && pull.stack) {
+      const root = await stackBase(get, pull, pr, ref, tested.base);
+      if (!root) return {};
+      tested.base = root;
+      current.base = await branchTip(get, ref);
+      if (current.base !== root) return {};
+      current.ref = ref;
+    } else {
+      current.base = branch && await branchTip(get, branch);
+    }
+    if (current.ref && current.ref === ref && (requireQueue || current.base !== tested.base)) {
       try {
-        const path = 'rules/branches/' + encodeURIComponent(branch);
+        const path = 'rules/branches/' + encodeURIComponent(current.ref);
         for (let page = 1; ; page++) {
           const rules = await get(`${path}?per_page=100&page=${page}`);
           if (!Array.isArray(rules)) break;

@@ -1478,6 +1478,14 @@ The gate reads live PR and branch data. If it cannot confirm the queue,
 a staged ready run fails. Use full validation and strict up-to-date branch
 protection before considering a serialized merge.
 
+For a GitHub stack, Actions can name the stack target while the pull
+request API names the branch directly below. The gate checks the open
+layers in GitHub’s stack record against the tested merge commits. For
+each lower layer its live branch tip must be the second parent. The
+first-parent chain must end at the live stack target. A missing layer,
+moved branch or incomplete chain requires a fresh run. The ready gate
+still checks the queue rule on that target.
+
 ### The merge queue
 
 GitHub creates a new merge group when the base or batch changes. Every
