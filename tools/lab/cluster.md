@@ -1772,12 +1772,19 @@ Live daemon recovery and a returning workload need their own evidence.
 
 Use the [private copy procedure](../../docs/testing.md#recovery-by-approval)
 on a four-voter lab deployment with the measured profile already applied.
-Stop two voters and keep them off. Cleanly stop both survivors' normal
-services. Keep their original databases, credentials and identities in
-place. Index the lower node ID first. For the return trial, choose a pair
-where the lower voter is already in the other's admission checkpoint.
-Derive and approve each candidate on the same cut. Give the two approvals
-enough time for all worker phases and the independent comparison.
+Read the current leader after the last profile restart. Choose a pair
+of survivors where the lower voter is already in the other's admission
+checkpoint. Prefer to lose the current leader second. A surviving
+leader can append an intent after quorum is lost. See the
+[unapplied entry trial](cluster-results.md#two-surviving-voters-with-an-unapplied-entry-on-21-december-2026).
+
+Power off the two other voters and keep them off. Cleanly stop both
+survivors' normal services. Keep their original databases, credentials
+and identities in place. Index the lower node ID first. Derive both
+manifests from the same cut. If the selected log has an unapplied
+entry, record the incomplete attempt and use fresh guests. Never edit
+a log to make it eligible. Check both manifests before approval and
+allow time for all worker phases and the independent comparison.
 
 Run the following ignored entries in the store test binary, one exact
 test per process, with `--nocapture`. Keep directories private (0700),

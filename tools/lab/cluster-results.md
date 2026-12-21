@@ -4060,3 +4060,32 @@ The returning node became Active with no control role or vote.
 Neither installed daemon entered the new epoch. No workload
 restarted under recovered authority. All four disposable guests
 were removed.
+
+## Two surviving voters with an unapplied entry on 21 December 2026
+
+The first attempt on four deployed voters **stopped before approval**.
+Both surviving stores had an unapplied entry. This attempt gives no
+evidence of a winner or a return.
+
+Four Linux control guests and two Linux workload hosts shared one
+Apple silicon Mac. The installed binaries came from `923374e74`.
+All four voters confirmed measured lab profile 1. Both nested KVM
+VMs were Ready with no restarts after the voters restarted. The
+leader reported after applying the profile was c2 in term 5.
+
+The observer recorded c3 off at 02:25:55.762 UTC and c4 off at
+02:26:00.028. The remaining voter services stopped cleanly on c2
+at 02:26:00.569 (1153.60 s since boot) and c1 at 02:26:00.918
+(1186.13 s). The private store test from `bc4126a8a` found two
+renewal confirmations, no loss pin and one unapplied entry on
+each copy. A read-only check on each copy found
+`observe_protected_host_silence` at log position 622, after a
+renewal confirmation at 621.
+
+The [held execution check](../../docs/testing.md#recovery-by-approval)
+requires the selected log to be fully applied. We stopped at
+manifest derivation. We did not truncate the log, advance the
+applied position, sign an approval or start either worker.
+The first empty scope observations came at 02:27:28.880 on h1
+(1136.45 s) and 02:27:28.878 on h2 (1104.45 s). Both original
+database files and identity markers matched their cold copies.
